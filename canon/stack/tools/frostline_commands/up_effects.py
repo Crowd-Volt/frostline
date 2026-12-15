@@ -1309,6 +1309,13 @@ def finish_launch(
             session_state=out.get("state") or s.get("state"),
             state=host.ERR.launch_failed_state(s),
         )
+        # a step that refused the launch before iOS started: what it means, what to run
+        ar = s.get("runner_error") and host.own_app_run(s)
+        res = ar and FRU.read_guest_json(f"{ar}/result.json")
+        msg, extra = host.ERR.launch_ended_early(res)
+        if extra["step"] in host.ERR.PREP_STEP_WORDS:
+            msg += "; the session is kept: end it with frostline down"
+            raise host.Fail("launch-failed", msg, **dict(out, **extra))
         if s.get(
             "runner_error"
         ):  # a helper of the launch failed: its own log, by name, through the product

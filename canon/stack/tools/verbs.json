@@ -14383,6 +14383,7 @@
    "kit": [
     "frostline.py",
     "frostline_core.py",
+    "frostline_errors.py",
     "frostline_guard.py",
     "frostline_human.py",
     "frostline_parser.py",

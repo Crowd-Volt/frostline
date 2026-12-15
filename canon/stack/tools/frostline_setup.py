@@ -1756,8 +1756,10 @@ def prewarm(a, ui, layer):
                     pass
         elif r.get('error') == 'busy':
             stg.warn('skipped: another session is running')
+        elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
+            stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))
         else:
-            stg.warn('no first screen (%s); your apps may still work: frostline doctor' % (out['up']['message'] or 'launch failed')[:120])
+            stg.warn('no first screen (%s); run frostline doctor: when every row is ok, your apps may still start' % (out['up']['message'] or 'launch failed')[:120])
     return out
 
 

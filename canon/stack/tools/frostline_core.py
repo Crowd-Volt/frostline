@@ -13549,7 +13549,8 @@ def cmd_prewarm(a):
             rows.append(dict({'app': str(path), 'attempt': attempt, 'ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
                               'first_frame_s': (up.get('boot') or {}).get('first_frame'), 'screenshot': shot,
                               'message': None if up.get('ok') else (up.get('message') or up.get('error') or 'up failed'),
-                              'down_ok': d.returncode == 0}, **caches))
+                              'down_ok': d.returncode == 0},   # a launch refused before iOS: what that means, what to run
+                             **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], 'next': up.get('next')} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))
             # base-layer cache 'custody' = custody used, 'hit' = a verify-cache hit, 'miss' = this launch walked the layer and
             # recorded it; a view 'fallback' (no mount right) is reported, not retried. Anything else (no record yet, a
             # revoked custody) gets one more launch so the user's first `up` is not the one that pays.

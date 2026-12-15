@@ -1,0 +1,240 @@
+"""A launch refused before iOS starts is worded the same on every route (fresh VM 12-15, sealed 4.38.39, Ubuntu 24.04).
+
+The installer's first launch printed "warning, no first screen (app exited before first UI: runner: runner exited with
+status 1: RuntimeError('runtime-before failed') ...); your apps may still work". The step refuses every launch, so:
+- `up` says what the step means and what to run, on the runner-ended route too (not only once cleanup-done is seen);
+- prewarm passes those words and the next step on to setup;
+- setup's first-launch stage fails with those words instead of a warning that apps may still work.
+"""
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from argparse import Namespace
+from collections.abc import Generator
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from _scratch import scratch_dir
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-refused-runtime-"))
+
+import frostline_core as core  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
+import frostline_setup as SETUP  # noqa: E402
+from frostline_commands import up_effects  # noqa: E402
+
+REFUSED = {
+    "status": "blocked",
+    "error": "RuntimeError('runtime-before failed')",
+    "steps": [
+        {"name": "core-authenticated", "exit": 0},
+        {"name": "runtime-before", "exit": 2},
+    ],
+}
+OTHER = {"error": "RuntimeError('x')", "steps": [{"name": "app-before", "exit": 1}]}
+WORDS, NEXT = ERR.PREP_STEP_WORDS["runtime-before"]
+
+
+class UpOnTheRunnerEndedRoute(unittest.TestCase):
+    """the supervisor saw the runner end before the first UI: state ready, ui False, runner_error set"""
+
+    def finish(self, result: object) -> core.Fail:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "s1"
+        (folder / "run").mkdir(parents=True)
+        host = mock.Mock()
+        host.Fail, host.ERR, host.DEVICE, host.HUMAN = core.Fail, ERR, "d1", False
+        host.RUNS = folder.parent
+        host.read_session.return_value = {
+            "id": "s1",
+            "state": "ready",
+            "ui": False,
+            "runner_error": "runner exited with status 1: RuntimeError('runtime-before failed') (x/result.json)",
+            "reason_ui": "app exited before first UI: runner: runner exited with status 1",
+        }
+        host.own_app_run.return_value = folder / "app-run"
+        carry = {
+            "session": "s1",
+            "run": str(folder),
+            "budget": 300,
+            "app_seconds": 600,
+            "lifetime": {},
+            "free_gb": 10,
+            "cache_warning": None,
+            "recipe_app": None,
+            "given": {},
+            "replayed": {},
+            "t_start": 100,
+        }
+        with (
+            mock.patch.object(up_effects.FRU, "read_guest_json", return_value=result),
+            self.assertRaises(core.Fail) as cm,
+        ):
+            up_effects.finish_launch(
+                Namespace(no_wait=False), host, carry, running=True, transient={}
+            )
+        return cm.exception
+
+    def test_a_refused_runtime_says_what_it_means_and_to_run_doctor(self) -> None:
+        f = self.finish(REFUSED)
+        self.assertEqual(f.kind, "launch-failed")
+        self.assertIn(WORDS, f.message)
+        self.assertNotIn("RuntimeError", f.message)
+        self.assertIn("frostline down", f.message)
+        self.assertEqual(f.extra["step"], "runtime-before")
+        self.assertTrue(f.extra["next"].startswith("frostline doctor"), f.extra)
+
+    def test_another_failed_step_or_no_record_keeps_the_runner_s_words(self) -> None:
+        for result in (OTHER, None, {"steps": "x"}):
+            with self.subTest(result=result):
+                f = self.finish(result)
+                self.assertIn("app exited before first UI", f.message)
+                self.assertNotIn("step", f.extra)
+
+
+class PrewarmPassesTheWordsOn(unittest.TestCase):
+    def row(self, answer: dict[str, Any]) -> dict[str, Any]:
+        app = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Preferences.app"
+        app.mkdir()
+        (app / "Info.plist").write_bytes(b"")
+        up = subprocess.CompletedProcess([], 1, json.dumps(answer) + "\n", "")
+        down = subprocess.CompletedProcess([], 0, "", "")
+        with contextlib.ExitStack() as stack:
+            for name, value in (
+                ("read_session", None),
+                ("_run_up", up),
+                ("_launch_caches", {}),
+                ("down_own", ["true"]),
+                ("INSTALLED", False),
+            ):
+                stack.enter_context(
+                    mock.patch.object(core, name, return_value=value)
+                    if callable(getattr(core, name))
+                    else mock.patch.object(core, name, value)
+                )
+            stack.enter_context(
+                mock.patch.object(core.subprocess, "run", return_value=down)
+            )
+            out = core.cmd_prewarm(
+                Namespace(
+                    app=[str(app)],
+                    shot=None,
+                    timeout=60,
+                    variant="",
+                    cache="later",
+                    order="later",
+                )
+            )
+        return out["apps"][0]
+
+    def test_a_refused_launch_row_carries_the_words_and_next(self) -> None:
+        answer = {
+            "ok": False,
+            "error": "launch-failed",
+            "message": "the launch ended before the home screen: " + WORDS,
+            "why": "ended-early",
+            "step": "runtime-before",
+            "next": NEXT,
+        }
+        row = self.row(answer)
+        self.assertFalse(row["ok"])
+        self.assertEqual((row["refused"], row["next"]), (WORDS, NEXT))
+
+    def test_another_failure_carries_no_words(self) -> None:
+        row = self.row({"ok": False, "error": "launch-failed", "step": "app-before"})
+        self.assertFalse(row["ok"])
+        self.assertNotIn("refused", row)
+
+
+class Stage:
+    def __init__(self, said: list[tuple[str, str]]) -> None:
+        self.said, self.extra = said, ""
+
+    def __enter__(self) -> "Stage":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def note(self, text: str) -> None:
+        pass
+
+    def ok(self, text: str | None = None) -> None:
+        self.said.append(("ok", text or ""))
+
+    def warn(self, text: str | None = None) -> None:
+        self.said.append(("warn", text or ""))
+
+    def failed(self, text: str | None = None) -> None:
+        self.said.append(("fail", text or ""))
+
+
+class UI:
+    def __init__(self) -> None:
+        self.said: list[tuple[str, str]] = []
+
+    def stage(self, *_: object, **__: object) -> Stage:
+        return Stage(self.said)
+
+    def detail(self, *_: object) -> None:
+        pass
+
+
+class SetupsFirstLaunchStage(unittest.TestCase):
+    @contextlib.contextmanager
+    def box(self) -> Generator[Path, None, None]:
+        with tempfile.TemporaryDirectory() as tmp:
+            layer = Path(tmp) / "layer"
+            app = layer / "RuntimeRoot/Applications/Preferences.app"
+            app.mkdir(parents=True)
+            (app / "Info.plist").write_bytes(b"")
+            with mock.patch.dict(
+                "os.environ", {"FROSTLINE_HOME": tmp, "FROSTLINE_STATE": tmp}
+            ):
+                yield layer
+
+    def said(self, row: dict[str, Any]) -> tuple[str, str]:
+        ui = UI()
+        reply = subprocess.CompletedProcess(
+            [], 1, json.dumps({"ok": False, "apps": [row]}) + "\n", ""
+        )
+        with (
+            self.box() as layer,
+            mock.patch.object(SETUP.subprocess, "run", return_value=reply),
+        ):
+            SETUP.prewarm(Namespace(no_prewarm=False, prewarm_app=None), ui, layer)
+        self.assertEqual(len(ui.said), 1, ui.said)
+        return ui.said[0]
+
+    def test_a_refused_runtime_fails_the_stage_with_what_to_run(self) -> None:
+        mark, text = self.said(
+            {
+                "ok": False,
+                "message": "the launch ended before the home screen: " + WORDS,
+                "refused": WORDS,
+                "next": NEXT,
+            }
+        )
+        self.assertEqual(mark, "fail")
+        self.assertIn(WORDS, text)
+        self.assertIn("Every launch is refused", text)
+        self.assertIn("frostline doctor", text)
+        self.assertNotIn("may still", text)
+
+    def test_any_other_failure_says_when_apps_may_still_start(self) -> None:
+        mark, text = self.said({"ok": False, "message": "no first UI within 300 s"})
+        self.assertEqual(mark, "warn")
+        self.assertIn("no first UI within 300 s", text)
+        self.assertIn("when every row is ok", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
