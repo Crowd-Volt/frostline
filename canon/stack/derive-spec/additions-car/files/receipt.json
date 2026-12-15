@@ -4950,10 +4950,10 @@
   },
   {
    "mode": 365,
-   "origin": "canon4.20 goal 5 / canon4.21 goal 4 / canon4.24 r1, lab 3 v42 0249 + v43 0251/0252/0254 + v44 0256-0260 + v45 0261-0265 + v51 0290 (Flutter apps by default; elsewhere opt-in variant indiummetal): the app-scoped Metal layer (runtime/indium-metal: FLIndiumMetal.mm + fl_elfcalls.c, ours; Indium 15e3a7b 0BSD + indium-patches 0001-0082; L3-0290 shader caches, L3-0297 air.gather_texture_2d; build 0b3267a6)",
+   "origin": "canon4.20 goal 5 / canon4.21 goal 4 / canon4.24 r1, lab 3 v42 0249 + v43 0251/0252/0254 + v44 0256-0260 + v45 0261-0265 + v51 0290 (Flutter apps by default; elsewhere opt-in variant indiummetal): the app-scoped Metal layer (runtime/indium-metal: FLIndiumMetal.mm + fl_elfcalls.c, ours; Indium 15e3a7b 0BSD + indium-patches 0001-0082; L3-0290 shader caches, L3-0297 air.gather_texture_2d; build 0442ff99)",
    "relative": "usr/lib/libFrostlineIndiumMetal.dylib",
-   "sha256": "0b3267a6a069448e424ffd96b15864c01ae45fe8d3a0e73d47dd154ca0eaca42",
-   "size": 2059136
+   "sha256": "0442ff99e6b1b5401424c6541648b5c1b572a3a5e0f2f2a8845b22f65d016b98",
+   "size": 2062496
   },
   {
    "mode": 365,
