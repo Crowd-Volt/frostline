@@ -172,7 +172,7 @@
     "record --owner": "end the take when this process ends",
     "record --status": "what the recording in DIR is doing",
     "record --start-on-motion": "start the clock at the first change",
-    "record --min-frames": "fewer frames than this is an error (default 2)",
+    "record --min-frames": "fewer frames than this is an error (default 1: a still screen is a take)",
     "record --element": "follow one element and crop to it",
     "record --region": "count changed frames in this rectangle",
     "record --scale": "native (default), 1, 2 or 3",

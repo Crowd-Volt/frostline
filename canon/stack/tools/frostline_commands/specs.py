@@ -80,12 +80,12 @@ class RecordArgs:
         help="keep the still first frame, then start the --seconds clock at the first new presented frame",
     )
     min_frames: int = flag(
-        2,
+        1,
         "--min-frames",
         convert=int,
         metavar="K",
-        help="fewer than K frames, or a screen that never changed, is the error `still` (exit 17); the take is "
-        "kept. 1 = a still take is fine (default 2)",
+        help="fewer than K frames is the error `still` (exit 17), and so is a screen that never changed when K is 2 or "
+        "more; the take is kept. The default 1 keeps a take of a still screen (summary still: true)",
     )
     quiet: bool = flag(
         False,

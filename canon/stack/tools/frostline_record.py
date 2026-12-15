@@ -893,7 +893,7 @@ class Recorder(_LiveClock):
                               'flicker_frac': round(flick / kept, 3) if kept else None}
         summary['region'] = summary['content'] if self.region else None
         # lab 5 r6: did anything move? changed_frames = frames presented after the start; still = none of them, or every
-        # frame kept shows the same picture. The CLI turns a still take into the error `still` (--min-frames 1 keeps it).
+        # frame kept shows the same picture. A still take is kept (still: true); --min-frames 2 or more turns it into the error `still`.
         shown = {self.region_hashes[r['i']] for r in all_rows if r['i'] < len(self.region_hashes)}
         moving = [r for r in all_rows if not r.get('before_start')]
         summary['changed_frames'] = len(moving)

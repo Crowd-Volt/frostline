@@ -135,7 +135,7 @@ def _record(
     duration = 10.0 if default_duration else a.seconds
     min_frames = getattr(
         a, "min_frames", 1
-    )  # the CLI default is 2; a caller that builds its own arguments keeps every take
+    )  # the CLI default too: a still take is kept (--min-frames 2 asks for motion)
     start_on_motion, motion_timeout = (
         getattr(a, "start_on_motion", False),
         REC.MOTION_TIMEOUT,

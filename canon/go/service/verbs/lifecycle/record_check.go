@@ -122,7 +122,7 @@ func checkRecord(args *schema.RecordArgs, echo echoSet) *service.Failure {
 		return usageFailure("--scale native|1|2|3", "", nil)
 	}
 	if args.MinFrames != nil && *args.MinFrames < 1 {
-		return usageFailure("--min-frames is 1 or more (1 keeps a take of a still screen; the default 2 fails it)", "", nil)
+		return usageFailure("--min-frames is 1 or more (the default 1 keeps a take of a still screen; 2 fails it)", "", nil)
 	}
 	if args.MaxMb != nil && (*args.MaxMb < 1 || *args.MaxMb > recordCoreMaxMB) {
 		return usageFailure(fmt.Sprintf("--max-mb must be between 1 and %d for core recordings", recordCoreMaxMB), "", nil)
