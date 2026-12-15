@@ -728,13 +728,19 @@ def ensure_own(store: Path, uid: int) -> None:
 
 def refresh_namespace(uid: int) -> None:
     """What was published or attached for the account is mounted into its live namespace: its core and devices, which run in it, see the new
-    keys at once and nothing is replaced. Best effort: the service may not run (boot, a box without it)."""
+    keys at once and nothing is replaced. Best effort: the service may not run (boot, a box without it), so a failure is a warning line."""
     try:
         import frostline_nsproto
 
-        frostline_nsproto.call("ns.refresh", {"uid": uid}, timeout=60)
-    except Exception:  # noqa: BLE001
-        pass
+        reply = frostline_nsproto.call("ns.refresh", {"uid": uid}, timeout=60)
+        why = None if reply.get("ok") else reply.get("err")
+    except Exception as e:  # noqa: BLE001
+        why = str(e)
+    if why:  # 12-15: a silent failure left every launch refused until the namespace was rebuilt
+        print(
+            f"frostline_store: warning: uid {uid}'s live namespace was not refreshed ({why}); `frostline down` makes a new one",
+            file=sys.stderr,
+        )
 
 
 @dataclasses.dataclass

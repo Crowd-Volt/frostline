@@ -1226,7 +1226,6 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         for later in (
             'doit "Hold the Frostline core for the switch"',
             'doit "Stop the running Frostline (once: unversioned kit)"',
-            'doit "A fresh device namespace for $ACCOUNT"',
             'doit "Frostline core service (user unit',
         ):
             self.assertLess(stop, pos(later), later)
@@ -1708,47 +1707,64 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class AFreshNamespaceWhenMachineJsonIsReplaced(unittest.TestCase):
-    """lab 2 12-14: a same-kit reinstall's derive replaced the store's machine.json by a rename with the same inputs, the installer
-    kept the account's namespace, which then held a deleted file, and every launch's bind of it failed. The installer makes a fresh
-    namespace whenever the file is a new one."""
+class TheReplacedMachineJsonIsMountedAgain(unittest.TestCase):
+    """lab 2 12-14: a same-kit reinstall's derive replaced the store's machine.json by a rename, the account's live namespace held the
+    deleted file and every launch's bind of it failed. The attach after the build asks frostline-nsd to mount the new file there
+    (frostline_store.refresh_namespace -> ns.refresh), so it must come after the build and not be the boot unit's --no-unit call."""
 
-    def fresh(self, replace: bool) -> bool:
-        start = pos("  machine_id(){ ")
-        define = INSTALL[start : INSTALL.index("\n", start) + 1]
-        test = INSTALL[pos('  if [ "$(machine_id)" != "$machine_before" ]; then') :]
-        test = test[: test.index("\n") + 1]
-        with tempfile.TemporaryDirectory() as d:
-            machine = Path(d, "machine.json")
-            machine.write_text('{"seconds": 1}\n')
-            change = (
-                f"printf '%s\\n' '{{\"seconds\": 2}}' > {d}/.tmp && mv {d}/.tmp {machine}\n"
-                if replace
-                else ""
-            )
-            script = (
-                define.replace("/var/lib/frostline-store/machine.json", str(machine))
-                + "machine_before=$(machine_id)\n"
-                + change
-                + test
-                + "echo FRESH; fi\n"
-            )
-            done = subprocess.run(
-                [*BASH, "-uo", "pipefail", "-c", script],
-                env=CLEAN_ENV,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return "FRESH" in done.stdout
+    def test_the_attach_that_refreshes_the_namespace_follows_the_build(self) -> None:
+        build = pos('python3 -B "$PREFIX/stack/tools/frostline_store.py" build')
+        attach = pos('doit "The account\'s view of the shared store"')
+        self.assertLess(build, attach)
+        line = INSTALL[attach : INSTALL.index("\n", attach)]
+        self.assertIn("attach --account", line)
+        self.assertNotIn("--no-unit", line)
 
-    def test_a_replaced_machine_json_gets_a_fresh_namespace(self) -> None:
-        self.assertTrue(self.fresh(replace=True))
+    # The guard (root 12-15): the attach above is the one heal of a live namespace, so the store's machine.json may change only
+    # where it follows. A second writer must run `frostline_store.py attach` after it, or every later launch is refused.
+    CANON = Path(__file__).resolve().parents[3]
 
-    def test_an_untouched_machine_json_keeps_the_namespace(self) -> None:
-        self.assertFalse(self.fresh(replace=False))
+    def sources(self) -> dict[str, str]:
+        out = {}
+        for p in (self.CANON / "stack").rglob("*"):
+            if p.suffix in (".py", ".sh") and "tests" not in p.parts and p.is_file():
+                out[str(p.relative_to(self.CANON))] = p.read_text(errors="replace")
+        for p in (self.CANON / "go").rglob("*.go"):
+            if not p.name.endswith("_test.go"):
+                out[str(p.relative_to(self.CANON))] = p.read_text(errors="replace")
+        return out
+
+    def test_only_derive_writes_machine_json(self) -> None:
+        write = re.compile(
+            r"machine\.json['\"]\)?\.write_(?:text|bytes)|(?:replace|rename)\([^)]*machine\.json|open\([^)]*machine\.json[^)]*['\"][wax]"
+        )
+        got = sorted(f for f, text in self.sources().items() if write.search(text))
+        self.assertEqual(
+            got,
+            ["stack/tools/frostline_derive.py"],
+            "a new writer of machine.json: run frostline_store.py attach after it",
+        )
+
+    def test_derive_runs_on_the_store_only_through_the_store_build(self) -> None:
+        run = re.compile(r"/ ['\"]stack/tools/frostline_derive\.py['\"]\)")
+        got = sorted(f for f, text in self.sources().items() if run.search(text))
+        # setup is what `frostline_store.py build` runs on the store; update derives into the account's own state, never the store
+        self.assertEqual(
+            got,
+            ["stack/tools/frostline_setup.py", "stack/tools/frostline_update.py"],
+            "a new caller of derive: if it writes the store, run frostline_store.py attach after it",
+        )
+        build = re.compile(r"frostline_store\.py\"?\s+build\b")
+        got = sorted(
+            f
+            for f, text in self.sources().items()
+            if build.search(text) and not f.endswith("frostline_store.py")
+        )
+        self.assertEqual(
+            got,
+            ["stack/kit/install.sh"],
+            "a new caller of the store build: run frostline_store.py attach after it",
+        )
 
 
 class TheCompilerLaneCopy(unittest.TestCase):

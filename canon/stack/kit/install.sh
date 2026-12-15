@@ -2597,11 +2597,8 @@ if [ "$PHASE" = apply ]; then
   fi
   # The runtime, its derived inputs and the machine record are built ONCE, by root, into the shared store the account's namespace
   # mounts read-only (frostline_store.py build); the account's view of it must exist before its namespace (and so its core) starts.
-  # A namespace binds the store's machine.json by inode. A derive replaces it by a rename every time (the record carries its own
-  # seconds), even for the kit already installed, so the namespace made before it holds a deleted file and every launch's bind of
-  # it fails (lab 2 12-14: a same-kit reinstall left each `up` "launching" until its bound).
-  machine_id(){ stat -c %d:%i /var/lib/frostline-store/machine.json 2>/dev/null; }
-  machine_before=$(machine_id)
+  # A derive replaces the store's machine.json by a rename every time; a live namespace binds it by inode. The attach after the build
+  # asks frostline-nsd to mount the new file over the old one there (refresh_ns): the core and running devices see it at once.
   doit "The account that unpacks a .dmg" extract_account frostline-extract
   if [ "$RUN_SETUP" = 1 ]; then
     log "RUN frostline_store.py build"
@@ -2612,11 +2609,6 @@ if [ "$PHASE" = apply ]; then
     [ -z "$XCTEST" ] || ok "Xcode's XCTest files from $XCTEST" "frostline test xctest PATH runs your tests"   # it said nothing (seal audit 12-04)
   fi
   doit "The account's view of the shared store" python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"
-  # A namespace made before the build holds the old machine.json, or none: the core starts in a fresh one. Devices up in the old
-  # one keep it until they end.
-  if [ "$(machine_id)" != "$machine_before" ]; then
-    doit "A fresh device namespace for $ACCOUNT" as_account "$PREFIX/stack/tools/frostline_launch.py" down
-  fi
 fi
 # ---- 7. the account's units: the core and the daily cleanup -----------------------------------------------------------
 # User units, in /etc/systemd/user (root's, read-only to everyone), enabled in the account's own manager. A restart drains

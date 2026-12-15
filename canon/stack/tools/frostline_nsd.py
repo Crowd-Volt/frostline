@@ -116,6 +116,7 @@ LANDLOCK_SCOPES_ABI = (
 MOUNT_ATTR_RDONLY, AT_RECURSIVE, AT_FDCWD = 1, 1 << 15, -100
 SYS_OPEN_TREE, SYS_MOVE_MOUNT, SYS_MOUNT_SETATTR = 428, 429, 442
 OPEN_TREE_CLONE, AT_EMPTY_PATH, MOVE_F_EMPTY, MOVE_T_EMPTY = 1, 0x1000, 4, 0x40
+MOVE_MOUNT_BENEATH = 0x200  # Linux 6.5: under the mount open on the target, which stays on top until it is detached
 MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 2, 4
 LINUX_CAPABILITY_VERSION_3 = int("20080522", 16)
 
@@ -159,6 +160,7 @@ SIGNALS = {
     signal.SIGUSR2,
 }
 
+MNT_DETACH = 2
 _libc = ctypes.CDLL(None, use_errno=True)
 _libc.mount.argtypes = [
     ctypes.c_char_p,
@@ -933,7 +935,9 @@ def pin_below(base: str, rel: str, want_dir: bool) -> int:
         ) from e
 
 
-def attach_clone(src: str, tfd: int, nosuid_nodev: bool = False) -> None:
+def attach_clone(
+    src: str, tfd: int, nosuid_nodev: bool = False, beneath: bool = False
+) -> None:
     """The tree at src (every mount below it too), read-only before it is attached, onto the directory or file pinned by tfd: open_tree
     makes a detached copy, mount_setattr sets the flags on it, move_mount puts it there. No path of the account's is resolved again."""
     tree = _libc.syscall(
@@ -971,7 +975,9 @@ def attach_clone(src: str, tfd: int, nosuid_nodev: bool = False) -> None:
                 ctypes.c_char_p(b""),
                 ctypes.c_int(tfd),
                 ctypes.c_char_p(b""),
-                ctypes.c_uint(MOVE_F_EMPTY | MOVE_T_EMPTY),
+                ctypes.c_uint(
+                    MOVE_F_EMPTY | MOVE_T_EMPTY | (MOVE_MOUNT_BENEATH if beneath else 0)
+                ),
             )
             < 0
         ):
@@ -1101,11 +1107,13 @@ def build_namespace(
 
 
 def refresh_ns(uid: int, gid: int, name: str) -> int:
-    """Mount into the account's live namespace what was published into its store folder since it was built (a view, a dyld cache): its
-    running core and devices see the new keys at once (the namespace is a shared peer group) and nothing is replaced. -> how many."""
+    """Mount into the account's live namespace what was published into its store folder since it was built (a view, a dyld cache), and
+    a store file the store replaced since (machine.json), in place of the old one. The core and every later launch see them at once (the
+    namespace is a shared peer group); a running device keeps the copy its tree bound. -> how many."""
     rec = read_record(uid)
     root = store_root()
-    if rec is None or holder_of(uid, rec) is None or not root or rec.get("kit") != KIT:
+    holder = holder_of(uid, rec)
+    if rec is None or holder is None or not root or rec.get("kit") != KIT:
         return 0
     rows = mountinfo_rows()
     parts = store_parts(
@@ -1116,13 +1124,23 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
     # a published key that was pruned is gone with its mount: the same key published again is mounted again
     known = {rel for rel in had if rel in present or not rel.startswith(STORE_KEYED)}
     new = [(rel, src) for rel, src in parts if rel not in known]
-    if not new:
+    # a store file replaced since the build (the installer's derive writes a new machine.json): the namespace's bind still holds the
+    # old, unlinked file, and no device tree can bind that (ENOENT), so every launch was refused. That bind goes, and the new file takes its place.
+    replaced = [
+        (rel, src)
+        for rel, src in parts
+        if rel in STORE_FILES
+        and rel in known
+        and not same_file(src, f"/proc/{holder}/root{STATE_TARGET}/{rel}")
+    ]
+    if not new and not replaced:
         if known != had:
             write_record(uid, dict(rec, parts=sorted(known)))
         return 0
-    prepare_as_account(
-        uid, gid, name, str(rec["real_state"]), new
-    )  # the mount points, in the account's own state folder
+    if new:
+        prepare_as_account(
+            uid, gid, name, str(rec["real_state"]), new
+        )  # the mount points, in the account's own state folder
     pid = os.fork()
     if pid == 0:
         status = 1
@@ -1134,6 +1152,23 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
                 try:
                     attach_clone(src, tfd, nosuid_nodev=os.path.isfile(src))
                 finally:
+                    os.close(tfd)
+            # no mount goes on an unlinked file (move_mount: ENOENT, lab 5 12-15): the new file goes beneath the stale bind, then
+            # exactly that bind is detached. An attach that fails leaves the stale bind, which refuses launches as before. With
+            # nothing mounted there (the account's bare mount point) it is a plain attach.
+            for rel, src in replaced:
+                tfd = pin_below(STATE_TARGET, rel, want_dir=False)
+                try:
+                    stacked = mount_root(
+                        tfd, os.path.join(STATE_TARGET, os.path.dirname(rel))
+                    )
+                    attach_clone(src, tfd, nosuid_nodev=True, beneath=stacked)
+                except BaseException:
+                    os.close(tfd)
+                    raise
+                if stacked:
+                    detach_pinned(tfd)
+                else:
                     os.close(tfd)
             status = 0
         except BaseException as e:  # noqa: BLE001
@@ -1149,7 +1184,44 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
             "build",
         )
     write_record(uid, dict(rec, parts=sorted(known | {rel for rel, _ in new})))
-    return len(new)
+    return len(new) + len(replaced)
+
+
+def mount_root(fd: int, parent: str) -> bool:
+    """True when what is open on fd is the root of a mount of its own (its mount is not its folder's; parent is root's path)."""
+
+    def mnt(f: int) -> int | None:
+        with open(f"/proc/self/fdinfo/{f}") as info:
+            return next(
+                (int(line.split()[1]) for line in info if line.startswith("mnt_id:")),
+                None,
+            )
+
+    pfd = os.open(parent, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        return mnt(fd) != mnt(pfd)
+    finally:
+        os.close(pfd)
+
+
+def detach_pinned(fd: int) -> None:
+    """Lazily unmount exactly the mount whose root is open on fd (through /proc/self/fd, no path of the account's resolved again);
+    a device tree that bound it keeps its own copy. Closes fd."""
+    try:
+        if _libc.umount2(f"/proc/self/fd/{fd}".encode(), MNT_DETACH) != 0:
+            raise _err("umount the replaced store file")
+    finally:
+        os.close(fd)
+
+
+def same_file(a: str, b: str) -> bool:
+    """A and B are one file (device and inode); False when either cannot be read. B is in a folder its account writes: a link
+    planted there is read as the link, never followed."""
+    try:
+        sa, sb = os.stat(a), os.stat(b, follow_symlinks=False)
+    except OSError:
+        return False
+    return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
 
 
 def write_record(uid: int, rec: dict[str, Any]) -> None:
