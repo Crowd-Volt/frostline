@@ -155,6 +155,13 @@ refuses, and says why, when:
 - the output folder is inside the repository, or is not empty;
 - a spec file differs from its pin, or the cache lacks a pinned package (run step 1).
 
+**No build path in the core.** `core_public.py build` compiles every C, C++ and assembly file with `-ffile-prefix-map` and
+`-fdebug-prefix-map` from the core folder, the toolchain, the host packages, the work folder (`ARM_BOOTSTRAP_PRIVATE`) and
+your home folder to fixed names (`/frostline/core`, `/frostline/toolchain`, `/frostline/deps`, `/frostline/work`,
+`/frostline/user`), so debug info, `__FILE__` and lambda names carry none of your paths. `record` reads each of the seven
+artifacts and refuses, naming the artifact, one that still holds any `/home/` or one of those folders. The release train
+builds each release's core with these same commands, from the release's public export.
+
 `core_public.py record` takes the same folder as `--native-build`: its guest probes compile with the clang, ld and SDK that
 `runtime/arm-hello/hello.lock.json`'s `compiler` names under it (`tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang`,
 `tools/cctools/bin/arm64-apple-darwin-ld`, `.local/apple/sdk/iPhoneSimulator.sdk`). It refuses a folder without them before

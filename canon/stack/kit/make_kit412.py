@@ -14,7 +14,7 @@ the input trees from them (derive/, frostline_derive.py) and checks every file a
 layouts are the ones derive_inputs.py wrote into the inputs' `derived` folder from the builder's own runtime.
 """
 import argparse
-import ast, hashlib, importlib.util, json, os, re, shutil, stat, subprocess, sys, tempfile
+import ast, hashlib, importlib.util, io, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
 import derive_inputs as DI
@@ -191,9 +191,8 @@ def stage_setup_vendor(setup, include_ipsw=False):
 
 def portable_prebuilt_meta(meta):
     # Replay uses the recorded lookup key, input paths and output digests. argv, output paths
-    # and stderr are descriptive. Retain a distinct token for the compile check's toolchain map.
+    # and stderr are descriptive. run.py already names the compiler lane <NATIVE_BUILD> in each of them.
     def scrub(text):
-        text = re.sub(r'/home/[^/\s]+/work/ios-linux-lab/native-build(?=/|$)', '<NATIVE_BUILD>', text)
         text = re.sub(r"/home/[\w.-]+", "<BUILD_HOME>", text)
         return re.sub(r'/run/ios-linux-lab-\d+(?![\w-])', '<BUILD_RUN>', text)
 
@@ -219,6 +218,19 @@ def release_fields(series, release):
     return {'release': None, 'not_a_release': series.get('not_a_release') or 'not a release: the seal made no release claim'}
 
 
+def kit_darling_tree(digest, series, darling_tree):
+    """the kit recipe's darling_tree, from the sealed recipe's fields: its core entry's series DIGEST, the one the seal
+    computed from the tree it sealed (both routes: core_public.py parity compares a public build of a release series with
+    it), the drift report between the two routes the seal checked against that digest (DARLING_TREE's route_drift; every
+    seal but a contributor's has one), and for a public core the seal's series claim beside them (SERIES: release_series,
+    series_at; not_a_release for a contributor's). A lab core's holds the digest and the drift report alone, which is how
+    release_check.py tells it from a public core's. The caller names each field it reads (labctl's recipeReads)."""
+    if not isinstance(digest, dict):
+        raise SystemExit('make_kit: the recipe pins no core series digest (sealed before every core recorded one): seal it again')
+    drift = (darling_tree or {}).get('route_drift')
+    return dict(series or {}, series_digest=digest, **({'route_drift': drift} if drift is not None else {}))
+
+
 def portable_core_record(record):
     """The kit's copy of a core record or its build receipt: the build lab's folders become tokens in every string.
 
@@ -242,6 +254,23 @@ def portable_core_record(record):
     return out
 
 
+def core_template(core, vendored_inputs):
+    """The kit's core.template.json: the core record made portable (portable_core_record), refused unless its `inputs` are the
+    launch inputs this kit vendors (VENDORED_INPUTS: arm-workqueue/inputs.json, parsed). A launch compares the two, and the
+    template then carries the kit's own file and never another tree's copy: the .39 kit's was the lab's, with a lab record
+    path under a home folder and the private app's name, where the seal's public core now records the export's. No other field
+    may name a home folder."""
+    if core.get('inputs') != vendored_inputs:
+        raise SystemExit("make_kit: the core record's inputs are not the arm-workqueue/inputs.json this kit vendors: the core "
+                         'was built from another tree (the seal core is built from the export the kit is sealed from)')
+    out = portable_core_record(core)
+    rest = json.dumps({k: v for k, v in out.items() if k != 'inputs'})
+    home = re.search(r'/(?:home|Users)/(?!runner\b)[^"/]*', rest)
+    if home:
+        raise SystemExit('make_kit: the core template still names a home folder (%s)' % home.group(0))
+    return out
+
+
 def stage_overlay(rel, source, digest, copies):
     # All staged overlay payloads have mode 0644. Derived modes and mtimes come from the layout.
     if BACKUP.search(Path(rel).name):
@@ -254,10 +283,10 @@ def stage_overlay(rel, source, digest, copies):
         copies[digest] = put(rel, source)
 
 
-def hello_runtime_receipt(transfer_receipt, reader):
-    """The arm-hello exec receipt the kit's runner reads (ui-frame-probe's FORMAL): its runtime section only, the two digests
-    selected_runtime checks against the transfer receipt the kit ships, made from that receipt. READER is the ui-frame-probe
-    run.py the kit vendors: its pinned RECEIPT and MANIFEST must be these digests, or every launch would stop at that check."""
+def check_runtime_pins(transfer_receipt, reader):
+    """The runtime transfer receipt the kit ships against the two digests ui-frame-probe pins (READER, the run.py the kit
+    vendors): selected_runtime checks them on every launch, so a kit whose receipt is not the pinned one is refused here.
+    The launch reads the pins themselves, no lab run record (scrub gate 12-14)."""
     receipt = json.loads(Path(transfer_receipt).read_text())
     got = {'manifest_sha256': receipt['manifest']['sha256'], 'receipt_sha256': sha(transfer_receipt)}
     pins = {}
@@ -270,7 +299,6 @@ def hello_runtime_receipt(transfer_receipt, reader):
         raise SystemExit("make_kit: the runtime transfer receipt the inputs' 'derived' folder holds is %s (manifest %s); "
                          'ui-frame-probe pins %s (manifest %s)' % (got['receipt_sha256'][:12], got['manifest_sha256'][:12],
                                                                    str(want['receipt_sha256'])[:12], str(want['manifest_sha256'])[:12]))
-    return json.dumps({'runtime': got}, sort_keys=True) + '\n'
 
 
 def import_only(stage, inventory, variant):
@@ -381,6 +409,8 @@ recipe_lab = json.loads(RECIPE.read_text())
 SERIES = recipe_lab['core'].get('series')   # a public core's seal: release or contributor (seal.py series_claim)
 if (recipe_lab['core'].get('route') == 'public') != (SERIES is not None):
     raise SystemExit('make_kit: the recipe\'s core route and series claim disagree: seal.py verify')
+DARLING_TREE = kit_darling_tree(recipe_lab['core'].get('series_digest'), recipe_lab['core'].get('series'),
+                                recipe_lab.get('darling_tree'))   # refused here, before any staging, when the recipe pins no digest
 _problem = infra_root_problem(recipe_lab, V10)
 if _problem:
     raise SystemExit('make_kit: ' + _problem)
@@ -403,10 +433,17 @@ if STAGE.exists():
 STAGE.mkdir(parents=True)
 
 # 1. provider runtime tree (exported at HEAD) + head
+def extract_runtime(provider, dest):
+    """The provider's runtime/ at HEAD into DEST/runtime, by seal's one rule: a lab's evidence and the tests stay out."""
+    arch = subprocess.run(['git', 'archive', '--format=tar', 'HEAD', 'runtime'], cwd=provider, capture_output=True, check=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(arch)) as tar:
+        keep = [m for m in tar if not _seal.kit_evidence(m.name.removeprefix('runtime/') + ('/-' if m.isdir() else ''))]
+        tar.extractall(dest, members=keep, filter='tar')
+
+
 head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=PROVIDER, text=True).strip()
-arch = subprocess.run(['git', 'archive', '--format=tar', 'HEAD', 'runtime'], cwd=PROVIDER, capture_output=True, check=True).stdout
 (STAGE / 'frostline').mkdir()
-subprocess.run(['tar', 'xf', '-', '-C', str(STAGE / 'frostline')], input=arch, check=True)
+extract_runtime(PROVIDER, STAGE / 'frostline')
 put('frostline/PROVIDER-HEAD', text=head + '\n')
 
 # 2. stack: tools, runner entry points, setup inputs, xct helper, rnskia headers
@@ -622,12 +659,15 @@ put('bin/frostline', text='#!/bin/sh\n# frostline CLI (installed kit). FROSTLINE
     '  exec python3 -P -c \'import sys; sys.argv[0] = sys.argv.pop(1); sys.path.insert(0, sys.argv[0].rpartition("/")[0]); import frostline; frostline.main()\' "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n'
     'fi\n'
     'exec python3 -B -P -c \'import sys; sys.argv[0] = sys.argv.pop(1); sys.path.insert(0, sys.argv[0].rpartition("/")[0]); import frostline_pyc; frostline_pyc.use(sys.argv[0]); import frostline; frostline.main()\' "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n', mode=0o755)
-# canon4.34: the licences and the GPL source offer for the Darling fork (stack/legal; `frostline version --licence` prints the offer)
+# canon4.34: the licences (stack/legal) and the GPL source offer for the Darling fork (`frostline version --licence` prints it).
+# The offer names the source tarball of this core's build, so it comes from the core folder, written by the core's build from
+# stack/legal/SOURCE-OFFER.json (its fixed text) and the tarball it made: the committed file names no build's tarball.
 LEGAL = S / 'legal'
-for name, dest in (('LICENSE', 'LICENSE'), ('THIRD-PARTY-NOTICES', 'THIRD-PARTY-NOTICES'), ('SOURCE-OFFER.json', 'stack/SOURCE-OFFER.json')):
-    if not (LEGAL / name).is_file():
-        raise SystemExit('make_kit: stack/legal/%s is missing (canon4.34: every kit carries its licences and source offer)' % name)
-    put(dest, LEGAL / name)
+for dest, src in (('LICENSE', LEGAL / 'LICENSE'), ('THIRD-PARTY-NOTICES', LEGAL / 'THIRD-PARTY-NOTICES'),
+                  ('stack/SOURCE-OFFER.json', CORE / 'SOURCE-OFFER.json')):
+    if not src.is_file():
+        raise SystemExit('make_kit: %s is missing (canon4.34: every kit carries its licences and source offer)' % src)
+    put(dest, src)
 # The docs the kit ships, by name, from their one copy in canon/docs (alpha_doc_check.py and release_preflight.py read these two
 # lists from this file). A missing one stops the build: every kit ships all of them.
 SHIPPED_DOCS = ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md', 'DEV-OVERLAY.md')
@@ -691,7 +731,8 @@ for rel, art in core['build']['artifacts'].items():
 _rows = tpidrro_problems(STAGE / 'core/artifacts', darling_tools(INPUTS, __file__))
 if _rows:
     raise SystemExit('make_kit: ' + '; '.join(_rows))
-put('core/core.template.json', text=json.dumps(portable_core_record(core), indent=2, sort_keys=True) + '\n')
+put('core/core.template.json', text=json.dumps(core_template(core, json.loads((V10 / 'arm-workqueue/inputs.json').read_text())),
+                                                indent=2, sort_keys=True) + '\n')
 put('core/fastloop-build-receipt.template.json', text=json.dumps(
     portable_core_record(json.loads((CORE / 'fastloop-build-receipt.json').read_text())), indent=2, sort_keys=True) + '\n')
 
@@ -709,7 +750,8 @@ def vendored_infra_files(v10, from_tree):
     out = []
     for d in V10_DIRS:
         for p in sorted((v10 / d).rglob('*')):
-            if p.is_file() and not p.name.endswith(skip) and '__pycache__' not in p.parts and p.name != '.gitignore':
+            if (p.is_file() and not p.name.endswith(skip) and '__pycache__' not in p.parts and p.name != '.gitignore'
+                    and not _seal.kit_evidence(str(p.relative_to(v10)))):
                 if d not in only or str(p.relative_to(v10 / d)) in only[d]:
                     out.append(str(p.relative_to(v10)))
     return out
@@ -723,6 +765,23 @@ def tree_kit_inputs(text, from_tree):
     return sub(text, [("             HERE.parent / 'arm-inputs/acquire.py', HERE.parent / 'arm-bootstrap/closure.py',\n",
                        "             HERE.parent / 'arm-bootstrap/closure.py',   # tree kit: the verifier only, no acquire.py\n")],
                'inputs tree')
+
+
+def tree_receipt_template(text, vendored):
+    """the derived runtime receipt template as a kit vendors it. frostline_derive.runtime_receipt hashes each tool file it
+    names from the kit's infra/runtime-verdict10. A kit built from the tree (VENDORED: the helper files it vendors; None
+    for a lab kit, which vendors them all) ships no arm-inputs/acquire.py, so its template stops naming it, as its
+    inputs.py does (tree_kit_inputs); any other name it does not vendor is refused here, not at every install's derive."""
+    if vendored is None:
+        return text
+    r = json.loads(text)
+    files = r['tool']['files_sha256']
+    files.pop('runtime/arm-inputs/acquire.py', None)
+    missing = sorted(n for n in files if n.split('/', 1)[1] not in vendored)
+    if missing:
+        raise SystemExit('make_kit: the runtime receipt template names %s, which a kit from the tree does not vendor: '
+                         'frostline_derive would fail every install' % ', '.join(missing))
+    return json.dumps(r, indent=1, sort_keys=True) + '\n'
 
 
 V10_FILES = vendored_infra_files(V10, FROM_TREE)
@@ -767,9 +826,7 @@ if _problem:
 # (an xz stream cannot be made again byte for byte from derived text)
 for name in ('receipt.json', 'manifest.jsonl'):
     put('infra/runtime-transfer/' + name, derived_file(DERIVED, DERIVED_RECORDS, DI.TRANSFER, name))
-put('infra/ios-linux-lab/arm-hello/exec/20261029T183832Z-07be2e/result.json',
-    text=hello_runtime_receipt(STAGE / 'infra/runtime-transfer/receipt.json',
-                               (STAGE / 'infra/runtime-verdict10/ui-frame-probe/run.py').read_text()))
+check_runtime_pins(STAGE / 'infra/runtime-transfer/receipt.json', (STAGE / 'infra/runtime-verdict10/ui-frame-probe/run.py').read_text())
 
 # 5. prebuilt tool steps (recorded on the lab with variant pbrec)
 index = {}
@@ -827,8 +884,9 @@ for name in KIT_TREES:
                       _files[rel], OVERLAY_COPIES)
     put('derive/%s/layout.json' % name, _layout_path)
     print('derive', name, len(_layout['entries']), 'entries;', len(_files), 'kit files')
-for name in ('layout.json', 'receipt.template.json'):
-    put('derive/runtime/' + name, derived_file(DERIVED, DERIVED_RECORDS, DI.COMBINED, name))
+put('derive/runtime/layout.json', derived_file(DERIVED, DERIVED_RECORDS, DI.COMBINED, 'layout.json'))
+put('derive/runtime/receipt.template.json', text=tree_receipt_template(
+    derived_file(DERIVED, DERIVED_RECORDS, DI.COMBINED, 'receipt.template.json').read_text(), V10_FILES if FROM_TREE else None))
 
 # 7. install units, docs placeholder dir
 put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline: remove launch prefixes, and runs older than 7 days that no pin holds\n\n'
@@ -893,8 +951,7 @@ for name in KIT_TREES:
 kit = {
     'kind': 'frostline-canon3-recipe', 'version': VERSION, **release_fields(SERIES, RELEASE),
     'lab': 'installed kit (built on the main lab)',
-    # a public core's series as the seal recorded it (release_series, series_at, series_digest; not_a_release for a contributor's)
-    **({'darling_tree': SERIES} if SERIES else {}),
+    'darling_tree': DARLING_TREE,
     'core': {'name': 'frostline-canon3', 'path': '${STATE}/core/core.json', 'sha256': None,
              'artifacts': {k: v['sha256'] for k, v in core['build']['artifacts'].items()}},
     **runner_entries,

@@ -43,12 +43,12 @@ def sha(path):
     return h.hexdigest()
 
 
-def selected_runtime(args, h, formal, run, command):
-    runtime = formal['runtime'].copy()
+def selected_runtime(args, h, run, command):
+    runtime = {'receipt_sha256': RECEIPT, 'manifest_sha256': MANIFEST}   # the launch's input is these pins, not a lab run record
     rt = h.LOCK['runtime']
-    assert runtime['receipt_sha256'] == RECEIPT == sha(Path(rt['transfer']) / 'receipt.json')
+    assert RECEIPT == sha(Path(rt['transfer']) / 'receipt.json')
     receipt = json.loads((Path(rt['transfer']) / 'receipt.json').read_text())
-    assert runtime['manifest_sha256'] == MANIFEST == receipt['manifest']['sha256']
+    assert MANIFEST == receipt['manifest']['sha256']
     runtime['manifest'] = h.load_manifest(rt['transfer'], receipt)
     if args.runtime_composition is None:
         return runtime
@@ -208,11 +208,11 @@ def main():
             result['core_record'] = {'path': str(args.core_record), 'sha256': args.core_sha256,
                                      'source_commit': candidate['source_commit'],
                                      'scope': 'New diagnostic host core with CPU-query ABI repair and, when selected, experimental Linux workqueue QoS/event delivery; h16 formal qualification is historical.'}
-        runtime = selected_runtime(args, h, formal, run, command)
+        runtime = selected_runtime(args, h, run, command)
         result['runtime'] = {k: v for k, v in runtime.items() if k != 'manifest'}
         # Use the already-pinned tree and verify each actual mapped file below, not the hello suite.
         lane = h.LOCK['compiler']
-        root = Path(lane['root'])
+        root = Path(h.native_root(lane['root'], need=True))   # the box's compiler lane (hello's one resolver)
         sdk = root / lane['sdk']
         clang, ld = root / lane['clang'], root / lane['ld']
         result['compiler'] = {'clang': str(clang), 'clang_sha256': sha(clang), 'ld': str(ld), 'ld_sha256': sha(ld),

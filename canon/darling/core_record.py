@@ -1,6 +1,6 @@
 """The one writer of a Darling core's records: core.json and fastloop-build-receipt.json.
 
-Two builds make a core: the lab's fastloop (build_canon3.py, on o2's plan) and the public build (core_public.py record).
+Two builds make a core: the lab's (build_canon3.py, all seven artifacts on o2's command lines) and the public build (core_public.py record).
 Both call write() below, so every field they share (kind, passed, the gates, build.artifacts, diagnostic_receipt,
 capabilities, system_link_inputs, darling_tree) comes from one function, and the two routes cannot disagree on what a
 field means.

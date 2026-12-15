@@ -111,11 +111,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 BOOTSTRAP = os.path.join(REPO, "runtime", "arm-bootstrap")
 NATIVE = os.path.join(REPO, "runtime", "compiler-inputs")
-sys.path.insert(0, BOOTSTRAP)
+sys.path[:0] = [BOOTSTRAP, HERE]   # macho; native_root beside this file
 import macho  # noqa: E402  arm-bootstrap's Mach-O reader
+from native_root import CONFIG, NATIVE_BUILD, native_root  # noqa: E402,F401  the compiler lane's root (one resolver)
 
 with open(os.path.join(HERE, "hello.lock.json")) as f:
     LOCK = json.load(f)
+# the lab folders the lock names live in the running account's ~/work/ios-linux-lab (<LAB_WORK>): the lock names no home
+for _where, _key in ((LOCK, "private"), (LOCK["bootstrap"], "private"), (LOCK["runtime"], "transfer"), (LOCK["runtime"], "extract")):
+    _where[_key] = _where[_key].replace("<LAB_WORK>", os.path.expanduser("~/work/ios-linux-lab"), 1)
 with open(os.path.join(BOOTSTRAP, "inputs.lock.json")) as f:
     CORE = json.load(f)
 SITE_NAMES = [s["name"] for s in LOCK["host_experimental"]["tpidrro_emulation"]["sites"]]
@@ -1569,7 +1573,7 @@ def main():
                        "no Foundation, XPC, graphics or UI code is linked or called by the fixtures" % (selected, emulation),
               "claims": "A pass means only that these fixtures ran as checked below, under the named host profile and "
                         "TPIDRRO emulation mode on the recorded Linux host. It qualifies no runtime, Foundation, UI, "
-                        "graphics or Demoapp behaviour, and is not native CPU or kernel parity. Advertising a host "
+                        "graphics or app behaviour, and is not native CPU or kernel parity. Advertising a host "
                         "version is not a passed ABI or functional gate, and emulating TPIDRRO_EL0 at three pinned "
                         "loads is not TPIDRRO_EL0 support; its counts and times are measurements, not a performance "
                         "claim. The emulation's binding authenticates the current pinned files and refuses for good "

@@ -40,7 +40,7 @@ O2PLAN = Path('/run/ios-linux-lab-1000/fastloop-speed/o2/plan.json')
 I = C / 'inputs'
 MV = Path('/run/ios-linux-lab-1000/main-visual')
 # canon4: libkqueue joins the tree for D25 (h84 bytes; o2 has no libkqueue override). Its objects link into
-# libsystem_kernel.dylib (o2 rsp), so build_canon3.py recompiles a changed libkqueue unit like an emulation unit.
+# libsystem_kernel.dylib (o2 rsp); build_canon3.py compiles every libkqueue unit from the composed tree.
 SUBTREES = ['src/external/xnu', 'src/external/darlingserver', 'src/external/libkqueue']
 EMU = 'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall'
 

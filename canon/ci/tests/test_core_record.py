@@ -37,6 +37,7 @@ def load(name: str, path: Path):
 cp = load('core_public_record_under_test', DARLING / 'core_public.py')
 cr = sys.modules['core_record']   # the module core_public imported: the one its record calls
 seal = load('seal_record_under_test', REPO / 'canon/stack/seal.py')
+rd = load('route_drift_record_under_test', DARLING / 'route_drift.py')
 
 def make_kit_function(name: str):
     """one function of make_kit412.py, which stages a kit at import time"""
@@ -119,7 +120,7 @@ class PublicFixture(unittest.TestCase, Gates):
         (self.tree / 'canon/stack').mkdir(parents=True)
         (self.tree / 'canon/stack/core.json').write_text(json.dumps({'darling_tree': {'series': ['D02: two']}}))
         (self.tree / 'canon/darling/superseded.json').write_text(json.dumps({'superseded': {'0003-D03-old.patch': 'x'}}))
-        for code in ('core_public.py', 'base_replay.py', 'tpidrro_rows.py', 'core_record.py'):
+        for code in ('core_public.py', 'base_replay.py', 'tpidrro_rows.py', 'core_record.py', 'route_drift.py'):
             os.symlink(DARLING / code, self.tree / 'canon/darling' / code)
         names = ['0002-D02-two.patch', '0001-D01-one.patch']
         (out / 'compose.json').write_text(json.dumps({
@@ -132,6 +133,8 @@ class PublicFixture(unittest.TestCase, Gates):
             'fork': {'url': 'https://example.invalid/darling.git', 'commit': 'a' * 40, 'tree': 'b' * 40}}))
         (out / 'build.json').write_text(json.dumps({
             'jobs': 2, 'flags': list(cp.O2_FLAGS), 'steps': [], 'artifacts': built,
+            'prefix_roots': {k: str(self.tmp / ('root-' + k)) for k in cp.PREFIX_PLACEHOLDERS},
+            'prefix_map': sorted(set(cp.PREFIX_PLACEHOLDERS.values())),
             'toolchain': {'archive_sha256': 'f' * 64, 'entries': 10, 'deps': 'deps', 'packages': 2},
             'host_tools': {'cmake': 'cmake version 3.28.3', 'ninja': '1.11.1'},
             'pins': {'libsystem_pthread.dylib': {'now': {'sha256': 'd' * 64, 'uuid': 'e' * 32}}},
@@ -152,6 +155,24 @@ class PublicFixture(unittest.TestCase, Gates):
 
     def entry(self, release=None, not_a_release=False):
         return seal.core_entry(self.out / 'core.json', release, not_a_release, self.tree)
+
+    def drift(self, core: Path, differ: bool = False) -> dict:
+        """route_drift.py's report on the core folder CORE's series digest (its core.json, as the lab runs it), written where the
+        seal reads it; DIFFER: the lab route's mldr exports one symbol more. Stand-in artifacts and symbol reader."""
+        sides = self.tmp / 'drift'
+        for side in ('lab', 'public'):
+            (sides / side / 'artifacts').mkdir(parents=True, exist_ok=True)
+            for name in cp.ARTIFACTS:
+                (sides / side / 'artifacts' / name).write_bytes(b'')
+
+        def read(p: Path) -> tuple[list[str], list[str]]:
+            extra = ['_only_on_lab'] if differ and p.name == 'mldr' and p.parents[1].name == 'lab' else []
+            return ['_a', '_b'] + extra, ['_c']
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = rd.main(['--lab', str(sides / 'lab'), '--public', str(sides / 'public'), '--series-digest',
+                          str(core / 'core.json'), '--run', 'lab3-test', '--out', str(core / seal.ROUTE_DRIFT)], read=read)
+        self.assertEqual(rc, 1 if differ else 0)
+        return json.loads((core / seal.ROUTE_DRIFT).read_text())
 
     def series(self, **fields) -> None:
         """compose.json's series account, before record"""
@@ -206,6 +227,48 @@ class Record(PublicFixture):
             text = (self.out / name).read_text()
             self.assertNotIn(str(self.tmp), text, name)
             self.assertNotIn('"owner"', text, name)
+
+    def test_an_artifact_naming_a_build_folder_or_any_home_is_refused(self) -> None:
+        """the leak gate (SCRUB-GATE group 6): a synthetic darlingserver carrying /home/, a prefix-mapped folder (as recorded or
+        resolved through a link) refuses the record before any gate runs; the control with the placeholders passes"""
+        server = self.out / 'artifacts/darlingserver'
+        clean = server.read_bytes()
+        roots = json.loads((self.out / 'build.json').read_text())['prefix_roots']
+        (self.tmp / 'linked').symlink_to(self.tmp)
+        built = json.loads((self.out / 'build.json').read_text())
+        built['prefix_roots']['toolchain'] = str(self.tmp / 'linked/tc')
+        resolved_tc = str(self.tmp / 'tc')
+        for what, needle, build_json in (('/home/', b'/home/builder/work/x.c', None),
+                                         ('the work folder', roots['work'].encode() + b'/src/a.c', None),
+                                         ('the toolchain folder', resolved_tc.encode() + b'/lib/clang/include/stddef.h', built)):
+            with self.subTest(what=what):
+                if build_json is not None:
+                    (self.out / 'build.json').write_text(json.dumps(build_json))
+                server.write_bytes(clean + b'\0DW_AT_name ' + needle + b'\0')
+                self.rehash('darlingserver')
+                with self.gates(), self.assertRaisesRegex(cp.Refused, 'darlingserver names ' + re.escape(what)):
+                    self.record()
+                self.assertEqual(self.written(), [])
+        server.write_bytes(clean + b'\0' + 'frostline/core/build/canon/a.c'.encode() + b'\0')
+        self.rehash('darlingserver')
+        with self.gates():
+            self.record()
+        self.assertEqual(self.written(), list(cp.RECORDS))
+        public = json.loads((self.out / 'core-public.json').read_text())
+        self.assertEqual(public['prefix_map'], sorted(set(cp.PREFIX_PLACEHOLDERS.values())))
+
+    def test_a_build_without_prefix_mapped_folders_is_refused(self) -> None:
+        built = json.loads((self.out / 'build.json').read_text())
+        del built['prefix_roots']
+        (self.out / 'build.json').write_text(json.dumps(built))
+        with self.gates(), self.assertRaisesRegex(cp.Refused, 'names no prefix-mapped folders'):
+            self.record()
+        self.assertEqual(self.written(), [])
+
+    def rehash(self, name: str) -> None:
+        built = json.loads((self.out / 'build.json').read_text())
+        built['artifacts'][name]['sha256'] = sha(self.out / 'artifacts' / name)
+        (self.out / 'build.json').write_text(json.dumps(built))
 
     def test_the_inputs_are_the_tree_file_read_at_record_time(self) -> None:
         self.inputs.write_text(json.dumps({'patches': [], 'newer': True}))
@@ -673,12 +736,15 @@ class SealCore(PublicFixture):
         entry = self.entry(not_a_release=True)
         self.assertEqual(entry['route'], 'public')
         self.assertEqual({k: entry['series'][k] for k in seal.CORE_SERIES},
-                         {'release_series': False, 'series_release': None, 'series_source': 'git HEAD', 'series_at': 'c' * 40})
+                         {'release_series': False, 'series_release': None, 'series_source': 'git HEAD', 'series_at': 'c' * 40,
+                          'series_private_commit': None})
         self.assertEqual(entry['series']['not_a_release'], 'not a release series, built from ' + 'c' * 40)
-        self.assertEqual(entry['series']['series_digest'], {'order': ['0002-D02-two.patch', '0001-D01-one.patch'], 'files': {
+        self.assertNotIn('series_digest', entry['series'])
+        self.assertEqual(entry['series_digest'], {'order': ['0002-D02-two.patch', '0001-D01-one.patch'], 'files': {
             n: sha(self.series_dir / n) for n in ('0001-D01-one.patch', '0002-D02-two.patch')}})
         self.assertEqual(entry['sha256'], sha(self.out / 'core.json'))
         self.assertEqual(entry['build_receipt']['sha256'], sha(self.out / cr.RECEIPT))
+        self.assertNotIn('route_drift', entry)   # a contributor has no lab route to compare with
 
     def test_a_release_seal_of_a_non_release_series_is_refused_naming_both(self) -> None:
         with self.assertRaisesRegex(SystemExit, r'release 9\.9\.9 seal: the core says release_series=false series_release=null'):
@@ -704,10 +770,14 @@ class LabCore(PublicFixture):
             arts[rel] = {'path': str(self.lab / name), 'sha256': sha(self.lab / name)}
         (self.lab / cr.RECEIPT).write_text(json.dumps({'kind': cr.KIND, 'passed': True, 'gates': []}))
         self.core = {'name': 'frostline-canon3', 'kind': cr.KIND, 'passed': True, 'diagnostic_receipt': sha(self.lab / cr.RECEIPT),
-                     'build': {'label': 'o2', 'artifacts': arts}, 'darling_tree': {'head': 'a' * 40, 'base': 'b' * 40, 'series': []},
+                     'build': {'label': 'o2', 'artifacts': arts},
+                     # build_canon3 records the series digest of its checkout, which the seal computes the same way
+                     'darling_tree': {'head': 'a' * 40, 'base': 'b' * 40, 'series': [],
+                                      'series_digest': seal.tree_series_digest(self.tree)},
                      # build_canon3 starts from the o2 base record (fastloop-speed/o2/core.json), which carries the workqueue inputs
                      'inputs': {'patches': ['0001-x.patch']}}
         self.write()
+        self.report = self.drift(self.lab)
 
     def write(self, core=None, receipt=None) -> None:
         if receipt is not None:
@@ -717,11 +787,152 @@ class LabCore(PublicFixture):
     def problems(self):
         return seal.core_problems(self.lab / 'core.json', self.inputs)
 
-    def test_a_lab_core_has_none_and_takes_no_series_claim(self) -> None:
+    def test_a_lab_core_has_none_and_records_the_seal_s_digest_and_no_series_claim(self) -> None:
+        """G7: the seal records the digest it computed from the tree it seals for a lab core too (the kit carries it), and
+        a series digest alone is no public evidence; a lab core still takes no release claim"""
         self.assertEqual(self.problems(), [])
-        self.assertNotIn('series', seal.core_entry(self.lab / 'core.json', series_tree=self.tree))
+        entry = seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        self.assertEqual(entry['series_digest'], seal.tree_series_digest(self.tree))
+        self.assertEqual(entry['series_digest']['order'], ['0002-D02-two.patch', '0001-D01-one.patch'])
+        self.assertNotIn('series', entry)
+        self.assertNotIn('route', entry)
         with self.assertRaisesRegex(SystemExit, 'this is a lab core'):
             seal.core_entry(self.lab / 'core.json', '9.9.9', series_tree=self.tree)
+
+    def test_a_lab_core_naming_the_trees_series_digest_stays_a_lab_core_and_another_series_is_refused(self) -> None:
+        """12-14 one core route: build_canon3 composes by core_public's order and records darling_tree.series_digest. That is
+        no public evidence, and the seal holds it to the digest it computes from the tree, as for a public core"""
+        digest = seal.tree_series_digest(self.tree)
+        self.assertGreater(len(digest['order']), 1)
+        core = dict(self.core, darling_tree=dict(self.core['darling_tree'], series_digest=digest))
+        self.write(core)
+        self.assertEqual(self.problems(), [])
+        self.assertEqual(seal.core_route(core, {}, self.lab), ('lab', None))
+        self.assertNotIn('series', seal.core_entry(self.lab / 'core.json', series_tree=self.tree))
+        other = dict(digest, order=digest['order'][1:] + digest['order'][:1])
+        self.write(dict(core, darling_tree=dict(core['darling_tree'], series_digest=other)))
+        with self.assertRaisesRegex(SystemExit, 'another series than this tree'):
+            seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+
+    def test_a_lab_seal_takes_its_series_from_the_candidate_never_the_lab_provider(self) -> None:
+        """12-14 lab 3 seal red on #3093 048791c45: build() handed core_entry the lab tree's provider frostline/, an older
+        checkout with no core_public.py. A lab seal's series tree is the inputs' darling_tools' checkout (the candidate)"""
+        provider = self.tmp / 'old-provider'
+        provider.mkdir()
+        inputs = {'infra': str(self.tmp), 'darling_tools': str(self.tree / 'canon/darling')}
+        self.assertEqual(seal.series_tree(inputs, provider), self.tree.resolve())
+        self.assertEqual(seal.series_tree({}, provider), provider)
+        with self.assertRaisesRegex(SystemExit, "darling_tools"):
+            seal.series_tree({'infra': str(self.tmp)}, provider)
+        digest = seal.tree_series_digest(seal.series_tree(inputs, provider))
+        self.write(dict(self.core, darling_tree=dict(self.core['darling_tree'], series_digest=digest)))
+        self.assertNotIn('series', seal.core_entry(self.lab / 'core.json', series_tree=seal.series_tree(inputs, provider)))
+
+    def test_build_hands_core_entry_the_series_tree_of_its_inputs(self) -> None:
+        """the call itself: build() names series_tree(inputs, root), not the provider root"""
+        tree = ast.parse((REPO / 'canon/stack/seal.py').read_text())
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'build')
+        calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, 'id', None) == 'core_entry']
+        self.assertEqual(len(calls), 1)
+        kw = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+        self.assertEqual(kw.get('series_tree'), 'series_tree(inputs, root)')
+
+    def test_a_lab_core_that_records_no_series_digest_is_refused(self) -> None:
+        """G7: a lab core's record must name the series it was built from; the seal never fills one in"""
+        for tree in ({k: v for k, v in self.core['darling_tree'].items() if k != 'series_digest'},
+                     dict(self.core['darling_tree'], series_digest=None), None):
+            with self.subTest(tree=tree):
+                self.write(dict(self.core, darling_tree=tree) if tree is not None
+                           else {k: v for k, v in self.core.items() if k != 'darling_tree'})
+                with self.assertRaisesRegex(SystemExit, 'its record names no series digest'):
+                    seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+
+    def test_a_lab_core_built_from_another_series_is_refused(self) -> None:
+        """G7: a lab core whose record names another series than the sealed tree's (a file's bytes, an added file or the
+        order) is refused, as a public core is"""
+        digest = seal.tree_series_digest(self.tree)
+        for why, other, words in (
+                ('a file changed', dict(digest, files=dict(digest['files'], **{'0001-D01-one.patch': '0' * 64})), '0001-D01-one.patch'),
+                ('a file added', {'order': digest['order'] + ['0004-D04-new.patch'],
+                                  'files': dict(digest['files'], **{'0004-D04-new.patch': '1' * 64})}, '0004-D04-new.patch'),
+                ('the order', dict(digest, order=list(reversed(digest['order']))), 'the order differs')):
+            with self.subTest(why=why):
+                self.write(dict(self.core, darling_tree=dict(self.core['darling_tree'], series_digest=other)))
+                with self.assertRaisesRegex(SystemExit, "another series than this tree's .*" + re.escape(words)):
+                    seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        self.write()
+        (self.series_dir / '0002-D02-two.patch').write_bytes(b'the tree moved on')
+        with self.assertRaisesRegex(SystemExit, r"another series than this tree's \(0002-D02-two.patch\)"):
+            seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+
+    def test_a_lab_core_with_an_equal_route_drift_of_its_series_seals_and_pins_it(self) -> None:
+        """route_drift.py's report beside core.json, run on the core's own series digest and equal, is pinned by the core
+        entry; its series_digest_sha256 is the sha256 of the digest's canonical JSON (sort_keys, no spaces)"""
+        entry = seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        self.assertEqual(entry['route_drift'], {'path': str(self.lab / 'route_drift.json'), 'sha256': sha(self.lab / 'route_drift.json')})
+        canonical = json.dumps(entry['series_digest'], sort_keys=True, separators=(',', ':')).encode()
+        self.assertEqual(self.report['series_digest_sha256'], hashlib.sha256(canonical).hexdigest())
+        self.assertTrue(self.report['equal'])
+        self.assertEqual(sorted(self.report['artifacts']), sorted(cp.ARTIFACTS))
+
+    def test_a_lab_core_without_a_route_drift_is_refused(self) -> None:
+        """a lab seal ships the lab route's core: without the drift report against core_public.py's it is refused"""
+        (self.lab / seal.ROUTE_DRIFT).unlink()
+        with self.assertRaisesRegex(SystemExit, 'core is refused: it has no route_drift.json beside its core.json'):
+            seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        (self.lab / seal.ROUTE_DRIFT).write_text('{not json')
+        with self.assertRaisesRegex(SystemExit, 'route_drift.json cannot be read'):
+            seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+
+    def test_a_lab_core_whose_routes_differ_is_refused(self) -> None:
+        self.drift(self.lab, differ=True)
+        with self.assertRaisesRegex(SystemExit, r"route_drift.json says the two routes' artifacts differ \(equal false: mldr\)"):
+            seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        # equal must be true itself, not a truthy stand-in or a missing field
+        for equal in ('true', 1, None):
+            with self.subTest(equal=equal):
+                (self.lab / seal.ROUTE_DRIFT).write_text(json.dumps(dict(self.report, equal=equal)))
+                with self.assertRaisesRegex(SystemExit, "the two routes' artifacts differ"):
+                    seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+
+    def test_a_route_drift_run_on_another_series_digest_is_refused(self) -> None:
+        """the report names the digest it ran on by the sha256 of its canonical JSON: another digest, or the same digest
+        hashed in another JSON form, is refused"""
+        digest = seal.tree_series_digest(self.tree)
+        other = dict(digest, order=list(reversed(digest['order'])))
+        for case, named in (
+                ('another order', rd.canonical_sha(other)),
+                ('not canonical JSON', hashlib.sha256(json.dumps(digest).encode()).hexdigest()),
+                ('none', None)):
+            with self.subTest(case=case):
+                (self.lab / seal.ROUTE_DRIFT).write_text(json.dumps(dict(self.report, series_digest_sha256=named)))
+                with self.assertRaisesRegex(SystemExit, 'route_drift.json was run on another series digest'):
+                    seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        # route_drift.py run on another core.json's digest
+        (self.tmp / 'other').mkdir()
+        (self.tmp / 'other/core.json').write_text(json.dumps({'darling_tree': {'series_digest': other}}))
+        self.drift(self.tmp / 'other')
+        shutil.copy(self.tmp / 'other' / seal.ROUTE_DRIFT, self.lab / seal.ROUTE_DRIFT)
+        with self.assertRaisesRegex(SystemExit, 'route_drift.json was run on another series digest'):
+            seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+
+    def test_verify_rechecks_the_pinned_route_drift(self) -> None:
+        entry = seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        recipe = {'core': entry, 'darling_tree': {'series_digest': entry['series_digest'], 'route_drift': self.report}}
+        self.assertEqual(seal.series_problems(recipe), [])
+        for case, bad in {
+                'the pin dropped': dict(recipe, core={k: v for k, v in entry.items() if k != 'route_drift'}),
+                'the pin and the report dropped': dict(recipe, core={k: v for k, v in entry.items() if k != 'route_drift'},
+                                                      darling_tree={'series_digest': entry['series_digest']}),
+                'the report dropped': dict(recipe, darling_tree={'series_digest': entry['series_digest']}),
+                'the report edited': dict(recipe, darling_tree={'series_digest': entry['series_digest'],
+                                                                'route_drift': dict(self.report, run='another')})}.items():
+            with self.subTest(case=case):
+                self.assertTrue(seal.series_problems(bad), case)
+        (self.lab / seal.ROUTE_DRIFT).write_text(json.dumps(dict(self.report, run='another')))
+        self.assertTrue(any('differs' in p and 'route_drift.json' in p for p in seal.series_problems(recipe)))
+        (self.lab / seal.ROUTE_DRIFT).unlink()
+        self.assertTrue(any('missing' in p and 'route_drift.json' in p for p in seal.series_problems(recipe)))
 
     def test_a_lab_core_from_the_o2_base_record_keeps_its_inputs_and_stays_a_lab_core(self) -> None:
         """12-14: `inputs` comes from the o2 base record on the lab route, so it is no public evidence; with it or without it a
@@ -733,10 +944,30 @@ class LabCore(PublicFixture):
                 self.assertEqual(self.problems(), [])
                 self.assertEqual(seal.core_route(core, {}, self.lab), ('lab', None))
 
+    def test_a_lab_core_s_kit_carries_the_sealed_digest_alone(self) -> None:
+        """G7: the kit's stack/core.json darling_tree of a lab core is the seal's series digest and nothing else, so
+        core_public.py parity can compare a public build of a release series with it, and release_check.py sees no public
+        series claim in it; a recipe that pins no digest makes no kit"""
+        kit_darling_tree = make_kit_function('kit_darling_tree')
+        entry = seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
+        recipe = {'core': entry, 'darling_tree': {'series_digest': entry['series_digest'], 'route_drift': self.report}}
+        self.assertEqual(kit_darling_tree(recipe['core'].get('series_digest'), recipe['core'].get('series'), recipe.get('darling_tree')), {'series_digest': seal.tree_series_digest(self.tree), 'route_drift': self.report})
+        with self.assertRaisesRegex(SystemExit, 'the recipe pins no core series digest'):
+            kit_darling_tree(None, entry.get('series'), recipe['darling_tree'])
+
     def test_a_lab_recipe_has_no_series_problem(self) -> None:
         entry = seal.core_entry(self.lab / 'core.json', series_tree=self.tree)
-        self.assertEqual(seal.series_problems({'core': entry, 'darling_tree': {}}), [])
-        self.assertTrue(seal.series_problems({'core': dict(entry, route='public'), 'darling_tree': {}}))
+        recipe = {'core': entry, 'darling_tree': {'series_digest': entry['series_digest'], 'route_drift': self.report}}
+        self.assertEqual(seal.series_problems(recipe), [])
+        self.assertTrue(seal.series_problems(dict(recipe, core=dict(entry, route='public'))))
+        for case, bad in {
+                'no digest pinned in darling_tree': dict(recipe, darling_tree={'route_drift': self.report}),
+                'another digest pinned in darling_tree': dict(recipe, darling_tree={'series_digest': {'order': [], 'files': {}},
+                                                                                    'route_drift': self.report}),
+                'the core entry\'s digest dropped': dict(recipe, core={k: v for k, v in entry.items() if k != 'series_digest'}),
+                'a claim added': dict(recipe, core=dict(entry, series={'release_series': False}))}.items():
+            with self.subTest(case=case):
+                self.assertTrue(seal.series_problems(bad), case)
 
     def test_any_public_evidence_without_the_route_is_refused(self) -> None:
         """F3: core-public.json, core_public, the public label, the receipt's route, a relative path, a series account"""
@@ -787,14 +1018,17 @@ class KitMark(unittest.TestCase):
 class ReleaseSeal(PublicFixture):
     def setUp(self) -> None:
         super().setUp()
-        self.series(release_series=True, series_release='9.9.9', series_source='series-at.json')
+        self.series(release_series=True, series_release='9.9.9', series_source='series-at.json', series_private_commit='a' * 40)
         with self.gates():
             self.record()
+        self.report = self.drift(self.out)
 
     def test_the_release_s_own_series_seals_as_that_release(self) -> None:
         entry = self.entry('9.9.9')
         self.assertTrue(entry['series']['release_series'])
         self.assertNotIn('not_a_release', entry['series'])
+        # the export's release claim (export.py --version: the version and the commit exported), which promote reads in the kit
+        self.assertEqual((entry['series']['series_release'], entry['series']['series_private_commit']), ('9.9.9', 'a' * 40))
 
     def test_another_release_is_refused_naming_both(self) -> None:
         with self.assertRaisesRegex(SystemExit, r'release 9\.9\.8 seal: the core says release_series=true series_release="9\.9\.9"'):
@@ -822,7 +1056,7 @@ class ReleaseSeal(PublicFixture):
             self.entry(not_a_release=True)
 
     def test_the_recorded_digest_is_the_seal_s_own(self) -> None:
-        self.assertEqual(self.entry('9.9.9')['series']['series_digest'], seal.tree_series_digest(self.tree))
+        self.assertEqual(self.entry('9.9.9')['series_digest'], seal.tree_series_digest(self.tree))
 
     def test_a_contributor_seal_of_a_release_series_still_says_not_a_release(self) -> None:
         self.assertIn('not_a_release', self.entry(not_a_release=True)['series'])
@@ -836,6 +1070,14 @@ class ReleaseSeal(PublicFixture):
         marked = release_fields(self.entry(not_a_release=True)['series'], 'canon4.38.37')
         self.assertEqual(marked, {'release': None, 'not_a_release': 'not a release series, built from ' + 'c' * 40})
         self.assertEqual(release_fields(None, 'canon4.38.37'), {'release': 'canon4.38.37'})   # a lab core
+
+    def test_a_public_core_s_kit_carries_the_claim_and_the_digest(self) -> None:
+        kit_darling_tree = make_kit_function('kit_darling_tree')
+        for entry in (self.entry('9.9.9'), self.entry(not_a_release=True)):
+            with self.subTest(claim=entry['series'].get('release')):
+                recipe = {'core': entry, 'darling_tree': {'series_digest': entry['series_digest'], 'route_drift': self.report}}
+                self.assertEqual(kit_darling_tree(recipe['core'].get('series_digest'), recipe['core'].get('series'), recipe.get('darling_tree')), dict(entry['series'], series_digest=seal.tree_series_digest(self.tree),
+                                                                route_drift=self.report))
 
     def test_a_series_without_a_positive_claim_is_not_a_release(self) -> None:
         """F2: release only on the seal's claim; no mark, an empty mark or a broken claim is not a release"""
@@ -857,7 +1099,7 @@ class ReleaseSeal(PublicFixture):
     def test_verify_rechecks_the_series_claim(self) -> None:
         """F2: seal.py verify re-runs series_claim on the recipe: an edited, dropped or added mark is a problem"""
         def recipe(entry):
-            return {'core': entry, 'darling_tree': {'series_digest': entry['series']['series_digest']}}
+            return {'core': entry, 'darling_tree': {'series_digest': entry['series_digest'], 'route_drift': self.report}}
         release, contributor = self.entry('9.9.9'), self.entry(not_a_release=True)
         self.assertEqual(seal.series_problems(recipe(release)), [])
         self.assertEqual(seal.series_problems(recipe(contributor)), [])
@@ -870,6 +1112,7 @@ class ReleaseSeal(PublicFixture):
                 'another release': recipe(put(release, release='9.9.8')),
                 'release_series flipped': recipe(put(release, release_series=False)),
                 'a series field not the core record\'s': recipe(put(contributor, series_source='elsewhere')),
+                'the claim\'s commit not the core record\'s': recipe(put(release, series_private_commit='b' * 40)),
                 'the claim text edited': recipe(put(release, release_claim='verified')),
                 'the route dropped': recipe({k: v for k, v in release.items() if k != 'route'}),
                 'another digest pinned': dict(recipe(release), darling_tree={'series_digest': {'order': [], 'files': {}}})}.items():
@@ -901,6 +1144,42 @@ class ReleaseSeal(PublicFixture):
         (self.out / 'core.json').write_text(json.dumps(core))
         with self.assertRaisesRegex(SystemExit, 'unknown build.route "lab"'):
             seal.core_entry(self.out / 'core.json', series_tree=self.tree)
+
+    def test_a_public_core_that_records_no_series_digest_is_refused_by_either_seal(self) -> None:
+        """G7: a public core's record must name its series digest too, for a release seal and a contributor's"""
+        core = json.loads((self.out / 'core.json').read_text())
+        del core['darling_tree']['series_digest']
+        (self.out / 'core.json').write_text(json.dumps(core))
+        for release, contributor in (('9.9.9', False), (None, True)):
+            with self.subTest(release=release):
+                with self.assertRaisesRegex(SystemExit, 'its record names no series digest'):
+                    self.entry(release, contributor)
+
+    def test_a_release_seal_needs_an_equal_route_drift_of_its_series_and_a_contributor_seal_does_not(self) -> None:
+        """the release train's tree seal ships a core_public core as the one both routes build: it needs the drift report; a
+        contributor has no lab route, so a contributor seal takes a core without one (and holds one that is there to it)"""
+        self.assertEqual(self.entry('9.9.9')['route_drift']['sha256'], sha(self.out / seal.ROUTE_DRIFT))
+        (self.out / seal.ROUTE_DRIFT).unlink()
+        with self.assertRaisesRegex(SystemExit, 'it has no route_drift.json beside its core.json'):
+            self.entry('9.9.9')
+        self.assertNotIn('route_drift', self.entry(not_a_release=True))
+        self.drift(self.out, differ=True)
+        for release, contributor in (('9.9.9', False), (None, True)):
+            with self.subTest(release=release):
+                with self.assertRaisesRegex(SystemExit, "the two routes' artifacts differ"):
+                    self.entry(release, contributor)
+        (self.out / seal.ROUTE_DRIFT).write_text(json.dumps(dict(self.report, series_digest_sha256='0' * 64)))
+        with self.assertRaisesRegex(SystemExit, 'was run on another series digest'):
+            self.entry('9.9.9')
+
+    def test_verify_needs_the_route_drift_of_a_release_seal_only(self) -> None:
+        release = self.entry('9.9.9')
+        (self.out / seal.ROUTE_DRIFT).unlink()
+        contributor = self.entry(not_a_release=True)
+        self.assertEqual(seal.series_problems({'core': contributor, 'darling_tree': {'series_digest': contributor['series_digest']}}), [])
+        bare = {k: v for k, v in release.items() if k != 'route_drift'}
+        self.assertTrue(any('pins no route_drift.json' in p
+                            for p in seal.series_problems({'core': bare, 'darling_tree': {'series_digest': bare['series_digest']}})))
 
     def test_the_seal_refuses_a_core_with_problems(self) -> None:
         (self.out / 'artifacts/mldr').write_bytes(b'tampered')

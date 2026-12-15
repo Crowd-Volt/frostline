@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import core_build as cb  # noqa: E402
@@ -252,6 +253,33 @@ class HostTools(Env):
         self.assertFalse(os.path.exists(calls))
         self.assertFalse(os.path.exists(os.path.join(cb.PRIVATE, "build", "cfg")))
 
+
+
+class HostGitConfigTest(unittest.TestCase):
+    def test_a_hosts_global_lfs_filter_never_reaches_the_checkout(self):
+        """12-15 lab 3: a global git-lfs filter (filter.lfs.required) smudged swift's *.dylib pointers on checkout, and
+        core_public.py's clean check (run without that config) then saw changes. Every host checks out the blobs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "src"), os.path.join(tmp, "dst")
+            env = dict(os.environ, **GIT_ENV)
+            subprocess.run(["git", "init", "-q", "-b", "main", src], check=True, env=env)
+            with open(os.path.join(src, ".gitattributes"), "w") as f:
+                f.write("*.dylib filter=lfs diff=lfs merge=lfs -text\n")
+            with open(os.path.join(src, "a.dylib"), "w") as f:
+                f.write("version https://git-lfs.github.com/spec/v1 pointer\n")
+            subprocess.run(["git", "add", "-A"], cwd=src, check=True, env=env)
+            subprocess.run(["git", "commit", "-q", "-m", "c"], cwd=src, check=True, env=env)
+            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=src, check=True, env=env, stdout=subprocess.PIPE,
+                                 text=True).stdout.strip()
+            host = os.path.join(tmp, "host.gitconfig")
+            with open(host, "w") as f:
+                f.write('[filter "lfs"]\n\tsmudge = sed s/pointer/SMUDGED/\n\trequired = true\n')
+            with unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": host}):
+                cb.git("clone", "-q", "--no-local", "--no-checkout", src, dst)
+                cb.git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=dst)
+                self.assertNotIn("GIT_CONFIG_GLOBAL", {k for k, v in cb.git_env().items() if v == host})
+            with open(os.path.join(dst, "a.dylib")) as f:
+                self.assertEqual(f.read(), "version https://git-lfs.github.com/spec/v1 pointer\n")
 
 if __name__ == "__main__":
     unittest.main()

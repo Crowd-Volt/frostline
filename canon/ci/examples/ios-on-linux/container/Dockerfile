@@ -14,9 +14,11 @@ RUN systemctl mask systemd-udevd.service systemd-udevd-kernel.socket systemd-ude
 # and its state must share one real filesystem (idmapped mounts do not work on the container's overlay, and publishing
 # a view is a rename).
 RUN useradd -m -d /var/lib/ci -s /bin/bash ci
-# the release's installer and kit, downloaded next to this file (SHA256SUMS checked)
+# the release's installer and kit, downloaded next to this file; verify SHA256SUMS.sig with the release key before building
+# (INSTALL.md). A file SHA256SUMS does not list, or one missing, fails the build.
 COPY SHA256SUMS install-*.sh frostline-kit-*.tar /opt/release/
-RUN cd /opt/release && sha256sum -c --ignore-missing SHA256SUMS
+RUN cd /opt/release && grep -E '  (install-.*\.sh|frostline-kit-.*\.tar)$' SHA256SUMS | sha256sum -c - && \
+    test "$(ls install-*.sh frostline-kit-*.tar | wc -l)" = 2
 STOPSIGNAL SIGRTMIN+3
 # Docker's / is private: without a shared one, a device's mounts do not reach the namespace service.
 CMD ["/bin/sh", "-c", "mount --make-rshared / && exec /sbin/init"]

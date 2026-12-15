@@ -16,6 +16,7 @@ import re
 import sys
 
 HERE = Path(__file__).resolve().parent
+EVIDENCE = HERE.parents[2] / 'canon/infra/evidence/arm-ca-fixture/api-evidence.json'   # lab evidence, a checkout file: never in a kit
 QC = '674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51'
 TARGET = 'arm64-apple-ios15.1-simulator'
 
@@ -54,7 +55,7 @@ def configure(owner, output):
         raise ValueError('not the pinned Linux Clang/cctools/SDK acquisition lock')
     if pins['sdk_settings']['sha256'] != '038a8a5fb9ac4ba60db102748ed117bf674cf64545cce8092eec0c6c44048adc':
         raise ValueError('not the qualified SDKSettings file')
-    evidence = json.loads((HERE/'clips/api-evidence.json').read_text())
+    evidence = json.loads((EVIDENCE).read_text())
     if evidence['image_sha256'] != QC:
         raise ValueError('missing static ABI evidence')
     output = output.absolute()
@@ -65,7 +66,7 @@ def configure(owner, output):
         'sdk_build':'23F81a','quartzcore_sha256':QC,'fixture_sha256':fixture_sha,
         'header_sha256':sha(HERE/'ca_fixture_api.h'),'pins':pins,
         'required_owner_preflight':'existing Linux normal-lane tree/core/gate qualification; no Mac execution',
-        'static_evidence_sha256':sha(HERE/'clips/api-evidence.json')}
+        'static_evidence_sha256':sha(EVIDENCE)}
     binding_bytes = (json.dumps(binding,sort_keys=True,indent=2)+'\n').encode()
     binding_sha = hashlib.sha256(binding_bytes).hexdigest()
     obj, binary = output/'ca_fixture.o', output/'ca_fixture'

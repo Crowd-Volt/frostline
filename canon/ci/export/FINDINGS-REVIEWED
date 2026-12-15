@@ -93,7 +93,6 @@ gitleaks github-pat e2cacc1dfe8de03279576cbd4d68b952c0a27d9463c8a7769f2622fa64e3
 gitleaks aws-access-token e1de2469408636f0ce20ad2b1b33e1be3f903261377ea0189615b936fe397df6 a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
 gitleaks generic-api-key 1e3b491c1f9fbc45182e07a020a54d7c7b72aac1e762b749afd08682763432ae a fake marker in the value; test fixture
 gitleaks private-key ea39423d1b3d005570a6d1098c705cfacbb90f215a3415a359f72adac8afc80b a fake marker in the value; test fixture
-gitleaks generic-api-key bc3cef4dab0e133169d2c54c735dc62716567854f6aa96b82d23e966459d3182 a hex digest (a pin or an id), not a credential
 gitleaks generic-api-key a480ad4384dd283f890401913f1bca894099b7dd564f74626d7c12f3fb927b0a a test fixture read by hand: sample or redaction input (e.g. the RFC 6455 sample key, hunter2-style values)
 gitleaks generic-api-key ac2aa0251d6cc3ae422adf203d468d017e0890ebd434a36cd523ff91fe9c5e17 a fake marker in the value; test fixture
 gitleaks generic-api-key 6f52bfeba0bad4e386ceabaeaac3faf84c682f23741504ebc3bebc1400b18f14 a fake marker in the value; test fixture

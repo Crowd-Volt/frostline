@@ -6,6 +6,7 @@ the parity report's load-command and export comparison. The CMake builds and the
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -176,7 +178,8 @@ class Relink(unittest.TestCase):
         self.b = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.b)
         (self.b / 'CMakeFiles').mkdir()
-        (self.b / 'CMakeFiles/k.rsp').write_text('k.o\n')
+        (self.b / 'CMakeFiles/k.rsp').write_text("k.o 'c d.o' -Wl,-rpath,/home/b/core/build/canon/x:/home/b/core/y "
+                                                  '-Wl,-rpath-link,/b/z -lk\n')
 
     def test_the_binds_go_and_the_link_root_comes_in(self) -> None:
         cmd = cp.relink_command(LINE, '/out/k.dylib', '/rt', str(self.b))
@@ -186,7 +189,11 @@ class Relink(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('-o') + 1], '/out/k.dylib')
         self.assertIn('a b.o', cmd)   # quoting survives
         self.assertEqual(cmd[-3:], ['-Wl,-syslibroot,/rt', str(self.b / cp.PLATFORM), '/rt/usr/lib/libSystem.B.dylib'])
-        self.assertIn('@CMakeFiles/k.rsp', cmd)   # clang reads it from the build folder (the relink's cwd)
+        # the response file inline (its quoting kept) without CMake's build rpath, which ld64 writes as an LC_RPATH naming the
+        # build folders (int r5 on lab 3, 12-15); -rpath-link records nothing
+        self.assertNotIn('@CMakeFiles/k.rsp', cmd)
+        self.assertEqual(cmd[cmd.index('-o') + 2:cmd.index('a b.o')], ['k.o', 'c d.o', '-Wl,-rpath-link,/b/z', '-lk'])
+        self.assertEqual([a for a in cmd if '-rpath,' in a], [])
 
     def test_a_link_without_the_binds_is_refused(self) -> None:
         with self.assertRaisesRegex(cp.Refused, '-Wl,-U,_calloc'):
@@ -209,6 +216,108 @@ class Relink(unittest.TestCase):
         src = Path(cp.__file__).read_text()
         self.assertEqual(src.count("['ninja', '-C', str(b)"), 0)
         self.assertEqual(src.count("[*NINJA, '-C', str(b)"), 2)
+
+
+class PrefixMaps(unittest.TestCase):
+    """every C, C++ and ASM compile of the build gets the prefix maps last, through the one launcher CMake runs them with, so
+    no build, work, toolchain or home folder reaches an artifact (SCRUB-GATE group 6)"""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix='prefix-maps-'))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        home = self.tmp / 'home/builder'
+        self.roots = {'home': str(home), 'work': str(home / 'core-work'), 'out': str(home / 'core-work/../public'),
+                      'toolchain': str(home / 'core-work/toolchain/swift'), 'deps': str(home / 'core-work/deps/boost')}
+
+    def test_each_folder_maps_to_its_placeholder_the_inner_one_last(self) -> None:
+        flags = cp.prefix_maps(self.roots)
+        for name, folder in self.roots.items():
+            for p in {os.path.abspath(folder), os.path.realpath(folder)}:
+                for kind in ('-ffile-prefix-map', '-fdebug-prefix-map'):
+                    self.assertIn(f'{kind}={p}={cp.PREFIX_PLACEHOLDERS[name]}', flags, (name, kind))
+        mapped = [f.split('=', 1)[1].rsplit('=', 1)[0] for f in flags if f.startswith('-ffile-prefix-map=')]
+        # clang uses the last map that matches: $HOME before the work folder before the toolchain inside it
+        self.assertLess(mapped.index(self.roots['home']), mapped.index(self.roots['work']))
+        self.assertLess(mapped.index(self.roots['work']), mapped.index(self.roots['toolchain']))
+        self.assertTrue(all(not p.startswith('/home/') for p in cp.PREFIX_PLACEHOLDERS.values()))
+        self.assertEqual(len(set(cp.PREFIX_PLACEHOLDERS.values())), len(cp.PREFIX_PLACEHOLDERS))
+
+    def test_a_folder_no_map_can_name_is_refused(self) -> None:
+        for bad in ('/', str(self.tmp / 'a=b')):
+            with self.subTest(bad=bad), self.assertRaisesRegex(cp.Refused, 'cannot be prefix-mapped'):
+                cp.prefix_maps(dict(self.roots, out=bad))
+
+    def test_the_launcher_appends_the_maps_to_c_cxx_and_asm_compiles(self) -> None:
+        """the launcher configure_argv gives CMake for C, CXX and ASM runs each compile with o2's flags and the maps last"""
+        cc = self.tmp / 'cc'
+        cc.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
+        cc.chmod(0o755)
+        launcher = self.tmp / 'o2-launch'
+        flags = list(cp.O2_FLAGS) + cp.prefix_maps(dict(self.roots, home=str(self.tmp / 'my home')))
+        cp.write_launcher(launcher, flags)
+        for src in ('a.c', 'b.cpp', 'c.S'):
+            with self.subTest(src=src):
+                got = subprocess.run([str(launcher), str(cc), '-O0', '-c', src], capture_output=True, text=True,
+                                     check=True).stdout.splitlines()
+                self.assertEqual(got, ['-O0', '-c', src] + flags)
+
+        class CB:
+            LOCK = {'cmake_profile': [], 'deps': {'boost_dir': 'b'}}
+            toolchain_dir = staticmethod(lambda: '/t')
+            deps_root = staticmethod(lambda: '/d')
+        maps = ['-ffile-prefix-map=/home/b/core/=frostline/core', '-ffile-prefix-map=/t/=frostline/toolchain']
+        argv = cp.configure_argv(CB, Path('/s'), Path('/b'), launcher, Path('/b/link-launch'), maps)
+        # CMake 3.28 gives an ASM compile no launcher (lab 3: 489 ASM edges, none launched), so the maps reach it as flags
+        self.assertEqual({a for a in argv if '_COMPILER_LAUNCHER=' in a},
+                         {f'-DCMAKE_{lang}_COMPILER_LAUNCHER={launcher}' for lang in ('C', 'CXX')})
+        self.assertEqual({a for a in argv if a.startswith('-DCMAKE_') and '_FLAGS=' in a},
+                         {f'-DCMAKE_{lang}_FLAGS=' + ' '.join(maps) for lang in ('C', 'ASM')})
+        self.assertEqual({a for a in argv if '_LINKER_LAUNCHER=' in a},
+                         {f'-DCMAKE_{lang}_LINKER_LAUNCHER=/b/link-launch' for lang in ('C', 'CXX')})
+
+    def test_a_macho_link_cuts_the_core_folder_from_its_debug_map_and_an_elf_link_runs_as_it_is(self) -> None:
+        """ld64 writes each object's absolute path into a Mach-O image's debug map (N_OSO, as the sealed dylibs carry), which
+        no compiler map reaches: the link launcher gives every link with -arch ld64's -oso_prefix and drops CMake's build rpath"""
+        ld = self.tmp / 'ld'
+        ld.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
+        ld.chmod(0o755)
+        link = self.tmp / 'link-launch'
+        cp.write_link_launcher(link, '/home/b/core/')
+        macho = ['-fPIC', '-arch', 'arm64', '-o', 'k.dylib', '@CMakeFiles/k.rsp']
+        rpath = '-Wl,-rpath,/home/b/core/build/canon/src/a:/home/b/core/build/canon/src/b'
+        got = subprocess.run([str(link), str(ld), *macho[:3], rpath, *macho[3:]], capture_output=True, text=True,
+                             check=True).stdout.splitlines()
+        # CMake's build rpath would be an LC_RPATH naming the build folders (int r4): a Mach-O link loses it
+        self.assertEqual(got, macho + ['-Wl,-oso_prefix,/home/b/core/'])
+        elf = ['-O2', '-o', 'mldr', 'a.o', '-lpthread', rpath]
+        got = subprocess.run([str(link), str(ld), *elf], capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(got, elf)
+
+    def test_build_writes_the_launcher_with_the_maps_and_records_the_folders(self) -> None:
+        """build() itself: its launcher carries o2's flags and the maps of build_roots, and build.json keeps those folders for
+        record's scan (stopped where it runs CMake, which a test PATH lacks: the toolchain and CMake are a lab run)"""
+        out = self.tmp / 'core'
+        out.mkdir()
+        (out / 'compose.json').write_text('{}')
+        link = self.tmp / 'RuntimeRoot'
+        (link / 'usr/lib').mkdir(parents=True)
+        (link / 'usr/lib/libSystem.B.dylib').write_bytes(b'x')
+
+        class CB:
+            HOST_TOOLS = {}
+            work = staticmethod(lambda: self.roots['work'])
+            toolchain_dir = staticmethod(lambda: self.roots['toolchain'])
+            deps_root = staticmethod(lambda: self.roots['deps'])
+            build_env = staticmethod(lambda: {'PATH': '/nonexistent'})
+            LOCK = {'cmake_profile': [], 'deps': {'boost_dir': 'b'}}
+        import sys
+        with mock.patch.dict(sys.modules, core_build=CB), mock.patch.object(cp, 'check_toolchain', lambda cb: {}), \
+                mock.patch.dict(os.environ, HOME=self.roots["home"]), self.assertRaises(OSError):
+            cp.build(out, link, 1)
+        roots = dict(self.roots, out=str(out))
+        self.assertEqual((out / 'build/o2-launch').read_text().splitlines()[-1],
+                         'exec "$@" ' + ' '.join(list(cp.O2_FLAGS) + cp.prefix_maps(roots)))
+        self.assertIn('-Wl,-oso_prefix,' + os.path.realpath(out) + '/', (out / 'build/link-launch').read_text())
 
 
 MACHO = """/x/k.dylib:
@@ -671,6 +780,114 @@ class PthreadPin(Fixture):
                          % (hashlib.sha256(pthread).hexdigest()[:12], bytes(range(16)).hex()))
         (art / 'libsystem_kernel.dylib').write_bytes(tr.table_image(hashlib.sha256(pthread).digest(), bytes(range(16))))
         cp.check_rows(art)   # both name the built pthread: the build goes on
+
+
+
+def kit_legal_loop() -> Callable[[Path, Path], dict[str, Path]]:
+    """make_kit412's legal step (LEGAL = S / 'legal' and the loop that puts LICENSE, THIRD-PARTY-NOTICES and the source offer)
+    as a function of (S, CORE) -> {kit path: source}: the builder stages a whole kit at import time, so only these two
+    statements are run"""
+    builder = REPO / 'canon/stack/kit/make_kit412.py'
+    tree = ast.parse(builder.read_text())
+
+    def legal(node: ast.stmt) -> bool:
+        if isinstance(node, ast.Assign):
+            return [ast.unparse(t) for t in node.targets] == ['LEGAL']
+        return isinstance(node, ast.For) and "'stack/SOURCE-OFFER.json'" in ast.unparse(node.iter)
+    tree.body = [n for n in tree.body if legal(n)]
+    assert len(tree.body) == 2, 'make_kit412 has no single LEGAL and legal loop'
+    code = compile(tree, str(builder), 'exec')
+
+    def run(stack: Path, core: Path) -> dict[str, Path]:
+        put = {}
+        exec(code, {'S': stack, 'CORE': core, 'put': lambda dest, src: put.__setitem__(dest, src)})
+        return put
+    return run
+
+
+class RecordOffer(unittest.TestCase):
+    """BUILDING.md's route (core_public.py record, then kit/build.sh) needs the core folder's SOURCE-OFFER.json, which
+    make_kit412 reads with no fallback: record writes it, from the committed offer's fixed text, with the composed Darling
+    head and series and no tarball fields. Before it did, a contributor's kit build stopped at "SOURCE-OFFER.json is
+    missing". The gates and Mach-O checks are stubbed; the series is a real git repository."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix='core-public-record-'))
+        self.addCleanup(subprocess.run, ['rm', '-rf', str(self.tmp)])
+        out, self.link, self.native = self.tmp / 'core', self.tmp / 'runtime', self.tmp / 'native'
+        series = out / 'series'
+        series.mkdir(parents=True)
+        cp.git('init', '-q', cwd=series)
+        for n, text in enumerate(('base', 'one', 'two', 'three')):
+            (series / 'f').write_text(text)
+            cp.git('add', 'f', cwd=series)
+            cp.git('commit', '-q', '-m', f'commit {n}', cwd=series)
+        self.head = cp.git('rev-parse', 'HEAD', cwd=series)
+        lane = json.loads(cp.HELLO_LOCK.read_text())['compiler']
+        for k in ('clang', 'ld', 'sdk'):
+            (self.native / lane[k]).parent.mkdir(parents=True, exist_ok=True)
+            (self.native / lane[k]).write_text(k)
+        libsystem = self.link / 'usr/lib/libSystem.B.dylib'
+        libsystem.parent.mkdir(parents=True)
+        libsystem.write_text('libSystem')
+        (out / 'artifacts').mkdir()
+        artifacts = {}
+        for name in cp.ARTIFACTS:
+            (out / 'artifacts' / name).write_text(name)
+            artifacts[name] = {'from': 'canon', 'sha256': cp.sha(out / 'artifacts' / name), 'size': len(name)}
+        (out / 'compose.json').write_text(json.dumps({
+            'head_tree': cp.git('rev-parse', 'HEAD^{tree}', cwd=series), 'fork': {}, 'base_tree': 'b', 'replayed_base': 'b'}))
+        (out / 'build.json').write_text(json.dumps({
+            'link_root': {'libSystem_sha256': cp.sha(libsystem)}, 'artifacts': artifacts,
+            'prefix_roots': {k: str(self.tmp / 'roots' / k) for k in cp.PREFIX_PLACEHOLDERS}, 'flags': [], 'prefix_map': [],
+            'toolchain': {}, 'host_tools': {}, 'jobs': 1}))
+        self.out = out
+        for target, name, stub in ((cp.core_record, 'capabilities', lambda tree: list(cp.REQUIRED_CAPABILITIES)),
+                                   (cp, 'check_rows', lambda art: None),
+                                   (cp.core_record, 'system_link_inputs', lambda *a: {})):
+            patcher = mock.patch.object(target, name, stub)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def record(self, write: Callable[..., dict]) -> None:
+        with mock.patch.object(cp.core_record, 'write', write):
+            cp.record(self.out, self.link, self.native)
+
+    def written(self, out: Path, core: dict, receipt: dict, tree: Path, *a: object, bind: dict, **k: object) -> dict:
+        for name, rec in {'core.json': core, cp.core_record.RECEIPT: receipt, **bind}.items():
+            (out / name).write_text(json.dumps(rec))
+        return core
+
+    def test_record_writes_the_committed_offer_with_the_composed_head_and_no_tarball(self) -> None:
+        self.record(self.written)
+        offer = json.loads((self.out / 'SOURCE-OFFER.json').read_text())
+        base = json.loads(cp.LEGAL_OFFER.read_text())
+        for field in cp.TARBALL_FIELDS:
+            self.assertIn(field, base, 'the committed offer has the field the build leaves out')
+            self.assertNotIn(field, offer)
+        self.assertEqual(offer['darling_head'], self.head)
+        self.assertEqual(offer['series'], '3 patches in canon/darling/series')
+        kept = {k: v for k, v in base.items() if k not in cp.TARBALL_FIELDS + ('darling_head', 'series')}
+        self.assertEqual({k: offer[k] for k in kept}, kept)
+        self.assertEqual(set(offer), set(kept) | {'darling_head', 'series'})
+        with self.assertRaisesRegex(cp.Refused, 'already has'):
+            self.record(self.written)
+
+    def test_a_failed_gate_writes_no_offer(self) -> None:
+        def failed(*a: object, **k: object) -> dict:
+            raise cp.core_record.GateFailed('a guest probe failed')
+        with self.assertRaisesRegex(cp.Refused, 'no record written'):
+            self.record(failed)
+        self.assertFalse((self.out / 'SOURCE-OFFER.json').exists())
+
+    def test_make_kit412_s_legal_step_takes_the_offer_from_this_core_folder(self) -> None:
+        legal = kit_legal_loop()
+        with self.assertRaisesRegex(SystemExit, 'SOURCE-OFFER.json is missing'):
+            legal(REPO / 'canon/stack', self.out)   # before record: the step the contributor's build stopped at
+        self.record(self.written)
+        put = legal(REPO / 'canon/stack', self.out)
+        self.assertEqual(put['stack/SOURCE-OFFER.json'], self.out / 'SOURCE-OFFER.json')
+        self.assertEqual(set(put), {'LICENSE', 'THIRD-PARTY-NOTICES', 'stack/SOURCE-OFFER.json'})
 
 
 if __name__ == '__main__':

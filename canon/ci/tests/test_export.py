@@ -31,6 +31,16 @@ def quiet_main(argv):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         return ex.main(argv)
 
+
+@contextlib.contextmanager
+def clean_scanners():
+    """gitleaks and trufflehog stand-ins that ran and found nothing (this box may have neither): an export keeps its folder
+    only when the scanner ran clean (scanner_clean), so a test that reads the folder needs them. Our own rules still run."""
+    with mock.patch.object(ex, 'find_scanner', return_value=(Path('/bin/true'), None)), \
+            mock.patch.object(ex, 'run_gitleaks', return_value=([], None)), \
+            mock.patch.object(ex, 'run_trufflehog', return_value=([], None)):
+        yield
+
 GENV = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null', GIT_AUTHOR_NAME='t',
             GIT_AUTHOR_EMAIL='t@invalid', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@invalid')
 
@@ -68,7 +78,9 @@ def fake_mail():
 
 
 class Fixture(unittest.TestCase):
-    """A repository with a public folder, a private folder, an executable, a symlink and a word-list file."""
+    """A repository with a public folder, a private folder, an executable, a symlink and a word-list file. export() runs with
+    clean scanner stand-ins (clean_scanners) unless a test sets self.scanners False."""
+    scanners = True
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='export-test-')
@@ -101,14 +113,18 @@ class Fixture(unittest.TestCase):
         p.write_text(json.dumps({'kinds': kinds or {'app_name': 'acmeapp'}, 'scope': [''], 'notes': ['notes/'], 'tests': ['*/tests/*']}))
         return str(p)
 
-    def export(self, whitelist, extra=(), out='out'):
+    def export(self, whitelist, extra=(), out='out', pr_check=False):
         wl = self.root / 'wl.txt'
         wl.write_text(whitelist)
         argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / out), '--whitelist', str(wl),
-                '--words', self.words(), '--skip-pr-check', '--report-file', str(self.root / (out + '.json')), '--isolate', 'none']
+                '--words', self.words(), '--report-file', str(self.root / (out + '.json')), '--isolate', 'none']
+        argv += [] if pr_check else ['--skip-pr-check']
         if not any(str(x).startswith('--label') for x in extra):
             argv += ['--label', 'LABEL']
-        return quiet_main(argv + list(extra))
+        if not any(str(x).startswith('--version') for x in extra):
+            argv += ['--version', '4.38.40']
+        with clean_scanners() if self.scanners else contextlib.nullcontext():
+            return quiet_main(argv + list(extra))
 
 
 class TestWhitelist(unittest.TestCase):
@@ -225,31 +241,34 @@ class TestExport(Fixture):
         self.assertTrue((self.root / 'full/x').exists())                                     # never touched
 
     def test_no_whitelist_is_cannot_run(self):
-        rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'o2')])
+        rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--version', '4.38.40', '--out', str(self.root / 'o2')])
         self.assertEqual(rc, 2)
 
     def test_whitelist_is_read_from_the_ref(self):
         self.write('canon/ci/export/WHITELIST', '# c\ntop.md\n')
         self.commit('wl')
-        rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'o3'), '--report',
-                      '--words', self.words(), '--skip-pr-check', '--isolate', 'none', '--report-file', str(self.root / 'o3.json')])
+        with clean_scanners():
+            rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--version', '4.38.40', '--out', str(self.root / 'o3'),
+                             '--report', '--words', self.words(), '--skip-pr-check', '--isolate', 'none', '--report-file',
+                             str(self.root / 'o3.json')])
         self.assertEqual(rc, 0)
         self.assertTrue((self.root / 'o3/top.md').exists())
         self.assertFalse((self.root / 'o3/pub').exists())
 
     def test_report_file_inside_the_export_is_refused(self):
         (self.root / 'wl.txt').write_text('top.md\n')
-        rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'o4'), '--whitelist', str(self.root / 'wl.txt'),
+        rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--version', '4.38.40', '--out', str(self.root / 'o4'), '--whitelist', str(self.root / 'wl.txt'),
                       '--report-file', str(self.root / 'o4/rep.json')])
         self.assertEqual(rc, 2)
 
 
 class TestSeriesRecord(Fixture):
-    """series-at.json: an export of a release tag (on origin, with the same target) holds core_public.py's own record of the
-    release, the private commit (absent from a one-commit export) and the exported series, written in the export after the
-    scrub; an export of any other ref that holds core_public.py is refused."""
+    """series-at.json, the release claim: an export of a tree that holds core_public.py holds core_public.py's own record of
+    --version and the commit REF names, and of the exported series, written in the export after the scrub. No tag is read
+    (the canary exports its candidate before any tag exists); an export without --version is refused."""
 
-    # stands in for canon/darling/core_public.py (its real writer: test_core_public.py SeriesAt): it hashes the series it finds
+    # stands in for canon/darling/core_public.py (its real writer: test_core_public.py SeriesAt; the real one end to end:
+    # TestClaimReachesCorePublic): it hashes the series it finds
     WRITER = ("import hashlib, json, os, sys\n"
               "a = sys.argv[1:]\n"
               "assert a[0] == 'series-at' and a[1] == '--release' and a[3] == '--private-commit', a\n"
@@ -263,28 +282,26 @@ class TestSeriesRecord(Fixture):
         self.write('canon/darling/series/0001-D01-a.patch', 'one acmeapp\n')
         self.commit('core')
         self.head = git(self.repo, 'rev-parse', 'HEAD').decode().strip()
-        self.origin = self.root / 'origin.git'
-        subprocess.run(['git', 'init', '-q', '--bare', str(self.origin)], env=GENV, check=True)
-        git(self.repo, 'remote', 'add', 'origin', str(self.origin))
-
-    def tag(self, name, push=True):
-        git(self.repo, 'tag', name)
-        if push:
-            git(self.repo, 'push', '-q', 'origin', 'refs/tags/' + name)
 
     def checks(self):
         return {c['check']: c for c in json.loads((self.root / 'out.json').read_text())['checks']}
 
-    def test_a_release_tag_s_export_holds_the_record_of_the_scrubbed_bytes_and_its_checks_pass(self):
-        """SEC-2864 S2: the record is written after the scrub (the scrub rewrites the series file the writer hashes)"""
-        self.tag('alpha-4.38.37')
+    def rewrite(self):
+        """a word list that rewrites the fixture's scrub word, so the series file's export is clean and its folder is kept"""
         rules = self.root / 'rules.json'
         rules.write_text(json.dumps({'kinds': {'app_name': 'acmeapp'}, 'scope': [''], 'notes': [], 'tests': [],
                                      'rewrite': [{'find': 'acmeapp', 'replace': 'demoapp', 'category': 'customer-name'}]}))
-        self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report', '--words', str(rules)]), 0)
+        return str(rules)
+
+    def test_an_untagged_commit_exports_with_the_claim_of_its_version_and_commit_over_the_scrubbed_bytes(self):
+        """the canary's export: no tag on the commit, no origin; SEC-2864 S2: the record is written after the scrub (the scrub
+        rewrites the series file the writer hashes)"""
+        self.assertEqual(git(self.repo, 'tag', '--points-at', 'HEAD'), b'')
+        self.assertEqual(git(self.repo, 'remote'), b'')
+        self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report', '--words', self.rewrite(), '--version', '4.38.41']), 0)
         out = self.root / 'out'
         rec = json.loads((out / ex.SERIES_AT_PATH).read_text())
-        self.assertEqual((rec['release'], rec['private_commit']), ('4.38.37', self.head))
+        self.assertEqual((rec['release'], rec['private_commit']), ('4.38.41', self.head))
         patch = out / 'canon/darling/series/0001-D01-a.patch'
         self.assertNotIn('acmeapp', patch.read_text())   # the fixture's scrub word, rewritten
         self.assertEqual(rec['files'], {'canon/darling/series/0001-D01-a.patch': hashlib.sha256(patch.read_bytes()).hexdigest()})
@@ -293,27 +310,40 @@ class TestSeriesRecord(Fixture):
         self.assertEqual((rep['paths']['status'], rep['repo']['status']), ('PASS', 'PASS'))
         self.assertIn(ex.SERIES_AT_PATH, git(out, 'ls-files').decode().split())
 
-    def test_a_ref_with_no_release_tag_or_two_is_refused_and_an_export_without_the_tool_needs_none(self):
-        self.tag('v1')
-        self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report']), 2)
-        self.assertFalse((self.root / 'out' / ex.SERIES_AT_PATH).exists())
-        g = ex.gitcmd(self.repo / '.git')   # the refusals come before the writer runs: the source tree stands in for an export
-        with self.assertRaisesRegex(ex.Refuse, 'carries no release tag .alpha-X.Y.Z.: export a release tag'):
-            ex.series_record(g, 'HEAD', self.repo)
-        self.assertEqual(self.export('pub/a.txt\n', ['--report'], out='plain'), 0)   # no core_public.py exported: no record needed
+    def test_an_export_without_a_version_or_with_a_bad_one_is_refused_and_writes_nothing(self):
+        wl = self.root / 'wl.txt'
+        wl.write_text('canon/darling/\npub/a.txt\n')
+        argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'out'), '--whitelist', str(wl),
+                '--words', self.words(), '--skip-pr-check', '--report', '--isolate', 'none']
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(ex.main(argv), 2)
+        self.assertIn('--version X.Y.Z is required', err.getvalue())
+        self.assertFalse((self.root / 'out').exists())
+        for bad in ('alpha-4.38.37', '4.38', 'v4.38.37', '4.38.37-rc1', ''):
+            self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report', '--version', bad]), 2, bad)
+            self.assertFalse((self.root / 'out').exists(), bad)
+        self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report', '--words', self.rewrite(), '--version', '4.38.34.1']), 0)   # a patch label
+        self.assertEqual(json.loads((self.root / 'out' / ex.SERIES_AT_PATH).read_text())['release'], '4.38.34.1')
+
+    def test_the_claim_is_the_version_given_and_the_commit_the_ref_names_whatever_tags_it_carries(self):
+        git(self.repo, 'tag', 'alpha-4.38.37')   # a tag is never read: the claim is --version's
+        git(self.repo, 'tag', 'alpha-9.9.9')
+        g = ex.gitcmd(self.repo / '.git')
+        self.write('pub/a.txt', 'later\n')
+        self.commit('later')
+        got = json.loads(ex.series_record(g, 'alpha-4.38.37', self.repo, '4.38.42')[ex.SERIES_AT_PATH])
+        self.assertEqual((got['release'], got['private_commit']), ('4.38.42', self.head))   # the tag's commit, not HEAD
+        with self.assertRaisesRegex(ex.Refuse, 'nosuch is not a commit'):
+            ex.series_record(g, 'nosuch', self.repo, '4.38.42')
+
+    def test_an_export_without_the_tool_writes_no_claim(self):
+        self.assertEqual(self.export('pub/a.txt\n', ['--report'], out='plain'), 0)
+        self.assertTrue((self.root / 'plain/pub/a.txt').is_file())
         self.assertFalse((self.root / 'plain' / ex.SERIES_AT_PATH).exists())
-        self.tag('alpha-4.38.37')
-        self.tag('alpha-4.38.37.1')
-        with self.assertRaisesRegex(ex.Refuse, 'carries the release tags of 4.38.37, 4.38.37.1: one release per export'):
-            ex.series_record(g, 'HEAD', self.repo)
-        git(self.repo, 'tag', '-d', 'alpha-4.38.37.1')
-        git(self.repo, 'branch', 'alpha-4.38.38')   # a branch named like a release, on a commit tagged 4.38.37
-        with self.assertRaisesRegex(ex.Refuse, 'alpha-4.38.38 is not a release tag on the commit it names'):
-            ex.series_record(g, 'alpha-4.38.38', self.repo)
 
     def test_a_relative_export_folder_runs_the_writer_in_it(self):
         """SEC-2864 S6: the tool and its cwd are resolved, so a relative OUT runs the export's own writer in the export"""
-        self.tag('alpha-4.38.37')
         out = self.root / 'rel'
         for rel in ('canon/darling/core_public.py', 'canon/darling/series/0001-D01-a.patch'):
             (out / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -321,35 +351,15 @@ class TestSeriesRecord(Fixture):
         here = os.getcwd()
         os.chdir(self.root)
         try:
-            got = ex.series_record(ex.gitcmd(self.repo / '.git'), 'HEAD', Path('rel'))
+            got = ex.series_record(ex.gitcmd(self.repo / '.git'), 'HEAD', Path('rel'), '4.38.37')
         finally:
             os.chdir(here)
         self.assertEqual(json.loads(got[ex.SERIES_AT_PATH])['release'], '4.38.37')
 
-    def test_a_release_tag_origin_lacks_or_has_elsewhere_is_refused(self):
-        """SEC-2864 S3: a local alpha-9.9.90 on a commit that is no release made a record a build accepted"""
-        g = ex.gitcmd(self.repo / '.git')
-        self.tag('alpha-9.9.90', push=False)
-        with self.assertRaisesRegex(ex.Refuse, 'alpha-9.9.90 on origin is absent, not %s' % self.head[:12]):
-            ex.series_record(g, 'HEAD', self.repo)
-        self.write('pub/a.txt', 'other\n')
-        self.commit('other')
-        git(self.repo, 'push', '-q', 'origin', 'HEAD:refs/tags/alpha-9.9.90')   # origin's tag of that name is on another commit
-        with self.assertRaisesRegex(ex.Refuse, 'alpha-9.9.90 on origin is [0-9a-f]{12}, not %s' % self.head[:12]):
-            ex.series_record(g, self.head, self.repo)
-        git(self.repo, 'tag', '-a', '-m', 'release', 'alpha-4.38.37', self.head)   # an annotated tag: origin's peeled target
-        git(self.repo, 'push', '-q', 'origin', 'refs/tags/alpha-4.38.37')
-        git(self.repo, 'tag', '-d', 'alpha-9.9.90')
-        ex.tag_on_origin(g, 'alpha-4.38.37', self.head)
-        git(self.repo, 'remote', 'remove', 'origin')
-        with self.assertRaisesRegex(ex.Refuse, 'cannot read the tags on origin'):
-            ex.tag_on_origin(g, 'alpha-4.38.37', self.head)
-
     def test_a_tracked_series_record_is_refused_outright(self):
-        """SEC-2864 S2: a committed series-at.json the whitelist covers shipped as is for a ref with no tag"""
+        """SEC-2864 S2: a committed series-at.json the whitelist covers shipped as is"""
         self.write('canon/darling/series-at.json', '{}\n')
         self.commit('a tracked record')
-        self.tag('alpha-4.38.37')
         self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report']), 0)
         found = [f for f in self.checks()['paths'].get('findings', []) if f['path'] == ex.SERIES_AT_PATH]
         self.assertIn('a tracked series record is never exported', ' '.join(f['what'] for f in found))
@@ -358,8 +368,42 @@ class TestSeriesRecord(Fixture):
     def test_a_writer_that_fails_is_refused(self):
         self.write('canon/darling/core_public.py', 'raise SystemExit("no series")\n')
         self.commit('broken writer')
-        self.tag('alpha-4.38.37')
         self.assertEqual(self.export('canon/darling/\npub/a.txt\n', ['--report']), 2)
+        self.assertFalse((self.root / 'out').exists())
+
+
+class TestClaimReachesCorePublic(Fixture):
+    """end to end with the real core_public.py: an untagged commit's export holds the claim, and the exported core_public.py
+    reads it as a release series of --version (release_series true, series_release X.Y.Z) cut from that commit"""
+    REAL = ('canon/darling/core_public.py', 'canon/darling/base_replay.py', 'canon/darling/tpidrro_rows.py', 'canon/darling/core_record.py')
+    # the rest of what series-at.json pins (core_public.py PINNED), as small stand-ins (test_core_public.py TREE)
+    TREE = {'canon/darling/series/0001-D01-first.patch': 'one\n',
+            'canon/stack/core.json': json.dumps({'darling_tree': {'series': ['D01: first']}}) + '\n',
+            'canon/darling/superseded.json': json.dumps({'superseded': {}}) + '\n', 'canon/darling/base.json': '{}\n',
+            'canon/darling/base-o2-overrides.diff': '', 'runtime/arm-bootstrap/inputs.lock.json': '{}\n',
+            'runtime/arm-hello/hello.lock.json': '{}\n', 'runtime/arm-workqueue/inputs.json': '{}\n'}
+
+    def test_an_untagged_commit_s_export_is_read_as_the_release_series_of_its_version(self):
+        for rel in self.REAL:
+            self.write(rel, (HERE.parents[2] / rel).read_bytes())
+        for rel, text in self.TREE.items():
+            self.write(rel, text)
+        self.commit('a candidate')
+        head = git(self.repo, 'rev-parse', 'HEAD').decode().strip()
+        self.assertEqual(git(self.repo, 'tag', '--points-at', 'HEAD'), b'')
+        clean = ex.result('secrets', 'PASS', 'stub')   # the real sources' own-rule findings are not what this test reads
+        with mock.patch.object(ex, 'check_secrets', return_value=clean):
+            wl = ''.join(sorted({r.rsplit('/', 1)[0] + '/\n' for r in [*self.REAL, *self.TREE]}))
+            rc = self.export(wl, ['--report', '--version', '4.38.41'])
+        self.assertEqual(rc, 0, (self.root / 'out.json').read_text()[:2000])
+        out = self.root / 'out'
+        spec = importlib.util.spec_from_file_location('exported_core_public', out / 'canon/darling/core_public.py')
+        cp = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, 'path', list(sys.path)), mock.patch.dict(sys.modules):   # its imports stay in this test
+            spec.loader.exec_module(cp)
+        at = cp.pinned_series(self.root / 'copy', out / ex.SERIES_AT_PATH, out)
+        self.assertEqual((at['release_series'], at['release'], at['private_commit']), (True, '4.38.41', head))
+        self.assertEqual(at['commit'], git(out, 'rev-parse', 'HEAD').decode().strip())   # the export's own commit
 
 
 class TestChecks(Fixture):
@@ -418,10 +462,11 @@ class TestChecks(Fixture):
         self.assertEqual([f for f in self.result('secrets')['findings'] if f['tool'] == 'own'], [])
 
     def test_scanner_missing_is_not_run_and_never_a_pass(self):
-        self.export('pub/a.txt\n', ['--report', '--scanners', str(self.root / 'nodir')])
+        self.scanners = False
+        with mock.patch.object(ex, 'find_scanner', return_value=(None, 'not here')):
+            self.export('pub/a.txt\n', ['--report', '--scanners', str(self.root / 'nodir')])
         r = self.result('secrets')
-        if not (ex.find_scanner('gitleaks', None)[0] and ex.find_scanner('trufflehog', None)[0]):
-            self.assertEqual(r['status'], 'NOT RUN')
+        self.assertEqual(r['status'], 'NOT RUN')
         self.assertTrue(r['extra']['tools']['own']['ran'])
 
     def test_a_scanner_that_is_not_the_pinned_build_is_refused(self):
@@ -846,21 +891,87 @@ class TestCommentScope(unittest.TestCase):
             self.assertIn('"/* (SEC-3) */"', out)
 
 
+class TestFolderKeptOnlyOnACleanScan(Fixture):
+    """an export keeps its folder only when the word and secret scanner (checks 2 and 3) ran and found nothing, in report mode
+    as in strict mode; a hit or a scanner that did not run removes it. --skip-pr-check leaves out the test suites, not the
+    scanner: a report run with it keeps a clean folder, and in strict mode its NOT RUN removes the folder as before."""
+
+    def report(self, out='out'):
+        return {c['check']: c['status'] for c in json.loads((self.root / (out + '.json')).read_text())['checks']}
+
+    def test_a_clean_scan_keeps_the_folder_of_a_report_run_with_skip_pr_check(self):
+        self.assertEqual(self.export('pub/a.txt\ntop.md\n', ['--report']), 0)
+        got = self.report()
+        self.assertEqual((got['scrub'], got['secrets'], got['pr_check']), ('PASS', 'PASS', 'NOT RUN'))
+        self.assertTrue((self.root / 'out/pub/a.txt').is_file())
+
+    def test_a_scrub_hit_removes_the_folder_in_report_mode(self):
+        self.write('pub/c.txt', 'the acmeapp launch\n')
+        self.commit('a word')
+        self.assertEqual(self.export('pub/c.txt\n', ['--report']), 0)   # report mode: the report is written, exit 0
+        self.assertEqual(self.report()['scrub'], 'FAIL')
+        self.assertFalse((self.root / 'out').exists())
+        self.assertTrue((self.root / 'out.json').is_file())
+
+    def test_a_secret_hit_removes_the_folder_in_report_mode(self):
+        self.write('pub/k.txt', 'key = %s\n' % fake_key())
+        self.commit('a key')
+        self.assertEqual(self.export('pub/k.txt\n', ['--report']), 0)
+        self.assertEqual(self.report()['secrets'], 'FAIL')
+        self.assertFalse((self.root / 'out').exists())
+
+    def test_a_secret_scanner_that_did_not_run_removes_the_folder_in_report_mode(self):
+        self.scanners = False
+        with mock.patch.object(ex, 'find_scanner', return_value=(None, 'not here')):
+            self.assertEqual(self.export('pub/a.txt\n', ['--report']), 0)
+        self.assertEqual(self.report()['secrets'], 'NOT RUN')
+        self.assertFalse((self.root / 'out').exists())
+
+    def test_a_word_scan_that_did_not_run_removes_the_folder_in_report_mode(self):
+        with mock.patch.object(ex, 'check_scrub', return_value=ex.result('scrub', 'NOT RUN', 'no word list')):
+            self.assertEqual(self.export('pub/a.txt\n', ['--report']), 0)
+        self.assertEqual(self.report()['scrub'], 'NOT RUN')
+        self.assertFalse((self.root / 'out').exists())
+
+    def test_strict_mode_keeps_a_clean_folder_and_removes_one_with_a_hit_or_a_skipped_pr_check(self):
+        ok = lambda name: (lambda *a, **k: ex.result(name, 'PASS', 'stub'))   # noqa: E731
+        with mock.patch.object(ex, 'check_pr_check', ok('pr_check')):
+            self.assertEqual(self.export('top.md\n', [], out='clean', pr_check=True), 0)
+        self.assertTrue((self.root / 'clean/top.md').is_file())
+        self.assertEqual(self.export('top.md\n', [], out='skipped'), 1)   # --skip-pr-check: NOT RUN fails strict mode
+        self.assertEqual(self.report('skipped')['pr_check'], 'NOT RUN')
+        self.assertFalse((self.root / 'skipped').exists())
+        self.write('pub/k.txt', 'key = %s\n' % fake_key())
+        self.commit('a key')
+        with mock.patch.object(ex, 'check_pr_check', ok('pr_check')):
+            self.assertEqual(self.export('pub/k.txt\n', [], out='hit', pr_check=True), 1)
+        self.assertEqual(self.report('hit')['secrets'], 'FAIL')
+        self.assertFalse((self.root / 'hit').exists())
+
+    def test_scanner_clean_needs_both_checks_and_both_pass(self):
+        r = lambda c, s: ex.result(c, s, '')   # noqa: E731
+        self.assertTrue(ex.scanner_clean([r('scrub', 'PASS'), r('secrets', 'PASS'), r('pr_check', 'NOT RUN')]))
+        for bad in ([r('scrub', 'PASS')], [r('secrets', 'PASS')], [], [r('scrub', 'PASS'), r('secrets', 'NOT RUN')],
+                    [r('scrub', 'FAIL'), r('secrets', 'PASS')], [r('scrub', 'PASS'), r('secrets', 'PASS'), r('secrets', 'FAIL')]):
+            self.assertFalse(ex.scanner_clean(bad), bad)
+
+
 class TestLabel(Fixture):
     def manifest(self, out='out'):
         return json.loads((self.root / out / ex.MANIFEST).read_text())
 
     def test_report_mode_defaults_to_the_word_report_and_never_to_the_ref(self):
-        argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'o'), '--whitelist', str(self.root / 'wl.txt'),
+        argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--version', '4.38.40', '--out', str(self.root / 'o'), '--whitelist', str(self.root / 'wl.txt'),
                 '--words', self.words(), '--skip-pr-check', '--isolate', 'none', '--report', '--report-file', str(self.root / 'o.json')]
         (self.root / 'wl.txt').write_text('top.md\n')
-        self.assertEqual(quiet_main(argv), 0)
+        with clean_scanners():
+            self.assertEqual(quiet_main(argv), 0)
         self.assertEqual(self.manifest('o')['source'], 'report')
         self.assertEqual(git(self.root / 'o', 'log', '-1', '--format=%s').decode().strip(), 'export of report')
 
     def test_strict_mode_requires_a_label(self):
         (self.root / 'wl.txt').write_text('top.md\n')
-        argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'o'), '--whitelist', str(self.root / 'wl.txt'),
+        argv = ['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--version', '4.38.40', '--out', str(self.root / 'o'), '--whitelist', str(self.root / 'wl.txt'),
                 '--words', self.words(), '--skip-pr-check', '--isolate', 'none']
         self.assertEqual(quiet_main(argv), 2)
         self.assertFalse((self.root / 'o').exists())
@@ -893,7 +1004,7 @@ class TestStrictFinish(Fixture):
         with mock.patch.object(ex, 'check_secrets', ok('secrets')), mock.patch.object(ex, 'check_pr_check', ok('pr_check')):
             wl = self.root / 'wl.txt'
             wl.write_text('pub/a.txt\ntop.md\n')
-            rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--out', str(self.root / 'out'), '--whitelist', str(wl),
+            rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--version', '4.38.40', '--out', str(self.root / 'out'), '--whitelist', str(wl),
                              '--words', self.words(), '--isolate', 'none', '--label', 'LABEL', '--report-file', str(self.root / 'out.json')])
         self.assertEqual(rc, 0)
         out = self.root / 'out'

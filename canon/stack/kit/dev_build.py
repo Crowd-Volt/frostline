@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import types
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'tools'))
@@ -18,6 +19,7 @@ from frostline_overlay import ROLES, _directory_chain  # noqa: E402
 
 HOME_CONFIG = Path('/etc/frostline/home')
 COMPILER_LOCK = 'infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.lock.json'
+NATIVE_ROOT = str(Path(COMPILER_LOCK).parent / 'native_root.py')   # the harness's one resolver of the lock's compiler root
 
 
 def root_bytes(path):
@@ -47,14 +49,22 @@ class InstalledRecipes:
         if content != manifest['content_sha256'] or content != recipe['kit']['recipe_content_sha256']:
             raise ValueError('installed kit inventory verification failed')
         compiler = self.verified_json(COMPILER_LOCK).get('compiler')
-        self.native_build = compiler_root(compiler)
+        self.native_build = compiler_root(compiler, self.verified_module(NATIVE_ROOT))
         self.tools = {str(under_root(self.native_build, compiler.get(name), f'compiler {name}')) for name in ('clang', 'ld')}
 
-    def verified_json(self, relative):
+    def verified_bytes(self, relative):
         data = root_bytes(self.home / relative)
         if hashlib.sha256(data).hexdigest() != self.files.get(relative):
             raise ValueError(f'installed recipe differs from inventory: {relative}')
-        return json.loads(data)
+        return data
+
+    def verified_json(self, relative):
+        return json.loads(self.verified_bytes(relative))
+
+    def verified_module(self, relative):
+        module = types.ModuleType(Path(relative).stem)
+        exec(compile(self.verified_bytes(relative), str(self.home / relative), 'exec'), module.__dict__)   # the kit's own, checked
+        return module
 
 
 def private_output(path):
@@ -82,21 +92,22 @@ def checked_source(arg, source, mark='<SRC>'):
 NATIVE_BUILD = '<NATIVE_BUILD>'
 
 
-def compiler_root(compiler):
-    """The installed kit's compiler-lane root (its verified compiler lock): an absolute, existing, link-free directory other
-    than /. The lane lives on the build host, outside the kit (the lock records the native-build tree it was sealed with)."""
-    raw = compiler.get('root') if isinstance(compiler, dict) else None
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError('installed kit records no compiler root')
-    root = Path(raw)
-    if not root.is_absolute() or '..' in root.parts or root == Path(root.anchor):
-        raise ValueError(f'installed kit compiler root must be an absolute directory other than /: {raw!r}')
+def compiler_root(compiler, resolver):
+    """The installed kit's compiler-lane root: RESOLVER (the kit's native_root.py) turns hello.lock.json's <NATIVE_BUILD> into
+    the folder this box's administrator names, read only as a root-owned file (root_bytes). A box that names none has no
+    lane to build with."""
+    def read(path):
+        try:
+            return root_bytes(Path(path))
+        except FileNotFoundError:
+            return None
     try:
-        if root.resolve(strict=True) != root or not root.is_dir():
-            raise ValueError(f'installed kit compiler root must be a link-free directory: {raw}')
-    except OSError as error:
-        raise ValueError(f'installed kit compiler root does not exist: {raw} ({error.strerror})') from None
-    return root
+        root = resolver.native_root(compiler.get('root') if isinstance(compiler, dict) else None, read=read)
+    except ValueError as error:
+        raise ValueError(f'installed kit compiler root: {error}') from None
+    if root == resolver.NATIVE_BUILD:
+        raise ValueError(f'this box names no compiler lane: an administrator writes its folder to {resolver.CONFIG}')
+    return Path(root)
 
 
 def under_root(root, relative, what):
@@ -115,13 +126,16 @@ def under_root(root, relative, what):
 
 
 def native_path(arg, native_build):
-    """Sealed kits record the compiler lane's root as <NATIVE_BUILD> (make_kit412) in prebuilt argv: the toolchain and the
+    """Sealed kits record the compiler lane's root as <NATIVE_BUILD> (run.py) in prebuilt argv: the toolchain and the
     SDK. NATIVE_BUILD is the installed kit's checked compiler root (compiler_root); only a whole leading path component is
     replaced, and the rest must stay inside it (under_root)."""
-    if arg != NATIVE_BUILD and not arg.startswith(NATIVE_BUILD + '/'):
+    mapped = arg.startswith(f'-ffile-prefix-map={NATIVE_BUILD}=')   # run.py: debug info names the lane; only its source is mapped
+    if not mapped and arg != NATIVE_BUILD and not arg.startswith(NATIVE_BUILD + '/'):
         return arg
     if native_build is None:
         raise ValueError('recipe names <NATIVE_BUILD> but the installed kit records no compiler root')
+    if mapped:
+        return f'-ffile-prefix-map={native_build}={arg[len(NATIVE_BUILD) + 19:]}'
     return str(under_root(native_build, arg[len(NATIVE_BUILD) + 1:], f'recipe path {arg}'))
 
 
@@ -167,6 +181,8 @@ def checked_step(meta, tools, source, native_build=None, home=None):
             arg = checked_source(arg, extension_root(source), '<EXT>')
         elif arg.startswith('<RUN>/'):
             private_output(arg)
+        elif arg == f'-ffile-prefix-map={native_build}={NATIVE_BUILD}':   # the one argument that keeps the name (native_path)
+            pass
         elif '<' in arg or '>' in arg or arg.startswith('-o') and arg != '-o':
             raise ValueError(f'unsupported prebuilt argument: {arg}')
         checked.append(arg)

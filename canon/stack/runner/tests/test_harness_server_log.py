@@ -217,13 +217,16 @@ class FrozenCopyShape(unittest.TestCase):
         self.assertIsNot(h.Server.__enter__, original)
 
     def test_a_changed_frozen_copy_is_refused_loudly(self) -> None:
+        frozen = server_class(self.frozen_source())
         changed = {
-            "guarded create": harness_with(
-                self, server_class((ROOT / "runtime/arm-hello/hello.py").read_text())
+            "another start": harness_with(
+                self,
+                frozen.replace(
+                    'open(os.path.join(self.exec_dir, "server.log"), "xb")',
+                    'open(os.path.join(self.exec_dir, "server.log"), "ab")',
+                ),
             ),
-            "no Refused": harness_with(
-                self, server_class(self.frozen_source()), refused=False
-            ),
+            "no Refused": harness_with(self, frozen, refused=False),
         }
         for what, h in changed.items():
             with self.subTest(what=what):
@@ -235,6 +238,23 @@ class FrozenCopyShape(unittest.TestCase):
                     str(caught.exception),
                 )
                 self.assertIs(h.Server.__enter__, original)
+
+    def test_the_trees_guarded_start_is_kept(self) -> None:
+        # a tree seal's kit ships the tree's harness (runtime/arm-hello/hello.py), which makes server.log by the folder fd
+        # itself: the runner keeps that start (guest-door's ruling: no second guard over a guarded create), and still sets
+        # darlingserver's soft RLIMIT_NOFILE (lab 3 r9, 12-15: the patch refused this harness and no tree kit could launch)
+        h = harness_with(
+            self, server_class((ROOT / "runtime/arm-hello/hello.py").read_text())
+        )
+        original, init = h.Server.__enter__, h.Server.__init__
+        runner.guest_server_patch(h, Path("/nonexistent-anchor"), 4096)
+        self.assertIs(h.Server.__enter__, original)
+        self.assertIsNot(h.Server.__init__, init)
+        self.assertTrue(h.Server.__enter__.guest_guarded)
+        with mock.patch.object(runner, "darlingserver_nofile_argv", lambda argv, soft: argv + ["nofile=%d" % soft]):
+            h.limits, h.SERVER = list, "darlingserver"   # the names the tree's Server.__init__ reads
+            srv = runner.guarded_server(h, "/x", {"artifacts": {"darlingserver": {"path": "/ds"}}}, "/p")
+        self.assertEqual(srv.argv[-1], "nofile=4096")
 
     def test_the_patched_start_uses_the_guarded_log(self) -> None:
         h = harness_with(self, server_class(self.frozen_source()))

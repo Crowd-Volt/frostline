@@ -1,474 +1,639 @@
 #!/usr/bin/env python3
-"""frostline-canon3 core builder.
-
-Builds libsystem_kernel.dylib and darlingserver from the canon3 Darling tree (git, HEAD) on the
-fastloop o2 build plan:
-  * every o2 compile unit whose canon3 source differs from the plan's source is recompiled from the
-    canon3 file with the plan's exact arguments (sources compared through real paths, so the
-    libsystem_kernel/libsyscall symlink is handled);
-  * a canon3 source with no plan unit (work_interval_ctl.c, added by D01) is compiled with the args of
-    its sibling csrctl.c and inserted next to csrctl.c.o;
-  * libsystem_kernel.dylib (system_kernel.rsp) and libdarlingserver_duct_tape.a + darlingserver are
-    relinked; every other artifact (mldr, dyld, platform, pthread, firstpass) stays o2's;
-  * emulation_dyld (VARIANT_DYLD) units are compiled as a compile check only: dyld and the firstpass
-    library embed them, but no validated core has ever swapped those, so neither does canon3.
+"""frostline-canon3 core builder: the lab route of canon's Darling core.
 
   build_canon3.py <owner-dir> <native-build>
+
+Builds all seven core artifacts (core_public.ARTIFACTS) from the series, as core_public.py does, with the fastloop o2 build
+plan's command lines (its compile and link argv) in place of CMake:
+  * the series is composed by core_public.apply_series on the lab Darling tree's `base` commit, whose tree must be base.json's
+    canon base tree (the tree core_public composes on): core_public.series_order's files (the seed in canon/stack/core.json's
+    order, then the rest in name order, the files superseded.json names left out), each read once and hashed as read. The
+    composed tree is <owner>/build/series; core.json's darling_tree.series_digest names those bytes.
+  * two source roots mirror the h84 source tree the plan compiled (directories as directories, h84's relative links kept,
+    every other file a link to h84's): 'canon' with the composed tree's xnu, darlingserver and libkqueue in place of h84's and
+    its other files (src/startup, libpthread) laid over h84's; 'base' with the base tree's three subtrees and nothing else,
+    for dyld alone, which core_public builds from the replayed base. Every h84 and o2-source path in every compile and link
+    argument is rewritten into the side's mirror, so a header reached through the SDK and include farms (relative links into
+    xnu) is the composed tree's, never o2's or h84's (#2240, D253, D311).
+  * every compile unit of every link the seven artifacts need (their objects, the static archives they embed, the firstpass
+    stubs they link against) is compiled again into <owner>/build/<side>, and every one of those links is run again there.
+    No object, archive or library of o2's build directory is linked, and a unit's whole include closure is the side's own,
+    so a header-only change recompiles every unit that includes it (all of them are compiled).
+  * the darlingserver RPC wrappers are generated from each side's generator; o2's generated copies, its source-generated
+    rpc.c, h84's generated rpc headers and o2's server overlay are never read.
+  * a source a changed CMakeLists.txt adds (D01's work_interval_ctl.c, D345's psynch_inproc.c) has no plan unit: it is
+    compiled with the args of a unit of the same CMake target and linked right after that unit's object.
+  * libsystem_pthread is built first; the TPIDRRO table's pthread row (core_public.pin_pthread, D65) is rewritten from it
+    before libsystem_kernel and its firstpass compile the table; libsystem_kernel is relinked against libsystem_platform
+    built here and the simulator runtime's libSystem.B (core_public.relink_command).
+Guards (each refuses the build): an argument that still names o2's source, generated or overlay folders or an h84 source
+path, or links an o2 build output; a compiled unit whose dependency file names a file the series owns read from h84 or o2;
+a changed C source no compiled unit compiles or includes; a series change to a MIG .defs file or to rtsig.c (their outputs are
+h84's generated files); a changed CMakeLists.txt line other than an added source.
 
 <native-build> is the lab's native-build folder: the guest probes compile with its clang, ld and SDK
 (runtime/arm-hello/hello.lock.json's compiler paths, under it).
 """
-import concurrent.futures, json, os, shlex, shutil, subprocess, sys
-# canon4.12: ld64 writes each object's mtime into the debug map (N_OSO); zero it so a relinked artifact (libsystem_pthread,
-# hash-pinned by mldr since D65) is byte-identical from build to build of the same tree in the same owner directory
-os.environ['ZERO_AR_DATE'] = '1'
+from __future__ import annotations
+
+import concurrent.futures
+import difflib
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import core_public as cp  # noqa: E402
 import core_record  # noqa: E402
 
-C = Path('/run/ios-linux-lab-1000/frostline-canon3')
-T = Path(os.environ.get('CANON3_TREE', str(C / 'darling')))
-H84 = Path('/run/ios-linux-lab-1000/arm-workqueue/src/darling-wq-h84')
-BASE = Path('/run/ios-linux-lab-1000/fastloop-speed/o2')
+RUN = Path('/run/ios-linux-lab-1000')
+LAB_TREE = Path(os.environ.get('CANON3_TREE', str(RUN / 'frostline-canon3/darling')))
+H84 = RUN / 'arm-workqueue/src/darling-wq-h84'
+H84BUILD = RUN / 'arm-workqueue/build/wq-h84'
+BASE = RUN / 'fastloop-speed/o2'
 O2SRC = BASE / 'source'
-owner = Path(sys.argv[1]).resolve()
-native_build = Path(sys.argv[2]).resolve(strict=True)
-# lab 3 v84 (L3-0415): a core linked without FROSTLINE_SYSTEM_LINK_ROOT keeps libsystem_kernel's flat-namespace calloc and
-# os_unfair_lock binds (-U); the simulator cache builder then refuses the image ("Could not find dependency libsystem_kernel"),
-# the cache is never admitted and VectorKit maps get CommonLibrary 0 bytes (red maps). MEASURED lab 3 v83: core-v83a.
-# Refuse such a build unless FROSTLINE_ALLOW_UNLINKED_CORE=1 asks for one (diagnostics only).
-if not os.environ.get('FROSTLINE_SYSTEM_LINK_ROOT') and os.environ.get('FROSTLINE_ALLOW_UNLINKED_CORE') != '1':
-    sys.exit('build_canon3: FROSTLINE_SYSTEM_LINK_ROOT is not set. A core linked without it is never admitted to the simulator '
-             'dyld cache (flat-namespace calloc/os_unfair_lock binds in libsystem_kernel). Set it to the admitted simulator '
-             'RuntimeRoot (<state>/cache/runtimes/ios-26.5-23F77-arm64/RuntimeRoot), or FROSTLINE_ALLOW_UNLINKED_CORE=1 for a '
-             'diagnostic core.')
-build, logs, art = owner / 'build', owner / 'logs', owner / 'artifacts'
-for d in (build, logs, art):
-    d.mkdir(parents=True, exist_ok=True)
-plan = json.loads((BASE / 'plan.json').read_text())
-core = json.loads((BASE / 'core.json').read_text())
-B = str(BASE / 'build')
-
-KERNEL = 'src/external/xnu/darling/src/libsystem_kernel/'
+B = BASE / 'build'
+GATED = cp.CANON_SUBTREES
+KERNEL = cp.KERNEL
 SERVER = 'src/external/darlingserver/'
-LIBKQ = 'src/external/libkqueue/'
-MLDR = 'src/startup/mldr/CMakeFiles/mldr.dir/'   # canon4.11 (lab 3 0197): mldr units
-MLDRBIN = 'src/startup/mldr/mldr'  # canon4 D25: libkqueue objects link into libsystem_kernel.dylib (o2 rsp)
-# canon4.9 D50/D51 (lab 3 0172, builder from lab 3 tools/build_canon3_l3p.py): libsystem_pthread is rebuilt and relinked
-# when the series changes a libpthread source (cooperative workqueue threads)
-LIBPT = 'src/external/libpthread/src/CMakeFiles/system_pthread_obj.dir/'
-PTDYLIB = 'src/external/libpthread/src/libsystem_pthread.dylib'
-DYLIB = KERNEL + 'libsystem_kernel.dylib'
-ARCHIVE = SERVER + 'duct-tape/libdarlingserver_duct_tape.a'
-SRVBIN = SERVER + 'darlingserver'
+PTHREAD = cp.PTHREAD
+# the artifact core_public builds in its 'base' build (dyld) is built on the base side; the rest on the canon side
+SIDE_OF = {name: 'base' if which == 'base' else 'canon' for name, (which, _) in cp.ARTIFACTS.items()}
+# o2's own folders and h84's generated RPC headers: rewritten to this build's, never read
+RPC_GEN = 'src/external/darlingserver/scripts/generate-rpc-wrappers.py'
+O2_ONLY = (BASE / 'source', BASE / 'generated', BASE / 'source-generated', BASE / 'server-overlay', BASE / 'getattr-include')
+SERVER_OVERLAY = '-I' + str(BASE / 'server-overlay')
+# outputs of generators this build does not run (h84's build ran them): the series may not change their inputs
+GENERATOR_INPUTS = re.compile(r'(\.defs$|^src/startup/rtsig\.c$)')
+# a CMakeLists.txt line the series may add: one source file name
+SOURCE_LINE = re.compile(r'^\s*([\w./+-]+\.(c|cpp|S|m))\s*$')
+
+
+class Refused(Exception):
+    pass
 
 
 sha = core_record.sha
 
 
-def rel_of(src):
-    for root in (H84, O2SRC):
-        if src.startswith(str(root) + '/'):
-            return src[len(str(root)) + 1:]
-    return None
+# ---- the series ---------------------------------------------------------------------------------------------------------
+def compose(lab_tree: Path, work: Path, series: Path = cp.SERIES, core_json: Path = cp.CORE_JSON,
+            superseded: Path = cp.SUPERSEDED_JSON, base_json: Path = HERE / 'base.json') -> dict:
+    """WORK/gate: the lab tree's `base` commit, which must be base.json's canon base tree; WORK/series: the series applied on
+    it by core_public.apply_series (core_public.series_order: no other order is ever used) -> apply_series's record"""
+    gate = work / 'gate'
+    gate.mkdir(parents=True)
+    tar = subprocess.run(['git', 'archive', 'base'], cwd=lab_tree, env=cp.env(), capture_output=True, check=True).stdout
+    subprocess.run(['tar', '-x', '-C', str(gate)], input=tar, check=True)
+    cp.git('init', '-q', cwd=gate)
+    cp.git('config', 'core.autocrlf', 'false', cwd=gate)
+    cp.git('add', '-A', '-f', cwd=gate)
+    want = json.loads(base_json.read_text())['canon_darling_base_tree']
+    got = cp.git('write-tree', cwd=gate)
+    if got != want:
+        raise Refused(f'the lab tree\'s base is tree {got}, not canon base {want} (base.json)')
+    pinned = {f'{cp.SERIES_REL}/{n}': hashlib.sha256(cp.read_regular(series / n)).hexdigest() for n in cp.series_entries(series)}
+    return cp.apply_series(gate, work / 'series', core_json, series, cp.superseded_of(superseded), pinned)
 
 
-def canon_real(rel):
-    """canon3 file for a tree-relative path, resolving symlinks inside the canon3 tree."""
-    return Path(os.path.realpath(T / rel))
+def tree_files(repo: Path) -> set[str]:
+    return set(cp.git('ls-files', '-z', cwd=repo).split('\0')) - {''}
 
 
-git = lambda *a: subprocess.run(['git', *a], cwd=T, check=True, text=True, capture_output=True).stdout
-assert git('status', '--porcelain') == '', 'canon3 darling tree is dirty'
-probes = Path(__file__).resolve().parent / 'tests/run_host_probes.sh'
-subprocess.run(['bash', str(probes), str(T)], check=True)
-head = git('rev-parse', 'HEAD').strip()
-changed = set(git('diff', '--name-only', 'base..HEAD').split())
-
-HEADERS = {f for f in changed if f.endswith(('.h', '.hpp', '.inc', '.def'))}
-SERVER_HEADERS = {f for f in HEADERS if f.startswith(SERVER)}
-# canon4.7 (D37/D38): a private libsystem_kernel header that the canon tree's own sources include by relative path
-# ("../common/frostline_diag.h"). It is not on any plan -I path, so only the changed units that include it see it.
-LOCAL_HEADERS = {KERNEL + 'emulation/src/common/frostline_diag.h',
-                 KERNEL + 'emulation/src/xnu_syscall/bsd/impl/xattr/xattr_linux.h',   # lab 3 v32 0212 (quoted include beside the xattr units)
-                 # D328 (0308): struct kqueue gains fields at its end. Only units the series changes (so rebuilt) read past the
-                 # old end (kqueue.c allocates it; kqueue.c and knote.c use the new fields). Units kept from the plan use it by pointer.
-                 LIBKQ + 'src/common/private.h'}
-
-
-def same_as_plan(rel):
-    """canon4.11: a tree file byte-identical to the plan's own source (an import of unchanged sources) is not a change"""
-    t = T / rel
-    if t.is_symlink():   # identical link (the imported mldr include tree holds relative links)
-        return any((r / rel).is_symlink() and os.readlink(r / rel) == os.readlink(t) for r in (H84, O2SRC))
-    return t.is_file() and any((r / rel).is_file() and (r / rel).read_bytes() == t.read_bytes() for r in (H84, O2SRC))
+def changed_files(series: Path, base_commit: str) -> set[str]:
+    """the composed tree's paths that differ from the base (gated subtrees) or from h84 (the rest, laid over h84)"""
+    gated = set(cp.git('diff', '--name-only', '-z', base_commit, 'HEAD', cwd=series).split('\0')) - {''}
+    have = tree_files(series)
+    out = {f for f in gated if f.startswith(tuple(g + '/' for g in GATED)) and f in have}
+    for f in have:
+        if f.startswith(tuple(g + '/' for g in GATED)) or f == '.gitattributes':
+            continue
+        mine, theirs = series / f, H84 / f
+        if mine.is_symlink() or theirs.is_symlink():
+            if not (mine.is_symlink() and theirs.is_symlink() and os.readlink(mine) == os.readlink(theirs)):
+                out.add(f)
+        elif not theirs.is_file() or theirs.read_bytes() != mine.read_bytes():
+            out.add(f)
+    return out
 
 
-HEADERS = {f for f in HEADERS if not same_as_plan(f)}
-# canon4.11 (lab 3 0195, builder after lab 3 build_canon3_l3x.py): libsystem_kernel emulation headers. Every o2 unit whose
-# dependency file lists a changed emulation header is recompiled with a shadow include dir (only the changed headers) first.
-EMU_INC = KERNEL + 'emulation/include/'
-KERNEL_HEADERS = {f for f in HEADERS if f.startswith(EMU_INC)}
-# canon4.12 (lab 4 L4-0062/0065): mldr's own headers (src/startup/mldr, quoted includes resolve in the canon tree because
-# mldr units compile from it); every mldr unit whose source includes a changed one is recompiled
-MLDR_HEADERS = {f for f in HEADERS if f.startswith('src/startup/mldr/')}
-MLDR_INCLUDED = {'src/startup/mldr/loader.c': 'src/startup/mldr/mldr.c', 'src/startup/mldr/stack.c': 'src/startup/mldr/mldr.c',
-                 'src/startup/mldr/ptracer.c': 'src/startup/mldr/mldr.c'}   # D314: the ptracer check   # lab 3 v32: L4-D01 (stack.c is #included by mldr.c)   # mldr.c #includes loader.c (no unit of its own)
-MLDR_HEADERS |= {f for f in MLDR_INCLUDED if f in changed and not same_as_plan(f)}
-assert HEADERS - SERVER_HEADERS - KERNEL_HEADERS - MLDR_HEADERS <= LOCAL_HEADERS, ('only darlingserver, kernel emulation and canon-local header changes are handled',
-                                                                    HEADERS - SERVER_HEADERS - KERNEL_HEADERS - MLDR_HEADERS - LOCAL_HEADERS)
-KH_SUFFIX = {f[len(EMU_INC):]: f for f in KERNEL_HEADERS}
-SHADOW = build / 'shadow-include'
-for suf, f in KH_SUFFIX.items():
-    d = SHADOW / 'darling/emulation' / suf
-    d.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(T / f, d)
+def check_generators(changed: set[str]) -> None:
+    bad = sorted(f for f in changed if GENERATOR_INPUTS.search(f))
+    if bad:
+        raise Refused('the series changes inputs of generated files this build takes from h84\'s build (MIG .defs, rtsig): '
+                      + ', '.join(bad[:5]))
 
 
-def header_hits(out):
-    dep = BASE / 'build' / (out + '.d')
-    if not KH_SUFFIX or not dep.exists():
-        return set()
-    txt = dep.read_text(errors='replace')
-    return {f for suf, f in KH_SUFFIX.items() if ('/emulation/include/' + suf) in txt or ('/darling/emulation/' + suf) in txt}
+def added_sources(old: str, new: str, where: str) -> list[str]:
+    """the source files a CMakeLists.txt change adds (paths relative to its folder); any other change is refused"""
+    out = []
+    for line in difflib.ndiff(old.splitlines(), new.splitlines()):
+        if line[:2] not in ('+ ', '- '):
+            continue
+        m = SOURCE_LINE.match(line[2:])
+        if line[0] == '-' and line[2:].strip() or line[0] == '+' and line[2:].strip() and not m:
+            raise Refused(f'{where}: the series changes it beyond an added source ({line.strip()[:120]}): the plan cannot '
+                          'follow that change')
+        if m:
+            out.append(m.group(1))
+    return out
 
 
-# lab 3 v166 (D253): libsystem_kernel units include mldr's <elfcalls.h> through the plan's -I (o2's copy), so a changed mldr
-# elfcalls header never reached them (MEASURED: "no member named 'ptracer_pid' in 'struct elf_calls'"). The changed copies
-# go first for every kernel unit whose dependency file lists them.
-MLDR_EC = {os.path.basename(f): f for f in MLDR_HEADERS if f.startswith('src/startup/mldr/elfcalls/') and f.endswith('.h')}
-SHADOW_EC = build / 'shadow-elfcalls'
-for name, f in MLDR_EC.items():
-    SHADOW_EC.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(T / f, SHADOW_EC / name)
+def new_sources(series: Path, base_commit: str, changed: set[str]) -> list[tuple[str, str]]:
+    """[(CMakeLists.txt folder, tree path)] of the sources the series' CMakeLists.txt changes add"""
+    out = []
+    for f in sorted(changed):
+        if os.path.basename(f) != 'CMakeLists.txt':
+            continue
+        if f.startswith(tuple(g + '/' for g in GATED)):
+            r = subprocess.run(['git', 'show', f'{base_commit}:{f}'], cwd=series, env=cp.env(), capture_output=True, text=True)
+            old = r.stdout if r.returncode == 0 else ''
+        else:
+            old = (H84 / f).read_text(errors='replace') if (H84 / f).is_file() else ''
+        for s in added_sources(old, (series / f).read_text(errors='replace'), f):
+            out.append((os.path.dirname(f), os.path.normpath(os.path.join(os.path.dirname(f), s))))
+    return out
 
 
-def elfcalls_hits(out):
-    dep = BASE / 'build' / (out + '.d')
-    if not MLDR_EC or not dep.exists():
-        return set()
-    txt = dep.read_text(errors='replace')
-    # the plan reaches it as mldr/elfcalls/NAME or as the SDK copy usr/include/NAME (MEASURED: elfcalls_wrapper.c)
-    return {f for name, f in MLDR_EC.items() if ('/mldr/elfcalls/' + name) in txt or ('/usr/include/' + name) in txt}
+# ---- the source mirrors ----------------------------------------------------------------------------------------------
+def mirror(src: Path, dest: Path, gated_from: Path, overlay: dict[str, Path]) -> int:
+    """DEST: SRC's layout with each GATED subtree GATED_FROM's instead (its folders made, its files linked), each OVERLAY path
+    (tree path -> file) its file, every relative link copied as it is (so it resolves inside DEST, never in SRC: a `..` from a
+    gated folder stays in DEST too) and every other file a link to SRC's. A folder of SRC with no link, gated subtree or
+    overlay file below it is one link to SRC's -> links made"""
+    expand = {''}
+
+    def up(rel: str) -> None:
+        while rel and rel not in expand:
+            expand.add(rel)
+            rel = os.path.dirname(rel)
+
+    for g in GATED:
+        up(os.path.dirname(g))
+    for rel in overlay:
+        up(os.path.dirname(rel))
+    for top, dirs, files in os.walk(src):
+        rel = os.path.relpath(top, src)
+        rel = '' if rel == '.' else rel
+        if rel in GATED:
+            dirs[:] = []
+            continue
+        if any(os.path.islink(os.path.join(top, n)) for n in dirs + files):
+            up(rel)
+    made = 0
+    def put(f: Path, d: Path) -> None:
+        os.symlink(os.readlink(f) if f.is_symlink() else f, d)
+
+    for rel in sorted(expand):
+        if (dest / rel).is_symlink():
+            raise Refused(f'{src / rel} is a link, and the series has files below it')
+        (dest / rel).mkdir(parents=True, exist_ok=True)
+        here = src / rel
+        for name in sorted(os.listdir(here)) if here.is_dir() and not here.is_symlink() else ():
+            child = os.path.join(rel, name) if rel else name
+            p, d = here / name, dest / child
+            if name == '.git' or d.exists() or d.is_symlink():
+                continue
+            if child in GATED:
+                made += replicate(gated_from / child, d)
+                continue
+            elif child in overlay:
+                put(overlay[child], d)
+            elif p.is_symlink():
+                os.symlink(os.readlink(p), d)
+            elif p.is_dir() and child in expand:
+                continue
+            else:
+                os.symlink(p, d)
+            made += 1
+    for g in GATED:
+        if not (dest / g).exists():
+            made += replicate(gated_from / g, dest / g)
+    for rel, f in overlay.items():
+        if not (dest / rel).is_symlink():
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            put(f, dest / rel)
+            made += 1
+    return made
 
 
-header_units = []
-DS_PREFIXES = [(str(root / 'src/external/darlingserver'), str(T / 'src/external/darlingserver')) for root in (H84, O2SRC)]
+def base_copies(series: Path, paths: set[str], dest: Path) -> dict[str, Path]:
+    """DEST: the base side's copy of each of PATHS, the files the series owns outside the gated subtrees. The gate tree holds
+    none of them, so each one's base is the bytes the series first added it with: D50 and D59 import o2's pthread.c and h84's
+    mldr sources unchanged (byte for byte h84's), and a file a later patch adds is that patch's first version. dyld's units
+    read these, as core_public.py's base side reads the replayed base's src/startup and libpthread -> {path: file}"""
+    first: dict[str, str] = {}
+    commit = ''
+    for line in cp.git('-c', 'core.quotepath=off', 'log', '--reverse', '--diff-filter=A', '--name-only', '--format=@%H',
+                       cwd=series).splitlines():
+        if line.startswith('@'):
+            commit = line[1:]
+        elif line and line in paths:
+            first.setdefault(line, commit)
+    missing = sorted(paths - set(first))
+    if missing:
+        raise Refused(f'the series owns files no commit of it adds: {missing[:5]}')
+    dest.mkdir(parents=True, exist_ok=True)
+    by_commit: dict[str, list[str]] = {}
+    for f, c in first.items():
+        by_commit.setdefault(c, []).append(f)
+    for c, files in sorted(by_commit.items()):
+        tar = subprocess.run(['git', 'archive', c, '--'] + [':(literal)' + f for f in sorted(files)], cwd=series, env=cp.env(),
+                             capture_output=True, check=True).stdout
+        subprocess.run(['tar', '-x', '-C', str(dest)], input=tar, check=True)
+    return {f: dest / f for f in sorted(first)}
 
 
-def remap_ds(arg):
-    for old, new in DS_PREFIXES:
-        if old in arg:
-            arg = arg.replace(old, new)
-    return arg
+def mirror_sides(series: Path, sides: dict, overlay: dict[str, Path], root: Path) -> None:
+    """both sides' source mirrors: each takes every path the series owns from its own tree, never h84's copy. canon: the
+    gated subtrees and OVERLAY (the composed tree's other files); base (dyld): the gated subtrees from the gate tree, the rest
+    of OVERLAY's paths as the series first added them (base_copies)"""
+    mirror(H84, sides['canon'].mirror, sides['canon'].tree, overlay)
+    mirror(H84, sides['base'].mirror, sides['base'].tree, base_copies(series, set(overlay), root / 'base-owned'))
 
 
-# lane darling-identity (D264; docs-archive-2026-12:canon/darling/b5/REPORT.md gap 2): o2's lab-only server overlay
-# (o2/server-overlay/darlingserver/process.hpp) is first on -I for every server unit and shadows the tree's process.hpp. It
-# only added the S2C helper declarations; once the tree declares them (D264), a server unit rebuilt from the tree uses the
-# tree's header, so a group that changes process.hpp is compiled with it (MEASURED lab 4: without this, "no member named
-# 'linuxProcessExited'"). Trees without D264 keep the overlay, as before.
-SERVER_OVERLAY = '-I' + str(BASE / 'server-overlay')
-TREE_DECLARES_S2C = 'registerS2CHelperThread' in (T / SERVER / 'internal-include/darlingserver/process.hpp').read_text(errors='replace')
+def replicate(src: Path, dest: Path) -> int:
+    """DEST: SRC's folders made, its files linked, its links copied -> links made"""
+    made = 0
+    for top, dirs, files in os.walk(src):
+        rel = os.path.relpath(top, src)
+        (dest / rel).mkdir(parents=True, exist_ok=True)
+        for name in dirs + files:
+            p, d = Path(top) / name, dest / rel / name
+            if name == '.git' and rel == '.':
+                continue
+            if p.is_symlink():
+                os.symlink(os.readlink(p), d)
+            elif p.is_dir():
+                continue
+            else:
+                os.symlink(p, d)
+            made += 1
+    return made
 
 
-# canon4.9: units that #include a changed helper .c (see INCLUDED below), as canon source paths
-INCLUDERS = {str(canon_real(r)) for r in ('src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistat.c',
-                                         'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetattrlist.c',
-                                         # lab 2 C41: setattrlist_generic.c's includers
-                                         'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setattrlistat.c',
-                                         'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetattrlist.c')}
-includer_units = []
-compiles, checks, used = {}, {}, set()
-for out, args in plan['compiles'].items():
-    if not (out.startswith(KERNEL) or out.startswith(SERVER) or out.startswith(LIBKQ) or out.startswith(LIBPT) or out.startswith(MLDR)):
-        continue
-    src = args[args.index('-c') + 1]
-    hits = header_hits(out) if out.startswith(KERNEL) else set()
-    ec_hits = elfcalls_hits(out) if out.startswith(KERNEL) else set()   # lab 3 v166 (D253)
-    rel = rel_of(src)
-    if rel is None and not hits and not ec_hits:
-        continue
-    new = canon_real(rel) if rel is not None else Path(src)   # generated sources (rpc.c) stay the plan's
-    whole_server = out.startswith(SERVER) and SERVER_HEADERS
-    mldr_hdr = out.startswith(MLDR) and new.exists() and any(('/' + os.path.basename(h) + '"') in new.read_text(errors='replace')
-                                                         or ('"' + os.path.basename(h) + '"') in new.read_text(errors='replace') for h in MLDR_HEADERS)
-    if not new.exists() or (new.read_bytes() == Path(src).read_bytes() and not whole_server and not hits and not mldr_hdr
-                                                                             and not ec_hits):
-        continue
-    if whole_server:
-        # a darlingserver header changed: every server unit is rebuilt from the canon3 tree, includes included
-        args = [remap_ds(x) for x in args if not (TREE_DECLARES_S2C and x == SERVER_OVERLAY)]
-    used.add(os.path.relpath(new, T))
-    a = list(args)
-    a[a.index('-c') + 1] = str(new)
-    if out.startswith(LIBPT) or out.startswith(MLDR):   # lab 3 0172/0197: quoted includes stay in the plan's source directory
-        a[a.index('-c'):a.index('-c')] = ['-iquote', str(Path(src).parent)]
-    if hits:   # canon4.11 (0195): the changed emulation headers first, and any -include of their plan copies -> the tree's
-        first = min(i for i, x in enumerate(a) if x.startswith('-I'))
-        a.insert(first, '-I' + str(SHADOW))
-        for i, x in enumerate(a):
-            for suf, f in KH_SUFFIX.items():
-                if x.endswith('/' + suf) and i and a[i - 1] == '-include':
-                    a[i] = str(T / f)
-        header_units.append(out)
-        used.update(hits)
-    # canon4.9 (lab 3 0179 finding): a unit that #includes a changed helper .c (INCLUDED below) must see the canon tree's
-    # include directory first; the plan's -I names the o2 source tree, so the recompiled getattrlistat.c/fgetattrlist.c had
-    # silently compiled the UNPATCHED getattrlist_generic.c (D48/D52 helper code absent from the core: MEASURED, its
-    # "getattrlist-call count" string was not in libsystem_kernel).
-    if str(new) in INCLUDERS:
-        # the include is <darling/emulation/...>: the plan resolves it through -I o2/getattr-include (an older overlay);
-        # a canon overlay whose darling/emulation is the canon tree emulation/include goes before every -I
-        overlay = build / 'canon-include-overlay'
-        if not (overlay / 'darling/emulation').exists():
-            (overlay / 'darling').mkdir(parents=True, exist_ok=True)
-            os.symlink(str(T / KERNEL / 'emulation/include'), overlay / 'darling/emulation')
-        first = min(i for i, x in enumerate(a) if x.startswith('-I'))
-        a.insert(first, '-I' + str(overlay))
-        includer_units.append(out)
-    if ec_hits:   # lab 3 v166 (D253): the changed mldr elfcalls headers before every -I
-        first = min(i for i, x in enumerate(a) if x.startswith('-I'))
-        a.insert(first, '-I' + str(SHADOW_EC))
-        header_units.append(out)
-        used.update(ec_hits)
-    # D311 (12-07): o2's .d lists only what the plan's source included, so a tree source that newly includes a changed
-    # header got o2's copy of it (MEASURED lab 9: tpidrro_emulation.c saw the pre-D311 ucontext, mcontext at 48 not 176,
-    # and every guest probe died of SIGSEGV). Every kernel unit rebuilt from the tree sees the tree's changed headers.
-    if out.startswith(KERNEL):
-        first = min(i for i, x in enumerate(a) if x.startswith('-I'))
-        for shadow, names in ((SHADOW, KH_SUFFIX), (SHADOW_EC, MLDR_EC)):
-            if names and '-I' + str(shadow) not in a:
-                a.insert(first, '-I' + str(shadow))
-    tgt = build / out
-    a[a.index('-o') + 1] = str(tgt)
+class Side:
+    """one of the two builds: its folder (outputs at the plan's relative paths), its source mirror, its generated RPC files"""
+
+    def __init__(self, name: str, root: Path, tree: Path) -> None:
+        self.name, self.dir, self.tree = name, root / name, tree
+        self.mirror, self.gen, self.getattr = root / ('src-' + name), root / ('gen-' + name), root / ('getattr-' + name)
+        self.swaps = [(str(BASE / 'source-generated' / SERVER / 'src/rpc.c'), str(self.gen / 'src/rpc.c')),
+                      (str(BASE / 'generated'), str(self.gen)),
+                      (str(H84BUILD / SERVER / 'include'), str(self.gen / 'include')),
+                      (str(H84BUILD / SERVER / 'internal-include'), str(self.gen / 'internal-include')),
+                      (str(H84BUILD / SERVER / 'src/rpc.c'), str(self.gen / 'src/rpc.c')),
+                      (str(BASE / 'getattr-include'), str(self.getattr)),
+                      (str(O2SRC), str(self.mirror)),
+                      (str(H84), str(self.mirror))]
+
+    def swap(self, arg: str) -> str:
+        if str(O2SRC) + '/' in arg:
+            rel = arg.split(str(O2SRC) + '/', 1)[1]
+            if not rel.startswith(tuple(g + '/' for g in GATED)):
+                raise Refused(f'an o2 source override outside the canon subtrees: {arg}')
+        for old, new in self.swaps:
+            arg = re.sub(re.escape(old) + r'(?=$|[/:,"\s])', new.replace('\\', r'\\'), arg)
+        return arg
+
+    def prepare(self) -> None:
+        """the generated RPC files from this side's generator, and the getattr overlay (o2's names this side's emulation
+        headers)"""
+        subprocess.run([sys.executable, str(self.tree / RPC_GEN), str(self.gen / 'include/darlingserver/rpc.h'),
+                        str(self.gen / 'internal-include/darlingserver/rpc.internal.h'), str(self.gen / 'src/rpc.c'),
+                        '"../include/darlingserver/rpc.h"'], check=True)
+        (self.getattr / 'darling').mkdir(parents=True)
+        os.symlink(self.tree / KERNEL.rsplit('/', 1)[0] / 'emulation/include', self.getattr / 'darling/emulation')
+
+
+def foreign(argv: list[str], link: bool = False) -> list[str]:
+    """the arguments that would still read o2's or h84's sources or o2's build outputs"""
+    bad = [a for a in argv if any(str(p) + '/' in a or a.endswith(str(p)) for p in O2_ONLY + (H84,))]
+    bad += [a for a in argv if any(str(H84BUILD / SERVER / d) in a for d in ('include', 'internal-include', 'src/rpc.c'))]
+    bad += [a for a in argv if str(B) + '/' in a or a.endswith(str(B))]
+    if link:   # a library or object of h84's build is linked only as a -dylib_file stand-in, never as an input
+        bad += [a for a in argv if a.startswith(str(H84BUILD) + '/') and re.search(r'\.(a|o|dylib)$', a)]
+    return bad
+
+
+# ---- the plan ----------------------------------------------------------------------------------------------------------
+class Plan:
+    """o2's plan: {compile output: argv} and {link output: shell line}, outputs relative to its build folder B"""
+
+    def __init__(self, plan: dict, b: Path = B, h84build: Path = H84BUILD) -> None:
+        self.compiles, self.links, self.b, self.h84build = plan['compiles'], plan['links'], str(b), str(h84build)
+
+    def ref(self, tok: str) -> str | None:
+        """the plan output TOK names (relative to the build folder, absolute in it, or h84's build of the same output)"""
+        for root in (self.b, self.h84build):
+            if tok.startswith(root + '/'):
+                tok = tok[len(root) + 1:]
+                break
+        return tok if tok in self.compiles or tok in self.links else None
+
+    def rsp(self, tok: str) -> Path:
+        p = tok[1:]
+        return Path(p if p.startswith('/') else os.path.join(self.b, p))
+
+    def words(self, target: str) -> list[str]:
+        out = []
+        for tok in shlex.split(self.links[target]):
+            out += self.rsp(tok).read_text().split() if tok.startswith('@') else [tok]
+        return out
+
+    def closure(self, roots: list[str]) -> tuple[set[str], dict[str, list[str]]]:
+        """(units, {link: the links it takes as inputs}) of every link ROOTS need: objects, archives and libraries named as
+        inputs (a -dylib_file stand-in is not an input)"""
+        units, deps, todo = set(), {}, list(roots)
+        while todo:
+            t = todo.pop()
+            if t in deps:
+                continue
+            deps[t] = []
+            for tok in self.words(t):
+                if tok.startswith('-'):
+                    continue
+                r = self.ref(tok)
+                if r in self.compiles:
+                    units.add(r)
+                elif r is not None and r != t:
+                    deps[t].append(r)
+                    todo.append(r)
+        return units, deps
+
+
+def order(deps: dict[str, list[str]]) -> list[str]:
+    """the links, each after the links it takes as inputs"""
+    out, state = [], {}
+
+    def visit(t: str, path: tuple) -> None:
+        if state.get(t) == 'done':
+            return
+        if state.get(t) == 'open':
+            raise Refused('the plan\'s links take each other as inputs: ' + ' -> '.join(path + (t,)))
+        state[t] = 'open'
+        for d in sorted(set(deps[t])):
+            visit(d, path + (t,))
+        state[t] = 'done'
+        out.append(t)
+
+    for t in sorted(deps):
+        visit(t, ())
+    return out
+
+
+def unit_argv(plan: Plan, out: str, side: Side) -> list[str]:
+    """OUT's compile argv for SIDE: every path into the side's own folders, the output (and its dependency file) at the
+    plan's relative path in the side's folder (the compile runs there); o2's server overlay dropped"""
+    a = [x for x in plan.compiles[out] if x != SERVER_OVERLAY]
+    a = [side.swap(x) for x in a]
+    a[a.index('-o') + 1] = out
     if '-MF' in a:
-        a[a.index('-MF') + 1] = str(tgt) + '.d'
-    (checks if '/emulation_dyld.dir/' in out else compiles)[out] = a
+        a[a.index('-MF') + 1] = out + '.d'
+    if '-MT' in a:
+        a[a.index('-MT') + 1] = out
+    bad = foreign(a)
+    if bad:
+        raise Refused(f'{out} still reads {bad[:3]}')
+    return a
 
-# lab 3 v32: lab 4 L4-0023 build_rpc_part (RPC wrappers regenerated from the tree's generator when they differ)
-# lab 4: regenerate the darlingserver RPC wrappers from the tree's generator when they differ from o2's generated
-# files, and rebuild every unit that includes them (or compiles rpc.c) against the regenerated copies.
-GEN_O2 = BASE / 'generated'
-GEN = build / 'gen-rpc'
-subprocess.run(['python3', str(T / 'src/external/darlingserver/scripts/generate-rpc-wrappers.py'),
-                str(GEN / 'include/darlingserver/rpc.h'), str(GEN / 'internal-include/darlingserver/rpc.internal.h'),
-                str(GEN / 'src/rpc.c'), '"../include/darlingserver/rpc.h"'], check=True)
-RPC_FILES = ['include/darlingserver/rpc.h', 'internal-include/darlingserver/rpc.internal.h', 'src/rpc.c']
-rpc_changed = 'src/external/darlingserver/scripts/generate-rpc-wrappers.py' in changed and any((GEN / f).read_bytes() != (GEN_O2 / f).read_bytes() for f in RPC_FILES)   # lab 3 v32: only when the tree's generator changed (L4-D03)
-rpc_units = []
-if rpc_changed:
-    SRCGEN = str(BASE / 'source-generated/src/external/darlingserver/src/rpc.c')
-    _cmd = shlex.split(plan['links'][DYLIB]); _rsp = Path(next(x for x in _cmd if x.startswith('@'))[1:])
-    IN_DYLIB = {t[len(B) + 1:] if t.startswith(B + '/') else t for l in _rsp.read_text().splitlines() for t in l.strip().split(' ')}
-    for out, args in plan['compiles'].items():
-        if not (out.startswith(KERNEL) or out.startswith(SERVER) or out.startswith(LIBKQ) or out.startswith(LIBPT)):
+
+def template_units(plan: Plan, units: set[str], side: Side, cmake_dir: str, new: str) -> list[tuple[str, str]]:
+    """[(template unit, new unit output)]: for each CMake target among UNITS that compiles a source of CMAKE_DIR (its object
+    folder: the unit's output less its source's path below CMAKE_DIR), the unit whose source is nearest NEW, and NEW's output
+    in that folder"""
+    by_dir: dict[str, list[tuple[str, str]]] = {}
+    for out in sorted(units):
+        a = plan.compiles[out]
+        rel = os.path.relpath(side.swap(a[a.index('-c') + 1]), side.mirror)
+        if not rel.startswith(cmake_dir + '/'):
             continue
-        if not any(str(GEN_O2) in x or x == SRCGEN for x in args):
+        tail = os.path.relpath(rel, cmake_dir) + '.o'
+        if out.endswith('/' + tail):
+            by_dir.setdefault(out[:-len(tail)], []).append((out, rel))
+    picks = []
+    for objdir, members in sorted(by_dir.items()):
+        near = min(members, key=lambda m: (os.path.dirname(m[1]) != os.path.dirname(new), m[1]))
+        picks.append((near[0], objdir + os.path.relpath(new, cmake_dir) + '.o'))
+    return picks
+
+
+def link_line(plan: Plan, target: str, side: Side, built: set[str], after: dict[str, list[str]]) -> str:
+    """TARGET's link line for SIDE, run in the side's folder: every plan output named relatively (built here, or a -dylib_file
+    stand-in that stays inert unless loaded), new objects after their templates, response files rewritten beside it"""
+    def tok(t: str) -> list[str]:
+        if t.startswith('@'):
+            lines = []
+            for line in plan.rsp(t).read_text().splitlines():
+                lines.append(' '.join(w for x in line.split() for w in tok(x)))
+            rel = os.path.relpath(plan.rsp(t), plan.b) if str(plan.rsp(t)).startswith(plan.b + '/') else 'rsp/' + plan.rsp(t).name
+            (side.dir / rel).parent.mkdir(parents=True, exist_ok=True)
+            (side.dir / rel).write_text('\n'.join(lines) + '\n')
+            return ['@' + rel]
+        m = re.match(r'(-Wl,-dylib_file,[^:]+:)(.*)$', t)
+        if m:
+            r = plan.ref(m.group(2))
+            return [m.group(1) + (r if r is not None else side.swap(m.group(2)))]
+        r = plan.ref(t)
+        if r is not None:
+            if r not in built:
+                raise Refused(f'{target} takes {r}, which this build did not make')
+            return [r] + after.get(r, [])
+        return [side.swap(t)]
+
+    words = [w for t in shlex.split(plan.links[target]) for w in tok(t)]
+    bad = foreign(words, link=True)
+    if bad:
+        raise Refused(f'{target} still links {bad[:3]}')
+    return shlex.join(words).replace("'&&'", '&&').replace("':'", ':')
+
+
+# ---- the build ---------------------------------------------------------------------------------------------------------
+def compile_all(items: list[tuple[str, list[str]]], side: Side, logs: Path) -> None:
+    def run(item: tuple[str, list[str]]) -> tuple[str, int]:
+        out, a = item
+        (side.dir / out).parent.mkdir(parents=True, exist_ok=True)
+        with (logs / (side.name + '__' + out.replace('/', '__') + '.log')).open('w') as f:
+            return out, subprocess.run(a, cwd=side.dir, stdout=f, stderr=f).returncode
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 8) as pool:
+        bad = [o for o, rc in pool.map(run, items) if rc]
+    if bad:
+        raise Refused(f'{len(bad)} {side.name} units failed, first {bad[:3]}: see {logs}')
+
+
+def link(target: str, line: str, side: Side, logs: Path) -> None:
+    (side.dir / target).parent.mkdir(parents=True, exist_ok=True)
+    with (logs / ('link-' + side.name + '__' + target.replace('/', '__') + '.log')).open('w') as f:
+        if subprocess.run(['/bin/bash', '-c', line], cwd=side.dir, stdout=f, stderr=f).returncode:
+            raise Refused(f'link {side.name} {target} failed: see {f.name}')
+
+
+def deps_of(side: Side, out: str) -> list[str]:
+    d = side.dir / (out + '.d')
+    words = d.read_text(errors='replace').replace('\\\n', ' ').split()[1:] if d.exists() else []
+    return [os.path.realpath(os.path.join(side.dir, w)) for w in words]
+
+
+def stale_reads(deps: list[str], owned: set[str]) -> list[str]:
+    """the dependencies read from h84's or o2's copy of a file the series owns, or from o2's own folders"""
+    out = []
+    for p in deps:
+        if any(p == str(r) or p.startswith(str(r) + '/') for r in O2_ONLY):
+            out.append(p)
             continue
-        prior = compiles.get(out) or checks.get(out)
-        if not prior and (out.startswith(KERNEL) or out.startswith(LIBKQ)) and out not in IN_DYLIB:
-            continue   # unchanged units of other kernel-directory targets (static/firstpass/dyld) are not relinked here
-        a = list(prior) if prior else list(args)
-        a = [x.replace(str(GEN_O2), str(GEN)) if str(GEN_O2) in x else x for x in a]
-        src = a[a.index('-c') + 1]
-        if src == SRCGEN:
-            a[a.index('-c') + 1] = str(GEN / 'src/rpc.c')
-        elif not prior:
-            rel = rel_of(src)
-            if rel is not None and canon_real(rel).exists():
-                a[a.index('-c') + 1] = str(canon_real(rel)); used.add(os.path.relpath(canon_real(rel), T))
-            if out.startswith(SERVER):
-                a = [remap_ds(x) for x in a]
-        tgt = build / out; a[a.index('-o') + 1] = str(tgt)
-        if '-MF' in a: a[a.index('-MF') + 1] = str(tgt) + '.d'
-        (checks if '/emulation_dyld.dir/' in out else compiles)[out] = a
-        rpc_units.append(out)
-    used.add('src/external/darlingserver/scripts/generate-rpc-wrappers.py')
-print('  rpc regenerated:', rpc_changed, 'units', len(rpc_units))
-
-# New sources (no plan unit): clone the csrctl.c unit of each emulation variant.
-# lab 3 v85 L3-0416: a list (D01's work_interval_ctl.c, D194's psynch_inproc.c); each is linked right after csrctl.c.o
-NEWS = ['src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c',
-        'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c']
-NEWS = [n for n in NEWS if (T / n).exists()]
-assert NEWS[0].endswith('work_interval_ctl.c') and NEWS[0] in changed
-inserted_objs = {}
-for NEW in NEWS:
-    for out, args in list(plan['compiles'].items()):
-        if out.endswith('/src/xnu_syscall/bsd/impl/misc/csrctl.c.o') and out.startswith(KERNEL + 'emulation/'):
-            nout = out.replace('misc/csrctl.c.o', NEW.split('/bsd/impl/')[1] + '.o')
-            a = list(args)
-            a[a.index('-c') + 1] = str(T / NEW)
-            a[a.index('-o') + 1] = str(build / nout)
-            if '-MF' in a:
-                a[a.index('-MF') + 1] = str(build / nout) + '.d'
-            (checks if '/emulation_dyld.dir/' in out else compiles)[nout] = a
-            inserted_objs.setdefault(out, []).append(nout)
-    used.add(NEW)
-
-# Every changed C source must be covered by at least one recompiled unit.
-csrc = {f for f in changed if f.endswith('.c') or f.endswith('.cpp')}
-used |= SERVER_HEADERS
-used |= HEADERS & LOCAL_HEADERS
-missing = csrc - used
-# canon4.9 D48/D52 (lab 3 0168/0175): an #included helper .c is covered when every unit that includes it is recompiled
-INCLUDED = {KERNEL + 'emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c':
-            {KERNEL + 'emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistat.c', KERNEL + 'emulation/src/xnu_syscall/bsd/impl/xattr/fgetattrlist.c'},
-            KERNEL + 'emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c':   # lab 2 C41
-            {KERNEL + 'emulation/src/xnu_syscall/bsd/impl/xattr/setattrlistat.c', KERNEL + 'emulation/src/xnu_syscall/bsd/impl/xattr/fsetattrlist.c'}}
-missing = {f for f in missing if not (f in INCLUDED and INCLUDED[f] <= used)}
-missing = {f for f in missing if not same_as_plan(f)}   # canon4.11: imported unchanged sources (mldr)
-missing = {f for f in missing if not (f in MLDR_INCLUDED and MLDR_INCLUDED[f] in used)}   # canon4.12
-assert not KERNEL_HEADERS or header_units, ('changed kernel emulation headers but no unit depends on them', KERNEL_HEADERS)
-assert not (set(INCLUDED) & changed) or len(includer_units) >= 2, ('changed included helper but its includers did not get the canon include dir', includer_units)
-assert not missing, ('changed sources with no compile unit', missing)
+        if p.startswith(str(H84) + '/'):
+            rel = p[len(str(H84)) + 1:]
+            if rel.startswith(tuple(g + '/' for g in GATED)) or rel in owned:
+                out.append(p)
+    return out
 
 
-def run(item):
-    out, a = item
-    Path(a[a.index('-o') + 1]).parent.mkdir(parents=True, exist_ok=True)
-    with (logs / (out.replace('/', '__') + '.log')).open('w') as f:
-        p = subprocess.run(a, cwd=B, stdout=f, stderr=f)
-    return {'output': out, 'source': a[a.index('-c') + 1], 'exit': p.returncode}
+def main(argv: list[str]) -> int:
+    os.environ['ZERO_AR_DATE'] = '1'   # canon4.12: ld64 writes object mtimes into the debug map (N_OSO); zero them
+    owner = Path(argv[1]).resolve()
+    native_build = Path(argv[2]).resolve(strict=True)
+    # lab 3 v84 (L3-0415): a core linked without FROSTLINE_SYSTEM_LINK_ROOT keeps libsystem_kernel's flat-namespace calloc and
+    # os_unfair_lock binds (-U); the simulator cache builder then refuses the image and VectorKit maps get CommonLibrary 0 bytes
+    link_root = os.environ.get('FROSTLINE_SYSTEM_LINK_ROOT')
+    if not link_root and os.environ.get('FROSTLINE_ALLOW_UNLINKED_CORE') != '1':
+        sys.exit('build_canon3: FROSTLINE_SYSTEM_LINK_ROOT is not set. A core linked without it is never admitted to the simulator '
+                 'dyld cache (flat-namespace calloc/os_unfair_lock binds in libsystem_kernel). Set it to the admitted simulator '
+                 'RuntimeRoot (<state>/cache/runtimes/ios-26.5-23F77-arm64/RuntimeRoot), or FROSTLINE_ALLOW_UNLINKED_CORE=1 for a '
+                 'diagnostic core.')
+    root, logs, art = owner / 'build', owner / 'logs', owner / 'artifacts'
+    for d in (root, logs, art):
+        if d.exists():
+            shutil.rmtree(d)
+        d.mkdir(parents=True)
+    composed = compose(LAB_TREE, root)
+    series = root / 'series'
+    base_commit = cp.git('rev-list', '--max-parents=0', 'HEAD', cwd=series)
+    subprocess.run(['bash', str(HERE / 'tests/run_host_probes.sh'), str(series)], check=True)
+    changed = changed_files(series, base_commit)
+    check_generators(changed)
+    news = new_sources(series, base_commit, changed)
+    # the canon source: the composed tree's files (core_public's src/canon), so the pthread pin never touches the series
+    canon_src = root / 'canon-tree'
+    canon_src.mkdir()
+    subprocess.run(['tar', '-x', '-C', str(canon_src)], check=True,
+                   input=subprocess.run(['git', 'archive', 'HEAD'], cwd=series, env=cp.env(), capture_output=True, check=True).stdout)
+    overlay = {f: canon_src / f for f in tree_files(series)
+               if not f.startswith(tuple(g + '/' for g in GATED)) and f != '.gitattributes'}
+    sides = {'canon': Side('canon', root, canon_src), 'base': Side('base', root, root / 'gate')}
+    mirror_sides(series, sides, overlay, root)
+    if 'registerS2CHelperThread' not in (canon_src / SERVER / 'internal-include/darlingserver/process.hpp').read_text(errors='replace'):
+        raise Refused('the series does not declare the S2C helpers in process.hpp (D264): o2\'s server overlay is never read')
+    plan = Plan(json.loads((BASE / 'plan.json').read_text()))
+    build = {}
+    for name, side in sides.items():
+        side.dir.mkdir()
+        side.prepare()
+        roots = [rel for n, (_, rel) in cp.ARTIFACTS.items() if SIDE_OF[n] == name]
+        units, deps = plan.closure(roots)
+        argv = {u: unit_argv(plan, u, side) for u in sorted(units)}
+        after: dict[str, list[str]] = {}
+        for cmake_dir, new in news if name == 'canon' else []:
+            picks = template_units(plan, units, side, cmake_dir, new)
+            if not picks:
+                raise Refused(f'{new}: no unit of its CMake target is in the seven artifacts\' links')
+            for tmpl, nout in picks:
+                a = list(argv[tmpl])
+                a[a.index('-c') + 1] = str(side.mirror / new)
+                a[a.index('-o') + 1] = nout
+                if '-MF' in a:
+                    a[a.index('-MF') + 1] = nout + '.d'
+                if '-MT' in a:
+                    a[a.index('-MT') + 1] = nout
+                argv[nout] = a
+                after.setdefault(tmpl, []).append(nout)
+        build[name] = (side, argv, deps, after)
+    canon, cargv, cdeps, cafter = build['canon']
+    # libsystem_pthread first: the TPIDRRO table pins its bytes (core_public.build does the same)
+    pt_units, pt_deps = plan.closure([PTHREAD])
+    pt_units |= {n for t, ns in cafter.items() if t in pt_units for n in ns}
+    compile_all([(u, cargv[u]) for u in sorted(pt_units)], canon, logs)
+    for t in order(pt_deps):
+        link(t, link_line(plan, t, canon, pt_units | set(pt_deps), cafter), canon, logs)
+    pins = {'libsystem_pthread.dylib': cp.pin_pthread(canon_src / cp.TPIDRRO_TABLE, canon.dir / PTHREAD)}
+    # then everything else; the units that compiled the table before the pin compile again, every link but pthread's runs
+    # (again); check_rows below proves the kernels name the pthread this build made
+    table = os.path.realpath(canon_src / cp.TPIDRRO_TABLE)
+    again = {u for u in pt_units if table in deps_of(canon, u)}
+    for name, (side, argv, deps, after) in build.items():
+        todo = sorted(set(argv) - pt_units | again) if name == 'canon' else sorted(argv)
+        compile_all([(u, argv[u]) for u in todo], side, logs)
+        for t in order(deps):
+            if not (name == 'canon' and t == PTHREAD):
+                link(t, link_line(plan, t, side, set(argv) | set(deps), after), side, logs)
+    # (A) no compiled unit read a file the series owns from h84 or o2, or anything of o2's own folders
+    owned = {f for f in overlay}
+    stale = [(side.name, u, s) for side, argv, _, _ in build.values() for u in argv for s in stale_reads(deps_of(side, u), owned)]
+    if stale:
+        (logs / 'stale-reads.json').write_text(json.dumps([{'side': n, 'unit': u, 'read': r} for n, u, r in stale], indent=1) + '\n')
+        sides_n = {n: sum(1 for x in stale if x[0] == n) for n in sides}
+        raise Refused(f'{len({(n, u) for n, u, _ in stale})} units read a file the series owns from h84 or o2 ({len(stale)} reads, '
+                      f'by side {sides_n}); every one is in '
+                      f'{logs / "stale-reads.json"}: ' + '; '.join(f'{n} {u} <- {r}' for n, u, r in stale))
+    # every changed C source is compiled or included by a canon unit
+    seen = {os.path.realpath(p) for u in cargv for p in deps_of(canon, u)}
+    seen |= {os.path.realpath(a[a.index('-c') + 1] if a[a.index('-c') + 1].startswith('/') else canon.dir / a[a.index('-c') + 1])
+             for a in cargv.values()}
+    missing = sorted(f for f in changed if f.endswith(('.c', '.cpp', '.S', '.m'))
+                     and os.path.realpath(canon.mirror / f) not in seen)
+    if missing:
+        raise Refused(f'changed sources no unit compiles or includes: {missing[:5]}')
+    # libsystem_kernel relinked against libsystem_platform built here and the runtime's libSystem.B (L4-0064)
+    kline = link_line(plan, KERNEL, canon, set(cargv) | set(cdeps), cafter)
+    relinked = root / 'relinked' / KERNEL
+    relinked.parent.mkdir(parents=True)
+    if link_root:
+        link_root_p = Path(link_root).resolve(strict=True)
+        cmd = cp.relink_command(kline, str(relinked), str(link_root_p), str(canon.dir))
+        system_link = core_record.system_link_inputs(canon.dir / cp.PLATFORM, link_root_p / 'usr/lib/libSystem.B.dylib', str)
+    else:
+        link_root_p, system_link = None, None
+        cmd = shlex.split(next(p for p in kline.split('&&') if re.search(r'(^|\s)-o\s+' + re.escape(KERNEL) + r'(\s|$)', p)))
+        cmd[cmd.index('-o') + 1] = str(relinked)
+    with (logs / 'relink-libsystem_kernel.log').open('w') as f:
+        if subprocess.run(cmd, cwd=canon.dir, stdout=f, stderr=f).returncode:
+            raise Refused(f'the libsystem_kernel relink failed: see {f.name}')
+    core = json.loads((BASE / 'core.json').read_text())
+    core.pop('kqchan_experiment', None)   # core_record binds the receipt by its digest; no copy of it rides along
+    core['build']['artifacts'] = {}
+    for name, (which, rel) in cp.ARTIFACTS.items():
+        src = relinked if which == 'relinked' else sides[SIDE_OF[name]].dir / rel
+        shutil.copy2(src, art / name)
+        core['build']['artifacts'][rel] = core_record.artifact(art / name, str(art / name))
+    cp.check_rows(art)
+    darling = {**core_record.darling_tree(series, base_commit), 'base_tree': composed['base_tree'],
+               'series_head_tree': composed['head_tree'], 'series_digest': composed['series_digest']}
+    core['darling_tree'] = darling
+    receipt = {
+        'name': 'frostline-canon3', 'owner': str(owner),
+        'base': {'path': str(BASE / 'core.json'), 'sha256': sha(BASE / 'core.json')},
+        'plan_sha256': sha(BASE / 'plan.json'), 'darling_tree': darling, 'pins': pins,
+        'units': {name: len(b[1]) for name, b in build.items()}, 'new_sources': news,
+        'policy': ('frostline-canon3 lab route: all seven artifacts built from the composed series on o2\'s command lines '
+                   '(dyld from the base tree, as core_public.py); no o2 object, archive or library linked; no qualification claim'),
+    }
+    # the gates (guest probes against the link runtime, the darlingserver safety test) run on the artifacts before either record
+    # exists, so a core that fails one is never published (core_record.py, the writer core_public.py record shares)
+    core_record.write(owner, core, receipt, canon_src, link_root_p, owner, native_build=native_build, system_link=system_link)
+    print('BUILT', owner / 'core.json', sha(owner / 'core.json'))
+    print('  units', {name: len(b[1]) for name, b in build.items()}, 'new sources', news)
+    return 0
 
 
-with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-    results = list(pool.map(run, list(compiles.items()) + list(checks.items())))
-(owner / 'compile-results.json').write_text(json.dumps(results, indent=2))
-bad = [r for r in results if r['exit']]
-assert not bad, [(r['output'].split('/')[-1], (logs / (r['output'].replace('/', '__') + '.log')).read_text()[-600:]) for r in bad[:3]]
-# D311 (12-07): no recompiled kernel or libkqueue unit may have read the plan's copy of a header the tree changed. The
-# compiler's own dependency file says which copy each one read; the tree's comes from the shadow dirs, the canon overlay
-# or the tree.
-TREE_SIDE = tuple(str(p) + '/' for p in (SHADOW, SHADOW_EC, build / 'canon-include-overlay', T))
-stale = []
-for out, a in list(compiles.items()) + list(checks.items()):
-    if not out.startswith((KERNEL, LIBKQ)) or '-MF' not in a or not (KH_SUFFIX or MLDR_EC):
-        continue
-    for dep in Path(a[a.index('-MF') + 1]).read_text(errors='replace').replace('\\\n', ' ').split():
-        path = os.path.normpath(os.path.join(B, dep))
-        if path.startswith(TREE_SIDE):
-            continue
-        plan_copies = [k + suf for suf in KH_SUFFIX for k in ('/emulation/include/', '/darling/emulation/')]
-        plan_copies += [k + n for n in MLDR_EC for k in ('/mldr/elfcalls/', '/usr/include/')]
-        if any(path.endswith(c) for c in plan_copies):
-            stale.append((out.split('/')[-1], path))
-assert not stale, ('recompiled units read the plan copy of a header the tree changed', len(stale), stale[:5])
-
-# libsystem_kernel.dylib
-cmd = shlex.split(plan['links'][DYLIB])
-rsp = Path(next(x for x in cmd if x.startswith('@'))[1:])
-mapped, n_ins = [], 0
-for line in rsp.read_text().splitlines():
-    p, _, rest = line.strip().partition(' ')   # canon4.11: the last rsp line carries linker flags after its object (rpc.c.o)
-    rel = p[len(B) + 1:] if p.startswith(B + '/') else p
-    mapped.append((str(build / rel) if rel in compiles else p) + ((' ' + rest) if rest else ''))
-    for nobj in inserted_objs.get(rel, []):
-        if nobj in compiles:
-            mapped.append(str(build / nobj)); n_ins += 1
-assert n_ins == len(NEWS), ('new objects not inserted', n_ins, NEWS)
-assert sum(1 for m in mapped if m.startswith(str(build))) == sum(1 for o in compiles if o.startswith(KERNEL) or o.startswith(LIBKQ)), 'rsp coverage'
-new_rsp = build / 'system_kernel.rsp'
-new_rsp.write_text('\n'.join(mapped) + '\n')
-cmd = [('@' + str(new_rsp)) if x.startswith('@') else x for x in cmd]
-cmd[cmd.index('-o') + 1] = str(build / DYLIB)
-# L4-0064: optional simulator-cache builder input. Cache dylibs may not have flat-namespace binds.
-# The caller supplies its admitted simulator RuntimeRoot, never a bundled Apple library.
-system_link_root = os.environ.get('FROSTLINE_SYSTEM_LINK_ROOT')
-if system_link_root:
-    system_link_root = Path(system_link_root).resolve(strict=True)
-    platform_link = BASE / 'build/src/external/libplatform/libsystem_platform.dylib'
-    system_link = system_link_root / 'usr/lib/libSystem.B.dylib'
-    assert platform_link.is_file() and system_link.is_file()
-    cmd = [a for a in cmd if a not in ('-Wl,-U,_calloc', '-Wl,-U,_os_unfair_lock_lock', '-Wl,-U,_os_unfair_lock_unlock')]
-    cmd += ['-Wl,-syslibroot,' + str(system_link_root), str(platform_link), str(system_link)]
-    system_link = core_record.system_link_inputs(platform_link, system_link, str)
-else:
-    system_link = None
-
-(build / DYLIB).parent.mkdir(parents=True, exist_ok=True)
-with (logs / 'link-libsystem_kernel.log').open('w') as f:
-    assert subprocess.run(cmd, cwd=B, stdout=f, stderr=f).returncode == 0, 'kernel link'
-
-# darlingserver
-owned = {o for o in compiles if o.startswith(SERVER)} | {ARCHIVE, SRVBIN}
-
-
-def remap(x):
-    if x.startswith(B + '/'):
-        rel = x[len(B) + 1:]
-        return str(build / rel) if rel in owned else x
-    if x in owned:
-        return str(build / x)
-    if x.startswith('src/') and (BASE / 'build' / x).exists():
-        return str(BASE / 'build' / x)
-    return x
-
-
-for i, out in enumerate([ARCHIVE, SRVBIN]):
-    (build / out).parent.mkdir(parents=True, exist_ok=True)
-    a = shlex.split(plan['links'][out])
-    c = shlex.join([remap(x) if x != '&&' else x for x in a]).replace("'&&'", '&&')
-    with (logs / ('link-server-%d.log' % i)).open('w') as f:
-        assert subprocess.run(['/bin/bash', '-c', c], cwd=B, stdout=f, stderr=f).returncode == 0, out
-
-# canon4.9: libsystem_pthread.dylib relinked with the rebuilt objects (lab 3 build_canon3_l3p.py)
-pt_objs = {o for o in compiles if o.startswith(LIBPT)}
-if pt_objs:
-    a = shlex.split(plan['links'][PTDYLIB])
-    swapped = 0
-    for i, x in enumerate(a):
-        rel = x[len(B) + 1:] if x.startswith(B + '/') else x
-        if rel in pt_objs:
-            a[i] = str(build / rel); swapped += 1
-        elif rel == PTDYLIB:
-            a[i] = str(build / PTDYLIB)
-    assert swapped == len(pt_objs), ('pthread objects not all in the link line', swapped, len(pt_objs))
-    (build / PTDYLIB).parent.mkdir(parents=True, exist_ok=True)
-    c = shlex.join(a).replace("'&&'", '&&')
-    with (logs / 'link-libsystem_pthread.log').open('w') as f:
-        assert subprocess.run(['/bin/bash', '-c', c], cwd=B, stdout=f, stderr=f).returncode == 0, 'pthread link'
-
-# canon4.11 (lab 3 0197, after lab 3 build_canon3_l3y.py): mldr relinked from the plan's link line with the rebuilt objects
-ml_objs = {o for o in compiles if o.startswith(MLDR)}
-if ml_objs:
-    a = shlex.split(plan['links'][MLDRBIN])
-    swapped = 0
-    for i, x in enumerate(a):
-        rel = x[len(B) + 1:] if x.startswith(B + '/') else x
-        if rel in ml_objs:
-            a[i] = str(build / rel); swapped += 1
-        elif rel == MLDRBIN:
-            a[i] = str(build / MLDRBIN)
-    assert swapped == len(ml_objs), ('mldr objects not all in the link line', swapped, len(ml_objs))
-    (build / MLDRBIN).parent.mkdir(parents=True, exist_ok=True)
-    c = shlex.join(a).replace("'&&'", '&&').replace("':'", ':')
-    with (logs / 'link-mldr.log').open('w') as f:
-        assert subprocess.run(['/bin/bash', '-c', c], cwd=B, stdout=f, stderr=f).returncode == 0, 'mldr link'
-
-for out, name in [(DYLIB, 'libsystem_kernel.dylib'), (SRVBIN, 'darlingserver')] + ([(PTDYLIB, 'libsystem_pthread.dylib')] if pt_objs else []) + ([(MLDRBIN, 'mldr')] if ml_objs else []):
-    shutil.copy2(build / out, art / name)
-    core['build']['artifacts'][out] = core_record.artifact(art / name, str(art / name))
-
-core.pop('kqchan_experiment', None)   # core_record binds the receipt by its digest; no copy of it rides along
-receipt = {
-    'name': 'frostline-canon3', 'owner': str(owner),
-    'base': {'path': str(BASE / 'core.json'), 'sha256': sha(BASE / 'core.json')},
-    'plan_sha256': sha(BASE / 'plan.json'),
-    'darling_tree': {'path': str(T), **core_record.darling_tree(T, 'base')},
-    'recompiled': {o: {'source': a[a.index('-c') + 1], 'sha256': sha(a[a.index('-c') + 1])} for o, a in compiles.items()},
-    'darlingserver_headers_changed': sorted(SERVER_HEADERS),
-    'server_overlay_dropped': bool(SERVER_HEADERS) and TREE_DECLARES_S2C,   # D264
-    'kernel_emulation_headers_changed': sorted(KERNEL_HEADERS), 'header_units': sorted(header_units),
-    'compile_checked_not_linked': sorted(checks),
-    'policy': ('frostline-canon3: libsystem_kernel.dylib and darlingserver rebuilt from the canon3 Darling series; '
-               '(and libsystem_pthread when the series changes it); mldr/dyld/platform/firstpass are o2 (emulation_dyld units compile-checked only); no qualification claim'),
-}
-# the gates (guest probes against the link runtime, the darlingserver safety test) run on the artifacts before either record
-# exists, so a core that fails one is never published (core_record.py, the writer core_public.py record shares)
-core_record.write(owner, core, receipt, T, system_link_root, owner, native_build=native_build, system_link=system_link)
-print('BUILT', owner / 'core.json', sha(owner / 'core.json'))
-print('  libsystem_kernel', sha(art / 'libsystem_kernel.dylib'), 'darlingserver', sha(art / 'darlingserver'))
-print('  recompiled', len(compiles), 'compile-checked', len(checks))
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv))
+    except (Refused, cp.Refused) as e:
+        sys.exit(f'build_canon3: {e}')

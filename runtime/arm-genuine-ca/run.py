@@ -225,8 +225,8 @@ def main():
         record['source_write_guard'] = {'abi': guard.restrict([run]), 'allowed_outputs': [str(run)]}
         record['lane'] = h.verify_lane(); record['host_abi'] = h.verify_host_abi(build)
         u = A.load('url_runtime_reader', tool / 'ui-frame-probe/run.py')
-        formal = read(remember({'path': str(A.FORMAL), 'sha256': A.FORMAL_SHA}))
-        runtime = u.selected_runtime(argparse.Namespace(runtime_composition=Path(c['runtime_composition']), runtime_receipt=c['runtime_receipt']), h, formal, run, command)
+        remember({'path': str(A.FORMAL), 'sha256': A.FORMAL_SHA})   # pinned evidence of this probe, not a runtime input
+        runtime = u.selected_runtime(argparse.Namespace(runtime_composition=Path(c['runtime_composition']), runtime_receipt=c['runtime_receipt']), h, run, command)
         record['runtime'] = {k: v for k, v in runtime.items() if k != 'manifest'}
         lane = h.LOCK['compiler']; sdk = Path(lane['root']) / lane['sdk']
         # Sources and the three included headers are copied into the run so the compiler reads only pinned bytes.

@@ -13,7 +13,7 @@ import subprocess
 import time
 
 HERE=Path(__file__).resolve().parent
-LAB=Path('/home/user/work/ios-linux-lab')
+LAB=Path('~/work/ios-linux-lab').expanduser()   # the running account's lab work tree (<LAB_WORK>, as hello.py resolves it)
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def load(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
@@ -38,9 +38,9 @@ def main():
   assert core['inputs']==json.loads((HERE.parent/'arm-workqueue/inputs.json').read_text());build=core['build']
   for entry in build['artifacts'].values():assert sha(entry['path'])==entry['sha256']
   rec['core']={'path':str(args.core),'sha256':args.core_sha256};h=load('hello',LAB/'arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.py');h.limits=lambda:limits.copy()
-  u=load('ui',HERE.parent/'ui-frame-probe/run.py');formal=json.loads(u.FORMAL.read_text())
+  u=load('ui',HERE.parent/'ui-frame-probe/run.py')
   rtargs=argparse.Namespace(runtime_composition=LAB/'ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded',runtime_receipt='ffd66e4842a3a2e722da3a1c73d508d0197a16fef77228ffed22c43824bf678e')
-  runtime=u.selected_runtime(rtargs,h,formal,r,command);rec['runtime']={k:v for k,v in runtime.items() if k!='manifest'}
+  runtime=u.selected_runtime(rtargs,h,r,command);rec['runtime']={k:v for k,v in runtime.items() if k!='manifest'}
   lane=h.LOCK['compiler'];root=Path(lane['root']);sdk=root/lane['sdk'];clang=root/lane['clang'];ld=root/lane['ld'];rec['compiler']={'clang':str(clang),'clang_sha256':sha(clang),'ld':str(ld),'ld_sha256':sha(ld),'sdk_settings_sha256':sha(sdk/'SDKSettings.json')}
   for source in ['display.c','linux_child.c','xpc_sync.c','workloop_sync.c','probe.m']:command('compile-'+source,[clang,'-target','arm64-apple-ios15.1-simulator','-isysroot',sdk,'-fblocks','-Wall','-Wextra','-O0','-g','-c',HERE/source,'-o',r/(source+'.o')])
   command('link',[ld,'-arch','arm64','-platform_version','ios-simulator','15.1','26.5','-syslibroot',sdk,'-undefined','error','-twolevel_namespace',r/'display.c.o',r/'linux_child.c.o',r/'xpc_sync.c.o',r/'workloop_sync.c.o',r/'probe.m.o','-o',r/'probe','-lSystem','-lobjc','-framework','Foundation','-framework','UIKit','-framework','CoreGraphics'])

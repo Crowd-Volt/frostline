@@ -1,6 +1,7 @@
 """Exercise the kit writer and both update routes with small, sealed fixtures."""
 import ast
 import hashlib
+import importlib.util
 import io
 import json
 import lzma
@@ -22,6 +23,10 @@ import kit_verify
 
 STACK = Path(__file__).resolve().parents[2]
 KIT_TOOLS = STACK / 'kit'
+_seal_spec = importlib.util.spec_from_file_location('kit_archive_seal', STACK / 'seal.py')
+assert _seal_spec is not None and _seal_spec.loader is not None
+SEAL = importlib.util.module_from_spec(_seal_spec)
+_seal_spec.loader.exec_module(SEAL)
 OVERLAYS = ('additions', 'additions-glass', 'additions-xct', 'additions-car')
 
 
@@ -54,13 +59,14 @@ def builder_functions(stage):
     # The builder stages the production kit at import time. Load only the functions that write fixture files.
     path = KIT_TOOLS / 'make_kit412.py'
     tree = ast.parse(path.read_text())
-    names = {'put', 'portable_prebuilt_meta', 'stage_overlay', 'hello_runtime_receipt', 'stage_setup_vendor',
-             'sha', 'go_pin', 'put_core', 'put_front', 'put_resident_worker', 'put_goru_worker'}
+    names = {'put', 'portable_prebuilt_meta', 'stage_overlay', 'check_runtime_pins', 'stage_setup_vendor',
+             'sha', 'go_pin', 'put_core', 'put_front', 'put_resident_worker', 'put_goru_worker', 'extract_runtime',
+             'vendored_infra_files'}
     constants = {'BACKUP', 'FRONT_TARGETS'}
     tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names
                  or isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in constants for t in node.targets)]
     scope = dict(STAGE=stage, Path=Path, os=os, shutil=shutil, re=re, json=json, hashlib=hashlib, subprocess=subprocess,
-                 tempfile=tempfile, ast=ast)
+                 tempfile=tempfile, ast=ast, io=io, tarfile=tarfile, _seal=SEAL)
     exec(compile(tree, str(path), 'exec'), scope)
     return scope
 
@@ -216,6 +222,34 @@ def kit_inputs(out: Path) -> Path:
     inputs.write_text(json.dumps({'format': 'frostline-kit-inputs-1', 'xct': 'omit',
                                   **{key: str(folder) for key, folder in folders.items()}}))
     return inputs
+
+
+class KitEvidence(unittest.TestCase):
+    # scrub gate 12-14: a lab's run records and the tests under runtime/ never ship; seal's sources and both runtime copies
+    # the kit carries (frostline/runtime and the vendored infra) go by seal's one kit_evidence rule
+    SHIPPED = ['ui-frame-probe/run.py', 'ui-frame-probe/fixtures/hello.c']
+    PLANTED = ['ui-frame-probe/observed/x.json', 'ui-frame-probe/test_reader.py', 'ui-frame-probe/fixture/clips/x.json',
+               'ui-frame-probe/tests/lookup.hex', 'ui-frame-probe/r.stderr', 'ui-frame-probe/fixtures/cache-trie/lab.json']
+
+    def test_a_kit_built_with_planted_evidence_holds_none_of_it(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            provider = Path(scratch) / 'provider'
+            for rel in self.SHIPPED + self.PLANTED:
+                (provider / 'runtime' / rel).parent.mkdir(parents=True, exist_ok=True)
+                (provider / 'runtime' / rel).write_text(rel)
+            git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+            subprocess.run(['git', 'init', '-q', str(provider)], check=True)
+            subprocess.run(git + ['-C', str(provider), 'add', '-A'], check=True)
+            subprocess.run(git + ['-C', str(provider), 'commit', '-qm', 'x'], check=True)
+            builder = builder_functions(Path(scratch) / 'stage')
+            builder['extract_runtime'](provider, Path(scratch) / 'kit')
+            shipped = sorted(str(p.relative_to(Path(scratch) / 'kit/runtime'))
+                             for p in (Path(scratch) / 'kit/runtime').rglob('*') if p.is_file())
+            self.assertEqual(shipped, sorted(self.SHIPPED))
+            self.assertFalse((Path(scratch) / 'kit/runtime/ui-frame-probe/observed').exists())
+            builder['V10_DIRS'] = ['ui-frame-probe']
+            self.assertEqual(sorted(builder['vendored_infra_files'](provider / 'runtime', True)), sorted(self.SHIPPED))
+            self.assertEqual(sorted(SEAL.runtime_sources(provider / 'runtime')), sorted(self.SHIPPED))
 
 
 class KitArchive(unittest.TestCase):
@@ -450,7 +484,7 @@ class KitArchive(unittest.TestCase):
                 derive.build_tree('additions-xct', layout, self.root / 'derived', self.root)
 
     def test_prebuilt_diagnostics_scrubbed_but_replay_inputs_and_keys_preserved(self):
-        native = '/home/lab/work/ios-linux-lab/native-build'
+        native = '<NATIVE_BUILD>'   # run.py records the compiler lane by name (its key hashes the name): shipped as is
         meta = {'name': 'display-link', 'labels': ['default'], 'lookup': 'display-link digest',
                 'argv': [native + '/tools/clang', '-isysroot', native + '/.local/apple/sdk', '<SRC>/file.m'],
                 'files': ['<SRC>/file.m', '<RUN>/input.o'],
@@ -465,15 +499,15 @@ class KitArchive(unittest.TestCase):
             self.assertEqual(shipped[key], meta[key])
         self.assertEqual(shipped['outputs'], [{'path': '<BUILD_HOME>/output.o', 'sha256': 'digest', 'mode': 0o700}])
 
-    def test_hello_receipt_holds_the_two_digests_of_the_shipped_transfer_receipt(self):
-        # the runner's selected_runtime compares these two digests with the transfer receipt the kit ships; nothing else
-        # of the lab's exec record (its paths, its executions) goes into the kit
+    def test_the_pinned_transfer_receipt_passes_and_no_lab_run_record_ships(self):
+        # selected_runtime compares the probe's two pins with the transfer receipt the kit ships; the kit carries no lab
+        # exec record for it (scrub gate 12-14: a lab run record is not a launch input)
         transfer = self.root / 'receipt.json'
         transfer.write_text(json.dumps({'manifest': {'sha256': 'm' * 64}, 'runtime_root': '/some/runtime'}))
         digest = hashlib.sha256(transfer.read_bytes()).hexdigest()
         reader = f"import json\nRECEIPT = '{digest}'\nMANIFEST = '{'m' * 64}'\n"
-        shipped = json.loads(self.builder['hello_runtime_receipt'](transfer, reader))
-        self.assertEqual(shipped, {'runtime': {'manifest_sha256': 'm' * 64, 'receipt_sha256': digest}})
+        self.assertIsNone(self.builder['check_runtime_pins'](transfer, reader))
+        self.assertNotIn('arm-hello/exec/', (STACK / 'kit/make_kit412.py').read_text())
 
     def test_hello_receipt_of_another_runtime_than_ui_frame_probe_pins_is_refused(self) -> None:
         # ui-frame-probe's selected_runtime stops every launch whose transfer receipt is not the one it pins: the build
@@ -485,7 +519,7 @@ class KitArchive(unittest.TestCase):
                        f"RECEIPT = '{digest}'\nMANIFEST = '{'0' * 64}'\n",
                        "PINS = None\n"):
             with self.assertRaisesRegex(SystemExit, 'ui-frame-probe pins'):
-                self.builder['hello_runtime_receipt'](transfer, reader)
+                self.builder['check_runtime_pins'](transfer, reader)
 
     def test_the_vendored_ui_frame_probe_has_the_two_pins_the_build_reads(self) -> None:
         text = (STACK.parents[1] / 'runtime/ui-frame-probe/run.py').read_text()

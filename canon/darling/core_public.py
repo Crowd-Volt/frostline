@@ -8,8 +8,9 @@
   core_public.py build --out D --link-root R [--jobs N]  two CMake builds, the link-root relink, D/artifacts, D/build.json
   core_public.py record --out D --link-root R --native-build N
                                                          the gates on D/artifacts (the guest probes compile with N's clang, ld
-                                                         and SDK), then D/core.json, D/fastloop-build-receipt.json and
-                                                         D/core-public.json: D is the kit inputs' `core` folder
+                                                         and SDK), then D/core.json, D/fastloop-build-receipt.json,
+                                                         D/core-public.json and D/SOURCE-OFFER.json (no tarball): D is
+                                                         the kit inputs' `core` folder
   core_public.py parity --out D --core K                 D/parity.json: each artifact against the sealed core's in K/artifacts,
                                                          refused unless K's kit was sealed from this series (kit_matches)
 
@@ -24,9 +25,9 @@ main's series runs ahead of every sealed kit (MEASURED 12-12: a core with D314, 
 app on that kit: frostline-ptracer-refused reason=not-the-checked-server).
 
 By default the series is this checkout's, used only when every pinned file (each series file, core.json, superseded.json,
-core_public.py and base_replay.py) is the one series-at.json pins and is committed at HEAD. canon/ci/export.py writes the
-record into an export of a release tag, after the scrub, so a one-commit export, which has no history, builds the release's
-series. Records then say it matches the record in this tree at commit HEAD: the export's commit. The bytes read are compared
+core_public.py and base_replay.py) is the one series-at.json pins and is committed at HEAD. canon/ci/export.py --version X.Y.Z
+writes the record, the export's release claim (the version and the commit it exported), into every export, after the scrub,
+so a one-commit export, which has no history, builds the release's series. Records then say it matches the record in this tree at commit HEAD: the export's commit. The bytes read are compared
 with HEAD's blobs (never with git status, which an index flag or a config line can silence), and the tree's top must be the
 repository's. Compose reads only a copy of the bytes it hashed, and a series holds regular *.patch files only.
 
@@ -43,13 +44,17 @@ was sealed with (stack/core.json darling_tree.series_digest, computed by the sea
 The build: canon's tree gives mldr, darlingserver, libsystem_kernel (and its firstpass), libsystem_platform and
 libsystem_pthread; the replayed base gives dyld, which canon never rebuilds (its tree's dyld does not link). Every compile
 gets -O2 -g -fno-omit-frame-pointer last, through a compiler launcher, as the lab's o2 plan appends them (a later -O0 in a
-CMakeLists, mldr's, does not win). libsystem_kernel is then relinked the way build_canon3.py does it: without the
+CMakeLists, mldr's, does not win), and with them -ffile-prefix-map and -fdebug-prefix-map from the core folder, the toolchain,
+the host packages, the work folder and $HOME to fixed relative names, frostline/<root> (PREFIX_PLACEHOLDERS), so no build machine
+path reaches debug info, __FILE__ or a lambda's name; every Mach-O link gets ld64's -oso_prefix with the core folder, so its
+debug map names objects relative to it. libsystem_kernel is then relinked the way build_canon3.py does it: without the
 flat-namespace -U binds of calloc and os_unfair_lock, against libsystem_platform and the simulator runtime's libSystem.B
 (--link-root: the user's own sealed RuntimeRoot from frostline setup, never a bundled Apple file).
 
 The record: core_record.py, the writer build_canon3.py (the lab's fastloop core) also calls, so the two routes' shared fields
 come from one function. `passed` is true only because the guest probes and the darlingserver safety test ran in this record
-call, on the artifacts it hashes (hashed before and after them); a gate that fails or cannot run writes no record. The
+call, on the artifacts it hashes (hashed before and after them); a gate that fails or cannot run writes no record. Before
+the gates, a byte scan refuses an artifact that still names any /home/ or one of the folders build prefix-mapped. The
 records are the builder's own statement: what ties a core to a series for anyone else is the sealed digest in a released
 kit (seal.py computes it from the tree it seals and refuses a record that names another), or a rebuild. They name no owner,
 machine or host folder: artifact paths are relative to D, the link runtime is <LINK_ROOT>. core.json's
@@ -90,6 +95,14 @@ import core_record  # noqa: E402
 import tpidrro_rows as TR  # noqa: E402
 
 O2_FLAGS = ('-O2', '-g', '-fno-omit-frame-pointer')
+# The fixed names debug info, __FILE__ and lambda type names carry in place of the build machine's folders (the zero-hit kit
+# scrub gate; the .39 kit's darlingserver and mldr carried the toolchain's home path): the core folder (--out, its sources and
+# build trees), the toolchain, the host packages, the core build's work folder and $HOME. record refuses an artifact that still
+# names one of those folders or any /home/ (LEAK_GATE). Its limit: it is a raw byte scan (leaks()), so it is blind to compressed
+# debug sections (SHF_COMPRESSED, .zdebug_*) and to a build path outside /home/ and those roots (a link root under /run/, say).
+PREFIX_PLACEHOLDERS = {'out': 'frostline/core', 'toolchain': 'frostline/toolchain', 'deps': 'frostline/deps',
+                       'work': 'frostline/work', 'home': 'frostline/home'}
+LEAK_GATE = b'/home/'
 # canon's tree holds these three whole; the series also writes src/startup and three libpthread files, laid over the base
 CANON_SUBTREES = base_replay.GATED
 KERNEL = 'src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib'
@@ -326,9 +339,10 @@ def pinned_series(dest: Path, record: Path | None = None, repo: Path | None = No
 
 
 def write_series_at(release: str, private_commit: str, record: Path = SERIES_AT, root: Path = REPO) -> dict:
-    """series-at.json for RELEASE from the tree at ROOT: canon/ci/export.py runs it in the export it just wrote from the release
-    tag's commit, after the scrub, so it pins the bytes the export holds. private_commit is that tag's commit in the private
-    repository: provenance only, since the scrub changed some of its bytes (the export's own commit is what a build names)."""
+    """series-at.json for RELEASE from the tree at ROOT: canon/ci/export.py runs it in the export it just wrote, with its
+    --version and the commit it exported, after the scrub, so it pins the bytes the export holds. RELEASE and private_commit are
+    the release claim: release.py promote tags private_commit only when the kit built from this export claims both (the
+    export's own commit is what a build names, since the scrub changed some of the private commit's bytes)."""
     if not re.fullmatch(RELEASE_RE, release):
         raise Refused(f'--release {release} is not a release number such as 4.38.37')
     if not re.fullmatch(r'[0-9a-f]{40}', private_commit):
@@ -491,8 +505,11 @@ def clean_at(repo: Path, commit: str, where: str) -> int:
     one at its gitlink; one it did not fetch is absent). -> the number of checkouts checked"""
     if git('rev-parse', 'HEAD', cwd=repo) != commit:
         raise Refused(f'{where} is not at {commit}')
-    if git('status', '--porcelain', '--untracked-files=all', '--ignored', '--ignore-submodules=all', cwd=repo):
-        raise Refused(f'{where} has changes: the source must be core_build.py source\'s unpatched checkout')
+    changes = git('status', '--porcelain', '--untracked-files=all', '--ignored', '--ignore-submodules=all', cwd=repo)
+    if changes:
+        lines = changes.splitlines()
+        raise Refused(f'{where} has changes: the source must be core_build.py source\'s unpatched checkout ({len(lines)} '
+                      f'paths, first: {"; ".join(lines[:5])})')
     n = 1
     for path, sha in gitlinks(repo):
         if (repo / path / '.git').exists():
@@ -559,8 +576,8 @@ def compose(out: Path, fork: Path, private_source: Path, ref: str | None) -> dic
 
 def relink_command(line: str, out: str, link_root: str, build: str) -> list[str]:
     """The ninja link line of libsystem_kernel.dylib, rewritten: the -U binds dropped, -syslibroot, libsystem_platform and
-    the runtime's libSystem.B added, the output at out. Refuses a line without the binds (nothing to rewrite), and one whose
-    response file the build folder no longer holds (clang would fail on it after the whole build)."""
+    the runtime's libSystem.B added, the output at out, its response files inline and without CMake's build rpath. Refuses a
+    line without the binds (nothing to rewrite), and one whose response file the build folder no longer holds."""
     parts = [p.strip() for p in line.split('&&')]
     links = [p for p in parts if re.search(r'(^|\s)-o\s+' + re.escape(KERNEL) + r'(\s|$)', p)]
     if len(links) != 1:
@@ -574,11 +591,76 @@ def relink_command(line: str, out: str, link_root: str, build: str) -> list[str]
     if gone:
         raise Refused('the link command reads %s, which %s does not hold: the build ran ninja without -d keeprsp'
                       % (', '.join(gone), build))
+    # the response file goes inline and CMake's build rpath goes, in it as on the line: it carries LINK_LIBRARIES, whose
+    # -Wl,-rpath,<build folders> the link launcher cannot see there (int r5 on lab 3, 12-15: the kernel kept that LC_RPATH)
+    cmd = [x for a in cmd for x in (shlex.split(Path(build, a[1:]).read_text()) if a.startswith('@') else [a])]
+    cmd = [a for a in cmd if not a.startswith('-Wl,-rpath,')]
     cmd[cmd.index('-o') + 1] = out
     return cmd + ['-Wl,-syslibroot,' + link_root, os.path.join(build, PLATFORM), os.path.join(link_root, 'usr/lib/libSystem.B.dylib')]
 
 
-def configure_argv(cb, src: Path, build: Path, launcher: Path) -> list[str]:
+def prefix_maps(roots: dict[str, str]) -> list[str]:
+    """-ffile-prefix-map and -fdebug-prefix-map from each of ROOTS ({PREFIX_PLACEHOLDERS name: folder}, as given and resolved)
+    to its placeholder. clang, as gcc, takes the last map whose prefix matches, so the folders go shortest first: a folder
+    inside another (the toolchain inside the work folder, the work folder inside $HOME) keeps its own name. -ffile-prefix-map
+    covers __FILE__, lambda names and debug info in C and C++; the driver hands -fdebug-prefix-map to the integrated assembler
+    (.S). A folder with '=' in its path or the root itself is refused: no map could name it."""
+    pairs = set()
+    for name, folder in roots.items():
+        for p in {os.path.abspath(folder), os.path.realpath(folder)}:
+            if p == '/' or '=' in p:
+                raise Refused(f'{name} folder {p} cannot be prefix-mapped: build in a folder below / without "=" in its path')
+            pairs.add((p, PREFIX_PLACEHOLDERS[name]))
+    out = []
+    for p, to in sorted(pairs, key=lambda x: (len(x[0]), x)):
+        out += [f'-ffile-prefix-map={p}={to}', f'-fdebug-prefix-map={p}={to}']
+    return out
+
+
+def build_roots(cb, out: Path) -> dict[str, str]:
+    """the folders a compile of this build can name: the core folder, the toolchain, the host packages, the work folder, $HOME"""
+    return {'out': str(out), 'toolchain': cb.toolchain_dir(), 'deps': cb.deps_root(), 'work': cb.work(),
+            'home': os.environ['HOME']}
+
+
+def write_launcher(path: Path, flags: list[str]) -> None:
+    """the compiler launcher every C, C++ and ASM compile runs through (configure_argv): FLAGS last, after the command's own"""
+    path.write_text('#!/bin/sh\n# every compile gets o2\'s flags and the prefix maps last (core_public.py)\nexec "$@" %s\n'
+                    % ' '.join(shlex.quote(f) for f in flags))
+    path.chmod(0o755)
+
+
+def write_link_launcher(path: Path, oso_prefix: str) -> None:
+    """the linker launcher configure_argv gives CMake for C and C++ links. A Mach-O link (one with an -arch argument: the
+    dylibs and dyld) gets -Wl,-oso_prefix,OSO_PREFIX last: ld64 writes each object's absolute path into the debug map (N_OSO)
+    and no compiler map reaches it, so the core folder's prefix is cut from those paths. It also loses every -Wl,-rpath,...:
+    CMake (a Linux host's, which takes the dylibs for ELF) hands the link its build folders as one colon list, which ld64
+    writes as an LC_RPATH naming the build machine (int r4 on lab 3, 12-15); the dylibs load by install name, never by it.
+    An ELF link (mldr, darlingserver, the host tools) runs as it is. The relink of libsystem_kernel replays the kernel's link
+    line, launcher included."""
+    path.write_text('#!/bin/sh\n# Mach-O links lose the build rpath and get ld64\'s -oso_prefix last (core_public.py)\n'
+                    'for a in "$@"; do\n  [ "$a" = -arch ] || continue\n'
+                    '  for b in "$@"; do shift; case $b in -Wl,-rpath,*) ;; *) set -- "$@" "$b" ;; esac; done\n'
+                    '  exec "$@" %s\ndone\nexec "$@"\n'
+                    % shlex.quote('-Wl,-oso_prefix,' + oso_prefix))
+    path.chmod(0o755)
+
+
+def leaks(art: Path, roots: dict[str, str]) -> list[str]:
+    """what ART's bytes still name: /home/ or one of ROOTS' folders (as recorded and resolved), a strings-style byte scan"""
+    data = art.read_bytes()
+    found = ['/home/'] if LEAK_GATE in data else []
+    for name, folder in sorted(roots.items()):
+        if any(os.fsencode(p) in data for p in {os.path.abspath(folder), os.path.realpath(folder)} if p != '/'):
+            found.append(f'the {name} folder')
+    return found
+
+
+def configure_argv(cb, src: Path, build: Path, launcher: Path, link_launcher: Path, maps: list[str]) -> list[str]:
+    """CMake's command line. C and C++ compiles run through LAUNCHER (o2's flags and MAPS last); CMake (3.28) gives an ASM
+    compile no launcher, so the prefix maps reach the .S units as CMAKE_ASM_FLAGS, which Darling's CMakeLists only append to
+    (int r4 on lab 3, 12-15: dyldStartup.S, built with -gfull, named its source folder in dyld's N_SO). They go in
+    CMAKE_C_FLAGS as well, because compiler-rt sets its ASM flags from the C flags (a C compile then carries them twice)"""
     tc = os.path.join(cb.toolchain_dir(), 'usr', 'bin')
     deps = cb.deps_root()
     return (['cmake', '-G', 'Ninja', '-S', str(src), '-B', str(build), '-DCMAKE_C_COMPILER=' + os.path.join(tc, 'clang'),
@@ -586,7 +668,9 @@ def configure_argv(cb, src: Path, build: Path, launcher: Path) -> list[str]:
             # core_build.py configure --with-deps, as the measured core builds ran
             ['-DCMAKE_PREFIX_PATH=%s/usr' % deps, '-DBoost_DIR=%s' % os.path.join(deps, cb.LOCK['deps']['boost_dir']),
              '-DBoost_NO_SYSTEM_PATHS=ON'] +
-            ['-DCMAKE_%s_COMPILER_LAUNCHER=%s' % (lang, launcher) for lang in ('C', 'CXX', 'ASM')])
+            ['-DCMAKE_%s_COMPILER_LAUNCHER=%s' % (lang, launcher) for lang in ('C', 'CXX')] +
+            ['-DCMAKE_%s_FLAGS=%s' % (lang, ' '.join(maps)) for lang in ('C', 'ASM')] +
+            ['-DCMAKE_%s_LINKER_LAUNCHER=%s' % (lang, link_launcher) for lang in ('C', 'CXX')])
 
 
 def _member_rel(name: str, prefix: str | None) -> str | None:
@@ -752,13 +836,18 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
     lacking = [t for t in cb.HOST_TOOLS if not shutil.which(t, path=cb.build_env()['PATH'])]
     if lacking:
         raise Refused('host tools missing: %s (Ubuntu: apt install %s)' % (' '.join(lacking), ' '.join(cb.HOST_TOOLS[t] for t in lacking)))
+    roots = build_roots(cb, out)
+    maps = prefix_maps(roots)
     (out / 'build').mkdir()
     launcher = out / 'build' / 'o2-launch'
-    launcher.write_text('#!/bin/sh\n# every compile gets o2\'s flags last (core_public.py)\nexec "$@" %s\n' % ' '.join(O2_FLAGS))
-    launcher.chmod(0o755)
+    write_launcher(launcher, list(O2_FLAGS) + maps)
+    link_launcher = out / 'build' / 'link-launch'
+    write_link_launcher(link_launcher, os.path.realpath(out) + '/')
     e = cb.build_env()
+    # prefix_roots: the folders the maps name, for record's scan; build.json stays on this machine (no record copies it)
     logs, rec = out / 'build' / 'logs', {'jobs': jobs, 'flags': list(O2_FLAGS), 'steps': [], 'toolchain': toolchain,
-                                         'host_tools': tool_versions(cb, e)}
+                                         'host_tools': tool_versions(cb, e), 'prefix_roots': roots,
+                                         'prefix_map': sorted(set(PREFIX_PLACEHOLDERS.values()))}
     logs.mkdir()
 
     def step(name: str, argv: list[str], cwd: Path | None = None) -> None:
@@ -771,7 +860,7 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
     canon = out / 'build' / 'canon'
     for which, targets in (('canon', CANON_TARGETS), ('base', BASE_TARGETS)):
         b = out / 'build' / which
-        step('configure-' + which, configure_argv(cb, out / 'src' / which, b, launcher))
+        step('configure-' + which, configure_argv(cb, out / 'src' / which, b, launcher, link_launcher, maps))
         if which == 'canon':  # libsystem_pthread first: the TPIDRRO table pins its bytes (PTHREAD_ROW)
             step('build-canon-pthread', [*NINJA, '-C', str(b), '-j%d' % jobs, 'system_pthread'])
             rec['pins'] = {'libsystem_pthread.dylib': pin_pthread(out / 'src' / 'canon' / TPIDRRO_TABLE, b / PTHREAD)}
@@ -794,7 +883,13 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
 
 
 # ---- record ---------------------------------------------------------------------------------------------------------
-RECORDS = ('core.json', core_record.RECEIPT, 'core-public.json')
+# the source offer the kit carries (make_kit412 reads it from the core folder as stack/SOURCE-OFFER.json): the committed offer's
+# fixed text with this core's Darling head and series. A build from this tree packs no source tarball (the tree is its
+# source), so the offer names none; the release train's canary core.sh writes the seal core's own, with the tarball it packs.
+OFFER = 'SOURCE-OFFER.json'
+LEGAL_OFFER = REPO / 'canon/stack/legal/SOURCE-OFFER.json'
+TARBALL_FIELDS = ('tarball', 'sha256', 'bytes')
+RECORDS = ('core.json', core_record.RECEIPT, 'core-public.json', OFFER)
 # what a public kit's launch needs from its core (run.py: the shared cache, framestep's time page)
 REQUIRED_CAPABILITIES = ('tpidrro-shared-cache', 'live-time-page')
 # compose.json's account of where the series was read (the commit, whether it is the release's pinned files, how it was
@@ -814,10 +909,19 @@ def portable(path: Path, out: Path, link_root: Path) -> str:
     raise Refused(f'{path} is neither in {out} nor in the link runtime')
 
 
+def source_offer(out: Path, darling: dict, base: Path = LEGAL_OFFER) -> dict:
+    """OUT/SOURCE-OFFER.json: BASE's fields but the tarball's (TARBALL_FIELDS), with DARLING's head and the count of its
+    series commits. -> the offer"""
+    offer = {k: v for k, v in json.loads(base.read_text()).items() if k not in TARBALL_FIELDS}
+    offer.update(darling_head=darling['head'], series=f'{len(darling["series"])} patches in {SERIES_REL}')
+    (out / OFFER).write_text(json.dumps(offer, indent=1) + '\n')
+    return offer
+
+
 def record(out: Path, link_root: Path, native_build: Path, inputs: Path = WQ_INPUTS) -> dict:
     """OUT/core.json, OUT/fastloop-build-receipt.json and OUT/core-public.json for the core compose and build made in OUT,
-    written by core_record.write after its gates pass on OUT/artifacts. NATIVE_BUILD: the native-build folder the guest
-    probes compile with. -> core.json's record"""
+    written by core_record.write after its gates pass on OUT/artifacts, then OUT/SOURCE-OFFER.json (source_offer).
+    NATIVE_BUILD: the native-build folder the guest probes compile with. -> core.json's record"""
     have = [n for n in RECORDS if (out / n).exists()]
     if have:
         raise Refused(f'{out} already has {", ".join(have)}: a record is written once, by the gates of its own run')
@@ -849,6 +953,13 @@ def record(out: Path, link_root: Path, native_build: Path, inputs: Path = WQ_INP
         if not (art / name).is_file() or sha(art / name) != built['artifacts'][name]['sha256']:
             raise Refused(f'{art / name} is missing or not the file build made')
         arts[rel] = core_record.artifact(art / name, portable(art / name, out, link_root))
+    # the leak gate: no shipped artifact names a build machine's folder (the prefix maps build wrote into every compile)
+    roots = built.get('prefix_roots')
+    if not isinstance(roots, dict) or set(roots) != set(PREFIX_PLACEHOLDERS):
+        raise Refused(f'{out / "build.json"} names no prefix-mapped folders: build again with this core_public.py')
+    leaked = [f'{name} names {", ".join(what)}' for name in ARTIFACTS if (what := leaks(art / name, roots))]
+    if leaked:
+        raise Refused('a build path survives in the artifacts (the prefix maps missed it): ' + '; '.join(leaked))
     check_rows(art)
     darling = {'fork': composed['fork'], 'base_tree': composed['base_tree'], 'replayed_base': composed['replayed_base'],
                'series_head_tree': composed['head_tree'],
@@ -859,11 +970,12 @@ def record(out: Path, link_root: Path, native_build: Path, inputs: Path = WQ_INP
             # a tree seal and a launch compare this with the kit's arm-workqueue/inputs.json: this tree's, read now
             'inputs': json.loads(inputs.read_text()), 'darling_tree': darling}
     receipt = {'name': 'frostline-canon3', 'route': 'public', 'darling_tree': darling, 'pins': built.get('pins', {}),
-               'flags': built['flags'], 'toolchain': built['toolchain'], 'host_tools': built['host_tools'],
+               'flags': built['flags'], 'prefix_map': built['prefix_map'], 'toolchain': built['toolchain'],
+               'host_tools': built['host_tools'],
                'policy': 'core_public.py: every artifact built from the composed series (dyld from the replayed base)'}
     public = {'kind': 'frostline-core-public', **{k: darling[k] for k in (
                   'fork', 'base_tree', 'replayed_base', 'series_head_tree', *SERIES_FIELDS) if k in darling},
-              'pins': built.get('pins', {}), 'flags': built['flags'], 'jobs': built['jobs'],
+              'pins': built.get('pins', {}), 'flags': built['flags'], 'prefix_map': built['prefix_map'], 'jobs': built['jobs'],
               'toolchain': built['toolchain'], 'host_tools': built['host_tools'],
               'compose': {k: v for k, v in composed.items() if k != 'private_source'},
               'artifacts': {n: {'from': a['from'], 'sha256': a['sha256'], 'size': a['size']}
@@ -871,10 +983,12 @@ def record(out: Path, link_root: Path, native_build: Path, inputs: Path = WQ_INP
     system_link = core_record.system_link_inputs(out / 'build' / 'canon' / PLATFORM, libsystem,
                                                  lambda p: portable(Path(p), out, link_root))
     try:
-        return core_record.write(out, core, receipt, tree, link_root, out / 'gates', native_build=native_build,
-                                 system_link=system_link, bind={'core-public.json': public})
+        written = core_record.write(out, core, receipt, tree, link_root, out / 'gates', native_build=native_build,
+                                    system_link=system_link, bind={'core-public.json': public})
     except core_record.GateFailed as e:
         raise Refused(f'{e}: no record written') from None
+    source_offer(out, darling)
+    return written
 
 
 # ---- parity --------------------------------------------------------------------------------------------------------
@@ -887,9 +1001,15 @@ def run(*a: str) -> str:
     return subprocess.run(a, capture_output=True, text=True, errors='replace').stdout
 
 
-def exports(p: Path) -> list[str]:
-    return sorted({l.split()[-1] for l in run(tool('llvm-nm'), '--extern-only', '--defined-only', str(p)).splitlines()
+def exports(p: Path, nm: str | None = None) -> list[str]:
+    """P's defined external symbols (NM: an llvm-nm, by default the toolchain's)"""
+    return sorted({l.split()[-1] for l in run(nm or tool('llvm-nm'), '--extern-only', '--defined-only', str(p)).splitlines()
                    if l.strip()})
+
+
+def imports(p: Path, nm: str | None = None) -> list[str]:
+    """P's undefined symbols: what it binds from other images (route_drift.py)"""
+    return sorted({l.split()[-1] for l in run(nm or tool('llvm-nm'), '--undefined-only', str(p)).splitlines() if l.strip()})
 
 
 MACHO_KEYS = {'LC_LOAD_DYLIB': ('name',), 'LC_ID_DYLIB': ('name',), 'LC_LOAD_WEAK_DYLIB': ('name',),
@@ -1001,8 +1121,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser('series')
     p.add_argument('--series-at', help='the commit whose series and core.json to read (default: the checkout, as series-at.json pins it)')
     p = sub.add_parser('series-at')
-    p.add_argument('--release', required=True, help='the release the export is of, such as 4.38.37')
-    p.add_argument('--private-commit', required=True, help="the release tag's commit in the private repository")
+    p.add_argument('--release', required=True, help='the release the export is cut for (export.py --version), such as 4.38.37')
+    p.add_argument('--private-commit', required=True, help='the commit the export was cut from, in the private repository')
     p = sub.add_parser('compose')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--fork', type=Path, help="the fork clone (default: the core build's work folder's fork/)")

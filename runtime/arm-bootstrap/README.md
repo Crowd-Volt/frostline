@@ -163,5 +163,5 @@ record (every remote command, exit status, output tail) and the small JSON
 results are written to a new local directory.
 
 ```sh
-python3 runtime/arm-bootstrap/controller.py --config runtime/arm-bootstrap/replay.json --out NEW_DIR
+python3 runtime/arm-bootstrap/controller.py --config runtime/arm-bootstrap/replay.json --out NEW_DIR --arm-host HOST
 ```

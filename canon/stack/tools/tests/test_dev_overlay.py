@@ -37,6 +37,13 @@ def module(name: str, path: Path) -> ModuleType:
     return mod
 
 
+def place(value: str, spots: dict[str, str]) -> str:
+    """VALUE with each placeholder in SPOTS replaced by its path."""
+    for mark, path in spots.items():
+        value = value.replace(mark, path)
+    return value
+
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -984,10 +991,11 @@ class CacheAndProvenance(unittest.TestCase):
     )
 
     def native_kit(
-        self, root: Path, compiler: dict | None = None
+        self, root: Path, compiler: dict | None = None, admin: str | None = None
     ) -> tuple[ModuleType, Path, Path, Path]:
-        """A temporary installed kit (inventory, recipe, compiler lock, two prebuilt steps) and compiler lane. Returns the
-        dev_build module wired to it, the launch result, the source checkout and the lane."""
+        """A temporary installed kit (inventory, recipe, compiler lock naming <NATIVE_BUILD>, the harness's native_root.py,
+        two prebuilt steps) and compiler lane; ADMIN is what the box's /etc/frostline/native-build says (default: the lane).
+        Returns the dev_build module wired to it, the launch result, the source checkout and the lane."""
         builder = module("overlay_dev_build", ROOT / "canon/stack/kit/dev_build.py")
         lane = root / "native-build"
         (lane / "tools").mkdir(parents=True)
@@ -1010,11 +1018,20 @@ class CacheAndProvenance(unittest.TestCase):
             files[relative] = hashlib.sha256(data).hexdigest()
 
         lock = (
-            {"root": str(lane), "clang": "tools/clang", "ld": "tools/ld", "sdk": "sdk"}
+            {
+                "root": "<NATIVE_BUILD>",
+                "clang": "tools/clang",
+                "ld": "tools/ld",
+                "sdk": "sdk",
+            }
             if compiler is None
             else compiler
         )
         put(builder.COMPILER_LOCK, json.dumps({"compiler": lock}).encode())
+        put(
+            builder.NATIVE_ROOT,
+            (ROOT / "runtime/arm-hello/native_root.py").read_bytes(),
+        )
         keys = []
         for i, (name, inputs, output, argv) in enumerate(self.STEPS):
             keys.append(f"{i + 1:x}" * 64)
@@ -1035,9 +1052,14 @@ class CacheAndProvenance(unittest.TestCase):
         )
         config = root / "home"
         config.write_text(str(home) + "\n")
-        # the real root_bytes also requires root-owned files
+        native = root / "native-build-config"
+        native.write_text(str(lane) + "\n" if admin is None else admin)
+        # the real root_bytes also requires root-owned files; the box's admin file is redirected to NATIVE
         vars(builder).update(
-            HOME_CONFIG=config, root_bytes=lambda path: path.read_bytes()
+            HOME_CONFIG=config,
+            root_bytes=lambda path: (
+                native if str(path) == "/etc/frostline/native-build" else path
+            ).read_bytes(),
         )
         result = root / "result.json"
         result.write_text(json.dumps({"steps": [{"prebuilt": key} for key in keys]}))
@@ -1088,87 +1110,83 @@ class CacheAndProvenance(unittest.TestCase):
             self.assertNotEqual(output.read_bytes(), recorded)
 
     def test_installed_recipes_refuses_a_bad_compiler_lock(self) -> None:
-        for name, compiler, error in (
+        tools = {"clang": "tools/clang", "ld": "tools/ld"}
+        for name, compiler, admin, error in (
+            ("missing root", tools, None, "it must be <NATIVE_BUILD>"),
+            ("null root", {"root": None, **tools}, None, "it must be <NATIVE_BUILD>"),
+            ("empty root", {"root": "", **tools}, None, "it must be <NATIVE_BUILD>"),
             (
-                "missing root",
-                {"clang": "tools/clang", "ld": "tools/ld"},
-                "no compiler root",
+                "host path in the lock",
+                {"root": "LANE", **tools},
+                None,
+                "never a host path",
             ),
+            ("box names no lane", None, "", "names no compiler lane"),
             (
-                "null root",
-                {"root": None, "clang": "tools/clang", "ld": "tools/ld"},
-                "no compiler root",
+                "relative admin root",
+                None,
+                "native-build",
+                "absolute, link-free directory",
             ),
+            ("slash admin root", None, "/", "absolute, link-free directory"),
             (
-                "empty root",
-                {"root": "", "clang": "tools/clang", "ld": "tools/ld"},
-                "no compiler root",
+                "dotdot admin root",
+                None,
+                "LANE/../native-build",
+                "absolute, link-free directory",
             ),
-            (
-                "relative root",
-                {"root": "native-build", "clang": "tools/clang", "ld": "tools/ld"},
-                "absolute directory",
-            ),
-            (
-                "slash root",
-                {"root": "/", "clang": "tools/clang", "ld": "tools/ld"},
-                "absolute directory",
-            ),
-            (
-                "dotdot root",
-                {
-                    "root": "LANE/../native-build",
-                    "clang": "tools/clang",
-                    "ld": "tools/ld",
-                },
-                "absolute directory",
-            ),
-            (
-                "absent root",
-                {"root": "LANE-absent", "clang": "tools/clang", "ld": "tools/ld"},
-                "does not exist",
-            ),
-            (
-                "linked root",
-                {"root": "LINK", "clang": "tools/clang", "ld": "tools/ld"},
-                "link-free",
-            ),
+            ("absent admin root", None, "LANE-absent", "absolute, link-free directory"),
+            ("linked admin root", None, "LINK", "absolute, link-free directory"),
             (
                 "absolute tool",
-                {"root": "LANE", "clang": "/usr/bin/clang", "ld": "tools/ld"},
+                {"root": "<NATIVE_BUILD>", "clang": "/usr/bin/clang", "ld": "tools/ld"},
+                None,
                 "compiler clang must be a relative",
             ),
             (
                 "dotdot tool",
-                {"root": "LANE", "clang": "tools/clang", "ld": "../outside/ld"},
+                {
+                    "root": "<NATIVE_BUILD>",
+                    "clang": "tools/clang",
+                    "ld": "../outside/ld",
+                },
+                None,
                 "compiler ld must be a relative",
             ),
             (
                 "empty tool",
-                {"root": "LANE", "clang": "", "ld": "tools/ld"},
+                {"root": "<NATIVE_BUILD>", "clang": "", "ld": "tools/ld"},
+                None,
                 "compiler clang must be a relative",
             ),
             (
                 "missing tool",
-                {"root": "LANE", "clang": "tools/clang"},
+                {"root": "<NATIVE_BUILD>", "clang": "tools/clang"},
+                None,
                 "compiler ld must be a relative",
             ),
             (
                 "escaping tool",
-                {"root": "LANE", "clang": "tools/clang", "ld": "tools/foreign-ld"},
+                {
+                    "root": "<NATIVE_BUILD>",
+                    "clang": "tools/clang",
+                    "ld": "tools/foreign-ld",
+                },
+                None,
                 "leaves the compiler root",
             ),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 lane = root / "native-build"
-                compiler = {
-                    k: v.replace("LANE", str(lane)).replace("LINK", str(root / "link"))
-                    if isinstance(v, str) and k == "root"
-                    else v
-                    for k, v in compiler.items()
-                }
-                builder, *_ = self.native_kit(root, compiler)
+                spots = {"LANE": str(lane), "LINK": str(root / "link")}
+                if compiler is not None and isinstance(
+                    lock := compiler.get("root"), str
+                ):
+                    compiler = {**compiler, "root": place(lock, spots)}
+                builder, *_ = self.native_kit(
+                    root, compiler, None if admin is None else place(admin, spots)
+                )
                 (root / "link").symlink_to(lane)
                 (root / "outside").mkdir()
                 (root / "outside/ld").write_text(self.LINK)

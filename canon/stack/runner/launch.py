@@ -330,6 +330,10 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
         grant.append({'kind': 'file', 'path': rel(secrets_file)})
     grant += [{'kind': 'dir', 'path': rel(Path(x).parent)} for x in [flag_value(argv, '--xct')] if x and Path(x).parent.parent == state / 'runs']   # frostline test's run config and skip file
     grant += [{'kind': 'dir', 'path': rel(x)} for x in [staged_call(state, flag_value(argv, '--xct'))] if x]
+    record = flag_value(argv, '--prebuilt-record')   # pbrec's record folder (kit/build.sh reads it); unshown = EROFS (lab 3 r12)
+    if record:
+        Path(record).mkdir(mode=0o700, parents=True, exist_ok=True)
+        grant.append({'kind': 'dir', 'path': rel(record)})
     roots = flag_value(argv, '--trust-roots')   # trust_roots.device_roots: a named device's are in its agent folder (above)
     if roots and Path(roots) == state / 'trust' / 'roots':
         grant.append({'kind': 'dir', 'path': rel(roots)})
@@ -1092,8 +1096,8 @@ def main():
     flags += ['--accessibility-runtime'] if 'axrt' in tokens else []   # canon4.12: lab 3 0200 AX runtime, opt-in
     flags += ['--no-lazy-accessibility-runtime'] if 'noaxlazy' in tokens and 'axrt' not in tokens else []   # lab 4 L4-0130
     flags += ['--lazy-accessibility-bundles'] if 'axlazy' in tokens and not tokens & {'axrt', 'noaxlazy'} else []   # lab 4 L4-0130
-    # canon4.10 H13 (P99): variant pbrec = record every toolchain step into the prebuilt store the kit ships (lab only)
-    flags += ['--prebuilt-record', str(Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or FL_TMP / 'frostline-prebuilt-record')),
+    # canon4.10 H13 (P99): pbrec = record every toolchain step (build.sh reads this folder) with the lane run.py resolves
+    flags += ['--prebuilt-record', str(FL_TMP / 'frostline-prebuilt-record'),
               '--prebuilt-label', xct_label(xct, '+'.join(sorted(t for t in args.variant.split('+') if t and t != 'pbrec' and not t.startswith('arg.'))) or 'default')] if 'pbrec' in tokens else []
     # canon4.6 H08: P70 native relaunch generations (variant norelaunch = canon4.5: the launch ends with the app) and 4 compile
     # jobs.
@@ -2077,7 +2081,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
              '--dns-sd-serve', serve['path'], '--dns-sd-serve-sha256', serve['sha256'],
              '--icu-input', d['icu']['path'], '--icu-receipt', d['icu']['receipt_sha256'],
              '--textinputui-input', d['textinputui']['path'], '--textinputui-receipt', d['textinputui']['receipt_sha256'],
-             '--prebuilt-store', str(FL_HOME / 'prebuilt')]
+             ] + ([] if '--prebuilt-record' in flags else ['--prebuilt-store', str(FL_HOME / 'prebuilt')])   # a record launch compiles
     unit, name = launch_names()
     # Controller files are host records. The native run below demoapp-launch is guest-writable.
     controllers = FL_STATE / 'controller-runs'

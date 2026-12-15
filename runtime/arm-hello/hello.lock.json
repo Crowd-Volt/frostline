@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "private": "/home/user/work/ios-linux-lab/arm-hello",
+ "private": "<LAB_WORK>/arm-hello",
  "limits": {
   "cpus": "2,3",
   "compile_cpus": "0,1",
@@ -9,7 +9,7 @@
   "deadline_seconds": 120
  },
  "bootstrap": {
-  "private": "/home/user/work/ios-linux-lab/arm-bootstrap",
+  "private": "<LAB_WORK>/arm-bootstrap",
   "files": {
    "core_build.py": "290d994f8d199577c743e4fc8628be9f4d75191fe6fb67e7d4978a809fcd7d1f",
    "inputs.lock.json": "7c9d5351d016126deccc8bc4b675e36852bd071f4c6c931394dcd77a07951e3a",
@@ -25,14 +25,14 @@
   "note": "frozen native-build files this component reads"
  },
  "runtime": {
-  "transfer": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
+  "transfer": "<LAB_WORK>/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
   "receipt_sha256": "411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912",
-  "extract": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872-extract-20261029T093850Z",
+  "extract": "<LAB_WORK>/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872-extract-20261029T093850Z",
   "runtime_root": "Contents/Resources/RuntimeRoot",
   "note": "the verified closure subset of the iOS 26.5 (23F77) arm64 simulator runtime; only read"
  },
  "compiler": {
-  "root": "/home/user/work/ios-linux-lab/native-build",
+  "root": "<NATIVE_BUILD>",
   "clang": "tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang",
   "ld": "tools/cctools/bin/arm64-apple-darwin-ld",
   "sdk": ".local/apple/sdk/iPhoneSimulator.sdk",
@@ -198,7 +198,7 @@
   "not_set": "every other variable of a simulator launch: no HOME, TMPDIR, SIMULATOR_* or device identity"
  },
  "host_experimental": {
-  "statement": "Experimental host modes run only when a run names them. A run under one is a run under that experiment; it is not native CPU or kernel parity, full runtime, performance, graphics or Demoapp qualification.",
+  "statement": "Experimental host modes run only when a run names them. A run under one is a run under that experiment; it is not native CPU or kernel parity, full runtime, performance, graphics or app qualification.",
   "tpidrro_emulation": {
    "mode": "experimental-tpidrro-fault-emulation",
    "selected_by": "__mldr_tpidrro_emulation=experimental-tpidrro-fault-emulation",

@@ -75,7 +75,11 @@ canon/darling/core_public.py
 canon/darling/core_record.py
 canon/darling/darling_series.py
 canon/darling/export_split.sh
+# the source offer's README: canary/core.sh packs the export's copy as build/README-SOURCE.md of frostline-darling-source-*.tar.xz
+canon/darling/README-SOURCE.md
 canon/darling/normalize_headers.py
+# the per-seal drift gate between build_canon3.py's and core_public.py's seven artifacts; canary/core.sh runs the export's copy
+canon/darling/route_drift.py
 canon/darling/series/
 # superseded.json: the series files core_public.py leaves out (data that series-at.json pins)
 canon/darling/superseded.json
@@ -242,6 +246,7 @@ runtime/arm-workqueue/
 runtime/demoapp-launch/
 runtime/linux-daemon-diag/
 runtime/linux-location-sim/
+runtime/linux-media-import/
 runtime/linux-ls-register/
 runtime/linux-ui-observer/
 runtime/linux-uikit-mark/

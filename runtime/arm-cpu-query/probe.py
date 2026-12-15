@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 _workspace_spec = importlib.util.spec_from_file_location('runtime_workspace', HERE / 'workspace.py')
 workspace = importlib.util.module_from_spec(_workspace_spec)
 _workspace_spec.loader.exec_module(workspace)
-LAB = Path('/home/user/work/ios-linux-lab')
+LAB = Path('~/work/ios-linux-lab').expanduser()   # the running account's lab work tree (<LAB_WORK>, as hello.py resolves it)
 FROZEN = LAB / 'arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.py'
 FORMAL = LAB / 'arm-hello/exec/20261029T183832Z-07be2e/result.json'
 FORMAL_SHA = '62fb1d7e7670832104b3ca937bcfd2e7be5797fc61096b45f474313f43139ab7'

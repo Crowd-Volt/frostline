@@ -66,6 +66,11 @@
 # that check: warm_team_update() is not a function of this file.
 set -euo pipefail
 
+# A release installer installs one kit: the canary build writes its name and sha256 here (canon/stack/kit/pin_kit.py) before
+# SHA256SUMS is made, so the signed SHA256SUMS vouches for the installer and the installer for the kit. A kit build's own
+# install.sh leaves both empty.
+KIT_PIN_NAME=""
+KIT_PIN_SHA256=""
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
 KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; IMPORT=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
@@ -673,7 +678,9 @@ if [ "$MODE" = uninstall ]; then
 fi
 # run from the installed kit (PREFIX/install/install.sh), to add to it or to resume: that kit
 if [ -z "$KIT" ] && [ "$(realpath -q -- "$(dirname "$0")")" = "$(realpath -q -- "$PREFIX/install")" ]; then KIT=$(realpath -- "$PREFIX"); fi
-if [ -z "$KIT" ]; then   # the newest kit next to this script (any other: --kit)
+if [ -z "$KIT" ] && [ -n "$KIT_PIN_SHA256" ]; then   # a release installer: its own kit, never another one beside it
+  KIT="$(dirname "$0")/$KIT_PIN_NAME"
+elif [ -z "$KIT" ]; then   # the newest kit next to this script (any other: --kit)
   KIT=$(ls -t -- "$(dirname "$0")"/frostline-kit-*.tar{,.zst} 2>/dev/null | head -1 || true)
 fi
 
@@ -1451,6 +1458,16 @@ private_kit_copy() {
   cp -- "$real" "$KIT_COPY_DIR/$(basename -- "$real")" || { bad "kit" "$real could not be copied"; return 1; }
   KIT="$KIT_COPY_DIR/$(basename -- "$real")"
 }
+# pinned_kit FILE: a release installer reads only the kit it was released with (KIT_PIN_SHA256, of the private copy FILE).
+# Another kit stops the install here, also with --force: --force is for an unsupported box, never another kit.
+pinned_kit() {
+  [ -n "$KIT_PIN_SHA256" ] || return 0
+  local got
+  got=$(sha256sum -- "$1" | cut -d' ' -f1)
+  [ "$got" = "$KIT_PIN_SHA256" ] && return 0
+  bad "kit" "$KIT_FROM is not the kit this installer was released with (sha256 ${got:0:12}, this installer's is ${KIT_PIN_SHA256:0:12} of $KIT_PIN_NAME): download both from the same release"
+  exit 1
+}
 # kit_special_members TAR: up to 3 of the archive's members that are not files, folders or links (device nodes, FIFOs ...), as
 # tar -tv lists them; nothing when there are none. Root unpacks the kit as it is, so such a member would be made as root.
 kit_special_members() { tar -tvf "$1" 2>/dev/null | grep -v '^[-dlh]' | head -3 || true; }
@@ -1471,7 +1488,7 @@ if [ -n "$KIT" ] && [ -d "$KIT" ]; then
   else bad "kit" "$KIT is not an unpacked kit directory in ${PREFIX}-kits owned by root"; fi
 elif [ -n "$KIT" ]; then
   KIT_FROM=$KIT
-  if [ -f "$KIT" ] && private_kit_copy "$KIT"; then
+  if [ -f "$KIT" ] && private_kit_copy "$KIT" && pinned_kit "$KIT"; then
     if [ "$(od -An -tx1 -N4 -- "$KIT" | tr -d '[:space:]')" = 28b52ffd ] && ! command -v zstd >/dev/null; then
       echo "install.sh: this kit needs zstd. Run sudo apt-get install -y zstd, then retry." >&2
       exit 2

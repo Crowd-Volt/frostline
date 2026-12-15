@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # The action's set-up half. `install.sh preflight` checks the runner and names the release; `install.sh install` downloads
-# that release into FL_KIT_DIR (unless the kit cache already filled it), checks it against the release's checksums and
-# runs the installer with sudo.
+# that release into FL_KIT_DIR (unless the kit cache already filled it), checks SHA256SUMS.sig against the release key this
+# action's own checkout carries (canon/ci/release-key.pub, never one from the release) and the installer and kit against
+# SHA256SUMS, and runs the installer with sudo.
 set -euo pipefail
+# the trust anchor: the release key of this action's own checkout, found before any cd; nothing in the environment replaces it
+RELEASE_KEY=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/release-key.pub
 
 fail() { echo "::error::$1" >&2; exit 1; }
 out() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
@@ -72,19 +75,23 @@ install() {
   cd "$FL_KIT_DIR"
   shopt -s nullglob
   local installers=(install-*.sh) kits=(frostline-kit-*.tar) t=$SECONDS
-  if (( ${#installers[@]} == 1 && ${#kits[@]} == 1 )) && [[ -f SHA256SUMS ]]; then
+  if (( ${#installers[@]} == 1 && ${#kits[@]} == 1 )) && [[ -f SHA256SUMS && -f SHA256SUMS.sig ]]; then
     echo "kit: from the cache"
   else
     # gh's own answer to a missing token is a generic `gh auth login` hint, which names nothing in this action
     [[ -n ${GH_TOKEN:-} ]] || fail "The token input is empty. Leave it unset for the workflow's github.token, or pass a token that can read $FL_REPOSITORY releases."
-    rm -f -- install-*.sh frostline-kit-*.tar SHA256SUMS
-    gh release download "$FL_TAG" --repo "$FL_REPOSITORY" -p 'install-*.sh' -p 'frostline-kit-*.tar' -p SHA256SUMS
+    rm -f -- install-*.sh frostline-kit-*.tar SHA256SUMS SHA256SUMS.sig
+    gh release download "$FL_TAG" --repo "$FL_REPOSITORY" -p 'install-*.sh' -p 'frostline-kit-*.tar' -p SHA256SUMS -p SHA256SUMS.sig
     installers=(install-*.sh) kits=(frostline-kit-*.tar)
     echo "kit: downloaded in $((SECONDS - t)) s"
   fi
   unset GH_TOKEN
   (( ${#installers[@]} == 1 && ${#kits[@]} == 1 )) || fail "Expected one installer and one kit."
   local asset hash
+  [[ -f $RELEASE_KEY ]] || fail "This action's checkout has no release key ($RELEASE_KEY): no release of it can be verified."
+  [[ -f SHA256SUMS.sig && ! -L SHA256SUMS.sig && -f SHA256SUMS && ! -L SHA256SUMS ]] || fail "Missing SHA256SUMS or SHA256SUMS.sig."
+  openssl pkeyutl -verify -pubin -inkey "$RELEASE_KEY" -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig > /dev/null ||
+    fail "SHA256SUMS is not signed by the release key."
   for asset in "${installers[0]}" "${kits[0]}"; do
     [[ -f $asset && ! -L $asset ]] || fail "Missing regular release file."
     hash=$(sha256sum -- "$asset")

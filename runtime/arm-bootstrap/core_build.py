@@ -65,9 +65,19 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def git_env():
+    """git's environment for every fetch, clone and checkout here: no caller GIT_ variable and no system or global config.
+    A host's global git-lfs filter (filter.lfs.required) smudged swift's *.dylib pointers into downloaded binaries on lab 3
+    (12-15), so the checkout's bytes, and core_public.py's clean check, depended on the host; without config every host
+    checks out the pinned tree's own blobs."""
+    e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    e.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
+    return e
+
+
 def git(*args, cwd=None):
     return subprocess.run(["git"] + list(args), cwd=cwd, check=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE).stdout.decode().strip()
+                          stderr=subprocess.PIPE, env=git_env()).stdout.decode().strip()
 
 
 def tool_identity():
@@ -183,7 +193,7 @@ def step_source(args):
             repo = os.path.join(dest, patch["repo"])
             git("apply", "--check", pfile, cwd=repo)
             git("apply", pfile, cwd=repo)
-            diff = subprocess.run(["git", "diff"], cwd=repo, check=True, stdout=subprocess.PIPE).stdout
+            diff = subprocess.run(["git", "diff"], cwd=repo, check=True, stdout=subprocess.PIPE, env=git_env()).stdout
             applied.append({"file": patch["file"], "sha256": patch["sha256"], "repo": patch["repo"],
                             "repo_head": git("rev-parse", "HEAD", cwd=repo),
                             "worktree_diff_sha256": hashlib.sha256(diff).hexdigest(),

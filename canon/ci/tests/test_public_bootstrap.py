@@ -57,7 +57,7 @@ def builder_function(name, *helpers):
     keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in (name,) + helpers]
     values = [n for n in tree.body if isinstance(n, ast.Assign) and [getattr(t, 'id', None) for t in n.targets] == ['V10_DIRS']]
     tree.body = values + keep
-    scope = {'json': json}
+    scope = {'json': json, '_seal': seal()}   # the builder's seal module: one kit_evidence rule
     exec(compile(tree, 'make_kit412.py', 'exec'), scope)
     return scope[name]
 
@@ -285,6 +285,8 @@ class XctAdditions(unittest.TestCase):
                                                                                       server: {'sha256': 's'}}}}))
         (self.root / 'core/fastloop-build-receipt.json').write_text('{}')
         self.mod = seal()
+        self.entries: list = []
+        self.entry: dict = {'series_digest': {}}
 
     def build(self, **inputs: str) -> dict:
         mod = self.mod
@@ -292,7 +294,8 @@ class XctAdditions(unittest.TestCase):
                      tree_digest=lambda r: '', rnskia_tree=lambda c: self.root, derived_tree=lambda d, f: self.root,
                      _runtime_base=lambda r, f: {}, descriptor_fingerprint=lambda: '', _xct=lambda d, r: {},
                      infrastructure=lambda i=None: (self.root, [], []), core_darling=lambda c: {},
-                     core_problems=lambda c, i: [], core_entry=lambda c, r, n, series_tree=None: {})
+                     core_problems=lambda c, i: [],
+                     core_entry=lambda c, r, n, series_tree=None: self.entries.append(series_tree) or dict(self.entry))
         real_record = mod.additions_record
         stubs['additions_record'] = lambda d, use: real_record(d, use) if Path(d) == self.xct else {}
         base = {'core': str(self.root / 'core'), 'derived': str(self.root), 'cache': str(self.root),
@@ -309,6 +312,26 @@ class XctAdditions(unittest.TestCase):
         # what the lab route's frostline test then looks for (launch.py's receipt check, the xctest agent under resources/)
         self.assertTrue((Path(pick['path']) / 'resources/Developer/Library/Xcode/Agents/xctest').is_file())
         self.assertNotIn('additions_xct', self.build())
+
+    def test_a_tree_seal_reads_the_core_s_series_from_its_provider_checkout(self) -> None:
+        """G7: a tree seal checks the core against its own provider checkout's series (a lab seal's darling_tools rule is
+        test_core_record's), and the recipe's darling_tree carries the digest core_entry recorded"""
+        recipe = self.build()
+        self.assertEqual(self.entries, [self.mod.provider(None)])
+        self.assertEqual(recipe['darling_tree']['series_digest'], {})
+
+    def test_the_recipe_s_darling_tree_holds_the_route_drift_report_the_core_entry_pins(self) -> None:
+        """beside the series digest: the bytes core_entry checked and pinned, read again by their pin; a report changed since
+        is refused, and a core entry with no pin (a contributor seal's) gives a darling_tree without one"""
+        drift = self.root / 'core/route_drift.json'
+        drift.write_text(json.dumps({'equal': True, 'run': 'lab3-x'}))
+        self.entry['route_drift'] = {'path': str(drift), 'sha256': hashlib.sha256(drift.read_bytes()).hexdigest()}
+        self.assertEqual(self.build()['darling_tree']['route_drift'], {'equal': True, 'run': 'lab3-x'})
+        drift.write_text(json.dumps({'equal': True, 'run': 'lab3-y'}))
+        with self.assertRaisesRegex(SystemExit, 'core is refused: differs: .*route_drift.json'):
+            self.build()
+        del self.entry['route_drift']
+        self.assertNotIn('route_drift', self.build()['darling_tree'])
 
     def test_a_folder_that_is_no_xct_additions_tree_is_refused_by_its_key(self) -> None:
         (self.xct / 'receipt.json').unlink()
@@ -397,8 +420,9 @@ class VendoredInfra(unittest.TestCase):
                 (v10 / rel).parent.mkdir(parents=True, exist_ok=True)
                 (v10 / rel).write_text('x')
             self.assertEqual(files(v10, True), ['arm-dnssd/serve.py', 'arm-inputs/verify_extract.py'])
+            # the lab's kit vendors the whole folder but its tests (seal.kit_evidence, scrub gate 12-14)
             self.assertEqual(files(v10, False), ['arm-dnssd/serve.py', 'arm-inputs/README.md', 'arm-inputs/acquire.py',
-                                                 'arm-inputs/tests/test_roundtrip.py', 'arm-inputs/verify_extract.py'])
+                                                 'arm-inputs/verify_extract.py'])
 
 
 class TreeKitInputs(unittest.TestCase):
@@ -413,6 +437,33 @@ class TreeKitInputs(unittest.TestCase):
         names = sorted(set(re.findall(r"HERE\.parent / '([^']+)'", tree.split('def tool():')[1].split('def ')[0])))
         self.assertIn('arm-inputs/verify_extract.py', names)
         self.assertEqual([n for n in names if n not in files(runtime, True)], [])
+
+
+class TreeReceiptTemplate(unittest.TestCase):
+    def setUp(self):
+        self.convert = builder_function('tree_receipt_template')
+        self.vendored = builder_function('vendored_infra_files')(STACK.parents[1] / 'runtime', True)
+        self.text = (STACK / 'derive-spec/runtime/receipt.template.json').read_text()
+
+    def test_the_tree_kit_receipt_template_names_only_files_the_kit_vendors(self):
+        # frostline_derive.runtime_receipt hashes every tool file the template names from the kit's infra/runtime-verdict10:
+        # a name the kit leaves out fails the install's derive (int r6 12-15: arm-inputs/acquire.py, FileNotFoundError)
+        self.assertEqual(self.convert(self.text, None), self.text)   # a lab kit vendors every helper
+        tool = json.loads(self.convert(self.text, self.vendored))['tool']['files_sha256']
+        self.assertIn('runtime/arm-inputs/verify_extract.py', tool)
+        self.assertNotIn('runtime/arm-inputs/acquire.py', tool)
+        rest = json.loads(self.text)
+        rest['tool']['files_sha256'] = tool
+        self.assertEqual(json.loads(self.convert(self.text, self.vendored)), rest)   # nothing else changes
+
+    def test_a_template_naming_a_helper_the_tree_kit_does_not_vendor_is_refused(self):
+        r = json.loads(self.text)
+        r['tool']['files_sha256']['runtime/arm-inputs/README.md'] = '0' * 64
+        with self.assertRaisesRegex(SystemExit, 'names runtime/arm-inputs/README.md, which a kit from the tree does not vendor'):
+            self.convert(json.dumps(r), self.vendored)
+        r = json.loads(self.text)
+        del r['tool']['files_sha256']['runtime/arm-inputs/acquire.py']   # a template that no longer names it is fine
+        self.assertNotIn('runtime/arm-inputs/acquire.py', json.loads(self.convert(json.dumps(r), self.vendored))['tool']['files_sha256'])
 
 
 class Rnskia(unittest.TestCase):

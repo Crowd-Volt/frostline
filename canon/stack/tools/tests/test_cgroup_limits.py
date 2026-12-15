@@ -859,6 +859,14 @@ class LaunchExecStopPost(unittest.TestCase):
             elsewhere = ['--run-name', 'r1', '--xct', str(state / 'other/config-0.json')]
             grant, _ = ns['tree_grant'](state, elsewhere, prefix, ctl, None, None)
             self.assertFalse([e for e in grant if e['path'].startswith(('runs', 'other'))])
+            # a pbrec launch's record folder (made when missing): its recorded steps write there, nothing else of tmp is shown
+            rec = ['--run-name', 'r1', '--prebuilt-record', str(state / 'tmp/frostline-prebuilt-record')]
+            grant, _ = ns['tree_grant'](state, rec, prefix, ctl, None, None)
+            self.assertTrue((state / 'tmp/frostline-prebuilt-record').is_dir())
+            self.assertEqual([e for e in N.parse_grant(json.dumps(grant)) if e[1][0] == 'tmp'],
+                             [('dir', ('tmp', 'frostline-prebuilt-record'))])
+            grant, _ = ns['tree_grant'](state, ['--run-name', 'r1'], prefix, ctl, None, None)
+            self.assertFalse([e for e in grant if e['path'].startswith('tmp')])
             # the folder the core staged the run's products and --same-path copies in before the run's launches existed
             # (device-io/<call>): shown to each launch whose run config names it, and nothing else of device-io (12-14: every
             # hosted XCUITest launch stopped at guest_policy "No such file or directory: <state>/device-io")

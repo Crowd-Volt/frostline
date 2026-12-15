@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """export.py: write the public tree from a private ref, by an explicit whitelist, and run the five refusals on it.
 
-  export.py --ref REF --out DIR [--report] [--git-dir DIR] [--whitelist FILE] [--words FILE]
+  export.py --ref REF --out DIR --version X.Y.Z [--report] [--git-dir DIR] [--whitelist FILE] [--words FILE]
             [--scanners DIR] [--private-log FILE ...] [--kit KIT.tar] [--isolate auto|bwrap|none]
             [--report-file FILE] [--skip-pr-check]
   export.py --install-scanners DIR        # gitleaks and trufflehog into DIR, no sudo, tarballs checked against the pins
 
 Design: a private note. Step 1 of its order: this is the REPORT MODE tool. It never adds a remote and never
-pushes. Its one read of GitHub: for an export of a release tag, `git ls-remote --tags origin` checks that origin has the tag
-on the same commit (tag_on_origin), a guard against exporting the wrong ref, not a control a builder cannot get around.
-Publishing is a different command that does not exist yet.
+pushes, and it reads no network but --install-scanners' download. Publishing is a different command that does not exist yet.
+
+Version. `--version X.Y.Z` (X.Y.Z.N for a patch label) is REQUIRED: the release the export is cut for. Any commit exports,
+tagged or not (the canary exports its candidate before a tag exists). The export writes the release claim, the version and
+the full id of the commit REF names, as canon/darling/series-at.json (core_public.py series-at, run in the export after the
+scrub; series_record): core_public.py's builds read release_series true and series_release X.Y.Z from it, the seal carries
+both into the kit (stack/core.json darling_tree), and release.py promote tags the commit only when the kit's claim is the tag's
+version and the canary receipt's commit.
 
 What it does
   1. `git archive` of the files the whitelist covers, from the object store of REF (a work tree can never leak in), into an
@@ -28,6 +33,10 @@ What it does
                    tests per suite compared with a private run's log (--private-log); fewer in the export is a failure
   3. --report prints every failure and exits 0 (the mode to use today). Without it, one failed or not-run check exits 1 and
      DIR is removed. "Not run" (a scanner is missing, the word list is missing) is never a pass.
+     Either mode keeps DIR only when the scanner ran and found nothing: checks 2 (scrub words) and 3 (secrets, gitleaks and
+     trufflehog included) both PASS (scanner_clean). On a hit, or when either did not run, DIR is removed, --report or not.
+     --skip-pr-check only leaves out check 5, the export's own test suites: that is not the scanner, so a --report run with it
+     keeps DIR when the scanner is clean; in strict mode its NOT RUN fails the export and removes DIR as any not-run check.
 
 The whitelist is `canon/ci/export/WHITELIST` read from REF (or --whitelist). One rule per line: a folder (ends in /), a
 pattern (has *), or one file. There is NO exclusion line: a path is exported only if a line names it, so a new folder is
@@ -43,8 +52,8 @@ sha256 reason`): a changed value is refused again. E-mail addresses at reserved 
 private, never exported) names who clears each remaining finding by path; the report separates what waits from what is
 actionable now. Strict mode ignores it: any finding fails.
 
-Exit 0 = report written (or every check passed), 1 = a check failed in strict mode, 2 = could not run (bad arguments,
-the output folder is not empty or is inside a git work tree, REF unreadable)."""
+Exit 0 = report written (or every check passed), 1 = a check failed in strict mode, 2 = could not run (bad arguments, no
+--version, the output folder is not empty or is inside a git work tree, REF unreadable)."""
 import argparse
 import base64
 import binascii
@@ -213,54 +222,40 @@ def generated_files(git, ref):
     return {SUITES_PATH: (json.dumps({'_doc': doc, 'public': pub}, indent=1, sort_keys=True) + '\n').encode()}
 
 
-SERIES_AT_PATH = 'canon/darling/series-at.json'   # written into an export of a release tag (series_record)
-RELEASE_TAG = re.compile(r'alpha-(\d+\.\d+\.\d+(?:\.\d+)?)')
+SERIES_AT_PATH = 'canon/darling/series-at.json'   # the release claim every export writes (series_record)
+# Private-only trees no WHITELIST line may cover: the word scan cleans their text, so a widened line would
+# otherwise pass every check. NEVER_EXPORT_EXCEPT names the public parts of those trees the WHITELIST exports on purpose.
+NEVER_EXPORT = ('canon/valtools/', 'canon/infra/', 'canon/proofs/', 'infra/', 'qualification/')
+NEVER_EXPORT_EXCEPT = ('canon/valtools/paritylab/app/',)
 
 
-def series_record(git, ref, out):
-    """{SERIES_AT_PATH: bytes} for an export of a ref that carries one release tag: core_public.py's own `series-at`, run in the
-    export after the scrub, so it pins each series file and core.json as the export holds them, with the release and the commit
-    they come from (the commit is not in a one-commit export). {} for an export without core_public.py. Refused when the ref
-    carries no release tag or two, or a release tag the ref names is not on its commit: an export without the record would
-    hold a core build that can only refuse."""
+def never_exported(path):
+    """why PATH may never be exported (a private-only tree, or a security read), or None"""
+    if path.startswith(NEVER_EXPORT) and not path.startswith(NEVER_EXPORT_EXCEPT):
+        return 'is in a private-only tree (%s)' % next(t for t in NEVER_EXPORT if path.startswith(t))
+    if re.fullmatch(r'SEC-.*\.md', path.rsplit('/', 1)[-1]):
+        return 'is a security read (SEC-*.md)'
+    return None
+VERSION_RE = re.compile(r'\d+\.\d+\.\d+(?:\.\d+)?')   # core_public.py RELEASE_RE: X.Y.Z, or X.Y.Z.N for a patch label
+
+
+def series_record(git, ref, out, version):
+    """{SERIES_AT_PATH: bytes}: the release claim of the export, VERSION (--version, the release it is cut for) and the commit
+    REF names (the source commit it was exported from), written by core_public.py's own `series-at`, run in the export after
+    the scrub, so it also pins each series file and core.json as the export holds them. No tag is read: the canary exports a
+    candidate commit before any tag exists, and release.py promote tags that commit only when the kit built from this export
+    claims the same version and commit (claim_refusal). {} for an export without core_public.py (nothing in it reads a claim)."""
     tool = out / 'canon/darling/core_public.py'
     if not tool.is_file():
         return {}
     commit = run(git + ['rev-parse', '--verify', '--quiet', ref + '^{commit}']).stdout.decode().strip()
-    tags = run(git + ['tag', '--points-at', commit]).stdout.decode().split() if commit else []
-    releases = sorted({m.group(1) for t in tags if (m := RELEASE_TAG.fullmatch(t))})
-    named = RELEASE_TAG.fullmatch(ref.removeprefix('refs/tags/'))
-    if named and named.group(1) not in releases:
-        raise Refuse('%s is not a release tag on the commit it names (%s)' % (ref, commit[:12] or 'none'))
-    if not releases:
-        raise Refuse('%s (%s) carries no release tag (alpha-X.Y.Z): export a release tag, so the export records the series its '
-                     'core is built from (canon/darling/series-at.json)' % (ref, commit[:12] or 'none'))
-    if len(releases) > 1:
-        raise Refuse('%s (%s) carries the release tags of %s: one release per export' % (ref, commit[:12], ', '.join(releases)))
-    tag_on_origin(git, 'alpha-' + releases[0], commit)
-    r = run([sys.executable, '-I', '-B', str(tool.resolve()), 'series-at', '--release', releases[0], '--private-commit', commit],
+    if not re.fullmatch('[0-9a-f]{40}', commit):
+        raise Refuse('%s is not a commit: the release claim names the commit it was exported from' % ref)
+    r = run([sys.executable, '-I', '-B', str(tool.resolve()), 'series-at', '--release', version, '--private-commit', commit],
             cwd=str(out.resolve()))
     if r.returncode:
         raise Refuse('core_public.py series-at failed in the export: %s' % r.stderr.decode(errors='replace').strip()[-500:])
     return {SERIES_AT_PATH: (out / SERIES_AT_PATH).read_bytes()}
-
-
-def tag_on_origin(git, tag, commit):
-    """refused unless origin has TAG on COMMIT (an annotated tag peeled): a local tag of the same name proves nothing (SEC-2864
-    S3: a local alpha-9.9.90 on another commit made a record a build accepted). A guard against a mistake, not a control: whoever
-    runs the export controls origin's URL. What ties a core to a series for anyone else is a released kit's sealed digest.
-    The one network read besides --install-scanners, of the private repository's own remote."""
-    r = run(git + ['ls-remote', '--tags', 'origin', 'refs/tags/' + tag, 'refs/tags/%s^{}' % tag])
-    if r.returncode:
-        raise Refuse('cannot read the tags on origin (%s): a release export checks its tag there'
-                     % r.stderr.decode(errors='replace').strip()[-300:])
-    refs = {}
-    for line in r.stdout.decode().splitlines():
-        sha, _, name = line.partition('\t')
-        refs[name] = sha
-    target = refs.get('refs/tags/%s^{}' % tag) or refs.get('refs/tags/' + tag)
-    if target != commit:
-        raise Refuse('%s on origin is %s, not %s: export the release tag as origin has it' % (tag, (target or 'absent')[:12], commit[:12]))
 
 
 def own_record(git, ref):
@@ -933,6 +928,10 @@ def check_paths(out, selected, refused, unused, files, generated=None, derived=N
         findings.append({'path': rule, 'what': 'whitelist rule matches no tracked file'})
     if SERIES_AT_PATH in want:
         findings.append({'path': SERIES_AT_PATH, 'what': 'a tracked series record is never exported: the export writes its own'})
+    for p in sorted(want):
+        why = never_exported(p)
+        if why:
+            findings.append({'path': p, 'what': 'covered by the whitelist but ' + why + ': it is never exported'})
     for _, kind, _, p in refused:
         findings.append({'path': p, 'what': 'covered by the whitelist but is a %s' % ('submodule' if kind == 'commit' else 'symlink or non-file; not exported')})
     for p in sorted(set(files) - set(want) - {MANIFEST} - set(generated)):
@@ -1799,10 +1798,23 @@ def print_report(results, label):
             say('    ... %d more in the report file' % (len(r['findings']) - SHOW))
 
 
+SCANNER = ('scrub', 'secrets')   # the word and secret scanner: check 2, and check 3 with gitleaks and trufflehog
+
+
+def scanner_clean(results):
+    """True only when the scanner ran and found nothing: scrub and secrets each reported once, each PASS. A hit (FAIL) and a
+    scanner that did not run (NOT RUN, or no result at all) are both False: the one condition under which an export keeps
+    its folder, in either mode. pr_check (--skip-pr-check) is the export's test run, not the scanner."""
+    got = {r['check']: r['status'] for r in results if r['check'] in SCANNER}
+    return len([r for r in results if r['check'] in SCANNER]) == len(SCANNER) and all(got.get(c) == 'PASS' for c in SCANNER)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--ref')
     ap.add_argument('--out')
+    ap.add_argument('--version', help='REQUIRED: the release X.Y.Z (X.Y.Z.N) this export is cut for; written with the commit REF '
+                    'names as the release claim, canon/darling/series-at.json. REF needs no tag')
     ap.add_argument('--report', action='store_true', help='report mode: print every failure, exit 0, keep the folder')
     ap.add_argument('--git-dir')
     ap.add_argument('--whitelist', help='a whitelist file instead of canon/ci/export/WHITELIST read from REF')
@@ -1815,10 +1827,11 @@ def main(argv=None):
     ap.add_argument('--label', help='the name recorded as the source in the manifest and in the one commit message: REQUIRED in strict mode '
                     '(report mode: `report`); refused when it looks like a commit id, has a /, or matches a scrub word')
     ap.add_argument('--report-file', help='JSON report path (default: OUT.report.json, beside OUT)')
-    ap.add_argument('--skip-pr-check', action='store_true')
+    ap.add_argument('--skip-pr-check', action='store_true', help='leave out check 5 (the export\'s test suites; NOT RUN): never '
+                    'the scanner, so --report keeps the folder when the scanner is clean; strict mode fails and removes it')
     ap.add_argument('--author', help='"Name <email>" of the one commit (default: %s <%s>, a placeholder)' % AUTHOR)
     ap.add_argument('--suite', action='append', help='run only this pr_check suite in the export (repeatable; for iterating)')
-    ap.add_argument('--install-scanners', metavar='DIR', help='download the pinned gitleaks and trufflehog into DIR (no sudo); the only download; the one other network read is of the tags on origin for a release export (tag_on_origin)')
+    ap.add_argument('--install-scanners', metavar='DIR', help='download the pinned gitleaks and trufflehog into DIR (no sudo); the only download and the only network read')
     a = ap.parse_args(argv)
     try:
         if a.install_scanners:
@@ -1826,6 +1839,10 @@ def main(argv=None):
             return 0
         if not a.ref or not a.out:
             raise Refuse('--ref and --out are required')
+        if not a.version:
+            raise Refuse('--version X.Y.Z is required: the release this export is cut for (its release claim names it)')
+        if not VERSION_RE.fullmatch(a.version):
+            raise Refuse('--version %s is not a release number such as 4.38.37 (or 4.38.37.1)' % a.version)
         if a.label is None and not a.report:
             raise Refuse('--label is required in strict mode (there is no default taken from the ref)')
         label = a.label if a.label is not None else 'report'
@@ -1873,7 +1890,7 @@ def main(argv=None):
     try:
         write_export(git, a.ref, selected, out)
         selected, generated, transformed = transform(out, selected, generated, spec, frozenset(r[3] for r in rows))
-        generated.update(series_record(git, a.ref, out))
+        generated.update(series_record(git, a.ref, out, a.version))
         write_generated(out, generated)
         files = walk(out)
         results.append(transformed)
@@ -1936,6 +1953,10 @@ def main(argv=None):
         if unused_waiting:
             say('WAITING entries that match no finding (prune): %d' % len(unused_waiting))
     say('EXPORT %s: %d files in %s; report %s; whitelist rules %d' % ('PASS' if ok else 'NOT CLEAN', len(files), out, report_file, len(rules)))
+    if not scanner_clean(results):
+        shutil.rmtree(out)
+        say('the scanner (scrub, secrets) found a hit or did not run; the folder was removed')
+        return 0 if a.report else 1
     if a.report:
         return 0
     if not ok:

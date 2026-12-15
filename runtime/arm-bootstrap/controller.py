@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mac-off replay of the ARM bootstrap, driven from a controller host.
 
-  controller.py --config replay.json --out NEW_DIR [--skip-build]
+  controller.py --config replay.json --out NEW_DIR --arm-host HOST [--skip-build]
 
 Run from a clean Git checkout. The checkout's commit goes to the ARM box as a Git bundle and is
 checked out at tool/<commit> there; an existing checkout is reused only if it is clean and at that
@@ -98,6 +98,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True)
     ap.add_argument("--out", required=True, help="new local directory for the run record")
+    ap.add_argument("--arm-host", required=True, help="ssh name of the arm64 build host")
     ap.add_argument("--skip-build", action="store_true", help="gate against an existing build label instead")
     ap.add_argument("--build-label", help="existing build label for --skip-build")
     args = ap.parse_args()
@@ -105,7 +106,7 @@ def main():
         raise SystemExit("--skip-build needs --build-label")
     with open(args.config, "rb") as f:
         raw = f.read()
-    cfg = json.loads(raw)
+    cfg = json.loads(raw.replace(b"<LAB_WORK>", os.path.expanduser("~/work/ios-linux-lab").encode()))   # hello.py's rule
     commit = local_git("rev-parse", "HEAD")
     if local_git("status", "--porcelain", "--", "runtime/arm-bootstrap", "runtime/arm-inputs"):
         raise SystemExit("runtime/arm-bootstrap or runtime/arm-inputs has uncommitted changes")
@@ -115,11 +116,11 @@ def main():
     work = ["env", "ARM_BOOTSTRAP_PRIVATE=" + private]   # core_build.py has no default work folder
     replay = "%s/replay/%s" % (private, run_id)
     label = args.build_label if args.skip_build else "replay-" + run_id
-    rem = Remote(cfg["arm_host"])
+    rem = Remote(args.arm_host)
     record = {"schema": 1, "kind": "arm-bootstrap-controller-run", "run_id": run_id, "started_utc": utc_now(),
               "controller": {"host": socket.gethostname(), "repo": REPO, "commit": commit,
                              "config": os.path.abspath(args.config), "config_sha256": hashlib.sha256(raw).hexdigest()},
-              "arm_host": cfg["arm_host"], "remote_dir": replay, "build_label": label, "steps": rem.steps,
+              "arm_host": args.arm_host, "remote_dir": replay, "build_label": label, "steps": rem.steps,
               "mac_contacted": False, "execution": "no Apple binary was executed"}
     status = "failed"
     try:
@@ -158,7 +159,7 @@ def main():
         record["copied_back"] = []
         for name, path in (("subset-verify.json", replay + "/subset-verify.json"),
                            ("static-gate.json", replay + "/gate/static-gate.json")):
-            out = subprocess.run(["ssh"] + SSH_OPTS + [cfg["arm_host"], shlex.join(["cat", path])],
+            out = subprocess.run(["ssh"] + SSH_OPTS + [args.arm_host, shlex.join(["cat", path])],
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             copy = {"name": name, "remote_path": path, "exit": out.returncode}
             if out.returncode == 0:

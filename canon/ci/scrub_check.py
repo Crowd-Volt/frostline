@@ -277,6 +277,9 @@ def main(argv=None):
     except CannotRun as e:
         print('SCRUB-CHECK CANNOT RUN: %s' % e, file=sys.stderr)
         return 2
+    except Exception as e:  # noqa: BLE001 - a scan that broke is no finding: --gate's exit 1 means a word only (SEC-3145 delta)
+        print('SCRUB-CHECK CANNOT RUN: %s: %s' % (type(e).__name__, e), file=sys.stderr)
+        return 2
     if a.json:
         for rep in out.values():
             for c in rep['classes'].values():

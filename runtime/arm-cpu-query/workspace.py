@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import stat
 
-LAB = Path('/home/user/work/ios-linux-lab')
+LAB = Path('~/work/ios-linux-lab').expanduser()   # the running account's lab work tree (<LAB_WORK>, as hello.py resolves it)
 
 
 def _private_roots():

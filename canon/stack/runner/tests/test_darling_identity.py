@@ -347,7 +347,9 @@ class Series(unittest.TestCase):
         hpp_hunks = file_hunks(series('0244-D264'), DS + 'internal-include/darlingserver/process.hpp')
         self.assertEqual(sorted(ln[1:].strip() for h in hpp_hunks for ln in h[3] if ln[0] == '+' and not ln[1:].strip().startswith('//')),
                          ['std::weak_ptr<Thread> _s2cHelperThread;', 'void registerS2CHelperThread(std::shared_ptr<Thread> thread);'])
-        self.assertIn("x == SERVER_OVERLAY", build)
+        # one core route (12-14): the overlay is never read, and a tree without D264's declarations is refused
+        self.assertIn("x != SERVER_OVERLAY", build)
+        self.assertIn("'registerS2CHelperThread' not in", build)
 
     @unittest.skipUnless(shutil.which('gcc'), 'needs gcc')
     def test_the_box_probe_builds(self):
