@@ -2050,7 +2050,7 @@ def affected_tests(changed, suites):
 # notShipped (canon/valtools/labctl/branch.go), which keeps such a path out of a candidate kit.
 ROOT_METADATA = ('.gitignore', 'THIRD-PARTY-NOTICES', 'COPYING', 'LICENSE', 'pyproject.toml', 'uv.lock')
 LIGHT_TREES = ('canon/go/tools/', 'canon/go/test/', 'runtime/indium-metal/lab/', 'canon/valtools/', 'canon/proofs/', 'canon/ci/',
-               'canon/docs/', '.github/')
+               'canon/docs/', '.github/', 'review/')   # review/: the product layer on top of the kit (review/README.md)
 # What a test or module names when it builds or runs Go: the Go tree, the core and the workers built from it, the Go gate.
 GO_REACH = re.compile(r'canon/go\b|frostline[-_]core|frostline[-_]resident|corecall|goru|\bgo (?:build|run|test|vet)\b|GOTOOLCHAIN|go_gate')
 

@@ -1,0 +1,76 @@
+# Run bundle format `frostline.review/1`
+
+A run bundle is the evidence one flow run leaves behind. A browser reads it with no device. Any runner can write it: the Linux lab, a GitHub runner, or later a Mac. The format is plain files: PNG, JPEG, MP4 and JSON. No database and no binary index.
+
+A bundle is **immutable**. Its id is the first 16 hex digits of the SHA-256 of `SHA256SUMS`, and `SHA256SUMS` lists every other file. A reader or server that finds a mismatch refuses the bundle.
+
+## Layout
+
+```
+<bundle-id>/
+  bundle.json                 the index (below)
+  SHA256SUMS               "<sha256>  <path>" per file, sorted by path; bundle.json included
+  cp/<id>.png              full-resolution capture of the checkpoint (device pixels)
+  cp/<id>.jpg              display copy, 720 px wide at most, quality 82
+  cp/<id>.thumb.jpg        thumbnail, 180 px wide at most
+  cp/<id>.tree.json        accessibility tree (below)
+  clips/<from>--<to>.mp4   H.264 clip of the transition into checkpoint <to> (optional)
+```
+
+`<id>` matches `[a-z0-9][a-z0-9-]{0,47}`.
+
+## `bundle.json`
+
+```json
+{
+  "format": "frostline.review/1",
+  "created": "2026-12-15T21:04:11Z",
+  "title": "ParityLab states",
+  "app":      {"name": "ParityLab", "bundle_id": "dev.frostline.parity.lab", "digest": "sha256:…"},
+  "source":   {"repo": "owner/app", "revision": "9c7da19d2", "label": "main"},
+  "fixture":  {"name": "paritylab-states", "version": "1"},
+  "viewport": {"w": 1206, "h": 2622, "scale": 3, "device": "iPhone 17"},
+  "kit":      {"version": "4.38.41", "digest": "sha256:…"},
+  "runner":   {"kind": "frostline-linux", "host": "runner-1", "driver": "frostline test flow"},
+  "checkpoints": [
+    {"id": "home", "label": "Home", "t_ms": 0,
+     "image": "cp/home.png", "view": "cp/home.jpg", "thumb": "cp/home.thumb.jpg", "tree": "cp/home.tree.json",
+     "anchor": {"labels": ["Pilot v1 Probes"], "dhash": "c3e1f0…"}}
+  ],
+  "actions": [
+    {"i": 0, "t_ms": 1840, "verb": "tap", "target": {"label": "Sheet Detent"}, "point": [201, 640],
+     "into": "sheet", "safe": true}
+  ],
+  "transitions": [
+    {"from": "home", "to": "sheet", "actions": [0], "clip": "clips/home--sheet.mp4", "clip_ms": 1320}
+  ],
+  "missing": [
+    {"what": "clip", "to": "error", "why": "the run had no native recording for this step"}
+  ]
+}
+```
+
+Rules:
+- `checkpoints` are in run order. The first one is where the run starts. `t_ms` counts from the start of the run.
+- `actions` are in run order. `into` names the checkpoint that the action leads toward. Replaying `actions` in order from a fresh launch reaches every checkpoint.
+- `point` is in device points (not pixels). `target` holds whatever selected the element: `label`, `id` or `text`.
+- `verb` is one of `tap`, `type`, `swipe`, `key`, `wait`, `launch`, `open-url`. `type` carries `text`, unless `secret: true`, in which case the text is never written and the action cannot be replayed.
+- `safe: false` marks an action that writes to a real backend (purchase, send, delete). Take over never replays past it.
+- `anchor` is what take over checks before it hands a live device to a person: every label in `labels` must be visible, and the 64-bit difference hash `dhash` (hex) of the live screen must be within 10 bits of it.
+- `missing` lists evidence that the run should have had but did not. Readers show it; they never hide a gap.
+
+## Accessibility tree (`cp/<id>.tree.json`)
+
+```json
+{"w": 402, "h": 874, "rows": [{"label": "Load", "role": "button", "c": [201, 640], "f": [150, 620, 102, 40]}]}
+```
+
+`w` and `h` are in points. `c` is the element's centre and `f` its frame `[x, y, w, h]`, both in points. These are the same rows as an observe folder's `NNN.json`, so the reader from the December 15 audit reads them unchanged.
+
+## Index of runs (served, optional)
+
+A server may publish `/runs.json` listing the bundles it holds, newest first:
+
+```json
+{"runs": [{"id": "5f1c…", "title": "ParityLab states", "app": "ParityLab", "revision": "9c7da19d2", "created": "…", "checkpoints": 6}]}
+```

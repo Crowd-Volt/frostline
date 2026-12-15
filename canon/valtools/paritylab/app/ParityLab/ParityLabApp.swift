@@ -81,13 +81,15 @@ enum ProbeRoute: String, CaseIterable, Identifiable {
     case multitouchGestures = "multitouch-gestures"
     case listEditingDnd = "list-editing-dnd"
     case keyboardAvoidanceHw = "keyboard-avoidance-hw"
+    // Review fixtures (bet3): states a reviewer flips through; reached by deep link, not on the home catalog.
+    case reviewStates = "review-states"
 
     var id: String { rawValue }
     var routeAXID: String { "parity.route.\(rawValue)" }
     /// Wave 2 torture probes live in the Wave2*.swift files.
     var isWave2: Bool {
         switch self {
-        case .stackWrap, .tabs, .glassOverlap, .keyboardTraits, .alertHit, .springCurves, .webLandmarks, .safariService, .landscapeHit:
+        case .stackWrap, .tabs, .glassOverlap, .keyboardTraits, .alertHit, .springCurves, .webLandmarks, .safariService, .landscapeHit, .reviewStates:
             return false
         default:
             return !isWave3 && !isWave3P1
@@ -198,6 +200,7 @@ enum ProbeRoute: String, CaseIterable, Identifiable {
         case .multitouchGestures: return "Multitouch Gestures"
         case .listEditingDnd: return "List Editing DnD"
         case .keyboardAvoidanceHw: return "Keyboard Avoidance HW"
+        case .reviewStates: return "Review States"
         }
     }
 }
@@ -442,6 +445,8 @@ struct ParityRootView: View {
             ListEditScreen()
         case .keyboardAvoidanceHw:
             KeyboardAvoidScreen()
+        case .reviewStates:
+            ReviewStatesScreen()
         }
     }
 }
@@ -458,7 +463,7 @@ struct ParityCatalogHomeView: View {
                     text: "tz=\(TimeZone.current.identifier)|locale=\(Locale.current.identifier)|scale=\(String(format: "%.1f", Double(UIScreen.main.scale)))"
                 )
                 Text("Pilot v1 Probes").font(.caption.bold())
-                grid(ProbeRoute.allCases.filter { !$0.isWave2 && !$0.isWave3 && !$0.isWave3P1 })
+                grid(ProbeRoute.allCases.filter { !$0.isWave2 && !$0.isWave3 && !$0.isWave3P1 && $0 != .reviewStates })
                 Text("Wave 2 Torture Probes").font(.caption.bold())
                 grid(ProbeRoute.allCases.filter { $0.isWave2 })
                 Text("Wave 3 P0 Probes").font(.caption.bold())

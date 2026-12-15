@@ -37,6 +37,14 @@ inputs:
     description: Longest recording of one flow, in seconds; 0 turns the recording off
     required: false
     default: '30'
+  review:
+    description: Record the flow as a review bundle (named states from takeScreenshot steps, their trees and clips) and link it
+    required: false
+    default: 'false'
+  review-url:
+    description: The review server that opens bundles from this repository's runs (its /gh/RUN route), e.g. http://dev-box:8486
+    required: false
+    default: ''
   comment:
     description: Post the results and recording link as a pull request comment (updated on each run)
     required: false
@@ -118,6 +126,7 @@ runs:
         FL_RECORD_SECONDS: ${{ inputs.record-seconds }}
         FL_REC_DIR: ${{ runner.temp }}/frostline-recording
         FL_JOB: ${{ github.job }}
+        FL_REVIEW: ${{ inputs.review }}
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/run.sh"
     - name: Upload the recording
       id: recording
@@ -127,6 +136,14 @@ runs:
         path: ${{ steps.run.outputs.recording }}
         archive: false
         retention-days: 14
+    - name: Upload the review bundle
+      id: review
+      if: always() && steps.run.outputs.review-bundle != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: frostline-review-bundle-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ steps.run.outputs.review-bundle }}
+        retention-days: 30
     - name: Upload the results
       id: results
       if: always() && steps.run.outcome != 'skipped'
@@ -148,6 +165,7 @@ runs:
         FL_RECORDED: ${{ steps.run.outputs.flow-recorded }}
         FL_RESULTS_URL: ${{ steps.results.outputs.artifact-url }}
         FL_JOB: ${{ github.job }}
+        FL_REVIEW_URL: ${{ steps.review.outputs.artifact-id != '' && inputs.review-url || '' }}
       with:
         github-token: ${{ inputs.github-token }}
         script: |
@@ -155,6 +173,7 @@ runs:
           const marker = `<!-- frostline-action:${process.env.FL_JOB} -->`;
           const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
           const links = [];
+          if (process.env.FL_REVIEW_URL) links.push(`[Review the states](${process.env.FL_REVIEW_URL.replace(/\/$/, '')}/gh/${context.runId})`);
           if (process.env.FL_RECORDING_URL) links.push(`[▶ Recording of \`${process.env.FL_RECORDED}\`](${process.env.FL_RECORDING_URL})`);
           if (process.env.FL_RESULTS_URL) links.push(`[Results](${process.env.FL_RESULTS_URL})`);
           links.push(`[Run](${run})`);

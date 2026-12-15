@@ -93,13 +93,36 @@ if [[ -n $record_flow ]]; then
       notes+=("- no recording: ffmpeg is missing and could not be installed")
     fi
   fi
-  if (( ${FL_RECORD_SECONDS:-0} > 0 )) && command -v ffmpeg > /dev/null; then
-    frostline record "$rec" --background --video --seconds "$FL_RECORD_SECONDS" --fps 15 --quiet > /dev/null ||
-      notes+=("- the recording did not start")
+  review=false
+  if [[ ${FL_REVIEW:-false} == true ]]; then
+    if [[ -f $GITHUB_ACTION_PATH/review/capture.py ]]; then
+      review=true
+    else
+      notes+=("- no review bundle: this build of the action does not ship review/; the flow is recorded as usual")
+    fi
   fi
-  frostline test flow "$record_flow" --output "$FL_OUT/recorded-flow"
-  rc=$?
-  if (( ${FL_RECORD_SECONDS:-0} > 0 )) && command -v ffmpeg > /dev/null; then
+  if [[ $review == true ]]; then
+    # a review bundle (review/FORMAT.md): named states, their trees, the actions and clips, for a link with no device
+    review_cap="$FL_OUT/review-capture"
+    python3 "$GITHUB_ACTION_PATH/review/capture.py" "$record_flow" --out "$review_cap" --fps 30
+    rc=$?
+    review_store="${RUNNER_TEMP:-/tmp}/frostline-review"
+    if bid=$(python3 "$GITHUB_ACTION_PATH/review/pack.py" "$review_cap" --into "$review_store" \
+        --app-name "$app_name" --revision "${GITHUB_SHA:-unknown}" --repo "${GITHUB_REPOSITORY:-}" \
+        --label "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" --host "github-${RUNNER_ARCH:-}" ${FL_APP:+--app "$FL_APP"}); then
+      out review-bundle "$review_store/$bid"
+    else
+      notes+=("- no review bundle: review/pack.py failed (its error is in the step log; a flow needs takeScreenshot steps to name states)")
+    fi
+  else
+    if (( ${FL_RECORD_SECONDS:-0} > 0 )) && command -v ffmpeg > /dev/null; then
+      frostline record "$rec" --background --video --seconds "$FL_RECORD_SECONDS" --fps 15 --quiet > /dev/null ||
+        notes+=("- the recording did not start")
+    fi
+    frostline test flow "$record_flow" --output "$FL_OUT/recorded-flow"
+    rc=$?
+  fi
+  if [[ $review != true ]] && (( ${FL_RECORD_SECONDS:-0} > 0 )) && command -v ffmpeg > /dev/null; then
     frostline record --stop "$rec" > /dev/null || true
     # the video alone leaves the runner, under a name unique in the run (an unarchived artifact is named by its file)
     if [[ -f $rec/video.mp4 ]]; then
