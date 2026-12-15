@@ -148,6 +148,13 @@ else
 fi
 DPID=$!
 
+# The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness) names it here, so
+# that the launcher uses the same name the stop below ends, before the monitor starts, which follows that unit alone,
+# and before the fixture's front starts, which admits that unit's device and no other.
+if [ -z "${FROSTLINE_LAUNCH_UNIT:-}" ]; then
+  FROSTLINE_LAUNCH_UNIT=$(PYTHONPATH="$STACK/tools" python3 -B -c 'import frostline_unit as u; print(u.new_name())') || exit 3
+  export FROSTLINE_LAUNCH_UNIT
+fi
 APPARGS=()
 stop_front(){ :; }
 printf '{"prefix_tmpfs":%s,"limit_bytes":%s}\n' "$PREFIX_TMPFS" "${PREFIX_BYTES:-0}" > "$RUN/prefix-storage.json"
@@ -170,12 +177,6 @@ echo "prefix=$PREFIX build_sha=$BUILD_SHA"
 # the route the controller readers take (frostline_launch._lab_route): an installed kit names both, the lab route neither
 echo "frostline_state=${FROSTLINE_STATE:-unset} frostline_home=${FROSTLINE_HOME:-unset}"
 
-# The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness) names it here, so
-# that the launcher uses the same name the stop below ends, and before the monitor starts, which follows that unit alone.
-if [ -z "${FROSTLINE_LAUNCH_UNIT:-}" ]; then
-  FROSTLINE_LAUNCH_UNIT=$(PYTHONPATH="$STACK/tools" python3 -B -c 'import frostline_unit as u; print(u.new_name())') || exit 3
-  export FROSTLINE_LAUNCH_UNIT
-fi
 # canon4.2 H04: the canon copy of lab 2's frame monitor (402x874 frames)
 # canon4.19 r1: launch.stdout exists before the monitor starts, so the monitor waits for THIS launch's own run (launch.stdout ->
 # controller -> app.stdout) and never adopts the newest run of another launch (the background cache build) in the gap

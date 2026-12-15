@@ -101,7 +101,7 @@ check in the repository), these are open in 0.1:
   no query from another account (measured), but it is a listener on the box's network that nothing needs.
 - **Loopback services**: All accounts share the box's loopback, so a service a member starts on `127.0.0.1`, such as a
   Metro packager or a development server, accepts connections from every other account on the box: they can fetch that member's
-  JavaScript bundle or call its dev server. Socket names in `/proc/net/unix` and files a member leaves in the shared `/tmp` are
+  JavaScript bundle or call its dev server. Frostline's own front for Metro admits only the member's own processes, but the packager behind it still listens on `127.0.0.1` with no such check, so the bundle stays readable there. Socket names in `/proc/net/unix` and files a member leaves in the shared `/tmp` are
   visible the same way.
 
 **Recommended setup:** give a team box only to people who may see each other's work, the way they would share a build machine. Keep

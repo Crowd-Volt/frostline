@@ -214,27 +214,6 @@ class FrontDeviceFacing(unittest.TestCase):
         self.assertEqual(rec['state'], 'failed')
         self.assertIn('declared as %d' % (m.port + 1), rec['detail'])
 
-    def test_a_non_local_alias_reports_its_own_errno(self):
-        """#906: 'already taken' was wrong for anything but EADDRINUSE - the message carries the errno now"""
-        m = FakeMetro()
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        mgmt = free_port()
-        log = os.path.join(self.tmp.name, 'front.log')
-        env = dict(os.environ, FROSTLINE_STATE=self.tmp.name,
-                   FRONT_READY_FILE=os.path.join(self.tmp.name, 'ready.json'),
-                   FRONT_DEVICE_FILE=os.path.join(self.tmp.name, 'device'),
-                   FRONT_DEVICE_HOSTS='10.255.255.1')             # not a local address: EADDRNOTAVAIL
-        p = subprocess.Popen([sys.executable, '-B', os.path.join(TOOLS, '..', 'harness', 'metro-ws-front.py'), str(mgmt),
-                              '127.0.0.1:%d' % m.port, log, '60'], env=env,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: (p.kill(), p.wait()))
-        self.assertEqual(p.wait(timeout=10), 8)
-        text = open(log).read()
-        self.assertIn('failed to bind', text)
-        self.assertIn('EADDRNOTAVAIL', text)
-        self.assertIn('10.255.255.1', text)
-
     def test_all_aliases_taken_says_which_and_what_to_do(self):
         """r27 read fix (A2): the front's own reason (the runner tails it into the launch log) names the aliases, the
         port and what to do."""

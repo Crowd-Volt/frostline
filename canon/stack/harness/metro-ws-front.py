@@ -89,8 +89,15 @@ chains multiply. This front:
   * relays every other request to 127.0.0.1:UPSTREAM_PORT (the unchanged proxy); bodies are never rewritten: the
     device-facing port equals Metro's port, so the URLs Metro writes already name the device's address (r26).
 One log line per connection: time, kind (ws|http), request line, bytes relayed or frames seen.
+
+Who may connect. Every listener is on loopback, which every account and every device app of the box reaches. The front
+admits a connection, before it reads a byte of the request, only when the kernel's sock_diag (by the exact 4-tuple, no
+privilege needed) says the socket at the other end belongs to this account, and its cgroup is this launch's device unit
+(FROSTLINE_LAUNCH_UNIT) or lies outside every device unit (the account's shell, the runner, the frostline CLI). Another
+account, another device of this account, and a peer the kernel does not name are closed unanswered. FRONT_DEVICE_HOSTS
+names IPv4 loopback addresses only; anything else stops the front at start.
 """
-import base64, errno, gzip, hashlib, json, os, re, select, socket, stat, sys, threading, time, zlib
+import base64, errno, gzip, hashlib, ipaddress, json, os, re, select, socket, stat, struct, sys, threading, time, zlib
 
 LISTEN_SPEC, LOG = sys.argv[1], sys.argv[3]
 LISTEN = int(LISTEN_SPEC.split('-')[0])   # lab 4 L4-0101: the bound port once main() has bound one
@@ -103,7 +110,7 @@ log_lock = threading.Lock()
 LOG_CAP = 50000
 STATS = {'lines': 0, 'dropped': 0, 'ws_open': 0, 'ws_active': 0, 'ws_frames': 0, 'http': 0,
          'passthrough_js': 0, 'errors': 0, 'gzip_sent': 0, 'reload_sent': 0,
-         'streamed': 0, 'ws_relayed': 0, 'upstream_refused': 0}
+         'streamed': 0, 'ws_relayed': 0, 'upstream_refused': 0, 'peer_refused': 0}
 BUNDLE_SHA256 = {'9650f59cb99b7977c581a77ee20270f31584db87147adc080c0d2cde682bd058'}
 GZIP = os.environ.get('FRONT_GZIP', '1') == '1'
 GZ_CACHE = os.path.join(os.path.dirname(os.path.abspath(LOG)), 'front-gzip-cache')
@@ -174,6 +181,146 @@ def stats():
     with log_lock:
         snap = dict(STATS)
     log('stats ' + ' '.join('%s=%d' % kv for kv in sorted(snap.items())), force=True)
+
+
+# Who may connect (see the module text). The sock_diag request and answer are the Go front's (cli/rn PeerSocket, ParseDiag).
+NETLINK_SOCK_DIAG = 4
+SOCK_DIAG_BY_FAMILY = 20
+INET_DIAG_CGROUP_ID = 21
+DEVICE_UNIT_PREFIX = 'ios-linux-app-'   # every device tree runs in a unit whose cgroup component starts so (devicecg.Prefix)
+DEVICE_UNIT_RE = re.compile(r'ios-linux-app-[0-9A-Za-z_.@-]{1,200}')
+DEVICE_UNIT = ''        # main(): this launch's device unit (FROSTLINE_LAUNCH_UNIT); '' admits no device process
+CGROUP_ROOT = '/sys/fs/cgroup'
+CGROUP_PATHS = {}       # cgroup id -> its path under CGROUP_ROOT: a cgroup id is never reused, so a found path stays true
+CGROUP_PATHS_CAP = 1024
+
+
+def parse_diag(data):
+    """(uid, cgroup id or None) from one inet_diag_msg answer, or None when it is not one"""
+    if len(data) < 16 + 72:
+        return None
+    n, typ = struct.unpack_from('=IH', data, 0)
+    if typ != SOCK_DIAG_BY_FAMILY:
+        return None
+    uid = struct.unpack_from('=I', data, 16 + 64)[0]
+    cgid, off, end = None, 16 + 72, min(n, len(data))
+    while off + 4 <= end:
+        alen, atype = struct.unpack_from('=HH', data, off)
+        if alen < 4:
+            break
+        if atype == INET_DIAG_CGROUP_ID and alen >= 12 and off + 12 <= len(data):
+            cgid = struct.unpack_from('=Q', data, off + 4)[0]
+        off += (alen + 3) & ~3
+    return uid, cgid
+
+
+ALL32 = (1 << 32) - 1   # sock_diag's ~0: no cookie, every state
+
+
+def peer_socket(conn):
+    """(uid, cgroup id or None) of the socket at the other end of a loopback TCP connection, from the kernel's sock_diag by
+    the exact 4-tuple; None when the kernel does not answer"""
+    try:
+        lhost, lport = conn.getsockname()[:2]
+        rhost, rport = conn.getpeername()[:2]
+        sockid = (struct.pack('>HH', rport, lport) + socket.inet_aton(rhost) + bytes(12) + socket.inet_aton(lhost)
+                  + bytes(12) + struct.pack('=III', 0, ALL32, ALL32))
+        body = struct.pack('=BBBBI', socket.AF_INET, socket.IPPROTO_TCP, 0, 0, ALL32) + sockid
+        msg = struct.pack('=IHHII', 16 + len(body), SOCK_DIAG_BY_FAMILY, 1, 1, 0) + body   # NLM_F_REQUEST, seq 1
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, NETLINK_SOCK_DIAG) as nl:
+            nl.settimeout(2)
+            nl.sendto(msg, (0, 0))
+            data = nl.recv(65536)
+    except (OSError, ValueError, struct.error):
+        return None
+    return parse_diag(data)
+
+
+def cgroup_subdirs(path):
+    """(inode, path) of each folder in a cgroup folder: the directory entries carry the inode, so nothing is stat'ed"""
+    try:
+        with os.scandir(path) as it:
+            return [(e.inode(), e.path) for e in it if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return []
+
+
+def cgroup_path(cgid):
+    """the path under CGROUP_ROOT ('/' for the root) of the cgroup folder whose inode is cgid (cgroup v2: its id), or None.
+    One walk per cgroup the front has not seen yet."""
+    hit = CGROUP_PATHS.get(cgid)
+    if hit is not None:
+        return hit
+    try:
+        found = '/' if os.stat(CGROUP_ROOT).st_ino == cgid else None
+    except OSError:
+        return None
+    stack = [CGROUP_ROOT]
+    while stack and found is None:
+        for ino, path in cgroup_subdirs(stack.pop()):
+            if ino == cgid:
+                found = path[len(CGROUP_ROOT):]
+                break
+            stack.append(path)
+    if found is not None:
+        if len(CGROUP_PATHS) >= CGROUP_PATHS_CAP:
+            CGROUP_PATHS.clear()
+        CGROUP_PATHS[cgid] = found
+    return found
+
+
+def peer_refusal(uid, cg_path, unit, my_uid):
+    """why a peer socket of uid in cgroup cg_path may not use the front, or None when it may: it must be this account's
+    (my_uid), in this launch's device unit or outside every device unit"""
+    if uid is None:
+        return 'the kernel does not name the peer socket'
+    if uid != my_uid:
+        return 'the peer socket belongs to uid %d, not this account (uid %d)' % (uid, my_uid)
+    if cg_path is None:
+        return 'the peer socket\'s cgroup is not found'
+    for part in cg_path.split('/'):
+        if part.startswith(DEVICE_UNIT_PREFIX):   # the outermost device unit decides: anything below it is that device
+            if unit and part in (unit, unit + '.service', unit + '.scope'):
+                return None
+            return 'the peer socket is in device unit %s, not this launch\'s (%s)' % (part, unit or 'none named')
+    return None
+
+
+def admission(conn):
+    """peer_refusal for the connection's peer, from the kernel"""
+    peer = peer_socket(conn)
+    if peer is None:
+        return peer_refusal(None, None, DEVICE_UNIT, os.getuid())
+    uid, cgid = peer
+    path = cgroup_path(cgid) if uid == os.getuid() and cgid is not None else None   # another account's peer walks nothing
+    return peer_refusal(uid, path, DEVICE_UNIT, os.getuid())
+
+
+def serve(conn):
+    """one accepted connection: handle() it when its peer is admitted, else close it before reading anything. This guards the
+    front only: the upstream it relays to (Metro, or the fixture packager, on 127.0.0.1) checks no peer (SECURITY.md)."""
+    why = admission(conn)
+    if why is not None:
+        with log_lock:
+            STATS['peer_refused'] += 1
+        log('refused %s' % why)
+        conn.close()
+        return
+    handle(conn)
+
+
+def device_hosts(text):
+    """the FRONT_DEVICE_HOSTS list; ValueError when one is not an IPv4 loopback address (a device-facing listener on any
+    other address would face more than this box)"""
+    hosts = [h for h in (text or '').replace(',', ' ').split() if h]
+    for h in hosts:
+        try:
+            ok = ipaddress.IPv4Address(h).is_loopback
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ValueError('FRONT_DEVICE_HOSTS names %r: only IPv4 loopback addresses (127.0.0.0/8) may face the device' % h)
+    return hosts
 
 
 def read_head(conn):
@@ -1453,11 +1600,20 @@ def accept_loop(s):
             continue
         except OSError:
             return
-        threading.Thread(target=handle, args=(c,), daemon=True).start()
+        threading.Thread(target=serve, args=(c,), daemon=True).start()
 
 
 def main():
-    global LISTEN, PUBLIC_HOST, REFUSED
+    global LISTEN, PUBLIC_HOST, REFUSED, DEVICE_UNIT
+    try:   # before any bind: a device-facing address that is not loopback never listens
+        want_device = device_hosts(os.environ.get('FRONT_DEVICE_HOSTS'))
+    except ValueError as e:
+        log(str(e), force=True)
+        sys.exit(8)
+    DEVICE_UNIT = os.environ.get('FROSTLINE_LAUNCH_UNIT') or ''
+    if DEVICE_UNIT and not DEVICE_UNIT_RE.fullmatch(DEVICE_UNIT):
+        log('FROSTLINE_LAUNCH_UNIT is not a launch unit name: %r' % DEVICE_UNIT, force=True)
+        sys.exit(8)
     first, _, last = LISTEN_SPEC.partition('-')
     ports = range(int(first), int(last or first) + 1)
     assert 1024 < ports[0] and ports[-1] < 65536 and len(ports) <= 64 and UPSTREAM not in ports, LISTEN_SPEC
@@ -1483,7 +1639,6 @@ def main():
     # authority, and Metro's URLs (its host header plus its own port) already name it. FRONT_DEVICE_FILE carries the
     # chosen HOST:UPSTREAM back to the runner.
     device_srvs = []
-    want_device = [h for h in (os.environ.get('FRONT_DEVICE_HOSTS') or '').replace(',', ' ').split() if h]
     # r27 read fix (A1): a front told to face the device through an authority whose port is not Metro's cannot
     # hold-match - the prime's Host is PUBLIC_HOST:UPSTREAM while the device dials PUBLIC_HOST:<its forward port>, so
     # the key never matches and the hold is silent. The laptop one-call loop (`frostline net forward` / `rn up`,
@@ -1550,8 +1705,9 @@ def main():
         with open(port_file + '.tmp', 'w', opener=private_file) as f:
             f.write('%d\n' % LISTEN)
         os.rename(port_file + '.tmp', port_file)
-    log('listen %d upstream %d%s seconds %d gzip %d'
-        % (LISTEN, UPSTREAM, ' device %s:%d' % (PUBLIC_HOST, UPSTREAM) if device_srvs else '', SECONDS, GZIP), force=True)
+    log('listen %d upstream %d%s seconds %d gzip %d device-unit %s'
+        % (LISTEN, UPSTREAM, ' device %s:%d' % (PUBLIC_HOST, UPSTREAM) if device_srvs else '', SECONDS, GZIP,
+           DEVICE_UNIT or 'none'), force=True)
     for s in device_srvs:
         threading.Thread(target=accept_loop, args=(s,), daemon=True).start()
     threading.Thread(target=manifest_start, daemon=True).start()   # lab 5 r24: hold the manifest, then prewarm its launchAsset
@@ -1572,7 +1728,7 @@ def main():
                 break
             if srv in ready:
                 c, _ = srv.accept()
-                threading.Thread(target=handle, args=(c,), daemon=True).start()
+                threading.Thread(target=serve, args=(c,), daemon=True).start()
     stats()
 
 
