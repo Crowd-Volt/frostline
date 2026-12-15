@@ -18,7 +18,8 @@ import (
 // The media import (`device media add`, runtime/linux-media-import): the core writes the inbox mediaInbox/NN.EXT through the one
 // door, then "<seq>\n<count>\n" in mediaRequestFile. DisplayHost's media follower starts the import helper, which imports exactly
 // those names and answers "seq=<seq> outcome=<word> photos=<n> videos=<n> contacts=<n> failed=<n>\n" in mediaStatusFile, or the
-// follower answers "outcome=no-helper\n" when this launch has no helper. The core removes the inbox after, whatever happened.
+// follower answers "outcome=no-helper\n" when this launch has no helper, or "outcome=no-privacy-service\n" when it hosts no TCC
+// service (Photos and Contacts let the helper in only through one). The core removes the inbox after, whatever happened.
 const (
 	mediaInbox       = "media-in"
 	mediaRequestFile = "media-request"
@@ -128,7 +129,7 @@ func addMedia(ctx context.Context, dir *guest.Directory, files []ports.MediaFile
 	defer cancel()
 	for {
 		if line, ok := readGuestLine(waitCtx, dir, mediaStatusFile, mediaLineMax); ok {
-			if answer, answerSeq, ok := parseMediaStatus(line); ok && (answerSeq == seq || answer.Outcome == "no-helper") {
+			if answer, answerSeq, ok := parseMediaStatus(line); ok && (answerSeq == seq || unsequenced(answer.Outcome)) {
 				return answer, nil
 			}
 		}
@@ -166,11 +167,16 @@ func fillInbox(ctx context.Context, dir *guest.Directory, files []ports.MediaFil
 	return written, nil
 }
 
+// unsequenced says the follower's own answers, which carry no sequence: the launch cannot carry out any request.
+func unsequenced(outcome string) bool {
+	return outcome == "no-helper" || outcome == "no-privacy-service"
+}
+
 // parseMediaStatus reads the answer. The guest writes it, so any field that is not exactly the shape is no answer; even the exact
 // shape is only the device's own report (`device media add` says so).
 func parseMediaStatus(line string) (ports.MediaState, uint64, bool) {
-	if line == "outcome=no-helper" {
-		return ports.MediaState{Outcome: "no-helper"}, 0, true
+	if outcome, found := strings.CutPrefix(line, "outcome="); found && unsequenced(outcome) {
+		return ports.MediaState{Outcome: outcome}, 0, true
 	}
 	fields := strings.Split(line, " ") // one space each: no tab, no run of spaces
 	if len(line) > mediaLineMax || len(fields) != 6 {

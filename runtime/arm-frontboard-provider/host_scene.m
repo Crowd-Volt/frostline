@@ -2423,6 +2423,7 @@ static id CVActivityAction(NSURL *url,const char **why) {
  * convenience, not a boundary. A file already there when the watch starts is not carried out. */
 #define CV_MEDIA_FILE "/frames/media-request"
 typedef int (*cv_media_import_start_fn)(void);
+typedef int (*cv_flag_fn)(void);
 - (void)followMedia {
     static dispatch_once_t once;
     dispatch_once(&once,^{
@@ -2433,6 +2434,14 @@ typedef int (*cv_media_import_start_fn)(void);
             struct stat st; if (lstat(CV_MEDIA_FILE,&st) || !S_ISREG(st.st_mode)) return;
             if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) return;
             seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            /* Photos and Contacts let the helper in only through a TCC service: the genuine tccd job or this host's stub (both
+             * honour its entitlement). With neither nothing is imported, and the answer says why. */
+            cv_flag_fn stubOn=(cv_flag_fn)dlsym(RTLD_DEFAULT,"cv_tccd_stub_running"), jobOn=(cv_flag_fn)dlsym(RTLD_DEFAULT,"cv_tccd_job_hosted");
+            if (!(stubOn && stubOn()==1) && !(jobOn && jobOn()==1)) {
+                fprintf(stderr,"frostline-media request started=no-privacy-service\n");
+                CVWriteFramesStatus("/frames/.media-status.tmp","/frames/media-status","outcome=no-privacy-service\n",27,40);
+                return;
+            }
             cv_media_import_start_fn start=(cv_media_import_start_fn)dlsym(RTLD_DEFAULT,"cv_media_import_start");
             int rc=start ? start() : -1;
             fprintf(stderr,"frostline-media request started=%d\n",rc);

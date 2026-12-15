@@ -15,6 +15,12 @@
  *   Both reply key sets are written on every answer, so either client path reads the same decision.
  *
  * Semantics (a fresh simulator device; INFERRED defaults, kept small and logged):
+ *   - a kit helper job (launcher.c cv_job_tcc_allows: the job's live pid, and a service its own entitlements file lists) is
+ *     allowed, before every other rule, as the genuine tccd allows a com.apple.private.tcc.allow entitlement: when it asks for
+ *     itself, and when the runtime daemon that serves it (assetsd, contactsd) asks about it. `device media add`'s import helper
+ *     (Photos, AddressBook) is the one such job. Those runtime daemons asking for themselves get their own services, as their
+ *     own entitlements give them under the genuine tccd. An app is never such a job nor such a daemon, so no app gets an answer
+ *     this way, whatever it claims;
  *   - a service in the pre-granted set (default kTCCServiceUbiquity, kTCCServiceLiverpool: iCloud document and CloudKit
  *     access, which iOS does not prompt for) is allowed;
  *   - any other service is "not determined" (auth_value 1, preflight_unknown) until a prompting request asks for it;
@@ -191,6 +197,39 @@ static int tc_set_save(void) {
     return 0;
 }
 
+/* The request's subject: kind 0 when it is the caller itself (authenticator type 0, nothing else), 1 when the caller names
+ * another process by its 32-byte audit token (type 1 and the token, whose sixth word is the pid; *subject gets that pid), -1 for
+ * any other shape. */
+static int tc_subject(xpc_object_t msg, pid_t caller, long *subject) {
+    *subject = caller;
+    xpc_object_t cred = xpc_dictionary_get_value(msg, "TCC_MSG_REQUEST_AUTHORIZATION_SUBJECT_CREDENTIAL_DICTIONARY_KEY");
+    if (!cred || xpc_get_type(cred) != XPC_TYPE_DICTIONARY) return -1;
+    xpc_object_t type = xpc_dictionary_get_value(cred, "TCCD_MSG_CREDENTIAL_AUTHENTICATOR_TYPE_KEY");
+    if (!type || xpc_get_type(type) != XPC_TYPE_UINT64) return -1;
+    uint64_t kind = xpc_uint64_get_value(type);
+    if (kind == 0 && xpc_dictionary_get_count(cred) == 1) return 0;
+    if (kind != 1 || xpc_dictionary_get_count(cred) != 2) return -1;
+    size_t len = 0;
+    const void *token = xpc_dictionary_get_data(cred, "TCCD_MSG_CREDENTIAL_AUTHENTICATOR_AUDIT_TOKEN_KEY", &len);
+    if (!token || len != 32) return -1;
+    uint32_t words[8];
+    memcpy(words, token, sizeof words);
+    if (!words[5]) return -1;
+    *subject = (long)words[5];
+    return 1;
+}
+
+/* A kit job allowed the service by launcher.c's tables: a kit helper or a runtime daemon asking for itself, or a runtime daemon
+ * asking about the kit helper it serves. */
+typedef int (*tc_job_allows_fn)(long, long, const char *);
+static bool tc_kit_job(pid_t pid, int kind, long subject, const char *service) {
+    static tc_job_allows_fn allows;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ allows = (tc_job_allows_fn)dlsym(RTLD_DEFAULT, "cv_job_tcc_allows"); });
+    if (!allows || pid <= 0 || kind < 0 || !service) return false;
+    return allows(pid, subject, service) == 1;
+}
+
 static void tc_handle(xpc_connection_t peer, xpc_object_t msg) {
     unsigned long n = atomic_fetch_add(&tc_requests, 1) + 1;
     const char *fn = xpc_dictionary_get_string(msg, "function");
@@ -220,16 +259,19 @@ static void tc_handle(xpc_connection_t peer, xpc_object_t msg) {
         snprintf(tc_records[rec].bundle, sizeof tc_records[rec].bundle, "%s", bundle);
     if (service) tc_set_load();
     int set = service && tc_nset && bundle[0] ? tc_set_find(bundle, service) : -1;
+    long subject;
+    int kind = tc_subject(msg, pid, &subject);
     if (!service) { value = 0; reason = 1; why = "no-service"; }
+    else if (tc_kit_job(pid, kind, subject, service)) { value = 2; reason = 4; why = "kit-job"; }
     else if (set >= 0) { value = tc_set[set].value; reason = 3; why = "device-privacy"; }
     else if (tc_granted(service)) { value = 2; reason = 5; why = "pre-granted"; }
     else if (rec >= 0) { value = tc_records[rec].value; reason = 2; why = "recorded"; }
     else if (preflight) { value = 1; reason = 0; why = "not-determined"; }
     else { value = tc_prompt_answer; reason = 2; why = "prompt-answered"; tc_record(exe, bundle, service, value); }
     if (tc_should_log(n))
-        TC_LOG("request n=%lu pid=%d service=%s preflight=%d prompt_policy=%llu auth_value=%llu (%s) exe=%s bundle=%s\n", n, pid,
-               service ? service : "(none)", preflight, (unsigned long long)prompt_policy, (unsigned long long)value, why, exe,
-               bundle[0] ? bundle : "-");
+        TC_LOG("request n=%lu pid=%d subject=%s%ld service=%s preflight=%d prompt_policy=%llu auth_value=%llu (%s) exe=%s bundle=%s\n",
+               n, pid, kind == 0 ? "self:" : kind == 1 ? "token:" : "other:", subject, service ? service : "(none)", preflight,
+               (unsigned long long)prompt_policy, (unsigned long long)value, why, exe, bundle[0] ? bundle : "-");
     if (!reply) return;
     xpc_dictionary_set_bool(reply, "result", value == 2 || value == 3);
     xpc_dictionary_set_bool(reply, "preflight_unknown", value == 1);
@@ -244,6 +286,9 @@ static void tc_handle(xpc_connection_t peer, xpc_object_t msg) {
 
 /* device privacy: value 2 (allowed) or 0 (denied) for bundle's service, or a reset (value < 0). 0 when it is kept, ENOTCONN when
  * this service is not running, or the error that kept the answer from being written. */
+/* 1 when this host serves com.apple.tccd (host_scene.m's media follower: a launch with no TCC service imports nothing) */
+__attribute__((visibility("default"))) int cv_tccd_stub_running(void) { return tc_started ? 1 : 0; }
+
 __attribute__((visibility("default"))) int cv_tccd_stub_privacy(const char *bundle, const char *service, int value) {
     if (!tc_started) return ENOTCONN;
     if (!tc_set_path[0]) return ENOENT;   /* no device home: nothing could be kept, so nothing is changed */

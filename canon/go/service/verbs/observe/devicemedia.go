@@ -140,6 +140,10 @@ func (v *Verbs) media(ctx context.Context, c *service.Request) (service.Reply, e
 	case "no-helper":
 		return r.failed(fail("unsupported", "This device's launch hosts no photo library or contacts to add to.").
 			With("next", encode(oldKitNext))), nil
+	case "no-privacy-service":
+		return r.failed(fail("unsupported", "This device's launch hosts no privacy service (tccd), so its photo library and contacts "+
+			"take no files; nothing was added.").
+			With("next", encode("frostline down, then frostline up APP --variant services   (hosts the device's services, tccd among them)"))), nil
 	case "partial":
 		return r.failed(fail("device-failed", "The device took only some of the files"+counts+".").
 			With("next", encode("frostline logs   (frostline-mediaimport lines say why)"))), nil

@@ -270,6 +270,9 @@ func TestMediaStatusReadsOnlyTheExactLine(t *testing.T) {
 	if helper, _, ok := parseMediaStatus("outcome=no-helper"); !ok || helper.Outcome != "no-helper" {
 		t.Fatalf("no helper: %+v %v", helper, ok)
 	}
+	if none, _, ok := parseMediaStatus("outcome=no-privacy-service"); !ok || none.Outcome != "no-privacy-service" {
+		t.Fatalf("no privacy service: %+v %v", none, ok)
+	}
 	for _, line := range []string{
 		"", "outcome=done", "seq=7 outcome=done photos=1 videos=0 contacts=0", "seq=7 outcome=Done photos=1 videos=0 contacts=0 failed=0",
 		"seq=07 outcome=done photos=1 videos=0 contacts=0 failed=0", "seq=7 outcome=done photos=01 videos=0 contacts=0 failed=0",
@@ -277,7 +280,7 @@ func TestMediaStatusReadsOnlyTheExactLine(t *testing.T) {
 		"seq=7  outcome=done photos=1 videos=0 contacts=0 failed=0", "seq=7\toutcome=done photos=1 videos=0 contacts=0 failed=0",
 		"seq=7 outcome=done photos=1 videos=0 contacts=0 failed=0 extra=1", "seq=7 outcome=done photos=100001 videos=0 contacts=0 failed=0",
 		"seq=7 outcome=done videos=0 photos=1 contacts=0 failed=0", "seq=7 outcome=../x photos=1 videos=0 contacts=0 failed=0",
-		"outcome=no-helper ", "seq=7 outcome=done photos=1 videos=0 contacts=0 failed=0" + strings.Repeat(" ", mediaLineMax),
+		"outcome=no-helper ", "outcome=no-privacy-service ", "outcome=no-privacy", "seq=7 outcome=done photos=1 videos=0 contacts=0 failed=0" + strings.Repeat(" ", mediaLineMax),
 	} {
 		if got, _, ok := parseMediaStatus(line); ok {
 			t.Errorf("%q read as %+v", line, got)

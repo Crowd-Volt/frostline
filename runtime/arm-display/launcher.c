@@ -581,6 +581,63 @@ __attribute__((visibility("default"))) int cv_media_import_start(void) {
   daemon_demand(daemon_pids[i]); return 1; }
  return -1;
 }
+/* The TCC services each kit helper job uses: exactly the com.apple.private.tcc.allow of its own entitlements file
+ * (runtime/linux-media-import/media_import.entitlements; canon/stack/runner/tests/test_media_import_grant.py keeps the two equal).
+ * tccd_stub.c asks cv_job_tcc_allows, so the stub lets the kit's own helpers in as the genuine tccd lets in their entitlement; an
+ * app, or any process it starts, is never a job of this table. */
+static const struct { const char *tag; const char *services[4]; } job_tcc_allow[]={
+ {"mediaimport",{"kTCCServicePhotos","kTCCServiceAddressBook",NULL}},
+};
+/* The runtime's own daemons that ask TCC about their client (credential type 1, the client's audit token) before they serve it:
+ * PhotoKit's assetsd and Contacts' contactsd (MEASURED 12-15, lab 7: each asks again for the import helper it serves). Only such a
+ * job, run from the sealed runtime (the store's RuntimeRoot) and neither an app nor an app's extension, is believed about another
+ * process. */
+static const struct { const char *tag; const char *services[4]; } tcc_checkers[]={
+ {"assetsd",{"kTCCServicePhotos","kTCCServicePhotosAdd",NULL}},
+ {"contactsd",{"kTCCServiceAddressBook",NULL}},
+};
+static int tcc_listed(const char *const *services, const char *service) {
+ for(int m=0;services[m];m++) if(!strcmp(services[m],service))return 1;
+ return 0;
+}
+/* the live job slot of pid, or -1 */
+static int tcc_job_of(long pid) {
+ if(pid<=0)return -1;
+ for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid&&__atomic_load_n(&daemon_specs[i].live,__ATOMIC_ACQUIRE))return i;
+ return -1;
+}
+/* 1 when job slot i is a runtime checker of service: a tcc_checkers job run from the sealed runtime (never a program from an
+ * app's folder), neither an app nor an app's extension */
+static int tcc_checker_of(int i, const char *service) {
+ if(i<0||daemon_specs[i].ext||daemon_specs[i].top_app)return 0;
+ const char *prog=daemon_specs[i].prog;
+ if(!strstr(prog,"/cache/runtimes/")||!strstr(prog,"/RuntimeRoot/System/")||strstr(prog,".."))return 0;
+ for(size_t k=0;k<sizeof(tcc_checkers)/sizeof(tcc_checkers[0]);k++)
+  if(!strcmp(tcc_checkers[k].tag,daemon_specs[i].tag)&&tcc_listed(tcc_checkers[k].services,service))return 1;
+ return 0;
+}
+/* 1 when one of, else 0:
+ * - subject (a pid) is a live process of a job in job_tcc_allow allowed service, and asks itself (asker == subject) or is asked
+ *   about by a runtime checker of that service. Full Photos access covers add-only (kTCCServicePhotosAdd), as on iOS;
+ * - a runtime checker asks for itself, for its own services: the genuine tccd gives it those from its own entitlements
+ *   (MEASURED 12-15, lab 7: contactsd asks for AddressBook for itself while it serves the helper). */
+__attribute__((visibility("default"))) int cv_job_tcc_allows(long asker, long subject, const char *service) {
+ if(!service||!*service)return 0;
+ int job=tcc_job_of(subject);
+ if(job<0)return 0;
+ if(asker==subject&&tcc_checker_of(job,service))return 1;
+ const char *want=!strcmp(service,"kTCCServicePhotosAdd")?"kTCCServicePhotos":service;
+ int allowed=0;
+ for(size_t k=0;k<sizeof(job_tcc_allow)/sizeof(job_tcc_allow[0]);k++)
+  if(!strcmp(job_tcc_allow[k].tag,daemon_specs[job].tag)&&(tcc_listed(job_tcc_allow[k].services,service)||tcc_listed(job_tcc_allow[k].services,want)))allowed=1;
+ if(!allowed)return 0;
+ return asker==subject||tcc_checker_of(tcc_job_of(asker),service);
+}
+/* 1 when this launch hosts the genuine tccd (run.py's launchd job com.apple.tccd: its tag is its program's name) */
+__attribute__((visibility("default"))) int cv_tccd_job_hosted(void) {
+ for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,"tccd"))return 1;
+ return 0;
+}
 /* lab 2 C44 (prewarm): LINUX_DISPLAY_JOB_PREWARM="tag@0,tag@+N,...". A demand job (C16) listed here is started without
  * waiting for its first lookup: "@0" when the jobs are armed (in parallel with launch preparation; for a job the app's
  * launch path itself waits on, e.g. lsd before the LaunchServices registration), "@+N" N ms after the app launch begins

@@ -90,13 +90,22 @@ func TestMediaAddRefusesWhatThePhotoLibraryWouldNotTakeBeforeSendingAnything(t *
 // The device's own answer decides: a launch with no helper is unsupported, a partial import fails with the counts.
 func TestMediaAddReportsWhatTheDeviceTook(t *testing.T) {
 	t.Parallel()
-	for outcome, want := range map[string]string{"no-helper": "unsupported", "partial": "device-failed", "failed": "device-failed"} {
+	for outcome, want := range map[string]string{"no-helper": "unsupported", "no-privacy-service": "unsupported", "partial": "device-failed",
+		"failed": "device-failed"} {
 		device := toolDevice(nil)
 		device.media = ports.MediaState{Outcome: outcome, Photos: 1, Failed: 1}
 		rig, args := mediaRig(t, device, jpegBody, jpegBody)
 		if got := rig.serve(t, "device media", args); got.flag("ok") || got.str("error") != want {
 			t.Errorf("%s: %s", outcome, got.stdout)
 		}
+	}
+	// A launch with no privacy service: Photos and Contacts let no import in, and the answer says so and how to host one.
+	plain := toolDevice(nil)
+	plain.media = ports.MediaState{Outcome: "no-privacy-service"}
+	plainRig, plainArgs := mediaRig(t, plain, jpegBody)
+	if got := plainRig.serve(t, "device media", plainArgs); !strings.Contains(got.str("message"), "no privacy service") ||
+		!strings.Contains(got.str("next"), "--variant services") {
+		t.Errorf("no privacy service: %s", got.stdout)
 	}
 	// No answer is the helper's, not the kit's; the refusals before writing say which and what next.
 	for want, err := range map[string]error{
