@@ -37,6 +37,11 @@
    "max": 3
   },
   {
+   "reason": "no ffmpeg/ffprobe for the review bundle's images and clips",
+   "why": "ffmpeg is not installed on the pool (root's call); review/pack.py makes every bundle view, thumbnail, anchor hash and clip with it, so these run where ffmpeg is (dev-box, labs, Mac runners), and AnchorTests runs without it",
+   "max": 6
+  },
+  {
    "reason": "no ffmpeg/ffprobe for the colour round trip",
    "why": "ffmpeg is not installed on the pool (installing it changes every lane's check: root's call); the encode and decode run where ffmpeg is, and EncoderArgv checks the matrix and tags without it",
    "max": 4
