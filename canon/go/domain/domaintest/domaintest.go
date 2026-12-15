@@ -124,5 +124,8 @@ func NoneStarted(t testing.TB) {
 	})
 }
 
+// RaceDetector is true in a test binary built with -race: a test that proves something without it can do less work under it.
+func RaceDetector() bool { return raceDetector }
+
 // noneStartedWithin is how long NoneStarted waits for the count to settle.
 var noneStartedWithin = 2 * time.Second //nolint:gochecknoglobals // the domaintest test shortens it

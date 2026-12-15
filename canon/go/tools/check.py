@@ -620,8 +620,9 @@ def check(mode, paths=()):
         if host.startswith('linux'):
             tests['FROSTLINE_TEST_TSC'] = str(typescript_compiler(cache, host))
         # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector. A check of a change runs
-        # NORACE_TESTS without it, in the side lane; a release and the post-merge check (FROSTLINE_KIT_RELEASE) run every test under it.
-        skip = ['-skip', norace_pattern(norace)] if norace else []
+        # NORACE_TESTS without it, in the side lane; a release and the post-merge check (FROSTLINE_KIT_RELEASE) run them there and
+        # every test under it as well.
+        skip = ['-skip', norace_pattern(norace)] if norace and not env.get('FROSTLINE_KIT_RELEASE') else []
         seconds = RaceSeconds(cache)
         listing = run('go', 'list', '-f', RACE_LIST, './...', env=tests, capture=True)
         chosen = race_packages(env.get(RACE_DIRS, ''), listing)
@@ -662,7 +663,8 @@ def check(mode, paths=()):
 # Tests a check of a change runs without the race detector: each starts no goroutine, directly or through the code it tests,
 # so the detector has nothing to find in it, and each pays it ten to twenty times over in regular-expression work. Each calls
 # domaintest.NoneStarted(t) first and is not parallel (norace_tests refuses the set otherwise); one that fails that check goes
-# back to the race run. A release and the post-merge check run them under the race detector too. Name -> (package, why).
+# back to the race run. A release and the post-merge check run them without it too, and under it as well (NoneStarted misses a
+# goroutine that ends before the test does), where a test may do less (domaintest.RaceDetector). Name -> (package, why).
 # MEASURED 2026-12-11 on dev-box, alone without -race, then in the post-merge race run.
 NORACE_TESTS = {
     'TestReviewTheLiveLineCutLeavesNoPartOfASecret': ('domain/logs', 'scrubs 1 MiB lines: 3.4 s, 70 s under -race'),
@@ -684,10 +686,7 @@ NORACE_TESTS = {
 
 
 def norace_tests(env, root=None):
-    """NORACE_TESTS for a check of a change, {} for a release (FROSTLINE_KIT_RELEASE). Raises unless each test's body starts
-    with domaintest.NoneStarted(t) and never calls t.Parallel()."""
-    if env.get('FROSTLINE_KIT_RELEASE'):
-        return {}
+    """NORACE_TESTS. Raises unless each test's body starts with domaintest.NoneStarted(t) and never calls t.Parallel()."""
     root = root or ROOT
     # the race run skips these names in every package (-skip ^(...)$), and the no-race run runs them in their own: a name defined
     # in a second package would run in neither

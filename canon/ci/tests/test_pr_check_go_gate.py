@@ -669,7 +669,7 @@ class Gate(unittest.TestCase):
                          + ' ./...', 'go test -json -list=^Fuzz ./...'):
                 self.assertIn(want, ran, (parallel, want))
 
-    def test_a_change_runs_the_norace_set_without_the_detector_and_a_release_runs_everything_under_it(self):
+    def test_a_change_runs_the_norace_set_without_the_detector_and_a_release_runs_it_there_and_everything_under_it(self):
         pattern = self.G.norace_pattern(self.G.NORACE_TESTS)
         packages = ' '.join(sorted({'./' + p for p, _ in self.G.NORACE_TESTS.values()}))
         change = self.gate({}, 'tests')
@@ -677,9 +677,13 @@ class Gate(unittest.TestCase):
         # the no-race run is the side lane's, after go-pins (beside the race run, not after it: its tests take one CPU each)
         self.assertLess(next(i for i, r in enumerate(change) if 'go-pins.sh' in r),
                         next(i for i, r in enumerate(change) if r.startswith('go test -shuffle=on')))
-        release = self.gate({'FROSTLINE_KIT_RELEASE': '1'}, 'tests')
-        self.assertIn('go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', release)
-        self.assertFalse([r for r in release if r.startswith('go test -shuffle=on') or ' -skip ' in r], release)
+        # a release (and the post-merge check) runs the set without the detector too: there the parity floor scrubs all its lines,
+        # and under it only the first few thousand (12-15: all of them took 263 to 600 s on a loaded lab, past go test's 10 minutes)
+        for release in ('1', 'alpha-4.38.35'):
+            ran = self.gate({'FROSTLINE_KIT_RELEASE': release}, 'tests')
+            self.assertIn('go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', ran)
+            self.assertIn(f'go test -shuffle=on {" ".join(self.G.test_processes({}))} -run {pattern} {packages}', ran)
+            self.assertFalse([r for r in ran if ' -skip ' in r], ran)
 
     def race_run(self, listed, output, env=None):
         """The race run's command and what the cache holds after it, with `go list` answering `listed` (import paths, one a line;
@@ -803,7 +807,7 @@ class Gate(unittest.TestCase):
             with mock.patch.dict(self.G.NORACE_TESTS, {name: (package, 'why')}, clear=True):
                 if ok:
                     self.assertEqual(list(self.G.norace_tests({}, self.tmp / 'go')), [name])
-                    self.assertEqual(self.G.norace_tests({'FROSTLINE_KIT_RELEASE': 'alpha-4.38.35'}, self.tmp / 'go'), {})
+                    self.assertEqual(list(self.G.norace_tests({'FROSTLINE_KIT_RELEASE': 'alpha-4.38.35'}, self.tmp / 'go')), [name])
                 else:
                     with self.assertRaisesRegex(ValueError, 'NoneStarted'):
                         self.G.norace_tests({}, self.tmp / 'go')
