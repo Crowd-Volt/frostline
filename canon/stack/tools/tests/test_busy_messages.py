@@ -26,6 +26,12 @@ import frostline_human as H  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 
 
+def clock(t: float, now: float) -> str:
+    """how a refusal shows time t when read at now: #3073, a time on another day names the day"""
+    same_day = time.localtime(t)[:3] == time.localtime(now)[:3]
+    return time.strftime('%H:%M' if same_day else '%a %H:%M', time.localtime(t))
+
+
 class _Box(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -62,9 +68,11 @@ class _Box(unittest.TestCase):
 class SoloHoldsTheBox(_Box):
     def test_names_the_session_time_and_what_to_do(self):
         self.session()
+        a = time.time()
         f = self.refusal(F.busy_solo_holds_box)
-        hm = time.strftime('%H:%M', time.localtime(self.t0))
-        self.assertIn('A solo session of Settings (started %s, 12 min ago, ends by' % hm, f.message)
+        b = time.time()   # 00:00-00:12 the start was yesterday: the message names its day, by now read before or after
+        self.assertTrue(any('A solo session of Settings (started %s, 12 min ago, ends by' % clock(self.t0, now) in f.message
+                            for now in (a, b)), f.message)
         self.assertIn('is using the whole box; devices can start once it ends', f.message)
         self.assertIn('run `frostline down`', f.message)
         self.assertNotIn('LAUNCH.lock', f.message)
@@ -113,16 +121,17 @@ class SoloRefusedWhileOthersRun(_Box):
             p.wait()
 
     def test_unknown_process(self):
-        before = time.strftime('%H:%M')   # the process starts in this minute or, when the clock turns here, in the next
+        a = time.time()   # the process starts in this minute or, when the clock turns here, in the next
         # ... or, by the product's reckoning, in the one before: it derives the start from the boot time in whole seconds
         # plus clock ticks, which can land a second or two early (failed once, started just after a minute turned)
-        earlier = time.strftime('%H:%M', time.localtime(time.time() - 5))
         p = subprocess.Popen(['sleep', '30'])
         try:
             f = self.refusal(F.busy_another_launch, 'mldr', str(p.pid))
+            b = time.time()
+            since = {clock(t, now) for t in (a - 5, a, b) for now in (a, b)}   # a start before midnight names its day
             self.assertIn('Another launch is running on this box that this Frostline does not know about (mldr pid %d, user'
                           % p.pid, f.message)
-            self.assertTrue(any(', since %s' % t in f.message for t in (earlier, before, time.strftime('%H:%M'))), f.message)
+            self.assertTrue(any(', since %s' % t in f.message for t in since), f.message)
             self.assertEqual(f.extra['next'], 'ps -o pid,user,lstart,args -p %d' % p.pid)
         finally:
             p.kill()
