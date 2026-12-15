@@ -1071,6 +1071,9 @@ def _cmd_test(
     except (ValueError, OSError, KeyError, TypeError) as e:
         raise host.Fail("usage", str(e)) from e
     receipt = json.loads((d / "receipt.json").read_text())
+    io = host.R / "device-io"  # its call folder: launch.py staged_call
+    if xr.is_relative_to(io) and len(xr.relative_to(io).parts) > 1:
+        cfg["staged"] = str(io / xr.relative_to(io).parts[0])
     dev = host.DEVICE  # the core chose it (a device of its own when another session is live) and asked for it by name
     assert FX is not None
     # lab 3 v58 (L3-0317): the products (at their original path when the client staged them) and every directory compiled into

@@ -738,7 +738,7 @@ class LaunchExecStopPost(unittest.TestCase):
         from frostline_tree import launch_prefix, launch_stable_view_key
 
         tree = ast.parse(self.LAUNCH_PY.read_text())
-        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'flag_value', 'private_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names'}
+        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'staged_call', 'flag_value', 'private_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names'}
         want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
@@ -859,6 +859,66 @@ class LaunchExecStopPost(unittest.TestCase):
             elsewhere = ['--run-name', 'r1', '--xct', str(state / 'other/config-0.json')]
             grant, _ = ns['tree_grant'](state, elsewhere, prefix, ctl, None, None)
             self.assertFalse([e for e in grant if e['path'].startswith(('runs', 'other'))])
+            # the folder the core staged the run's products and --same-path copies in before the run's launches existed
+            # (device-io/<call>): shown to each launch whose run config names it, and nothing else of device-io (12-14: every
+            # hosted XCUITest launch stopped at guest_policy "No such file or directory: <state>/device-io")
+            (state / 'device-io/test-7/products').mkdir(parents=True)
+            (state / 'device-io/test-8').mkdir(parents=True)
+            cfg = state / 'runs/t1.test/config-0.json'
+            cfg.parent.mkdir(parents=True)
+            for staged, want in ((state / 'device-io/test-7', [('dir', ('device-io', 'test-7'))]),
+                                 (state / 'device-io', []), (state / 'device-io/test-7/products', []),
+                                 (state / 'runs/t1.test', []), (state / 'device-io/test-9', []), (None, [])):
+                cfg.write_text(json.dumps({'mode': 'hosted', **({'staged': str(staged)} if staged else {})}))
+                grant, _ = ns['tree_grant'](state, xct, prefix, ctl, None, None)
+                with self.subTest(staged=staged):
+                    self.assertEqual([e for e in N.parse_grant(json.dumps(grant)) if e[1][0] == 'device-io'], want)
+            # only frostline test's own run config names it: not one elsewhere, nor one reached through a link
+            cfg.write_text(json.dumps({'mode': 'hosted', 'staged': str(state / 'device-io/test-7')}))
+            (state / 'other').mkdir()
+            shutil.copy(cfg, state / 'other/config-0.json')
+            (state / 'runs/t2.test').mkdir()
+            os.symlink(cfg, state / 'runs/t2.test/config-0.json')
+            for x in (state / 'other/config-0.json', state / 'runs/t2.test/config-0.json'):
+                grant, _ = ns['tree_grant'](state, ['--run-name', 'r1', '--xct', str(x)], prefix, ctl, None, None)
+                with self.subTest(xct=x):
+                    self.assertFalse([e for e in grant if e['path'].startswith('device-io')])
+            # frostline test names the folder in each launch's run config, the one the core staged the .xctestrun in
+            body = (Path(__file__).resolve().parents[1] / 'frostline_commands/lifecycle.py').read_text()
+            body = body[body.index('def _cmd_test('):]
+            staged = body.index('io = host.R / "device-io"')
+            staged = body.index('if xr.is_relative_to(io) and len(xr.relative_to(io).parts) > 1:', staged)
+            named = body.index('cfg["staged"] = str(io / xr.relative_to(io).parts[0])', staged)
+            self.assertLess(named, body.index('cpath.write_text('))
+            # the call folder is the first below device-io, whichever folder of the products the .xctestrun is in
+            io = state / 'device-io'
+            for xr, want in ((io / 'test-7/products/a.xctestrun', 'test-7'), (io / 'test-7/products/sub/a.xctestrun', 'test-7'),
+                             (io / 'a.xctestrun', None), (state / 'runs/a.xctestrun', None)):
+                got = str(io / xr.relative_to(io).parts[0]) if xr.is_relative_to(io) and len(xr.relative_to(io).parts) > 1 else None
+                self.assertEqual(got, want and str(io / want))
+            # the launch side: a folder of another user, or no call folder at all, is never shown
+            cfg.write_text(json.dumps({'mode': 'hosted', 'staged': str(io / 'test-7')}))
+            self.assertEqual(ns['staged_call'](state, str(cfg)), io / 'test-7')
+            with mock.patch.object(os, 'getuid', return_value=os.getuid() + 1):
+                self.assertIsNone(ns['staged_call'](state, str(cfg)))
+            for bad in (f'{io}/..', f'{io}/.', str(io)):
+                cfg.write_text(json.dumps({'mode': 'hosted', 'staged': bad}))
+                with self.subTest(staged=bad):
+                    self.assertIsNone(ns['staged_call'](state, str(cfg)))
+            # nor a run config in a linked run folder; one that is not a regular file (never blocking on a FIFO) or is past the
+            # bound fails the launch, never a silent drop of the grant
+            cfg.write_text(json.dumps({'mode': 'hosted', 'staged': str(io / 'test-7')}))
+            os.symlink(cfg.parent, state / 'runs/t3.test')
+            self.assertIsNone(ns['staged_call'](state, str(state / 'runs/t3.test/config-0.json')))
+            os.mkfifo(state / 'runs/t1.test/config-1.json')
+            (state / 'runs/t1.test/config-2.json').write_bytes(b' ' * ((16 << 20) + 1))
+            for x in ('config-1.json', 'config-2.json'):
+                with self.subTest(xct=x), self.assertRaises(SystemExit):
+                    ns['staged_call'](state, str(state / 'runs/t1.test' / x))
+            os.symlink(state / 'device-io/test-8', state / 'device-io/test-6')
+            cfg.write_text(json.dumps({'mode': 'hosted', 'staged': str(state / 'device-io/test-6')}))
+            grant, _ = ns['tree_grant'](state, xct, prefix, ctl, None, None)
+            self.assertFalse([e for e in grant if e['path'].startswith('device-io')])
             named = ['--run-name', 'r1', '--trust-roots', str(state / 'frostline-agent/devices/d1/trust/roots')]
             grant, _ = ns['tree_grant'](state, named, prefix, ctl, None, None)
             self.assertFalse([e for e in grant if e['path'].startswith('trust')])

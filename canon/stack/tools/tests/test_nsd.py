@@ -1900,6 +1900,29 @@ class TreeState(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(N.Refused):
                 N.parse_grant(raw)
 
+    def test_a_grant_shows_one_staged_call_folder_of_device_io_and_nothing_else_of_it(
+        self,
+    ) -> None:
+        """frostline test stages a run's products and --same-path copies in device-io/<call> before the run's launches exist; a
+        launch's tree is shown that one folder (launch.py tree_grant), never device-io whole, below it, as a file or from elsewhere"""
+        own = {"kind": "dir", "path": "dn-abcdef01"}
+        self.assertIn(
+            ("dir", ("device-io", "test-1279065776")),
+            N.parse_grant(
+                json.dumps([own, {"kind": "dir", "path": "device-io/test-1279065776"}])
+            ),
+        )
+        for bad in (
+            {"kind": "dir", "path": "device-io"},
+            {"kind": "dir", "path": "device-io/test-1/products"},
+            {"kind": "file", "path": "device-io/test-1"},
+            {"kind": "link", "path": "device-io/test-1", "to": "runs/x"},
+            {"kind": "dir", "path": "device-io/test-1", "from": "dn-abcdef01/io"},
+            {"kind": "link", "path": "x", "to": "device-io/test-1"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(N.Refused):
+                N.parse_grant(json.dumps([own, bad]))
+
     def test_only_a_supervise_takes_a_grant_from_its_request(self) -> None:
         req = {
             "argv": [],

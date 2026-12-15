@@ -283,12 +283,30 @@ def show_entry(kind, name, ns):
         raise SystemExit('frostline: cannot show %s %s to the device: %s' % (kind, name, err.strip()[-400:]))
 
 
+def staged_call(state, xct):
+    """STATE/device-io/<call>, the real folder of this user that frostline test's run config (a regular file in a real folder
+    STATE/runs/<name>.test) names 'staged': the core staged the run's products and --same-path copies there before the run's
+    launches existed; else None"""
+    try:
+        if Path(xct).parent.parent != state / 'runs' or not stat.S_ISDIR(os.lstat(Path(xct).parent).st_mode):
+            return None
+        with os.fdopen(os.open(xct, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), 'rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode) or os.fstat(f.fileno()).st_size > 16 << 20:
+                raise SystemExit('frostline: the test run config %s is not a regular file of at most 16 MiB' % xct)
+            call = Path(json.loads(f.read())['staged'])
+        st = os.lstat(call) if call.parent == state / 'device-io' and call.name not in ('', '.', '..') else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return call if st and stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() else None
+
+
 def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     """-> (grant, env): what the device's tree shows of the state besides the shared content (frostline_nsd SHARED_STATE), made
     and shown here on the host before the tree starts: its own namespace folder, controller, run folders and time page, DNS-SD
     build, identifiers, launch secrets (their own folder), a solo launch's trust roots, stable simulator root, MSL request folder, a spare build namespace for a view-cache miss,
     and the staged app, its own saved-data store (its own caches inside) and the device's Indium cache through its own view of
-    frostline-apps and appdata (dn-*/v; a claim shows more later), and a test's run config folder (STATE/runs/<name>.test).
+    frostline-apps and appdata (dn-*/v; a claim shows more later), a test's run config folder (STATE/runs/<name>.test) and the
+    folder the core staged that run's products and --same-path copies in (STATE/device-io/<call>, staged_call).
     The namespace service checks each entry and takes the grant from this launch's supervise only."""
     import secrets
     state, ns = Path(state), Path(prefix).parent
@@ -311,6 +329,7 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     elif secrets_file:
         grant.append({'kind': 'file', 'path': rel(secrets_file)})
     grant += [{'kind': 'dir', 'path': rel(Path(x).parent)} for x in [flag_value(argv, '--xct')] if x and Path(x).parent.parent == state / 'runs']   # frostline test's run config and skip file
+    grant += [{'kind': 'dir', 'path': rel(x)} for x in [staged_call(state, flag_value(argv, '--xct'))] if x]
     roots = flag_value(argv, '--trust-roots')   # trust_roots.device_roots: a named device's are in its agent folder (above)
     if roots and Path(roots) == state / 'trust' / 'roots':
         grant.append({'kind': 'dir', 'path': rel(roots)})

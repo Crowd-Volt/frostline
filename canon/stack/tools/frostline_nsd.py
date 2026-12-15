@@ -802,6 +802,13 @@ def parse_grant(raw: object) -> list[tuple]:
         ):
             raise Refused(f"bad grant entry {item!r}")
         kind, parts = item["kind"], grant_parts(item.get("path"))
+        # of device-io only a test call's staged folder (launch.py staged_call), shown as itself: device-io/<call>
+        if any(
+            grant_parts(item[key])[0] == "device-io"
+            for key in ("path", "from", "to")
+            if key in item
+        ) and (kind != "dir" or len(parts) != 2 or "from" in item):
+            raise Refused(f"bad grant entry {item!r}")
         for key in ("path", "from", "to"):
             if key in item and NEVER_GRANTED & set(grant_parts(item[key])):
                 raise Refused(f"bad grant entry {item!r}")
