@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -743,6 +745,68 @@ class Shard(unittest.TestCase):
         with mock.patch.object(PC, 'SLOT_DIR', d):
             self.assertEqual(PC.active_checks(), 0)
         self.assertEqual(os.listdir(d), ['slot-0'], 'the probe made slot files with its own umask')
+
+
+class LocalTurn(unittest.TestCase):
+    """A check's work on dev-box (--fast, a full check's pre-check, --lint) waits for a local turn in arrival order, sized from the
+    CPUs and the load, instead of running into its own budget (12-15: load 110 on 16 CPUs, fast Ruff CANNOT RUN three times)."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.dir = Path(t.name)
+        for patcher in (mock.patch.object(PC, 'SLOT_DIR', self.dir), mock.patch.object(os, 'cpu_count', return_value=4),
+                        mock.patch.object(os, 'getloadavg', return_value=(0.0, 0.0, 0.0)),
+                        mock.patch.dict(os.environ, {k: '' for k in PC.NESTED_ENVS})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_one_turn_for_each_four_cpus_and_fewer_as_the_load_passes_the_cpus(self):
+        for cpus, load, turns in ((16, 0, 4), (16, 16, 4), (16, 32.5, 3), (16, 48, 2), (16, 110, 1), (2, 0, 1), (8, 200, 1)):
+            self.assertEqual(PC.local_allowance(cpus, load), turns, (cpus, load))
+
+    def test_a_check_waits_its_turn_behind_an_older_waiter_and_says_so(self):
+        holder = subprocess.Popen([sys.executable, '-c', 'import fcntl, sys, time\n'
+                                   'f = open(sys.argv[1], "a+"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(300)',
+                                   str(self.dir / 'local/slot-0')], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        (self.dir / 'local/queue').mkdir(parents=True)
+        self.assertEqual(holder.stdout.readline(), 'held\n')
+        older = self.dir / 'local/queue' / ('%020d-%d' % (time.time_ns() - 10**9, os.getpid()))
+        older.write_text('elsewhere\n')
+        said = []
+        self.assertIsNone(PC.local_turn(wait_s=2, note=said.append))
+        self.assertIn('PR-CHECK waiting for a local check slot (1 ahead): 1 at a time here (4 CPUs, load 0)', said[0])
+        self.assertIn('no local check slot came free in 2 s', said[-1])
+        self.assertEqual(os.listdir(self.dir / 'local/queue'), [older.name], 'its own ticket is gone')
+        older.unlink()
+        # however the holder ends, the kernel frees the turn: the waiter takes it and says how long it waited
+        said.clear()
+        threading.Timer(1.5, holder.kill).start()
+        turn = PC.local_turn(wait_s=60, note=said.append)
+        self.assertIsNotNone(turn)
+        turn.close()
+        self.assertIn('(0 ahead)', said[0])
+        self.assertRegex(said[-1], r'PR-CHECK local check slot taken after \d+s')
+
+    def test_a_free_turn_is_taken_at_once_without_a_word_and_a_nested_run_takes_none(self):
+        said = []
+        os.cpu_count.return_value = 8
+        turns = [PC.local_turn(wait_s=0, note=said.append)]
+        self.assertEqual(turns[0].name, str(self.dir / 'local/slot-0'))
+        with mock.patch.object(os, 'getloadavg', return_value=(200.0, 0, 0)):
+            self.assertIsNone(PC.local_turn(wait_s=0, note=said.append))   # 8 CPUs at load 200: one turn, and it is held
+        turns.append(PC.local_turn(wait_s=0, note=said.append))         # load 0: two
+        self.assertEqual(turns[1].name, str(self.dir / 'local/slot-1'))
+        for k in PC.NESTED_ENVS:
+            with mock.patch.dict(os.environ, {k: '1'}):
+                nested = PC.local_turn(wait_s=0, note=said.append)
+                self.assertEqual(nested.name, os.devnull)
+                nested.close()
+        for turn in turns:
+            turn.close()
+        self.assertEqual(len(said), 1, said)   # the one refusal at load 200, with no wait to say
 
 
 class Planner(unittest.TestCase):

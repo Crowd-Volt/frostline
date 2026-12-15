@@ -254,6 +254,36 @@ class Budget(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(os.listdir(self.tmp), [])
 
+    def test_the_scope_and_waiter_children_keep_the_main_pin(self):
+        # main() takes the pin out of os.environ; a child without it measured the change against the runner's older main: a 6-path
+        # change budgeted at 3G ran as 176 paths with the whole Go gate in that 3G and was OOM-killed on check2 (12-15)
+        from unittest import mock
+        sent = 'a' * 40
+        envs = []
+
+        class FakeProc:
+            def wait(self, timeout=None):
+                return 0
+
+        def popen(cmd, *args, **kwargs):
+            envs.append(kwargs.get('env') or {})
+            return FakeProc()
+
+        def fake_run(cmd, *args, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        with mock.patch.object(PC, 'MAIN_PIN', sent), \
+                mock.patch.object(PC, 'user_manager_env', return_value=(dict(os.environ), None)), \
+                mock.patch.object(PC.subprocess, 'Popen', side_effect=popen), \
+                mock.patch.object(PC.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.dict(os.environ, {'TMPDIR': str(self.tmp)}):
+            os.environ.pop(PC.MAIN_PIN_ENV, None)
+            PC.budgeted(['--suite', 's'])
+            PC.wait_run(['--suite', 's', '--log', str(self.tmp / 'w.log')])
+        self.assertEqual([env.get(PC.MAIN_PIN_ENV) for env in envs], [sent, sent])
+        with mock.patch.object(PC, 'MAIN_PIN', None):
+            self.assertNotIn(PC.MAIN_PIN_ENV, PC.again_env({'X': '1'}))
+
     def end_on_a_scope(self, events, flip_after=None, wait=2):
         """budgeted() with systemd faked: a scope folder whose cgroup.events says EVENTS, and says `populated 0` FLIP_AFTER seconds
         after systemd first calls the scope inactive (never when None) -> (rc, seconds budgeted took, when it flipped)"""

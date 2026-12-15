@@ -577,6 +577,16 @@ def check(mode, paths=()):
         nilaway_step(install_nilaway(cache, host, env), ROOT, env)
 
     norace = norace_tests(env)
+    # The no-race tests run beside lint only where the memory holds both (lint's 2.3 GiB steps and a `go test -p=N` build): in less,
+    # in the test lane before the race run. MEASURED 2026-12-15 on lab-check2: 2 of 2 checks under a 3.0 GB MemoryMax were
+    # OOM-killed with nilaway and the no-race `go test -p=8` running at once.
+    room = memory_headroom()
+    tests_beside = room is None or room >= PARALLEL_NEEDS
+
+    def norace_run():
+        if norace:
+            run('go', 'test', '-shuffle=on', *test_processes(env), '-run', norace_pattern(norace),
+                *sorted({'./' + package for package, _why in norace.values()}), env=env)
 
     def side_lane():
         # pr_check says 0 when the diff changes nothing a pinned binary is built from; anything else builds them.
@@ -585,9 +595,8 @@ def check(mode, paths=()):
         else:
             run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=pins_env(env, cache))
         # NORACE_TESTS start no goroutine and take one CPU each: beside the race run, not after it (the parity one is 29 s).
-        if norace:
-            run('go', 'test', '-shuffle=on', *test_processes(env), '-run', norace_pattern(norace),
-                *sorted({'./' + package for package, _why in norace.values()}), env=env)
+        if tests_beside:
+            norace_run()
 
     def goru_lane():
         # The Code Mode jail's own suite (seccomp table, Landlock and privilege layers, hostile-script corpus) built and run by the
@@ -610,6 +619,8 @@ def check(mode, paths=()):
             raise ValueError('goru suite did not run its hostile-script corpus')
 
     def test_lane():
+        if not tests_beside:
+            norace_run()
         run('go', 'vet', './...', env=env)
         # A ruling file (build tag rootruling) is no part of ./... and is never run here, so a rename or a changed signature would
         # break it unseen: compile it with vet.
@@ -654,7 +665,8 @@ def check(mode, paths=()):
         # The two big steps (lint, the race run) one after the other (memory above); go-pins (0.1 GiB) beside both, so the race run
         # starts when lint ends, not when the pins do. MEASURED 2026-12-13 on the check pool: lint and nilaway 41-86 s, go-pins
         # 91-140 s; waiting for the pins put 50-55 s more on the Go gate's critical path.
-        run.say('Go gate: ' + ('go-pins and the no-race tests beside lint, then beside the race run\n' if side_lane in lanes else 'lint, then the tests\n'))
+        side = 'go-pins and the no-race tests' if tests_beside else f'go-pins ({room / 2**30:.1f} GiB of memory holds no tests beside lint)'
+        run.say('Go gate: ' + (f'{side} beside lint, then beside the race run\n' if side_lane in lanes else 'lint, then the tests\n'))
         run_lanes([lane for lane in lanes if lane is not side_lane], False, beside=side_lane if side_lane in lanes else None)
     if mode in ('all', 'tests', 'fuzz'):
         fuzz(env, FUZZ_EXECS[fuzz_budget(env, mode)], override=env.get('FROSTLINE_FUZZ_EXECS', ''), at_once=fuzz_at_once(env))

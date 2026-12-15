@@ -491,8 +491,8 @@ class Gate(unittest.TestCase):
         with mock.patch.object(self.G, 'cpus', return_value=2), mock.patch.object(self.G, 'memory_headroom', return_value=64 << 30):
             self.assertFalse(self.G.lanes_at_once({}))
 
-    def gate(self, env, mode='all'):
-        """The commands `check.py MODE` runs, with every tool a stand-in."""
+    def gate(self, env, mode='all', room=64 << 30):
+        """The commands `check.py MODE` runs, with every tool a stand-in and ROOM bytes of memory to take."""
         ran = []
 
         def run(*args, env, capture=False, cwd=None, tee=False):
@@ -500,15 +500,18 @@ class Gate(unittest.TestCase):
             if ('golangci-lint' in ran[-1] or 'nilaway' in ran[-1]) and '-modfile=' in env.get('GOFLAGS', ''):
                 ran[-1] += ' GOFLAGS=' + env['GOFLAGS']
             return self.goru_output if 'build.sh' in ran[-1] else ''
+        stand_in = mock.MagicMock(side_effect=run)
         with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
                 mock.patch.object(self.G, 'install_nilaway', return_value=Path('/cache/nilaway')), \
                 mock.patch.object(self.G, 'goru_source', return_value=Path('/cache/goru-source-x')), \
-                mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), \
+                mock.patch.object(self.G, 'memory_headroom', return_value=room), \
+                mock.patch.object(self.G, 'run', stand_in), \
                 mock.patch.dict(os.environ, dict(env, XDG_CACHE_HOME=str(self.tmp)), clear=False):
             for knob in GATE_KNOBS:   # the caller's (a release line, a quieter check) are not the test's; patch.dict puts them back
                 if knob not in env:
                     os.environ.pop(knob, None)
             self.quiet(lambda: self.G.check(mode))
+        self.gate_said = ''.join(str(c.args[0]) for c in stand_in.say.call_args_list)
         return ran
 
     def test_lanes_one_after_the_other_run_lint_then_the_race_run_with_go_pins_beside_both(self):
@@ -655,6 +658,21 @@ class Gate(unittest.TestCase):
         for value, runs in (('0', False), ('1', True), ('', True)):
             ran = self.gate({'FROSTLINE_GORU_TESTS': value}, 'tests')
             self.assertEqual(any('goru-worker/build.sh' in r for r in ran), runs, value)
+
+    def test_the_no_race_tests_run_beside_lint_only_where_the_memory_holds_both(self):
+        # 12-15 lab-check2: under a 3.0 GB MemoryMax, nilaway and the no-race `go test -p=8` at once were OOM-killed (2 of 2).
+        # With less than PARALLEL_NEEDS they run in the test lane, after lint and before vet and the race run; go-pins stays beside.
+        ran = self.gate({'FROSTLINE_GO_GATE_PARALLEL': '0', 'FROSTLINE_GO_PINS': '1'}, room=self.G.PARALLEL_NEEDS - 1)
+        at = [next(i for i, r in enumerate(ran) if want(r)) for want in (
+            lambda r: 'nilaway' in r, lambda r: r.startswith('go test -shuffle=on'), lambda r: r.startswith('go vet'),
+            lambda r: r.startswith('go test -race'))]
+        self.assertEqual(at, sorted(at), ran)
+        self.assertTrue(any('go-pins.sh' in r for r in ran))
+        self.assertIn('go-pins (4.5 GiB of memory holds no tests beside lint) beside lint', self.gate_said)
+        for room in (self.G.PARALLEL_NEEDS, None):   # enough, or a box that cannot say: beside lint, as before
+            ran = self.gate({'FROSTLINE_GO_GATE_PARALLEL': '0', 'FROSTLINE_GO_PINS': '1'}, room=room)
+            self.assertEqual(sum(r.startswith('go test -shuffle=on') for r in ran), 1, room)
+            self.assertIn('go-pins and the no-race tests beside lint', self.gate_said, room)
 
     def test_the_jails_suite_needs_a_folder_with_a_short_path(self):
         with mock.patch.dict(os.environ, {'TMPDIR': '/' + 'x' * 80}), mock.patch.object(os, 'access', return_value=False), \

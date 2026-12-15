@@ -1590,6 +1590,13 @@ def main_refs():
     return ([MAIN_PIN] if MAIN_PIN else []) + ['origin/main', 'main']
 
 
+def again_env(env, **extra):
+    """ENV for this script run again (the budget's scope, --wait's child): main() takes MAIN_PIN out of its own environment so
+    no test reads it, and a re-run without it measured the change against the runner's own, older main: the supervisor sized
+    the budget from the change (3G) and the child ran the whole Go gate in it (12-15, check2 OOM, 176 paths for 6)"""
+    return dict(env, **({MAIN_PIN_ENV: MAIN_PIN} if MAIN_PIN else {}), **extra)
+
+
 def pinned(env):
     """ENV for a ratchet that reads its own base (port_loc, cli_quality): merge_base(), the commit this change is measured
     against, so a ratchet never picks a base of its own from a ref that moved (a release line's FROSTLINE_CLI_QUALITY_BASE
@@ -2482,6 +2489,64 @@ def take_slot(wait_s, note=say):
         ticket.unlink(missing_ok=True)
 
 
+# Local admission. MEASURED 2026-12-15 22:48Z on dev-box: load 107-115 on 16 CPUs (short python3 runs, golangci-lint at 3.3 GB),
+# and one PR's fast pre-check ran past its 15 s Ruff budget (CANNOT RUN) three times. A check's work on this box (--fast, a full
+# check's pre-check before it goes to a runner, --lint) waits here, in arrival order, for one of local_allowance() turns; its
+# budgets start after. The turns are flocks: a killed check frees its own.
+LOCAL_CPUS = 4
+NESTED_ENVS = ('FROSTLINE_PR_CHECK_ON_RUNNER', 'FROSTLINE_PR_CHECK_BUDGET_HELD', 'FROSTLINE_PR_CHECK_SLOT_HELD')
+
+
+def local_allowance(cpus, load):
+    """Local checks at once: one for each LOCAL_CPUS CPUs, one fewer for each further CPUs' worth of load above the CPU count, at least one"""
+    return max(1, cpus // LOCAL_CPUS - int(max(0.0, load - cpus) // cpus))
+
+
+def local_turn(wait_s=SLOT_WAIT, note=say):
+    """-> an open file to hold while this check works here (its flock is the turn), or None when none came free in WAIT_S (said).
+    A run on a runner, inside a budget or inside a check's slot has had its turn: an empty one at once."""
+    if any(os.environ.get(k) for k in NESTED_ENVS):
+        return open(os.devnull)
+    folder = SLOT_DIR / 'local'
+    queue = folder / 'queue'
+    for d in (SLOT_DIR, folder, queue):
+        shared_dir(d)
+    ticket = queue / ('%020d-%d' % (time.time_ns(), os.getpid()))
+    ticket.write_text(str(REPO) + '\n')
+    t0, last = time.monotonic(), None
+    try:
+        while True:
+            names = queue_names(queue)
+            ahead = names.index(ticket.name) if ticket.name in names else 0
+            cpus, load = os.cpu_count() or 1, os.getloadavg()[0]
+            allowed = local_allowance(cpus, load)
+            for i in range(allowed if ahead < allowed else 0):
+                f = open(folder / f'slot-{i}', 'a+')
+                try:
+                    os.chmod(f.fileno(), 0o666)
+                except OSError:
+                    pass
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    f.close()
+                    continue
+                if last:
+                    note(f'PR-CHECK local check slot taken after {time.monotonic() - t0:.0f}s')
+                return f
+            waited = time.monotonic() - t0
+            if waited >= wait_s:
+                note(f'PR-CHECK CANNOT RUN: no local check slot came free in {wait_s:.0f} s. Run it again; it queues. Nothing was checked.')
+                return None
+            if (ahead, allowed) != last:
+                note(f'PR-CHECK waiting for a local check slot ({ahead} ahead): {allowed} at a time here ({cpus} CPUs, load {load:.0f}); '
+                     f'waited {waited:.0f}s. It starts by itself')
+                last = (ahead, allowed)
+            time.sleep(1)
+    finally:
+        ticket.unlink(missing_ok=True)
+
+
 def sweep_stale(parent):
     """Remove run folders of this account whose run is dead (it was killed with SIGKILL and could not clean up)."""
     removed = 0
@@ -2734,7 +2799,7 @@ def budgeted(argv, *, fast_checked=False):
     cap = size_arg(os.environ.get('FROSTLINE_PR_CHECK_SCRATCH_MAX') or scratch_default(default))
     parent = tempfile.gettempdir()
     kind = fs_type(parent)
-    child_env = dict(os.environ, FROSTLINE_PR_CHECK_BUDGET_HELD='1')
+    child_env = again_env(os.environ, FROSTLINE_PR_CHECK_BUDGET_HELD='1')
     if fast_checked:
         child_env['FROSTLINE_PR_CHECK_FAST_DONE'] = '1'
     off = os.environ.get('FROSTLINE_PR_CHECK_BUDGET', '').lower() == 'off'
@@ -2942,7 +3007,7 @@ def wait_run(argv):
         log = os.path.join(tempfile.gettempdir(), 'pr-check-%s-%s.log' % (head, time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())))
     with open(log, 'w') as f:
         child = subprocess.Popen([sys.executable, str(Path(__file__).resolve())] + args, stdout=f, stderr=subprocess.STDOUT, cwd=os.getcwd(),
-                                 env=dict(os.environ, **{WAITER_ENV: str(os.getpid())}))
+                                 env=again_env(os.environ, **{WAITER_ENV: str(os.getpid())}))
         try:
             rc = child.wait()
         except BaseException:   # SIGTERM or Ctrl-C reaches here as SystemExit/KeyboardInterrupt: the child ends too, and cleans up
@@ -3738,7 +3803,11 @@ def main(argv=None):
     if a.wait:
         return wait_run(sys.argv[1:] if argv is None else list(argv))
     if a.fast:
-        return fast_check(SUITES)
+        turn = local_turn()
+        if turn is None:
+            return 2
+        with turn:
+            return fast_check(SUITES)
     full = not (a.lint or a.suite or a.only or a.changed or a.affected or a._units or a._inventory
                 or a.inventory is not None)
     if full and not (os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') or os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD')):
@@ -3756,7 +3825,11 @@ def main(argv=None):
             say(build_route)
             WARNINGS.append(build_route)          # said again after the verdict
     if full and not (fast_done or os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER')):
-        rc = fast_check(SUITES)
+        turn = local_turn()
+        if turn is None:
+            return 2
+        with turn:   # only the pre-check: a check sent to a runner waits in the runner's queue without it
+            rc = fast_check(SUITES)
         if rc not in (0, 124):
             return rc
     devbox_full = full and os.uname().nodename.split('.', 1)[0] == 'dev-box'
@@ -3885,6 +3958,9 @@ def main(argv=None):
                     f'Run it again; it queues. Nothing was tested.')
                 return 2
             say(f'PR-CHECK slot {slot[1]} of {SLOTS} taken after {slot[2]:.0f}s in the queue')
+    turn = local_turn() if do_lint and not do_tests else None   # held until this process ends
+    if do_lint and not do_tests and turn is None:
+        return 2
     t0 = time.time()
     parent = tempfile.gettempdir()
     stale = sweep_stale(parent)
