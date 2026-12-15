@@ -40,26 +40,25 @@ class StoreFileRefresh(unittest.TestCase):
             "real_state": str(self.view),
         }
         self.attached: list[str] = []
-        self.flags: list[bool] = []
+        self.rundir = t / "run"
+        os.makedirs(self.rundir / "1000")
         self.order: list[str] = []
         self.fail_attach = False
-        self.status = 0
         self.stacked = True
         self.written: list[dict[str, Any]] = []
 
     def refresh(self, child: bool) -> int:
+        """child=False: the service's side, with the real walk helpers (the stat and the mount step run in real children, with the
+        stand-ins below); child=True: the mount step itself, run here so what it attached can be read."""
         parts = [
             ("derived", str(self.store)),
             ("machine.json", str(self.store / "machine.json")),
         ]
 
-        def attach(
-            src: str, tfd: int, nosuid_nodev: bool = False, beneath: bool = False
-        ) -> None:
+        def attach(src: str, tfd: int, beneath: bool = False) -> None:
             if self.fail_attach:
                 raise N.Refused("move_mount: test")
             self.attached.append(src)
-            self.flags.append(nosuid_nodev)
             self.order.append("attach beneath" if beneath else "attach")
 
         def detach(fd: int) -> None:
@@ -69,34 +68,43 @@ class StoreFileRefresh(unittest.TestCase):
         def exit_(status: int) -> None:
             raise Exited(status)
 
-        with (
-            mock.patch.object(N, "read_record", return_value=self.rec),
-            mock.patch.object(N, "store_root", return_value=str(self.store)),
-            mock.patch.object(N, "holder_of", return_value=os.getpid()),
-            mock.patch.object(N, "STATE_TARGET", str(self.view)),
-            mock.patch.object(N, "mountinfo_rows", return_value=[]),
-            mock.patch.object(N, "store_view", return_value=str(self.store)),
-            mock.patch.object(N, "store_parts", return_value=parts),
-            mock.patch.object(N, "prepare_as_account") as prepare,
-            mock.patch.object(N, "join_ns"),
-            mock.patch.object(N, "become"),
-            mock.patch.object(
-                N,
-                "pin_below",
-                side_effect=lambda *a, **k: os.open(os.devnull, os.O_RDONLY),
-            ),
-            mock.patch.object(N, "attach_clone", side_effect=attach),
-            mock.patch.object(N, "detach_pinned", side_effect=detach),
-            mock.patch.object(
-                N, "mount_root", side_effect=lambda fd, parent: self.stacked
-            ),
-            mock.patch.object(
-                N, "write_record", side_effect=lambda uid, rec: self.written.append(rec)
-            ),
-            mock.patch.object(N.os, "fork", return_value=0 if child else 4242),
-            mock.patch.object(N.os, "waitpid", return_value=(4242, self.status)),
-            mock.patch.object(N.os, "_exit", side_effect=exit_),
-        ):
+        with contextlib.ExitStack() as p:
+            for name, kw in (
+                ("read_record", {"return_value": self.rec}),
+                ("store_root", {"return_value": str(self.store)}),
+                ("holder_of", {"return_value": os.getpid()}),
+                ("mountinfo_rows", {"return_value": []}),
+                ("store_view", {"return_value": str(self.store)}),
+                ("store_parts", {"return_value": parts}),
+                ("join_ns", {}),
+                ("become", {}),
+                (
+                    "pin_below",
+                    {"side_effect": lambda *a, **k: os.open(os.devnull, os.O_RDONLY)},
+                ),
+                ("attach_clone", {"side_effect": attach}),
+                ("detach_pinned", {"side_effect": detach}),
+                ("mount_root", {"side_effect": lambda fd, parent: self.stacked}),
+                (
+                    "write_record",
+                    {"side_effect": lambda uid, rec: self.written.append(rec)},
+                ),
+            ):
+                stub: dict[str, Any] = dict(kw)
+                p.enter_context(mock.patch.object(N, name, **stub))
+            prepare = p.enter_context(mock.patch.object(N, "prepare_as_account"))
+            p.enter_context(mock.patch.object(N, "STATE_TARGET", str(self.view)))
+            p.enter_context(mock.patch.object(N.proto, "RUN_DIR", str(self.rundir)))
+            if child:
+                p.enter_context(
+                    mock.patch.multiple(
+                        N,
+                        walk_fork=lambda uid: 0,
+                        same_file_bounded=lambda a, b, *_: N.same_file(a, b),
+                        drop_inherited=lambda *_: None,
+                    )
+                )
+                p.enter_context(mock.patch.object(N.os, "_exit", side_effect=exit_))
             try:
                 got = N.refresh_ns(1000, 1000, "user")
             except Exited as e:
@@ -122,7 +130,6 @@ class StoreFileRefresh(unittest.TestCase):
         self.assertEqual(self.written[-1]["parts"], ["derived", "machine.json"])
         self.refresh(child=True)
         self.assertEqual(self.attached, [str(self.store / "machine.json")])
-        self.assertEqual(self.flags, [True])  # a file mount: nosuid, nodev
         # no mount goes on the unlinked file (move_mount: ENOENT, lab 5): the new file goes beneath the stale bind, then it is detached
         self.assertEqual(self.order, ["attach beneath", "detach"])
 
@@ -139,8 +146,7 @@ class StoreFileRefresh(unittest.TestCase):
         self.assertEqual(
             self.order, []
         )  # nothing detached: launches stay refused, never bind the bare mount point
-        self.status = 256
-        with self.assertRaises(N.Refused):
+        with self.assertRaises(N.Refused):  # the real mount step fails: refused
             self.refresh(child=False)
 
     def test_a_link_in_the_namespace_is_never_followed(self) -> None:
@@ -205,7 +211,7 @@ class TheInstallersAttachHealsTheLiveNamespace(unittest.TestCase):
                 f"protected/dyld/{self.D}",
             ],
         }
-        self.attached: list[tuple[str, bool]] = []
+        self.attached: list[str] = []
 
     def ask(self, child: bool) -> object:
         def view(root: str, uid: int, rows: object = None, own: bool = False) -> str:
@@ -263,8 +269,8 @@ class TheInstallersAttachHealsTheLiveNamespace(unittest.TestCase):
                 mock.patch.object(
                     N,
                     "attach_clone",
-                    side_effect=lambda src, tfd, nosuid_nodev=False, beneath=False: (
-                        self.attached.append((src, nosuid_nodev))
+                    side_effect=lambda src, tfd, beneath=False: self.attached.append(
+                        src
                     ),
                 )
             )
@@ -272,13 +278,18 @@ class TheInstallersAttachHealsTheLiveNamespace(unittest.TestCase):
                 mock.patch.object(N, "detach_pinned", side_effect=os.close)
             )
             patches.enter_context(mock.patch.object(N, "mount_root", return_value=True))
-            patches.enter_context(
-                mock.patch.object(N.os, "fork", return_value=0 if child else 4242)
-            )
-            patches.enter_context(
-                mock.patch.object(N.os, "waitpid", return_value=(4242, 0))
-            )
-            patches.enter_context(mock.patch.object(N.os, "_exit", side_effect=exit_))
+            if child:  # the mount step, here; else the real walk helpers fork it (and the stat) for real
+                patches.enter_context(
+                    mock.patch.multiple(
+                        N,
+                        walk_fork=lambda uid: 0,
+                        same_file_bounded=lambda a, b, *_: N.same_file(a, b),
+                        drop_inherited=lambda *_: None,
+                    )
+                )
+                patches.enter_context(
+                    mock.patch.object(N.os, "_exit", side_effect=exit_)
+                )
             try:
                 return N.op_refresh(mock.Mock(), N.Peer(1, 0, 0, -1), {"uid": 1000}, [])
             except Exited as e:
@@ -290,7 +301,7 @@ class TheInstallersAttachHealsTheLiveNamespace(unittest.TestCase):
         os.replace(tmp, self.store / "machine.json")
         self.assertEqual(self.ask(child=False), {"ok": True, "mounted": 1})
         self.assertEqual(self.ask(child=True), 0)
-        self.assertEqual(self.attached, [(str(self.store / "machine.json"), True)])
+        self.assertEqual(self.attached, [str(self.store / "machine.json")])
 
     def test_an_attach_with_nothing_new_mounts_nothing(self) -> None:
         self.assertEqual(self.ask(child=False), {"ok": True, "mounted": 0})
@@ -362,7 +373,7 @@ class TheSwapOnARealKernel(unittest.TestCase):
         src = str(store / ("missing" if step == "fail" else "machine.json"))
         stacked = N.mount_root(tfd, str(state))
         try:
-            N.attach_clone(src, tfd, nosuid_nodev=True, beneath=stacked)
+            N.attach_clone(src, tfd, beneath=stacked)
         except N.Refused as e:
             os.close(tfd)
             return f"refused {e}; nlink {os.stat(state / 'machine.json').st_nlink}"

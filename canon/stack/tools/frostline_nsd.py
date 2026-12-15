@@ -46,10 +46,10 @@ import stat
 import struct
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 from types import ModuleType
-from typing import Any, NoReturn
+from typing import IO, Any, NoReturn
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KIT = os.path.dirname(os.path.dirname(HERE))  # <kit>/stack/tools/frostline_nsd.py
@@ -935,10 +935,8 @@ def pin_below(base: str, rel: str, want_dir: bool) -> int:
         ) from e
 
 
-def attach_clone(
-    src: str, tfd: int, nosuid_nodev: bool = False, beneath: bool = False
-) -> None:
-    """The tree at src (every mount below it too), read-only before it is attached, onto the directory or file pinned by tfd: open_tree
+def attach_clone(src: str, tfd: int, beneath: bool = False) -> None:
+    """The tree at src (every mount below it too), read-only, nosuid and nodev before it is attached, onto the directory or file pinned by tfd: open_tree
     makes a detached copy, mount_setattr sets the flags on it, move_mount puts it there. No path of the account's is resolved again."""
     tree = _libc.syscall(
         ctypes.c_long(SYS_OPEN_TREE),
@@ -951,7 +949,8 @@ def attach_clone(
     try:
         attr = (ctypes.c_uint64 * 4)(
             MOUNT_ATTR_RDONLY
-            | (MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV if nosuid_nodev else 0),
+            | MOUNT_ATTR_NOSUID
+            | MOUNT_ATTR_NODEV,  # never noexec: the runtimes, views and dyld caches are run from there
             0,
             0,
             0,
@@ -991,12 +990,19 @@ def prepare_as_account(
 ) -> str:
     """The account's state folder and the mount points the store goes on, made by a child that has dropped to the account (no
     capability): every path is the account's own business. -> the state's real path."""
+    views = state_views(uid, state_arg, [rel for rel, _ in parts])
     r, w = os.pipe()
-    pid = os.fork()
+    try:
+        pid = walk_fork(uid)
+    except BaseException:
+        os.close(r)
+        os.close(w)
+        raise
     if pid == 0:
         status = 1
         try:
             os.close(r)
+            drop_inherited(w)
             become(uid, gid, name, groups=True)
             state = account_state(state_arg, uid)
             for (
@@ -1018,12 +1024,17 @@ def prepare_as_account(
             os.write(w, b"E" + str(e).encode()[:500])
         finally:
             os._exit(status)
-    os.close(w)
-    data = b""
-    while chunk := os.read(r, 65536):
-        data += chunk
-    os.close(r)
-    os.waitpid(pid, 0)
+    try:  # its answer is a few hundred bytes, written whole before it ends: the pipe holds it until it is read
+        with walk_parent(pid, uid, views):
+            os.close(w)
+            wait_bounded(
+                pid, ACCOUNT_FS_S, "preparing the account's state folder", uid, views
+            )
+        data = b""
+        while chunk := os.read(r, 65536):
+            data += chunk
+    finally:
+        os.close(r)
     if data[:1] != b"R":
         raise Refused(
             data[1:].decode(errors="replace")
@@ -1039,6 +1050,7 @@ def build_namespace(
     state_arg: str,
     wrapper: str,
     ready: Callable[[dict[str, Any]], None],
+    told: Callable[[str], None] | None = None,
 ) -> None:
     """Run in the builder (a child of the worker, root): everything the namespace holds. `ready(record)` is called when it is
     complete; the builder then becomes the namespace's holder (a `sleep` that lives in it) and does not return."""
@@ -1057,6 +1069,8 @@ def build_namespace(
             "install",
         )
     state = prepare_as_account(uid, gid, name, state_arg, parts)
+    if told is not None:
+        told(state)  # the real state folder, where the walks below go
     os.unshare(CLONE_NEWNS)
     mount(
         "none", "/", None, MS_REC | MS_SLAVE
@@ -1098,7 +1112,7 @@ def build_namespace(
     for rel, src in parts:
         tfd = pin_below(STATE_TARGET, rel, want_dir=not os.path.isfile(src))
         try:
-            attach_clone(src, tfd, nosuid_nodev=os.path.isfile(src))
+            attach_clone(src, tfd)
         finally:
             os.close(tfd)
     mount(kit, kit, None, MS_BIND | MS_REC)
@@ -1131,7 +1145,12 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
         for rel, src in parts
         if rel in STORE_FILES
         and rel in known
-        and not same_file(src, f"/proc/{holder}/root{STATE_TARGET}/{rel}")
+        and not same_file_bounded(
+            src,
+            f"/proc/{holder}/root{STATE_TARGET}/{rel}",
+            uid,
+            ns_views(uid, holder, str(rec["real_state"]), [rel]),
+        )
     ]
     if not new and not replaced:
         if known != had:
@@ -1141,16 +1160,20 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
         prepare_as_account(
             uid, gid, name, str(rec["real_state"]), new
         )  # the mount points, in the account's own state folder
-    pid = os.fork()
+    views = ns_views(
+        uid, holder, str(rec["real_state"]), [rel for rel, _ in new + replaced]
+    )
+    pid = walk_fork(uid)
     if pid == 0:
         status = 1
         try:
+            drop_inherited()
             join_ns(uid)
             become(uid, gid, name, groups=True, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
             for rel, src in new:
                 tfd = pin_below(STATE_TARGET, rel, want_dir=not os.path.isfile(src))
                 try:
-                    attach_clone(src, tfd, nosuid_nodev=os.path.isfile(src))
+                    attach_clone(src, tfd)
                 finally:
                     os.close(tfd)
             # no mount goes on an unlinked file (move_mount: ENOENT, lab 5 12-15): the new file goes beneath the stale bind, then
@@ -1162,7 +1185,7 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
                     stacked = mount_root(
                         tfd, os.path.join(STATE_TARGET, os.path.dirname(rel))
                     )
-                    attach_clone(src, tfd, nosuid_nodev=True, beneath=stacked)
+                    attach_clone(src, tfd, beneath=stacked)
                 except BaseException:
                     os.close(tfd)
                     raise
@@ -1177,7 +1200,7 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
             )
         finally:
             os._exit(status)
-    _, st = os.waitpid(pid, 0)
+    st = wait_bounded(pid, ACCOUNT_FS_S, "mounting the account's new views", uid, views)
     if st != 0:
         raise Refused(
             "the service could not mount the account's new views (journalctl -u frostline-nsd)",
@@ -1224,6 +1247,283 @@ def same_file(a: str, b: str) -> bool:
     return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
 
 
+ACCOUNT_FS_S = 10.0  # the longest the service waits on a walk into an account's folders: a member's FUSE file system there answers the
+# account's own lookups (and root's, with user_allow_other) when its daemon likes, so past this the walk is killed and the request refused
+BUILD_S = 30.0  # the longest a first build may take: its walks (bounded each) and the mounts after them
+LOCK_WAIT_S = 60.0  # the longest a request waits for the account's lock: every holder's walks are bounded, so this is never reached in use
+ROOT_WAITERS = 4  # root's requests (refresh, down) one account may have waiting on its lock: one account never makes root's socket busy
+FUSECTL = "/sys/fs/fuse/connections"
+_IN_WALK = False  # True in a walk's child: walks it forks are counted with it (they are in its process group)
+_WALK_FD = -1  # in a walk's child: the account's walk lock, which it and everything it forks keep until they end. A walk never
+# execs: the lock's descriptor is close-on-exec, so an exec would free the account's walks while the walk still runs
+
+
+def walk_file(uid: int) -> str:
+    return os.path.join(account_dir(uid), "walk")
+
+
+def walk_fork(uid: int) -> int:
+    """os.fork() for a walk into the account's folders. The walk takes the account's walk lock (flock, not waited for: busy when held)
+    before the fork and keeps it, with everything it forks, until all of them end: the account holds at most one process of the
+    service's that a FUSE file system could keep past every kill, however many requests arrive at once."""
+    global _IN_WALK, _WALK_FD
+    if _IN_WALK:
+        return os.fork()
+    fd = os.open(walk_file(uid), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pid = os.fork()
+    except BlockingIOError:
+        os.close(fd)
+        raise Refused(
+            "an earlier walk into the account's folders is still held (a FUSE file system there does not answer)",
+            "busy",
+        ) from None
+    except BaseException:
+        os.close(fd)
+        raise
+    if pid == 0:
+        _IN_WALK, _WALK_FD = True, fd
+        os.setpgid(0, 0)
+        return 0
+    os.close(fd)  # the walk's copy holds the lock
+    with contextlib.suppress(OSError):
+        os.setpgid(pid, pid)  # either side may run first
+    return pid
+
+
+def drop_inherited(*keep: int) -> None:
+    """In a fresh child: close every descriptor it inherited but stdio, `keep` and the walk lock, so a child held in an account's file
+    system holds nothing of its parent's (the account's lock, the caller's connection) while it waits."""
+    low = 3
+    for fd in sorted({k for k in (*keep, _WALK_FD) if k >= 3}):
+        os.closerange(low, fd)
+        low = fd + 1
+    os.closerange(low, 2**31 - 1)
+
+
+Views = list[
+    tuple[str, str, list[str]]
+]  # (mountinfo file, the account's folder as it shows there, the paths the walk took there)
+
+
+def fuse_mounts(text: str) -> list[tuple[str, int]]:
+    """[(mount point, its connection's number in FUSECTL)] of the FUSE mounts in a mountinfo (the number is the mount's st_dev)."""
+    out = []
+    for line in text.splitlines():
+        fields = line.split()
+        try:
+            dash = fields.index("-")
+            major, minor = (int(x) for x in fields[2].split(":"))
+        except ValueError:
+            continue
+        kind = fields[dash + 1] if dash + 1 < len(fields) else ""
+        if kind == "fuse" or kind.startswith("fuse."):
+            out.append((unescape(fields[4]), (major << 20) | minor))
+    return out
+
+
+def abort_account_fuse(uid: int, views: Views) -> int:
+    """Abort the FUSE connections that hold a walk: only a mount inside the account's own folder that covers a path the walk took, whose
+    connection the account owns. Every request on it fails and its waiters end (a member's own file system, over the service's state
+    folder). Any other: left alone, the walk is only refused. -> how many."""
+    done = 0
+    for info, folder, paths in views:
+        try:
+            with open(info) as f:
+                mounts = fuse_mounts(f.read())
+        except OSError:
+            continue
+        inside = folder.rstrip("/") + "/"
+        for point, dev in mounts:
+            if not (point == folder or point.startswith(inside)):
+                continue
+            if not any(
+                p == point or p.startswith(point.rstrip("/") + "/") for p in paths
+            ):
+                continue
+            try:
+                ctl = os.open(
+                    os.path.join(FUSECTL, str(dev)),
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                )
+            except OSError:
+                continue
+            try:  # the folder that was checked is the one written through
+                if os.fstat(ctl).st_uid != uid:
+                    continue
+                fd = os.open(
+                    "abort", os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=ctl
+                )
+                try:
+                    os.write(fd, b"1")
+                finally:
+                    os.close(fd)
+                done += 1
+            except OSError:
+                continue
+            finally:
+                os.close(ctl)
+    return done
+
+
+def end_walk(pid: int, uid: int, views: Views | None = None) -> None:
+    """Kill a walk (its process group with it, for an outer walk) and reap it if it ends. A walk in a FUSE request its daemon has read
+    cannot die until the reply comes or the connection ends: the account's own connection that holds it is aborted (abort_account_fuse),
+    else it is left to end at that reply (its kill ends it then, before any later step) and keeps the account's walk lock till then."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(
+            pid, signal.SIGKILL
+        )  # the service's own child, not yet reaped: its pid names nothing else
+    if not _IN_WALK:
+        with contextlib.suppress(OSError):
+            os.killpg(pid, signal.SIGKILL)
+    try:
+        watch = os.pidfd_open(pid)
+    except OSError:
+        return
+    try:
+        if not select.select([watch], [], [], 1)[0] and abort_account_fuse(
+            uid, views or []
+        ):
+            select.select([watch], [], [], 1)
+        if select.select([watch], [], [], 0)[0]:
+            os.waitpid(pid, 0)
+    finally:
+        os.close(watch)
+
+
+class Held(Refused):
+    """A walk that did not finish in time, already ended (end_walk)."""
+
+    def __init__(self, what: str, seconds: float) -> None:
+        super().__init__(
+            f"{what} did not finish in {seconds:g} s: something in the account's folders does not answer (a FUSE file system there?)",
+            "busy",
+        )
+
+
+@contextlib.contextmanager
+def walk_parent(pid: int, uid: int, views: Views) -> Generator[None]:
+    """The service's side of a walk, from its fork to its end: anything that fails here ends the walk first, so no walk goes on after
+    its request has failed."""
+    try:
+        yield
+    except Held:
+        raise
+    except BaseException:
+        end_walk(pid, uid, views)
+        raise
+
+
+def wait_bounded(
+    pid: int, seconds: float, what: str, uid: int, views: Views | None = None
+) -> int:
+    """The exit status of child pid, waited for at most `seconds`; past that it is ended (end_walk) and the request Refused (Held)."""
+    with walk_parent(pid, uid, views or []):
+        watch = os.pidfd_open(pid)
+        try:
+            if select.select([watch], [], [], seconds)[0]:
+                return os.waitpid(pid, 0)[1]
+        finally:
+            os.close(watch)
+        end_walk(pid, uid, views)
+        raise Held(what, seconds)
+
+
+def lock_within(lock: IO[str], seconds: float) -> None:
+    """flock LOCK_EX on lock, waited for at most `seconds` (a worker is one thread: the alarm is its own)."""
+
+    def late(*_signal_args: object) -> NoReturn:
+        raise TimeoutError
+
+    old = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except TimeoutError:
+        raise Refused(
+            f"the account's lock was not free in {seconds:g} s", "busy"
+        ) from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+@contextlib.contextmanager
+def account_lock(uid: int, for_root: bool = False) -> Generator[None]:
+    """The account's lock, waited for at most LOCK_WAIT_S. A request of root's for the account also takes one of ROOT_WAITERS places of
+    the account's: with none free it is refused at once (busy), so one account's requests never fill root's workers."""
+    make_account_dir(uid)
+    place = None
+    if for_root:
+        for i in range(ROOT_WAITERS):
+            f = open(os.path.join(account_dir(uid), f"root-wait.{i}"), "a")  # noqa: SIM115  (held past this loop)
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                f.close()
+                continue
+            place = f
+            break
+        if place is None:
+            raise Refused(
+                f"root has {ROOT_WAITERS} requests for this account already", "busy"
+            )
+    try:
+        with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
+            lock_within(lock, LOCK_WAIT_S)
+            yield
+    finally:
+        if place is not None:
+            place.close()
+
+
+def ns_views(uid: int, holder: int | None, real_state: str, rels: list[str]) -> Views:
+    """Where a walk into the account's state goes: its real folder as the service sees it, and the namespace's state target."""
+    views: Views = [
+        (
+            "/proc/self/mountinfo",
+            os.path.normpath(real_state),
+            [os.path.normpath(real_state)]
+            + [os.path.join(os.path.normpath(real_state), r) for r in rels],
+        )
+    ]
+    if holder is not None:
+        views.append(
+            (
+                f"/proc/{holder}/mountinfo",
+                STATE_TARGET,
+                [STATE_TARGET] + [os.path.join(STATE_TARGET, r) for r in rels],
+            )
+        )
+    return views
+
+
+def state_views(uid: int, state_arg: str, rels: list[str]) -> Views:
+    """Where a walk into the account's state goes before its real path is known: the folder as asked, and the real one its namespace
+    record has (the account's home may be a link)."""
+    views = ns_views(uid, None, state_arg, rels)
+    rec = read_record(uid)
+    real = rec.get("real_state") if rec else None
+    if isinstance(real, str) and os.path.normpath(real) != os.path.normpath(state_arg):
+        views += ns_views(uid, None, real, rels)
+    return views
+
+
+def same_file_bounded(a: str, b: str, uid: int, views: Views | None = None) -> bool:
+    """same_file, read by a walk that is waited for at most ACCOUNT_FS_S: B is in the account's folders (see wait_bounded)."""
+    pid = walk_fork(uid)
+    if pid == 0:
+        status = 2
+        try:
+            drop_inherited()
+            status = 0 if same_file(a, b) else 1
+        finally:
+            os._exit(status)
+    return wait_bounded(pid, ACCOUNT_FS_S, f"reading {b}", uid, views) == 0
+
+
 def write_record(uid: int, rec: dict[str, Any]) -> None:
     tmp = record_file(uid) + ".new"
     with open(tmp, "w") as f:
@@ -1258,9 +1558,7 @@ def ensure_ns(
     runs, only a start of the core replaces a live one: a core stays in the namespace it started in, and every launch after a build under
     it waits for a first frame that never comes (REVIEW-2112 1: a plain `up` after a team or account change)."""
     require_forward_guard()
-    make_account_dir(uid)
-    with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # two callers must not both build one
+    with account_lock(uid):  # two callers must not both build one
         rec = read_record(uid)
         want = os.path.normpath(state_arg)
         same_state = rec is not None and (
@@ -1301,27 +1599,44 @@ def ensure_ns(
         return new
 
 
+def read_by(fd: int, deadline: float) -> bytes | None:
+    """os.read of what fd has, waited for until `deadline` (time.monotonic): None past it."""
+    left = deadline - time.monotonic()
+    if left <= 0 or not select.select([fd], [], [], left)[0]:
+        return None
+    return os.read(fd, 65536)
+
+
 def _build_and_bind(
     uid: int, gid: int, name: str, state_arg: str, wrapper: str
 ) -> dict[str, Any]:
-    ready_r, ready_w = (
-        os.pipe()
-    )  # builder -> worker: "R" and the record, or "E" and the reason
+    views = state_views(uid, state_arg, [])
+    # builder -> worker: "S", its real state folder and a NUL; then "R" and the record, or "E" and the reason
+    ready_r, ready_w = os.pipe()
     ack_r, ack_w = (
         os.pipe()
     )  # worker -> builder: the namespace has its holder; the builder ends
-    pid = os.fork()
+    try:
+        pid = walk_fork(uid)
+    except BaseException:
+        for fd in (ready_r, ready_w, ack_r, ack_w):
+            os.close(fd)
+        raise
     if pid == 0:
         status = 1
         try:
             os.close(ready_r)
             os.close(ack_w)
+            drop_inherited(ready_w, ack_r)
+
+            def told(real: str) -> None:
+                os.write(ready_w, b"S" + real.encode() + b"\0")
 
             def ready(record: dict[str, Any]) -> None:
                 os.write(ready_w, b"R" + json.dumps(record).encode())
                 os.read(ack_r, 1)
 
-            build_namespace(uid, gid, name, state_arg, wrapper, ready)
+            build_namespace(uid, gid, name, state_arg, wrapper, ready, told)
             status = 0
         except BaseException as e:  # noqa: BLE001  (a builder reports everything)
             try:
@@ -1330,38 +1645,46 @@ def _build_and_bind(
                 pass
         finally:
             os._exit(status)
-    os.close(ready_w)
-    os.close(ack_r)
+    deadline = time.monotonic() + BUILD_S
     try:
-        data = b""
-        while chunk := os.read(ready_r, 65536):
-            data += chunk
-            if data[:1] == b"R" and data.endswith(b"}"):
-                break
-        if data[:1] != b"R":
-            raise Refused(
-                (data[1:].decode(errors="replace") or "the namespace builder died"),
-                "build",
+        with walk_parent(pid, uid, views):
+            os.close(ready_w)
+            os.close(ack_r)
+            data = b""
+            while chunk := read_by(ready_r, deadline):
+                data += chunk
+                if data[:1] == b"S" and b"\0" in data:  # where its walks go from here
+                    real, data = data.split(b"\0", 1)
+                    views += ns_views(uid, None, real[1:].decode(errors="replace"), [])
+                if data[:1] == b"R" and data.endswith(b"}"):
+                    break
+            if (
+                chunk is None
+            ):  # held: ended and refused; the account's lock is the worker's to free (the builder dropped its copy)
+                end_walk(pid, uid, views)
+                raise Held("the account's first build", BUILD_S)
+            if data[:1] != b"R":
+                raise Refused(
+                    (data[1:].decode(errors="replace") or "the namespace builder died"),
+                    "build",
+                )
+            record = json.loads(data[1:].decode())
+            holder = start_holder(pid)
+            record.update(
+                name=name,
+                state_arg=state_arg,
+                created=int(time.time()),
+                holder=holder,
+                holder_start=start_time(holder),
             )
-        record = json.loads(data[1:].decode())
-        holder = start_holder(pid)
-        record.update(
-            name=name,
-            state_arg=state_arg,
-            created=int(time.time()),
-            holder=holder,
-            holder_start=start_time(holder),
-        )
-        write_record(uid, record)
-        os.write(ack_w, b"K")
-        return record
+            write_record(uid, record)
+            os.write(ack_w, b"K")
     finally:
         os.close(ready_r)
         os.close(ack_w)
-        try:
-            os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
+    with contextlib.suppress(Refused):  # it ends at the "K"
+        wait_bounded(pid, ACCOUNT_FS_S, "the account's first build", uid, views)
+    return record
 
 
 def start_holder(builder: int) -> int:
@@ -2236,9 +2559,7 @@ def op_down(
         uid = req.get("uid")
         if not isinstance(uid, int) or uid <= 0:
             raise Refused("root names the account: {uid: N}")
-    make_account_dir(uid)
-    with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with account_lock(uid, for_root=peer.uid == 0):
         down_ns(uid)
     return {"ok": True}
 
@@ -2256,9 +2577,7 @@ def op_refresh(
         pw = pwd.getpwuid(uid)
     except KeyError as e:
         raise Refused(f"uid {uid} has no passwd entry") from e
-    make_account_dir(uid)
-    with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with account_lock(uid, for_root=peer.uid == 0):
         return {"ok": True, "mounted": refresh_ns(uid, pw.pw_gid, pw.pw_name)}
 
 
@@ -2349,12 +2668,35 @@ def op_mount(
     uid, gid, name, _ = account_of(peer)
     if not ns_alive(uid):
         raise Refused("the account's namespace is not up", "no-namespace")
+    make_account_dir(uid)
+    holder = holder_of(uid)
+    walked = [
+        os.path.normpath(os.path.join(STATE_TARGET, a)) for a in argv[1:]
+    ]  # an absolute one stays itself
+    views: Views = (
+        [
+            (
+                f"/proc/{holder}/mountinfo",
+                STATE_TARGET,
+                [STATE_TARGET]
+                + [p for p in walked if p.startswith(STATE_TARGET + "/")],
+            )
+        ]
+        if holder is not None
+        else []
+    )
     r, w = os.pipe()
-    pid = os.fork()
+    try:
+        pid = walk_fork(uid)
+    except BaseException:
+        os.close(r)
+        os.close(w)
+        raise
     if pid == 0:
         code, text = 2, ""
         try:
             os.close(r)
+            drop_inherited(w)
             join_ns(uid)
             # as every other path that mounts for an account: its ids and no supplementary group (every path is opened with its own file
             # rights, so a folder it cannot reach is not reachable here) and CAP_SYS_ADMIN, the one capability a mount needs; never root.
@@ -2378,12 +2720,15 @@ def op_mount(
                 os.write(w, json.dumps({"rc": code, "err": text}).encode())
             finally:
                 os._exit(0)
-    os.close(w)
-    data = b""
-    while chunk := os.read(r, 65536):
-        data += chunk
-    os.close(r)
-    os.waitpid(pid, 0)
+    try:  # its answer (at most a few KB) is written whole before it ends: the pipe holds it until it is read
+        with walk_parent(pid, uid, views):
+            os.close(w)
+            wait_bounded(pid, ACCOUNT_FS_S, "the mount request", uid, views)
+        data = b""
+        while chunk := os.read(r, 65536):
+            data += chunk
+    finally:
+        os.close(r)
     out = json.loads(data.decode() or '{"rc":2,"err":"the mount worker died"}')
     return {"ok": True, "rc": out["rc"], "err": out["err"]}
 

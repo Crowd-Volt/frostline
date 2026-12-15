@@ -729,6 +729,7 @@ class MountDrop(unittest.TestCase):
     ) -> tuple[dict[str, Any], list[list[Any]]]:
         with scratch_dir() as d:
             log = os.path.join(d, "log")
+            os.makedirs(os.path.join(d, "1000"))
 
             def note(what: str, raises: bool = False) -> Callable[..., int]:
                 def call(*args: object, **kwargs: object) -> int:
@@ -747,6 +748,9 @@ class MountDrop(unittest.TestCase):
                     N, "account_of", lambda p: (1000, 1001, "acct", "/h")
                 ),
                 mock.patch.object(N, "ns_alive", lambda uid: True),
+                mock.patch.object(N.proto, "RUN_DIR", d),
+                mock.patch.object(N, "make_account_dir", N.account_dir),
+                mock.patch.object(N, "holder_of", lambda uid: None),
                 mock.patch.object(N, "join_ns", note("join")),
                 mock.patch.object(N, "become", note("become", become_raises)),
                 mock.patch.object(N.frostline_mount, "mount_verb", note("mount_verb")),
