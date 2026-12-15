@@ -9,6 +9,8 @@ README.md
 SECURITY.md
 THIRD-PARTY-NOTICES
 action.yml
+# the action's set-up and run steps: action.yml runs them from the action's checkout ($GITHUB_ACTION_PATH)
+canon/ci/action/
 .github/workflows/pr-check.yml
 pyproject.toml
 uv.lock
@@ -55,7 +57,7 @@ canon/ci/tests/test_pr_check_runner.py
 canon/ci/tests/test_pr_check_shard.py
 canon/ci/tests/test_pr_check_tools.py
 canon/ci/tests/test_pr_check_wait.py
-canon/ci/tests/test_setup_action.py
+canon/ci/tests/test_action.py
 canon/ci/tests/test_suites_file.py
 canon/ci/tests/test_workflows.py
 canon/remote/
