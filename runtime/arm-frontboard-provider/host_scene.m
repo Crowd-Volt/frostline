@@ -1830,8 +1830,18 @@ static int CVReadSceneForeground(unsigned long long *seq) {
 /* device push (DESIGN-device-tools 1.6): a simulated remote notification, as `xcrun simctl push` hands one to a simulator. The core
  * writes "<seq>\n<bundle id>\n<payload JSON>" (tmp then rename) to CV_PUSH_FILE; this host hands it to the notification engine
  * (notification_settings.m cv_notification_push: the genuine UNNotificationRequest push-payload builder, then the delivery local
- * notifications take) and answers "seq=<seq> outcome=<word> foreground=<0|1> id=<request id>\n" in /frames/push-status. Nothing
- * here contacts APNs. A file already there when the watch starts is a previous session's: it is not delivered. */
+ * notifications take) and answers "seq=<seq> outcome=<word> foreground=<0|1> id=<request id> fetch=<word>\n" in /frames/push-status.
+ * Nothing here contacts APNs. A file already there when the watch starts is a previous session's: it is not delivered.
+ * Background fetch: a payload with aps.content-available 1 also goes to the app's scene as UIKit's remote-notification action
+ * (MEASURED lab 6, 4.38.39, objc reads only: UIHandleRemoteNotificationAction : UISHandleRemoteNotificationAction : BSAction,
+ * -initWithRemoteNotificationPayload:withHandler:, -sendResponse:), and UIKit calls the app delegate's
+ * application:didReceiveRemoteNotification:fetchCompletionHandler:, in front or in the background, after an outcome the core
+ * reports as a push (offered, banner, not-authorized, silent). fetch= is sent, - (not content-available, or another outcome),
+ * not-running (no app scene), unsupported (no such action) or failed. Once the app calls its completion
+ * handler, or CV_FETCH_BOUND passes first, the host answers "seq=<seq> result=<word> ms=<n>\n" in /frames/fetch-status: answered
+ * (the app called it: UIKit's UISFetchContentInBackgroundActionResponse came back), refused (a response with an error) or timeout.
+ * Which UIBackgroundFetchResult the app passed is not carried: the response's -result was 0 for new-data, no-data and failed alike
+ * (MEASURED lab 9, 4.38.39, the fixture app answering each), so the host does not report one. */
 #define CV_PUSH_FILE "/frames/push-request"
 #define CV_PUSH_MAX 8192
 typedef int (*cv_notification_push_fn)(const char *,const char *,size_t,char *,size_t,int *,char *,size_t);
@@ -1854,6 +1864,78 @@ static int CVReadPush(int fd,unsigned long long *seq,char *bundle,size_t bundleS
     memcpy(payload,nl2+1,len); payload[len]=0; *payloadLen=len; *seq=v;
     return 1;
 }
+/* push fetch gate (begin): plain C, compiled on the host by canon/stack/runner/tests/test_push_fetch_gate.py */
+/* 1 for an engine outcome the core reports as a push (devicepush.go: offered, banner, not-authorized, silent): only then does a
+ * content-available payload wake the app. After any other the core reports a failure, the caller pushes again, and the app would
+ * run its fetch twice. */
+static int CVPushFetches(const char *outcome) {
+    static const char *const pushed[]={"offered","banner","not-authorized","silent"};
+    for (size_t i=0; i<sizeof pushed/sizeof *pushed; i++) if (!strcmp(outcome,pushed[i])) return 1;
+    return 0;
+}
+/* push fetch gate (end) */
+#define CV_FETCH_BOUND 30   /* s: iOS gives a background fetch about 30 s */
+static dispatch_queue_t CVFetchQueue(void) {
+    static dispatch_queue_t q; static dispatch_once_t once;
+    dispatch_once(&once,^{ q=dispatch_queue_create("org.frostline.fetch",DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+static void CVWriteFetchStatus(unsigned long long seq,const char *result,unsigned long long ms) {
+    fprintf(stderr,"frostline-fetch seq=%llu result=%s ms=%llu\n",seq,result,ms);
+    char line[64]; int n=snprintf(line,sizeof line,"seq=%llu result=%s ms=%llu\n",seq,result,ms);
+    CVWriteFramesStatus("/frames/.fetch-status.tmp","/frames/fetch-status",line,n,sizeof line);
+}
+/* sends payload's background fetch for request seq to the app's scene and returns the fetch= word; the answer comes later */
+static const char *CVSendFetch(NSDictionary *payload,unsigned long long seq) {
+    id aps=payload[@"aps"], flag=[aps isKindOfClass:NSDictionary.class] ? aps[@"content-available"] : nil;
+    /* APNs's contract is the integer 1: not true, not 1.5 (NSJSONSerialization makes true a CFBoolean and 1.5 a double) */
+    if (![flag isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)flag)==CFBooleanGetTypeID() ||
+        !strchr("csilqCSILQ",[flag objCType][0]) || [flag longLongValue]!=1) return "-";
+    Class A=NSClassFromString(@"UIHandleRemoteNotificationAction");
+    SEL convenience=sel_registerName("initWithRemoteNotificationPayload:withHandler:");
+    SEL full=sel_registerName("initWithInfo:timeout:forResponseOnQueue:withHandler:");
+    int (*send)(void *)=(int (*)(void *))dlsym(RTLD_DEFAULT,"cv_display_send_scene_actions");
+    if (!A || !send || ![A instancesRespondToSelector:convenience] || ![A instancesRespondToSelector:full]) {
+        fprintf(stderr,"frostline-fetch unsupported class=%d send=%d\n",A!=nil,send!=NULL);
+        return "unsupported";
+    }
+    dispatch_queue_t q=CVFetchQueue();
+    uint64_t start=clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    __block BOOL answered=NO;   /* only on q: the response and the bound below both run there */
+    void (^handler)(id)=^(id response) {
+        if (answered) return;
+        answered=YES;
+        id error=[response respondsToSelector:@selector(error)] ? ((id (*)(id,SEL))objc_msgSend)(response,@selector(error)) : nil;
+        fprintf(stderr,"frostline-fetch response=%s error=%s\n",response ? class_getName([response class]) : "-",error ? "yes" : "no");
+        CVWriteFetchStatus(seq,error ? "refused" : "answered",(clock_gettime_nsec_np(CLOCK_MONOTONIC)-start)/1000000);
+    };
+    /* the convenience initializer answers on the main queue, which DisplayHost never drains (notification_settings.m's
+       willPresent): the action is made again from that one's own info with a response queue of ours, by BSAction's own
+       initializer (MEASURED lab 9, 4.38.39: the class's override of it refuses a call that is not its convenience initializer's,
+       NSInternalInconsistencyException "Invalid parameter not satisfying: payload"). If that is refused too, the convenience
+       action goes as made, and its answer may never come (fetch-status: timeout). */
+    id made=((id (*)(id,SEL,id,id))objc_msgSend)([A alloc],convenience,payload,^(id response) { (void)response; });
+    id info=[made respondsToSelector:@selector(info)] ? ((id (*)(id,SEL))objc_msgSend)(made,@selector(info)) : nil;
+    Method base=class_getInstanceMethod(NSClassFromString(@"BSAction"),full);
+    if (!info || !base) { fprintf(stderr,"frostline-fetch unsupported info=%d base=%d\n",info!=nil,base!=NULL); return "unsupported"; }
+    id action=nil;
+    @try {
+        action=((id (*)(id,SEL,id,double,id,id))method_getImplementation(base))([A alloc],full,info,(double)(CV_FETCH_BOUND+5),q,handler);
+    } @catch (NSException *refused) {
+        fprintf(stderr,"frostline-fetch rebuild refused %s: the convenience action goes, answered on the main queue\n",refused.name.UTF8String);
+        action=((id (*)(id,SEL,id,id))objc_msgSend)([A alloc],convenience,payload,handler);
+    }
+    if (!action) { fprintf(stderr,"frostline-fetch failed (no action was made)\n"); return "failed"; }
+    fprintf(stderr,"frostline-fetch sending %s\n",class_getName([action class]));
+    int sent=send((__bridge void *)[NSSet setWithObject:action]);
+    if (sent) { fprintf(stderr,"frostline-fetch not sent errno=%d\n",sent); return sent==EAGAIN ? "not-running" : "failed"; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)CV_FETCH_BOUND*NSEC_PER_SEC),q,^{
+        if (answered) return;
+        answered=YES;
+        CVWriteFetchStatus(seq,"timeout",(clock_gettime_nsec_np(CLOCK_MONOTONIC)-start)/1000000);
+    });
+    return "sent";
+}
 - (void)followPush {
     const char *e=getenv("FROSTLINE_LIVE_PUSH");
     if (e && e[0]=='0' && !e[1]) { fprintf(stderr,"frostline-push off\n"); return; }
@@ -1870,15 +1952,26 @@ static int CVReadPush(int fd,unsigned long long *seq,char *bundle,size_t bundleS
             if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) { close(fd); return; }
             seenIno=st.st_ino; seenTime=st.st_mtimespec;
             static char bundle[256], payload[CV_PUSH_MAX];
-            unsigned long long seq=0; size_t len=0; char outcome[32]="malformed", ident[64]="-"; int fg=0;
+            unsigned long long seq=0; size_t len=0; char outcome[32]="malformed", ident[64]="-"; int fg=0; const char *fetch="-";
             int got=CVReadPush(fd,&seq,bundle,sizeof bundle,payload,sizeof payload,&len); close(fd);
             if (got) {
                 cv_notification_push_fn push=(cv_notification_push_fn)dlsym(RTLD_DEFAULT,"cv_notification_push");
                 if (!push) snprintf(outcome,sizeof outcome,"no-engine");
                 else push(bundle,payload,len,outcome,sizeof outcome,&fg,ident,sizeof ident);
+                if (CVPushFetches(outcome)) @autoreleasepool {   /* a content-available payload also wakes the app */
+                    @try {
+                        id object=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:payload length:len] options:0 error:nil];
+                        if ([object isKindOfClass:NSDictionary.class]) fetch=CVSendFetch(object,seq);
+                    } @catch (id thrown) {
+                        fetch="failed";
+                        BOOL known=[thrown isKindOfClass:NSException.class];   /* the runtime's own words: never the payload */
+                        fprintf(stderr,"frostline-fetch threw %s reason=%.200s\n",known ? [[thrown name] UTF8String] : "?",
+                                known ? ([[thrown reason] UTF8String] ?: "-") : "-");
+                    }
+                }
             }
-            fprintf(stderr,"frostline-push seq=%llu bundle=%s bytes=%zu outcome=%s foreground=%d id=%s\n",seq,len ? bundle : "-",len,outcome,fg,ident);
-            char line[160]; int n=snprintf(line,sizeof line,"seq=%llu outcome=%s foreground=%d id=%s\n",seq,outcome,fg,ident);
+            fprintf(stderr,"frostline-push seq=%llu bundle=%s bytes=%zu outcome=%s foreground=%d id=%s fetch=%s\n",seq,len ? bundle : "-",len,outcome,fg,ident,fetch);
+            char line[160]; int n=snprintf(line,sizeof line,"seq=%llu outcome=%s foreground=%d id=%s fetch=%s\n",seq,outcome,fg,ident,fetch);
             CVWriteFramesStatus("/frames/.push-status.tmp","/frames/push-status",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-push watching %s\n",CV_PUSH_FILE);

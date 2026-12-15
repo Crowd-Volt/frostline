@@ -131,15 +131,20 @@ func isSafariWebKit(session *ports.URLSession) bool {
 
 // waitSeconds is --wait as host seconds, refused before anything is opened when it is not 0.1 to 20 s of app time.
 func (r *run) waitSeconds(value *string) (float64, *service.Failure) {
+	return r.waitWithin(value, defaultWait, maxWait)
+}
+
+// waitWithin is --wait as host seconds (fallback when not given), refused when it is not minWait to most s of app time.
+func (r *run) waitWithin(value *string, fallback, most float64) (float64, *service.Failure) {
 	var given *schema.NumberOrText
 	if value != nil && *value != "" {
 		given = &schema.NumberOrText{Text: value}
 	}
-	app, f := r.duration(given, defaultWait, "--wait", true, false)
+	app, f := r.duration(given, fallback, "--wait", true, false)
 	if f != nil {
 		return 0, f
 	}
-	if app < minWait-1e-9 || app > maxWait+1e-9 {
+	if app < minWait-1e-9 || app > most+1e-9 {
 		both := durationWords(app*1000) + " of app time"
 		if r.scale != 1 {
 			both = fmt.Sprintf("%s of app time = %s on the host at time scale %d", durationWords(app*1000), durationWords(app*1000*float64(r.scale)), r.scale)
@@ -148,8 +153,8 @@ func (r *run) waitSeconds(value *string) (float64, *service.Failure) {
 		if value != nil {
 			text = *value
 		}
-		return 0, fail("usage", fmt.Sprintf("--wait must be %s..%s of app time; %s is %s", durationWords(minWait*1000), durationWords(maxWait*1000),
-			observe.PyRepr(text), both)).With("limit_app_ms", encode([]float64{minWait * 1000, maxWait * 1000})).With("app_ms", encode(observe.PyFloat(roundMillis(app*1000)))).With("wall_ms", encode(observe.PyFloat(roundMillis(app*1000*float64(r.scale))))).With("time_scale", encode(r.scale)).With("next", encode("frostline help time   (durations are app time; wall:64s gives host time)"))
+		return 0, fail("usage", fmt.Sprintf("--wait must be %s..%s of app time; %s is %s", durationWords(minWait*1000), durationWords(most*1000),
+			observe.PyRepr(text), both)).With("limit_app_ms", encode([]float64{minWait * 1000, most * 1000})).With("app_ms", encode(observe.PyFloat(roundMillis(app*1000)))).With("wall_ms", encode(observe.PyFloat(roundMillis(app*1000*float64(r.scale))))).With("time_scale", encode(r.scale)).With("next", encode("frostline help time   (durations are app time; wall:64s gives host time)"))
 	}
 	return app * float64(r.scale), nil
 }

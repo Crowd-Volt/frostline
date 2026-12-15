@@ -321,6 +321,11 @@ def build_parser(
             help="the payload, inline (it is in the command line, which other users of the box may see: use a file or - for "
             "anything private)",
         )
+        push.add_argument(
+            "--wait",
+            metavar="S",
+            help="for an aps.content-available push, wait up to S s (0.1-30; default 10) for the app's completion handler",
+        )
         privacy = group.add_parser(
             "privacy",
             help="grant, revoke or reset a privacy permission of the app that is up",

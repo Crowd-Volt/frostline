@@ -28,6 +28,10 @@ const (
 	pushPayloadMax = 4096
 	// pushWait is how long the display host may take to answer a push.
 	pushWait = 8 * time.Second
+	// fetchWait and fetchWaitMax bound --wait, the app seconds a content-available push waits for the app's completion handler:
+	// iOS gives a background fetch about 30 s.
+	fetchWait    = 10.0
+	fetchWaitMax = 30.0
 	// pushDepthMax is the deepest nesting of objects and arrays a payload may have. The display host's JSON reader, the push
 	// builder and the archiver all recurse once per level on a worker thread's stack, where an overflow ends the whole device;
 	// APNs payloads are a few levels deep, so 64 is far past any real one and far inside any stack.
@@ -192,6 +196,10 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 		return refused, nil
 	}
 	defer device.Close()
+	waitFor, f := r.waitWithin(args.Wait, fetchWait, fetchWaitMax) // after openedURL, which reads the device's time scale; before anything is sent
+	if f != nil {
+		return r.failed(f), nil
+	}
 	session := device.Session()
 	if exited, reason := device.AppExited(ctx); exited {
 		return r.failed(urlAppGone(&session, reason)), nil
@@ -200,7 +208,7 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 		return r.failed(fail("usage", "device push goes to the app that is up, "+strconv.Quote(session.BundleID)+", not "+
 			strconv.Quote(*args.Bundle)).With("next", encode("frostline device push "+shownBundle(&session, "BUNDLE")+" payload.json"))), nil
 	}
-	state, err := device.Push(ctx, *args.Bundle, payload, pushWait)
+	state, err := device.Push(ctx, *args.Bundle, payload, pushWait, time.Duration(waitFor*float64(time.Second)))
 	if err != nil {
 		return r.failed(pushFailure(ctx, err)), nil
 	}
@@ -210,6 +218,7 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 	} else {
 		out.set("id", nil)
 	}
+	fetched := pushFetch(&state, waitFor/float64(r.scale), out)
 	switch state.Outcome {
 	case "offered", "banner":
 		out.set("delivered", true)
@@ -217,8 +226,19 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 		out.set("delivered", false).set("next", "the app has no notification permission: let it ask (tap Allow), or relaunch with "+
 			"up --auto-allow-alerts")
 	case "silent":
-		out.set("delivered", false).set("next", "a push with no alert title, subtitle or body (content-available only) is not "+
-			"delivered yet: add aps.alert")
+		if f := silentFetch(state.Fetch); f != nil {
+			return r.failed(f), nil
+		}
+		out.set("delivered", fetched)
+		switch {
+		case fetched:
+		case state.Fetch == "": // a display host from before background fetch
+			out.set("next", "this kit's display host shows no push without an alert title, subtitle or body and wakes no app "+
+				"for content-available: add aps.alert, or update the kit")
+		default:
+			out.set("next", "a push with no alert title, subtitle or body and no aps.content-available: 1 reaches nothing: add "+
+				"aps.alert, or content-available: 1 to wake the app")
+		}
 	case "no-engine", "unsupported":
 		return r.failed(fail("unsupported", "This device's display host has no notification engine for device push (outcome "+
 			state.Outcome+").").With("next", encode(oldKitNext))), nil
@@ -235,6 +255,51 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 		return r.failed(readFailure(err)), nil
 	}
 	return r.finish(out), nil
+}
+
+// pushFetch puts what came of a content-available push's background fetch on out, and says whether the host sent it: whether the
+// app called its completion handler (fetch_answered) and after how long. Which result the app passed is not known: the runtime's
+// response does not carry it. The answer is the device's own report (code in the device can forge it), so a test checks what the
+// app did with the data.
+func pushFetch(state *ports.PushState, appWait float64, out *object) bool {
+	switch state.Fetch {
+	case "", "-":
+		return false
+	case "sent":
+	default:
+		out.set("fetch", state.Fetch).set("fetch_answered", false)
+		return false
+	}
+	out.set("fetch", "sent")
+	switch {
+	case state.FetchAnswered && state.FetchResult == "answered":
+		out.set("fetch_answered", true).set("fetch_ms", state.FetchMS)
+	case state.FetchAnswered && state.FetchResult == "refused":
+		out.set("fetch_answered", false).set("fetch_ms", state.FetchMS).set("why", "UIKit ended the app's fetch with an error "+
+			"before its completion handler ran")
+	case state.FetchAnswered: // timeout: the display host's own 30 s bound
+		out.set("fetch_answered", false).set("fetch_ms", state.FetchMS).set("why", "the app did not call its fetch completion "+
+			"handler within the 30 s iOS gives it")
+	default:
+		out.set("fetch_answered", false).set("fetch_ms", nil).set("why", "the app did not call its fetch completion handler within "+
+			durationWords(appWait*1000)+" (--wait)")
+	}
+	return true
+}
+
+// silentFetch is the failure of a push with nothing to show whose background fetch the host could not send, or nil.
+func silentFetch(fetch string) *service.Failure {
+	switch fetch {
+	case "not-running":
+		return fail("device-failed", "The display host has no scene of the app to wake for the content-available push.").
+			With("next", encode("frostline look   (then push again once the app is up)"))
+	case "unsupported":
+		return fail("unsupported", "This device's runtime has no remote-notification action to wake the app with.").
+			With("next", encode(oldKitNext))
+	case "failed":
+		return fail("device-failed", "The display host did not send the content-available push to the app.")
+	}
+	return nil
 }
 
 // pushFailure judges a push that got no answer, as setScene does: a cut-off call may have delivered, and a kit before the follower

@@ -83,7 +83,7 @@ interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: st
 interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }
 interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
-interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number }
+interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number; fetch?: "sent" | "not-running" | "unsupported" | "failed"; fetch_answered?: boolean; fetch_ms?: number | null; why?: string; next?: string }
 interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
@@ -140,7 +140,7 @@ type DeviceAppearanceOptions = { wait?: number };
 type DeviceOpenUrlArguments = { url: string; wait?: number; noUniversal?: boolean };
 type DeviceOpenUrlOptions = { wait?: number; noUniversal?: boolean };
 type DeviceClipboardOptions = { set?: string };
-type DevicePushOptions = { bundle: string; payload: string };
+type DevicePushOptions = { bundle: string; payload: string; wait?: number };
 type DeviceKeyboardArguments = { change: KeyboardAction; id?: string };
 type DeviceKeyboardOptions = { id?: string };
 type DeviceLocationArguments = { change: LocationAction; points?: string; speed?: number };
@@ -184,7 +184,7 @@ type GroupDeviceAppearanceOptions = { wait?: number };
 type GroupDeviceOpenUrlArguments = { url: string; wait?: number; noUniversal?: boolean };
 type GroupDeviceOpenUrlOptions = { wait?: number; noUniversal?: boolean };
 type GroupDeviceClipboardOptions = { set?: string };
-type GroupDevicePushOptions = { bundle: string; payload: string };
+type GroupDevicePushOptions = { bundle: string; payload: string; wait?: number };
 type GroupDeviceKeyboardArguments = { change: KeyboardAction; id?: string };
 type GroupDeviceKeyboardOptions = { id?: string };
 type GroupDeviceLocationArguments = { change: LocationAction; points?: string; speed?: number };

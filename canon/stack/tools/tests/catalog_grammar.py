@@ -116,7 +116,12 @@ REACHES = {
     "device claim": {"session": "session"},
     "device open-url": {"url": "none", "wait": "none"},
     "device clipboard": {"set": "none"},
-    "device push": {"bundle": "none", "payload": "none", "payload_text": "none"},
+    "device push": {
+        "bundle": "none",
+        "payload": "none",
+        "payload_text": "none",
+        "wait": "none",
+    },
     "device privacy": {"change": "none", "bundle": "none", "service": "none"},
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device keyboard": {"change": "none", "id": "none"},

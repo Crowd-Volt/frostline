@@ -71,6 +71,7 @@ type fakeDevice struct {
 	regions     ports.RegionsState // the display host's answer to a scene-region request (Spec: the request's)
 	media       ports.MediaState   // the import helper's answer to AddMedia (Photos -1: the request's counts)
 	awaitBlock  time.Duration      // how long AwaitPresent takes, unless its context ends first
+	fetchWait   time.Duration      // the last Push's wait for the app's fetch answer
 	reads       int
 	closed      int
 	scale       int64
@@ -138,8 +139,8 @@ func (d *fakeDevice) ClearLock(context.Context) (bool, error) {
 	}
 	return shown, nil
 }
-func (d *fakeDevice) Push(ctx context.Context, bundle string, payload []byte, _ time.Duration) (ports.PushState, error) {
-	d.pushed = append(d.pushed, bundle+" "+string(payload))
+func (d *fakeDevice) Push(ctx context.Context, bundle string, payload []byte, _, fetchWait time.Duration) (ports.PushState, error) {
+	d.pushed, d.fetchWait = append(d.pushed, bundle+" "+string(payload)), fetchWait
 	if err := ctx.Err(); err != nil {
 		return ports.PushState{}, err
 	}

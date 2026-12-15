@@ -346,7 +346,7 @@
     "interface FrostlineClipboard extends FrostlineResult { change_count: number; text?: string | null; text_bytes?: number; truncated?: boolean; types?: string[]; has_strings?: boolean; has_urls?: boolean; has_images?: boolean; set?: true; bytes?: number }",
     "interface FrostlineShake extends FrostlineResult { shaken: true; route: string }",
     "interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }",
-    "interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: \"offered\" | \"banner\" | \"not-authorized\" | \"silent\"; foreground: boolean; id: string | null; bytes: number }",
+    "interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: \"offered\" | \"banner\" | \"not-authorized\" | \"silent\"; foreground: boolean; id: string | null; bytes: number; fetch?: \"sent\" | \"not-running\" | \"unsupported\" | \"failed\"; fetch_answered?: boolean; fetch_ms?: number | null; why?: string; next?: string }",
     "interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }",
     "interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
@@ -7231,6 +7231,20 @@
      "reach": "none"
     },
     {
+     "name": "wait",
+     "flags": ["--wait"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "for an aps.content-available push, wait up to S s (0.1-30; default 10) for the app's completion handler",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -7255,20 +7269,20 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 2]},
-     {"title": "options", "description": null, "members": [0, 3, 4]}
+     {"title": "options", "description": null, "members": [0, 3, 4, 5]}
     ],
     "mutex": []
    },
    "agent": {
     "path": "device.push",
     "fanout": true,
-    "doc": "Deliver a simulated push notification (an APNs payload, as xcrun simctl push; nothing contacts Apple) to the app that is up: d.device.push({bundle: \"org.example.app\", payload: JSON.stringify({aps: {alert: {title: \"Order shipped\", body: \"Track it\"}}, order: 42})}). The app in front gets it through its UNUserNotificationCenter delegate's willPresent (outcome \"offered\"; the banner shows if the delegate asks for one); outcome \"not-authorized\" means the app has no notification permission (nothing is shown, as on iOS). A content-available push with no alert answers \"silent\" and is not delivered yet. Tap the banner with d.tap to send the app didReceive with the payload as userInfo. delivered and outcome are the device's own report: a test asserts what the app then shows (d.look, d.expect).",
-    "keywords": "push notification apns simctl remote notification banner fcm userInfo deep link",
-    "args": {"bundle": "string", "payload": "string"},
+    "doc": "Deliver a simulated push notification (an APNs payload, as xcrun simctl push; nothing contacts Apple) to the app that is up: d.device.push({bundle: \"org.example.app\", payload: JSON.stringify({aps: {alert: {title: \"Order shipped\", body: \"Track it\"}}, order: 42})}). The app in front gets it through its UNUserNotificationCenter delegate's willPresent (outcome \"offered\"; the banner shows if the delegate asks for one); outcome \"not-authorized\" means the app has no notification permission (nothing is shown, as on iOS). A push with aps[\"content-available\"]: 1 also wakes the app as iOS does (its delegate's didReceiveRemoteNotification:fetchCompletionHandler:, in front or after d.device.home()): fetch is \"sent\", fetch_answered says whether the app called its completion handler within wait seconds (default 10, up to 30) and fetch_ms when; why says what happened when it did not. Which result the app passed is not reported: the runtime does not carry it. With no alert the outcome is \"silent\". Tap the banner with d.tap to send the app didReceive with the payload as userInfo. delivered, outcome, fetch_answered and fetch_ms are the device's own report (code in the device can write them): a test asserts what the app then shows or did with the data (d.look, d.expect).",
+    "keywords": "push notification apns simctl remote notification banner fcm userInfo deep link silent content-available background fetch",
+    "args": {"bundle": "string", "payload": "string", "wait?": "number"},
     "reply": "FrostlinePush",
     "route": "device-push",
     "positionals": ["bundle"],
-    "options": {"payload": "payload_text"},
+    "options": {"payload": "payload_text", "wait": "wait"},
     "overloads": null
    },
    "routes": {
@@ -7276,7 +7290,7 @@
      "cli": ["device", "push"],
      "scope": "drive",
      "pos": ["W"],
-     "flags": {"--payload-text": "T"},
+     "flags": {"--payload-text": "T", "--wait": "N:30"},
      "min_pos": 1
     }
    },

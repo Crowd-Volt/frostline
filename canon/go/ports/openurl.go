@@ -42,8 +42,19 @@ type PushState struct {
 	// report (code in the device can forge it): a test asserts what the app then shows, not only this.
 	Outcome string
 	// ID is the notification request's identifier ("" when none was made).
-	ID         string
-	Foreground bool
+	ID string
+	// Fetch is what the host did with an aps.content-available push: "sent" (UIKit's remote-notification action went to the
+	// app, whose delegate's didReceiveRemoteNotification:fetchCompletionHandler: runs), "-" (not content-available),
+	// "not-running", "unsupported" or "failed"; "" from a display host that predates it.
+	Fetch string
+	// FetchResult is the host's report of a sent fetch, when it came within the wait: "answered" (the app called its
+	// completion handler), "refused" (UIKit answered with an error) or "timeout" (the host's own 30 s bound). Which
+	// UIBackgroundFetchResult the app passed is not in it: the runtime's response does not carry it.
+	FetchResult string
+	// FetchMS is how long the app took to answer, as the host measured.
+	FetchMS       int64
+	Foreground    bool
+	FetchAnswered bool
 }
 
 // Coordinate is one point on the earth, in degrees.
@@ -126,8 +137,9 @@ type URLDevice interface {
 	// ClearLock removes the lock record and says whether the app was in the foreground before the lock (false when none).
 	ClearLock(ctx context.Context) (shown bool, err error)
 	// Push hands the display host one simulated remote notification for bundle (`device push`): payload is the APNs JSON
-	// object, already checked. A host that does not answer within wait is a *ReadError.
-	Push(ctx context.Context, bundle string, payload []byte, wait time.Duration) (PushState, error)
+	// object, already checked. A host that does not answer within wait is a *ReadError. When the host sent a background
+	// fetch, Push waits up to fetchWait more for the app's answer; none by then is FetchAnswered false, not an error.
+	Push(ctx context.Context, bundle string, payload []byte, wait, fetchWait time.Duration) (PushState, error)
 	// Privacy asks the display host to grant, revoke or reset one privacy service of bundle (`device privacy`): action and
 	// service are words the core checked. A host that does not answer within wait is a *ReadError.
 	Privacy(ctx context.Context, action, bundle, service string, wait time.Duration) (PrivacyState, error)

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/ports"
 )
@@ -200,5 +201,78 @@ func TestPushSaysWhatTheHostDid(t *testing.T) {
 	if got := newRig(stalled).serve(t, "device push", args); got.flag("ok") || got.str("error") != "unsupported" ||
 		!strings.Contains(got.str("next"), "version") {
 		t.Fatalf("no answer from the host (a kit before the follower): %s", got.stdout)
+	}
+}
+
+// A content-available push wakes the app: the reply says whether its completion handler ran and when, why not when it did not,
+// or the failure to send it when nothing else was delivered.
+func TestPushSaysWhatCameOfTheBackgroundFetch(t *testing.T) {
+	t.Parallel()
+	silent := `{"bundle":"org.example.toy","payload_text":"{\"aps\":{\"content-available\":1}}"}`
+	for name, c := range map[string]struct {
+		error, fetch, why, next, ms string
+		state                       ports.PushState
+		ok, delivered, answered     bool
+	}{
+		"answered": {state: ports.PushState{Outcome: "silent", Fetch: "sent", FetchAnswered: true, FetchResult: "answered", FetchMS: 42},
+			ok: true, delivered: true, fetch: "sent", answered: true, ms: "42"},
+		"refused": {state: ports.PushState{Outcome: "silent", Fetch: "sent", FetchAnswered: true, FetchResult: "refused", FetchMS: 5},
+			ok: true, delivered: true, fetch: "sent", why: "an error", ms: "5"},
+		"the host's bound": {state: ports.PushState{Outcome: "silent", Fetch: "sent", FetchAnswered: true, FetchResult: "timeout", FetchMS: 30000},
+			ok: true, delivered: true, fetch: "sent", why: "30 s", ms: "30000"},
+		"no answer in time": {state: ports.PushState{Outcome: "silent", Fetch: "sent"}, ok: true, delivered: true, fetch: "sent",
+			why: "within 10 s", ms: "null"},
+		"not content-available": {state: ports.PushState{Outcome: "silent", Fetch: "-"}, ok: true, next: "content-available: 1"},
+		"a kit before fetch":    {state: ports.PushState{Outcome: "silent"}, ok: true, next: "aps.alert"},
+		"no scene":              {state: ports.PushState{Outcome: "silent", Fetch: "not-running"}, error: "device-failed", next: "once the app is up"},
+		"no action":             {state: ports.PushState{Outcome: "silent", Fetch: "unsupported"}, error: "unsupported"},
+		"send failed":           {state: ports.PushState{Outcome: "silent", Fetch: "failed"}, error: "device-failed"},
+		"alert shown, fetch not sent": {state: ports.PushState{Outcome: "banner", ID: pushID, Fetch: "failed"}, ok: true, delivered: true,
+			fetch: "failed"},
+		"alert and fetch": {state: ports.PushState{Outcome: "offered", ID: pushID, Fetch: "sent", FetchAnswered: true, FetchResult: "answered"},
+			ok: true, delivered: true, fetch: "sent", answered: true, ms: "0"},
+	} {
+		device := toolDevice(nil)
+		device.push = c.state
+		got := newRig(device).serve(t, "device push", silent)
+		if got.flag("ok") != c.ok || got.flag("delivered") != c.delivered || got.str("error") != c.error || got.str("fetch") != c.fetch ||
+			got.flag("fetch_answered") != c.answered || !strings.Contains(got.str("why"), c.why) || !strings.Contains(got.str("next"), c.next) ||
+			string(got.body["fetch_ms"]) != c.ms || c.delivered && got.str("next") != "" || got.body["fetch_result"] != nil {
+			t.Errorf("%s: %s", name, got.stdout)
+		}
+	}
+}
+
+// --wait is app seconds, 0.1 to 30, refused before anything is sent; the device gets it in host time.
+func TestPushWaitIsBoundedAndReachesTheHost(t *testing.T) {
+	t.Parallel()
+	device := pushDevice("silent", false)
+	newRig(device).serve(t, "device push", `{"bundle":"org.example.toy","wait":"25","payload_text":"{\"aps\":{\"content-available\":1}}"}`)
+	if device.fetchWait != 25*time.Second {
+		t.Fatalf("fetch wait %v", device.fetchWait)
+	}
+	newRig(device).serve(t, "device push", `{"bundle":"org.example.toy","payload_text":"{\"aps\":{\"content-available\":1}}"}`)
+	if device.fetchWait != 10*time.Second {
+		t.Fatalf("default fetch wait %v", device.fetchWait)
+	}
+	// --wait is app time, read after the device's time scale is known: at scale 4, 8 s is 32 s on the host,
+	// wall:40s is 10 s of app time, and the why text says the app time it waited
+	scaled := pushDevice("silent", false)
+	scaled.scale = 4
+	scaled.push.Fetch = "sent"
+	got := newRig(scaled).serve(t, "device push", `{"bundle":"org.example.toy","wait":"8","payload_text":"{\"aps\":{\"content-available\":1}}"}`)
+	if scaled.fetchWait != 32*time.Second || !strings.Contains(got.str("why"), "within 8 s (--wait)") {
+		t.Fatalf("scale 4, --wait 8: host wait %v, %s", scaled.fetchWait, got.stdout)
+	}
+	newRig(scaled).serve(t, "device push", `{"bundle":"org.example.toy","wait":"wall:40s","payload_text":"{\"aps\":{\"content-available\":1}}"}`)
+	if scaled.fetchWait != 40*time.Second {
+		t.Fatalf("scale 4, --wait wall:40s: host wait %v", scaled.fetchWait)
+	}
+	for _, wait := range []string{"31", "0", "-1", "soon"} {
+		refused := pushDevice("silent", false)
+		got := newRig(refused).serve(t, "device push", `{"bundle":"org.example.toy","wait":"`+wait+`","payload_text":"{\"aps\":{}}"}`)
+		if got.flag("ok") || got.str("error") != "usage" || len(refused.pushed) != 0 {
+			t.Errorf("--wait %s: %s (pushed %q)", wait, got.stdout, refused.pushed)
+		}
 	}
 }
