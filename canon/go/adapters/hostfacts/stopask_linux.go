@@ -92,7 +92,7 @@ func (s *Stopper) Ask(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid
 	if err := ctx.Err(); err != nil {
 		return ports.StopAsk{}, fmt.Errorf("the stop was cancelled before it was asked: %w", err)
 	}
-	if err := writeStopFile(filepath.Join(statelayout.DeviceRoot(s.State, as.Device), "stop-"+sid), by.encode(", ", ": ")); err != nil {
+	if err := writeStopFile(filepath.Join(stopDir(s.State, as.Device, doc), "stop-"+sid), by.encode(", ", ": ")); err != nil {
 		return ports.StopAsk{}, err
 	}
 	s.noteStop(doc, append(slices.Clone(by), kv{k: "action", v: "stop"}, kv{k: "session", v: sid}))
@@ -690,4 +690,19 @@ func plainJSON(v any) []byte {
 		return []byte("null")
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+}
+
+// stopDir is the folder the session's supervisor watches for its stop file: the device's own folder, or, for a session a swap
+// moved to this device (bet2 prepared devices), the folder of the device it started on, which its record names (`stop_dir`).
+// Only a device folder of this state is taken from the record.
+func stopDir(state, device string, doc map[string]any) string {
+	own := statelayout.DeviceRoot(state, device)
+	dir, _ := doc["stop_dir"].(string)
+	if dir == "" || dir == own {
+		return own
+	}
+	if name := filepath.Base(dir); deviceRE.MatchString(name) && dir == statelayout.DeviceRoot(state, name) {
+		return dir
+	}
+	return own
 }

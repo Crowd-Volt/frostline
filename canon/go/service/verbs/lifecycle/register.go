@@ -117,7 +117,11 @@ type Deps struct {
 	// pause gate (service.Config.Pause): it asks Pause whether a device is paused, and both verbs make it forget the device.
 	Pause     ports.DevicePauser
 	PauseGate *service.PauseGate
-	stats     *Stats
+	// Prepared is the host's share of the devices' prepared devices, and Sessions the `_session` verb that serves them
+	// (Session.Prepared): with Fork and Pause, Family gives Sessions its prepared devices; nil leaves them refused.
+	Prepared ports.PreparedHost
+	Sessions *Session
+	stats    *Stats
 	// WaitScreen is the share of `wait` that reads the screen (the observe family's); see Wait.Screen.
 	WaitScreen service.Part
 }
@@ -195,6 +199,13 @@ func (d *Deps) Family() service.Family {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
 		relaunch.Owners = fork.Owners
 		verbs = append(verbs, fork.Native())
+		if d.Pause != nil && d.Prepared != nil && d.Sessions != nil {
+			var forget func(string)
+			if d.PauseGate != nil {
+				forget = d.PauseGate.Forget
+			}
+			d.Sessions.Prepared = newPrepared(d.Prepared, d.Pause, d.Saved, d.Sessions, fork.Handle, down.Handle, forget)
+		}
 		start = func(ctx context.Context) {
 			settleClaims(ctx, agentsession.AccountBook(), down.Sessions)
 			fork.AtStart(ctx)

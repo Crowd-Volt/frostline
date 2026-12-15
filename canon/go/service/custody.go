@@ -154,7 +154,7 @@ var deviceFree = map[string]bool{ //nolint:gochecknoglobals // a fixed table
 var deviceArgument = map[string]struct { //nolint:gochecknoglobals // a fixed table
 	arg     string
 	actions []string
-}{"_session": {arg: "device", actions: []string{"get", "put", "merge"}}}
+}{"_session": {arg: "device", actions: []string{"get", "put", "merge", "prepared-take", "prepared-refill"}}}
 
 // namesByArgument says whether verb's argument arg names the device the call touches, for the action args give (deviceArgument).
 func namesByArgument(verb, arg string, args map[string]json.RawMessage) bool {

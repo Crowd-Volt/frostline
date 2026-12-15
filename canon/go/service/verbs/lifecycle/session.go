@@ -32,6 +32,8 @@ type Store interface {
 	PutSession(ctx context.Context, key string, doc []byte, gone func(stored []byte) bool, box ...lifecycle.BoxState) (int64, error)
 	MergeSession(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage,
 		box ...lifecycle.BoxState) (bool, int64, error)
+	// SwapSessions exchanges the records of two keys, each still holding the session named (bet2 prepared devices).
+	SwapSessions(ctx context.Context, a, b, idA, idB string) error
 	// Sessions is every record, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
 	// SessionsChanged is closed at the next change to the session record at key.
@@ -63,6 +65,9 @@ type Session struct {
 	// Boost is the share launch boost (nil: none): told of the device whose warm-pool standby a merge claims (claimPublished).
 	Boost ports.LaunchBoost
 	lists map[string]*pendingList // the unsent pages of lists in progress, by cursor
+	// Prepared keeps the devices' prepared devices (prepared-take, prepared-refill); nil refuses them (a core that cannot fork
+	// or pause devices).
+	Prepared *Prepared
 	// State is the state folder: runs/ID under it receives the projections.
 	State string
 	mu    sync.Mutex // guards lists
@@ -71,7 +76,7 @@ type Session struct {
 // soloKey is the store key of the solo session, which no device record owns.
 const soloKey = "@solo"
 
-var errSessionUsage = errors.New("usage: _session get|put|merge|list|live DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]")
+var errSessionUsage = errors.New("usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]")
 
 // Native is _session, ready to register. A put or a merge converges (a replace; a compare-and-set that a repeat finds already
 // done), and a get or a list reads.
@@ -82,6 +87,7 @@ func (h *Session) Native() service.Native {
 // Handle serves the internal verb _session, the only way the Python CLI reads or writes a session record:
 //
 //	_session get DEVICE                  → {"doc": {...}|null, "rev": N}
+//	_session get DEVICE --expect {"id": S} → {"doc": {...}, "key": K} session S at the key K a swap moved it to, or {"doc": null}
 //	_session put DEVICE --doc D          → {"wrote": true, "rev": N}      replace
 //	_session merge DEVICE --doc D --fields F [--expect E]  → {"wrote": bool, "rev": N}   compare-and-set merge
 //	_session list [CURSOR]               → {"sessions": {DEVICE: doc}, "next": CURSOR?} one reply-sized page of one
@@ -93,6 +99,8 @@ func (h *Session) Native() service.Native {
 //	_session run-recent N                → {"runs": [{"run": ID, "doc": {...}}]}   the N runs written last, newest first
 //	_session app-list                    → {"apps": {ENTRY: {"by": ACCOUNT|null, "launch": {...}|null}}}   the registry's records
 //	_session app-launch-put ENTRY --doc D → {"wrote": true}              replace an app's stored launch recipe (no doc clears it)
+//	_session prepared-take DEVICE --doc A → {"swapped": bool, "why"?: ...}  a launchApp's prepared device (Prepared.Take)
+//	_session prepared-refill DEVICE      → {"refill": bool}               prepare DEVICE's next prepared device (Prepared.Refill)
 //
 // DEVICE is a device name or "@solo". The core's own account calls it (the steps the core runs, and the front). After a put or a
 // merge the core keeps the run's own copy of the record (run-get, run-recent): `run show`, report and doctor read it, never as authority.
@@ -108,7 +116,13 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 		}
 	}
 	own := []lifecycle.BoxState{lifecycle.BoxState(h.State)}
-	result, err := h.run(ctx, *args.Action, key, args, own)
+	var result any
+	var err error
+	if action := *args.Action; (action == "prepared-take" || action == "prepared-refill") && h.Prepared != nil {
+		result, err = h.Prepared.handle(ctx, c, action, key, deref(args.Doc))
+	} else {
+		result, err = h.run(ctx, action, key, args, own)
+	}
 	if h.Store.IsRecordError(err) || errors.Is(err, errSessionUsage) {
 		return refusal(wire.CodeUsage, err), nil
 	}
@@ -175,6 +189,9 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		if err != nil {
 			return nil, err
 		}
+		if id, ok := expect["id"]; ok && (!found || !sameID(got, id)) {
+			return h.moved(ctx, key, id)
+		}
 		return map[string]any{"doc": rawOrNull(got, found), "rev": rev}, nil
 	case "put":
 		rev, err := store.PutSession(ctx, key, doc, h.Gone, own...)
@@ -227,6 +244,72 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		return map[string]any{"wrote": true}, nil
 	}
 	return nil, errSessionUsage
+}
+
+// swap exchanges the keys of device a's session idA and device b's session idB in one transaction (bet2 prepared devices,
+// Prepared.Take); false when either key no longer holds the session named, or either is over. b must belong to the same
+// account as a (the call's custody check covered a only).
+func (h *Session) swap(ctx context.Context, a, b, idA, idB string) (bool, error) {
+	if a == soloKey || b == soloKey {
+		return false, fmt.Errorf("%w: a swap names two devices", errSessionUsage)
+	}
+	mine, okA, err := h.Store.DeviceOwner(ctx, a)
+	if err != nil {
+		return false, err
+	}
+	theirs, okB, err := h.Store.DeviceOwner(ctx, b)
+	if err != nil {
+		return false, err
+	}
+	if okA != okB || mine != theirs {
+		return false, fmt.Errorf("%w: devices %s and %s do not belong to the same account", errSessionUsage, a, b)
+	}
+	if err := h.Store.SwapSessions(ctx, a, b, idA, idB); err != nil {
+		if errors.Is(err, ports.ErrSwapChanged) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, k := range []string{a, b} {
+		if merged, _, found, gerr := h.Store.Session(ctx, k); gerr == nil && found {
+			h.keepRunCopy(ctx, merged)
+		}
+	}
+	return true, nil
+}
+
+// sameID says whether the record doc is session id (a JSON string).
+func sameID(doc []byte, id json.RawMessage) bool {
+	var rec struct {
+		ID json.RawMessage `json:"id"`
+	}
+	return json.Unmarshal(doc, &rec) == nil && jsonText(rec.ID) == jsonText(id)
+}
+
+// jsonText is a JSON string's value ("" for anything else).
+func jsonText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+// moved is session id's record under a key other than from (bet2: a swap moved it there, and its supervisor follows it), with
+// that key; {"doc": null} when no other key holds it.
+func (h *Session) moved(ctx context.Context, from string, id json.RawMessage) (any, error) {
+	all, err := h.Store.Sessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if jsonText(id) != "" {
+		for key, doc := range all {
+			if key != from && sameID(doc, id) {
+				return map[string]any{"doc": doc, "key": key}, nil
+			}
+		}
+	}
+	return map[string]any{"doc": nil}, nil
 }
 
 // claimPublished is whether a merge of doc's fields claims the warm-pool standby the record at key holds: it writes a standby

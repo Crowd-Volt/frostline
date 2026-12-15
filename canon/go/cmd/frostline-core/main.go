@@ -424,11 +424,12 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		Stopped: runSessions(store), Kit: pyruntime.StopKit(home, bridge.r)}
 	deps.Down.Stopper, deps.AfterUp = stopper, stopper
 	deps.Reads.TrustedRoots, deps.Reads.WebGL = hostfacts.TrustedRoots(state), hostfacts.WebGLApps{State: state, UID: uid}
-	deps.Fork = hostfacts.NewForkSource(state, uid, bridge.owners)
+	fork := hostfacts.NewForkSource(state, uid, bridge.owners)
+	deps.Fork, deps.Prepared, deps.Sessions = fork, hostfacts.NewPrepared(fork), sessionVerb(store, state, boost)
 	deps.Pause, deps.PauseGate = hostfacts.NewPauser(state, uid, bridge.owners), &bridge.pause
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
-			internal("_session", sessionHandler(store, state, boost)), internal("_enroll", enrollHandler(store, member, sign))}},
+			internal("_session", deps.Sessions.Handle), internal("_enroll", enrollHandler(store, member, sign))}},
 		observations(bridge, home, state, uid, deps),
 		deps.Family(),
 	}

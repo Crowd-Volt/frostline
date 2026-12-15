@@ -21,7 +21,7 @@ func canonical(t *testing.T, doc string) string {
 // that changes, between two pages are neither missed, doubled nor mixed in; a snapshot the core no longer holds says so.
 func TestSessionListIsOneSnapshot(t *testing.T) {
 	store := testOwners(t)
-	h := sessionHandler(store, t.TempDir(), nil)
+	h := sessionHandler(store, t.TempDir())
 	want := map[string]string{}
 	for i := range 8 {
 		key := fmt.Sprint("m", i)

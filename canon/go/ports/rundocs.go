@@ -1,6 +1,9 @@
 package ports
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // RunDocKind names the one document a run keeps per kind in the core's store. A run's folder is the run's artifacts and
 // evidence; what the core itself keeps about a run, and reads back, is a document of the store, never a file a device (which
@@ -39,3 +42,7 @@ type RunDocRow struct {
 	Run string
 	Doc []byte
 }
+
+// ErrSwapChanged refuses a session swap whose devices no longer hold the sessions it named (one ended, or was replaced):
+// nothing was written (bet2 prepared devices).
+var ErrSwapChanged = errors.New("the devices no longer hold the sessions the swap named")

@@ -232,6 +232,28 @@ PY
 )
   [ -n "$CLAIM_STORE" ] && export FROSTLINE_APP_DATA_STORE="$CLAIM_STORE" && echo "claim app data store: $CLAIM_STORE"
 fi
+# bet2 (the core's prepared devices, lifecycle prepared.go): a session a swap moved names its teardown save in CONTROL/swap-appdata.json (host-owned): the store
+# of the device it took over ($R/appdata/<device>/<bundle id>, checked as the claim's is), or none ("") for the used session a
+# prepared device replaced (its data is the seed the prepared one started from).
+if [ -n "${TEARDOWN_CTL:-}" ] && [ -f "$TEARDOWN_CTL/swap-appdata.json" ] && [ ! -L "$TEARDOWN_CTL/swap-appdata.json" ]; then
+  SWAP_STORE=$(python3 -B -I - "$TEARDOWN_CTL/swap-appdata.json" "$R" <<'PY' 2>/dev/null
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+store, base = d.get('store'), os.path.realpath(os.path.join(sys.argv[2], 'appdata'))
+if store == '':
+    print('-')
+elif isinstance(store, str):
+    parent = os.path.dirname(store)
+    ok = (os.path.realpath(os.path.dirname(parent)) == base and not os.path.islink(parent) and not os.path.islink(store))
+    print(store if ok else '')
+PY
+)
+  case "$SWAP_STORE" in
+    -) unset FROSTLINE_APP_DATA_STORE; echo "swap: no app data save (a prepared device took this device over)" ;;
+    "") ;;
+    *) export FROSTLINE_APP_DATA_STORE="$SWAP_STORE"; echo "swap app data store: $SWAP_STORE" ;;
+  esac
+fi
 # cfprefsd writes changed preferences only on its 10 s tick, so a value set shortly before down was lost to the kill below. The
 # core asks this device's cfprefsd to write now (runtime/linux-uikit-mark/cfprefs_flush.h) and waits for its answer, at most 3 s;
 # the app data save then sees the values. The line it prints says what happened. A source tree has no core and flushes nothing.

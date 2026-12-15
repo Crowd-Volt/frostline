@@ -123,6 +123,7 @@ CORE_STEP = False   # set by main(): this process is a step the core runs itself
 DEVICE_MAX = 16
 # canon4.15: the reserved device that builds the simulator shared cache in the background (never holds the host LAUNCH.lock)
 BG_DEVICE = 'bgcache'
+SUPERVISED = [None]   # bet2: the session id this process supervises (cmd_supervise); a swap may move its record to another key
 
 
 def set_device(name):
@@ -519,7 +520,7 @@ def transcript(obj):
 def read_session():
     """the stored record of this device's session, with the orphan view a reboot or a dead supervisor needs (never written back:
     the core's start reconcile records the same verdict once). A store that cannot answer raises SessionStoreError."""
-    s = SS.read(SS.key(DEVICE))
+    s = read_session_raw()
     if s is None:
         return None
     # L4-0160: a reboot must not make a saved session reserve a live slot.
@@ -564,8 +565,13 @@ def supervisor_alive(s):
 
 
 def read_session_raw():
-    """L4-0250: the stored record as written, without read_session()'s orphan view (for writers that merge into it)"""
-    return SS.read(SS.key(DEVICE))
+    """L4-0250: the stored record as written, without read_session()'s orphan view (for writers that merge into it). In a supervisor,
+    its own session's wherever a swap moved it (bet2, the core's `_session get --expect`): the process follows it to that device"""
+    s, sid = SS.read(SS.key(DEVICE)), SUPERVISED[0]
+    if sid and (s or {}).get('id') != sid and (got := SS._call('get', SS.key(DEVICE), expect={'id': sid})).get('key'):
+        set_device(None if got['key'] == SS.SOLO else got['key'])
+        s = got['doc']
+    return s
 
 
 def live_session(need_ready=True):
@@ -4825,6 +4831,7 @@ def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, updat
 
 
 def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_source=None):
+    SUPERVISED[0] = sid
     if step:
         return _supervise_step(sid, step)
     if resume_fd is not None:
@@ -4883,7 +4890,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     # this supervisor is killed at any point after
     env['FROSTLINE_LAUNCH_UNIT'] = unit = FUN.new_name()
     update(unit=unit, supervisor_pid=os.getpid(), supervisor_ino=SS.pidfs_inode(os.getpid()), supervisor_t=time.time(),
-           supervisor_cli=str(Path(CLI_FILE).resolve()))   # the supervisor records itself: an `up` client killed before its own write left a ready session no judge counted
+           supervisor_cli=str(Path(CLI_FILE).resolve()), stop_dir=str(STATE))   # the supervisor records itself: an `up` client killed before its own write left a ready session no judge counted
     proc = subprocess.Popen(FUN.in_helper_scope(unit, 'run', run_argv),
                             stdout=runlog, stderr=runlog, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     update(runsh_pid=proc.pid)
@@ -5791,7 +5798,10 @@ def stop_saved_data_holder(key, holder, store, timeout=120):
         return False
     if supervisor_alive(current):
         by = dict(stop_requester('up: take over the saved app data this session holds', 'up'), addressed={'session': sid})
-        (_session_dir(key) / ('stop-' + sid)).write_text(json.dumps(by, default=str) + '\n')
+        named = Path(str(current.get('stop_dir') or _session_dir(key)))   # bet2: a swapped session watches the folder it started in
+        if named.parent != AGENT_ROOT / 'devices' or NAMES.device_name_error(named.name) is not None:   # Go: hostfacts stopDir
+            named = _session_dir(key)
+        (named / ('stop-' + sid)).write_text(json.dumps(by, default=str) + '\n')
         SS.merge(key, dict(current, stop_by=by), ('stop_by',), {'id': sid})   # REVIEW-1286 F9: the first stop asked is recorded
         note_stop(current, dict(by, action='stop', session=sid))
     deadline = time.monotonic() + timeout
@@ -9880,40 +9890,6 @@ def match(nodes, label, contains):
     return hits
 
 
-# lab 4 L4-0138 (TRIAGE #35): a label in the accessibility tree is not proof the app drew it. Habo and Open Food Facts (Flutter
-# without Metal) list their onboarding labels over a white screen (MEASURED, canon4.20 runs), and taps on them passed. --drawn
-# needs one match with ink inside its frame on the current frame: pixels that differ from the box's own dominant colour
-# (text, an icon, a control's edge); every match stays a candidate and carries its own `drawn`. With none, OCR of the frame is
-# asked once the wait is over (a frame the accessibility model places wrongly); with no drawn match the command fails
-# 'not-drawn'.
-INK_DELTA, INK_MIN, INK_PX = 40, 0.004, 6
-
-
-def node_ink(raw, f, size=None):
-    """(share, pixels) of ink in frame f (points = pixels on the presented frame, below the status bar), or None off screen"""
-    if not raw or not f:
-        return None
-    sw, sh = size or screen_size(raw=raw)
-    row_bytes = sw * 4
-    x, y, w, h = [float(v) for v in f[:4]]
-    x0, y0 = max(0, int(x)), max(54, int(y))
-    x1, y1 = min(sw, int(x + w + 0.999)), min(sh, int(y + h + 0.999))
-    if x1 - x0 < 2 or y1 - y0 < 2:
-        return None
-    counts, px = {}, []
-    for row in range(y0, y1):
-        b = raw[row * row_bytes + x0 * 4:row * row_bytes + x1 * 4]
-        for k in range(0, len(b), 4):
-            p = (b[k], b[k + 1], b[k + 2])
-            px.append(p)
-            q = (p[0] >> 4, p[1] >> 4, p[2] >> 4)
-            counts[q] = counts.get(q, 0) + 1
-    q = max(counts, key=counts.get)
-    d0, d1, d2 = [(c << 4) + 8 for c in q]
-    n = sum(1 for p in px if max(abs(p[0] - d0), abs(p[1] - d1), abs(p[2] - d2)) > INK_DELTA)
-    return round(n / float(len(px)), 4), n
-
-
 SUBSTRING_MIN = 3   # lab 2 t115: a label shorter than this (a key letter, a digit) never matches inside another name without --contains
 
 
@@ -12318,6 +12294,7 @@ def _flow_step(s, st, out_dir, state):
                 raise StepFailed('launchApp: ' + flow_diagnostic(state, res.get('error') or 'launch failed'))
             state['session'] = live_session()
             state['launch_failed'] = False
+            _prepared('refill', state, a)
             return {'started': res.get('session'), 'up_s': res.get('up_s')}
         selected = state.get('launch_selection')
         if selected:
@@ -12333,10 +12310,14 @@ def _flow_step(s, st, out_dir, state):
             raise StepFailed('launchApp: ' + error.message) from error
         state['session'] = live_session()
         if a.get('stopApp', True) and not state.get('fresh'):
-            # Maestro launchApp stops and starts the native app.
+            # Maestro launchApp stops and starts the native app; bet2: the core's frozen prepared device takes over when it matches.
+            if (took := _prepared('take', state, a)).get('swapped'):
+                state['session'] = live_session()
+                return {'relaunched': 'prepared', 'prepared': took}
             r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState'))))
             state['session'] = live_session()
-            return {'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation')}
+            _prepared('refill', state, a)
+            return {'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation'), **({'prepared': took['why']} if took.get('why') else {})}
         if not app_pid(state['session']):
             raise StepFailed('the app is not running (stopApp: false keeps the current app and screen)')
         if was_background:
@@ -15034,6 +15015,15 @@ def _up_request(*argv: object) -> str:  # the runtime's own launch (cache build,
 
 def _run_up(me: list[str], *argv: object, **kw: Any) -> subprocess.CompletedProcess[str]:  # noqa: ANN401
     return subprocess.run([*me, *_UP_STEP], input=_up_request(*argv), text=True, **kw)
+
+
+def _prepared(action: str, state: dict[str, Any], a: dict[str, Any]) -> dict[str, Any]:
+    """bet2: the core's prepared devices of this device (Go lifecycle Prepared): `take` one in place of a relaunch, or `refill`"""
+    own = a.get('arguments') or state.get('launch_variant') is not None or state.get('launch_status_bar_time') is not None
+    try:
+        return SS._call('prepared-' + action, SS.key(DEVICE), doc={'clear_state': bool(a.get('clearState')), 'plain': not own})
+    except OSError as e:
+        return {'swapped': False, 'why': f'not taken ({e})'}
 
 
 def cmd_relaunch(a):

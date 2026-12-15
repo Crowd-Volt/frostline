@@ -14,6 +14,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/ports"
 )
 
 // SoloSession is the key of the solo session (the one started without --device). It is not a valid device name.
@@ -274,7 +275,12 @@ func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields
 			return corrupt("session %s: %v", key, e)
 		}
 		if !jsonEqual(cur["id"], in["id"]) {
-			return nil
+			// bet2: a session SwapSessions moved to another key is merged there: its supervisor still names the key it started under
+			moved, found, moveErr := movedSession(ctx, tx, key, sessionID(in))
+			if moveErr != nil || !found {
+				return moveErr
+			}
+			key, rev, cur = moved.key, moved.rev, moved.doc
 		}
 		for k, v := range expect {
 			if !jsonEqual(cur[k], v) {
@@ -316,6 +322,113 @@ func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields
 		s.sessionsChanged(key)
 	}
 	return wrote, rev, err
+}
+
+// storedSession is one session_docs row.
+type storedSession struct {
+	doc map[string]json.RawMessage
+	key string
+	rev int64
+}
+
+// movedSession is the row that holds session id under a key other than from (SwapSessions moved it there), if one does.
+func movedSession(ctx context.Context, tx *sql.Tx, from, id string) (storedSession, bool, error) {
+	if id == "" {
+		return storedSession{}, false, nil
+	}
+	var text string
+	out := storedSession{}
+	switch e := tx.QueryRowContext(ctx, `SELECT device, doc, doc_rev FROM session_docs WHERE session_id = ? AND device <> ?`, id, from).
+		Scan(&out.key, &text, &out.rev); {
+	case errors.Is(e, sql.ErrNoRows):
+		return out, false, nil
+	case e != nil:
+		return out, false, fmt.Errorf("sqlite: session %s: %w", id, e)
+	}
+	doc, e := objectDoc([]byte(text))
+	if e != nil {
+		return out, false, corrupt("session %s: %v", out.key, e)
+	}
+	out.doc = doc
+	return out, true, nil
+}
+
+// The two moves of a swap: a session's record, and its input rows.
+const (
+	swapDocsDevice     = `UPDATE session_docs SET device = ? WHERE device = ?`
+	swapSessionsDevice = `UPDATE sessions SET device = ? WHERE device = ?`
+)
+
+// SwapSessions exchanges the session records of keys a and b, and their input rows, in one transaction (bet2: a prepared,
+// app-launched device takes over a device's name in place of a relaunch). Each key must hold the session the caller names
+// (idA at a, idB at b), and neither may be finished; else ports.ErrSwapChanged and nothing is written. Each session keeps its own
+// document and revision; only the key it is stored under changes. Writers that still name the old key follow the session
+// id (MergeSession).
+func (s *Store) SwapSessions(ctx context.Context, a, b, idA, idB string) error {
+	for _, key := range []string{a, b} {
+		if err := ValidSessionKey(key); err != nil {
+			return err
+		}
+	}
+	if a == b || idA == "" || idB == "" || idA == idB {
+		return fmt.Errorf("%w: a swap names two devices and two sessions", ErrSessionRecord)
+	}
+	const parked = "~swap" // never a valid key: the row's place while the other moves
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		docs, revs := map[string]map[string]json.RawMessage{}, map[string]int64{}
+		for key, id := range map[string]string{a: idA, b: idB} {
+			var text string
+			var rev int64
+			switch e := tx.QueryRowContext(ctx, `SELECT doc, doc_rev FROM session_docs WHERE device = ? AND session_id = ?`, key, id).Scan(&text, &rev); {
+			case errors.Is(e, sql.ErrNoRows):
+				return ports.ErrSwapChanged
+			case e != nil:
+				return fmt.Errorf("sqlite: session %s: %w", key, e)
+			}
+			doc, e := objectDoc([]byte(text))
+			if e != nil {
+				return corrupt("session %s: %v", key, e)
+			}
+			if over(doc) {
+				return ports.ErrSwapChanged
+			}
+			docs[key], revs[key] = doc, rev
+		}
+		for _, move := range [...]string{swapDocsDevice, swapSessionsDevice} {
+			for _, step := range [][2]string{{parked, a}, {a, b}, {b, parked}} {
+				if _, e := tx.ExecContext(ctx, move, step[0], step[1]); e != nil {
+					return fmt.Errorf("sqlite: swap %s/%s: %w", a, b, e)
+				}
+			}
+		}
+		// each record names the device it is now (every reader's device(): down, status, the device list); its folder stays
+		// the one it was started in (stop_dir)
+		for from, to := range map[string]string{a: b, b: a} {
+			var named string
+			if json.Unmarshal(docs[from]["device"], &named) != nil {
+				continue
+			}
+			name, e := json.Marshal(to)
+			if e != nil {
+				return fmt.Errorf("sqlite: swap %s: %w", to, e)
+			}
+			docs[from]["device"] = name
+			text, e := json.Marshal(docs[from])
+			if e != nil {
+				return fmt.Errorf("sqlite: swap %s: %w", to, e)
+			}
+			if _, e := tx.ExecContext(ctx, `UPDATE session_docs SET doc = ?, doc_rev = ?, updated = ? WHERE device = ?`,
+				string(text), revs[from]+1, s.opts.Now().UnixMilli(), to); e != nil {
+				return fmt.Errorf("sqlite: swap %s: %w", to, e)
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		s.sessionsChanged(a)
+		s.sessionsChanged(b)
+	}
+	return err
 }
 
 // Sessions returns every stored document by key.

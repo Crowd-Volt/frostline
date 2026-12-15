@@ -13,9 +13,14 @@ import (
 	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
-// sessionHandler wires _session (service/verbs/lifecycle) to the core's store and launch boost.
-func sessionHandler(store lifecycleverbs.Store, state string, boost ports.LaunchBoost) service.Handler {
-	return (&lifecycleverbs.Session{Store: store, State: state, Gone: replaceable(service.HostBootID()), Boost: boost}).Handle
+// sessionHandler is _session (service/verbs/lifecycle) over a store, with no launch boost.
+func sessionHandler(store lifecycleverbs.Store, state string) service.Handler {
+	return sessionVerb(store, state, nil).Handle
+}
+
+// sessionVerb is the _session verb itself, which the lifecycle family then gives its prepared devices (Deps.Sessions).
+func sessionVerb(store lifecycleverbs.Store, state string, boost ports.LaunchBoost) *lifecycleverbs.Session {
+	return &lifecycleverbs.Session{Store: store, State: state, Gone: replaceable(service.HostBootID()), Boost: boost}
 }
 
 // replaceable reports whether a new session may take the slot of a stored record that is not over. Only `up` publishes a
