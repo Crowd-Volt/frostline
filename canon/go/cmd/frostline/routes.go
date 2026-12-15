@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -19,22 +18,16 @@ import (
 	"frostline/cli/serve"
 	"frostline/cli/team"
 	"frostline/cli/waitfile"
+	"frostline/internal/kithome"
 	"frostline/render"
 )
 
 var errInternalUsage = errors.New("usage: frostline _dispatch -- ARGV")
 
-// frontSuffix is where the kit installs the front: the kit is what the front's own path says it is.
-const frontSuffix = "/libexec/frostline-client/frostline-linux-arm64"
-
-// configuredKit is the kit this front belongs to: the folder its own executable sits in, else the installer's default prefix. No
-// environment variable names it: the front a person runs is the kit's own.
+// configuredKit is the kit this front belongs to (kithome.Dir).
 func configuredKit() string {
 	executable, _ := os.Executable()
-	if kit, found := strings.CutSuffix(executable, frontSuffix); found && filepath.IsAbs(kit) {
-		return kit
-	}
-	return "/opt/frostline"
+	return kithome.Dir(executable, kithome.File)
 }
 
 // installedWrapper is the front the installer puts on PATH.

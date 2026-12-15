@@ -111,6 +111,76 @@ class AttachAtBoot(unittest.TestCase):
             self.assertEqual([p.name for p in pointer.parent.iterdir()], ["store"])
 
 
+class BootUnit(unittest.TestCase):
+    """the boot unit runs the tool through the installed kit prefix, wherever the kit was installed"""
+
+    def unit(self, home: str | None) -> str:
+        with scratch() as root:
+            pointer = root / "home"
+            if home is not None:
+                pointer.write_text(home)
+            with mock.patch.object(S, "KIT_HOME", pointer):
+                return S.unit_text(1000)
+
+    def test_the_prefix_names_the_tool(self) -> None:
+        text = self.unit("/srv/kits/frostline\n")
+        self.assertIn(
+            "ExecStart=/usr/bin/python3 -B /srv/kits/frostline/stack/tools/frostline_store.py attach --uid 1000 --no-unit",
+            text,
+        )
+        self.assertNotIn("/opt/frostline", text)
+
+    def test_attach_writes_the_unit_of_the_recorded_prefix(self) -> None:
+        import inspect
+
+        with scratch() as root:
+            home = root / "home"
+            home.write_text("/srv/kits/frostline\n")
+            units = root / "units"
+            units.mkdir()
+            with (
+                mock.patch.object(S, "KIT_HOME", home),
+                mock.patch.object(S.subprocess, "run") as run,
+            ):
+                S.write_unit(1000, units)
+            text = (units / (S.UNIT % 1000)).read_text()
+            self.assertIn(
+                "/srv/kits/frostline/stack/tools/frostline_store.py attach", text
+            )
+            self.assertIn(
+                ["/usr/bin/systemctl", "enable", S.UNIT % 1000],
+                [c.args[0] for c in run.call_args_list],
+            )
+        source = inspect.getsource(S.attach)
+        self.assertIn(
+            "write_unit(uid)", source
+        )  # attach writes the unit through the one writer
+        self.assertNotIn("/opt/frostline", source)
+
+    def test_an_unversioned_kits_prefix_is_the_recorded_one(self) -> None:
+        with scratch() as root:
+            home = root / "home"
+            home.write_text("/srv/kits/frostline\n")
+            with (
+                mock.patch.object(S, "KIT_HOME", home),
+                mock.patch.object(S, "kit_dir", return_value=root / "plain" / "kit"),
+            ):
+                self.assertEqual(
+                    S.kit_layout(None, None)[0], Path("/srv/kits/frostline")
+                )
+
+    def test_no_or_odd_prefix_is_refused(self) -> None:
+        for home in (
+            None,
+            "relative/kit",
+            "/opt/frostline/../x",
+            "/opt//frostline",
+            "/opt/frost line",
+        ):
+            with self.subTest(home=home), self.assertRaises(SystemExit):
+                self.unit(home)
+
+
 class LockTree(unittest.TestCase):
     def test_plain_tree_is_taken_and_modes_are_cleaned(self) -> None:
         with scratch() as d:
@@ -338,6 +408,7 @@ resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
 sys.path.insert(0, sys.argv[1])
 import frostline_store as S
 S.OWNER = (os.getuid(), os.getgid())
+S.mapped = lambda: (set(), set())  # the machine's other processes (a shared check box's other tests) map keys of their own
 d = Path(sys.argv[2])
 print(json.dumps(S.prune_published(d / "store", only=os.getuid(), states={os.getuid(): d / "state"},
                                    prefix=str(d / "frostline"), kits=str(d / "frostline-kits"), dry_run=True)))
@@ -370,6 +441,20 @@ class Prune(unittest.TestCase):
         owner = mock.patch.object(S, "OWNER", (self.uid, os.getgid()))
         owner.start()
         self.addCleanup(owner.stop)
+        real_mapped, real_listdir = S.mapped, os.listdir
+
+        def own_mapped() -> tuple[set[str], set[tuple[int, int, int]]]:
+            """what this test process maps: a shared check box's other tests map keys of their own"""
+            with mock.patch.object(
+                S.os,
+                "listdir",
+                lambda p=".": [str(os.getpid())] if p == "/proc" else real_listdir(p),
+            ):
+                return real_mapped()
+
+        only_own = mock.patch.object(S, "mapped", own_mapped)
+        only_own.start()
+        self.addCleanup(only_own.stop)
 
     def record(self, doc: object) -> None:
         (self.mounts / S.KITS_FILE).write_text(json.dumps(doc))

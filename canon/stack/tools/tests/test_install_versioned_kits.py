@@ -729,6 +729,17 @@ class Callers(unittest.TestCase):
             ("frostline_views.py", "INSTALLED_HELPER = os.path.realpath("),
         ):
             self.assertIn(needle, (TOOLS / name).read_text(), name)
+        for name in (
+            "frostline_views.py",
+            "frostline_client_main.py",
+        ):  # the kit's own files, never a fixed prefix
+            self.assertNotIn("'/opt/frostline/stack", (TOOLS / name).read_text(), name)
+        import frostline_views
+
+        self.assertEqual(
+            frostline_views.INSTALLED_HELPER,
+            os.path.realpath(TOOLS / "frostline_mount.py"),
+        )
 
 
 class Rollback(unittest.TestCase):

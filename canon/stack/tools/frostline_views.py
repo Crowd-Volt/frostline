@@ -35,8 +35,8 @@ RECENT_S = 3600
 STALE_BUILD_S = 3600
 
 
-# the helper is this kit's own (resolved), so a flip of the /opt/frostline link mid-call never mixes kits.
-INSTALLED_HELPER = os.path.realpath('/opt/frostline/stack/tools/frostline_mount.py')
+# the helper is this kit's own, beside this file (resolved): a prefix link flip never mixes kits, and no fixed path is assumed
+INSTALLED_HELPER = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_mount.py'))
 
 
 def _umount_commands():

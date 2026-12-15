@@ -32,7 +32,21 @@ from typing import NoReturn
 
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
 
-HOME = os.path.realpath(os.environ.get('FROSTLINE_HOME') or '/opt/frostline')   # the resolved kit: the sudo rule names its bin/frostline
+
+
+def _installed_home() -> str:
+    """the kit this file sits in, else the prefix the installer recorded (root's /etc/frostline/home), else the default prefix"""
+    kit = Path(__file__).resolve().parents[2]
+    if (kit / 'KIT-MANIFEST.sha256').is_file():
+        return str(kit)
+    try:
+        home = Path('/etc/frostline/home').read_text().strip()
+    except OSError:
+        home = ''
+    return home if home.startswith('/') else '/opt/frostline'
+
+
+HOME = os.path.realpath(os.environ.get('FROSTLINE_HOME') or _installed_home())   # the resolved kit
 
 BIN = os.path.join(HOME, 'bin/frostline')
 FRONT = os.path.join(HOME, 'libexec/frostline-client/frostline-linux-arm64')

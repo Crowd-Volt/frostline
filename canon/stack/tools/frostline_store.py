@@ -52,6 +52,9 @@ from typing import NoReturn, cast
 
 DEFAULT_STORE = "/var/lib/frostline-store"
 POINTER = Path("/etc/frostline/store")
+KIT_HOME = Path(
+    "/etc/frostline/home"
+)  # the kit prefix (install.sh writes it, root's): the boot unit runs the tool through it
 STATE_TARGET = "/var/lib/frostline"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KEYED = ("protected/views", "protected/dyld")
@@ -977,7 +980,7 @@ def kit_layout(prefix: str | None, kits: str | None) -> tuple[Path, Path]:
         prefix = (
             str(parent).removesuffix("-kits")
             if parent.name.endswith("-kits")
-            else "/opt/frostline"
+            else installed_prefix() or "/opt/frostline"
         )
     return Path(prefix), Path(kits or f"{prefix}-kits")
 
@@ -1605,6 +1608,46 @@ WantedBy=multi-user.target
 """
 
 
+def installed_prefix() -> str | None:
+    """The installed kit prefix KIT_HOME names (root's, written by install.sh), or None when there is none or it is malformed."""
+    try:
+        prefix = KIT_HOME.read_text().strip()
+    except OSError:
+        return None
+    if (
+        not re.fullmatch(r"/[A-Za-z0-9._/-]+", prefix)
+        or "//" in prefix
+        or prefix.endswith("/")
+        or {".", ".."} & set(prefix.split("/"))
+    ):
+        return None
+    return prefix
+
+
+def unit_text(uid: int) -> str:
+    """The boot unit runs the tool of the installed kit prefix (KIT_HOME): never a fixed path, which on a box installed elsewhere
+    would name a file nobody installed, under a folder the installer never checked."""
+    prefix = installed_prefix()
+    if prefix is None:
+        die(f"no usable kit prefix in {KIT_HOME}: run install.sh")
+    return UNIT_TEXT % {"uid": uid, "tool": f"{prefix}/stack/tools/frostline_store.py"}
+
+
+def write_unit(uid: int, units: Path = Path("/etc/systemd/system")) -> None:
+    """write (when it changed) and enable the account's boot unit"""
+    unit = units / (UNIT % uid)
+    text = unit_text(uid)
+    if not unit.exists() or unit.read_text() != text:
+        unit.write_text(text)
+        subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=False)
+    subprocess.run(
+        ["/usr/bin/systemctl", "enable", UNIT % uid],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def view_dir(store: Path, uid: int, own: bool = False) -> Path:
     return Path(f"{store}.d/{uid}" + (".own" if own else ""))
 
@@ -1688,20 +1731,7 @@ def attach(args: argparse.Namespace) -> int:
             )  # a mount made inside a key must not travel into the store's views
         views.append(str(view))
     if not args.no_unit:
-        unit = Path("/etc/systemd/system") / (UNIT % uid)
-        text = UNIT_TEXT % {
-            "uid": uid,
-            "tool": "/opt/frostline/stack/tools/frostline_store.py",
-        }
-        if not unit.exists() or unit.read_text() != text:
-            unit.write_text(text)
-            subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=False)
-        subprocess.run(
-            ["/usr/bin/systemctl", "enable", UNIT % uid],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        write_unit(uid)
     if args.no_unit is False:  # the installer's call, not the boot unit's
         refresh_namespace(uid)
     print(json.dumps({"ok": True, "views": views}))
