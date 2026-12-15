@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"frostline/domain/budget"
@@ -130,6 +131,9 @@ type Ready struct {
 // Result holds the durable receipt and the settlement phase, if sampled.
 type Result struct {
 	Receipt model.ActionReceipt
+	// sampling is the wait FirstEffect stopped at its first change: SettleRest goes on from it, so the rest of the settle
+	// still knows the screen changed and where quiet is anchored. A fresh wait would start after the change and see none.
+	sampling *settle.SamplingState
 	// Moving is the display rectangle of the loop the settle accepted (a spinner, a caret, a looping banner). It is nil after a
 	// quiet screen, because a transition that finished is not an animation, and after a wait that ran out.
 	Moving *model.Rect
@@ -201,7 +205,7 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 		}
 		mutation.Settle = func(ctx context.Context, receipt model.DeliveredReceipt) (settle.Phase, error) {
 			start := r.clock.Now()
-			sampled, err := r.sample(ctx, c, receipt, c.deadline(receipt.At, c.SettleLimit), c.Loop, false)
+			sampled, err := r.sample(ctx, c, receipt, c.deadline(receipt.At, c.SettleLimit), c.Loop, false, nil)
 			phase := sampled.phase
 			result.Moving, result.Changed, result.Seen = sampled.moving, sampled.changed, sampled.seen
 			result.Stages.Settle = model.HostDurationNS(r.clock.Now() - start)
@@ -266,25 +270,42 @@ func Digest(content, salt []byte) string {
 // SettleAfter watches the screen after a delivered input until it is still again, for the call's settle limit, with its
 // loop rule: for a verb that sends several inputs and reads between them, and settles once, after the last.
 func (r *Runner) SettleAfter(ctx context.Context, c *Call, receipt model.ActionReceipt) (Result, error) {
-	return r.settleAfter(ctx, c, receipt, false)
+	return r.settleAfter(ctx, c, receipt, false, nil)
+}
+
+// SettleRest is the rest of a settle FirstEffect ended at its first change: the same wait goes on, with what it has seen,
+// until the screen is still. Its Seen and Stages are the whole settle's, from the receipt. A first that holds no wait (it
+// settled in its window, or saw no delivery) is returned as it is.
+func (r *Runner) SettleRest(ctx context.Context, c *Call, first *Result) (Result, error) {
+	if first.Settlement != settle.Sampling || first.sampling == nil {
+		return *first, nil
+	}
+	rest, err := r.settleAfter(ctx, c, first.Receipt, false, first.sampling)
+	rest.Seen = append(slices.Clip(first.Seen), rest.Seen...)
+	rest.Changed = rest.Changed || first.Changed
+	rest.Stages.Settle += first.Stages.Settle
+	rest.DeviceNS = rest.Stages.Settle
+	return rest, err
 }
 
 // FirstEffect is SettleAfter that ends at the first sample that shows the input's effect: its Settlement is then
 // settle.Sampling (the screen still moves; the rest of the settle is the caller's to run). A screen that shows no effect by the
 // first-change window settles as SettleAfter does, so a call with no effect answers as one that waited.
 func (r *Runner) FirstEffect(ctx context.Context, c *Call, receipt model.ActionReceipt) (Result, error) {
-	return r.settleAfter(ctx, c, receipt, true)
+	return r.settleAfter(ctx, c, receipt, true, nil)
 }
 
-func (r *Runner) settleAfter(ctx context.Context, c *Call, receipt model.ActionReceipt, untilChange bool) (Result, error) {
+func (r *Runner) settleAfter(ctx context.Context, c *Call, receipt model.ActionReceipt, untilChange bool,
+	from *settle.SamplingState) (Result, error) {
 	result := Result{Receipt: receipt, Settlement: settle.EvidenceUnavailable}
 	delivered, ok := receipt.(model.DeliveredReceipt)
 	if !ok {
 		return result, nil
 	}
 	began := r.clock.Now()
-	sampled, err := r.sample(ctx, c, delivered, c.deadline(began, c.SettleLimit), c.Loop, untilChange)
+	sampled, err := r.sample(ctx, c, delivered, c.deadline(began, c.SettleLimit), c.Loop, untilChange, from)
 	result.Settlement, result.Moving, result.Changed, result.Seen = sampled.phase, sampled.moving, sampled.changed, sampled.seen
+	result.sampling = sampled.waiting
 	result.Stages.Settle = model.HostDurationNS(r.clock.Now() - began)
 	result.DeviceNS = result.Stages.Settle
 	if result.Settlement == settle.Invalidated {
@@ -342,7 +363,7 @@ func (r *Runner) Rewatch(ctx context.Context, c *Call, receipt model.ActionRecei
 	began := r.clock.Now()
 	watch := *c
 	watch.Windows.Unchanged = max(watch.Windows.Unchanged, unchanged)
-	sampled, err := r.sample(ctx, &watch, delivered, c.deadline(r.clock.Now(), limit), nil, false)
+	sampled, err := r.sample(ctx, &watch, delivered, c.deadline(r.clock.Now(), limit), nil, false, nil)
 	if err != nil {
 		return Rewatched{}, fmt.Errorf("watch the screen again: %w", err)
 	}
@@ -352,15 +373,16 @@ func (r *Runner) Rewatch(ctx context.Context, c *Call, receipt model.ActionRecei
 
 type sampled struct {
 	moving  *model.Rect
+	waiting *settle.SamplingState // the wait an untilChange sample stopped at its first change
 	seen    []Seen
 	phase   settle.Phase
 	changed bool
 }
 
 // sample watches the screen until the settle ends, or with untilChange at the first sample that shows a change (phase
-// settle.Sampling).
+// settle.Sampling, and the wait in waiting). A from wait goes on: its budget, windows and what it has seen are kept.
 func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredReceipt, deadline model.MonotonicNS,
-	loop *settle.LoopPolicy, untilChange bool) (sampled, error) {
+	loop *settle.LoopPolicy, untilChange bool, from *settle.SamplingState) (sampled, error) {
 	channels := ports.ChannelSet(ports.ChannelActivity, ports.ChannelLayerHash, ports.ChannelAX)
 	if c.Render == ports.RenderOnDemand {
 		channels |= ports.ChannelSet(ports.ChannelPixelDiff)
@@ -373,8 +395,11 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 	sampleBudget.Deadline = deadline
 	sampling := settle.NewSampling(receipt, sampleBudget, c.Windows, c.Geometry, c.Args.Expectation)
 	sampling.Baseline, sampling.Loop = c.Baseline, loop
+	if from != nil {
+		sampling = from
+	}
 	var state settle.State = sampling
-	out := sampled{phase: settle.EvidenceUnavailable}
+	out := sampled{phase: settle.EvidenceUnavailable, changed: sampling.Changed}
 	failed := func(phase settle.Phase, err error) (sampled, error) {
 		out.phase = phase
 		return out, err
@@ -408,7 +433,7 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 		if waiting, ok := next.(*settle.SamplingState); ok {
 			out.changed = waiting.Changed
 			if untilChange && out.changed {
-				out.phase = settle.Sampling
+				out.phase, out.waiting = settle.Sampling, waiting
 				return out, nil
 			}
 		}

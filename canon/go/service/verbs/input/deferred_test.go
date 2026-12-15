@@ -51,6 +51,27 @@ func TestAnInputAnswersAtItsFirstEffectAndTheSettleGoesOnInTheTail(t *testing.T)
 	}
 }
 
+// An input whose whole effect is one frame, drawn before the call answered, settles in the tail on the wait the call began: the
+// tail still knows the screen changed, so it neither waits out the unchanged window nor watches for a draw that already came,
+// and says the screen changed (h2h 12-15: a look after a plain tap waited 2.2 s for "screen may be stale").
+func TestTheTailGoesOnWithTheWaitThatSawTheFirstEffect(t *testing.T) {
+	b := newBox(t)
+	b.track, b.moves, b.once = true, true, true
+	got := b.run("o", "key", "return")
+	if got.reply["settled"] != false || got.reply["first_effect_ms"] == nil {
+		t.Fatalf("reply %s", got.raw)
+	}
+	later := previous(t, b)
+	effect, _ := later["effect"].(map[string]any)
+	if later["settled"] != true || effect["screen_changed"] != true || effect["screen_may_be_stale"] != nil {
+		t.Fatalf("previous input %v", later)
+	}
+	// quiet (134 ms) after the change, never the 700 ms unchanged window or the 1.5 s late-draw watch
+	if ms, _ := later["settle_ms"].(float64); ms <= 0 || ms >= 700 {
+		t.Fatalf("settle_ms %v", later["settle_ms"])
+	}
+}
+
 // With --settle, and with --expect-*, the wait is in the call. An input that shows no effect in the first-change window has had
 // its whole settle in the call and answers as one that waited.
 func TestSettleAndACheckKeepTheWaitInTheCall(t *testing.T) {

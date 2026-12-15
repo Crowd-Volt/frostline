@@ -55,11 +55,10 @@ func (v *Verbs) handOver(ctx context.Context, call *service.Request, device *tap
 	runner, verb, id := v.runner, string(call.Verb), call.RequestID
 	call.Track(func(ctx context.Context) *service.Tail {
 		defer release()
-		settled, err := runner.SettleAfter(ctx, &watching, receipt)
+		settled, err := runner.SettleRest(ctx, &watching, &first) // settle_ms counts from delivery
 		if err != nil {
 			return nil
 		}
-		settled.Stages.Settle += first.Stages.Settle // settle_ms counts from delivery
 		watched := watchedEffect(ctx, runner, &watching, &point, &settled, before, explain)
 		if refine != nil {
 			refine(ctx, watched)

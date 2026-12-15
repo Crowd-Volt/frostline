@@ -105,8 +105,8 @@ type box struct { //nolint:govet // read order
 	track bool
 	tails []func(context.Context) *service.Tail
 	// moves makes the screen change in the first samples after an input, so a call that answers at the first effect hands its
-	// settle over.
-	moves bool
+	// settle over; once makes that change a single frame (the first sample only).
+	moves, once bool
 	// human asks for the text reply instead of JSON, and origin is where the call came from (the CLI when empty).
 	human  bool
 	origin wire.Origin
@@ -171,6 +171,9 @@ func (b *box) run(id string, argv ...string) *answer {
 	still := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered, nudged}), clock: b.clock}
 	if b.moves {
 		still.moves = 2
+		if b.once {
+			still.moves = 1
+		}
 	}
 	var device ports.Device = still
 	if b.labels != nil {
