@@ -15,7 +15,12 @@ import (
 // fakeService answers every request on a unix socket with {"ok": true} and keeps each request it read.
 func fakeService(t *testing.T) (socket string, asked func() []map[string]any) {
 	t.Helper()
-	socket = filepath.Join(t.TempDir(), "nsd.sock")
+	dir, err := os.MkdirTemp("/tmp", "nsd") //nolint:usetesting // t.TempDir may be longer than sun_path allows
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket = filepath.Join(dir, "nsd.sock")
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
 	if err != nil {
 		t.Fatal(err)
