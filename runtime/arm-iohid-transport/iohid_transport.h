@@ -8,8 +8,12 @@
  *
  * Supported, real operations only:
  *  - io_hideventsystem_open 70000 -> 70100: kernel audit trailer must equal the
- *    lease's frozen eight-word child audit; type 2 only; one connection per
- *    generation. Reply carries a real per-client connection send right (MOVE_SEND).
+ *    lease's frozen eight-word child audit. Type 2 is the primary: one connection per
+ *    generation, the only one events reach. Other types (0..4) from that same audit
+ *    are readers (iohid_open_policy.h; GameController's GCKeyboard client is type 1):
+ *    at most 4, the keyboard service only, each with its own idle queue that no event
+ *    or notification ever reaches, and 70002 (a send-only plist) recorded, not kept.
+ *    Reply carries a real per-client connection send right (MOVE_SEND).
  *  - io_hideventsystem_copy_matching_services 70001 -> 70101 publishes one
  *    transport-owned digitizer service record. The same nonzero ServiceID is
  *    the sender ID used by the owned touch builder.

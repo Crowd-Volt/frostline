@@ -766,7 +766,7 @@
   "runtime/arm-iohid-transport/iohid_transport.c": {
    "offset": {
     "count": 14,
-    "digest": "8b89c0009487703c4f083ded2749405fc7e9c7b6ff4f16214d2151fbece594e7"
+    "digest": "debc45683d5f036bf0121bdeabcec9cc1e5587bc896c8bceef05c740bd4dcb71"
    }
   },
   "runtime/arm-iohid-transport/iohid_transport.h": {

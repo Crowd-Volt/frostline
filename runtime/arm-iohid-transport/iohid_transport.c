@@ -4,6 +4,7 @@
  * __Xio_hideventsystem_queue_start/stop 0x6f2a8/0x6f300; replies follow what the
  * client stubs accept (io_hideventsystem_open 0x6be2c, queue_create 0x6d898). */
 #include "iohid_transport.h"
+#include "iohid_open_policy.h"
 #include "iohid_ring.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach.h>
@@ -23,9 +24,10 @@
 extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
 extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t, mach_vm_offset_t, int,
     mem_entry_name_port_t, memory_object_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
+extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
 
 enum {
- ID_OPEN = 70000, ID_COPY_MATCHING_SERVICES = 70001, ID_CLEAR_SERVICE_CACHE = 70003,
+ ID_OPEN = 70000, ID_COPY_MATCHING_SERVICES = 70001, ID_READER_PROPERTIES = 70002, ID_CLEAR_SERVICE_CACHE = 70003,
  ID_SERVICE_CONFORMS_TO = 70006, ID_COPY_PROPERTY_FOR_SERVICE = 70011,
  ID_COPY_PROPERTIES_FOR_SERVICE = 70012, ID_COPY_PROPERTY = 70014,
  ID_QUEUE_CREATE = 70015, ID_QUEUE_START = 70016, ID_QUEUE_STOP = 70017,
@@ -54,6 +56,11 @@ struct cv_iohid_transport {
  audit_token_t audit;
  int opened, queue_created, started, retired, alias_header_matched, service_live;
  int cache_cleared, record_changed_registered;
+ /* Readers (iohid_open_policy.h): other clients of the same leased app process, keyboard lookups only, no queue. */
+ struct { mach_port_t connection, task_name, callback, entry, notification; uint32_t client_type, capacity;
+  uint64_t generation, region_size; audit_token_t audit; mach_vm_address_t region, alias; int queue_created, started; }
+  reader[CV_IOHID_READERS_MAX];   /* a reader's queue is its own and idle: publish writes the primary's ring only */
+ unsigned readers;
  CFDictionaryRef service_properties, keyboard_properties;
  CFDataRef plist_records, plist_notice, plist_properties;
  CFDataRef plist_records_digitizer, plist_records_keyboard, plist_keyboard_properties;
@@ -69,6 +76,18 @@ static uint16_t rd16(const unsigned char *b, size_t o) { uint16_t v; memcpy(&v, 
 static uint64_t rd64(const unsigned char *b, size_t o) { uint64_t v; memcpy(&v, b + o, 8); return v; }
 
 static _Atomic uint64_t next_registry_id = 1;
+
+/* Caller holds the lock. Gives back a reader's idle queue memory and rights. */
+static void reader_queue_release_locked(struct cv_iohid_transport *t, int i) {
+ task_t self = mach_task_self();
+ if(t->reader[i].region)mach_vm_deallocate(self, t->reader[i].region, t->reader[i].region_size);
+ if(t->reader[i].alias)mach_vm_deallocate(self, t->reader[i].alias, t->reader[i].region_size);
+ if(t->reader[i].entry)mach_port_deallocate(self, t->reader[i].entry);
+ if(t->reader[i].notification)mach_port_deallocate(self, t->reader[i].notification);
+ t->reader[i].region = t->reader[i].alias = 0;t->reader[i].entry = t->reader[i].notification = MACH_PORT_NULL;
+ t->reader[i].queue_created = t->reader[i].started = 0;
+}
+
 
 static void record(struct cv_iohid_transport *t, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void record(struct cv_iohid_transport *t, const char *fmt, ...) {
@@ -224,19 +243,23 @@ static int matching_selects(const void *bytes, uint32_t length, char summary[96]
 static int initialize_service(struct cv_iohid_transport *t) {
  /* Two services on the same HID root: the digitizer the app already uses and a
   * keyboard (page 7 / usage 6) so UIKit can see a hardware keyboard attached.
+  * The keyboard also lists the Generic Desktop / Keyboard pair (1 / 6) that a
+  * real keyboard's top collection carries: GameController builds GCKeyboard
+  * only for a service whose DeviceUsagePairs hold it.
   * Both are transport-owned records with distinct registry ids; events of both
   * kinds travel through the same client queue. */
  int64_t rid = (int64_t)(0x46524f5300000000ull | atomic_fetch_add(&next_registry_id, 1));
  int64_t krid = (int64_t)(0x46524b5900000000ull | atomic_fetch_add(&next_registry_id, 1));
- int32_t page = 13, usage = 4, kpage = 7, kusage = 6, interval = 8000;
+ int32_t page = 13, usage = 4, kpage = 7, kusage = 6, gdpage = 1, interval = 8000;
  CFNumberRef ridn = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &rid);
  CFNumberRef kridn = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &krid);
  CFNumberRef pagen = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &page);
  CFNumberRef usagen = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &usage);
  CFNumberRef kpagen = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &kpage);
  CFNumberRef kusagen = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &kusage);
+ CFNumberRef gdpagen = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &gdpage);
  CFNumberRef intervaln = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &interval);
- if(!ridn || !kridn || !pagen || !usagen || !kpagen || !kusagen || !intervaln)goto fail;
+ if(!ridn || !kridn || !pagen || !usagen || !kpagen || !kusagen || !gdpagen || !intervaln)goto fail;
  const void *pair_keys[] = {CFSTR("DeviceUsagePage"), CFSTR("DeviceUsage")};
  const void *pair_values[] = {pagen, usagen};
  CFDictionaryRef pair = CFDictionaryCreate(kCFAllocatorDefault, pair_keys, pair_values, 2,
@@ -246,8 +269,11 @@ static int initialize_service(struct cv_iohid_transport *t) {
  const void *kpair_values[] = {kpagen, kusagen};
  CFDictionaryRef kpair = CFDictionaryCreate(kCFAllocatorDefault, pair_keys, kpair_values, 2,
    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
- const void *kpairs_values[] = {kpair};
- CFArrayRef kpairs = kpair ? CFArrayCreate(kCFAllocatorDefault, kpairs_values, 1, &kCFTypeArrayCallBacks) : NULL;
+ const void *gdpair_values[] = {gdpagen, kusagen};
+ CFDictionaryRef gdpair = CFDictionaryCreate(kCFAllocatorDefault, pair_keys, gdpair_values, 2,
+   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+ const void *kpairs_values[] = {gdpair, kpair};
+ CFArrayRef kpairs = (gdpair && kpair) ? CFArrayCreate(kCFAllocatorDefault, kpairs_values, 2, &kCFTypeArrayCallBacks) : NULL;
  const void *property_keys[] = {CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage"), CFSTR("Transport"),
    CFSTR("DisplayIntegrated"), CFSTR("Built-In"), CFSTR("ReportInterval"), CFSTR("SampleInterval"),
    CFSTR("DeviceUsagePairs"), CFSTR("Product")};
@@ -279,17 +305,17 @@ static int initialize_service(struct cv_iohid_transport *t) {
  t->plist_records_digitizer = serialize_plist(records);
  t->plist_records_keyboard = serialize_plist(keyboard_records);
  t->plist_keyboard_properties = serialize_plist(t->keyboard_properties);
- if(pair)CFRelease(pair);if(pairs)CFRelease(pairs);if(kpair)CFRelease(kpair);if(kpairs)CFRelease(kpairs);
+ if(pair)CFRelease(pair);if(pairs)CFRelease(pairs);if(gdpair)CFRelease(gdpair);if(kpair)CFRelease(kpair);if(kpairs)CFRelease(kpairs);
  if(record)CFRelease(record);if(keyboard_record)CFRelease(keyboard_record);
  if(records)CFRelease(records);if(keyboard_records)CFRelease(keyboard_records);if(all_records)CFRelease(all_records);
  if(notice)CFRelease(notice);
- CFRelease(ridn);CFRelease(kridn);CFRelease(pagen);CFRelease(usagen);CFRelease(kpagen);CFRelease(kusagen);CFRelease(intervaln);
+ CFRelease(ridn);CFRelease(kridn);CFRelease(pagen);CFRelease(usagen);CFRelease(kpagen);CFRelease(kusagen);CFRelease(gdpagen);CFRelease(intervaln);
  if(!t->plist_records || !t->plist_notice || !t->plist_properties || !t->plist_records_digitizer ||
     !t->plist_records_keyboard || !t->plist_keyboard_properties)return EPROTO;
  t->registry_id = (uint64_t)rid;t->keyboard_registry_id = (uint64_t)krid;t->service_live = 1;return 0;
 fail:
  if(ridn)CFRelease(ridn);if(kridn)CFRelease(kridn);if(pagen)CFRelease(pagen);if(usagen)CFRelease(usagen);
- if(kpagen)CFRelease(kpagen);if(kusagen)CFRelease(kusagen);if(intervaln)CFRelease(intervaln);
+ if(kpagen)CFRelease(kpagen);if(kusagen)CFRelease(kusagen);if(gdpagen)CFRelease(gdpagen);if(intervaln)CFRelease(intervaln);
  return ENOMEM;
 }
 
@@ -330,6 +356,13 @@ static int retire_locked(struct cv_iohid_transport *t, const char *reason) {
  if(t->callback)mach_port_deallocate(self, t->callback);
  if(t->entry)mach_port_deallocate(self, t->entry);
  t->connection = t->service = t->notification = t->task_name = t->callback = t->entry = MACH_PORT_NULL;
+ for(unsigned i = 0; i < CV_IOHID_READERS_MAX; i++) {
+  reader_queue_release_locked(t, (int)i);
+  if(t->reader[i].connection)mach_port_mod_refs(self, t->reader[i].connection, MACH_PORT_RIGHT_RECEIVE, -1);
+  if(t->reader[i].task_name)mach_port_deallocate(self, t->reader[i].task_name);
+  if(t->reader[i].callback)mach_port_deallocate(self, t->reader[i].callback);
+ }
+ memset(t->reader, 0, sizeof(t->reader));t->readers = 0;
  record(t, "{\"event\":\"iohid-transport-retired\",\"reason\":\"%s\",\"generation\":%llu,\"opens\":%u,\"starts\":%u,"
         "\"notifications\":%u,\"refusals\":%u,\"actual_input\":false,\"ui_passed\":false}",
         reason ? reason : "unspecified", (unsigned long long)t->generation, t->opens, t->starts, t->notifications, t->refusals);
@@ -357,6 +390,35 @@ static int refuse(struct cv_iohid_transport *t, mach_msg_header_t *h, kern_retur
  return 0;
 }
 
+/* Caller holds the lock. Closes one reader connection (its death, or a failed open reply); the primary is untouched. */
+static void close_reader_locked(struct cv_iohid_transport *t, int i, const char *reason) {
+ task_t self = mach_task_self();
+ if(!t->reader[i].connection)return;
+ reader_queue_release_locked(t, i);
+ mach_port_mod_refs(self, t->reader[i].connection, MACH_PORT_RIGHT_RECEIVE, -1);
+ if(t->reader[i].task_name)mach_port_deallocate(self, t->reader[i].task_name);
+ if(t->reader[i].callback)mach_port_deallocate(self, t->reader[i].callback);
+ record(t, "{\"event\":\"iohid-reader-closed\",\"reader_slot\":%d,\"client_type\":%u,\"reason\":\"%s\"}", i,
+        t->reader[i].client_type, reason);
+ memset(&t->reader[i], 0, sizeof(t->reader[i]));t->readers--;
+}
+
+/* A connection's liveness: the primary's (live_message), or a reader's, which holds while the lease is the same leased app
+ * process and generation it opened under, and the message comes from that process. */
+static int live_for(struct cv_iohid_transport *t, int reader, const audit_token_t *message) {
+ if(cv_iohid_is_primary(reader))return live_message(t, message);
+ pthread_mutex_lock(&t->lock);
+ audit_token_t lease;uint64_t generation = 0;memset(&lease, 0, sizeof(lease));
+ int open = !t->retired && t->reader[reader].connection;
+ int lease_error = open ? t->in.read_live_lease(t->in.context, &lease, &generation) : 0;
+ int e = cv_iohid_reader_live(t->retired, open, lease_error, generation, lease.val, t->reader[reader].generation,
+                              t->reader[reader].audit.val, message->val);
+ int admission = e == ESTALE ? retire_locked(t, "lease-changed") : 0;
+ pthread_mutex_unlock(&t->lock);
+ if(admission && t->in.retire_admission)t->in.retire_admission(t->in.context);
+ return e;
+}
+
 static int handle_open(struct cv_iohid_transport *t, mach_msg_header_t *h, const audit_token_t *audit) {
  unsigned char *b = (unsigned char *)h;
  /* __Xio_hideventsystem_open: complex, 4 descriptors, size 104 (else -304). */
@@ -372,16 +434,24 @@ static int handle_open(struct cv_iohid_transport *t, mach_msg_header_t *h, const
  mach_port_t task_name = rd32(b, 0x1c), callback = rd32(b, 0x48);
  uint32_t type = rd32(b, 0x5c), info_length = rd32(b, 0x60), attributes_length = rd32(b, 0x64);
  if(!MACH_PORT_VALID(task_name) || !MACH_PORT_VALID(callback))return refuse(t, h, IO_RETURN_BAD_ARGUMENT, "open-null-right");
- if(type != 2)return refuse(t, h, IO_RETURN_UNSUPPORTED, "open-client-type");
  char words[128];audit_words(words, audit);
  pthread_mutex_lock(&t->lock);
- const char *why = NULL;kern_return_t code = IO_RETURN_NOT_PERMITTED;
- audit_token_t lease;uint64_t generation = 0;
- if(t->retired)why = "retired";
- else if(t->in.read_live_lease(t->in.context, &lease, &generation) || !generation)why = "no-live-lease";
- else if(memcmp(&lease, audit, sizeof(lease)))why = "audit-differs";
- else if(t->opened){why = "already-open";code = IO_RETURN_EXCLUSIVE;}
- if(why){pthread_mutex_unlock(&t->lock);return refuse(t, h, code, why);}
+ audit_token_t lease;uint64_t generation = 0;memset(&lease, 0, sizeof(lease));
+ int lease_live = !t->retired && !t->in.read_live_lease(t->in.context, &lease, &generation) && generation;
+ struct cv_iohid_open_facts facts = {t->retired, lease_live, lease.val, audit->val, t->opened, type, t->readers};
+ const char *why = NULL;int exclusive = 0;
+ enum cv_iohid_open_role role = cv_iohid_open_decide(&facts, &why, &exclusive);
+ if(role == CV_IOHID_OPEN_REFUSE){
+  pthread_mutex_unlock(&t->lock);
+  record(t, "{\"event\":\"iohid-open-refused\",\"client_type\":%u,\"reason\":\"%s\",\"audit_words\":%s}", type, why, words);
+  return refuse(t, h, exclusive ? IO_RETURN_EXCLUSIVE : !strcmp(why, "open-client-type") ? IO_RETURN_UNSUPPORTED :
+                IO_RETURN_NOT_PERMITTED, why);
+ }
+ int slot = -1;
+ if(role == CV_IOHID_OPEN_READER) {
+  for(unsigned i = 0; i < CV_IOHID_READERS_MAX && slot < 0; i++)if(!t->reader[i].connection)slot = (int)i;
+  if(slot < 0){pthread_mutex_unlock(&t->lock);return refuse(t, h, IO_RETURN_EXCLUSIVE, "readers-full");}
+ }
  task_t self = mach_task_self();mach_port_t connection = MACH_PORT_NULL, previous = MACH_PORT_NULL;
  kern_return_t kr = mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &connection);
  if(!kr)kr = mach_port_insert_right(self, connection, connection, MACH_MSG_TYPE_MAKE_SEND);
@@ -393,8 +463,14 @@ static int handle_open(struct cv_iohid_transport *t, mach_msg_header_t *h, const
  /* Client death is also observed directly; the lease stays authoritative. */
  kern_return_t no_senders = mach_port_request_notification(self, connection, MACH_NOTIFY_NO_SENDERS, 1, connection,
                                                            MACH_MSG_TYPE_MAKE_SEND_ONCE, &previous);
- t->connection = connection;t->task_name = task_name;t->callback = callback;
- t->audit = *audit;t->generation = generation;t->client_type = type;t->opened = 1;t->opens++;
+ if(role == CV_IOHID_OPEN_READER) {
+  t->reader[slot].connection = connection;t->reader[slot].task_name = task_name;t->reader[slot].callback = callback;
+  t->reader[slot].client_type = type;t->reader[slot].generation = generation;t->reader[slot].audit = *audit;t->readers++;
+ } else {
+  t->connection = connection;t->task_name = task_name;t->callback = callback;
+  t->audit = *audit;t->generation = generation;t->client_type = type;t->opened = 1;
+ }
+ t->opens++;
  mach_port_t reply = h->msgh_remote_port;
  /* Adopted: keep them out of mach_msg_destroy below. */
  memset(b + 0x1c, 0, 4);memset(b + 0x48, 0, 4);
@@ -402,16 +478,19 @@ static int handle_open(struct cv_iohid_transport *t, mach_msg_header_t *h, const
  kr = port_reply(reply, ID_OPEN, connection, MACH_MSG_TYPE_MOVE_SEND); /* pinned server: MOVE_SEND */
  record(t, "{\"event\":\"iohid-open\",\"request_id\":70000,\"reply_id\":70100,\"reply_kr\":%d,\"client_type\":%u,"
         "\"caller_info_length\":%u,\"attributes_length\":%u,\"audit_words\":%s,\"generation\":%llu,"
-        "\"no_senders_request_kr\":%d,\"actual_input\":false,\"ui_passed\":false}",
-        kr, type, info_length, attributes_length, words, (unsigned long long)generation, no_senders);
- int admission = kr ? retire_locked(t, "open-reply-failed") : 0;
+        "\"no_senders_request_kr\":%d,\"role\":\"%s\",\"reader_slot\":%d,\"actual_input\":false,\"ui_passed\":false}",
+        kr, type, info_length, attributes_length, words, (unsigned long long)generation, no_senders,
+        role == CV_IOHID_OPEN_READER ? "reader" : "primary", slot);
+ int admission = 0;
+ if(kr && slot >= 0)close_reader_locked(t, slot, "open-reply-failed");
+ else if(kr)admission = retire_locked(t, "open-reply-failed");
  pthread_mutex_unlock(&t->lock);
  if(admission && t->in.retire_admission)t->in.retire_admission(t->in.context);
  mach_msg_destroy(h); /* deallocates the two OOL dictionaries; callerInfo/attributes are not authority */
  return 0;
 }
 
-static int handle_copy_matching_services(struct cv_iohid_transport *t, mach_msg_header_t *h,
+static int handle_copy_matching_services(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h,
                                          const audit_token_t *audit) {
  unsigned char *b = (unsigned char *)h;
  if(!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || rd32(b, 0x18) != 1 || h->msgh_size != MATCHING_SIZE)
@@ -420,10 +499,11 @@ static int handle_copy_matching_services(struct cv_iohid_transport *t, mach_msg_
   return refuse(t, h, MIG_TYPE_ERROR, "matching-descriptor");
  if(MACH_MSGH_BITS_REMOTE(h->msgh_bits) != MACH_MSG_TYPE_MOVE_SEND_ONCE || !MACH_PORT_VALID(h->msgh_remote_port))
   return refuse(t, h, MIG_BAD_ARGUMENTS, "matching-no-reply-right");
- int e = live_message(t, audit);
+ int e = live_for(t, reader, audit);
  if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "matching-not-live");
  uint32_t matching_length = rd32(b, 0x28);char summary[96] = {0};
  int mask = matching_selects((const void *)(uintptr_t)rd64(b, 0x1c), matching_length, summary);
+ mask = cv_iohid_matching_for(reader, mask);   /* a reader sees the keyboard service only */
  int matches = mask != 0;
  CFDataRef records = mask == 1 ? t->plist_records_digitizer : mask == 2 ? t->plist_records_keyboard :
    mask == 3 ? t->plist_records : NULL;
@@ -433,24 +513,24 @@ static int handle_copy_matching_services(struct cv_iohid_transport *t, mach_msg_
  kern_return_t kr = records ? matching_reply(reply, t->plist_notice, records) : KERN_RESOURCE_SHORTAGE;
  if(!records){error_reply(reply, ID_COPY_MATCHING_SERVICES, IO_RETURN_NO_MEMORY);}
  record(t, "{\"event\":\"iohid-copy-matching-services\",\"reply_id\":70101,\"records\":%d,"
-        "\"registry_id\":%llu,\"matching\":\"%s\",\"matching_length\":%u,\"reply_kr\":%d}",
-        mask == 3 ? 2 : matches ? 1 : 0, (unsigned long long)t->registry_id, summary, matching_length, kr);
+        "\"registry_id\":%llu,\"matching\":\"%s\",\"matching_length\":%u,\"reader_slot\":%d,\"reply_kr\":%d}",
+        mask == 3 ? 2 : matches ? 1 : 0, (unsigned long long)t->registry_id, summary, matching_length, reader, kr);
  if(empty_data)CFRelease(empty_data);if(empty)CFRelease(empty);
  mach_msg_destroy(h);return 0;
 }
 
-static int handle_clear_service_cache(struct cv_iohid_transport *t, mach_msg_header_t *h,
+static int handle_clear_service_cache(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h,
                                       const audit_token_t *audit) {
  if((h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || h->msgh_size != SIMPLE_SIZE || MACH_PORT_VALID(h->msgh_remote_port))
   return refuse(t, h, MIG_BAD_ARGUMENTS, "clear-cache-shape");
- int e = live_message(t, audit);
+ int e = live_for(t, reader, audit);
  if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "clear-cache-not-live");
- pthread_mutex_lock(&t->lock);t->cache_cleared = 1;pthread_mutex_unlock(&t->lock);
+ if(cv_iohid_is_primary(reader)){pthread_mutex_lock(&t->lock);t->cache_cleared = 1;pthread_mutex_unlock(&t->lock);}
  record(t, "{\"event\":\"iohid-clear-service-cache\",\"cleared\":true,\"reply\":\"none (send-only)\"}");
  mach_msg_destroy(h);return 0;
 }
 
-static int handle_service_conforms_to(struct cv_iohid_transport *t, mach_msg_header_t *h,
+static int handle_service_conforms_to(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h,
                                       const audit_token_t *audit) {
  unsigned char *b = (unsigned char *)h;
  if(!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || rd32(b, 0x18) != 1 || h->msgh_size != CONFORMS_SIZE)
@@ -459,13 +539,13 @@ static int handle_service_conforms_to(struct cv_iohid_transport *t, mach_msg_hea
   return refuse(t, h, MIG_TYPE_ERROR, "conforms-descriptor");
  if(MACH_MSGH_BITS_REMOTE(h->msgh_bits) != MACH_MSG_TYPE_MOVE_SEND_ONCE || !MACH_PORT_VALID(h->msgh_remote_port))
   return refuse(t, h, MIG_BAD_ARGUMENTS, "conforms-no-reply-right");
- int e = live_message(t, audit);if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "conforms-not-live");
+ int e = live_for(t, reader, audit);if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "conforms-not-live");
  uint64_t service_id = 0;
  if(!plist_service_id((const void *)(uintptr_t)rd64(b, 0x1c), rd32(b, 0x28), &service_id))
   return refuse(t, h, IO_RETURN_BAD_ARGUMENT, "conforms-service-id");
  uint32_t page = rd32(b, 0x38), usage = rd32(b, 0x3c);
- uint32_t conforms = t->service_live && ((service_id == t->registry_id && page == 13 && usage == 4) ||
-   (service_id == t->keyboard_registry_id && page == 7 && usage == 6));
+ uint32_t conforms = t->service_live && cv_iohid_service_visible(reader,
+   service_id == t->keyboard_registry_id && page == 7 && usage == 6, service_id == t->registry_id && page == 13 && usage == 4);
  mach_port_t reply = h->msgh_remote_port;h->msgh_remote_port = MACH_PORT_NULL;
  kern_return_t kr = boolean_reply(reply, ID_SERVICE_CONFORMS_TO, conforms);
  record(t, "{\"event\":\"iohid-service-conforms-to\",\"service_id\":%llu,\"usage_page\":%u,"
@@ -474,7 +554,7 @@ static int handle_service_conforms_to(struct cv_iohid_transport *t, mach_msg_hea
  mach_msg_destroy(h);return 0;
 }
 
-static int handle_service_property(struct cv_iohid_transport *t, mach_msg_header_t *h,
+static int handle_service_property(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h,
                                    const audit_token_t *audit, int all) {
  unsigned char *b = (unsigned char *)h;uint32_t id = (uint32_t)h->msgh_id;
  if(!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || rd32(b, 0x18) != 2 || h->msgh_size != PROPERTY_SERVICE_SIZE)
@@ -484,12 +564,12 @@ static int handle_service_property(struct cv_iohid_transport *t, mach_msg_header
   return refuse(t, h, MIG_TYPE_ERROR, all ? "properties-descriptors" : "property-service-descriptors");
  if(MACH_MSGH_BITS_REMOTE(h->msgh_bits) != MACH_MSG_TYPE_MOVE_SEND_ONCE || !MACH_PORT_VALID(h->msgh_remote_port))
   return refuse(t, h, MIG_BAD_ARGUMENTS, "property-service-no-reply-right");
- int e = live_message(t, audit);if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "property-service-not-live");
+ int e = live_for(t, reader, audit);if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "property-service-not-live");
  uint64_t service_id = 0;
  if(!plist_service_id((const void *)(uintptr_t)rd64(b, 0x1c), rd32(b, 0x28), &service_id))
   return refuse(t, h, IO_RETURN_BAD_ARGUMENT, "property-service-id");
  int is_keyboard = t->service_live && service_id == t->keyboard_registry_id;
- int valid_service = t->service_live && (service_id == t->registry_id || is_keyboard);
+ int valid_service = t->service_live && cv_iohid_service_visible(reader, is_keyboard, service_id == t->registry_id);
  CFDictionaryRef properties = is_keyboard ? t->keyboard_properties : t->service_properties;
  CFDataRef data = NULL;int exists = 0;char key_text[160] = "<all>";
  if(all){data = valid_service ? (is_keyboard ? t->plist_keyboard_properties : t->plist_properties) : NULL;exists = data != NULL;}
@@ -509,7 +589,7 @@ static int handle_service_property(struct cv_iohid_transport *t, mach_msg_header
  mach_msg_destroy(h);return 0;
 }
 
-static int handle_system_property(struct cv_iohid_transport *t, mach_msg_header_t *h,
+static int handle_system_property(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h,
                                   const audit_token_t *audit) {
  unsigned char *b = (unsigned char *)h;
  if(!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || rd32(b, 0x18) != 1 || h->msgh_size != PROPERTY_SIZE)
@@ -518,7 +598,7 @@ static int handle_system_property(struct cv_iohid_transport *t, mach_msg_header_
   return refuse(t, h, MIG_TYPE_ERROR, "system-property-descriptor");
  if(MACH_MSGH_BITS_REMOTE(h->msgh_bits) != MACH_MSG_TYPE_MOVE_SEND_ONCE || !MACH_PORT_VALID(h->msgh_remote_port))
   return refuse(t, h, MIG_BAD_ARGUMENTS, "system-property-no-reply-right");
- int e = live_message(t, audit);if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "system-property-not-live");
+ int e = live_for(t, reader, audit);if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "system-property-not-live");
  char key_text[160] = "<invalid>";
  CFStringRef key = plist_key((const void *)(uintptr_t)rd64(b, 0x1c), rd32(b, 0x28));
  if(key){CFStringGetCString(key, key_text, sizeof(key_text), kCFStringEncodingUTF8);CFRelease(key);}
@@ -529,18 +609,36 @@ static int handle_system_property(struct cv_iohid_transport *t, mach_msg_header_
  mach_msg_destroy(h);return 0;
 }
 
-static int handle_register_service_changed(struct cv_iohid_transport *t, mach_msg_header_t *h,
+static int handle_register_service_changed(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h,
                                            const audit_token_t *audit) {
  if((h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || h->msgh_size != SIMPLE_SIZE || MACH_PORT_VALID(h->msgh_remote_port))
   return refuse(t, h, MIG_BAD_ARGUMENTS, "register-service-changed-shape");
- int e = live_message(t, audit);if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "register-service-changed-not-live");
- pthread_mutex_lock(&t->lock);t->record_changed_registered = 1;pthread_mutex_unlock(&t->lock);
+ int e = live_for(t, reader, audit);if(e)return refuse(t, h, IO_RETURN_NOT_PERMITTED, "register-service-changed-not-live");
+ if(cv_iohid_is_primary(reader)){pthread_mutex_lock(&t->lock);t->record_changed_registered = 1;pthread_mutex_unlock(&t->lock);}
  record(t, "{\"event\":\"iohid-register-service-changed\",\"registered\":true,"
         "\"wire\":\"simple connection message; callback retained from open\"}");
  mach_msg_destroy(h);return 0;
 }
 
-static int handle_queue_create(struct cv_iohid_transport *t, mach_msg_header_t *h, const audit_token_t *audit) {
+/* The queue memory for one client: header first, single-threaded (the share-mode entry copies present pages), then the
+ * client's exact IOHIDEventQueueCreateWithVM mapping call replayed here. Returns whether the alias reads the fresh header. */
+static int ring_alloc(uint32_t capacity, mach_vm_address_t *region, mach_vm_address_t *alias, uint64_t *size,
+                      mach_port_t *entry, memory_object_size_t *entry_size, kern_return_t kr[3]) {
+ task_t self = mach_task_self();
+ *size = cv_iohid_ring_region_size(capacity, vm_page_size);*region = *alias = 0;*entry = MACH_PORT_NULL;*entry_size = *size;
+ kr[0] = *size ? mach_vm_allocate(self, region, *size, VM_FLAGS_ANYWHERE) : KERN_INVALID_ARGUMENT;
+ if(!kr[0])cv_iohid_ring_init((void *)*region, capacity);
+ kr[1] = kr[0] ? kr[0] :
+  mach_make_memory_entry_64(self, entry_size, *region, VM_PROT_READ | VM_PROT_WRITE | MAP_MEM_VM_SHARE, entry, MACH_PORT_NULL);
+ kr[2] = kr[1] ? kr[1] : *entry_size != *size ? KERN_INVALID_VALUE :
+  mach_vm_map(self, alias, *size, vm_page_mask, VM_FLAGS_ANYWHERE, *entry, 0, FALSE,
+              VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+ return !kr[2] && *alias != *region && !memcmp((const void *)*alias, (const void *)*region, CV_IOHID_RING_HEADER) &&
+  cv_iohid_ring_capacity((const void *)*region) == capacity && !cv_iohid_ring_head((const void *)*region) &&
+  !cv_iohid_ring_tail((const void *)*region);
+}
+
+static int handle_queue_create(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h, const audit_token_t *audit) {
  unsigned char *b = (unsigned char *)h;
  if(!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || rd32(b, 0x18) != 1 || h->msgh_size != QUEUE_CREATE_SIZE)
   return refuse(t, h, MIG_BAD_ARGUMENTS, "queue-create-shape");
@@ -548,50 +646,54 @@ static int handle_queue_create(struct cv_iohid_transport *t, mach_msg_header_t *
  if(MACH_MSGH_BITS_REMOTE(h->msgh_bits) != MACH_MSG_TYPE_MOVE_SEND_ONCE || !MACH_PORT_VALID(h->msgh_remote_port))
   return refuse(t, h, MIG_BAD_ARGUMENTS, "queue-create-no-reply-right");
  mach_port_t notification = rd32(b, 0x1c);uint32_t capacity = rd32(b, 0x30);
+ int primary = cv_iohid_is_primary(reader);
+ if(!primary && live_for(t, reader, audit))return refuse(t, h, IO_RETURN_NOT_PERMITTED, "not-live");
  pthread_mutex_lock(&t->lock);
- int e = live_locked(t, audit);
- if(e == ESTALE){int admission = retire_locked(t, "lease-changed");pthread_mutex_unlock(&t->lock);
-  if(admission && t->in.retire_admission)t->in.retire_admission(t->in.context);
-  return refuse(t, h, IO_RETURN_NOT_PERMITTED, "lease-changed");}
- const char *why = e ? "not-live" : t->queue_created ? "queue-exists" :
+ int e = 0;
+ if(primary) {
+  e = live_locked(t, audit);
+  if(e == ESTALE){int admission = retire_locked(t, "lease-changed");pthread_mutex_unlock(&t->lock);
+   if(admission && t->in.retire_admission)t->in.retire_admission(t->in.context);
+   return refuse(t, h, IO_RETURN_NOT_PERMITTED, "lease-changed");}
+ } else if(!t->reader[reader].connection)e = ENOTCONN;   /* closed between the check and the lock */
+ int exists = primary ? t->queue_created : t->reader[reader].queue_created;
+ const char *why = e ? "not-live" : exists ? "queue-exists" :
   (capacity != 0x4000 && capacity != 0x8000 && capacity != 0x20000) ? "capacity" :
   !MACH_PORT_VALID(notification) ? "null-notification" : NULL;
- kern_return_t code = e ? IO_RETURN_NOT_PERMITTED : t->queue_created ? IO_RETURN_EXCLUSIVE : IO_RETURN_BAD_ARGUMENT;
+ kern_return_t code = e ? IO_RETURN_NOT_PERMITTED : exists ? IO_RETURN_EXCLUSIVE : IO_RETURN_BAD_ARGUMENT;
  if(why){pthread_mutex_unlock(&t->lock);return refuse(t, h, code, why);}
- task_t self = mach_task_self();
- uint64_t size = cv_iohid_ring_region_size(capacity, vm_page_size);
- mach_vm_address_t region = 0, alias = 0;mach_port_t entry = MACH_PORT_NULL;
- memory_object_size_t entry_size = size;
- kern_return_t alloc_kr = size ? mach_vm_allocate(self, &region, size, VM_FLAGS_ANYWHERE) : KERN_INVALID_ARGUMENT;
- /* Header first, single-threaded: the share-mode entry copies present pages. */
- if(!alloc_kr)cv_iohid_ring_init((void *)region, capacity);
- kern_return_t entry_kr = alloc_kr ? alloc_kr :
-  mach_make_memory_entry_64(self, &entry_size, region, VM_PROT_READ | VM_PROT_WRITE | MAP_MEM_VM_SHARE, &entry, MACH_PORT_NULL);
- /* The client's exact IOHIDEventQueueCreateWithVM mapping call, replayed here. */
- kern_return_t alias_kr = entry_kr ? entry_kr : entry_size != size ? KERN_INVALID_VALUE :
-  mach_vm_map(self, &alias, size, vm_page_mask, VM_FLAGS_ANYWHERE, entry, 0, FALSE,
-              VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
- int matched = !alias_kr && alias != region && !memcmp((const void *)alias, (const void *)region, CV_IOHID_RING_HEADER) &&
-  cv_iohid_ring_capacity((const void *)region) == capacity && !cv_iohid_ring_head((const void *)region) &&
-  !cv_iohid_ring_tail((const void *)region);
+ mach_vm_address_t region, alias;uint64_t size;mach_port_t entry;memory_object_size_t entry_size;kern_return_t krs[3];
+ int matched = ring_alloc(capacity, &region, &alias, &size, &entry, &entry_size, krs);
  record(t, "{\"event\":\"iohid-queue-memory\",\"capacity\":%u,\"region_size\":%llu,\"page_size\":%llu,\"allocate_kr\":%d,"
         "\"entry_kr\":%d,\"entry_size\":%llu,\"alias_map_kr\":%d,\"alias_distinct\":%s,\"alias_header_matched\":%s,"
-        "\"entry_flags\":\"VM_PROT_READ|VM_PROT_WRITE|MAP_MEM_VM_SHARE\",\"genuine_server_flags\":\"0x60003 (not implemented by the core)\"}",
-        capacity, (unsigned long long)size, (unsigned long long)vm_page_size, alloc_kr, entry_kr,
-        (unsigned long long)entry_size, alias_kr, (!alias_kr && alias != region) ? "true" : "false", matched ? "true" : "false");
- if(!matched){
+        "\"entry_flags\":\"VM_PROT_READ|VM_PROT_WRITE|MAP_MEM_VM_SHARE\",\"genuine_server_flags\":\"0x60003 (not implemented by the core)\","
+        "\"reader_slot\":%d}",
+        capacity, (unsigned long long)size, (unsigned long long)vm_page_size, krs[0], krs[1],
+        (unsigned long long)entry_size, krs[2], (!krs[2] && alias != region) ? "true" : "false", matched ? "true" : "false", reader);
+ if(!matched){   /* never published: its memory and entry go back at once, so a retry cannot pile them up */
+  task_t self = mach_task_self();
   if(entry)mach_port_deallocate(self, entry);
-  /* An unmatched region stays allocated until exit; it was never published. */
+  if(alias && alias != region)mach_vm_deallocate(self, alias, size);
+  if(region)mach_vm_deallocate(self, region, size);
   pthread_mutex_unlock(&t->lock);return refuse(t, h, IO_RETURN_NO_MEMORY, "queue-memory");
  }
- t->region = region;t->alias = alias;t->region_size = size;t->capacity = capacity;t->entry = entry;
- t->notification = notification;t->alias_header_matched = 1;t->queue_created = 1;t->queue_creates++;
+ if(primary) {
+  t->region = region;t->alias = alias;t->region_size = size;t->capacity = capacity;t->entry = entry;
+  t->notification = notification;t->alias_header_matched = 1;t->queue_created = 1;
+ } else {
+  t->reader[reader].region = region;t->reader[reader].alias = alias;t->reader[reader].region_size = size;
+  t->reader[reader].capacity = capacity;t->reader[reader].entry = entry;t->reader[reader].notification = notification;
+  t->reader[reader].queue_created = 1;
+ }
+ t->queue_creates++;
  mach_port_t reply = h->msgh_remote_port;
  memset(b + 0x1c, 0, 4);h->msgh_remote_port = MACH_PORT_NULL;
  kern_return_t kr = port_reply(reply, ID_QUEUE_CREATE, entry, MACH_MSG_TYPE_COPY_SEND); /* pinned server: COPY_SEND */
  record(t, "{\"event\":\"iohid-queue-create\",\"request_id\":70015,\"reply_id\":70115,\"reply_kr\":%d,\"capacity\":%u,"
-        "\"notification_right_retained\":true,\"actual_input\":false}", kr, capacity);
- int admission = kr ? retire_locked(t, "queue-create-reply-failed") : 0;
+        "\"notification_right_retained\":true,\"reader_slot\":%d,\"actual_input\":false}", kr, capacity, reader);
+ int admission = 0;
+ if(kr && !primary)close_reader_locked(t, reader, "queue-create-reply-failed");
+ else if(kr)admission = retire_locked(t, "queue-create-reply-failed");
  pthread_mutex_unlock(&t->lock);
  if(admission && t->in.retire_admission)t->in.retire_admission(t->in.context);
  mach_msg_destroy(h);
@@ -599,42 +701,65 @@ static int handle_queue_create(struct cv_iohid_transport *t, mach_msg_header_t *
 }
 
 /* queue_start/stop: simple 24-byte send-only messages; no reply exists. */
-static int handle_start_stop(struct cv_iohid_transport *t, mach_msg_header_t *h, const audit_token_t *audit, int start) {
+/* queue_start/stop: simple 24-byte send-only messages; no reply exists. A reader's queue is idle: only its flag changes. */
+static int handle_start_stop(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h, const audit_token_t *audit,
+                             int start) {
  if((h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || h->msgh_size != SIMPLE_SIZE || MACH_PORT_VALID(h->msgh_remote_port))
   return refuse(t, h, MIG_BAD_ARGUMENTS, start ? "queue-start-shape" : "queue-stop-shape");
+ int primary = cv_iohid_is_primary(reader);
+ if(!primary && live_for(t, reader, audit))return refuse(t, h, IO_RETURN_NOT_PERMITTED, "not-live");
  pthread_mutex_lock(&t->lock);
- int e = live_locked(t, audit);
- if(e == ESTALE){int admission = retire_locked(t, "lease-changed");pthread_mutex_unlock(&t->lock);
-  if(admission && t->in.retire_admission)t->in.retire_admission(t->in.context);
-  return refuse(t, h, IO_RETURN_NOT_PERMITTED, "lease-changed");}
- if(e || !t->queue_created){pthread_mutex_unlock(&t->lock);return refuse(t, h, IO_RETURN_NOT_PERMITTED, e ? "not-live" : "no-queue");}
+ int e = 0;
+ if(primary) {
+  e = live_locked(t, audit);
+  if(e == ESTALE){int admission = retire_locked(t, "lease-changed");pthread_mutex_unlock(&t->lock);
+   if(admission && t->in.retire_admission)t->in.retire_admission(t->in.context);
+   return refuse(t, h, IO_RETURN_NOT_PERMITTED, "lease-changed");}
+ } else if(!t->reader[reader].connection)e = ENOTCONN;
+ int created = primary ? t->queue_created : t->reader[reader].queue_created;
+ if(e || !created){pthread_mutex_unlock(&t->lock);return refuse(t, h, IO_RETURN_NOT_PERMITTED, e ? "not-live" : "no-queue");}
+ mach_vm_address_t region = primary ? t->region : t->reader[reader].region;
+ uint32_t capacity = primary ? t->capacity : t->reader[reader].capacity;
  /* The client can write this shared header. Allocation extent is owned by
   * the provider; never accept a larger capacity or out-of-range indices. */
- uint32_t head = cv_iohid_ring_head((const void *)t->region);
- uint32_t tail = cv_iohid_ring_tail((const void *)t->region);
- if(cv_iohid_ring_capacity((const void *)t->region) != t->capacity ||
-    head > t->capacity || tail > t->capacity || (head & 3) || (tail & 3)) {
-  t->started = 0;
+ uint32_t head = cv_iohid_ring_head((const void *)region);
+ uint32_t tail = cv_iohid_ring_tail((const void *)region);
+ if(cv_iohid_ring_capacity((const void *)region) != capacity ||
+    head > capacity || tail > capacity || (head & 3) || (tail & 3)) {
+  if(primary)t->started = 0;else t->reader[reader].started = 0;
   pthread_mutex_unlock(&t->lock);
   return refuse(t, h, IO_RETURN_BAD_ARGUMENT, "queue-shared-bounds");
  }
- t->started = start;
+ if(primary)t->started = start;else t->reader[reader].started = start;
  unsigned drained = 0;
  if(start)t->starts++;
  else {
   /* IOHIDEventQueueStop: inactive, then __IODataQueueDequeue until it fails. */
   t->stops++;
   uint32_t size;const unsigned char *entry;
-  while(drained <= t->capacity / 4 && (entry = cv_iohid_ring_peek((void *)t->region, t->capacity, &size)) != NULL) {
-   cv_iohid_ring_consume((void *)t->region, entry, size);drained++;
+  while(drained <= capacity / 4 && (entry = cv_iohid_ring_peek((void *)region, capacity, &size)) != NULL) {
+   cv_iohid_ring_consume((void *)region, entry, size);drained++;
   }
  }
  record(t, "{\"event\":\"iohid-queue-%s\",\"request_id\":%d,\"reply\":\"none (send-only)\",\"drained\":%u,\"head\":%u,"
-        "\"tail\":%u,\"actual_input\":false}", start ? "start" : "stop", h->msgh_id, drained,
-        cv_iohid_ring_head((const void *)t->region), cv_iohid_ring_tail((const void *)t->region));
+        "\"tail\":%u,\"reader_slot\":%d,\"actual_input\":false}", start ? "start" : "stop", h->msgh_id, drained,
+        cv_iohid_ring_head((const void *)region), cv_iohid_ring_tail((const void *)region), reader);
  pthread_mutex_unlock(&t->lock);
  mach_msg_destroy(h);
  return 0;
+}
+
+/* 70002 from a reader: a send-only message with one plist (GameController's monitor client sends it after its lookups).
+ * Bounded shape check, recorded, nothing kept: a reader changes no transport state. */
+static int handle_reader_properties(struct cv_iohid_transport *t, int reader, mach_msg_header_t *h, const audit_token_t *audit) {
+ unsigned char *b = (unsigned char *)h;
+ if(!cv_iohid_reader_properties_shape(!!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX), rd32(b, 0x18), h->msgh_size,
+    MACH_PORT_VALID(h->msgh_remote_port), b[0x27], rd32(b, 0x28), rd32(b, 0x34), MACH_MSG_OOL_DESCRIPTOR))
+  return refuse(t, h, MIG_BAD_ARGUMENTS, "reader-properties-shape");
+ if(live_for(t, reader, audit))return refuse(t, h, IO_RETURN_NOT_PERMITTED, "reader-properties-not-live");
+ record(t, "{\"event\":\"iohid-reader-properties\",\"request_id\":70002,\"reader_slot\":%d,\"bytes\":%u,"
+        "\"kept\":false,\"reply\":\"none (send-only)\"}", reader, rd32(b, 0x28));
+ mach_msg_destroy(h);return 0;
 }
 
 static int handle(struct cv_iohid_transport *t, mach_msg_header_t *h, size_t capacity) {
@@ -646,31 +771,40 @@ static int handle(struct cv_iohid_transport *t, mach_msg_header_t *h, size_t cap
   return refuse(t, h, MIG_TRAILER_ERROR, "audit-trailer");
  uint32_t id = (uint32_t)h->msgh_id;
  pthread_mutex_lock(&t->lock);
- mach_port_t service = t->service, connection = t->connection;
+ mach_port_t service = t->service, connection = t->connection;int reader = -1;
+ for(unsigned i = 0; i < CV_IOHID_READERS_MAX && h->msgh_local_port; i++)
+  if(t->reader[i].connection == h->msgh_local_port)reader = (int)i;
  pthread_mutex_unlock(&t->lock);
  if(service && h->msgh_local_port == service) {
   if(id == ID_OPEN)return handle_open(t, h, &trailer.msgh_audit);
   return refuse(t, h, (id > ID_FIRST && id < ID_END) ? IO_RETURN_UNSUPPORTED : MIG_BAD_ID, "service-routine");
  }
- if(!connection || h->msgh_local_port != connection)return refuse(t, h, MIG_BAD_ID, "stale-destination");
- /* Kernel-originated no-senders: header + NDR + mscount, no reply right, pid 0 audit. */
+ if(cv_iohid_is_primary(reader) && (!connection || h->msgh_local_port != connection))
+  return refuse(t, h, MIG_BAD_ID, "stale-destination");
+ /* Kernel-originated no-senders: header + NDR + mscount, no reply right, pid 0 audit. A reader's closes that reader only. */
  if(id == MACH_NOTIFY_NO_SENDERS && !(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) && h->msgh_size == 36 &&
     !MACH_PORT_VALID(h->msgh_remote_port) && trailer.msgh_audit.val[5] == 0) {
   mach_msg_destroy(h);
-  retire(t, "client-connection-no-senders");
+  if(!cv_iohid_is_primary(reader)){pthread_mutex_lock(&t->lock);close_reader_locked(t, reader, "client-connection-no-senders");
+   pthread_mutex_unlock(&t->lock);}
+  else retire(t, "client-connection-no-senders");
   return 0;
  }
+ enum cv_iohid_route route = cv_iohid_route_for(reader, id);
+ if(route == CV_IOHID_ROUTE_READER_PROPERTIES)return handle_reader_properties(t, reader, h, &trailer.msgh_audit);
+ if(route == CV_IOHID_ROUTE_REFUSE)
+  return refuse(t, h, (id > ID_FIRST && id < ID_END) ? IO_RETURN_NOT_PERMITTED : MIG_BAD_ID, "reader-routine");
  switch(id) {
- case ID_COPY_MATCHING_SERVICES: return handle_copy_matching_services(t, h, &trailer.msgh_audit);
- case ID_CLEAR_SERVICE_CACHE: return handle_clear_service_cache(t, h, &trailer.msgh_audit);
- case ID_SERVICE_CONFORMS_TO: return handle_service_conforms_to(t, h, &trailer.msgh_audit);
- case ID_COPY_PROPERTY_FOR_SERVICE: return handle_service_property(t, h, &trailer.msgh_audit, 0);
- case ID_COPY_PROPERTIES_FOR_SERVICE: return handle_service_property(t, h, &trailer.msgh_audit, 1);
- case ID_COPY_PROPERTY: return handle_system_property(t, h, &trailer.msgh_audit);
- case ID_QUEUE_CREATE: return handle_queue_create(t, h, &trailer.msgh_audit);
- case ID_QUEUE_START: return handle_start_stop(t, h, &trailer.msgh_audit, 1);
- case ID_QUEUE_STOP: return handle_start_stop(t, h, &trailer.msgh_audit, 0);
- case ID_REGISTER_SERVICE_CHANGED: return handle_register_service_changed(t, h, &trailer.msgh_audit);
+ case ID_COPY_MATCHING_SERVICES: return handle_copy_matching_services(t, reader, h, &trailer.msgh_audit);
+ case ID_CLEAR_SERVICE_CACHE: return handle_clear_service_cache(t, reader, h, &trailer.msgh_audit);
+ case ID_SERVICE_CONFORMS_TO: return handle_service_conforms_to(t, reader, h, &trailer.msgh_audit);
+ case ID_COPY_PROPERTY_FOR_SERVICE: return handle_service_property(t, reader, h, &trailer.msgh_audit, 0);
+ case ID_COPY_PROPERTIES_FOR_SERVICE: return handle_service_property(t, reader, h, &trailer.msgh_audit, 1);
+ case ID_COPY_PROPERTY: return handle_system_property(t, reader, h, &trailer.msgh_audit);
+ case ID_QUEUE_CREATE: return handle_queue_create(t, reader, h, &trailer.msgh_audit);
+ case ID_QUEUE_START: return handle_start_stop(t, reader, h, &trailer.msgh_audit, 1);
+ case ID_QUEUE_STOP: return handle_start_stop(t, reader, h, &trailer.msgh_audit, 0);
+ case ID_REGISTER_SERVICE_CHANGED: return handle_register_service_changed(t, reader, h, &trailer.msgh_audit);
  default: return refuse(t, h, (id > ID_FIRST && id < ID_END) ? IO_RETURN_UNSUPPORTED : MIG_BAD_ID, "connection-routine");
  }
 }
@@ -738,7 +872,6 @@ void cv_iohid_transport_retire(struct cv_iohid_transport *t, const char *reason)
  * old child's connection, queue region and rights are retired (as at its death), then a fresh service port joins the responder's
  * port set and the transport is open for one new client: the next open binds that child's audit and lease generation exactly as
  * the first one did. The caller admits the new service port. */
-extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);   /* as mach_vm_allocate above */
 int cv_iohid_transport_rearm(struct cv_iohid_transport *t) {
  if(!t)return EINVAL;
  pthread_mutex_lock(&t->lock);
