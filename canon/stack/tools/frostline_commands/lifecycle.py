@@ -1191,6 +1191,7 @@ def _cmd_test(
                     "executable": receipt["executable"],
                     "app_name": receipt["app_name"],
                     "config": str(cpath),
+                    "mode": c["mode"],
                 },
             )
         )

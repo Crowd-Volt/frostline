@@ -45,7 +45,7 @@ class TestFailureResult(unittest.TestCase):
             runner.mkdir()
             (runner / "stdout.log").write_text(console)
             argv = [
-                "xctest",   # the core's canonical words start with the action
+                "xctest",  # the core's canonical words start with the action
                 str(root),
                 "--xctestrun",
                 str(xr),
@@ -75,7 +75,9 @@ class TestFailureResult(unittest.TestCase):
                     CORE_STEP=True,
                 ),
                 mock.patch.object(ft, "prepare", return_value=(products, cfg)),
-                mock.patch.object(ft, "configure", return_value={}),
+                mock.patch.object(
+                    ft, "configure", side_effect=lambda c, skip: dict(c)
+                ),  # its run config, mode included
                 mock.patch.object(ft, "watch", return_value=stop),
                 mock.patch.object(F, "read_session", return_value=session),
                 mock.patch.object(F, "supervisor_alive", return_value=True),
@@ -111,7 +113,9 @@ class TestFailureResult(unittest.TestCase):
                 )
             self.assertTrue((Path(result["out"]) / "summary.json").is_file())
             self.assertTrue((Path(result["out"]) / "junit.xml").is_file())
-            self.summary = json.loads((Path(result["out"]) / "summary.json").read_text())
+            self.summary = json.loads(
+                (Path(result["out"]) / "summary.json").read_text()
+            )
             return result
 
     def test_pass_returns_only_where_the_run_is(self):

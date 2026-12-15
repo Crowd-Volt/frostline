@@ -765,7 +765,9 @@ def stage_launch(
             "embedded_js_bundle": False,
         }
         s["xct"] = x["config"]
-        if x["config"].get("mode") == "hosted":  # the host app takes the Metal rule
+        if (
+            x["mode"] == "hosted"
+        ):  # the host app takes the Metal rule (config is the run config's path)
             host.metal_refused(x["dir"], a.variant, "--app APP")
     elif getattr(a, "app", None):
         if (
