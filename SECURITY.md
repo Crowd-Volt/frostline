@@ -109,6 +109,33 @@ secrets out of command lines and out of loopback services; a member who runs a p
 readable by every member, or run it on their laptop and give the device its port with `frostline net forward PORT` from the
 laptop. People who must not see each other's activity need separate VMs.
 
+## Known Limits in 0.1
+
+These are known and accepted for 0.1. Each one is a place where Frostline does not hold a boundary you might expect.
+
+- **Devices use the box's network.** A device has no network namespace of its own. A server an app starts listens on the box's
+  network, and an app can connect to any loopback service on the box, including services of other accounts. Keep the box's
+  firewall closed to what you do not mean to expose.
+- **No boundary between processes of one account.** The namespace service starts a device's processes for any process of the
+  calling account. A sandbox that runs as your account and can reach `/run/frostline-nsd/nsd.sock` does not confine what it asks
+  Frostline to start. Do not rely on such a sandbox to hold back code that runs as you.
+- **A box without a team is for one person.** On a box installed without `--team`, every local account can use the namespace
+  service for its own account. Two accounts can also be given the same device address for forwards, and the first lease wins. If
+  more than one person uses the box, install it with `--team`, or give each person their own VM.
+- **Devices of one account are not separated from each other.** A device's processes may ask the namespace service for the
+  mounts a launch uses, inside the account's namespace. That can affect the account's other devices, never another account's.
+- **Some steps run as root on content from outside.** The shared store build decompresses Apple's runtime as root, after the
+  pinned size and measurement checks and the per-segment integrity checks, and before the whole-archive hash. 7-Zip and zstd run
+  as root when the installer unpacks a download or an export. A few setup downloads have no size limit before their hash is
+  checked.
+- **Smaller items inside the account's own namespace.** The namespace service looks up the account's groups as root inside the
+  account's namespace. Masking mounts follow links the account itself made. The list of folders never given to a device is
+  checked one level deep. The runtime extractor's write limit can be exceeded. All of these affect only the account that
+  causes them.
+- **Kernel settings.** The installer raises `fs.inotify.max_user_watches`, `fs.inotify.max_user_instances`, `vm.max_map_count`
+  and `kernel.pid_max`. That raises how much kernel memory each local user can hold. The account's view of the shared runtime
+  store turns file leases off for the whole box (`fs.leases-enable = 0`); a program that relies on leases loses them (item 3 above).
+
 ## Out of Scope
 
 - Denial of service caused by an app consuming host CPU, memory, or disk up to configured limits.
