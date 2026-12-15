@@ -351,11 +351,10 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
                 minutes_max=host.CU.session_limit(host.CANON)["max"],
                 next=f"frostline up {target} --minutes {cannot[1]:d}",
             )
-    if (
-        not getattr(a, "standby", False)
-        and host.DEVICE
-        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
-    ):  # lab 3 v197: this device's standby, when it can serve this up
+    if not getattr(a, "standby", False) and host.DEVICE not in (
+        host.BG_DEVICE,
+        host.LS_DEVICE,
+    ):  # lab 3 v197: this device's standby, the solo session's too (.39 said busy)
         claimed = host._pool_up(a)
         if claimed is not None:
             if (
