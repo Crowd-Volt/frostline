@@ -554,6 +554,8 @@ class Limits(Front):
 
         w = threading.Thread(target=watch, daemon=True)
         w.start()
+        self.addCleanup(w.join, 10)                                 # last in, first out: stopped and joined before the folder goes
+        self.addCleanup(stop.set)
         barrier, results = threading.Barrier(2), []
 
         def refresh(i):
@@ -569,6 +571,7 @@ class Limits(Front):
             t.join(30)
         time.sleep(1.5)                                             # let both revalidations commit behind the answers
         stop.set()
+        w.join(10)                                                  # never still reading when the test's folder is removed
         self.assertEqual(len(results), 2)                           # both requests were served
         self.assertEqual(overshoot, [], 'simultaneous refreshes exceeded the byte budget: %s' % overshoot[:3])
         total = sum(r['bytes'] for r in self.held()['manifests'])
