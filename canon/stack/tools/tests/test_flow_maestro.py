@@ -387,6 +387,70 @@ class Run(unittest.TestCase):
         self.assertEqual(len([c for c, _ in self.calls if c == 'tapOn']), 3)
 
 
+    def test_repeat_times_and_while(self) -> None:
+        self.visible = {'more'}
+        orig = F.flow_step
+
+        def step(s: object, st: dict, out_dir: object, state: dict) -> object:
+            out = orig(s, st, out_dir, state)
+            if st['cmd'] == 'tapOn' and len([c for c, _ in self.calls if c == 'tapOn']) >= 3:
+                self.visible.discard('more')   # the third tap makes the button go away
+            return out
+        with mock.patch.object(F, 'flow_step', step):
+            r, failed = self.run_flow('''
+            appId: dev.example.app
+            ---
+            - repeat:
+                times: 2
+                commands: [ { inputText: x } ]
+            - repeat:
+                while: { visible: { id: more } }
+                commands: [ { tapOn: { id: more } } ]
+            - repeat:
+                times: 5
+                while: { true: "${1 === 2}" }
+                commands: [ { inputText: never } ]
+            ''')
+        self.assertIsNone(failed, failed)
+        self.assertEqual([a for c, a in self.calls if c == 'inputText'], ['x', 'x'])
+        self.assertEqual(len([c for c, _ in self.calls if c == 'tapOn']), 3)
+        self.assertEqual([x['detail'].get('rounds') for x in r.rows if x['cmd'] == 'repeat'], [2, 3, 0])
+        self.assertEqual([x['n'] for x in r.rows if x['cmd'] == 'inputText'], ['1.1.1', '1.2.1'])
+
+    def test_repeat_needs_commands_and_a_bound(self) -> None:
+        for body in ('- repeat: { times: 2 }', '- repeat: { commands: [ back ] }', '- repeat: { times: -1, commands: [ back ] }',
+                     '- repeat: { while: { enabled: true }, commands: [ back ] }', '- repeat: { while: {}, commands: [ back ] }'):
+            with self.assertRaises(F.FlowSpecError, msg=body):
+                F.flow_load(write(self.d, 'bad.yaml', 'appId: dev.example.app\n---\n' + body + '\n'))
+
+    def test_kill_clear_paste(self) -> None:
+        r, failed = self.run_flow('''
+            appId: dev.example.app
+            ---
+            - copyTextFrom: { id: phone }
+            - pasteText
+            - killApp
+            - launchApp
+            - clearState
+            - launchApp
+            ''')
+        self.assertIsNone(failed, failed)
+        self.assertEqual([a for c, a in self.calls if c == 'inputText'], ['(555) 123-4567'])
+        self.assertEqual([c for c, _ in self.calls][-3:], ['stopApp', 'launchApp', 'launchApp'])   # killApp runs as stopApp
+        self.assertTrue([a for c, a in self.calls if c == 'launchApp'][1].get('clearState'))   # clearState: fresh data at launchApp
+        self.assertEqual(r.rows[-2]['detail'].get('cleared'), 'at the next launchApp')
+
+    def test_paste_without_copy_and_unsupported_names(self) -> None:
+        r, failed = self.run_flow('appId: dev.example.app\n---\n- pasteText\n')
+        self.assertIn('nothing was copied', failed['error'])
+        r, failed = self.run_flow('appId: dev.example.app\n---\n- clearState\n- openLink: myapp://x\n')
+        self.assertIn('run launchApp first', failed['error'])
+        with self.assertRaises(F.FlowSpecError) as e:
+            F.flow_load(write(self.d, 'js.yaml', 'appId: dev.example.app\n---\n- evalScript: ${output.x = 1}\n'))
+        self.assertIn('evalScript is not supported by frostline test flow: it runs JavaScript', str(e.exception))
+        with self.assertRaises(F.FlowSpecError):
+            F.flow_load(write(self.d, 'k.yaml', 'appId: dev.example.app\n---\n- killApp: com.other.app\n'))
+
 class EnvFile(unittest.TestCase):
     def test_mode_600_only(self):
         d = scratch_dir(self.addCleanup)

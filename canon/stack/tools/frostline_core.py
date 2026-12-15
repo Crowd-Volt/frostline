@@ -10513,8 +10513,15 @@ COMMAND_KEYS = {
     'longPressOn': SELECTOR_KEYS | {'allowOccluded'},
     'doubleTapOn': SELECTOR_KEYS | {'allowOccluded'},
     'twoFingerRotate': {'center', 'degrees', 'radius', 'duration', 'label', 'optional'},   # a Frostline extension (lab 5 r8)
+    # Maestro's repeat (while = runFlow's when); killApp is stopApp on iOS; clearState / clearKeychain apply at the next launchApp
+    'repeat': {'times', 'while', 'commands', 'label', 'optional'}, 'killApp': {'appId', 'label', 'optional'},
+    'clearState': {'appId', 'label', 'optional'}, 'clearKeychain': {'label', 'optional'}, 'pasteText': {'label', 'optional'},
 }
-NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording'}
+NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText'}
+FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
+    dict.fromkeys(('setLocation', 'travel'), 'use frostline up --location LAT,LON') | {'addMedia': 'use frostline push-file'} | \
+    dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
+    dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
 FLOW_CORE_TREE: Path | None = None   # the folder the core extracted a flow's files into (a call through the core)
 FLOW_BOUNDED = False   # a dry-run plan: read with the bounded YAML loader and its limits
 FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before this)
@@ -10748,6 +10755,8 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             cmd, arg = next(iter(item.items()))
         else:
             raise FlowSpecError('%s: each step is one command (a string or a one-key map), got %r' % (where, item))
+        if cmd in FLOW_UNSUPPORTED:
+            raise FlowSpecError('%s: Maestro command %s is not supported by frostline test flow: %s' % (where, cmd, FLOW_UNSUPPORTED[cmd]))
         if cmd not in COMMAND_KEYS:
             raise FlowSpecError('%s: Maestro command %r is not supported by frostline test flow (supported: %s)'
                                 % (where, cmd, ', '.join(sorted(COMMAND_KEYS))))
@@ -10767,10 +10776,10 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             if bad:
                 raise FlowSpecError('%s: %s key(s) %s not supported by frostline test flow (supported: %s)'
                                     % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(COMMAND_KEYS[cmd]))))
-        if cmd in ('launchApp', 'stopApp') and isinstance(arg, dict) and arg.get('appId', header.get('appId')) != header.get('appId'):
+        if cmd in ('launchApp', 'stopApp', 'killApp', 'clearState') and isinstance(arg, dict) and arg.get('appId', header.get('appId')) != header.get('appId'):
             raise FlowSpecError('%s: %s appId %r: one app per session (%s)' % (where, cmd, arg['appId'], header.get('appId')))
-        if cmd == 'stopApp' and isinstance(arg, str) and arg != header.get('appId'):
-            raise FlowSpecError('%s: stopApp %r: one app per session (%s)' % (where, arg, header.get('appId')))
+        if cmd in ('stopApp', 'killApp', 'clearState') and isinstance(arg, str) and arg != header.get('appId'):
+            raise FlowSpecError('%s: %s %r: one app per session (%s)' % (where, cmd, arg, header.get('appId')))
         if cmd == 'pressKey' and not dynamic:
             key = arg.get('key') if isinstance(arg, dict) else arg
             if str(key).lower() not in FLOW_KEYS and str(key).lower() not in FLOW_BUTTONS:
@@ -10813,8 +10822,11 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                 raise FlowSpecError('%s: swipe direction must be UP, DOWN, LEFT or RIGHT' % where)
             if 'from' in arg:
                 arg = dict(arg, **{'from': _selector(cmd, arg['from'], where)})
-        if cmd in ('runFlow', 'retry'):
+        if cmd in ('runFlow', 'retry', 'repeat'):
             a = {'file': arg} if isinstance(arg, str) else dict(arg)
+            if cmd == 'repeat' and ('commands' not in a or not ({'times', 'while'} & set(a)) or a.setdefault('when', a.pop('while', None)) == {}
+                                    or ('times' in a and '${' not in str(a['times']) and not str(a['times']).isdigit())):
+                raise FlowSpecError('%s: repeat needs commands, and times or while (or both)' % where)
             if ('file' in a) == ('commands' in a):
                 raise FlowSpecError('%s: %s needs a file or commands (one of them)' % (where, cmd))
             if a.get('env') is not None and not isinstance(a['env'], dict):
@@ -10853,7 +10865,7 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                 raise FlowSpecError('%s: openLink needs a link' % where)
             arg = a
         st['arg'] = arg
-        if cmd in ('launchApp', 'stopApp'):
+        if cmd in ('launchApp', 'stopApp', 'killApp'):
             st['flow_app_id'] = header.get('appId')
         steps.append(st)
     return steps
@@ -12926,11 +12938,20 @@ class _FlowRun:
 
     def execute(self, st, env, sid):
         cmd = st['cmd']
-        if cmd in ('runFlow', 'retry', 'assertTrue'):
+        if cmd in ('runFlow', 'retry', 'repeat', 'assertTrue'):
             self.state.pop('_settle_floor', None)  # runner-handled commands bypass _flow_step
-        if cmd in ('runFlow', 'retry'):
+        if cmd in ('runFlow', 'retry', 'repeat'):
             a = st['arg']
             sub, base_env = st.get('sub'), env
+            if cmd == 'repeat':   # Maestro: the condition is checked before each round, at most `times` rounds
+                times, k = int(MAE.substitute(a.get('times', FLOW_MAX_STEPS), env, self.scope())), 0
+                while k < times and (not a.get('when') or _flow_when(self.state.get('session'), a['when'], env, self.scope(), self.state)[0]):
+                    self.executed += 1   # a round counts against the step budget, so a while that never ends stops there
+                    if self.executed > FLOW_MAX_STEPS:
+                        raise StepFailed('repeat ran more than %d steps (a while that never ends?)' % FLOW_MAX_STEPS)
+                    self.run(sub, env, '%s.%d.' % (sid, k + 1))
+                    k += 1
+                return {'rounds': k}
             if cmd == 'runFlow' and a.get('when'):
                 s = self.state.get('session')
                 ok, why = _flow_when(s, a['when'], env, self.scope(), self.state)
@@ -12976,6 +12997,15 @@ class _FlowRun:
             if not ok:
                 raise StepFailed('assertTrue: the condition is false')
             return {'true': True}
+        if cmd in ('clearState', 'clearKeychain'):   # the keychain lives in the app's data here: either clears both
+            self.state.update(stopped=True, clear_next=True)
+            return {'stopped': True, 'cleared': 'at the next launchApp', **({'warning': "the app's data is cleared too"} if cmd == 'clearKeychain' else {})}
+        if cmd in ('killApp', 'pasteText') or (cmd == 'openLink' and self.state.get('clear_next')):
+            if cmd == 'pasteText' and not self.state.get('copied'):
+                raise StepFailed('pasteText: nothing was copied (copyTextFrom puts text on the clipboard)')
+            if cmd == 'openLink':
+                raise StepFailed('openLink after clearState: run launchApp first (it starts the app from fresh data)')
+            st, arg = (dict(st, cmd='stopApp'), None) if cmd == 'killApp' else (dict(st, cmd='inputText'), self.state['copied'])
         st2 = dict(st, arg=arg)
         # Explicit flow -e options: FROSTLINE_FLOW_SETTLE for every step; the trace on one matching expanded step, once per runner.
         self.state['_flow_settle'] = self.cli_env.cli.get('FROSTLINE_FLOW_SETTLE')
@@ -12995,7 +13025,7 @@ class _FlowRun:
                 self.state['_launch']['sizes'] = {p: ((i := os.lstat(p)).st_dev, i.st_ino, i.st_size) for k, n in LAUNCH_LOGS.values() if (before or {}).get(k) and os.path.lexists(p := f'{before[k]}/{n}')}
             was_live = bool(before and before.get('state') == 'ready' and supervisor_alive(before))
             a2 = dict(arg) if isinstance(arg, dict) else {}
-            if a2.get('clearKeychain'):   # the keychain lives in the app's data here: clearState clears both
+            if a2.get('clearKeychain') or self.state.pop('clear_next', False):   # the keychain lives in the app's data here
                 a2['clearState'] = True
             if self.state.pop('stopped', False):
                 a2['stopApp'] = True
@@ -13109,7 +13139,7 @@ def inline_flow_parse(raw):
             if not isinstance(item, dict) or len(item) != 1:
                 continue
             cmd, value = next(iter(item.items()))
-            if cmd in ('runFlow', 'retry'):
+            if cmd in ('runFlow', 'retry', 'repeat'):
                 if not isinstance(value, dict) or 'file' in value or 'commands' not in value:
                     raise FlowSpecError('inline flow uses commands for nested steps')
                 check(value['commands'], depth + 1)
