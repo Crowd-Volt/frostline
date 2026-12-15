@@ -67,9 +67,11 @@ func (v *Verbs) TapNative(runner *tapservice.Runner, target TapTarget, options .
 
 const (
 	// labelSettle is the longest a tap by label waits for the screen under its target to stop moving, and labelQuiet how long that
-	// screen must be still, both in app time.
+	// screen must be still, both in app time. Still is what a settle calls still (settleQuiet): an input's settle that just ended
+	// on a quiet screen leaves it still for the next tap, which then holds no second, longer window (h2h 12-15: 250 ms, about
+	// 360 ms a verified tap in a loop).
 	labelSettle = 1.5
-	labelQuiet  = 0.25
+	labelQuiet  = float64(settleQuiet) / 1000
 	// labelFresh is the least a tap by label watches the screen under its target, in app seconds, however long the display had been
 	// still before: three frames, so an animation committed just before the tap shows its first frames.
 	labelFresh = 0.05
@@ -211,6 +213,7 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 		return Reply{}, unreadType(err)
 	}
 	r.obs = obs
+	r.o.request.Call.Stages.Mark()
 	found, view, err := r.look(ctx, wait, 0)
 	if err != nil {
 		return Reply{}, err
@@ -246,6 +249,7 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	if pool, view, err = r.clearOfKeyboard(ctx, view, pool); err != nil {
 		return Reply{}, err
 	}
+	r.o.request.Call.Stages.Lap("seek")
 	return r.settleAndTap(ctx, view, r.pick(view, pool))
 }
 
@@ -413,6 +417,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 			w, node = fresh, r.pick(fresh, pool)
 		}
 	}
+	r.o.request.Call.Stages.Lap("still")
 	return r.fire(ctx, w, node, out)
 }
 

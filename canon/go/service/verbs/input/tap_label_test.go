@@ -222,7 +222,7 @@ func TestTapLabelWaitsForTheScreenToSettleAndTapsTheNodeWhereItWentToRest(t *tes
 	got := b.run("a", "tap", "Done")
 	has(t, got, `"tap":[100,560]`)
 	has(t, got, `"settle":{"stable":true,"waited_ms":`)
-	// a display that has been still for a quarter second is not waited for, but an animation that is pending is
+	// a display that has been still for the quiet window is not waited for, but an animation that is pending is
 	b3, l3 := labelBox(t)
 	l3.byRead = l.byRead
 	l3.still, l3.pending = time.Second, true
@@ -253,10 +253,11 @@ func TestTapLabelCountsTheTimeTheDisplayWasAlreadyStillTowardsItsQuiet(t *testin
 		min, max int64
 	}{
 		{"still for a second: only the fresh look", time.Second, 0, 50, 70},
-		{"still for 100 ms: the quarter second is reached 150 ms later", 100 * time.Millisecond, 0, 150, 175},
-		{"an age the display cannot tell counts for nothing", -1, 0, 250, 280},
-		// the target changes on the samples at 50, 100 and 150 ms (back to the still frame): a whole quarter second after that
-		{"a move in the watch restarts the quarter second", time.Second, 3, 400, 430},
+		// the quiet is the settle's (134 ms): still for 100 ms reaches it 34 ms later, inside the fresh look
+		{"still for 100 ms: the quiet is reached within the fresh look", 100 * time.Millisecond, 0, 50, 70},
+		{"an age the display cannot tell counts for nothing", -1, 0, 134, 165},
+		// the target changes on the samples at 50, 100 and 150 ms (back to the still frame): a whole quiet window after that
+		{"a move in the watch restarts the quiet", time.Second, 3, 284, 315},
 	} {
 		if got := waited(c.still, c.moving); got < c.min || got > c.max {
 			t.Errorf("%s: waited %d ms, want %d..%d", c.why, got, c.min, c.max)

@@ -357,10 +357,12 @@ type common struct {
 func (c common) skipsWatch(*service.Request) bool { return c.immediate }
 
 // deferred says the call answers at the input's first effect and leaves the rest of the screen's settle to the server: nothing
-// asked to see the effect in this call (--settle, --expect-*, --strict), and the server can carry the settle
-// (service.Request.Track). A call the server cannot follow up waits in the call.
+// asked to see the whole effect in this call (--settle, --strict), and the server can carry the settle
+// (service.Request.Track). A call the server cannot follow up waits in the call. --expect-* is judged after the first effect:
+// the first change proves the input landed, the judge waits for what was asked, and the next call waits for the rest of the
+// settle. An input with no change in the first-change window still has its whole settle in the call before it is judged.
 func (c common) deferred(call *service.Request) bool {
-	return !c.settle && !c.immediate && !c.strict && c.expect == nil && call.Track != nil
+	return !c.settle && !c.immediate && !c.strict && call.Track != nil
 }
 
 // refused is what only the old Python verb did, each with the command that does it after the input. There is no second
@@ -442,7 +444,10 @@ func (v *Verbs) open(ctx context.Context, request Request, options common) (o op
 	if device.Outdated {
 		return opened{}, nil, restartFirst(string(request.Call.Device)) // before anything is asked or sent
 	}
-	if hold := v.sceneHold(ctx, string(request.Call.Device)); hold != ports.SceneShown {
+	request.Call.Stages.Mark()
+	hold := v.sceneHold(ctx, string(request.Call.Device))
+	request.Call.Stages.Lap("scene")
+	if hold != ports.SceneShown {
 		return opened{}, nil, Backgrounded(string(request.Call.Device), hold)
 	}
 	if options.expect != nil {

@@ -133,6 +133,7 @@ func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelR
 	if err != nil {
 		return Reply{}, err
 	}
+	r.o.request.Call.Stages.Lap("aim")
 	done, err := r.verbs.send(ctx, r.o, steps)
 	if err != nil {
 		return Reply{}, err

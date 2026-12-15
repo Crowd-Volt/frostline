@@ -5,7 +5,8 @@ package inputverbs
 // settled:false and first_effect_ms; it hands the rest of the watch to the server (service.Request.Track), which runs it under
 // the device's turn. The effect arrives as `previous_input` in the reply of the next call on the device that reads or acts on the
 // screen, which first waits for the watch to end. An input that shows no effect within the window has had its whole settle and
-// answers as a call that waited. --settle, --expect-*, --strict and `back` keep the whole wait in the call.
+// answers as a call that waited. --settle, --strict and `back` keep the whole wait in the call; --expect-* is judged after the
+// first effect, with the activity the first-effect watch read.
 
 import (
 	"context"
@@ -68,7 +69,8 @@ func (v *Verbs) handOver(ctx context.Context, call *service.Request, device *tap
 	settling := false
 	scale := float64(max(1, device.Snapshot.TimeScale))
 	firstMS := int64(math.RoundToEven(float64(first.Stages.Settle) / 1e6 / scale))
-	return &Watched{Settled: &settling, FirstEffectMS: &firstMS, SettleNote: deferredNote}, true, nil
+	return &Watched{Settled: &settling, FirstEffectMS: &firstMS, SettleNote: deferredNote,
+		activity: activitySamples(first.Seen, v.runner.Now())}, true, nil
 }
 
 // settleLater is handOver for the injector-plan inputs (swipe, key, type, a tap by label): they aim at no element.

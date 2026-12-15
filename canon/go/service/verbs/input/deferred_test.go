@@ -72,17 +72,17 @@ func TestTheTailGoesOnWithTheWaitThatSawTheFirstEffect(t *testing.T) {
 	}
 }
 
-// With --settle, and with --expect-*, the wait is in the call. An input that shows no effect in the first-change window has had
-// its whole settle in the call and answers as one that waited.
-func TestSettleAndACheckKeepTheWaitInTheCall(t *testing.T) {
+// With --settle the wait is in the call. An input that shows no effect in the first-change window has had its whole settle in
+// the call and answers as one that waited, with --expect-* too.
+func TestSettleKeepsTheWaitInTheCall(t *testing.T) {
 	for name, argv := range map[string][]string{
-		"settle":    {"key", "return", "--settle"},
-		"expect":    {"key", "return", "--expect-visible", "Done"},
-		"no effect": {"key", "return"},
+		"settle":           {"key", "return", "--settle"},
+		"no effect":        {"key", "return"},
+		"expect no effect": {"key", "return", "--expect-visible", "Done"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBox(t)
-			b.track, b.moves = true, name != "no effect"
+			b.track, b.moves = true, !strings.HasSuffix(name, "no effect")
 			got := b.run("w", argv...)
 			if len(b.tails) != 0 {
 				t.Fatalf("%s handed its settle over", name)
@@ -97,6 +97,21 @@ func TestSettleAndACheckKeepTheWaitInTheCall(t *testing.T) {
 	got := b.run("n", "key", "return")
 	if len(b.tails) != 1 || got.reply["settled"] != false || got.reply["effect"] != nil {
 		t.Fatalf("first effect: %s, %d tails", got.raw, len(b.tails))
+	}
+}
+
+// --expect-* is judged once the input shows its first effect: the change proves the input landed, the judge waits for what was
+// asked, and the rest of the settle is the server's tail, which the next call on the device waits for (h2h 12-15: a verified tap
+// waited for the whole settle, then judged).
+func TestACheckIsJudgedAfterTheFirstEffect(t *testing.T) {
+	b := newBox(t)
+	b.track, b.moves = true, true
+	got := b.run("e", "key", "return", "--expect-visible", "Done")
+	if got.outcome.Err != nil || got.reply["settled"] != false || got.reply["first_effect_ms"] == nil || got.reply["expect"] == nil {
+		t.Fatalf("reply %s", got.raw)
+	}
+	if later := previous(t, b); later["settled"] != true || later["effect"] == nil {
+		t.Fatalf("previous input %v", later)
 	}
 }
 
