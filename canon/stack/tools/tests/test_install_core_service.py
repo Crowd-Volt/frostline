@@ -989,11 +989,10 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         mode = INSTALL[pos('if [ "$MODE" = first-setup ]; then') :]
         mode = mode[: mode.index("\nfi\n")]
         self.assertLess(
-            mode.index(
-                'exec {install_lock}>>/run/frostline-install.lock\n  flock -w 600 "$install_lock" || exit 0\n'
-            ),
+            mode.index("  open_install_lock || exit 0\n"),
             mode.index("  first_setup_again\n"),
         )
+        self.assertIn('    flock -w 600 "$install_lock" || exit 0\n', mode)
         for phase, started in (("apply", True), ("preflight", False)):
             with tempfile.TemporaryDirectory() as d:
                 calls, record = Path(d, "calls"), Path(d, "record")

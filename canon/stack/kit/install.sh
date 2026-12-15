@@ -174,6 +174,58 @@ as_user() {
     else { "${AS[@]}" "$@" 2>&1 1>&3 3>&- | cat >&2 3>&-; } 3>&1 | cat
     fi )
 }
+# The installers' lock. flock(2) takes an exclusive lock on a read-only descriptor, so a lock file any account can
+# open is one any account can hold, and every install and update would then refuse. It lives in a folder only root can enter.
+INSTALL_LOCK_DIR=/run/frostline-install.d
+open_install_lock() {   # install_lock: a descriptor of INSTALL_LOCK_DIR/lock; 1, said, when that folder is not root's own 0700 one
+  local um; um=$(umask)
+  umask 077; mkdir -p -- "$INSTALL_LOCK_DIR" 2>/dev/null; umask "$um"
+  if [ "$(stat -c '%u %a %F' -- "$INSTALL_LOCK_DIR" 2>/dev/null)" != "$EUID 700 directory" ]; then   # stat never follows a link
+    echo "install.sh: $INSTALL_LOCK_DIR is not a folder of root's own with mode 0700: remove it, then run this again" >&2; return 1
+  fi
+  umask 077; { exec {install_lock}>>"$INSTALL_LOCK_DIR/lock"; } 2>/dev/null; local rc=$?; umask "$um"
+  [ "$rc" = 0 ] || { echo "install.sh: cannot open $INSTALL_LOCK_DIR/lock" >&2; return 1; }
+}
+install_lock_holder() {   # "pid N[, unit U]" of a process holding install_lock, preferring a team update; nothing when none is found
+  # flock(1)'s PID can be gone while its open file description is still locked.
+  python3 -I - "$install_lock" 2>/dev/null <<'PY'
+import glob
+import os
+from pathlib import Path
+import re
+import sys
+
+info = os.fstat(int(sys.argv[1]))
+expected = os.major(info.st_dev), os.minor(info.st_dev), info.st_ino
+holders = {}
+for name in glob.iglob("/proc/[0-9]*/fdinfo/[0-9]*"):
+    fd = Path(name)
+    pid = int(fd.parts[2])
+    if pid in holders:
+        continue
+    try:
+        for line in fd.read_text().splitlines():
+            fields = line.split()
+            if fields[:1] != ["lock:"] or fields[2] != "FLOCK":
+                continue
+            major, minor, inode = fields[6].split(":")
+            if (int(major, 16), int(minor, 16), int(inode)) != expected:
+                continue
+            try:
+                groups = Path(f"/proc/{pid}/cgroup").read_text()
+            except OSError:
+                groups = ""
+            units = re.findall(r"/([A-Za-z0-9_.@-]+\.(?:service|scope))(?=/|$)", groups, re.M)
+            holders[pid] = units[-1] if units else ""
+            break
+    except (OSError, ValueError, IndexError):
+        continue
+if holders:
+    pid = min(holders, key=lambda p: (not holders[p].startswith("frostline-team-update."), p))
+    unit = holders[pid]
+    print(f"pid {pid}" + (f", unit {unit}" if unit else ""))
+PY
+}
 # extract_account NAME: the system account root's setup runs 7-Zip as on a .dmg the caller named. Nothing else is ever its: no
 # login, no home, no group of anyone's. An account of that name that can log in is someone's, and refused.
 extract_account() {
@@ -425,8 +477,12 @@ if [ "$MODE" = first-setup ]; then   # frostline update, after the installer it 
   [ "$(id -u)" -eq 0 ] || { echo "install.sh: --first-setup-again starts other accounts' first setup: run it with sudo" >&2; exit 2; }
   # under the installers' own lock: an install that runs meanwhile owns the record. One that holds it past the wait
   # leaves the record for its own exit or sync
-  exec {install_lock}>>/run/frostline-install.lock
-  flock -w 600 "$install_lock" || exit 0
+  open_install_lock || exit 0
+  if ! flock -n "$install_lock"; then   # frostline update waits here: say on whom, never sit silent
+    holder=$(install_lock_holder)
+    printf 'install.sh: waiting for the install lock%s, up to 10 minutes\n' "${holder:+ (held by $holder)}" >&2
+    flock -w 600 "$install_lock" || exit 0
+  fi
   first_setup_again
   exit 0
 fi
@@ -625,47 +681,9 @@ if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it 
 
 # The state, wrappers and units are host-wide: one installer at a time.
 if [ "$MODE" = install ]; then
-  exec {install_lock}>>/run/frostline-install.lock
+  open_install_lock || exit 1
   if ! flock -n "$install_lock"; then
-    # flock(1)'s PID can be gone while its open file description is still locked.
-    holder=$(python3 -I - "$install_lock" 2>/dev/null <<'PY'
-import glob
-import os
-from pathlib import Path
-import re
-import sys
-
-info = os.fstat(int(sys.argv[1]))
-expected = os.major(info.st_dev), os.minor(info.st_dev), info.st_ino
-holders = {}
-for name in glob.iglob("/proc/[0-9]*/fdinfo/[0-9]*"):
-    fd = Path(name)
-    pid = int(fd.parts[2])
-    if pid in holders:
-        continue
-    try:
-        for line in fd.read_text().splitlines():
-            fields = line.split()
-            if fields[:1] != ["lock:"] or fields[2] != "FLOCK":
-                continue
-            major, minor, inode = fields[6].split(":")
-            if (int(major, 16), int(minor, 16), int(inode)) != expected:
-                continue
-            try:
-                groups = Path(f"/proc/{pid}/cgroup").read_text()
-            except OSError:
-                groups = ""
-            units = re.findall(r"/([A-Za-z0-9_.@-]+\.(?:service|scope))(?=/|$)", groups, re.M)
-            holders[pid] = units[-1] if units else ""
-            break
-    except (OSError, ValueError, IndexError):
-        continue
-if holders:
-    pid = min(holders, key=lambda p: (not holders[p].startswith("frostline-team-update."), p))
-    unit = holders[pid]
-    print(f"pid {pid}" + (f", unit {unit}" if unit else ""))
-PY
-    )
+    holder=$(install_lock_holder)
     printf 'install.sh: another Frostline install or update is already running%s\n' "${holder:+ ($holder)}" >&2
     exit 1
   fi

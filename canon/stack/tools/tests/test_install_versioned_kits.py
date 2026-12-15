@@ -31,12 +31,6 @@ def switch_py() -> str:
     return m.group(1)
 
 
-def install_lock_entry() -> str:
-    start = INSTALL.index("# The state, wrappers and units are host-wide.")
-    end = INSTALL.index("\nfi\n", start) + len("\nfi\n")
-    return INSTALL[start:end].replace("/run/frostline-install.lock", '"$1"')
-
-
 def run(*args: str, ok: bool = True) -> dict:
     p = subprocess.run(
         [sys.executable, "-I", "-c", switch_py(), *args],
