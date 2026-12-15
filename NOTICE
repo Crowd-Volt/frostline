@@ -26,6 +26,7 @@ versions and copyright lines are in THIRD-PARTY-NOTICES.
                             (XNU and other Apple open source under APSL-2.0;
                             libkqueue under an ISC-style licence)
   Indium (with Iridium)     0BSD
+  x86sim (Darling fixes)    GPL-3.0-or-later; libkqueue fixes ISC
   mDNSResponder (mdnsd)     Apache-2.0
   Mesa (lavapipe)           MIT
   Khronos Vulkan loader     Apache-2.0
@@ -43,6 +44,10 @@ versions and copyright lines are in THIRD-PARTY-NOTICES.
   Build kit: swift-build, swift-foundation, swift-syntax
                             Apache-2.0 WITH Swift Runtime Library Exception
   Build kit: accord         MIT
+
+Some Darling-layer fixes are ported from x86sim
+(https://github.com/x86sim/x86sim), and some Metal (Indium) fixes
+re-implement its ideas. Each patch names its x86sim commit.
 
 Changes Frostline makes to third-party code stay under the licence of the
 file they change. See LICENSE section 1 and THIRD-PARTY-NOTICES.

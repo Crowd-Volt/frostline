@@ -455,6 +455,12 @@
    "licence": "GPL-3.0"
   },
   {
+   "patch": "D335",
+   "repository": "x86sim/darlingserver",
+   "commit": "71de01f73972a147fb2a28d3b509f0b918042d77",
+   "licence": "GPL-3.0"
+  },
+  {
    "patch": "D336",
    "repository": "darlinghq/darlingserver",
    "commit": "affe81f62e450a43f29ee825d698e2c4f55afb8e",
