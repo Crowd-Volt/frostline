@@ -169,7 +169,7 @@ func decodeList(text string) ([]string, error) {
 // OpenServeTokens opens the database at path as the token table of one member's serve (cli/serve wires it through cmd). It is a
 // database of its own, with a schema of its own: a member's serve runs as that member, with no core to share a store with.
 func OpenServeTokens(ctx context.Context, path string) (ports.ServeTokenBook, error) {
-	store, err := openDB(ctx, path, &Options{}, serveMigrations)
+	store, err := openDB(ctx, path, &Options{}, serveMigrations, "")
 	if err != nil {
 		return nil, err
 	}

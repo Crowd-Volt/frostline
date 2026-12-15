@@ -48,12 +48,19 @@ type Options struct {
 	MaxTombstones int
 	// RetainTransitions is how many transition log rows to keep. 0 means 20000.
 	RetainTransitions int
+	// CheckpointCommits and CheckpointEvery pace the core store's checkpointer (checkpoint.go): a checkpoint after that many
+	// write transactions (the first run's count, then tuned), and at least that often. 0 means 200 and a minute. The WAL file is cut back to CheckpointWALBytes (0
+	// means 64 MiB) each time it starts again from its head.
+	CheckpointCommits  int
+	CheckpointEvery    time.Duration
+	CheckpointWALBytes int64
 }
 
 // Store implements ports.StateStore.
 type Store struct {
 	db      *sql.DB
-	read    *sql.DB // the core store's plain reads (openReader); nil: they share db
+	read    *sql.DB       // the core store's plain reads (openReader); nil: they share db
+	ckpt    *checkpointer // the core store's checkpoints; nil (a token database): SQLite's autocheckpoint
 	dsn     string
 	load    *sql.Stmt
 	chain   func() []migration       // the schema this database is migrated to: the core's, or a member's token database's
@@ -71,7 +78,7 @@ const selectSnapshot = `SELECT revision, generation, owner, phase, app_epoch, ti
 
 // Open opens or creates the database at path and migrates it.
 func Open(ctx context.Context, path string, opts Options) (*Store, error) {
-	s, err := openDB(ctx, path, &opts, migrations)
+	s, err := openDB(ctx, path, &opts, migrations, writerPragmas(opts.CheckpointWALBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +90,7 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		return nil, errors.Join(bootErr, s.db.Close())
 	}
 	s.keepLaunchesSince(ctx)
+	s.emptyWAL(ctx)
 	load, err := s.db.PrepareContext(ctx, selectSnapshot)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("sqlite: prepare: %w", err), s.db.Close())
@@ -90,6 +98,9 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	s.load = load
 	if s.read, err = openReader(ctx, s.dsn); err != nil {
 		return nil, errors.Join(err, load.Close(), s.db.Close())
+	}
+	if s.ckpt, err = startCheckpointer(ctx, path, s.dsn, &s.opts); err != nil {
+		return nil, errors.Join(err, s.read.Close(), load.Close(), s.db.Close())
 	}
 	return s, nil
 }
@@ -122,8 +133,8 @@ func (s *Store) reads() *sql.DB {
 	return s.db
 }
 
-// openDB opens the database at path in WAL mode and migrates it along chain.
-func openDB(ctx context.Context, path string, opts *Options, chain func() []migration) (*Store, error) {
+// openDB opens the database at path in WAL mode and migrates it along chain. pragmas are more DSN parameters of its connections.
+func openDB(ctx context.Context, path string, opts *Options, chain func() []migration, pragmas string) (*Store, error) {
 	if opts.Capacity <= 0 {
 		opts.Capacity = 512
 	}
@@ -138,7 +149,7 @@ func openDB(ctx context.Context, path string, opts *Options, chain func() []migr
 	}
 	// The path is escaped: a `?` or `#` in it must not become a URI parameter (mode=memory would open an empty, unshared store).
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_txlock=immediate&_pragma=busy_timeout(" +
-		strconv.FormatInt(busyWait.Milliseconds(), 10) + ")&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+		strconv.FormatInt(busyWait.Milliseconds(), 10) + ")&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)" + pragmas
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open %s: %w", path, err)
@@ -242,7 +253,8 @@ func (s *Store) Close() error {
 	if s.read != nil {
 		read = s.read.Close()
 	}
-	if err := errors.Join(load, read, s.db.Close()); err != nil {
+	ckpt := s.ckpt.close() // before the writer, whose close checkpoints what is left
+	if err := errors.Join(load, read, ckpt, s.db.Close()); err != nil {
 		return fmt.Errorf("sqlite: close: %w", err)
 	}
 	return nil
@@ -745,6 +757,7 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sqlite: commit: %w", err)
 	}
+	s.ckpt.committed()
 	return nil
 }
 
