@@ -3,8 +3,9 @@
  * Per shape group, per frame:
  *  1 capture   region = union bbox grown by m = 0.2h, clipped; sharp copy + 2x2 box downsample (0.5 px/pt)
  *  2 blur      3-pass running-sum box blur on the downsample (float32x4 per pixel; NEON on arm64)
- *  3 lens      SDF (capsule union) + outward normal tables cached per geometry; inner refraction over the
- *              0.25h band, outer refraction over 0.125h; bilinear sampling of blurred / sharp backdrop
+ *  3 lens      SDF (capsule union) + outward normal tables cached per geometry; inner refraction (a circular bezel over the
+ *              material's InnerRefractionHeight, inward by its InnerRefractionAmount), outer refraction over 0.125h; bilinear
+ *              sampling of blurred / sharp backdrop
  *  4 face      lab 2 glass phase N: the app's own glassBackground inputs (saturation, levels on the luma, fill colour), adapted
  *              to the backdrop luma (§3.3: 1/31 quantized, re-measured every 250 ms, eased over 250 ms); fg_material
  *  5 tint      drawn by glass_ca.c from the group's own tint matrix (fg_tint_over)
@@ -33,8 +34,7 @@ void fg_default_tuning(fg_tuning *t) {
     /* Geometry (lens, rim, shadow): calibrated in phase B (lab 2, 2026-11-04) against the iOS 26.5 references; generic per shape.
      * Shadow stays at the MEASURED inputSDRShadowOpacity (0.08). */
     t->blur_sigma_pt = 0.f;    /* unused since phase N (the blur comes from the material's BlurRadius, pm_sig0/pm_sigk) */
-    t->inner_scale = 1.5f;     /* x (0.8h * 0.3), in proportion to inputRefractionOpacity / 0.3 */
-    t->lens_exp = 1.0f;        /* linear falloff over the 0.25h band (spec start: quadratic) */
+    t->inner_scale = 1.f;      /* glass-3: the material's own InnerRefractionAmount (see fg_geometry) */
     t->outer_scale = 0.5f;     /* x (0.2h * 0.3) */
     t->rim_intensity = 0.20f;
     t->rim_band_pt = 1.5f;
@@ -270,6 +270,7 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
     key = fg_hash32(&s->highlight_curvature, sizeof(s->highlight_curvature), key);
     key = fg_hash32(&s->highlight, sizeof(s->highlight), fg_hash32(s->lights, sizeof(s->lights), key));
     key = fg_hash32(&s->pm_shadow, sizeof(s->pm_shadow), fg_hash32(&s->pm_shadow_r, sizeof(s->pm_shadow_r), key));   /* lab 2 t128 */
+    key = fg_hash32(&s->pm_in_amt, sizeof(s->pm_in_amt), fg_hash32(&s->pm_in_h, sizeof(s->pm_in_h), key));   /* glass-3 */
     for (int i = 0; i < s->n && i < FG_MAX_SHAPES; i++)   /* np1 2a: a grid shape's own distances */
         if (s->grid[i]) key = fg_hash32(&s->grid[i]->id, sizeof(s->grid[i]->id), key ^ (uint32_t)(i + 1));
     for (int i = 0; i < FG_GEO_SLOTS; i++) if (fg_geos[i].S && fg_geos[i].key == key && fg_geos[i].w == rw && fg_geos[i].h == rh) return &fg_geos[i];
@@ -284,7 +285,14 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
     float off = s->y_up ? -8.f : 8.f; /* shadow 8 pt down on screen */
     float shA = 0, shS = 1; int sh_new = t->shadow_model >= 0.5f;
     if (sh_new) fg_shadow_params(s, t, &shA, &shS, &off);   /* lab 2 t128 */
-    float H = s->hh, band = 0.25f * H, inner = t->inner_scale * 0.8f * H * 0.30f;
+    /* glass-3 (MEASURED, Backyard Birds' tab bar vs its pinned Mac golden, native 3x): the inner lens samples INWARD along the
+     * normal by InnerRefractionAmount (-49.6 pt) x (1 - sqrt(1 - (1 - s / InnerRefractionHeight)^2)), s = depth inside the edge: a
+     * circular bezel, the app's two inputs with nothing fitted. Over the lens band (s 4..75 px, CA glyphs, the selected pill and the
+     * random art out) it mismatches 3.4 % of pixels (12/channel), against 18.2 % for the phase B lens (outward, 0.36 h, linear) and
+     * 11.2 % for none; the profiles (1-t)^2..4, exp and a linear blend at RefractionOpacity 0.3 all fit worse. A steep inward
+     * displacement flips the content near the edge: the "mirrored" card text in the Mac's top band is this, not a mirror. */
+    float H = s->hh, band = s->pm_in_h > 0 ? s->pm_in_h : 0.25f * H;
+    float inner = t->inner_scale * (s->pm_in_amt != 0 ? s->pm_in_amt : -0.8f * H);
     float oband = 0.125f * H, outer = t->outer_scale * 0.2f * H * 0.30f;
     const float key_a = 2.35619449f, fill_a = -0.78539816f; /* screen y-up: upper-left, lower-right */
     float sh2 = 2.f * 12.f * 12.f;
@@ -333,7 +341,7 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
             float d = 0, al = 0, rim = 0, ring = 0, shadow = 1;
             if (S < 0.5f) {
                 float tt = -S / band; if (tt < 0) tt = 0; if (tt > 1) tt = 1;
-                d = S < 0 ? inner * (t->lens_exp == 1.f ? 1.f - tt : powf(1.f - tt, t->lens_exp)) : inner;
+                float u = 1.f - tt; d = inner * (1.f - sqrtf(1.f - u * u));
                 al = 0.5f - S; if (al > 1) al = 1; if (al < 0) al = 0;
                 if (s->highlight && t->native_highlight >= 0.5f) {
                     /* Phase Q: equations decoded from 23F77 QuartzCore's sdf_key_fill_highlight shader.
@@ -391,7 +399,7 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
             /* phase L pixel class (the fast panel path): 0 untouched (outside, no refraction or shadow), 1 interior (face grid
              * at the pixel), 2 lens band (face grid at the refracted position), 3 rim / sharp band / AA edge and 4 outside with
              * refraction (full path), 5 outside with the shadow only */
-            if (S < 0.5f) g->cls[i] = (S <= -t->sharp_band_pt && rim == 0.f && ring == 0.f && al >= 1.f) ? (d > 0.f ? 2 : 1) : 3;
+            if (S < 0.5f) g->cls[i] = (S <= -t->sharp_band_pt && rim == 0.f && ring == 0.f && al >= 1.f) ? (d != 0.f ? 2 : 1) : 3;
             else g->cls[i] = d > 0.f ? 4 : (shadow != 1.f ? 5 : 0);   /* 5: outside, the shadow only */
         }
     return g;
@@ -636,7 +644,7 @@ static void fg_scale_inputs(const fg_shape *s, const fg_tuning *t, float k, fg_s
         for (int c = 0; c < 4; c++) if (so->cr[i][c] > 0) so->cr[i][c] *= k;
     }
     so->capx *= k; so->capy *= k; so->capw *= k; so->caph *= k;
-    so->hh *= k; so->smooth *= k;
+    so->hh *= k; so->smooth *= k; so->pm_in_amt *= k; so->pm_in_h *= k;
     if (so->pm_blur > 0) so->pm_blur *= k;
     so->pm_shadow_r = (s->pm_shadow_r > 0 ? s->pm_shadow_r : 24.f) * k;
     for (int j = 0; j < 2; j++) { so->lights[j].height *= k; so->lights[j].height_offset *= k; }
@@ -810,13 +818,14 @@ luma_done:;
         if (!have_small) fg_down_u8(fg_snap, (ptrdiff_t)rw * 4, rw, rh, ri, bi, fg_small, sw, sh);
         t1 = fg_ms();
     }
-    /* 2 blur on the 0.5 px/pt image. lab 2 glass phase N: sigma from the material's own BlurRadius (one global scale); refraction in
-     * proportion to inputRefractionOpacity (0.3: the regular glass the phase B geometry was fit on; 0 for .clear) */
+    /* 2 blur on the 0.5 px/pt image. lab 2 glass phase N: sigma from the material's own BlurRadius (one global scale). glass-3: the
+     * inner lens is the material's full amount at any RefractionOpacity above 0 (MEASURED Birds, 0.3: blending the lens in at 0.3 / 0.6 /
+     * 0.8 / 1 mismatches 10.1 / 8.0 / 3.8 / 3.4 % of the band); 0 (.clear, INFERRED as in phase N) has none */
     float br = s->pm ? s->pm_blur : 0.027f * s->hh, refr = s->pm ? s->pm_refr : 0.3f;
     float b_in = s->pm ? s->pm_black : s->style == 1 ? 0.85f : 0.10f, w_in = s->pm ? s->pm_white : s->style == 1 ? 1.03f : 0.45f;
     int range = w_in < 0.75f ? 0 : b_in > 0.4f ? 1 : 2;   /* the face's range (see fg_material): 0 dark, 1 light, 2 neutral */
     float sigma = t->pm_sig0 + (range == 1 ? t->pm_sigk_l : range == 2 ? t->pm_sigk_n : t->pm_sigk) * br; if (sigma < 0.5f) sigma = 0.5f;
-    fg_tuning trf = *t; trf.inner_scale *= refr / 0.3f; t = &trf;
+    fg_tuning trf = *t; if (!(refr > 0.f)) trf.inner_scale = 0.f; t = &trf;
     /* phase L cost: large panels shade from a face grid (fast path); a wide blur (>= 10 px on the 0.5 grid) runs on the
      * 0.25 px/pt grid */
     const float *G = fg_small; int gw = sw, gh = sh; float gs = 0.5f;

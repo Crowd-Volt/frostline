@@ -56,6 +56,9 @@ typedef struct {
     /* lab 2 t128: the group's own shadow inputs (glassBackground inputSDRShadowOpacity, inputShadowRadius; glass_hint.m "P"). 0 = not
      * known: fg_tuning shadow_opacity and a 24 pt radius (the values every UIKit and SwiftUI glass reported on 26.5, MEASURED t128). */
     float pm_shadow, pm_shadow_r;
+    /* glass-3: the inner lens, glassBackground inputInnerRefractionAmount and inputInnerRefractionHeight (points, glass_hint.m "P").
+     * 0 = not known: -0.8 h over 0.25 h (the values UIKit glass reports: Backyard Birds' tab bar, h 62, -49.6 over 15.5). */
+    float pm_in_amt, pm_in_h;
     /* parityfix-B r15: the group's backdrop layer rect (glass_hint.m "G x y w h"), in the shapes' units; cap = 0: not known. The backdrop
      * the glass samples ends there: what lies beyond it in the capture region (the margin fg_render adds for the outer lens) is not
      * the layer's backdrop, so taps past the rect read it mirrored at its edge (MEASURED Moonlight: the glass at the top of the landscape
@@ -66,8 +69,7 @@ typedef struct {
 
 typedef struct {
     float blur_sigma_pt;   /* effective backdrop blur sigma, points */
-    float inner_scale;     /* multiplies the inner lens displacement 0.8h*0.3 */
-    float lens_exp;        /* displacement falloff exponent over the 0.25h band */
+    float inner_scale;     /* multiplies the inner lens displacement (the material's InnerRefractionAmount; 1 = as the app gives it) */
     float outer_scale;     /* multiplies the outer lens displacement 0.2h*0.3 */
     float rim_intensity;   /* specular lobe peak (additive, SDR) */
     float rim_band_pt;     /* specular band width inside the edge */

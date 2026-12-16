@@ -98,6 +98,10 @@ _Static_assert(QC_GB_RENDER == 0x0ccc24 && QC_VB_RENDER == 0x0cb22c && QC_GAUSS_
  *                                      exists (into <dir>/fgdump) and x-rays once per arming of <dir>/frostline-glass-xray-on (into
  *                                      <dir>/fgxray). Inputs are opened without following a symlink; outputs are created with
  *                                      O_NOFOLLOW. Unset (the default): no tuning, dump or x-ray file is ever looked at.
+ *                                      The path is DisplayHost's own, inside the device prefix (e.g. /Users/runner/tmp/fgd): a
+ *                                      Linux path is not visible there. From the host the dir is
+ *                                      /proc/<DisplayHost pid>/root<prefix>/Users/runner/tmp/fgd (glass-3, MEASURED lab 8). The
+ *                                      dump and the x-ray also cover the native (N px per point) pass; their headers say pxpt=N.
  * Read once, at the first hint load. The app's own hint file (HINTS) stays where it is: it is the app's channel, not a switch. */
 static int fg_env_on(const char *name) { const char *v = getenv(name); return v && !strcmp(v, "1"); }
 static char fg_diag_dir[200];   /* FROSTLINE_GLASS_DIAG_DIR, "" = calibration files off */
@@ -506,7 +510,7 @@ static void fg_load_tuning(void) {
     char k[64]; float v;
     while (fscanf(f, "%63s %f", k, &v) == 2) {
 #define K(name, field) if (!strcmp(k, name)) fg_tune.field = v;
-        K("nativehighlight", native_highlight) K("nativeface", native_face) K("bgra", bgra) K("halfres", half_res) K("halfband", half_band_pt) K("inner", inner_scale) K("exp", lens_exp) K("outer", outer_scale) K("rim", rim_intensity)
+        K("nativehighlight", native_highlight) K("nativeface", native_face) K("bgra", bgra) K("halfres", half_res) K("halfband", half_band_pt) K("inner", inner_scale) K("outer", outer_scale) K("rim", rim_intensity)
         K("rimband", rim_band_pt) K("rimcolor", rim_color_mix) K("shadow", shadow_opacity) K("sharp", sharp_band_pt)
         K("shmodel", shadow_model) K("shgain", shadow_gain) K("shsigk", shadow_sigk) K("shoff", shadow_off_pt) K("shpow", shadow_pow)
         K("gaussself", gauss_self) K("gaussk", gauss_k)
@@ -517,8 +521,8 @@ static void fg_load_tuning(void) {
 #undef K
     }
     fclose(f);
-    fprintf(stderr, "frostline-glass-ca tuning inner=%.2f exp=%.2f outer=%.2f rim=%.2f rimband=%.2f rimcolor=%.2f shadow=%.3f sharp=%.2f\n",
-            fg_tune.inner_scale, fg_tune.lens_exp, fg_tune.outer_scale, fg_tune.rim_intensity, fg_tune.rim_band_pt, fg_tune.rim_color_mix,
+    fprintf(stderr, "frostline-glass-ca tuning inner=%.2f outer=%.2f rim=%.2f rimband=%.2f rimcolor=%.2f shadow=%.3f sharp=%.2f\n",
+            fg_tune.inner_scale, fg_tune.outer_scale, fg_tune.rim_intensity, fg_tune.rim_band_pt, fg_tune.rim_color_mix,
             fg_tune.shadow_opacity, fg_tune.sharp_band_pt);
     fprintf(stderr, "frostline-glass-ca tuning material sig0=%.2f sigk=%.2f/%.2f chan=%.2f/%.2f mk=%.2f/%.2f dark w0=%.3f w=%.3f span=%.3f f0=%.3f f=%.3f lmax=%.2f light b0=%.3f b=%.3f f0=%.3f f=%.3f lmax=%.2f\n",
             fg_tune.pm_sig0, fg_tune.pm_sigk, fg_tune.pm_sigk_l, fg_tune.pm_chan, fg_tune.pm_chan_l, fg_tune.pm_mk, fg_tune.pm_mk_l, fg_tune.ad_w0, fg_tune.ad_w,
@@ -770,16 +774,16 @@ static void fg_report(void) {
  * in its "planes=" list, each region-sized except "blur" (gw x gh). Region coordinates are destination pixels of the device-pixel
  * destination (tx0, ty0 = its origin; dest_x0/dest_y0 = the surface's own origin; k = its upsampling factor). */
 static void fg_xray_write(const fg_xray *x, const float *post, int slot, uint64_t now, int k, int tx0, int ty0, int tw, int th,
-                          const fg_dst *d, float scale, const fg_shape *s, int tinted_drawn, int lens_drawn, long frame) {
+                          const fg_dst *d, float scale, float pxpt, const fg_shape *s, int tinted_drawn, int lens_drawn, long frame) {
     char path[64]; snprintf(path, sizeof(path), "x%02d-s%02d.bin", fg_xray_seq, slot);
     FILE *f = fg_diag_create("fgxray", path);   /* t66 C177 */
     if (!f) return;
     char hdr[1024]; memset(hdr, ' ', sizeof(hdr));
     int n = snprintf(hdr, sizeof(hdr), "FGX1 seq=%d slot=%d frame=%ld now_ns=%llu k=%d top=%d,%d,%d,%d dest=%d,%d,%d,%d scale=%.4f region=%d,%d,%d,%d grid=%d,%d,%.3f fast=%d "
-                     "sigma=%.4f L=%.5f black=%.5f white=%.5f fill=%.5f,%.5f,%.5f,%.5f sat=%.5f refr=%.4f outer=%.4f hh=%.3f bgra=%d tint=%d lens=%d n=%d shapes=",
+                     "sigma=%.4f L=%.5f black=%.5f white=%.5f fill=%.5f,%.5f,%.5f,%.5f sat=%.5f refr=%.4f outer=%.4f hh=%.3f pxpt=%.3f bgra=%d tint=%d lens=%d n=%d shapes=",
                      fg_xray_seq, slot, frame, (unsigned long long)now, k, tx0, ty0, tw, th, d->x0, d->y0, d->w, d->h, scale, x->rx, x->ry, x->rw, x->rh,
                      x->gw, x->gh, x->gs, x->fast, x->sigma, x->L, x->black, x->white, x->fill[0], x->fill[1], x->fill[2], x->fill[3], x->sat, x->refr_op,
-                     x->outer_px, s->hh, s->bgra, tinted_drawn, lens_drawn, s->n);
+                     x->outer_px, s->hh, pxpt, s->bgra, tinted_drawn, lens_drawn, s->n);
     for (int i = 0; i < s->n && n < 900; i++) n += snprintf(hdr + n, sizeof(hdr) - n, "%s%.2f,%.2f,%.2f,%.2f", i ? ";" : "", s->x[i], s->y[i], s->w[i], s->h[i]);
     n += snprintf(hdr + n, sizeof(hdr) - n, " planes=backdrop,blur,refr,face,hl,rim,edge,out%s\n", post ? ",post" : "");
     hdr[n] = ' '; hdr[1023] = '\n';
@@ -797,7 +801,7 @@ static void fg_xray_write(const fg_xray *x, const float *post, int slot, uint64_
  * and face state. File: 512-byte text header "FGD1 rx ry rw rh hh sat fill tinted L n x y w h ... realtime_ns", then
  * rw*rh RGBA (premultiplied) rows. At most one dump per slot per 1.5 s and 400 per process. */
 static int fg_dump_n;
-static void fg_dump(const uint8_t *top, long tst, int tx0, int ty0, int tw, int th, const fg_shape *s, const fg_state *st, int slot) {
+static void fg_dump(const uint8_t *top, long tst, int tx0, int ty0, int tw, int th, const fg_shape *s, const fg_state *st, int slot, float u) {
     static uint64_t last[24];
     uint64_t now = fg_now();
     if (fg_dump_n >= 400 || slot < 0 || slot >= 24 || now - last[slot] < 1500000000ull) return;
@@ -808,7 +812,8 @@ static void fg_dump(const uint8_t *top, long tst, int tx0, int ty0, int tw, int 
         bx1 = fmaxf(bx1, s->x[i] + s->w[i]); by1 = fmaxf(by1, s->y[i] + s->h[i]);
     }
     float m = 0.2f * s->hh + 12;   /* extra 12 pt so offline tuning can also grow the margin / see the shadow */
-    int rx = (int)floorf(bx0 - m), ry = (int)floorf(by0 - m), rx1 = (int)ceilf(bx1 + m), ry1 = (int)ceilf(by1 + m);
+    /* u: destination px per point (glass-3: the native pass shades at N px per point; shapes stay in points) */
+    int rx = (int)floorf((bx0 - m) * u), ry = (int)floorf((by0 - m) * u), rx1 = (int)ceilf((bx1 + m) * u), ry1 = (int)ceilf((by1 + m) * u);
     if (rx < tx0) rx = tx0; if (ry < ty0) ry = ty0; if (rx1 > tx0 + tw) rx1 = tx0 + tw; if (ry1 > ty0 + th) ry1 = ty0 + th;
     int rw = rx1 - rx, rh = ry1 - ry;
     if (rw < 2 || rh < 2) return;
@@ -819,6 +824,7 @@ static void fg_dump(const uint8_t *top, long tst, int tx0, int ty0, int tw, int 
     char hdr[512]; memset(hdr, ' ', sizeof(hdr));
     struct timespec rt; clock_gettime(CLOCK_REALTIME, &rt);
     int k = snprintf(hdr, sizeof(hdr), "FGD1 %d %d %d %d %.3f %.3f %.0f %d %.4f %d", rx, ry, rw, rh, s->hh, s->saturation, s->fill_alpha, s->tinted, st->L_cur, s->n);
+    if (u != 1.f) k += snprintf(hdr + k, sizeof(hdr) - k, " pxpt=%.3f", u);
     for (int i = 0; i < s->n && k < 400; i++) k += snprintf(hdr + k, sizeof(hdr) - k, " %.2f %.2f %.2f %.2f", s->x[i], s->y[i], s->w[i], s->h[i]);
     k += snprintf(hdr + k, sizeof(hdr) - k, " %lld\n", (long long)rt.tv_sec * 1000000000LL + rt.tv_nsec);
     hdr[k] = ' '; hdr[511] = '\n';
@@ -1243,6 +1249,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (!(sh.pm_white > sh.pm_black)) sh.pm = 0;
         sh.pm_shadow = g_mat->sdr_shadow > 0 && g_mat->sdr_shadow < 1 ? g_mat->sdr_shadow : 0;   /* lab 2 t128: the group's own shadow */
         sh.pm_shadow_r = g_mat->shadow_r > 0 && g_mat->shadow_r < 200 ? g_mat->shadow_r : 0;
+        if (g_mat->in_h > 0 && g_mat->in_h < 200 && fabsf(g_mat->in_amt) < 400) { sh.pm_in_amt = g_mat->in_amt; sh.pm_in_h = g_mat->in_h; }   /* glass-3 */
     }
     fg_state *st = fg_slot_for(sh.x[0] + sh.w[0] / 2, sh.y[0] + sh.h[0] / 2, sh.w[0], sh.h[0], kpass, now);
     double t0 = (double)fg_now();
@@ -1288,11 +1295,11 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.2f out=%d,%d %dx%d view=%d,%d %dx%d first=%.1f,%.1f,%.1fx%.1f\n",
                                      up, d.x0, d.y0, d.w, d.h, tx0, ty0, tw, th, sh.x[0], sh.y[0], sh.w[0], sh.h[0]);
     }
-    if (fg_dump_on && !nx_direct) fg_dump(top, tst, tx0, ty0, tw, th, &sh, st, (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots));
+    if (fg_dump_on) fg_dump(top, tst, tx0, ty0, tw, th, &sh, st, (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots), nx_direct ? up : 1.f);
     fg_stats stats;
     /* SHOWCASE-1 x-ray: off unless FROSTLINE_GLASS_DIAG_DIR is set and its frostline-glass-xray-on exists; then one recorded (cache-bypassing, byte-identical) render per slot per arming */
     fg_xray xrb; float *xplanes = NULL; int xslot = (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots);
-    if (fg_xray_on && !nx_direct && xslot >= 0 && xslot < 24 && !(fg_xray_done & (1u << xslot)) && tw > 0 && th > 0) {
+    if (fg_xray_on && xslot >= 0 && xslot < 24 && !(fg_xray_done & (1u << xslot)) && tw > 0 && th > 0) {
         size_t pn = (size_t)tw * th * 4;
         xplanes = calloc(pn * 9, sizeof(float));
         if (xplanes) {
@@ -1366,7 +1373,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
                     }
                 }
             }
-            fg_xray_write(&xrb, post, xslot, now, k, tx0, ty0, tw, th, &d, scale, &sh, x_tint, x_lens, fg_t.calls + 1);
+            fg_xray_write(&xrb, post, xslot, now, k, tx0, ty0, tw, th, &d, scale, nx_direct ? up : 1.f, &sh, x_tint, x_lens, fg_t.calls + 1);
             fg_xray_done |= 1u << xslot;
         }
         free(xplanes);

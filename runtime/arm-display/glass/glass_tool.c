@@ -1,7 +1,7 @@
 /* glass_tool: offline driver for glass_cpu.c (calibration + benchmark). RGBA8 straight files, top-down rows.
  *   glass_tool render IN.rgba W H OUT.rgba [opts] --shape x,y,w,h [--shape ...]
  *   glass_tool bench [N [PX]]   seven-shape screen_geometry.h screen (spec §4.1), reuse defeated, per-stage ms
- * opts: --corner TL,TR,BL,BR,CONT (after a --shape; phase I rounded rect) --hh H --sat S --nofill --tint --L luma(0..1, fixed) --sigma --inner --exp --outer --rim --rimband --rimcolor --shadow
+ * opts: --corner TL,TR,BL,BR,CONT (after a --shape; phase I rounded rect) --hh H --sat S --nofill --tint --L luma(0..1, fixed) --sigma --inner --outer --rim --rimband --rimcolor --shadow
  */
 #include "../screen_geometry.h"
 #include "glass_cpu.h"
@@ -21,7 +21,7 @@ static void opts(int argc, char **argv, int i, fg_shape *s, fg_tuning *t, float 
         const char *a = argv[i];
 #define F(name, dst) if (!strcmp(a, name) && i + 1 < argc) { dst = (float)atof(argv[++i]); continue; }
         F("--hh", s->hh) F("--sat", s->saturation) F("--L", *Lfix) F("--inner", t->inner_scale)
-        F("--exp", t->lens_exp) F("--outer", t->outer_scale) F("--rim", t->rim_intensity) F("--rimband", t->rim_band_pt)
+        F("--outer", t->outer_scale) F("--rim", t->rim_intensity) F("--rimband", t->rim_band_pt)
         F("--rimcolor", t->rim_color_mix) F("--shadow", t->shadow_opacity) F("--sharp", t->sharp_band_pt)
         F("--px", fg_pxpt)   /* lab 2 t129: N px per point (shapes stay in points) */
         F("--sigk", t->pm_sigk) F("--sigkl", t->pm_sigk_l)   /* lab 2 glass phase N: the material model (glass_cpu.h) */

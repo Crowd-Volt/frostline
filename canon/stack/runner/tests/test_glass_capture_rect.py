@@ -1,6 +1,7 @@
 """parityfix r15 (12-01): glass_cpu.c fg_shape.cap, the group's backdrop layer rect. The glass samples only inside it: the capture
 region's margin past the rect (a black band above Moonlight's landscape navigation bar) took part in the rim's refraction and
-darkened the capsule's top edge by a 7 px ramp the Mac does not draw. Taps past the rect read it mirrored at its edge (glass-2).
+darkened the capsule's top edge by a 7 px ramp the Mac does not draw. Taps past the rect read it mirrored at its edge (glass-2). Since
+glass-3 the inner lens samples inward (the Mac's), so only the rim's and the outer lens's outward taps and the blur reach the margin.
 Host build of glass_cpu.c with a small driver."""
 import shutil
 import struct
@@ -67,12 +68,15 @@ class CaptureRectTest(unittest.TestCase):
         data = run.stdout
         return lambda x, y: data[(y * W + x) * 4]   # the red channel
 
-    def test_the_rim_next_to_the_band_stays_light_with_the_rect_and_the_band_is_untouched(self):
+    def test_the_top_rows_carry_no_ramp_from_the_band_and_the_band_is_untouched(self):
         plain = self.render()
         capped = self.render(20, 20, 120, 44)
         x = 80
-        # without the rect the capsule's top rows carry the band's black (the reported ramp); with it they do not
-        self.assertLess(plain(x, BAND + 2), capped(x, BAND + 2) - 20, (plain(x, BAND + 2), capped(x, BAND + 2)))
+        # the reported 7 px ramp: the capsule's top rows took the band's black. glass-3: the inner lens samples inward, so neither
+        # render reads the band there any more; the rows below the edge are the capsule's interior in both
+        for y in range(BAND + 2, BAND + 7):
+            self.assertEqual(plain(x, y), plain(x, BAND + 12), (y, plain(x, y)))
+            self.assertEqual(capped(x, y), capped(x, BAND + 12), (y, capped(x, y)))
         # the band above the rect is the capture as it was in both
         for y in range(0, BAND - 6):
             self.assertEqual(plain(x, y), 0)
