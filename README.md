@@ -24,13 +24,13 @@ During setup, your machine downloads Apple's iOS 26.5 simulator runtime (about 8
 Install once, on your arm64 Linux box. On a 4-vCPU, 16 GiB VM this took about 12 minutes (698 s on kit 4.38.34.1, 2026-12-11), 7 of them Apple's 8.5 GB download. Get `install-RELEASE.sh`, `frostline-kit-RELEASE.tar`, `SHA256SUMS` and `SHA256SUMS.sig` from the [release page](https://github.com/crowd-volt/frostline/releases) into an empty folder, with the release key `canon/ci/release-key.pub` from this repository (not from the release page):
 
 ```sh
-openssl pkeyutl -verify -pubin -inkey release-key.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig &&
+openssl dgst -sha256 -verify release-key.pub -signature SHA256SUMS.sig SHA256SUMS &&
   [ "$(ls install-*.sh frostline-kit-*.tar | wc -l)" = 2 ] &&
   grep -E '  (install-.*\.sh|frostline-kit-.*\.tar)$' SHA256SUMS | sha256sum -c - &&
   sudo bash ./install-*.sh --yes --keep-prev    # add --team for several people
 ```
 
-The signature vouches for `SHA256SUMS`, `SHA256SUMS` for the installer, and the installer installs only the kit archive it was released with. The folder must hold just the one installer and the one kit. Releases are signed from the first one published after `canon/ci/release-key.pub` is committed; earlier releases have no `SHA256SUMS.sig`. On a Mac, use Homebrew's `openssl@3` (`/usr/bin/openssl` is LibreSSL).
+The signature vouches for `SHA256SUMS`, `SHA256SUMS` for the installer, and the installer installs only the kit archive it was released with. The folder must hold just the one installer and the one kit. The release key is an ECDSA P-256 key that never leaves a hardware security module; any OpenSSL 1.1 or 3, or a Mac's LibreSSL, checks it.
 
 Then (on the same VM these four took about 22 s together, kit 4.38.34.1, 2026-12-11):
 

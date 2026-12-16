@@ -795,12 +795,13 @@ class TestAllowEdge(unittest.TestCase):
     """SEC-3165 fold 1: the public repository's path is allowed, and the private one rewritten to it, only where a boundary
     follows: never `owner/repo-private`, `owner/repox` or `owner/repo/../x`."""
 
-    EDGE = '(?:\\.git)?(?:\\Z|[\\s\'"`)#]|@v\\d|/(?![^\\s\'"`)#]*(?:\\.\\.|%2[eE]|\\\\))[^./\\s])'
+    EDGE = '(?:\\.git)?(?:\\Z|[\\s\'"`]|[)#](?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))|@v\\d(?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))|/(?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))[^./\\s])'
     # SEC-3165 delta-2's sets, as what follows the path
     GOOD = tuple('acme/repo' + end for end in ('', '@v0.1.0', '`', '.git', '.git)', '/blob/main/README.md', '#x', ' now', '"'))
     BAD = tuple('acme/repo' + end for end in ('@evil', '@v', '.git/../', '.git.x', '/%2e%2e/', '/x/../../', '/x\\..\\..\\', '-private', 'x',
                                               '/../', '.github', '/.', '/x/%2E./', '@main', '@<sha>', '/.hidden', '.gitx',
-                                              '/blob\\main'))
+                                              '/blob\\main', '/x)/../../', '/x#/../../', '/%252e%252e/',   # SEC-oss-repo LOW-1
+                                              ')/../../', '#/../../', '.git)/../../', '@v1/../../'))   # and its delta read
 
     def test_an_allow_with_an_edge_is_masked_only_before_it(self) -> None:
         spec = ex.Spec({'allow': [{'literal': 'acme/repo', 'edge': self.EDGE}]}, None)
@@ -812,6 +813,8 @@ class TestAllowEdge(unittest.TestCase):
             with self.subTest(text):
                 self.assertIn(b'acme/repo', spec.mask(text.encode(), 'README.md'))
 
+    @unittest.skipUnless((HERE.parents[2] / 'canon/valtools/common/scrub-words.json').is_file(),
+                         'the private word list is not in this tree (the public export)')
     def test_the_real_rewrite_and_allow_end_at_a_boundary(self) -> None:
         # both names come from the word list: this file is exported and scrubbed too, and holds neither
         words = json.loads((HERE.parents[2] / 'canon/valtools/common/scrub-words.json').read_text())

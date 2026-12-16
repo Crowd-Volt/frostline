@@ -5,19 +5,24 @@
   gen_legal.py --check | --refresh
 
 Every component's required kit paths must match the kit listing; every native binary (ELF or Mach-O) and every archive in the kit
-must belong to a component or to Frostline's own (ours_native); otherwise it refuses (exit 3), so a new vendored file
-cannot ship without its notice. Licence texts are read from where they live (the host's common-licenses, the Darling tree,
+must belong to a component or to Frostline's own (ours_native), and every Go module a Go binary's build information names
+(the standard library as go@VERSION) must be in the go_modules of a component that covers that binary; otherwise it refuses
+(exit 3), so a new vendored file or Go module cannot ship without its notice. Licence texts are read from where they live (the host's common-licenses, the Darling tree,
 Indium's LICENSE, the kit's own files).
 
 --check and --refresh need no kit: they render both kit routes' notices from the repository's components.json and
 SOURCE-OFFER.json and compare them with (--check, exit 1 on a difference) or write them over (--refresh) the checked-in
 files and the top-level copy. The licence texts (section D) cannot be read without the host, Darling and Indium trees, so
-these two modes take them from the checked-in notices' own section D (MIT and the BSD texts are inline here); a licence
-that neither checked-in notice holds yet needs a run with --kit."""
+these two modes take them from the checked-in notices' own section D (MIT and the BSD texts are inline here, REPO: texts
+are read from the repository); a licence that neither checked-in notice holds yet needs a run with --kit. Both also refuse
+(exit 1) a Go module the repository vendors or requires (canon/go/vendor/modules.txt, the kit workers' go.mod) that no
+component lists, and a third-party licence file in the repository that no component's source names (repo_problems)."""
 import argparse
 import difflib
 import fnmatch
 import json
+import re
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -103,6 +108,11 @@ def text(spec, a, tar):
         return (Path(a.indium) / rel).read_text(errors='replace')
     if kind == 'KITFILE':
         return tar.extractfile(rel).read().decode(errors='replace')
+    if kind == 'REPO':   # a file of the repository itself: never outside it, never through a link (SEC-oss-repo LOW-2)
+        path = REPO / rel
+        if path.is_symlink() or not path.resolve().is_relative_to(REPO.resolve()) or not path.is_file():
+            raise ValueError('texts %s: not a regular file inside the repository' % spec)
+        return path.read_text(errors='replace')
     return Path(spec).read_text(errors='replace')
 
 
@@ -117,6 +127,9 @@ def native_or_archive(tar, m):
     if head[:2] == b'\x1f\x8b' or head[:6] == b'\xfd7zXZ\x00' or head[:4] == b'PK\x03\x04' or head[:3] == b'BZh':
         return 'archive' if not m.name.endswith('.xz') or '/setup/' not in m.name else None
     return None
+
+
+FIXED_TEXTS = ('Apache-2.0', 'MIT', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'LGPL-2.1')
 
 
 def notices(d, offer, texts, route):
@@ -145,6 +158,7 @@ def notices(d, offer, texts, route):
         n.append('')
         if c.get('text'):
             used.add(c['text'])
+        used.update(c.get('extra_texts', ()))
     n += ['B. Data in the run kit derived from Apple material (not code, and not a licence grant)',
           '-------------------------------------------------------------------------------------', '']
     n += ['- ' + x for x in d['apple_derived_data'][route] + d['apple_derived_data']['both']]
@@ -156,12 +170,177 @@ def notices(d, offer, texts, route):
               '  %s' % c['copyright'], '  In: %s' % c['where'], '']
         used.add(c['text'])
     n += ['D. Licence texts', '----------------', '']
-    for k in ('Apache-2.0', 'MIT', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'LGPL-2.1'):
+    for k in FIXED_TEXTS:
         if k in used:
             n += ['=' * 100, k, '=' * 100, '', texts[k].rstrip(), '']
             if k == 'Apache-2.0':
                 n += [LLVM_EXC.rstrip(), '', RLE.rstrip(), '']
+    for k in sorted(used - set(FIXED_TEXTS)):   # a component's further texts (extra_texts), in a fixed order
+        n += ['=' * 100, k, '=' * 100, '', texts[k].rstrip(), '']
     return '\n'.join(n) + '\n'
+
+
+GO_BUILDINFO = b'\xff Go buildinf:'
+GO_MARK = b'runtime.goexit'   # in every Go binary's function table, stripped (-s -w) or not
+
+
+def _go_buildinfo(data, at):
+    """(version, module text) of the build information blob at AT, or None when AT holds no well-formed Go 1.18+ blob."""
+    if at % 16 or len(data) < at + 33 or not data[at + 15] & 2:
+        return None
+
+    def string(pos):
+        size, shift = 0, 0
+        while True:
+            if pos >= len(data) or shift > 28:
+                raise ValueError('a length runs off the blob')
+            b = data[pos]
+            pos += 1
+            size |= (b & 0x7f) << shift
+            shift += 7
+            if not b & 0x80:
+                if pos + size > len(data):
+                    raise ValueError('a string runs off the blob')
+                return data[pos:pos + size].decode(errors='replace'), pos + size
+
+    try:
+        version, pos = string(at + 32)
+        info, _ = string(pos)
+    except ValueError:
+        return None
+    return (version, info) if re.fullmatch(r'go\d+\.\d+(?:\.\d+)?\S*', version) else None
+
+
+def go_modules(data):
+    """The modules a Go binary's build information names, as path@version (a replaced module by its replacement), and the
+    standard library as go@VERSION; None when no 16-byte-aligned, well-formed Go 1.18+ blob is in DATA. Every occurrence of
+    the magic is tried, as Go's own reader does, since a program that imports debug/buildinfo carries it as a constant too
+    """
+    found, at = None, data.find(GO_BUILDINFO)
+    while at >= 0 and found is None:
+        found = _go_buildinfo(data, at)
+        at = data.find(GO_BUILDINFO, at + 1)
+    if found is None:
+        return None
+    version, info = found
+    if len(info) >= 33 and info[-17] == '\n':
+        info = info[16:-16]   # the runtime's sentinels around the module text
+    mods = ['go@' + version]
+    for line in info.split('\n'):
+        f = line.split('\t')
+        if f[0] == 'dep' and len(f) >= 3:
+            mods.append('%s@%s' % (f[1], f[2]))
+        elif f[0] == '=>' and len(f) >= 3 and len(mods) > 1:
+            mods[-1] = '%s@%s' % (f[1], f[2])
+    return mods
+
+
+def go_binary_problems(d, name, data):
+    """Each Go module the kit binary NAME links that no component covering NAME lists. A Go binary whose build information
+    cannot be read is refused (it fails closed), unless the component that covers it is an upstream release binary whose
+    modules are its upstream's to list (go_modules_upstream, with why)."""
+    covering = [c for c in d['run_kit'] if any(fnmatch.fnmatch(name, g) for g in c['paths'] + c.get('optional_paths', []))]
+    # an upstream release binary is skipped only by its exact path, never a glob (SEC-oss-repo delta: a broad glob would wave
+    # one of Frostline's own Go programs through)
+    if any(c.get('go_modules_upstream') and name in c['paths'] + c.get('optional_paths', []) for c in covering):
+        return []
+    mods = go_modules(data)
+    if mods is None:
+        return ['%s is a Go binary whose build information cannot be read (built before Go 1.18, or stripped of it)' % name] \
+            if GO_MARK in data else []
+    listed = {m for c in covering for m in c.get('go_modules', ())}
+    return ['Go module %s in %s is in no component that covers it (components.json go_modules)' % (m, name)
+            for m in mods if m not in listed]
+
+
+# the repository's own licence files, the vendor folder (each module there is listed by go_modules, below), the private trees
+OWN_LICENCE_FILES = ('COPYING', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES')
+NOT_THIRD_PARTY = ('canon/stack/legal/', 'canon/go/vendor/', 'canon/valtools/')
+# LICENSE*, LICENCE*, COPYING*, COPYRIGHT*, NOTICE*, UNLICENSE, MIT-LICENSE and the like, and REUSE's LICENSES/ folder
+LICENCE_FILE = re.compile(r'(?:^|/)(?:[A-Za-z0-9.]+-)*(?:UN)?(?:LICEN[CS]E|COPYING|COPYRIGHT|NOTICE)[^/]*$|(?:^|/)LICENSES/.+$', re.I)
+# code and patches are never licence files, whatever their name says (a patch titled "...-without-copying.patch")
+NOT_LICENCE_SUFFIXES = ('.patch', '.diff', '.py', '.go', '.c', '.h', '.m', '.mm', '.cpp', '.sh', '.js', '.ts', '.swift', '.json', '.yml',
+                        '.yaml', '.toml')
+GO_MODS = ('canon/go/vendor/modules.txt', 'canon/stack/tools/goru-worker/go.mod', 'canon/stack/tools/resident-worker/go.mod')
+
+
+def _go_mod_lines(text):
+    """(directive, rest) of each line of a go.mod, a block's lines under its directive; comments dropped."""
+    block = None
+    for raw in text.splitlines():
+        line = raw.split('//')[0].strip()
+        if not line:
+            continue
+        if block:
+            if line == ')':
+                block = None
+            else:
+                yield block, line
+            continue
+        word, _, rest = line.partition(' ')
+        if rest.strip() == '(':
+            block = word
+        else:
+            yield word, rest.strip()
+
+
+def repo_go_modules(root=REPO):
+    """({path@version: where} for every module the kit's Go programs vendor or require, with go@goVERSION per go directive,
+    [lines it does not understand]). A replace is not followed but refused, so nothing is skipped."""
+    found, unknown = {}, []
+    for rel in GO_MODS:
+        path = root / rel
+        if not path.is_file():
+            continue
+        if rel.endswith('modules.txt'):
+            for line in path.read_text().splitlines():
+                if not line.startswith('# '):
+                    continue
+                m = re.fullmatch(r'# (\S+) (v\S+)', line)
+                if m:
+                    found.setdefault('%s@%s' % m.groups(), rel)
+                else:
+                    unknown.append('%s: %s' % (rel, line))
+            continue
+        for word, rest in _go_mod_lines(path.read_text()):
+            if word == 'require':
+                m = re.fullmatch(r'(\S+) (v\S+)', rest)
+                if m:
+                    found.setdefault('%s@%s' % m.groups(), rel)
+                else:
+                    unknown.append('%s: require %s' % (rel, rest))
+            elif word == 'go':
+                found.setdefault('go@go' + rest, rel)
+            elif word not in ('module', 'toolchain'):
+                unknown.append('%s: %s %s' % (rel, word, rest))
+    return found, unknown
+
+
+def repo_problems(d, root=REPO, tracked=None):
+    """What components.json misses in the repository: a vendored or required Go module no component (or source_only) lists,
+    a go_modules entry nothing requires (a stale one hides a bump), and a third-party licence file no component's source names."""
+    problems = []
+    listed = {m for c in d['run_kit'] + d.get('source_only', []) for m in c.get('go_modules', ())}
+    found, unknown = repo_go_modules(root)
+    problems += ['%s: a line gen_legal.py does not read (a replace, a retract or a local path): teach repo_go_modules to read it before it lands' % u
+                 for u in unknown]
+    problems += ['Go module %s (%s) is in no component: add it to components.json with its licence' % (m, where)
+                 for m, where in sorted(found.items()) if m not in listed]
+    problems += ['components.json lists Go module %s, which nothing in %s requires (stale)' % (m, ', '.join(GO_MODS))
+                 for m in sorted(listed - set(found))]
+    if tracked is None:
+        r = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'], capture_output=True, text=True)
+        tracked = [p for p in r.stdout.split('\0') if p]
+        if r.returncode or not tracked:   # never a vacuous pass (SEC-oss-repo MED-3)
+            return problems + ['git ls-files failed in %s: the licence files cannot be listed (%s)' % (root, r.stderr.strip()[:200])]
+    sources = [s for c in d['run_kit'] + d['build_kit'] for s in c.get('source', ())]
+    for rel in tracked:
+        if not LICENCE_FILE.search(rel) or rel.endswith(NOT_LICENCE_SUFFIXES) or rel in OWN_LICENCE_FILES \
+                or rel.startswith(NOT_THIRD_PARTY):
+            continue
+        if not any(rel.startswith(s) for s in sources):
+            problems.append('%s is a third-party licence file that no component names as its source: add the component' % rel)
+    return problems
 
 
 SEP = '=' * 100
@@ -197,11 +376,14 @@ def repo_notices():
     current = {name: (HERE / name).read_text() if (HERE / name).is_file() else None for name in ROUTES.values()}
     inline = {k: body for k, body in INLINE.items() if d['texts'].get(k, 'INLINE') == 'INLINE'}
     texts = dict(inline)
+    for k, spec in d['texts'].items():   # repository files are read where they are, in every mode
+        if spec.startswith('REPO:'):
+            texts[k] = text(spec, None, None)
     for name, notice in current.items():
         if notice is None:
             continue
         for k, body in section_d_texts(notice).items():
-            if k in inline:
+            if k in texts and d['texts'].get(k, '').startswith('REPO:') or k in inline:
                 continue
             if texts.setdefault(k, body) != body:
                 raise ValueError('the %s text differs between the checked-in notices: run gen_legal.py with --kit' % k)
@@ -222,6 +404,10 @@ def check_or_refresh(refresh):
     except ValueError as e:
         print('gen_legal: %s' % e, file=sys.stderr)
         return 3
+    problems = repo_problems(json.loads((HERE / 'components.json').read_text()))
+    if problems:
+        print('gen_legal: %s' % '\ngen_legal: '.join(problems), file=sys.stderr)
+        return 1
     stale = []
     for path, (now, want) in rendered.items():
         if now == want:
@@ -282,6 +468,8 @@ def main():
             natives[m.name] = k
             if not any(fnmatch.fnmatch(m.name, g) for g in covered):
                 problems.append('%s %s is in no component and not Frostline-built' % (k, m.name))
+            if k in ('ELF', 'Mach-O'):
+                problems += go_binary_problems(d, m.name, tar.extractfile(m).read())
     if problems and not a.no_check:
         print('\n'.join(problems), file=sys.stderr)
         return 3

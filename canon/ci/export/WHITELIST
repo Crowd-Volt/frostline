@@ -11,6 +11,13 @@ THIRD-PARTY-NOTICES
 action.yml
 # the action's set-up and run steps: action.yml runs them from the action's checkout ($GITHUB_ACTION_PATH)
 canon/ci/action/
+# the release key's public half (ECDSA P-256; the private half never leaves Azure Key Vault): install.sh, INSTALL.md and README verify SHA256SUMS.sig with it
+canon/ci/release-key.pub
+# the action's review step (review: true): capture a flow and pack it as a review bundle, stdlib plus ffmpeg
+review/FORMAT.md
+review/bundle_store.py
+review/capture.py
+review/pack.py
 .github/workflows/pr-check.yml
 pyproject.toml
 uv.lock

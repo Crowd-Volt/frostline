@@ -2,9 +2,11 @@
 files that keep another licence are the ones LICENSE names."""
 
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -130,6 +132,108 @@ class LicenceTest(unittest.TestCase):
         self.assertEqual(allowed_ids('canon/x.py'), set())
         self.assertTrue(named('a runtime/indium-metal (x)', 'runtime/indium-metal/'))
         self.assertFalse(named('runtime/indium-metal/third_party/astcenc', 'runtime/indium-metal/'))
+
+def gen_legal():
+    spec = importlib.util.spec_from_file_location('gen_legal', LEGAL / 'gen_legal.py')
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def buildinfo(version: str, deps: list[tuple[str, str]]) -> bytes:
+    """A Go binary's build information blob (Go 1.18+ inline format), as `go version -m` reads it."""
+    def string(text: str) -> bytes:
+        raw, n, size = text.encode(), b'', len(text.encode())
+        while True:
+            n += bytes([(size & 0x7f) | (0x80 if size > 0x7f else 0)])
+            size >>= 7
+            if not size:
+                return n + raw
+    info = 'path\tfrostline/cmd/x\nmod\tfrostline\t(devel)\t\n' + ''.join('dep\t%s\t%s\th1:x=\n' % d for d in deps)
+    head = b'\xff Go buildinf:' + bytes([8, 2]) + bytes(16)
+    return b'\x7fELF' + bytes(12) + head + string(version) + string('0' * 16 + info + '1' * 16)
+
+
+class ThirdPartyNoticesTest(unittest.TestCase):
+    """THIRD-PARTY-NOTICES names every Go module the kit's programs link and every third-party tree in the repository."""
+
+    def setUp(self) -> None:
+        self.g = gen_legal()
+        self.d = json.loads((LEGAL / 'components.json').read_text())
+
+    def test_repository_has_no_unlisted_component(self) -> None:
+        self.assertEqual(self.g.repo_problems(self.d), [])
+
+    def test_the_go_ports_and_vendored_modules_are_listed(self) -> None:
+        listed = {m for c in self.d['run_kit'] for m in c.get('go_modules', ())}
+        for module in ('golang.org/x/sys@v0.42.0', 'modernc.org/sqlite@v1.48.1', 'go@go1.25.14'):
+            self.assertIn(module, listed)
+        sources = [s for c in self.d['run_kit'] for s in c.get('source', ())]
+        self.assertIn('canon/go/codemode/runpolicy/internal/yaml/', sources)
+        notices = (REPO / 'THIRD-PARTY-NOTICES').read_text()
+        for name in ('golang.org/x/sys', 'PyYAML', 'Kirill Simonov', 'modernc.org/libc LICENSE-3RD-PARTY.md', 'SQLite Is Public Domain'):
+            self.assertIn(name, notices)
+
+    def test_an_unlisted_module_a_stale_one_and_an_unnamed_licence_file_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'canon/go/vendor').mkdir(parents=True)
+            (root / 'canon/go/vendor/modules.txt').write_text('# example.org/new v1.2.3\n## explicit\n# example.org/kept v1.0.0\nexample.org/kept\n')
+            d = {'run_kit': [{'go_modules': ['example.org/kept@v1.0.0', 'example.org/gone@v0.1.0'], 'source': ['third/ok/']}],
+                 'build_kit': []}
+            problems = self.g.repo_problems(d, root, ['third/ok/LICENSE', 'third/new/LICENSE.txt', 'LICENSE', 'canon/go/vendor/x/LICENSE'])
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn('example.org/new@v1.2.3', problems[0])
+        self.assertIn('example.org/gone@v0.1.0', problems[1])
+        self.assertIn('third/new/LICENSE.txt', problems[2])
+
+    def test_a_go_binary_links_only_listed_modules(self) -> None:
+        blob = buildinfo('go1.25.14', [('golang.org/x/sys', 'v0.42.0'), ('example.org/new', 'v1.0.0')])
+        self.assertEqual(self.g.go_modules(blob), ['go@go1.25.14', 'golang.org/x/sys@v0.42.0', 'example.org/new@v1.0.0'])
+        problems = self.g.go_binary_problems(self.d, './libexec/frostline-core', blob)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn('example.org/new@v1.0.0', problems[0])
+        # the same module in a binary no component covers for it: the darwin front does not carry the SQLite stack
+        sqlite = buildinfo('go1.25.14', [('modernc.org/sqlite', 'v1.48.1')])
+        self.assertEqual(len(self.g.go_binary_problems(self.d, './libexec/frostline-client/frostline-darwin-arm64', sqlite)), 1)
+        self.assertEqual(self.g.go_binary_problems(self.d, './libexec/frostline-core', sqlite), [])
+        self.assertIsNone(self.g.go_modules(b'\x7fELF' + bytes(64)))
+
+    def test_an_unreadable_go_binary_fails_closed_and_the_real_blob_is_found(self) -> None:
+        """SEC-oss-repo MED-2: a Go binary with no readable blob is refused; a copy of the magic before the blob is skipped"""
+        stripped = b'\x7fELF' + bytes(60) + b'..runtime.goexit..'
+        self.assertEqual(len(self.g.go_binary_problems(self.d, './libexec/frostline-core', stripped)), 1)
+        self.assertEqual(self.g.go_binary_problems(self.d, './stack/tools/frostline-tsc/tsc', stripped), [])   # upstream's
+        blob = buildinfo('go1.25.14', [('golang.org/x/sys', 'v0.42.0')])
+        decoy = b'\x7fELF' + bytes(11) + b'\xff Go buildinf:\x08\x00' + bytes(16)   # a constant, flags without bit 2
+        padded = decoy + bytes(-len(decoy) % 16) + blob[16:]   # the real blob after it, 16-byte aligned
+        self.assertEqual(self.g.go_modules(padded), ['go@go1.25.14', 'golang.org/x/sys@v0.42.0'])
+        self.assertIsNone(self.g.go_modules(b'\xff Go buildinf:\x08\x02' + bytes(16) + b'\xff\xff\xff\xff\xff\x7f'))
+
+    def test_a_replace_or_an_unread_line_and_a_failed_git_fail_the_check(self) -> None:
+        """SEC-oss-repo MED-3: nothing is skipped silently"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'canon/go/vendor').mkdir(parents=True)
+            (root / 'canon/go/vendor/modules.txt').write_text('# example.org/a v1.0.0 => ../a\n')
+            (root / 'canon/stack/tools/goru-worker').mkdir(parents=True)
+            (root / 'canon/stack/tools/goru-worker/go.mod').write_text(
+                'module m\n\ngo 1.25.14\n\nrequire (\n\texample.org/b v1.2.0 // indirect\n)\n\nreplace example.org/b => ../b\n')
+            d = {'run_kit': [{'go_modules': ['go@go1.25.14', 'example.org/b@v1.2.0']}], 'build_kit': []}
+            problems = self.g.repo_problems(d, root)   # no git repository there: git ls-files fails
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn('example.org/a v1.0.0 => ../a', problems[0])
+        self.assertIn('replace example.org/b => ../b', problems[1])
+        self.assertIn('git ls-files failed', problems[2])
+
+    def test_a_repo_text_never_reads_outside_the_repository(self) -> None:
+        """SEC-oss-repo LOW-2"""
+        for spec in ('REPO:../../../../etc/hostname', 'REPO:/etc/hostname'):
+            with self.assertRaises(ValueError):
+                self.g.text(spec, None, None)
+        self.assertIn('Public Domain', self.g.text('REPO:canon/go/vendor/modernc.org/sqlite/SQLITE-LICENSE', None, None))
+
 
 if __name__ == '__main__':
     unittest.main()

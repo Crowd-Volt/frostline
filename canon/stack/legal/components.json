@@ -1,5 +1,5 @@
 {
- "_doc": "canon4.34: every third-party component a Frostline kit carries, with the kit paths that hold it. @SERIES@ is the \"series\" of SOURCE-OFFER.json (gen_legal.py puts it in; the range written here by hand stayed at D01-D172 from 4.34 to 4.37.8.2). gen_legal.py checks each against a kit listing (every glob must match) and refuses a kit with a native binary (ELF/Mach-O) or archive that no entry and no 'ours' rule covers. Licence texts are appended from 'texts'.",
+ "_doc": "canon4.34: every third-party component a Frostline kit carries, with the kit paths that hold it. @SERIES@ is the \"series\" of SOURCE-OFFER.json (gen_legal.py puts it in; the range written here by hand stayed at D01-D172 from 4.34 to 4.37.8.2). gen_legal.py checks each against a kit listing (every glob must match) and refuses a kit with a native binary (ELF/Mach-O) or archive that no entry and no 'ours' rule covers. Licence texts are appended from 'texts'. go_modules (path@version, and go@goVERSION for the standard library) are the Go modules a component's kit binaries link: gen_legal.py --kit reads each Go binary's build information and refuses a module that no component covering that binary lists, and --check refuses a module vendored or required in the repository (canon/go/vendor/modules.txt, the workers' go.mod) that no component lists. A Go binary whose build information cannot be read is refused too, unless its component is an upstream release binary (go_modules_upstream: why its modules are upstream's to list). source names the folders of third-party code kept in the repository: --check refuses a licence file (LICENSE, COPYING, NOTICE) outside the repository's own and the vendor folder that no source names. source_only lists the vendored modules no kit binary links (named, with why, so --check still sees them). extra_texts are further licence texts a component's notice needs (texts: REPO:path reads a repository file).",
  "run_kit": [
   {
    "name": "Frostline JavaScript worker dependencies",
@@ -11,7 +11,14 @@
     "./stack/tools/frostline-goru-NOTICES.txt"
    ],
    "copyright": "See the included upstream notices",
-   "note": "Full licence texts and copyright notices: stack/tools/frostline-goru-NOTICES.txt"
+   "note": "Full licence texts and copyright notices: stack/tools/frostline-goru-NOTICES.txt",
+   "go_modules": [
+    "go@go1.25.14",
+    "github.com/caffeineduck/goru@v0.1.7-0.20261122090942-9c6ed76a2274",
+    "github.com/evanw/esbuild@v0.25.12",
+    "github.com/tetratelabs/wazero@v1.11.0",
+    "golang.org/x/sys@v0.38.0"
+   ]
   },
   {
    "name": "TypeScript native compiler",
@@ -24,7 +31,8 @@
    ],
    "copyright": "Copyright (c) Microsoft Corporation",
    "note": "Licence and third-party notices: stack/tools/frostline-tsc/LICENSE and NOTICE.txt",
-   "text": "Apache-2.0"
+   "text": "Apache-2.0",
+   "go_modules_upstream": "Microsoft's release binary, unmodified: its Go modules' notices are the NOTICE.txt that ships beside it"
   },
   {
    "name": "Darling (modified)",
@@ -35,7 +43,11 @@
     "./core/artifacts/*"
    ],
    "copyright": "Copyright (C) the Darling Team and contributors; Copyright (c) Apple Inc. for the APSL parts",
-   "note": "source: stack/SOURCE-OFFER.json"
+   "note": "source: stack/SOURCE-OFFER.json",
+   "source": [
+    "runtime/foundation-collection/baseline/source/",
+    "runtime/foundation-xpc-send/baseline/source/"
+   ]
   },
   {
    "name": "Mesa (lavapipe Vulkan driver)",
@@ -94,7 +106,10 @@
    ],
    "copyright": "Copyright 2011-2026 Arm Limited",
    "text": "Apache-2.0",
-   "note": "compiled into libFrostlineIndiumMetal.dylib (runtime/indium-metal/third_party/astcenc): ASTC textures are decoded on the CPU at upload"
+   "note": "compiled into libFrostlineIndiumMetal.dylib (runtime/indium-metal/third_party/astcenc): ASTC textures are decoded on the CPU at upload",
+   "source": [
+    "runtime/indium-metal/third_party/astcenc/"
+   ]
   },
   {
    "name": "Skia (C++ headers)",
@@ -146,7 +161,8 @@
    "text": "MIT",
    "routes": [
     "download"
-   ]
+   ],
+   "go_modules_upstream": "blacktop's release binary, unmodified (optional in the kit): its Go modules are upstream's to list; open item for legal review, the release ships no notice file for them"
   },
   {
    "name": "7-Zip (7zzs)",
@@ -160,6 +176,189 @@
    "copyright": "Copyright (C) 1999-2023 Igor Pavlov",
    "text": "LGPL-2.1",
    "note": "its own License.txt ships beside it"
+  },
+  {
+   "name": "Go standard library and runtime",
+   "version": "Go 1.25.14",
+   "url": "https://go.dev",
+   "licence": "BSD-3-Clause",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-client/frostline-darwin-arm64",
+    "./libexec/frostline-client/frostline-darwin-amd64",
+    "./libexec/frostline-core",
+    "./stack/tools/frostline-resident"
+   ],
+   "copyright": "Copyright 2009 The Go Authors.",
+   "text": "BSD-3-Clause",
+   "go_modules": [
+    "go@go1.25.14"
+   ],
+   "note": "linked into every Frostline Go program (the front for each system, the core and the resident worker)"
+  },
+  {
+   "name": "golang.org/x/sys",
+   "version": "v0.42.0",
+   "url": "https://cs.opensource.google/go/x/sys",
+   "licence": "BSD-3-Clause",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-client/frostline-darwin-arm64",
+    "./libexec/frostline-client/frostline-darwin-amd64",
+    "./libexec/frostline-core"
+   ],
+   "copyright": "Copyright 2009 The Go Authors.",
+   "text": "BSD-3-Clause",
+   "go_modules": [
+    "golang.org/x/sys@v0.42.0"
+   ],
+   "source": [
+    "canon/go/vendor/golang.org/x/sys/"
+   ]
+  },
+  {
+   "name": "modernc.org/sqlite (SQLite translated to Go)",
+   "version": "v1.48.1, carrying SQLite 3",
+   "url": "https://gitlab.com/cznic/sqlite",
+   "licence": "BSD-3-Clause; SQLite itself is in the public domain",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-core"
+   ],
+   "copyright": "Copyright (c) 2017 The Sqlite Authors. All rights reserved.",
+   "text": "BSD-3-Clause",
+   "go_modules": [
+    "modernc.org/sqlite@v1.48.1"
+   ],
+   "note": "SQLite's own dedication to the public domain is in section D (modernc.org/sqlite SQLITE-LICENSE)",
+   "extra_texts": [
+    "modernc.org/sqlite SQLITE-LICENSE"
+   ],
+   "source": [
+    "canon/go/vendor/modernc.org/sqlite/"
+   ]
+  },
+  {
+   "name": "modernc.org/libc",
+   "version": "v1.70.0",
+   "url": "https://gitlab.com/cznic/libc",
+   "licence": "BSD-3-Clause; parts MIT (musl libc, nixpkgs) and BSD-3-Clause (Go, go-netdb)",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-core"
+   ],
+   "copyright": "Copyright (c) 2017 The Libc Authors. All rights reserved.",
+   "text": "BSD-3-Clause",
+   "go_modules": [
+    "modernc.org/libc@v1.70.0"
+   ],
+   "note": "it carries code from musl libc, Go, go-netdb and NixOS/nixpkgs: their notices are in section D (modernc.org/libc LICENSE-3RD-PARTY.md)",
+   "extra_texts": [
+    "modernc.org/libc LICENSE-3RD-PARTY.md"
+   ],
+   "source": [
+    "canon/go/vendor/modernc.org/libc/"
+   ]
+  },
+  {
+   "name": "modernc.org/mathutil",
+   "version": "v1.7.1",
+   "url": "https://gitlab.com/cznic/mathutil",
+   "licence": "BSD-3-Clause",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-core"
+   ],
+   "copyright": "Copyright (c) 2014 The mathutil Authors. All rights reserved.",
+   "text": "BSD-3-Clause",
+   "go_modules": [
+    "modernc.org/mathutil@v1.7.1"
+   ]
+  },
+  {
+   "name": "modernc.org/memory",
+   "version": "v1.11.0",
+   "url": "https://gitlab.com/cznic/memory",
+   "licence": "BSD-3-Clause",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-core"
+   ],
+   "copyright": "Copyright (c) 2017 The Memory Authors. All rights reserved. Parts: Copyright (c) 2009 The Go Authors. All rights reserved. Copyright (c) 2011, Evan Shaw <edsrzf@gmail.com>. All rights reserved.",
+   "text": "BSD-3-Clause",
+   "go_modules": [
+    "modernc.org/memory@v1.11.0"
+   ]
+  },
+  {
+   "name": "github.com/google/uuid",
+   "version": "v1.6.0",
+   "url": "https://github.com/google/uuid",
+   "licence": "BSD-3-Clause",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-core"
+   ],
+   "copyright": "Copyright (c) 2009,2014 Google Inc. All rights reserved.",
+   "text": "BSD-3-Clause",
+   "go_modules": [
+    "github.com/google/uuid@v1.6.0"
+   ]
+  },
+  {
+   "name": "github.com/remyoudompheng/bigfft",
+   "version": "v0.0.0-20230129092748-24d4a6f8daec",
+   "url": "https://github.com/remyoudompheng/bigfft",
+   "licence": "BSD-3-Clause",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-core"
+   ],
+   "copyright": "Copyright (c) 2012 The Go Authors. All rights reserved.",
+   "text": "BSD-3-Clause",
+   "go_modules": [
+    "github.com/remyoudompheng/bigfft@v0.0.0-20230129092748-24d4a6f8daec"
+   ]
+  },
+  {
+   "name": "github.com/dustin/go-humanize",
+   "version": "v1.0.1",
+   "url": "https://github.com/dustin/go-humanize",
+   "licence": "MIT",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64",
+    "./libexec/frostline-core"
+   ],
+   "copyright": "Copyright (c) 2005-2008  Dustin Sallings <dustin@spy.net>",
+   "text": "MIT",
+   "go_modules": [
+    "github.com/dustin/go-humanize@v1.0.1"
+   ]
+  },
+  {
+   "name": "PyYAML (its reader, scanner and parser, ported to Go)",
+   "version": "6.0.1, ported to Go by Frostline (canon/go/codemode/runpolicy/internal/yaml)",
+   "url": "https://github.com/yaml/pyyaml",
+   "licence": "MIT",
+   "paths": [
+    "./libexec/frostline-client/frostline-linux-arm64",
+    "./libexec/frostline-client/frostline-linux-amd64"
+   ],
+   "copyright": "Copyright (c) 2017-2019 Ingy d\u00f6t Net. Copyright (c) 2006-2016 Kirill Simonov",
+   "text": "MIT",
+   "go_modules": [],
+   "source": [
+    "canon/go/codemode/runpolicy/internal/yaml/"
+   ]
   }
  ],
  "ours": [
@@ -247,7 +446,9 @@
   "ISC-libkqueue": "DARLING:src/external/libkqueue/LICENSE",
   "MIT": "INLINE",
   "0BSD": "INDIUM:LICENSE",
-  "BSD-3-Clause": "INLINE"
+  "BSD-3-Clause": "INLINE",
+  "modernc.org/sqlite SQLITE-LICENSE": "REPO:canon/go/vendor/modernc.org/sqlite/SQLITE-LICENSE",
+  "modernc.org/libc LICENSE-3RD-PARTY.md": "REPO:canon/go/vendor/modernc.org/libc/LICENSE-3RD-PARTY.md"
  },
  "ours_native": [
   "./prebuilt/*",
@@ -263,5 +464,21 @@
  "apple_runtime": {
   "download": "No Apple binary, framework, font, SDK file or runtime file is in the kit: setup downloads Apple's simulator runtime\nfrom Apple on the user's machine and checks it against the manifest above.",
   "import-only": "No Apple binary, framework, font, SDK file or runtime file is in the kit, and the kit never contacts Apple: the user\nobtains Apple's simulator runtime with Apple's own tools and brings it to setup (frostline setup --import-from), which\nchecks the copy against the runtime's fingerprint before use."
- }
+ },
+ "source_only": [
+  {
+   "go_modules": [
+    "github.com/mattn/go-isatty@v0.0.20"
+   ],
+   "licence": "MIT",
+   "why": "vendored in canon/go/vendor for modernc.org/libc and modernc.org/sqlite on systems the kit builds no SQLite program for (darwin, freebsd): no kit binary links it, so the notices do not list it; its LICENSE stays beside its source"
+  },
+  {
+   "go_modules": [
+    "github.com/ncruces/go-strftime@v1.0.0"
+   ],
+   "licence": "MIT",
+   "why": "vendored in canon/go/vendor for modernc.org/libc and modernc.org/sqlite on systems the kit builds no SQLite program for (darwin, freebsd): no kit binary links it, so the notices do not list it; its LICENSE stays beside its source"
+  }
+ ]
 }

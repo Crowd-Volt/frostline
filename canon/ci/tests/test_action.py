@@ -49,7 +49,7 @@ case "${BAD:-}" in
     extra) touch install-second.sh ;;
     unsigned) echo other > other.txt; signed=other.txt ;;
 esac
-[[ ${BAD:-} == nosig ]] || openssl pkeyutl -sign -inkey "$TEST_SIGNING_KEY" -rawin -in "$signed" -out SHA256SUMS.sig""",
+[[ ${BAD:-} == nosig ]] || openssl dgst -sha256 -sign "$TEST_SIGNING_KEY" -out SHA256SUMS.sig -- ${signed}""",
             'sudo': '[[ -z ${GH_TOKEN:-} ]] && printf "%s\\n" "$@" > "$RUNNER_TEMP/called"',
             'frostline': FROSTLINE,
             'ffmpeg': 'exit 0',   # record --video needs it
@@ -60,7 +60,7 @@ esac
         # the release key pair of these tests: the fake gh signs SHA256SUMS with its secret half, and the public half is the
         # one a checkout of the action carries (canon/ci/release-key.pub): install.sh runs from a copy of the action's scripts
         self.key = self.root / 'release-key.pem'
-        subprocess.run(['openssl', 'genpkey', '-algorithm', 'ed25519', '-out', str(self.key)], check=True, capture_output=True)
+        subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', str(self.key)], check=True, capture_output=True)
         self.checkout = self.root / 'checkout'
         shutil.copytree(ROOT / 'canon/ci/action', self.checkout / 'canon/ci/action')
         self.own_key = self.checkout / 'canon/ci/release-key.pub'
@@ -181,14 +181,14 @@ esac
         self.assertIn('::error::SHA256SUMS is not signed by the release key', result.stderr)
         # a checkout whose key is another one's refuses the release, whatever key the environment names
         other = self.root / 'other.pem'
-        subprocess.run(['openssl', 'genpkey', '-algorithm', 'ed25519', '-out', str(other)], check=True, capture_output=True)
+        subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', str(other)], check=True, capture_output=True)
         signer = self.root / 'signer.pub'
         self.public_half(self.key, signer)
         self.public_half(other, self.own_key)
         result = self.install(FL_RELEASE_KEY=str(signer), FL_KIT_DIR=str(self.root / 'kit-signer'))   # a fresh download, signed
         self.assertIn('::error::SHA256SUMS is not signed by the release key', result.stderr)
         self.assertFalse((self.root / 'called').exists())
-        self.own_key.unlink()   # a checkout without the key (main until the founder commits it, RELEASE-SIGNING.md)
+        self.own_key.unlink()   # a checkout without the key (a tree older than canon/ci/release-key.pub)
         result = self.install()
         self.assertIn(f"::error::This action's checkout has no release key ({self.own_key})", result.stderr)
         self.assertFalse((self.root / 'called').exists())

@@ -90,7 +90,7 @@ install() {
   local asset hash
   [[ -f $RELEASE_KEY ]] || fail "This action's checkout has no release key ($RELEASE_KEY): no release of it can be verified."
   [[ -f SHA256SUMS.sig && ! -L SHA256SUMS.sig && -f SHA256SUMS && ! -L SHA256SUMS ]] || fail "Missing SHA256SUMS or SHA256SUMS.sig."
-  openssl pkeyutl -verify -pubin -inkey "$RELEASE_KEY" -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig > /dev/null ||
+  openssl dgst -sha256 -verify "$RELEASE_KEY" -signature SHA256SUMS.sig SHA256SUMS > /dev/null ||
     fail "SHA256SUMS is not signed by the release key."
   for asset in "${installers[0]}" "${kits[0]}"; do
     [[ -f $asset && ! -L $asset ]] || fail "Missing regular release file."
