@@ -587,8 +587,8 @@
   },
   "runtime/arm-genuine-ca/sw_minify.h": {
    "offset": {
-    "count": 20,
-    "digest": "f5847558f2ba406456afeb9eb396663b57979f9fe45071e0a99f130d0bd49409"
+    "count": 22,
+    "digest": "e7a66de91b12c0405c472e98f8373e67eee576047223d2dd0ce8e0484e68e485"
    },
    "version": {
     "count": 1,
@@ -1843,6 +1843,16 @@
    "version": {
     "count": 1,
     "digest": "5b72b8e77438f8baf9a5695623380e44188d0d6584c6d23d1a7e512d2383e5e1"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_backdrop_luma.h": {
+   "offset": {
+    "count": 7,
+    "digest": "c26125a9f6267b45c82dd5a57caf13327018b5a0019d005c306a16e9c2335939"
+   },
+   "version": {
+    "count": 2,
+    "digest": "c357bc956b39a7ba715ee01fad681714c947a628012b824ad77da23c2565630d"
    }
   }
  },

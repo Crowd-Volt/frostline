@@ -1,0 +1,165 @@
+/* glass 12-16: the software renderer measures backdrop luma, so UIKit's luma-driven glass and scroll-edge states work.
+ *
+ * MEASURED (iOS 26.5 23F77 sim QuartzCore, static RE; glass-gen phase O 0030 on lab 2; glass lane 12-16 on lab 4):
+ *   - CA::OGL::update_backdrop_luma +0x265b2c walks the backdrop groups whose layers track luma (CABackdropLayer tracksLuma,
+ *     tracksLumaWhileHidden, lumaSubrect, lumaUpdateRate). For each one due, it picks the group's capture surface, turns the
+ *     layer's luma subrect into surface-local integer bounds, and calls the context's virtual calculate_average_luma(surface,
+ *     bounds, block) (vtable +0x330 from the vptr). The block quantizes the value to 1/64 and sends BackdropDidChangeLuma
+ *     (Mach message 40409) to the layer's client; UIKit then switches the glass material, label vibrancy and the scroll-edge
+ *     pocket (ScrollEdgeEffectView.LuminanceAdjustment: replay the background over the content when the backdrop is light,
+ *     darken the content when it is dark).
+ *   - CA::OGL::SWContext inherits Context::calculate_average_luma +0x9788c, which returns false without calling the block.
+ *     MetalContext has its own (+0x14fb80). So on Linux no luma ever reaches the app: UIKit stays in its light-backdrop state.
+ *   - The Render::Update constructor +0xe8ab8 builds the update's capability word (+0x420) from two immediates, +0xe8cbc
+ *     movz w8,#0x6,lsl #16 and +0xe8cc0 movz w10,#0x16,lsl #16. Bit 26 (0x4000000) gates luma tracking: preparing the
+ *     tracked groups, keeping their captures for the measurement, and calling update_backdrop_luma at all. Neither word has it,
+ *     so replacing the virtual alone produced no requests; with the bit, CA asks (phase O).
+ * Rule: SWContext measures luma the way MetalContext does, on the CPU: the mean Rec.709 luma of the requested bounds of the
+ * capture surface (premultiplied BGRA8, over black). CA keeps its own scheduling, update rates, subrects, quantization,
+ * protected-content handling and Mach delivery; the block runs on a serial queue, off the render thread, as Metal completes it.
+ * A request whose bounds hold no coverage at all (alpha 0 everywhere: a capture CA never drew) is declined, so the app keeps its
+ * last state instead of being told the backdrop is black. Each word is checked before it is written; any mismatch leaves
+ * QuartzCore unchanged (one log line). Uses sw_surface_clear.h's SWContext vtable
+ * anchor (same translation unit). */
+/* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
+#ifndef FL_ANCHOR_ROW_DEFINED
+#define FL_ANCHOR_ROW_DEFINED 1
+#include <stdint.h>
+#include <string.h>
+/* One runtime's site of a patch anchor: the image's LC_UUID, the site's offset from the image header, and what the
+ * code must find at the site before it touches it (nwords instruction words, or the SHA-256 of sha_bytes bytes). */
+typedef struct fl_anchor_row {
+    const char *runtime;
+    uint8_t uuid[16];
+    uint32_t offset, nwords, words[8], sha_bytes;
+    uint8_t sha256[32];
+} fl_anchor_row;
+/* The LC_UUID of a loaded 64-bit Mach-O image (file or shared cache), or NULL. */
+static inline __attribute__((unused)) const uint8_t *fl_anchor_image_uuid(const void *header) {
+    uint32_t h[6];
+    if (!header) return 0;
+    memcpy(h, header, sizeof h);
+    if (h[0] != 0xfeedfacfu) return 0;
+    const uint8_t *lc = (const uint8_t *)header + 32, *end = lc + h[5];
+    for (uint32_t i = 0; i < h[4] && lc + 8 <= end; i++) {
+        uint32_t c[2];
+        memcpy(c, lc, sizeof c);
+        if (c[1] < 8 || lc + c[1] > end) return 0;
+        if (c[0] == 0x1b && c[1] >= 24) return lc + 8;
+        lc += c[1];
+    }
+    return 0;
+}
+/* The row for the image at header (matched by its LC_UUID), or NULL: no row means this runtime has no measured site. */
+static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const fl_anchor_row *rows, unsigned n, const void *header) {
+    const uint8_t *u = fl_anchor_image_uuid(header);
+    for (unsigned i = 0; u && i < n; i++)
+        if (!memcmp(rows[i].uuid, u, 16)) return &rows[i];
+    return 0;
+}
+#define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
+#endif
+/* quartzcore.context.calculate-average-luma: CA::OGL::Context::calculate_average_luma in QuartzCore.framework/QuartzCore */
+static const fl_anchor_row fl_anchor_cvbl_calculate_luma[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x9788c, 0, {0}, 0, {0}},
+};
+/* quartzcore.render-update.capability-words: CA::Render::Update::Update +0x204 in QuartzCore.framework/QuartzCore */
+enum { fl_anchor_cvbl_update_caps_23F77 = 0xe8cbc };   /* compile-time only: the dh cache pin declaration asserts against it */
+static const fl_anchor_row fl_anchor_cvbl_update_caps[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0xe8cbc, 4, {0x52a000c8,0x52a002ca,0x3d810660,0x9a880148}, 0, {0}},
+};
+/* END GENERATED runtime anchors */
+/* what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+DH_CACHE_SCAN("sw-backdrop-luma.calculate-luma-slot", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvsc_vtable_23F77, 0x343ba0, 0x343f00, 0x09788c, 1);
+DH_CACHE_TEXT("sw-backdrop-luma.update-capability-words", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvbl_update_caps_23F77, 0x0e8cbc, 16);
+#include <dispatch/dispatch.h>
+extern void *_Block_copy(const void *);
+extern void _Block_release(const void *);
+
+/* Surface fields (update_backdrop_luma, create_surface_with_properties): origin +0x30, size +0x38 (int32 pairs), protected
+ * content +0x48, row bytes +0x98, pixels +0xa0, capacity in bytes +0xb0. */
+typedef int (*cvbl_fn)(void *ctx, void *surface, const int32_t *bounds, void *block);
+static dispatch_queue_t cvbl_queue;
+static _Atomic unsigned long cvbl_asked, cvbl_sent, cvbl_empty;
+typedef struct { void *block; float luma; } cvbl_done;   /* the block as a C pointer (ARC: no object in a C struct) */
+static void cvbl_complete(void *arg) {
+    cvbl_done *d = arg;
+    void (*invoke)(void *, float);
+    memcpy(&invoke, (char *)d->block + 0x10, sizeof invoke);   /* Block ABI: the invoke function follows isa, flags, reserved */
+    invoke(d->block, d->luma);
+    _Block_release(d->block);
+    free(d);
+}
+/* The mean luma of [x0,x1)x[y0,y1) in a premultiplied BGRA8 surface; *cov = the summed alpha (0: nothing drawn there). */
+static float cvbl_mean(const uint8_t *px, size_t st, int x0, int y0, int x1, int y1, uint64_t *cov) {
+    uint64_t r = 0, g = 0, b = 0, a = 0;
+    for (int y = y0; y < y1; y++) {
+        const uint8_t *q = px + (size_t)y * st + (size_t)x0 * 4;
+        for (int x = x0; x < x1; x++, q += 4) { b += q[0]; g += q[1]; r += q[2]; a += q[3]; }
+    }
+    *cov = a;
+    double n = 255.0 * (double)(x1 - x0) * (double)(y1 - y0);
+    return (float)((0.2126 * (double)r + 0.7152 * (double)g + 0.0722 * (double)b) / n);
+}
+static int cvbl_calculate(void *ctx, void *surface, const int32_t *bounds, void *block) {
+    (void)ctx;
+    unsigned long n = ++cvbl_asked;
+    if (!surface || !bounds || !block) return 0;
+    const uint8_t *s = surface;
+    void *prot; int32_t o[2], sz[2]; size_t st, cap; const uint8_t *px;
+    memcpy(&prot, s + 0x48, sizeof prot); memcpy(o, s + 0x30, sizeof o); memcpy(sz, s + 0x38, sizeof sz);
+    memcpy(&st, s + 0x98, sizeof st); memcpy(&px, s + 0xa0, sizeof px); memcpy(&cap, s + 0xb0, sizeof cap);
+    if (prot || !px || sz[0] <= 0 || sz[1] <= 0 || sz[0] > 16384 || sz[1] > 16384 || st < (size_t)sz[0] * 4 ||
+        st > cap / (size_t)sz[1]) return 0;
+    int64_t x0 = bounds[0] > 0 ? bounds[0] : 0, y0 = bounds[1] > 0 ? bounds[1] : 0;
+    int64_t x1 = (int64_t)bounds[0] + bounds[2], y1 = (int64_t)bounds[1] + bounds[3];
+    if (x1 > sz[0]) x1 = sz[0];
+    if (y1 > sz[1]) y1 = sz[1];
+    if (x0 >= x1 || y0 >= y1) return 0;
+    uint64_t t = mach_absolute_time(), cov;
+    float luma = cvbl_mean(px, st, (int)x0, (int)y0, (int)x1, (int)y1, &cov);
+    if (n <= 24)   /* the first requests, always: which captures CA measures and what they hold */
+        fprintf(stderr, "frostline-sw-backdrop-luma ask=%lu surface=%dx%d@%d,%d bounds=%d,%d,%dx%d Y=%.4f cov=%llu ns=%llu\n", n, sz[0], sz[1],
+                o[0], o[1], bounds[0], bounds[1], bounds[2], bounds[3], luma, (unsigned long long)cov, (unsigned long long)(mach_absolute_time() - t));
+    if (!cov) { cvbl_empty++; return 0; }
+    cvbl_done *d = malloc(sizeof *d);
+    if (!d) return 0;
+    d->block = _Block_copy(block);
+    d->luma = luma;
+    if (!d->block) { free(d); return 0; }
+    dispatch_async_f(cvbl_queue, d, cvbl_complete);
+    unsigned long k = ++cvbl_sent, m = k;
+    while (m >= 10 && m % 10 == 0) m /= 10;
+    if (m == 1) fprintf(stderr, "frostline-sw-backdrop-luma sent=%lu asked=%lu empty=%lu\n", k, (unsigned long)cvbl_asked, (unsigned long)cvbl_empty);
+    return 1;
+}
+static int cvbl_install(const void *qcBase) {
+    struct dh_img qc; if (dh_img_for(&qc, qcBase)) { fprintf(stderr, "frostline-sw-backdrop-luma refused: %s\n", qc.why); return EPROTO; }
+    const fl_anchor_row *at_vt = FL_ANCHOR(cvsc_vtable, qcBase), *at_fn = FL_ANCHOR(cvbl_calculate_luma, qcBase),
+                        *at_up = FL_ANCHOR(cvbl_update_caps, qcBase);
+    if (!at_vt || !at_fn || !at_up) { fprintf(stderr, "frostline-sw-backdrop-luma refused: no anchors for this QuartzCore LC_UUID\n"); return EPROTO; }
+    uintptr_t b = (uintptr_t)qcBase;
+    /* the capability words, as pinned, and both bit-26 forms; checked before anything is written */
+    uint32_t *w = (uint32_t *)(b + at_up->offset);
+    if (at_up->nwords < 2 || w[0] != at_up->words[0] || w[1] != at_up->words[1]) {
+        fprintf(stderr, "frostline-sw-backdrop-luma refused: Render::Update capability words differ\n"); return EPROTO;
+    }
+    enum { CVBL_SLOTS = 108 };   /* [vtable, +0x360): the pinned scan range (slot 104 on 23F77) */
+    uintptr_t *vt = (uintptr_t *)dh_img_addr(&qc, at_vt->offset, CVBL_SLOTS * sizeof(uintptr_t));
+    if (!vt) { fprintf(stderr, "frostline-sw-backdrop-luma refused: vtable +0x%x not in a loaded segment\n", at_vt->offset); return EPROTO; }
+    int slot = -1;
+    for (int i = 0; i < CVBL_SLOTS; i++) if (vt[i] == b + at_fn->offset) { if (slot >= 0) { slot = -2; break; } slot = i; }
+    if (slot < 0) { fprintf(stderr, "frostline-sw-backdrop-luma refused: %s\n", slot == -2 ? "two slots hold calculate_average_luma" : "no slot holds calculate_average_luma"); return EPROTO; }
+    cvbl_queue = dispatch_queue_create("frostline.backdrop-luma", DISPATCH_QUEUE_SERIAL);
+    if (!cvbl_queue) return ENOMEM;
+    size_t page = getpagesize(); uintptr_t pg = (uintptr_t)&vt[slot] & ~(uintptr_t)(page - 1);
+    if (mprotect((void *)pg, page, PROT_READ | PROT_WRITE)) return errno;
+    vt[slot] = (uintptr_t)cvbl_calculate;
+    if (mprotect((void *)pg, page, PROT_READ)) return errno;
+    /* movz w8/w10, #imm16, lsl #16: bit 26 is bit 10 of imm16, instruction bit 15 */
+    const uint32_t caps[2] = {at_up->words[0] | (1u << 15), at_up->words[1] | (1u << 15)};
+    int pe = dh_code_write(b + at_up->offset, caps, sizeof caps);
+    if (pe) { fprintf(stderr, "frostline-sw-backdrop-luma: capability word write failed (%d); no luma requests\n", pe); return pe; }
+    fprintf(stderr, "MEASURED frostline-sw-backdrop-luma installed (SWContext measures backdrop luma) slot=%d provider=%d\n", slot, getpid());
+    return 0;
+}

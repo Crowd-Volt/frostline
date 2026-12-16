@@ -17,7 +17,15 @@
  * after the last motion. The Mac capture reduced to 1x by the scorer (PIL, byte values) is a byte average too.
  * A sampler sees only its own row's step, so the taps down a pixel assume the same scale on both axes: contents stretched
  * unevenly are filtered by their horizontal step.
- * The table is pinned entry by entry; any mismatch leaves QuartzCore unchanged (one log line). */
+ * The table is pinned entry by entry; any mismatch leaves QuartzCore unchanged (one log line).
+ * Downsample functions. MEASURED (gdb on DisplayHost, Backyard Birds tab bar pocket): the backdrop capture picks its
+ * function from the capture scale, 1 (texture) at 0.5 and up, 28 under 0.5 and 29 under 0.25 (tap offsets for the GPU's
+ * few-tap box filter), without asking SWContext::function_supported, which has neither. CA::OGL::SW::scanline switches on
+ * the function through a per-function case table, and 28 and 29 take the case of every function it does not draw: the
+ * sampled span is dropped and the capture stays all zero (the 1/16 luma pocket, 26x10, had no coverage; luma never measured).
+ * Here 28 and 29 take function 1's case: the span sampler above already filters the step's footprint, which is what
+ * those taps approximate. The case table is found through scanline's own adrp/add (pinned) and checked before the write:
+ * 1 holds 0 (its case is the adr target) and 28 and 29 hold the no-draw case of functions 30..51. */
 #ifndef FROSTLINE_SW_MINIFY_H
 #define FROSTLINE_SW_MINIFY_H
 #include <math.h>
@@ -139,6 +147,11 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 }
 #define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
 #endif
+/* quartzcore.swcontext.scanline-function-cases: CA::OGL::SW::scanline +0x774 in QuartzCore.framework/QuartzCore */
+enum { fl_anchor_cvmin_cases_23F77 = 0x1066a8 };   /* compile-time only: the dh cache pin declaration asserts against it */
+static const fl_anchor_row fl_anchor_cvmin_cases[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x1066a8, 4, {0xf0000dca,0x9108994a,0x100000eb,0x78697948}, 0, {0}},
+};
 /* quartzcore.swcontext.sampler-table: SWContext span sampler table (29 formats x 16 variants) in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvmin_table_23F77 = 0x336170 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvmin_table[] __attribute__((unused)) = {
@@ -156,6 +169,7 @@ DH_CACHE_POINTERS("sw-minify.abgr8", "/System/Library/Frameworks/QuartzCore.fram
 DH_CACHE_POINTERS("sw-minify.xbgr8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 16*128, 0x336970, "0=0x119510,1=0x119554,2=0x1195a0,3=0x119604,4=0x11966c,5=0x11966c,6=0x11966c,7=0x11966c,8=0x1198c4,9=0x119980,10=0x119a40,11=0x119b50,12=0x119c74,13=0x119c74,14=0x119c74,15=0x119c74");
 DH_CACHE_POINTERS("sw-minify.la8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 18*128, 0x336a70, "0=0x11a850,1=0x11a850,2=0x11a850,3=0x11a850,4=0x11a8c8,5=0x11a8c8,6=0x11a8c8,7=0x11a8c8,8=0x11ab30,9=0x11ab30,10=0x11ab30,11=0x11ab30,12=0x11acc8,13=0x11acc8,14=0x11acc8,15=0x11acc8");
 DH_CACHE_POINTERS("sw-minify.lx8", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_table_23F77 + 19*128, 0x336af0, "0=0x11b074,1=0x11b074,2=0x11b074,3=0x11b074,4=0x11b0e4,5=0x11b0e4,6=0x11b0e4,7=0x11b0e4,8=0x11b34c,9=0x11b34c,10=0x11b34c,11=0x11b34c,12=0x11b490,13=0x11b490,14=0x11b490,15=0x11b490");
+DH_CACHE_TEXT("sw-minify.scanline-function-cases", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_cases_23F77, 0x1066a8, 16);
 enum { CVMIN_ROWS = 10, CVMIN_FORMATS = 29 };
 static const uint8_t cvmin_format[CVMIN_ROWS] = {1,3,9,10,11,12,15,16,18,19};   /* ARGB8_Host XRGB8_Host A8 L8 RGBA8 RGBX8 ABGR8 XBGR8 LA8 LX8 */
 static const uint32_t cvmin_target[CVMIN_ROWS][16] = {   /* 23F77 image offsets, checked before the swap */
@@ -176,6 +190,31 @@ static cvmin_fn cvmin_orig[CVMIN_ROWS][16];
 #define CVMIN_PTRS(r) {cvmin_##r##_0, cvmin_##r##_1, cvmin_##r##_2, cvmin_##r##_3, cvmin_##r##_4, cvmin_##r##_5, cvmin_##r##_6, cvmin_##r##_7, cvmin_##r##_8, cvmin_##r##_9, cvmin_##r##_10, cvmin_##r##_11, cvmin_##r##_12, cvmin_##r##_13, cvmin_##r##_14, cvmin_##r##_15}
 CVMIN_ROW(0) CVMIN_ROW(1) CVMIN_ROW(2) CVMIN_ROW(3) CVMIN_ROW(4) CVMIN_ROW(5) CVMIN_ROW(6) CVMIN_ROW(7) CVMIN_ROW(8) CVMIN_ROW(9)
 static const cvmin_fn cvmin_wrap[CVMIN_ROWS][16] = {CVMIN_PTRS(0), CVMIN_PTRS(1), CVMIN_PTRS(2), CVMIN_PTRS(3), CVMIN_PTRS(4), CVMIN_PTRS(5), CVMIN_PTRS(6), CVMIN_PTRS(7), CVMIN_PTRS(8), CVMIN_PTRS(9)};
+/* scanline's function cases: 28 and 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
+ * installs it beside the table swap) */
+enum { CVMIN_NOOP_FIRST = 30, CVMIN_NOOP_LAST = 51 };   /* functions whose case draws nothing (their spans are dropped) */
+static int cvmin_cases_install(const void *qcBase) {
+    const fl_anchor_row *at = FL_ANCHOR(cvmin_cases, qcBase);
+    if (!at) { fprintf(stderr, "frostline-sw-minify cases refused: no scanline anchor for this QuartzCore LC_UUID\n"); return EPROTO; }
+    const uint32_t *w = (const uint32_t *)((uintptr_t)qcBase + at->offset);
+    for (uint32_t i = 0; i < at->nwords; i++)
+        if (w[i] != at->words[i]) { fprintf(stderr, "frostline-sw-minify cases refused: scanline +0x%x differs\n", at->offset); return EPROTO; }
+    /* adrp x10 (page of the table) + add x10, x10, #lo12 */
+    int64_t page = (int64_t)((uint64_t)((((w[0] >> 5) & 0x7ffff) << 2) | ((w[0] >> 29) & 3)) << 43) >> 31;
+    uint16_t *cases = (uint16_t *)((((uintptr_t)w) & ~(uintptr_t)0xfff) + page + ((w[1] >> 10) & 0xfff));
+    uint16_t noop = cases[CVMIN_NOOP_FIRST - 1];
+    int ok = cases[0] == 0 && noop != 0 && cases[27] == noop && cases[28] == noop;
+    for (int f = CVMIN_NOOP_FIRST; ok && f <= CVMIN_NOOP_LAST; f++) ok = cases[f - 1] == noop;
+    if (!ok || ((uintptr_t)&cases[27] & 3)) {
+        fprintf(stderr, "frostline-sw-minify cases refused: case table differs (1=%u 28=%u 29=%u)\n", cases[0], cases[27], cases[28]);
+        return EPROTO;
+    }
+    const uint16_t texture[2] = {cases[0], cases[0]};
+    int e = dh_code_write((uintptr_t)&cases[27], texture, sizeof texture);
+    if (e) { fprintf(stderr, "frostline-sw-minify cases: write failed (%d)\n", e); return e; }
+    fprintf(stderr, "MEASURED frostline-sw-minify cases installed (SW draws downsample functions 28/29 as texture)\n");
+    return 0;
+}
 static int cvmin_install(const void *qcBase) {
     struct dh_img qc;
     if (dh_img_for(&qc, qcBase)) { fprintf(stderr, "frostline-sw-minify refused: %s\n", qc.why); return EPROTO; }

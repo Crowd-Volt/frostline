@@ -353,6 +353,29 @@
    "source": "arm-genuine-ca/sw_surface_clear.h"
   },
   {
+   "id": "sw-backdrop-luma.calculate-luma-slot",
+   "kind": "pointer-scan",
+   "image": "QuartzCore",
+   "offset": "0x343ba0",
+   "end": "0x343f00",
+   "target": "0x09788c",
+   "source": "arm-genuine-ca/sw_backdrop_luma.h"
+  },
+  {
+   "id": "sw-backdrop-luma.update-capability-words",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x0e8cbc",
+   "bytes": "c800a052ca02a0526006813d4801889a",
+   "words": [
+    "52a000c8",
+    "52a002ca",
+    "3d810660",
+    "9a880148"
+   ],
+   "source": "arm-genuine-ca/sw_backdrop_luma.h"
+  },
+  {
    "id": "demand.raster-slot",
    "kind": "text",
    "image": "QuartzCore",
@@ -1101,6 +1124,20 @@
      "index": 15,
      "target": "0x11b490"
     }
+   ],
+   "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-minify.scanline-function-cases",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x1066a8",
+   "bytes": "ca0d00f04a990891eb00001048796978",
+   "words": [
+    "f0000dca",
+    "9108994a",
+    "100000eb",
+    "78697948"
    ],
    "source": "arm-genuine-ca/sw_minify.h"
   }

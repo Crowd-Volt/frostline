@@ -573,6 +573,26 @@
       }
     },
     {
+      "id": "quartzcore.swcontext.scanline-function-cases",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1908,
+      "symbol_offset_hex": "0x774",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1074856,
+      "offset_hint_hex": "0x1066a8",
+      "pattern_hex": "f0000dca 9108994a 100000eb 78697948",
+      "note": "adrp/add of the per-function case table scanline switches on (halfword word offsets from the adr); functions 28 and 29 (the backdrop capture's downsample, chosen below scale 0.5 without asking function_supported) share the no-draw case (sw_minify.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_minify.h",
+        "name": "cvmin_cases",
+        "const": true
+      }
+    },
+    {
       "id": "quartzcore.updater.add-background-filters",
       "library": "QuartzCore.framework/QuartzCore",
       "symbol": "CA::Render::Updater::add_background_filters_",
@@ -743,6 +763,42 @@
       "c": {
         "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
         "name": "cvsc_create_surface"
+      }
+    },
+    {
+      "id": "quartzcore.context.calculate-average-luma",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::Context::calculate_average_luma",
+      "symbol_mangled": "__ZN2CA3OGL7Context22calculate_average_lumaEPNS0_7SurfaceERNS_6BoundsEU13block_pointerFvfE",
+      "kind": "symbol_offset",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+      "offset_hint": 620684,
+      "offset_hint_hex": "0x9788c",
+      "note": "The base Context's luma stub (returns false) that the SWContext vtable slot must hold (sw_backdrop_luma.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_backdrop_luma.h",
+        "name": "cvbl_calculate_luma"
+      }
+    },
+    {
+      "id": "quartzcore.render-update.capability-words",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::Render::Update::Update",
+      "symbol_mangled": "__ZN2CA6Render6UpdateC2EPvmdPK11CVTimeStampjjjRKNS_6BoundsEj",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 516,
+      "symbol_offset_hex": "0x204",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 953532,
+      "offset_hint_hex": "0xe8cbc",
+      "pattern_hex": "52a000c8 52a002ca 3d810660 9a880148",
+      "note": "The two immediates (movz w8/w10, lsl #16) the Render::Update constructor builds its capability word (+0x420) from; neither has bit 26, which gates luma tracking (sw_backdrop_luma.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_backdrop_luma.h",
+        "name": "cvbl_update_caps",
+        "const": true
       }
     },
     {
