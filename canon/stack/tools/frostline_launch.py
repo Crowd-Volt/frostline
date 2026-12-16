@@ -387,7 +387,10 @@ def user_unit_argv(
     args: list[str], unit: str, umask: int, names: list[str]
 ) -> list[str]:
     """systemd-run's argv for this launcher again, as a unit of the account's user manager. Environment variables are named only
-    (systemd-run reads their values from its own environment), so no value is ever in a command line."""
+    (systemd-run reads their values from its own environment), so no value is ever in a command line. KillMode=process: the
+    detached workers a call starts (the shared-cache build, order passes) outlive the call, as in a login session. With the
+    default, the unit's stop SIGTERMed them when the call returned (MEASURED 12-16, hosted runner: the build the install's first
+    launch started died 3 s later, from systemd's stop of frostline-enter-*.service, and the Self-test failed)."""
     keep = sorted(
         n
         for n in names
@@ -403,6 +406,7 @@ def user_unit_argv(
         "--same-dir",
         f"--unit={unit}",
         f"--property=UMask={umask:04o}",
+        "--property=KillMode=process",
         *[f"--setenv={n}" for n in keep],
         "--",
         os.path.realpath(__file__),

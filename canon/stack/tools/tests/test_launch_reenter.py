@@ -32,6 +32,7 @@ class Reenter(unittest.TestCase):
             "--wait",
             "--same-dir",
             "--property=UMask=0027",
+            "--property=KillMode=process",  # a detached worker the call starts outlives the call (12-16)
             "--unit=u.service",
         ):
             self.assertIn(flag, argv)
