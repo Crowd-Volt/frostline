@@ -597,6 +597,9 @@ func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, n
 		p.down(context.WithoutCancel(ctx), c, name, rec.ID)
 		return prepFailed
 	}
+	if !p.parentUp(ctx, device) {
+		return fail("its device went down while it was forked", nil)
+	}
 	seed, err := p.Host.StoreHome(ctx, ports.StoreRef{Key: dataKey(name), Bundle: bundle})
 	if err != nil {
 		return fail("the seed cannot be read", err)
@@ -614,6 +617,9 @@ func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, n
 		return fail("it cannot be paused", err)
 	}
 	p.forget(name)
+	if !p.parentUp(ctx, device) {
+		return fail("its device went down while it was prepared", nil)
+	}
 	frozen := p.now()
 	note.FrozenAt, note.Still = unixSeconds(frozen), still
 	note.PrepareS, note.ForkS, note.StillS, note.PauseS = seconds(frozen.Sub(started)), seconds(forked.Sub(started)),
@@ -624,6 +630,16 @@ func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, n
 	slog.Info("prepared: a device is prepared", "device", name, "for", device, "prepare_s", note.PrepareS, "fork_s", note.ForkS,
 		"still_s", note.StillS, "pause_s", note.PauseS, "still", still)
 	return prepOK
+}
+
+// parentUp says whether device still has a session that is not over. A fork admitted late (a busy box makes it wait for its
+// turn) can end after a `down` of its device, or a `down --all`, has read the sessions: lab 6 12-16, 12 prepared devices of 16
+// downed FlowLab devices came up 1-2 min after `down --all --wait` returned, stayed frozen, and made the installer refuse.
+// A prepared device of a device that is gone serves no one, so it goes down.
+func (p *Prepared) parentUp(ctx context.Context, device string) bool {
+	raw, found, err := p.Sessions.Get(ctx, device)
+	var rec preparedRecord
+	return err == nil && found && json.Unmarshal(raw, &rec) == nil && !recordOver(rec.Phase)
 }
 
 // note writes the prepared note of session id at name.

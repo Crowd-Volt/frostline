@@ -28,6 +28,7 @@ type prepWorld struct {
 	seeds   map[string]ports.HomeListing // store key -> its home
 	marks   map[string]string
 	forkErr wire.Code // a fork's refusal ("" forks)
+	onFork  func()    // runs as a fork ends (a down of its device meanwhile)
 	stores  []appdata.Store
 	saves   []string
 	log     []string
@@ -230,6 +231,9 @@ func (w *prepWorld) fork(_ context.Context, c *service.Request) (service.Reply, 
 	}
 	w.put(name, map[string]any{"id": "s-" + name, "state": "ready", "app": map[string]any{"bundle_id": "dev.x", "receipt_sha256": "r1"},
 		"device_type": map[string]any{"profile_sha256": "p"}, "up_words": map[string]any{"words": map[string]any{"app": "X"}}})
+	if w.onFork != nil {
+		w.onFork()
+	}
 	return service.Reply{Result: json.RawMessage(`{"ok":true}`)}, nil
 }
 
@@ -509,5 +513,27 @@ func TestAGetForASessionFollowsItToTheKeyASwapMovedItTo(t *testing.T) {
 	}
 	if got := get("dev", `{"id":"gone"}`); got["doc"] != nil || got["key"] != nil {
 		t.Fatalf("a session no key holds: %v", got)
+	}
+}
+
+// Lab 6 12-16: forks admitted late on a busy box ended after `down --all --wait` had returned, and their frozen devices stayed
+// up with no device to serve.
+func TestAForkThatEndsAfterItsDeviceWentDownIsDownedNotKept(t *testing.T) {
+	for _, gone := range []map[string]any{nil, rec("live", map[string]any{"state": "ended"})} {
+		w := newPrepWorld()
+		w.put("dev", rec("live", nil))
+		w.onFork = func() { w.put("dev", gone) }
+		if gone == nil {
+			w.onFork = func() { w.mu.Lock(); delete(w.docs, "dev"); w.mu.Unlock() }
+		}
+		p := w.prepared()
+		if !p.Refill(t.Context(), &service.Request{}, "dev") {
+			t.Fatal("no refill")
+		}
+		p.work.Wait()
+		want := []string{"fork dev dev-p1", "down dev-p1 s-dev-p1 no_refill=true"}
+		if log := w.said(); !slices.Equal(log, want) {
+			t.Fatalf("device %v: log %q\nwant %q", gone, log, want)
+		}
 	}
 }
