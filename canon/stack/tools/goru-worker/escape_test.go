@@ -37,7 +37,6 @@ import (
 
 	"github.com/caffeineduck/goru/executor"
 	"github.com/caffeineduck/goru/hostfunc"
-	"github.com/caffeineduck/goru/language/javascript"
 	"golang.org/x/sys/unix"
 )
 
@@ -650,11 +649,11 @@ func TestContainHelper(t *testing.T) {
 		results["typescript"] = err.Error()
 	}
 	engine, err := executor.New(hostfunc.NewRegistry(), executor.WithEngine(executor.EngineCompiler),
-		executor.WithPrecompile(javascript.New()))
+		executor.WithPrecompile(language))
 	if err != nil {
 		results["engine"] = err.Error()
 	} else {
-		result := engine.Run(context.Background(), javascript.New(), "console.log(6 * 7)")
+		result := engine.Run(context.Background(), language, "console.log(6 * 7)")
 		results["engine"] = strings.TrimSpace(result.Output)
 		if result.Error != nil {
 			results["engine"] = result.Error.Error()

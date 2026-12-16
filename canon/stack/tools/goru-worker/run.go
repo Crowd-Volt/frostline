@@ -12,7 +12,6 @@ import (
 
 	"github.com/caffeineduck/goru/executor"
 	"github.com/caffeineduck/goru/hostfunc"
-	"github.com/caffeineduck/goru/language/javascript"
 	"golang.org/x/sys/unix"
 )
 
@@ -28,7 +27,7 @@ var dynamicImport = regexp.MustCompile(`\bimport\b`)
 func runJS(ctx context.Context, engine *executor.Executor, code string) executor.Result {
 	// The host decoder is authoritative (goru re-review finding 6): a malformed or
 	// unknown call ends the run before it is queued, whatever the guest does.
-	return engine.Run(ctx, javascript.New(), lockdown+code, executor.WithTimeout(0), executor.WithStrictProtocol())
+	return engine.Run(ctx, language, lockdown+code, executor.WithTimeout(0), executor.WithStrictProtocol())
 }
 
 func brokerRegistry(operations []string) *hostfunc.Registry {

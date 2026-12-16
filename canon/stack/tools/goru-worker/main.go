@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,7 @@ const workerVersion = "1.2.0"
 
 // protocol is the Code Mode frame protocol (warmFrame, bootFrame). The worker ships in the kit and the host in the CLI, which
 // can be different releases: the host names its protocol in the first frame, and a worker of another refuses the run plainly.
+// The CLI's constant (canon/go/codemode/run worker_linux.go) is held equal by its TestTheCLIAndTheWorkerSpeakOneProtocol.
 const protocol = 2
 
 const maxRequest = 64 << 10
@@ -174,8 +176,9 @@ type bootFrame struct {
 	Output uint16 `json:"out_bytes"`
 }
 
-// bootOp is the guest's one call for its run. Only the lockdown's own boot sends it (the frame check refuses it from any other
-// code), and the worker answers it once.
+// bootOp is the guest's one call for its run. Only the lockdown's boot sends it. The frame check refuses it from an intact realm,
+// but a script can subvert the check; the authority is bootCall's compare-and-swap (one answer) and the started gate (no broker
+// call before that answer).
 const bootOp = "__frostline_boot"
 
 type bootKey struct{}
@@ -307,6 +310,12 @@ func execute(ctx context.Context, engine *executor.Executor, conn net.Conn, lim 
 		out.Error, out.Code = result.Error.Error(), bridgeFailureCode
 	case bridge.overload.Load():
 		out.Error, out.Code = "too many pending device calls", 1
+	case result.Error != nil && strings.Contains(result.Error.Error(), "wasm error: out of bounds memory access"):
+		// QuickJS in wasm has no stack check, and this build lays its data out before its 64 KB stack: recursion past the stack
+		// (about 200 nested calls) first overwrites the interpreter's static memory, and the run ends only when that trips a
+		// trap, which may come later or as another trap. The wasm and WASI boundary, the host's decoder and the
+		// one run per worker hold either way. Only an out-of-bounds trap is labelled, and only as a likely cause.
+		out.Error, out.Code = "RangeError: the script overran the interpreter (likely recursion deeper than about 200 calls): "+result.Error.Error(), 1
 	case result.Error != nil:
 		out.Error, out.Code = result.Error.Error(), 1
 	}

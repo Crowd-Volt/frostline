@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -152,8 +153,9 @@ type warmFrame struct {
 	Protocol int    `json:"protocol"`
 }
 
-// protocol is the Code Mode frame protocol (warmFrame, Boot), the worker's protocol constant: the worker ships in the kit and
-// the host in the CLI, so the host names its protocol and a worker of another refuses the run plainly.
+// protocol is the Code Mode frame protocol (warmFrame, Boot). It is the worker's own constant (canon/stack/tools/goru-worker
+// main.go, held equal by TestTheCLIAndTheWorkerSpeakOneProtocol): the worker ships in the kit and the host in the CLI, so the
+// host names its protocol and a worker of another refuses the run plainly.
 const protocol = 2
 
 // Prelude is the prelude the worker was started with.
@@ -220,6 +222,12 @@ func verified(goru string) (file *os.File, err error) {
 	if !before.Mode().IsRegular() || before.Mode().Perm()&0o111 == 0 {
 		return file, errors.New("frostline-goru must be a regular executable")
 	}
+	identity, settled := identityOf(before)
+	settled = settled && sealedWorker(goru, before)
+	if settled && vouched.has(identity, want) {
+		return file, nil
+	}
+	hashes.Add(1)
 	sum := sha256.New()
 	if _, err = io.Copy(sum, file); err != nil {
 		return file, err
@@ -231,7 +239,100 @@ func verified(goru string) (file *os.File, err error) {
 	if hex.EncodeToString(sum.Sum(nil)) != want || changed(before, after) {
 		return file, errors.New("frostline-goru digest does not match the kit pin")
 	}
+	if settled {
+		vouched.set(identity, want)
+	}
 	return file, nil
+}
+
+// A worker start hashed the whole 20 MB worker (about 13 ms of CPU on a lab, each of a pool's starts). verified hashes a file
+// once: the same file under the same pin is not hashed again. The same file is the same device, inode, size, and modification
+// and status change times. Those do not bound who may change it: a write through a mapping made before the hash moves none of
+// them. What bounds the cache is ownership: only a worker that root owns, in folders root owns, none of them
+// writable by group or other (as install.sh leaves the kit), is vouched for; any other worker is hashed on every start, as is a
+// file changed in the last second, so a write in the same filesystem timestamp tick as a hash cannot hide.
+type fileIdentity struct {
+	device, inode uint64
+	size          int64
+	modified      syscall.Timespec
+	changed       syscall.Timespec
+}
+
+// settledFor is how long a file must be unchanged before its hash is kept.
+var settledFor = time.Second //nolint:gochecknoglobals // a test shortens it
+
+// hashes counts the worker hashes verified computed (tests read it).
+var hashes atomic.Int64 //nolint:gochecknoglobals // a counter tests read
+
+func identityOf(info os.FileInfo) (fileIdentity, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fileIdentity{}, false
+	}
+	id := fileIdentity{device: st.Dev, inode: st.Ino, size: st.Size, modified: st.Mtim, changed: st.Ctim}
+	return id, time.Since(time.Unix(st.Ctim.Unix())) > settledFor && time.Since(time.Unix(st.Mtim.Unix())) > settledFor
+}
+
+// sealedOwner must own the worker and every folder above it for its hash to be kept: root.
+const sealedOwner = 0
+
+// sealedWorker reports a worker that only root can change: the file at path (which info, the opened file's stat, must still
+// be), every folder above its real path, and the file itself are owned by root and not writable by group or other.
+var sealedWorker = func(path string, info os.FileInfo) bool { //nolint:gochecknoglobals // a test vouches for its own files
+	opened, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !rootOnly(opened) {
+		return false
+	}
+	path, err := filepath.Abs(path)
+	if err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	if err != nil {
+		return false
+	}
+	if found, err := os.Lstat(path); err != nil || !os.SameFile(found, info) {
+		return false
+	}
+	return sealedFolders(filepath.Dir(path))
+}
+
+// sealedFolders reports a real path (no symlink in it) whose folders, dir and every one above it, are root's alone.
+func sealedFolders(dir string) bool {
+	for ; ; dir = filepath.Dir(dir) {
+		folder, err := os.Lstat(dir)
+		if err != nil || !folder.IsDir() {
+			return false
+		}
+		if st, ok := folder.Sys().(*syscall.Stat_t); !ok || !rootOnly(st) {
+			return false
+		}
+		if dir == filepath.Dir(dir) {
+			return true
+		}
+	}
+}
+
+func rootOnly(st *syscall.Stat_t) bool { return st.Uid == sealedOwner && st.Mode&0o022 == 0 }
+
+// vouched is the last worker file verified against its pin.
+var vouched = &vouchedFile{} //nolint:gochecknoglobals // one per process: every pool and run starts the same kit's worker
+
+type vouchedFile struct {
+	pin      string
+	identity fileIdentity
+	mu       sync.Mutex
+}
+
+func (v *vouchedFile) has(identity fileIdentity, pin string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.pin != "" && v.pin == pin && v.identity == identity
+}
+
+func (v *vouchedFile) set(identity fileIdentity, pin string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.identity, v.pin = identity, pin
 }
 
 // changed reports a file that changed between two stats of it: its size, its modification time or its status change time

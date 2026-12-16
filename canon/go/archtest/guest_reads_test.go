@@ -290,6 +290,7 @@ func hostReadHelper(file, function string) bool {
 		"codemode/run/worker_linux.go:verified",                          // host: the installed kit's Code Mode worker and its pin
 		"codemode/run/worker_linux.go:readPin",                           // host: the installed kit's worker pin, never through a link
 		"codemode/run/worker_linux.go:checkScope",                        // host: the cgroup files of the caller's own worker scope
+		"codemode/run/pool_linux.go:boxMemory",                           // host: /proc/meminfo and the memory.max of this process's own cgroups, to size the warm pool
 		"codemode/typecheck/compiler_linux.go:verified",                  // host: the installed kit's compiler and its pin
 		"codemode/typecheck/compiler_linux.go:allow",                     // host: the compiler's and the check's folders, opened to grant them
 		"session/store.go:binding",                                       // host: the account's own session id bindings (ids/ID)

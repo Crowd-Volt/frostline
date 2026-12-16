@@ -4,12 +4,19 @@ package run
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -128,7 +135,7 @@ func TestCappedKeepsTheHead(t *testing.T) {
 func TestPoolTakesAndRefills(t *testing.T) {
 	started := make(chan int, 8)
 	n := 0
-	pool := &Pool{goru: "g", start: func(_, prelude string) (*Worker, error) {
+	pool := &Pool{goru: "g", least: 3, most: 12, start: func(_, prelude string) (*Worker, error) {
 		n++
 		started <- n
 		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(n), prelude: prelude}, nil
@@ -150,11 +157,11 @@ func TestPoolTakesAndRefills(t *testing.T) {
 	}
 }
 
-// The pool keeps warmDepth workers so a run sent as the last one ended takes a worker that has booted for a run already, and it
+// The pool keeps minWarm workers so a run sent as the last one ended takes a worker that has booted for a run already, and it
 // hands out the oldest first.
 func TestPoolKeepsWarmDepthAndHandsOutTheOldest(t *testing.T) {
 	n := 0
-	pool := &Pool{goru: "g", start: func(_, prelude string) (*Worker, error) {
+	pool := &Pool{goru: "g", least: 3, most: 12, start: func(_, prelude string) (*Worker, error) {
 		n++
 		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(n), prelude: prelude}, nil
 	}}
@@ -194,7 +201,7 @@ func TestPoolKeepsWarmDepthAndHandsOutTheOldest(t *testing.T) {
 // takes it. It is killed, and the run gets a worker started with its own prelude.
 func TestPoolHandsOutOnlyWorkersOfTheRunsPrelude(t *testing.T) {
 	var preludes []string
-	pool := &Pool{goru: "g", start: func(_, prelude string) (*Worker, error) {
+	pool := &Pool{goru: "g", least: 3, most: 12, start: func(_, prelude string) (*Worker, error) {
 		preludes = append(preludes, prelude)
 		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(len(preludes)), prelude: prelude}, nil
 	}}
@@ -266,7 +273,7 @@ func TestEndingNamesTheCause(t *testing.T) {
 func TestAFillThatLandsAfterCloseIsKilled(t *testing.T) {
 	w, peer := socketWorker(t)
 	release, starts := make(chan struct{}), 0
-	pool := &Pool{goru: "g", start: func(_, prelude string) (*Worker, error) {
+	pool := &Pool{goru: "g", least: 3, most: 12, start: func(_, prelude string) (*Worker, error) {
 		starts++
 		<-release
 		return w, nil
@@ -290,5 +297,282 @@ func TestAFillThatLandsAfterCloseIsKilled(t *testing.T) {
 	pool.mu.Unlock()
 	if ready != nil || again != nil || starts != 1 {
 		t.Fatalf("a closed pool kept %v, fills %v, started %d", ready, again, starts)
+	}
+}
+
+// The worker and the CLI are separate Go modules that ship apart (kit and CLI): their frame protocol constants are one value.
+func TestTheCLIAndTheWorkerSpeakOneProtocol(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "tools", "goru-worker", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile(`(?m)^const protocol = (\d+)$`).FindSubmatch(source)
+	if len(match) < 2 || string(match[1]) != strconv.Itoa(protocol) {
+		t.Fatalf("the worker's protocol %q, the CLI's %d", match, protocol)
+	}
+}
+
+// A session that took more runs lately keeps more warm workers, up to its most; one whose takes are older than warmWindow keeps
+// minWarm, so a sparse session starts no worker it would only kill unused when it ages out.
+func TestPoolDepthFollowsTheSessionsTakes(t *testing.T) {
+	n := 0
+	pool := &Pool{goru: "g", least: 3, most: 12, start: func(_, prelude string) (*Worker, error) {
+		n++
+		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(n), prelude: prelude}, nil
+	}}
+	settled := func() int {
+		pool.mu.Lock()
+		filling := pool.filling
+		pool.mu.Unlock()
+		if filling != nil {
+			<-filling
+		}
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return len(pool.ready)
+	}
+	for range 5 {
+		if _, err := pool.Take(context.Background(), "p"); err != nil {
+			t.Fatal(err)
+		}
+		settled()
+	}
+	if got := settled(); got != 5 {
+		t.Fatalf("after 5 takes %d warm, want 5", got)
+	}
+	for range 3 * pool.most {
+		if _, err := pool.Take(context.Background(), "p"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := settled(); got != pool.most {
+		t.Fatalf("after %d takes %d warm, want pool.most %d", 3*pool.most+5, got, pool.most)
+	}
+	pool.mu.Lock()
+	for i := range pool.takes {
+		pool.takes[i] = pool.takes[i].Add(-warmWindow)
+	}
+	ready := len(pool.ready)
+	pool.mu.Unlock()
+	started := n
+	if _, err := pool.Take(context.Background(), "p"); err != nil {
+		t.Fatal(err)
+	}
+	if got := settled(); got != ready-1 || n != started {
+		t.Fatalf("a take after a quiet window: %d warm and %d starts, want %d and none", got, n-started, ready-1)
+	}
+}
+
+// A fill that lands after a run asked for another prelude kills its worker and keeps none of the old prelude.
+func TestAFillForAnOldPreludeKillsItsWorker(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var old *Worker
+	var peer *net.UnixConn
+	pool := &Pool{goru: "g", least: 3, most: 12, start: func(_, prelude string) (*Worker, error) {
+		if prelude == "a" {
+			close(entered)
+			<-release
+			return old, nil
+		}
+		return &Worker{started: time.Now(), exited: make(chan struct{}), prelude: prelude}, nil
+	}}
+	old, peer = socketWorker(t)
+	old.prelude = "a"
+	pool.Fill("a")
+	<-entered
+	pool.Fill("b") // a run asked for prelude b while the fill of a starts its worker
+	close(release)
+	pool.mu.Lock()
+	filling := pool.filling
+	pool.mu.Unlock()
+	if filling != nil {
+		<-filling
+	}
+	pool.mu.Lock()
+	for _, w := range pool.ready {
+		if w == old {
+			pool.mu.Unlock()
+			t.Fatal("the pool kept the worker of the old prelude")
+		}
+	}
+	pool.mu.Unlock()
+	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the worker of the old prelude was not killed: %v", err)
+	}
+}
+
+// A pool's starts hash the worker once: the same file under the same pin is vouched for, and a rewrite in place (its size and
+// modification time put back) is hashed again and refused.
+func TestAWorkerIsHashedOnceUntilItsFileChanges(t *testing.T) {
+	vouchForTestFiles(t)
+	goru := filepath.Join(t.TempDir(), "frostline-goru")
+	hdWritePinned(t, goru, []byte("worker one"))
+	base := hashes.Load()
+	for range 3 {
+		file, err := verified(goru)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+	}
+	if got := hashes.Load() - base; got != 1 {
+		t.Fatalf("three starts hashed the worker %d times, want once", got)
+	}
+	before, err := os.Stat(goru)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)                     // past the filesystem's timestamp granularity
+	err = os.WriteFile(goru, []byte("worker two"), 0o700) // #nosec G306 -- an executable test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chtimes(goru, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := verified(goru); err == nil {
+		_ = file.Close()
+		t.Fatal("a worker rewritten in place passed on its old hash")
+	}
+}
+
+// vouchForTestFiles lets the hash cache keep a test's own files: they are settled at once and need not be root's.
+func vouchForTestFiles(t *testing.T) {
+	t.Helper()
+	settled, sealed := settledFor, sealedWorker
+	settledFor, sealedWorker = 0, func(string, os.FileInfo) bool { return true }
+	t.Cleanup(func() { settledFor, sealedWorker = settled, sealed })
+}
+
+// The cache keys a vouched file by its pin too: the same file under a new pin is hashed again, and refused if it no longer
+// matches.
+func TestAChangedPinIsHashedAgain(t *testing.T) {
+	vouchForTestFiles(t)
+	goru := filepath.Join(t.TempDir(), "frostline-goru")
+	hdWritePinned(t, goru, []byte("worker"))
+	base := hashes.Load()
+	file, err := verified(goru)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+	other := sha256.Sum256([]byte("another worker"))
+	if err = os.WriteFile(goru+".sha256", []byte(hex.EncodeToString(other[:])), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := verified(goru); err == nil {
+		_ = file.Close()
+		t.Fatal("a worker passed under a pin it does not match")
+	}
+	if got := hashes.Load() - base; got != 2 {
+		t.Fatalf("hashed %d times, want 2 (the new pin must be checked)", got)
+	}
+}
+
+// Only a worker root alone can change is vouched for: a file the
+// test user owns, settled or not, is hashed on every start, and a root-owned tool in root's folders is sealed.
+func TestOnlyARootSealedWorkerIsVouchedFor(t *testing.T) {
+	settled := settledFor
+	settledFor = 0
+	t.Cleanup(func() { settledFor = settled })
+	goru := filepath.Join(t.TempDir(), "frostline-goru")
+	hdWritePinned(t, goru, []byte("worker"))
+	base := hashes.Load()
+	for range 2 {
+		file, err := verified(goru)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+	}
+	if got := hashes.Load() - base; got != 2 {
+		t.Fatalf("a worker the user owns was hashed %d times in two starts, want 2", got)
+	}
+	info, err := os.Stat(goru)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() != 0 && sealedWorker(goru, info) {
+		t.Fatal("a worker the test user owns counts as sealed")
+	}
+	tool, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	if info, err = os.Stat(tool); err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 || st.Mode&0o022 != 0 {
+		t.Skipf("%s is not root-sealed on this box", tool)
+	}
+	if !sealedWorker(tool, info) {
+		t.Fatalf("%s, root's in root's folders, is not sealed", tool)
+	}
+	if sealedFolders(filepath.Dir(goru)) {
+		t.Fatal("the test's own folder counts as root's alone")
+	}
+	if os.Getuid() == 0 { // only root can make a root-owned worker in a folder others may write
+		err = os.Chmod(goru, 0o755) // #nosec G302 -- an executable test file
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err = os.Stat(goru); err != nil || sealedWorker(goru, info) {
+			t.Fatal("a root-owned worker under an open folder counts as sealed")
+		}
+	}
+	if folder, err := os.Stat(filepath.Dir(tool)); err != nil || sealedWorker(tool, folder) {
+		t.Fatal("a path whose file is not the opened one counts as sealed")
+	}
+	for _, st := range []syscall.Stat_t{{Uid: 1000, Mode: 0o755}, {Mode: 0o775}, {Mode: 0o757}} {
+		if rootOnly(&st) {
+			t.Errorf("uid %d mode %o counts as root's alone", st.Uid, st.Mode)
+		}
+	}
+	if !rootOnly(&syscall.Stat_t{Mode: 0o755}) {
+		t.Error("root's 0755 does not count as root's alone")
+	}
+}
+
+// A file changed in the last second is hashed on every start: a write in the timestamp tick of a hash cannot hide.
+func TestAJustWrittenWorkerIsHashedEveryTime(t *testing.T) {
+	sealed := sealedWorker
+	sealedWorker = func(string, os.FileInfo) bool { return true }
+	t.Cleanup(func() { sealedWorker = sealed })
+	goru := filepath.Join(t.TempDir(), "frostline-goru")
+	hdWritePinned(t, goru, []byte("worker"))
+	base := hashes.Load()
+	for range 2 {
+		file, err := verified(goru)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+	}
+	if got := hashes.Load() - base; got != 2 {
+		t.Fatalf("hashed %d times, want 2", got)
+	}
+}
+
+// A 4 CPU, 16 GB box keeps at most 4 warm workers for a session, about 68 MB (0.4% of its memory); a larger box keeps more, a
+// smaller one fewer, never under 2 or over 12.
+func TestTheBoxSizesThePool(t *testing.T) {
+	const gib = 1 << 30
+	for _, c := range []struct {
+		cpus   int
+		memory uint64
+		want   int
+	}{{4, 16 * gib, 4}, {2, 8 * gib, 2}, {1, 2 * gib, 2}, {8, 32 * gib, 8}, {16, 16 * gib, 4}, {64, 256 * gib, 12}} {
+		if got := boxWarm(c.cpus, c.memory); got != c.want {
+			t.Errorf("%d CPUs, %d GiB: %d, want %d", c.cpus, c.memory/gib, got, c.want)
+		}
+	}
+	if memory := boxMemory(); memory < 64<<20 {
+		t.Fatalf("this box's memory reads %d", memory)
+	}
+	if pool := NewPool("g"); pool.least < 2 || pool.least > 3 || pool.most < pool.least || pool.most > 12 {
+		t.Fatalf("this box's pool keeps %d to %d", pool.least, pool.most)
 	}
 }

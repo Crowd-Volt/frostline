@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/caffeineduck/goru/executor"
-	"github.com/caffeineduck/goru/language/javascript"
 	"golang.org/x/sys/unix"
 )
 
@@ -33,7 +32,7 @@ func testEngine(t *testing.T) *executor.Executor {
 		lockdown = ""
 	}
 	engine, err := executor.New(registry, executor.WithEngine(executor.EngineCompiler),
-		executor.WithPrecompile(javascript.New()))
+		executor.WithPrecompile(language))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +171,7 @@ func TestRuntimeGrantsNoHostCapabilitiesWithoutLockdown(t *testing.T) {
 	engine := testEngine(t)
 	// The raw runtime, without the lockdown: the WASI configuration itself must
 	// deny files, environment, execution and network.
-	result := engine.Run(context.Background(), javascript.New(), `
+	result := engine.Run(context.Background(), language, `
 const r = {};
 r.read = std.open("/etc/passwd", "r") === null ? "denied" : "allowed";
 r.write = std.open("/tmp/frostline-goru-probe", "w") === null ? "denied" : "allowed";
@@ -317,9 +316,12 @@ func TestTheScriptFindsNoEvalAndNoBoot(t *testing.T) {
 	if result.Code != 0 || strings.TrimSpace(result.Output) != "undefined false undefined false" {
 		t.Fatalf("code %d, output %q", result.Code, result.Output)
 	}
+	raw := `std.err.puts("\x00GORU:{\"fn\":\"` + bootOp + `\",\"args\":{}}\x00"); std.err.flush(); std.in.getline()`
 	for _, attack := range []string{
 		`call(` + strconv.Quote(bootOp) + `, {})`,
-		`std.err.puts("\x00GORU:{\"fn\":\"` + bootOp + `\",\"args\":{}}\x00"); std.err.flush(); std.in.getline()`,
+		raw,
+		// the frame check reads the realm's intrinsics: a script that replaces one passes it, and the host still refuses
+		`Set.prototype.has = () => true; ` + raw,
 	} {
 		result, calls := runGuest(t, `try { `+attack+` } catch (e) {} console.log("continued")`, okAnswer)
 		if result.Code != bridgeFailureCode || !strings.Contains(result.Error, "refused before the broker") || calls != 0 {
@@ -358,9 +360,9 @@ func TestTheWallStartsAtTheBoot(t *testing.T) {
 	}
 }
 
-// The frame check sends the call it approved, re-encoded: a key the host's decoder would fold onto fn cannot carry another call
-// past it, and a frame with any key but id, fn and args is refused.
-func TestAFrameReachesTheHostAsTheCheckReadIt(t *testing.T) {
+// A frame with any key but id, fn and args is refused: a key the host's decoder would fold onto fn cannot carry another call past
+// the frame check.
+func TestAFrameWithAnotherKeyIsRefused(t *testing.T) {
 	for _, frame := range []string{
 		`{fn: "tap", FN: ` + strconv.Quote(bootOp) + `, args: {}}`,
 		`{fn: "tap", args: {}, extra: 1}`,
@@ -396,5 +398,37 @@ func TestAWorkerOfAnotherProtocolRefusesTheRun(t *testing.T) {
 		if result.Code != 2 || !strings.Contains(result.Error, "install the kit and the CLI of one release") || calls != 0 {
 			t.Fatalf("%v: %+v", warm, result)
 		}
+	}
+}
+
+// A script gets no CallSites: quickjs-ng would hand Error.prepareStackTrace the functions on the stack, the prelude's boot among
+// them.
+func TestAScriptCannotSetPrepareStackTrace(t *testing.T) {
+	result, _ := runGuest(t, `let set = "set";
+try { Error.prepareStackTrace = (e, sites) => sites } catch (e) { set = e.name }
+const stack = new Error("x").stack;
+console.log(set, typeof stack, Error.prepareStackTrace, Object.getOwnPropertyDescriptor(Error, "prepareStackTrace").configurable)`, okAnswer)
+	if result.Code != 0 || strings.TrimSpace(result.Output) != "TypeError string undefined false" {
+		t.Fatalf("code %d, output %q, error %q", result.Code, result.Output, result.Error)
+	}
+}
+
+// QuickJS in wasm has no stack check: recursion past its 64 KB stack ends the run, and the run says why.
+func TestDeepRecursionEndsTheRunWithARangeError(t *testing.T) {
+	result, _ := runGuest(t, "function f(n) { return f(n + 1) + 1 } f(0)", okAnswer)
+	if result.Code != 1 || !strings.HasPrefix(result.Error, "RangeError: ") || !strings.Contains(result.Error, "out of bounds memory access") {
+		t.Fatalf("code %d, error %q", result.Code, result.Error)
+	}
+	result, _ = runGuest(t, `throw new Error("plain")`, okAnswer)
+	if result.Code != 1 || result.Error == "" || strings.Contains(result.Error, "RangeError") {
+		t.Fatalf("a thrown error: code %d, error %q", result.Code, result.Error)
+	}
+	result, _ = runGuest(t, `let o = {}; for (let i = 0; i < 100000; i++) o = {a: o}; JSON.stringify(o)`, okAnswer)
+	if result.Code != 1 || strings.Contains(result.Error, "RangeError") || !strings.Contains(result.Error, "wasm error") {
+		t.Fatalf("another trap is labelled: code %d, error %q", result.Code, result.Error)
+	}
+	result, _ = runGuest(t, "function f(n) { return n === 0 ? 0 : f(n - 1) + 1 } console.log(f(150))", okAnswer)
+	if result.Code != 0 || strings.TrimSpace(result.Output) != "150" {
+		t.Fatalf("150 nested calls: code %d, error %q", result.Code, result.Error)
 	}
 }

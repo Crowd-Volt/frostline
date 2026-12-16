@@ -26,7 +26,6 @@ import (
 
 	"github.com/caffeineduck/goru/executor"
 	"github.com/caffeineduck/goru/hostfunc"
-	"github.com/caffeineduck/goru/language/javascript"
 	"golang.org/x/sys/unix"
 )
 
@@ -36,7 +35,7 @@ const cacheName = "frostline-goru.cache"
 // newEngine compiles QuickJS, from the read-only cache in cacheDir when it is
 // given and holds an entry this worker can load ("" compiles in memory).
 func newEngine(registry *hostfunc.Registry, cacheDir string) (*executor.Executor, error) {
-	options := []executor.ExecutorOption{executor.WithEngine(executor.EngineCompiler), executor.WithPrecompile(javascript.New())}
+	options := []executor.ExecutorOption{executor.WithEngine(executor.EngineCompiler), executor.WithPrecompile(language)}
 	if cacheDir != "" {
 		// A miss tries to add the entry, which a read-only cache refuses: then QuickJS is compiled in memory.
 		if engine, err := executor.New(registry, append(options, executor.WithDiskCache(cacheDir))...); err == nil {
@@ -141,7 +140,7 @@ func fileSum(path string) (string, error) {
 // and only its owner writes it.
 func fillCache(dir string) error {
 	engine, err := executor.New(hostfunc.NewRegistry(), executor.WithEngine(executor.EngineCompiler),
-		executor.WithPrecompile(javascript.New()), executor.WithDiskCache(dir))
+		executor.WithPrecompile(language), executor.WithDiskCache(dir))
 	if err != nil {
 		return err
 	}

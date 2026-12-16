@@ -74,10 +74,21 @@ frozen bridge (`in.getline`, `err.puts`, `err.flush`), removes `os`, `bjson`,
 `eval` (kept only for the one eval of the script, above) and the code-from-string constructors, refuses scripts that use
 `import`, and turns any frame for an operation outside the allowlist (or a
 malformed or split frame, or one with a key other than `id`, `fn` and `args`)
-into a refused call that ends the run. An approved frame is sent re-encoded from
-what the check read, so the host's decoder, which folds key case, gets the call
-the check approved. A failed or
-partial broker exchange ends the run as `bridge-error`.
+into a refused call that ends the run (the host's decoder folds key case, so a
+key such as `FN` could otherwise carry another call). The check reads the
+realm's intrinsics as they are, so a script that replaces one gets past it: the
+host's strict decoder, the boot's one answer and the started gate are the
+authority. `Error.prepareStackTrace` is fixed to undefined, so a script gets no
+CallSites (whose `getFunction` would return the functions on the stack). A
+failed or partial broker exchange ends the run as `bridge-error`.
+
+QuickJS in wasm has no stack check, and this build lays its data out before its
+64 KB stack. Recursion past the stack (about 200 nested calls) first overwrites
+the interpreter's static memory; the run ends when that trips a trap, which can
+come later or as another kind. The wasm and WASI boundary, the host's decoder
+and one run per worker hold either way. Only an out-of-bounds trap is reported
+as a `RangeError`, naming recursion as the likely cause. A QuickJS build linked
+stack first would trap at once with nothing overwritten.
 
 The worker closes the guest and broker when the script ends. The caller
 tears down the scope on cancellation or timeout.

@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/caffeineduck/goru/language/javascript"
 	"github.com/evanw/esbuild/pkg/api"
 )
 
@@ -174,7 +173,7 @@ var (
 // bootLine is the line of the prelude's boot in the worker's source (its last __flBoot), the one that asks for the run and
 // evaluates it. A prelude can end with a newline or a comment: the line is where the boot is, not the source's last.
 func bootLine(prelude string) int {
-	wrapped := javascript.New().WrapCode(prelude)
+	wrapped := language.WrapCode(prelude)
 	at := strings.LastIndex(wrapped, "__flBoot")
 	if at < 0 {
 		return 0
