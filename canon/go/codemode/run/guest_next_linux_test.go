@@ -175,3 +175,17 @@ func TestGuestNextRunResultReturnsNextForAnUncaughtError(t *testing.T) {
 		t.Fatalf("result %s", runjson.Encode(result))
 	}
 }
+
+// Onboarding audit 12-16: a refusal whose message ends its own sentence read "...and try again.. Next: frostline down".
+func TestGuestFailureTextHasOnePeriodBeforeNext(t *testing.T) {
+	refused := failuresMiss(runjson.Object{"message": "Wait for it, or run `frostline down` and try again.", "next": "frostline down"})
+	run := runGuest(t, `try { d.tap("x") } catch (e) { return [e.message] }`, newDevice(map[string]guestReply{"tap-label": refused}), nil)
+	got, _ := run.value(t).([]any)
+	message := ""
+	if len(got) == 1 {
+		message, _ = got[0].(string)
+	}
+	if strings.Contains(message, "..") || !strings.Contains(message, "and try again. ") || !strings.HasSuffix(message, "Next: frostline down") {
+		t.Fatalf("message %q", message)
+	}
+}

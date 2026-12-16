@@ -59,7 +59,7 @@ func decodeStep(out []byte, err error, phase string) (map[string]json.RawMessage
 		var class, message string
 		if decoded && json.Unmarshal(obj["error"], &class) == nil && class != "" {
 			_ = json.Unmarshal(obj["message"], &message)
-			for _, key := range []string{"error", "message", "ok", "cmd", "ms"} { // the step's own name and clock are not the verb's
+			for _, key := range []string{"error", "message", "ok", "cmd", "ms", "schema"} { // the step's own name, clock and schema are not the verb's
 				delete(obj, key)
 			}
 			return nil, &ports.StopFailure{Class: class, Message: message, Fields: obj}
@@ -69,6 +69,9 @@ func decodeStep(out []byte, err error, phase string) (map[string]json.RawMessage
 	if !decoded {
 		return nil, fmt.Errorf("the %s step printed no answer", phase)
 	}
+	// The step's own schema (frostline._runtime/1) is not the verb's: a reply built from the step's fields carried both, and the
+	// verb's stamp (service.stamped) only looks for one at the front (onboarding audit 12-16: `up` printed "schema" twice).
+	delete(obj, "schema")
 	return obj, nil
 }
 

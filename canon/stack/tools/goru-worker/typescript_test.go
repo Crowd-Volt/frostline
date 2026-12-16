@@ -39,12 +39,24 @@ func TestJavaScriptKeepsSource(t *testing.T) {
 	}
 }
 
-func TestAStackKeepsThePreludesFramesAndDropsItsBoot(t *testing.T) {
+func TestAStackShowsTheScriptsFramesAndDropsThePreludes(t *testing.T) {
 	stack := "TypeError: no\n    at usage (<cmdline>:57:20)\n    at f (<input>:3:5)\n    at <eval> (<input>:4:1)\n" +
 		"    at <anonymous> (<cmdline>:101:38)\n    at <anonymous> (<cmdline>:101:1)\n"
-	want := "TypeError: no\n    at usage (<cmdline>:57:20)\n    at f (<run>:3:5)\n    at <anonymous> (<run>:4:1)\n"
+	want := "TypeError: no\n    at f (<run>:3:5)\n    at <anonymous> (<run>:4:1)\n"
 	if got := mapStack(stack, 101, nil); got != want {
 		t.Fatalf("mapped stack:\n%s\nwant:\n%s", got, want)
+	}
+	// onboarding audit 12-16: a failed call's error, as an agent saw it on .41
+	failed := "FrostlineError: no visible node labelled 'Tabs'\n    at FrostlineError (<cmdline>:447:27)\n    at checked (<cmdline>:481:87)\n" +
+		"    at send (<cmdline>:512:69)\n    at invoke (<cmdline>:517:71)\n    at method (<cmdline>:894:56)\n    at <eval> (<input>:3:3)\n" +
+		"    at <anonymous> (<cmdline>:901:1)\n"
+	if got := mapStack(failed, 901, nil); got != "FrostlineError: no visible node labelled 'Tabs'\n    at <anonymous> (<run>:3:3)\n" {
+		t.Fatalf("a failed call's stack:\n%s", got)
+	}
+	// a fault inside the prelude, with no frame of the script: its frames are where it happened
+	inner := "TypeError: x\n    at usage (<cmdline>:57:20)\n    at <anonymous> (<cmdline>:101:1)\n"
+	if got := mapStack(inner, 101, nil); got != "TypeError: x\n    at usage (<cmdline>:57:20)\n" {
+		t.Fatalf("a prelude-only stack:\n%s", got)
 	}
 }
 

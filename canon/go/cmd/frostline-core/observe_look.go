@@ -291,8 +291,8 @@ func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema
 		}
 		out.frame = lookFrame{key: session.LookHistoryKey(), pixels: raw, size: size}
 	}
-	// The presented image is attached for a picture request, a sparse or alarmed screen, or a blank one.
-	// A zoom takes the analysis above and its own crop, never the presented image.
+	// The presented image goes with a picture request, a sparse, alarmed or blank screen.
+	// A zoom takes the analysis above and its own crop, never this image.
 	sparse := !out.treeSkipped && lookVisibleCount(out) < 2
 	alert := out.LabelSummary != nil && out.SystemAlert != nil
 	if observeverbs.AsksNative(args) || // rendered later
@@ -315,6 +315,8 @@ func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema
 	out.Width, out.Height = int64(dims.X), int64(dims.Y)
 	if lookFlag(args.InlinePng) {
 		out.InlinePNG = encoded
+	} else if !broker {
+		out.Image = encoded
 	}
 	if !broker {
 		switch {
@@ -325,7 +327,6 @@ func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema
 		case sparse && !lookFlag(args.Image):
 			out.ImageReason = "sparse-tree"
 		}
-		out.Image = encoded
 	}
 	return nil
 }

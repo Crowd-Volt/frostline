@@ -57,6 +57,12 @@ func TestLookBrokerImageAndRememberedPixels(t *testing.T) {
 	if _, err := png.Decode(bytes.NewReader(reply.InlinePNG)); err != nil {
 		t.Fatalf("decode image: %v", err)
 	}
+	// a CLI look --inline-png (no broker): the picture once, as png_b64 (onboarding audit 12-16: also as image_b64)
+	cli := schema.LookArgs{InlinePng: &yes}
+	var plain lookLabelReply
+	if err := addLookPixels(ctx, &fixture, &cli, model.Portrait, &plain); err != nil || len(plain.InlinePNG) == 0 || len(plain.Image) != 0 {
+		t.Fatalf("a CLI inline look: %v png_b64 %d B, image_b64 %d B", err, len(plain.InlinePNG), len(plain.Image))
+	}
 	fixture.orientation = model.LandscapeLeft
 	if err := addLookPixels(ctx, &fixture, &args, model.Portrait, &reply); !errors.Is(err, ctrl.ErrStale) {
 		t.Fatalf("expected orientation fence, got %v", err)

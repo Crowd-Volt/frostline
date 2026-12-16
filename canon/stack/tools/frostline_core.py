@@ -12886,8 +12886,8 @@ class _FlowRun:
             row.setdefault('ms', round((time.time() - t) * 1000))
             if self.state.get('observe') and not prefix and row.get('status') in ('passed', 'warned'):
                 self.observe(st, row)
-            print(json.dumps({'step': sid, 'cmd': st['cmd'], 'status': row.get('status', 'failed'), 'ms': row['ms']}),
-                  file=sys.stderr, flush=True)
+            print(H.flow_step(UIO, sid, st, row) if HUMAN else json.dumps({'step': sid, 'cmd': st['cmd'], 'status': row.get('status', 'failed'),
+                  'ms': row['ms']}), file=sys.stderr, flush=True)   # onboarding-3: a person reads a line, not JSON
 
     def observe(self, st, row):
         """r28 (compare): what the screen shows after this top-level step: OUTPUT/observe/NNN.png and NNN.json (the rows `look` lists, with

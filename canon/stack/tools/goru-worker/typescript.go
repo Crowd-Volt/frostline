@@ -184,10 +184,14 @@ func bootLine(prelude string) int {
 
 // mapStack maps the script's frames to <run>:LINE:COLUMN (through the TypeScript positions when there are any), names the
 // script's top level as a function's (<anonymous>, as when the script was part of the prelude's source), and drops the frames
-// of the prelude's boot line, which are the worker's, not the script's.
+// of the prelude's boot line, which are the worker's, not the script's. When the script has a frame of its own, the prelude's
+// frames go too: a failed call's FrostlineError read "at FrostlineError (<cmdline>:447:27)", "at checked", "at send", "at
+// invoke", "at method" above the script's one line (onboarding audit 12-16); only a stack with no frame of the script keeps them,
+// so a fault inside the prelude still says where.
 func mapStack(output string, boot int, positions [][]position) string {
+	scripts := strings.Contains(output, "(<input>:")
 	output = stackLine.ReplaceAllStringFunc(output, func(frame string) string {
-		if line, _ := strconv.Atoi(stackLine.FindStringSubmatch(frame)[1]); line == boot {
+		if line, _ := strconv.Atoi(stackLine.FindStringSubmatch(frame)[1]); line == boot || scripts {
 			return ""
 		}
 		return frame

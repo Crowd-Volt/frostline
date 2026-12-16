@@ -19,10 +19,13 @@ from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import frostline_cliux as CU
 from frostline_config import Config
+
+if TYPE_CHECKING:
+    from frostline_ui import UI
 
 SETTINGS_APP = 'Applications/Preferences.app'   # Apple's Settings, from the user's own runtime (frostline up settings)
 SAFARI_APP = 'Applications/MobileSafari.app'
@@ -648,7 +651,24 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     return lines
 
 
-RENDER = {'screenshot': r_screenshot, 'tap': r_point, 'gc': r_gc}
+def flow_step(ui: "UI", sid: str, st: dict[str, Any], row: dict[str, Any]) -> str:   # onboarding-3 (FROM-onboarding item 5): a `test flow` step as a person reads it
+    arg = st.get('arg')
+    what = arg if isinstance(arg, (str, int, float)) else next(
+        (arg[k] for k in ('text', 'id', 'label', 'point', 'file') if arg.get(k)), None) if isinstance(arg, dict) else None
+    mark = ui.mark({'passed': 'ok', 'warned': 'warn', 'retried': 'warn', 'skipped': 'dot'}.get(row.get('status'), 'fail'))
+    said = f' {json.dumps(what, ensure_ascii=False)}' if what is not None else ''
+    return f"  {mark} {sid} {st['cmd']}{said}  {_dim(ui, f'{row.get("ms") or 0} ms')}"
+
+
+def r_flow(ui: "UI", o: dict[str, Any], cfg: object) -> list[str]:   # onboarding-3: the flow's result in one line, its output folder and its next step
+    name = o.get('name') or Path(o.get('file') or 'flow').name
+    warned = f", {o['warned']} warned" if o.get('warned') else ''
+    lines = [_ok(ui, f"{name} passed: {(o.get('passed') or 0) + (o.get('warned') or 0)} steps in {o.get('flow_s') or 0:.1f} s{warned}"),
+             _dim(ui, f"  Output  {o.get('output')}")]
+    return lines + ([f"  Next  {o['next']}"] if o.get('next') else [])
+
+
+RENDER = {'screenshot': r_screenshot, 'tap': r_point, 'gc': r_gc, 'flow': r_flow}
 
 
 # ---------------------------------------------------------------------------------------------------- failures
