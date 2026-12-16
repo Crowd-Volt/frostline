@@ -62,7 +62,7 @@ jobs:
           kernel=$(uname -r | cut -d. -f1,2)
           python3 -c "import sys; sys.exit(0 if tuple(map(int,'$kernel'.split('.'))) >= (6,11) else 1)" ||
             { echo "::error::kernel $kernel: Frostline devices need 6.11 or newer"; exit 1; }
-          frostline version | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["release"], d["recipe"])'
+          frostline version --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["release"], d["recipe"])'
           frostline device list --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["live"], d'
 
       - uses: actions/checkout@v4      # pin to a commit SHA in your repository

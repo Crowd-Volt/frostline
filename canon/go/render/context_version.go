@@ -43,8 +43,8 @@ func ContextVersion(out io.Writer, v *ContextView, boxReply []byte) error {
 	if v.Licence {
 		return licence(out, &box)
 	}
-	_, err := fmt.Fprintf(out, "frostline %s (box %s, kit %s)\n%s: client %.7s · connected\n%s", release(&box), v.Box,
-		pin(box.KitContent, "-"), machine(v.Front), v.Front.SHA256, LicencePointer)
+	_, err := fmt.Fprintf(out, "frostline %s (box %s, kit %s)%s\n%s: client %.7s · connected\n", release(&box), v.Box,
+		pin(box.KitContent, "-"), LicencePointer, machine(v.Front), v.Front.SHA256)
 	return err
 }
 

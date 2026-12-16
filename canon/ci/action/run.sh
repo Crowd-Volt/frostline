@@ -6,14 +6,13 @@ set -uo pipefail
 
 fail() { echo "::error::$1" >&2; exit 1; }
 out() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
-# the release name: `frostline --version` prints JSON off a terminal (its first line, if it ever prints text)
+# the release name, from the JSON answer (`frostline --version` is one line of text unless --json asks)
 release() {
-  frostline --version 2>/dev/null | python3 -c 'import json, sys
-t = sys.stdin.read()
+  frostline version --json 2>/dev/null | python3 -c 'import json, sys
 try:
-    print(json.loads(t).get("release") or "?")
+    print(json.load(sys.stdin).get("release") or "?")
 except ValueError:
-    print((t.splitlines() or ["?"])[0])'
+    print("?")'
 }
 [[ ${FL_OUT:-} == /* && ${FL_REC_DIR:-} == /* ]] || fail "FL_OUT and FL_REC_DIR must be absolute paths."
 [[ -n ${FL_XCT_PRODUCTS:-}${FL_FLOWS:-} ]] || fail "Set flows, xctest-products or both."

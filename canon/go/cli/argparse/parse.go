@@ -16,6 +16,7 @@ import (
 type Options struct {
 	Columns  int
 	JSON     bool
+	JSONSet  bool // JSON asked for by name (FROSTLINE_OUTPUT=json), not by stdout being no terminal
 	Advanced bool
 	Color    bool // help in bold and dim: stdout is a terminal and NO_COLOR is unset
 }

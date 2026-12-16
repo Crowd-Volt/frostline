@@ -15,11 +15,6 @@
     "reason": "These are paths of the saved files, which carry the per-call scratch directory and the time of day; the files themselves are compared by name and content."
   },
   {
-    "stream": "png-json",
-    "pattern": "image_b64",
-    "reason": "A PNG's bytes depend on the encoder that wrote them; a caller sees its pixels, so the pixel digest is compared."
-  },
-  {
     "stream": "stdout",
     "pattern": "\"[0-9]{1,2}:[0-9]{2}[\\x{202f} ][AP]M\"",
     "reason": "The simulated status bar shows the current time, which changes every minute."

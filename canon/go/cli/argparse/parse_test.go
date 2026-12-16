@@ -96,3 +96,40 @@ func TestALoneNumberIsTapsLabelAndTwoAreAPoint(t *testing.T) {
 		}
 	}
 }
+
+// 12-16 onboarding agents: `frostline --version` off a terminal printed the whole JSON source offer. JSON is asked for by
+// name (--json before any --, or FROSTLINE_OUTPUT=json); stdout being no terminal does not ask for it.
+func TestAskedJSONIsNamedNotImplied(t *testing.T) {
+	env := func(mode string) func(string) string {
+		return func(key string) string {
+			if key == "FROSTLINE_OUTPUT" {
+				return mode
+			}
+			return ""
+		}
+	}
+	cases := []struct {
+		mode string
+		argv []string
+		want bool
+	}{
+		{"", []string{"version"}, false},
+		{"", []string{"--version"}, false},
+		{"", []string{"version", "--json"}, true},
+		{"", []string{"--json", "version"}, true},
+		{"", []string{"version", "--", "--json"}, false},
+		{"json", []string{"version"}, true},
+		{"JSON", []string{"version"}, true},
+		{"human", []string{"version"}, false},
+		{"human", []string{"version", "--json"}, true},
+	}
+	for _, tc := range cases {
+		opts := Terminal(80, false, env(tc.mode))
+		if got := opts.AskedJSON(tc.argv); got != tc.want {
+			t.Errorf("FROSTLINE_OUTPUT=%q %v: asked %v, want %v", tc.mode, tc.argv, got, tc.want)
+		}
+		if tc.mode == "" && !opts.JSON {
+			t.Errorf("off a terminal the other answers stay JSON by default")
+		}
+	}
+}

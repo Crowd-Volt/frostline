@@ -152,7 +152,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if handled {
 		return code
 	}
-	view, helpJSON := render.VersionView{JSON: jsonMode, Licence: licence}, frontdocs.JSONAsked(argv)
+	view, helpJSON := render.VersionView{JSON: opts.AskedJSON(argv), Licence: licence}, frontdocs.JSONAsked(argv)
 	if refused := frontdocs.HelpRefusal(&catalog, tokens, opts); refused != nil && !dispatchOnly {
 		return refused.Print(app.stdout, app.stderr, jsonMode, color)
 	}
@@ -160,7 +160,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if slices.Equal(tokens, []string{"help", "team"}) {
 			return app.answered("help", helpJSON, frontdocs.HelpTeam(app.stdout, helpJSON))
 		}
-		// version and help describe this machine and the box when a context is chosen.
+		// version and help via a context: this machine and the box.
 		if code, handled := app.routeContextInfo(ctx, tokens, contextName, view, opts, helpJSON); handled {
 			return code
 		}

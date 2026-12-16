@@ -108,7 +108,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 		if stopped := cancelled(ctx); stopped != nil { // a signal, whatever failed after it
 			kind, message = "cancelled", stopped.Error()
 		}
-		return CapResult(merged(map[string]any{"ok": false, "cmd": "run", "error": kind, "message": message}, fields), outCap)
+		return CapResult(withSandboxNext(merged(map[string]any{"ok": false, "cmd": "run", "error": kind, "message": message}, fields)), outCap)
 	}
 	if allowed, why := Policy(env.Policy); !allowed {
 		return failure("disabled", why, nil)
@@ -288,6 +288,7 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 	if !ok {
 		result["error"] = unsafeKind.ReplaceAllString(clipRunes(kind, 40), "-")
 		result["message"] = message
+		result = withSandboxNext(result)
 		if uncaught := broker.Uncaught(); kind == "script-error" && uncaught != nil && uncaught["kind"] == "usage" {
 			result["error"] = "usage"
 			_, accepted, _ := strings.Cut(message, ". Accepted: ")

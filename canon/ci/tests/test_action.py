@@ -16,7 +16,7 @@ N1 = 'Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdh
 FROSTLINE = r'''
 echo "${FROSTLINE_DEVICE:+[$FROSTLINE_DEVICE] }$*" >> "$FAKE_LOG"
 case "$1 ${2:-}" in
-  "--version "*) echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
+  "version --json") echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
   "test xctest"|"test flow")
     out=; prev=; for a in "$@"; do case $prev in --junit) out=$a ;; --output) out=$a/junit.xml ;; esac; prev=$a; done
     if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"; fi

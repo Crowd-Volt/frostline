@@ -73,6 +73,18 @@ func AppendJournal(state string, row runjson.Object) {
 	_ = unix.Close(fd)
 }
 
+// sandboxNext is a sandbox-unavailable answer's next step when it names none (onboarding 12-16: it named none): doctor's Code Mode
+// row starts the same contained worker and names the fix.
+const sandboxNext = "frostline doctor   (its Code Mode row starts the same sandbox and names the fix)"
+
+// withSandboxNext is answer with sandboxNext when it is a sandbox-unavailable failure without a next step of its own.
+func withSandboxNext(answer map[string]any) map[string]any {
+	if answer["error"] == "sandbox-unavailable" && answer["next"] == nil {
+		answer["next"] = sandboxNext
+	}
+	return answer
+}
+
 // BusyResult is the busy answer of a run that could not take its locks (frostline_run.busy_result).
 func BusyResult(device string, busy *Busy, session string) runjson.Object {
 	fail := func(message string, fields map[string]any) map[string]any {

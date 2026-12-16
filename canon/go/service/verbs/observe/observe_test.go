@@ -426,6 +426,9 @@ func TestExpectNamesTheClosestLabelsAndKeepsEvidence(t *testing.T) {
 		!strings.HasSuffix(got.str("tree"), "-open_general.tree.json") {
 		t.Errorf("evidence %s", got.stdout)
 	}
+	if _, inline := got.body["image_b64"]; inline { // the saved file is named; agents read this answer, so no ~55 KB picture in it
+		t.Errorf("a saved screenshot is inlined too: %s", got.stdout)
+	}
 	got = serve(t, o, "expect", `{"visible":["General"],"gone":["Loading"]}`)
 	if !got.flag("ok") || len(got.list("met")) != 2 || got.str("step") != "step" {
 		t.Fatalf("met: %s", got.stdout)

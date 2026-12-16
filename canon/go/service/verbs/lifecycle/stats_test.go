@@ -135,7 +135,7 @@ func TestVersionAnswersFromTheKitsFiles(t *testing.T) {
 	}
 	out.Reset()
 	if o, _ := h.Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputHuman}); o.Err != nil ||
-		out.String() != "frostline 4.38.7 (kit abababababab)\nSource and licences: frostline version --licence\n" {
+		out.String() != "frostline 4.38.7 (kit abababababab) · source and licences: frostline version --licence\n" {
 		t.Fatalf("%+v %q", o, out.String())
 	}
 	cat, err := schema.Commands()

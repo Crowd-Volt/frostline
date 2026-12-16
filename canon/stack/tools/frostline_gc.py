@@ -956,12 +956,12 @@ def expire(state_dir: str | os.PathLike, older_than_h: float, now: float | None 
 
 # (name, how to find it, the verbs that need it, the install line). A missing one is a warning: the verb says so at use.
 HOST_TOOLS = (
-    ('ffmpeg', ('bin', 'ffmpeg'), 'record --video, audio --mux, view (video stream)', 'sudo apt-get install -y ffmpeg'),
+    ('ffmpeg', ('bin', 'ffmpeg'), 'record --video, view (video stream)', 'sudo apt-get install -y ffmpeg'),
     ('ffprobe', ('bin', 'ffprobe'), 'checking a recorded video (frame count, duration)', 'sudo apt-get install -y ffmpeg'),
     ('zstd', ('bin', 'zstd'), 'setup --export / --import (runtime packs)', 'sudo apt-get install -y zstd'),
     ('Pillow (python3-pil)', ('py', 'PIL'), 'flow pixel checks, strip, motion plots', 'sudo apt-get install -y python3-pil'),
     ('numpy (python3-numpy)', ('py', 'numpy'), 'flow pixel checks', 'sudo apt-get install -y python3-numpy'),
-    ('tesseract', ('bin', 'tesseract'), 'ocr, tap --text (when no label matches)', 'sudo apt-get install -y tesseract-ocr'),
+    ('tesseract', ('bin', 'tesseract'), 'tap --text (when no label matches)', 'sudo apt-get install -y tesseract-ocr'),
     ('mksquashfs', ('bin', 'mksquashfs'), 'setup (runtime image route)', 'sudo apt-get install -y squashfs-tools'),
     ('C compiler (gcc)', ('bin', 'gcc', 'cc'), 'launches only when the kit has no prebuilt DNS-SD daemon; exec builds', 'sudo apt-get install -y build-essential'),
     ('clang-19', ('bin', 'clang-19'), 'test (XCTest support files), exec builds', 'sudo apt-get install -y clang-19 llvm-19 llvm-19-dev'),

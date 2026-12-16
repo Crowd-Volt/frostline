@@ -41,7 +41,7 @@ func TestVersionThroughAContextShowsThisFrontAndTheBox(t *testing.T) {
 		if code := r.run(t, argv...); code != 0 {
 			t.Fatalf("%v: %d %s", argv, code, r.stderr)
 		}
-		want := "frostline 4.38.5 (box one, kit 2e30dcf97a79)\nthis machine: client 0000000 · connected\nSource and licences: frostline version --licence\n"
+		want := "frostline 4.38.5 (box one, kit 2e30dcf97a79) · source and licences: frostline version --licence\nthis machine: client 0000000 · connected\n"
 		if r.stdout.String() != want {
 			t.Errorf("%v:\n%s\nwant:\n%s", argv, r.stdout, want)
 		}

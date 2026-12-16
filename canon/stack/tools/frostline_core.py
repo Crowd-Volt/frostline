@@ -9833,7 +9833,8 @@ class Expect:
                     rgba, w, h = interface_frame(raw, orientation)
                     png = png_bytes(rgba, w=w, h=h)
                 out['image_reason'] = 'failed-expectation'
-                out['png_b64' if RUN_OWNER_ONLY else 'image_b64'] = base64.b64encode(png).decode()
+                if RUN_OWNER_ONLY:   # inline for code mode only: a saved screenshot is named, never inlined (agents read this)
+                    out['png_b64'] = base64.b64encode(png).decode()
             if not RUN_OWNER_ONLY:
                 d = Path(self.s['run']) / 'expect'
                 d.mkdir(parents=True, exist_ok=True)
@@ -9841,7 +9842,6 @@ class Expect:
                 if raw:
                     (d / (stem + '.png')).write_bytes(png)
                     out['screenshot'] = str(d / (stem + '.png'))
-            if not RUN_OWNER_ONLY:
                 (d / (stem + '.tree.json')).write_text(json.dumps(nodes))
                 out['tree'] = str(d / (stem + '.tree.json'))
         except (OSError, Fail, KeyError) as e:   # the evidence must never hide the failure itself

@@ -68,6 +68,7 @@ class Service(unittest.TestCase):
             ev = fl.Expect({'run': run}, visible=['x'], step='a step / with: odd chars')._evidence([])
         for key in ('screenshot', 'tree'):
             self.assertTrue(fl.EVIDENCE_NAME.fullmatch(Path(ev[key]).name), ev[key])
+        self.assertNotIn('image_b64', ev)   # the saved screenshot is named, never inlined: agents read this answer
 
 
 class Client(unittest.TestCase):

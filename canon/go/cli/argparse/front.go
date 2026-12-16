@@ -1,11 +1,22 @@
 package argparse
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Terminal is the options a front parses with: the terminal's width, JSON as JSONOutput says, and colour (help in bold and
 // dim) on a terminal without NO_COLOR.
 func Terminal(columns int, stdoutTTY bool, getenv func(string) string) Options {
-	return Options{Columns: columns, JSON: JSONOutput(stdoutTTY, getenv("FROSTLINE_OUTPUT")), Color: stdoutTTY && getenv("NO_COLOR") == ""}
+	mode := getenv("FROSTLINE_OUTPUT")
+	return Options{Columns: columns, JSON: JSONOutput(stdoutTTY, mode), JSONSet: JSONOutput(true, mode), Color: stdoutTTY && getenv("NO_COLOR") == ""}
+}
+
+// AskedJSON reports JSON asked for by name: --json before any --, or FROSTLINE_OUTPUT=json. A short answer (version) is text
+// unless asked, even off a terminal: agents read it, and its JSON carries the whole source offer.
+func (o Options) AskedJSON(argv []string) bool {
+	at, dashes := slices.Index(argv, "--json"), slices.Index(argv, "--")
+	return o.JSONSet || at >= 0 && (dashes < 0 || at < dashes)
 }
 
 // JSONOutput reports whether a front answers in JSON: as FROSTLINE_OUTPUT (mode) says, else whenever stdout is not a terminal.

@@ -46,15 +46,16 @@ type KitFiles interface {
 	ReadKitFile(context.Context, string) ([]byte, error)
 }
 
-// VersionView is what a version call shows: the JSON object (every field, with or without Licence), or the short terminal
-// lines, or with Licence the source offer of the kit's GPL-licensed parts.
+// VersionView is what a version call shows: the JSON object (every field, with or without Licence), or one short line, or with
+// Licence the source offer of the kit's GPL-licensed parts. JSON is asked for by name (argparse Options.AskedJSON), never
+// implied by stdout being no terminal: agents read the one line.
 type VersionView struct {
 	JSON    bool
 	Licence bool
 }
 
-// LicencePointer is the line that names where the source offer is, under the short terminal lines.
-const LicencePointer = "Source and licences: frostline version --licence\n"
+// LicencePointer names where the source offer is, at the end of the one terminal line.
+const LicencePointer = " · source and licences: frostline version --licence"
 
 // Version renders the release and source offer from the installed kit.
 func Version(ctx context.Context, out io.Writer, kit KitFiles, view VersionView) error {
@@ -95,7 +96,7 @@ func Version(ctx context.Context, out io.Writer, kit KitFiles, view VersionView)
 	} else if info.ReleaseClaim != nil {
 		said = " (" + *info.ReleaseClaim + ")"
 	}
-	_, err = fmt.Fprintf(out, "frostline %s (kit %s)%s\n%s", release(&info), pin(info.KitContent, "-"), said, LicencePointer)
+	_, err = fmt.Fprintf(out, "frostline %s (kit %s)%s%s\n", release(&info), pin(info.KitContent, "-"), said, LicencePointer)
 	return err
 }
 

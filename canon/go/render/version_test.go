@@ -93,7 +93,7 @@ func TestVersionTerminalIsShortAndPointsToTheLicence(t *testing.T) {
 	if err := render.Version(t.Context(), &out, kit, render.VersionView{}); err != nil {
 		t.Fatal(err)
 	}
-	if want := "frostline 4.38.33.1 (kit d870883bd337)\nSource and licences: frostline version --licence\n"; out.String() != want {
+	if want := "frostline 4.38.33.1 (kit d870883bd337) · source and licences: frostline version --licence\n"; out.String() != want {
 		t.Fatalf("terminal version:\n%s\nwant:\n%s", out.String(), want)
 	}
 	out.Reset()
@@ -146,7 +146,7 @@ func TestContextVersionTerminalLines(t *testing.T) {
 	if err := render.ContextVersion(&out, &render.ContextView{Context: "100.64.7.51", Box: "team-box", Front: front}, reply); err != nil {
 		t.Fatal(err)
 	}
-	want := "frostline 4.38.33.1 (box team-box, kit d870883bd337)\nthis Mac: client 7975ef3 · connected\nSource and licences: frostline version --licence\n"
+	want := "frostline 4.38.33.1 (box team-box, kit d870883bd337) · source and licences: frostline version --licence\nthis Mac: client 7975ef3 · connected\n"
 	if out.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out.String(), want)
 	}

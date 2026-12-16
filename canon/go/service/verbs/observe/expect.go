@@ -351,8 +351,9 @@ func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline
 	return f
 }
 
-// evidence adds what was on screen: its labels, the screenshot (inline, and as files in the run's expect folder unless the run is the
-// owner's alone) and the tree. It never hides the failure itself.
+// evidence adds what was on screen: its labels, and the screenshot and tree as files in the run's expect folder; a run that is the
+// owner's alone carries the screenshot inline instead, for code mode to attach. A saved screenshot is named, never inlined: agents
+// read this answer, and a base64 picture is ~55 KB of it. It never hides the failure itself.
 func (e *expectation) evidence(ctx context.Context, f *service.Failure, nodes []observe.Node, labels []string, ownerOnly bool) {
 	f.Set("visible", encode(labels))
 	png, err := e.obs.PNG(ctx)
@@ -365,7 +366,6 @@ func (e *expectation) evidence(ctx context.Context, f *service.Failure, nodes []
 		f.Set("png_b64", encode(base64.StdEncoding.EncodeToString(png)))
 		return
 	}
-	f.Set("image_b64", encode(base64.StdEncoding.EncodeToString(png)))
 	stem := e.run.clock.Now().UTC().Format("150405") + "-" + truncateText(evidenceStep.ReplaceAllString(e.step, "_"), 40)
 	path, err := e.obs.KeepEvidence(stem+".png", png)
 	if err != nil {

@@ -257,7 +257,7 @@ func TestBkGoruNeverLaunchesAnUnverifiedExecutable(t *testing.T) {
 	}
 	env := bkRunEnv(t, filepath.Join(root, "policy"), func(context.Context) (*Worker, error) { return Start(worker) })
 	got := Run(context.Background(), env, &Request{Script: "console.log(1)", Lang: "js", Device: "fake", Timeout: 30, OutTokens: DefaultOutTokens})
-	if got["error"] != "sandbox-unavailable" {
+	if got["error"] != "sandbox-unavailable" || got["next"] != sandboxNext { // onboarding 12-16: it named no next step
 		t.Fatalf("an unverified worker: %s", runjson.Encode(got))
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {

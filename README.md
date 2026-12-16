@@ -67,7 +67,8 @@ frostline test flow parity.yaml --app ParityLab      # the same checks as a Maes
 ```
 
 In a terminal, commands print for people. Piped, or over ssh without a terminal, each prints one JSON object
-(`FROSTLINE_OUTPUT=human` turns that off). A device ends by itself after 23 minutes unless you pass `--minutes N`.
+(`FROSTLINE_OUTPUT=human` turns that off; `frostline --version` is one line unless `--json` asks). A device ends by
+itself after 23 minutes unless you pass `--minutes N`.
 Something wrong? `frostline doctor` checks the box and prints the fix for each problem.
 
 ## Agents

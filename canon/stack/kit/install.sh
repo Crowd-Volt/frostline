@@ -777,6 +777,14 @@ else LOG=/dev/null; fi
 T0=$(date +%s)
 FAIL=0; WOULD=0; WARNS=()
 log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >&"$LOGFD"; }
+# onboarding 12-16: setup printed its Next hints mid-install (two minutes before the end), and the store build its raw JSON answer.
+# A step the installer runs keeps both in the log only: the closing Next block below is the one, printed once, at the end. The
+# Next lines are also held in $WORK/held-next: a step that FAILS prints them (held_next), as its own fix comes before the
+# installer's generic one.
+hints_to_log() { local held=/dev/null; [ ! -d "$WORK" ] || { held=$WORK/held-next; : > "$held"; }; awk -v to="/dev/fd/$LOGFD" -v held="$held" '
+  /^  Next:/ { skip = 1; print >> to; print >> held; next } skip && /^      / { print >> to; print >> held; next }
+  { skip = 0 } /^[{].*[}]$/ { print >> to; next } { print; fflush() }'; }
+held_next() { cat -- "$WORK/held-next" 2>/dev/null || true; }
 say()  { # say STATUS NAME DETAIL: OK lines only with -v or --check; WARN/FAIL always
   log "$1 $2 ${3:-}"
   case "$1" in
@@ -1991,7 +1999,7 @@ fi
 # Metal (Flutter, Skia canvases, maps, games, camera apps) need the host's Vulkan driver (lavapipe) and libLLVM 19 for the Indium
 # layer, and LLVM 19's compiler for the shaders they compile while running (canon4.35, RN Skia blank: "MSL source compilation is
 # not configured"). The toolchain is pinned to the build the labs run (the MSL compiler plugin is built against it; root), or the
-# current build when the archive no longer has it. `frostline record --video`, audio --mux and view's video stream encode with
+# current build when the archive no longer has it. `frostline record --video` and view's video stream encode with
 # ffmpeg (lab 4 L4-0189); gcc is the fallback build when the kit's prebuilt DNS-SD daemon does not fit (canon4.35.1).
 # They start once setup has published the runtime (its <key>.setup.json in the store), beside setup's last checks and first launch,
 # one timed step each, and the install waits for them before the Self-test and prints each step there. canon4.35 r8 MEASURED apt
@@ -2011,7 +2019,7 @@ BUILD_PKGS=(build-essential); bm=(); for p in "${BUILD_PKGS[@]}"; do dpkg -s "$p
 [ "${FROSTLINE_NO_BUILD_ESSENTIAL:-0}" = 1 ] && bm=()
 METAL_EST="about 30 s"; TOOLS_EST="about 45 s"   # MEASURED 12-14, fresh ubuntu:24.04 on a lab: 18-28 s and 40-42 s
 METAL_STEP="Metal (GPU-drawn apps)"; METAL_OFF="frostline up refuses apps that draw with Metal (Flutter, Skia canvases, maps, games)"
-TOOLS_STEP="Video encoder, C compiler"; TOOLS_OFF="record --video, audio --mux and view's video stream cannot encode, and a launch whose kit DNS-SD daemon does not fit cannot build one"
+TOOLS_STEP="Video encoder, C compiler"; TOOLS_OFF="record --video and view's video stream cannot encode, and a launch whose kit DNS-SD daemon does not fit cannot build one"
 apt_in() { apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@"; }
 pkg_apt() {   # pkg_apt PKG...: the LLVM 19 packages at LLVM_PIN (the current build when the archive no longer has it); lists refreshed first when needed
   local p pinned=()
@@ -2760,8 +2768,8 @@ if [ "$PHASE" = apply ]; then
   if [ "$RUN_SETUP" = 1 ]; then
     log "RUN frostline_store.py build"
     if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB" \
-        ${XCTEST:+--xctest-platform "$XCTEST"} -- ${IMPORT_FROM:+--import-from "$IMPORT_FROM"} ${IMPORT:+--import "$IMPORT"}; then
-      printf '\n  %sNext:%s fix the problem above, then run the installer again (it resumes)\n' "$D" "$N"; exit 1
+        ${XCTEST:+--xctest-platform "$XCTEST"} -- ${IMPORT_FROM:+--import-from "$IMPORT_FROM"} ${IMPORT:+--import "$IMPORT"} | hints_to_log; then
+      held_next; printf '\n  %sNext:%s fix the problem above, then run the installer again (it resumes)\n' "$D" "$N"; exit 1
     fi
     [ -z "$XCTEST" ] || ok "Xcode's XCTest files from $XCTEST" "frostline test xctest PATH runs your tests"   # it said nothing (seal audit 12-04)
   fi
@@ -2930,10 +2938,10 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   log "RUN frostline setup"
   setup_since=$(date +%s)
   # inside the account's namespace: the state path every cache key holds is /var/lib/frostline
-  setup_ok(){ as_account env FROSTLINE_OUTPUT=human "$WRAP" setup $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
+  setup_ok(){ as_account env FROSTLINE_OUTPUT=human "$WRAP" setup $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v) | hints_to_log; }
   pkg_steps_beside
   if ! setup_ok; then
-    [ -n "$PKG_PID" ] && wait "$PKG_PID"
+    held_next; [ -n "$PKG_PID" ] && wait "$PKG_PID"
     [ -z "$PKG_STEPS_PID" ] || { : > "$WORK/setup.done"; wait "$PKG_STEPS_PID"; }
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
   fi

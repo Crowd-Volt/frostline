@@ -53,6 +53,7 @@ var earlyHelpers = map[string]string{
 	"callerio.TakeDevice":             "takes --device from the words",
 	"callerTokens":                    "the words without the front's output flags",
 	"frontdocs.JSONAsked":             "whether --json is on the line",
+	"opts.AskedJSON":                  "whether JSON is asked for by name (--json, FROSTLINE_OUTPUT=json), for version",
 	"callerio.SoloServedByFront":      "names the front-served route --solo is refused for",
 	`app.getenv("FROSTLINE_DEVICE")`:  "the default device",
 	`app.getenv("COLUMNS")`:           "the terminal width",
@@ -85,7 +86,7 @@ var earlyWords = []string{"argv", "raw", "tokens", "command", "key", "os.Args"}
 // earlyArgvTakers are the calls the early span may hand argv (or an element or tail of it) or a word taken from it to.
 var earlyArgvTakers = []string{
 	"session.Command", "app.forwardDaemon", "app.unitCommand", "coderun.Hidden", "each.Front", "argparse.AnswerVersion", "app.legacy",
-	"argparse.TakeSolo", "takeContext", "callerio.TakeDevice", "callerTokens", "frontdocs.JSONAsked", "callerio.SoloServedByFront",
+	"argparse.TakeSolo", "takeContext", "callerio.TakeDevice", "callerTokens", "frontdocs.JSONAsked", "opts.AskedJSON", "callerio.SoloServedByFront",
 	"writeCommandError", "deviceProblem", "frontdocs.HelpRefusal", "slices.Equal", "app.routeContextInfo", "app.routeContexts",
 	"app.routeUpdate", "team.StrangerHelp", "frontdocs.Help", "refusal.Command", "renamed.Write", "exposesAppURL", "strings.Cut",
 }
