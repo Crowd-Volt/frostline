@@ -77,6 +77,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/fork_linux.go:readHoldNote",                  // host: one note of that folder, openat O_NOFOLLOW|O_NONBLOCK, regular, owner, 1 KiB
 		"adapters/hostfacts/pause_linux.go:readFreeze",                   // host: the device unit's cgroup.freeze (a pause refuses a unit a fork holds; a 0 is not paused, with no systemctl)
 		"adapters/hostfacts/pause_linux.go:cgroupFrozen",                 // host: the device unit's cgroup.events, when systemd cannot say whether it is frozen
+		"adapters/hostfacts/pause_linux.go:killArmed",                    // host: the device unit's cgroup.procs (and its child cgroups') and the kernel's /proc/PID/timers of each listed pid (a pause never stays frozen over an armed render watchdog)
 		"adapters/hostfacts/fork_linux.go:writeHoldNote",                 // host: writes one note of the state's own fork-holds folder, O_NOFOLLOW, and syncs the folder
 		"adapters/hostfacts/fork_linux.go:markHoldNote",                  // host: rewrites one existing note of that folder in place (openat O_WRONLY|O_TRUNC|O_NOFOLLOW, no create)
 		"adapters/hostfacts/device_clock_linux.go:openControlRun",        // host: the runner's control folder under the pinned state root, 0700, owner pinned

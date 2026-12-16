@@ -213,3 +213,94 @@ func TestAThawRetryLeavesAPauseAndWaitsForTheUnitLock(t *testing.T) {
 		t.Fatal("the thaw try never ran")
 	}
 }
+
+// renderingUnit gives the unit two processes under a fake /proc: 41 holds a SIGALRM timer always; 42 holds the render
+// watchdog's SIGKILL timer whenever frame() says a frame is being drawn at that freeze (the n-th freeze, counted from 1).
+func renderingUnit(t *testing.T, p *Pauser, dir string, sd *fakeSystemd, frame func(freeze int) bool) {
+	t.Helper()
+	p.proc = t.TempDir()
+	for _, pid := range []string{"41", "42"} {
+		if err := os.MkdirAll(filepath.Join(p.proc, pid), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const alarm = "ID: 0\nsignal: 14/0000000000000000\nnotify: signal/pid.41\nClockID: 1\n"
+	const watchdog = "ID: 3\nsignal: 9/0000000000000000\nnotify: signal/pid.42\nClockID: 1\n"
+	write := func(pid, body string) {
+		if err := os.WriteFile(filepath.Join(p.proc, pid, "timers"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("41", alarm)
+	write("42", "")
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte("41\n42\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inner, freezes := p.systemctl, 0
+	p.systemctl = func(ctx context.Context, verb, name string) error {
+		switch verb {
+		case "freeze":
+			freezes++
+			if frame(freezes) {
+				write("42", watchdog)
+			}
+		case "thaw":
+			write("42", "") // the frame ends once the device runs again: timer_delete
+		}
+		return inner(ctx, verb, name)
+	}
+	t.Cleanup(func() { sd.calls = nil })
+}
+
+// thaw MEASURED 12-16: a device paused while it drew a frame was SIGKILLed by its render watchdog during the pause. A pause that
+// lands inside a frame is undone and made again once the frame has ended, so the device is never left frozen with a SIGKILL timer
+// armed; a timer of another signal does not count.
+func TestAPauseNeverLeavesTheDeviceFrozenInsideAFrame(t *testing.T) {
+	sd := &fakeSystemd{state: systemdRunning}
+	p, dir := pauserFor(t, sd, "ios-linux-app-h85-I-e")
+	renderingUnit(t, p, dir, sd, func(freeze int) bool { return freeze <= 2 })
+	if already, err := p.Pause(t.Context(), "d1"); err != nil || already {
+		t.Fatalf("pause: %v %v", already, err)
+	}
+	if p.killArmed(dir) {
+		t.Fatal("the device is frozen with its render watchdog armed")
+	}
+	if freezeValue(t, dir) != "1" {
+		t.Fatal("the device is not paused")
+	}
+	u := "ios-linux-app-h85-I-e.service"
+	if want := "freeze " + u + ",thaw " + u + ",freeze " + u + ",thaw " + u + ",freeze " + u; strings.Join(sd.calls, ",") != want {
+		t.Fatalf("systemctl calls %v", sd.calls)
+	}
+}
+
+// A device that is inside a frame at every freeze is left running and the pause refused, never left frozen to be killed.
+func TestADeviceAlwaysInsideAFrameIsLeftRunningAndThePauseRefused(t *testing.T) {
+	sd := &fakeSystemd{state: systemdRunning}
+	p, dir := pauserFor(t, sd, "ios-linux-app-h85-I-f")
+	renderingUnit(t, p, dir, sd, func(int) bool { return true })
+	var refused *ports.ErrPause
+	if _, err := p.Pause(t.Context(), "d1"); !errors.As(err, &refused) || refused.Acted || !strings.Contains(refused.Why, "left running") {
+		t.Fatalf("pause: %v", err)
+	}
+	if freezeValue(t, dir) != "0" || sd.state != systemdRunning {
+		t.Fatalf("the unit was left %s (systemd %s)", freezeValue(t, dir), sd.state)
+	}
+	if got := strings.Count(strings.Join(sd.calls, ","), "freeze "); got != safePauseTries {
+		t.Fatalf("%d freezes, want %d", got, safePauseTries)
+	}
+}
+
+func TestKillTimerReadsTheSignalOfEachTimer(t *testing.T) {
+	for body, want := range map[string]bool{
+		"": false,
+		"ID: 0\nsignal: 14/0000000000000000\nnotify: signal/pid.7\nClockID: 1\n":                                        false,
+		"ID: 0\nsignal: 9/0000000000000000\nnotify: signal/pid.7\nClockID: 1\n":                                         true,
+		"ID: 0\nsignal: 14/0\nnotify: signal/pid.7\nClockID: 1\nID: 1\nsignal: 9/0\nnotify: signal/pid.7\nClockID: 1\n": true,
+		"ID: 0\nsignal: 19/0\n": false,
+	} {
+		if got := killTimer(body); got != want {
+			t.Errorf("%q: %v, want %v", body, got, want)
+		}
+	}
+}

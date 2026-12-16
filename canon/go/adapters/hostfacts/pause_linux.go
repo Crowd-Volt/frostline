@@ -3,9 +3,11 @@ package hostfacts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +30,18 @@ const (
 // pauseWait bounds one systemctl freeze or thaw: systemd waits for the kernel to report the cgroup's state before it answers.
 const pauseWait = 10 * time.Second
 
+// A pause never stops a device inside a hard deadline. DisplayHost arms a POSIX timer that SIGKILLs it for the length of every
+// frame it renders (the render watchdog, runtime/arm-display/display.c), and the kernel's freezer does not stop that clock: a
+// device frozen mid-frame is killed by its own watchdog 25 s into the pause, and its take-over finds the app gone (thaw MEASURED
+// 12-16: the review pool's frozen copies, 1 in 7 thaws). So after the freeze the pause reads the unit's processes' timers; when
+// one holds a SIGKILL timer it thaws the unit, waits for that frame to end, and freezes again. A unit that never stops arming
+// one within safePauseTries is left running and the pause refused: a refused pause can be asked again, a doomed one cannot.
+const (
+	safePauseTries = 8
+	safePauseWait  = 2 * time.Second      // for one armed frame to end; the watchdog's own base is 25 s
+	safePausePoll  = 2 * time.Millisecond // between two reads of the timers while waiting
+)
+
 // Pauser implements ports.DevicePauser over the device's launch unit.
 type Pauser struct {
 	Fork *ForkSource
@@ -35,6 +49,8 @@ type Pauser struct {
 	systemctl func(ctx context.Context, verb, unit string) error
 	// session is the device's session record (a test's); nil reads it as ReadControlSession does.
 	session func(ctx context.Context, device model.DeviceID) (ControlSession, error)
+	// proc is the folder the unit's processes' timers are read under (a test's); "" is /proc.
+	proc string
 }
 
 var _ ports.DevicePauser = (*Pauser)(nil)
@@ -95,13 +111,89 @@ func (p *Pauser) Pause(ctx context.Context, device model.DeviceID) (bool, error)
 	default:
 		return false, &ports.ErrPause{Why: "systemd holds the device's unit " + state + ": it cannot be paused now"}
 	}
-	if err := p.run(ctx, "freeze", name); err != nil {
-		return false, err
+	for try := 1; ; try++ {
+		if err := p.run(ctx, "freeze", name); err != nil {
+			return false, err
+		}
+		if state := p.Fork.systemdState(ctx, name); state != systemdFrozen && (state != systemdUnknown || !cgroupFrozen(dir)) {
+			return false, &ports.ErrPause{Why: "systemd did not report the device's unit frozen (FreezerState " + state + ")", Acted: true}
+		}
+		if !p.killArmed(dir) {
+			return false, nil
+		}
+		// frozen inside a frame: its watchdog would kill the device during the pause. Thaw, let the frame end, freeze again.
+		if err := p.run(ctx, "thaw", name); err != nil {
+			return false, err
+		}
+		if state := p.Fork.systemdState(ctx, name); state != systemdRunning {
+			return false, &ports.ErrPause{Why: "systemd did not report the device's unit running again after a pause inside a frame (FreezerState " +
+				state + ")", Acted: true}
+		}
+		if try == safePauseTries {
+			return false, &ports.ErrPause{Why: "the device was drawing a frame each time it was frozen (" + strconv.Itoa(try) +
+				" tries), and a device frozen mid-frame is killed by its render watchdog; it was left running: try again in a few seconds"}
+		}
+		for waited := time.Duration(0); waited < safePauseWait && p.killArmed(dir); waited += safePausePoll {
+			if err := sleepCtx(ctx, safePausePoll); err != nil {
+				return false, err
+			}
+		}
 	}
-	if state := p.Fork.systemdState(ctx, name); state != systemdFrozen && (state != systemdUnknown || !cgroupFrozen(dir)) {
-		return false, &ports.ErrPause{Why: "systemd did not report the device's unit frozen (FreezerState " + state + ")", Acted: true}
+}
+
+// killArmed says whether a process of the unit holds a POSIX timer that delivers SIGKILL: DisplayHost's render watchdog, which
+// exists only while a frame renders (timer_create at its start, timer_delete at its end). The kernel lists a process's timers in
+// /proc/PID/timers ("signal: 9/..."); a process that cannot be read (it ended, or the kernel has no such file) holds none.
+func (p *Pauser) killArmed(dir string) bool {
+	proc := p.proc
+	if proc == "" {
+		proc = "/proc"
 	}
-	return false, nil
+	armed := false
+	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || armed || !entry.IsDir() {
+			return nil //nolint:nilerr // an unreadable child cgroup has no process to read
+		}
+		procs, readErr := os.ReadFile(filepath.Join(path, "cgroup.procs")) //nolint:gosec // the unit's own cgroup file
+		if readErr != nil {
+			return nil //nolint:nilerr // as above
+		}
+		for _, pid := range strings.Fields(string(procs)) {
+			if _, convErr := strconv.ParseUint(pid, 10, 31); convErr != nil {
+				continue
+			}
+			timers, timersErr := os.ReadFile(filepath.Join(proc, pid, "timers")) //nolint:gosec // a pid the kernel listed, under /proc
+			if timersErr == nil && killTimer(string(timers)) {
+				armed = true
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return armed
+}
+
+// killTimer reads /proc/PID/timers: one block per timer, its "signal: N/MASK" line naming the signal it delivers.
+func killTimer(timers string) bool {
+	for line := range strings.Lines(timers) {
+		if sig, ok := strings.CutPrefix(strings.TrimSpace(line), "signal:"); ok {
+			if n, _, _ := strings.Cut(strings.TrimSpace(sig), "/"); n == "9" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("pause: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
 }
 
 // Resume implements ports.DevicePauser: systemd's freeze is thawed through systemd, and a freeze of the kernel's that is neither
