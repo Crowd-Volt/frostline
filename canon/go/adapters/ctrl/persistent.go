@@ -61,9 +61,10 @@ func (c Client) Bind(identity Identity) Client {
 }
 
 // ConnectedIdentity returns the identity of the server on the reusable connection now. Connecting authenticates the peer
-// and reads its identity; a connection that is reused is pinged again, because the server behind it may have been replaced
-// since it last answered (an app relaunch keeps the endpoint): a call bound to the identity it remembered would be refused as
-// stale at its first exchange (h2h 12-15: the first tap after relaunch, 2 of 2 runs). A reused connection that no longer
+// and reads its identity; a connection that is reused is pinged again, because what answers on it may have changed since it
+// last did: a relaunch keeps the supervisor and its open connection and moves it to the next generation, and a replaced server
+// keeps the endpoint. A call bound to the identity the connection remembered is refused as stale (lab 4 12-16: the first tap
+// after relaunch and wait, 18 of 20 rounds, whenever it came within the reuse window). A reused connection that no longer
 // answers is dialed again, once.
 func (c Client) ConnectedIdentity(ctx context.Context) (Identity, error) {
 	if c.persistent == nil {

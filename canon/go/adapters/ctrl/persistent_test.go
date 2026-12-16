@@ -86,6 +86,45 @@ func TestPersistentIdentityIsTheServerThatAnswersNow(t *testing.T) {
 	}
 }
 
+// A relaunch keeps the device's supervisor, so the reused connection stays open and the same server moves to the next
+// generation behind it. The tap that follows within the reuse window binds the generation that answers now: the label
+// lookup's fenced read and the tap both reach the server on that one connection. Before #3180 the tap bound the generation
+// the connection remembered, its fenced read found the new one and dropped the connection, and the tap's redial was refused
+// as "tap receiver changed before injection" (lab 4, 12-16: 18 of 20 CLI relaunch, wait, tap rounds).
+func TestAGenerationThatMovesOnALiveConnectionRebindsTheNextTap(t *testing.T) {
+	var current atomic.Uint64
+	current.Store(4)
+	r := &resident{generation: func(int, int) Generation { return Generation(current.Load()) }}
+	client := NewPersistent(r.dial)
+	t.Cleanup(client.Retire)
+	ctx := t.Context()
+	open := func() Identity {
+		t.Helper()
+		identity, err := client.ConnectedIdentity(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound := client.Bind(identity)
+		if _, err := bound.Tree(ctx, identity, true, false); err != nil {
+			t.Fatalf("label lookup at generation %d: %v", identity.Generation, err)
+		}
+		if _, err := bound.Call(ctx, "tap", json.RawMessage("{}")); err != nil {
+			t.Fatalf("tap at generation %d: %v", identity.Generation, err)
+		}
+		return identity
+	}
+	if first := open(); first.Generation != 4 {
+		t.Fatalf("first tap bound %+v", first)
+	}
+	current.Store(5) // relaunch: same server, next generation
+	if next := open(); next.Generation != 5 {
+		t.Fatalf("the tap after the relaunch bound %+v", next)
+	}
+	if _, _, dials := r.snapshot(); dials != 1 {
+		t.Fatalf("the live connection was dropped: %d dials", dials)
+	}
+}
+
 // serveOnePing answers one ping with generation, as serveTestConnection does.
 func serveOnePing(t *testing.T, conn net.Conn, generation int64) {
 	t.Helper()
