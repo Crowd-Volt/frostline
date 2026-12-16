@@ -27,18 +27,22 @@ curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | 
 ```
 
 What it does, step by step, with progress for each part (MEASURED 2026-12-16 on a fresh 8-vCPU Azure VM,
-`Standard_D8ps_v6` with a 128 GB Premium SSD, kit 4.38.41):
+`Standard_D8ps_v6` with a 128 GB Premium SSD, kit 4.38.42 with the packages started beside the first launch):
 
 | Step | Size | Time |
 |---|---|---|
 | Download the newest release's installer and kit (and the sample app) into `~/frostline`; check `SHA256SUMS` against the release key it carries and the files against `SHA256SUMS` | about 250 MB | 2 s |
-| Check the machine, refresh the package lists, unpack the kit to `/opt/frostline` | | 20 s |
-| Download Apple's iOS 26.5 simulator runtime from Apple (anonymous, no Apple ID) and check every file against a pinned manifest | 8.5 GB | 2 min 57 s (48 MB/s) |
-| Seal the runtime, prepare launch inputs, check the sealed copy | | 43 s |
+| Check the machine, refresh the package lists, unpack the kit to `/opt/frostline` | | 13 s |
+| Download Apple's iOS 26.5 simulator runtime from Apple (anonymous, no Apple ID) and check every file against a pinned manifest | 8.5 GB | 3 min 54 s (36 MB/s) |
+| Seal the runtime, prepare launch inputs, check the sealed copy | | 47 s |
 | Check and fingerprint the runtime, then launch Settings once (the machine's one-time work) | | 1 min 45 s |
-| Ubuntu packages: Mesa and LLVM 19 (apps that draw with Metal), ffmpeg and build-essential | about 1 GB | 1 min 27 s |
-| Self-test (`frostline doctor`) and publish the account's views | | 33 s |
-| **Total** | | **7 min 39 s** |
+| Ubuntu packages: Mesa and LLVM 19 (apps that draw with Metal), ffmpeg and build-essential, installed beside that first launch | about 1 GB | 0 s more (44 s and 42 s, inside the first launch) |
+| Self-test (`frostline doctor`) and publish the account's views | | 3 s |
+| **Total** | | **6 min 45 s** |
+
+Apple's download speed moves the total most: the same steps with a 55 MB/s download (2 min 36 s) come to about
+5 min 40 s. The shared cache keeps building after the installer returns: `frostline wait --for cache-ready` returned
+85 s later, and the next `frostline up settings` took 9.2 s; a launch before that works, uncached (14.9 s).
 
 The download from Apple and the disk set most of the time: a Standard SSD made the same install take 11 to 12 minutes
 on a 4-vCPU VM. It needs 45 GB free; the installed kit and runtime use about 29 GB.
@@ -145,7 +149,7 @@ frostline --version
   MEASURED 12-11 (alpha-4.38.34.1, fresh 4-vCPU, 16 GiB VM, 128 GB Standard SSD): installer 698 s, of which Apple's
   download was 431 s and the first launch 107 s; `frostline wait --for cache-ready`, run after the first-run commands, took 185 s.
 
-- Optional packages (`clang-19`/`llvm-19`, `ffmpeg`, `build-essential`) finish in the background shortly after the installer returns (about 2 minutes on a 4-vCPU VM); `frostline doctor` reports when they are ready. Until `ffmpeg` is there, `record --video` records frames only. `tesseract` is optional and not installed: without it `frostline doctor` warns `missing: tesseract (ocr, tap --text)`, and text reading from pixels (`ocr`, `tap --text`) is off; `sudo apt-get install -y tesseract-ocr` turns it on.
+- The optional packages (`clang-19`/`llvm-19`, `ffmpeg`, `build-essential`) install beside the first launch, and the installer waits for them before its self-test. `tesseract` is optional and not installed: without it `frostline doctor` warns `missing: tesseract (ocr, tap --text)`, and text reading from pixels (`ocr`, `tap --text`) is off; `sudo apt-get install -y tesseract-ocr` turns it on.
 - Without an app of your own, two built-in apps launch: `frostline up settings` and `frostline up safari`. Other iOS apps (Contacts, Photos and so on) are not in the runtime and answer not-found.
 - You can launch apps immediately after installation. Launches are faster once the background shared cache finishes building (`frostline wait --for cache-ready`).
 

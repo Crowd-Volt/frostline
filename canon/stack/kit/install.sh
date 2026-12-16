@@ -1237,7 +1237,9 @@ if running:
     apps = [r.get("app") for r in (load("bgcache.want"), load("bgcache.json")) if isinstance(r, dict)]
     if "--app" in running[:-1]:
         apps.append(running[running.index("--app") + 1])
-    print(next((a for a in apps if a), ""))
+    own = len(sys.argv) > 2 and any(w.startswith(sys.argv[2] + "/") for w in running)
+    build = own and not {"--reorder-only", "--ls-only"} & set(running)
+    print("build" if build else "pass", next((a for a in apps if a), ""))
 '
 # The warm-up session record of the kit being replaced, read as the service user (the owner of both), read-only, from the
 # state store (the only place a session lives).
@@ -1991,9 +1993,11 @@ fi
 # not configured"). The toolchain is pinned to the build the labs run (the MSL compiler plugin is built against it; root), or the
 # current build when the archive no longer has it. `frostline record --video`, audio --mux and view's video stream encode with
 # ffmpeg (lab 4 L4-0189); gcc is the fallback build when the kit's prebuilt DNS-SD daemon does not fit (canon4.35.1).
-# All of them install in the foreground after setup, one visible timed step each, and the install waits: canon4.35 r8 MEASURED
-# apt steps during the runtime unpack cost ~1.5 min ("Unpack and check" 6m32s vs ~5m), so they run once setup is done, never
-# beside it and never detached. A failure says what is off until it is installed and the exact fix; `frostline up` refuses a
+# They start once setup has published the runtime (its <key>.setup.json in the store), beside setup's last checks and first launch,
+# one timed step each, and the install waits for them before the Self-test and prints each step there. canon4.35 r8 MEASURED apt
+# steps during the runtime unpack cost ~1.5 min ("Unpack and check" 6m32s vs ~5m), so they never start before the unpack ends;
+# after it, beside the first launch, they cost the install nothing (12-16 onboarding-2, fresh D8ps_v6). Nothing is detached: a
+# setup that fails waits for them too. A failure says what is off until it is installed and the exact fix; `frostline up` refuses a
 # Metal app on a host without them, with the same fix. FROSTLINE_NO_METAL_LIBS=1, FROSTLINE_NO_SHADER_COMPILER=1,
 # FROSTLINE_NO_FFMPEG=1 and FROSTLINE_NO_BUILD_ESSENTIAL=1 are the explicit choices to skip one.
 METAL_PKGS=(mesa-vulkan-drivers libllvm19); mm=(); for p in "${METAL_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mm+=("$p"); done
@@ -2022,13 +2026,31 @@ pkg_steps() {
   [ $(( ${#mm[@]} + ${#sm[@]} )) -eq 0 ] || pkg_step "$METAL_STEP" "$METAL_OFF" "$METAL_EST" "${mm[@]}" "${sm[@]}"
   [ $(( ${#vm[@]} + ${#bm[@]} )) -eq 0 ] || pkg_step "$TOOLS_STEP" "$TOOLS_OFF" "$TOOLS_EST" "${vm[@]}" "${bm[@]}"
 }
-pkg_step() {   # pkg_step "what" "what is off until it lands" "about how long" PKG...: one foreground step after setup; the install waits
+pkg_step() {   # pkg_step "what" "what is off until it lands" "about how long" PKG...: one timed step; the install waits for it
   local d="$1" off="$2" est="$3" t; shift 3; t=$(date +%s)
-  if [ "$PHASE" != apply ]; then would "$d" "after setup, in the foreground ($est): $*"; return 0; fi
-  printf '  %s%s%s %-30s %sinstalling %s (%s); without it %s%s\n' "$D" "…" "$N" "$d" "$D" "$*" "$est" "$off" "$N"
+  if [ "$PHASE" != apply ]; then would "$d" "beside setup's first launch, waited for ($est): $*"; return 0; fi
+  printf '  %s%s%s %-30s %sinstalling %s (%s%s); without it %s%s\n' "$D" "…" "$N" "$d" "$D" "$*" "$est" "${PKG_WHEN:-}" "$off" "$N"
   log "RUN $d: apt-get install $*"
   if pkg_apt "$@" >&"$LOGFD" 2>&1; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
   else warn "$d" "NOT installed (log: $LOG): until it is, $off. Fix: sudo apt-get update && sudo apt-get install -y $*"; fi
+}
+PKG_STEPS_PID=""
+pkg_steps_beside() {   # the package steps once setup's runtime is in the store (or not at all, when setup ends first); output kept
+  [ $(( ${#mm[@]} + ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ] || return 0
+  local store; store=$(cat -- /etc/frostline/store 2>/dev/null) || store=/var/lib/frostline-store
+  ( until compgen -G "$store/cache/runtimes/*.setup.json" > /dev/null; do [ -e "$WORK/setup.done" ] && exit 0; sleep 1; done
+    while [ -n "$PKG_PID" ] && [ -e "$PKG_MARK" ]; do sleep 1; done   # the background packages above hold apt's lock until they end
+    : > "$WORK/pkgsteps.ran"; PKG_WHEN=", beside setup" pkg_steps ) > "$WORK/pkgsteps" 2>&1 &
+  PKG_STEPS_PID=$!
+}
+pkg_steps_join() {   # wait for them and print their lines; steps setup's runtime never started run here, in the foreground
+  : > "$WORK/setup.done"
+  if [ -n "$PKG_STEPS_PID" ]; then
+    DOIT_EST="started beside setup" tick_start "Packages for Metal, video, builds"; wait "$PKG_STEPS_PID"; tick_stop
+    cat "$WORK/pkgsteps" 2>/dev/null; rm -f "$WORK/pkgsteps"; PKG_STEPS_PID=""
+    [ ! -e "$WORK/pkgsteps.ran" ] || return 0
+  fi
+  pkg_steps
 }
 if [ ${#want[@]} -gt 0 ] || ! cmp -s "$SYSCTL_FILE" <(sysctl_config); then
   doit "Kernel settings (inotify, map count, pids)" apply_sysctl_floors
@@ -2909,13 +2931,15 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   setup_since=$(date +%s)
   # inside the account's namespace: the state path every cache key holds is /var/lib/frostline
   setup_ok(){ as_account env FROSTLINE_OUTPUT=human "$WRAP" setup $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
+  pkg_steps_beside
   if ! setup_ok; then
     [ -n "$PKG_PID" ] && wait "$PKG_PID"
+    [ -z "$PKG_STEPS_PID" ] || { : > "$WORK/setup.done"; wait "$PKG_STEPS_PID"; }
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
   fi
   if [ -n "$PKG_PID" ]; then DOIT_EST="started before the runtime download" tick_start "Packages (${late[*]})"; wait "$PKG_PID"; tick_stop; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$WORK/packages" >&"$LOGFD" 2>/dev/null; rm -f "$WORK/packages" "$PKG_MARK"
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
-  pkg_steps   # first-run-metal 12-14: once setup's runtime unpack is done, before the self-test, in the foreground
+  pkg_steps_join   # first-run-metal 12-14: started beside setup once its runtime is in the store; waited for before the self-test
   # A failing check is reported at once (doit's own lines, in a subshell so its exit ends only itself) and fails the install at the
   # END. It is still a gate: the members' running cores and serves are not moved onto the failing kit, no new team box is made, and
   # the previous kit is kept for a rollback. The installing account's own steps (its views below, the page-merging and Code
@@ -2938,8 +2962,12 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   # mounts go), then the stable simulator roots no launch uses, which are in the account's namespace (through the launcher, as
   # the account, no sudo identity). Then publish, once: what a person's own device still uses stays in the account's state
   # (publish reports it as kept; no device is ever ended for this). The pass that was stopped is started again.
+  # 12-16 onboarding-2 (MEASURED, fresh D8ps_v6): with the packages beside the first launch, the shared-cache build that launch
+  # started is seconds old here. Stopping it took 20 s and threw its work away, so the first `frostline up` ran uncached (2m 20s).
+  # This kit's own build goes on: its view stays in the account's state, published by the next install. An order or
+  # LaunchServices pass is stopped and started again as before.
   publish_views() {
-    local rc agent="$STATE/frostline-agent" app=''
+    local rc agent="$STATE/frostline-agent" app='' kind=''
     # A rollback publishes with the older kit's tool. One from before linked keys would refuse a carried shared cache, delete it
     # and fail: nothing is published then. What stays in the account's state works as it is.
     if ! grep -q '^def left_behind' "$PREFIX/stack/tools/frostline_store.py" 2>/dev/null; then
@@ -2947,11 +2975,15 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
       return 0
     fi
     # the app of the pass that is running or about to (it records its pid before it holds its lock); empty: none to restart
-    app=$(as_account python3 -I -c "$BG_PASS_APP_PY" "$agent" 2>/dev/null || true)
-    if [ -e "$agent/bgcache.holder" ] || [ -L "$agent/bgcache.holder" ]; then
-      python3 -I -c "$STOP_BG_PY" "$agent/bgcache.holder" "$ACCOUNT" "" || return 1
+    read -r kind app < <(as_account python3 -I -c "$BG_PASS_APP_PY" "$agent" "$(readlink -f "$PREFIX")" 2>/dev/null || true)
+    if [ "$kind" = build ]; then
+      echo "the shared-cache build goes on; the view it uses stays in the account's state until the next install"; app=''
+    else
+      if [ -e "$agent/bgcache.holder" ] || [ -L "$agent/bgcache.holder" ]; then
+        python3 -I -c "$STOP_BG_PY" "$agent/bgcache.holder" "$ACCOUNT" "" || return 1
+      fi
+      OLD_STATE='' stop_old_cache_session "$agent" "$ACCOUNT" ""   # this kit's state, whatever layout was moved from
     fi
-    OLD_STATE='' stop_old_cache_session "$agent" "$ACCOUNT" ""   # this kit's state, whatever layout was moved from
     as_account "$PREFIX/stack/tools/frostline_launch.py" enter -- /usr/bin/python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true
     python3 -B "$PREFIX/stack/tools/frostline_store.py" publish --account "$ACCOUNT"; rc=$?
     if [ "$rc" = 0 ]; then python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"; rc=$?; fi
@@ -2959,7 +2991,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
       || echo "warning: the shared-cache pass was not started again: the first launch starts it"
     return "$rc"
   }
-  DOIT_EST="usually about 25 s" doit "The account's own views in the store" publish_views
+  DOIT_EST="usually about 5 s" doit "The account's own views in the store" publish_views
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5${IMPORT_FROM:+ from $IMPORT_FROM}${IMPORT:+ from $IMPORT}) + doctor"
 else
   say INFO "runtime" "skipped (--no-setup); to add it, run this installer again without --no-setup"

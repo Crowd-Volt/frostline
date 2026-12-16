@@ -1589,6 +1589,7 @@ class TheAccountsDeviceNamespace(unittest.TestCase):
         app: str = "/app/Preferences.app",
         stop_rc: int = 0,
         tool: str = "def left_behind(trees):\n",
+        kind: str = "pass",
         rc: int | None = None,
     ) -> list[str]:
         """The installer's publish_views, run by bash with every command it calls replaced by a recorder."""
@@ -1602,7 +1603,7 @@ python3() { case "$*" in
   *"frostline_store.py attach"*) echo attach >> "$CALLS" ;;
 esac; }
 stop_old_cache_session() { echo "down-session OLD_STATE=[$OLD_STATE]" >> "$CALLS"; }
-as_account() { case "$*" in *--release-stable*) echo release-stable >> "$CALLS" ;; *_cache-kick*) echo "kick ${!#}" >> "$CALLS" ;; *PASS*) echo "$APP" ;; esac; }
+as_account() { case "$*" in *--release-stable*) echo release-stable >> "$CALLS" ;; *_cache-kick*) echo "kick ${!#}" >> "$CALLS" ;; *PASS*) [ -z "$APP" ] || echo "$KIND $APP" ;; esac; }
 sleep() { echo sleep >> "$CALLS"; }
 STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD_STATE=/var/lib/old
 """
@@ -1627,6 +1628,7 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
                     "PUBLISH_RC": str(publish_rc),
                     "STOP_RC": str(stop_rc),
                     "APP": app,
+                    "KIND": kind,
                 },
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -1647,6 +1649,14 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
                 "attach",
                 "kick /app/Preferences.app",
             ],
+        )
+
+    def test_this_kits_shared_cache_build_goes_on_and_is_not_started_again(
+        self,
+    ) -> None:
+        """12-16 onboarding-2: stopping the build the first launch just started cost 20 s and the first up ran uncached"""
+        self.assertEqual(
+            self.publish_views(kind="build"), ["release-stable", "publish", "attach"]
         )
 
     def test_a_refused_publish_is_not_retried_and_the_stopped_pass_starts_again(
@@ -1678,9 +1688,9 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
             agent = Path(d)
             (agent / "bgcache.json").write_text('{"app": "/app/Record.app"}')
 
-            def app() -> str:
+            def app(*kit: str) -> str:
                 return subprocess.run(
-                    [sys.executable, "-I", "-c", code[1], d],
+                    [sys.executable, "-I", "-c", code[1], d, *kit],
                     capture_output=True,
                     text=True,
                     check=True,
@@ -1692,6 +1702,7 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
                     sys.executable,
                     "-c",
                     "input()",
+                    "/opt/frostline-kits/k1/stack/tools/frostline.py",
                     "_cache-build",
                     "--app",
                     "/app/Argv.app",
@@ -1700,17 +1711,20 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
             )
             try:
                 (agent / "bgcache.starting").write_text(str(worker.pid))
-                self.assertEqual(app(), "/app/Record.app")
+                self.assertEqual(app(), "pass " + "/app/Record.app")
                 (agent / "bgcache.starting").unlink()
                 (agent / "bgcache.holder").write_text(f'{{"pid": {worker.pid}}}')
-                self.assertEqual(app(), "/app/Record.app")
+                self.assertEqual(app(), "pass " + "/app/Record.app")
                 # a build queued behind an order pass
                 (agent / "bgcache.want").write_text('{"app": "/app/Want.app"}')
-                self.assertEqual(app(), "/app/Want.app")
+                self.assertEqual(app(), "pass " + "/app/Want.app")
                 # the update's first stop removed the record and the new kit's pass has not written one
                 (agent / "bgcache.want").unlink()
                 (agent / "bgcache.json").unlink()
-                self.assertEqual(app(), "/app/Argv.app")
+                self.assertEqual(app(), "pass " + "/app/Argv.app")
+                # this kit's own build (its frostline.py is under the kit) is told apart from another kit's
+                self.assertEqual(app("/opt/frostline-kits/k1"), "build /app/Argv.app")
+                self.assertEqual(app("/opt/frostline-kits/k0"), "pass /app/Argv.app")
             finally:
                 worker.communicate(b"\n")
             self.assertEqual(app(), "")

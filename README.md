@@ -38,7 +38,7 @@ On an arm64 Ubuntu 24.04 machine (8 vCPUs and 16 GiB recommended, [requirements]
 as your own account (the install asks for sudo):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | bash   # install: 8 to 9 minutes
+curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | bash   # install: about 6 to 7 minutes
 frostline up settings                                # a device with the built-in Settings app: about 10 s
 frostline tap "General" --expect-visible "About"     # tap, and check that it worked
 frostline down --all                                 # stop the device

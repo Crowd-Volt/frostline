@@ -1,8 +1,9 @@
 """first-run-metal 12-14 (founder: nothing in the background that leaves a first run broken without an alert): install.sh installs
-the Metal packages (lavapipe, libLLVM 19, the pinned LLVM 19 shader compiler) and the video encoder / C compiler in the foreground
-after setup, one visible timed step each, and waits for them. A failure says what is off and the exact fix. The FROSTLINE_NO_*
-switches skip a step. No package job is detached or left running in the background. Runs the installer's own functions with
-apt-get, apt-cache and dpkg shims; nothing is installed."""
+the Metal packages (lavapipe, libLLVM 19, the pinned LLVM 19 shader compiler) and the video encoder / C compiler, one visible timed
+step each. 12-16 (onboarding-2): they start once setup has published the runtime, beside its first launch, and the install waits
+for them and prints each step before the Self-test. A failure says what is off and the exact fix. The FROSTLINE_NO_* switches skip
+a step. No package job is detached or left running. Runs the installer's own functions with apt-get, apt-cache and dpkg shims;
+nothing is installed."""
 
 import os
 import re
@@ -17,8 +18,8 @@ INSTALL = Path(__file__).resolve().parents[2] / "kit/install.sh"
 def block() -> str:
     t = INSTALL.read_text()
     a = t.index("METAL_PKGS=(")
-    m = re.compile(r"^pkg_step\(\) \{.*?^\}\n", re.S | re.M).search(t, a)
-    assert m, "pkg_step not found after METAL_PKGS"
+    m = re.compile(r"^pkg_steps_join\(\) \{.*?^\}\n", re.S | re.M).search(t, a)
+    assert m, "pkg_steps_join not found after METAL_PKGS"
     return t[a : m.end()]
 
 
@@ -29,6 +30,9 @@ class MetalStep(unittest.TestCase):
         apt_fail: str = "",
         phase: str = "apply",
         installed: str = "",
+        run: str = "pkg_steps",
+        store: str = "/nonexistent/store",
+        apt_mark: str = "/dev/null",
     ) -> tuple[str, list[str], str]:
         """Run pkg_steps with shims. apt_fail: a word; an apt-get install whose arguments contain it fails.
         installed: the packages dpkg -s says are already there. Returns (stdout, the apt calls, the log)."""
@@ -38,8 +42,8 @@ class MetalStep(unittest.TestCase):
             bin_.mkdir()
             calls = d / "calls"
             (bin_ / "apt-get").write_text(
-                '#!/bin/sh\necho "apt-get $*" >> {}\ncase "$*" in *install*{}*) [ -n "{}" ] && exit 100;; esac\nexit 0\n'.format(
-                    calls, apt_fail or "NEVER", apt_fail
+                '#!/bin/sh\necho "apt-get $*" >> {}\n: > {}\ncase "$*" in *install*{}*) [ -n "{}" ] && exit 100;; esac\nexit 0\n'.format(
+                    calls, apt_mark, apt_fail or "NEVER", apt_fail
                 )
             )
             (bin_ / "apt-cache").write_text(
@@ -51,10 +55,13 @@ class MetalStep(unittest.TestCase):
             for f in bin_.iterdir():
                 f.chmod(0o755)
             log = d / "install.log"
+            work = d / "work"
+            work.mkdir()
             script = (
-                f'set -u\nPHASE={phase}; LOG={log}; G=; N=; D=; R=; Y=; OKM=ok\nexec {{LOGFD}}>>"$LOG"\n'
-                'log() { printf "%s\\n" "$*" >> "$LOG"; }\nwarn() { echo "WARN $1: $2"; }\nwould() { echo "WOULD $1: $2"; }\n'
-                f"{block()}\npkg_steps\n"
+                f"set -u\nPHASE={phase}; LOG={log}; G=; N=; D=; R=; Y=; OKM=ok; WORK={work}; PKG_PID=; PKG_MARK={d}/mark\n"
+                'exec {LOGFD}>>"$LOG"\nlog() { printf "%s\\n" "$*" >> "$LOG"; }\nwarn() { echo "WARN $1: $2"; }\n'
+                'would() { echo "WOULD $1: $2"; }\ntick_start() { :; }\ntick_stop() { :; }\n'
+                f"{block().replace('/etc/frostline/store', store)}\n{run}\n"
             )
             r = subprocess.run(
                 ["bash", "-c", script],
@@ -151,24 +158,58 @@ class MetalStep(unittest.TestCase):
         out, calls, _ = self.run_steps(phase="plan")
         self.assertEqual(calls, [])
         self.assertIn(
-            "WOULD Metal (GPU-drawn apps): after setup, in the foreground", out
+            "WOULD Metal (GPU-drawn apps): beside setup's first launch, waited for", out
         )
+
+    def test_beside_setup_starts_once_the_runtime_is_published_and_is_waited_for(
+        self,
+    ) -> None:
+        """the steps wait for <key>.setup.json in the store, then run; the join prints their lines, each said to be beside setup"""
+        with tempfile.TemporaryDirectory() as store:
+            rt = Path(store, "cache/runtimes")
+            rt.mkdir(parents=True)
+            Path(store, "where").write_text(store + "\n")
+            published = rt / "ios-26.5-23F77-arm64.setup.json"
+            run = f"pkg_steps_beside\nsleep 2\n[ -e {store}/apt-ran ] && echo EARLY\n: > {published}\npkg_steps_join\n"
+            out, calls, _ = self.run_steps(
+                run=run, store=f"{store}/where", apt_mark=f"{store}/apt-ran"
+            )
+        installs = [c for c in calls if " install " in c]
+        self.assertEqual(len(installs), 2, (out, calls))
+        self.assertNotIn(
+            "EARLY", out
+        )  # nothing installed before the runtime was published
+        self.assertIn("(about 30 s, beside setup)", out)
+        self.assertRegex(out, r"ok Video encoder, C compiler\s+\d+s")
+
+    def test_setup_that_ends_before_the_runtime_installs_nothing_beside_it(
+        self,
+    ) -> None:
+        """no runtime published and setup over: the waiter ends without apt; the join then runs the steps in the foreground"""
+        out, calls, _ = self.run_steps(run="pkg_steps_beside\npkg_steps_join\n")
+        installs = [c for c in calls if " install " in c]
+        self.assertEqual(len(installs), 2, (out, calls))
+        self.assertNotIn("beside setup)", out)
 
 
 class NothingDetached(unittest.TestCase):
-    def test_no_background_package_job(self) -> None:
+    def test_no_detached_package_job(self) -> None:
         t = INSTALL.read_text()
         self.assertNotIn("setsid nohup", t)
         self.assertNotIn("optional_after_install", t)
         self.assertNotIn("METAL_PID", t)
 
-    def test_steps_run_after_setup_and_before_the_self_test(self) -> None:
+    def test_steps_start_beside_setup_and_are_joined_before_the_self_test(self) -> None:
         t = INSTALL.read_text()
-        setup = t.index("if ! setup_ok; then")
-        step = t.index("  pkg_steps   # first-run-metal")
+        start = t.index("  pkg_steps_beside\n  if ! setup_ok; then")
+        failed = t.index(
+            'wait "$PKG_STEPS_PID"; }', start
+        )  # a setup that fails waits for them too
+        join = t.index("  pkg_steps_join   # first-run-metal")
         selftest = t.index('doit_soft "Self-test"')
-        self.assertLess(setup, step)
-        self.assertLess(step, selftest)
+        self.assertLess(start, failed)
+        self.assertLess(failed, join)
+        self.assertLess(join, selftest)
         self.assertIn(
             '[ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ] || pkg_steps', t
         )  # --no-setup and the plan run them too
