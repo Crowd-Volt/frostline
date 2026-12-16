@@ -159,8 +159,8 @@ def device_store(home):
 
 def filed(home, der):
     """how a root is filed in a device's user trust store (HOME = the device home): 'yes' (under the subject the device
-    looks up), 'stale' (the row is there under another subject: written by a kit before lab 5 r17), 'no' (the device
-    started before the root was added), None when the store cannot be read. This reads the file the device reads; it is
+    looks up), 'stale' (the row is there under another subject: written by a kit before lab 5 r17), 'no' (no row for the guest
+    user trustd asks as: the device started before the root was added, or before D355's uid 501), None when it cannot be read. This reads the file the device reads; it is
     not the device's own answer."""
     import frostline_runs as FR
     store = device_store(home)
@@ -182,7 +182,7 @@ def filed(home, der):
                 kinds = db.execute('SELECT type, name FROM sqlite_master').fetchall()
                 if ('table', 'tsettings') not in kinds or any(kind in ('view', 'trigger') for kind, _ in kinds):
                     return None
-                rows = db.execute('SELECT subj FROM tsettings WHERE sha256=?', (hashlib.sha256(der).digest(),)).fetchall()
+                rows = db.execute('SELECT subj FROM tsettings WHERE sha256=? AND uuid=?', (hashlib.sha256(der).digest(), user_uuid(USER_UIDS[0]))).fetchall()
             finally:
                 db.close()
         except sqlite3.Error:

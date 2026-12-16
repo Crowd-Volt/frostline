@@ -268,8 +268,8 @@ def seed_trust_store(anchor, home, roots_dir, module):
     spec = importlib.util.spec_from_file_location('frostline_trust_roots', module)
     trust_roots = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(trust_roots)
-    if (built := trust_roots.seed_store(roots_dir)) is None:
-        return None
+    if (built := trust_roots.seed_store(roots_dir)) is None:   # no root left (untrust --all): the store a kept home brought back goes
+        return guest_unlink(anchor, Path(home) / trust_roots.STORE_REL)
     guest_write(anchor, Path(home) / trust_roots.STORE_REL, built[0], mode=0o600, parents=True)
     return built[1]
 

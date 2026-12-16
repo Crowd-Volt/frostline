@@ -328,6 +328,30 @@ class SeedHome(unittest.TestCase):
                     runner.seed_trust_store(self.anchor, self.home, "roots", module)
                 self.assert_outside_untouched()
 
+    def test_no_root_left_removes_the_store_a_kept_home_brought_back(self) -> None:
+        """untrust --all leaves an empty roots folder: the launch drops the store the saved home kept, below the anchor"""
+        module = self.outside.parent / "trust_module_empty.py"
+        module.write_text(
+            "STORE_REL = 'private/var/protected/trustd/private/TrustStore.sqlite3'\n"
+            "def seed_store(roots_dir):\n"
+            "    return None\n"
+        )
+        store = self.home / "private/var/protected/trustd/private/TrustStore.sqlite3"
+        store.parent.mkdir(parents=True)
+        store.write_bytes(b"the roots of an earlier launch")
+        self.assertIsNone(
+            runner.seed_trust_store(self.anchor, self.home, "roots", module)
+        )
+        self.assertFalse(store.exists())
+        self.assertIsNone(
+            runner.seed_trust_store(self.anchor, self.home, "roots", module)
+        )
+        self.setUp()
+        os.symlink(self.outside, self.home / "private")
+        with self.assertRaises(OSError):
+            runner.seed_trust_store(self.anchor, self.home, "roots", module)
+        self.assert_outside_untouched()
+
     def test_the_users_seed_copy_is_made_by_folder_fd(self) -> None:
         run = self.anchor
         seed = [

@@ -81,6 +81,22 @@ class Filed(unittest.TestCase):
         db.close()
         self.assertEqual(TR.filed(home, rows['mkcert-root']), 'stale')
 
+    def test_a_store_without_the_guest_users_row_is_not_filed(self) -> None:
+        """D355: trustd asks as the guest's user (501); a store with rows for other users only (kits before #3219) trusts nothing"""
+        import sqlite3
+        rows = {r['name']: base64.b64decode(r['der']) for r in json.load(open(CASES))}
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        roots, home = os.path.join(d, 'roots'), os.path.join(d, 'home')
+        TR.add(roots, rows['mkcert-root'])
+        seed(home, roots)
+        self.assertEqual(TR.filed(home, rows['mkcert-root']), 'yes')
+        db = sqlite3.connect(os.path.join(home, TR.STORE_REL))
+        db.execute('DELETE FROM tsettings WHERE uuid=?', (TR.user_uuid(501),))
+        db.commit()
+        db.close()
+        self.assertEqual(TR.filed(home, rows['mkcert-root']), 'no')
+
     def test_a_link_fifo_or_swapped_folder_at_the_store_is_not_read(self) -> None:
         import sqlite3
         import threading
@@ -156,8 +172,8 @@ class Filed(unittest.TestCase):
                 os.unlink(store)
                 db = sqlite3.connect(store)   # the device's own schema: subj of any type
                 try:
-                    db.execute('CREATE TABLE tsettings(sha256 BLOB, subj)')
-                    db.execute('INSERT INTO tsettings VALUES (?, ?)', (hashlib.sha256(rows['mkcert-root']).digest(), subj))
+                    db.execute('CREATE TABLE tsettings(sha256 BLOB, subj, uuid BLOB)')   # filed asks for the guest user's row
+                    db.execute('INSERT INTO tsettings VALUES (?, ?, ?)', (hashlib.sha256(rows['mkcert-root']).digest(), subj, TR.user_uuid(501)))
                     db.commit()
                 finally:
                     db.close()

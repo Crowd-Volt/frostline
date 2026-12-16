@@ -1397,7 +1397,7 @@ def main():
     flags += ['--sw-sdf-memo'] if 'sdfmemo' in tokens or paced else []
     # Named launch roots use the same device identity as the trust CLI.
     trust_dir = trust_roots.device_roots(FL_STATE, os.environ.get('FROSTLINE_DEVICE'))
-    flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() and any(trust_dir.glob('*.der')) else []
+    flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() else []   # emptied (untrust --all): the runner drops a kept store
     # canon4.25 goal 1: the app's saved data on this device (frostline up; run.sh saves it back when the launch ends)
     app_data = os.environ.get('FROSTLINE_APP_DATA_STORE')
     stored = bool(app_data and not overlay_requested and args.app_directory and not args.xct)   # route-exception: app_data
