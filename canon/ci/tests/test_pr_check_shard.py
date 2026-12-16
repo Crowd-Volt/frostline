@@ -766,12 +766,14 @@ class LocalTurn(unittest.TestCase):
             self.assertEqual(PC.local_allowance(cpus, load), turns, (cpus, load))
 
     def test_a_check_waits_its_turn_behind_an_older_waiter_and_says_so(self):
+        # the folders before the holder: it opens local/slot-0 at once, and a holder that ran before a later mkdir died on
+        # FileNotFoundError and said nothing (12-16, a release check on check-runner2: readline() was '')
+        (self.dir / 'local/queue').mkdir(parents=True)
         holder = subprocess.Popen([sys.executable, '-c', 'import fcntl, sys, time\n'
                                    'f = open(sys.argv[1], "a+"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(300)',
                                    str(self.dir / 'local/slot-0')], stdout=subprocess.PIPE, text=True)
         self.addCleanup(holder.wait)
         self.addCleanup(holder.kill)
-        (self.dir / 'local/queue').mkdir(parents=True)
         self.assertEqual(holder.stdout.readline(), 'held\n')
         older = self.dir / 'local/queue' / ('%020d-%d' % (time.time_ns() - 10**9, os.getpid()))
         older.write_text('elsewhere\n')

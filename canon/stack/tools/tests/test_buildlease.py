@@ -367,8 +367,9 @@ class Bounds(unittest.TestCase):
             with open(ARB.REGISTRY) as f:
                 team = json.load(f)
             team["members"][MYNAME]["slots"] = 0
-            with open(ARB.REGISTRY, "w") as f:
-                json.dump(team, f)
+            # the arbiter's own atomic replace: an open(..., "w") truncates first, and the waiting worker's poll of the
+            # registry read the empty file as `team-file` under load (12-16, reliability's pr_check on check-runner2)
+            ARB.save_team(team)
             state["available"] = 30 * GIB
             reply, _ = proto.recv_frame(sock)
             self.assertEqual((reply["ok"], reply["code"]), (False, "slots"))
