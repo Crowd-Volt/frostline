@@ -14,6 +14,7 @@ A bundle is **immutable**. Its id is the first 16 hex digits of the SHA-256 of `
   cp/<id>.jpg              display copy, 720 px wide at most, quality 82
   cp/<id>.thumb.jpg        thumbnail, 180 px wide at most
   cp/<id>.tree.json        accessibility tree (below)
+  broke/screen.png         the screen a broken run left (full resolution), with broke/screen.jpg and broke/screen.thumb.jpg
   clips/<from>--<to>.mp4   H.264 clip of the transition into checkpoint <to> (optional)
 ```
 
@@ -31,7 +32,12 @@ A bundle is **immutable**. Its id is the first 16 hex digits of the SHA-256 of `
   "fixture":  {"name": "paritylab-states", "version": "1"},
   "viewport": {"w": 1206, "h": 2622, "scale": 3, "device": "iPhone 17"},
   "kit":      {"version": "4.38.41", "digest": "sha256:…"},
-  "runner":   {"kind": "frostline-linux", "host": "runner-1", "driver": "frostline test flow"},
+  "runner":   {"kind": "frostline-linux", "host": "runner-1", "driver": "frostline test flow", "flow_ok": false},
+  "flow":     {"file": "states.yaml", "steps_total": 34, "steps_run": 17, "result": "broken",
+               "declared": [{"id": "home", "label": "Home", "step": 3}, {"id": "sheet", "label": "Sheet", "step": 19}],
+               "broke_at": {"step": 17, "cmd": "tapOn", "target": "Podcast", "error": "tapOn: no visible element matches {'text': 'Podcast'}",
+                            "image": "broke/screen.png", "view": "broke/screen.jpg", "thumb": "broke/screen.thumb.jpg",
+                            "visible": ["Welcome", "Let's go!"]}},
   "checkpoints": [
     {"id": "home", "label": "Home", "t_ms": 0,
      "image": "cp/home.png", "view": "cp/home.jpg", "thumb": "cp/home.thumb.jpg", "tree": "cp/home.tree.json",
@@ -60,6 +66,19 @@ Rules:
 - `source.base` (optional) names the run a pull request's states are compared with: the base commit and the workflow run whose
   review bundle holds its states. [statediff/README.md](statediff/README.md) describes the comparison and its `diff.json`.
 - `missing` lists evidence that the run should have had but did not. Readers show it; they never hide a gap.
+- `flow` is the flow's own record:
+  - `declared` lists the states the flow file names, read before the run: each top-level `takeScreenshot` step, its id, label
+    and step number (as `frostline test flow` numbers top-level steps). Every checkpoint is a declared state; a declared state
+    with no checkpoint is one the run never reached. A diff calls a state removed only when the head flow no longer declares it.
+  - `steps_total` is the flow's top-level steps, and `steps_run` the ones that ran, the failed one included.
+  - `result` is `passed` or `broken`. A broken run has `broke_at`: the top-level `step` and its `cmd` and `target`; `at`, the
+    nested step (`29.1`) when one inside a `runFlow` failed, whose command and error these are then; the `error`; the screen it
+    left (the flow's failure picture, else the last step it observed); and `visible`, the labels on it.
+  - A run that broke before its first state is still a bundle: it has no checkpoints.
+  - When the flow file cannot be read before the run (a shape other than one command per list item, or its steps do not match
+    the ones the run reported), `declared` lists the states the run reached and `missing` says so.
+  - A bundle without `flow` (written before 2026-12-16) declares the states it reached; its run passed unless
+    `runner.flow_ok` is false.
 
 ## Accessibility tree (`cp/<id>.tree.json`)
 

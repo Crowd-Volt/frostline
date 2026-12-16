@@ -14,7 +14,8 @@ from pathlib import Path
 FORMAT = 'frostline.review/1'
 SUMS = 'SHA256SUMS'
 ID_RE = re.compile(r'^[0-9a-f]{16}$')
-PATH_RE = re.compile(r'^(bundle\.json|cp/[a-z0-9][a-z0-9-]{0,47}(\.png|\.jpg|\.thumb\.jpg|\.tree\.json)|clips/[a-z0-9-]{1,48}--[a-z0-9-]{1,48}\.mp4)$')
+PATH_RE = re.compile(r'^(bundle\.json|cp/[a-z0-9][a-z0-9-]{0,47}(\.png|\.jpg|\.thumb\.jpg|\.tree\.json)|broke/screen(\.png|\.jpg|\.thumb\.jpg)'
+                     r'|clips/[a-z0-9-]{1,48}--[a-z0-9-]{1,48}\.mp4)$')
 
 
 class BundleError(Exception):
@@ -86,7 +87,9 @@ def check_run(run: dict, files) -> None:
     if not isinstance(run, dict) or run.get('format') != FORMAT:
         raise BundleError('bundle.json is not %s' % FORMAT)
     cps = run.get('checkpoints')
-    if not isinstance(cps, list) or not cps:
+    flow = run.get('flow')
+    broke = isinstance(flow, dict) and flow.get('result') == 'broken'
+    if not isinstance(cps, list) or not cps and not broke:   # a run that broke before its first state has none
         raise BundleError('bundle.json has no checkpoints')
     ids = set()
     for cp in cps:
@@ -97,6 +100,14 @@ def check_run(run: dict, files) -> None:
         for key in ('image', 'view', 'thumb', 'tree'):
             if cp.get(key) is not None and cp[key] not in files:
                 raise BundleError('checkpoint %s names a file the bundle lacks: %s' % (cid, cp[key]))
+    if isinstance(flow, dict):
+        declared = {d.get('id') for d in flow.get('declared') or () if isinstance(d, dict)}
+        if ids - declared:
+            raise BundleError('checkpoints the flow does not declare: %s' % ', '.join(sorted(ids - declared)))
+        for key in ('image', 'view', 'thumb'):
+            ref = (flow.get('broke_at') or {}).get(key)
+            if ref is not None and ref not in files:
+                raise BundleError('broke_at names a file the bundle lacks: %s' % ref)
     for t in run.get('transitions') or ():
         if t.get('to') not in ids or (t.get('from') is not None and t['from'] not in ids):
             raise BundleError('transition names an unknown checkpoint: %r' % t)

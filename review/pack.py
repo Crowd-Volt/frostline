@@ -195,6 +195,136 @@ class Recording:
         return round((e - s) * 1000)
 
 
+def _scalar(text: str) -> str:
+    """a plain or quoted YAML scalar on one line, its comment left out"""
+    t = text.strip()
+    if t[:1] in ('"', "'"):
+        q = t[0]
+        end = t.find(q, 1)
+        while q == "'" and end + 1 < len(t) and t[end + 1] == "'":   # '' is a quote inside single quotes
+            end = t.find(q, end + 2)
+        body = t[1:end] if end > 0 else t[1:]
+        return body.replace("''", "'") if q == "'" else body.replace('\\"', '"')
+    return re.split(r'\s+#', t, maxsplit=1)[0].strip()
+
+
+def flow_plan(text: str) -> list[dict] | None:
+    """The top-level steps of a Maestro flow file, read before the run: [{'n', 'cmd', 'shot'?}], numbered as `frostline test flow`
+    numbers them (its report's `n`). Only the shape a flow has needs reading: the commands section (after `---`) is a list,
+    one command per item, and a takeScreenshot names its state inline or as `path:`. None when the file is not that shape."""
+    lines = text.splitlines()
+    body = lines
+    for i, line in enumerate(lines):
+        if line.rstrip() == '---':
+            body = lines[i + 1:]
+            break
+    steps: list[dict] = []
+    indent = None
+    for line in body:
+        bare = line.split('#', 1)[0] if line.lstrip().startswith('#') else line
+        if not bare.strip():
+            continue
+        lead = len(line) - len(line.lstrip(' '))
+        if indent is None:
+            if not line.lstrip().startswith('- '):
+                return None
+            indent = lead
+        if lead == indent and line.lstrip().startswith('-'):
+            item = line.lstrip()[1:].strip()
+            if item.startswith(('{', '[')):
+                return None   # flow style: not read here
+            cmd, colon, rest = item.partition(':')
+            step = {'n': len(steps) + 1, 'cmd': _scalar(cmd) if not colon else cmd.strip()}
+            if colon and rest.strip() and step['cmd'] == 'takeScreenshot':
+                step['shot'] = _scalar(rest)
+            steps.append(step)
+        elif lead <= indent:
+            return None
+        elif steps and steps[-1]['cmd'] == 'takeScreenshot' and 'shot' not in steps[-1]:
+            key, colon, rest = line.strip().partition(':')
+            if colon and key in ('path', 'name') and lead > indent:
+                steps[-1]['shot'] = _scalar(rest)
+    return steps or None
+
+
+def checkpoint_id(name: str, n, taken: list[str]) -> str:
+    """the id of the state a takeScreenshot step names: its file name as a slug, with the step number when the flow named it twice"""
+    cid = slug(Path(name).name)
+    if cid in taken:
+        cid = '%s-%s' % (cid[:40], n)
+    return cid
+
+
+def target_text(arg) -> str:
+    t = target_of('', arg)
+    for k in ('label', 'text', 'id'):
+        if t.get(k):
+            return t[k]
+    return ''
+
+
+def read_flow(cap: Path, report: dict, rows: list[dict], missing: list) -> dict:
+    """the bundle's flow record (FORMAT.md): the states the flow file declares, read before the run (capture.py copied it as
+    flow.yaml), how many top-level steps it has and ran, and where the run broke. A plan that does not match the steps the run
+    reported is not trusted: then the declared states are the ones the run reached, and `missing` says so."""
+    top = [r for r in rows if '.' not in str(r.get('n'))]
+    plan = None
+    if (cap / 'flow.yaml').is_file():
+        plan = flow_plan((cap / 'flow.yaml').read_text(errors='replace'))
+    if plan is not None:
+        by_n = {str(s['n']): s for s in plan}
+        if any(by_n.get(str(r.get('n')), {}).get('cmd') != r.get('cmd') for r in top):
+            plan = None
+    if plan is None:
+        missing.append({'what': 'flow plan', 'why': 'the flow file could not be read before the run: its declared states are '
+                        'the ones the run reached'})
+        plan = [{'n': int(r['n']), 'cmd': r['cmd'], **({'shot': shot_name(r.get('arg'))} if r['cmd'] == 'takeScreenshot' else {})}
+                for r in top if str(r.get('n')).isdigit()]
+    declared: list[dict] = []
+    for s in plan:
+        if s['cmd'] == 'takeScreenshot' and s.get('shot'):
+            cid = checkpoint_id(s['shot'], s['n'], [d['id'] for d in declared])
+            declared.append({'id': cid, 'label': label_of(Path(s['shot']).stem), 'step': s['n']})
+    failed = next((r for r in top if r.get('status') == 'failed'), None)
+    rec = {'file': (report.get('file') and Path(report['file']).name) or 'flow.yaml', 'steps_total': len(plan),
+           'steps_run': len(top), 'result': 'passed' if report.get('ok') and failed is None else 'broken', 'declared': declared,
+           'broke_at': None}
+    if rec['result'] == 'broken':
+        inner = failed
+        for r in rows:   # the innermost failed step says what went wrong; its top-level step says where
+            if failed and r.get('status') == 'failed' and str(r.get('n')).startswith(str(failed['n']) + '.'):
+                inner = r
+        last = top[-1] if top else None
+        at = failed or {'n': int(last['n']) + 1 if last and str(last.get('n')).isdigit() else 1, 'cmd': '',
+                        'error': report.get('error') or 'the flow stopped without a failed step (it timed out or the CLI exited)'}
+        inner = inner or at
+        rec['broke_at'] = {'step': int(at['n']), 'cmd': at.get('cmd') or '', 'target': target_text(at.get('arg')),
+                           'error': str(inner.get('error') or '')[:600]}
+        if inner is not at:
+            rec['broke_at'].update(at=str(inner['n']), cmd=inner.get('cmd') or '', target=target_text(inner.get('arg')))
+        if report.get('visible'):
+            rec['broke_at']['visible'] = [str(x)[:80] for x in report['visible'][:40]]
+    return rec
+
+
+def broke_screen(cap: Path, report: dict, work: Path, rec: dict, missing: list) -> None:
+    """the screen a broken run left: the flow's failure picture, else the last step it observed"""
+    out = cap / 'flow'
+    png = out / 'failure.png' if report.get('screenshot') and (out / 'failure.png').is_file() else None
+    if png is None:
+        seen = sorted((out / 'observe').glob('[0-9][0-9][0-9].png')) if (out / 'observe').is_dir() else []
+        png = seen[-1] if seen else None
+    if png is None:
+        missing.append({'what': 'image', 'checkpoint': None, 'why': 'the broken run left no picture of its last screen'})
+        return
+    (work / 'broke').mkdir()
+    shutil.copyfile(png, work / 'broke' / 'screen.png')
+    pw, _ = png_size(png)
+    ffmpeg('-i', png, '-vf', 'scale=%d:-2:flags=lanczos' % min(VIEW_W, pw), '-q:v', '3', work / 'broke' / 'screen.jpg')
+    ffmpeg('-i', png, '-vf', 'scale=%d:-2:flags=lanczos' % THUMB_W, '-q:v', '4', work / 'broke' / 'screen.thumb.jpg')
+    rec['broke_at'].update(image='broke/screen.png', view='broke/screen.jpg', thumb='broke/screen.thumb.jpg')
+
+
 def base_of(spec: str | None) -> dict:
     """source.base from --base REVISION[@RUN]: the base's revision and the workflow run whose bundle holds its states"""
     if not spec:
@@ -205,7 +335,12 @@ def base_of(spec: str | None) -> dict:
 
 def build(cap: Path, work: Path, meta: dict) -> dict:
     flow_out = cap / 'flow'
-    report = json.loads((flow_out / 'report.json').read_text())
+    if (flow_out / 'report.json').is_file():
+        report = json.loads((flow_out / 'report.json').read_text())
+    else:   # the flow was stopped (capture's timeout) or the CLI died: its step lines are the record of what ran
+        rows = [json.loads(x) for x in (cap / 'steps.jsonl').read_text().splitlines()] if (cap / 'steps.jsonl').is_file() else []
+        report = {'ok': False, 'error': 'the flow ended without a report (capture timed out or the CLI exited)',
+                  'steps': [{'n': r['step'], 'cmd': r.get('cmd'), 'status': r.get('status')} for r in rows]}
     stamps = {}
     if (cap / 'steps.jsonl').is_file():
         for line in (cap / 'steps.jsonl').read_text().splitlines():
@@ -226,9 +361,7 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
     for row in report.get('steps') or []:
         n = str(row.get('n'))
         if '.' in n or row.get('status') not in ('passed', 'warned'):
-            if row.get('status') == 'failed':
-                missing.append({'what': 'step', 'why': 'step %s (%s) failed: %s' % (n, row.get('cmd'), row.get('error', ''))[:300]})
-            continue
+            continue   # a failed step is the flow record's broke_at
         cmd = row['cmd']
         if cmd in WAIT:
             proven += [m['label'] for m in (row.get('detail') or {}).get('matched') or []
@@ -241,9 +374,7 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
         name = shot_name(row.get('arg'))
         if not name:
             continue
-        cid = slug(Path(name).name)
-        if any(c['id'] == cid for c in checkpoints):
-            cid = '%s-%s' % (cid[:40], n)
+        cid = checkpoint_id(name, n, [c['id'] for c in checkpoints])
         png = flow_out / (Path(name).name if name.endswith('.png') else Path(name).name + '.png')
         if not png.is_file():
             missing.append({'what': 'image', 'checkpoint': cid, 'why': 'no %s in the flow output' % png.name})
@@ -294,8 +425,19 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
         pending = []
         checkpoints.append(cp)
         prev_cp = cp
-    if not checkpoints:
+    flow = read_flow(cap, report, report.get('steps') or [], missing)
+    if not flow['declared']:
         raise BS.BundleError('the flow named no states: add takeScreenshot steps')
+    if flow['broke_at']:
+        broke_screen(cap, report, work, flow, missing)
+    if viewport is None:   # broke before its first state: the size comes from any step the run observed
+        for obs in sorted((flow_out / 'observe').glob('[0-9][0-9][0-9].json')) if (flow_out / 'observe').is_dir() else []:
+            o = json.loads(obs.read_text())
+            png = obs.with_suffix('.png')
+            if o.get('w') and png.is_file():
+                pw, _ = png_size(png)
+                viewport = {'w': pw, 'h': png_size(png)[1], 'scale': round(pw / o['w'], 2)}
+                break
     status = capture.get('status') or {}
     version = capture.get('frostline_version') or ''
     m = re.search(r'(\d+\.\d+\.\d+(?:\.\d+)?)', version)
@@ -309,7 +451,7 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
         kit={'version': meta.get('kit') or (m.group(1) if m else None), 'about': version[:200]},
         runner={'kind': meta.get('runner_kind', 'frostline-linux'), 'host': meta.get('host'), 'driver': 'frostline test flow',
                 'flow_ok': bool(report.get('ok')), 'flow_s': report.get('flow_s')},
-        checkpoints=checkpoints, actions=actions, transitions=transitions, missing=missing,
+        flow=flow, checkpoints=checkpoints, actions=actions, transitions=transitions, missing=missing,
     )
     (work / 'bundle.json').write_text(json.dumps(run, indent=1))
     return run

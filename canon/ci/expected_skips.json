@@ -38,8 +38,8 @@
   },
   {
    "reason": "no ffmpeg/ffprobe for the review bundle's images and clips",
-   "why": "ffmpeg is not installed on the pool (root's call); review/pack.py makes every bundle view, thumbnail, anchor hash and clip with it, so these run where ffmpeg is (dev-box, labs, Mac runners), and AnchorTests runs without it",
-   "max": 7
+   "why": "ffmpeg is not installed on the pool (root's call); review/pack.py makes every bundle view, thumbnail, anchor hash and clip with it, so these run where ffmpeg is (dev-box, labs, Mac runners), and AnchorTests and FlowPlanTests run without it",
+   "max": 11
   },
   {
    "reason": "no ffmpeg/ffprobe for the colour round trip",
