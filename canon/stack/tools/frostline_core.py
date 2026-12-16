@@ -6796,7 +6796,7 @@ def cmd_tap_text(a):
     import frostline_ocr as O
     s = live_session()
     deadline = time.time() + dur(a.wait or 0, '--wait', 's', n=session_time_scale(s)) * session_time_scale(s)   # lab 5 r5: app time
-    hold_ms = 80 if a.hold_ms is None else a.hold_ms
+    hold_ms = 40 if a.hold_ms is None else a.hold_ms   # 2+ frames, as a flow tapOn
     while True:
         nodes = get_tree(s).get('nodes', [])
         hits, node = _tap_text_pick(O, nodes, a)

@@ -120,7 +120,7 @@ func TestTapLabelTapsTheMatchOnceAndRepliesAsPythonDoes(t *testing.T) {
 	has(t, got, `"ok":true,"label":"General","cls":"UILabel","tap":[100,200],"frame":[80,190,40,20],"candidates":1,"plan":7,"injector":"done"`)
 	has(t, got, `"settle":{"stable":null,"waited_ms":0}`)
 	has(t, got, `"time":{"base":"app","durations":{"settle_timeout":{"given":"5.0","app_ms":5000,"wall_ms":5000},"wait":{"given":"0","app_ms":0,"wall_ms":0}},"scale":1}`)
-	if got.outcome.Code != 0 || len(b.sent) != 1 || strings.Join(b.steps(0), " ") != "1:0 3:0" || b.sent[0][4] != 80 {
+	if got.outcome.Code != 0 || len(b.sent) != 1 || strings.Join(b.steps(0), " ") != "1:0 3:0" || b.sent[0][4] != 40 {
 		t.Fatalf("outcome %+v, plans %d %v", got.outcome, len(b.sent), b.steps(0))
 	}
 	if len(b.records.kept) != 1 || !strings.Contains(string(b.records.kept[0]), `"target": [100.0, 200.0], "kind": "tap"`) {

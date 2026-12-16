@@ -17,7 +17,6 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/settle"
 	domaintap "frostline/domain/tap"
-	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 	tapservice "frostline/service/tap"
@@ -149,31 +148,17 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 		var baselineNS model.HostDurationNS
 		var before *tapservice.Screen
 		if watching {
-			probeStart := time.Now()
-			before = readScreen(ctx, &device)
-			baselineNS += model.HostDurationNS(time.Since(probeStart))
-			lap("tree_before")
+			var settleErr error
+			if before, baselineNS, settleErr = armSettle(ctx, &device); settleErr != nil {
+				return tapFailure(call.RequestID, settleErr), nil
+			}
+			lap("arm")
 			if before == nil && opts.legacy != nil {
 				release() // the Python tap holds the CPU itself
 				if out, ok := delegate(&TapFallbackError{Why: "tree-unreadable", Err: errTapNoTree}); ok {
 					return out, nil
 				}
 			}
-		}
-		if watching {
-			if settleErr := configureSettle(&device); settleErr != nil {
-				return tapFailure(call.RequestID, settleErr), nil
-			}
-			probe := ports.EvidenceRequest{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,
-				Channels: ports.ChannelSet(ports.ChannelActivity, ports.ChannelLayerHash), Render: device.Render}
-			measureBaseline := time.Now()
-			if evidence, observeErr := device.Device.Observe(ctx, probe, device.Budget); observeErr == nil {
-				if presented, observed := evidence.(model.Presented); observed && model.ValidateObservation(presented) == nil {
-					device.Baseline = &presented
-				}
-			}
-			baselineNS += model.HostDurationNS(time.Since(measureBaseline))
-			lap("baseline")
 		}
 		res, err := runner.Run(ctx, &device)
 		res.DeviceNS += baselineNS
@@ -236,7 +221,7 @@ func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
 	if args.Count != nil && *args.Count != 1 {
 		return model.TapArgs{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "double tap unavailable")
 	}
-	hold := int64(80)
+	hold := int64(defaultTapHoldMS)
 	if args.HoldMs != nil {
 		hold = *args.HoldMs
 	}

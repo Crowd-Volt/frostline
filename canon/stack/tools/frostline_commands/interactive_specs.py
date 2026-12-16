@@ -120,7 +120,7 @@ class TapArgs:
     hold_ms: int | None = flag(
         None,
         "--hold-ms",
-        help="press length in ms of app time (default 80; 40 with --count 2)",
+        help="press length in ms of app time (default 40: two frames and more)",
         convert=int,
     )
     count: int = flag(

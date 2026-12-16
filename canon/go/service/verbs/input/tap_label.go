@@ -110,7 +110,7 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	if err := supported("tap", call.Args.Flags(), "--contains", "--index", "--wait", "--hold-ms", "--settle", "--scroll", "--step"); err != nil {
 		return labelCall{}, err
 	}
-	out := labelCall{label: label, wait: args.Wait, index: args.Index, contains: set(args.Contains), hold: 80,
+	out := labelCall{label: label, wait: args.Wait, index: args.Index, contains: set(args.Contains), hold: defaultTapHoldMS,
 		options: common{hard: args.Deadline, settle: set(args.Settle), strict: set(args.Strict),
 			expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectChange, args.ExpectContains, args.ExpectTimeout, args.Step)}}
 	if args.Y != nil || args.Text != nil || args.Count != nil && *args.Count != 1 {
@@ -173,6 +173,10 @@ type labelRun struct { //nolint:govet // read order
 	report *observe.ScrollReport
 	// skippedCovered and scrolledOut say what the keyboard cost: the matches left out, and the scrolls it took.
 	skippedCovered, scrolledOut int
+	// shown is the display's presentation count read before the first look of the screen, when it could be read: while the
+	// count stays the same, no frame was presented since that look, so its view is the screen's.
+	shown      uint64
+	shownKnown bool
 }
 
 // look finds the label on the screen now: waiting wait app seconds, scrolling pages when it is not there.
@@ -214,6 +218,7 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	}
 	r.obs = obs
 	r.o.request.Call.Stages.Mark()
+	r.shown, r.shownKnown = obs.Activity(ctx)
 	found, view, err := r.look(ctx, wait, 0)
 	if err != nil {
 		return Reply{}, err
@@ -344,9 +349,19 @@ func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness
 	scale := float64(r.o.scale())
 	began := r.verbs.now()
 	var watch *observe.StillWatch
+	var last struct {
+		hashes observe.Hashes
+		grid   observe.Grid
+		count  uint64
+		ok     bool
+	}
 	for ctx.Err() == nil {
 		count, known := r.obs.Activity(ctx)
-		hashes, grid, err := r.obs.Tiles(ctx, false)
+		hashes, grid, err := last.hashes, last.grid, error(nil)
+		if !known || !last.ok || count != last.count { // a frame presented since the last tiles: read them again
+			hashes, grid, err = r.obs.Tiles(ctx, false)
+			last.hashes, last.grid, last.count, last.ok = hashes, grid, count, err == nil && known
+		}
 		t := r.verbs.now().Sub(began).Seconds() / scale
 		if err == nil {
 			if watch == nil {
@@ -400,6 +415,10 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 		s := r.holdStill(ctx, w, node)
 		out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
 		out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
+		if s.stable != nil && *s.stable && r.unchanged(ctx) { // still, and nothing presented since the look: its view stands
+			r.o.request.Call.Stages.Lap("still")
+			return r.fire(ctx, w, node, out)
+		}
 		found, fresh, err := r.look(ctx, 0, 0)
 		if err != nil {
 			return Reply{}, err
@@ -419,6 +438,12 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 	}
 	r.o.request.Call.Stages.Lap("still")
 	return r.fire(ctx, w, node, out)
+}
+
+// unchanged reports whether the display has presented no frame since the call's first look of the screen.
+func (r *labelRun) unchanged(ctx context.Context) bool {
+	count, known := r.obs.Activity(ctx)
+	return known && r.shownKnown && count == r.shown
 }
 
 // animationPending reports whether QuartzCore says an animation runs.

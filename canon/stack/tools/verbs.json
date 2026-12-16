@@ -2674,7 +2674,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "press length in ms of app time (default 80; 40 with --count 2)",
+     "help": "press length in ms of app time (default 40: two frames and more)",
      "metavar": null,
      "const": null,
      "reach": "none"
