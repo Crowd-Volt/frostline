@@ -705,8 +705,8 @@
   },
   "runtime/arm-genuine-ca/sw_vibrant.h": {
    "offset": {
-    "count": 21,
-    "digest": "c12f63258044fec4ba9203a132ce51d9b73884e6a7e5ca9a5f813d98909fdb4d"
+    "count": 27,
+    "digest": "d59c98967c7018df157e694e91bfaa01884c55a10883e9fe7bba4b88763b20d9"
    },
    "version": {
     "count": 1,

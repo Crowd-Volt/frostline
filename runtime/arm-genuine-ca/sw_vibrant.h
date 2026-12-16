@@ -19,7 +19,18 @@
  * other function on to its own case; the table itself is not changed. The case returns to the address of the no-draw case,
  * which is where every case ends. Every pinned word is checked before the branch is written; any mismatch leaves
  * QuartzCore unchanged (one log line). Cost: only spans CA draws with 0x33, i.e. only when a backdrop-aware layer is
- * re-rendered (its backdrop changed); nothing per idle frame. */
+ * re-rendered (its backdrop changed); nothing per idle frame.
+ *
+ * glass-4 12-16: function 0x34 (tex_vibrant_color_matrix, the in-place variant: a backdrop-aware vibrant layer with no image of
+ * its own, e.g. a UIVibrancyEffect's _UIVisualEffectBackgroundView) goes through the same kernel. MEASURED (static RE of the
+ * pinned QuartzCore): CA's own case is tex_mix(out, dst, tex_color_matrix_4x4_bias(dst, M), image), and the 4x4 kernel
+ * premultiplies the matrix output by its alpha BEFORE it clamps. A vibrancy background (M = identity + bias 1, alpha row 0.48,
+ * inputClamp 1) then comes out as (1 + dst) x 0.48 at alpha 0.48, and CA's source-over adds it: dst + 0.48, every sheet
+ * backdrop washed to white (MEASURED, S17-YOLO About sheet over black: 122 = 0.8 b + 0.478 with our glass off; 255 with it).
+ * The Mac's result is the clamped colour mixed in: 0.52 dst + 0.48 (MEASURED fit, Mac golden: 212 + 0.16 blur(b), our glass
+ * 0.678 under it gives 0.833 = 212.4). So cvvb_matrix clamps the colour first, then premultiplies, for both functions.
+ * The case reads the destination span from scanline's frame (the slot the pinned 0x34 case loads into x1); a span whose
+ * destination CA first converts (x27 set: a non-8888 target) keeps CA's own case. */
 /* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
 #ifndef FL_ANCHOR_ROW_DEFINED
 #define FL_ANCHOR_ROW_DEFINED 1
@@ -90,12 +101,12 @@ DH_CACHE_TEXT("sw-vibrant.unit1-buffer", "/System/Library/Frameworks/QuartzCore.
 DH_CACHE_TEXT("sw-vibrant.function-load", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_load_23F77, 0x106690, 16);
 DH_CACHE_TEXT("sw-vibrant.case-branch", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_branch_23F77, 0x1066b8, 20);
 DH_CACHE_TEXT("sw-vibrant.plain-case", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_case_23F77, 0x107fd4, 32);
-DH_CACHE_ISLAND("sw-vibrant", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_branch_23F77 + 16, 56, 0x1066c8);
+DH_CACHE_ISLAND("sw-vibrant", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_branch_23F77 + 16, 88, 0x1066c8);
 
 /* scanline's frame (x29) slots the case reads, all pinned by the anchors above: ScanState (function +0x10, unit-1 coordinate
  * function +0x14), the unit word, the SWContext (matrix +0xa0), and the two span buffers */
 enum { CVVB_STATE = 0x148, CVVB_UNITS = 0x174, CVVB_CTX = 0x130, CVVB_UNIT0 = 0x170, CVVB_UNIT1 = 0x188, CVVB_MATRIX = 0xa0 };
-enum { CVVB_FUNCTION = 0x33, CVVB_COORD_NONE = 4 };
+enum { CVVB_FUNCTION = 0x33, CVVB_PLAIN = 0x34, CVVB_COORD_NONE = 4, CVVB_DEST = 0x158 };
 
 /* one premultiplied word w (alpha in bits 24..31) through the matrix m: 20 floats, column-major (columns: the channel in bits
  * 16..23, 8..15, 0..7, alpha, then the bias; each column holds the four outputs in that order), as CA stores it */
@@ -107,10 +118,9 @@ static inline uint32_t cvvb_matrix(uint32_t w, const float *m) {
     for (int r = 0; r < 4; r++) o[r] = m[16 + r] + m[r] * in[0] + m[4 + r] * in[1] + m[8 + r] * in[2] + m[12 + r] * in[3];
     float oa = o[3] < 0.f ? 0.f : o[3] > 1.f ? 1.f : o[3];
     uint32_t out = (uint32_t)(oa * 255.f + .5f) << 24;
-    for (int c = 0; c < 3; c++) {
-        float v = o[c] * oa;
-        v = v < 0.f ? 0.f : v > 1.f ? 1.f : v;
-        out |= (uint32_t)(v * 255.f + .5f) << (16 - 8 * c);
+    for (int c = 0; c < 3; c++) {   /* glass-4: the colour is clamped before it is premultiplied (see cvvb_span) */
+        float v = o[c] < 0.f ? 0.f : o[c] > 1.f ? 1.f : o[c];
+        out |= (uint32_t)(v * oa * 255.f + .5f) << (16 - 8 * c);
     }
     return out;
 }
@@ -146,6 +156,14 @@ static uintptr_t cvvb_case(const unsigned char *fp, uint32_t *out, uint64_t n) {
     return cvvb_tail;
 }
 
+/* the in-place case (0x34): the matrix of the destination span, mixed over it by the unit-0 image's alpha */
+static uintptr_t cvvb_plain_case(const unsigned char *fp, uint32_t *out, uint64_t n) {
+    const unsigned char *ctx = *(const unsigned char *const *)(fp - CVVB_CTX);
+    cvvb_span(out, *(const uint32_t *const *)(fp - CVVB_DEST), *(const uint32_t *const *)(fp - CVVB_UNIT0), n,
+              (const float *)(ctx + CVVB_MATRIX));
+    return cvvb_tail;
+}
+
 static int cvvb_words(const char *what, const fl_anchor_row *at, const void *qcBase) {
     if (!at) { fprintf(stderr, "frostline-sw-vibrant refused: no %s anchor for this QuartzCore LC_UUID\n", what); return EPROTO; }
     if (memcmp((const void *)((uintptr_t)qcBase + at->offset), at->words, 4 * at->nwords)) {
@@ -170,22 +188,28 @@ static int cvvb_install(const void *qcBase) {
     }
     cvvb_tail = base + 4u * cases[CVMIN_NOOP_FIRST - 1];
     uint32_t *site = (uint32_t *)((uintptr_t)qcBase + branch->offset + 16);   /* br x11 */
-    uint32_t code[14] = {
+    uint32_t code[22] = {
         0xd10123b0u,   /* sub  x16, x29, #0x48     ScanState slot */
         0xf8500210u,   /* ldur x16, [x16, #-0x100] */
         0x39404211u,   /* ldrb w17, [x16, #0x10]   its texture function */
         0x7100ce3fu,   /* cmp  w17, #0x33 */
-        0x54000040u,   /* b.eq 1f */
-        0xd61f0160u,   /* br   x11                 every other function: its own case */
-        0xaa1d03e0u,   /* 1: mov x0, x29           scanline's frame */
+        0x540000a0u,   /* b.eq 1f */
+        0x7100d23fu,   /* cmp  w17, #0x34 */
+        0x54000041u,   /* b.ne 0f */
+        0xb400009bu,   /* cbz  x27, 2f             0x34 on an unconverted destination */
+        0xd61f0160u,   /* 0: br x11                every other function: its own case */
+        0x58000130u,   /* 1: ldr x16, 3f           cvvb_case */
+        0x14000002u,   /* b    9f */
+        0x58000130u,   /* 2: ldr x16, 4f           cvvb_plain_case */
+        0xaa1d03e0u,   /* 9: mov x0, x29           scanline's frame */
         0xaa1703e1u,   /* mov  x1, x23             the span's colour buffer */
         0xaa1a03e2u,   /* mov  x2, x26             the span's length */
-        0x58000070u,   /* ldr  x16, 2f */
-        0xd63f0200u,   /* blr  x16                 cvvb_case: returns the tail */
+        0xd63f0200u,   /* blr  x16                 the case: returns the tail */
         0xd61f0000u,   /* br   x0 */
-        0, 0};         /* 2: .quad cvvb_case */
-    uintptr_t fn = (uintptr_t)&cvvb_case;
-    memcpy(code + 12, &fn, 8);
+        0xd503201fu,   /* nop                      (the literals 8-byte aligned) */
+        0, 0, 0, 0};   /* 3: .quad cvvb_case  4: .quad cvvb_plain_case */
+    uintptr_t fn = (uintptr_t)&cvvb_case, fnp = (uintptr_t)&cvvb_plain_case;
+    memcpy(code + 18, &fn, 8); memcpy(code + 20, &fnp, 8);
     char why[120];
     void *island = dh_island(qcBase, (uintptr_t)site, (uintptr_t)site, 0x3fc0000u, 16, code, sizeof(code), why, sizeof(why));
     if (!island) { fprintf(stderr, "frostline-sw-vibrant refused: %s\n", why); return ENOMEM; }
@@ -193,6 +217,6 @@ static int cvvb_install(const void *qcBase) {
     uint32_t b = 0x14000000u | ((uint32_t)(d >> 2) & 0x03ffffffu);
     int e = dh_code_write((uintptr_t)site, &b, 4);
     if (e) { fprintf(stderr, "frostline-sw-vibrant: write failed (%d)\n", e); return e; }
-    fprintf(stderr, "MEASURED frostline-sw-vibrant installed (SW draws backdrop-aware vibrancy, function 0x33) provider=%d\n", getpid());
+    fprintf(stderr, "MEASURED frostline-sw-vibrant installed (SW draws backdrop-aware vibrancy, functions 0x33 and 0x34) provider=%d\n", getpid());
     return 0;
 }

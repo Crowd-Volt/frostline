@@ -267,7 +267,7 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
         q[10 + 4 * FG_MAX_SHAPES + 5 * i] = i < s->n ? s->ccont[i] : 0;
     }
     uint32_t key = fg_hash32(q, sizeof(q), fg_hash32(t, sizeof(*t), fg_hash32(&s->hh, sizeof(s->hh), fg_hash32(&s->smooth, sizeof(s->smooth), 2166136261u))));
-    key = fg_hash32(&s->highlight_curvature, sizeof(s->highlight_curvature), key);
+    key = fg_hash32(&s->flat, sizeof(s->flat), fg_hash32(&s->highlight_curvature, sizeof(s->highlight_curvature), key));   /* glass-4 */
     key = fg_hash32(&s->highlight, sizeof(s->highlight), fg_hash32(s->lights, sizeof(s->lights), key));
     key = fg_hash32(&s->pm_shadow, sizeof(s->pm_shadow), fg_hash32(&s->pm_shadow_r, sizeof(s->pm_shadow_r), key));   /* lab 2 t128 */
     key = fg_hash32(&s->pm_in_amt, sizeof(s->pm_in_amt), fg_hash32(&s->pm_in_h, sizeof(s->pm_in_h), key));   /* glass-3 */
@@ -292,8 +292,8 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
      * 11.2 % for none; the profiles (1-t)^2..4, exp and a linear blend at RefractionOpacity 0.3 all fit worse. A steep inward
      * displacement flips the content near the edge: the "mirrored" card text in the Mac's top band is this, not a mirror. */
     float H = s->hh, band = s->pm_in_h > 0 ? s->pm_in_h : 0.25f * H;
-    float inner = t->inner_scale * (s->pm_in_amt != 0 ? s->pm_in_amt : -0.8f * H);
-    float oband = 0.125f * H, outer = t->outer_scale * 0.2f * H * 0.30f;
+    float inner = s->flat ? 0.f : t->inner_scale * (s->pm_in_amt != 0 ? s->pm_in_amt : -0.8f * H);
+    float oband = 0.125f * H, outer = s->flat ? 0.f : t->outer_scale * 0.2f * H * 0.30f;
     const float key_a = 2.35619449f, fill_a = -0.78539816f; /* screen y-up: upper-left, lower-right */
     float sh2 = 2.f * 12.f * 12.f;
     /* lab 2 glass phase M (cost of morphs, where these tables are rebuilt every frame): the SDF pass first, so the shadow (the SDF
@@ -876,7 +876,7 @@ luma_done:;
     /* lab 2 t137: the holding tone of materials the light-range fit does not cover (that fit, to the sim's output, already holds it) */
     if (s->pm && !(range == 1 && b_in > t->ad_lbmin && w_in >= t->ad_lwmin)) { fp.tone = s->pm_tone; fp.clampv = s->pm_clamp; fp.tmode = t->tone_mode; }
     for (int k = 0; k < 3; k++) for (int j = 0; j < 4; j++) fp.A[k][j] = j < 3 ? s->M[k * 5 + j] : s->M[k * 5 + 3] + s->M[k * 5 + 4];
-    float outer = t->outer_scale * 0.2f * s->hh * 0.30f, sharp = -t->sharp_band_pt;
+    float outer = s->flat ? 0.f : t->outer_scale * 0.2f * s->hh * 0.30f, sharp = -t->sharp_band_pt;
     if (xr) xr->outer_px = outer;
     if (st->cache_cap < n * 4) { free(st->cache); st->cache = malloc(n * 4); st->cache_cap = st->cache ? n * 4 : 0; }
     if (fast) {   /* the face grid F = face(G), and the interior's horizontal taps */

@@ -975,7 +975,12 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     fg_dst d; int seeded = 0;
     int dk = fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0, 1.f);
     if (!dk) return;
-    if (H < 4 || cw <= 0 || ch <= 0) return;   /* untouched copy of the backdrop */
+    if (cw <= 0 || ch <= 0) return;   /* untouched copy of the backdrop */
+    /* glass-4 (MEASURED, S17-YOLO's About sheet, native 3x, against its Mac golden): flat glass (InnerRefractionHeight 0: the sheet's tinted
+     * "Done" disc, P BlurRadius 4, RefractionOpacity 0) returned here untouched, so neither its glass nor its tint was drawn (the Mac draws
+     * the disc blue, (0,126,239) = the T matrix over the sheet). Flat glass is drawn when a hint group fits the capture (see the match
+     * rules); it has no lens, and its geometry height is the matched shapes' short side. */
+    const int flat = H < 4;
     int k = scale > 0.99f ? 1 : (int)lroundf(1.f / scale);
     float up = scale > 1.01f ? scale : 1;   /* lab 2 t118: N px per point (screenshot --native) */
     if (up > 1 && (up > 3.02f || fg_nx_off())) {
@@ -1045,7 +1050,16 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
          * capture to the 80 pt circle under it, and a 152x62 capsule to nothing): a group whose union is the coarse box itself
          * (each edge within 8 pt, sum within 40) matches first, whatever h is */
         float fit = fabsf(ux0 - cx0) + fabsf(uy0 - cy0) + fabsf(ux1 - (cx0 + cw)) + fabsf(uy1 - (cy0 + ch));
-        if (fit < 40 && fabsf(ux0 - cx0) < 8 && fabsf(uy0 - cy0) < 8 && fabsf(ux1 - (cx0 + cw)) < 14 && fabsf(uy1 - (cy0 + ch)) < 14) {
+        if (flat) {
+            /* glass-4 (MEASURED, YOLO's sheet bar: G 8,430 386x52, coarse -16,416 432x80): flat glass has no h, and CA captures the
+             * group's backdrop rect (the G line, else the shapes' union) grown by the blur's reach, centred on it. That rect, inside
+             * the capture and centred within 16 pt (MEASURED 10.7 pt at the native 1.5 px per point capture -21,405 427x107), matches. */
+            float gx0 = g->w > 0 && g->h > 0 ? g->x : ux0, gy0 = g->w > 0 && g->h > 0 ? g->y : uy0;
+            float gx1 = g->w > 0 && g->h > 0 ? g->x + g->w : ux1, gy1 = g->w > 0 && g->h > 0 ? g->y + g->h : uy1;
+            float cd = fabsf((gx0 + gx1) / 2 - ccx) + fabsf((gy0 + gy1) / 2 - ccy);
+            if (!(cd < 16 && gx0 >= cx0 - 4 && gy0 >= cy0 - 4 && gx1 <= cx0 + cw + 4 && gy1 <= cy0 + ch + 4)) continue;
+            dd = cd - 500;
+        } else if (fit < 40 && fabsf(ux0 - cx0) < 8 && fabsf(uy0 - cy0) < 8 && fabsf(ux1 - (cx0 + cw)) < 14 && fabsf(uy1 - (cy0 + ch)) < 14) {
             dd = 0.5f * fit - 500;
         } else if (fabsf(mn - H) <= 4) {
             /* lab 2 C90 (MEASURED VLC onboarding sheet): CA captures a UIKit bar's glass over the group's whole backdrop rect (coarse
@@ -1075,6 +1089,14 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
          * distance (the covered bar's union fits the capture box, the Done alone does not). */
         if (best >= 0 && fg_same_rect_other_shapes(g, &fg_hints[best])) { bd = dd; best = i; continue; }
         if (best < 0 || dd < bd - 2.f || (fabsf(dd - bd) <= 2.f && g->n > fg_hints[best].n)) { if (best < 0 || dd < bd) bd = dd; best = i; }
+    }
+    if (flat) {   /* glass-4: no h-based rule applies to flat glass; unmatched, it stays the untouched backdrop */
+        static int flat_log, flat_nlog;
+        if (scale > 1.01f ? flat_nlog++ < 8 : flat_log++ < 16) fprintf(stderr, "frostline-glass-ca flat: coarse=%.0f,%.0f,%.0fx%.0f scale=%.3f hint=%d\n", cx0, cy0, cw, ch, scale, best);
+        if (best < 0) return;
+        float mn = 1e9f;
+        for (int q = 0; q < fg_hints[best].n; q++) mn = fminf(mn, fminf(fg_hints[best].sw[q], fg_hints[best].sh[q]));
+        H = mn;   /* the geometry height (margins, rim bands) */
     }
     if (best < 0) {
         /* lab 2 glass phase L (MEASURED, pull-down menu): glass in a UIKit glass group (_GlassGroup-*) shares one capture over
@@ -1207,10 +1229,12 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
              * output is seeded from the push stack too (never from the capture, which is in the input's px). */
             dk = nxdev ? fg_out_dest(ctx, s0, &d, &seeded, gx > 0 ? gx : 1, gy > 0 ? gy : 1, 0, scale / (float)fg_render_n)
                        : fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0, 1.f);
-            /* SwiftUI groups only (UIKit's phase I case keeps its skip: a later lifted pass draws it). A native render has no later
-             * pass, and its output is known to be the render's space, so UIKit groups draw there too (t134: the UIKit context-menu
-             * platter, material swiftui=0). */
-            if (!dk || best < 0 || !g_mat || (!g_mat->swiftui && !nxdev)) return;
+            /* Was SwiftUI groups only, UIKit's phase I case waiting for a later lifted pass; native renders drew UIKit groups too (t134:
+             * the UIKit context-menu platter, material swiftui=0). */
+            /* glass-4 (MEASURED, lab 6): UIKit glass whose backdrop stays at 0.5 gets no lifted pass either: YOLO's flat sheet "Done" (16 of
+             * 16 passes) and Moonlight's landscape bar (h 44, 15 of 15). Left untouched here, their glass was never drawn (Moonlight's
+             * capsules showed on main only through the additive plain-vibrant bug). Every group draws here. */
+            if (!dk || best < 0 || !g_mat) return;
             int lx = gx - d.x0, ly = gy - d.y0;
             if (lx < 0 || ly < 0 || lx >= d.w || ly >= d.h || d.px[(long)ly * d.st + (long)lx * 4 + 3] == 0) return;
         } else
@@ -1240,7 +1264,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             fprintf(stderr, "frostline-glass-ca seed: output %dx%d at %d,%d was empty under the glass, composited over push-stack surface %d (h=%.0f first=%.0f,%.0f,%.0fx%.0f)\n",
                     d.w, d.h, d.x0, d.y0, seeded - 2, H, sh.x[0], sh.y[0], sh.w[0], sh.h[0]);
     }
-    sh.hh = H; sh.y_up = 0; sh.saturation = sat; sh.fill_alpha = sat > 1.15f ? 0.f : 1.f; sh.bgra = fg_tune.bgra >= 0.5f; sh.style = fg_style;   /* phase L: DisplayHost SW surfaces are BGRA (MEASURED) */
+    sh.hh = H; sh.flat = flat; sh.y_up = 0; sh.saturation = sat; sh.fill_alpha = sat > 1.15f ? 0.f : 1.f; sh.bgra = fg_tune.bgra >= 0.5f; sh.style = fg_style;   /* phase L: DisplayHost SW surfaces are BGRA (MEASURED) */
     /* lab 2 glass phase N: every glass takes its material from its own glassBackground inputs (glass_hint.m "P"); one global model
      * (glass_cpu.c fg_material). Without a P line (no hint matched) the default material of the scene's appearance is used. */
     if (g_mat) {

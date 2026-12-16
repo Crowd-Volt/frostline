@@ -24,6 +24,7 @@ typedef struct {
     int n;
     float x[FG_MAX_SHAPES], y[FG_MAX_SHAPES], w[FG_MAX_SHAPES], h[FG_MAX_SHAPES];
     float hh;              /* the material's h (glassBackground inputInnerRefractionHeight / 0.25) */
+    int flat;              /* glass-4: InnerRefractionHeight 0 (no lens, inner or outer); hh is then the shapes' short side */
     int y_up;              /* 1 when destination row order is bottom-up (screen up = +y) */
     float saturation;      /* inputFaceColorMatrixSaturation read from the filter itself (the default material's saturation when pm = 0) */
     float fill_alpha;      /* 1: the default material has its fill, 0: not (filter saturation > 1.15, the fill-less bar material) */

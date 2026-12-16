@@ -1,9 +1,9 @@
 """runtime/arm-genuine-ca/sw_vibrant.h: the software case for backdrop-aware vibrancy (texture function 0x33), on the Linux host.
 
 The header is compiled with sw_minify.h and stand-ins for the dyld-cache helpers. The span kernel must apply the context's
-colour matrix to the unit-1 backdrop sample (unpremultiplied, clamped, premultiplied again) and mix it over that sample by
-the unit-0 image's alpha; the case must read scanline's frame slots, leave the span alone when unit 1 was not sampled, and
-return the no-draw case's address. The installer must check every pinned word and the case table, place the island and
+colour matrix to the unit-1 backdrop sample (unpremultiplied; the colour clamped, then premultiplied by the clamped alpha) and
+mix it over that sample by the unit-0 image's alpha; the 0x33 case must read scanline's frame slots, leave the span alone when
+unit 1 was not sampled, and return the no-draw case's address; the 0x34 case does the same over the destination span. The installer must check every pinned word and the case table, place the island and
 branch to it from scanline's br x11, and change nothing on any mismatch.
 """
 from pathlib import Path
@@ -37,7 +37,7 @@ def matrix(w, m):
     oa = min(1.0, max(0.0, o[3]))
     out = int(oa * 255 + .5) << 24
     for k, shift in enumerate((16, 8, 0)):
-        out |= int(min(1.0, max(0.0, o[k] * oa)) * 255 + .5) << shift
+        out |= int(min(1.0, max(0.0, o[k])) * oa * 255 + .5) << shift
     return out
 
 
@@ -115,6 +115,23 @@ static int frame(const char *units_s, const char *coord_s) {
     return 0;
 }
 
+/* plain: the 0x34 case over a fake frame (destination slot); prints the returned address and the span */
+static int plain(void) {
+    static unsigned char stack[0x400]; unsigned char *fp = stack + 0x300;
+    static unsigned char ctx[0x100];
+    static uint32_t dst[2] = {0xff000000u, 0xff808080u}, im[2] = {0xff000000u, 0}, out[2] = {0xaaaaaaaau, 0xbbbbbbbbu};
+    float m[20] = {0}; m[0] = m[5] = m[10] = 1; m[15] = 0.48f; m[16] = m[17] = m[18] = 1;   /* a vibrancy background: identity + 1, alpha 0.48 */
+    memcpy(ctx + CVVB_MATRIX, m, sizeof m);
+    void *p;
+    p = ctx; memcpy(fp - CVVB_CTX, &p, 8);
+    p = dst; memcpy(fp - CVVB_DEST, &p, 8);
+    p = im; memcpy(fp - CVVB_UNIT0, &p, 8);
+    cvvb_tail = 0x654321;
+    uintptr_t r = cvvb_plain_case(fp, out, 2);
+    printf("%lx %08x %08x\n", (unsigned long)r, out[0], out[1]);
+    return 0;
+}
+
 /* install MODE: a fake QuartzCore image holding the pinned words and the case table; prints rc, island calls and length, the
  * word at br x11 (a branch to the island when installed), the tail, and whether the case table is unchanged */
 static const uint16_t real_cases[59] = {0x0000,0x039b,0x03e2,0x0449,0x041b,0x0310,0x03e9,0x02d6,0x0340,0x0278,0x0404,0x02e4,0x001e,0x001e,0x02fd,0x04be,0x03c8,0x001e,0x001e,0x001e,0x04d6,0x001e,0x001e,0x001e,0x036d,0x0299,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x047b,0x03d8,0x03fa,0x01d4,0x0485,0x018a,0x001e,0x0236};
@@ -140,15 +157,17 @@ static int install(const char *mode) {
     int rc = cvvb_install(image);
     long want = ((long)((uintptr_t)island_mem - (uintptr_t)br)) >> 2;
     int branched = *br == (0x14000000u | ((uint32_t)want & 0x03ffffffu)), untouched = *br == br_was;
-    uintptr_t fn; memcpy(&fn, island_mem + 48, 8);
+    uintptr_t fn, fnp; memcpy(&fn, island_mem + 72, 8); memcpy(&fnp, island_mem + 80, 8);
     printf("%d %d %zu %d %d %lx %d %d\n", rc, island_calls, island_len, branched, untouched,
-           (unsigned long)(cvvb_tail ? cvvb_tail - (uintptr_t)image : 0), !memcmp(was, t, sizeof was), island_calls ? fn == (uintptr_t)&cvvb_case : -1);
+           (unsigned long)(cvvb_tail ? cvvb_tail - (uintptr_t)image : 0), !memcmp(was, t, sizeof was),
+           island_calls ? fn == (uintptr_t)&cvvb_case && fnp == (uintptr_t)&cvvb_plain_case : -1);
     return 0;
 }
 
 int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "install")) return install(argv[2]);
     if (argc > 3 && !strcmp(argv[1], "frame")) return frame(argv[2], argv[3]);
+    if (argc > 1 && !strcmp(argv[1], "plain")) return plain();
     if (argc > 22 && !strcmp(argv[1], "span")) return span(argc - 2, argv + 2);
     return 2;
 }
@@ -218,6 +237,21 @@ class SwVibrantTest(unittest.TestCase):
         self.assertEqual(int(out[1], 16), argb(255, 128, 64, 255))
         self.assertEqual(int(out[2], 16), 0xff102030)
 
+    def test_a_translucent_bright_matrix_mixes_its_clamped_colour(self):
+        # glass-4: a vibrancy background (identity + bias 1, alpha 0.48) over grey 0x80: the colour clamps to white before it is
+        # premultiplied, so source-over gives 0.52 dst + 0.48 (the Mac's sheet), not dst + 0.48 (white)
+        m = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0.48, 1, 1, 1, 0]
+        w = self.span(m, [argb(255, 128, 128, 128)], [argb(255, 0, 0, 0)])[0]
+        self.assertEqual(w, argb(122, 122, 122, 122))
+        r, g, b, a = channels(w)
+        self.assertEqual(round(128 * (1 - a / 255) + r), 189, 'source-over of the span: 0.52 x 128 + 0.48 x 255')
+
+    def test_the_plain_case_reads_the_destination_and_returns_the_tail(self):
+        out = self.run_exe('plain')[0].split()
+        self.assertEqual(out[0], '654321')
+        self.assertEqual(int(out[1], 16), argb(122, 122, 122, 122), 'covered: the clamped white at alpha 0.48')
+        self.assertEqual(int(out[2], 16), 0xff808080, 'uncovered: the destination')
+
     def test_the_span_is_untouched_when_unit_one_was_not_sampled(self):
         for units, coord in ((1, 0), (0, 0), (2, 4)):
             self.assertEqual(self.run_exe('frame', units, coord)[0].split(), ['123456', 'aaaaaaaa', 'bbbbbbbb'], (units, coord))
@@ -229,17 +263,18 @@ class SwVibrantTest(unittest.TestCase):
     def test_install_branches_br_x11_to_the_island(self):
         for mode in ('match', 'downsampled'):
             rc, calls, length, branched, untouched, tail, same, fn = self.install(mode)
-            self.assertEqual((rc, calls, length, branched, untouched, same, fn), (0, 1, 56, 1, 0, 1, 1), mode)
+            self.assertEqual((rc, calls, length, branched, untouched, same, fn), (0, 1, 88, 1, 0, 1, 1), mode)
             self.assertEqual(tail, 0x1066cc + 4 * 0x1e, 'the no-draw case is the tail')
 
     def test_island_words(self):
         text = HEADER.read_text()
         words = [int(w, 16) for w in __import__('re').findall(r'0x([0-9a-f]{8})u,\s+/\*', text)]
-        self.assertEqual(words[:12], [0xd10123b0, 0xf8500210, 0x39404211, 0x7100ce3f, 0x54000040, 0xd61f0160,
-                                      0xaa1d03e0, 0xaa1703e1, 0xaa1a03e2, 0x58000070, 0xd63f0200, 0xd61f0000])
+        self.assertEqual(words[:18], [0xd10123b0, 0xf8500210, 0x39404211, 0x7100ce3f, 0x540000a0, 0x7100d23f, 0x54000041,
+                                      0xb400009b, 0xd61f0160, 0x58000130, 0x14000002, 0x58000130, 0xaa1d03e0, 0xaa1703e1,
+                                      0xaa1a03e2, 0xd63f0200, 0xd61f0000, 0xd503201f])
         # the slots the island and the case read are the ones the anchors pin
         for name, word in (('cvvb_load', 0xd10123a8), ('cvvb_buffer', 0xd10223a9), ('cvvb_unit1', 0xd101d3a8),
-                           ('cvvb_case', 0x910282a4), ('cvvb_case', 0xd101c3a8)):
+                           ('cvvb_case', 0x910282a4), ('cvvb_case', 0xd101c3a8), ('cvvb_case', 0xd10163a8)):
             block = text[text.index('fl_anchor_%s[]' % name):]
             self.assertIn('0x%08x' % word, block[:block.index('};')], name)
 
