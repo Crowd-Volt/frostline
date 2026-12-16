@@ -17,7 +17,7 @@
  },
  "core": {
   "gate": null,
-  "validated": "lab 4 turn 32: usable (past the PIN lock: the ad-hoc keychain-access-groups work on Frostline); steps 1-4 validated live; step 5 stops at the OAuth sheet (SafariViewService). Later steps unvalidated. The Mac simulator refuses to launch this build, so there is no Mac run of the flow.",
+  "validated": "lab 4 turn 32: usable past the PIN lock; steps 1-4 validated live; step 5 stops at the OAuth sheet (SafariViewService). Later steps unvalidated. This ad-hoc build does not launch on the Mac simulator, so there is no Mac run of the flow and it is not counted in Mac parity (apps.json mac_valid: false).",
   "why": "sign in to the local Matrix server (fixture `conduwuit`: https://localhost:8448, lab CA trusted for the run) -> create a room -> send a message -> it appears in the timeline and on the server",
   "steps": [
    {

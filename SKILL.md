@@ -5,7 +5,8 @@ description: Install Frostline (iOS simulator apps on arm64 Linux) on this machi
 
 # Install Frostline
 
-Frostline runs arm64 iOS simulator builds on arm64 Linux, with no Mac. Follow these steps in order. Each one says how to
+Frostline is an iOS simulator for coding agents on arm64 Linux, with no Mac: built first for React Native and Expo
+apps, and for native Swift apps (SwiftUI and UIKit). It runs their arm64 simulator builds. Follow these steps in order. Each one says how to
 tell that it worked. Run every command yourself, from a shell on this machine.
 
 ## 1. Check the machine
@@ -87,6 +88,9 @@ directly (`execute`, `search`), restart it: a new session loads the server that 
 - Their own app: build it for the arm64 simulator on a Mac
   (`xcodebuild ... -destination 'generic/platform=iOS Simulator' ARCHS=arm64`), copy the `.app` here, then
   `frostline up ./MyApp.app`.
+- A React Native or Expo app: register one simulator development build with `frostline app add`, start Metro as usual,
+  then `frostline rn up MyApp --wait-for "Home"` (it carries Metro to the device) and, after a JavaScript edit,
+  `frostline rn reload --expect Home`. Guide: https://github.com/crowd-volt/frostline/blob/main/canon/extensions/rn/README.md
 - The full guide for agents: `frostline mcp skill --print` (installed for Claude Code by step 3).
 - An agent on another machine: `claude mcp add frostline -- ssh USER@BOX frostline mcp`.
 - Help for people: `frostline help`. Docs: https://github.com/crowd-volt/frostline/tree/main/docs

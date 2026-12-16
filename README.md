@@ -1,14 +1,20 @@
 # Frostline
 
-**The iOS simulator built for agents.** Frostline runs real iOS apps on CPU-only arm64 Linux, with no Mac and no GPU.
-Your agent drives a device with typed `d.*` calls in one script. Every run leaves flows and named states that a person
-opens in a browser, flips between, and takes over live.
+**The iOS simulator built for coding agents.** Built first for React Native and Expo apps, and for native Swift apps
+(SwiftUI and UIKit). Frostline runs your app's arm64 simulator build on CPU-only arm64 Linux, with no Mac and no GPU.
+
+Your agent drives the device over MCP with typed `d.*` calls in one script, and every step can check its own result.
+For React Native, `frostline rn up` carries Metro and your backend to the device, so an agent edits JavaScript,
+reloads, and checks the screen in one loop. Every run leaves flows and named states that a person opens in a browser.
+The gaps, plainly: you still build the app with Xcode on a Mac or a macOS CI runner; there is one runtime (iOS 26.5);
+Flutter is a work in progress; 3D, Metal, games and maps are partial; there is no camera feed; and screens do not
+always match Apple's Simulator exactly. What works, by app kind: [docs/compatibility.md](docs/compatibility.md).
 
 ![A run's named states in the browser, then "Take over from here" on a live device](docs/assets/review-takeover.gif)
 
 ## What you get
 
-- **Your real app on Linux.** Your arm64 iOS simulator build runs against Apple's own iOS 26.5 frameworks, natively on
+- **Your real app on Linux.** Your React Native, Expo, SwiftUI or UIKit app's arm64 simulator build runs against Apple's own iOS 26.5 frameworks, natively on
   the arm64 CPU. No Mac, no GPU, no emulator.
 - **An API made for agents.** One MCP server (Code Mode): the agent writes one script of typed calls such as
   `d.tap("Sign in", {expect: {visible: "Welcome"}})`. A failed check says what was on screen. An empty agent call
