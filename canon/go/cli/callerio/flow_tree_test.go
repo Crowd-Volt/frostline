@@ -142,6 +142,9 @@ func TestAFlowFileMustBeSmallAndPlain(t *testing.T) {
 }
 
 func TestPrepareSendsTheFlowFolderAndNamesWhereItWasSentFrom(t *testing.T) {
+	// the leftovers check below globs the temp folder: this test's own, so a concurrent run of the package (the gate's plain
+	// and -race passes share one TMPDIR) is never read as its leftover (12-16: 2 of 4 gate runs red)
+	t.Setenv("TMPDIR", t.TempDir())
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
