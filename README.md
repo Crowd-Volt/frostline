@@ -46,8 +46,8 @@ frostline down --all                                 # stop the device
 
 The install downloads about 250 MB from this repository's releases (signed; it checks them), Apple's iOS 26.5
 simulator runtime (8.5 GB) straight from Apple (anonymously; every file is checked), and a few Ubuntu packages (Mesa,
-LLVM 19, ffmpeg). It shows progress for each step and ends with `✓ Frostline is installed`. On an 8-vCPU VM with a fast disk that took 7 min 40 s
-and 8 min 25 s; a slow disk takes up to 12 minutes. [What it installs, step by step](docs/install.md#quick-install).
+LLVM 19, ffmpeg). It shows progress for each step and ends with `✓ Frostline is installed`. On an 8-vCPU VM with a fast disk that took 6 min 45 s
+and 7 min 13 s, of which Apple's download about 4 minutes; a slow disk takes up to 12 minutes. [What it installs, step by step](docs/install.md#quick-install).
 
 **Your app**, built for the arm64 simulator (`xcodebuild ... -destination 'generic/platform=iOS Simulator' ARCHS=arm64`)
 and copied to the box:
