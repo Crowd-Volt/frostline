@@ -50,7 +50,9 @@ def main(argv=None) -> int:
     rest = [x for x in rest if x != '--']
     cmd = ['frostline', 'test', 'flow', str(a.flow), '--observe', '--output', str(out / 'flow'), *rest]
     stamps = open(out / 'steps.jsonl', 'w')
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # stdout straight to its file: read only after the exit, a pipe fills (64 KB) and the flow never exits (probe 12-16)
+    with open(out / 'flow.stdout', 'w') as so:
+        proc = subprocess.Popen(cmd, stdout=so, stderr=subprocess.PIPE, text=True)
     deadline = time.monotonic() + a.timeout
     log = []
     assert proc.stderr is not None
@@ -73,7 +75,6 @@ def main(argv=None) -> int:
     rc = proc.wait(timeout=60)
     stamps.close()
     (out / 'flow.stderr').write_text(''.join(log)[-200_000:])
-    (out / 'flow.stdout').write_text((proc.stdout.read() if proc.stdout else '')[-200_000:])
     meta['flow_rc'] = rc
     if recording:
         time.sleep(0.6)   # the last transition settles into the recording
