@@ -499,7 +499,7 @@
    }
   }
  },
- "code_mode_worker": {"name": "frostline-goru", "version": "1.1.0", "target": "linux/arm64"},
+ "code_mode_worker": {"name": "frostline-goru", "version": "1.2.0", "target": "linux/arm64"},
  "operations": {
   "up": {
    "exposure": "core",

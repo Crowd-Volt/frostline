@@ -73,9 +73,12 @@ var (
 	ErrUnavailable = errors.New("sandbox-unavailable")
 )
 
-// Worker is one started goru worker: contained, its QuickJS compiled, blocked on its boot frame until Boot sends one.
+// Worker is one started goru worker: contained, its QuickJS compiled and its prelude evaluated, blocked on its boot frame until
+// Send sends one.
 type Worker struct {
 	started time.Time
+	warm    chan error // the prelude frame's write, once it is done
+	prelude string
 	conn    *net.UnixConn // the broker's end of the worker's private socket
 	command *exec.Cmd
 	stdout  *capped
@@ -89,7 +92,8 @@ type Worker struct {
 
 // Start launches a worker from the kit's frostline-goru, verified against its pin, in a fresh systemd user scope with the run
 // limits: prlimit (CPU), setpriv (no_new_privs, SIGKILL when this process dies), env -i, then the verified descriptor itself.
-func Start(goru string) (*Worker, error) {
+// The worker's first frame is the prelude (codemode.KitPrelude): it evaluates it once contained, before its run is known.
+func Start(goru, prelude string) (*Worker, error) {
 	for _, tool := range []string{systemdRun, prlimit, setpriv, envTool} {
 		if unix.Access(tool, unix.X_OK) != nil {
 			return nil, fmt.Errorf("%w: %s not found: the worker launcher needs systemd, util-linux and coreutils", ErrUnavailable, tool)
@@ -118,7 +122,8 @@ func Start(goru string) (*Worker, error) {
 	command.Dir = "/"
 	command.Env = userBus() // systemd-run's own: env -i gives the worker none of it
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
-	w := &Worker{unit: unit, command: command, stdout: &capped{limit: launchOutput + 1}, stderr: &capped{limit: launchOutput}, exited: make(chan struct{})}
+	w := &Worker{unit: unit, command: command, stdout: &capped{limit: launchOutput + 1}, stderr: &capped{limit: launchOutput}, exited: make(chan struct{}),
+		warm: make(chan error, 1), prelude: prelude}
 	command.Stdout, command.Stderr = w.stdout, w.stderr
 	err = workerSpawner.spawn(command.Start) // one long-lived thread with its own umask 077: Pdeathsig follows the forking thread
 	if err != nil {
@@ -137,8 +142,22 @@ func Start(goru string) (*Worker, error) {
 		w.waitErr = command.Wait()
 		close(w.exited)
 	}()
+	go func() { w.warm <- writeFrame(w.conn, warmFrame{Prelude: prelude, Protocol: protocol}, maxBoot) }() // the worker reads it once contained
 	return w, nil
 }
+
+// warmFrame is a worker's first frame: the prelude it evaluates while it waits for its run, and the frame protocol.
+type warmFrame struct {
+	Prelude  string `json:"prelude"`
+	Protocol int    `json:"protocol"`
+}
+
+// protocol is the Code Mode frame protocol (warmFrame, Boot), the worker's protocol constant: the worker ships in the kit and
+// the host in the CLI, so the host names its protocol and a worker of another refuses the run plainly.
+const protocol = 2
+
+// Prelude is the prelude the worker was started with.
+func (w *Worker) Prelude() string { return w.prelude }
 
 // userBus is the caller's user manager's address, all of the caller's environment systemd-run --user is given: without it the
 // launcher cannot reach the manager ("Failed to connect to bus").
@@ -291,16 +310,17 @@ func checkScope(folder string, pid int) error {
 	return errors.New("the worker is not in its scope")
 }
 
-// Boot is the boot frame: the guest body, the prelude, the language, and the run's own wall time and output cap.
+// Boot is the boot frame: the guest body, the language, the run's start (the origin of the script's clock), and the run's own
+// wall time and output cap.
 type Boot struct {
-	Script  string `json:"script"`
-	Prelude string `json:"prelude"`
-	Lang    string `json:"lang"`
-	WallMS  int    `json:"wall_ms"`
-	Output  int    `json:"out_bytes"`
+	Script   string `json:"script"`
+	Lang     string `json:"lang"`
+	OriginMS int64  `json:"origin_ms"`
+	WallMS   int    `json:"wall_ms"`
+	Output   int    `json:"out_bytes"`
 }
 
-// Send starts the run: the boot frame, once.
+// Send starts the run: the boot frame, once, after the prelude frame.
 func (w *Worker) Send(boot *Boot) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -308,6 +328,9 @@ func (w *Worker) Send(boot *Boot) error {
 		return errors.New("the worker already ran")
 	}
 	w.booted = true
+	if err := <-w.warm; err != nil {
+		return err
+	}
 	return writeFrame(w.conn, boot, maxBoot)
 }
 

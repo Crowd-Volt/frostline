@@ -17,12 +17,14 @@ const warmFor = time.Duration(LifeMS-RunMS) * time.Millisecond
 // worker holds about 14 MB.
 const warmDepth = 3
 
-// Pool keeps warmDepth warm workers for a session (frostline mcp): started, contained and compiled ahead of the next execute,
-// and started again in the background after each run takes one. A one-shot `frostline run` uses no pool.
+// Pool keeps warmDepth warm workers for a session (frostline mcp): started, contained, compiled and with the prelude evaluated
+// ahead of the next execute, and started again in the background after each run takes one. A one-shot `frostline run` uses no
+// pool.
 type Pool struct {
-	start   func(string) (*Worker, error)
+	start   func(goru, prelude string) (*Worker, error)
 	filling chan struct{} // closed when the fill in flight is done; nil when none is
 	goru    string
+	prelude string    // the prelude the next workers are started with: the last one a run asked for
 	ready   []*Worker // oldest first
 	mu      sync.Mutex
 	closed  bool // the session ended: a fill that lands now is killed, and none starts
@@ -31,10 +33,12 @@ type Pool struct {
 // NewPool keeps warm workers of the kit's frostline-goru at path goru.
 func NewPool(goru string) *Pool { return &Pool{goru: goru, start: Start} }
 
-// Fill starts warm workers in the background, one after another, until warmDepth are ready, unless a fill is in flight.
-func (p *Pool) Fill() {
+// Fill starts warm workers with prelude in the background, one after another, until warmDepth are ready, unless a fill is in
+// flight.
+func (p *Pool) Fill(prelude string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.prelude = prelude
 	if len(p.ready) >= warmDepth || p.filling != nil || p.closed {
 		return
 	}
@@ -46,10 +50,13 @@ func (p *Pool) Fill() {
 func (p *Pool) fill(done chan struct{}) {
 	defer close(done)
 	for {
-		w, err := p.start(p.goru)
 		p.mu.Lock()
-		closed := p.closed
-		if !closed && err == nil && w != nil {
+		prelude := p.prelude
+		p.mu.Unlock()
+		w, err := p.start(p.goru, prelude)
+		p.mu.Lock()
+		closed, stale := p.closed, prelude != p.prelude // a run asked for another prelude while this one started
+		if !closed && !stale && err == nil && w != nil {
 			p.ready = append(p.ready, w)
 		}
 		more := !closed && err == nil && len(p.ready) < warmDepth
@@ -57,8 +64,8 @@ func (p *Pool) fill(done chan struct{}) {
 			p.filling = nil
 		}
 		p.mu.Unlock()
-		if closed && w != nil {
-			w.Kill() // no warm worker outlives Close
+		if (closed || stale) && w != nil {
+			w.Kill() // no warm worker outlives Close, and none of a prelude no run asks for is kept
 		}
 		if !more {
 			return
@@ -66,13 +73,14 @@ func (p *Pool) fill(done chan struct{}) {
 	}
 }
 
-// Take hands the oldest warm worker to one run and starts the next. A worker that ended, or that is too old to hold a whole
-// run, is killed and replaced; with none ready, it waits for the fill in flight or starts one itself.
-func (p *Pool) Take(ctx context.Context) (*Worker, error) {
+// Take hands the oldest warm worker started with prelude to one run and starts the next. A worker that ended, that is too old
+// to hold a whole run, or that holds another prelude (the kit changed) is killed and replaced; with none ready, it waits for the
+// fill in flight or starts one itself.
+func (p *Pool) Take(ctx context.Context, prelude string) (*Worker, error) {
 	for range 2 {
-		w, filling := p.pop()
+		w, filling := p.pop(prelude)
 		if w != nil {
-			p.Fill()
+			p.Fill(prelude)
 			return w, nil
 		}
 		if filling == nil {
@@ -84,14 +92,14 @@ func (p *Pool) Take(ctx context.Context) (*Worker, error) {
 			return nil, ctx.Err()
 		}
 	}
-	w, err := p.start(p.goru)
-	p.Fill()
+	w, err := p.start(p.goru, prelude)
+	p.Fill(prelude)
 	return w, err
 }
 
-// pop takes the oldest ready worker that can still hold a run, killing the ones that ended or aged out, and returns the fill
-// in flight.
-func (p *Pool) pop() (*Worker, chan struct{}) {
+// pop takes the oldest ready worker that can still hold a run of prelude, killing the ones that ended, aged out or hold another
+// prelude, and returns the fill in flight.
+func (p *Pool) pop(prelude string) (*Worker, chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for len(p.ready) > 0 {
@@ -102,7 +110,7 @@ func (p *Pool) pop() (*Worker, chan struct{}) {
 			continue
 		default:
 		}
-		if w.Age() > warmFor {
+		if w.Age() > warmFor || w.Prelude() != prelude {
 			w.Kill()
 			continue
 		}

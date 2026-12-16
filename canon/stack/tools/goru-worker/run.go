@@ -35,13 +35,18 @@ func brokerRegistry(operations []string) *hostfunc.Registry {
 	registry := hostfunc.NewRegistry()
 	for _, op := range operations {
 		registry.Register(op, func(ctx context.Context, args map[string]any) (any, error) {
-			return ctx.Value(brokerKey{}).(*broker).forward(ctx, op, args) //nolint:forcetypeassert // execute() puts the broker in the context of every run before the engine starts
+			bridge := ctx.Value(brokerKey{}).(*broker) //nolint:forcetypeassert // execute() puts the broker in the context of every run before the engine starts
+			// A call before the boot's answer would read the boot frame as its reply: the prelude makes none, and one ends the run.
+			if run, _ := ctx.Value(bootKey{}).(*pending); run == nil || !run.started.Load() {
+				return nil, bridge.fail("call refused before the broker: " + strconv.Quote(op) + " before the run started")
+			}
+			return bridge.forward(ctx, op, args)
 		})
 	}
 	return registry
 }
 
-// runOnce contains a disposable worker before it reads the boot frame.
+// runOnce contains a disposable worker before it reads its first frame.
 func runOnce(args []string) (outcome, error) {
 	// Nothing the launcher or a caller left open survives: only stdin (the broker
 	// socket), stdout, stderr and the runtime's own poller. First, and fatal.
@@ -81,6 +86,7 @@ func runOnce(args []string) (outcome, error) {
 	operations := args[3:]
 	registry := brokerRegistry(operations)
 	registry.Register(rejectOp, rejectCall)
+	registry.Register(bootOp, bootCall)
 	lockdown = guestLockdown(operations)
 	// QuickJS is compiled, or loaded from the installer's cache (cache.go), before containment: no input has been read
 	// yet, and a contained worker opens no file.

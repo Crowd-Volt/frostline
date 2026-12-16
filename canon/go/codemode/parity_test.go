@@ -23,7 +23,8 @@ type oracleLine struct {
 }
 
 // TestPythonParity checks that the Go surface renders exactly what frostline_code_mode.py renders today (entries), and the worker
-// prelude and guest body what the Python broker rendered when it was deleted (testdata/prelude_golden.jsonl). The execute description is Go's alone (surface_test.go). Search is only here (search_test.go).
+// prelude and guest body what the Python broker rendered when it was deleted (testdata/prelude_golden.jsonl), with the run's
+// origin and boot the warm worker added since (the clock's origin line and the last line). The execute description is Go's alone (surface_test.go). Search is only here (search_test.go).
 func TestPythonParity(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("Python supplied by the CLI check environment")
@@ -69,7 +70,7 @@ func TestPythonParity(t *testing.T) {
 			}
 			checked++
 		case "prelude":
-			if got := surfaceFor(line.Caps).Prelude(1700000000123); got != line.Prelude {
+			if got := surfaceFor(line.Caps).Prelude(); got != line.Prelude {
 				t.Errorf("caps %v: prelude differs:\n%s", line.Caps, firstDifference(got, line.Prelude))
 			}
 			checked++

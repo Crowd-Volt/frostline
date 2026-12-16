@@ -48,7 +48,9 @@ func socketWorker(t *testing.T) (*Worker, *net.UnixConn) {
 		conns[i] = unixConn
 		t.Cleanup(func() { _ = conn.Close() })
 	}
-	return &Worker{started: time.Now(), conn: conns[0], exited: make(chan struct{})}, conns[1]
+	warm := make(chan error, 1)
+	warm <- nil // its prelude frame went out
+	return &Worker{started: time.Now(), conn: conns[0], exited: make(chan struct{}), warm: warm}, conns[1]
 }
 
 // SEC-3192 F3: the broker runs inside `frostline mcp`, so a panic on one envelope must fail that run, never end the process and

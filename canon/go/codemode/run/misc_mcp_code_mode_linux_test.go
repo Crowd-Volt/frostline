@@ -276,7 +276,7 @@ func mcpRun(t *testing.T, script string, token runjson.Object, images bool, devi
 	goru := hdWorker(t)
 	state := t.TempDir()
 	env := &Env{
-		Take:      func(context.Context) (*Worker, error) { return Start(goru) },
+		Take:      func(_ context.Context, prelude string) (*Worker, error) { return Start(goru, prelude) },
 		DevicesUp: func() int { return 1 },
 		Exec:      &Exec{Front: device.front},
 		Checked:   NewChecked(func(context.Context, *typecheck.Request) ([]byte, error) { return []byte(`{"reply": {}}`), nil }),

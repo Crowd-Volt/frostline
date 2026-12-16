@@ -50,7 +50,9 @@ func NewRunner(kit, self string, front Front, environ []string, uid int, warm bo
 		checked: run.NewChecked(run.NewCheck(kit, withoutKeys(environ, runOnly())))}
 	if warm {
 		r.pool = run.NewPool(Goru(kit))
-		r.pool.Fill()
+		if prelude, err := codemode.KitPrelude(kit); err == nil { // else the first run says why it cannot start
+			r.pool.Fill(prelude)
+		}
 	}
 	return r
 }
@@ -333,12 +335,12 @@ func runSession(ctx context.Context, runID string) (runjson.Object, bool) {
 	return runjson.DecodeObject(got.Doc)
 }
 
-// take is the run's worker: the session's warm one, or one started for this run.
-func (r *Runner) take(ctx context.Context) (*run.Worker, error) {
+// take is the run's worker, started with prelude: the session's warm one, or one started for this run.
+func (r *Runner) take(ctx context.Context, prelude string) (*run.Worker, error) {
 	if r.pool != nil {
-		return r.pool.Take(ctx)
+		return r.pool.Take(ctx, prelude)
 	}
-	return run.Start(Goru(r.Kit))
+	return run.Start(Goru(r.Kit), prelude)
 }
 
 // runOnly are the run's own variables: its delegated authority, and fl.each's lent lock and call share. The run reads them; no

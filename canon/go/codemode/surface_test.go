@@ -127,9 +127,9 @@ func TestPreludeFillsEveryPlaceholder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prelude := surface.Prelude(42)
-	if strings.Contains(prelude, "{{") || !strings.Contains(prelude, "origin: 42,") {
-		t.Fatal("prelude placeholders left unfilled")
+	prelude := surface.Prelude()
+	if strings.Contains(prelude, "{{") || !strings.HasSuffix(prelude, "clock.origin = run.origin_ms; return eval(run.script); })((typeof __flBoot === \"function\" ? __flBoot : () => { throw new Error(\"this kit's Code Mode worker is older than the CLI: install the kit and the CLI of one release\"); })());\n") {
+		t.Fatal("prelude placeholders left unfilled, or the prelude does not end by asking for its run")
 	}
 	if !strings.Contains(prelude, strings.TrimSpace(surface.reducers)[:40]) {
 		t.Fatal("prelude lacks the fl reducers")

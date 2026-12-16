@@ -43,6 +43,7 @@ func runGuestWall(t *testing.T, script, lang string, wall time.Duration, answer 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		writeFrame(host, warmFrame{Prelude: testPrelude(), Protocol: protocol})
 		writeFrame(host, map[string]string{"Script": script, "Lang": lang})
 		for {
 			body, err := readFrame(host, maxRequest)
@@ -125,7 +126,7 @@ func TestRVGORUResourceAbuseStaysInTheGuest(t *testing.T) {
 		{"string", `let s = "x"; for (;;) s += s;`, 20 * time.Second, 1},
 		{"recursion", `const f = n => f(n + 1) + 1; f(0);`, 20 * time.Second, 1},
 		{"spin", `for (;;) {}`, 1500 * time.Millisecond, 124},
-		{"microtasks", `const f = () => Promise.resolve().then(f); f(); await new Promise(() => {});`, 1500 * time.Millisecond, 124},
+		{"microtasks", `(async () => { const f = () => Promise.resolve().then(f); f(); await new Promise(() => {}); })();`, 1500 * time.Millisecond, 124},
 	}
 	for _, c := range cases {
 		start := time.Now()

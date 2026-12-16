@@ -128,16 +128,16 @@ func TestCappedKeepsTheHead(t *testing.T) {
 func TestPoolTakesAndRefills(t *testing.T) {
 	started := make(chan int, 8)
 	n := 0
-	pool := &Pool{goru: "g", start: func(string) (*Worker, error) {
+	pool := &Pool{goru: "g", start: func(_, prelude string) (*Worker, error) {
 		n++
 		started <- n
-		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(n)}, nil
+		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(n), prelude: prelude}, nil
 	}}
-	first, err := pool.Take(context.Background())
+	first, err := pool.Take(context.Background(), "p")
 	if err != nil || first.unit == "" {
 		t.Fatal(err)
 	}
-	second, err := pool.Take(context.Background()) // the refill the first take started
+	second, err := pool.Take(context.Background(), "p") // the refill the first take started
 	if err != nil || second.unit == first.unit {
 		t.Fatalf("got %v %v", second, err)
 	}
@@ -154,9 +154,9 @@ func TestPoolTakesAndRefills(t *testing.T) {
 // hands out the oldest first.
 func TestPoolKeepsWarmDepthAndHandsOutTheOldest(t *testing.T) {
 	n := 0
-	pool := &Pool{goru: "g", start: func(string) (*Worker, error) {
+	pool := &Pool{goru: "g", start: func(_, prelude string) (*Worker, error) {
 		n++
-		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(n)}, nil
+		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(n), prelude: prelude}, nil
 	}}
 	units := func() []string {
 		pool.mu.Lock()
@@ -173,11 +173,11 @@ func TestPoolKeepsWarmDepthAndHandsOutTheOldest(t *testing.T) {
 		}
 		return got
 	}
-	pool.Fill()
+	pool.Fill("p")
 	if got := units(); !slices.Equal(got, []string{"1", "2", "3"}) {
 		t.Fatalf("warm after a fill: %v", got)
 	}
-	w, err := pool.Take(context.Background())
+	w, err := pool.Take(context.Background(), "p")
 	if err != nil || w.unit != "1" {
 		t.Fatalf("took %v %v, want the oldest", w, err)
 	}
@@ -187,6 +187,34 @@ func TestPoolKeepsWarmDepthAndHandsOutTheOldest(t *testing.T) {
 	pool.Close()
 	if got := units(); got != nil || n != 4 {
 		t.Fatalf("a closed pool kept %v after %d starts", got, n)
+	}
+}
+
+// A warm worker evaluated the prelude it was started with: a run of another prelude (the kit changed under the session) never
+// takes it. It is killed, and the run gets a worker started with its own prelude.
+func TestPoolHandsOutOnlyWorkersOfTheRunsPrelude(t *testing.T) {
+	var preludes []string
+	pool := &Pool{goru: "g", start: func(_, prelude string) (*Worker, error) {
+		preludes = append(preludes, prelude)
+		return &Worker{started: time.Now(), exited: make(chan struct{}), unit: strconv.Itoa(len(preludes)), prelude: prelude}, nil
+	}}
+	pool.Fill("old")
+	w, err := pool.Take(context.Background(), "new")
+	if err != nil || w.Prelude() != "new" {
+		t.Fatalf("took %+v %v, want a worker of the run's prelude", w, err)
+	}
+	pool.mu.Lock()
+	filling := pool.filling
+	pool.mu.Unlock()
+	if filling != nil {
+		<-filling
+	}
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	for _, ready := range pool.ready {
+		if ready.Prelude() != "new" {
+			t.Fatalf("the pool keeps a worker of prelude %q after a run of another", ready.Prelude())
+		}
 	}
 }
 
@@ -238,12 +266,12 @@ func TestEndingNamesTheCause(t *testing.T) {
 func TestAFillThatLandsAfterCloseIsKilled(t *testing.T) {
 	w, peer := socketWorker(t)
 	release, starts := make(chan struct{}), 0
-	pool := &Pool{goru: "g", start: func(string) (*Worker, error) {
+	pool := &Pool{goru: "g", start: func(_, prelude string) (*Worker, error) {
 		starts++
 		<-release
 		return w, nil
 	}}
-	pool.Fill()
+	pool.Fill("p")
 	pool.mu.Lock()
 	filling := pool.filling
 	pool.mu.Unlock()
@@ -256,7 +284,7 @@ func TestAFillThatLandsAfterCloseIsKilled(t *testing.T) {
 	if n, err := peer.Read(make([]byte, 1)); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the worker that landed after Close is alive: read %d, %v", n, err)
 	}
-	pool.Fill()
+	pool.Fill("p")
 	pool.mu.Lock()
 	ready, again := pool.ready, pool.filling
 	pool.mu.Unlock()

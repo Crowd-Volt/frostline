@@ -120,11 +120,11 @@ func tyRun(t *testing.T, script, lang string, answer func([]string, [][]string) 
 	state := t.TempDir()
 	exec := &Exec{Front: device.front}
 	req := &Request{Script: script, Lang: lang, Device: "phone-a", Timeout: 60, OutTokens: DefaultOutTokens}
-	take := func(context.Context) (*Worker, error) {
+	take := func(_ context.Context, prelude string) (*Worker, error) {
 		if started != nil {
 			*started++
 		}
-		return Start(goru)
+		return Start(goru, prelude)
 	}
 	if mutate == nil {
 		env := &Env{State: state, Policy: filepath.Join(state, "policy"), Exec: exec, DevicesUp: func() int { return 1 }, Take: take,
@@ -142,7 +142,11 @@ func tyRun(t *testing.T, script, lang string, answer func([]string, [][]string) 
 	broker.opts.Deadline = deadline
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	worker, err := take(runCtx)
+	surface, err := codemode.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := take(runCtx, mutate(surface.Prelude()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,11 +154,7 @@ func tyRun(t *testing.T, script, lang string, answer func([]string, [][]string) 
 	if err = worker.Contained(runCtx); err != nil {
 		t.Fatal(err)
 	}
-	surface, err := codemode.Load(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	boot := &Boot{Script: codemode.GuestBody(script), Prelude: mutate(surface.Prelude(began.UnixMilli())), Lang: lang,
+	boot := &Boot{Script: codemode.GuestBody(script), OriginMS: began.UnixMilli(), Lang: lang,
 		WallMS: int(time.Until(deadline).Milliseconds()), Output: DefaultOutTokens}
 	pumped := make(chan Pumped, 1)
 	go func() { pumped <- Pump(runCtx, worker, boot, broker) }()

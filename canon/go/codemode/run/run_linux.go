@@ -64,7 +64,7 @@ type Outcome struct {
 
 // Env is what a run needs from its caller: the account's state, its kit, the warm worker and the inner calls.
 type Env struct {
-	Take       func(context.Context) (*Worker, error)
+	Take       func(ctx context.Context, prelude string) (*Worker, error) // a worker started with prelude (codemode.KitPrelude)
 	DevicesUp  func() int
 	RunSession func(ctx context.Context, runID string) (runjson.Object, bool) // the core's copy of a run's session record
 	Exec       *Exec
@@ -160,7 +160,11 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 	broker.opts.Deadline = deadline
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	worker, err := env.Take(runCtx)
+	prelude, err := codemode.KitPrelude(env.Kit)
+	if err != nil {
+		return failure("sandbox-unavailable", err.Error(), nil)
+	}
+	worker, err := env.Take(runCtx, prelude)
 	if err != nil {
 		return failure("sandbox-unavailable", err.Error(), nil)
 	}
@@ -173,11 +177,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 	if wall < 1 {
 		return failure("timeout", "the run used up its "+timeoutAdviceS(req.Timeout)+" during startup", nil)
 	}
-	surface, err := codemode.Load(codemode.KitCapabilities(env.Kit))
-	if err != nil {
-		return failure("sandbox-unavailable", err.Error(), nil)
-	}
-	boot := &Boot{Script: codemode.GuestBody(req.Script), Prelude: surface.Prelude(started.UnixMilli()), Lang: lang, WallMS: wall, Output: outCap}
+	boot := &Boot{Script: codemode.GuestBody(req.Script), OriginMS: started.UnixMilli(), Lang: lang, WallMS: wall, Output: outCap}
 	pumped := make(chan Pumped, 1)
 	go func() { pumped <- Pump(runCtx, worker, boot, broker) }()
 	timedOut := Wait(runCtx, worker)

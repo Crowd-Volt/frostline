@@ -19,7 +19,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const workerVersion = "1.1.0"
+const workerVersion = "1.2.0"
+
+// protocol is the Code Mode frame protocol (warmFrame, bootFrame). The worker ships in the kit and the host in the CLI, which
+// can be different releases: the host names its protocol in the first frame, and a worker of another refuses the run plainly.
+const protocol = 2
 
 const maxRequest = 64 << 10
 const maxReply = 4 << 20
@@ -150,6 +154,111 @@ type outcome struct {
 	Code   int
 }
 
+// A worker reads two frames. The first, once it is contained, is the prelude: the worker evaluates it while it waits for its run,
+// so a warm worker has QuickJS started and the prelude parsed before the run is known. The prelude ends by asking for its run
+// (bootOp): the worker then reads the boot frame, the run itself, and answers the guest with the script, which the prelude
+// evaluates in its own scope with the one eval the lockdown hands out (lockdown.go).
+type warmFrame struct {
+	Prelude  string `json:"prelude"`
+	Protocol int    `json:"protocol"`
+}
+
+type bootFrame struct {
+	Script string
+	Lang   string
+	// OriginMS is the run's start in Unix milliseconds, the origin of the script's clock.
+	OriginMS int64 `json:"origin_ms"`
+	// A warm worker waits for its run: the run's own wall time starts at its boot frame, and its output cap may be smaller than
+	// the worker's. Neither can exceed the launch limits (the context and lim already hold those).
+	WallMS uint32 `json:"wall_ms"`
+	Output uint16 `json:"out_bytes"`
+}
+
+// bootOp is the guest's one call for its run. Only the lockdown's own boot sends it (the frame check refuses it from any other
+// code), and the worker answers it once.
+const bootOp = "__frostline_boot"
+
+type bootKey struct{}
+
+// pending is the run a warm worker waits for: the boot call fills it.
+type pending struct {
+	conn      net.Conn
+	stop      context.CancelCauseFunc // ends the run at its wall time
+	lim       *limits
+	timer     *time.Timer
+	ended     *outcome // a boot that ended the run before its script ran
+	positions [][]position
+	mu        sync.Mutex  // guards what the boot call learns; never held while it waits for the boot frame
+	booted    atomic.Bool // the prelude asked for its run
+	started   atomic.Bool // the boot call answered with the run: broker calls are allowed from here on
+}
+
+// end records the outcome of a boot that ends the run, and returns the error the guest's boot call throws.
+func (p *pending) end(out outcome) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ended = &out
+	return errors.New(out.Error)
+}
+
+// bootCall reads the run's boot frame and answers the guest with its script and start. It answers once: a second call ends the
+// run.
+func bootCall(ctx context.Context, _ map[string]any) (any, error) {
+	run, _ := ctx.Value(bootKey{}).(*pending)
+	bridge, _ := ctx.Value(brokerKey{}).(*broker)
+	if run == nil || bridge == nil {
+		return nil, errors.New("call refused")
+	}
+	if !run.booted.CompareAndSwap(false, true) {
+		return nil, bridge.fail("call refused before the broker: the run already started")
+	}
+	if failed := bridge.failed(); failed != "" { // a refused call before the boot ended the run and closed the stream
+		return nil, errors.New(failed)
+	}
+	bridge.mu.Lock()
+	body, err := readFrame(run.conn, 8*maxRequest)
+	bridge.mu.Unlock()
+	if err != nil {
+		return nil, run.end(outcome{Error: err.Error(), Code: 2})
+	}
+	var boot bootFrame
+	if err := json.Unmarshal(body, &boot); err != nil {
+		return nil, run.end(outcome{Error: err.Error(), Code: 2})
+	}
+	if boot.WallMS > maxRunMS {
+		return nil, run.end(outcome{Error: "invalid run limits", Code: 2})
+	}
+	if boot.WallMS > 0 {
+		wall := time.Duration(boot.WallMS) * time.Millisecond
+		run.mu.Lock()
+		run.timer = time.AfterFunc(wall, func() { run.stop(context.DeadlineExceeded) })
+		run.mu.Unlock()
+		if deadline, ok := ctx.Deadline(); !ok || time.Now().Add(wall).Before(deadline) {
+			if err := run.conn.SetDeadline(time.Now().Add(wall)); err != nil {
+				return nil, run.end(outcome{Error: err.Error(), Code: 2})
+			}
+		}
+	}
+	run.mu.Lock()
+	if boot.Output > 0 && boot.Output < run.lim.Output {
+		run.lim.Output = boot.Output
+	}
+	output := int(run.lim.Output)
+	run.mu.Unlock()
+	if dynamicImport.MatchString(boot.Script) {
+		return nil, run.end(outcome{Error: "import is not available in a run script (write the word in pieces inside a string)", Code: 1})
+	}
+	script, positions, err := prepareSource(ctx, boot.Script, boot.Lang)
+	if err != nil {
+		return nil, run.end(outcome{Error: err.Error()[:min(len(err.Error()), output)], Code: 1})
+	}
+	run.mu.Lock()
+	run.positions = positions
+	run.mu.Unlock()
+	run.started.Store(true)
+	return map[string]any{"script": script, "origin_ms": boot.OriginMS}, nil
+}
+
 func execute(ctx context.Context, engine *executor.Executor, conn net.Conn, lim limits) outcome {
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
@@ -159,51 +268,37 @@ func execute(ctx context.Context, engine *executor.Executor, conn net.Conn, lim 
 	if err != nil {
 		return outcome{Error: err.Error(), Code: 2}
 	}
-	var boot struct {
-		Script  string
-		Prelude string
-		Lang    string
-		// A warm worker waits for its run: the run's own wall time starts at its boot frame, and its output cap may be
-		// smaller than the worker's. Neither can exceed the launch limits (the context and lim already hold those).
-		WallMS uint32 `json:"wall_ms"`
-		Output uint16 `json:"out_bytes"`
-	}
-	if err := json.Unmarshal(body, &boot); err != nil {
+	var warm warmFrame
+	if err := json.Unmarshal(body, &warm); err != nil {
 		return outcome{Error: err.Error(), Code: 2}
 	}
-	if boot.WallMS > maxRunMS {
-		return outcome{Error: "invalid run limits", Code: 2}
+	if warm.Protocol != protocol {
+		return outcome{Error: fmt.Sprintf("this kit's Code Mode worker speaks protocol %d and the CLI %d: install the kit and the CLI of one release", protocol, warm.Protocol), Code: 2}
 	}
-	if boot.WallMS > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(boot.WallMS)*time.Millisecond)
-		defer cancel()
-		deadline, _ = ctx.Deadline()
-		if err := conn.SetDeadline(deadline); err != nil {
-			return outcome{Error: err.Error(), Code: 2}
-		}
-	}
-	if boot.Output > 0 && boot.Output < lim.Output {
-		lim.Output = boot.Output
-	}
-
-	if dynamicImport.MatchString(boot.Script) {
-		return outcome{Error: "import is not available in a run script (write the word in pieces inside a string)", Code: 1}
-	}
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	run := &pending{conn: conn, stop: stop, lim: &lim}
 	bridge := &broker{conn: conn, pending: make(chan struct{}, maxPending)}
-	ctx = context.WithValue(ctx, brokerKey{}, bridge)
-	script, positions, err := prepareSource(ctx, boot.Script, boot.Lang)
-	if err != nil {
-		return outcome{Error: err.Error()[:min(len(err.Error()), int(lim.Output))], Code: 1}
+	ctx = context.WithValue(context.WithValue(ctx, brokerKey{}, bridge), bootKey{}, run)
+	result := runJS(ctx, engine, warm.Prelude)
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if run.timer != nil {
+		run.timer.Stop()
 	}
-	result := runJS(ctx, engine, boot.Prelude+script)
+	switch {
+	case run.ended != nil:
+		return *run.ended
+	case !run.booted.Load() && ctx.Err() == nil:
+		return outcome{Error: "the prelude did not ask for its run", Code: 2}
+	}
 	if result.Error != nil {
-		result.Output = mapStack(result.Output, wrapLines(boot.Prelude), positions)
+		result.Output = mapStack(result.Output, bootLine(warm.Prelude), run.positions)
 	}
 	out := outcome{Output: result.Output[:min(len(result.Output), int(lim.Output)+1)]}
 	switch {
 	case ctx.Err() != nil:
-		out.Error, out.Code = ctx.Err().Error(), 124
+		out.Error, out.Code = context.Cause(ctx).Error(), 124
 	case bridge.failed() != "": // set once, never cleared
 		out.Error, out.Code = bridge.failed(), bridgeFailureCode
 	case errors.Is(result.Error, executor.ErrProtocolViolation):

@@ -219,7 +219,7 @@ func ergonomicsFrames(t *testing.T, script string) (int, string, []any) {
 		t.Fatal(err)
 	}
 	command := exec.CommandContext(t.Context(), node, "-") // #nosec G204 -- the test's own node
-	command.Stdin = strings.NewReader(ergonomicsShim + surface.Prelude(1700000000000) + codemode.GuestBody(script))
+	command.Stdin = strings.NewReader(ergonomicsShim + guestBoot(script, 1700000000000) + surface.Prelude())
 	var stdout, stderr strings.Builder
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err = command.Run()

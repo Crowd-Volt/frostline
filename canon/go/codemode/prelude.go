@@ -2,14 +2,15 @@ package codemode
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
+	"sync"
 
 	"frostline/schema"
 )
 
-// Prelude renders the worker prelude. startedMS is the run's start in Unix milliseconds, the origin of the script's clock.
-func (s *Surface) Prelude(startedMS int64) string {
+// Prelude renders the worker prelude. It is the same for every run of a surface: a warm worker evaluates it before its run is
+// known, and the run's boot gives it the run's start, the origin of the script's clock.
+func (s *Surface) Prelude() string {
 	declarations := &value{kind: kindObject}
 	for _, entry := range s.Entries() {
 		declarations.members = append(declarations.members, member{
@@ -37,7 +38,6 @@ func (s *Surface) Prelude(startedMS int64) string {
 		"{{NAMESPACES}}", pythonStrings(s.Namespaces()),
 		"{{RENAMED}}", renamedNames("code_mode"),
 		"{{FLRENAMED}}", renamedNames("fl"),
-		"{{ORIGIN_MS}}", strconv.FormatInt(startedMS, 10),
 		"{{REDUCERS}}", strings.TrimSpace(s.reducers),
 	).Replace(schema.CodeModePrelude())
 }
@@ -61,4 +61,27 @@ func renamedNames(section string) string {
 		return "{}"
 	}
 	return string(out)
+}
+
+// preludes holds the rendered worker prelude of each set of kit capabilities. Rendering loads the whole contract (a few ms), and
+// every run of a session asks for it; a kit has one set of capabilities, so the map stays as small as the kits a process saw.
+var preludes sync.Map //nolint:gochecknoglobals // a cache of pure renders
+
+// KitPrelude is the worker prelude of the kit's surface (KitCapabilities), rendered once per set of capabilities.
+func KitPrelude(kit string) (string, error) {
+	capabilities := KitCapabilities(kit)
+	key, err := json.Marshal(capabilities)
+	if err != nil {
+		return "", err
+	}
+	if cached, ok := preludes.Load(string(key)); ok {
+		return cached.(string), nil //nolint:forcetypeassert // the map holds only strings
+	}
+	surface, err := Load(capabilities)
+	if err != nil {
+		return "", err
+	}
+	prelude := surface.Prelude()
+	preludes.Store(string(key), prelude)
+	return prelude, nil
 }

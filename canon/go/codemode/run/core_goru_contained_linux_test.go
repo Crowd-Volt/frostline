@@ -58,7 +58,7 @@ func hdRun(t *testing.T, goru, script, lang string, timeout float64, front Front
 	t.Helper()
 	state := t.TempDir()
 	env := &Env{
-		Take:      func(context.Context) (*Worker, error) { return Start(goru) },
+		Take:      func(_ context.Context, prelude string) (*Worker, error) { return Start(goru, prelude) },
 		DevicesUp: func() int { return 1 },
 		Exec:      &Exec{Front: front},
 		Checked:   NewChecked(func(context.Context, *typecheck.Request) ([]byte, error) { return []byte(`{"reply": {}}`), nil }),
@@ -75,6 +75,12 @@ func hdKind(out runjson.Object) string { return runjson.Text(out["error"]) }
 
 func TestGoruContainedWorker(t *testing.T) {
 	goru := hdWorker(t)
+	t.Run("an uncaught error shows the script's frames and none of the prelude's boot", func(t *testing.T) {
+		out := hdRun(t, goru, "const f = () => {\n  null.x;\n};\nf();", "", 10, hdFront(hdOK))
+		if text := fmt.Sprint(out); out["ok"] != false || !strings.Contains(text, "at f (<run>:2:") || strings.Contains(text, "<cmdline>") {
+			t.Fatalf("%v", out)
+		}
+	})
 	t.Run("a bridge failure fails the run", func(t *testing.T) {
 		big := `{"ok": true, "blob": "` + strings.Repeat("x", maxReply+10) + `"}`
 		out := hdRun(t, goru, `try { call("look", {}) } catch (e) {} try { call("look", {}) } catch (e) {} console.log("done")`, "", 10, hdFront(big))
@@ -281,8 +287,10 @@ func TestGoruLauncherCanary(t *testing.T) {
 	t.Run("launcher failures are sandbox-unavailable", func(t *testing.T) {
 		for _, code := range []int{2, 125, 126, 127, 1} {
 			goru := filepath.Join(t.TempDir(), fmt.Sprintf("worker-%d", code))
-			// the stand-in waits for its boot frame's header, so it is in its scope when the run starts, then exits
-			hdWritePinned(t, goru, fmt.Appendf(nil, "#!/bin/sh\n/usr/bin/head -c 4 >/dev/null\nexit %d\n", code))
+			// the stand-in reads its prelude frame and waits for its boot frame's header, so it is in its scope when the run
+			// starts, then exits
+			hdWritePinned(t, goru, fmt.Appendf(nil, "#!/bin/sh\nset -- $(/usr/bin/head -c 4 | /usr/bin/od -An -tu1)\n"+
+				"/usr/bin/head -c $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 + 4 )) >/dev/null\nexit %d\n", code))
 			out := hdRun(t, goru, "console.log(1)", "", 10, hdFront(hdOK))
 			if (hdKind(out) == "sandbox-unavailable") != (code != 1) {
 				t.Errorf("exit %d: %v", code, out)
@@ -326,7 +334,7 @@ func TestGoruEscapeChild(t *testing.T) {
 	}
 	state := t.TempDir()
 	env := &Env{
-		Take: func(context.Context) (*Worker, error) { return Start(worker) }, DevicesUp: func() int { return 1 },
+		Take: func(_ context.Context, prelude string) (*Worker, error) { return Start(worker, prelude) }, DevicesUp: func() int { return 1 },
 		Exec:    &Exec{Front: hdFront(`{"ok": true}`)},
 		Checked: NewChecked(func(context.Context, *typecheck.Request) ([]byte, error) { return []byte(`{"reply": {}}`), nil }),
 		State:   state, Policy: filepath.Join(state, "no-policy"),

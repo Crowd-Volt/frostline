@@ -15,9 +15,9 @@ const plainObject = value => value !== null && typeof value === "object" && !Arr
 
 // The sandbox has no host clock (its Date.now reads one fixed instant), so the script's clock is the broker's: every reply carries
 // run_elapsed_ms (app time, host time divided by the device's --time-scale), and a bare Date.now() asks the broker (the `clock` op: not a
-// call, not charged) so a loop that never calls the device still sees time pass. The origin is the run's start; zero is the run time of
-// the script's first reading, so the worker's own start-up is not the script's time.
-const clock = {origin: {{ORIGIN_MS}}, zero: null, elapsed: 0};
+// call, not charged) so a loop that never calls the device still sees time pass. The origin is the run's start (its boot sets it, below);
+// zero is the run time of the script's first reading, so the worker's own start-up is not the script's time.
+const clock = {origin: 0, zero: null, elapsed: 0};
 function observe(reply) {
     if (plainObject(reply) && Number.isFinite(reply.run_elapsed_ms)) {
         if (clock.zero === null) clock.zero = reply.run_elapsed_ms - (Number.isFinite(reply.call_ms) ? reply.call_ms : 0);
@@ -738,3 +738,8 @@ Object.defineProperty(globalThis, "fl", {
         return reducers;
     }
 });
+
+// The run. A warm worker evaluates this prelude before its run is known; here it asks for the run (__flBoot, the worker's lockdown):
+// its start, the origin of the script's clock, and its script, evaluated in this prelude's scope by the one eval the lockdown hands out.
+// A worker older than this prelude has no __flBoot: the run says so.
+((run) => { clock.origin = run.origin_ms; return eval(run.script); })((typeof __flBoot === "function" ? __flBoot : () => { throw new Error("this kit's Code Mode worker is older than the CLI: install the kit and the CLI of one release"); })());

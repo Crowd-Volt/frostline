@@ -164,18 +164,39 @@ func parseMappings(mappings string) ([][]position, error) {
 	return positions, nil
 }
 
-var stackPosition = regexp.MustCompile(`<cmdline>:(\d+)(?::(\d+))?`)
+// The script is evaluated by the prelude's direct eval (lockdown.go), so QuickJS names its frames <input> and the eval's own
+// top level <eval>; the prelude's frames stay <cmdline>.
+var (
+	stackPosition = regexp.MustCompile(`<input>:(\d+)(?::(\d+))?`)
+	stackLine     = regexp.MustCompile(`(?m)^ *at [^\n]*\(<cmdline>:(\d+)(?::\d+)?\)\n?`)
+)
 
-func wrapLines(prelude string) int {
-	return strings.Count(javascript.New().WrapCode(prelude), "\n")
+// bootLine is the line of the prelude's boot in the worker's source (its last __flBoot), the one that asks for the run and
+// evaluates it. A prelude can end with a newline or a comment: the line is where the boot is, not the source's last.
+func bootLine(prelude string) int {
+	wrapped := javascript.New().WrapCode(prelude)
+	at := strings.LastIndex(wrapped, "__flBoot")
+	if at < 0 {
+		return 0
+	}
+	return strings.Count(wrapped[:at], "\n") + 1
 }
 
-func mapStack(output string, offset int, positions [][]position) string {
+// mapStack maps the script's frames to <run>:LINE:COLUMN (through the TypeScript positions when there are any), names the
+// script's top level as a function's (<anonymous>, as when the script was part of the prelude's source), and drops the frames
+// of the prelude's boot line, which are the worker's, not the script's.
+func mapStack(output string, boot int, positions [][]position) string {
+	output = stackLine.ReplaceAllStringFunc(output, func(frame string) string {
+		if line, _ := strconv.Atoi(stackLine.FindStringSubmatch(frame)[1]); line == boot {
+			return ""
+		}
+		return frame
+	})
+	output = strings.ReplaceAll(output, "at <eval> (<input>:", "at <anonymous> (<input>:")
 	return stackPosition.ReplaceAllStringFunc(output, func(location string) string {
 		parts := stackPosition.FindStringSubmatch(location)
 		line, _ := strconv.Atoi(parts[1])
 		column, _ := strconv.Atoi(parts[2])
-		line -= offset
 		if line <= 0 {
 			return location
 		}

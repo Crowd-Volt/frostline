@@ -229,7 +229,7 @@ func TestBkDeepBrokerFrameIsAValidationError(t *testing.T) {
 }
 
 // bkRunEnv is a run's caller with a worker that cannot start: no inner call, no front.
-func bkRunEnv(t *testing.T, policy string, take func(context.Context) (*Worker, error)) *Env {
+func bkRunEnv(t *testing.T, policy string, take func(context.Context, string) (*Worker, error)) *Env {
 	t.Helper()
 	return &Env{Policy: policy, Exec: bkUnusedExec(t), State: t.TempDir(), DevicesUp: func() int { return 1 }, Take: take,
 		Checked: NewChecked(func(context.Context, *typecheck.Request) ([]byte, error) { return []byte(`{"reply": {}}`), nil })}
@@ -238,7 +238,7 @@ func bkRunEnv(t *testing.T, policy string, take func(context.Context) (*Worker, 
 func TestBkGoruRequiresTheWorkerOnEveryLayoutByDefault(t *testing.T) {
 	root := t.TempDir()
 	missing := filepath.Join(root, "missing-worker")
-	env := bkRunEnv(t, filepath.Join(root, "policy"), func(context.Context) (*Worker, error) { return Start(missing) })
+	env := bkRunEnv(t, filepath.Join(root, "policy"), func(_ context.Context, prelude string) (*Worker, error) { return Start(missing, prelude) })
 	for range 2 {
 		if got := Run(context.Background(), env, &Request{Script: "0", Lang: "js", Device: "fake", Timeout: 30, OutTokens: DefaultOutTokens}); got["error"] != "sandbox-unavailable" {
 			t.Fatalf("a missing worker: %s", runjson.Encode(got))
@@ -255,7 +255,7 @@ func TestBkGoruNeverLaunchesAnUnverifiedExecutable(t *testing.T) {
 	if written != nil {
 		t.Fatal(written)
 	}
-	env := bkRunEnv(t, filepath.Join(root, "policy"), func(context.Context) (*Worker, error) { return Start(worker) })
+	env := bkRunEnv(t, filepath.Join(root, "policy"), func(_ context.Context, prelude string) (*Worker, error) { return Start(worker, prelude) })
 	got := Run(context.Background(), env, &Request{Script: "console.log(1)", Lang: "js", Device: "fake", Timeout: 30, OutTokens: DefaultOutTokens})
 	if got["error"] != "sandbox-unavailable" || got["next"] != sandboxNext { // onboarding 12-16: it named no next step
 		t.Fatalf("an unverified worker: %s", runjson.Encode(got))
@@ -278,7 +278,7 @@ func TestBkTeamPolicyOnDoesNotEnableGoruWithoutItsOwnWord(t *testing.T) {
 	if err := os.WriteFile(policy, []byte("on goru\n"), 0o600); err != nil { // not root's: refused as any other word
 		t.Fatal(err)
 	}
-	env := bkRunEnv(t, policy, func(context.Context) (*Worker, error) {
+	env := bkRunEnv(t, policy, func(context.Context, string) (*Worker, error) {
 		t.Error("a disabled run took a worker")
 		return nil, ErrUnavailable
 	})
@@ -308,7 +308,7 @@ func TestBkRunWaitRestartsTheInnerCallDeadlineWhenTheRunStarts(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		return 1
 	}
-	env.Take = func(context.Context) (*Worker, error) {
+	env.Take = func(context.Context, string) (*Worker, error) {
 		started = deadline()
 		return nil, ErrUnavailable
 	}

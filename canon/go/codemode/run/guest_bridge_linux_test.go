@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -109,6 +110,14 @@ func guestBroker(t *testing.T, caller Caller, opts *BrokerOptions) *Broker {
 	return b
 }
 
+// guestBoot is the worker's boot in node: __flBoot answers the run's script (the guest body) and start once, as the lockdown does,
+// and the prelude's last line evaluates the script in the prelude's scope.
+func guestBoot(script string, originMS int64) string {
+	text, _ := json.Marshal(codemode.GuestBody(script))
+	return "globalThis.__flBoot = () => { delete globalThis.__flBoot; return {script: " + string(text) + ", origin_ms: " +
+		strconv.FormatInt(originMS, 10) + "}; };\n"
+}
+
 // runGuest runs script as the body of an async function in node, every call answered by the broker.
 func runGuest(t *testing.T, script string, caller Caller, options *guestOptions) *guestRun {
 	t.Helper()
@@ -129,7 +138,7 @@ func runGuest(t *testing.T, script string, caller Caller, options *guestOptions)
 	if origin == 0 {
 		origin = started.UnixMilli()
 	}
-	source := guestShim + options.prelude + surface.Prelude(origin) + codemode.GuestBody(script)
+	source := guestShim + options.prelude + guestBoot(script, origin) + surface.Prelude()
 	timeout := options.timeout
 	if timeout == 0 {
 		timeout = 30 * time.Second

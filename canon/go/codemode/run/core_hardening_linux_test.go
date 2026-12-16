@@ -477,7 +477,7 @@ func TestHardARealScopeEnforcesTheLimits(t *testing.T) {
 	}
 	goru := filepath.Join(t.TempDir(), "frostline-goru")
 	hdWritePinned(t, goru, []byte("#!/bin/sh\nexec /bin/sleep 30\n"))
-	w, err := Start(goru)
+	w, err := Start(goru, "")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

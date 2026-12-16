@@ -15,8 +15,8 @@ func TestTypeScriptRemovesTypesWithoutChecking(t *testing.T) {
 	if result.Error != "" || err != nil || strings.Contains(js, "interface") || strings.Contains(js, ": number") {
 		t.Fatalf("strip types: %q (%v)", js, err)
 	}
-	stack := "Error\n    at <anonymous> (<cmdline>:102:7)"
-	if mapped := mapStack(stack, 100, positions); !strings.Contains(mapped, "<run>:5:") {
+	stack := "Error\n    at <eval> (<input>:2:7)"
+	if mapped := mapStack(stack, 100, positions); !strings.Contains(mapped, "at <anonymous> (<run>:5:") {
 		t.Fatalf("mapped location: %s", mapped)
 	}
 }
@@ -34,8 +34,28 @@ func TestJavaScriptKeepsSource(t *testing.T) {
 	if err != nil || js != script || positions != nil {
 		t.Fatalf("JavaScript passed through a transform: %q (%v)", js, err)
 	}
-	if got := mapStack("at <cmdline>:103:8", 101, nil); got != "at <run>:2:8" {
+	if got := mapStack("at <input>:2:8", 101, nil); got != "at <run>:2:8" {
 		t.Fatalf("mapped location: %s", got)
+	}
+}
+
+func TestAStackKeepsThePreludesFramesAndDropsItsBoot(t *testing.T) {
+	stack := "TypeError: no\n    at usage (<cmdline>:57:20)\n    at f (<input>:3:5)\n    at <eval> (<input>:4:1)\n" +
+		"    at <anonymous> (<cmdline>:101:38)\n    at <anonymous> (<cmdline>:101:1)\n"
+	want := "TypeError: no\n    at usage (<cmdline>:57:20)\n    at f (<run>:3:5)\n    at <anonymous> (<run>:4:1)\n"
+	if got := mapStack(stack, 101, nil); got != want {
+		t.Fatalf("mapped stack:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestAScriptsErrorNamesItsOwnLines(t *testing.T) {
+	// the kit's prelude ends with a newline: the boot's line is where the boot is, not the source's last
+	for _, prelude := range []string{testPrelude(), testPrelude() + "\n", testPrelude() + "\n// the end\n\n"} {
+		result, _ := runWarm(t, prelude, 0, map[string]any{"Script": "const f = () => {\n  null.x;\n};\nf();"}, okAnswer)
+		if result.Code != 1 || !strings.Contains(result.Output, "at f (<run>:2:") || !strings.Contains(result.Output, "at <anonymous> (<run>:4:") ||
+			strings.Contains(result.Output, "<cmdline>") || strings.Contains(result.Output, "<input>") {
+			t.Fatalf("prelude %q: code %d, stack %q", prelude, result.Code, result.Output)
+		}
 	}
 }
 

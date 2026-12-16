@@ -154,7 +154,7 @@ func tyRunEnv(t *testing.T, asked *tyAsked, started *int) (*Env, *tyFront) {
 	return &Env{
 		State: state, Policy: filepath.Join(state, "policy"), Exec: &Exec{Front: front.front}, Checked: NewChecked(asked.check),
 		DevicesUp: func() int { return 1 },
-		Take: func(context.Context) (*Worker, error) {
+		Take: func(context.Context, string) (*Worker, error) {
 			*started++
 			return nil, errors.New("no worker in this test")
 		},

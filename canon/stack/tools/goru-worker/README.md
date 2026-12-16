@@ -9,7 +9,7 @@ SIGKILL, and `env -i` leaves only the Go runtime limits in the environment.
 
 The jail is the worker's own startup (`sandbox.go`), not an outer namespace
 sandbox: it needs no user namespace, setuid helper or AppArmor profile. Before
-it reads the boot frame, the worker closes every inherited descriptor above
+it reads its first frame, the worker closes every inherited descriptor above
 stderr except the Go runtime poller's own epoll and eventfd (listed from
 /proc/self/fd with raw calls, closed with close_range, fatal on failure; package
 initialization can start the poller, as wazero does on arm64), caps its core,
@@ -51,11 +51,32 @@ verified executable open and executes that descriptor (`/proc/self/fd/N`). Each 
 uses a fresh socket pair. The worker receives its end as stdin and sends the
 bounded result on stdout.
 
+Warm start. A worker reads two frames, both after containment. The first is the
+prelude, which it evaluates at once, so a warm worker has QuickJS started and
+the prelude parsed before its run is known (`main.go`). The prelude's last line
+asks for the run: the lockdown's one-shot `__flBoot` sends the boot operation on
+the raw bridge, and the worker then reads the boot frame (the script, its
+language, the run's start, wall time and output cap). The run's wall time starts
+there. The prelude evaluates the script by a direct eval in its own scope: the
+lockdown keeps the real `eval` in its closure and installs a getter that removes
+itself on its first read, which is that eval, so the script finds neither `eval`
+nor `__flBoot`. The script is only text until then: no guest code runs before
+the eval is taken. The guard on the boot is the worker's, not the frame check's
+(which also refuses the boot operation from other code): the worker answers it
+once, ends the run on a second call, and refuses every broker call before its
+answer, since such a call would read the boot frame as its reply. The first
+frame names the host's frame protocol (`protocol` in `main.go`): the worker
+ships in the kit and the host in the CLI, and a worker of another protocol
+refuses the run with a plain message instead of a guest error.
+
 Guest surface. Before any guest code, the worker replaces QuickJS `std` with a
 frozen bridge (`in.getline`, `err.puts`, `err.flush`), removes `os`, `bjson`,
-`eval` and the code-from-string constructors, refuses scripts that use
+`eval` (kept only for the one eval of the script, above) and the code-from-string constructors, refuses scripts that use
 `import`, and turns any frame for an operation outside the allowlist (or a
-malformed or split frame) into a refused call that ends the run. A failed or
+malformed or split frame, or one with a key other than `id`, `fn` and `args`)
+into a refused call that ends the run. An approved frame is sent re-encoded from
+what the check read, so the host's decoder, which folds key case, gets the call
+the check approved. A failed or
 partial broker exchange ends the run as `bridge-error`.
 
 The worker closes the guest and broker when the script ends. The caller
