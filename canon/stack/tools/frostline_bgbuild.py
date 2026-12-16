@@ -90,23 +90,28 @@ def take(on_wait: Callable[[str], None]) -> tuple[Lease | None, str | None]:
     """The box's one build at a time and the memory it needs. Returns (lease, None), or (None, why) when the box did not give the build its
     turn. A box without the service, or a personal one, gives nothing and takes nothing: the build runs as it always did."""
     lease = Lease()
-    for attempt in range(BUSY_RETRIES + 1):
+    deadline, said = time.monotonic() + WAIT_S, False
+    while True:
         try:
-            lease.acquire(WAIT_S, on_wait)
+            lease.acquire(max(1.0, deadline - time.monotonic()), on_wait)
             return lease, None
         except LeaseError as e:
-            # #2174: setup's first launch holds the account's one request until just before it starts this build; the service
-            # sees that connection end within a tick, so a "busy" right after it is waited out
-            if e.code != "busy" or attempt == BUSY_RETRIES:
+            # "busy": another of this account's builds holds or waits for the account's one request (#2174: setup's first launch, just
+            # before it starts this build; onboarding-3, CV arm-1 12-16: the kit update's order pass, 8 s past the old 10 s cap, left
+            # the new kit's cache `failed` for 25 min). It is this build's turn too: waited out within the same WAIT_S as the box's.
+            if e.code != "busy" or time.monotonic() >= deadline:
                 return None, f"the shared-cache build did not start: {e}"
+            if not said:
+                said = True
+                on_wait(
+                    "another shared-cache build of this account has its turn: this one starts after it"
+                )
         time.sleep(BUSY_RETRY_S)
-    return None, "the shared-cache build did not start"  # not reached
 
 
-BUSY_RETRIES, BUSY_RETRY_S = (
-    5,
-    2.0,
-)  # the service looks at a peer every 2 s (frostline_buildlease.TICK_S)
+BUSY_RETRY_S = (
+    2.0  # the service looks at a peer every 2 s (frostline_buildlease.TICK_S)
+)
 
 
 def oom_kill(s: dict[str, Any], cgroup_dir: Path | None) -> dict[str, Any] | None:

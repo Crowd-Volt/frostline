@@ -223,6 +223,30 @@ class BuildAfterTheTurn(unittest.TestCase):
         self.assertIsNotNone(lease)
         self.assertEqual(answers, [])
 
+    def test_a_busy_past_the_old_ten_seconds_still_gets_its_turn(self) -> None:
+        # CV arm-1 12-16 (MEASURED): the update's order pass held ghrunner's request 18 s; the new kit's build gave up after 10 s
+        answers: list[object] = [BB.LeaseError("busy", "busy")] * 8 + [
+            {"state": "granted"}
+        ]
+        said: list[str] = []
+
+        def acquire(
+            self: object, timeout: float, on_wait: Callable[[str], object] | None = None
+        ) -> dict:
+            a = answers.pop(0)
+            if isinstance(a, BB.LeaseError):
+                raise a
+            return a
+
+        with (
+            mock.patch.object(BB.Lease, "acquire", acquire),
+            mock.patch.object(BB, "BUSY_RETRY_S", 0),
+        ):
+            lease, why = BB.take(said.append)
+        self.assertIsNone(why)
+        self.assertIsNotNone(lease)
+        self.assertEqual(len(said), 1)
+
     def test_other_refusals_and_a_lasting_busy_are_not_retried_for_ever(self) -> None:
         def memory(
             self: object, timeout: float, on_wait: Callable[[str], object] | None = None
@@ -243,8 +267,10 @@ class BuildAfterTheTurn(unittest.TestCase):
 
         with (
             mock.patch.object(BB.Lease, "acquire", busy),
-            mock.patch.object(BB, "BUSY_RETRY_S", 0),
+            mock.patch.object(BB, "BUSY_RETRY_S", 0.01),
+            mock.patch.object(BB, "WAIT_S", 0.05),
         ):
             lease, why = BB.take(lambda w: None)
         self.assertIsNone(lease)
-        self.assertEqual(len(calls), BB.BUSY_RETRIES + 1)
+        self.assertIn("busy", str(why))
+        self.assertGreater(len(calls), 1)
