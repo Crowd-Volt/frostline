@@ -10447,7 +10447,7 @@ def main(config=DEFAULT_CONFIG):
                 if 'hosted_tree' not in overlay_paths:
                     command('hosted-runloop-fairness-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator',
                             '-isysroot', sdk, '-fobjc-arc', '-fblocks', '-O2', '-g', '-Wall', '-Wextra', '-Wno-unused-parameter',
-                            '-c', hr_source, '-o', hr_obj])
+                            '-include', hr_source.parent / 'fl_runloop_fairness_gate.h', '-c', hr_source, '-o', hr_obj])
                 ht_objs.append(hr_obj)
                 record['hosted_runloop_fairness'] = {'source_sha256': sha(hr_source), 'embedded_in': '/bin/FrostlineHostedTree.dylib',
                                                      'kill_switch': 'FROSTLINE_RUNLOOP_FAIRNESS=0 (read by the object at load)'}
@@ -10555,12 +10555,12 @@ def main(config=DEFAULT_CONFIG):
                 # CoreFoundation's own __CFRunLoopDoObservers(BeforeWaiting) runs there (one branch in __CFRunLoopRun, 23F77 LC_UUID and
                 # site bytes checked). UIKit's idle actions, gesture updates and autorelease pops no longer wait for a quiet turn.
                 # FROSTLINE_RUNLOOP_FAIRNESS=0 in the app child = off.
-                rf_source = observer_o2('runloop-fairness-compile', 'runloop_fairness.m')
+                rf_source = observer_o2('runloop-fairness-compile', 'runloop_fairness.m', '-include', SRC / 'linux-ui-observer/fl_runloop_fairness_gate.h')
                 record['runloop_fairness'] = {'source_sha256': sha(rf_source), 'embedded_in': '/bin/LinuxUIObserver.dylib',
                     'kill_switch': 'FROSTLINE_RUNLOOP_FAIRNESS=0 (app child); FROSTLINE_RUNLOOP_FAIRNESS_MS (default 16)',
                     'mechanism': '__CFRunLoopRun+0x344 (CoreFoundation 23F77 LC_UUID + 24 site bytes checked): on a polling turn of the '
-                                 'main run loop with no BeforeWaiting for the threshold, __CFRunLoopDoObservers(BeforeWaiting) runs, then '
-                                 'the turn polls as before'}
+                                 'main run loop with no BeforeWaiting for the threshold and no main-queue work waiting (or 500 ms of '
+                                 'waiting), __CFRunLoopDoObservers(BeforeWaiting) runs, then the turn polls as before'}
                 # lab 3 v59 L3-0326: a CIContext that CoreImage cannot back with a GPU (no Metal device for CoreImage, no EAGL)
                 # renders on CoreImage's own CPU renderer instead of being nil; FROSTLINE_CI_CPU_FALLBACK=0 = off.
                 ci_source = observer_o2('ci-context-compile', 'ci_context.m')

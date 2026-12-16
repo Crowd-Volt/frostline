@@ -47,6 +47,8 @@
 #include <mach/mach.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <dlfcn.h>
+#include "fl_runloop_fairness_gate.h"
 #include <sys/mman.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,7 +114,7 @@ static const fl_anchor_row fl_anchor_frl_site[] __attribute__((unused)) = {
 
 /* read by frl_stub */
 void *frl_main_rl, *frl_doobs, *frl_bw_resume, *frl_poll_path;
-static uint64_t frl_last_bw, frl_threshold, frl_forced, frl_natural, frl_last_log;
+static uint64_t frl_threshold, frl_natural, frl_last_log, frl_tb_numer = 1, frl_tb_denom = 1;
 static int frl_log, frl_pair = 1;
 
 /* lab 3 v124 (L3-0435): a forced BeforeWaiting is followed by the mode's AfterWaiting observers, so the turn is exactly one that
@@ -126,20 +128,36 @@ void frl_after(void *rl, void *rlm) {
     ((void (*)(void *, void *, int))frl_doobs)(rl, rlm, 0x40);
 }
 
+/* bsky-sheet (12-16): a due forced turn waits while the main dispatch queue holds work (fl_runloop_fairness_gate.h says why,
+ * with the measurement). The queue's state is its wake-up port: libdispatch sends one message when the main queue goes from
+ * empty to non-empty and CoreFoundation receives it to drain the queue, so a queued message = blocks not drained yet. */
+static fl_frl_gate frl_gate;
+static uint64_t frl_recheck, frl_cap;
+static mach_port_t (*frl_dq_port_fn)(void), frl_dq_port;   /* the port is read at the first due turn, inside the run loop */
+static int frl_queue_waiting(void *unused) {
+    (void)unused;
+    if (frl_dq_port_fn) { frl_dq_port = frl_dq_port_fn(); frl_dq_port_fn = NULL; }
+    if (!MACH_PORT_VALID(frl_dq_port)) return 0;
+    mach_port_status_t st; mach_msg_type_number_t cnt = MACH_PORT_RECEIVE_STATUS_COUNT;
+    if (mach_port_get_attributes(mach_task_self(), frl_dq_port, MACH_PORT_RECEIVE_STATUS, (mach_port_info_t)&st, &cnt) != KERN_SUCCESS) return 0;
+    return st.mps_msgcount > 0;
+}
+
 /* called on every non-polling turn (the loop will run BeforeWaiting and sleep) */
 void frl_idle_turn(void *rl) {
     if (rl != frl_main_rl) return;
-    frl_last_bw = mach_absolute_time(); frl_natural++;
+    fl_frl_natural(&frl_gate, mach_absolute_time()); frl_natural++;
 }
 /* called on every polling turn: 1 = run the BeforeWaiting observers now */
 int frl_poll_due(void *rl) {
     if (rl != frl_main_rl) return 0;
     uint64_t now = mach_absolute_time();
-    if (now - frl_last_bw < frl_threshold) return 0;
-    frl_last_bw = now; frl_forced++;
+    if (!fl_frl_poll(&frl_gate, now, frl_threshold, frl_recheck, frl_cap, frl_queue_waiting, NULL)) return 0;
     if (frl_log && now - frl_last_log > frl_threshold * 625) {   /* threshold 16 ms -> every 10 s */
         frl_last_log = now;
-        fprintf(stderr, "frostline-runloop-fairness forced=%llu natural=%llu\n", (unsigned long long)frl_forced, (unsigned long long)frl_natural);
+        fprintf(stderr, "frostline-runloop-fairness forced=%llu natural=%llu deferred=%llu capped=%llu max_wait_us=%llu\n",
+                (unsigned long long)frl_gate.forced, (unsigned long long)frl_natural, (unsigned long long)frl_gate.deferred,
+                (unsigned long long)frl_gate.capped, (unsigned long long)(frl_gate.max_wait * frl_tb_numer / frl_tb_denom / 1000));
     }
     return 1;
 }
@@ -269,9 +287,13 @@ __attribute__((constructor)) static void frl_install(void) {
     if (t && atof(t) > 0) ms = atof(t);
     mach_timebase_info_data_t tb; mach_timebase_info(&tb);
     frl_threshold = (uint64_t)(ms * 1e6 * tb.denom / tb.numer);
+    frl_recheck = (uint64_t)(1e6 * tb.denom / tb.numer);              /* 1 ms between queue reads while a turn waits */
+    frl_cap = (uint64_t)(500e6 * tb.denom / tb.numer);                /* then at most 500 ms of waiting */
+    frl_tb_numer = tb.numer; frl_tb_denom = tb.denom;
     frl_log = getenv("FROSTLINE_RUNLOOP_FAIRNESS_LOG") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_LOG"), "1");
     frl_pair = !(getenv("FROSTLINE_RUNLOOP_FAIRNESS_PAIR") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_PAIR"), "0"));
     frl_main_rl = (void *)CFRunLoopGetMain();
+    frl_dq_port_fn = (mach_port_t (*)(void))dlsym(RTLD_DEFAULT, "_dispatch_get_main_queue_port_4CF");
     frl_doobs = base + at_doobs->offset; frl_bw_resume = base + at_bw->offset; frl_poll_path = base + at_poll->offset;
     uint32_t patch[4]; memcpy(patch, jump, sizeof(jump)); *(uint64_t *)&patch[2] = (uint64_t)(uintptr_t)frl_stub;
     uintptr_t pg = (uintptr_t)site & ~(uintptr_t)(PAGE_SIZE - 1);
@@ -282,5 +304,5 @@ __attribute__((constructor)) static void frl_install(void) {
     int ok = frl_patch_stopped(site, patch, &threads, &tries, &fail, &fkr);
     mprotect((void *)pg, len, PROT_READ | PROT_EXEC);
     if (!ok) { fprintf(stderr, "frostline-runloop-fairness not installed: %s (kr=%d, threads=%d, tries=%d)\n", fail, fkr, threads, tries); return; }
-    fprintf(stderr, "frostline-runloop-fairness installed (main run loop, %.1f ms, other threads suspended=%d, tries=%d, after-waiting=%d)\n", ms, threads - 1, tries, frl_pair);
+    fprintf(stderr, "frostline-runloop-fairness installed (main run loop, %.1f ms, other threads suspended=%d, tries=%d, after-waiting=%d, queue-gate=%d)\n", ms, threads - 1, tries, frl_pair, frl_dq_port_fn != NULL);
 }
