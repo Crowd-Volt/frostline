@@ -439,6 +439,9 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 		}
 		switch d := decision.(type) {
 		case settle.ObserveAt:
+			if !out.changed && r.awaitPresent(ctx, c.Device, out.seen, d.At) {
+				continue // a frame was presented before the next interval: it may be the input's first effect
+			}
 			if err := r.clock.WaitUntil(ctx, d.At); err != nil {
 				return failed(settle.EvidenceUnavailable, fmt.Errorf("wait for settle sample: %w", err))
 			}
@@ -454,4 +457,28 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 			return out, nil
 		}
 	}
+}
+
+// PresentWaiter is a device that can wait for the display's next presented frame: present_wait on the resident, which ends
+// at DisplayHost's tick for the frame.
+type PresentWaiter interface {
+	// AwaitPresent blocks until the display's activity count is past after, or wait has passed. presented says a frame came.
+	AwaitPresent(ctx context.Context, after uint64, wait time.Duration) (presented bool, err error)
+}
+
+// awaitPresent waits, until at, for a frame presented after the last activity read of the settle (seen). A settle that waits
+// for the input's first change samples at that frame rather than at its next interval: the app's first frame after a tap
+// shows 20-110 ms after it, and a fixed interval found it up to a whole interval late. It reports whether a frame came; false
+// (no waiter, no read to count from, no frame by at, or a wait that failed) leaves the interval's wait to the caller.
+func (r *Runner) awaitPresent(ctx context.Context, device ports.Device, seen []Seen, at model.MonotonicNS) bool {
+	waiter, ok := device.(PresentWaiter)
+	if !ok || len(seen) == 0 || seen[len(seen)-1].Activity.Count < 0 {
+		return false
+	}
+	wait := time.Duration(at - r.clock.Now())
+	if wait < time.Millisecond {
+		return false
+	}
+	presented, err := waiter.AwaitPresent(ctx, uint64(seen[len(seen)-1].Activity.Count), wait) //nolint:gosec // the count is non-negative, checked above
+	return err == nil && presented
 }

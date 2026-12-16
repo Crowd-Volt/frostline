@@ -217,7 +217,7 @@ func TestEveryDeviceVerbWaitsForTheSettleUnlessItNeverTouchesTheScreen(t *testin
 			wait = 30 * time.Millisecond
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), wait)
-		place, aerr := d.admit(ctx, "d1", deviceCallOf(wire.CallID("v-"+name), &verb, "", false, principal.Principal{UID: 1000}, Shared, time.Time{}), noCancel)
+		place, aerr := d.admit(ctx, "d1", deviceCallOf(wire.CallID("v-"+name), &verb, "", false, false, principal.Principal{UID: 1000}, Shared, time.Time{}), noCancel)
 		cancel()
 		if screen := verb.Guard.Screen; screen == nil || *screen != want {
 			t.Errorf("%s: guard.screen %v", name, screen)
@@ -264,7 +264,7 @@ func TestALookNowRunsBesideTheSettleAndCarriesNothing(t *testing.T) {
 	}
 	tap := mustAdmit(t, d, "d1", dcall(Exclusive, 1000, true))
 	tap.tailBegan(func() {})
-	call := deviceCallOf("now-1", &look, now.Sub(), readsNow(now), principal.Principal{UID: 1000}, Shared, time.Time{})
+	call := deviceCallOf("now-1", &look, now.Sub(), readsNow(now), false, principal.Principal{UID: 1000}, Shared, time.Time{})
 	if call.Screen || call.Carries {
 		t.Fatalf("look --now: Screen %v, Carries %v; want neither", call.Screen, call.Carries)
 	}
@@ -276,7 +276,7 @@ func TestALookNowRunsBesideTheSettleAndCarriesNothing(t *testing.T) {
 	}
 	place.finish()
 	ctx, cancel = context.WithTimeout(t.Context(), 30*time.Millisecond)
-	waited, aerr := d.admit(ctx, "d1", deviceCallOf("plain-1", &look, plain.Sub(), readsNow(plain), principal.Principal{UID: 1000},
+	waited, aerr := d.admit(ctx, "d1", deviceCallOf("plain-1", &look, plain.Sub(), readsNow(plain), false, principal.Principal{UID: 1000},
 		Shared, time.Time{}), noCancel)
 	cancel()
 	if waited != nil || aerr == nil || aerr.Message != leftAnswer(device.ForSettle).Message {
@@ -288,7 +288,7 @@ func TestALookNowRunsBesideTheSettleAndCarriesNothing(t *testing.T) {
 
 func deviceCallFor(verb string) device.Call {
 	v := &Verb{Name: verb, Impl: ImplGo}
-	return deviceCallOf(wire.CallID(verb), v, "", false, principal.Principal{}, Exclusive, time.Time{})
+	return deviceCallOf(wire.CallID(verb), v, "", false, false, principal.Principal{}, Exclusive, time.Time{})
 }
 
 // The service account makes every delegated call with its own uid: alice's input result is hers alone, and bob's next call on
@@ -633,7 +633,7 @@ func TestAPauseAfterATapEndsItsWatchAndAPauseBehindALongerInputIsRefused(t *test
 	now := time.Now()
 	seconds := func(s *float64) time.Duration { return time.Duration(*s * float64(time.Second)) }
 	pauseCall := func(id string) device.Call {
-		return deviceCallOf(wire.CallID(id), &pause, "", false, principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(pause.Guard.DefaultDeadlineS)))
+		return deviceCallOf(wire.CallID(id), &pause, "", false, false, principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(pause.Guard.DefaultDeadlineS)))
 	}
 	input := func(deadline time.Time) device.Call {
 		c := dcall(Exclusive, 1000, true)
@@ -641,7 +641,7 @@ func TestAPauseAfterATapEndsItsWatchAndAPauseBehindALongerInputIsRefused(t *test
 		return c
 	}
 	// the tap as the catalog sends it, with its own default deadline (past the pause's): its watch is live, so the pause ends it
-	tap := mustAdmit(t, d, "d1", deviceCallOf("t1", &tapVerb, "", false, principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(tapVerb.Guard.DefaultDeadlineS))))
+	tap := mustAdmit(t, d, "d1", deviceCallOf("t1", &tapVerb, "", false, false, principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(tapVerb.Guard.DefaultDeadlineS))))
 	if !now.Add(seconds(tapVerb.Guard.DefaultDeadlineS)).After(now.Add(seconds(pause.Guard.DefaultDeadlineS))) {
 		t.Fatal("the tap's default deadline is no longer past the pause's: this test no longer covers a watch that outlasts a pause")
 	}
@@ -677,4 +677,37 @@ func TestAPauseAfterATapEndsItsWatchAndAPauseBehindALongerInputIsRefused(t *test
 		t.Fatalf("a pause behind an input that outlasts it: %v", aerr)
 	}
 	long.finish()
+}
+
+// A tap by label judged by --expect-visible or --expect-gone ends its sender's running settle; every other tap waits for it.
+func TestOnlyALabelTapWithTreeConditionsOvertakes(t *testing.T) {
+	t.Parallel()
+	manifest, err := ManifestFromSchema(catalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tapVerb, found := manifest.verbs["tap"]
+	if !found {
+		t.Fatal("the manifest has no tap")
+	}
+	decode := SchemaDecoder(catalog(t), "tap")
+	for body, want := range map[string]bool{
+		`{"x": "Add ticket", "expect_visible": ["Tickets: 1"]}`: true,
+		`{"x": "Add ticket", "expect_gone": ["Tickets: 0"]}`:    true,
+		`{"x": "Add ticket"}`:                        false,
+		`{"x": "Add ticket", "expect_change": true}`: false,
+		`{"x": "Add ticket", "expect_visible": ["Tickets: 1"], "expect_change": true}`: false,
+		`{"x": 120, "y": 300, "expect_visible": ["Tickets: 1"]}`:                       false,
+		`{"x": "@e3~g4", "expect_visible": ["Tickets: 1"]}`:                            false,
+		`{"text": "Add ticket", "expect_visible": ["Tickets: 1"]}`:                     false,
+	} {
+		args, err := decode([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if got := deviceCallOf("t", &tapVerb, args.Sub(), readsNow(args), overtakes(args), principal.Principal{UID: 1000},
+			Exclusive, time.Time{}).Overtakes; got != want {
+			t.Errorf("%s: overtakes %v, want %v", body, got, want)
+		}
+	}
 }

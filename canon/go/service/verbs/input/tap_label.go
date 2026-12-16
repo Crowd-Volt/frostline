@@ -75,6 +75,14 @@ const (
 	// labelFresh is the least a tap by label watches the screen under its target, in app seconds, however long the display had been
 	// still before: three frames, so an animation committed just before the tap shows its first frames.
 	labelFresh = 0.05
+	// labelFrames is how many presented frames in a row must show the target's own cells unchanged for it to count as still while
+	// another part of the screen keeps drawing (the last tap's button fading, a spinner): an animation that moves the target
+	// changes its pixels in every frame, and the rest of the screen says nothing about it.
+	labelFrames = 2
+	// labelTransition is the share of the screen's cells that, changed between two reads, make the screen a transition (a push,
+	// a pop, a sheet): the target's own cells then may hold by chance, a blank part of the screen that slides in where the tree
+	// already puts the target (FlowProbe's reset after confirm, 12-16), so only the quiet of the target's tiles says it is still.
+	labelTransition = 1.0 / 3
 	// A match no touch reaches is looked at again for this long, at least, in app seconds.
 	coveredWait = 2.0
 	coveredPoll = 500 * time.Millisecond
@@ -177,6 +185,18 @@ type labelRun struct { //nolint:govet // read order
 	// count stays the same, no frame was presented since that look, so its view is the screen's.
 	shown      uint64
 	shownKnown bool
+	// early is the screen's tiles read before the first look when the display was drawing then: a target whose cells hold from
+	// it through the frames after the look stood still while the look read the tree, so that tree's view of it stands.
+	early earlyTiles
+}
+
+// earlyTiles is one tiles read and the display's presentation count and the time it was taken at.
+type earlyTiles struct {
+	at     time.Time
+	hashes observe.Hashes
+	grid   observe.Grid
+	count  uint64
+	ok     bool
 }
 
 // look finds the label on the screen now: waiting wait app seconds, scrolling pages when it is not there.
@@ -219,6 +239,11 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	r.obs = obs
 	r.o.request.Call.Stages.Mark()
 	r.shown, r.shownKnown = obs.Activity(ctx)
+	if age, told := obs.LastChangeAge(ctx); r.shownKnown && told && age.Seconds() < labelQuiet {
+		if hashes, grid, tilesErr := obs.Tiles(ctx, false); tilesErr == nil {
+			r.early = earlyTiles{at: r.verbs.now(), hashes: hashes, grid: grid, count: r.shown, ok: true}
+		}
+	}
 	found, view, err := r.look(ctx, wait, 0)
 	if err != nil {
 		return Reply{}, err
@@ -340,6 +365,8 @@ type stillness struct {
 	stable    *bool
 	waitedMS  int64
 	animating bool
+	// spansLook says the target's cells held from before the first look: the look's view of it stands.
+	spansLook bool
 }
 
 // holdStill waits until the screen under the node has stopped moving, at most labelSettle of app time: a tap on a sheet that still
@@ -355,10 +382,27 @@ func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness
 		count  uint64
 		ok     bool
 	}
+	// steady counts the presented frames after first that showed the target's cells as first did; from is when first was
+	// read, and spans says first is the tiles read before the call's first look. prev is the last read's cells, and moved says
+	// a read showed a transition: the target's cells alone then say nothing.
+	var steady struct {
+		from   time.Time
+		cells  []int
+		first  []uint32
+		prev   []uint32
+		frames int
+		spans  bool
+		moved  bool
+	}
+	if e := r.early; e.ok && r.report == nil && r.scrolledOut == 0 {
+		last.hashes, last.grid, last.count, last.ok = e.hashes, e.grid, e.count, true
+		steady.first, steady.prev, steady.from, steady.spans = e.hashes.Cells, e.hashes.Cells, e.at, true
+	}
 	for ctx.Err() == nil {
 		count, known := r.obs.Activity(ctx)
 		hashes, grid, err := last.hashes, last.grid, error(nil)
-		if !known || !last.ok || count != last.count { // a frame presented since the last tiles: read them again
+		read := !known || !last.ok || count != last.count
+		if read { // a frame presented since the last tiles: read them again
 			hashes, grid, err = r.obs.Tiles(ctx, false)
 			last.hashes, last.grid, last.count, last.ok = hashes, grid, count, err == nil && known
 		}
@@ -368,6 +412,7 @@ func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness
 				var target map[int]bool
 				if f := w.raw[i].Frame; len(f) == 4 {
 					target = grid.TilesIn([4]float64{f[0], f[1], f[2], f[3]})
+					steady.cells = grid.CellsIn([4]float64{f[0], f[1], f[2], f[3]})
 				}
 				if len(target) == 0 {
 					target = nil
@@ -378,6 +423,24 @@ func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness
 				if age, told := r.obs.LastChangeAge(ctx); told && age > 0 {
 					watch.Feed(t-min(age.Seconds(), labelQuiet), hashes.Tiles)
 				}
+			}
+			if read && known {
+				if steady.prev != nil && observe.ChangedShare(steady.prev, hashes.Cells) > labelTransition {
+					steady.moved = true
+				}
+				steady.prev = hashes.Cells
+				switch {
+				case steady.first == nil:
+					steady.first, steady.from = hashes.Cells, r.verbs.now()
+				case observe.SameCells(steady.first, hashes.Cells, steady.cells):
+					steady.frames++
+				default:
+					steady.first, steady.from, steady.frames, steady.spans = hashes.Cells, r.verbs.now(), 0, false
+				}
+			}
+			if !steady.moved && steady.frames >= labelFrames && r.verbs.now().Sub(steady.from).Seconds()/scale >= labelFresh {
+				yes := true
+				return stillness{waitedMS: r.wallMS(began), stable: &yes, spansLook: steady.spans}
 			}
 			if verdict := watch.Feed(t, hashes.Tiles); verdict != nil && (t >= labelFresh || !verdict.Still) {
 				yes := verdict.Still
@@ -415,7 +478,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 		s := r.holdStill(ctx, w, node)
 		out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
 		out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
-		if s.stable != nil && *s.stable && r.unchanged(ctx) { // still, and nothing presented since the look: its view stands
+		if s.stable != nil && *s.stable && (s.spansLook || r.unchanged(ctx)) { // still since before the look: its view stands
 			r.o.request.Call.Stages.Lap("still")
 			return r.fire(ctx, w, node, out)
 		}

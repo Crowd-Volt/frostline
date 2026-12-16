@@ -17,6 +17,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/device"
+	"frostline/domain/locator"
 	"frostline/domain/principal"
 	"frostline/schema"
 )
@@ -41,6 +42,17 @@ func settlesFirst(verb *Verb) bool { return verb.Guard.Screen == nil || *verb.Gu
 func readsNow(args Args) bool {
 	look, ok := TypedArguments(args).(*schema.LookArgs)
 	return ok && look != nil && look.Now != nil && *look.Now
+}
+
+// overtakes says the call is a tap by label judged by --expect-visible or --expect-gone: it waits for its own target to be still
+// (the label tap's still wait) and answers when its conditions hold, so it ends its sender's running settle rather than wait
+// for the rest of the screen (device.Call.Overtakes). --expect-change judges the pixels, which the settle it would end still moves.
+func overtakes(args Args) bool {
+	tap, ok := TypedArguments(args).(*schema.TapArgs)
+	if !ok || tap == nil || tap.X == nil || tap.X.Text == nil || locator.IsReference(*tap.X.Text) || tap.Y != nil {
+		return false
+	}
+	return len(tap.ExpectVisible)+len(tap.ExpectGone) != 0 && (tap.ExpectChange == nil || !*tap.ExpectChange)
 }
 
 // carriesPrevious are the Go verbs whose reply can say what the last input did.

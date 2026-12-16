@@ -123,6 +123,46 @@ func (g Grid) cellRect(cell int) (x0, y0, x1, y1 int) {
 	return x0, y0, x1, y1
 }
 
+// CellsIn is the cells a rectangle [x y w h] in points overlaps, in order.
+func (g Grid) CellsIn(rect [4]float64) []int {
+	var out []int
+	x, y, w, h := rect[0], rect[1], rect[2], rect[3]
+	for cell := range CellColumns * CellRows {
+		x0, y0, x1, y1 := g.cellRect(cell)
+		if x < float64(x1) && x+w > float64(x0) && y < float64(y1) && y+h > float64(y0) {
+			out = append(out, cell)
+		}
+	}
+	return out
+}
+
+// ChangedShare is the share of the cells whose hashes differ between two frames: 1 when either frame has no cell hashes.
+func ChangedShare(a, b []uint32) float64 {
+	if len(a) != CellColumns*CellRows || len(b) != len(a) {
+		return 1
+	}
+	changed := 0
+	for i := range a {
+		if a[i] != b[i] {
+			changed++
+		}
+	}
+	return float64(changed) / float64(len(a))
+}
+
+// SameCells reports whether two frames' cell hashes agree on every cell of cells; false when either frame has no cell hashes.
+func SameCells(a, b []uint32, cells []int) bool {
+	if len(a) != CellColumns*CellRows || len(b) != len(a) || len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		if cell < 0 || cell >= len(a) || cell >= len(b) || a[cell] != b[cell] {
+			return false
+		}
+	}
+	return true
+}
+
 // tileOfCell is the tile the middle of a cell lies in.
 func (g Grid) tileOfCell(cell int) int {
 	x0, y0, x1, y1 := g.cellRect(cell)

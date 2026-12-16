@@ -48,8 +48,10 @@ type fakeObserver struct {
 	// readTakes is how long a read lasts on the clock; a read that a context deadline would cut fails.
 	readTakes time.Duration
 	// stalls is how many reads, before any other, the observer leaves unanswered for 10 s (the app's main thread is busy).
-	stalls     int
-	age        time.Duration // how long ago the display changed
+	stalls int
+	age    time.Duration // how long ago the display changed
+	// presents, when set, is how often the display presents a frame: AwaitPresent returns at the next one.
+	presents   time.Duration
 	recordAt   int
 	frame      int
 	count      uint64
@@ -123,6 +125,11 @@ func (o *fakeObserver) RenderPending(context.Context) (bool, uint64, bool) {
 func (o *fakeObserver) LastChangeAge(context.Context) (time.Duration, bool) { return o.age, o.age != 0 }
 func (o *fakeObserver) ForwardsDown(context.Context) []string               { return o.forwards }
 func (o *fakeObserver) AwaitPresent(_ context.Context, _ uint64, wait time.Duration) error {
+	if o.presents > 0 && o.presents <= wait {
+		o.clock.now = o.clock.now.Add(o.presents)
+		o.count++
+		return nil
+	}
 	o.clock.now = o.clock.now.Add(wait)
 	return nil
 }

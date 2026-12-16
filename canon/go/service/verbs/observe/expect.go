@@ -75,7 +75,15 @@ type expectation struct { //nolint:govet // read order
 	navigated   bool
 	// busy says the display had changed in the 50 ms before the watch began: a screen already moving makes "it changed" prove little.
 	busy bool
+	// afterInput says an input was just sent: its effect is on its way, so the first reads that miss read again at the
+	// display's next frame rather than after the read's own gap.
+	afterInput bool
 }
+
+// inputReads is how many reads after an input's first may follow the one before at the display's next frame: the effect of a
+// tap or a key shows in its first frames, and a tree that does not show it yet is read again then (a gap of 300-500 ms
+// otherwise, at FlowProbe's 30 ms reads).
+const inputReads = 3
 
 // activityBusy is how recently the display must have changed, when the watch begins, for the reply to say the screen was moving.
 const activityBusy = 50 * time.Millisecond
@@ -210,6 +218,9 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 	needTree := len(e.visible) != 0 || len(e.gone) != 0 || e.navigated
 	tw := newTreeWait(e.obs, clock, 300*time.Millisecond)
 	tw.deadline = deadline
+	if e.afterInput {
+		tw.quick = inputReads
+	}
 	changed := !e.change
 	var nodes []observe.Node
 	var baseline []observe.Node

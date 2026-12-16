@@ -99,6 +99,42 @@ func TestAnArmedExpectationComparesWithTheScreenFromBeforeTheInput(t *testing.T)
 	}
 }
 
+// After an input, a tree that does not show its effect yet is read again at the display's next frame, a few times, rather than
+// after the read's own gap (300 ms at least): the effect shows in the input's first frames.
+func TestAfterAnInputATreeThatMissesIsReadAgainAtTheNextFrame(t *testing.T) {
+	t.Parallel()
+	before, after := navTo("Tickets: 0", "Add ticket"), navTo("Tickets: 1", "Add ticket")
+	o := &fakeObserver{screens: []ports.Screen{before}, readTakes: 30 * time.Millisecond, presents: 16 * time.Millisecond}
+	a := newAround(o, "tap")
+	expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Visible: []string{"Tickets: 1"}, Timeout: seconds(2)})
+	if refused != nil || expecting == nil {
+		t.Fatal(a.stdout.String())
+	}
+	o.screens, o.reads = []ports.Screen{before, before, after}, 0 // the app shows the effect from its third read on
+	began := o.clock.now
+	found := expecting.Check(t.Context(), &service.InputDone{})
+	if found.Failed != nil {
+		t.Fatalf("not met: %s", a.stdout.String())
+	}
+	if waited := o.clock.now.Sub(began); waited > 150*time.Millisecond {
+		t.Fatalf("waited %v for three reads, want each at the next frame (3 x 30 ms + 2 x 16 ms)", waited)
+	}
+	// once the quick reads are spent, the gap holds: a tree read costs the app its own time
+	o.screens, o.reads = []ports.Screen{before, before, before, before, before, after}, 0
+	expecting, refused = a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Visible: []string{"Tickets: 1"}, Timeout: seconds(2)})
+	if refused != nil || expecting == nil {
+		t.Fatal(a.stdout.String())
+	}
+	o.screens, o.reads = []ports.Screen{before, before, before, before, before, after}, 0
+	began = o.clock.now
+	if found = expecting.Check(t.Context(), &service.InputDone{}); found.Failed != nil {
+		t.Fatalf("not met: %s", a.stdout.String())
+	}
+	if waited := o.clock.now.Sub(began); waited < 300*time.Millisecond {
+		t.Fatalf("waited %v: the reads after the quick ones kept the gap", waited)
+	}
+}
+
 func TestARegionThatKeepsMovingSaysNothingAboutNavigation(t *testing.T) {
 	t.Parallel()
 	// The only labels that change are inside the looping region (y 280..460).

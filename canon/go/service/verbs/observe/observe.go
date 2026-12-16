@@ -502,6 +502,8 @@ type treeWait struct {
 	seen     uint64
 	seenOK   bool
 	fresh    bool
+	// quick is how many more reads may follow the last at the display's next frame, without waiting out the gap.
+	quick int
 }
 
 const (
@@ -527,7 +529,7 @@ func (t *treeWait) due(now time.Time, count uint64, known bool) bool {
 	case now.Sub(t.at) >= treeWaitForce:
 		return true
 	}
-	return count != t.seen && now.Sub(t.at) >= t.gap()
+	return count != t.seen && (t.quick > 0 || now.Sub(t.at) >= t.gap())
 }
 
 // read is the screen: a new read when the display presented since the last one (or force), else the last one.
@@ -542,6 +544,9 @@ func (t *treeWait) read(ctx context.Context, force, all bool) (ports.Screen, err
 			var cancel context.CancelFunc
 			readCtx, cancel = context.WithDeadline(ctx, t.deadline)
 			defer cancel()
+		}
+		if t.screen != nil && t.quick > 0 {
+			t.quick--
 		}
 		screen, err := t.obs.Read(readCtx, all)
 		if err != nil {
@@ -575,6 +580,10 @@ func (t *treeWait) pause(ctx context.Context, remaining time.Duration) {
 		return
 	}
 	now := t.clock.Now()
+	if wait := t.at.Add(t.gap()).Sub(now); wait > 0 && t.quick > 0 {
+		_ = t.obs.AwaitPresent(ctx, t.seen, max(min(wait, remaining), time.Millisecond)) // a quick read: at the next frame
+		return
+	}
 	if wait := t.at.Add(t.gap()).Sub(now); wait > 0 {
 		_ = t.clock.Wait(ctx, min(wait, remaining)) // the last read is too new to read again
 		return

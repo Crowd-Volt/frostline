@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"frostline/api/wire"
@@ -31,7 +32,18 @@ type settleScript struct {
 	clock *fake.Clock
 	show  func(sample int) model.Evidence
 	log   *[]string
+	mu    *sync.Mutex
 	count int
+}
+
+// note adds an entry to a fake's call log, under mu when the log is shared: a settle's arm reads the tree and the display
+// baseline at once.
+func note(mu *sync.Mutex, log *[]string, entry string) {
+	if mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	*log = append(*log, entry)
 }
 
 func (d *settleScript) Observe(ctx context.Context, scope ports.EvidenceRequest, _ model.Budget) (model.Observation, error) {
@@ -40,7 +52,7 @@ func (d *settleScript) Observe(ctx context.Context, scope ports.EvidenceRequest,
 	}
 	at := d.clock.Now()
 	d.count++
-	*d.log = append(*d.log, "observe")
+	note(d.mu, d.log, "observe")
 	return model.Presented{Evidence: []model.Evidence{d.show(d.count)}, PresentedAt: at,
 		Sample: model.SampleIdentity{Session: scope.Session, AppEpoch: scope.AppEpoch, At: at, Sequence: model.Sequence(at)}}, nil
 }
@@ -105,6 +117,7 @@ func button(screen *tap.Screen, name string, covered bool) *tap.Screen {
 type settleRun struct { //nolint:govet // read order
 	reply  service.Reply
 	stdout string
+	mu     sync.Mutex // the log's: the arm reads the tree and the baseline at once
 	log    []string
 	// tails are the settle watches the call handed to the server (a run with track).
 	tails []func(context.Context) *service.Tail
@@ -161,10 +174,10 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	receipt.At = 1_500_000 // after the baseline read (the clock's first millisecond), before the first settle sample
 	run := &settleRun{}
 	device := &settleScript{Device: fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}}), clock: clock,
-		show: w.show, log: &run.log}
+		show: w.show, log: &run.log, mu: &run.mu}
 	reads := 0
 	screen := func(context.Context, model.Point) (tap.Screen, error) {
-		run.log = append(run.log, "tree")
+		note(&run.mu, &run.log, "tree")
 		reads++
 		read := w.after
 		if reads == 1 {
@@ -181,8 +194,8 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 			Recheck: func(context.Context) error { return nil }, Screen: screen, PixelsChanged: w.pixels, Run: "run 1",
 			Render: ports.NoRender,
 			Hold: func() func() {
-				run.log = append(run.log, "hold")
-				return func() { run.log = append(run.log, "release") }
+				note(&run.mu, &run.log, "hold")
+				return func() { note(&run.mu, &run.log, "release") }
 			}}, nil
 	})
 	var stdout, stderr bytes.Buffer
@@ -239,9 +252,10 @@ func TestAWaitingTapRepliesAsPythonDoes(t *testing.T) {
 	if strings.Index(run.stdout, `"settle_ms"`) > strings.Index(run.stdout, `"cmd"`) {
 		t.Fatalf("key order: %s", run.stdout)
 	}
-	// The hold covers the whole wait: it starts before the first read of the screen and ends after the last one.
+	// The hold covers the whole wait: it starts before the first read of the screen and ends after the last one. The tree and
+	// the display baseline are read at once, then the settle samples.
 	log := strings.Join(run.log, " ")
-	if !strings.HasPrefix(log, "hold tree observe observe ") || !strings.HasSuffix(log, " observe tree release") ||
+	if !strings.HasPrefix(log, "hold tree observe observe ") && !strings.HasPrefix(log, "hold observe tree observe ") || !strings.HasSuffix(log, " observe tree release") ||
 		strings.Count(log, "hold") != 1 || strings.Count(log, "release") != 1 {
 		t.Fatalf("order: %s", log)
 	}

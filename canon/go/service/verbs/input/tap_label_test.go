@@ -36,6 +36,14 @@ type labelScreens struct { //nolint:govet // read order
 	// moving is how many more reads of the tiles see the whole display change.
 	moving    int
 	tileReads uint32
+	// elsewhere: the display presents a new frame on every read, and every frame changes every tile and every cell but those of
+	// the rectangle around (it stays still while the rest of the screen draws).
+	elsewhere *[4]float64
+	presents  uint64
+	// stillFrom is the first tiles read (1-based) whose cells around elsewhere hold; the reads before it change them too.
+	stillFrom uint32
+	// drawing, when set, is the only part of the screen that draws (with elsewhere still): a button fading, not a transition.
+	drawing *[4]float64
 }
 
 func yes() *bool { v := true; return &v }
@@ -78,8 +86,14 @@ func (l *labelScreens) Hits(_ context.Context, ids []observe.NodeID) (map[observ
 func (l *labelScreens) LastChangeAge(context.Context) (time.Duration, bool) {
 	return l.still, l.still >= 0
 }
-func (l *labelScreens) AnimationPending(context.Context) bool   { return l.pending }
-func (l *labelScreens) Activity(context.Context) (uint64, bool) { return 0, false }
+func (l *labelScreens) AnimationPending(context.Context) bool { return l.pending }
+func (l *labelScreens) Activity(context.Context) (uint64, bool) {
+	if l.elsewhere != nil {
+		l.presents++
+		return l.presents, true
+	}
+	return 0, false
+}
 func (l *labelScreens) AwaitPresent(context.Context, uint64, time.Duration) error {
 	return nil
 }
@@ -94,7 +108,33 @@ func (l *labelScreens) Tiles(context.Context, bool) (observe.Hashes, observe.Gri
 			tiles[i] = l.tileReads
 		}
 	}
-	return observe.Hashes{Tiles: tiles}, observe.Grid{Width: 402, Height: 874, StartRow: 54}, nil
+	grid := observe.Grid{Width: 402, Height: 874, StartRow: 54}
+	if l.elsewhere == nil {
+		return observe.Hashes{Tiles: tiles}, grid, nil
+	}
+	l.tileReads++
+	cells := make([]uint32, observe.CellColumns*observe.CellRows)
+	for i := range tiles {
+		tiles[i] = l.tileReads
+	}
+	for i := range cells {
+		cells[i] = l.tileReads
+		if l.drawing != nil {
+			cells[i] = 0
+		}
+	}
+	if l.drawing != nil {
+		for _, cell := range grid.CellsIn(*l.drawing) {
+			cells[cell] = l.tileReads
+		}
+	}
+	for _, cell := range grid.CellsIn(*l.elsewhere) {
+		cells[cell] = l.tileReads
+		if l.tileReads >= l.stillFrom {
+			cells[cell] = 0
+		}
+	}
+	return observe.Hashes{Tiles: tiles, Cells: cells}, grid, nil
 }
 
 func (l *labelScreens) Frame(context.Context) (ports.Pixels, error) {
@@ -262,6 +302,61 @@ func TestTapLabelCountsTheTimeTheDisplayWasAlreadyStillTowardsItsQuiet(t *testin
 		if got := waited(c.still, c.moving); got < c.min || got > c.max {
 			t.Errorf("%s: waited %d ms, want %d..%d", c.why, got, c.min, c.max)
 		}
+	}
+}
+
+// The last tap's button still fades beside the target: every frame changes the target's tiles (they are wider than the button)
+// but not the target's own cells. Three frames that leave those cells alone make the target still; the tap does not wait for the
+// whole quiet window, nor for the rest of the screen.
+func TestTapLabelTapsATargetThatStaysStillWhileTheRestOfTheScreenDraws(t *testing.T) {
+	b, l := labelBox(t, []observe.Node{button(1, "Reset cart", 100, 600)})
+	l.still, l.pending, l.elsewhere, l.drawing = -1, true, &[4]float64{80, 590, 40, 20}, &[4]float64{0, 300, 402, 60}
+	got := b.run("a", "tap", "Reset cart")
+	has(t, got, `"tap":[100,600]`)
+	settle, ok := got.reply["settle"].(map[string]any)
+	if !ok || settle["stable"] != true {
+		t.Fatalf("no stable settle in %s", got.raw)
+	}
+	if ms, _ := settle["waited_ms"].(float64); ms < 50 || ms > 70 {
+		t.Fatalf("waited %v ms, want the fresh look only (50..70)", ms)
+	}
+	// a target whose own cells change in every frame is not still: the wait runs out
+	b2, l2 := labelBox(t, []observe.Node{button(1, "Reset cart", 100, 600)})
+	l2.still, l2.pending, l2.elsewhere = -1, true, &[4]float64{300, 200, 20, 20}
+	got = b2.run("a", "tap", "Reset cart")
+	if settle, _ := got.reply["settle"].(map[string]any); settle["stable"] != false {
+		t.Fatalf("a target that moves in every frame counted as still: %s", got.raw)
+	}
+	// the whole screen draws but the target's cells: a transition, where they may hold by chance (a blank part of a screen
+	// sliding in where the tree already puts the target), so the target's tiles must be quiet, and here they never are
+	b3, l3 := labelBox(t, []observe.Node{button(1, "Reset cart", 100, 600)})
+	l3.still, l3.pending, l3.elsewhere = -1, true, &[4]float64{80, 590, 40, 20}
+	got = b3.run("a", "tap", "Reset cart")
+	if settle, _ := got.reply["settle"].(map[string]any); settle["stable"] != false {
+		t.Fatalf("a target whose cells held through a transition counted as still: %s", got.raw)
+	}
+}
+
+// While the display draws, a tap by label reads the tiles before it looks for the label. A target whose cells hold from that read on
+// stood still while the look read the tree: the tap takes the look's view of it and reads the tree no second time.
+func TestTapLabelTrustsItsLookWhenTheTargetHeldFromBeforeIt(t *testing.T) {
+	b, l := labelBox(t, []observe.Node{button(1, "Reset cart", 100, 600)})
+	l.still, l.elsewhere, l.drawing = 10*time.Millisecond, &[4]float64{80, 590, 40, 20}, &[4]float64{0, 300, 402, 60}
+	got := b.run("a", "tap", "Reset cart")
+	has(t, got, `"tap":[100,600]`)
+	if settle, _ := got.reply["settle"].(map[string]any); settle["stable"] != true {
+		t.Fatalf("no stable settle in %s", got.raw)
+	}
+	if len(l.seeks) != 1 {
+		t.Fatalf("looked %d times, want once: the target held from before the look", len(l.seeks))
+	}
+	// the target's cells changed after the read before the look: the look may show it where it was, so the tap looks again
+	b2, l2 := labelBox(t, []observe.Node{button(1, "Reset cart", 100, 600)})
+	l2.still, l2.elsewhere, l2.stillFrom, l2.drawing = 10*time.Millisecond, &[4]float64{80, 590, 40, 20}, 2, &[4]float64{0, 300, 402, 60}
+	got = b2.run("a", "tap", "Reset cart")
+	has(t, got, `"tap":[100,600]`)
+	if len(l2.seeks) != 2 {
+		t.Fatalf("looked %d times, want twice: the target moved after the read before the look", len(l2.seeks))
 	}
 }
 

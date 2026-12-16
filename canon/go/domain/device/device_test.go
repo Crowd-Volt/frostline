@@ -188,6 +188,40 @@ func TestANewWatchEndsTheOldOneAndTheOldResultIsDropped(t *testing.T) {
 	}
 }
 
+// A tap by label that answers to its own conditions does not wait for the rest of its sender's last input to settle: it ends
+// that watch when it arrives, and starts once the watch has ended.
+func TestAnOvertakingInputEndsItsSendersWatch(t *testing.T) {
+	s := New(limits)
+	s.On(t0, Admit{tap("a", alice)})
+	s.On(t0, TailBegin{ID: "a"})
+	next := tap("b", alice)
+	next.Overtakes = true
+	effects := s.On(t0, Admit{next})
+	if !has(effects, StopTail{ID: "a"}) || started(effects, "b") != nil {
+		t.Fatalf("the watch was not ended, or b ran beside it: %v", effects)
+	}
+	s.On(t0, TailEnd{ID: "a"})
+	if started(s.On(t0, Finish{ID: "a"}), "b") == nil {
+		t.Fatal("b did not start once the watch ended")
+	}
+}
+
+// Another sender's watch is not this input's to end: it waits, as any screen call does.
+func TestAnOvertakingInputWaitsForAnotherSendersWatch(t *testing.T) {
+	s := New(limits)
+	s.On(t0, Admit{tap("a", bob)})
+	s.On(t0, TailBegin{ID: "a"})
+	next := tap("b", alice)
+	next.Overtakes = true
+	if effects := s.On(t0, Admit{next}); has(effects, StopTail{ID: "a"}) || started(effects, "b") != nil {
+		t.Fatalf("alice's input ended bob's watch or ran beside it: %v", effects)
+	}
+	s.On(t0, TailEnd{ID: "a", Result: &Tail{Line: "bob's"}})
+	if started(s.On(t0, Finish{ID: "a"}), "b") == nil {
+		t.Fatal("b did not start after bob's watch")
+	}
+}
+
 func TestACallThatStopsTheDeviceEndsTheWatchAndDropsTheResult(t *testing.T) {
 	s := New(limits)
 	s.On(t0, Admit{tap("a", alice)})

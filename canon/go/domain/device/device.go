@@ -9,7 +9,8 @@
 //   - An Exclusive call (a Go mutation) runs alone on its device, in arrival order, and holds the device until its settle watch
 //     ends. A Shared call (a read, a Python verb, a launch) runs beside others.
 //   - A call that reads or changes the screen (Call.Screen) does not start while a settle watch runs: nobody reads or taps a
-//     moving screen. A watch belongs to the call that began it; a newer watch ends the older one.
+//     moving screen. A watch belongs to the call that began it; a newer watch ends the older one. An input that waits only for
+//     its own target and answers to its own conditions (Call.Overtakes) ends its sender's running watch when it arrives instead.
 //   - A call that stops or starts the device over (Call.Stops) ends the watch, the one running when it arrives and one that
 //     begins while it waits, and drops what an older watch found.
 //   - What a watch found is kept for Limits.Keep, for the next call of the same sender that can carry it (Call.Carries), once.
@@ -75,6 +76,10 @@ type Call struct {
 	Screen bool
 	// Carries: the call takes what the last watch found, when it was its sender's.
 	Carries bool
+	// Overtakes: the call is an input that waits for its own target to be still and is judged by its own conditions (a tap by
+	// label with --expect-visible or --expect-gone): it ends the running watch of its sender's earlier input when it arrives,
+	// rather than wait for the rest of the screen to settle. Another sender's watch it waits for, as any screen call does.
+	Overtakes bool
 	// Stops: the call stops or starts the device over (down, up, relaunch, snapshot restore, data clear): a watch means nothing
 	// after it, and the inputs and screen reads behind it wait for it.
 	Stops bool
@@ -394,6 +399,9 @@ func (s *State) admit(at time.Time, c *Call) []Effect {
 			out = append(out, StopTail{ID: s.watcher})
 		}
 		s.kept = nil
+	}
+	if watching, ok := s.calls[s.watcher]; ok && c.Overtakes && !c.Stops && watching.call.Sender == c.Sender {
+		out = append(out, StopTail{ID: s.watcher})
 	}
 	_, dup := s.calls[c.ID]
 	switch {

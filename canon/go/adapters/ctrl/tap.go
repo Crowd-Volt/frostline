@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"frostline/domain/model"
 	"frostline/ports"
@@ -126,6 +127,17 @@ func (d *TapDevice) Observe(ctx context.Context, evidence ports.EvidenceRequest,
 		return nil, fmt.Errorf("tap evidence: %w", err)
 	}
 	return observation, nil
+}
+
+// AwaitPresent waits on the resident for the display's activity count to pass after, at most wait (whole milliseconds, 1 to
+// 1000): the settle samples at the frame that came. presented is false when none came.
+func (d *TapDevice) AwaitPresent(ctx context.Context, after uint64, wait time.Duration) (bool, error) {
+	ms := uint16(min(max(wait.Milliseconds(), 1), 1000)) //nolint:gosec // 1..1000
+	count, err := d.Client.PresentWait(ctx, d.Client.expected, after, ms)
+	if err != nil {
+		return false, fmt.Errorf("wait for a presented frame: %w", err)
+	}
+	return count != nil, nil
 }
 
 // Seen returns trusted request-log state and discards guest receipt evidence.

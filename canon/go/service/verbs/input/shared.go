@@ -82,10 +82,12 @@ func arrived(watched *Watched) {
 // "unknown". It returns what the reads cost the device.
 func armSettle(ctx context.Context, device *tapservice.Call) (*tapservice.Screen, model.HostDurationNS, error) {
 	began := time.Now()
-	before := readScreen(ctx, device)
 	if err := configureSettle(device); err != nil {
 		return nil, 0, err
 	}
+	// The tree and the display baseline are read at once: they are different reads of the resident, and each is about 20-30 ms.
+	screen := make(chan *tapservice.Screen, 1)
+	go func() { screen <- readScreen(ctx, device) }()
 	probe := ports.EvidenceRequest{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,
 		Channels: ports.ChannelSet(ports.ChannelActivity, ports.ChannelLayerHash), Render: device.Render}
 	if evidence, err := device.Device.Observe(ctx, probe, device.Budget); err == nil {
@@ -93,7 +95,7 @@ func armSettle(ctx context.Context, device *tapservice.Call) (*tapservice.Screen
 			device.Baseline = &presented
 		}
 	}
-	return before, model.HostDurationNS(time.Since(began)), nil
+	return <-screen, model.HostDurationNS(time.Since(began)), nil
 }
 
 // watchEffect builds what the reply says after the settle ended. explain adds effect.navigated_by.
