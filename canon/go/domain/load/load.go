@@ -170,6 +170,8 @@ type Device struct {
 }
 
 // Readout is what doctor shows: counts, the measured demand against the knee, the live guards and the memory floor.
+// Pausable is the part of the background reserve, and PausableAnon the memory, of the runtime's own background device (the
+// shared-cache build or its pass): the work a foreground up pauses (Admit's preempt).
 type Readout struct {
 	Devices        []Device `json:"devices"`
 	Guards         []Guard  `json:"guards"`
@@ -184,6 +186,8 @@ type Readout struct {
 	KneeCores      float64  `json:"knee_cores"`
 	MemReserve     int64    `json:"mem_reserve_bytes"`
 	BgReserve      int64    `json:"background_reserve_bytes"`
+	Pausable       int64    `json:"pausable_reserve_bytes,omitempty"`
+	PausableAnon   int64    `json:"pausable_anon_bytes,omitempty"`
 	MemHeadroom    int64    `json:"mem_headroom_bytes"`
 	UnderKnee      bool     `json:"under_knee"`
 	CacheBuilding  bool     `json:"shared_cache_building"`
@@ -225,6 +229,10 @@ func (r *Readout) count(d *Device) {
 		r.BackgroundN++
 		r.CacheBuilding = r.CacheBuilding || d.Role == RoleBuild
 		r.BgReserve += max(0, reserve(d.Role)-d.AnonBytes)
+		if d.Device == BackgroundDevice {
+			r.Pausable += max(0, reserve(d.Role)-d.AnonBytes)
+			r.PausableAnon += d.AnonBytes
+		}
 	case d.Activity == Paused:
 		r.PausedN++
 	case d.Activity == Active:

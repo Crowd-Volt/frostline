@@ -2312,9 +2312,10 @@ def _bg_stop_recording():
     return {'session': s.get('id'), 'rc': rc, 'seconds': round(time.time() - t, 1)}
 
 
-def _bg_freeze():
+def _bg_freeze(preempt: str | None = None):
     """canon4.15: pause the background shared-cache build while a foreground launch boots (same CPUs and disk).
-    canon4.16: a build already paused (held) stays paused; the record notes this launch."""
+    canon4.16: a build already paused (held) stays paused; the record notes this launch. PREEMPT: this up's session id, when the
+    core's `_admit` answered preempt: the pause lasts its device's life (frostline_bgbuild.preempt_hold)."""
     unit = _bg_unit() if INSTALLED else None
     if not unit:
         return None
@@ -2332,7 +2333,7 @@ def _bg_freeze():
             return None
         rec = {'unit': unit, 'since': time.time()}
     rec.update(t=time.time(), pid=os.getpid(), ino=SS.pidfs_inode(os.getpid()), launching=True)   # by pidfd: hidepid hides a step's /proc
-    _bg_frozen_write(rec)
+    _bg_frozen_write(_bb().preempt_hold(rec, preempt, DEVICE or '') if preempt else rec)
     return unit
 
 
@@ -2424,7 +2425,7 @@ def _bg_hold():
     """canon4.16: after a foreground launch or down, during the build's generation: keep it paused BG_HOLD_S more (the user's next
     launch finds its pages still in memory), within BG_FROZEN_MAX_S per build; otherwise resume it now."""
     rec = _bg_frozen_rec()
-    if not rec:
+    if not rec or _bb().preempt_live(rec, _preempt_alive):   # onboarding-3: paused for a device's life (released by the build's watchdog)
         return
     end = _bg_hold_end(rec)
     if not _bg_generating() or end <= time.time():
@@ -2432,6 +2433,20 @@ def _bg_hold():
         return
     rec.update(launching=False, hold_until=end)
     _bg_frozen_write(rec)
+
+
+def _preempt_alive(sid: str, device: str) -> bool:   # onboarding-3: session SID still runs on DEVICE ('' solo), not as a free standby (the host's)
+    s = SS.read(SS.key(device or None)) or {}
+    return s.get('id') == sid and s.get('state') not in ('ended', 'failed') and not _free_standby(s) and supervisor_alive(s)
+
+
+def _bg_preempt_stop(held: dict[str, str], why: str = 'a first up fits only without it') -> None:   # onboarding-3: paused past PREEMPT_MAX_S, or a first up that fits only without it: the build stops (no try), queued for HELD's down
+    b, s = _bg_record(), SS.read(BG_DEVICE) or {}
+    _bg_want_write(b.get('app') or '', b.get('variant') or '', why, held)
+    _bg_thaw()
+    if s.get('id'):
+        subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', BG_DEVICE], ['down', '--json', '--session', s['id'],
+                       '--why', 'a device held the paused build too long']), stdin=subprocess.DEVNULL, capture_output=True, timeout=120, env=_cache_worker_env())
 
 
 def _bg_release_if_due():
@@ -2444,6 +2459,8 @@ def _bg_release_if_due():
     booting = rec.get('launching') and now - rec.get('t', 0) < 180 and SS.runs(rec.get('pid'), rec.get('ino'))
     if booting:
         return
+    if held := _bb().preempt_live(rec, _preempt_alive):   # onboarding-3: a device holds it until its down, within PREEMPT_MAX_S
+        return None if not _bb().preempt_over(rec, _bg_record().get('frozen_s') or 0, now) else _bg_preempt_stop(held, f'paused by a device past {_bb().PREEMPT_MAX_S} s')
     if not _bg_generating() or now >= _bg_hold_end(rec) or (now >= rec.get('hold_until', 0) and not _bg_fg_live()):
         _bg_thaw()
 
@@ -3260,6 +3277,9 @@ def _unit_gb(s):   # the GB session S's launch unit holds now (anon + shmem: pag
     return 0.0
 
 
+ADMIT_SEEN = {}   # onboarding-3: the last `_admit` answer's preempt: pause or stop the shared-cache build to start
+
+
 def _admit(app=None, hold=False):
     """DESIGN-density-6-admission PR 3: the core's `_admit` for this device (priced by APP): None to start, else (reason, why). A
     team box's memory is its arbiter's (frostline_arbiter.inside_room). SEC-3049: only `admit: true` starts (F3); a core that is not
@@ -3274,6 +3294,7 @@ def _admit(app=None, hold=False):
         return ('absent' if isinstance(e.__cause__, (FileNotFoundError, ConnectionRefusedError)) else 'unanswered', str(e))
     if r.get('admit') is not True and (r.get('admit') is not False or not r.get('reason')):
         raise Fail('internal', 'the load reader gave no decision: %s' % json.dumps(r)[:200])
+    ADMIT_SEEN['preempt'] = r.get('preempt') if r.get('preempt') in ('pause', 'stop') else None   # onboarding-3: what this up does to the build (up_effects)
     return None if r['admit'] or (r['reason'] == 'memory' and FC.team_box(unreadable=False)) else (r['reason'], r.get('why'))
 
 
@@ -13677,11 +13698,11 @@ def _bg_want_read():
         return None
 
 
-def _bg_want_write(app, variant, why):
+def _bg_want_write(app, variant, why, preempt: dict[str, str] | None = None):
     try:
         AGENT_ROOT.mkdir(parents=True, exist_ok=True)
         tmp = BG_WANT.with_name('bgcache.want.%d' % os.getpid())
-        tmp.write_text(json.dumps({'app': str(app), 'variant': variant or '', 'why': why, 'at': time.time()}) + '\n')
+        tmp.write_text(json.dumps({'app': str(app), 'variant': variant or '', 'why': why, 'at': time.time(), **({'preempt': preempt} if preempt else {})}) + '\n')
         os.replace(tmp, BG_WANT)
     except OSError:
         pass
@@ -13697,6 +13718,8 @@ def _bg_want_take():
 def _bg_yield_to_build():
     """canon4.24: an order-record or LaunchServices pass hands the lock to a queued shared-cache build: started again
     detached once this pass let the lock go (its unrecorded apps stay pending for the next pass)."""
+    if _bb().preempt_live(_bg_want_read(), _preempt_alive):   # onboarding-3: queued for its holders' down (_after_down)
+        return None
     w = _bg_want_take()
     if not w or not w.get('app'):
         return None
@@ -13791,6 +13814,8 @@ def _cache_lazy(s, a):
     if s.get('xct') and _admitted_shared_cache():   # xct-dyld-cache: a plain build would admit at once and hold the cache lock
         return {'state': 'uncached', 'view': 'xct', 'uncached': True, 'note': 'this XCUITest launch ran uncached: %s' % dc.get('reason')}
     rec = _bg_record()
+    if _bb().preempt_live(_bg_want_read(), _preempt_alive):   # onboarding-3: a build a device paused too long waits for its down
+        return {'state': 'queued', 'uncached': True, 'note': 'this launch ran without the shared cache; its build resumes when the device goes down'}
     if _bg_building():   # canon4.25: a live build holds the lock (an order pass holding it gets the build queued below)
         return {'state': 'building', 'uncached': True, 'note': 'this launch ran without the shared cache (slower) while it builds'}
     # #2174: a member whose setup started no build has no app in its record: the runtime's Settings, as doctor promises
@@ -13895,6 +13920,8 @@ def _after_down():
     out = {'ok': True, 'after_down': True}
     if kick:
         out['order_records'] = kick
+    elif not _bg_busy() and (nxt := _bg_yield_to_build()):   # onboarding-3: the build a device paused, queued for this down
+        out['shared_cache'] = nxt
     out['retention'] = auto_gc()
     return out
 

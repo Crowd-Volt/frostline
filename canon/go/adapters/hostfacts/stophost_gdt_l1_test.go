@@ -254,3 +254,51 @@ func TestBeginMeansASessionNamedInTheLineageAndNoOtherName(t *testing.T) {
 		t.Fatalf("begin for a name outside the lineage = %+v, %v", got, err)
 	}
 }
+
+// onboarding-3 (root 12-16): a build paused for a device's life (the up's `_admit` answered preempt pause, its record names
+// the holder) stays paused through another device's down, its begin and its end, while that session lives; once the holder
+// is gone the old rules apply, and a down of the build's own device still thaws it. MEASURED lab 5 (overlay of the Python
+// side alone): the build was thawed within 40 s while the holder p2 still ran.
+func TestAPausedBuildItsDeviceHoldsSurvivesOtherDowns(t *testing.T) {
+	b := newStopBox(t)
+	b.docs["d1"] = map[string]any{"id": "s1", "state": "ready"}
+	b.docs["p2"] = map[string]any{"id": "agent-p2", "state": "ready"}
+	now := 1_800_000_000.0
+	b.frozen(map[string]any{"unit": "u", "since": now - 400, "hold_until": now - 1, "launching": false,
+		"preempt": map[string]any{"agent-p2": "p2"}})
+	if _, err := gdtL1Begin(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.stopper().End(context.Background(), ports.RunAs{Device: "d1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.thawed) != 0 || b.read(filepath.Join(b.agent(), "bgcache.frozen")) == "<none>" {
+		t.Fatalf("d1's down thawed a build p2 holds: thawed %v", b.thawed)
+	}
+	b.docs["p2"] = map[string]any{"id": "agent-p2", "state": "ended"}
+	if _, err := gdtL1Begin(b); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.thawed, []string{"u"}) {
+		t.Fatalf("with its holder gone the build was not resumed: thawed %v", b.thawed)
+	}
+	// onboarding-3 lab 5: p2's down refilled a free warm-pool standby under the same id: the host's, so it holds nothing.
+	b.thawed = nil
+	b.docs["p2"] = map[string]any{"id": "agent-p2", "state": "standby", "standby": map[string]any{"pool": true}}
+	b.frozen(map[string]any{"unit": "u", "since": now - 400, "hold_until": now - 1, "preempt": map[string]any{"agent-p2": "p2"}})
+	if err := b.stopper().End(context.Background(), ports.RunAs{Device: "d1"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.thawed, []string{"u"}) {
+		t.Fatalf("a free standby held the build paused: thawed %v", b.thawed)
+	}
+	b.thawed = nil
+	b.docs["p2"] = map[string]any{"id": "agent-p2", "state": "ready"}
+	b.frozen(map[string]any{"unit": "u", "since": now - 10, "preempt": map[string]any{"agent-p2": "p2"}})
+	if _, err := b.stopper().Begin(context.Background(), ports.RunAs{Device: "bgcache"}, ports.StopSpec{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.thawed, []string{"u"}) {
+		t.Fatalf("a down of the build's own device left it frozen: thawed %v", b.thawed)
+	}
+}

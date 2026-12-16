@@ -94,6 +94,21 @@ func TestAdmitCountsStartingDevices(t *testing.T) {
 	}
 }
 
+// root 12-16: a first device that fits only without the runtime's own build is admitted, and the answer says what the up does
+// to the build (MEASURED onboarding-3, .43, 2 vCPU / 7.7 GiB: this box refused it "the box is full").
+func TestAdmitAnswersWhatAFirstUpDoesToTheBuild(t *testing.T) {
+	obj := admitCall(t, loadSessions(), `{"for_device":"d1"}`, func(_ context.Context, units []load.Unit) (load.Sample, error) {
+		s := load.Sample{Host: load.Host{VCPUs: 2, WindowS: 1, CPUSome: 10, MemTotal: 8290013184, MemAvailable: 5870809088}}
+		for _, u := range units {
+			s.Units = append(s.Units, load.UnitSample{Unit: u, AnonBytes: 1603792896})
+		}
+		return s, nil
+	}, nil)
+	if obj["admit"] != true || obj["preempt"] != load.PreemptStop || !strings.Contains(fmt.Sprint(obj["why"]), "build stops") {
+		t.Fatalf("a first device beside the build on a small box: want admit that stops it, got %v", obj)
+	}
+}
+
 // The administrator's FROSTLINE_MAX_DEVICES is a plain count.
 func TestAdmitHoldsTheOperatorCount(t *testing.T) {
 	t.Setenv("FROSTLINE_MAX_DEVICES", "1")

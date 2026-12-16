@@ -42,13 +42,24 @@ type Want struct {
 	Cap int
 }
 
-// Decision is the answer: start now, or wait for Reason (Why says it in words). Readout is the box as judged.
+// Decision is the answer: start now, or wait for Reason (Why says it in words). Readout is the box as judged. Preempt is what
+// the device does to the runtime's own background work (the shared-cache build or its pass) to start: PreemptPause when it fits
+// once that work stops growing (paused for the device's life, resumed after), PreemptStop for a first device that fits only
+// without that work's memory too (stopped, and started again after the device's down). Root 12-16: no box refuses a first up
+// because of our own background build.
 type Decision struct {
 	Reason  Reason  `json:"reason,omitempty"`
 	Why     string  `json:"why,omitempty"`
+	Preempt string  `json:"preempt,omitempty"`
 	Readout Readout `json:"load"`
 	Admit   bool    `json:"admit"`
 }
+
+// What a starting device does to the runtime's background work (Decision.Preempt).
+const (
+	PreemptPause = "pause"
+	PreemptStop  = "stop"
+)
 
 // StartPace is how many devices may start at once on a box of vcpus: a burst of starts is what makes first frame slow
 // (MEASURED, lab, 8 vCPUs: `up` p50 18 s for 10 at once against 8-9 s for one). Root's ruling 2 of 2026-12-14.
@@ -61,6 +72,21 @@ func Admit(s *Sample, w *Want) Decision {
 	r.ReadoutOnly = false
 	d := Decision{Readout: r, Admit: true}
 	free := r.MemHeadroom - w.Coming - w.PendingAnon
+	// Background work holds a reserve for what it will still take. The runtime's own background device pauses while a
+	// foreground device runs and a paused unit takes nothing more, so a device that fits without its reserve starts and pauses
+	// it. Its pages stay in memory while it is paused (MEASURED onboarding-3, 2 vCPU / 7.7 GiB: the builder left 1.9 GiB
+	// available), so a first device (none of the account's up or starting) that fits only without them stops it instead
+	// (MEASURED onboarding-2 and -3, .42 and .43: "the box is full: 0.0 GiB is free over the reserve of 6.7 GiB" for a named
+	// device beside a build holding 1.5 GiB).
+	first := r.ActiveN+r.IdleN+r.PausedN+w.Devices+w.Starting+w.Pending == 0
+	preempt := ""
+	switch need := w.Predicted.AnonBytes; {
+	case free >= need:
+	case r.Pausable > 0 && free+r.Pausable >= need:
+		preempt, free = PreemptPause, free+r.Pausable
+	case first && r.PausableAnon > 0 && free+r.Pausable+r.PausableAnon >= need:
+		preempt, free = PreemptStop, free+r.Pausable+r.PausableAnon
+	}
 	starting, asked := w.Starting+w.Pending, r.DemandCores+w.PendingCores
 	switch {
 	case w.Cap > 0 && w.Devices+w.Pending >= w.Cap:
@@ -78,6 +104,13 @@ func Admit(s *Sample, w *Want) Decision {
 		d.Reason, d.Why = ReasonPressure, "the box's CPU is under pressure from any of its processes: "+overGuards(r.Guards)
 	}
 	d.Admit = d.Reason == ""
+	if d.Admit && preempt != "" {
+		d.Preempt = preempt
+		d.Why = fmt.Sprintf("the shared-cache build %s: without it %.1f GiB is free over the reserve of %.1f GiB and a device "+
+			"of this app takes about %.1f GiB", map[string]string{PreemptPause: "pauses while this device runs and resumes after",
+			PreemptStop: "stops and starts again after this device's down"}[preempt], gibs(free), gibs(r.MemReserve+r.BgReserve-r.Pausable),
+			gibs(w.Predicted.AnonBytes))
+	}
 	return d
 }
 

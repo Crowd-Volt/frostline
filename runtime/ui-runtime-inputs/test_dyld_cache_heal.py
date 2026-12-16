@@ -3,8 +3,10 @@ so a write descriptor opened while it was writable cannot change the bytes the d
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dyld_cache  # noqa: E402
@@ -58,6 +60,34 @@ class HealTest(unittest.TestCase):
         link = self.dir / 'link'
         link.symlink_to(self.p)
         self.assertFalse(dyld_cache._read_only_or_healed(link, []))
+
+
+class CappedTest(unittest.TestCase):
+    """onboarding-3: the builder's BUILD_SECONDS is its running time. A device's up freezes the build's unit (root 12-16: for
+    the device's life), and CLOCK_MONOTONIC runs on while it is frozen: the loop's gap past 1 s moves the deadline."""
+
+    def run_capped(self, jump):
+        real, n = time.monotonic, [0]
+
+        def clock():   # the loop's clock jumps JUMP s once, as after a thaw
+            n[0] += 1
+            return real() + (jump if n[0] > 3 else 0)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name) / 'log'
+        with mock.patch.object(dyld_cache.time, 'monotonic', clock):
+            rc, _ = dyld_cache._capped([sys.executable, '-c', 'import time; time.sleep(0.6)'], dict(os.environ), out, 5)
+        return rc
+
+    def test_a_frozen_gap_is_not_the_builders_time(self):
+        self.assertEqual(self.run_capped(600), 0)
+
+    def test_the_cap_still_ends_a_builder_that_runs_too_long(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name) / 'log'
+        rc, _ = dyld_cache._capped([sys.executable, '-c', 'import time; time.sleep(30)'], dict(os.environ), out, 0.5)
+        self.assertEqual(rc, -15)
 
 
 if __name__ == '__main__':

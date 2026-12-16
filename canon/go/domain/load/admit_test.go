@@ -86,13 +86,19 @@ func TestAdmitCountsMemoryStillComing(t *testing.T) {
 	}
 }
 
-func TestAdmitReservesALiveBuild(t *testing.T) {
+// A live build's reserve is kept free for it; a device that fits only inside that reserve starts and pauses the build (root
+// 12-16), and one that does not fit even then waits for memory.
+func TestAdmitReservesALiveBuildUnlessTheDevicePausesIt(t *testing.T) {
 	s := box(1, 0.8)
 	s.Host.MemAvailable = MemReserve(s.Host.MemTotal) + 4*gib
 	s.Units = append(s.Units, UnitSample{Unit: Unit{Device: BackgroundDevice, Name: "b", Role: RoleBuild}, AnonBytes: gib})
 	d := Admit(&s, want(0.8))
-	if d.Admit || d.Reason != ReasonMemory {
-		t.Fatalf("a build holding 1 of its %d GiB reserve leaves 0 GiB: want memory, got %+v", BuildReserve/gib, d)
+	if !d.Admit || d.Preempt != PreemptPause {
+		t.Fatalf("a build holding 1 of its %d GiB reserve leaves 0 GiB: want admit that pauses it, got %+v", BuildReserve/gib, d)
+	}
+	s.Host.MemAvailable = MemReserve(s.Host.MemTotal) + gib/2
+	if d = Admit(&s, want(0.8)); d.Admit || d.Preempt != "" || d.Reason != ReasonMemory {
+		t.Fatalf("0.5 GiB over the reserve, the build paused or not: want memory, got %+v", d)
 	}
 }
 
@@ -165,5 +171,50 @@ func TestPendingDevicesCountAsStarting(t *testing.T) {
 	}
 	if w := want(0.8); func() bool { w.Pending, w.PendingCores = 1, 10.5; return Admit(&s, w).Reason != ReasonCPU }() {
 		t.Fatal("pending demand 10.5 + 0.8 over the knee 10.96: want cpu")
+	}
+}
+
+// smallBox is onboarding-2's 2-vCPU / 7.7 GiB runner with the shared-cache build running (anon 0.1 GiB of its 5 GiB reserve).
+func smallBox(avail int64) Sample {
+	return Sample{Host: Host{VCPUs: 2, MemTotal: 77 * gib / 10, MemAvailable: avail, CPUSome: 10, Busy: 0.5},
+		Units: []UnitSample{{Unit: Unit{Device: "bgcache", Name: "b", Role: RoleBuild}, AnonBytes: gib / 10}}}
+}
+
+// root 12-16: no box refuses a first up because of our own background build. MEASURED onboarding-2: "the box is full: 0.0 GiB
+// free over the reserve of 8.4 GiB" on every first up while the build ran.
+func TestAFirstUpOnASmallBoxPausesTheBuildInsteadOfBeingRefused(t *testing.T) {
+	s := smallBox(65 * gib / 10)
+	w := &Want{Predicted: Prediction{DemandCores: 0.8, AnonBytes: 25 * gib / 10}}
+	d := Admit(&s, w)
+	if !d.Admit || d.Preempt != PreemptPause || d.Reason != "" || !strings.Contains(d.Why, "pauses while this device runs") {
+		t.Fatalf("a device that fits once the build stops growing: want admit with preempt, got %+v", d)
+	}
+	// it fits beside the build's reserve: no pause
+	s = Sample{Host: Host{VCPUs: 8, MemTotal: 31 * gib, MemAvailable: 24 * gib, CPUSome: 10}, Units: s.Units}
+	if d = Admit(&s, w); !d.Admit || d.Preempt != "" {
+		t.Fatalf("a big box: want admit without preempt, got %+v", d)
+	}
+	// it does not fit even with the build stopped: memory, as before
+	s = smallBox(4 * gib)
+	if d = Admit(&s, w); d.Admit || d.Preempt != "" || d.Reason != ReasonMemory {
+		t.Fatalf("no room even stopped: want memory, got %+v", d)
+	}
+	// MEASURED onboarding-3 fl-onb3-s2 (.43, 2 vCPU): 5.47 GiB available, the build's anon 1.49 GiB; a named device was refused
+	// "0.0 GiB is free over the reserve of 6.7 GiB and a device of this app takes about 2.6 GiB". Paused, the build's pages
+	// would stay: a first device stops it; beside a device already up it still waits.
+	s = Sample{Host: Host{VCPUs: 2, MemTotal: 8290013184, MemAvailable: 5870809088},
+		Units: []UnitSample{{Unit: Unit{Device: "bgcache", Name: "b", Role: RoleBuild}, AnonBytes: 1603792896}}}
+	w = &Want{Predicted: Prediction{DemandCores: 0.8, AnonBytes: 26 * gib / 10}}
+	if d = Admit(&s, w); !d.Admit || d.Preempt != PreemptStop || !strings.Contains(d.Why, "stops and starts again") {
+		t.Fatalf("the measured first up: want admit that stops the build, got %+v", d)
+	}
+	w.Devices = 1
+	if d = Admit(&s, w); d.Admit || d.Reason != ReasonMemory {
+		t.Fatalf("a second device on that box: want memory, got %+v", d)
+	}
+	// no background work: nothing to pause
+	s = Sample{Host: Host{VCPUs: 2, MemTotal: 77 * gib / 10, MemAvailable: 5 * gib}}
+	if d = Admit(&s, w); d.Admit || d.Preempt != "" {
+		t.Fatalf("no background work: want memory, got %+v", d)
 	}
 }

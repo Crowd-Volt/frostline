@@ -40,8 +40,8 @@ curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | 
 
 It downloads the release (about 250 MB), then Apple's iOS 26.5 simulator runtime (8.5 GB) from Apple, with a progress
 line for each, and checks every file. Then it launches Settings once and installs a few Ubuntu packages (Mesa, LLVM 19,
-ffmpeg, build-essential). On an 8-vCPU Azure VM with a Premium SSD this took 7 min 40 s and 8 min 25 s; a Standard SSD takes
-up to 12 minutes. It ends with `✓ Frostline is installed` and the next steps.
+ffmpeg, build-essential). On Azure VMs with a Premium SSD this took 6 to 7 minutes with 8 vCPUs and 7 to 8 with 2 or 4
+([numbers](numbers.md#install)); a Standard SSD takes up to 12 minutes. It ends with `✓ Frostline is installed` and the next steps.
 
 Output: in a terminal, `frostline` prints for people; piped or over ssh without a terminal, each command prints one
 JSON object. `FROSTLINE_OUTPUT=human` turns that off; to keep it off, add `export FROSTLINE_OUTPUT=human` to

@@ -118,6 +118,9 @@ func (h *Admit) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 	if !d.Admit {
 		res["reason"], res["why"] = d.Reason, d.Why
 	}
+	if d.Preempt != "" { // the up pauses or stops the box's background work (load.Decision.Preempt)
+		res["preempt"], res["why"] = d.Preempt, d.Why
+	}
 	if len(stuck) > 0 { // SEC-3049 E1: a launch that never got going holds nothing, and the wait says who it is
 		res["stuck"] = stuck
 		if !d.Admit {

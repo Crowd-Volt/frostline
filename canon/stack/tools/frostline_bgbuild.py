@@ -273,3 +273,37 @@ def heal_stale(
         flush=True,
     )
     return {"dropped": dropped, "at": time.time()}
+
+
+# root 12-16 (onboarding-3): a user's up that fits only while the box's background work stops growing (the core's `_admit` answers
+# preempt) pauses the shared-cache build for its device's life, and the build resumes after. The pause is bounded: the build's own
+# clocks run on while it is frozen (its session's 23 min bound, its launch's ui timeout), so past PREEMPT_MAX_S of frozen time
+# the build stops (a stopped build is no try) and is queued for the down of the last device that holds it.
+PREEMPT_MAX_S = 600
+
+
+def preempt_hold(rec: dict[str, Any], sid: str, device: str) -> dict[str, Any]:
+    """the up of session SID (on DEVICE, '' for solo) holds the paused build until its device goes down"""
+    rec.setdefault("preempt", {})[sid] = device
+    return rec
+
+
+def preempt_live(
+    rec: dict[str, Any] | None, alive: Callable[[str, str], bool]
+) -> dict[str, str]:
+    """the holders of REC (a bgcache.frozen record or a bgcache.want) whose session still runs: alive(sid, device)"""
+    return {
+        sid: dev
+        for sid, dev in ((rec or {}).get("preempt") or {}).items()
+        if alive(sid, dev)
+    }
+
+
+def preempt_over(
+    rec: dict[str, Any], frozen_s: float, now: float | None = None
+) -> bool:
+    """the build has been frozen PREEMPT_MAX_S in all: FROZEN_S of earlier pauses (bgcache.json) and this one since rec['since']"""
+    return (
+        frozen_s + max(0.0, (now or time.time()) - float(rec.get("since") or 0))
+        >= PREEMPT_MAX_S
+    )

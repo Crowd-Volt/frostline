@@ -1059,11 +1059,16 @@ def start_supervisor(
     cpu_env(env, s, host.cpu_text)
     # lab 4 L4-0100: with a pinned budget the supervisor and everything it starts outside the app unit inherit the device's CPUs
     pin = (lambda: os.sched_setaffinity(0, s["cpus"])) if s.get("cpus") else None
+    preempt = host.ADMIT_SEEN.get("preempt")  # onboarding-3: pause or stop the build
+    if preempt == "stop":
+        host._bg_preempt_stop({sid: host.DEVICE or ""})
     if (
-        overlay_expected is None and host.DEVICE != host.BG_DEVICE and not a.no_wait
+        overlay_expected is None
+        and host.DEVICE != host.BG_DEVICE
+        and (preempt == "pause" or not a.no_wait)
     ):  # canon4.15: the background cache build pauses while this launch boots (held below)
         host._bg_release_if_due()
-        s["bg_frozen"] = host._bg_freeze()
+        s["bg_frozen"] = host._bg_freeze(sid if preempt == "pause" else None)
         if bg_stopped:
             s["bg_stopped"] = bg_stopped
     if (

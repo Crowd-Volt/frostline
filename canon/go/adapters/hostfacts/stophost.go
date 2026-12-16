@@ -159,7 +159,7 @@ func (s *Stopper) End(ctx context.Context, _ ports.RunAs) error {
 	s.bg.Lock()
 	defer s.bg.Unlock()
 	rec := s.frozen()
-	if rec == nil {
+	if rec == nil || s.held(ctx, rec) {
 		return nil
 	}
 	end := s.holdEnd(rec)
@@ -356,6 +356,9 @@ func (s *Stopper) releaseIfDue(ctx context.Context) {
 	if truthy(rec["launching"]) && now-num(rec["t"]) < bgBootingS && pidExists(rec["pid"]) {
 		return
 	}
+	if s.held(ctx, rec) { // the build's watchdog ends it past its bound (frostline_bgbuild.preempt_over)
+		return
+	}
 	if !s.generating() || now >= s.holdEnd(rec) {
 		s.thaw(ctx)
 		return
@@ -365,6 +368,31 @@ func (s *Stopper) releaseIfDue(ctx context.Context) {
 			s.thaw(ctx)
 		}
 	}
+}
+
+// held is frostline_bgbuild.preempt_live (onboarding-3, root 12-16): a device's up that fitted only with the build paused
+// (the core's `_admit` answered preempt pause) holds it paused while that session lives; its record names the session by device
+// ("" solo). A down of any other device neither thaws nor holds it then.
+func (s *Stopper) held(ctx context.Context, rec map[string]any) bool {
+	holders, _ := rec["preempt"].(map[string]any)
+	for sid, device := range holders {
+		dev, _ := device.(string)
+		raw, ok, err := s.Records.OfDevice(ctx, dev)
+		if err != nil || !ok {
+			continue
+		}
+		var doc struct {
+			Standby   map[string]any
+			ID, State string
+		}
+		_ = json.Unmarshal(raw, &doc) // a standby that is not an object (false) is no standby
+		// An unclaimed warm-pool standby is the host's, not a device someone uses: it yields to any up and never holds the build.
+		free := len(doc.Standby) > 0 && doc.Standby["claimed_at"] == nil
+		if doc.ID == sid && doc.State != "ended" && doc.State != "failed" && !free && (s.Orphan == nil || s.Orphan(raw) == "") {
+			return true
+		}
+	}
+	return false
 }
 
 // thaw is frostline_core._bg_thaw: the unit resumed, the pause record removed, its time added to the build's frozen time.

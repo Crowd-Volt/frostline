@@ -1792,9 +1792,12 @@ def _capped(cmd, env, out_path, timeout, limits=None):
     with open(out_path, 'wb') as out:
         proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
                                 stdin=subprocess.DEVNULL, preexec_fn=limits)
-        deadline = time.monotonic() + timeout
+        deadline = last = time.monotonic()
+        deadline += timeout
         os.set_blocking(proc.stdout.fileno(), False)
-        while True:
+        while True:   # onboarding-3: TIMEOUT is the builder's running time: a gap past 1 s is its unit frozen (a device's up)
+            now = time.monotonic()
+            deadline, last = deadline + max(0.0, now - last - 1.0), now
             try:
                 chunk = proc.stdout.read(1 << 16)
             except BlockingIOError:
@@ -1809,7 +1812,7 @@ def _capped(cmd, env, out_path, timeout, limits=None):
                 out.write(rest[:max(0, LOG_CAP - count)])
                 count += len(rest)
                 break
-            if time.monotonic() > deadline:
+            if now > deadline:
                 os.killpg(proc.pid, 15)
                 try:
                     proc.wait(10)

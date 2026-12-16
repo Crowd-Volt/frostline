@@ -25,6 +25,7 @@ hour at list price), kit 4.38.41 plus the change named in each row. N is the num
 |---|---|---|
 | 8 vCPU, 32 GiB, 128 GB Premium SSD (Azure `Standard_D8ps_v6`), `get.sh` | 7 min 39 s and 8 min 25 s (two fresh VMs), of which Apple's download and unpack 2 min 36 s to 2 min 57 s; then `up settings` 9.3 to 11.1 s | MEASURED 2026-12-16, kit 4.38.41 |
 | 8 vCPU, 32 GiB, 128 GB Premium SSD (Azure `Standard_D8ps_v6`), installer, packages beside the first launch | 6 min 45 s and 8 min 16 s (two fresh VMs; Apple's download 3 min 54 s and 5 min 01 s); after the runtime is ready 1 min 49 s and 2 min 17 s (the stock installer, same day: 5 min 57 s and 6 min 51 s); `wait --for cache-ready` 85 s after the installer, then `up settings` 9.2 s | MEASURED 2026-12-16, kit 4.38.42 |
+| 2 to 8 vCPU (Azure `Standard_D2ps_v6`, `D4pls_v6`, `D8pls_v6`, `D8ps_v6`), Premium SSD, `get.sh` | 7 min 26 s (2 vCPU, 7.7 GiB), 8 min 12 s (4 vCPU, 7.7 GiB), 6 min 26 s (8 vCPU, 16 GiB), 5 min 54 s (8 vCPU, 32 GiB); then `up settings` 35.9 s (2 vCPU) and 43.9 s (4 vCPU) while the shared cache builds | MEASURED 2026-12-16, kit 4.38.43 |
 | 4 vCPU, 16 GiB, 128 GB Standard SSD (Azure `Standard_D4ps_v6`) | 11 min 38 s, of which Apple's download 7 min 11 s | MEASURED 2026-12-11, kit 4.38.34.1 |
 | GitHub-hosted `ubuntu-24.04-arm`, private repository (2 vCPU, 8 GiB), the action | 5 min 05 s (kit not cached), 4 min 51 s (cached), without the first launch; whole job with one flow 9 min 47 s and 7 min 47 s | MEASURED 2026-12-16, kit 4.38.41 |
 
