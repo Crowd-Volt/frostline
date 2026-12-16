@@ -118,7 +118,7 @@ linters:
         linters: [forbidigo]
       # The Go modules of their own beside this one (canon/go/tools/check.py LINT_MODULES): their paths are relative to this file.
       # Each is a command (package main), as cmd/ is here.
-      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/'
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune))/'
         text: 'fmt.Print is reserved for cmd'
         linters: [forbidigo]
       # Style the code was written without, reported here in their hundreds: struct field order for size, a shadowed err in an
@@ -137,14 +137,14 @@ linters:
       # Their tests: a failed type assertion panics and fails the test, and a helper may keep a parameter every caller sets
       # alike. They launch the binary under test and helpers, write fixtures with ordinary modes, dial and listen on local
       # sockets under the test's own deadline, and poke the kernel ABI.
-      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/.*_test\.go$'
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune))/.*_test\.go$'
         linters: [forcetypeassert, noctx, unparam]
-      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/.*_test\.go$'
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune))/.*_test\.go$'
         text: '^G(103|115|204|301|304|306|404):'
         linters: [gosec]
       # The lab tools run on the operator's machine on paths and commands the operator names, and write the files of a kit
       # that other users on a lab read (0o644, 0o755 on purpose).
-      - path: '^\.\./valtools/(labctl|abtool)/'
+      - path: '^\.\./valtools/(labctl|abtool|janitor/prune)/'
         text: '^G(301|302|304|306):'
         linters: [gosec]
       # The device-side workers talk to the kernel: unsafe.Pointer for syscall arguments and integer conversions between the

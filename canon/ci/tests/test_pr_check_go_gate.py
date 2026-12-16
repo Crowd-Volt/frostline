@@ -169,7 +169,8 @@ class Plan(Tree):
 
     def test_the_modules_beside_canon_go_are_linted_only_when_their_own_inputs_changed(self):
         resident, goru, labctl, abtool = 'stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'
-        labctl, abtool, both = listed(labctl), listed(abtool), listed(labctl, abtool)
+        prune = 'valtools/janitor/prune'
+        labctl, abtool, prune, both = listed(labctl), listed(abtool), listed(prune), listed(labctl, abtool, prune)
         for paths, env, linted in (
                 (['canon/go/domain/x.go'], {}, ''),                    # canon/go alone: no network, none of the four
                 (['canon/ci/pr_check.py'], {}, ''),
@@ -179,6 +180,7 @@ class Plan(Tree):
                 (['canon/go/codemode/run/broker_linux.go'], {}, goru),   # the goru lane runs, so goru-worker is linted
                 (['canon/valtools/labctl/app.go'], {}, labctl),
                 (['canon/valtools/abtool/go.mod', 'canon/go/x.go'], {}, abtool),
+                (['canon/valtools/janitor/prune/run.go'], {}, prune),
                 (['canon/go/.golangci.yml'], {}, f'{resident} {both}'.strip()),
                 (['canon/go/tools/check.py'], {}, f'{resident} {both}'.strip()),
                 (['canon/go/tools/go.sum'], {}, f'{resident} {both}'.strip()),   # a new nilaway checks them again
