@@ -7,8 +7,9 @@ import (
 	"frostline/domain/model"
 )
 
-// The host supports 16 named devices, plus the solo session.
-const maxPooled = 17
+// maxPooled bounds the sockets the pool keeps open, not the devices it serves: the box admits devices by its load, and a
+// device past the bound only costs a dial when its turn comes (Drop).
+const maxPooled = 64
 
 type pooled[E comparable] struct {
 	used     time.Time
@@ -33,13 +34,14 @@ func (p *Pool[E]) Client(device model.DeviceID, endpoint E, dial Dial) Client {
 		return prior.client
 	}
 	if p.connections == nil {
-		p.connections = make(map[model.DeviceID]*pooled[E], maxPooled)
+		p.connections = make(map[model.DeviceID]*pooled[E])
 	}
+	var evicted *pooled[E]
 	if prior == nil && len(p.connections) >= maxPooled {
 		var oldest model.DeviceID
 		for key, entry := range p.connections {
-			if prior == nil || entry.used.Before(prior.used) {
-				prior = entry
+			if evicted == nil || entry.used.Before(evicted.used) {
+				evicted = entry
 				oldest = key
 			}
 		}
@@ -49,7 +51,10 @@ func (p *Pool[E]) Client(device model.DeviceID, endpoint E, dial Dial) Client {
 	p.connections[device] = &pooled[E]{endpoint: endpoint, client: client, used: now}
 	p.mu.Unlock()
 	if prior != nil {
-		prior.client.Retire()
+		prior.client.Retire() // the device's endpoint was replaced: a call still bound to it is stale
+	}
+	if evicted != nil {
+		evicted.client.Drop() // only over the bound: a call still using it goes on
 	}
 	return client
 }

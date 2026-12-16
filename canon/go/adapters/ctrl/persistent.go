@@ -26,6 +26,9 @@ type persistentConn struct {
 	identity Identity
 	id       uint64
 	retired  bool
+	// dropped is the pool's word that it no longer keeps this client: the connection closes when no unit holds it, and a
+	// unit that still uses the client dials its own. It says nothing about the device, so it is never stale.
+	dropped atomic.Bool
 	// plans is whether the last ping on this connection said the server takes "plan". It is not part of the identity: the
 	// device broker rebuilds identities from its caller's members.
 	plans atomic.Bool
@@ -126,7 +129,29 @@ func (p *persistentConn) acquire(ctx context.Context) error {
 	}
 }
 
-func (p *persistentConn) release() { <-p.permit }
+func (p *persistentConn) release() {
+	if p.dropped.Load() {
+		p.disconnect()
+	}
+	<-p.permit
+}
+
+// Drop closes the connection as soon as no unit holds it, and keeps the client usable: a call that still holds it dials again
+// for its next unit and is held to the same identity. The pool drops a client to bound its sockets, which says nothing about the
+// device; Retire is for a replaced endpoint (lab 6 12-16: retiring the least recently used of 17 pooled clients while its
+// call ran failed 199 of 800 taps stale-session at 20 busy devices, 865 of 960 at 24).
+func (c Client) Drop() {
+	p := c.persistent
+	if p == nil {
+		return
+	}
+	p.dropped.Store(true)
+	select {
+	case p.permit <- struct{}{}:
+		p.release()
+	default: // a unit holds the connection: its release closes it
+	}
+}
 
 func (p *persistentConn) disconnect() {
 	if p.conn != nil {
