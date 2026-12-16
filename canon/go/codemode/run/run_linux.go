@@ -1,0 +1,402 @@
+//go:build linux
+
+package run
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"frostline/codemode"
+	"frostline/codemode/brokercmd"
+	"frostline/codemode/runjson"
+	"frostline/codemode/runpolicy"
+	"frostline/codemode/typecheck"
+)
+
+// ErrCancelled is the cause a run's context ends with when a signal stops the `frostline run` it is (coderun's Shell): the run tears
+// down as at its deadline and says it was cancelled (frostline_run.RunTerminated).
+var ErrCancelled = errors.New("the run was cancelled")
+
+// cancelled is the signal that ended ctx (ErrCancelled), or nil.
+func cancelled(ctx context.Context) error {
+	if cause := context.Cause(ctx); errors.Is(cause, ErrCancelled) {
+		return cause
+	}
+	return nil
+}
+
+// MaxScriptBytes bounds a script (frostline_run.MAX_SCRIPT_BYTES).
+const MaxScriptBytes = 64 << 10
+
+// Request is one script to run (frostline_run.run_script's arguments).
+type Request struct {
+	Token         runjson.Object // the delegated authority the run acts under, nil for the account's own
+	Script        string
+	Lang          string // js or ts
+	Device        string
+	Lent          string // FROSTLINE_RUN_LENT_LOCK: the nonce of a parent run that lends this device (fl.each)
+	Timeout       float64
+	Wait          float64
+	OutTokens     int
+	MaxCalls      int // 0: MaxCalls; fl.each's child gets its share of the parent's
+	CaptureImages bool
+	Each          bool // a run of fl.each's child
+}
+
+// Outcome is what the broker says of a run once its worker has ended.
+type Outcome struct {
+	FirstFailed runjson.Object // the failure that ended the run, with its fields for the reply
+	Trace       []json.RawMessage
+	Images      []json.RawMessage
+	Calls       int
+	LimitHit    bool
+}
+
+// Env is what a run needs from its caller: the account's state, its kit, the warm worker and the inner calls.
+type Env struct {
+	Take       func(context.Context) (*Worker, error)
+	DevicesUp  func() int
+	RunSession func(ctx context.Context, runID string) (runjson.Object, bool) // the core's copy of a run's session record
+	Exec       *Exec
+	Checked    *Checked
+	State      string // StateDir
+	Kit        string
+	Front      string // the kit's front binary (fl.each runs `_each` through it)
+	Session    string // the agent session the run acts for (FROSTLINE_SESSION when valid)
+	Policy     string // the code-mode policy file (PolicyFile)
+	Journal    bool
+}
+
+var unsafeKind = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// Run runs one script and returns frostline run's JSON result (frostline_run.run_script).
+func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
+	lang := req.Lang
+	if lang == "" {
+		lang = "js"
+	}
+	plain := func(message string) map[string]any {
+		return map[string]any{"ok": false, "cmd": "run", "error": "usage", "message": message}
+	}
+	switch {
+	case lang != "js" && lang != "ts":
+		return plain("language must be js or ts")
+	case strings.TrimSpace(req.Script) == "":
+		return plain("script must be non-empty JavaScript or TypeScript text")
+	case len(req.Script) > MaxScriptBytes:
+		return plain(fmt.Sprintf("script exceeds %d bytes", MaxScriptBytes))
+	case !(req.Timeout >= 0.5 && req.Timeout <= MaxTimeoutS):
+		return plain("timeout must be between 0.5 and " + runjson.G(MaxTimeoutS) + " s")
+	case !(req.Wait >= 0 && req.Wait <= MaxTimeoutS):
+		return plain("wait must be between 0 and " + runjson.G(MaxTimeoutS) + " s")
+	}
+	outCap, ok := OutputBudget(req.OutTokens)
+	if !ok {
+		return plain(fmt.Sprintf("out_tokens must be between %d and %d", MinOutTokens, MaxOutTokens))
+	}
+	failure := func(kind, message string, fields map[string]any) map[string]any {
+		if stopped := cancelled(ctx); stopped != nil { // a signal, whatever failed after it
+			kind, message = "cancelled", stopped.Error()
+		}
+		return CapResult(merged(map[string]any{"ok": false, "cmd": "run", "error": kind, "message": message}, fields), outCap)
+	}
+	if allowed, why := Policy(env.Policy); !allowed {
+		return failure("disabled", why, nil)
+	}
+	if err := runpolicy.RequireIdentity(req.Token); err != nil {
+		return failure("permission", refusalMessage(err), nil)
+	}
+	var id [6]byte
+	_, _ = rand.Read(id[:])
+	runID := "r-" + hex.EncodeToString(id[:])
+	maxCalls := MaxCalls
+	if req.MaxCalls > 0 {
+		maxCalls = min(maxCalls, req.MaxCalls)
+	}
+	env.Exec.Timeout = req.Timeout // the admission's own calls (the devices up) run within the run's time
+	env.Exec.Start(time.Now().Add(time.Duration(req.Timeout*float64(time.Second))), runID)
+	locks, busy := Acquire(ctx, &Admission{State: env.State, Device: req.Device, RunID: runID, Session: env.Session, Lent: req.Lent,
+		Wait: time.Duration(req.Wait * float64(time.Second)), DevicesUp: env.DevicesUp})
+	if locks == nil {
+		return CapResult(BusyResult(req.Device, busy, env.Session), outCap)
+	}
+	defer locks.Release()
+	broker, err := NewBroker(&BrokerOptions{Caller: env.Exec, RunSession: env.RunSession, Token: req.Token, RunID: runID, Device: req.Device, State: env.State,
+		Session: env.Session, Front: env.Front, Kit: env.Kit, Timeout: req.Timeout, MaxCalls: maxCalls, Journal: env.Journal,
+		CaptureImages: req.CaptureImages, Each: req.Each, Environ: env.Exec.Inherited()})
+	if err != nil {
+		return failure("permission", refusalMessage(err), nil)
+	}
+	defer func() { // a panic here fails the run, not the process: the worker is killed and the run's locks released (defers)
+		if recovered := recover(); recovered != nil {
+			broker.Teardown(context.WithoutCancel(ctx))
+			result = failure("internal", panicked(recovered), map[string]any{"run_id": runID})
+		}
+	}()
+	refused, typed := check(ctx, env, broker, req, lang)
+	if refused != nil {
+		if env.Journal {
+			AppendJournal(env.State, map[string]any{"ts": nowSeconds(), "kind": "run", "run_id": runID, "device": nullable(req.Device), "calls": 0,
+				"ok": false, "error": "type", "typecheck": "refused"})
+		}
+		fields := merged(refused, map[string]any{"run_id": runID, "calls": 0})
+		delete(fields, "error")
+		delete(fields, "message")
+		return failure(stringOf(refused["error"], "type"), stringOf(refused["message"], "the script did not type-check"), fields)
+	}
+	started := time.Now()
+	deadline := started.Add(time.Duration(req.Timeout * float64(time.Second)))
+	env.Exec.Start(deadline, runID)
+	broker.opts.Deadline = deadline
+	runCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	worker, err := env.Take(runCtx)
+	if err != nil {
+		return failure("sandbox-unavailable", err.Error(), nil)
+	}
+	defer worker.Kill()
+	if err = worker.Contained(runCtx); err != nil {
+		return failure("sandbox-unavailable", err.Error(), map[string]any{"phase": "systemd-user-scope",
+			"next": "run from a login with an active systemd user manager and delegated cgroup controllers"})
+	}
+	wall := int(time.Until(deadline).Milliseconds())
+	if wall < 1 {
+		return failure("timeout", "the run used up its "+timeoutAdviceS(req.Timeout)+" during startup", nil)
+	}
+	surface, err := codemode.Load(codemode.KitCapabilities(env.Kit))
+	if err != nil {
+		return failure("sandbox-unavailable", err.Error(), nil)
+	}
+	boot := &Boot{Script: codemode.GuestBody(req.Script), Prelude: surface.Prelude(started.UnixMilli()), Lang: lang, WallMS: wall, Output: outCap}
+	pumped := make(chan Pumped, 1)
+	go func() { pumped <- Pump(runCtx, worker, boot, broker) }()
+	timedOut := Wait(runCtx, worker)
+	var ended Pumped
+	grace, stopGrace := context.WithTimeout(context.WithoutCancel(ctx), pumpGrace(timedOut))
+	select {
+	case ended = <-pumped:
+	case <-grace.Done():
+	}
+	stopGrace()
+	broker.Teardown(ctx)
+	status, stdout, truncated, stderr := worker.Result()
+	return finish(ctx, env, broker, &finished{runID: runID, req: req, started: started, status: status, stdout: stdout, truncated: truncated,
+		stderr: stderr, timedOut: timedOut, ended: ended, typed: typed, outCap: outCap, maxCalls: maxCalls, cancelled: cancelled(ctx)})
+}
+
+// pumpGrace is how long the run waits for an inner call still in flight after its worker ended (the teardown must know a take
+// it started).
+func pumpGrace(timedOut bool) time.Duration {
+	if timedOut {
+		return 5 * time.Second
+	}
+	return 2 * time.Second
+}
+
+func nowSeconds() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+func refusalMessage(err error) string {
+	if refused, ok := err.(*runpolicy.Refused); ok { //nolint:errorlint // the package's own type
+		return refused.Message
+	}
+	return err.Error()
+}
+
+var namesDevices = regexp.MustCompile(`\bon\s*\(|\bd\s*\??\.\s*all\s*\(`)
+
+// check is the type check of the whole script before its first call (frostline_run.type_check): the refused run's fields, or
+// what the run's reply gains. A check that cannot be made never blocks the run.
+func check(ctx context.Context, env *Env, broker *Broker, req *Request, lang string) (refused, reply map[string]any) {
+	request := &typecheck.Request{Script: req.Script, Lang: lang, Device: req.Device}
+	if namesDevices.MatchString(req.Script) {
+		if names := broker.deviceNames(ctx); names != nil {
+			request.Devices = &names
+		}
+	}
+	answer, err := env.Checked.Answer(ctx, request)
+	if err != nil {
+		return nil, map[string]any{"typecheck": "unavailable", "typecheck_reason": "the broker could not ask: " + err.Error()}
+	}
+	decoded, ok := runjson.DecodeObject(answer)
+	if !ok {
+		return nil, map[string]any{"typecheck": "unavailable", "typecheck_reason": "the broker could not ask: ValueError"}
+	}
+	if found, isObject := decoded["refused"].(map[string]any); isObject && len(found) > 0 {
+		return found, nil
+	}
+	typed, _ := decoded["reply"].(map[string]any)
+	return nil, typed
+}
+
+// NewCheck is the check a run's Checked caches: the type check in this process, the compiler in its own jail, whose front starts
+// with ENVIRON (nil: this process's).
+func NewCheck(kit string, environ []string) func(context.Context, *typecheck.Request) ([]byte, error) {
+	return func(ctx context.Context, request *typecheck.Request) ([]byte, error) {
+		self, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		return brokercmd.Check(ctx, request, kit, &typecheck.Pinned{Folder: brokercmd.CompilerFolder(kit), Self: self, Jail: brokercmd.JailCommand,
+			Env: environ})
+	}
+}
+
+// finished is how a run's worker ended, for its reply.
+type finished struct {
+	started   time.Time
+	cancelled error // the run's context was ended by a signal (ErrCancelled), not its deadline
+	req       *Request
+	typed     map[string]any
+	ended     Pumped
+	runID     string
+	stdout    []byte
+	stderr    []byte
+	status    int
+	outCap    int
+	maxCalls  int
+	truncated bool
+	timedOut  bool
+}
+
+// finish is the run's reply: its output, its calls and how it ended (the end of frostline_run.run_script).
+func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[string]any {
+	wall := runjson.Round1(float64(time.Since(f.started)) / 1e6)
+	text := strings.ReplaceAll(strings.ToValidUTF8(string(f.stdout), ""), "Possibly unhandled promise rejection: ", "")
+	outcome := broker.Outcome()
+	if f.status != 0 && !f.ranOut() && !outcome.LimitHit {
+		broker.AdoptUncaught(ctx)
+		outcome = broker.Outcome()
+	}
+	kind, message := ending(f, outcome, text)
+	ok := kind == ""
+	trace := make([]any, len(outcome.Trace))
+	for i, row := range outcome.Trace {
+		trace[i], _ = runjson.Decode(row)
+	}
+	result := map[string]any{"ok": ok, "cmd": "run", "run_id": f.runID, "stdout": text, "truncated": f.truncated,
+		"calls": outcome.Calls, "trace": trace, "wall_ms": wall}
+	if !ok {
+		result["error"] = unsafeKind.ReplaceAllString(clipRunes(kind, 40), "-")
+		result["message"] = message
+		if uncaught := broker.Uncaught(); kind == "script-error" && uncaught != nil && uncaught["kind"] == "usage" {
+			result["error"] = "usage"
+			_, accepted, _ := strings.Cut(message, ". Accepted: ")
+			accepted, _, _ = strings.Cut(accepted, " at <run>")
+			if surface, err := codemode.Load(codemode.KitCapabilities(env.Kit)); err == nil {
+				for _, entry := range surface.Entries() {
+					if entry.Signature == accepted {
+						result["accepted"] = accepted
+						break
+					}
+				}
+			}
+		}
+		if first := outcome.FirstFailed; first != nil {
+			result["failed_call"] = first["call"]
+			copyKeys(result, first, "image_reason", "image_attached", "image_error", "argument", "accepted", "did_you_mean", "first_unmet", "screen", "next")
+			if first["rows"] != nil {
+				result["rows"] = first["rows"]
+			}
+			if has(first, "teardown") {
+				result["teardown"], result["remaining_resources"] = first["teardown"], first["remaining_resources"]
+			}
+		}
+	}
+	if reasons := broker.ImageReasons(); len(reasons) > 0 {
+		list := make([]any, len(reasons))
+		for i, r := range reasons {
+			list[i] = r
+		}
+		result["image_reasons"] = list
+	}
+	for k, v := range f.typed {
+		result[k] = v
+	}
+	result = CapResult(result, f.outCap)
+	if env.Journal {
+		row := map[string]any{"ts": nowSeconds(), "kind": "run", "run_id": f.runID, "device": nullable(f.req.Device), "calls": outcome.Calls,
+			"wall_ms": wall, "ok": ok, "truncated": result["truncated"]}
+		if kind != "" {
+			row["error"] = kind
+		}
+		copyKeys(row, result, "typecheck", "typecheck_reason")
+		AppendJournal(env.State, row)
+	}
+	if len(outcome.Images) > 0 {
+		images := make([]any, len(outcome.Images))
+		for i, image := range outcome.Images {
+			images[i], _ = runjson.Decode(image)
+		}
+		result["_images"] = images
+	}
+	return result
+}
+
+// ranOut says the run ended at its deadline: the wait killed it, the worker said so (124), or a kill came once it was over.
+func (f *finished) ranOut() bool {
+	killed := f.status == -9 || f.status == 128+9
+	deadline := f.started.Add(time.Duration(f.req.Timeout * float64(time.Second)))
+	return f.timedOut || f.status == 124 || killed && !time.Now().Before(deadline)
+}
+
+// ending is how a run's worker ended, in frostline_run.run_script's order (error kind and message): "" when it ended well.
+func ending(f *finished, outcome Outcome, text string) (string, string) {
+	said := strings.TrimSpace(strings.ToValidUTF8(string(f.stderr), "�"))
+	switch {
+	case f.ended.Internal != "":
+		return "internal", f.ended.Internal
+	case f.cancelled != nil:
+		return "cancelled", f.cancelled.Error()
+	case f.ranOut():
+		return "timeout", "script ran past its " + timeoutAdviceS(f.req.Timeout)
+	case outcome.LimitHit:
+		return "call-limit", fmt.Sprintf("exceeded %d inner calls in one run; split the script into runs", f.maxCalls)
+	case f.status == 0 && !f.ended.Protocol && f.ended.Bridge == nil && outcome.FirstFailed == nil:
+		return "", ""
+	case f.status == -9 || f.status == -24 || f.status == 128+9 || f.status == 128+24:
+		return "cpu-limit", fmt.Sprintf("script killed by resource limit (CPU %ds or memory, exit %d)", CPUSeconds, f.status)
+	case outcome.FirstFailed != nil:
+		kind := stringOf(outcome.FirstFailed["error"], "device-error")
+		return kind, stringOf(outcome.FirstFailed["message"], kind)
+	case f.status == 2 || f.status == 125 || f.status == 126 || f.status == 127:
+		return "sandbox-unavailable", firstOf(said, "worker startup failed")
+	case f.ended.Bridge != nil:
+		return "bridge-error", f.ended.Bridge.Error()
+	case f.ended.Protocol:
+		return "protocol-error", "invalid broker frame"
+	case f.status == 3:
+		return "bridge-error", firstOf(said, "goru worker exited 3")
+	}
+	return "script-error", firstOf(ScriptErrorMessage(text), said, "goru worker exited "+strconv.Itoa(f.status))
+}
+
+func stringOf(v any, fallback string) string {
+	if s, ok := v.(string); ok && s != "" {
+		return s
+	}
+	return fallback
+}
+
+// ParseOutTokens is --out-tokens as an integer budget, false when it is none.
+func ParseOutTokens(text string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil {
+		f, ferr := strconv.ParseFloat(strings.TrimSpace(text), 64)
+		if ferr != nil || f != math.Trunc(f) {
+			return 0, false
+		}
+		n = int(f)
+	}
+	_, ok := OutputBudget(n)
+	return n, ok
+}

@@ -261,13 +261,6 @@ class PngTags(unittest.TestCase):
         self.assert_srgb(REC.png(frame, W, H))
         self.assert_srgb(REC.png(frame, W, H, alpha=True))
 
-    def test_mcp_clip_is_tagged_srgb(self) -> None:
-        import frostline_mcpimg as IMG
-
-        clip, _ = IMG.apng([(W, H, rgba_frame())] * 2, [100, 100])
-        assert clip is not None
-        self.assert_srgb(clip)
-
     def test_strip_png_is_tagged_srgb(self) -> None:
         import frostline_motion as MO
 

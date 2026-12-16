@@ -5,23 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode"
 	"unicode/utf8"
 
 	"frostline/codemode"
 )
-
-const maxCheckPathBytes = 1024
 
 // toolResult is frostline_mcp.tool_result: one text block with the record, the images, and isError. A result with no image also
 // sends the record as structuredContent (MCP 2025-06-18), the same object as the text, so a typed client reads it without parsing
@@ -201,7 +193,7 @@ func (s *Server) execute(ctx context.Context, args map[string]any) (toolResult, 
 		}
 		device = name
 	}
-	if problem := deviceNameProblem(device); problem != "" {
+	if problem := codemode.DeviceNameProblem(device); problem != "" {
 		return toolResult{}, usage(problem)
 	}
 	if s.Custody != nil {
@@ -248,30 +240,6 @@ func (s *Server) execute(ctx context.Context, args map[string]any) (toolResult, 
 	return resultOf(record, images, false), nil
 }
 
-// deviceNameProblem is frostline_users.device_name_error(name, allow_auto=False).
-func deviceNameProblem(name string) string {
-	switch name {
-	case "":
-		return ""
-	case "auto":
-		return "--device auto is for up; name the device"
-	}
-	for i, r := range name {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || (i > 0 && r == '-') {
-			continue
-		}
-		return deviceRefusal(name)
-	}
-	if utf8.RuneCountInString(name) > 16 {
-		return deviceRefusal(name)
-	}
-	return ""
-}
-
-func deviceRefusal(name string) string {
-	return fmt.Sprintf("device must match [0-9A-Za-z][0-9A-Za-z-]{0,15}: at most 16 characters (got %d), starting with an ASCII letter or digit; the rest may also include hyphens", utf8.RuneCountInString(name))
-}
-
 // resolveFile is frostline_mcp.resolve_file: execute's file, read where the agent is.
 func (s *Server) resolveFile(args map[string]any) (map[string]any, *codemode.Record, error) {
 	if _, present := args["file"]; !present {
@@ -286,7 +254,7 @@ func (s *Server) resolveFile(args map[string]any) (map[string]any, *codemode.Rec
 		return nil, nil, usage("execute takes script or file, not both (its extension sets the kind)")
 	}
 	if s.ClientFiles {
-		return nil, fileFailure("file-not-resolved", "this Frostline machine does not open paths on your machine, and the client "+
+		return nil, codemode.FileFailure("file-not-resolved", "this Frostline machine does not open paths on your machine, and the client "+
 			"that started it did not send the file", "update Frostline on your machine, then call again"), nil
 	}
 	resolved := map[string]any{}
@@ -295,149 +263,12 @@ func (s *Server) resolveFile(args map[string]any) (map[string]any, *codemode.Rec
 			resolved[key] = value
 		}
 	}
-	text, lang2, source, failure := s.agentFile(args["file"])
+	text, lang2, source, failure := codemode.ReadCheckFile(s.Surface, s.Folders, args["file"])
 	if failure != nil {
 		return nil, failure, nil
 	}
 	resolved["script"], resolved["lang"], resolved["source"] = text, lang2, source
 	return resolved, nil, nil
-}
-
-type fileField struct {
-	value any
-	key   string
-}
-
-func fileFailure(kind, message, next string, fields ...fileField) *codemode.Record {
-	record := codemode.NewObject()
-	record.SetBool("ok", false)
-	record.SetString("error", kind)
-	record.SetString("message", message)
-	for _, f := range fields {
-		switch typed := f.value.(type) {
-		case string:
-			record.SetString(f.key, typed)
-		case int:
-			record.SetInt(f.key, int64(typed))
-		case []string:
-			record.SetRecord(f.key, codemode.StringList(typed))
-		}
-	}
-	if next != "" {
-		record.SetString("next", next)
-	}
-	return record
-}
-
-// agentFile is frostline_mcp.agent_file: the script, its language and its file name, or a typed failure.
-func (s *Server) agentFile(raw any) (string, string, string, *codemode.Record) {
-	path, ok := raw.(string)
-	if !ok || pythonStrip(path) == "" || utf8.RuneCountInString(path) > maxCheckPathBytes || strings.Contains(path, "\x00") {
-		return "", "", "", fileFailure("usage", "file must be a path on your machine, up to 1024 characters", "")
-	}
-	shown := clip(path, 200)
-	kinds, limit := s.Surface.CheckFiles()
-	suffix := strings.ToLower(pythonExt(path))
-	lang, known := kinds[suffix]
-	if !known {
-		names := make([]string, 0, len(kinds))
-		for name := range kinds {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		return "", "", "", fileFailure("file-kind", shown+" is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)",
-			"save the check as checks/NAME.ts, then call execute({file: ...}) again", fileField{shown, "path"}, fileField{names, "kinds"})
-	}
-	data, refusal, err := readCheck(s.Folders, expandUser(path), limit)
-	var notRegular *notRegularError
-	switch {
-	case refusal != nil && !refusal.Missing:
-		return "", "", "", fileFailure("file-outside", "execute refused: "+refusal.Message, refusal.Next, fileField{"agent", "where"})
-	case refusal != nil || errors.Is(err, os.ErrNotExist):
-		inner := codemode.Quote(shown, true)
-		return "", "", "", fileFailure("file-not-found", "no file "+shown+" on the agent's machine (where you call execute from)",
-			"save the check at "+shown+" first (your Write tool), then call execute({file: "+inner+"}) again",
-			fileField{shown, "path"}, fileField{"agent", "where"})
-	case errors.As(err, &notRegular):
-		return "", "", "", fileFailure("file-not-text", shown+" is not a regular file", "", fileField{shown, "path"}, fileField{"agent", "where"})
-	case errors.Is(err, codemode.ErrHardLinked):
-		return "", "", "", fileFailure("file-not-text", shown+" has other hard links, so it may be another of your files under a second name",
-			"save the check as a file of its own, then call again", fileField{shown, "path"}, fileField{"agent", "where"})
-	case err != nil:
-		return "", "", "", fileFailure("file-not-text", "cannot read "+shown+" on the agent's machine: "+strerror(err), "",
-			fileField{shown, "path"}, fileField{"agent", "where"})
-	case len(data) > limit:
-		return "", "", "", fileFailure("file-too-large", fmt.Sprintf("%s is larger than %d KiB", shown, limit>>10),
-			"split the check into smaller files", fileField{shown, "path"}, fileField{limit, "limit"})
-	case !utf8.Valid(data):
-		return "", "", "", fileFailure("file-not-text", shown+" is not UTF-8 text", "", fileField{shown, "path"}, fileField{"agent", "where"})
-	case pythonStrip(string(data)) == "":
-		return "", "", "", fileFailure("file-not-text", shown+" is empty", "write the check into it, then call again", fileField{shown, "path"})
-	}
-	return string(data), lang, clip(filepath.Base(path), 120), nil
-}
-
-type notRegularError struct{}
-
-func (*notRegularError) Error() string { return "not a regular file" }
-
-// readCheck reads at most limit+1 bytes of a check file the folders allow (codemode.Folders, the rule the app tool reads
-// builds by), opened below its folder's own root without blocking on a FIFO: a regular file with one link. A symlink as the
-// last path part is refused, as is one in the path that leads out of the folders.
-func readCheck(folders *codemode.Folders, path string, limit int) ([]byte, *codemode.FolderRefusal, error) {
-	resolved, root, refusal := folders.Resolve(path)
-	if refusal != nil {
-		return nil, refusal, nil
-	}
-	if info, err := os.Lstat(folders.Join(path)); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		return nil, nil, &notRegularError{}
-	}
-	file, err := codemode.OpenFile(root, resolved, syscall.O_NONBLOCK|syscall.O_CLOEXEC)
-	if errors.Is(err, codemode.ErrNotRegular) {
-		return nil, nil, &notRegularError{}
-	}
-	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // matched with errors.Is and shown as strerror
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
-	return data, nil, err //nolint:wrapcheck // shown as strerror
-}
-
-// strerror is Python's OSError.strerror: the C library message, capitalized.
-func strerror(err error) string {
-	var errno syscall.Errno
-	text := err.Error()
-	if errors.As(err, &errno) {
-		text = errno.Error()
-	}
-	first, width := utf8.DecodeRuneInString(text)
-	return string(unicode.ToUpper(first)) + text[width:]
-}
-
-// pythonExt is os.path.splitext's suffix: leading dots of the name are not a separator.
-func pythonExt(path string) string {
-	name := filepath.Base(path)
-	if strings.HasSuffix(path, "/") {
-		return ""
-	}
-	trimmed := strings.TrimLeft(name, ".")
-	dot := strings.LastIndexByte(trimmed, '.')
-	if dot < 0 {
-		return ""
-	}
-	return trimmed[dot:]
-}
-
-func expandUser(path string) string {
-	if path != "~" && !strings.HasPrefix(path, "~/") {
-		return path
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return path
-	}
-	return home + path[1:]
 }
 
 func clip(text string, limit int) string {
@@ -467,7 +298,7 @@ var runBounds = []numericBound{
 // runInput is frostline_mcp.run_input: the argv and stdin of the one `frostline run -` behind execute.
 func runInput(args map[string]any) ([]string, []byte, error) {
 	script, ok := args["script"].(string)
-	if !ok || pythonStrip(script) == "" {
+	if !ok || codemode.PythonStrip(script) == "" {
 		return nil, nil, usage("execute needs a non-empty script or a file")
 	}
 	if len(script) > codemode.MaxScriptBytes {
@@ -515,9 +346,4 @@ func pythonNumber(literal string) string {
 		return "0" // Python's int has no negative zero
 	}
 	return text
-}
-
-// pythonStrip is str.strip(): Go's whitespace plus the information separators U+001C to U+001F.
-func pythonStrip(text string) string {
-	return strings.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) })
 }

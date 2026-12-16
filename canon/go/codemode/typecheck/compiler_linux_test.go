@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 // unhurried is the pinned compiler with Check's Wall (2 s) lifted to a minute. These tests check what the compiler says, not
 // how fast a loaded box runs it: on the check pool the largest script ran past 2 s and the check was "unavailable" (12-07).
 // A minute still ends a compiler that hangs.
-type unhurried struct{ Pinned }
+type unhurried struct{ *Pinned }
 
 func (u unhurried) Run(ctx context.Context, folder string, args []string) (output []byte, status int, err error) {
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -51,7 +51,7 @@ func compiler(t *testing.T) unhurried {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return unhurried{Pinned{Folder: folder, Self: self, Jail: jailArgument, Unscoped: true}}
+	return unhurried{&Pinned{Folder: folder, Self: self, Jail: jailArgument, Unscoped: true}}
 }
 
 func kitSurface(t *testing.T) *Surface {
@@ -326,7 +326,7 @@ func TestRunJailsTheCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, status, err := Pinned{Folder: folder, Self: self, Jail: jailArgument, Unscoped: true}.Run(t.Context(), t.TempDir(), []string{})
+	out, status, err := (&Pinned{Folder: folder, Self: self, Jail: jailArgument, Unscoped: true}).Run(t.Context(), t.TempDir(), []string{})
 	if err != nil || status != 0 {
 		t.Fatalf("status %d: %v: %s", status, err, out)
 	}
@@ -352,7 +352,7 @@ func TestAChangedCompilerDoesNotRun(t *testing.T) {
 	if err := os.WriteFile(folder+".sha256", []byte(strings.Repeat("0", 64)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := Pinned{Folder: folder, Self: "/nonexistent", Jail: jailArgument, Unscoped: true}.Run(t.Context(), t.TempDir(), []string{})
+	_, _, err := (&Pinned{Folder: folder, Self: "/nonexistent", Jail: jailArgument, Unscoped: true}).Run(t.Context(), t.TempDir(), []string{})
 	if err == nil || !strings.Contains(err.Error(), "pin") {
 		t.Fatalf("err = %v", err)
 	}

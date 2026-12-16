@@ -1,13 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"os/signal"
 	"slices"
 	"strings"
@@ -52,7 +48,7 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 			return writeFailure(app.stderr, cerr)
 		}
 		if rn.Adapter(words) || (!step && rn.First(args) == "up") {
-			if message := app.rnForwardRefusal(ctx, executable, confDir, rc.Name, string(device)); message != "" {
+			if message := rn.ForwardRefusal(ctx, executable, confDir, rc.Name, string(device)); message != "" {
 				return fail(render.ClientPermission, message, "ask the box's admin for a token with the forward permission")
 			}
 		}
@@ -93,34 +89,6 @@ func rnWithDevice(environ []string, device wire.DeviceID, jsonMode bool) []strin
 		environ = append(environ, "FROSTLINE_JSON=1")
 	}
 	return environ
-}
-
-// rnForwardRefusal asks the box `net status`, a read only a forward-permitted token may make, and returns why the token may not
-// carry a forward, or "" when it may. A box that cannot be reached is a refusal: nothing was started.
-func (*frontend) rnForwardRefusal(ctx context.Context, executable, confDir, contextName, device string) string {
-	argv := []string{"--context", contextName}
-	if device != "" {
-		argv = append(argv, "--device", device)
-	}
-	var out limitedBuffer
-	cmd := exec.CommandContext(ctx, executable, append(argv, "net", "status", "--json")...) // #nosec G204 -- this front, with a fixed read
-	cmd.Stdout, cmd.Stderr = &out, nil
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "FROSTLINE_") }), "FROSTLINE_CONFIG="+confDir)
-	runErr := cmd.Run()
-	lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
-	var answer struct {
-		OK      *bool  `json:"ok"`
-		Error   string `json:"error"`
-		Message string `json:"message"`
-	}
-	decoded := json.Unmarshal(lines[len(lines)-1], &answer) == nil
-	if runErr == nil && (!decoded || answer.OK == nil || *answer.OK) {
-		return ""
-	}
-	if decoded && answer.Message != "" {
-		return fmt.Sprintf("this context's token may not carry a forward, so rn up did not start: %s", answer.Message)
-	}
-	return "the box did not allow `net status` for this token, so rn up did not start"
 }
 
 func (app *frontend) rnHome() (string, error) {

@@ -1,0 +1,368 @@
+//go:build linux
+
+// Package coderun is `frostline run`: a Code Mode script (or a Maestro flow check) run as the calling account, from the front
+// and from `frostline mcp`'s execute (frostline_client_main.run_as_caller). The script runs in a contained goru worker; its
+// inner d.* calls run in this process through the front's own routing (codemode/run).
+package coderun
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/cli/each"
+	"frostline/cli/local"
+	"frostline/codemode"
+	"frostline/codemode/run"
+	"frostline/codemode/runjson"
+	"frostline/codemode/runpolicy"
+	"frostline/session"
+)
+
+// Runner runs scripts for one caller: the account's kit and front, and, in `frostline mcp`, the session's warm worker and type
+// check cache.
+type Runner struct {
+	Front   run.Front
+	Devices func(ctx context.Context, exec *run.Exec) int
+	pool    *run.Pool
+	checked *run.Checked
+	Kit     string
+	Self    string   // the front binary (fl.each runs `_each` through it)
+	Environ []string // the caller's environment
+	UID     int
+}
+
+// NewRunner is a runner for kit. warm keeps a contained worker ready for the next run (one per MCP session).
+func NewRunner(kit, self string, front Front, environ []string, uid int, warm bool) *Runner {
+	r := &Runner{Front: front, Environ: environ, Kit: kit, Self: self, UID: uid, Devices: DevicesUp,
+		checked: run.NewChecked(run.NewCheck(kit, withoutKeys(environ, runOnly())))}
+	if warm {
+		r.pool = run.NewPool(Goru(kit))
+		r.pool.Fill()
+	}
+	return r
+}
+
+// Goru is the kit's pinned worker.
+func Goru(kit string) string { return filepath.Join(kit, "stack", "tools", "frostline-goru") }
+
+// Close kills the warm worker.
+func (r *Runner) Close() {
+	if r.pool != nil {
+		r.pool.Close()
+	}
+}
+
+// Lookup reads the caller's environment.
+func (r *Runner) Lookup(key string) (string, bool) { return LookupIn(r.Environ)(key) }
+
+func (r *Runner) getenv(key string) string {
+	value, _ := r.Lookup(key)
+	return value
+}
+
+// options are `frostline run`'s words.
+type options struct {
+	source    *string
+	lang      *string
+	file      string
+	timeout   string
+	outTokens string
+	wait      string
+	stdin     bool
+	images    bool
+}
+
+const usageRun = "run takes a check file (.ts, .js or a .yaml flow) or stdin (-)"
+
+// parse reads `frostline run`'s words as run_as_caller does: an unknown word ends it with a usage refusal.
+func parse(words []string, jsonOut bool) (*options, string) {
+	o := &options{timeout: runjson.G(run.DefaultTimeoutS), outTokens: strconv.Itoa(run.DefaultOutTokens), wait: "0"}
+	valued := map[string]*string{"--timeout": &o.timeout, "--out-tokens": &o.outTokens, "--wait": &o.wait}
+	for k := 0; k < len(words); k++ {
+		word := words[k]
+		name, value, joined := strings.Cut(word, "=")
+		if target, ok := valued[name]; ok && (joined || k+1 < len(words)) {
+			if !joined {
+				k++
+				value = words[k]
+			}
+			*target = value
+			continue
+		}
+		switch {
+		case word == "-" && !o.stdin:
+			o.stdin = true
+		case word == "--mcp-images" && jsonOut:
+			o.images = true
+		case name == "--lang" && (joined || k+1 < len(words)):
+			if !joined {
+				k++
+				value = words[k]
+			}
+			o.lang = &value
+		case name == "--source" && joined:
+			o.source = &value
+		case !strings.HasPrefix(word, "-") && o.file == "":
+			o.file = word
+		default:
+			return nil, usageRun
+		}
+	}
+	if o.lang != nil && *o.lang != "js" && *o.lang != "ts" && *o.lang != "flow" {
+		return nil, "--lang is js, ts or flow"
+	}
+	if o.source != nil && (*o.source == "" || len([]rune(*o.source)) > 120 || strings.ContainsAny(*o.source, "/\x00")) {
+		return nil, "--source is the check file's name"
+	}
+	return o, ""
+}
+
+// printer prints one result of `frostline run`: JSON on stdout for a JSON caller, the human form otherwise.
+type printer struct{ c *Call }
+
+func (p printer) result(out map[string]any) {
+	if p.c.JSON {
+		_, _ = fmt.Fprintln(p.c.Stdout, string(runjson.Encode(out)))
+	} else {
+		_, _ = fmt.Fprintln(p.c.Stdout, run.FormatHuman(out))
+	}
+}
+
+// refusal prints a run refused before it started: the human form and its next step on stderr, the record on stdout for JSON.
+func (p printer) refusal(out map[string]any) {
+	_, _ = fmt.Fprintln(p.c.Stderr, run.FormatHuman(out))
+	if next, _ := out["next"].(string); next != "" {
+		_, _ = fmt.Fprintln(p.c.Stderr, "  Next:  "+next)
+	}
+	if p.c.JSON {
+		_, _ = fmt.Fprintln(p.c.Stdout, string(runjson.Encode(out)))
+	}
+}
+
+// Shell is `frostline run` from a shell, on DEVICE ("" for none): SIGINT, SIGTERM and SIGHUP end the run's context, so the run
+// tears down as at its deadline (an open take stopped, fl.each's lends ended, its locks released) before the process goes, as
+// frostline_run.run_script's handlers did. `frostline mcp` runs its executes through Run, under its own handling.
+func (r *Runner) Shell(ctx context.Context, c *Call, device string) int {
+	if device != "" {
+		c.Device = &device
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	go func() {
+		select {
+		case sig := <-signals:
+			number, _ := sig.(syscall.Signal)
+			cancel(fmt.Errorf("%w by signal %d", run.ErrCancelled, int(number)))
+		case <-ctx.Done():
+		}
+	}()
+	return r.Run(ctx, c)
+}
+
+// Run is `frostline run`: it prints the run's result and answers the exit status (0 ok, 5 timeout, 2 type or usage, else 1).
+func (r *Runner) Run(ctx context.Context, c *Call) (code int) {
+	show := printer{c}
+	defer func() { // a panic fails this run, not the process: `frostline mcp` and its session's other runs live on
+		if recovered := recover(); recovered != nil {
+			limit, _ := run.OutputBudget(run.DefaultOutTokens)
+			show.result(run.CapResult(map[string]any{"ok": false, "cmd": "run", "kind": "script", "error": "internal",
+				"message": fmt.Sprint("the run failed inside frostline: ", recovered)}, limit))
+			code = 1
+		}
+	}()
+	o, problem := parse(c.Words, c.JSON)
+	outTokens := run.DefaultOutTokens
+	if o != nil {
+		outTokens, _ = run.ParseOutTokens(o.outTokens)
+	}
+	fail := func(kind, message, next string) int {
+		limit, ok := run.OutputBudget(outTokens)
+		if !ok {
+			limit = run.DefaultOutTokens
+		}
+		show.refusal(run.CapResult(map[string]any{"ok": false, "cmd": "run", "error": kind, "message": message, "next": next, "exit": 2}, limit))
+		return 2
+	}
+	const help = "frostline help run"
+	if o == nil {
+		return fail("usage", problem, help)
+	}
+	if r.UID == 0 { // Code Mode and the other caller-side workflows run as the account itself
+		return fail("usage", "run this workflow as your own account without sudo", help)
+	}
+	var script string
+	lang, source := "js", o.source
+	if o.lang != nil {
+		lang = *o.lang
+	}
+	switch {
+	case o.file != "":
+		if o.stdin || o.lang != nil || o.source != nil {
+			return fail("usage", "a check file sets its own kind and name: give only the file", help)
+		}
+		surface, err := codemode.Load(codemode.KitCapabilities(r.Kit))
+		if err != nil {
+			return fail("cli", "the kit's Code Mode surface cannot be read: "+err.Error(), help)
+		}
+		text, kind, name, failure := codemode.ReadOwnCheckFile(surface, o.file)
+		if failure != nil { // the typed record (error, path, where, next), exit 2
+			record, _ := runjson.DecodeObject([]byte(failure.JSON(codemode.JSONStyle{Compact: true})))
+			record["cmd"] = "run"
+			show.refusal(record)
+			return 2
+		}
+		script, lang, source = text, kind, &name
+	case o.stdin:
+		data, _ := io.ReadAll(io.LimitReader(c.Stdin, run.MaxScriptBytes+1))
+		script = string(data)
+	default:
+		return fail("usage", "provide - for stdin or a .js or .ts file", help)
+	}
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(o.timeout), 64)
+	if err != nil {
+		seconds = 0
+	}
+	device := c.Device
+	var token runjson.Object
+	pinned := false
+	if raw, given := r.Lookup(runpolicy.MCPAuthEnv); given {
+		if token, err = runpolicy.MCPRunAuth(raw, r.UID); err == nil {
+			device, err = runpolicy.DeviceFor(token, device)
+		}
+		if err != nil {
+			return fail("permission", refusalText(err), help)
+		}
+		pinned = runjson.Truthy(token["devices"]) // pinned, as serve pins it: every inner call, a flow's too, keeps the pin
+	}
+	exec := &run.Exec{Front: r.Front, Base: r.Environ, Env: r.callEnv(pinned), Hidden: runOnly()}
+	if lang == "flow" {
+		return r.flow(ctx, c, exec, &flowCheck{text: script, source: source, device: device, token: token, seconds: seconds, outTokens: outTokens}, fail)
+	}
+	wait, err := strconv.ParseFloat(strings.TrimSpace(o.wait), 64)
+	if err != nil {
+		wait = -1
+	}
+	state, err := run.StateDir()
+	if err != nil {
+		return fail("sandbox-unavailable", "the run's state folder cannot be made: "+err.Error(), help)
+	}
+	sessionID := ""
+	if id, given := r.Lookup(session.Env); given && session.Valid(id) {
+		sessionID = id
+	}
+	env := &run.Env{Exec: exec, State: state, Kit: r.Kit, Front: r.Self, Session: sessionID, Policy: run.PolicyFile, Checked: r.checked,
+		Journal: true, DevicesUp: func() int { return r.Devices(ctx, exec) }, Take: r.take, RunSession: runSession}
+	maxCalls := 0
+	if share, given := r.Lookup(each.CallsEnv); given {
+		maxCalls, _ = strconv.Atoi(share)
+	}
+	lent, _ := r.Lookup(each.LentEnv)
+	_, eachChild := r.Lookup(each.ChildEnv)
+	runDevice := ""
+	if device != nil {
+		runDevice = *device
+	}
+	out := run.Run(ctx, env, &run.Request{Script: script, Lang: lang, Device: runDevice, Timeout: seconds, Wait: wait,
+		OutTokens: outTokens, MaxCalls: maxCalls, CaptureImages: o.images, Token: token, Lent: lent, Each: eachChild})
+	out["kind"] = "script"
+	if source != nil && *source != "" {
+		out["source"] = *source
+	}
+	show.result(out)
+	switch {
+	case runjson.Truthy(out["ok"]):
+		return 0
+	case out["error"] == "timeout":
+		return 5
+	case out["error"] == "type":
+		return 2
+	}
+	return 1
+}
+
+func refusalText(err error) string {
+	var refused *runpolicy.Refused
+	if errors.As(err, &refused) {
+		return refused.Message
+	}
+	return err.Error()
+}
+
+// runSessionLimit bounds one read of the session store.
+const runSessionLimit = 30 * time.Second
+
+// runSession is the run's own copy of its session record, which the core keeps in its store (frostline_sessions.run_session:
+// `_session run-get RUN`): false when there is none or the store does not answer. A scoped call's run reads use it to learn
+// which device a run was made on.
+func runSession(ctx context.Context, runID string) (runjson.Object, bool) {
+	body, err := json.Marshal(map[string]string{"action": "run-get", "device": runID})
+	if err != nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, runSessionLimit)
+	defer cancel()
+	call := &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "_session", Args: body, Reply: wire.ReplyTyped,
+		Output: wire.OutputJSON, Cwd: "/", Env: map[string]string{}, FDs: []wire.FDSpec{}}
+	client := local.Client{Socket: local.CoreSocketPath()}
+	exit, err := client.Call(ctx, call, nil, local.Streams{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
+	if err != nil || exit.Error != nil || exit.Code != 0 {
+		return nil, false
+	}
+	var got struct {
+		Doc json.RawMessage `json:"doc"`
+	}
+	if json.Unmarshal(exit.Result, &got) != nil {
+		return nil, false
+	}
+	return runjson.DecodeObject(got.Doc)
+}
+
+// take is the run's worker: the session's warm one, or one started for this run.
+func (r *Runner) take(ctx context.Context) (*run.Worker, error) {
+	if r.pool != nil {
+		return r.pool.Take(ctx)
+	}
+	return run.Start(Goru(r.Kit))
+}
+
+// runOnly are the run's own variables: its delegated authority, and fl.each's lent lock and call share. The run reads them; no
+// inner call, process it starts or type check gets them (frostline_run.py popped them from its environment).
+func runOnly() []string { return []string{runpolicy.MCPAuthEnv, each.LentEnv, each.CallsEnv} }
+
+// withoutKeys is environ without the entries named keys.
+func withoutKeys(environ, keys []string) []string {
+	return slices.DeleteFunc(slices.Clone(environ), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(keys, name)
+	})
+}
+
+// callEnv is what every inner call reads of its run besides the run id: JSON output, the caller, and the token's pin. The
+// delegated authority itself is the run's alone (Exec.Hidden), never an inner call's.
+func (r *Runner) callEnv(pinned bool) map[string]string {
+	caller := r.getenv("USER")
+	if caller == "" {
+		caller = r.getenv("LOGNAME")
+	}
+	env := map[string]string{"FROSTLINE_OUTPUT": "json", "FROSTLINE_CALLER": caller}
+	if pinned {
+		env["FROSTLINE_PINNED"] = "1"
+	}
+	return env
+}

@@ -50,7 +50,7 @@ func TestACheckFileIsReadOnlyInsideTheFolders(t *testing.T) {
 	}
 	server := &Server{Surface: surface, Folders: folders}
 	read := func(path string) (string, string) {
-		text, _, _, failure := server.agentFile(path)
+		text, _, _, failure := codemode.ReadCheckFile(server.Surface, server.Folders, path)
 		if failure != nil {
 			return "", failure.JSON(codemode.JSONStyle{Compact: true})
 		}
@@ -80,7 +80,7 @@ func TestACheckFileIsReadOnlyInsideTheFolders(t *testing.T) {
 		}
 	}
 	// a server with no folders reads nothing
-	if _, _, _, failure := (&Server{Surface: surface}).agentFile(good); failure == nil || failure.Text("error") != "file-outside" {
+	if _, _, _, failure := codemode.ReadCheckFile(surface, nil, good); failure == nil || failure.Text("error") != "file-outside" {
 		t.Fatal("a server with no folders read a file")
 	}
 }

@@ -54,7 +54,7 @@ func runOnce(args []string) (outcome, error) {
 	wall, e1 := strconv.ParseUint(args[0], 10, 32)
 	cpu, e2 := strconv.ParseUint(args[1], 10, 32)
 	output, e3 := strconv.ParseUint(args[2], 10, 16)
-	if e1 != nil || e2 != nil || e3 != nil || wall == 0 || wall > 600_000 || cpu == 0 || cpu > 600 || output == 0 {
+	if e1 != nil || e2 != nil || e3 != nil || wall == 0 || wall > maxLifeMS || cpu == 0 || cpu > 600 || output == 0 {
 		return outcome{}, errors.New("invalid run limits")
 	}
 	if err := setLimit(unix.RLIMIT_CORE, 0); err != nil {

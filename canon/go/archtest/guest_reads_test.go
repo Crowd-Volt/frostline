@@ -286,12 +286,43 @@ func hostReadHelper(file, function string) bool {
 		"session/store.go:List",                                          // host: the caller's own session store
 		"codemode/brokercmd/account.go:takePlace",                        // host: the lock files of the caller's own runtime folder
 		"codemode/brokercmd/account.go:noteUnchecked",                    // host: looks for its own marker in the caller's runtime or state folder
+		"codemode/run/worker_linux.go:verified",                          // host: the installed kit's Code Mode worker and its pin
+		"codemode/run/worker_linux.go:readPin",                           // host: the installed kit's worker pin, never through a link
+		"codemode/run/worker_linux.go:checkScope",                        // host: the cgroup files of the caller's own worker scope
 		"codemode/typecheck/compiler_linux.go:verified",                  // host: the installed kit's compiler and its pin
 		"codemode/typecheck/compiler_linux.go:allow",                     // host: the compiler's and the check's folders, opened to grant them
 		"session/store.go:binding",                                       // host: the account's own session id bindings (ids/ID)
 		"session/store.go:prune",                                         // host: lists the account's own session store (names only; Read opens each)
 		"session/store.go:SettleUnbound",                                 // host: lists the account's own session store (names only; readIn opens each)
 		"codemode/capabilities.go:KitRelease",                            // host: the installed kit's own files
+		"codemode/artifacts/fs.go:openPath",                              // host: the caller's own artifact root, then each name below it openat O_NOFOLLOW from its parent (frostline_artifacts.open_path)
+		"codemode/artifacts/fs.go:openAt",                                // host: one entry of a folder being published, openat O_NOFOLLOW|O_NONBLOCK from that folder's descriptor
+		"codemode/artifacts/fs.go:joinRealpath",                          // host: lstat and readlink of the caller's catalog path, to refuse a link on it (Path.resolve)
+		"codemode/artifacts/artifacts.go:catalogIDs",                     // host: lists the caller's own catalog folder (names only; each handle is read through openPath)
+		"codemode/artifacts/artifacts.go:Publish",                        // host: the catalog's own .lock, O_CREAT|O_NOFOLLOW 0600, flock only
+		"codemode/artifacts/artifacts.go:writeData",                      // host: creates data in the private .publish- stage, O_EXCL|O_NOFOLLOW
+		"codemode/artifacts/artifacts.go:writeNew",                       // host: creates handle.json in the private .publish- stage, O_EXCL|O_NOFOLLOW
+		"codemode/artifacts/artifacts.go:readRange",                      // host: pread of an artifact's data, opened through openPath, regular and the size its handle records
+		"codemode/takes/strip.go:recordFrames",                           // host: a region take's own frames.json, in the folder the run made for the take
+		"codemode/takes/strip.go:frame",                                  // host: a frame PNG of that take folder, decoded within bounds
+		"codemode/runpolicy/area.go:areaBytes",                           // host: lists the token's own area under serve's spool to size it (os.walk), following no link
+		"codemode/runpolicy/area.go:withLedger",                          // host: serve's own .space-reservations.lock in its configuration folder, O_NOFOLLOW, flock only
+		"codemode/runpolicy/area.go:readLedger",                          // host: serve's own space-reservations.json, O_NOFOLLOW|O_NONBLOCK, regular and bounded
+		"codemode/runpolicy/area.go:writeLedger",                         // host: creates the ledger's temporary file beside it, O_EXCL|O_NOFOLLOW 0600, then renames it
+		"codemode/runpolicy/area.go:processBirth",                        // host: /proc/PID/stat of a reserving process, for its start time
+		"codemode/runpolicy/area.go:readApps",                            // host: the token's own app list under serve's configuration folder
+		"codemode/runpolicy/area.go:saveApps",                            // host: creates the app list's temporary file beside it, O_EXCL 0600, then renames it
+		"codemode/runverbs/paths.go:claimArea",                           // host: the session folder's .area.lock and .session mark in the caller's own area
+		"codemode/runverbs/paths.go:joinRealPath",                        // host: readlink of the caller's artifact path, to resolve it as os.path.realpath does
+		"codemode/runverbs/paths.go:ReadPlan",                            // host: a staged plan file in the caller's own area, O_NOFOLLOW|O_NONBLOCK, regular and at most 1 MiB
+		"codemode/run/admission_linux.go:Policy",                         // host: root's /etc/frostline/run policy file, root-owned and checked before it is read
+		"codemode/run/admission_linux.go:Release",                        // host: the run's own holder record in the caller's run state folder
+		"codemode/run/admission_linux.go:tryLock",                        // host: a run lock in the caller's run state folder, O_CREAT|O_NOFOLLOW 0600, flock only
+		"codemode/run/admission_linux.go:readHolder",                     // host: a run's small holder record in the caller's run state folder
+		"codemode/run/admission_linux.go:writeRecord",                    // host: creates a holder record's temporary file in the run state folder, O_NOFOLLOW 0600, then renames it
+		"codemode/run/broker_generic_linux.go:writtenStamp",              // host: lstat and entry stats of a verb's output in the caller's own area (what the call wrote)
+		"codemode/run/broker_record_linux.go:ownerSpec",                  // host: /proc/self/stat of this process, for the recorder's --owner start time
+		"codemode/run/results_linux.go:AppendJournal",                    // host: the caller's own usage journal, O_APPEND|O_NOFOLLOW 0600
 		"cmd/frostline-core/blob_assemble.go:need",                       // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:pinInputs",                  // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:admitAssembly",              // host: the core-owned member blob store

@@ -26,6 +26,8 @@ type lookLabelReply struct {
 	ChangedShare *observe.PyFloat `json:"changed_share,omitempty"`
 	Changed      json.RawMessage  `json:"changed_vs_last,omitempty"`
 
+	Presented observeverbs.PresentedFrame `json:"_presented,omitempty"`
+
 	ImageReason string               `json:"image_reason,omitempty"`
 	Next        string               `json:"next,omitempty"`
 	Diff        *observe.LabelDiff   `json:"diff,omitempty"`
@@ -49,7 +51,6 @@ type lookLabelReply struct {
 	TreeNext      string   `json:"tree_next,omitempty"`
 	Image         []byte   `json:"image_b64,omitempty"`
 	InlinePNG     []byte   `json:"png_b64,omitempty"`
-	Presented     []byte   `json:"_presented,omitempty"`
 	URLSchemes    []string `json:"url_schemes"`
 	FixtureRoutes []string `json:"fixture_routes"`
 	frame         lookFrame
@@ -124,7 +125,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		}
 		projected := observe.ProjectRefRows(rows)
 		publicRows, generation, geometry = &projected, gen, scene
-		// one shape: the same entries are in labels too (without refs), so a script that reads labels never meets a look without them
+		// one shape: labels has the same entries (no refs), so a script reading labels always meets them
 		var treeErr error
 		if labels, _, treeErr = device.Labels(ctx, observe.LabelOptions{}); treeErr != nil {
 			return captureFailure(treeErr)

@@ -8,19 +8,14 @@ TOOLS = Path(__file__).resolve().parents[2] / "stack" / "tools"
 sys.path.insert(0, str(TOOLS))
 
 import frostline_code_mode as CODE  # noqa: E402
-import frostline_run as RUN  # noqa: E402
 
-SCRIPTS = ["return 1", "", "await d.look()\nreturn 2", "// comment"]
 MANIFEST = json.loads((TOOLS / "verbs.json").read_text(encoding="utf-8"))
 
 
 def main():
     for caps in ((), ("network-tape",)):
         CODE.kit_capabilities = lambda caps=caps: caps
-        print(json.dumps({"kind": "surface", "caps": list(caps), "entries": list(CODE.entries()),
-                          "prelude": RUN.goru_prelude(started_ms=1700000000123.9)}))
-    for script in SCRIPTS:
-        print(json.dumps({"kind": "guest", "text": script, "body": RUN.guest_body(script)}))
+        print(json.dumps({"kind": "surface", "caps": list(caps), "entries": list(CODE.entries())}))
 
 
 if __name__ == "__main__":

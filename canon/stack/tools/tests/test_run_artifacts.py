@@ -1,10 +1,9 @@
-"""Own and retrieve complete code-mode outputs from more than one run."""
+"""Own and retrieve complete code-mode outputs from more than one run. The broker's side is Go (codemode/run
+core_artifacts_linux_test.go); what stays here is the Python policy, store and caller verb."""
 
-import base64
 import io
 import json
 import os
-import tarfile
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -15,7 +14,6 @@ from unittest import mock
 
 import frostline_artifacts as art
 import frostline_client_main as client
-import frostline_run as run
 import frostline_run_policy as auth
 
 
@@ -38,74 +36,18 @@ class RunArtifactTests(unittest.TestCase):
             "devices": ["test2"],
         }
 
-    @staticmethod
-    def cli(argv: list[str], run_id: str, **kwargs: object) -> dict[str, Any]:
-        verb = argv[3]
-        if verb == "screenshot":
-            Path(argv[-1]).write_bytes(b"screenshot-fixture")
-        elif verb == "record":
-            output = Path(argv[-1])
-            # The manifest emits options before the target; _generic_call
-            # appends a cap by default, so this fixture always supplies a cap.
-            output.mkdir(parents=True)
-            (output / "frames.bin").write_bytes(b"frame\x00" * 50000)
-            (output / "frames.json").write_text('{"frames": 120}')
-        elif verb == "snapshot":
-            output = Path(
-                next(arg.partition("=")[2] for arg in argv if arg.startswith("--out="))
-            )
-            output.mkdir(parents=True)
-            (output / "snapshot.tar").write_bytes(b"all-snapshot-bytes")
-            return {
-                "ok": True,
-                "processes": [{"role": "app", "threads": 4, "path": "/private/raw"}],
-            }
-        return {"ok": True}
-
-    def broker(self, policy: dict[str, Any], run_id: str) -> run.Broker:
-        return run.Broker(
-            self.cli,
-            run_id=run_id,
-            device=policy["devices"][0],
-            token_policy=policy,
-            journal=False,
-        )
-
-    @staticmethod
-    def verb(
-        broker: run.Broker, verb: str, path: str, **flags: object
-    ) -> dict[str, Any]:
-        return broker._generic_call(
-            {"name": verb, "args": {"pos": [path], "flags": flags}}, 1, 0
-        )
-
-    @staticmethod
-    def artifacts(broker: run.Broker, action: str, **options: object) -> dict[str, Any]:
-        return broker.handle({"op": "artifacts", "args": {"action": action, **options}})
-
-    def test_a_named_scoped_authority_never_uses_the_shared_area(self) -> None:
-        """The MCP broker sends the token's name and id (REVIEW-1712b B1): its files are its own, never the member's shared
-        state/code-mode-files, where a pinned token could list every device's takes and reports."""
-        from frostline_run_verbs import artifact_root
-
-        shared = artifact_root(None, self.home / "state")
-        mine = artifact_root(self.alice, self.home / "state")
-        self.assertNotEqual(mine, shared)
-        self.assertEqual(mine.parent, (self.home / "spool").resolve())
-        self.assertEqual(mine.name, "alice-" + "a" * 12)
-        self.assertNotEqual(mine, artifact_root(self.bob, self.home / "state"))
+    def test_a_named_scoped_authority_is_decoded_with_its_name(self) -> None:
+        """The MCP broker sends the token's name and id (REVIEW-1712b B1); the area it picks is Go (codemode/run
+        core_artifacts_linux_test.go)."""
         decoded = auth.mcp_run_auth(
             json.dumps({**self.alice, "uid": os.getuid()}), os.getuid()
         )
         self.assertEqual(decoded["name"], "alice")
 
-    def test_a_delegated_authority_without_a_name_and_id_is_refused_never_given_the_shared_area(
-        self,
-    ) -> None:
-        """REVIEW-goru-jail finding 1: a non-admin or pinned authority that arrives without a valid name and id fails the
-        run (permission) before any worker starts; it never falls back to state/code-mode-files."""
-        from frostline_run_verbs import artifact_root
-
+    def test_a_delegated_authority_without_a_name_and_id_is_refused(self) -> None:
+        """REVIEW-goru-jail finding 1: a non-admin or pinned authority that arrives without a valid name and id is refused;
+        the broker's own refusal and its area are Go (codemode/run core_artifacts_linux_test.go, cli/coderun
+        auth_port_test.go)."""
         good = {"name": "alice", "hash": "a" * 64}
         for authority in (
             {"scopes": ["drive"], "devices": []},
@@ -129,50 +71,15 @@ class RunArtifactTests(unittest.TestCase):
             {"scopes": ["drive"], "devices": ["test1"], **good, "hash": "a" * 63},
         ):
             with self.subTest(authority=authority):
-                with self.assertRaises(auth.Refused):
-                    artifact_root(authority, self.home / "state")
-                with self.assertRaises(auth.Refused):
-                    run.Broker(
-                        self.cli,
-                        run_id="r",
-                        device="test1",
-                        token_policy=authority,
-                        journal=False,
-                    )
                 with self.assertRaises(ValueError):
                     auth.mcp_run_auth(
                         json.dumps({**authority, "uid": os.getuid()}), os.getuid()
                     )
-        # an unpinned administrator, and a call with no authority at all, keep the shared area
+        # an unpinned administrator keeps the shared area
         admin = {"scopes": ["admin"], "devices": []}
-        shared = artifact_root(None, self.home / "state")
-        self.assertEqual(artifact_root(admin, self.home / "state"), shared)
         self.assertEqual(
             auth.mcp_run_auth(json.dumps({**admin, "uid": 7}), 7), {**admin, "uid": 7}
         )
-        run.Broker(
-            self.cli, run_id="r", device="test1", token_policy=admin, journal=False
-        )
-
-    def test_a_front_that_sends_no_name_and_id_fails_the_run_before_any_worker_starts(
-        self,
-    ) -> None:
-        authority = {"uid": os.getuid(), "scopes": ["drive"], "devices": ["test1"]}
-        output = io.StringIO()
-        with (
-            mock.patch.dict(os.environ, {auth.MCP_AUTH_ENV: json.dumps(authority)}),
-            mock.patch.object(run, "run_script") as started,
-            redirect_stdout(output),
-            mock.patch("sys.stderr", io.StringIO()),
-        ):
-            self.assertNotEqual(
-                client.run_as_caller(["run"], True, False, inline_script="d.look()"), 0
-            )
-        self.assertEqual(
-            json.loads(output.getvalue().strip().splitlines()[-1])["error"],
-            "permission",
-        )
-        started.assert_not_called()
 
     def test_a_token_made_again_under_the_same_name_starts_with_no_files_and_no_apps(
         self,
@@ -191,75 +98,6 @@ class RunArtifactTests(unittest.TestCase):
         (first / "out" / "old.png").write_bytes(b"x")
         self.assertEqual(list(second.iterdir()), [])
         self.assertNotEqual(auth._apps_file(self.alice), auth._apps_file(again))
-
-    def test_scoped_member_lists_across_runs_and_reads_one_range_at_a_time(
-        self,
-    ) -> None:
-        _first, second = (
-            self.broker(self.alice, "script-one"),
-            self.broker(self.alice, "script-two"),
-        )
-        from frostline_run_verbs import artifact_root
-
-        root = artifact_root(self.alice, self.home / "state")
-        source = root / "out" / ".code" / "shot.png"
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(b"screenshot-fixture")
-        shot = art.publish(root, source, "screenshot", "script-one")
-        take = self.verb(second, "record", "out/movie", **{"max-mb": 10})["artifact"]
-        self.assertEqual((shot["run"], take["run"]), ("script-one", "script-two"))
-        self.assertEqual(set(shot), {"id", "kind", "bytes", "created", "run"})
-        self.assertEqual(take["kind"], "recording")
-        self.assertGreater(take["bytes"], 4 * art.MAX_RANGE)
-        page = self.artifacts(second, "list", limit=1)
-        self.assertEqual(page["artifacts"], [take])
-        self.assertEqual(
-            self.artifacts(second, "list", cursor=page["next"])["artifacts"], [shot]
-        )
-        self.assertEqual(
-            self.artifacts(second, "read", id=shot["id"])["data_b64"],
-            base64.b64encode(b"screenshot-fixture").decode(),
-        )
-        take_bytes = io.BytesIO()
-        offset = 0
-        with mock.patch.object(art.os, "pread", wraps=art.os.pread) as pread:
-            while offset is not None:
-                chunk = self.artifacts(
-                    second,
-                    "read",
-                    id=take["id"],
-                    range={"offset": offset, "length": art.MAX_RANGE},
-                )
-                self.assertEqual(chunk["offset"], offset)
-                take_bytes.write(base64.b64decode(chunk["data_b64"]))
-                offset = chunk["next"]
-            self.assertTrue(
-                all(call.args[1] <= art.MAX_RANGE for call in pread.call_args_list)
-            )
-            self.assertGreater(pread.call_count, 4)
-        take_bytes.seek(0)
-        with tarfile.open(fileobj=take_bytes, mode="r:") as tar:
-            frames, metadata = (
-                tar.extractfile("frames.bin"),
-                tar.extractfile("frames.json"),
-            )
-            assert frames is not None and metadata is not None
-            self.assertEqual(frames.read(), b"frame\x00" * 50000)
-            self.assertEqual(json.load(metadata), {"frames": 120})
-        other = self.broker(self.bob, "script-three")
-        self.assertEqual(self.artifacts(other, "list")["artifacts"], [])
-        self.assertEqual(
-            self.artifacts(other, "read", id=shot["id"])["error"], "not-found"
-        )
-        self.assertEqual(
-            self.artifacts(other, "list", cursor=take["id"])["error"], "not-found"
-        )
-        self.assertEqual(
-            self.artifacts(
-                second, "read", id=take["id"], range={"length": art.MAX_RANGE + 1}
-            )["error"],
-            "usage",
-        )
 
     def test_links_and_failed_publications_leave_no_readable_handle(self) -> None:
         root = auth.area(self.alice)

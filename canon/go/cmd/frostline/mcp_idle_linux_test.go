@@ -17,8 +17,8 @@ import (
 	"frostline/session"
 )
 
-// countingFront is a front that logs every time the MCP server runs it (a keeper, a device list, a run): the only way the
-// server reaches the box. A keeper exits at once, so the test leaves no process behind.
+// countingFront is a front that logs every time the MCP server runs it (a keeper, or any tool call but a run, which runs in the
+// server's own process): the only way the server reaches the box. A keeper exits at once, so the test leaves no process behind.
 const countingFront = `#!/bin/sh
 printf '%s\n' "$1 $2" >> "$CALLS"
 case "$1" in _session-keep) exit 0 ;; esac
@@ -79,8 +79,8 @@ func waitForCalls(t *testing.T, path string, want ...string) {
 }
 
 // An agent that opens the server and calls nothing costs nothing on the box: no keeper, no device, no call to the front, for as
-// long as it stays idle; its first tool call after the idle time still works, with its keeper started first; and the server
-// ends when its input closes.
+// long as it stays idle; its first tool call after the idle time still reaches its run, with its keeper started first; and the
+// server ends when its input closes.
 func TestAnIdleMCPServerCallsNothingAndItsFirstToolCallStillWorks(t *testing.T) {
 	dir := t.TempDir()
 	self := filepath.Join(dir, "frostline")
@@ -91,6 +91,7 @@ func TestAnIdleMCPServerCallsNothingAndItsFirstToolCallStillWorks(t *testing.T) 
 	t.Setenv("CALLS", calls)
 	t.Setenv(session.Env, "")
 	t.Setenv(session.PipeEnv, "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // the run's own locks
 	state := t.TempDir()
 	in, feed := io.Pipe()
 	app, _, _ := mcpApp(t, state, self, "")
@@ -130,9 +131,9 @@ func TestAnIdleMCPServerCallsNothingAndItsFirstToolCallStillWorks(t *testing.T) 
 			t.Fatalf("no answer to the first tool call: %q %s", stdout.String(), stderr.String())
 		}
 	}
-	waitForCalls(t, calls, session.KeeperCommand+" idle1", "--json ")
-	if !strings.Contains(stdout.String(), `"isError":false`) {
-		t.Fatalf("the first tool call failed: %s", stdout.String())
+	waitForCalls(t, calls, session.KeeperCommand+" idle1")
+	if !strings.Contains(stdout.String(), `\"cmd\":\"run\"`) {
+		t.Fatalf("the first tool call did not reach its run: %s", stdout.String())
 	}
 	if err := feed.Close(); err != nil {
 		t.Fatal(err)
@@ -146,7 +147,7 @@ func TestAnIdleMCPServerCallsNothingAndItsFirstToolCallStillWorks(t *testing.T) 
 		t.Fatal("the server did not end when its input closed")
 	}
 	// the stub keeper exited at once, so the leaving starts the used session's keeper again: wait for it before the folder goes
-	waitForCalls(t, calls, session.KeeperCommand+" idle1", "--json ", session.KeeperCommand+" idle1")
+	waitForCalls(t, calls, session.KeeperCommand+" idle1", session.KeeperCommand+" idle1")
 	if record := store.Read("idle1"); record == nil || record.Unused || record.LeftPID != os.Getpid() {
 		t.Fatalf("a used session's record %+v: its keeper ends it after its grace", record)
 	}
@@ -211,6 +212,7 @@ func countingSetup(t *testing.T) (self, calls, state string, store *session.Stor
 	t.Setenv("CALLS", calls)
 	t.Setenv(session.Env, "")
 	t.Setenv(session.PipeEnv, "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // the run's own locks
 	state = t.TempDir()
 	store, err := session.Open(func(key string) string { return map[string]string{"FROSTLINE_STATE": state}[key] })
 	if err != nil {
@@ -234,15 +236,15 @@ func TestAConnectionWhoseSessionAnotherConnectionEndedWritesItAgain(t *testing.T
 		t.Fatal("the second connection's leaving left the record")
 	}
 	first.send(executeLine)
-	if out := first.answer("5"); !strings.Contains(out, `"isError":false`) {
+	if out := first.answer("5"); !strings.Contains(out, `\"cmd\":\"run\"`) {
 		t.Fatalf("execute %s", out)
 	}
-	waitForCalls(t, calls, session.KeeperCommand+" shared1", "--json ")
+	waitForCalls(t, calls, session.KeeperCommand+" shared1")
 	if record := store.Read("shared1"); record == nil || record.Unused {
 		t.Fatalf("record %+v", record)
 	}
 	first.stop()
-	waitForCalls(t, calls, session.KeeperCommand+" shared1", "--json ", session.KeeperCommand+" shared1")
+	waitForCalls(t, calls, session.KeeperCommand+" shared1", session.KeeperCommand+" shared1")
 }
 
 // An execute whose session cannot be marked used is refused, and the connection's leaving does not end the record.

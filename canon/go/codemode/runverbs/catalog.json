@@ -1,0 +1,1365 @@
+{
+ "names": [
+  "up",
+  "down",
+  "fork",
+  "relaunch",
+  "status",
+  "on",
+  "when",
+  "all",
+  "look",
+  "tap",
+  "type",
+  "swipe",
+  "key",
+  "gesture",
+  "wait",
+  "expect",
+  "logs",
+  "autopsy",
+  "frame freeze",
+  "frame step",
+  "frame resume",
+  "frame status",
+  "net probe",
+  "net status",
+  "net forward",
+  "state list",
+  "state clear",
+  "state save",
+  "state restore",
+  "state rm",
+  "state push",
+  "device rotate",
+  "device posture",
+  "device appearance",
+  "device open-url",
+  "device clipboard",
+  "device push",
+  "device keyboard",
+  "device media",
+  "device location",
+  "device privacy",
+  "device shake",
+  "device pause",
+  "device resume",
+  "device home",
+  "device foreground",
+  "device lock",
+  "device unlock",
+  "device list",
+  "test xctest",
+  "test flow",
+  "artifacts list",
+  "artifacts read",
+  "app",
+  "app add",
+  "app list",
+  "app remove",
+  "state",
+  "device",
+  "device spawn",
+  "device claim",
+  "device trust",
+  "device types",
+  "device untrust",
+  "net",
+  "_cache-build",
+  "_cache-kick",
+  "_evidence",
+  "_ls-prep",
+  "_order-check",
+  "_pool-refill",
+  "_warm-app",
+  "_runtime",
+  "_forward-agent",
+  "_forward-ended",
+  "_record-capture",
+  "_test-step",
+  "live",
+  "_admit",
+  "_ps",
+  "_read-run",
+  "_scrub",
+  "_shot",
+  "_blob",
+  "_session",
+  "_enroll",
+  "_supervise",
+  "_views-gc",
+  "_warm-wait",
+  "doctor",
+  "frame",
+  "frame stats",
+  "gc",
+  "help",
+  "help first-hour",
+  "help loop",
+  "help time",
+  "artifacts save",
+  "artifacts",
+  "mcp",
+  "mcp call",
+  "mcp install",
+  "mcp skill",
+  "_ocr",
+  "_prewarm",
+  "record",
+  "report",
+  "run",
+  "run -",
+  "run list",
+  "run show",
+  "setup",
+  "test",
+  "test xctest --headless",
+  "token",
+  "token create",
+  "token ls",
+  "token revoke",
+  "update",
+  "version",
+  "login",
+  "context",
+  "compare",
+  "agent-device",
+  "record analyze",
+  "team",
+  "serve"
+ ],
+ "pinned": {
+  "autopsy": {
+   "flags": [
+    "-h",
+    "--help",
+    "--run",
+    "--deadline"
+   ],
+   "rule": {
+    "flags": [
+     "--run"
+    ]
+   }
+  },
+  "device list": {
+   "flags": [
+    "-h",
+    "--help",
+    "--all",
+    "--deadline"
+   ],
+   "rule": {
+    "refuse": true
+   }
+  },
+  "device types": {
+   "flags": [
+    "-h",
+    "--help",
+    "--deadline"
+   ],
+   "rule": {
+    "refuse": true
+   }
+  },
+  "doctor": {
+   "flags": [
+    "-h",
+    "--help",
+    "--requires",
+    "--deadline"
+   ],
+   "rule": {
+    "refuse": true
+   }
+  },
+  "down": {
+   "flags": [
+    "-h",
+    "--help",
+    "--timeout",
+    "--no-refill",
+    "--all",
+    "--wait",
+    "--session",
+    "--started-before",
+    "--only-unclaimed",
+    "--why",
+    "--deadline"
+   ],
+   "rule": {
+    "flags": [
+     "--all",
+     "--session"
+    ]
+   }
+  },
+  "logs": {
+   "flags": [
+    "-h",
+    "--help",
+    "--js",
+    "--native",
+    "--app-stdout",
+    "--launcher",
+    "--service",
+    "--run",
+    "--all",
+    "--since",
+    "--cursor",
+    "--broker-window",
+    "--tail",
+    "--head",
+    "--grep",
+    "--deadline"
+   ],
+   "rule": {
+    "flags": [
+     "--all",
+     "--run",
+     "--launcher",
+     "--service"
+    ]
+   }
+  },
+  "report": {
+   "flags": [
+    "-h",
+    "--help",
+    "--run",
+    "--out",
+    "--max-mb",
+    "--shots",
+    "--redact",
+    "--deadline"
+   ],
+   "rule": {
+    "refuse": true
+   }
+  },
+  "up": {
+   "flags": [
+    "-h",
+    "--help",
+    "--name",
+    "--minutes",
+    "--no-recipe",
+    "--variant",
+    "--profile",
+    "--timeout",
+    "--fixture-route",
+    "--time-scale",
+    "--scale",
+    "--device-type",
+    "--no-wait",
+    "--app",
+    "--dev",
+    "--ui-timeout",
+    "--app-arg",
+    "--secrets",
+    "--secret-env",
+    "--secret-arg",
+    "--appearance",
+    "--posture",
+    "--language",
+    "--locale",
+    "--timezone",
+    "--status-bar-941",
+    "--status-bar-time",
+    "--auto-allow-alerts",
+    "--keychain",
+    "--keep-keychain",
+    "--force",
+    "--from",
+    "--label",
+    "--take-over-data",
+    "--clear-state",
+    "--exec-host",
+    "--idle",
+    "--ephemeral",
+    "--standby",
+    "--standby-idle",
+    "--no-warm",
+    "--location",
+    "--requires",
+    "--sigtrace",
+    "--cpus",
+    "--slots",
+    "--queue",
+    "--deadline"
+   ],
+   "rule": {
+    "flags": [
+     "--from",
+     "--take-over-data"
+    ]
+   }
+  },
+  "wait": {
+   "flags": [
+    "-h",
+    "--help",
+    "--gone",
+    "--contains",
+    "--new",
+    "--still",
+    "--ms",
+    "--whole",
+    "--or-after",
+    "--region",
+    "--ignore",
+    "--for",
+    "--timeout",
+    "--hold",
+    "--deadline"
+   ],
+   "rule": {
+    "unprivileged_values": {
+     "--for": [
+      "file"
+     ]
+    },
+    "values": {
+     "--for": [
+      "run-done"
+     ]
+    }
+   }
+  }
+ },
+ "route_operations": {
+  "app-add": "app add",
+  "app-list": "app list",
+  "app-remove": "app remove",
+  "device-appearance": "device appearance",
+  "device-clipboard": "device clipboard",
+  "device-foreground": "device foreground",
+  "device-home": "device home",
+  "device-keyboard": "device keyboard",
+  "device-list": "device list",
+  "device-location": "device location",
+  "device-lock": "device lock",
+  "device-pause": "device pause",
+  "device-posture": "device posture",
+  "device-privacy": "device privacy",
+  "device-push": "device push",
+  "device-resume": "device resume",
+  "device-rotate": "device rotate",
+  "device-shake": "device shake",
+  "device-types": "device types",
+  "device-unlock": "device unlock",
+  "doctor": "doctor",
+  "down": "down",
+  "down-all": "down",
+  "expect": "expect",
+  "first-hour": "help first-hour",
+  "fork": "fork",
+  "frame": "frame",
+  "frame-stats": "frame stats",
+  "gc-plan": "gc",
+  "gesture-drag": "gesture",
+  "gesture-multitouch": "gesture",
+  "gesture-pinch": "gesture",
+  "gesture-rotate": "gesture",
+  "help": "help",
+  "key": "key",
+  "logs": "logs",
+  "look": "look",
+  "net-probe": "net probe",
+  "record": "record",
+  "relaunch": "relaunch",
+  "report": "report",
+  "run-list": "run list",
+  "run-show": "run show",
+  "state-clear": "state clear",
+  "state-list": "state list",
+  "state-push": "state push",
+  "state-restore": "state restore",
+  "state-rm": "state rm",
+  "state-save": "state save",
+  "status": "status",
+  "swipe": "swipe",
+  "tap": "tap",
+  "test-flow": "test flow",
+  "test-xctest": "test xctest",
+  "type": "type",
+  "up": "up",
+  "version": "version",
+  "wait": "wait"
+ },
+ "routes": {
+  "app-add": {
+   "cli": [
+    "app",
+    "add"
+   ],
+   "flags": {
+    "--keep": "W",
+    "--name": "W",
+    "--no-warm": "F",
+    "--replace": "F"
+   },
+   "min_pos": 1,
+   "pos": [
+    "PI"
+   ],
+   "pos_first": true,
+   "required_flags": [
+    "--name"
+   ],
+   "scope": "install",
+   "writes": true
+  },
+  "app-list": {
+   "cli": [
+    "app",
+    "list"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": [
+    "drive",
+    "install"
+   ]
+  },
+  "app-remove": {
+   "cli": [
+    "app",
+    "remove"
+   ],
+   "flags": {},
+   "min_pos": 1,
+   "pos": [
+    "APP"
+   ],
+   "pos_first": true,
+   "scope": [
+    "install"
+   ],
+   "writes": true
+  },
+  "device-appearance": {
+   "cli": [
+    "device",
+    "appearance"
+   ],
+   "flags": {
+    "--wait": "N:600"
+   },
+   "min_pos": 1,
+   "pos": [
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-clipboard": {
+   "cli": [
+    "device",
+    "clipboard"
+   ],
+   "flags": {
+    "--set": "T"
+   },
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-foreground": {
+   "cli": [
+    "device",
+    "foreground"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-home": {
+   "cli": [
+    "device",
+    "home"
+   ],
+   "flags": {
+    "--for": "N"
+   },
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-keyboard": {
+   "choices": [
+    [
+     "add",
+     "remove",
+     "list"
+    ]
+   ],
+   "cli": [
+    "device",
+    "keyboard"
+   ],
+   "flags": {},
+   "min_pos": 1,
+   "pos": [
+    "W",
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-list": {
+   "cli": [
+    "device",
+    "list"
+   ],
+   "flags": {
+    "--all": "F"
+   },
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-location": {
+   "choices": [
+    [
+     "set",
+     "route",
+     "clear"
+    ]
+   ],
+   "cli": [
+    "device",
+    "location"
+   ],
+   "flags": {
+    "--speed": "N"
+   },
+   "min_pos": 1,
+   "pos": [
+    "W",
+    "T"
+   ],
+   "scope": "drive"
+  },
+  "device-lock": {
+   "cli": [
+    "device",
+    "lock"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-pause": {
+   "cli": [
+    "device",
+    "pause"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-posture": {
+   "cli": [
+    "device",
+    "posture"
+   ],
+   "flags": {},
+   "min_pos": 1,
+   "pos": [
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-privacy": {
+   "choices": [
+    [
+     "grant",
+     "revoke",
+     "reset"
+    ]
+   ],
+   "cli": [
+    "device",
+    "privacy"
+   ],
+   "flags": {},
+   "min_pos": 3,
+   "pos": [
+    "W",
+    "W",
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-push": {
+   "cli": [
+    "device",
+    "push"
+   ],
+   "flags": {
+    "--payload-text": "T",
+    "--wait": "N:30"
+   },
+   "min_pos": 1,
+   "pos": [
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-resume": {
+   "cli": [
+    "device",
+    "resume"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-rotate": {
+   "cli": [
+    "device",
+    "rotate"
+   ],
+   "flags": {},
+   "min_pos": 1,
+   "pos": [
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-shake": {
+   "cli": [
+    "device",
+    "shake"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-types": {
+   "cli": [
+    "device",
+    "types"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": [
+    "drive"
+   ]
+  },
+  "device-unlock": {
+   "cli": [
+    "device",
+    "unlock"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "doctor": {
+   "cli": [
+    "doctor"
+   ],
+   "flags": {
+    "--requires": "W"
+   },
+   "pos": [],
+   "scope": "drive",
+   "writes": false
+  },
+  "down": {
+   "cli": [
+    "down"
+   ],
+   "flags": {
+    "--timeout": "N:300",
+    "--wait": "F"
+   },
+   "pos": [],
+   "scope": "drive"
+  },
+  "down-all": {
+   "cli": [
+    "down",
+    "--all",
+    "--wait"
+   ],
+   "flags": {
+    "--timeout": "N:300"
+   },
+   "pos": [],
+   "scope": "admin"
+  },
+  "expect": {
+   "cli": [
+    "expect"
+   ],
+   "flags": {
+    "--change": "F",
+    "--contains": "F",
+    "--gone": "T+",
+    "--navigated": "F",
+    "--pixel": "T+",
+    "--step": "W",
+    "--timeout": "W",
+    "--visible": "T+"
+   },
+   "pos": [],
+   "scope": "drive"
+  },
+  "first-hour": {
+   "cli": [
+    "help",
+    "first-hour"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": [
+    "drive",
+    "install"
+   ]
+  },
+  "fork": {
+   "cli": [
+    "fork"
+   ],
+   "flags": {
+    "--ends": "W",
+    "--for-run": "RUN",
+    "--url": "T",
+    "--wait": "N:11"
+   },
+   "pos": [
+    "W"
+   ],
+   "scope": [
+    "admin"
+   ],
+   "writes": true
+  },
+  "frame": {
+   "choices": [
+    [
+     "freeze",
+     "step",
+     "resume",
+     "status"
+    ]
+   ],
+   "cli": [
+    "frame"
+   ],
+   "flags": {
+    "--hz": "N:240",
+    "--out": "PO"
+   },
+   "min_pos": 1,
+   "pos": [
+    "W",
+    "N:600"
+   ],
+   "scope": [
+    "admin"
+   ],
+   "writes_flags": [
+    "--out"
+   ]
+  },
+  "frame-stats": {
+   "cli": [
+    "frame",
+    "stats"
+   ],
+   "flags": {
+    "--seconds": "N:600"
+   },
+   "pos": [],
+   "scope": [
+    "drive"
+   ]
+  },
+  "gc-plan": {
+   "cli": [
+    "gc",
+    "--dry-run"
+   ],
+   "flags": {
+    "--free-to": "N",
+    "--keep": "N",
+    "--older-than": "N",
+    "--snapshot-days": "N:365"
+   },
+   "pos": [],
+   "scope": "admin"
+  },
+  "gesture-drag": {
+   "cli": [
+    "gesture",
+    "drag"
+   ],
+   "flags": {
+    "--expect-timeout": "W",
+    "--expect-visible": "T+",
+    "--hold-ms": "N",
+    "--settle": "F"
+   },
+   "min_pos": 4,
+   "pos": [
+    "N",
+    "N",
+    "N",
+    "N"
+   ],
+   "pos_first": true,
+   "scope": "drive"
+  },
+  "gesture-multitouch": {
+   "cli": [
+    "gesture",
+    "multitouch"
+   ],
+   "flags": {
+    "--expect-timeout": "W",
+    "--expect-visible": "T+",
+    "--plan-json": "J",
+    "--settle": "F"
+   },
+   "min_pos": 0,
+   "pos": [
+    "PI"
+   ],
+   "pos_first": true,
+   "scope": "drive"
+  },
+  "gesture-pinch": {
+   "cli": [
+    "gesture",
+    "pinch"
+   ],
+   "flags": {
+    "--expect-timeout": "W",
+    "--expect-visible": "T+",
+    "--ms": "N",
+    "--settle": "F"
+   },
+   "min_pos": 3,
+   "pos": [
+    "N",
+    "N",
+    "N"
+   ],
+   "pos_first": true,
+   "scope": "drive"
+  },
+  "gesture-rotate": {
+   "cli": [
+    "gesture",
+    "rotate"
+   ],
+   "flags": {
+    "--distance": "N",
+    "--expect-timeout": "W",
+    "--expect-visible": "T+",
+    "--ms": "N",
+    "--settle": "F"
+   },
+   "min_pos": 3,
+   "pos": [
+    "N",
+    "N",
+    "N"
+   ],
+   "pos_first": true,
+   "scope": "drive"
+  },
+  "help": {
+   "cli": [
+    "help"
+   ],
+   "flags": {},
+   "pos": [
+    "W"
+   ],
+   "scope": [
+    "drive",
+    "install"
+   ]
+  },
+  "key": {
+   "cli": [
+    "key"
+   ],
+   "flags": {
+    "--allow-occluded": "F",
+    "--count": "N",
+    "--down": "F",
+    "--expect-change": "F",
+    "--expect-contains": "F",
+    "--expect-gone": "T+",
+    "--expect-navigated": "F",
+    "--expect-timeout": "W",
+    "--expect-visible": "T+",
+    "--hold-ms": "N",
+    "--settle": "F",
+    "--timeline": "W",
+    "--up": "F"
+   },
+   "pos": [
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "logs": {
+   "cli": [
+    "logs"
+   ],
+   "flags": {
+    "--all": "F",
+    "--app-stdout": "F",
+    "--cursor": "N",
+    "--grep": "T",
+    "--head": "N:200",
+    "--js": "F",
+    "--launcher": "F",
+    "--native": "F",
+    "--run": "RUN",
+    "--service": "W",
+    "--since": "N",
+    "--tail": "N"
+   },
+   "pos": [],
+   "scope": "drive"
+  },
+  "look": {
+   "cli": [
+    "look"
+   ],
+   "flags": {
+    "--all-labels": "F",
+    "--labels": "N:200",
+    "--now": "F",
+    "--only": "W",
+    "--raw": "F",
+    "--zoom": "T"
+   },
+   "pos": [],
+   "scope": "drive",
+   "screen": true
+  },
+  "net-probe": {
+   "cli": [
+    "net",
+    "probe"
+   ],
+   "flags": {
+    "--contains": "T",
+    "--method": "W"
+   },
+   "pos": [
+    "T"
+   ],
+   "scope": [
+    "drive"
+   ]
+  },
+  "record": {
+   "cli": [
+    "record"
+   ],
+   "flags": {
+    "--element": "T",
+    "--fps": "N:120",
+    "--layers": "F",
+    "--max-mb": "N:512",
+    "--min-frames": "N:36000",
+    "--native": "F",
+    "--rect": "T",
+    "--region": "W",
+    "--scale": "W",
+    "--seconds": "N:600",
+    "--slowmo": "N:1000",
+    "--start-on-motion": "F",
+    "--status": "F",
+    "--strip": "F",
+    "--strip-count": "N:200",
+    "--strip-every": "N",
+    "--video": "F"
+   },
+   "min_pos": 1,
+   "pos": [
+    "PO"
+   ],
+   "scope": "drive",
+   "writes": true,
+   "writes_flags": []
+  },
+  "relaunch": {
+   "cli": [
+    "relaunch"
+   ],
+   "flags": {
+    "--app": "PI",
+    "--clear-state": "F",
+    "--timeout": "N:300",
+    "--until": "W"
+   },
+   "pos": [],
+   "scope": "drive",
+   "writes": true
+  },
+  "report": {
+   "cli": [
+    "report"
+   ],
+   "flags": {
+    "--max-mb": "N:200",
+    "--out": "PO",
+    "--shots": "N:50"
+   },
+   "pos": [],
+   "scope": "drive",
+   "writes": true
+  },
+  "run-list": {
+   "cli": [
+    "run",
+    "list"
+   ],
+   "flags": {
+    "--all": "F",
+    "--limit": "N:200"
+   },
+   "pos": [],
+   "scope": "drive"
+  },
+  "run-show": {
+   "cli": [
+    "run",
+    "show"
+   ],
+   "flags": {},
+   "pos": [
+    "RUN"
+   ],
+   "scope": "drive"
+  },
+  "state-clear": {
+   "cli": [
+    "state",
+    "clear"
+   ],
+   "flags": {
+    "--keep-keychain": "F"
+   },
+   "min_pos": 1,
+   "pos": [
+    "A"
+   ],
+   "pos_first": true,
+   "scope": "install",
+   "writes": true
+  },
+  "state-list": {
+   "cli": [
+    "state",
+    "list"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "state-push": {
+   "cli": [
+    "state",
+    "push"
+   ],
+   "flags": {
+    "--to": "W"
+   },
+   "min_pos": 2,
+   "pos": [
+    "A",
+    "PI",
+    "T"
+   ],
+   "pos_first": true,
+   "scope": "install",
+   "writes": true
+  },
+  "state-restore": {
+   "cli": [
+    "state",
+    "restore"
+   ],
+   "flags": {},
+   "min_pos": 1,
+   "pos": [
+    "W"
+   ],
+   "scope": "admin",
+   "writes": true
+  },
+  "state-rm": {
+   "cli": [
+    "state",
+    "rm"
+   ],
+   "flags": {},
+   "min_pos": 1,
+   "pos": [
+    "W"
+   ],
+   "scope": "admin"
+  },
+  "state-save": {
+   "cli": [
+    "state",
+    "save"
+   ],
+   "flags": {
+    "--app": "APP",
+    "--replace": "F"
+   },
+   "min_pos": 1,
+   "pos": [
+    "W"
+   ],
+   "required_flags": [
+    "--app"
+   ],
+   "scope": "admin",
+   "writes": true
+  },
+  "status": {
+   "cli": [
+    "status"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "swipe": {
+   "cli": [
+    "swipe"
+   ],
+   "flags": {
+    "--after": "W",
+    "--curve": "W",
+    "--expect-change": "F",
+    "--expect-contains": "F",
+    "--expect-gone": "T+",
+    "--expect-navigated": "F",
+    "--expect-timeout": "W",
+    "--expect-visible": "T+",
+    "--fingers": "N",
+    "--hold-ms": "N",
+    "--settle": "F"
+   },
+   "pos": [
+    "N",
+    "N",
+    "N",
+    "N",
+    "N"
+   ],
+   "scope": "drive"
+  },
+  "tap": {
+   "cli": [
+    "tap"
+   ],
+   "flags": {
+    "--contains": "F",
+    "--count": "N",
+    "--expect-change": "F",
+    "--expect-contains": "F",
+    "--expect-gone": "T+",
+    "--expect-navigated": "F",
+    "--expect-timeout": "W",
+    "--expect-visible": "T+",
+    "--hold-ms": "N",
+    "--index": "N",
+    "--scroll": "N:50",
+    "--settle": "F",
+    "--step": "W",
+    "--strict": "F",
+    "--text": "T",
+    "--wait": "N"
+   },
+   "pos": [
+    "C",
+    "N"
+   ],
+   "scope": "drive"
+  },
+  "test-flow": {
+   "cli": [
+    "test",
+    "flow"
+   ],
+   "flags": {
+    "--app": "APP",
+    "--app-id": "W",
+    "--dry-run": "F",
+    "--output": "PO",
+    "--status-bar-time": "W",
+    "--strict": "F"
+   },
+   "min_pos": 1,
+   "pos": [
+    "PI"
+   ],
+   "scope": "drive",
+   "writes": true
+  },
+  "test-xctest": {
+   "cli": [
+    "test",
+    "xctest"
+   ],
+   "flags": {
+    "--autocorrect": "W",
+    "--clear-state": "F",
+    "--deadline": "N",
+    "--device-type": "W",
+    "--junit": "PO",
+    "--keep-keychain": "F",
+    "--keep-products": "F",
+    "--language": "W",
+    "--list": "F",
+    "--locale": "W",
+    "--max-iterations": "N",
+    "--max-tests-per-session": "W",
+    "--minutes": "N:1440",
+    "--name": "W",
+    "--no-progress-retries": "N",
+    "--non-blinking-cursor": "W",
+    "--prediction": "W",
+    "--reduce-motion": "W",
+    "--replace": "F",
+    "--stall": "N",
+    "--status-bar-time": "W",
+    "--target": "W",
+    "--test-hang": "N",
+    "--time-scale": "N",
+    "--xctestrun": "PI"
+   },
+   "min_pos": 1,
+   "pos": [
+    "PI"
+   ],
+   "scope": "admin",
+   "writes": true
+  },
+  "type": {
+   "cli": [
+    "type"
+   ],
+   "flags": {
+    "--clear": "F",
+    "--expect-change": "F",
+    "--expect-contains": "F",
+    "--expect-gone": "T+",
+    "--expect-navigated": "F",
+    "--expect-timeout": "W",
+    "--expect-visible": "T+",
+    "--into": "T",
+    "--into-wait": "N:300",
+    "--no-check": "F",
+    "--no-verify": "F",
+    "--settle": "F",
+    "--submit": "W",
+    "--via": "W"
+   },
+   "min_pos": 1,
+   "pos": [
+    "T",
+    "T"
+   ],
+   "scope": "drive"
+  },
+  "up": {
+   "admin_flags": {
+    "--from": "W",
+    "--take-over-data": "F",
+    "--variant": "W"
+   },
+   "cli": [
+    "up"
+   ],
+   "flags": {
+    "--app": "PI",
+    "--app-arg": "L+",
+    "--appearance": "W",
+    "--auto-allow-alerts": "F",
+    "--clear-state": "F",
+    "--cpus": "N:64",
+    "--dev": "F",
+    "--device-type": "W",
+    "--keep-keychain": "F",
+    "--keychain": "F",
+    "--label": "W",
+    "--language": "W",
+    "--locale": "W",
+    "--location": "W",
+    "--minutes": "N",
+    "--name": "W",
+    "--no-recipe": "F",
+    "--no-wait": "F",
+    "--posture": "W",
+    "--profile": "W",
+    "--queue": "N:1800",
+    "--requires": "W",
+    "--scale": "N:3",
+    "--secret-arg": "W+",
+    "--secret-env": "T+",
+    "--secrets": "PI",
+    "--slots": "N:64",
+    "--status-bar-941": "F",
+    "--status-bar-time": "W",
+    "--time-scale": "N",
+    "--timeout": "N",
+    "--timezone": "T",
+    "--ui-timeout": "N:300"
+   },
+   "pos": [
+    "APP"
+   ],
+   "scope": "drive",
+   "writes": true
+  },
+  "version": {
+   "cli": [
+    "version"
+   ],
+   "flags": {
+    "--licence": "F"
+   },
+   "pos": [],
+   "scope": [
+    "drive",
+    "install"
+   ]
+  },
+  "wait": {
+   "cli": [
+    "wait"
+   ],
+   "flags": {
+    "--contains": "F",
+    "--for": "COND",
+    "--gone": "F",
+    "--hold": "N",
+    "--ignore": "T+",
+    "--ms": "N",
+    "--new": "F",
+    "--or-after": "N",
+    "--region": "T+",
+    "--still": "F",
+    "--timeout": "N",
+    "--whole": "F"
+   },
+   "pos": [
+    "T"
+   ],
+   "scope": "drive"
+  }
+ }
+}

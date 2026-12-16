@@ -144,15 +144,14 @@ class Plan(Tree):
 
     def test_the_jails_go_suite_runs_for_the_worker_the_broker_and_the_run_front_and_for_a_release(self):
         for path in ('canon/stack/tools/goru-worker/goru_containment_test.go', 'canon/stack/tools/goru-worker/main.go',
-                     'canon/stack/tools/frostline_run.py', 'canon/stack/tools/frostline_run_policy.py',
-                     'canon/stack/tools/frostline_run_verbs.py', 'canon/stack/tools/frostline_client_main.py'):
+                     'canon/stack/tools/prelude.js', 'canon/go/codemode/run/broker_linux.go', 'canon/go/cli/coderun/coderun_linux.go'):
             argv, env = self.plan([path])
             self.assertEqual((argv[-1], env['FROSTLINE_GORU_TESTS']), ('all', '1'), path)
         for path in ('canon/go/domain/x.go', 'canon/stack/tools/verbs.json', 'canon/ci/pr_check.py'):
             argv, env = self.plan([path])
             self.assertEqual(env['FROSTLINE_GORU_TESTS'], '0', path)
         for path in ('canon/stack/tools/frostline_runtimes.py', 'canon/stack/tools/tests/frostline_run_x.py',
-                     'canon/stack/tools/frostline_client.py'):
+                     'canon/stack/tools/frostline_client.py', 'canon/stack/tools/frostline_client_main.py'):
             self.assertIsNone(self.plan([path]), path)
         self.assertEqual(self.plan(['canon/docs/X.md'], {'FROSTLINE_KIT_RELEASE': '4.38'})[1]['FROSTLINE_GORU_TESTS'], '1')
         self.assertEqual(self.plan(None)[1]['FROSTLINE_GORU_TESTS'], '1')
@@ -177,7 +176,7 @@ class Plan(Tree):
                 (['canon/stack/tools/verbs.json'], {}, ''),
                 (['canon/stack/tools/resident-worker/main.go'], {}, resident),
                 (['canon/stack/tools/goru-worker/main.go'], {}, goru),
-                (['canon/stack/tools/frostline_run.py'], {}, goru),   # the goru lane runs, so goru-worker is linted
+                (['canon/go/codemode/run/broker_linux.go'], {}, goru),   # the goru lane runs, so goru-worker is linted
                 (['canon/valtools/labctl/app.go'], {}, labctl),
                 (['canon/valtools/abtool/go.mod', 'canon/go/x.go'], {}, abtool),
                 (['canon/go/.golangci.yml'], {}, f'{resident} {both}'.strip()),

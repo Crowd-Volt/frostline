@@ -3,9 +3,11 @@ package codemode
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var deviceName = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)
@@ -107,4 +109,28 @@ func (s *Surface) SearchFor(args []byte, devices func() *[]string) (SearchPage, 
 		return page, err
 	}
 	return s.WithDevices(devices()).Search(args)
+}
+
+// DeviceNameProblem is frostline_names.device_name_error(name, allow_auto=False): why name cannot be a device's, "" when it can.
+func DeviceNameProblem(name string) string {
+	switch name {
+	case "":
+		return ""
+	case "auto":
+		return "--device auto is for up; name the device"
+	}
+	for i, r := range name {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || (i > 0 && r == '-') {
+			continue
+		}
+		return deviceRefusal(name)
+	}
+	if utf8.RuneCountInString(name) > 16 {
+		return deviceRefusal(name)
+	}
+	return ""
+}
+
+func deviceRefusal(name string) string {
+	return fmt.Sprintf("device must match [0-9A-Za-z][0-9A-Za-z-]{0,15}: at most 16 characters (got %d), starting with an ASCII letter or digit; the rest may also include hyphens", utf8.RuneCountInString(name))
 }

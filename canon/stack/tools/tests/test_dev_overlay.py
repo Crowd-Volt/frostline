@@ -680,27 +680,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(p.returncode, 2)
         self.assertIn("disabled on team hosts, including --solo", p.stderr)
 
-    def test_code_mode_broker_refuses_overlay_inputs_before_dispatch(self) -> None:
-        # MCP execute's own argument check (an unexpected dev_overlay key) is the Go front's (canon/go/api/mcp).
-        import frostline_run as RUN
-
-        engine = Mock()
-        requests = [
-            ({"op": "up", "args": {"app": "--dev-overlay"}}, "added app alias"),
-            ({"op": "up", "args": {"app": "--dev-overlay=/unused"}}, "added app alias"),
-            (
-                {"op": "up", "args": {"app": "Example", "dev_overlay": "/unused"}},
-                "d.up does not take dev_overlay",
-            ),
-            ({"op": "_supervise", "args": {}}, "not allowed"),
-        ]
-        for request, error in requests:
-            with self.subTest(request=request):
-                broker = RUN.Broker(engine, run_id="overlay-fixture", journal=False)
-                reply = broker.handle(request)
-                self.assertIs(reply.get("ok"), False, reply)
-                self.assertIn(error, json.dumps(reply, ensure_ascii=False))
-                engine.assert_not_called()
+    # the Code Mode broker's refusal of overlay inputs is codemode/run misc_dev_overlay_linux_test.go
 
 
 class CacheAndProvenance(unittest.TestCase):

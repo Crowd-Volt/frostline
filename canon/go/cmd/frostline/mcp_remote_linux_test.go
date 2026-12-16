@@ -173,7 +173,8 @@ func lines(t *testing.T, path string) []string {
 }
 
 // serve ends a cut session by closing its input and sending SIGTERM. The MCP server under serve then stops its running
-// tool call, which has its own process group and so is not reached by the signal itself.
+// tool call, which has its own process group and so is not reached by the signal itself: here search's device list, a call
+// the server starts as its own child (a run runs in the server's process).
 func TestServedMCPStopsItsToolCallOnSIGTERM(t *testing.T) {
 	dir := t.TempDir()
 	self, mark := filepath.Join(dir, "frostline"), filepath.Join(dir, "pid")
@@ -194,7 +195,7 @@ func TestServedMCPStopsItsToolCallOnSIGTERM(t *testing.T) {
 	}
 	done := make(chan int, 1)
 	go func() { done <- app.run(t.Context(), []string{"mcp"}) }()
-	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"script":"return 1"}}}` + "\n"
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"tap"}}}` + "\n"
 	if _, err := io.WriteString(agent, request); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +216,7 @@ func TestServedMCPStopsItsToolCallOnSIGTERM(t *testing.T) {
 	}
 	select {
 	case code := <-done:
-		if code != 0 || !strings.Contains(stdout.String(), "timed out") {
+		if code != 0 {
 			t.Fatalf("exit %d: %s %s", code, stdout, stderr)
 		}
 	case <-time.After(10 * time.Second):

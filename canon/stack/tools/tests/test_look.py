@@ -113,21 +113,14 @@ class Cli(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
-    def test_failed_expectation_attaches_inline_without_broker_artifacts(self) -> None:
-        import frostline_run as RUN
-
+    def test_failed_expectation_keeps_its_evidence_inline_without_broker_artifacts(self) -> None:
+        # the Go broker attaches the inline screen (codemode/run misc_expect_image_linux_test.go)
         e = object.__new__(F.Expect)
         e.s, e.step = self.s, 'fixture'
         with mock.patch.object(F, 'RUN_OWNER_ONLY', True):
             evidence = e._evidence(NODES)
         self.assertNotIn('screenshot', evidence)
         self.assertFalse((Path(self.s['run']) / 'expect').exists())
-        broker = RUN.Broker(mock.Mock(return_value=dict(evidence, ok=False, error='expectation')),
-                            run_id='expect-fixture', journal=False, capture_images=True)
-        result = broker.handle({'op': 'device', 'args': {'path': 'expect', 'options': {'visible': ['Missing']}}})
-        self.assertEqual(result['error'], 'expectation')
-        self.assertTrue(result['image_attached'])
-        self.assertEqual(broker.image_reasons, [{'index': 1, 'reason': 'failed-expectation'}])
 
 if __name__ == '__main__':
     unittest.main()

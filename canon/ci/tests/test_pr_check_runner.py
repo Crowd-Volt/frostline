@@ -281,7 +281,7 @@ class Runner(unittest.TestCase):
         go = self.repo / 'canon/go'
         go.mkdir(parents=True)
         for changed, goru in (('canon/stack/tools/verbs.json', '0'), ('canon/stack/tools/fl.js', '0'),
-                              ('canon/stack/tools/frostline_run.py', '1')):   # the broker is also an input of the jail's suite
+                              ('canon/stack/tools/prelude.js', '1')):   # the prelude is also an input of the jail's suite
             with (patch.object(mod, 'REPO', self.repo),
                   patch.object(mod, 'changed_paths', return_value=[changed]),
                   patch.object(mod, 'cpu_count', return_value=8), patch.object(mod, 'active_checks', return_value=1),

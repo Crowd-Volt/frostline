@@ -1,5 +1,6 @@
-"""The agent skill's Code Mode text against the real surface (the DJ team's skill gaps, 11-29): the example check runs and
-ends in an assertion, the skill states the CLI-path-is-the-script-path rule, and teammate setup is `help team`."""
+"""The agent skill's Code Mode text against the real surface (the DJ team's skill gaps, 11-29): the example check is short and
+ends in an assertion (it runs as written: canon/go/codemode/run/guest_skill_linux_test.go), the skill states the
+CLI-path-is-the-script-path rule, and teammate setup is `help team`."""
 
 import json
 import re
@@ -11,11 +12,27 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
-import codemode_bridge as bridge  # noqa: E402
-import frostline_run as RUN  # noqa: E402
+import frostline_code_mode as CODE  # noqa: E402
 
 SKILL = (HERE.parents[2] / "docs/agent/SKILL.md").read_text(encoding="utf-8")
-METHODS = RUN.CODE.methods()
+METHODS = CODE.methods()
+DECLARED = (HERE.parent / "fl.d.ts").read_text(encoding="utf-8")
+
+
+def broker_limit(name: str) -> float:
+    """a run's timeout limit as the Go broker declares it (canon/go/codemode/run/broker_linux.go)"""
+    source = (HERE.parents[2] / "go/codemode/run/broker_linux.go").read_text(
+        encoding="utf-8"
+    )
+    found = re.search(rf"^\t{name}\s+= ([0-9.]+)$", source, re.M)
+    assert found is not None, name
+    return float(found.group(1))
+
+
+DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S = (
+    broker_limit("DefaultTimeoutS"),
+    broker_limit("MaxTimeoutS"),
+)
 
 
 def section(title: str) -> str:
@@ -30,36 +47,6 @@ class SavedCheck(unittest.TestCase):
         lines = [line for line in self.check[0].splitlines() if line.strip()]
         self.assertLessEqual(len(lines), 12)
         self.assertTrue(lines[-1].startswith("d.expect("), lines[-1])
-
-    @unittest.skipUnless(bridge.NODE, "node runs the guest prelude here")
-    def test_the_check_runs_as_written(self) -> None:
-        seen: list[list[str]] = []
-
-        def device(argv: list[str], run_id: str, **_: object) -> dict:
-            verb = argv[3:]
-            seen.append(verb)
-            if verb[0] == "look":
-                return {
-                    "ok": True,
-                    "cmd": "look",
-                    "verdict": "ok",
-                    "rows": [],
-                    "labels": [
-                        {"label": "Enter the code", "role": "text", "x": 20, "y": 90}
-                    ],
-                }
-            return {"ok": True, "cmd": verb[0]}
-
-        code, out, _ = bridge.run_guest(self.check[0], device)
-        self.assertEqual(code, 0, out)
-        self.assertIn("code screen after", out)
-        self.assertEqual(
-            [verb[0] for verb in seen],
-            ["tap", "type", "key", "look", "expect"],
-            seen,
-        )
-        self.assertIn("Enter the code", " ".join(seen[-1]))
-        self.assertIn("Phone number", " ".join(seen[-1]))
 
 
 class ShellToScript(unittest.TestCase):
@@ -91,7 +78,7 @@ class ShellToScript(unittest.TestCase):
                 self.assertIn(path, SKILL)
 
     def test_the_skill_never_names_a_method_the_surface_does_not_have(self) -> None:
-        namespaces = set(RUN.CODE.surface()["namespaces"])
+        namespaces = set(CODE.surface()["namespaces"])
         for found in re.findall(r"(?<![\w.])d\.([A-Za-z]+(?:\.[A-Za-z]+)?)", SKILL):
             if found == "on" or found in namespaces:
                 continue
@@ -108,7 +95,7 @@ class OtherGaps(unittest.TestCase):
             "the name of a device you started",
         ):
             self.assertIn(words, model)
-        declared = Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")
+        declared = DECLARED
         self.assertIn("on(name: DeviceName): FrostlineDevice;", declared)
         self.assertIn(
             "on(name: string, options: { create: true }): FrostlineDevice;", declared
@@ -143,20 +130,20 @@ class OtherGaps(unittest.TestCase):
         """the DJ team, 11-29: 300 s in the skill, 60 s in `run --help`"""
         from frostline_commands.specs import RunArgs
 
-        default, ceiling = int(RUN.DEFAULT_TIMEOUT_S), int(RUN.MAX_TIMEOUT_S)
-        self.assertEqual(RunArgs().timeout, RUN.DEFAULT_TIMEOUT_S)
+        default, ceiling = int(DEFAULT_TIMEOUT_S), int(MAX_TIMEOUT_S)
+        self.assertEqual(RunArgs().timeout, DEFAULT_TIMEOUT_S)
         run = json.loads((HERE.parent / "verbs.json").read_text())["operations"]["run"]
         option = next(a for a in run["args"] if a["flags"] == ["--timeout"])
-        self.assertEqual(option["default"], RUN.DEFAULT_TIMEOUT_S)
+        self.assertEqual(option["default"], DEFAULT_TIMEOUT_S)
         self.assertIn(f"(default {default}, max {ceiling})", option["help"])
         self.assertNotIn("--timeout 60 ", run["cli"]["epilog"])
         self.assertIn(
             f"A script stops after {default} s of host time by default",
-            (Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")),
+            DECLARED,
         )
         self.assertIn(
             f"up to {ceiling} s",
-            (Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")),
+            DECLARED,
         )
         self.assertIn(
             f"A script stops after {default} s of wall time by default", SKILL

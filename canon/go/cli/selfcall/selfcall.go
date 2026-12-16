@@ -3,15 +3,20 @@
 package selfcall
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+
+	"frostline/api/mcp"
 )
 
 // maxStdout is how much of a call's output is kept: its answer is the last line.
@@ -74,6 +79,66 @@ type bounded struct{ strings.Builder }
 func (b *bounded) Write(p []byte) (int, error) {
 	if room := maxStdout - b.Len(); room > 0 {
 		_, _ = b.Builder.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+// Invoker runs the front itself as the caller for one MCP tool call (mcp.Invoker): argv after the program name, stdin bytes.
+type Invoker struct {
+	Path    string
+	Env     []string
+	Timeout time.Duration
+}
+
+// maxInvokeStdout is how much of an invoked command's output is kept.
+const maxInvokeStdout = 64 << 20
+
+// Invoke runs the command and answers its stdout and exit code; mcp.ErrInvokeTimeout when it ran out of time.
+func (i Invoker) Invoke(ctx context.Context, argv []string, stdin []byte) ([]byte, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, i.Timeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, i.Path, argv...) // #nosec G204 -- the front runs itself with a checked argv
+	command.Env = i.Env
+	Bound(command)
+	if stdin != nil {
+		command.Stdin = bytes.NewReader(stdin)
+	}
+	var stdout Limited
+	command.Stdout = &stdout
+	err := command.Run()
+	if ctx.Err() != nil {
+		return nil, 0, mcp.ErrInvokeTimeout
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return stdout.Bytes(), exit.ExitCode(), nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("start frostline: %w", err)
+	}
+	return stdout.Bytes(), 0, nil
+}
+
+// Bound makes a child honour its deadline: it gets its own process group, which is killed when the context ends, and Wait gives
+// up on pipes a grandchild still holds open a second later (Python's subprocess timeout).
+func Bound(command *exec.Cmd) {
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error {
+		if command.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	}
+	command.WaitDelay = time.Second
+}
+
+// Limited keeps at most 64 MiB of a child's output.
+type Limited struct{ bytes.Buffer }
+
+func (b *Limited) Write(p []byte) (int, error) {
+	room := maxInvokeStdout - b.Len()
+	if room > 0 {
+		_, _ = b.Buffer.Write(p[:min(len(p), room)])
 	}
 	return len(p), nil
 }

@@ -3,19 +3,18 @@
 - A launch refused in 2.5 s answered "home not ready within 300 s ... Reached: cleanup-done". A launch that is over says so, with
   the step that refused it and what to run.
 - `run show` pointed at `frostline doctor RUN` (removed: autopsy) and at a native log a launch refused before iOS never has.
-- An agent's `d.up` while the box was held said only "up failed (busy)"; the CLI said who held it and the command that frees it.
+- An agent's `d.up` while the box was held said only "up failed (busy)"; the CLI said who held it and the command that frees it
+  (codemode/run misc_busy_up_linux_test.go).
 """
 
 import inspect
 import sys
 import unittest
 from pathlib import Path
-from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import frostline_errors as ERR  # noqa: E402
-import frostline_run as RUN  # noqa: E402
 import frostline_runs as FRU  # noqa: E402
 from frostline_commands import up_effects  # noqa: E402
 
@@ -85,45 +84,6 @@ class RunShowPointsAtCommandsThatExist(unittest.TestCase):
         self.assertNotIn("frostline doctor %s", src)
         self.assertIn("frostline autopsy --run %s", src)
         self.assertIn("--launcher   (the launch\\'s own lines)", src)
-
-
-class Client:
-    def __init__(self, reply: dict[str, Any]) -> None:
-        self.reply = reply
-
-    def __call__(self, argv: list[str], run_id: str, **_: object) -> dict[str, Any]:
-        return {**self.reply, "cmd": argv[3]}
-
-
-BUSY = {
-    "ok": False,
-    "error": "busy",
-    "message": "A solo session of Preferences (started 21:23, 2 min ago, ends by 21:46) is using the whole box; devices can "
-    "start once it ends. Wait for it, or run `frostline down` and try again.",
-    "next": "frostline down",
-}
-
-
-class AnAgentsBusyUpSaysWhoHoldsTheBox(unittest.TestCase):
-    def up(self, reply: dict[str, Any]) -> dict[str, Any]:
-        broker = RUN.Broker(
-            Client(reply), run_id="r-busy", device="a-sessa", journal=False
-        )
-        return broker.handle(
-            {"op": "device", "args": {"path": "up", "options": {"app": "settings"}}}
-        )
-
-    def test_the_core_s_words_reach_the_script(self) -> None:
-        got = self.up(BUSY)
-        self.assertEqual((got["ok"], got["error"]), (False, "busy"), got)
-        self.assertEqual(got["message"], BUSY["message"])
-        self.assertEqual(got["next"], "frostline down")
-
-    def test_a_path_or_unprintable_words_are_not_shown(self) -> None:
-        for message in ("/var/lib/frostline/x holds it", "a\x1b[31mb", "x" * 401):
-            with self.subTest(message=message[:20]):
-                got = self.up({**BUSY, "message": message})
-                self.assertEqual(got["message"], "up failed (busy)")
 
 
 if __name__ == "__main__":

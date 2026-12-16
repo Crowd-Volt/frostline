@@ -22,8 +22,8 @@ type oracleLine struct {
 	Entries []Entry      `json:"entries"`
 }
 
-// TestPythonParity checks that the Go surface renders exactly what frostline_code_mode.py and frostline_run.py render
-// today: entries and the worker prelude. The execute description is Go's alone (surface_test.go). Search is only here (search_test.go).
+// TestPythonParity checks that the Go surface renders exactly what frostline_code_mode.py renders today (entries), and the worker
+// prelude and guest body what the Python broker rendered when it was deleted (testdata/prelude_golden.jsonl). The execute description is Go's alone (surface_test.go). Search is only here (search_test.go).
 func TestPythonParity(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("Python supplied by the CLI check environment")
@@ -36,6 +36,11 @@ func TestPythonParity(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
+	golden, err := os.ReadFile("testdata/prelude_golden.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, golden...)
 	surfaces := map[string]*Surface{}
 	surfaceFor := func(caps []Capability) *Surface {
 		key, _ := json.Marshal(caps)
@@ -62,7 +67,9 @@ func TestPythonParity(t *testing.T) {
 			if got := surface.Entries(); !slices.Equal(got, line.Entries) {
 				t.Errorf("caps %v: entries differ (%d vs %d)", line.Caps, len(got), len(line.Entries))
 			}
-			if got := surface.Prelude(1700000000123); got != line.Prelude {
+			checked++
+		case "prelude":
+			if got := surfaceFor(line.Caps).Prelude(1700000000123); got != line.Prelude {
 				t.Errorf("caps %v: prelude differs:\n%s", line.Caps, firstDifference(got, line.Prelude))
 			}
 			checked++
@@ -77,8 +84,8 @@ func TestPythonParity(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if checked != 2 {
-		t.Fatalf("oracle covered %d surfaces", checked)
+	if checked != 4 {
+		t.Fatalf("oracle covered %d surfaces and preludes", checked)
 	}
 }
 

@@ -4,7 +4,6 @@ package brokercmd
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -19,7 +18,7 @@ const jailChild = "FROSTLINE_TEST_BROKER_JAIL"
 // that ran what it was given would print from this process.
 func TestMain(m *testing.M) {
 	if kit := os.Getenv(jailChild); kit != "" {
-		code, _ := Run(context.Background(), os.Args[1:], strings.NewReader(""), os.Stdout, os.Stderr, kit)
+		code, _ := Run(os.Args[1:], os.Stderr, kit)
 		os.Exit(code)
 	}
 	os.Exit(m.Run())

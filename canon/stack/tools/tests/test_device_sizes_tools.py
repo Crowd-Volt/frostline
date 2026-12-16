@@ -1,8 +1,7 @@
 """Device sizes step 1 (tools): dynamic screen geometry across all 5 iPhone profiles,
 `up --device-type`, `devices types`, status geometry, readiness/screenshot/tap/flow,
-MCP/serve/dev/report/lookdiff contracts."""
+MCP/serve/dev/report contracts."""
 import argparse
-import importlib.util
 import json
 import os
 import struct
@@ -25,7 +24,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ds-tools-'))
 
 import frostline_core as F  # noqa: E402
 import frostline_devices as DEV  # noqa: E402
-import frostline_lookdiff as LD  # noqa: E402
 
 FIVE = {
     'iphone-16': (393, 852),
@@ -306,11 +304,6 @@ class CrossToolContracts(unittest.TestCase):
         env = mock.patch.dict(os.environ, {'FROSTLINE_DEMAND': '0'})
         env.start()
         self.addCleanup(env.stop)
-
-    def test_lookdiff_masks_scale_to_screen_size(self):
-        m = dict(LD.parse_masks(['status-bar', 'home-indicator'], size=(393, 852)))
-        self.assertEqual(m['status-bar'], (0, 0, 393, 59))
-        self.assertEqual(m['home-indicator'], (0, 818, 393, 34))
 
     def test_make_kit_ships_frostline_devices(self):
         src = (REPO / 'canon/stack/kit/make_kit412.py').read_text()

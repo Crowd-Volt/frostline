@@ -1,6 +1,7 @@
 package callerio
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -8,10 +9,23 @@ import (
 	"frostline/schema"
 )
 
-// KeptEnvironment is the part of this process's environment a call carries: the variables the catalog keeps.
-func KeptEnvironment(keep []string) map[string]string {
+type environKey struct{}
+
+// WithEnviron hands a call made in this process for another caller (a Code Mode run's inner call in `frostline mcp`) that
+// caller's environment, which the call carries instead of this process's.
+func WithEnviron(ctx context.Context, environ []string) context.Context {
+	return context.WithValue(ctx, environKey{}, environ)
+}
+
+// KeptEnv is the part of the call's environment a call carries, the variables the catalog keeps: the environment ctx was handed
+// (WithEnviron), else this process's.
+func KeptEnv(ctx context.Context, keep []string) map[string]string {
+	environ, handed := ctx.Value(environKey{}).([]string)
+	if !handed {
+		environ = os.Environ()
+	}
 	env := make(map[string]string)
-	for _, entry := range os.Environ() {
+	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")
 		if schema.EnvKept(keep, name, value) {
 			env[name] = value

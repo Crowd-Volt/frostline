@@ -16,7 +16,8 @@ draft for legal review.
      an upstream file) are under the licence of the file they change, so they can go back upstream;
    - a file whose own header or a NOTICE file in its folder names another licence keeps that licence. Today:
      third-party code: runtime/indium-metal/third_party/astcenc (Apache-2.0, its LICENSE.txt), canon/go/vendor (each
-     module's LICENSE), canon/darling/tests/identity/fixtures (unmodified darlingserver files, GPL-3.0-or-later per
+     module's LICENSE), canon/go/codemode/runpolicy/internal/yaml (a Go port of PyYAML's reader, scanner and parser;
+     MIT, its LICENSE), canon/darling/tests/identity/fixtures (unmodified darlingserver files, GPL-3.0-or-later per
      their headers), runtime/*/baseline/source files listed in NOTICE-darling.md (darlingserver, GPL-3.0);
      upstream Indium's own test in runtime/indium-metal/lab/tests/viewport-origin (0BSD) and its unchanged
      runtime/indium-metal/msl/make-metallib.py (0BSD; "the LICENSE file at the root" in its header is Indium's);

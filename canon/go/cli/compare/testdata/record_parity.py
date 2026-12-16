@@ -4,6 +4,8 @@ The fixtures come only from the Python compare as it was at canon commit 8f8814d
     git worktree add ~/s/oldcmp 8f8814d56
     python3 record_parity.py ~/s/oldcmp/canon/stack/tools canon/go/cli/compare/testdata/parity
 TOOLS_DIR = canon/stack/tools of a tree that still has frostline_compare.py. Never regenerate from anything else.
+It also imports frostline_lookdiff.py from TOOLS_DIR: the Go broker's port deleted that module too (it is in 8f8814d56, and in main
+8644179780, the last commit with the Python Code Mode broker), so the import only works against such an old tree, never this one.
 `{root}` in --out / --flow is the scenario's scratch directory; the Go test substitutes its own."""
 import json, os, re, shutil, sys, tempfile
 from pathlib import Path

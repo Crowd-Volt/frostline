@@ -55,3 +55,19 @@ func TestPinnedAuthority(t *testing.T) {
 		}
 	}
 }
+
+// A call made for another caller (a Code Mode run's inner call) keeps from that caller's environment, not this process's.
+func TestKeptEnvReadsTheHandedEnvironment(t *testing.T) {
+	t.Setenv("FROSTLINE_STAGES", "process")
+	keep := []string{"FROSTLINE_STAGES"}
+	if got := KeptEnv(t.Context(), keep)["FROSTLINE_STAGES"]; got != "process" {
+		t.Fatalf("this process's call kept %q", got)
+	}
+	ctx := WithEnviron(t.Context(), []string{"FROSTLINE_STAGES=run"})
+	if got := KeptEnv(ctx, keep)["FROSTLINE_STAGES"]; got != "run" {
+		t.Fatalf("the run's call kept %q", got)
+	}
+	if got, kept := KeptEnv(WithEnviron(t.Context(), nil), keep)["FROSTLINE_STAGES"]; kept {
+		t.Fatalf("a run without the variable kept this process's %q", got)
+	}
+}

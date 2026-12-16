@@ -17,7 +17,6 @@ import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 
 import frostline_cliux as CU  # noqa: E402
-import frostline_run_verbs as VERBS  # noqa: E402
 from frostline_commands import tap  # noqa: E402
 
 
@@ -200,17 +199,6 @@ class SamePlans(unittest.TestCase):
             with self.subTest(why=why), self.assertRaisesRegex(host.Fail, why):
                 tap.run(args, host)
         host.send_plan.assert_not_called()
-
-    def test_code_mode_drag_is_gesture_drag_with_the_old_hold(self) -> None:
-        drag = {"kind": "drag", "fromPoint": {"x": 1, "y": 2}, "to": {"x": 3, "y": 4}}
-        self.assertEqual(
-            VERBS.gesture_args(dict(drag)),
-            ("gesture-drag", {"pos": [1, 2, 3, 4], "flags": {"hold-ms": 1000}}),
-        )
-        self.assertEqual(
-            VERBS.gesture_args(dict(drag, holdMs=200)),
-            ("gesture-drag", {"pos": [1, 2, 3, 4], "flags": {"hold-ms": 200}}),
-        )
 
 
 if __name__ == "__main__":

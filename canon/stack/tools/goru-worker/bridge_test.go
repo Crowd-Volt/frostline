@@ -55,6 +55,12 @@ func writeFrame(w io.Writer, value any) {
 // decoded request and returns false to stop answering (the broker hangs up).
 func runGuest(t *testing.T, script string, answer func(req map[string]any, conn net.Conn) bool) (outcome, int) {
 	t.Helper()
+	return runBoot(t, map[string]any{"Script": script}, answer)
+}
+
+// runBoot is runGuest with the whole boot frame given.
+func runBoot(t *testing.T, boot map[string]any, answer func(req map[string]any, conn net.Conn) bool) (outcome, int) {
+	t.Helper()
 	engine := testEngine(t)
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
@@ -76,7 +82,7 @@ func runGuest(t *testing.T, script string, answer func(req map[string]any, conn 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writeFrame(host, map[string]string{"Script": script})
+		writeFrame(host, boot)
 		for {
 			body, err := readFrame(host, maxRequest)
 			if err != nil {
@@ -256,5 +262,22 @@ func TestTheHostDecoderIsTheAuthorityWithoutTheGuestCheck(t *testing.T) {
 	result, calls := runGuest(t, `console.log(JSON.stringify(call("look", {})))`, okAnswer)
 	if result.Code != 0 || calls != 1 {
 		t.Errorf("valid call without the guest check: %+v calls %d", result, calls)
+	}
+}
+
+// A warm worker's run gets its own wall time and output cap from the boot frame, within the launch limits.
+func TestBootFrameLimitsTheRun(t *testing.T) {
+	started := time.Now()
+	result, _ := runBoot(t, map[string]any{"Script": "for (;;) {}", "wall_ms": 300}, okAnswer)
+	if result.Code != 124 || time.Since(started) > 5*time.Second {
+		t.Fatalf("a 300 ms run under a 10 s worker: code %d after %v", result.Code, time.Since(started))
+	}
+	result, _ = runBoot(t, map[string]any{"Script": "print('x'.repeat(100))", "out_bytes": 8}, okAnswer)
+	if result.Code != 0 || len(result.Output) > 9 {
+		t.Fatalf("an 8-byte output cap: code %d, %d bytes", result.Code, len(result.Output))
+	}
+	result, _ = runBoot(t, map[string]any{"Script": "1", "wall_ms": maxRunMS + 1}, okAnswer)
+	if result.Code != 2 {
+		t.Fatalf("a run past the run limit was admitted: code %d", result.Code)
 	}
 }

@@ -160,11 +160,14 @@ class ArtifactSave(unittest.TestCase):
         )
 
     def test_client_entry_resolves_the_callers_area(self) -> None:
-        aid = publish(self.alice, b"abc")
+        # the member's own run files: XDG_STATE_HOME/frostline/code-mode-files, as the Go broker keeps them
+        state = self.tmp / "state"
+        mine = state / "frostline" / "code-mode-files"
+        mine.mkdir(parents=True)
+        aid = publish(mine, b"abc")
         out = io.StringIO()
         with (
-            mock.patch("frostline_run_verbs.artifact_root", return_value=self.alice),
-            mock.patch.dict(os.environ, {}, clear=False),
+            mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(state)}, clear=False),
             contextlib.redirect_stdout(out),
         ):
             os.environ.pop("FROSTLINE_MCP_RUN_AUTH", None)

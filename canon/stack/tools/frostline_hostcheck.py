@@ -396,10 +396,17 @@ def ptrace_scope_check(
 def codemode_check(cfg: object) -> dict[str, Any]:
     """Code mode's sandbox self-check: the real worker path (systemd scope, rlimits, no_new_privs, Landlock and seccomp in the
     worker) started as the account that runs this check, which is the account code mode runs as: the core is each account's own
-    since the per-user core (#1879), so there is no service account to skip it for (seal audit 12-04)."""
-    import frostline_run as RUN
+    since the per-user core (#1879), so there is no service account to skip it for (seal audit 12-04). The Go front runs it
+    (`_sandbox-check`, cli/coderun.SandboxCheck) and prints the row."""
     del cfg
-    return RUN.sandbox_check()
+    front = Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64'
+    try:
+        done = subprocess.run([str(front), '_sandbox-check'], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace', timeout=60)
+        row = json.loads(done.stdout.strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as error:
+        return _check('code mode sandbox', 'fail', f'the sandbox self-check did not answer: {error}',
+                      'frostline report --out /tmp   (attach the bundle to an issue)')
+    return row if isinstance(row, dict) else _check('code mode sandbox', 'fail', 'the sandbox self-check answered no row')
 
 
 def _tree_verifier() -> ModuleType | None:

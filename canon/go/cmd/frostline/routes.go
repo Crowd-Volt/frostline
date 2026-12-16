@@ -2,18 +2,15 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"slices"
 	"strings"
 	"syscall"
-	"unicode"
-	"unicode/utf8"
 
 	"frostline/api/wire"
+	"frostline/cli/coderun"
 	"frostline/cli/local"
 	"frostline/cli/servebox"
 	"frostline/cli/team"
@@ -41,7 +38,7 @@ func kitEnvironment(kit string) []string {
 
 // executeLegacyCaller runs a verb the core does not serve through the kit's Python client, as this account.
 func executeLegacyCaller(kit string, argv []string) int {
-	path, args, env := local.InNamespace(kit, argv)
+	path, args, env := local.InNamespace(kit, argv, os.Environ())
 	return execute(path, args, env)
 }
 
@@ -65,13 +62,16 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 			tokens = append(tokens, "--device", string(device))
 		}
 		if app.uid != nil && app.uid() == 0 {
-			return commandError("serve", jsonMode, render.ClientPermission, "serve runs as your own account, not as root", "run frostline serve from your own account", 2), true
+			return app.refuseServe(jsonMode, render.ClientPermission, "serve runs as your own account, not as root", "run frostline serve from your own account"), true
 		}
 		if !app.tokenListOnly(tokens) && restrictedOrigin(app.originLookup) {
-			return commandError("serve", jsonMode, render.ClientPermission, "serve and token changes require a direct shell as your Unix account",
-				"frostline token ls   (looking is allowed)", 2), true
+			return app.refuseServe(jsonMode, render.ClientPermission, "serve and token changes require a direct shell as your Unix account",
+				"frostline token ls   (looking is allowed)"), true
 		}
 		return app.runServe(ctx, kit, tokens, jsonMode), true
+	}
+	if tokens[0] == "run" && !coderun.Other(tokens[1:]) && !helpRequested(tokens[1:]) {
+		return app.codeRun(ctx, kit, tokens[1:], device, jsonMode), true
 	}
 	if tokens[0] == "update" && app.updater != "" {
 		if _, err := os.Stat(app.updater); err == nil {
@@ -143,25 +143,6 @@ func callerTokens(argv []string, jsonMode bool) ([]string, bool) {
 	return tokens, jsonMode
 }
 
-func flagValue(argv []string, flag string) string {
-	for i, arg := range argv {
-		if arg == "--" {
-			break
-		}
-		key, value, inline := strings.Cut(arg, "=")
-		if key != flag {
-			continue
-		}
-		if inline {
-			return value
-		}
-		if i+1 < len(argv) {
-			return argv[i+1]
-		}
-	}
-	return ""
-}
-
 func forwardMutation(argv []string) bool {
 	if len(argv) > 0 && strings.HasPrefix(argv[0], "_forward-") { // the supervisor's own steps: never a restricted origin's
 		return true
@@ -207,32 +188,14 @@ func replaceEnv(env []string, name, value string) []string {
 	return append(env, name+"="+value)
 }
 
-func commandError(verb string, asJSON bool, kind render.ClientErrorKind, message, next string, code int) int {
-	return writeCommandError(os.Stdout, os.Stderr, verb, asJSON, kind, message, next, code)
+func (app *frontend) refuseServe(asJSON bool, kind render.ClientErrorKind, message, next string) int {
+	return writeCommandError(app.stdout, app.stderr, "serve", asJSON, kind, message, next, 2)
 }
 
 func writeCommandError(stdout, stderr io.Writer, verb string, asJSON bool, kind render.ClientErrorKind, message, next string, code int) int {
-	if kind == render.ClientRemoved {
-		_, _ = fmt.Fprintf(stderr, "removed: %s\n", message)
-	} else {
-		first, width := utf8.DecodeRuneInString(message)
-		display := message
-		if width > 0 {
-			display = string(unicode.ToUpper(first)) + message[width:]
-		}
-		_, _ = fmt.Fprintf(stderr, "x %s\n  Next:  %s\n", display, next)
-	}
-	if asJSON {
-		if err := json.NewEncoder(stdout).Encode(struct {
-			Command string                 `json:"cmd"`
-			Error   render.ClientErrorKind `json:"error"`
-			Message string                 `json:"message"`
-			Next    string                 `json:"next"`
-			Exit    int                    `json:"exit"`
-			OK      bool                   `json:"ok"`
-		}{verb, kind, message, next, code, false}); err != nil {
-			return writeFailure(stderr, err)
-		}
+	refusal := render.ClientError{Verb: verb, Kind: kind, Message: message, Next: next, Exit: code}
+	if err := refusal.Write(stdout, stderr, asJSON); err != nil {
+		return writeFailure(stderr, err)
 	}
 	return code
 }

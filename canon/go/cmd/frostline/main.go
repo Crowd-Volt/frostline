@@ -20,6 +20,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
+	"frostline/cli/coderun"
 	"frostline/cli/compare"
 	"frostline/cli/each"
 	"frostline/cli/frontargs"
@@ -32,7 +33,6 @@ import (
 	"frostline/cli/serve"
 	"frostline/cli/servebox"
 	"frostline/cli/team"
-	"frostline/codemode/brokercmd"
 	"frostline/render"
 	"frostline/schema"
 	"frostline/session"
@@ -85,7 +85,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if code, handled := app.unitCommand(ctx, argv); handled {
 		return code
 	}
-	if code, handled := brokercmd.Run(ctx, argv, app.stdin, app.stdout, app.stderr, configuredKit()); handled {
+	if code, handled := coderun.Hidden(ctx, argv, app.stdout, app.stderr, configuredKit()); handled {
 		return code
 	}
 	if code, handled := each.Front(ctx, argv, app.stdin, app.stdout, app.tty.Stdout, app.getenv); handled {
@@ -411,7 +411,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
 		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: callCwd,
-		Env: callerio.KeptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv),
+		Env: callerio.KeptEnv(ctx, catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv),
 		Pinned: callerio.PinnedAuthority(app.lookupEnv), FDs: transfer.Specs,
 		Session: app.getenv(session.Env),
 	}

@@ -35,20 +35,30 @@ const namespaceState = "/var/lib/frostline"
 // installed box is this one model; the holder is made first when it is not up, and the launcher says why when it cannot be.
 // The namespace is the account's, so nothing here names its state folder from HOME: the namespace service knows it from the
 // account's passwd entry. A FROSTLINE_STATE in the environment is passed on, and the service refuses it when it is another folder.
-func InNamespace(kit string, argv []string) (path string, args, env []string) {
+func InNamespace(kit string, argv, environ []string) (path string, args, env []string) {
 	launcher := filepath.Join(kit, "stack", "tools", "frostline_launch.py")
 	var named []string
-	if state := os.Getenv("FROSTLINE_STATE"); state != "" && filepath.Clean(state) != namespaceState {
+	if state := firstValue(environ, "FROSTLINE_STATE"); state != "" && filepath.Clean(state) != namespaceState {
 		named = []string{"--state", filepath.Clean(state)}
 	}
 	namespaceUp(kit, named)
 	// The person's own values are dropped, not shadowed: of two entries of one name Python reads the first.
-	env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+	env = slices.DeleteFunc(slices.Clone(environ), func(entry string) bool {
 		return strings.HasPrefix(entry, "FROSTLINE_HOME=") || strings.HasPrefix(entry, "FROSTLINE_STATE=")
 	})
 	env = append(env, "FROSTLINE_HOME="+kit, "FROSTLINE_STATE="+namespaceState)
 	python, client := LegacyClient(kit, argv)
 	return launcher, append(append(append([]string{"enter"}, named...), "--", python), client...), env
+}
+
+// firstValue is the value of name in environ, as getenv reads it: the first entry of that name.
+func firstValue(environ []string, name string) string {
+	for _, entry := range environ {
+		if key, value, _ := strings.Cut(entry, "="); key == name {
+			return value
+		}
+	}
+	return ""
 }
 
 // namespaceRecord is the record the namespace service writes into the account's namespace (a read-only /etc/frostline that only

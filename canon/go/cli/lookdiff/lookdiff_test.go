@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 	"testing"
 )
 
@@ -106,6 +107,87 @@ func TestLabelDiffCountsMovesAndMasks(t *testing.T) {
 	}
 	if got := DiffLabels(old, now, nil); len(got.Moved) != 2 {
 		t.Fatalf("without the mask the clock moved too: %+v", got)
+	}
+}
+
+// test_lookdiff.Labels: a repeated label is listed once with its count, duplicates count, a small nudge is not a move, and
+// nothing against nothing is an empty diff.
+func TestLabelDiffCountsRepeatsAndANudgeIsNotAMove(t *testing.T) {
+	old := []Label{{"Item", 10, 200}, {"Item", 10, 300}}
+	if d := DiffLabels(old, append(old, Label{"Item", 10, 400}), nil); !slices.Equal(d.Added, []string{"Item"}) || len(d.Removed) != 0 || len(d.Moved) != 0 {
+		t.Errorf("a third Item: %+v", d)
+	}
+	var many []Label
+	for i := range 13 {
+		many = append(many, Label{"Forward", 10, float64(200 + i)})
+	}
+	if d := DiffLabels(nil, append(many, Label{"Back", 20, 150}), nil); !slices.Equal(d.Added, []string{"Back", "Forward x13"}) {
+		t.Errorf("thirteen Forward: %+v", d)
+	}
+	if d := DiffLabels([]Label{{"A", 10, 200}}, []Label{{"A", 12, 203}}, nil); len(d.Moved) != 0 {
+		t.Errorf("a nudge moved: %+v", d)
+	}
+	if d := DiffLabels(nil, nil, nil); d.Added == nil || d.Removed == nil || d.Moved == nil || len(d.Added)+len(d.Removed)+len(d.Moved) != 0 {
+		t.Errorf("nothing against nothing: %+v", d)
+	}
+}
+
+// phone is a 402 x 874 light RGBA frame with filled rectangles {x, y, w, h} in colour c.
+func phone(c [3]byte, rects ...[4]int) []byte {
+	const w, h = 402, 874
+	pix := bytes.Repeat([]byte{250, 250, 250, 255}, w*h)
+	for _, r := range rects {
+		for y := r[1]; y < r[1]+r[3]; y++ {
+			for x := r[0]; x < r[0]+r[2]; x++ {
+				copy(pix[(y*w+x)*4:], []byte{c[0], c[1], c[2], 255})
+			}
+		}
+	}
+	return pix
+}
+
+// test_lookdiff.Regions on a phone frame: a changed band is one region with its share, two boxes apart are two, the top of the
+// screen counts unless the status bar is masked, an equal frame is nothing, and many regions are cut to MaxRegions.
+func TestRegionsOfAPhoneFrame(t *testing.T) {
+	const w, h = 402, 874
+	blank := phone([3]byte{})
+	band := DiffRegions(blank, phone([3]byte{255, 0, 0}, [4]int{0, 400, 402, 100}), w, h, nil)
+	if len(band.Regions) != 1 {
+		t.Fatalf("band: %+v", band)
+	}
+	if g := band.Regions[0]; g.X != 0 || g.W != w || g.Y <= 400-Cell || g.Y > 400 || g.H < 100 || g.H > 100+2*Cell || g.Pct <= 80 ||
+		abs64(band.ChangedPct-100.0*100/h) > 1 {
+		t.Errorf("band: %+v, changed %v", g, band.ChangedPct)
+	}
+	two := phone([3]byte{}, [4]int{10, 200, 40, 40}, [4]int{300, 600, 40, 40})
+	copy(two, phone([3]byte{1, 2, 3}, [4]int{0, 0, 402, 58})[:w*58*4])
+	if got := DiffRegions(blank, two, w, h, nil); len(got.Regions) != 3 {
+		t.Errorf("the top of the screen is part of the screen: %+v", got)
+	}
+	masked := DiffRegions(blank, two, w, h, []Mask{StatusBar})
+	if len(masked.Regions) != 2 {
+		t.Fatalf("masked: %+v", masked)
+	}
+	for _, at := range [][2]int{{10, 200}, {300, 600}} {
+		held := false
+		for _, g := range masked.Regions {
+			held = held || (g.X <= at[0] && at[0]+40 <= g.X+g.W && g.Y <= at[1] && at[1]+40 <= g.Y+g.H && g.W <= 40+2*Cell && g.H <= 40+2*Cell)
+		}
+		if !held {
+			t.Errorf("no region holds the box at %v, with a cell or two of margin at most: %+v", at, masked.Regions)
+		}
+	}
+	if same := DiffRegions(blank, blank, w, h, nil); len(same.Regions) != 0 || same.ChangedPct != 0 {
+		t.Errorf("equal frames: %+v", same)
+	}
+	var dots [][4]int
+	for x := 10; x < 380; x += 60 {
+		for y := 150; y < 800; y += 80 {
+			dots = append(dots, [4]int{x, y, 8, 8})
+		}
+	}
+	if got := DiffRegions(blank, phone([3]byte{}, dots...), w, h, nil); len(got.Regions) != MaxRegions || len(dots) <= MaxRegions {
+		t.Errorf("%d dots gave %d regions", len(dots), len(got.Regions))
 	}
 }
 

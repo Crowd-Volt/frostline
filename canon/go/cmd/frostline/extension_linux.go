@@ -14,6 +14,9 @@ import (
 
 func runExtension(call *extensionCall) (int, bool) {
 	name := call.argv[0]
+	refuse := func(kind render.ClientErrorKind, message string, code int) (int, bool) {
+		return writeCommandError(call.stdout, call.stderr, name, call.json, kind, message, "frostline help", code), true
+	}
 	if !namedDevice(name, 40) {
 		return 0, false
 	}
@@ -27,18 +30,18 @@ func runExtension(call *extensionCall) (int, bool) {
 		if marker := originMarker(call.lookup); marker != "" {
 			message += "; this call is marked as another origin (" + marker + " is set)"
 		}
-		return writeCommandError(call.stdout, call.stderr, name, call.json, render.ClientPermission, message, "frostline help", 2), true
+		return refuse(render.ClientPermission, message, 2)
 	}
 	if fd == nil {
 		if why == "" {
 			return 0, false // nothing of that name anywhere: the CLI answers for an unknown verb
 		}
 		message := "frostline " + name + " was found and not run: " + why
-		return writeCommandError(call.stdout, call.stderr, name, call.json, render.ClientPermission, message, "frostline help", 126), true
+		return refuse(render.ClientPermission, message, 126)
 	}
 	defer func() { _ = fd.Close() }()
 	if problem := deviceProblem(call.device, name); problem != "" {
-		return commandError(name, call.json, render.ClientUsage, problem, "frostline help", 2), true
+		return refuse(render.ClientUsage, problem, 2)
 	}
 	info, err := fd.Stat()
 	if err != nil {
@@ -51,7 +54,7 @@ func runExtension(call *extensionCall) (int, bool) {
 	env := extensionEnv(installedWrapper(), call.device, call.json)
 	if call.member {
 		if !extension.Trusted(memberWrapper) {
-			return commandError(name, call.json, render.ClientPermission, "the installed Frostline wrapper is required ("+memberWrapper+")", "frostline help", 126), true
+			return refuse(render.ClientPermission, "the installed Frostline wrapper is required ("+memberWrapper+")", 126)
 		}
 		env = memberEnvironment(env)
 	}

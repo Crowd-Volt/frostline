@@ -17,7 +17,7 @@ func TestKeptEnvironmentNeverCarriesAgentDeviceVariables(t *testing.T) {
 	t.Setenv(EnvToken, testSecret)
 	t.Setenv(EnvBaseURL, "http://127.0.0.1:1")
 	t.Setenv("AGENT_DEVICE_SESSION", "s")
-	for name, value := range callerio.KeptEnvironment(catalog.EnvKeep) {
+	for name, value := range callerio.KeptEnv(t.Context(), catalog.EnvKeep) {
 		if strings.HasPrefix(name, "AGENT_DEVICE") || strings.Contains(value, testSecret) {
 			t.Fatalf("the call environment keeps %s", name)
 		}

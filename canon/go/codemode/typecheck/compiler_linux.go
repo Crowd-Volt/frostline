@@ -36,7 +36,7 @@ var (
 )
 
 // verified opens the compiler and checks the very file it will execute against the pin.
-func (p Pinned) verified() (file *os.File, err error) {
+func (p *Pinned) verified() (file *os.File, err error) {
 	pin, err := os.ReadFile(p.Folder + ".sha256") // #nosec G304 -- the kit's own pin
 	if err != nil {
 		return nil, fmt.Errorf("the checker's pin: %w", err)
@@ -72,7 +72,7 @@ func (p Pinned) verified() (file *os.File, err error) {
 }
 
 // Run runs the verified compiler on args in folder.
-func (p Pinned) Run(ctx context.Context, folder string, args []string) (output []byte, status int, err error) {
+func (p *Pinned) Run(ctx context.Context, folder string, args []string) (output []byte, status int, err error) {
 	compiler, err := p.verified()
 	if err != nil {
 		return nil, 0, err
@@ -92,6 +92,7 @@ func (p Pinned) Run(ctx context.Context, folder string, args []string) (output [
 	}
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- the front, the kit's compiler and fixed options
 	command.Dir = folder
+	command.Env = p.Env
 	command.ExtraFiles = []*os.File{compiler} // descriptor 3
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }

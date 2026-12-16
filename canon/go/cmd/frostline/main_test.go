@@ -916,12 +916,16 @@ func TestScreenshotDestinationIsCheckedBeforeTheCapture(t *testing.T) {
 }
 
 func TestServeRefusesRoot(t *testing.T) {
-	app := frontend{uid: func() int { return 0 }, exec: func(string, []string, []string) int {
+	var out bytes.Buffer
+	app := frontend{uid: func() int { return 0 }, stdout: &out, stderr: io.Discard, exec: func(string, []string, []string) int {
 		t.Fatal("root reached serve execution")
 		return 1
 	}}
 	if code, handled := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", true); !handled || code != 2 {
 		t.Fatalf("serve result %d, handled %t", code, handled)
+	}
+	if !strings.Contains(out.String(), "serve runs as your own account") {
+		t.Fatalf("the refusal was not on the call's stdout: %q", out.String())
 	}
 }
 
@@ -973,7 +977,7 @@ func TestFrontKeepsTheControlSocketSwitchAndDropsOtherVariables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := callerio.KeptEnvironment(catalog.EnvKeep)
+	got := callerio.KeptEnv(t.Context(), catalog.EnvKeep)
 	if got["FROSTLINE_STAGES"] != "1" {
 		t.Fatalf("the control socket switch did not cross the front: %v", got)
 	}
@@ -1032,7 +1036,7 @@ func TestLocaleIsForwardedOnlyAsAPlainName(t *testing.T) {
 				t.Setenv(other, "")
 			}
 			t.Setenv(name, value)
-			env := callerio.KeptEnvironment(keep)
+			env := callerio.KeptEnv(t.Context(), keep)
 			if got, ok := env[name]; ok != forwarded || (ok && got != value) {
 				t.Errorf("%s=%q forwarded %t (%q), want %t", name, value, ok, got, forwarded)
 			}

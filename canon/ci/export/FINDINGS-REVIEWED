@@ -106,6 +106,7 @@ gitleaks private-key 52584a3a2fe6c918b062c0f01b348166a29e2009e4200a2c9f607c4458d
 gitleaks private-key 62eb9ceb70e95c5db54d239775a54ab045b5452cbd2a24134d911b25abd53bca a fake marker in the value; test fixture
 gitleaks private-key d64b6e2e978020458968b21ec87e372d10ec09aef91f732a7b995e07a542a280 a fake marker in the value; test fixture
 gitleaks generic-api-key e94bda2cb587d0257efb269dcb9a4d6be0f2e7e930b38a2dc003093c632b2359 a fake marker in the value; test fixture
+gitleaks generic-api-key dceb4a1340b997ebfdc76576cd6d56108fb12bcae0ac57a0179566c1387ba711 the CLI flag `--expect-visible=one` that `key` translates to, in the frozen verb oracle canon/go/codemode/runverbs/testdata/verbs_oracle.json
 gitleaks private-key 6228a11075cc7a4b97157e93e18fff11b52853a407575fe1525c4cc83ea03d9d a fake marker in the value; test fixture
 gitleaks private-key a152e6d971e6fa1660b61b56e04bbd43da6829eb758da45d713975c7ac4f8d59 a fake marker in the value; test fixture
 gitleaks private-key 3458df571f4bb0180de44a3000c25043f9d90ad19ab37ce1312f3ff57d3be5af a fake marker in the value; test fixture

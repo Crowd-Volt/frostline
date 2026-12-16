@@ -38,7 +38,7 @@ MENTIONS = {
 }
 # Third-party trees and licence files themselves: section 1 names them, their contents are not scanned.
 NOT_SCANNED = ('canon/go/vendor/', 'canon/darling/series/', 'runtime/indium-metal/third_party/astcenc/', 'canon/stack/legal/',
-               'LICENSE', 'COPYING', 'THIRD-PARTY-NOTICES', 'canon/ci/tests/test_licence.py')
+               'LICENSE', 'COPYING', 'THIRD-PARTY-NOTICES', 'canon/ci/tests/test_licence.py', 'canon/go/codemode/runpolicy/internal/yaml/')
 # Licence prose without a short name; a file whose header has it must be named in LICENSE section 1 on its own.
 LICENCE_PROSE = re.compile(r'LICENSE file at the root|Permission is hereby granted|either version 2|Apache License')
 THIRD_PARTY_FILES = ('runtime/indium-metal/msl/make-metallib.py',)

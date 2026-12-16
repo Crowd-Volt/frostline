@@ -8,6 +8,6 @@ import (
 	"frostline/render"
 )
 
-func (app *frontend) runServe(_ context.Context, _ string, _ []string, _ bool) int {
-	return commandError("serve", false, render.ClientUsage, "serve runs on the box", "run frostline serve on the box", 2)
+func (app *frontend) runServe(context.Context, string, []string, bool) int {
+	return app.refuseServe(false, render.ClientUsage, "serve runs on the box", "run frostline serve on the box")
 }

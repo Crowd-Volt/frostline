@@ -1,0 +1,182 @@
+package runverbs
+
+import (
+	"regexp"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"frostline/codemode"
+	"frostline/codemode/runjson"
+)
+
+// projectMax is the most a projected reply may be (as json.dumps writes it); a larger one keeps its verdict only.
+const projectMax = 64 * 1024
+
+// resultFields is RESULT_FIELDS: the reply fields a script may read.
+var resultFields = sync.OnceValue(func() map[string]bool { //nolint:gochecknoglobals // a constant set, built once
+	fields := map[string]bool{}
+	for _, name := range strings.Fields(`
+ok error message cmd state session device profile devices owner app apps name version title bundle_id count
+live running launch_failure remaining_s ready_by app_alive supervisor_alive runtime_stopped cleanup_verified cleanup stopped
+shutdown_resources generation relaunch_s boot phases ui format out files frames summary processes role threads
+pid pids stats fps cpu memory rss elapsed_s wall_ms render_ms w h scale native orientation interface followed
+appearance applied_scenes settled changed effect effect_observed steps results supported present_ns
+labels labels_total rows rows_total nodes tree screen diff baseline verdict blank_pct dominant_colour
+hits found matches label x y c confidence text language logs lines cursor source size bytes status
+run runs disk reclaimable planned before after limits down detail checks next ports forwards address host port
+forward_down id reach target_health target_checked_at localhost_mapped localhost_why ended ended_at
+url loopback registered build added removed targets report archive diagnostic pass failed tests passed skipped
+available result docs verbs examples content plan warnings anomalies truncated
+changed_vs_last gen refs partial frozen frame index expected first_unmet presented snapshots snapshot quota action posture
+applied shift served misses moves values samples stutters missed missed_frames layers samples_total target_fps
+limits report steps summary analysis proof saved renamed replaced files bytes
+on t_start time_scale timeline t hitch_count hitches t_s gap_ms span_s period_ms app_fps missed_total element
+element_held_frames time_base cx cy opacity sx sy angle distance duration_ms duration_s overshoot_pct residual_rms
+outputs n target accepted phase available why clock clock_why state ready_by profile root sha256 subject image_attached image_reason image_bounds image_scale image_error
+met step waited_app_ms timeout_s timeout_default slow parent paused_ms waited_ms method copied not_copied recent_writes_may_be_missing ends
+types default release kit_content source_offer mode capabilities unsupported host_tools leftover clean unused background
+seconds display total_rss_mb total_cpu_pct time_note app_note kit times end calls limits_hit limits_note server_died note app_exit
+size_mb screenshots ips ui_tree
+`) {
+		fields[name] = true
+	}
+	return fields
+})
+
+// pySpace is Python's \s in a character class: Unicode white space.
+const pySpace = `\t\n\v\f\r\x{1c}-\x{1f}\x{85}\p{Z}`
+
+var (
+	privateKey = regexp.MustCompile(`(?i)(^|[_-])(secret|password|token|authorization|credential|env|cookie|argv|path)([_-]|$)`) //nolint:gochecknoglobals // a compiled constant
+	// urlAt and sensitiveAt match at the start of the text; the word boundary before them is checked by pySub.
+	urlAt       = regexp.MustCompile(`^(?i)[a-z][a-z0-9+.-]{1,20}://[^` + pySpace + `<>]+`)                                                              //nolint:gochecknoglobals // a compiled constant
+	sensitiveAt = regexp.MustCompile(`^(?i)(?:token|secret|password|authorization|cookie)[` + pySpace + `]*[:=][` + pySpace + `]*[^` + pySpace + `,;]+`) //nolint:gochecknoglobals // a compiled constant
+)
+
+// pySub is re.sub(r'\b' + pattern, repl, text) with Python's Unicode word boundary (Go's \b is ASCII only): a match may start
+// only where the character before is no word character (every pattern here starts with a letter).
+func pySub(at *regexp.Regexp, text, repl string) string {
+	var out strings.Builder
+	prev := rune(-1)
+	for i := 0; i < len(text); {
+		if prev < 0 || !nextWordRune(prev) {
+			if loc := at.FindStringIndex(text[i:]); len(loc) == 2 && loc[1] > 0 {
+				out.WriteString(repl)
+				last, _ := utf8.DecodeLastRuneInString(text[i : i+loc[1]])
+				prev = last
+				i += loc[1]
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		out.WriteString(text[i : i+size])
+		prev = r
+		i += size
+	}
+	return out.String()
+}
+
+// adminOnlyHintFlags are options a hint may not name for a script (frostline_run_verbs.ADMIN_ONLY_HINT_FLAGS).
+func adminOnlyHintFlags() []string { return []string{"--lab-validation"} }
+
+// safeHint is frostline_run_verbs.safe_next: a `next` that names no admin-only hint flag (anything but text passes).
+func safeHint(hint any) bool {
+	text, ok := hint.(string)
+	if !ok {
+		return true
+	}
+	for _, flag := range adminOnlyHintFlags() {
+		if strings.Contains(text, flag) {
+			return false
+		}
+	}
+	return true
+}
+
+func hostPath(text string) bool {
+	for _, prefix := range []string{"/home/", "/var/", "/tmp/", "/opt/", "/run/", "/etc/", "/proc/", "/sys/"} {
+		if strings.HasPrefix(text, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// clean is one value of a projection, depth levels deep at most: objects and lists cut to maxItems (an object's members in
+// sorted order, where Python keeps the reply's own), keys to 80 characters, text to 1024 with host paths, credentials and URLs
+// hidden; anything but JSON's scalars is null.
+func clean(node any, depth int) any {
+	if depth == 0 {
+		return nil
+	}
+	switch v := node.(type) {
+	case runjson.Object:
+		out := runjson.Object{}
+		keys := sortedKeys(v)
+		keys = keys[:min(len(keys), maxItems)]
+		for _, key := range keys {
+			item := v[key]
+			if key == "png_b64" || key == "_images" || key == "next" && !safeHint(item) || privateKey.MatchString(key) {
+				continue
+			}
+			out[firstRunes(key, 80)] = clean(item, depth-1)
+		}
+		return out
+	case []any:
+		out := make([]any, 0, min(len(v), maxItems))
+		for _, item := range v[:min(len(v), maxItems)] {
+			out = append(out, clean(item, depth-1))
+		}
+		return out
+	case string:
+		if hostPath(v) {
+			return "[artifact path]"
+		}
+		return pySub(urlAt, pySub(sensitiveAt, firstRunes(v, 1024), "[redacted]"), "[url]")
+	case bool:
+		return v
+	}
+	if isNumber(node) {
+		return node
+	}
+	return nil
+}
+
+func firstRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
+}
+
+// pythonSize is len(json.dumps(v, ensure_ascii=False).encode()).
+func pythonSize(v any) int {
+	record, err := codemode.ParseRecord(runjson.Encode(v))
+	if err != nil {
+		return runjson.Size(v)
+	}
+	return len(record.JSON(codemode.JSONStyle{}))
+}
+
+// Project is a total projection of a verb's reply with no unbounded tool fields, paths or credentials: the fields a script may
+// read (RESULT_FIELDS), six levels deep, cut as clean cuts them; one larger than 64 KiB keeps its verdict and says truncated.
+func Project(result runjson.Object) runjson.Object {
+	kept := runjson.Object{}
+	for key, value := range result {
+		if resultFields()[key] {
+			kept[key] = value
+		}
+	}
+	projected, _ := clean(kept, 6).(runjson.Object)
+	if pythonSize(projected) <= projectMax {
+		return projected
+	}
+	out := runjson.Object{"truncated": true}
+	for _, key := range []string{"ok", "error", "message", "state", "count"} {
+		if v, ok := projected[key]; ok {
+			out[key] = v
+		}
+	}
+	return out
+}

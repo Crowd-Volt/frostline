@@ -287,7 +287,7 @@ func (s *Server) report(tool string, args map[string]any, started time.Time) fun
 	}
 	if device := s.deviceFor(args); device != nil {
 		event.Device = *device
-		if deviceNameProblem(*device) != "" {
+		if codemode.DeviceNameProblem(*device) != "" {
 			event.Device = "invalid" // whatever the caller put there is not logged
 		}
 	}

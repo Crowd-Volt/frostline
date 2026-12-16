@@ -68,7 +68,7 @@ func namespaceCall(t *testing.T) (kit, path string, asked []map[string]any, args
 	nsdSocket = socket
 	t.Cleanup(func() { nsdSocket = "" })
 	kit = t.TempDir()
-	path, args, env = InNamespace(kit, []string{"doctor"})
+	path, args, env = InNamespace(kit, []string{"doctor"}, os.Environ())
 	return kit, path, requests(), args, env
 }
 
@@ -119,7 +119,7 @@ func TestInNamespaceLeavesAMissingServiceToEnter(t *testing.T) {
 	nsdSocket = filepath.Join(t.TempDir(), "absent.sock")
 	t.Cleanup(func() { nsdSocket = "" })
 	kit := t.TempDir()
-	path, args, _ := InNamespace(kit, []string{"doctor"})
+	path, args, _ := InNamespace(kit, []string{"doctor"}, os.Environ())
 	if path != kit+"/stack/tools/frostline_launch.py" || args[0] != "enter" {
 		t.Fatalf("path %s args %v", path, args)
 	}

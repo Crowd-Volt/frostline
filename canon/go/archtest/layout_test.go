@@ -85,7 +85,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/enroll_handler.go":      7375,
 	"cmd/frostline-core/main.go":                17855, // +86: the installed apps' universal-link claims open-url reads (hostfacts.AppLinkRows), one line; +400: a stopped take holds its tar while it is made (recordTake.Send, #3010), the take refusal carries the room's words; +38: device list reads device lock (Reads.Locked), on the line beside it; +113: the memory-kill gate (Config.MemoryKill over hostfacts.MemoryKills), on the pause gate's line; L5b: +43: the retention pass after an ok launch (deps.AfterUp), one line; L5: the kit-switch check moved to adapters/workspace, the stop job's launcher and task drain wired in; +155: the lab route's one-shot `frostline-core stop` (cli/labstop), one line; +121: the core's own stop teardown (orphan view, the run's record copy, the kit mount helper); +75: the core's own stop begin and end (hostfacts.Stopper over the runtime's other stop phases), one line; +76: its Stop on the core's stop; +70: the share launch boost (deps.Boost), one line; +144: the pause gate (Config.Pause) and the device pauser (deps.Pause, deps.PauseGate), one line each; +316: the facts connection to the namespace service (hostfacts.FactsLink: admission and the hidden device threads of the mask check); +198: the supervisors' control channels (ctrlchan: a step returns each, a restarted core adopts them from the fd store); +61: the read of a stop's final save, wired into a restart's relaunch; +97: what a relaunch that restarts the device asks is in use; +63: the saved WebGL settings `up`, status and `app list` read; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
 	"cmd/frostline-core/observe_history.go":     1753,
-	"cmd/frostline-core/observe_look.go":        11939, // +226: webgl_note on the labels reply
+	"cmd/frostline-core/observe_look.go":        11926, // +226: webgl_note on the labels reply
 	"cmd/frostline-core/observe_look_early.go":  1846,
 	"cmd/frostline-core/observe_output.go":      1618,  // +221: the size cap on its own, where a test reaches it (REVIEW-2101 S7)
 	"cmd/frostline-core/observe_screenshot.go":  10574, // +138: the import and case that answer a held clock's native refusal
@@ -110,23 +110,23 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/context_info.go":             5567,
 	"cmd/frostline/device.go":                   1332,
 	"cmd/frostline/extension_darwin.go":         83,
-	"cmd/frostline/extension_linux.go":          4510,
+	"cmd/frostline/extension_linux.go":          4463,
 	"cmd/frostline/forward_context.go":          11563, // +236: the hidden forward daemon refuses a restricted caller, as `net forward` does
 	"cmd/frostline/keeper.go":                   1072,
-	"cmd/frostline/main.go":                     20811, // +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser
-	"cmd/frostline/mcp.go":                      11511,
+	"cmd/frostline/main.go":                     20791, // +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser
+	"cmd/frostline/mcp.go":                      10733,
 	"cmd/frostline/mcp_remote.go":               2641,
 	"cmd/frostline/mcpbroker_linux.go":          568, // +38: the caller's origin wired into the unit host, so `_team-enroll` tells the core who asks
 	"cmd/frostline/mcpbroker_other.go":          143,
 	"cmd/frostline/refusals.go":                 845,
 	"cmd/frostline/remote.go":                   18294, // +317: logins and context changes need a direct shell; `context ls` stays readable (T-14)
-	"cmd/frostline/rn.go":                       4922,
+	"cmd/frostline/rn.go":                       3477,
 	"cmd/frostline/rn_linux.go":                 637,
 	"cmd/frostline/rn_other.go":                 325,
-	"cmd/frostline/routes.go":                   9494,
+	"cmd/frostline/routes.go":                   8739,
 	"cmd/frostline/screenshot.go":               3403,
 	"cmd/frostline/serve_linux.go":              2838,
-	"cmd/frostline/serve_other.go":              283,
+	"cmd/frostline/serve_other.go":              266,
 	"cmd/frostline/tty.go":                      2110,
 	"cmd/frostline/tty_darwin.go":               104,
 	"cmd/frostline/tty_linux.go":                100,
@@ -163,7 +163,6 @@ var cmdLongLines = map[string]int{
 	"cmd/frostline/main.go":                    7,
 	"cmd/frostline/mcp.go":                     1,
 	"cmd/frostline/remote.go":                  2,
-	"cmd/frostline/routes.go":                  1,
 	"cmd/frostline/screenshot.go":              1,
 	"cmd/frostline/tty.go":                     2,
 	"cmd/frostline/update.go":                  3,

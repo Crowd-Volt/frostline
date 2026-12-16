@@ -5,20 +5,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"frostline/api/mcp"
 	"frostline/api/wire"
+	"frostline/cli/callerio"
+	"frostline/cli/coderun"
 	"frostline/cli/frontdocs"
 	"frostline/cli/mcpinstall"
 	"frostline/cli/remote"
+	"frostline/cli/selfcall"
 	"frostline/codemode"
 	"frostline/session"
 )
@@ -26,7 +29,6 @@ import (
 const (
 	mcpInvokeTimeout  = 1800 * time.Second
 	mcpOneShotTimeout = 4*time.Hour + time.Minute
-	maxInvokeStdout   = 64 << 20
 )
 
 // routeMCP serves `frostline mcp` and its subcommands in the front.
@@ -90,78 +92,20 @@ func (app *frontend) mcpSkill(args []string, contextName string, jsonMode bool) 
 	return app.answered("mcp skill", jsonMode, here.Skill(args))
 }
 
-// selfInvoker runs the front itself as the caller for one execute or artifact read.
-type selfInvoker struct {
-	path    string
-	env     []string
-	timeout time.Duration // zero: mcpInvokeTimeout
+// inner is the front for one inner call of a Code Mode run in this process: this front's routing with the call's environment; a
+// verb it hands to the kit's client runs as a child, not exec'd, since this process is the run's.
+func (app *frontend) inner(ctx context.Context, argv, environ []string, stdin []byte, stdout io.Writer) int {
+	call, lookup := *app, coderun.LookupIn(environ)
+	call.stdin, call.stdout, call.stderr, call.lookupEnv, call.tty, call.exec = bytes.NewReader(stdin), stdout, io.Discard, lookup, wire.TTY{}, coderun.NoExec
+	call.getenv = func(key string) string { value, _ := lookup(key); return value }
+	call.legacy = coderun.Legacy(ctx, environ, stdin, stdout)
+	return call.run(callerio.WithEnviron(ctx, environ), argv)
 }
 
-func (i selfInvoker) Invoke(ctx context.Context, argv []string, stdin []byte) ([]byte, int, error) {
-	timeout := i.timeout
-	if timeout <= 0 {
-		timeout = mcpInvokeTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, i.path, argv...) // #nosec G204 -- the front runs itself with a checked argv
-	command.Env = i.env
-	boundChild(command)
-	if stdin != nil {
-		command.Stdin = bytes.NewReader(stdin)
-	}
-	var stdout limitedBuffer
-	command.Stdout = &stdout
-	err := command.Run()
-	if ctx.Err() != nil {
-		return nil, 0, mcp.ErrInvokeTimeout
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		return stdout.Bytes(), exit.ExitCode(), nil
-	}
-	if err != nil {
-		return nil, 0, fmt.Errorf("start frostline: %w", err)
-	}
-	return stdout.Bytes(), 0, nil
-}
-
-// boundChild makes a child honour its deadline: it gets its own process group, which is killed when the context
-// ends, and Wait gives up on pipes a grandchild still holds open a second later (Python's subprocess timeout).
-func boundChild(command *exec.Cmd) {
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = time.Second
-}
-
-// limitedBuffer keeps at most maxInvokeStdout bytes of a child's output.
-type limitedBuffer struct{ bytes.Buffer }
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	room := maxInvokeStdout - b.Len()
-	if room > 0 {
-		_, _ = b.Buffer.Write(p[:min(len(p), room)])
-	}
-	return len(p), nil
-}
-
-func replaceEnvAll(env []string, values map[string]string) []string {
-	kept := make([]string, 0, len(env)+len(values))
-	for _, entry := range env {
-		key, _, _ := strings.Cut(entry, "=")
-		if _, replaced := values[key]; !replaced {
-			kept = append(kept, entry)
-		}
-	}
-	for key, value := range values {
-		kept = append(kept, key+"="+value)
-	}
-	return kept
+// codeRun is `frostline run` (cli/coderun).
+func (app *frontend) codeRun(ctx context.Context, kit string, words []string, device wire.DeviceID, jsonMode bool) int {
+	runner := coderun.NewRunner(kit, app.self(), app.inner, os.Environ(), app.euid(), false)
+	return runner.Shell(ctx, &coderun.Call{Stdin: app.stdin, Stdout: app.stdout, Stderr: app.stderr, Words: words, JSON: jsonMode}, string(device))
 }
 
 // serveMCP is mcp_staged: one connection is one agent session with its own device.
@@ -215,11 +159,14 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		}
 		return session.DeviceOf(record.ID)
 	}
-	env := replaceEnvAll(os.Environ(), map[string]string{session.Env: string(record.ID), "FROSTLINE_MCP_CHILD": "1"})
+	env := replaceEnv(replaceEnv(os.Environ(), session.Env, string(record.ID)), "FROSTLINE_MCP_CHILD", "1")
 	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, session.PipeAuditEnv+"=") })
+	runner := coderun.NewRunner(kit, app.self(), app.inner, env, app.euid(), true) // the session's warm worker
+	defer runner.Close()
+	invoker := coderun.Invoker{Runner: runner, Else: selfcall.Invoker{Path: app.self(), Env: env, Timeout: mcpInvokeTimeout}}
 	server := &mcp.Server{
 		Report: report, Custody: store.ForeignTo(record.ID),
-		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
+		Surface: surface, Invoker: invoker, Journal: mcp.NewJournal(app.getenv),
 		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.ClientFiles, Folders: options.Open(app.getenv),
 		Delegated: app.getenv("FROSTLINE_MCP_RUN_AUTH"), BeforeRun: connection.BeforeRun,
 		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
@@ -267,7 +214,7 @@ func (app *frontend) mcpCall(ctx context.Context, args []string, device wire.Dev
 	serverArgv, serverEnv := []string{"mcp"}, os.Environ()
 	if via == nil {
 		if device != "" {
-			serverEnv = replaceEnvAll(serverEnv, map[string]string{"FROSTLINE_DEVICE": string(device)})
+			serverEnv = replaceEnv(serverEnv, "FROSTLINE_DEVICE", string(device))
 		}
 	} else {
 		dir, dirErr := app.configDir()
@@ -282,7 +229,7 @@ func (app *frontend) mcpCall(ctx context.Context, args []string, device wire.Dev
 		serverEnv = append(slices.DeleteFunc(serverEnv, func(entry string) bool { return strings.HasPrefix(entry, "FROSTLINE_") }), "FROSTLINE_CONFIG="+dir)
 	}
 	command := exec.CommandContext(ctx, app.self(), serverArgv...) // #nosec G204 -- the front starts its own MCP server
-	boundChild(command)
+	selfcall.Bound(command)
 	command.Stderr = app.stderr
 	command.Env = serverEnv
 	command.Stdin = strings.NewReader(request.JSON(codemode.JSONStyle{Compact: true}) + "\n")

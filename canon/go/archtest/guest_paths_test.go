@@ -89,6 +89,8 @@ var guestKeyTexts = map[string]struct { //nolint:gochecknoglobals // a fixed tab
 	"service/verbs/lifecycle/stats.go:statsLines":                   {"text: a frame count", 1},
 	"service/verbs/lifecycle/wait.go:probe":                         {"text: whether the session has frames yet", 2},
 	"service/verbs/observe/media_frame.go:stepAnswer":               {"text: the frame answer's frames list", 1},
+	"codemode/takes/strip.go:recordFrames":                          {"text: frames.json's list of kept frame rows (a take's own folder, no guest folder)", 1},
+	"codemode/run/broker_record_linux.go:recordCall":                {"text: d.record's frames option, the strip's frame count (the script's options, no folder)", 3},
 }
 
 // guestPathTally gathers what checkGuestPaths sees across the tree; verify checks it whole, so a rule can use what other

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/caffeineduck/goru/executor"
 	"golang.org/x/sys/unix"
@@ -23,6 +24,12 @@ const workerVersion = "1.1.0"
 const maxRequest = 64 << 10
 const maxReply = 4 << 20
 const maxPending = 16
+
+// maxLifeMS bounds a worker's whole life (its argv wall): a warm worker waits for its run, then runs at most maxRunMS.
+const (
+	maxLifeMS = 1_800_000
+	maxRunMS  = 600_000
+)
 
 // bridgeFailureCode reports a terminal broker bridge failure to the launcher.
 const bridgeFailureCode = 3
@@ -156,9 +163,28 @@ func execute(ctx context.Context, engine *executor.Executor, conn net.Conn, lim 
 		Script  string
 		Prelude string
 		Lang    string
+		// A warm worker waits for its run: the run's own wall time starts at its boot frame, and its output cap may be
+		// smaller than the worker's. Neither can exceed the launch limits (the context and lim already hold those).
+		WallMS uint32 `json:"wall_ms"`
+		Output uint16 `json:"out_bytes"`
 	}
 	if err := json.Unmarshal(body, &boot); err != nil {
 		return outcome{Error: err.Error(), Code: 2}
+	}
+	if boot.WallMS > maxRunMS {
+		return outcome{Error: "invalid run limits", Code: 2}
+	}
+	if boot.WallMS > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(boot.WallMS)*time.Millisecond)
+		defer cancel()
+		deadline, _ = ctx.Deadline()
+		if err := conn.SetDeadline(deadline); err != nil {
+			return outcome{Error: err.Error(), Code: 2}
+		}
+	}
+	if boot.Output > 0 && boot.Output < lim.Output {
+		lim.Output = boot.Output
 	}
 
 	if dynamicImport.MatchString(boot.Script) {

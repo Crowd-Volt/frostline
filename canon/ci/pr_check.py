@@ -1695,7 +1695,7 @@ def changed_paths(base=None):
 # The Go Code Mode surface is generated from these and checked against the Python modules that still render it; the front
 # also carries the agent skill.
 GO_CODE_MODE_INPUTS = ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js', 'canon/stack/tools/fl.d.ts',
-                       'canon/stack/tools/prelude.js', 'canon/stack/tools/frostline_code_mode.py', 'canon/stack/tools/frostline_run.py',
+                       'canon/stack/tools/prelude.js', 'canon/stack/tools/frostline_code_mode.py',
                        'canon/docs/agent/SKILL.md')
 # Python a Go test runs as its oracle and no other input brings in: the redact floor (parity/redact_floor_test.go) runs scrub_bytes,
 # so a change to its shapes is a change to what Go must hide (#2514 changed them and only the canary's full gate saw it).
@@ -1708,14 +1708,14 @@ GO_PIN_SCRIPT = 'canon/stack/kit/go-pins.sh'
 # What the Code Mode jail's own Go suite (goru-worker/*_test.go, built by its build.sh) depends on besides the worker itself:
 # the broker the worker talks to and the front that admits a run.
 GORU_TOOLS = 'canon/stack/tools/'
+GORU_BROKER = ('canon/go/codemode/run/', 'canon/go/cli/coderun/')
 
 
 def goru_input(path):
-    """True for a path that can change what the jail's Go suite proves: the worker, the broker modules, the run front."""
-    if not path.startswith(GORU_TOOLS):
-        return False
-    name = path.removeprefix(GORU_TOOLS)
-    return name.startswith('goru-worker/') or re.fullmatch(r'frostline_run(_\w+)?\.py|frostline_client_main\.py|prelude\.js', name) is not None
+    """True for a path that can change what the jail's Go suite proves: the worker, the prelude, the broker, the run front."""
+    if path.startswith(GORU_BROKER):
+        return True
+    return path.startswith(GORU_TOOLS + 'goru-worker/') or path == GORU_TOOLS + 'prelude.js'
 
 
 GORU_WORKER = 'canon/stack/tools/goru-worker/'

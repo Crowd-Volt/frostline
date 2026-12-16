@@ -27,6 +27,8 @@ type Pinned struct {
 	Folder string
 	Self   string // the front, which has the jail command
 	Jail   string // the jail command's name
+	// Env is the jail front's environment (nil: this process's); the jail starts the compiler with a fixed one.
+	Env []string
 	// Unscoped runs the jail without systemd (a test on a machine with no user manager).
 	Unscoped bool
 }

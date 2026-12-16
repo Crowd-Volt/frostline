@@ -3,14 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"frostline/api/mcp"
 	"frostline/cli/frontdocs"
 	"frostline/schema"
 	"frostline/session"
@@ -158,110 +155,5 @@ func TestMCPCallPrintsTheToolResult(t *testing.T) {
 	if code := app.run(t.Context(), []string{"mcp", "call", "execute", "[1]"}); code != 2 ||
 		stdout.String() != `{"ok":false,"error":"usage","message":"tool arguments must be a JSON object"}`+"\n" {
 		t.Fatalf("bad arguments %d %q", code, stdout.String())
-	}
-}
-
-func TestSelfInvokerHoldsItsDeadlineAgainstAStuckGrandchild(t *testing.T) {
-	dir := t.TempDir()
-	stuck := filepath.Join(dir, "frostline")
-	err := os.WriteFile(stuck, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o700) // #nosec G306 -- a test executable
-	if err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	_, _, err = selfInvoker{path: stuck, timeout: 300 * time.Millisecond}.Invoke(t.Context(), []string{"run"}, nil)
-	if !errors.Is(err, mcp.ErrInvokeTimeout) || time.Since(started) > 5*time.Second {
-		t.Fatalf("invoke returned %v after %v", err, time.Since(started))
-	}
-}
-
-const recordingFront = `#!/bin/sh
-case "$1" in _session-keep) exit 0 ;; esac
-{ printf 'argv=%s\n' "$*"; printf 'child=%s session=%s\n' "$FROSTLINE_MCP_CHILD" "$FROSTLINE_SESSION"; printf 'stdin='; cat; printf '\n'; } >> "$RECORD"
-printf '%s\n' '{"ok": true}'
-`
-
-// TestServedExecuteRunsTheFrontAsAnMCPChild checks what an execute's child receives: the run argv, the script on
-// stdin, the MCP child marker (origin mcp and run custody in the front) and the session id.
-func TestServedExecuteRunsTheFrontAsAnMCPChild(t *testing.T) {
-	dir := t.TempDir()
-	self := filepath.Join(dir, "frostline")
-	err := os.WriteFile(self, []byte(recordingFront), 0o700) // #nosec G306 -- a test executable
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := filepath.Join(dir, "record.txt")
-	t.Setenv("RECORD", record)
-	t.Setenv(session.Env, "")
-	t.Setenv("FROSTLINE_MCP_CHILD", "")
-	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"script":"return 2"}}}` + "\n"
-	state := t.TempDir()
-	app, stdout, stderr := mcpApp(t, state, self, requests)
-	if code := app.run(t.Context(), []string{"--device", "sim-9", "mcp", "--name", "agent2"}); code != 0 {
-		t.Fatalf("serve %d %s", code, stderr.String())
-	}
-	store, err := session.Open(func(key string) string { return map[string]string{"FROSTLINE_STATE": state}[key] })
-	if err != nil {
-		t.Fatal(err)
-	}
-	// the named device is the session's for the core's custody check (session.Store.Owners)
-	if owners := store.Owners("sim-9"); len(owners) != 1 || owners[0] != "agent2" {
-		t.Fatalf("owners of sim-9 = %v, want [agent2]", owners)
-	}
-	data, err := os.ReadFile(record) // #nosec G304 -- test file
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "argv=--json --device sim-9 run - --lang js --mcp-images\nchild=1 session=agent2\nstdin=return 2\n"
-	if string(data) != want || !strings.Contains(stdout.String(), `"isError":false`) {
-		t.Fatalf("child saw %q; response %s", data, stdout.String())
-	}
-}
-
-// An MCP agent session's execute always names a device: its own a-ID when the connection names none (frostline mcp --session),
-// never no device, so the core's rule for the session started without --device (custody.go soloRefusal) never meets an agent's
-// normal path. A connection that names solo (frostline mcp --device solo) makes that session the agent session's own.
-func TestAnMCPSessionsExecuteAlwaysNamesItsDevice(t *testing.T) {
-	dir := t.TempDir()
-	self := filepath.Join(dir, "frostline")
-	err := os.WriteFile(self, []byte(recordingFront), 0o700) // #nosec G306 -- a test executable
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(session.Env, "")
-	t.Setenv("FROSTLINE_MCP_CHILD", "")
-	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"script":"return 2"}}}` + "\n"
-	for _, connect := range []struct {
-		id, device, owned string
-		argv              []string
-	}{
-		{"agent3", "a-agent3", "", []string{"mcp", "--session", "agent3"}},
-		{"agent4", "solo", "solo", []string{"--device", "solo", "mcp", "--session", "agent4"}},
-	} {
-		record := filepath.Join(t.TempDir(), "record.txt")
-		t.Setenv("RECORD", record)
-		state := t.TempDir()
-		app, stdout, stderr := mcpApp(t, state, self, requests)
-		if code := app.run(t.Context(), connect.argv); code != 0 {
-			t.Fatalf("%v: serve %d %s", connect.argv, code, stderr.String())
-		}
-		data, err := os.ReadFile(record) // #nosec G304 -- test file
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := "argv=--json --device " + connect.device + " run - --lang js --mcp-images\n"; !strings.HasPrefix(string(data), want) ||
-			!strings.Contains(stdout.String(), `"isError":false`) {
-			t.Fatalf("%v: child saw %q, want %q; response %s", connect.argv, data, want, stdout.String())
-		}
-		if connect.owned == "" {
-			continue
-		}
-		store, err := session.Open(func(key string) string { return map[string]string{"FROSTLINE_STATE": state}[key] })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if role, _ := store.Holding(session.ID(connect.id), connect.owned); role != "session" {
-			t.Fatalf("%v: the session does not hold %s: role %q", connect.argv, connect.owned, role)
-		}
 	}
 }

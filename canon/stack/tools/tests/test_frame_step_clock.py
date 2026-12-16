@@ -28,7 +28,6 @@ sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_frame as FRAME  # noqa: E402
 import frostline_record as REC  # noqa: E402
-from frostline_run import safe_next  # noqa: E402
 
 RUN_PY = (HERE.parents[2] / "runtime/app-runner/run.py").read_text()
 
@@ -171,11 +170,10 @@ class OffReasons(Control):
         )
 
     def test_every_next_reaches_a_member(self) -> None:
+        # the broker's safe_next passes each whole: codemode/runverbs TestBkEveryFrameStepOffHintReachesAMember
         for code, hint in FRAME.OFF_NEXT.items():
             with self.subTest(code=code):
-                self.assertEqual(safe_next(hint, member=True), hint)
                 self.assertNotIn("--variant", hint)
-        self.assertEqual(safe_next(FRAME.RELAUNCH, member=True), FRAME.RELAUNCH)
 
     def test_displayhost_failing_its_part_has_its_own_reason(self) -> None:
         why, _ = FRAME.frame_step_off(self.ctl)

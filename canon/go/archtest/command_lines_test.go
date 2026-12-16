@@ -19,9 +19,10 @@ import (
 // nothing else sees it: `rn push` ran `frostline push`, which is no verb, and its tests stubbed the front.
 var frontFiles = []string{
 	"adapters/pyruntime/runner.go", "adapters/pyruntime/steps.go", "adapters/pyruntime/warm.go", "api/mcp/tools.go",
-	"cli/agentdevice/group.go", "cli/compare/run.go", "cli/each/each.go", "cli/selfcall/selfcall.go", "cli/suite/run.go", "cli/machine/machine.go", "cli/remote/update.go", "cli/rn/cli.go", "cli/rn/command.go", "cli/rn/forward.go",
+	"cli/agentdevice/group.go", "cli/compare/run.go", "cli/each/each.go", "cli/selfcall/selfcall.go", "cli/suite/run.go", "cli/machine/machine.go", "cli/remote/update.go", "cli/rn/cli.go", "cli/rn/command.go", "cli/rn/forward.go", "cli/rn/forward_refusal.go",
 	"cli/rn/push.go", "cli/rn/session.go", "cli/serve/forwardbroker.go", "cli/serve/forwardpipe.go", "cli/serve/mcpbroker.go", "cli/serve/mcppipe.go",
 	"cmd/frostline/compare.go", "cmd/frostline/forward_context.go", "cmd/frostline/mcp.go", "cmd/frostline/rn.go", "session/keeper.go",
+	"codemode/takes/analyze.go", "cli/coderun/invoke.go", "codemode/run/broker_group_linux.go",
 }
 
 // hostPrograms are the other files that start a process, each with what it starts: never a Frostline command line.
@@ -39,6 +40,7 @@ var hostPrograms = map[string]string{
 	"adapters/hostfacts/pause_linux.go":      "systemctl (freeze, thaw: device pause and device resume)",
 	"cli/rn/push_fs.go":                      "the project's exporter and compiler",
 	"cli/team/owner_units.go":                "systemctl",
+	"codemode/run/worker_linux.go":           "systemd-run, prlimit, setpriv and env -i, then the kit's verified Code Mode worker",
 	"codemode/typecheck/compiler_linux.go":   "systemd-run, then the front's private jail, which becomes the kit's TypeScript compiler",
 	"adapters/hostfacts/launchunit_linux.go": "systemctl --user show, stop and reset-failed of a launch unit",
 }
@@ -58,7 +60,7 @@ var notCommands = map[string]string{
 
 // clientFlags are flags a command takes that the catalog's grammar does not hold, each with the file that reads it.
 var clientFlags = map[string]string{
-	"run --mcp-images": "frostline_client_main.py", // the Python client's own `run` words: an MCP execute asks for the images
+	"run --mcp-images": "cli/coderun/coderun_linux.go", // the Go parser of `run`'s words: an MCP execute asks for the images
 }
 
 type operation struct {
@@ -330,8 +332,12 @@ func TestEveryCommandLineGoBuildsIsInTheCatalog(t *testing.T) {
 	}
 	for own, reader := range clientFlags {
 		_, flag, _ := strings.Cut(own, " ")
-		text, readErr := os.ReadFile(filepath.Join("..", "..", "stack", "tools", reader)) //nolint:gosec // the repository's own source
-		if readErr != nil || !strings.Contains(string(text), "'"+flag+"'") {
+		where, quoted := filepath.Join("..", "..", "stack", "tools", reader), "'"+flag+"'" // a Python reader, or a Go one of this module
+		if strings.HasSuffix(reader, ".go") {
+			where, quoted = filepath.Join("..", reader), `"`+flag+`"`
+		}
+		text, readErr := os.ReadFile(where) //nolint:gosec // the repository's own source
+		if readErr != nil || !strings.Contains(string(text), quoted) {
 			t.Errorf("clientFlags: %s does not read %s", reader, flag)
 		}
 	}

@@ -744,19 +744,13 @@ class Rollback(unittest.TestCase):
         from io import StringIO
 
         import frostline_update as U
-        from frostline_run_verbs import project
 
         output = StringIO()
         with redirect_stdout(output), self.assertRaises(SystemExit) as raised:
             U.main(["--help"])
         self.assertEqual(raised.exception.code, 0)
         self.assertNotIn("--lab-validation", output.getvalue())
-        self.assertNotIn(
-            "next", project({"next": "frostline update --rollback --lab-validation"})
-        )
-        self.assertEqual(
-            project({"next": "frostline status"})["next"], "frostline status"
-        )
+        # Code Mode's hints drop it too: codemode/runverbs lab_validation_port_test.go
 
     def test_rollback_reactivates_the_previous_kit_dir(self) -> None:
         from unittest import mock

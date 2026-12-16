@@ -62,7 +62,7 @@ func MemberCgroup(uid int) string {
 
 // agentCommand is how the member's own forward agent starts: inside the namespace of the account's core. No sudo.
 func agentCommand(kit string, argv []string) (path string, args, env []string) {
-	return clilocal.InNamespace(kit, argv)
+	return clilocal.InNamespace(kit, argv, os.Environ())
 }
 
 // Serve accepts connections until ctx ends.

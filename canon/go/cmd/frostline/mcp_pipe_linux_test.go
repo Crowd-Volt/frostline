@@ -24,7 +24,6 @@ import (
 	"frostline/api/https"
 	"frostline/api/local"
 	"frostline/api/wire"
-	"frostline/cli/argparse"
 	clientlocal "frostline/cli/local"
 	"frostline/cli/remote"
 	"frostline/cli/serve"
@@ -35,62 +34,32 @@ import (
 	"frostline/session"
 )
 
-// The test binary stands in for the box's front when these are set (testPipeFront): the core it calls, the program it
-// starts itself as, and the folder its stand-in Code Mode writes outputs in.
+// The test binary stands in for the box's front when these are set (testPipeFront): the core it calls and the program it
+// starts itself as.
 const (
 	testFrontCore = "FROSTLINE_TEST_PIPE_CORE"
 	testFrontSelf = "FROSTLINE_TEST_PIPE_SELF"
-	testFrontOut  = "FROSTLINE_TEST_PIPE_OUT"
 )
 
-// testPipeFront is the real front (its routes, its MCP server, its core calls) with one part stood in for: the legacy
-// route, where Python Code Mode runs. The stand-in sets the run's id, as Code Mode does, and sends the two calls a
-// check would make, a screenshot and a record stop, through the front's own parser, origin and core call.
+// testPipeFront is the real front (its routes, its MCP server and the Code Mode runs it makes in its own process, its core
+// calls) on a test core.
 func testPipeFront(core string) int {
-	out := os.Getenv(testFrontOut)
 	app := &frontend{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv, lookupEnv: os.LookupEnv,
 		uid:    os.Getuid,
 		client: clientlocal.Client{Socket: core}, executable: os.Getenv(testFrontSelf),
-		exec: func(string, []string, []string) int { return 98 }}
-	app.legacy = func(_ string, argv []string) int {
-		at := slices.Index(argv, "run")
-		if at < 0 {
-			return 0
-		}
-		device := flagValue(argv, "--device")
-		_ = os.Setenv("FROSTLINE_RUN_ID", "run-1")
-		var report bytes.Buffer
-		app.stdout, app.stderr = &report, &report
-		shot, take := filepath.Join(out, device+"-shot.png"), filepath.Join(out, device+"-take")
-		inner := func(words ...string) int {
-			catalog, err := schema.Commands()
-			if err != nil {
-				return 90
-			}
-			parsed, err := argparse.Parse(&catalog, words, argparse.Options{JSON: true})
-			if err != nil {
-				_, _ = fmt.Fprintln(&report, err)
-				return 91
-			}
-			return app.callCore(context.Background(), &catalog, parsed, callTarget{device: wire.DeviceID(device)}, wire.TTY{},
-				callOrigin(app.lookupEnv), true)
-		}
-		codes := []int{inner("look", "--out", shot), inner("record", "--stop", take)}
-		result, _ := json.Marshal(map[string]any{"ok": codes[0] == 0 && codes[1] == 0, "output": fmt.Sprint(codes, report.String())})
-		_, _ = fmt.Fprintln(os.Stdout, string(result))
-		return 0
-	}
+		exec: func(string, []string, []string) int { return 98 }, legacy: func(string, []string) int { return 98 }}
 	return app.run(context.Background(), os.Args[1:])
 }
 
 const testOutputSize = wire.MaxInlineArtifact + 1<<20
 
 // testCore is the real box service, with handlers that send outputs as the real ones do: a screenshot's file, and a
-// record stop's archive, which a call the core takes for serve's is announced as parked instead.
+// record stop's archive, which a call the core takes for serve's is announced as parked instead; and a device list.
 type testCore struct {
 	sock    string
 	remote  []string
-	origins []string
+	origins []string // the verbs called
+	callers []string // each call's origin
 	parked  int
 	mu      sync.Mutex
 }
@@ -103,6 +72,7 @@ func newTestCore(t *testing.T) *testCore {
 		core.mu.Lock()
 		defer core.mu.Unlock()
 		core.origins = append(core.origins, string(c.Verb))
+		core.callers = append(core.callers, string(c.Origin))
 		if c.Remote {
 			core.remote = append(core.remote, string(c.Verb))
 		}
@@ -111,6 +81,10 @@ func newTestCore(t *testing.T) *testCore {
 		return service.Reply{Code: 1, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: err.Error()}}
 	}
 	handlers := map[string]service.Handler{
+		"device list": func(_ context.Context, c *service.Request) (service.Reply, error) {
+			seen(c)
+			return service.Reply{Result: json.RawMessage(`{"ok":true,"devices":[{"device":"d1"},{"device":"d2"}]}`)}, nil
+		},
 		"look": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			seen(c)
 			path := filepath.Join(t.TempDir(), "path.png")
@@ -159,6 +133,21 @@ func newTestCore(t *testing.T) *testCore {
 			return service.Reply{}, nil
 		},
 	}
+	core.sock = serveTestService(t, handlers, &service.Config{
+		Park: func(context.Context, principal.Principal, int64, *os.File) (string, error) {
+			core.mu.Lock()
+			defer core.mu.Unlock()
+			core.parked++
+			return strings.Repeat("b", 64), nil
+		},
+	})
+	return core
+}
+
+// serveTestService serves the real box service with HANDLERS (each a member's verb, by the real catalog's decoder) and the rest
+// of CFG, on a socket it answers.
+func serveTestService(t *testing.T, handlers map[string]service.Handler, cfg *service.Config) string {
+	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
@@ -179,16 +168,13 @@ func newTestCore(t *testing.T) *testCore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := service.NewServer(&service.Config{
-		Admission: local.NewAdmission(uint32(os.Getuid()), "test"), //nolint:gosec // a uid
-		Verbs:     service.NewManifest(rows), Decoders: decoders, Natives: natives,
-		Park: func(context.Context, principal.Principal, int64, *os.File) (string, error) {
-			core.mu.Lock()
-			defer core.mu.Unlock()
-			core.parked++
-			return strings.Repeat("b", 64), nil
-		},
-	})
+	cfg.EnvKeep, err = service.EnvKeepFromSchema(cat.EnvKeep) // the core's real allowlist: a run's inner call sends what it keeps
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Admission = local.NewAdmission(uint32(os.Getuid()), "test") //nolint:gosec // a uid
+	cfg.Verbs, cfg.Decoders, cfg.Natives = service.NewManifest(rows), decoders, natives
+	srv, err := service.NewServer(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,8 +183,8 @@ func newTestCore(t *testing.T) *testCore {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	core.sock = filepath.Join(dir, "core.sock")
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: core.sock, Net: "unix"})
+	sock := filepath.Join(dir, "core.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +198,7 @@ func newTestCore(t *testing.T) *testCore {
 		srv.Stop()
 		_ = listener.Close()
 	})
-	return core
+	return sock
 }
 
 type auditEvents struct {
@@ -238,19 +224,18 @@ func (a *auditEvents) tools() []string {
 	return lines
 }
 
-// execute through the whole pipe: a laptop front, serve's transport and MCPPipe, the box's real front and MCP server,
-// a tool call, and the real box service. The tool call is an ordinary call of the member, never one of serve's, so an
-// output over 4 MiB and a record stop arrive as files; and every tool call is audited.
+// execute through the whole pipe: a laptop front, serve's transport and MCPPipe, the box's real front and MCP server, whose
+// execute runs in its own process, and the real box service. A run's inner call (the device list a script naming d.all asks
+// first) is an ordinary call of the member's run, never one of serve's; and every tool call is audited.
 func TestExecuteThroughThePipe(t *testing.T) {
 	core := newTestCore(t)
-	box, out := t.TempDir(), t.TempDir()
+	box := t.TempDir()
 	self := filepath.Join(box, "frostline")
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapper := fmt.Sprintf("#!/bin/sh\n%s=%s %s=%s %s=%s exec %s \"$@\"\n", testFrontCore, core.sock, testFrontSelf, self, testFrontOut, out,
-		strconv.Quote(testBinary))
+	wrapper := fmt.Sprintf("#!/bin/sh\n%s=%s %s=%s exec %s \"$@\"\n", testFrontCore, core.sock, testFrontSelf, self, strconv.Quote(testBinary))
 	if err = os.WriteFile(self, []byte(wrapper), 0o700); err != nil { //nolint:gosec // a test's own program
 		t.Fatal(err)
 	}
@@ -280,7 +265,8 @@ func TestExecuteThroughThePipe(t *testing.T) {
 	tool := func(n, name, arguments string) string {
 		return `{"jsonrpc":"2.0","id":` + n + `,"method":"tools/call","params":{"name":"` + name + `","arguments":` + arguments + `}}` + "\n"
 	}
-	r := newRig(t, tool("1", "execute", `{"script":"return 'secret-word'","device":"d1"}`)+tool("2", "execute", `{"script":"return 2","device":"d2"}`)+
+	r := newRig(t, tool("1", "execute", `{"script":"return [d.all(() => 1), 'secret-word']","device":"d1"}`)+
+		tool("2", "execute", `{"script":"return d.all(() => 2)","device":"d2"}`)+
 		tool("3", "search", `{"query":"tap"}`)+tool("4", "execute", `{"script":"return 1","device":"hunter2 not a name"}`))
 	r.save(t, "box", "")
 	r.app.dial = func(remote.Resolved) (remoteCaller, error) {
@@ -295,25 +281,21 @@ func TestExecuteThroughThePipe(t *testing.T) {
 		t.Fatalf("the agent read %d lines: %s %s", len(lines), r.stdout, r.stderr)
 	}
 	for _, line := range lines[:2] {
-		if !strings.Contains(line, `"isError":false`) {
-			t.Errorf("execute failed: %s", line)
-		}
-	}
-	for _, device := range []string{"d1", "d2"} {
-		for _, file := range []string{device + "-shot.png", device + "-take/video.mp4"} {
-			if info, err := os.Stat(filepath.Join(out, file)); err != nil || info.Size() != testOutputSize {
-				t.Errorf("%s: %v %v", file, info, err)
-			}
+		if !strings.Contains(line, `\"cmd\":\"run\"`) || strings.Contains(line, `\"error\":\"disabled\"`) {
+			t.Errorf("execute did not reach its run: %s", line)
 		}
 	}
 	core.mu.Lock()
 	defer core.mu.Unlock()
-	if len(core.origins) != 4 || len(core.remote) != 0 || core.parked != 0 {
+	// each run's device list, and search's (its live devices, as the member's MCP tool call)
+	if !slices.Equal(core.origins, []string{"device list", "device list", "device list"}) || len(core.remote) != 0 || core.parked != 0 {
 		t.Fatalf("core calls %v, taken for serve's %v, %d outputs parked", core.origins, core.remote, core.parked)
 	}
-	want := []string{"t mcp:execute d1 start", "t mcp:execute d1 ok", "t mcp:execute d2 start", "t mcp:execute d2 ok"}
+	if !slices.Equal(core.callers, []string{string(wire.OriginCodeMode), string(wire.OriginCodeMode), string(wire.OriginMCP)}) {
+		t.Fatalf("core call origins %v", core.callers)
+	}
 	got := audit.tools()
-	if len(got) != 8 || !slices.Equal(got[:4], want) {
+	if len(got) != 8 || got[0] != "t mcp:execute d1 start" || got[2] != "t mcp:execute d2 start" {
 		t.Fatalf("audit %q", got)
 	}
 	if !strings.HasPrefix(got[4], "t mcp:search ") || !strings.HasSuffix(got[4], " start") || got[6] != "t mcp:execute invalid start" ||
@@ -324,6 +306,44 @@ func TestExecuteThroughThePipe(t *testing.T) {
 		if strings.Contains(line, "secret-word") || strings.Contains(line, "hunter2") {
 			t.Errorf("the audit holds an argument: %s", line)
 		}
+	}
+}
+
+// A run's inner calls are the member's own Code Mode calls, made by the front in the MCP server's process with the run's
+// environment: an output over 4 MiB and a record stop arrive as files, never parked as serve's.
+func TestAnExecutesInnerCallsArriveAsFiles(t *testing.T) {
+	for _, name := range []string{"LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ"} { // the test core keeps none
+		t.Setenv(name, "")
+		_ = os.Unsetenv(name)
+	}
+	core := newTestCore(t)
+	out := t.TempDir()
+	app, _, _ := mcpApp(t, t.TempDir(), "/bin/true", "")
+	app.client = clientlocal.Client{Socket: core.sock}
+	environ := []string{"HOME=" + t.TempDir(), session.PipeEnv + "=id", session.Env + "=s1", "FROSTLINE_MCP_CHILD=1",
+		"FROSTLINE_RUN_ID=r-1", "FROSTLINE_OUTPUT=json"}
+	for _, device := range []string{"d1", "d2"} {
+		shot, take := filepath.Join(out, device+"-shot.png"), filepath.Join(out, device+"-take")
+		for _, argv := range [][]string{
+			{"--json", "--device", device, "look", "--out", shot},                       // look --out: the front's public route
+			{"_dispatch", "--", "--json", "--device", device, "record", "--stop", take}, // every other call
+		} {
+			var reply bytes.Buffer
+			if code := app.inner(t.Context(), argv, environ, nil, &reply); code != 0 {
+				t.Fatalf("%q: %d %s", argv, code, reply.String())
+			}
+		}
+		for _, file := range []string{device + "-shot.png", device + "-take/video.mp4"} {
+			if info, err := os.Stat(filepath.Join(out, file)); err != nil || info.Size() != testOutputSize {
+				t.Errorf("%s: %v %v", file, info, err)
+			}
+		}
+	}
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	if len(core.origins) != 4 || len(core.remote) != 0 || core.parked != 0 ||
+		slices.ContainsFunc(core.callers, func(origin string) bool { return origin != string(wire.OriginCodeMode) }) {
+		t.Fatalf("core calls %v from %v, taken for serve's %v, %d outputs parked", core.origins, core.callers, core.remote, core.parked)
 	}
 }
 
@@ -354,7 +374,9 @@ func TestPipedToolCallsAreNotServeOriginAndStayOnTheBox(t *testing.T) {
 
 // REVIEW-1685's probe of finding 1, with the mark the pipe gives its front now. serveMCP builds its tool calls'
 // environment from os.Environ(), so a tool call inherits whatever the pipe gave the front: under a mark that callOrigin
-// read as serve's, the core would park every artifact over 4 MiB as an output the local front cannot fetch.
+// read as serve's, the core would park every artifact over 4 MiB as an output the local front cannot fetch. A run's inner
+// calls get the same environment (TestExecuteThroughThePipe); search's device list is a tool call the server still starts as
+// its own child, whose environment the test reads.
 func TestRV1685ServedMCPToolCallsAreNotServeOrigin(t *testing.T) {
 	t.Setenv(session.PipeEnv, "id") // what MCPPipe gives the front
 	dir := t.TempDir()
@@ -363,7 +385,7 @@ func TestRV1685ServedMCPToolCallsAreNotServeOrigin(t *testing.T) {
 	if err := os.WriteFile(self, []byte(script), 0o700); err != nil { //nolint:gosec // a test's own program
 		t.Fatal(err)
 	}
-	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"script":"return 1"}}}` + "\n"
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"tap"}}}` + "\n"
 	app, _, stderr := mcpApp(t, t.TempDir(), self, request)
 	env := app.getenv
 	app.getenv = func(k string) string {

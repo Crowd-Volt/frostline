@@ -19,13 +19,12 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from functools import cache
 from pathlib import Path
 from typing import NoReturn
@@ -124,26 +123,6 @@ def dispatch_argv(args, interactive, device=None):
         return [FRONT, '_dispatch', '--', *tail]
     mark = ['--run-owner-only'] if os.environ.get('FROSTLINE_RUN_ID') else []
     return [BIN] + mark + tail   # the account is the one that runs the CLI: no hand-over to another user
-
-
-def code_mode_command(args):
-    """Use the socket directly for calls without caller-side preparation."""
-    import frostline_human as H
-
-    argv, called = take_device(args)
-    argv, _ = H.strip_global_flags(argv)
-    if argv[:1] == ['look'] and any(x == '--out' or x.startswith('--out=') for x in argv):   # the front's public route writes the PNG as you
-        device = None if called else DEVICE_ARG
-        return [FRONT, *(['--device', device] if device else []), *args]
-    # a Go-served verb has no Python path; only a checked tap keeps its Python verb, which gathers the caller's evidence
-    if argv and verb_path(argv) in go_served_verbs() and not (argv[0] == 'tap' and wants_expectation(argv)):
-        return dispatch_argv(args, False)
-    return [sys.executable, '-B', os.path.abspath(ENTRY), *args]
-
-
-# set on every inner call of a run made for a device-pinned token, which no longer carries the token's authority: the Go front then
-# marks the call pinned for the core (wire.Call.Pinned). cli/callerio.PinnedEnv must name the same variable.
-PINNED_ENV = 'FROSTLINE_PINNED'
 
 
 def env_for(json_out):
@@ -410,16 +389,6 @@ class OutputDirectory:
         self.fds = []
 
 
-def member_devices_up(inventory, account):
-    """How many devices this account has up (the ceiling on its concurrent runs); at least one."""
-    count = 0
-    for row in inventory.get('devices', []) if isinstance(inventory, dict) else []:
-        if (isinstance(row, dict) and not row.get('internal') and row.get('owner') in (None, account)
-                and row.get('state') not in ('ended', 'failed', 'orphaned')):
-            count += 1
-    return max(1, count)
-
-
 def _json_usage_parser(verb: str, description: str | None = None) -> argparse.ArgumentParser:
     """An argparse parser for a caller verb that answers a bad option as the CLI does: one JSON usage error, exit 2."""
 
@@ -445,250 +414,23 @@ def _pinned_folder(path: Path) -> Generator[int]:
 
 def artifacts_as_caller(argv):
     import frostline_artifacts as ART
-    import frostline_run as RUN
     import frostline_run_policy as auth
-    from frostline_run_verbs import artifact_root
 
     try:
         raw = os.environ.get(auth.MCP_AUTH_ENV)
         policy = auth.mcp_run_auth(raw, os.getuid()) if raw is not None else None
-        reply = ART.cli(artifact_root(policy, RUN.state_dir()), argv,
-                        parser=_json_usage_parser('artifacts'), open_dir=_pinned_folder)
+        auth.require_identity(policy)
+        if policy is None or (not auth.delegated(policy) and 'name' not in policy):   # the member's own run files (cli/coderun)
+            state = Path(os.environ.get('XDG_STATE_HOME') or (Path.home() / '.local/state')).expanduser() / 'frostline'
+            state.mkdir(parents=True, exist_ok=True, mode=0o700)
+            root = (state / 'code-mode-files').resolve()
+        else:
+            root = auth.area(policy).resolve()
+        reply = ART.cli(root, argv, parser=_json_usage_parser('artifacts'), open_dir=_pinned_folder)
     except (OSError, ValueError, auth.Refused):
         reply = {'ok': False, 'error': 'permission', 'message': 'could not resolve the caller artifact area'}
     print(json.dumps(reply))
     return 0 if reply.get('ok') else 2
-
-
-def run_as_caller(argv, json_out, interactive, *, inline_script=None):
-    """Run a code-mode script as the calling member: a check file, stdin (-), or inline_script (a caller inside this client)."""
-    import frostline_run as RUN
-
-    rest = argv[1:]
-    code_inline, stdin_script, timeout, out_tokens, wait = None, False, RUN.DEFAULT_TIMEOUT_S, RUN.DEFAULT_OUT_TOKENS, 0
-    lang, source_path, capture_images, source_name = None, None, False, None
-
-    def fail(error, message, next_step='frostline help run'):
-        result = RUN.cap_result(dict(ok=False, cmd='run', error=error, message=message, next=next_step, exit=2),
-                                RUN.output_budget(out_tokens) or RUN.DEFAULT_OUT_TOKENS)
-        print(RUN.format_run_human(result), file=sys.stderr)
-        if result.get('next'):
-            print('  Next:  ' + result['next'], file=sys.stderr)
-        if json_out:
-            print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
-        return result['exit']
-
-    code_inline = inline_script
-    k = 0
-    while k < len(rest):
-        tok = rest[k]
-        if tok == '-' and code_inline is None and not stdin_script:
-            stdin_script = True
-            k += 1
-        elif tok == '--timeout' and k + 1 < len(rest):
-            timeout = rest[k + 1]
-            k += 2
-        elif tok.startswith('--timeout='):
-            timeout = tok.split('=', 1)[1]
-            k += 1
-        elif tok == '--out-tokens' and k + 1 < len(rest):
-            out_tokens = rest[k + 1]
-            k += 2
-        elif tok.startswith('--out-tokens='):
-            out_tokens = tok.split('=', 1)[1]
-            k += 1
-        elif tok == '--wait' and k + 1 < len(rest):
-            wait = rest[k + 1]
-            k += 2
-        elif tok.startswith('--wait='):
-            wait = tok.split('=', 1)[1]
-            k += 1
-        elif tok == '--mcp-images' and json_out:
-            capture_images = True
-            k += 1
-        elif tok == '--lang' and k + 1 < len(rest):
-            lang = rest[k + 1]
-            k += 2
-        elif tok.startswith('--lang='):
-            lang = tok.split('=', 1)[1]
-            k += 1
-        elif tok.startswith('--source='):
-            source_name = tok.split('=', 1)[1]
-            k += 1
-        elif not tok.startswith('-') and source_path is None:
-            source_path = tok
-            k += 1
-        else:
-            return fail('usage', 'run takes a check file (.ts, .js or a .yaml flow) or stdin (-)')
-    if lang is not None and lang not in ('js', 'ts', 'flow'):
-        return fail('usage', '--lang is js, ts or flow')
-    if source_name is not None and (not source_name or len(source_name) > 120 or '/' in source_name or '\0' in source_name):
-        return fail('usage', '--source is the check file\'s name')
-    if not os.geteuid():   # Code Mode and the other caller-side workflows run as the account itself; root is refused
-        return fail('usage', 'run this workflow as your own account without sudo')
-    if source_path is not None:
-        if code_inline is not None or stdin_script or lang is not None or source_name is not None:
-            return fail('usage', 'a check file sets its own kind and name: give only the file')
-        try:   # this process runs where the caller is: the same reader as MCP execute({file})
-            resolved = RUN.agent_file(source_path)
-        except RUN.AgentFileError as error:
-            return check_file_fail(error.record, json_out)
-        script, lang, source_name = resolved['script'], resolved['lang'], resolved['source']
-    elif code_inline is not None:
-        script = code_inline
-    elif stdin_script:
-        script = sys.stdin.read(RUN.MAX_SCRIPT_BYTES + 1)
-    else:
-        return fail('usage', 'provide - for stdin or a .js or .ts file')
-
-    try:
-        run_seconds = float(timeout)
-    except (ValueError, TypeError):
-        run_seconds = 0.0
-    deadline = [time.monotonic() + run_seconds]   # restarted when the run gets its device (after a --wait queue)
-
-    def run_started():
-        deadline[0] = time.monotonic() + run_seconds
-
-    def _exec_cli(cli_args, run_id, cleanup=False, *, max_seconds: float | None = None, input_data=None):
-        """one inner call as the member, within a wall budget (the run's deadline, at most RUN.MAX_CALL_S) and a byte budget on
-        its reply, both enforced while it runs; the teardown of a run has its own budget past the run's deadline"""
-        env = dict(env_for(True), FROSTLINE_RUN_ID=run_id)
-        remaining = RUN.CLEANUP_BUDGET_S if cleanup else min(RUN.MAX_CALL_S, deadline[0] - time.monotonic())
-        call_limited = max_seconds is not None and max_seconds < remaining
-        if call_limited:
-            remaining = max_seconds
-        if remaining <= 0:
-            return {'ok': False, 'error': 'timeout', 'message': 'the run reached its ' + RUN.timeout_advice(run_seconds) + ' before the inner call'}
-        try:
-            # a timeout gives sudo a chance to forward SIGTERM to the service-side command before the kill
-            source = {'input_data': input_data} if input_data is not None else {}
-            stdout, code, status = RUN.run_capped(code_mode_command(cli_args), env=env, timeout=remaining, **source)
-        except OSError as error:
-            return {'ok': False, 'error': 'cli', 'message': 'inner call could not start: %s' % (error.strerror or error)}
-        if status == 'timeout':
-            return {'ok': False, 'error': 'timeout', 'message': ('inner call reached its wait limit' if call_limited else 'inner call reached the end of the run\'s ' + RUN.timeout_advice(run_seconds))}
-        if status == 'cut':
-            return {'ok': False, 'error': 'outcome-unknown', 'message': 'the call was sent, then its channel ended: it may or may not have run, so it was not repeated'}
-        if status == 'too-large':
-            return {'ok': False, 'error': 'budget', 'message': 'inner call reply exceeds %d bytes' % RUN.MAX_CALL_REPLY_BYTES}
-        try:
-            return json.loads(stdout.decode(errors='replace').strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            return {'ok': False, 'error': 'cli', 'message': 'inner call returned no JSON (exit %d)' % code}
-
-    device = DEVICE_ARG
-    import pwd
-    account = pwd.getpwuid(os.getuid()).pw_name
-
-    # One policy decision for the whole admission (goru review finding 4): it is read once here and handed to run_script.
-    token_policy = None
-    import frostline_run_policy as SERVE
-    raw_authority = os.environ.pop(SERVE.MCP_AUTH_ENV, None)
-    if raw_authority is not None:
-        try:
-            token_policy = SERVE.mcp_run_auth(raw_authority, os.getuid())
-            device = SERVE.device_for(token_policy, device)
-        except (ValueError, SERVE.Refused) as error:
-            return fail('permission', getattr(error, 'message', str(error)))
-        if token_policy.get('devices'):   # pinned, as serve pins it: every inner call (env_for), a flow's too, keeps the pin
-            os.environ[PINNED_ENV] = '1'
-    policy = RUN.policy_status()
-
-    def devices_up():   # the base of the run ceiling: a team member's device slots, else the devices up; asked only past one run
-        import frostline_nsproto as ns
-        with contextlib.suppress(OSError, EOFError, ValueError, ns.ProtocolError):
-            if (slots := ns.call('slot.status', timeout=3).get('slots')) is not None:   # a personal box names none
-                return slots
-        with contextlib.suppress(OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-            query = subprocess.run(dispatch_argv(['device', 'list', '--json'], False),
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                   env=env_for(True), timeout=10)
-            if not query.returncode:
-                return member_devices_up(json.loads(query.stdout.decode(errors='replace').strip().splitlines()[-1]), account)
-        return member_devices_up({}, account)
-
-    if lang == 'flow':
-        return flow_text_as_caller(script, source_name, device, token_policy, run_seconds, out_tokens, json_out, fail)
-    out = RUN.run_script(script, _exec_cli, device=device, timeout=timeout, out_tokens=out_tokens,
-                         wait=wait, policy=policy, devices_up=devices_up, on_start=run_started, lang=lang, capture_images=capture_images,
-                         cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True), token_policy=token_policy)
-    out = dict(out, kind='script', **({'source': source_name} if source_name else {}))
-    if json_out:
-        print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
-    else:
-        print(RUN.format_run_human(out))
-    return 0 if out.get('ok') else {'timeout': 5, 'type': 2}.get(out.get('error'), 1)
-
-
-def check_file_fail(record: dict, json_out: bool) -> int:
-    """a check file that could not be read where the caller is: the typed record (error, path, where, next), exit 2"""
-    import frostline_run as RUN
-    record = dict(record, cmd='run')
-    print(RUN.format_run_human(dict(record, ok=False)), file=sys.stderr)
-    if record.get('next'):
-        print('  Next:  ' + record['next'], file=sys.stderr)
-    if json_out:
-        print(json.dumps(record, ensure_ascii=False, separators=(',', ':')))
-    return 2
-
-
-def flow_text_as_caller(text: str, source_name: str | None, device: str | None, token_policy: dict | None, run_seconds: float,
-                        out_tokens: int | None, json_out: bool, fail: Callable[..., int]) -> int:
-    """`run` of a Maestro flow check (a .yaml file, or `--lang flow` text from MCP execute or the laptop client): the text is
-    written as you into a fresh folder of yours and run by `frostline test flow` as one call, with the run's deadline. The result
-    keeps the run envelope (cmd run, kind flow, source) and names your file, never the copy."""
-    import tempfile
-
-    import frostline_run as RUN
-    import frostline_run_policy as SERVE
-    name = source_name if source_name and source_name.endswith(('.yaml', '.yml')) else 'check.yaml'
-    if len(text.encode('utf-8')) > RUN.MAX_SCRIPT_BYTES:
-        return fail('file-too-large', 'the flow is larger than %d KiB' % (RUN.MAX_SCRIPT_BYTES >> 10))
-    if os.environ.get(SERVE.PIPE_ENV) and (why := SERVE.piped_flow_refusal(text)):
-        return fail('usage', why)
-    if token_policy is not None:
-        try:
-            SERVE.authorize_code_call(token_policy, device, ['test', 'flow', name])
-        except SERVE.Refused as error:
-            return fail('scope', error.message, error.next or 'frostline help run')
-    if not 0 < run_seconds <= RUN.MAX_TIMEOUT_S:
-        return fail('usage', 'timeout must be between 0.5 and %g s' % RUN.MAX_TIMEOUT_S)
-    folder = Path(tempfile.mkdtemp(prefix='frostline-check-'))
-    path = folder / name
-    t0 = time.monotonic()
-    try:
-        path.write_text(text)
-        os.chmod(path, 0o644)   # a flow holds no secrets; the service account reads the staged copy
-        argv = [sys.executable, '-B', os.path.abspath(ENTRY), *(['--device', device] if device else []), 'test', 'flow', str(path), '--json']
-        try:
-            stdout, code, status = RUN.run_capped(argv, env=env_for(True), timeout=run_seconds)   # PINNED_ENV if pinned
-        except OSError as error:
-            return fail('cli', 'the flow could not start: %s' % (error.strerror or error))
-        if status == 'timeout':
-            return fail('timeout', 'the flow ran past the run deadline (%g s); pass --timeout for a longer check' % run_seconds)
-        try:
-            flow = json.loads(stdout.decode(errors='replace').strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            flow = None
-        if not isinstance(flow, dict):
-            return fail('cli', 'frostline test flow returned no JSON (exit %d)' % code)
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-    shown = source_name or 'the flow'
-    # the flow names its file by the path it ran from: this folder, or the stage the member front copied it to
-    copy = re.compile(r'[^"\s]*' + re.escape(folder.name) + r'/' + re.escape(name))
-    flow = json.loads(copy.sub(lambda _m: shown, json.dumps(flow)))
-    flow.pop('cmd', None)
-    out = RUN.cap_result(dict(flow, ok=bool(flow.get('ok')) and code == 0, cmd='run', kind='flow',
-                              **({'source': source_name} if source_name else {}),
-                              wall_ms=round((time.monotonic() - t0) * 1000.0, 1)),
-                         RUN.output_budget(out_tokens) or RUN.output_budget(RUN.DEFAULT_OUT_TOKENS))
-    if json_out:
-        print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
-    else:
-        print(RUN.format_run_human(out))
-    return 0 if out['ok'] else (code or 1)
 
 
 RESTRICTED_FORWARD_STEPS = frozenset(('_forward-agent', '_forward-ended'))   # the supervisor's own steps
@@ -804,7 +546,8 @@ def main():
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
         os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(Path(__file__).resolve().with_name('frostline.py')), *device, '_forward-agent', *argv[1:]])
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
-        sys.exit(run_as_caller(argv, json_out, interactive))
+        sys.exit(_out_fail('run', json_out, 'frostline run runs in the frostline front, not this client', 'frostline run',
+                           code=2, error='usage'))
     if wants_expectation(argv) and not_service_user():   # lab 5 r9: the evidence of an unmet expectation, readable by you
         sys.exit(expect_as_caller(passthrough, argv[0], json_out, interactive, flags['quiet']))
     handover(passthrough, interactive, env_for(json_out))

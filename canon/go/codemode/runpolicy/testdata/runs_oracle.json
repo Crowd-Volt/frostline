@@ -1,0 +1,863 @@
+{
+ "agent_runs": [
+  {
+   "argv": [
+    "run",
+    "show",
+    "x"
+   ],
+   "device": null,
+   "replies": {},
+   "want": {
+    "ok": false,
+    "cmd": "run",
+    "error": "permission",
+    "refused_by": "custody",
+    "next": "run frostline run NAME from a shell",
+    "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's"
+   },
+   "calls": []
+  },
+  {
+   "argv": [
+    "run",
+    "show"
+   ],
+   "device": "d2",
+   "replies": {
+    "run show": {
+     "ok": true,
+     "run": "r1",
+     "found_by": "this device's last session"
+    }
+   },
+   "want": {
+    "ok": true,
+    "run": "r1",
+    "found_by": "this device's last session"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "show"
+   ],
+   "device": "d2",
+   "replies": {
+    "run show": {
+     "ok": true,
+     "run": "r1",
+     "found_by": "name"
+    }
+   },
+   "want": {
+    "ok": false,
+    "cmd": "run",
+    "error": "not-found",
+    "message": "device d2 has no run record of its own to read as its last run",
+    "next": "frostline run list"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "show"
+   ],
+   "device": "solo",
+   "replies": {
+    "run show": {
+     "ok": true,
+     "run": "r1",
+     "found_by": "name"
+    }
+   },
+   "want": {
+    "ok": false,
+    "cmd": "run",
+    "error": "not-found",
+    "message": "this session has no run record of its own to read as its last run",
+    "next": "frostline run list"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "show"
+   ],
+   "device": null,
+   "replies": {
+    "run show": {
+     "ok": true,
+     "run": "r1"
+    }
+   },
+   "want": {
+    "ok": false,
+    "cmd": "run",
+    "error": "not-found",
+    "message": "this session has no run record of its own to read as its last run",
+    "next": "frostline run list"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "replies": {
+    "run show": {
+     "ok": true,
+     "run": "r1",
+     "found_by": "this device's last session"
+    },
+    "run list": {
+     "ok": true,
+     "runs": [
+      {
+       "run": "r1"
+      },
+      {
+       "run": "r2"
+      },
+      "x"
+     ]
+    }
+   },
+   "want": {
+    "ok": true,
+    "cmd": "run",
+    "runs": [
+     {
+      "run": "r1"
+     }
+    ],
+    "count": 1,
+    "next": "frostline run show"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ],
+    [
+     "run",
+     "list",
+     "--limit=200"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "replies": {
+    "run show": {
+     "ok": false,
+     "error": "not-found"
+    },
+    "run list": {
+     "ok": true,
+     "runs": [
+      {
+       "run": "r1"
+      }
+     ]
+    }
+   },
+   "want": {
+    "ok": true,
+    "cmd": "run",
+    "runs": [],
+    "count": 0,
+    "next": "frostline run show"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "replies": {
+    "run show": {
+     "ok": false,
+     "error": "busy"
+    }
+   },
+   "want": {
+    "ok": false,
+    "error": "busy"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "replies": {
+    "run show": {
+     "ok": true,
+     "run": "r1",
+     "found_by": "this device's last session"
+    },
+    "run list": {
+     "ok": false,
+     "error": "x"
+    }
+   },
+   "want": {
+    "ok": false,
+    "error": "x"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ],
+    [
+     "run",
+     "list",
+     "--limit=200"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "replies": {
+    "run show": {
+     "ok": true,
+     "found_by": "this device's last session"
+    },
+    "run list": {
+     "ok": true,
+     "runs": [
+      {
+       "a": 1
+      },
+      {
+       "run": null
+      },
+      {
+       "run": "r"
+      }
+     ]
+    }
+   },
+   "want": {
+    "ok": true,
+    "cmd": "run",
+    "runs": [
+     {
+      "a": 1
+     },
+     {
+      "run": null
+     }
+    ],
+    "count": 2,
+    "next": "frostline run show"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ],
+    [
+     "run",
+     "list",
+     "--limit=200"
+    ]
+   ]
+  },
+  {
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "",
+   "replies": {
+    "run show": {
+     "ok": true,
+     "run": 1,
+     "found_by": "this device's last session"
+    },
+    "run list": {
+     "ok": true,
+     "runs": [
+      {
+       "run": true
+      },
+      {
+       "run": 1.0
+      },
+      {
+       "run": "1"
+      }
+     ]
+    }
+   },
+   "want": {
+    "ok": true,
+    "cmd": "run",
+    "runs": [
+     {
+      "run": true
+     },
+     {
+      "run": 1.0
+     }
+    ],
+    "count": 2,
+    "next": "frostline run show"
+   },
+   "calls": [
+    [
+     "run",
+     "show"
+    ],
+    [
+     "run",
+     "list",
+     "--limit=200"
+    ]
+   ]
+  }
+ ],
+ "filter_output": [
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "device",
+    "list"
+   ],
+   "device": "d2",
+   "reply": {
+    "ok": true,
+    "devices": [
+     {
+      "device": "d2",
+      "x": 1
+     },
+     {
+      "device": "d3"
+     },
+     "s",
+     {
+      "y": 2
+     }
+    ],
+    "count": 3
+   },
+   "want": null,
+   "lines": 2,
+   "got": {
+    "ok": true,
+    "devices": [
+     {
+      "device": "d2",
+      "x": 1
+     }
+    ]
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     null
+    ]
+   },
+   "argv": [
+    "device",
+    "list"
+   ],
+   "device": null,
+   "reply": {
+    "ok": true,
+    "devices": [
+     {
+      "device": "d2"
+     },
+     {
+      "y": 2
+     }
+    ]
+   },
+   "want": null,
+   "lines": 2,
+   "got": {
+    "ok": true,
+    "devices": [
+     {
+      "y": 2
+     }
+    ]
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "device",
+    "types"
+   ],
+   "device": "d2",
+   "reply": {
+    "ok": true,
+    "types": [
+     1
+    ]
+   },
+   "want": null,
+   "lines": 2,
+   "got": {
+    "ok": true,
+    "types": [
+     1
+    ]
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "device",
+    "list"
+   ],
+   "device": "d2",
+   "reply": {
+    "types": [
+     1
+    ],
+    "devices": []
+   },
+   "want": null,
+   "lines": 2,
+   "got": {
+    "types": [
+     1
+    ],
+    "devices": []
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "admin"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "device",
+    "list"
+   ],
+   "device": "d2",
+   "reply": {
+    "ok": true,
+    "devices": [
+     {
+      "device": "d3"
+     }
+    ]
+   },
+   "want": null,
+   "lines": 2,
+   "got": {
+    "ok": true,
+    "devices": [
+     {
+      "device": "d3"
+     }
+    ]
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "reply": {
+    "ok": true,
+    "runs": [
+     {
+      "path": "/runs/a"
+     },
+     {
+      "path": "/runs/b"
+     },
+     {
+      "path": "/runs/c"
+     },
+     {
+      "path": "/runs/d"
+     },
+     {
+      "path": "rel"
+     },
+     {
+      "path": "/runs/a",
+      "n": 2
+     },
+     {
+      "path": "/runs/a",
+      "n": 3
+     }
+    ]
+   },
+   "want": 2,
+   "lines": 2,
+   "got": {
+    "ok": true,
+    "runs": [
+     {
+      "path": "/runs/a"
+     },
+     {
+      "path": "/runs/a",
+      "n": 2
+     }
+    ],
+    "count": 2,
+    "next": "frostline run show NAME"
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": []
+   },
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": null,
+   "reply": {
+    "runs": [
+     {
+      "path": "/runs/a"
+     },
+     {
+      "path": "/runs/c"
+     },
+     {
+      "path": "/runs/e"
+     },
+     {
+      "path": "/runs/d"
+     }
+    ]
+   },
+   "want": null,
+   "lines": 2,
+   "got": {
+    "ok": true,
+    "runs": [
+     {
+      "path": "/runs/c"
+     },
+     {
+      "path": "/runs/e"
+     }
+    ],
+    "count": 2,
+    "next": "frostline run show NAME"
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": []
+   },
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "",
+   "reply": {
+    "runs": [
+     {
+      "path": "/runs/c"
+     }
+    ]
+   },
+   "want": null,
+   "lines": 2,
+   "got": {
+    "ok": true,
+    "runs": [
+     {
+      "path": "/runs/c"
+     }
+    ],
+    "count": 1,
+    "next": "frostline run show NAME"
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": []
+   },
+   "argv": [
+    "status"
+   ],
+   "device": "d2",
+   "reply": {
+    "ok": true
+   },
+   "want": null,
+   "lines": 2,
+   "got": {
+    "ok": true
+   },
+   "first": "line one"
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "device",
+    "list"
+   ],
+   "device": "d2",
+   "raw": "not json",
+   "want": null,
+   "lines": 1,
+   "got": {
+    "ok": false,
+    "error": "filtered",
+    "message": "device list not readable"
+   },
+   "first": null
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "raw": "not json",
+   "want": null,
+   "lines": 1,
+   "got": {
+    "ok": false,
+    "error": "filtered",
+    "message": "run list not readable"
+   },
+   "first": null
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "device",
+    "list"
+   ],
+   "device": "d2",
+   "raw": "[1]",
+   "want": null,
+   "lines": 1,
+   "got": {
+    "ok": false,
+    "error": "filtered",
+    "message": "device list not readable"
+   },
+   "first": null
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "raw": "[1]",
+   "want": null,
+   "lines": 1,
+   "got": {
+    "ok": false,
+    "error": "filtered",
+    "message": "run list not readable"
+   },
+   "first": null
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "device",
+    "list"
+   ],
+   "device": "d2",
+   "raw": "",
+   "want": null,
+   "lines": 1,
+   "got": {
+    "ok": false,
+    "error": "filtered",
+    "message": "device list not readable"
+   },
+   "first": null
+  },
+  {
+   "rec": {
+    "scopes": [
+     "drive"
+    ],
+    "devices": [
+     "d2"
+    ]
+   },
+   "argv": [
+    "run",
+    "list"
+   ],
+   "device": "d2",
+   "raw": "",
+   "want": null,
+   "lines": 1,
+   "got": {
+    "ok": false,
+    "error": "filtered",
+    "message": "run list not readable"
+   },
+   "first": null
+  }
+ ],
+ "docs": {
+  "/runs/a": {
+   "device": "d2"
+  },
+  "/runs/b": {
+   "device": "d3"
+  },
+  "/runs/c": {},
+  "/runs/d": null,
+  "/runs/e": {
+   "device": ""
+  }
+ }
+}

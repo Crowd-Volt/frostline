@@ -1,5 +1,6 @@
 """Ruling 34: mcp runs in the Go front (canon/go/cmd/frostline). The Python client and the service
-account answer them with where they run; `frostline run FILE` still reads its check file where the caller is.
+account answer them with where they run (`frostline run FILE` reading its check file where the caller is: cli/coderun
+run_file_port_test.go).
 Run: python3 -m unittest canon/stack/tools/tests/test_go_front_verbs.py"""
 
 import contextlib
@@ -17,7 +18,6 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import frostline_client_main as CM  # noqa: E402
-import frostline_run as RUN  # noqa: E402
 
 _kit = tempfile.TemporaryDirectory()
 os.environ.setdefault("FROSTLINE_HOME", _kit.name)
@@ -76,40 +76,6 @@ class ServiceAccount(unittest.TestCase):
             (answer["cmd"], answer["error"], answer["message"]),
             ("mcp", "usage", "run frostline mcp from your own account"),
         )
-
-
-class RunFile(unittest.TestCase):
-    def test_a_check_file_is_read_where_the_caller_is(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            check = Path(folder) / "signin.ts"
-            check.write_text("await d.look()\n")
-            seen = {}
-
-            def run_script(
-                script: str, *_args: object, **kwargs: object
-            ) -> dict[str, object]:
-                seen.update(script=script, lang=kwargs.get("lang"))
-                return {"ok": True, "result": None}
-
-            with (
-                mock.patch.object(RUN, "run_script", side_effect=run_script),
-                contextlib.redirect_stdout(io.StringIO()),
-            ):
-                code = CM.run_as_caller(["run", str(check)], True, False)
-        self.assertEqual(code, 0)
-        self.assertEqual(seen, {"script": "await d.look()\n", "lang": "ts"})
-
-    def test_a_missing_check_file_is_a_typed_failure(self) -> None:
-        out = io.StringIO()
-        with (
-            contextlib.redirect_stdout(out),
-        ):
-            code = CM.run_as_caller(
-                ["run", "/nonexistent/frostline-check.ts"], True, False
-            )
-        answer = json.loads(out.getvalue().strip().splitlines()[-1])
-        self.assertNotEqual(code, 0)
-        self.assertEqual(answer["error"], "file-not-found")
 
 
 if __name__ == "__main__":
