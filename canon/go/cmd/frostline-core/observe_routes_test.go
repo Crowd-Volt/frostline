@@ -15,7 +15,7 @@ func TestObservationHandlersMatchNativeCatalog(t *testing.T) {
 	t.Parallel()
 	handlers := observationHandlers("", &legacyBridge{}, 0)
 	for name, entry := range catalog().Verbs {
-		if name == "_blob" || name == "_owner" || name == "_session" || name == "_enroll" || name == "tap" || name == "swipe" || name == "key" || name == "gesture" || name == "type" || name == "logs" || strings.HasPrefix(name, "app ") || strings.HasPrefix(name, "device ") || strings.HasPrefix(name, "state ") || name == "app" || name == "device" || name == "state" || name == "_ps" || name == "_admit" || name == "forward" || name == "down" || name == "up" || name == "doctor" || name == "relaunch" || name == "record" || name == "version" || name == "wait" || name == "stats" || name == "status" || name == "test" || name == "flow" || name == "fork" {
+		if name == "_blob" || name == "_owner" || name == "_session" || name == "_enroll" || name == "tap" || name == "swipe" || name == "key" || name == "gesture" || name == "live" || name == "type" || name == "logs" || strings.HasPrefix(name, "app ") || strings.HasPrefix(name, "device ") || strings.HasPrefix(name, "state ") || name == "app" || name == "device" || name == "state" || name == "_ps" || name == "_admit" || name == "forward" || name == "down" || name == "up" || name == "doctor" || name == "relaunch" || name == "record" || name == "version" || name == "wait" || name == "stats" || name == "status" || name == "test" || name == "flow" || name == "fork" {
 			delete(handlers, name)
 			continue // served by the core's own handlers (coreNatives), by the native input verbs (tap_linux.go) or by the logs late handler or by the lifecycle reads (lifecycleNatives), not observation verbs
 		}

@@ -43,6 +43,9 @@ func (s *Server) dispatch(ctx context.Context, verb *Verb, req *Request, mut boo
 	switch verb.Impl {
 	case ImplGo:
 		said = req.listen()
+		if registered && native.Stream && said != nil && said.stamp != nil {
+			said.out.w, said.stamp = said.stamp.w, nil // its records are its own
+		}
 		out = s.serve(ctx, native, registered, req)
 	case ImplLegacy:
 		out = s.cfg.Legacy.Run(ctx, req)

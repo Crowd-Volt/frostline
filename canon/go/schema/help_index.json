@@ -50,6 +50,7 @@
     "gesture": "pinch, rotate or drag",
     "help": "help for a command or topic",
     "key": "press a key, or go back",
+    "live": "stream the screen and send touches, for a viewer",
     "login": "log in to a box",
     "logs": "the app's logs",
     "look": "read the screen",

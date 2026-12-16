@@ -96,6 +96,7 @@ def build_parser(
             "EVIDENCE",
             "PS",
             "ADMIT",
+            "LIVE",
         ):
             from frostline_commands import interactive_specs as specs
         else:
@@ -251,6 +252,7 @@ def build_parser(
     registered("DOWN")
     registered("PS")
     registered("ADMIT")
+    registered("LIVE")
     registered("VERSION")
     registered("STATUS")
     if wanted("device"):

@@ -73,6 +73,9 @@ type Native struct {
 	// Concurrent lets the verb's calls share their device with the others, as the legacy verbs do: it keeps its own locks, and a
 	// `down` must be able to stop a launch in the middle of its wait.
 	Concurrent bool
+	// Stream says the verb writes its own records to stdout, bytes among them (`live`): a --json caller's lines are not stamped
+	// with the reply schema, so no record is held back waiting for a newline.
+	Stream bool
 }
 
 // Part is the share of one verb that another family serves: the calls Is says yes to go to Handle, and Usage is that share's check of

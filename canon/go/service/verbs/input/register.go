@@ -24,5 +24,9 @@ func (v *Verbs) Family(catalog *schema.Catalog, pages *service.Lent, first ...se
 		}
 		out = append(out, service.Native{Name: verb.name, Handle: v.Serve(verb.handler), Route: verb.route, Repeat: service.Journaled})
 	}
+	if row, ok := catalog.Verbs["live"]; ok && row.Impl == string(service.ImplGo) {
+		// a held session: its touches are journaled one by one, and the device's other calls run beside it
+		out = append(out, service.Native{Name: "live", Handle: v.Serve(v.Live()), Repeat: service.Journaled, Concurrent: true, Stream: true})
+	}
 	return service.Family{Name: "input", Verbs: out}
 }

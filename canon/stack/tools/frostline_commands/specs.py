@@ -12,6 +12,7 @@ from .interactive_specs import BLOB as BLOB
 from .interactive_specs import CLAIM as CLAIM
 from .interactive_specs import ENROLL as ENROLL
 from .interactive_specs import EVIDENCE as EVIDENCE
+from .interactive_specs import LIVE as LIVE
 from .interactive_specs import LOOK as LOOK
 from .interactive_specs import PS as PS
 from .interactive_specs import SESSION as SESSION

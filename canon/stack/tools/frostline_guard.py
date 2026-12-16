@@ -21,7 +21,7 @@ if TYPE_CHECKING:  # socket is imported where a channel is made, not before ever
     import socket
 
 # verbs with their own argv (or an interactive prompt) keep stdin: the MCP server, the installer flows
-STDIN_VERBS = {'_blob', '_runtime', 'mcp', 'run', 'setup', 'update', '_scrub', '_forward-agent'}
+STDIN_VERBS = {'_blob', '_runtime', 'mcp', 'run', 'setup', 'update', '_scrub', '_forward-agent', 'live'}
 
 
 def needs_stdin(argv):
@@ -68,7 +68,7 @@ DEFAULT_S = {
     'state list': 300, 'state save': 300, 'state restore': 300, 'state rm': 300, 'device trust': 120, 'device untrust': 120,
     'tap': 60, 'swipe': 60, 'gesture': 60, 'key': 60,
     'type': 120, 'device rotate': 60, 'device pause': 30, 'device resume': 30, 'state push': 600, '_prewarm': 300,
-    'app add': None, 'device spawn': None, 'test': None, 'flow': None, 'record': None, '_ls-prep': None, '_forward-agent': None, '_forward-ended': None, '_warm-app': None, '_pool-refill': None, '_runtime': None, '_test-step': None, '_record-capture': None,
+    'app add': None, 'device spawn': None, 'test': None, 'flow': None, 'record': None, 'live': None, '_ls-prep': None, '_forward-agent': None, '_forward-ended': None, '_warm-app': None, '_pool-refill': None, '_runtime': None, '_test-step': None, '_record-capture': None,
 }
 GENERIC_S = 300
 _DUR = re.compile(r'\s*(?:app:|wall:)?\s*([0-9]*\.?[0-9]+)\s*(ms|s)?\s*')

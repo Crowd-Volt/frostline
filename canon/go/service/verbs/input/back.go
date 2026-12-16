@@ -54,7 +54,7 @@ const (
 	// defaultTapHoldMS is a tap's press when the call names none: two frames and more at 60 Hz, the press a flow's tapOn
 	// has used since perf r1.
 	defaultTapHoldMS = 40
-	backSwipeMS   = 200
+	backSwipeMS      = 200
 	// The edge drag starts this far in from the left and reaches this far, at most this share of the width.
 	backEdgeX     = 2.0
 	backEdgeReach = 276.0

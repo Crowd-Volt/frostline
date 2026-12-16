@@ -316,6 +316,22 @@ ADMIT = Command[AdmitArgs, Host, Result | None](
 
 
 @dataclass(frozen=True, slots=True)
+class LiveArgs:
+    pass
+
+
+# A held session for a viewer: every presented frame on stdout, touches from stdin (service/verbs/input/live.go).
+LIVE = Command[LiveArgs, Host, Result | None](
+    name="live",
+    args_type=LiveArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER)),
+    summary="a live session: each presented frame (JPEG) on stdout, touches as JSON lines on stdin, sent at once",
+    examples=("frostline live < touches.jsonl > frames.bin",),
+)
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceArgs:
     name: str | None = flag(None, "name")
 
@@ -339,5 +355,6 @@ COMMANDS = {
         EVIDENCE,
         PS,
         ADMIT,
+        LIVE,
     )
 }
