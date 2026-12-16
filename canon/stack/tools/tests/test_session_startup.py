@@ -20,10 +20,10 @@ SOURCE = Path(__file__).resolve().parents[1] / 'frostline_core.py'
 
 
 def functions(**extra):
-    names = {'Fail', 'read_session', '_boot_id', '_launch_lock', '_unique_sid', '_sessions_reserving', 'stored_sessions'}
+    names = {'Fail', 'read_session', 'read_session_raw', '_boot_id', '_launch_lock', '_unique_sid', '_sessions_reserving', 'stored_sessions'}
     nodes = [n for n in ast.parse(SOURCE.read_text()).body
              if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
-    ns = dict(Path=Path, json=json, fcntl=fcntl, time=time, os=os, DEVICE=None, SS=SS)
+    ns = dict(Path=Path, json=json, fcntl=fcntl, time=time, os=os, DEVICE=None, SS=SS, SUPERVISED=[None])
     ns.update(extra)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
     return ns
