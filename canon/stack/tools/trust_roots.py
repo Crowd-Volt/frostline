@@ -16,9 +16,9 @@ MissingIntermediate` until both were right):
   IA5String, BMPString and every other type are kept byte for byte. Before r17 this file upper-cased every string type and
   re-encoded it as UTF8String, which matched only an upper-case UTF8String name (the lab CA): a mixed-case root, an mkcert
   root and a typical corporate root were accepted by add-root and never found by trustd (-1202 in the app).
-- uuid: membership's compatibility UUID of the user, FFFFEEEE-DDDD-CCCC-BBBB-AAAA<uid>. Under Darling trustd queries the user
-  domain as uid 0: rows for uid 282 (_trustd, what trustd's own schema migration bound), 501 or the Linux uid alone were not
-  found; uid 0 was. A row for this process's uid is written too, for a runtime that reports the real uid.
+- uuid: membership's compatibility UUID of the user, FFFFEEEE-DDDD-CCCC-BBBB-AAAA<uid>. trustd queries the user domain as the
+  guest's user: 501 since D355 (darlingserver DTAPE_GUEST_UID; with only 0 and the Linux uid every lab CA was "certificate
+  unknown", kit-cut 12-16 lab 5), and 0 on a device that keeps root (guestroot, guest-ids) and before D355. A row for each.
 - tset: an empty trust-settings array (an unconstrained root); sha256: of the certificate; data: the certificate (DER).
 """
 import base64, fcntl, hashlib, os, plistlib, re, sqlite3, tempfile, time
@@ -246,7 +246,7 @@ def remove(roots_dir, sha_prefix):
     return hits[0].name[:-4]
 
 
-USER_UIDS = (0, os.getuid())   # see the module note: uid 0 is the one trustd queries here
+USER_UIDS = (501, 0)   # see the module note: the guest's user (D355 DTAPE_GUEST_UID), and root for a guestroot device
 
 
 def user_uuid(uid):
