@@ -21,6 +21,7 @@ import argparse
 import difflib
 import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
@@ -211,8 +212,16 @@ def _go_buildinfo(data, at):
     return (version, info) if re.fullmatch(r'go\d+\.\d+(?:\.\d+)?\S*', version) else None
 
 
+# The one replace by a local folder a kit binary may carry (Go records it as "=> ./goru (devel)"): goru-worker/build.sh copies
+# the pinned module out of the module cache, checks the copy against go.sum and adds the generated javascript.wasm, so the
+# binary carries that module and its notice is the pinned one's. Any other local replace is a problem.
+LOCAL_REPLACE = {('./stack/tools/frostline-goru', 'github.com/caffeineduck/goru'): './goru'}
+GORU_BUILD = 'canon/stack/tools/goru-worker/build.sh'
+
+
 def go_modules(data):
-    """The modules a Go binary's build information names, as path@version (a replaced module by its replacement), and the
+    """The modules a Go binary's build information names, as path@version (a replaced module by its replacement, a replace by
+    a local folder as "path@version => FOLDER": go_binary_problems allows only LOCAL_REPLACE), and the
     standard library as go@VERSION; None when no 16-byte-aligned, well-formed Go 1.18+ blob is in DATA. Every occurrence of
     the magic is tried, as Go's own reader does, since a program that imports debug/buildinfo carries it as a constant too
     """
@@ -231,7 +240,8 @@ def go_modules(data):
         if f[0] == 'dep' and len(f) >= 3:
             mods.append('%s@%s' % (f[1], f[2]))
         elif f[0] == '=>' and len(f) >= 3 and len(mods) > 1:
-            mods[-1] = '%s@%s' % (f[1], f[2])
+            local = f[1].startswith(('./', '../', '/'))
+            mods[-1] = '%s => %s' % (mods[-1], f[1]) if local else '%s@%s' % (f[1], f[2])
     return mods
 
 
@@ -239,7 +249,7 @@ def go_binary_problems(d, name, data):
     """Each Go module the kit binary NAME links that no component covering NAME lists. A Go binary whose build information
     cannot be read is refused (it fails closed), unless the component that covers it is an upstream release binary whose
     modules are its upstream's to list (go_modules_upstream, with why)."""
-    covering = [c for c in d['run_kit'] if any(fnmatch.fnmatch(name, g) for g in c['paths'] + c.get('optional_paths', []))]
+    covering = _covering(d, name)
     # an upstream release binary is skipped only by its exact path, never a glob (SEC-oss-repo delta: a broad glob would wave
     # one of Frostline's own Go programs through)
     if any(c.get('go_modules_upstream') and name in c['paths'] + c.get('optional_paths', []) for c in covering):
@@ -249,8 +259,89 @@ def go_binary_problems(d, name, data):
         return ['%s is a Go binary whose build information cannot be read (built before Go 1.18, or stripped of it)' % name] \
             if GO_MARK in data else []
     listed = {m for c in covering for m in c.get('go_modules', ())}
-    return ['Go module %s in %s is in no component that covers it (components.json go_modules)' % (m, name)
-            for m in mods if m not in listed]
+    problems = []
+    for m in mods:
+        module, _, folder = m.partition(' => ')
+        if folder and LOCAL_REPLACE.get((name, module.rpartition('@')[0])) != folder:
+            problems.append('Go module %s in %s is replaced by the local folder %s: only LOCAL_REPLACE may be' % (module, name, folder))
+        elif module not in listed:
+            problems.append('Go module %s in %s is in no component that covers it (components.json go_modules)' % (module, name))
+    return problems
+
+
+# The kit's Go programs built from canon/go (make_kit412 put_front and put_core; cmd/frostline/build.sh and
+# cmd/frostline-core/build.sh build them with CGO_ENABLED=0 -mod=vendor): kit path -> (package, GOOS, GOARCH).
+FRONT_TARGETS = ('darwin-amd64', 'darwin-arm64', 'linux-amd64', 'linux-arm64')   # make_kit412.FRONT_TARGETS (a test keeps them equal)
+GO_PROGRAMS = {'./libexec/frostline-client/frostline-' + t: ('./cmd/frostline',) + tuple(t.split('-')) for t in FRONT_TARGETS}
+GO_PROGRAMS['./libexec/frostline-core'] = ('./cmd/frostline-core', 'linux', 'arm64')
+# The kit's other Go programs are each their own module: what their go.mod requires is what they link.
+GO_MOD_PROGRAMS = {'./stack/tools/frostline-goru': 'canon/stack/tools/goru-worker/go.mod',
+                   './stack/tools/frostline-resident': 'canon/stack/tools/resident-worker/go.mod'}
+NOT_PROGRAMS = ('.txt', '.json', '.md')   # a component's notice and data files beside its program
+GO_LIST = ('go', 'list', '-deps', '-f',
+           '{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}{{with .Replace}} => {{.Path}}{{end}}{{end}}{{end}}')
+
+
+def _covering(d, name):
+    return [c for c in d['run_kit'] if any(fnmatch.fnmatch(name, g) for g in c['paths'] + c.get('optional_paths', []))]
+
+
+def program_modules(root=REPO, run=subprocess.run):
+    """({kit path: [path@version]} of every Go program the kit ships, from the module graph (go list -deps for the programs
+    built from canon/go, go.mod requires for the others), [problems]). A failed or empty go list and a replace are problems:
+    nothing is skipped."""
+    found, problems = {}, []
+    for name, (package, goos, goarch) in sorted(GO_PROGRAMS.items()):
+        env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED='0', GOFLAGS='-mod=vendor', GOWORK='off', GOENV='off',
+                   GOTOOLCHAIN='local')
+        try:
+            r = run(list(GO_LIST) + [package], cwd=root / 'canon/go', env=env, capture_output=True, text=True)
+        except OSError as e:
+            problems.append('%s: go list cannot run (%s): the Go toolchain is needed to read its module graph' % (name, e))
+            continue
+        mods = sorted({line for line in r.stdout.splitlines() if line})
+        if r.returncode:
+            problems.append('%s: go list %s failed: %s' % (name, package, r.stderr.strip()[-300:]))
+            continue
+        if not mods:   # every program links golang.org/x/sys at least: an empty graph is a broken go (SEC-3239 F3)
+            problems.append('%s: go list %s printed no module' % (name, package))
+        problems += ['%s: %s is replaced: teach program_modules to read it before it lands' % (name, m) for m in mods if ' => ' in m]
+        found[name] = [m for m in mods if ' => ' not in m]
+    for name, rel in sorted(GO_MOD_PROGRAMS.items()):
+        path = root / rel
+        if not path.is_file():
+            problems.append('%s: %s is missing' % (name, rel))
+            continue
+        found[name] = sorted('%s@%s' % m.groups() for word, rest in _go_mod_lines(path.read_text()) if word == 'require'
+                             for m in [re.fullmatch(r'(\S+) (v\S+)', rest)] if m)
+    return found, problems
+
+
+def program_problems(d, root=REPO, run=subprocess.run):
+    """Each module a Go program of the kit links (its module graph, not the kit) that no component covering its kit path lists,
+    a program no component gives the Go standard library's notice, and a Go program of the kit (a path of that component) that
+    no graph here reads. THIRD-PARTY-NOTICES is generated from components.json (--check), so a module missing here is a missing
+    notice."""
+    found, problems = program_modules(root, run)
+    for name, mods in sorted(found.items()):
+        covering = _covering(d, name)
+        listed = {m for c in covering for m in c.get('go_modules', ())}
+        problems += ['Go module %s, which %s links, is in no component that covers it: add it to components.json with its '
+                     'licence (THIRD-PARTY-NOTICES lacks it)' % (m, name) for m in mods if m not in listed]
+        if not any(m.startswith('go@') for m in listed):
+            problems.append('%s: no component that covers it lists the Go standard library (go@VERSION)' % name)
+    # any path of a component that lists Go modules is a Go program, unless an upstream lists its modules
+    programs = {p for c in d['run_kit'] if c.get('go_modules') and not c.get('go_modules_upstream') for p in c['paths']
+                if not p.endswith(NOT_PROGRAMS)}
+    problems += ['%s is a Go program of the kit (its component lists Go modules) that program_modules does not read: add it to '
+                 'GO_PROGRAMS or GO_MOD_PROGRAMS' % p for p in sorted(programs - set(GO_PROGRAMS) - set(GO_MOD_PROGRAMS))]
+    # the build-time replaces are LOCAL_REPLACE's, so a new one is a change here that review sees
+    build = root / GORU_BUILD
+    replaces = re.findall(r"-replace[= ]+'?([^'=\s]+)=([^'\s]+)", build.read_text()) if build.is_file() else None
+    allowed = [(module, folder) for (_, module), folder in LOCAL_REPLACE.items()]
+    if replaces != allowed:
+        problems.append('%s replaces %s at build time; gen_legal.py LOCAL_REPLACE allows %s' % (GORU_BUILD, replaces, allowed))
+    return problems
 
 
 # the repository's own licence files, the vendor folder (each module there is listed by go_modules, below), the private trees
@@ -404,7 +495,8 @@ def check_or_refresh(refresh):
     except ValueError as e:
         print('gen_legal: %s' % e, file=sys.stderr)
         return 3
-    problems = repo_problems(json.loads((HERE / 'components.json').read_text()))
+    d = json.loads((HERE / 'components.json').read_text())
+    problems = repo_problems(d) + program_problems(d)
     if problems:
         print('gen_legal: %s' % '\ngen_legal: '.join(problems), file=sys.stderr)
         return 1

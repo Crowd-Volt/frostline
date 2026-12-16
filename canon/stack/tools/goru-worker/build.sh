@@ -37,6 +37,17 @@ go mod download github.com/caffeineduck/goru
 module_dir=$(go list -m -f '{{.Dir}}' github.com/caffeineduck/goru)
 cp -R -- "$module_dir" "$scratch/goru"
 find "$scratch/goru" -type d -exec chmod u+w {} +
+# SEC-3239 F2: the copy is the module go.sum pins (Go's dirhash h1 over its files; the chmod above changes no file), checked
+# before javascript.wasm joins it. The kit's notice for frostline-goru is that module's (gen_legal.py LOCAL_REPLACE).
+goru_version=$(go list -m -f '{{.Version}}' github.com/caffeineduck/goru)
+goru_want=$(awk '$1 == "github.com/caffeineduck/goru" && $2 == v {print $3}' v="$goru_version" go.sum)
+goru_got=h1:$(cd -- "$scratch/goru" && find . -type f -printf '%P\n' | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s  github.com/caffeineduck/goru@%s/%s\n' "$(sha256sum < "$f" | cut -c1-64)" "$goru_version" "$f"
+done | sha256sum | cut -c1-64 | sed 's/../\\x&/g' | { read -r hex; printf "$hex"; } | base64)
+if [[ -z $goru_want || $goru_got != "$goru_want" ]]; then
+    echo "goru-worker: the copied goru ($goru_got) is not the module go.sum pins (${goru_want:-none})" >&2
+    exit 1
+fi
 cp -- "$scratch/javascript.wasm" "$scratch/goru/language/javascript/"
 if [[ -n $source_out ]]; then
     cp -R -- "$scratch/goru" "$source_out"

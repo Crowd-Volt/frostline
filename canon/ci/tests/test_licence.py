@@ -141,7 +141,7 @@ def gen_legal():
     return module
 
 
-def buildinfo(version: str, deps: list[tuple[str, str]]) -> bytes:
+def buildinfo(version: str, deps: list[tuple[str, str]], tail: str = '') -> bytes:
     """A Go binary's build information blob (Go 1.18+ inline format), as `go version -m` reads it."""
     def string(text: str) -> bytes:
         raw, n, size = text.encode(), b'', len(text.encode())
@@ -150,7 +150,7 @@ def buildinfo(version: str, deps: list[tuple[str, str]]) -> bytes:
             size >>= 7
             if not size:
                 return n + raw
-    info = 'path\tfrostline/cmd/x\nmod\tfrostline\t(devel)\t\n' + ''.join('dep\t%s\t%s\th1:x=\n' % d for d in deps)
+    info = 'path\tfrostline/cmd/x\nmod\tfrostline\t(devel)\t\n' + ''.join('dep\t%s\t%s\th1:x=\n' % d for d in deps) + tail
     head = b'\xff Go buildinf:' + bytes([8, 2]) + bytes(16)
     return b'\x7fELF' + bytes(12) + head + string(version) + string('0' * 16 + info + '1' * 16)
 
@@ -226,6 +226,83 @@ class ThirdPartyNoticesTest(unittest.TestCase):
         self.assertIn('example.org/a v1.0.0 => ../a', problems[0])
         self.assertIn('replace example.org/b => ../b', problems[1])
         self.assertIn('git ls-files failed', problems[2])
+
+    def test_the_kit_go_programs_link_only_listed_modules(self) -> None:
+        """Each Go program the kit ships, read from its module graph: every module it links has a notice"""
+        self.assertEqual(self.g.program_problems(self.d), [])
+
+    def test_a_module_the_graph_links_and_no_covering_component_lists_fails(self) -> None:
+        """listed for the front but not for the core: the core links it, so the core's notice is missing"""
+        d = json.loads(json.dumps(self.d))
+        for c in d['run_kit']:
+            if 'github.com/google/uuid@v1.6.0' in c.get('go_modules', ()):
+                c['paths'].remove('./libexec/frostline-core')
+        problems = self.g.program_problems(d)
+        self.assertEqual(problems, ['Go module github.com/google/uuid@v1.6.0, which ./libexec/frostline-core links, is in no '
+                                    'component that covers it: add it to components.json with its licence (THIRD-PARTY-NOTICES '
+                                    'lacks it)'])
+
+    def test_a_failed_go_list_a_replace_and_an_unread_program_fail_closed(self) -> None:
+        def run(code, out):
+            return lambda args, **kw: subprocess.CompletedProcess(args, code, out, 'no Go here')
+        found, problems = self.g.program_modules(run=run(1, ''))
+        self.assertEqual(len(problems), len(self.g.GO_PROGRAMS), problems)
+        self.assertIn('go list ./cmd/frostline failed: no Go here', problems[0])
+        found, problems = self.g.program_modules(run=run(0, 'example.org/a@v1.0.0 => ../a\n'))
+        self.assertIn('example.org/a@v1.0.0 => ../a is replaced', problems[0])
+        d = json.loads(json.dumps(self.d))
+        next(c for c in d['run_kit'] if 'go@go1.25.14' in c.get('go_modules', ()))['paths'].append('./libexec/frostline-new')
+        self.assertIn('./libexec/frostline-new is a Go program of the kit', self.g.program_problems(d)[-1])
+
+    def test_the_front_targets_are_the_kit_builders(self) -> None:
+        text = (REPO / 'canon/stack/kit/make_kit412.py').read_text()
+        self.assertIn('FRONT_TARGETS = %r' % (self.g.FRONT_TARGETS,), text)
+
+    def test_only_goru_may_be_replaced_by_a_local_folder(self) -> None:
+        """goru-worker/build.sh builds the pinned goru from a copy checked against go.sum (=> ./goru (devel)): that binary's
+        notice is the pinned one's. Every other local replace is refused."""
+        goru = 'github.com/caffeineduck/goru', 'v0.1.7-0.20261122090942-9c6ed76a2274'
+        blob = buildinfo('go1.25.14', [goru], '=>\t./goru\t(devel)\t\n')
+        self.assertEqual(self.g.go_modules(blob), ['go@go1.25.14', '%s@%s => ./goru' % goru])
+        self.assertEqual(self.g.go_binary_problems(self.d, './stack/tools/frostline-goru', blob), [])
+        uuid = 'github.com/google/uuid', 'v1.6.0'
+        for name, dep, folder in (('./libexec/frostline-core', uuid, './uuid-fork'), ('./libexec/frostline-core', uuid, '/home/x/fork'),
+                                  ('./libexec/frostline-core', uuid, '../../escape'), ('./stack/tools/frostline-goru', goru, '/srv/evil-goru'),
+                                  ('./stack/tools/frostline-goru', goru, '../goru'), ('./libexec/frostline-core', goru, './goru')):
+            crafted = buildinfo('go1.25.14', [dep], '=>\t%s\t(devel)\t\n' % folder)
+            problems = self.g.go_binary_problems(self.d, name, crafted)
+            self.assertEqual(len(problems), 1, (name, folder, problems))
+            self.assertIn('replaced by the local folder %s' % folder, problems[0])
+        moved = buildinfo('go1.25.14', [uuid], '=>\texample.org/fork\tv9.0.0\th1:x=\n')   # a module replace: its own name
+        self.assertEqual(self.g.go_modules(moved), ['go@go1.25.14', 'example.org/fork@v9.0.0'])
+        self.assertEqual(len(self.g.go_binary_problems(self.d, './libexec/frostline-core', moved)), 1)
+
+    def test_the_build_time_replaces_are_local_replaces(self) -> None:
+        """a new `go mod edit -replace` in goru's build.sh fails --check until LOCAL_REPLACE names it"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / self.g.GORU_BUILD
+            build.parent.mkdir(parents=True)
+            run = lambda args, **kw: subprocess.CompletedProcess(args, 0, 'golang.org/x/sys@v0.42.0\n', '')   # noqa: E731
+            text = (REPO / self.g.GORU_BUILD).read_text()
+            build.write_text(text)
+            (build.parent / 'go.mod').write_text((REPO / 'canon/stack/tools/goru-worker/go.mod').read_text())
+            ok = [p for p in self.g.program_problems(self.d, root, run) if 'build time' in p]
+            self.assertEqual(ok, [])
+            build.write_text(text.replace("go mod edit -replace 'github.com/caffeineduck/goru=./goru'",
+                                          "go mod edit -replace 'github.com/caffeineduck/goru=./goru' -replace 'golang.org/x/sys=./sys'"))
+            self.assertEqual(len([p for p in self.g.program_problems(self.d, root, run) if 'build time' in p]), 1)
+
+    def test_an_empty_go_list_and_a_program_whose_component_lacks_the_standard_library_fail(self) -> None:
+        """SEC-3239 F3 (a go that prints nothing) and F4 (a new program listed only with its modules)"""
+        found, problems = self.g.program_modules(run=lambda args, **kw: subprocess.CompletedProcess(args, 0, '', ''))
+        self.assertEqual(len([p for p in problems if 'printed no module' in p]), len(self.g.GO_PROGRAMS), problems)
+        d = json.loads(json.dumps(self.d))
+        d['run_kit'].append({'name': 'new', 'paths': ['./libexec/frostline-new', './libexec/frostline-new-NOTICES.txt'],
+                             'go_modules': ['example.org/new@v1.0.0']})
+        unread = [p for p in self.g.program_problems(d) if 'does not read' in p]
+        self.assertEqual(len(unread), 1, unread)
+        self.assertIn('./libexec/frostline-new ', unread[0])
 
     def test_a_repo_text_never_reads_outside_the_repository(self) -> None:
         """SEC-oss-repo LOW-2"""

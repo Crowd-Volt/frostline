@@ -412,6 +412,22 @@ class TestChecks(Fixture):
         rep = json.loads((self.root / 'out.json').read_text())
         return {c['check']: c for c in rep['checks']}[name]
 
+    def test_licences_runs_the_exports_own_generator_and_fails_on_a_missing_notice(self):
+        out = self.root / 'lic'
+        self.assertEqual(ex.check_licences(out, dict(os.environ))['status'], 'NOT RUN')   # not exported: never a pass
+        gen = out / ex.LEGAL_GEN
+        gen.parent.mkdir(parents=True)
+        gen.write_text('import sys\nprint("gen_legal: Go module example.org/new@v1.0.0, which ./libexec/frostline-core links, '
+                       'is in no component", file=sys.stderr)\nsys.exit(1)\n')
+        r = ex.check_licences(out, dict(os.environ))
+        self.assertEqual(r['status'], 'FAIL')
+        self.assertEqual(r['findings'], [{'path': 'THIRD-PARTY-NOTICES', 'what': 'Go module example.org/new@v1.0.0, which '
+                                          './libexec/frostline-core links, is in no component'}])
+        gen.write_text('import sys\nsys.exit(3)\n')
+        self.assertEqual(ex.check_licences(out, dict(os.environ))['findings'][0]['path'], ex.LEGAL_GEN)   # exit with no line: still a finding
+        gen.write_text('import sys, os\nsys.exit(0 if os.getcwd() == %r else 1)\n' % str(out))
+        self.assertEqual(ex.check_licences(out, dict(os.environ))['status'], 'PASS')   # run in the export, on its own tree
+
     def test_scrub_words_in_content_and_in_a_name(self):
         self.write('pub/c.txt', 'the AcmeApp launch\n')
         self.write('pub/acmeapp-notes.txt', 'plain\n')
@@ -998,7 +1014,7 @@ class TestFolderKeptOnlyOnACleanScan(Fixture):
 
     def test_strict_mode_keeps_a_clean_folder_and_removes_one_with_a_hit_or_a_skipped_pr_check(self):
         ok = lambda name: (lambda *a, **k: ex.result(name, 'PASS', 'stub'))   # noqa: E731
-        with mock.patch.object(ex, 'check_pr_check', ok('pr_check')):
+        with mock.patch.object(ex, 'check_pr_check', ok('pr_check')), mock.patch.object(ex, 'check_licences', ok('licences')):
             self.assertEqual(self.export('top.md\n', [], out='clean', pr_check=True), 0)
         self.assertTrue((self.root / 'clean/top.md').is_file())
         self.assertEqual(self.export('top.md\n', [], out='skipped'), 1)   # --skip-pr-check: NOT RUN fails strict mode
@@ -1064,7 +1080,8 @@ class TestStrictFinish(Fixture):
     def test_strict_mode_makes_one_commit_with_the_final_manifest_and_checks_the_repository_last(self):
         import unittest.mock as mock
         ok = lambda name: (lambda *a, **k: ex.result(name, 'PASS', 'stub'))
-        with mock.patch.object(ex, 'check_secrets', ok('secrets')), mock.patch.object(ex, 'check_pr_check', ok('pr_check')):
+        with mock.patch.object(ex, 'check_secrets', ok('secrets')), mock.patch.object(ex, 'check_pr_check', ok('pr_check')), \
+                mock.patch.object(ex, 'check_licences', ok('licences')):
             wl = self.root / 'wl.txt'
             wl.write_text('pub/a.txt\ntop.md\n')
             rc = quiet_main(['--git-dir', str(self.repo / '.git'), '--ref', 'HEAD', '--version', '4.38.40', '--out', str(self.root / 'out'), '--whitelist', str(wl),
@@ -1076,7 +1093,7 @@ class TestStrictFinish(Fixture):
         committed = git(out, 'show', 'HEAD:' + ex.MANIFEST).decode()
         self.assertEqual(committed, (out / ex.MANIFEST).read_text())                                    # the manifest in the commit is the final one
         man = json.loads(committed)
-        self.assertEqual(man['checks'], {n: 'PASS' for n in ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check')})
+        self.assertEqual(man['checks'], {n: 'PASS' for n in ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'licences', 'pr_check')})
         rep = json.loads((self.root / 'out.json').read_text())
         self.assertEqual([c['check'] for c in rep['checks']][-1], 'repo')                                 # the repository check ran last
         self.assertTrue(rep['passed'])

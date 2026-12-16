@@ -29,6 +29,9 @@ What it does
        6 workflows no exported workflow names a self-hosted runner (or any runner that is not a plain hosted label), uses
                    pull_request_target or workflow_run, lacks workflow-level `permissions`, or grants more than read on
                    contents and pull-requests (numbered 6: it was added after the first five)
+       7 licences  `canon/stack/legal/gen_legal.py --check` on DIR's own copy: THIRD-PARTY-NOTICES is what components.json
+                   generates, and every Go module a kit program links (its module graph: go list -deps, so the Go toolchain is
+                   needed), every vendored module and every third-party licence file is in a component. A missing notice fails.
        5 pr_check  `canon/ci/pr_check.py` inside DIR, suite by suite (the suites whose folder is exported), and the number of
                    tests per suite compared with a private run's log (--private-log); fewer in the export is a failure
   3. --report prints every failure and exits 0 (the mode to use today). Without it, one failed or not-run check exits 1 and
@@ -1726,6 +1729,28 @@ def check_kit(kit, rows, selected, files):
                   {'counts': dict(cnt), 'not_in_tree_by_group': dict(not_in_tree.most_common(40))})
 
 
+# 7 licences ---------------------------------------------------------------------------------------------------------
+
+LEGAL_GEN = 'canon/stack/legal/gen_legal.py'
+
+
+def check_licences(out, env):
+    """gen_legal.py --check, the export's own copy on the export (a git work tree by now: it lists the licence files with git
+    ls-files). Not exported, or not finished in 10 minutes, is NOT RUN: never a pass."""
+    gen = out / LEGAL_GEN
+    if not gen.is_file():
+        return result('licences', 'NOT RUN', '%s is not exported' % LEGAL_GEN)
+    try:
+        r = run([sys.executable, '-B', str(gen), '--check'], cwd=out, env=env, timeout=600)
+    except subprocess.TimeoutExpired:
+        return result('licences', 'NOT RUN', '%s --check ran past 600 s' % LEGAL_GEN)
+    text = (r.stdout + r.stderr).decode(errors='replace')
+    findings = [{'path': 'THIRD-PARTY-NOTICES', 'what': line.split(': ', 1)[1]} for line in text.splitlines() if line.startswith('gen_legal: ')]
+    if r.returncode and not findings:
+        findings.append({'path': LEGAL_GEN, 'what': 'exit %d: %s' % (r.returncode, text.strip()[-300:])})
+    return result('licences', 'FAIL' if r.returncode else 'PASS', 'gen_legal.py --check exit=%d findings=%d' % (r.returncode, len(findings)), findings)
+
+
 # repo ---------------------------------------------------------------------------------------------------------------
 
 def check_repo(out, selected, env, generated=None):
@@ -1919,6 +1944,7 @@ def main(argv=None):
         # A draft repository first: the inner pr_check should meet a git work tree, and a test that dirties the export is caught by it.
         write_manifest(out, label, files, wl_text, generated)
         env = git_init(out, 'export of %s' % label, author)
+        results.append(check_licences(out, env))
         if a.skip_pr_check:
             results.append(result('pr_check', 'NOT RUN', '--skip-pr-check'))
         else:
@@ -1934,7 +1960,7 @@ def main(argv=None):
             results.append(check_kit(a.kit, rows, selected, files))
         # The real one: the final manifest (with the five results) is written FIRST, then the draft repository is thrown away and ONE
         # commit is made, and the repository check runs LAST. No amended commit, no unreachable manifest blob left behind.
-        five_names = ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check')
+        five_names = ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'licences', 'pr_check')
         checks = {r['check']: r['status'] for r in results if r['check'] in five_names}
         write_manifest(out, label, files, wl_text, generated, checks)
         shutil.rmtree(out / '.git')
@@ -1946,7 +1972,7 @@ def main(argv=None):
         print('EXPORT CANNOT RUN: %s' % e, file=sys.stderr)
         return 2
 
-    five = [r for r in results if r['check'] in ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'pr_check', 'repo')]
+    five = [r for r in results if r['check'] in ('transform', 'paths', 'scrub', 'secrets', 'formats', 'workflows', 'licences', 'pr_check', 'repo')]
     ok = all(r['status'] == 'PASS' for r in five)
     by_owner, actionable, unused_waiting = annotate_waiting(results, waiting)
     report = {'format': FORMAT, 'source': label, 'mode': 'report' if a.report else 'strict', 'files': len(files),
