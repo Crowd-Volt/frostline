@@ -36,7 +36,10 @@ const (
 	waitStepPeriod = time.Second
 	stallQuietS    = 120.0 // a job that is overdue and used no CPU for this long is reported as stalled
 	stallMinOverS  = 300.0
-	cacheRetry     = "frostline setup   (retry the shared cache build), then frostline wait --for cache-ready"
+	// readGraceS is how long the device runtime's reads may fail in a row before a sampled wait gives up: the Python client's
+	// RESUME_WAIT_S (frostline_sessions), the same bound for the same store.
+	readGraceS = 120.0
+	cacheRetry = "frostline setup   (retry the shared cache build), then frostline wait --for cache-ready"
 )
 
 var waitNext = map[string]string{ //nolint:gochecknoglobals // a constant table
@@ -237,6 +240,8 @@ type waitRun struct {
 	arg     string
 	cond    string
 	device  string
+	// readFail is when the device runtime's reads began to fail in a row; nil while the last one answered.
+	readFail *time.Time
 	// pids are the processes whose exit may change what the next look finds: the supervisor and, for device-gone, the app.
 	pids  []int
 	scale int
@@ -524,6 +529,33 @@ func stepRefusal(err error) *service.Failure {
 	return cliFail("device-failed", "the device runtime's records for wait could not be read", nil)
 }
 
+// readFailed is one failed read of the device runtime by a sampled condition: looked at again until reads have failed for
+// readGraceS in a row, or the wait's own timeout ends it with the failure as the last thing seen. 12-16 .43 canary (lab 3): the
+// session store answered nothing for ~14 s while the shared-cache build ended (two store reads refused after 10-11 s), and that
+// one failed read ended a cache-ready wait with ok=False error=internal; the build was done 20 s later. A refusal of what was
+// asked (usage, permission) is final at once.
+func (r *waitRun) readFailed(rep *waitReport, err error) *waitReport {
+	var f *ports.StopFailure
+	if errors.As(err, &f) && (f.Class == "usage" || f.Class == "permission") {
+		rep.refusal = stepRefusal(err)
+		return rep
+	}
+	now := r.h.clock()
+	if r.readFail == nil {
+		r.readFail = &now
+	}
+	if now.Sub(*r.readFail).Seconds() >= readGraceS {
+		rep.refusal = stepRefusal(err)
+		return rep
+	}
+	why := err.Error()
+	if len(why) > 200 {
+		why = strings.ToValidUTF8(why[:200], "")
+	}
+	rep.seen.set("runtime_read", "failed, looking again: "+why)
+	return rep
+}
+
 // as is who the runtime's questions are asked as: the caller, on the device the wait reads.
 func (r *waitRun) as() ports.RunAs { return r.h.asker(r.c) }
 
@@ -531,9 +563,9 @@ func (r *waitRun) as() ports.RunAs { return r.h.asker(r.c) }
 func (r *waitRun) runDoneProbe(ctx context.Context, rep *waitReport) *waitReport {
 	got, err := r.h.State.RunDone(ctx, r.as(), r.arg)
 	if err != nil {
-		rep.refusal = stepRefusal(err)
-		return rep
+		return r.readFailed(rep, err)
 	}
+	r.readFail = nil
 	if got.Stop != nil {
 		rep.stop = &waitStop{message: got.Stop.Message, extra: map[string]any{"why": got.Stop.Why, "next": "frostline run list"}}
 		if got.Run != "" {
@@ -571,9 +603,9 @@ func sortedKeys(m map[string]any) []string {
 func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 	got, err := r.h.State.Background(ctx, r.as())
 	if err != nil {
-		rep.refusal = stepRefusal(err)
-		return rep
+		return r.readFailed(rep, err)
 	}
+	r.readFail = nil
 	var bg, sc map[string]any
 	decodeNumbers(got.Job, &bg)
 	decodeNumbers(got.Cache, &sc)

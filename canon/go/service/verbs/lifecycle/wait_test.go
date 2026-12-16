@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -410,5 +411,50 @@ func TestWaitForCacheReadyStartsNoBuildOverAFailedOneOrAnUncachedView(t *testing
 		if o.Code != 1 || obj["why"] != tc.why || len(jobs.jobs) != 0 {
 			t.Fatalf("%s: %+v %q jobs %v", tc.why, o, text, jobs.jobs)
 		}
+	}
+}
+
+// 12-16 .43 canary, lab 3: the session store answered nothing for ~14 s while the shared-cache build ended; the cache-ready wait's
+// one failed read answered ok=False error=internal, and the build was done 20 s later. A failed read is looked at again.
+func TestWaitForCacheReadyLooksAgainAfterAFailedRead(t *testing.T) {
+	t.Parallel()
+	ready := map[string]map[string]json.RawMessage{"background": {
+		"background":   json.RawMessage(`{"job":null,"running":false,"queued":false}`),
+		"shared_cache": json.RawMessage(`{"background":"done","admitted_key":"k1"}`),
+		"ready":        json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
+	storeDown := &ports.StopFailure{Class: "internal", Message: "SessionStoreError: the session store (frostline-core) did not answer: timed out"}
+	rig := func(failFor int, err error) *waitRig {
+		r := newWaitRig(t, nil, os.ErrNotExist, ready)
+		reads := 0
+		r.h.State = stepReader(func(phase string, flags []string) (map[string]json.RawMessage, error) {
+			r.asked = append(r.asked, phase)
+			if reads++; reads <= failFor {
+				return nil, err
+			}
+			return ready[phase], nil
+		})
+		return r
+	}
+	r := rig(5, storeDown)
+	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":600}`)
+	if seen, _ := obj["seen"].(map[string]any); o.Err != nil || obj["ok"] != true || seen["admitted_key"] != "k1" || len(r.asked) != 6 {
+		t.Fatalf("five failed reads, then admitted: %+v %q %v", o, text, r.asked)
+	}
+	// reads that never come back end the wait after the grace, with the step's own failure
+	r = rig(1<<20, storeDown)
+	o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":600}`)
+	if waited := r.clock.Sub(time.Unix(1000, 0)).Seconds(); o.Code != 22 || obj["error"] != "internal" || waited < readGraceS || waited > readGraceS+10 {
+		t.Fatalf("a store that never answers: %+v %q after %v s", o, text, waited)
+	}
+	// the wait's own timeout comes first: the failed read is the last thing seen
+	r = rig(1<<20, storeDown)
+	o, obj, text = r.run(t, `{"cond":["background-idle"],"timeout":5}`)
+	if seen, _ := obj["seen"].(map[string]any); o.Code != 5 || !strings.Contains(fmt.Sprint(seen["runtime_read"]), "did not answer") {
+		t.Fatalf("a timeout inside the grace: %+v %q", o, text)
+	}
+	// a refusal of what was asked is final at once
+	r = rig(1<<20, &ports.StopFailure{Class: "usage", Message: "no state request"})
+	if o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":600}`); obj["error"] != "usage" || len(r.asked) != 1 {
+		t.Fatalf("a usage refusal: %+v %q %v", o, text, r.asked)
 	}
 }
