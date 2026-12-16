@@ -7934,6 +7934,36 @@ def _main_thread_wait(pid: int) -> tuple[int, int] | None:
         return None
 
 
+# reliability 12-16 (MEASURED lab 6, 16 FlowLab flows at once on 8 vCPUs): all 5 failures of 32 were a tapOn no-change retry after a
+# first tap that had worked: the starved app drew its push later and the retry hit the next screen's row. While the app's cgroup
+# waits for a CPU (ACK_STARVED_WAIT_SHARE of the time) the check waits, at most this long; then it gives the retry up.
+FLOW_RETRY_STARVED_S = 3.0
+
+
+def _app_cpu_wait(s: dict) -> tuple[float, int] | None:
+    """(monotonic s, µs some task of the app's cgroup waited for a CPU: its cpu.pressure total); None when it cannot be read"""
+    try:
+        cg = Path(f'/proc/{app_pid(s)}/cgroup').read_text().split('::', 1)[1].strip()
+        return time.monotonic(), int((Path('/sys/fs/cgroup' + cg) / 'cpu.pressure').read_text().split('total=', 1)[1].split()[0])
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def _wait_while_starved(s: dict, mark: tuple[float, int] | None) -> dict | None:
+    """None: the app was not starved since MARK (or unreadable); else it waits in 0.25 s steps for one in which the app was not"""
+    start, waited = None, 0.0
+    while mark is not None and (now := _app_cpu_wait(s)) is not None:
+        start = now[0] if start is None else start
+        waited = now[0] - start
+        if (now[1] - mark[1]) / 1e6 < ACK_STARVED_WAIT_SHARE * (now[0] - mark[0]):
+            break
+        if waited >= FLOW_RETRY_STARVED_S:
+            return {'waited_s': round(waited, 2), 'gave_up': True}
+        mark = now
+        time.sleep(0.25)
+    return {'waited_s': round(waited, 2), 'gave_up': False} if waited else None
+
+
 class _AckPorts:
     def __init__(self, s: dict, keys: list, reader: _AckQuery | _AckTree, sensitive: bool) -> None:
         self.s, self.keys, self.reader, self.sensitive = s, keys, reader, sensitive
@@ -12448,6 +12478,7 @@ def _flow_step(s, st, out_dir, state):
         # lazy tap: answer at the first effect unless the screen still drew when the ready wait gave up
         effect = ({'base': (keep or {}).get('raw'), 'region': region if scope == 'target' else None}
                   if lazy and not (ready and (ready.get('moving') or ready.get('quiet') is False)) else None)
+        cpu_mark = _app_cpu_wait(s) if before is not None else None
         send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
         settled = _settle_after_flow_tap(s, state, effect)
         out = {'tap': [x, y], 'element': describe(nd), 'lazy': bool(effect and 's' in effect), 'ready_scope': scope, 'ready_ms': ready_ms}
@@ -12467,7 +12498,10 @@ def _flow_step(s, st, out_dir, state):
         # less state than XCUITest's (no checked/enabled on plain views), so the screen must be unchanged too: no CA update
         # damaged the content (r7: the activity record), so a checkbox that only redraws is never tapped twice (a blinking
         # caret does not count as a change; no record counts as a change).
-        if before is not None and before.base is not None:
+        starved = _wait_while_starved(s, cpu_mark) if before is not None and before.base is not None else None
+        if starved:   # {'waited_s', 'gave_up'}: an app that never had its CPU proved nothing by not changing: no retry
+            out['starved'] = starved
+        if before is not None and before.base is not None and not (starved or {}).get('gave_up'):
             after = get_tree(s).get('nodes', [])
             # p-flow-tap-2 (CI 47911902061 step 195: 20 s later the menu and its row were where the tap went): a tap sent while a
             # broad redraw ran (a transition) can be dropped, and the transition's last frame then draws after it. Once the

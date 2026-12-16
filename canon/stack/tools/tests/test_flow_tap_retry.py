@@ -19,10 +19,12 @@ def frame(*boxes):
 
 
 class TapRetry(unittest.TestCase):
-    def run_tap(self, frames, trees, arg=None):
+    def run_tap(self, frames, trees, arg=None, cpu: list | None = None):
         taps = []
-        frames, trees = list(frames), list(trees)
-        with patch.object(F, 'flow_find', side_effect=lambda s, sel, t: (btn(), trees[0])), \
+        frames, trees, cpu = list(frames), list(trees), list(cpu or [])
+        with patch.object(F, '_app_cpu_wait', side_effect=lambda s: cpu.pop(0) if cpu else None), \
+             patch.object(F.time, 'sleep'), \
+             patch.object(F, 'flow_find', side_effect=lambda s, sel, t: (btn(), trees[0])), \
              patch.object(F, 'get_tree', side_effect=lambda s: {'nodes': trees[-1]}), \
              patch.object(F, 'screen_activity', side_effect=Sequence(frames).read), \
              patch.object(F, 'screen_size', return_value=(402, 874)), \
@@ -51,6 +53,29 @@ class TapRetry(unittest.TestCase):
         self.assertNotIn('retried', out)
         out, taps = self.run_tap([frame(), frame()], [same, [btn(), dict(btn('Confirm'), i=2, f=[0, 0, 10, 10])]])
         self.assertEqual(len(taps), 1)
+
+    def test_a_starved_app_is_waited_for_then_retried(self) -> None:
+        # reliability 12-16: the app's cgroup waited for a CPU 90% of the tap's settle; a 0.25 s step later it had its CPU
+        same = [btn()]
+        out, taps = self.run_tap([frame(), frame()], [same, same], cpu=[(0.0, 0), (1.0, 900_000), (1.25, 910_000)])
+        self.assertEqual(len(taps), 2)
+        self.assertTrue(out['retried'])
+        self.assertFalse(out['starved']['gave_up'])
+
+    def test_an_app_starved_throughout_is_never_tapped_twice(self) -> None:
+        # lab 6, 16 flows at once: the first tap had worked, the app drew it later; a retry hit the next screen
+        same = [btn()]
+        cpu = [(0.0, 0)] + [(1.0 + k / 4, 900_000 + k * 250_000) for k in range(16)]
+        out, taps = self.run_tap([frame(), frame()], [same, same], cpu=cpu)
+        self.assertEqual(len(taps), 1)
+        self.assertNotIn('retried', out)
+        self.assertTrue(out['starved']['gave_up'])
+
+    def test_an_app_with_its_cpu_is_judged_at_once(self) -> None:
+        same = [btn()]
+        out, taps = self.run_tap([frame(), frame()], [same, same], cpu=[(0.0, 0), (1.0, 50_000)])
+        self.assertEqual(len(taps), 2)
+        self.assertNotIn('starved', out)
 
     def test_opt_out(self):
         same = [btn()]
