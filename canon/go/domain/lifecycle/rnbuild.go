@@ -20,7 +20,9 @@ func BakedJS(fsys fs.FS) string {
 	}
 	bundle := ""
 	for _, e := range entries {
-		if bundle == "" && strings.HasSuffix(e.Name(), ".jsbundle") && (e.Type().IsRegular() || e.Type()&fs.ModeSymlink != 0) {
+		// "._main.jsbundle" is macOS tar's AppleDouble metadata for main.jsbundle, not a bundle.
+		if bundle == "" && strings.HasSuffix(e.Name(), ".jsbundle") && !strings.HasPrefix(e.Name(), "._") &&
+			(e.Type().IsRegular() || e.Type()&fs.ModeSymlink != 0) {
 			bundle = e.Name()
 		}
 	}

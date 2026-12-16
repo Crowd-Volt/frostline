@@ -82,6 +82,11 @@ if [[ -n $record_flow ]]; then
   single=$([[ $record_flow == "${FL_FLOWS:-}" ]] && echo 1 || echo 0)
   rec="$FL_OUT/recording"
   t=$SECONDS
+  # a device of this runner's own: the box may hold other devices (a review take-over pool, another runner), which a
+  # solo launch waits for and `down --all` would stop. One name per runner, not per run: `down` leaves the device a warm
+  # standby (probe 12-16), which the runner's next job reuses instead of each run leaving one behind.
+  FROSTLINE_DEVICE=ci-$(printf '%s' "${RUNNER_NAME:-runner}-${FL_JOB:-job}" | sha1sum | cut -c1-10)
+  export FROSTLINE_DEVICE
   frostline up "$app_name" > /dev/null || fail "frostline up $app_name failed."
   # record --video needs ffmpeg, which GitHub's runner images do not ship
   if (( ${FL_RECORD_SECONDS:-0} > 0 )) && ! command -v ffmpeg > /dev/null; then
@@ -132,7 +137,7 @@ if [[ -n $record_flow ]]; then
     fi
     rm -rf -- "$rec"
   fi
-  frostline down --all --wait > /dev/null || true
+  frostline down --wait > /dev/null || true
   if (( single )); then
     row "Flow \`$(basename "$record_flow")\`" $rc - $((SECONDS - t))
   elif (( rc != 0 )); then

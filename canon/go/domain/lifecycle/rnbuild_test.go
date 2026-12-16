@@ -22,6 +22,7 @@ func TestBakedJSIsAReleaseBundleWithoutADevClient(t *testing.T) {
 		"a native app":              {fstest.MapFS{"Info.plist": file, "Wikipedia": file}, ""},
 		"an EAS update build":       {fstest.MapFS{"main.jsbundle": file, "EXUpdates.bundle/app.manifest": file}, "main.jsbundle"},
 		"a linked bundle":           {fstest.MapFS{"main.jsbundle": link, "assets/main.jsbundle": file}, "main.jsbundle"},
+		"a tar made on a Mac":       {fstest.MapFS{"._main.jsbundle": file, "main.jsbundle": file, "._Info.plist": file}, "main.jsbundle"},
 		"a launcher in a framework": {fstest.MapFS{"main.jsbundle": file, "Frameworks/EXDevLauncher.framework/EXDevLauncher.bundle/x": file}, ""},
 	} {
 		if got := BakedJS(c.files); got != c.want {

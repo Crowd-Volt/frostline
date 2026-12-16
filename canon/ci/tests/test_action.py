@@ -1,5 +1,6 @@
 """Exercise the action's scripts without GitHub credentials, sudo, an Arm host or a Frostline install."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ N2 = 'Features\t: fp asimd atomics asimdrdm jscvt fcma lrcpc sha3 asimddp ilrcpc
 N1 = 'Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\nCPU part\t: 0xd0c\n'
 # the fake frostline: `test` writes the JUnit file FAKE_JUNIT names (or none) and exits FAKE_RC; record writes a video
 FROSTLINE = r'''
-echo "$*" >> "$FAKE_LOG"
+echo "${FROSTLINE_DEVICE:+[$FROSTLINE_DEVICE] }$*" >> "$FAKE_LOG"
 case "$1 ${2:-}" in
   "--version "*) echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
   "test xctest"|"test flow")
@@ -212,6 +213,11 @@ esac
         log = (self.root / 'log').read_text()
         self.assertEqual(log.count('test flow'), 1)
         self.assertIn('up My App', log)
+        # the recorded device is the runner's own, and only it is stopped: the box may hold others' devices (probe 12-16)
+        dev = re.search(r'^\[(ci-[0-9a-f]{10})\] up My App$', log, re.M)
+        self.assertIsNotNone(dev, log)
+        self.assertIn('[%s] down --wait' % dev.group(1), log)
+        self.assertNotIn('--all', log)
         self.assertIn('app add %s --no-warm' % (self.root / 'My App.app'), log)
         self.assertIn('--background --video --seconds 20', log)
         out = self.outputs()
