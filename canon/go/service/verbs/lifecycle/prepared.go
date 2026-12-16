@@ -58,6 +58,7 @@ type Prepared struct {
 	// Now is the clock (nil: time.Now).
 	Now     func() time.Time
 	refills map[string]bool // the devices a refill runs for: true asks it to look once more when it ends
+	halts   int             // the `down --all` calls running (Halt): no refill starts, and none forks again
 	work    sync.WaitGroup  // the background work: downs and refills
 	mu      sync.Mutex      // guards refills
 }
@@ -438,6 +439,9 @@ func (p *Prepared) Refill(ctx context.Context, c *service.Request, device string
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.halts > 0 {
+		return false
+	}
 	if _, running := p.refills[device]; running {
 		p.refills[device] = true
 		return true
@@ -479,6 +483,9 @@ const (
 func (p *Prepared) refill(ctx context.Context, c *service.Request, device string) {
 	tried := map[string]bool{}
 	for range preparedNames {
+		if p.halted() {
+			return
+		}
 		cur, ready := p.awaitReady(ctx, device)
 		if !ready {
 			return
@@ -597,8 +604,8 @@ func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, n
 		p.down(context.WithoutCancel(ctx), c, name, rec.ID)
 		return prepFailed
 	}
-	if !p.parentUp(ctx, device) {
-		return fail("its device went down while it was forked", nil)
+	if why := p.unwanted(ctx, device); why != "" {
+		return fail(why+" while it was forked", nil)
 	}
 	seed, err := p.Host.StoreHome(ctx, ports.StoreRef{Key: dataKey(name), Bundle: bundle})
 	if err != nil {
@@ -617,8 +624,8 @@ func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, n
 		return fail("it cannot be paused", err)
 	}
 	p.forget(name)
-	if !p.parentUp(ctx, device) {
-		return fail("its device went down while it was prepared", nil)
+	if why := p.unwanted(ctx, device); why != "" {
+		return fail(why+" while it was prepared", nil)
 	}
 	frozen := p.now()
 	note.FrozenAt, note.Still = unixSeconds(frozen), still
@@ -632,14 +639,46 @@ func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, n
 	return prepOK
 }
 
-// parentUp says whether device still has a session that is not over. A fork admitted late (a busy box makes it wait for its
-// turn) can end after a `down` of its device, or a `down --all`, has read the sessions: lab 6 12-16, 12 prepared devices of 16
-// downed FlowLab devices came up 1-2 min after `down --all --wait` returned, stayed frozen, and made the installer refuse.
-// A prepared device of a device that is gone serves no one, so it goes down.
-func (p *Prepared) parentUp(ctx context.Context, device string) bool {
+// unwanted says why a prepared device of device serves no one ("" when it does): a `down --all` runs, or device has no session
+// that is not over. A fork admitted late (a busy box makes it wait for its turn) can end after a `down` of its device, or a
+// `down --all`, has read the sessions: lab 6 12-16, 12 prepared devices of 16 downed FlowLab devices came up 1-2 min after
+// `down --all --wait` returned, stayed frozen, and made the installer refuse. Such a prepared device goes down.
+func (p *Prepared) unwanted(ctx context.Context, device string) string {
+	if p.halted() {
+		return "a down --all began"
+	}
 	raw, found, err := p.Sessions.Get(ctx, device)
 	var rec preparedRecord
-	return err == nil && found && json.Unmarshal(raw, &rec) == nil && !recordOver(rec.Phase)
+	if err != nil || !found || json.Unmarshal(raw, &rec) != nil || recordOver(rec.Phase) {
+		return "its device went down"
+	}
+	return ""
+}
+
+// Halt stops every refill until release: no refill starts, a running one forks no more, and a fork that ends meanwhile goes
+// down. `down --all` holds it for its whole run: lab 6 12-16, its stops cancelled the NAME-p1 forks, the refills went on to fork
+// NAME-p2 (each fork holds its device for the copy), and the call ran out its 290 s deadline with 16 of 24 devices still up.
+func (p *Prepared) Halt() (release func()) {
+	if p == nil {
+		return func() {}
+	}
+	p.mu.Lock()
+	p.halts++
+	p.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			p.halts--
+			p.mu.Unlock()
+		})
+	}
+}
+
+func (p *Prepared) halted() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.halts > 0
 }
 
 // note writes the prepared note of session id at name.

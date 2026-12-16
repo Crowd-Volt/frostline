@@ -204,6 +204,7 @@ func (d *Deps) Family() service.Family {
 				forget = d.PauseGate.Forget
 			}
 			d.Sessions.Prepared = newPrepared(host.Prepared(), d.Pause, d.Saved, d.Sessions, fork.Handle, down.Handle, forget)
+			down.Prepared = d.Sessions.Prepared
 		}
 		start = func(ctx context.Context) {
 			settleClaims(ctx, agentsession.AccountBook(), down.Sessions)

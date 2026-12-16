@@ -49,6 +49,8 @@ type Down struct {
 	FinalSave func(ctx context.Context, run string) (saved bool, why string)
 	// ups are the launches in flight (Family shares them with up).
 	ups *launches
+	// Prepared is the core's prepared devices (nil: none); `down --all` halts their refills while it runs.
+	Prepared *Prepared
 	Reads
 	// Appear is how long a record whose launch names no supervisor yet gets to name one (0: supervisorAppears).
 	Appear time.Duration
@@ -499,6 +501,7 @@ func (h *Down) ask(ctx context.Context, tgt ports.RunAs, key, device string, ask
 
 // all is `down --all` (_down_all): every live device (never the runtime's own device), each stopped by the session its listing saw, then the check that none of their processes is left.
 func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o downOpts) (service.Reply, error) {
+	defer h.Prepared.Halt()()
 	tgt := target(c, "")
 	tgt.Solo = true
 	h.ups.callOff(lifecycle.DownAsk{}, func(d string) bool { return d != bgDevice })

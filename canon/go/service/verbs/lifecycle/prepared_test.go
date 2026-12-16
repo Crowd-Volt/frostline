@@ -537,3 +537,44 @@ func TestAForkThatEndsAfterItsDeviceWentDownIsDownedNotKept(t *testing.T) {
 		}
 	}
 }
+
+func TestARefillWaitsOutADownAll(t *testing.T) {
+	w := newPrepWorld()
+	w.put("dev", rec("live", nil))
+	p := w.prepared()
+	release := p.Halt()
+	if p.Refill(t.Context(), &service.Request{}, "dev") {
+		t.Fatal("a refill started while a down --all runs")
+	}
+	release()
+	release() // a second release changes nothing
+	if !p.Refill(t.Context(), &service.Request{}, "dev") {
+		t.Fatal("no refill after the down --all ended")
+	}
+	p.work.Wait()
+	if log := w.said(); len(log) == 0 || log[0] != "fork dev dev-p1" {
+		t.Fatalf("log %q", log)
+	}
+}
+
+func TestAForkThatEndsDuringADownAllIsDownedAndNoOtherStarts(t *testing.T) {
+	w := newPrepWorld()
+	w.put("dev", rec("live", nil))
+	p := w.prepared()
+	var release func()
+	w.onFork = func() { release = p.Halt() } // lab 6 12-16: down --all began while dev-p1 was copied; dev itself is still up
+	if !p.Refill(t.Context(), &service.Request{}, "dev") {
+		t.Fatal("no refill")
+	}
+	p.work.Wait()
+	release()
+	want := []string{"fork dev dev-p1", "down dev-p1 s-dev-p1 no_refill=true"}
+	if log := w.said(); !slices.Equal(log, want) {
+		t.Fatalf("log %q\nwant %q", log, want)
+	}
+}
+
+func TestANilPreparedHaltsNothing(t *testing.T) {
+	var p *Prepared
+	p.Halt()()
+}
