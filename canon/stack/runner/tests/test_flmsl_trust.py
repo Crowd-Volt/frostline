@@ -10,6 +10,8 @@ Pool tests, no compiler needed (compile_msl is replaced where a request is serve
   dropped with no result); results go through a pinned cache descriptor with O_EXCL|O_NOFOLLOW, so a link in the cache
   cannot redirect a write; each request compiles in its own scratch in CACHE/tmp; the compile worker has no socket of any kind (seccomp), no
   system call from 463 up, and the cache keeps a byte cap, shared ones within their rescan windows;
+  the prelude is precompiled by a confined child into CACHE/pch, which workers read and never write; a new cache prewarms
+  from the newest other cache's kept requests, each read and compiled as untrusted as any request;
 - run.py msl_request_folder: the grant is refused for a link or a foreign directory anywhere from STATE/flmsl to req/, and
   without the guest write guard; source_guard.checked_output refuses a grant through a non-root link.
 """
@@ -336,7 +338,18 @@ class Serve(Tmp):
         (c / 'req').mkdir(mode=0o700)
         return c
 
-    def serve(self, cache, compile_result=None, compile_error=None, compile_fn=None, extra=()):
+    def fake_clang(self, script='printf "%s\\n" "$@" > "$out"'):
+        """A stand-in clang for prepare_pch: sh, writing its last argument (the .pch). Its prefix (tool/) is what
+        sandbox_roots adds for it, outside the folders the Landlock tests probe."""
+        tool = self.td / 'tool' / 'bin'
+        tool.mkdir(parents=True, exist_ok=True)
+        clang, text = tool / 'clang', '#!/bin/sh\nfor out; do :; done\n' + script + '\n'
+        if not clang.exists() or clang.read_text() != text:   # the same clang keeps its stamp (prepare_pch names it)
+            clang.write_text(text)
+            clang.chmod(0o755)
+        return str(clang)
+
+    def serve(self, cache, compile_result=None, compile_error=None, compile_fn=None, extra=(), clang=None):
         class Stop(Exception):
             pass
 
@@ -368,7 +381,8 @@ class Serve(Tmp):
         with mock.patch.object(FC, '_load_watch_module', return_value=FakeWM()), \
                 mock.patch.object(FC, '_drop_scratch', side_effect=_keep_records), \
                 mock.patch.object(FC, 'compile_msl', side_effect=fake_compile), mock.patch.dict(os.environ), \
-                mock.patch.object(FC.tempfile, 'tempdir', None):
+                mock.patch.object(FC.tempfile, 'tempdir', None), mock.patch.dict(FC.PCH), \
+                mock.patch.object(FC, 'CLANG', clang or self.fake_clang()):
             for e in extra:
                 e.start()
             try:
@@ -382,7 +396,7 @@ class Serve(Tmp):
         raise AssertionError('serve returned')
 
     def results(self, c):
-        return sorted(p.name for p in c.iterdir() if p.name not in ('req', 'tmp', 'serve.log'))
+        return sorted(p.name for p in c.iterdir() if p.name not in ('req', 'tmp', 'pch', 'serve.log'))
 
     def test_a_valid_request_compiles_in_the_cache_scratch(self):
         c = self.cache()
@@ -599,7 +613,7 @@ class Hostile(Serve):
                 raise OSError(errno.ENOSPC, 'No space left on device')
             return real(dir_fd, name, data)
         self.serve(c, extra=[mock.patch.object(FC, '_write_at', side_effect=full)])
-        self.assertEqual(self.results(c), [good + '.metallib'])
+        self.assertEqual(self.results(c), [good + '.json', good + '.metallib'])
         self.assertIn('WRITEFAIL ' + bad[:16], (c / 'serve.log').read_text())
 
     def test_a_crash_while_reading_or_forking_is_not_fatal(self):
@@ -749,8 +763,9 @@ class Hostile(Serve):
             key, body = request('kernel void k%d() {}' % i)
             (c / 'req' / (key + '.json')).write_text(body)
         self.serve(c, extra=[mock.patch.object(FC, 'CACHE_KEYS', 8)])
-        self.assertLessEqual(len(self.results(c)), 8)
-        self.assertGreaterEqual(len(self.results(c)), 6)
+        kept = {name[:64] for name in self.results(c)}
+        self.assertLessEqual(len(kept), 8)
+        self.assertGreaterEqual(len(kept), 6)
 
     def test_a_cache_far_from_its_caps_is_not_read_for_every_result(self):
         c = self.cache()
@@ -765,7 +780,7 @@ class Hostile(Serve):
                 listed.append(os.readlink('/proc/self/fd/%d' % at))
             return real(at)
         self.serve(c, extra=[mock.patch.object(FC.os, 'listdir', side_effect=listing)])
-        self.assertEqual(len(self.results(c)), 10)
+        self.assertEqual(len(self.results(c)), 20)   # each library and its request
         self.assertEqual(listed.count(str(c)), 1)
 
     def test_each_request_has_its_own_scratch_and_an_old_one_is_swept(self):
@@ -817,7 +832,7 @@ class Hostile(Serve):
         key, body = request('kernel void f() {}')
         (c / 'req' / (key + '.json')).write_text(body)
         self.serve(c)
-        self.assertEqual(self.results(c), [key + '.metallib'])
+        self.assertEqual(self.results(c), [key + '.json', key + '.metallib'])
         self.assertEqual(sorted(p.name for p in (c / 'tmp').iterdir()), ['compiles.jsonl'], (c / 'serve.log').read_text())
         self.assertEqual((stat.S_IMODE(kept.stat().st_mode), (kept / 'file').read_text()), (0o750, 'host file'))
         self.assertNotIn('SCRATCH', (c / 'serve.log').read_text())
@@ -828,7 +843,7 @@ class Hostile(Serve):
         (c / 'req' / (key + '.json')).write_text(body)
         with mock.patch.object(FC, '_remove_tree', side_effect=RecursionError('deep')):
             self.serve(c, extra=[mock.patch.object(FC, '_drop_scratch', _DROP)])
-        self.assertEqual(self.results(c), [key + '.metallib'])
+        self.assertEqual(self.results(c), [key + '.json', key + '.metallib'])
         self.assertIn('SCRATCH left', (c / 'serve.log').read_text())
 
     def test_a_worker_writes_no_file_past_its_cap(self):
@@ -865,9 +880,10 @@ class Hostile(Serve):
             key, body = request('kernel void f%d() {}' % i)
             keys.append(key)
             (c / 'req' / (key + '.json')).write_text(body)
-            self.serve(c, compile_fn=lambda src, macros: (b'M' * 1000, {}, []), extra=[mock.patch.object(FC, 'CACHE_CAP', 3 * 4096)])
-            os.utime(c / (key + '.metallib'), (1000 + i, 1000 + i))
-        self.assertEqual(self.results(c), sorted(k + '.metallib' for k in keys[2:]))
+            self.serve(c, compile_fn=lambda src, macros: (b'M' * 1000, {}, []), extra=[mock.patch.object(FC, 'CACHE_CAP', 6 * 4096)])   # 3 keys: a library and its request each
+            for kind in ('.metallib', '.json'):
+                os.utime(c / (key + kind), (1000 + i, 1000 + i))
+        self.assertEqual(self.results(c), sorted(k + kind for k in keys[2:] for kind in ('.metallib', '.json')))
         self.assertIn('TRIM 2 keys left the cache', (c / 'serve.log').read_text())
 
     def shared_cache_peaks(self, services, size, **caps):
@@ -1100,7 +1116,8 @@ class Hostile(Serve):
                                       ('request', c / 'req' / 'x', os.O_WRONLY | os.O_CREAT),
                                       ('toolchain', sys.executable, os.O_RDONLY), ('stubs', os.path.join(FC.STUBS, 'metal_stdlib'), os.O_RDONLY),
                                       ('scratch', os.path.join(FC.tempfile.gettempdir(), 'w'), os.O_WRONLY | os.O_CREAT),
-                                      ('shared-tmp', c / 'tmp' / 'w', os.O_WRONLY | os.O_CREAT), ('null', '/dev/null', os.O_WRONLY)]:
+                                      ('shared-tmp', c / 'tmp' / 'w', os.O_WRONLY | os.O_CREAT), ('null', '/dev/null', os.O_WRONLY),
+                                      ('pch', FC.PCH[False], os.O_RDONLY), ('pch-write', c / 'pch' / 'w', os.O_WRONLY | os.O_CREAT)]:
                 try:
                     os.close(os.open(path, flags | os.O_CLOEXEC, 0o600))
                     seen[name] = 'ok'
@@ -1111,7 +1128,7 @@ class Hostile(Serve):
         compiles = self.serve(c, compile_fn=probe)
         self.assertEqual(compiles[-1]['seen'], {'fifo': 'EACCES', 'zero': 'EACCES', 'secret': 'EACCES', 'write-outside': 'EACCES',
                                                 'result': 'EACCES', 'request': 'EACCES', 'toolchain': 'ok', 'stubs': 'ok',
-                                                'scratch': 'ok', 'shared-tmp': 'EACCES', 'null': 'ok'})
+                                                'scratch': 'ok', 'shared-tmp': 'EACCES', 'null': 'ok', 'pch': 'ok', 'pch-write': 'EACCES'})
         self.assertFalse((self.td / 'new').exists())
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Landlock')
@@ -1182,6 +1199,174 @@ class Hostile(Serve):
 
 
 @unittest.skipUnless(__import__('shutil').which('clang-19'), 'needs clang-19 (lab 5): runs the real preprocessor in the worker')
+class PrecompiledPrelude(Serve):
+    """prepare_pch: the prelude is precompiled once per cache and flag set, by a child confined as a worker is; a failure
+    leaves the compiles on -include."""
+
+    def test_the_prelude_is_precompiled_once_per_flag_set_and_kept(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+
+        def seen(src, macros):
+            _fake_compile_record({'pch': {str(k): v for k, v in FC.PCH.items()}})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=seen)
+        made = sorted((c / 'pch').iterdir())
+        self.assertEqual(len(made), 2)
+        texts = [p.read_text().split('\n') for p in made]
+        self.assertEqual(sorted('-fms-extensions' in t for t in texts), [False, True])
+        for t in texts:
+            self.assertIn('-emit-pch', t)
+            self.assertIn(FC.PRELUDE, t)
+        self.assertEqual(sorted(compiles[-1]['pch'].values()), [str(p) for p in made])
+        self.assertEqual((c / 'serve.log').read_text().count(' PCH '), 2)
+        stamps = [p.stat().st_mtime_ns for p in made]
+        (c / 'req' / (key + '.json')).write_text(body)
+        compiles = self.serve(c, compile_fn=seen)   # the same clang and prelude: kept, not built again
+        self.assertEqual([p.stat().st_mtime_ns for p in sorted((c / 'pch').iterdir())], stamps)
+        self.assertEqual(sorted(compiles[-1]['pch'].values()), [str(p) for p in made])
+        self.assertEqual((c / 'serve.log').read_text().count(' PCH '), 2)
+        (c / 'req' / (key + '.json')).write_text(body)
+        compiles = self.serve(c, compile_fn=seen, clang=self.fake_clang('exit 1'))   # another clang: never the old ones
+        self.assertEqual(compiles[-1]['pch'], {})
+        self.assertEqual((c / 'serve.log').read_text().count('PCHFAIL'), 2)
+
+    def test_a_failed_precompile_is_logged_and_the_compiles_go_on(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+
+        def seen(src, macros):
+            _fake_compile_record({'pch': dict(FC.PCH)})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=seen, clang=self.fake_clang('exit 1'))
+        self.assertEqual(compiles[-1], {'pch': {}})
+        self.assertEqual(self.results(c), [key + '.json', key + '.metallib'])
+        self.assertEqual((c / 'serve.log').read_text().count('PCHFAIL'), 2)
+        self.assertEqual(list((c / 'pch').iterdir()), [])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Landlock')
+    def test_the_precompile_writes_only_its_scratch(self):
+        c = self.cache()
+        escape = self.td / 'escape'
+        self.serve(c, clang=self.fake_clang(f'true > {escape} 2>/dev/null; true > {c}/pch/planted 2>/dev/null; echo pch > "$out"'))
+        self.assertFalse(escape.exists())
+        self.assertEqual(sorted(p.read_text() for p in (c / 'pch').iterdir()), ['pch\n', 'pch\n'])
+
+    def test_a_compile_uses_the_matching_pch_and_falls_back_when_clang_refuses_it(self):
+        with mock.patch.dict(FC.PCH, {False: '/c/pch/a.pch', True: '/c/pch/b.pch'}):
+            plain = [FC.CLANG, *FC.CODEGEN, '-include', FC.PRELUDE, '-S', '-emit-llvm', 'x.metal', '-o', 'x.ll']
+            FC.use_pch(plain)
+            self.assertEqual(plain[plain.index('-include-pch') + 1], '/c/pch/a.pch')
+            self.assertNotIn('-include', plain)
+            ms = [FC.CLANG, '-fms-extensions', *FC.CODEGEN, '-include', FC.PRELUDE, 'x.metal']
+            FC.use_pch(ms)
+            self.assertEqual(ms[ms.index('-include-pch') + 1], '/c/pch/b.pch')
+            named = [FC.CLANG, *FC.CODEGEN, '-include', os.path.basename(FC.PRELUDE), 'x.metal']   # CompileOptions: as written
+            FC.use_pch(named)
+            self.assertNotIn('-include-pch', named)
+            self.assertFalse(FC.drop_pch(plain, FC.CompileError("x.metal:3:1: error: unknown type name 'flot'")))
+            self.assertTrue(FC.drop_pch(plain, FC.CompileError("fatal error: file '%s' has been modified since the precompiled "
+                                                               "header '/c/pch/a.pch' was built" % FC.PRELUDE)))
+            self.assertEqual(plain[plain.index('-include') + 1], FC.PRELUDE)
+            self.assertFalse(FC.drop_pch(plain, FC.CompileError('precompiled')))
+
+    @unittest.skipUnless(FC.shutil.which('clang-19'), 'clang-19')
+    def test_the_precompiled_prelude_gives_the_same_ir_as_the_include(self):
+        c = self.cache()
+        (c / 'tmp').mkdir(mode=0o700)
+        fd = os.open(c, os.O_RDONLY | os.O_DIRECTORY)
+        with mock.patch.dict(FC.PCH), open(os.devnull, 'w') as log:
+            try:
+                FC.prepare_pch(str(c), fd, str(c / 'tmp'), log)
+            finally:
+                os.close(fd)
+            self.assertEqual(sorted(FC.PCH), [False, True])
+            src = self.td / 'x.metal'
+            src.write_text('using namespace metal;\nextern "C" float4 k(float4 x) { return fract(x) * dot(x.xyz, float3(1.0f)); }\n')
+            out = {}
+            for way in ('include', 'pch'):
+                command = [FC.CLANG, *FC.CODEGEN, '-include', FC.PRELUDE, '-S', '-emit-llvm', str(src), '-o', str(self.td / way)]
+                if way == 'pch':
+                    FC.use_pch(command)
+                    self.assertIn('-include-pch', command)
+                FC.run(command)
+                out[way] = (self.td / way).read_text().split('\n', 2)[2]   # past the ModuleID and source_filename lines
+            self.assertEqual(out['include'], out['pch'])
+
+
+class Prewarm(Serve):
+    """A new receipt's cache compiles, while req/ is idle, the requests the newest other cache of the state kept beside its
+    libraries; each is read and compiled like a request, and nothing is compiled twice."""
+
+    def receipts(self, *names):
+        made = []
+        for i, name in enumerate(names):
+            c = self.td / 'flmsl' / name
+            (c / 'req').mkdir(parents=True, mode=0o700)
+            os.chmod(c, 0o700)
+            os.utime(c, (2000 + i, 2000 + i))
+            made.append(c)
+        return made
+
+    def keep(self, cache, src, at):
+        key, body = request(src)
+        (cache / (key + '.json')).write_text(body)
+        (cache / (key + '.metallib')).write_bytes(b'MTLB')
+        os.utime(cache / (key + '.json'), (at, at))
+        return key
+
+    def order(self, src, macros):
+        _fake_compile_record({'order': src})
+        return b'MTLB', {}, []
+
+    def test_the_newest_other_caches_requests_compile_after_the_apps_oldest_first(self):
+        old, newer, c = self.receipts('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'cccccccccccc')
+        self.keep(old, 'kernel void stale() {}', 50)
+        second = self.keep(newer, 'kernel void second() {}', 200)
+        first = self.keep(newer, 'kernel void first() {}', 100)
+        os.utime(old, (1000, 1000))   # the newest other cache is the one written last
+        os.utime(newer, (3000, 3000))
+        key, body = request('kernel void asked() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        compiles = self.serve(c, compile_fn=self.order)
+        self.assertEqual([r['order'] for r in compiles if 'order' in r], ['kernel void asked() {}', 'kernel void first() {}', 'kernel void second() {}'])
+        self.assertEqual(self.results(c), sorted(k + kind for k in (key, first, second) for kind in ('.json', '.metallib')))
+        log = (c / 'serve.log').read_text()
+        self.assertIn('PREWARM 2 requests', log)
+        self.assertEqual(len([l for l in log.splitlines() if l.split(' ')[1:2] == ['warm']]), 2)
+
+    def test_a_key_compiled_already_or_taken_by_another_service_is_left(self):
+        newer, c = self.receipts('bbbbbbbbbbbb', 'cccccccccccc')
+        done = self.keep(newer, 'kernel void done() {}', 100)
+        taken = self.keep(newer, 'kernel void taken() {}', 200)
+        (c / (done + '.metallib')).write_bytes(b'MTLB')
+        (c / 'tmp').mkdir(mode=0o700)
+        (c / 'tmp' / ('warm-' + taken)).write_text('')
+        self.assertEqual([r for r in self.serve(c, compile_fn=self.order) if 'order' in r], [])
+
+    def test_a_kept_request_is_as_untrusted_as_any(self):
+        newer, c = self.receipts('bbbbbbbbbbbb', 'cccccccccccc')
+        key, body = request('kernel void real() {}')
+        (newer / ('e' * 64 + '.json')).write_text(body)   # not its key: dropped in the worker
+        (self.td / 'outside.json').write_text(body)
+        os.symlink(self.td / 'outside.json', newer / (key + '.json'))   # a link: never read
+        self.assertEqual([r for r in self.serve(c, compile_fn=self.order) if 'order' in r], [])
+        self.assertEqual(self.results(c), [])
+        self.assertIn('BADREQ eeeeeeeeeeeeeeee', (c / 'serve.log').read_text())
+
+    def test_a_shared_or_linked_other_cache_is_not_read(self):
+        newer, c = self.receipts('bbbbbbbbbbbb', 'cccccccccccc')
+        self.keep(newer, 'kernel void k() {}', 100)
+        os.chmod(newer, 0o770)
+        self.assertEqual([r for r in self.serve(c, compile_fn=self.order) if 'order' in r], [])
+        os.chmod(newer, 0o700)
+        os.rename(newer, self.td / 'elsewhere')
+        os.symlink(self.td / 'elsewhere', newer)
+        self.assertEqual([r for r in self.serve(c, compile_fn=self.order) if 'order' in r], [])
+
+
 class HostileClang(Tmp):
     """The real clang-19 preprocessor in the real compile worker: a FIFO, /dev/zero and a slow source end quickly."""
 

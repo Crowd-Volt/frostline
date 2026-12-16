@@ -66,6 +66,18 @@ flmslc.py serve <cache>                          (host process, outside the app)
   macro names, whose file name is the key of its contents (else dropped, and no result is written). Every write goes through
   a pinned descriptor of the cache with `O_EXCL|O_NOFOLLOW` and a rename. Each request's compiler scratch is its own folder
   in `<cache>/tmp`, removed after it; a start sweeps what a killed service left there.
+- **The prelude is precompiled once per cache** (`prepare_pch`, 12-16). A start builds `<cache>/pch/<hash>.pch` for the
+  two flag sets a served compile uses (with and without `-fms-extensions`), named by the flags and the clang and prelude
+  files, from kit files only, by clang in a child confined as a worker is; workers may read `pch/` and never write it.
+  clang then loads it instead of parsing the 260 KB prelude in every compile: 140 ms less of a ~190 ms clang step on
+  lab 5, the same IR. A cold cache (every new receipt) matters because the app waits for each library: CV's event page
+  asks for 17 in a row as its checkout sheet first appears. A PCH that fails to build, or that clang refuses, leaves the
+  compile on `-include`.
+- **A new receipt's cache is prewarmed** (`prewarm_list`, 12-16). An ok key keeps its request beside its library
+  (`<key>.json`, counted in the cache's caps). A service whose `req/` is idle compiles the newest other cache's kept
+  requests (the last 512, oldest first: the order the apps asked) that its own cache lacks, one at a time, each read like a
+  request (no link, at most 16 MiB) and compiled in a worker. Services sharing the cache take each key once (an `O_EXCL`
+  mark in `tmp/`). So a kit update that changes the compiler no longer makes the app wait for every library again.
 - **Nothing a request does stops the service** (review #1514 F1/F2). A request is read once, removed from `req/` before it
   is parsed or compiled (a request that crashes or hangs a compile is never replayed by a later service), then parsed
   (strict UTF-8, `json.loads`) and compiled in a forked worker: its own process group, `RLIMIT_AS` 4 GiB, 60 s of wall time

@@ -57,6 +57,7 @@ REQUEST_TIMEOUT = 150       # seconds of wall time for one whole request in the 
 STEP_MEMORY = 4 << 30       # RLIMIT_AS of the worker and every compiler step it runs
 LIMITED = False             # set in the worker: run() applies STEP_TIMEOUT
 INCLUDE_ROOTS = None        # set in the worker: the only folders a source's #include may name (stub-include, the prelude's)
+PCH = {}                    # set by serve(): {'-fms-extensions' among a compile's flags: the prelude precompiled for them}
 _TRANSIENT_MARKS = ('PLEASE submit a bug report', 'LLVM ERROR: out of memory', 'std::bad_alloc', 'Cannot allocate memory',
                     'No space left on device', 'Disk quota exceeded', 'MemoryError', 'Stack dump:')
 
@@ -2152,6 +2153,9 @@ def wide_int_lanes(ir):
 # that clang itself emits stay memcpy/memset (Iridium 0049 lowers those).
 NO_LOOP_IDIOM = ['-disable-loop-idiom-memset', '-disable-loop-idiom-memcpy']
 NO_LOOP_IDIOM_CLANG = [x for f in NO_LOOP_IDIOM for x in ('-mllvm', f)]
+# clang's code generation flags (compile_msl), which the precompiled prelude is built with too (prepare_pch)
+CODEGEN = ['-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16', '-cl-no-stdinc',
+           '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', *NO_LOOP_IDIOM_CLANG, '-Wno-everything']
 
 def promote_global_ctors(ir):
     """Iridium 0005 executes functions in section "air.static_init" and ignores @llvm.global_ctors.
@@ -2264,6 +2268,25 @@ class CompileOptions:
             raise CompileError('unsupported Metal language version ' + self.language_version)
         if math_mode not in ('fast', 'safe') or fp32_functions not in ('fast', 'precise'):
             raise CompileError('unsupported Metal math policy')
+
+
+def use_pch(command):
+    """The prelude precompiled for COMMAND's flags (prepare_pch) in place of its -include: clang then reads the prelude's
+    declarations instead of parsing its 260 KB again (lab 5 12-16: 140 ms of a 190 ms clang step, the same IR)."""
+    pch, at = PCH.get('-fms-extensions' in command), command.index('-include')
+    if pch and command[at + 1] == PRELUDE:
+        command[at:at + 2] = ['-include-pch', pch]
+
+
+def drop_pch(command, error):
+    """A precompiled prelude clang refuses (another clang, a changed prelude) gives way to the -include it replaced."""
+    if '-include-pch' not in command:
+        return False
+    at = command.index('-include-pch')
+    if command[at + 1] not in str(error) and 'precompiled' not in str(error):
+        return False
+    command[at:at + 2] = ['-include', PRELUDE]
+    return True
 
 
 def drop_redefinitions(path, command):
@@ -2444,9 +2467,7 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         refuse_unsupported_narrow(narrow_layouts(declared, structs, simd16), structs)
         text = dialect_identifiers(metal_body) if escape_identifiers else metal_body
         open(f'{w}/rewritten.metal', 'w').write(text)
-        command = [CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
-                   '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', *NO_LOOP_IDIOM_CLANG, '-Wno-everything', '-include', PRELUDE,
-                   '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll']
+        command = [CLANG, *CODEGEN, '-include', PRELUDE, '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll']
         if options is not None:
             command.remove('-Wno-everything')
             command[command.index(PRELUDE)] = os.path.basename(PRELUDE)
@@ -2487,12 +2508,16 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
                         t['reverse_bits_check'] = 'inconclusive'
                         break
                     raise CompileError('reverse_bits: cannot verify source integer width before short widening\n' + str(error)) from error
+        use_pch(command)
         first_error = None
         for _round in range(4):
             try:
                 result = run(command)
                 break
             except CompileError as error:
+                if drop_pch(command, error):
+                    t['pch'] = 'refused'
+                    continue
                 first_error = first_error or error
                 # a source that still fails after these repairs reports the compiler's original error
                 if _round < 3 and 'redefinition of' in str(error) and drop_redefinitions(f'{w}/rewritten.metal', command):
@@ -2841,9 +2866,10 @@ def _no_sockets():
 
 def sandbox_roots(scratch):
     """What a compile may read: the toolchain (system /usr, each tool's own install prefix, the dynamic loader cache), this
-    folder (stub headers, prelude, make-metallib.py), the kit plugin's folder and the request scratch. Nothing in /dev
+    folder (stub headers, prelude, make-metallib.py), the kit plugin's folder, the precompiled prelude's (CACHE/pch, host space
+    like every result) and the request scratch. Nothing in /dev
     (except /dev/null), /proc, the state, the guest's folders or the user's home. It may write only the scratch."""
-    reads = {'/usr', '/etc/ld.so.cache', HERE, os.path.dirname(os.path.abspath(PLUGIN))}
+    reads = {'/usr', '/etc/ld.so.cache', HERE, os.path.dirname(os.path.abspath(PLUGIN)), *map(os.path.dirname, PCH.values())}
     for tool in (CLANG, LLVM_LINK, OPT, LLVM_AS, 'llvm-nm-19', sys.executable):
         found = shutil.which(tool)
         if found:
@@ -2863,25 +2889,33 @@ def _close_others(keep):
                 os.close(fd)
 
 
+def _confine(scratch, keep):
+    """In a forked child of the service: its own process group, no descriptor of the service's but KEEP, the limits (no file
+    past WORKER_FILE_CAP, STEP_MEMORY, CPU time), Landlock (sandbox_roots: it writes only SCRATCH), no socket, STEP_TIMEOUT."""
+    global LIMITED
+    os.setpgid(0, 0)
+    _close_others(keep)
+    tempfile.tempdir = os.environ['TMPDIR'] = scratch
+    resource.setrlimit(resource.RLIMIT_FSIZE, (WORKER_FILE_CAP, WORKER_FILE_CAP))
+    resource.setrlimit(resource.RLIMIT_AS, (STEP_MEMORY, STEP_MEMORY))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_CPU, (REQUEST_TIMEOUT + 10, REQUEST_TIMEOUT + 10))
+    reads, writes = sandbox_roots(scratch)
+    _landlock(reads, writes)
+    _no_sockets()
+    LIMITED = True
+
+
 def _worker(name, data, scratch, out_fd):
     """In the forked worker: limits, Landlock, then the request is parsed (parse_request) and compiled, and one JSON header
     line plus its payload goes to out_fd. Head status: ok (payload: the library), error (payload: the .metal and .macros.json
     texts, sizes in the head, empty when larger than MAX_REQUEST together), badmacros, badreq (the request is refused),
     transient (says nothing about the source)."""
-    global LIMITED, INCLUDE_ROOTS
+    global INCLUDE_ROOTS
     payload = b''
     try:
-        os.setpgid(0, 0)
-        _close_others(out_fd)
-        tempfile.tempdir = os.environ['TMPDIR'] = scratch
-        resource.setrlimit(resource.RLIMIT_FSIZE, (WORKER_FILE_CAP, WORKER_FILE_CAP))
-        resource.setrlimit(resource.RLIMIT_AS, (STEP_MEMORY, STEP_MEMORY))
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        resource.setrlimit(resource.RLIMIT_CPU, (REQUEST_TIMEOUT + 10, REQUEST_TIMEOUT + 10))
-        reads, writes = sandbox_roots(scratch)
-        _landlock(reads, writes)
-        _no_sockets()
-        LIMITED, INCLUDE_ROOTS = True, (STUBS, os.path.dirname(os.path.abspath(PRELUDE)))
+        _confine(scratch, out_fd)
+        INCLUDE_ROOTS = (STUBS, os.path.dirname(os.path.abspath(PRELUDE)))
         try:
             key, source, macros = parse_request(name, data)
         except BadMacros as ex:
@@ -2998,7 +3032,7 @@ def _log(log, text):
 CACHE_CAP = 512 << 20   # SEC-2147 A2: disk bytes of results a cache is kept to (shared: see _trim); a page can ask for any number
 CACHE_KEYS = 16384      # and the keys (at most three files each): millions of tiny ones would fill inodes and stall the service
 LOG_CAP = 8 << 20       # serve.log starts over past this
-RESULT_NAME = re.compile(r'([0-9a-f]{64})\.(?:metallib|err|metal|macros\.json)')
+RESULT_NAME = re.compile(r'([0-9a-f]{64})\.(?:metallib|err|metal|macros\.json|json)')   # .json: an ok key's request (prewarm)
 _BLOCK = 4096           # the least a result file is charged (SEC-2148 B1): its block on disk
 RESCAN = 256            # the keys (or an eighth of either cap) written between two scans of a cache far from its caps: another
 _usage = {}             # service may share it. The cache served, as of the last scan plus since: bytes, keys; written, written_keys
@@ -3155,6 +3189,13 @@ def serve_one(cache_fd, req_fd, log, f, scratch):
     if not claimed:
         _log(log, f'BADREQ {f[:16]} could not be removed')
         return False
+    _serve_data(cache_fd, log, f, data, scratch, t0)
+    return True
+
+
+def _serve_data(cache_fd, log, f, data, scratch, t0, how='ok'):
+    """Compile one request's bytes DATA (named F) in a worker and write its result; an ok key keeps its request beside the
+    library (<key>.json), which the next compiler receipt's cache compiles before the app asks (prewarm)."""
     key = f[:64]
     try:
         own = tempfile.mkdtemp(prefix='r-', dir=scratch)   # this request's alone: all its worker may write (SEC-2148)
@@ -3166,8 +3207,8 @@ def serve_one(cache_fd, req_fd, log, f, scratch):
         status, payload, head = 'transient', '%s: %s' % (type(ex).__name__, ex), {}
     ms = round((time.time() - t0) * 1000)
     if status == 'ok':
-        if _results(cache_fd, log, key, [(key + '.metallib', payload)]):
-            _log(log, f'ok {key[:16]} {len(data)}B {len(payload)}B {json.dumps(head.get("t", {}))} {head.get("entries")}')
+        if _results(cache_fd, log, key, [(key + '.metallib', payload), (key + '.json', data)]):
+            _log(log, f'{how} {key[:16]} {len(data)}B {len(payload)}B {json.dumps(head.get("t", {}))} {head.get("entries")}')
     elif status == 'error':   # a compile error is a property of the source: cached, with what replays it offline
         # lab 3 v115: and its macros, so `flmslc.py compile KEY.metal OUT -D ...` replays the failure offline
         files = [(key + '.metal', head['metal']), (key + '.macros.json', head['macros_json'])] if 'metal' in head else []
@@ -3180,7 +3221,98 @@ def serve_one(cache_fd, req_fd, log, f, scratch):
         _log(log, f'BADREQ {f[:16]} {payload[:200]!r}')
     else:   # killed, timed out, out of memory, disk full: no .err, so the next request for this source compiles again
         _log(log, f'TRANSIENT {key[:16]} {ms}ms {payload[:300]!r}')
-    return True
+
+
+PREWARM_KEYS = 512   # the most a new cache compiles ahead: the last-written requests of the newest other receipt's cache
+RECEIPT_NAME = re.compile(r'[0-9a-f]{12}')
+
+
+def prewarm_list(cache):
+    """A new compiler receipt (every kit that changes the compiler) starts with an empty cache, and the app waits for every
+    library it asks for: CV's event page asks for 17 in a row as its checkout sheet first appears, past the sheet's ~2.2 s
+    open budget (12-16). So a service compiles, while req/ is idle, what the newest other cache of this state compiled:
+    the requests kept beside its libraries (<key>.json), oldest first, the order the apps asked for them.
+    -> (a pinned descriptor of that cache, names) or (None, [])."""
+    parent, own = os.path.split(os.path.abspath(cache))
+    try:
+        others = [e for e in os.scandir(parent) if RECEIPT_NAME.fullmatch(e.name) and e.name != own and e.is_dir(follow_symlinks=False)]
+        source = max(others, key=lambda e: e.stat(follow_symlinks=False).st_mtime_ns, default=None)
+        if source is None:
+            return None, []
+        fd = _private_dir(source.path)
+    except OSError:
+        return None, []
+    found = []
+    with contextlib.suppress(OSError):
+        for name in filter(REQUEST_NAME.fullmatch, os.listdir(fd)):
+            with contextlib.suppress(OSError):   # gone meanwhile: trimmed
+                found.append((os.stat(name, dir_fd=fd, follow_symlinks=False).st_mtime_ns, name))
+    return fd, [name for _, name in sorted(found)[-PREWARM_KEYS:]]
+
+
+def prewarm_one(cache_fd, source_fd, log, name, scratch):
+    """Compile one request of the other cache (prewarm_list) unless this cache has its result, or another service sharing
+    it took the key (an O_EXCL mark in CACHE/tmp, swept with the scratch). Read like a request, compiled in a worker."""
+    key = name[:64]
+    for done in (key + '.metallib', key + '.err'):
+        with contextlib.suppress(FileNotFoundError):
+            os.stat(done, dir_fd=cache_fd, follow_symlinks=False)
+            return
+    try:
+        os.close(os.open(os.path.join(scratch, 'warm-' + key), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+        data = read_request_bytes(source_fd, name)
+    except (OSError, ValueError):
+        return
+    _serve_data(cache_fd, log, name, data, scratch, time.time(), 'warm')
+
+
+def prepare_pch(cache, cache_fd, scratch, log):
+    """The prelude precompiled once per cache for each flag set a served compile uses (CODEGEN, with and without
+    -fms-extensions): CACHE/pch/<hash of the flags and the clang and prelude files>.pch, which use_pch puts in place of the
+    -include. Built from kit files only, by clang in a child confined as a request's worker is, and written like a result.
+    A cold cache (each new compiler receipt) otherwise parses the prelude in every compile while the app waits for its
+    library (CV relist 12-16: 17 compiles in a row during a sheet's first presentation). A failure is logged, never fatal."""
+    PCH.clear()
+    files = [os.path.realpath(shutil.which(CLANG) or CLANG), PRELUDE]
+    with contextlib.suppress(OSError):   # no clang: the compiles report it
+        files += [[s.st_size, s.st_mtime_ns] for s in map(os.stat, files)]
+    pch_fd = _private_dir('pch', cache_fd, create=True)
+    try:
+        for ms in (False, True):
+            argv = [CLANG, *(['-fms-extensions'] if ms else []), *CODEGEN, '-c', '-Xclang', '-emit-pch', PRELUDE, '-o']
+            name = hashlib.sha256(json.dumps([files, argv]).encode()).hexdigest()[:16] + '.pch'
+            with contextlib.suppress(FileNotFoundError):
+                if stat.S_ISREG(os.stat(name, dir_fd=pch_fd, follow_symlinks=False).st_mode):
+                    PCH[ms] = os.path.join(cache, 'pch', name)
+                    continue
+            t0, own = time.time(), tempfile.mkdtemp(prefix='pch-', dir=scratch)
+            try:
+                _write_at(pch_fd, name, _confined_output(argv + [os.path.join(own, 'prelude.pch')], own))
+                PCH[ms] = os.path.join(cache, 'pch', name)
+                _log(log, f'PCH {name} {round((time.time() - t0) * 1000)}ms')
+            except Exception as ex:
+                _log(log, f'PCHFAIL {name} {type(ex).__name__}: {str(ex)[:200]!r}')
+            finally:
+                _drop_scratch(own, log)
+    finally:
+        os.close(pch_fd)
+
+
+def _confined_output(argv, scratch):
+    """ARGV (which writes its last argument, in SCRATCH) run by a forked child under _confine -> the bytes it wrote."""
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        with contextlib.suppress(BaseException):
+            _confine(scratch, -1)
+            run(argv)
+            code = 0
+        os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    if status:
+        raise Transient('%s ended with wait status %d' % (os.path.basename(argv[0]), status))
+    with open(os.open(argv[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), 'rb') as f:
+        return f.read(WORKER_FILE_CAP)
 
 
 def serve(cache, plugin):
@@ -3203,6 +3335,10 @@ def serve(cache, plugin):
     _log(log, f'serve pid={os.getpid()}')
     _usage.clear()
     _sweep_scratch(scratch, log)
+    prepare_pch(cache, cache_fd, scratch, log)
+    source_fd, warm = prewarm_list(cache)
+    if warm:
+        _log(log, f'PREWARM {len(warm)} requests')
     wm = _load_watch_module()
     watch = wm.PathWatch([(os.path.join(cache, 'req'), wm.IN_CREATE | wm.IN_MOVED_TO)]) if wm is not None else None
     stuck = {}   # name -> inode of a request that could not be removed: skipped until it changes
@@ -3233,6 +3369,9 @@ def serve(cache, plugin):
                     stuck[f] = ino
             if processed > 0:
                 continue
+            if warm:   # req/ is idle
+                prewarm_one(cache_fd, source_fd, log, warm.pop(0), scratch)
+                continue
             if watch is not None:
                 watch.wait(armed_timeout=5.0, unarmed_timeout=0.5)
             else:
@@ -3243,6 +3382,8 @@ def serve(cache, plugin):
         log.close()
         os.close(req_fd)
         os.close(cache_fd)
+        if source_fd is not None:
+            os.close(source_fd)
 
 
 def main(a):
