@@ -70,7 +70,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bundle" && tar -xzf bundle.tar.gz -C "$RUNNER_TEMP/bundle"
       - name: iOS tests
         # pin to the commit of a release you reviewed; the action's tag names the kit it installs
-        uses: crowd-volt/frostline@alpha-4.38.43
+        uses: crowd-volt/frostline@alpha-4.38.44
         with:
           xctest-products: ${{ runner.temp }}/bundle/Products
           xctest-platform: ${{ runner.temp }}/bundle/Developer

@@ -51,7 +51,7 @@ draft for legal review.
 
    Where it is offered: beside the object code. Every release that ships these binaries carries the archive as a
    release asset next to the kit, frostline-darling-source-<id>.tar.xz, on that release's page of this repository
-   (for example the release tagged alpha-4.38.43), and the rest of the release's source is this repository at the same tag.
+   (for example the release tagged alpha-4.38.44), and the rest of the release's source is this repository at the same tag.
    TODO(founder): the name of the party making this offer (as in NOTICE) and an address for written source requests.
 
 3. Third-party components

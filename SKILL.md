@@ -26,7 +26,7 @@ If `sudo` asks for a password, ask the person to run the install line in step 2 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh -o get.sh
 cat get.sh                                     # optional: read it before running it
-FROSTLINE_VERSION=alpha-4.38.43 bash get.sh
+FROSTLINE_VERSION=alpha-4.38.44 bash get.sh
 ```
 
 `get.sh` downloads that release from this repository's GitHub releases and refuses it unless its `SHA256SUMS` carries a

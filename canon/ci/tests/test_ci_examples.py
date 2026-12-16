@@ -54,6 +54,9 @@ class ActionRef(unittest.TestCase):
         self.assertRegex(refs[0][1], r'^alpha-\d+\.\d+\.\d+(\.\d+)?$')
         pins = re.findall(r'FROSTLINE_VERSION=(\S+)', (ROOT / 'SKILL.md').read_text())
         self.assertEqual(set(pins), {refs[0][1]}, 'SKILL.md must install the release the action examples pin')
+        for licence in (ROOT / 'LICENSE', ROOT / 'canon/stack/legal/LICENSE.head'):
+            offered = re.findall(r'release tagged (\S+?)\)', licence.read_text())
+            self.assertEqual(set(offered), {refs[0][1]}, f'{licence.relative_to(ROOT)}: the source offer names another tag')
 
 
 class CiExamples(unittest.TestCase):
