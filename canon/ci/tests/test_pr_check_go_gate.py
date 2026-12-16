@@ -39,8 +39,9 @@ PC = load('pr_check_go_gate_under_test', Path(os.environ.get('FL_PR_CHECK_SRC') 
 
 def listed(*modules):
     """The MODULES (check.py names) that canon/ci/suites.json lists in go_lint_modules, space-separated: all four in the private
-    tree, the two workers in the public one, whose suites.json has no private section."""
-    return ' '.join(m for m in modules if f'canon/{m}/' in PC.GO_LINT_MODULES)
+    tree, the two workers in the public one, whose suites.json has no private section. One beside canon/ is named from canon/
+    (../review/statediff)."""
+    return ' '.join(m for m in modules if os.path.normpath(f'canon/{m}') + '/' in PC.GO_LINT_MODULES)
 
 
 class Tree(unittest.TestCase):
@@ -169,8 +170,9 @@ class Plan(Tree):
 
     def test_the_modules_beside_canon_go_are_linted_only_when_their_own_inputs_changed(self):
         resident, goru, labctl, abtool = 'stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'
-        prune = 'valtools/janitor/prune'
-        labctl, abtool, prune, both = listed(labctl), listed(abtool), listed(prune), listed(labctl, abtool, prune)
+        prune, review = 'valtools/janitor/prune', '../review/statediff'
+        labctl, abtool, prune, review, both = (listed(labctl), listed(abtool), listed(prune), listed(review),
+                                               listed(labctl, abtool, prune, review))
         for paths, env, linted in (
                 (['canon/go/domain/x.go'], {}, ''),                    # canon/go alone: no network, none of the four
                 (['canon/ci/pr_check.py'], {}, ''),
@@ -181,6 +183,7 @@ class Plan(Tree):
                 (['canon/valtools/labctl/app.go'], {}, labctl),
                 (['canon/valtools/abtool/go.mod', 'canon/go/x.go'], {}, abtool),
                 (['canon/valtools/janitor/prune/run.go'], {}, prune),
+                (['review/statediff/diff.go'], {}, review),             # a module beside canon/
                 (['canon/go/.golangci.yml'], {}, f'{resident} {both}'.strip()),
                 (['canon/go/tools/check.py'], {}, f'{resident} {both}'.strip()),
                 (['canon/go/tools/go.sum'], {}, f'{resident} {both}'.strip()),   # a new nilaway checks them again
@@ -613,7 +616,7 @@ class Gate(unittest.TestCase):
             self.skipTest('not a git checkout: ' + listed.stderr.strip())
         modules = {str(Path(p).parent) for p in listed.stdout.split() if '/vendor/' not in p}
         # canon/go/tools holds the pinned tools (nilaway), built and not linted
-        self.assertEqual(modules - {'canon/go', 'canon/go/tools'}, {'canon/' + m for m in self.G.LINT_MODULES})
+        self.assertEqual(modules - {'canon/go', 'canon/go/tools'}, {os.path.normpath('canon/' + m) for m in self.G.LINT_MODULES})
 
     goru_output = '--- SKIP: TestContainHelper (0.00s)\n--- PASS: TestRVGORUNoCodeFromString (0.3s)\nPASS\n'
 

@@ -195,6 +195,14 @@ class Recording:
         return round((e - s) * 1000)
 
 
+def base_of(spec: str | None) -> dict:
+    """source.base from --base REVISION[@RUN]: the base's revision and the workflow run whose bundle holds its states"""
+    if not spec:
+        return {}
+    rev, _, run = spec.partition('@')
+    return {'base': {'revision': rev, **({'run': run} if run else {})}}
+
+
 def build(cap: Path, work: Path, meta: dict) -> dict:
     flow_out = cap / 'flow'
     report = json.loads((flow_out / 'report.json').read_text())
@@ -295,7 +303,7 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
         title=meta.get('title') or report.get('name'),
         app={'name': meta['app_name'], 'bundle_id': meta.get('bundle_id') or report.get('appId'), 'digest': meta.get('app_digest'),
              'launch': meta.get('launch') or meta['app_name']},
-        source={'repo': meta.get('repo'), 'revision': meta.get('revision'), 'label': meta.get('label')},
+        source={'repo': meta.get('repo'), 'revision': meta.get('revision'), 'label': meta.get('label'), **base_of(meta.get('base'))},
         fixture={'name': meta.get('fixture_name') or report.get('name'), 'version': meta.get('fixture_version')},
         viewport={**(viewport or {}), 'device': device_name(status) or meta.get('device')},
         kit={'version': meta.get('kit') or (m.group(1) if m else None), 'about': version[:200]},
@@ -319,6 +327,7 @@ def main(argv=None) -> int:
     ap.add_argument('--revision', required=True)
     ap.add_argument('--repo')
     ap.add_argument('--label')
+    ap.add_argument('--base', help='REVISION[@RUN]: the base this run is compared with (FORMAT.md source.base)')
     ap.add_argument('--fixture', help='NAME:VERSION')
     ap.add_argument('--device')
     ap.add_argument('--kit')
@@ -327,7 +336,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     meta = {'app_name': a.app_name, 'bundle_id': a.bundle_id, 'revision': a.revision, 'repo': a.repo, 'label': a.label,
             'device': a.device, 'kit': a.kit, 'host': a.host, 'title': a.title,
-            'app_digest': a.app_digest or (tree_digest(a.app) if a.app else None), 'launch': a.launch_name}
+            'base': a.base, 'app_digest': a.app_digest or (tree_digest(a.app) if a.app else None), 'launch': a.launch_name}
     if a.fixture:
         meta['fixture_name'], _, meta['fixture_version'] = a.fixture.partition(':')
     store = BS.Store(a.into)

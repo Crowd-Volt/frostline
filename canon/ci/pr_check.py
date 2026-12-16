@@ -1726,7 +1726,9 @@ def load_go_lint_modules(path=SUITES_FILE):
     """check.py's LINT_MODULES as folders: suites.json's go_lint_modules, public section first, then private (check.py fails on a
     listed module that is missing)."""
     d = json.loads(Path(path).read_text())
-    return tuple(f'canon/{m}/' for m in (*d['public'].get('go_lint_modules', ()), *d.get('private', {}).get('go_lint_modules', ())))
+    # a module beside canon/ (review/statediff) is listed as ../review/statediff: its folder is the normalised path
+    return tuple(os.path.normpath(f'canon/{m}') + '/' for m in (*d['public'].get('go_lint_modules', ()),
+                                                               *d.get('private', {}).get('go_lint_modules', ())))
 
 
 # check.py's LINT_MODULES as folders, and what changes how every one of them is linted (the nilaway pin among it).
@@ -1743,7 +1745,7 @@ def go_lint_modules(paths, goru):
     release or an unknown diff (paths None); goru-worker only when the jail's suite runs (goru), since linting it builds goru from
     the network; each other one when its own files or the shared lint config changed."""
     config = paths is None or any(path in GO_LINT_CONFIG for path in paths)
-    return ' '.join(folder.removeprefix('canon/').rstrip('/') for folder in GO_LINT_MODULES
+    return ' '.join(os.path.relpath(folder, 'canon') for folder in GO_LINT_MODULES
                     if (goru if folder == GORU_WORKER else config or any(path.startswith(folder) for path in paths)))
 
 

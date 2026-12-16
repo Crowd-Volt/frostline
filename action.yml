@@ -41,6 +41,18 @@ inputs:
     description: Record the flow as a review bundle (named states from takeScreenshot steps, their trees and clips) and link it
     required: false
     default: 'false'
+  review-revision:
+    description: With review, the commit the app was built from (default the workflow's commit). A base capture names the base commit
+    required: false
+    default: ''
+  review-base:
+    description: With review, the base this run is compared with, REVISION@RUN; RUN is the run holding the base's bundle (a run of the base commit, or this run when a job of it captured the base under review-artifact frostline-review-base)
+    required: false
+    default: ''
+  review-artifact:
+    description: With review, the bundle's artifact name before -JOB-ATTEMPT. A base capture uses frostline-review-base, so a review link never opens it as the head
+    required: false
+    default: frostline-review-bundle
   review-url:
     description: The review server that opens bundles from this repository's runs (its /gh/RUN route), e.g. http://dev-box:8486
     required: false
@@ -127,6 +139,8 @@ runs:
         FL_REC_DIR: ${{ runner.temp }}/frostline-recording
         FL_JOB: ${{ github.job }}
         FL_REVIEW: ${{ inputs.review }}
+        FL_REVIEW_REVISION: ${{ inputs.review-revision }}
+        FL_REVIEW_BASE: ${{ inputs.review-base }}
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/run.sh"
     - name: Upload the recording
       id: recording
@@ -141,7 +155,7 @@ runs:
       if: always() && steps.run.outputs.review-bundle != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: frostline-review-bundle-${{ github.job }}-${{ github.run_attempt }}
+        name: ${{ inputs.review-artifact }}-${{ github.job }}-${{ github.run_attempt }}
         path: ${{ steps.run.outputs.review-bundle }}
         retention-days: 30
     - name: Upload the results

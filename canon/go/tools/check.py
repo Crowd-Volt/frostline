@@ -534,7 +534,7 @@ def lint_packages(paths, lint, cache, host, env):
     packages = sorted({'./' + Path(p).parent.relative_to('canon/go').as_posix() for p in paths if p.startswith('canon/go/')})
     if packages:
         run(lint, 'run', *packages, env=env)
-    modules = sorted({m for p in paths for m in LINT_MODULES if p.startswith(f'canon/{m}/')})
+    modules = sorted({m for p in paths for m in LINT_MODULES if p.startswith(os.path.normpath(f'canon/{m}') + '/')})
     if modules:
         lint_modules(lint, cache, host, dict(env, FROSTLINE_GO_LINT_MODULES=' '.join(modules)))
 

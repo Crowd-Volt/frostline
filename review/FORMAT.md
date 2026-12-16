@@ -27,7 +27,7 @@ A bundle is **immutable**. Its id is the first 16 hex digits of the SHA-256 of `
   "created": "2026-12-15T21:04:11Z",
   "title": "ParityLab states",
   "app":      {"name": "ParityLab", "bundle_id": "dev.frostline.parity.lab", "digest": "sha256:…"},
-  "source":   {"repo": "owner/app", "revision": "9c7da19d2", "label": "main"},
+  "source":   {"repo": "owner/app", "revision": "9c7da19d2", "label": "main", "base": {"revision": "4f0e1aa…", "run": "49839668592"}},
   "fixture":  {"name": "paritylab-states", "version": "1"},
   "viewport": {"w": 1206, "h": 2622, "scale": 3, "device": "iPhone 17"},
   "kit":      {"version": "4.38.41", "digest": "sha256:…"},
@@ -57,6 +57,8 @@ Rules:
 - `verb` is one of `tap`, `type`, `swipe`, `key`, `wait`, `launch`, `open-url`. `type` carries `text`, unless `secret: true`, in which case the text is never written and the action cannot be replayed.
 - `safe: false` marks an action that writes to a real backend (purchase, send, delete). Take over never replays past it.
 - `anchor` is what take over checks before it hands a live device to a person: every label in `labels` must be visible, and the 64-bit difference hash `dhash` (hex) of the live screen must be within 10 bits of it.
+- `source.base` (optional) names the run a pull request's states are compared with: the base commit and the workflow run whose
+  review bundle holds its states. [statediff/README.md](statediff/README.md) describes the comparison and its `diff.json`.
 - `missing` lists evidence that the run should have had but did not. Readers show it; they never hide a gap.
 
 ## Accessibility tree (`cp/<id>.tree.json`)

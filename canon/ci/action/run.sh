@@ -113,7 +113,8 @@ if [[ -n $record_flow ]]; then
     rc=$?
     review_store="${RUNNER_TEMP:-/tmp}/frostline-review"
     if bid=$(python3 "$GITHUB_ACTION_PATH/review/pack.py" "$review_cap" --into "$review_store" \
-        --app-name "$app_name" --revision "${GITHUB_SHA:-unknown}" --repo "${GITHUB_REPOSITORY:-}" \
+        --app-name "$app_name" --revision "${FL_REVIEW_REVISION:-${GITHUB_SHA:-unknown}}" --repo "${GITHUB_REPOSITORY:-}" \
+        ${FL_REVIEW_BASE:+--base "$FL_REVIEW_BASE"} \
         --label "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" --host "github-${RUNNER_ARCH:-}" ${FL_APP:+--app "$FL_APP"}); then
       out review-bundle "$review_store/$bid"
     else
