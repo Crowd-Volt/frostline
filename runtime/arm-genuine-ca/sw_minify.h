@@ -193,22 +193,36 @@ static const cvmin_fn cvmin_wrap[CVMIN_ROWS][16] = {CVMIN_PTRS(0), CVMIN_PTRS(1)
 /* scanline's function cases: 28 and 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
  * installs it beside the table swap) */
 enum { CVMIN_NOOP_FIRST = 30, CVMIN_NOOP_LAST = 51 };   /* functions whose case draws nothing (their spans are dropped) */
-static int cvmin_cases_install(const void *qcBase) {
+/* scanline's case table (halfword word offsets) and the address they count from (the adr), through the pinned adrp/add/adr;
+ * checked: 1 holds 0 (its case is the adr target), 30..51 share one non-zero no-draw case and 28 and 29 hold it too, or 1's
+ * once cvmin_cases_install has run. 51 (0x33) keeps the no-draw entry: sw_vibrant.h sends 0x33 to its own case before the
+ * table is read. */
+static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t *base_out) {
     const fl_anchor_row *at = FL_ANCHOR(cvmin_cases, qcBase);
     if (!at) { fprintf(stderr, "frostline-sw-minify cases refused: no scanline anchor for this QuartzCore LC_UUID\n"); return EPROTO; }
     const uint32_t *w = (const uint32_t *)((uintptr_t)qcBase + at->offset);
     for (uint32_t i = 0; i < at->nwords; i++)
         if (w[i] != at->words[i]) { fprintf(stderr, "frostline-sw-minify cases refused: scanline +0x%x differs\n", at->offset); return EPROTO; }
-    /* adrp x10 (page of the table) + add x10, x10, #lo12 */
+    /* adrp x10 (page of the table) + add x10, x10, #lo12; adr x11 (the cases' origin) */
     int64_t page = (int64_t)((uint64_t)((((w[0] >> 5) & 0x7ffff) << 2) | ((w[0] >> 29) & 3)) << 43) >> 31;
     uint16_t *cases = (uint16_t *)((((uintptr_t)w) & ~(uintptr_t)0xfff) + page + ((w[1] >> 10) & 0xfff));
+    int64_t adr = (int64_t)((uint64_t)((((w[2] >> 5) & 0x7ffff) << 2) | ((w[2] >> 29) & 3)) << 43) >> 43;
     uint16_t noop = cases[CVMIN_NOOP_FIRST - 1];
-    int ok = cases[0] == 0 && noop != 0 && cases[27] == noop && cases[28] == noop;
+    int ok = cases[0] == 0 && noop != 0 && (cases[27] == noop || cases[27] == cases[0]) && (cases[28] == noop || cases[28] == cases[0]);
     for (int f = CVMIN_NOOP_FIRST; ok && f <= CVMIN_NOOP_LAST; f++) ok = cases[f - 1] == noop;
     if (!ok || ((uintptr_t)&cases[27] & 3)) {
         fprintf(stderr, "frostline-sw-minify cases refused: case table differs (1=%u 28=%u 29=%u)\n", cases[0], cases[27], cases[28]);
         return EPROTO;
     }
+    *cases_out = cases;
+    *base_out = (uintptr_t)&w[2] + (uintptr_t)adr;
+    return 0;
+}
+/* scanline's function cases: 28 and 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
+ * installs it beside the table swap) */
+static int cvmin_cases_install(const void *qcBase) {
+    uint16_t *cases; uintptr_t base;
+    if (cvmin_case_table(qcBase, &cases, &base)) return EPROTO;
     const uint16_t texture[2] = {cases[0], cases[0]};
     int e = dh_code_write((uintptr_t)&cases[27], texture, sizeof texture);
     if (e) { fprintf(stderr, "frostline-sw-minify cases: write failed (%d)\n", e); return e; }

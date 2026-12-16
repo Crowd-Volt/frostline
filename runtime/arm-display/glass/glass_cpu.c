@@ -643,8 +643,10 @@ static void fg_scale_inputs(const fg_shape *s, const fg_tuning *t, float k, fg_s
     to->rim_band_pt *= k; to->sharp_band_pt *= k; to->half_band_pt *= k; to->shadow_off_pt *= k; to->pm_sig0 *= k;
 }
 /* parityfix-B r15 (see fg_shape.cap): the region-local pixel range of the group's backdrop rect, the shapes' union included. Backdrop
- * taps and the blur's source read inside it (the pixel at its edge stands for what lies beyond); the pixels the glass leaves to the
- * backdrop (the lens's outer ring, the shadow) are still the capture as it was. Whole region when no rect is known. */
+ * taps and the blur's source read inside it; the pixels the glass leaves to the backdrop (the lens's outer ring, the shadow) are
+ * still the capture as it was. Whole region when no rect is known. A tap past the rect reads it mirrored at its edge (a Metal
+ * mirrored_repeat sampler; clamped past twice the rect): MEASURED Backyard Birds, the Mac's tab bar shows the card below its top
+ * edge upside down in its top 9 pt, where the edge pixel (the white page above the card) drew a flat (245,245,245) band. */
 static int fg_cap_lx, fg_cap_hx, fg_cap_ly, fg_cap_hy;
 static void fg_capture_rect(const fg_shape *s, int rx, int ry, int rw, int rh) {
     fg_cap_lx = 0; fg_cap_hx = rw; fg_cap_ly = 0; fg_cap_hy = rh;
@@ -657,8 +659,12 @@ static void fg_capture_rect(const fg_shape *s, int rx, int ry, int rw, int rh) {
     if (hx <= lx || hy <= ly || hx <= 0 || hy <= 0 || lx >= rw || ly >= rh) return;   /* does not meet the region: leave it whole */
     fg_cap_lx = lx < 0 ? 0 : lx; fg_cap_ly = ly < 0 ? 0 : ly; fg_cap_hx = hx > rw ? rw : hx; fg_cap_hy = hy > rh ? rh : hy;
 }
-static inline float fg_cap_u(float u) { return u < fg_cap_lx ? (float)fg_cap_lx : u > fg_cap_hx - 1 ? (float)(fg_cap_hx - 1) : u; }
-static inline float fg_cap_v(float v) { return v < fg_cap_ly ? (float)fg_cap_ly : v > fg_cap_hy - 1 ? (float)(fg_cap_hy - 1) : v; }
+static inline float fg_cap_mirror(float u, int lo, int hi) {   /* pixel-index coordinates: the edge lies half a pixel past lo and hi - 1 */
+    if (u < lo) u = 2.f * lo - 1.f - u; else if (u > hi - 1) u = 2.f * hi - 1.f - u;
+    return u < lo ? (float)lo : u > hi - 1 ? (float)(hi - 1) : u;
+}
+static inline float fg_cap_u(float u) { return fg_cap_mirror(u, fg_cap_lx, fg_cap_hx); }
+static inline float fg_cap_v(float v) { return fg_cap_mirror(v, fg_cap_ly, fg_cap_hy); }
 
 void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
                const fg_shape *s, const fg_tuning *t, fg_state *st, uint64_t now_ns, fg_stats *stats) {
@@ -739,7 +745,7 @@ void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
             for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
                 int xx = 2 * x + i, yy = 2 * y + j;
                 if (xx >= rw || yy >= rh) continue;
-                xx = xx < fg_cap_lx ? fg_cap_lx : xx >= fg_cap_hx ? fg_cap_hx - 1 : xx; yy = yy < fg_cap_ly ? fg_cap_ly : yy >= fg_cap_hy ? fg_cap_hy - 1 : yy;
+                xx = (int)fg_cap_u((float)xx); yy = (int)fg_cap_v((float)yy);
                 const float *p = fg_sharp + ((size_t)yy * rw + xx) * 4;
                 acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2]; acc[3] += p[3]; k++;
             }
@@ -940,7 +946,7 @@ luma_done:;
 #define FG_SHARP_TAP(u, v, o) do { if (fast) fg_bilinear_u8(fg_snap, rw, rh, incap ? fg_cap_u(u) : (u), incap ? fg_cap_v(v) : (v), ri, bi, (o)); else fg_bilinear(fg_sharp, rw, rh, incap ? fg_cap_u(u) : (u), incap ? fg_cap_v(v) : (v), (o)); } while (0)
             float out[4] = {b0[0], b0[1], b0[2], b0[3]};
             float lx = x + 0.5f, ly = y + 0.5f;   /* region-local pixel centre */
-            const int incap = x >= fg_cap_lx && x < fg_cap_hx && y >= fg_cap_ly && y < fg_cap_hy;   /* r15: only pixels of the backdrop rect read clamped taps; the margin outside keeps the capture */
+            const int incap = x >= fg_cap_lx && x < fg_cap_hx && y >= fg_cap_ly && y < fg_cap_hy;   /* r15: only pixels of the backdrop rect read mirrored taps; the margin outside keeps the capture */
             if (S < 0.5f) {
                 float qx = lx + nx * d, qy = ly + ny * d;
                 float c[4], sp[4];

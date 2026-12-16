@@ -95,6 +95,7 @@ static void CVGCAPublishOrientation(long long o) {
 #include "sw_surface_clear.h"  /* np1 r4: recycled SW surfaces start clear */
 #include "sw_backdrop_luma.h"  /* glass 12-16: SWContext measures backdrop luma (uses sw_surface_clear.h's vtable anchor) */
 #include "sw_minify.h"         /* sharp-1x: area filter for minified samples */
+#include "sw_vibrant.h"        /* glass-2 12-16: SW draws backdrop-aware vibrancy (uses sw_minify.h's case table) */
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
 static void cvsw_swz_chunk(void *c,size_t i){cvsw_swz_job *j=c;NSUInteger o=i*j->chunk,l=o+j->chunk>j->n?j->n-o:j->chunk;cvSwizzleBGRA(j->q+o,j->p+o,l);}
@@ -1434,6 +1435,7 @@ static int cvNativeRecording(void) {
     (void)cvbl_install(_base);   /* glass 12-16: same policy */
     (void)cvmin_install(_base);   /* sharp-1x: same policy (point sampled again) */
     (void)cvmin_cases_install(_base);   /* glass 12-16: same policy (downsampled captures drawn again) */
+    (void)cvvb_install(_base);   /* glass-2 12-16: same policy (backdrop-aware vibrant layers drawn) */
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(cvclk.on)cvDemandInstall(_base);

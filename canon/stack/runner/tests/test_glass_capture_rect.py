@@ -1,6 +1,7 @@
 """parityfix r15 (12-01): glass_cpu.c fg_shape.cap, the group's backdrop layer rect. The glass samples only inside it: the capture
 region's margin past the rect (a black band above Moonlight's landscape navigation bar) took part in the rim's refraction and
-darkened the capsule's top edge by a 7 px ramp the Mac does not draw. Host build of glass_cpu.c with a small driver."""
+darkened the capsule's top edge by a 7 px ramp the Mac does not draw. Taps past the rect read it mirrored at its edge (glass-2).
+Host build of glass_cpu.c with a small driver."""
 import shutil
 import struct
 import subprocess
@@ -59,8 +60,9 @@ class CaptureRectTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.dir.cleanup()
 
-    def render(self, *cap):
-        run = subprocess.run([str(self.exe), str(W), str(H), *map(str, SHAPE), *map(str, cap)], input=self.img.read_bytes(), capture_output=True, timeout=60)
+    def render(self, *cap, image=None):
+        run = subprocess.run([str(self.exe), str(W), str(H), *map(str, SHAPE), *map(str, cap)], input=image or self.img.read_bytes(),
+                             capture_output=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
         data = run.stdout
         return lambda x, y: data[(y * W + x) * 4]   # the red channel
@@ -75,6 +77,16 @@ class CaptureRectTest(unittest.TestCase):
         for y in range(0, BAND - 6):
             self.assertEqual(plain(x, y), 0)
             self.assertEqual(capped(x, y), 0)
+
+    def test_taps_past_the_rect_read_it_mirrored_not_its_edge_row(self):
+        # glass-2 (Backyard Birds): the rect's top 2 rows are white page, the card below them is dark. The Mac's tab bar shows the
+        # card mirrored at the edge; reading the edge row drew a flat white band over the capsule's top rows.
+        rows = [bytes([0, 0, 0, 255]) * W if y < BAND else bytes([250, 250, 250, 255]) * W if y < BAND + 2 else bytes([60, 60, 60, 255]) * W
+                for y in range(H)]
+        px = self.render(20, 20, 120, 44, image=b''.join(rows))
+        x = 80
+        top = [px(x, y) for y in range(BAND + 3, BAND + 6)]
+        self.assertTrue(all(v < 150 for v in top), top)
 
     def test_a_rect_holding_the_whole_region_changes_nothing(self):
         plain = self.render()

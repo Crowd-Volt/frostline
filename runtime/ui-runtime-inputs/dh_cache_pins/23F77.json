@@ -60,61 +60,6 @@
  },
  "sites": [
   {
-   "id": "glass.vibrant.prepare-layer-image-1",
-   "kind": "text",
-   "image": "QuartzCore",
-   "offset": "0x06adb8",
-   "bytes": "f09dff97",
-   "words": [
-    "97ff9df0"
-   ],
-   "source": "arm-display/glass/glass_ca.c"
-  },
-  {
-   "id": "glass.vibrant.prepare-layer-image-2",
-   "kind": "text",
-   "image": "QuartzCore",
-   "offset": "0x06b978",
-   "bytes": "009bff97",
-   "words": [
-    "97ff9b00"
-   ],
-   "source": "arm-display/glass/glass_ca.c"
-  },
-  {
-   "id": "glass.vibrant.can-filter-in-place",
-   "kind": "text",
-   "image": "QuartzCore",
-   "offset": "0x0d0d14",
-   "bytes": "1906fe97",
-   "words": [
-    "97fe0619"
-   ],
-   "source": "arm-display/glass/glass_ca.c"
-  },
-  {
-   "id": "glass.vibrant.render-vibrant-color-matrix",
-   "kind": "text",
-   "image": "QuartzCore",
-   "offset": "0x0d340c",
-   "bytes": "5bfcfd97",
-   "words": [
-    "97fdfc5b"
-   ],
-   "source": "arm-display/glass/glass_ca.c"
-  },
-  {
-   "id": "glass.vibrant.filter-node-prepare",
-   "kind": "text",
-   "image": "QuartzCore",
-   "offset": "0x190064",
-   "bytes": "4509fb97",
-   "words": [
-    "97fb0945"
-   ],
-   "source": "arm-display/glass/glass_ca.c"
-  },
-  {
    "id": "damage.union-call",
    "kind": "text",
    "image": "QuartzCore",
@@ -1140,6 +1085,89 @@
     "78697948"
    ],
    "source": "arm-genuine-ca/sw_minify.h"
+  },
+  {
+   "id": "sw-vibrant.unit1-test",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x1064cc",
+   "bytes": "a8d301d1080150b848050836285140391f110071e0040054294940393fa90071",
+   "words": [
+    "d101d3a8",
+    "b8500108",
+    "36080548",
+    "39405128",
+    "7100111f",
+    "540004e0",
+    "39404929",
+    "7100a93f"
+   ],
+   "source": "arm-genuine-ca/sw_vibrant.h"
+  },
+  {
+   "id": "sw-vibrant.unit1-buffer",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x1064f4",
+   "bytes": "a92302d1290150f8e90700f9fa0700b9e8030039a8c300d1000150f8a84302d1",
+   "words": [
+    "d10223a9",
+    "f8500129",
+    "f90007e9",
+    "b90007fa",
+    "390003e8",
+    "d100c3a8",
+    "f8500100",
+    "d10243a8"
+   ],
+   "source": "arm-genuine-ca/sw_vibrant.h"
+  },
+  {
+   "id": "sw-vibrant.function-load",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x106690",
+   "bytes": "a82301d1080150f80841403909050051",
+   "words": [
+    "d10123a8",
+    "f8500108",
+    "39404108",
+    "51000509"
+   ],
+   "source": "arm-genuine-ca/sw_vibrant.h"
+  },
+  {
+   "id": "sw-vibrant.case-branch",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x1066b8",
+   "bytes": "6b09088bc80d00b0c90d00b0ca0d00d060011fd6",
+   "words": [
+    "8b08096b",
+    "b0000dc8",
+    "b0000dc9",
+    "d0000dca",
+    "d61f0160"
+   ],
+   "source": "arm-genuine-ca/sw_vibrant.h"
+  },
+  {
+   "id": "sw-vibrant.plain-case",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x107fd4",
+   "bytes": "150150f8a4820291e00317aaa86301d1010150f8a8c301d1020150f8e3031aaa",
+   "words": [
+    "f8500115",
+    "910282a4",
+    "aa1703e0",
+    "d10163a8",
+    "f8500101",
+    "d101c3a8",
+    "f8500102",
+    "aa1a03e3"
+   ],
+   "source": "arm-genuine-ca/sw_vibrant.h"
   }
  ],
  "code": [
@@ -1233,7 +1261,8 @@
     "0x10d0c0",
     "0x10d2a8",
     "0xe7ed8",
-    "0x239ac0"
+    "0x239ac0",
+    "0x1066c8"
    ],
    "sizes": [
     16,
@@ -1241,7 +1270,8 @@
     16,
     32,
     48,
-    16
+    16,
+    56
    ],
    "hosts": [
     "QuartzCore"
@@ -1252,7 +1282,8 @@
     "sw_raster_pool.h",
     "sw_sdf_memo.h",
     "sw_hidden_skip.h",
-    "genuine_ca_output.m cvDemandInstall"
+    "genuine_ca_output.m cvDemandInstall",
+    "sw_vibrant.h"
    ]
   },
   {

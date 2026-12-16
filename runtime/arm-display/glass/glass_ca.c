@@ -38,19 +38,9 @@
  * k-times upsampled copy and box-downsampled. variableBlur writes fg_vblur into its output the same way and no longer
  * calls the original (FROSTLINE_GLASS_VBLUR_ORIGINAL=1 restores it for comparison).
  *
- * Phase E (lab 2): tab bar icons. UIKit gives each tab glyph (_UIMultiLayer / UIImageView) a vibrantColorMatrix filter
- * with inputBackdropAware = 1 (MEASURED, live layer probe). CA::OGL::render_vibrant_color_matrix (+0xd3390) then
- * captures the backdrop in place, binds it on texture unit 1 and draws with texture function 0x33; the plain path draws
- * with 0x34. SWContext::function_supported (+0x104fc0) rejects 0x33 (mask 0x03f0000000423bfeb has bit 0x34, not 0x33)
- * and the SW scanline jump table (+0x2c1226) sends 0x33 to its no-op default, while 0x34 runs tex_vibrant_color_matrix:
- * the SW renderer has no backdrop-aware vibrant kernel at all (MEASURED, static RE). Patching only that draw made the
- * selected glyph (drawn through the lens portal) appear, but the unselected glyphs stayed invisible: the planner also
- * reads the key (FilterNode::prepare sets node flag 0x1000000, can_filter_in_place refuses, prepare_layer_image x2),
- * and as backdrop-aware layers they were erased by the lens's destOut layer (MEASURED g62: hiding the destOut layer or
- * removing the glyph filters makes them appear). So in this process's QuartzCore the SW renderer ignores
- * inputBackdropAware consistently: each of the five KeyValueArray::get_int_key(331 = inputBackdropAware) calls, all
- * under a vibrantColorMatrix type check, becomes "mov w0, #0". Every word is checked before it is written (bl to
- * get_int_key +0x52578 at that site); any mismatch -> nothing is patched, one log line. Opt-out FROSTLINE_GLASS_VIBRANT_ORIGINAL=1.
+ * Phase E (lab 2) is gone: it made QuartzCore ignore inputBackdropAware (five get_int_key(331) calls patched to 0) because the
+ * SW renderer had no case for texture function 0x33. arm-genuine-ca/sw_vibrant.h now draws 0x33, so backdrop-aware vibrant
+ * layers (tab glyphs and labels, tinted glass) take CA's own path.
  */
 #include "glass_cpu.h"
 #include "hint_cache.h"   /* lab 3 v174: when the hint files are re-read */
@@ -59,7 +49,6 @@
 #include "../screen_geometry.h"
 #include "../../arm-genuine-ca/dh_image.h"   /* lab 2 t176: QuartzCore __DATA_CONST pins with a cached QuartzCore */
 #include <dlfcn.h>
-#include <libkern/OSCacheControl.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <math.h>
@@ -86,19 +75,6 @@
 #define QC_VB_VTABLE 0x334db0
 #define QC_GAUSS_RENDER 0x0ca6c8       /* lab 4 L4-0089: GaussianBlurFilter::render (same arguments as VariableBlurFilter::render) */
 #define QC_KVA_GET_FLOAT 0x05251c
-#define QC_KVA_GET_INT 0x052578        /* KeyValueArray::get_int_key */
-#define MOV_W0_0 0x52800000u           /* movz w0, #0 */
-static const uint32_t fg_vba_sites[] = { /* bl get_int_key with w1 = 331 (inputBackdropAware) */
-    0x06adb8, 0x06b978,   /* prepare_layer_image */
-    0x0d0d14,             /* can_filter_in_place */
-    0x0d340c,             /* render_vibrant_color_matrix */
-    0x190064 };           /* FilterNode::prepare */
-/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
-DH_CACHE_TEXT("glass.vibrant.prepare-layer-image-1", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x06adb8, 0x06adb8, 4);
-DH_CACHE_TEXT("glass.vibrant.prepare-layer-image-2", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x06b978, 0x06b978, 4);
-DH_CACHE_TEXT("glass.vibrant.can-filter-in-place", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x0d0d14, 0x0d0d14, 4);
-DH_CACHE_TEXT("glass.vibrant.render-vibrant-color-matrix", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x0d340c, 0x0d340c, 4);
-DH_CACHE_TEXT("glass.vibrant.filter-node-prepare", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x190064, 0x190064, 4);
 DH_CACHE_SCAN("glass.glass-background-filter-vtable", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", QC_GB_VTABLE, 0x335268, 0x3353a8, 0x0ccc24, 1);
 DH_CACHE_SCAN("glass.variable-blur-filter-vtable", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", QC_VB_VTABLE, 0x334db0, 0x334ef0, 0x0cb22c, 1);
 DH_CACHE_SCAN("glass.gaussian-blur-filter-vtables", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", QC_VB_VTABLE & ~0xffff, 0x330000, 0x340000, 0x0ca6c8, 1);
@@ -115,7 +91,6 @@ _Static_assert(QC_GB_RENDER == 0x0ccc24 && QC_VB_RENDER == 0x0cb22c && QC_GAUSS_
  *   FROSTLINE_GLASS_LENS=1             CA draws the selected-tab pill itself (phase D; was the file frostline-glass-lens-on)
  *   FROSTLINE_GLASS_VBLUR_ORIGINAL=1   run the original variableBlur (was frostline-glass-vblur-original)
  *   FROSTLINE_GLASS_GAUSS_ORIGINAL=1   let CA draw its gaussianBlur filter (lab 2 t138: drawn here by default)
- *   FROSTLINE_GLASS_VIBRANT_ORIGINAL=1 keep the backdrop-aware vibrant path unpatched (phase E; was frostline-vibrant-original)
  *   FROSTLINE_GLASS_NATIVE=1x | 0      native shots: t118's 1x view upsampled / no glass; unset = shaded at N px per point (t129)
  *   FROSTLINE_GLASS_DIAG=1             per-geometry call-path + surface diagnostics (phase L; was frostline-glass-diag)
  *   FROSTLINE_GLASS_DIAG_DIR=<dir>     calibration only: an absolute directory the runner owns. Then, and only then, DisplayHost
@@ -1583,38 +1558,6 @@ static int fg_patch_slot(const struct dh_img *qc, uintptr_t vtable, uintptr_t fn
     return slot;
 }
 
-/* Phase E: patch one QuartzCore __TEXT word in place (page made writable, or replaced by an anonymous copy). */
-static int fg_poke(uintptr_t addr, uint32_t word) {
-    long page = sysconf(_SC_PAGESIZE);
-    uintptr_t pg = addr & ~(uintptr_t)(page - 1);
-    if (mprotect((void *)pg, (size_t)page, PROT_READ | PROT_WRITE | PROT_EXEC)) {
-        void *copy = malloc((size_t)page);
-        if (!copy) return -2;
-        memcpy(copy, (void *)pg, (size_t)page);
-        void *m = mmap((void *)pg, (size_t)page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
-        if (m != (void *)pg) { free(copy); return -4; }
-        memcpy((void *)pg, copy, (size_t)page);
-        free(copy);
-    }
-    *(volatile uint32_t *)addr = word;
-    sys_icache_invalidate((void *)addr, 4);
-    if (mprotect((void *)pg, (size_t)page, PROT_READ | PROT_EXEC)) return -5;
-    return *(volatile uint32_t *)addr == word ? 0 : -6;
-}
-
-/* Phase E (see header): the SW renderer ignores inputBackdropAware. Returns the number of sites patched, <0 refused. */
-static int fg_patch_vibrant(uintptr_t base) {
-    if (fg_env_on("FROSTLINE_GLASS_VIBRANT_ORIGINAL")) return -3;   /* t66 C177: was a file in the guest tmp */
-    const int n = (int)(sizeof(fg_vba_sites) / sizeof(fg_vba_sites[0]));
-    for (int i = 0; i < n; i++) {   /* verify every site first: all or nothing */
-        uint32_t want = 0x94000000u | (((uint32_t)((QC_KVA_GET_INT - (long)fg_vba_sites[i]) >> 2)) & 0x03ffffffu);
-        if (*(volatile uint32_t *)(base + fg_vba_sites[i]) != want) return -1 - 10 * (i + 1);
-    }
-    int done = 0;
-    for (int i = 0; i < n; i++) if (!fg_poke(base + fg_vba_sites[i], MOV_W0_0)) done++;
-    return done;
-}
-
 static void fg_image_added(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
     Dl_info info;
@@ -1635,12 +1578,11 @@ static void fg_image_added(const struct mach_header *mh, intptr_t slide) {
     fg_qc_base = base;
     int a = fg_patch_slot(&qc, QC_GB_VTABLE, QC_GB_RENDER, (void *)&fg_gb_render, (void **)&fg_gb_orig);
     int b = fg_patch_slot(&qc, QC_VB_VTABLE, QC_VB_RENDER, (void *)&fg_vb_render, (void **)&fg_vb_orig);
-    int v = fg_patch_vibrant(base);
     /* L4-0089: the vtables sit in [QC_VB_VTABLE & ~0xffff, +0x10000) with the two above (MEASURED 23F77) */
     int g = fg_patch_all(&qc, QC_VB_VTABLE & ~(uintptr_t)0xffff, (QC_VB_VTABLE & ~(uintptr_t)0xffff) + 0x10000, QC_GAUSS_RENDER,
                          (void *)&fg_gauss_render, (void **)&fg_gauss_orig);
     fg_installed = 1;
-    fprintf(stderr, "frostline-glass-ca installed base=%p glass_slot=%d vblur_slot=%d vibrant_patch=%d gauss_slots=%d cached=%d pid=%d\n", (void *)base, a, b, v, g, qc.cached, getpid());
+    fprintf(stderr, "frostline-glass-ca installed base=%p glass_slot=%d vblur_slot=%d gauss_slots=%d cached=%d pid=%d\n", (void *)base, a, b, g, qc.cached, getpid());
 }
 
 __attribute__((constructor)) static void frostline_glass_ca_install(void) {

@@ -10013,12 +10013,11 @@ def main(config=DEFAULT_CONFIG):
             record['frame_timing'] = {'env': 'FROSTLINE_FRAME_TIMING=1', 'cap_lines': 8192}
         project_rollback_switches(fl_switch, env, record)   # lab 3 v176: one table, plain names, every consumer
         # lab 2 C177: DisplayHost's glass diagnostic switches are the runner's (this environment or --child-env), never files in
-        # the guest tmp: FROSTLINE_GLASS_LENS / _VBLUR_ORIGINAL / _VIBRANT_ORIGINAL / _DIAG = 1, FROSTLINE_GLASS_DIAG_DIR=<abs dir>
+        # the guest tmp: FROSTLINE_GLASS_LENS / _VBLUR_ORIGINAL / _DIAG = 1, FROSTLINE_GLASS_DIAG_DIR=<abs dir>
         # (calibration tuning/dump/x-ray files). All off by default.
         gsw = {}
         for name, v in (('FROSTLINE_GLASS_LENS', fl_switch('FROSTLINE_GLASS_LENS', '')),   # literal names: launch.py forwards them
                         ('FROSTLINE_GLASS_VBLUR_ORIGINAL', fl_switch('FROSTLINE_GLASS_VBLUR_ORIGINAL', '')),
-                        ('FROSTLINE_GLASS_VIBRANT_ORIGINAL', fl_switch('FROSTLINE_GLASS_VIBRANT_ORIGINAL', '')),
                         ('FROSTLINE_GLASS_DIAG', fl_switch('FROSTLINE_GLASS_DIAG', ''))):
             if v == '1':
                 env[name] = gsw[name] = '1'

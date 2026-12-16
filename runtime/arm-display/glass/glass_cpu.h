@@ -58,8 +58,9 @@ typedef struct {
     float pm_shadow, pm_shadow_r;
     /* parityfix-B r15: the group's backdrop layer rect (glass_hint.m "G x y w h"), in the shapes' units; cap = 0: not known. The backdrop
      * the glass samples ends there: what lies beyond it in the capture region (the margin fg_render adds for the outer lens) is not
-     * the layer's backdrop, so taps past the rect read its edge pixel (MEASURED Moonlight: the glass at the top of the landscape
-     * navigation bar took the black band above it into its rim, a 7 px dark ramp the Mac does not have). */
+     * the layer's backdrop, so taps past the rect read it mirrored at its edge (MEASURED Moonlight: the glass at the top of the landscape
+     * navigation bar took the black band above it into its rim, a 7 px dark ramp the Mac does not have; Backyard Birds: the Mac
+     * mirrors, the edge pixel drew a flat band). */
     int cap; float capx, capy, capw, caph;
 } fg_shape;
 

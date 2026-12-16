@@ -80,6 +80,12 @@ B8 = {
     'cvbl_calculate_luma': dict(offset=0x9788c, words=[]),
     'cvbl_update_caps': dict(offset=0xe8cbc, words=[0x52a000c8, 0x52a002ca, 0x3d810660, 0x9a880148]),
     'cvmin_cases': dict(offset=0x1066a8, words=[0xf0000dca, 0x9108994a, 0x100000eb, 0x78697948]),
+    # glass-2 12-16: scanline's unit-1 test, unit-1 buffer, function load, case branch and plain vibrant case (sw_vibrant.h)
+    'cvvb_unit1': dict(offset=0x1064cc, words=[0xd101d3a8, 0xb8500108, 0x36080548, 0x39405128, 0x7100111f, 0x540004e0, 0x39404929, 0x7100a93f]),
+    'cvvb_buffer': dict(offset=0x1064f4, words=[0xd10223a9, 0xf8500129, 0xf90007e9, 0xb90007fa, 0x390003e8, 0xd100c3a8, 0xf8500100, 0xd10243a8]),
+    'cvvb_load': dict(offset=0x106690, words=[0xd10123a8, 0xf8500108, 0x39404108, 0x51000509]),
+    'cvvb_branch': dict(offset=0x1066b8, words=[0x8b08096b, 0xb0000dc8, 0xb0000dc9, 0xd0000dca, 0xd61f0160]),
+    'cvvb_case': dict(offset=0x107fd4, words=[0xf8500115, 0x910282a4, 0xaa1703e0, 0xd10163a8, 0xf8500101, 0xd101c3a8, 0xf8500102, 0xaa1a03e3]),
 }
 B8['frl_bw_resume']['uuid'] = B8['frl_poll_path']['uuid'] = B8['frl_doobs']['uuid'] = B8['frl_site']['uuid']
 # MEASURED on the 23F77 RuntimeRoot (B8 did not key these by UUID; the rows now are):
@@ -88,11 +94,12 @@ for n in ('ls_register_application', 'ls_register_bundle_url'):
     B8[n]['uuid'] = bytes.fromhex('27d2320d91df3974a815fbee4375327a')                              # CoreServices
 for n in ('cvia_table', 'cvia_kernel_add', 'cvia_kernel_subs', 'cvia_kernel_plusd', 'cvmin_table', 'cvhid_abf',
           'cvsc_vtable', 'cvsc_create_surface', 'qc_layer_default_device', 'cvbl_calculate_luma', 'cvbl_update_caps',
-          'cvmin_cases'):
+          'cvmin_cases', 'cvvb_unit1', 'cvvb_buffer', 'cvvb_load', 'cvvb_branch', 'cvvb_case'):
     B8[n]['uuid'] = bytes.fromhex('8be360dff68a37c799eeddaf3da9a99f')                              # QuartzCore
 # Compile-time constants DH_CACHE_* asserts against (dh_cache_pins/23F77.json lists the same literals).
 B8_CONSTS = {'cvia_table': 0x337058, 'cvmin_table': 0x336170, 'cvhid_abf': 0xe7ed8, 'uis_listener_port': 0x22e04,
-             'cvsc_vtable': 0x343ba0, 'cvbl_update_caps': 0xe8cbc, 'cvmin_cases': 0x1066a8}
+             'cvsc_vtable': 0x343ba0, 'cvbl_update_caps': 0xe8cbc, 'cvmin_cases': 0x1066a8, 'cvvb_unit1': 0x1064cc,
+             'cvvb_buffer': 0x1064f4, 'cvvb_load': 0x106690, 'cvvb_branch': 0x1066b8, 'cvvb_case': 0x107fd4}
 
 
 def descriptors():

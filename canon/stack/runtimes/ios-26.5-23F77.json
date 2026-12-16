@@ -593,6 +593,106 @@
       }
     },
     {
+      "id": "quartzcore.swcontext.scanline-unit1-test",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1432,
+      "symbol_offset_hex": "0x598",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1074380,
+      "offset_hint_hex": "0x1064cc",
+      "pattern_hex": "d101d3a8 b8500108 36080548 39405128 7100111f 540004e0 39404929 7100a93f",
+      "note": "scanline samples texture unit 1 only when bit 1 of the unit word (frame -0x174) is set and the unit's coordinate function (ScanState +0x14) is not 4; 0x2a (+0x12) copies the destination instead (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_unit1",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-unit1-buffer",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1472,
+      "symbol_offset_hex": "0x5c0",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1074420,
+      "offset_hint_hex": "0x1064f4",
+      "pattern_hex": "d10223a9 f8500129 f90007e9 b90007fa 390003e8 d100c3a8 f8500100 d10243a8",
+      "note": "unit 1's span buffer (frame -0x188) and length (w26) handed to sample_texture, with the SWContext slot (frame -0x130) (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_buffer",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-function-load",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1884,
+      "symbol_offset_hex": "0x75c",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1074832,
+      "offset_hint_hex": "0x106690",
+      "pattern_hex": "d10123a8 f8500108 39404108 51000509",
+      "note": "the texture function scanline switches on: ScanState (frame -0x148) +0x10 (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_load",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-case-branch",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1924,
+      "symbol_offset_hex": "0x784",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1074872,
+      "offset_hint_hex": "0x1066b8",
+      "pattern_hex": "8b08096b b0000dc8 b0000dc9 d0000dca d61f0160",
+      "note": "the indirect branch to the function's case (br x11 at +0x10); sw_vibrant.h sends function 0x33 to its own case through an island there.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_branch",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-plain-vibrant-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 8352,
+      "symbol_offset_hex": "0x20a0",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1081300,
+      "offset_hint_hex": "0x107fd4",
+      "pattern_hex": "f8500115 910282a4 aa1703e0 d10163a8 f8500101 d101c3a8 f8500102 aa1a03e3",
+      "note": "function 0x34's case: tex_vibrant_color_matrix(span x23, destination, unit 0 (frame -0x170), length x26, SWContext +0xa0); 0x33's case (sw_vibrant.h) reads the same slots with unit 1 for the destination.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_case",
+        "const": true
+      }
+    },
+    {
       "id": "quartzcore.updater.add-background-filters",
       "library": "QuartzCore.framework/QuartzCore",
       "symbol": "CA::Render::Updater::add_background_filters_",

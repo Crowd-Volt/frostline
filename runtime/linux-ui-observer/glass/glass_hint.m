@@ -15,9 +15,8 @@
  *   L <x> <y> <w> <h> <r>                                                  (tab bar selected lens, _UILiquidLensView)
  * Points are the portrait panel's: in a rotated scene G, S, L and T's boxes, the corner order and H's angles are turned
  * (scene_rotate.h). V stays in scene points (its gradient runs down the panel in DisplayHost, which has no orientation).
- * Read-only on the app except two properties: phase D lifts glass backdrop layers' scale to 1 (gh_lift_scale); phase E
- * replaces the vibrantColorMatrix of the tab glyphs in the lens platter's two content views, and of any backdrop-aware glyph
- * that a mask cuts off from the glass under it (gh_drop_vibrant).
+ * Read-only on the app except one property: phase D lifts glass backdrop layers' scale to 1 (gh_lift_scale). Backdrop-aware
+ * vibrant glyphs keep their filter: DisplayHost's renderer draws them (arm-genuine-ca/sw_vibrant.h).
  *
  * Phase C (live, MEASURED g37/g38): the file was never written because the Darling prefix has no private/tmp; it
  * now goes to the app TMPDIR. The backdrop scan above then works (event discs, Search bar). Added view-level
@@ -42,7 +41,6 @@
 #include <mach/mach_time.h>
 #include "anim_live.h"   /* lab 3 v175: the rest guard's animation-ended test, in layer-local time */
 #include "scene_rotate.h"   /* the hints of a rotated scene are written in panel points */
-#include "tab_glyph.h"   /* gh_drop_vibrant: which tab glyphs, and their replacement colour */
 #include "../../arm-display/glass/sdf_grid.h"   /* np1 2a: the grid file DisplayHost reads */
 
 /* lab 2 t65 (security review 4.35 F3): every trigger and opt-out file of this hinter lives in the guest TMPDIR
@@ -126,101 +124,6 @@ static double gh_vblur_radius(CALayer *l) {
 }
 
 
-/* Phase E (lab 2): tab glyphs. In the floating tab bar the main platter holds a ContentView (all buttons, unselected look),
- * under the _UILiquidLensView a lens-shaped sibling with compositingFilter destOut, and a SelectedContentView (all buttons,
- * selected look) that is shown through the lens's portal. Each glyph is a _UIMultiLayer with a backdrop-aware
- * vibrantColorMatrix. In CA's software renderer those filtered glyphs vanish: the unselected ones while the destOut sibling
- * is present (MEASURED g62: hiding the destOut layer, or removing the glyph filters, makes them appear; the DisplayHost key
- * patch alone does not, g63), the selected ones in the portal's pass at 1x and 2x (tab_glyph.h). So the filter is removed
- * from the glyph layers inside both. The unselected matrix maps a white glyph to white (rows sum to 0.999-1.0 with bias
- * 0.95; MEASURED probe). File /Users/runner/tmp/frostline-glass-keep-vibrant opts out. */
-static int gh_vdrop_n;
-/* a glass backdrop in l's subtree whose rect holds p (in space's coordinates) */
-static BOOL gh_glass_in(CALayer *l, CALayer *space, CGPoint p, int depth, int *budget) {
-    if (l.hidden || depth > 12 || --*budget < 0) return NO;
-    if (gh_is_glass_backdrop(l)) return CGRectContainsPoint([l convertRect:l.bounds toLayer:space], p);
-    for (CALayer *s in l.sublayers) if (gh_glass_in(s, space, p, depth + 1, budget)) return YES;
-    return NO;
-}
-/* parityfix r7: l is over a glass element and a mask cuts it off from that glass (tab_glyph.h gh_cut_off_from_glass) */
-static BOOL gh_glyph_cut_off(CALayer *l) {
-    enum { LEVELS = 24 };
-    unsigned char masked[LEVELS] = {0}, glass[LEVELS] = {0};
-    CGPoint mid = CGPointMake(CGRectGetMidX(l.bounds), CGRectGetMidY(l.bounds));
-    int n = 0, budget = 600;
-    for (CALayer *u = l; u.superlayer && n < LEVELS; u = u.superlayer, n++) {
-        CALayer *parent = u.superlayer;
-        masked[n] = u.mask != nil;
-        CGPoint p = [l convertPoint:mid toLayer:parent];
-        for (CALayer *sib in parent.sublayers) {
-            if (sib == u) break;
-            if (gh_glass_in(sib, parent, p, 0, &budget)) { glass[n] = 1; break; }
-        }
-        if (glass[n]) { n++; break; }
-    }
-    return gh_cut_off_from_glass(masked, glass, n);
-}
-static BOOL gh_backdrop_vibrant(CALayer *l) {
-    for (id f in l.filters) {
-        @try { if ([[f valueForKey:@"type"] isEqual:@"vibrantColorMatrix"] && [[f valueForKey:@"inputBackdropAware"] boolValue]) return YES; }
-        @catch (NSException *x) { (void)x; }
-    }
-    return NO;
-}
-static int gh_tab_kind_of(CALayer *l) {
-    if (![NSStringFromClass([l class]) isEqualToString:@"_UIMultiLayer"]) return GH_TAB_GLYPH_NONE;
-    CALayer *button = l.superlayer, *content = button.superlayer, *platter = content.superlayer;
-    NSString *cc = content.delegate ? NSStringFromClass([content.delegate class]) : @"";
-    NSString *pc = platter.delegate ? NSStringFromClass([platter.delegate class]) : @"";
-    int kind = gh_tab_glyph_kind(pc.UTF8String, cc.UTF8String);
-    if (kind == GH_TAB_GLYPH_NONE) return kind;
-    for (CALayer *sib in platter.sublayers) if ([NSStringFromClass([sib.delegate class]) isEqualToString:@"_UILiquidLensView"]) return kind;
-    return GH_TAB_GLYPH_NONE;
-}
-static void gh_drop_vibrant(CALayer *l) {
-    static int keep = -1;
-    if (keep < 0) keep = gh_tmpflag("/Users/runner/tmp/frostline-glass-keep-vibrant");
-    if (keep || !l.filters.count) return;
-    int kind = gh_tab_kind_of(l);
-    /* parityfix r7: outside the tab bar, only a backdrop-aware glyph that a mask cuts off from the glass under it */
-    BOOL cut = kind == GH_TAB_GLYPH_NONE && l.contents && gh_backdrop_vibrant(l) && gh_glyph_cut_off(l);
-    if (kind == GH_TAB_GLYPH_NONE && !cut) return;
-    NSMutableArray *keepf = [NSMutableArray array]; BOOL dropped = NO; float m[20] = {0}; BOOL hasm = NO;
-    for (id f in l.filters) {
-        NSString *t = nil; @try { t = [f valueForKey:@"type"]; } @catch (NSException *x) { (void)x; }
-        if ([t isEqual:@"vibrantColorMatrix"]) {
-            dropped = YES;
-            @try { NSValue *v = [f valueForKey:@"inputColorMatrix"]; if ([v isKindOfClass:NSValue.class]) { [v getValue:m size:sizeof(m)]; hasm = YES; } } @catch (NSException *x) { (void)x; }
-        } else [keepf addObject:f];
-    }
-    if (!dropped) return;
-    if (gh_no_writes) { gh_repair_wanted = 1; return; }   /* lab 3 v174: a rest check notes it */
-    /* lab 2 glass phase K: the glyph keeps the colour its vibrant matrix gives over the platter, as a contents multiply (no filter,
-     * so the destOut lens sibling no longer erases it): c = clamp(M [g g g 1]), g = the grey under the glyph for its content
-     * view and the appearance (tab_glyph.h). Unselected, light: M offset 0 -> ~0.09 (the sim's dark glyphs; phase E's filter
-     * removal left them white); dark: offset 0.95 -> ~0.96 (white, as before). Selected: the accent colour. */
-    long style = 0;   /* the layer's own view, else the nearest one above it (a SwiftUI drawing layer has no view) */
-    for (CALayer *u = l; u && !style; u = u.superlayer)
-        if ([(id)u.delegate isKindOfClass:UIView.class]) style = (long)((UIView *)u.delegate).traitCollection.userInterfaceStyle;
-    if (cut && !(hasm && style)) return;   /* no colour to put in its place: keep the filter */
-    CGColorRef mul = NULL;
-    if (hasm && style) {
-        double under = gh_tab_glyph_under(kind == GH_TAB_GLYPH_NONE ? GH_TAB_GLYPH_PLAIN : kind, style == UIUserInterfaceStyleLight);
-        double rgb[3]; gh_tab_glyph_tint(m, under, rgb);
-        CGFloat c[4] = {rgb[0], rgb[1], rgb[2], cut ? gh_vibrant_alpha(m, under) : 1};
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); mul = CGColorCreate(cs, c); CGColorSpaceRelease(cs);
-    }
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    l.filters = keepf.count ? keepf : nil;
-    if (mul) {
-        @try { [l setValue:(__bridge id)mul forKey:@"contentsMultiplyColor"];
-               for (CALayer *s in l.sublayers) if (s.contents) [s setValue:(__bridge id)mul forKey:@"contentsMultiplyColor"]; } @catch (NSException *x) { (void)x; }
-    }
-    [CATransaction commit];
-    if (gh_vdrop_n++ < 8) { const CGFloat *c = mul ? CGColorGetComponents(mul) : NULL;
-        fprintf(stderr, "frostline-glass-hint vibrant dropped on %p kind=%d cut=%d style=%ld multiply=%.3f,%.3f,%.3f,%.3f m=%.3f,%.3f,%.3f/%.3f,%.3f,%.3f\n", (__bridge void *)l, kind, cut, style, c ? c[0] : -1, c ? c[1] : -1, c ? c[2] : -1, c ? c[3] : -1, m[0], m[6], m[12], m[4], m[9], m[14]); }
-    if (mul) CGColorRelease(mul);
-}
 static void gh_lift_scale(CALayer *b, double scale);
 /* lab 2 C90: a HIDDEN layer's destIn/destOut compositing filter is held off while it stays hidden.
  * MEASURED lab 2 t38 (NetNewsWire's back button, dmgoff, live layer edits): UIKit keeps a hidden BackButtonMaskView with
@@ -284,7 +187,6 @@ static void gh_scan(CALayer *l, int depth, int *budget) {
             if (blur) gh_lift_scale(l, sc);
         }
     }
-    gh_drop_vibrant(l);
     if (gh_is_glass_backdrop(l)) { [gh_backdrops addPointer:(__bridge void *)l]; return; }
     if (gh_vblur_radius(l) >= 0) { [gh_vblurs addPointer:(__bridge void *)l]; return; }
     for (CALayer *s in l.sublayers) gh_scan(s, depth + 1, budget);
@@ -1451,7 +1353,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
  *        it), except every GH_REST_REFRESH-th rest tick (5 s), which reads presentation layers (review of #1099, H1: a
  *        bounded refresh for any change the other tests cannot see) when an animation of any state is attached where the
  *        hints are read (re-check: with none, presentation equals model and the refresh opens no transaction);
- *     2. a layer repair is due (gh_lift_scale, gh_drop_vibrant, gh_hidden_cf). Review M4: a dry pass never writes a layer
+ *     2. a layer repair is due (gh_lift_scale, gh_hidden_cf). Review M4: a dry pass never writes a layer
  *        (a write is a CA transaction, its commit wakes the run loop); the active tick that follows makes the repair;
  *     3. an animation is attached to a layer the hints are read from (gh_animating: every glass group's subtree and its
  *        ancestors up to the window, the masks of all of them, and the sources of their match animations) and has not ended
