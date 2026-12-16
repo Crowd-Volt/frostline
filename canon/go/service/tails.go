@@ -36,6 +36,13 @@ func senderOf(p principal.Principal) device.Sender {
 // without it.
 func settlesFirst(verb *Verb) bool { return verb.Guard.Screen == nil || *verb.Guard.Screen }
 
+// readsNow says the call reads the screen as it is now (`look --now`): it waits for no settle and no earlier input, and leaves
+// what the last settle found for the device's next call. A frame read while the screen moves is what a live view wants.
+func readsNow(args Args) bool {
+	look, ok := TypedArguments(args).(*schema.LookArgs)
+	return ok && look != nil && look.Now != nil && *look.Now
+}
+
 // carriesPrevious are the Go verbs whose reply can say what the last input did.
 func carriesPrevious(verb string) bool { return schema.Declared(verb).CarriesPrevious }
 

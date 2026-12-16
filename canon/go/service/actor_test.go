@@ -217,7 +217,7 @@ func TestEveryDeviceVerbWaitsForTheSettleUnlessItNeverTouchesTheScreen(t *testin
 			wait = 30 * time.Millisecond
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), wait)
-		place, aerr := d.admit(ctx, "d1", deviceCallOf(wire.CallID("v-"+name), &verb, "", principal.Principal{UID: 1000}, Shared, time.Time{}), noCancel)
+		place, aerr := d.admit(ctx, "d1", deviceCallOf(wire.CallID("v-"+name), &verb, "", false, principal.Principal{UID: 1000}, Shared, time.Time{}), noCancel)
 		cancel()
 		if screen := verb.Guard.Screen; screen == nil || *screen != want {
 			t.Errorf("%s: guard.screen %v", name, screen)
@@ -237,9 +237,58 @@ func TestEveryDeviceVerbWaitsForTheSettleUnlessItNeverTouchesTheScreen(t *testin
 	tap.finish()
 }
 
+// `look --now` is the one read that runs beside a settle: it starts at once while an input's settle watch runs, and leaves what
+// the watch found for the device's next call. A plain look on the same device still waits.
+func TestALookNowRunsBesideTheSettleAndCarriesNothing(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	manifest, err := ManifestFromSchema(catalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	look, found := manifest.verbs["look"]
+	if !found {
+		t.Fatal("the manifest has no look")
+	}
+	decode := SchemaDecoder(catalog(t), "look")
+	now, err := decode([]byte(`{"now": true, "out": "-"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := decode([]byte(`{"out": "-"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !readsNow(now) || readsNow(plain) {
+		t.Fatalf("readsNow: now %v, plain %v", readsNow(now), readsNow(plain))
+	}
+	tap := mustAdmit(t, d, "d1", dcall(Exclusive, 1000, true))
+	tap.tailBegan(func() {})
+	call := deviceCallOf("now-1", &look, now.Sub(), readsNow(now), principal.Principal{UID: 1000}, Shared, time.Time{})
+	if call.Screen || call.Carries {
+		t.Fatalf("look --now: Screen %v, Carries %v; want neither", call.Screen, call.Carries)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	place, aerr := d.admit(ctx, "d1", call, noCancel)
+	cancel()
+	if place == nil {
+		t.Fatalf("look --now waited for the settle: %v", aerr)
+	}
+	place.finish()
+	ctx, cancel = context.WithTimeout(t.Context(), 30*time.Millisecond)
+	waited, aerr := d.admit(ctx, "d1", deviceCallOf("plain-1", &look, plain.Sub(), readsNow(plain), principal.Principal{UID: 1000},
+		Shared, time.Time{}), noCancel)
+	cancel()
+	if waited != nil || aerr == nil || aerr.Message != leftAnswer(device.ForSettle).Message {
+		t.Errorf("a plain look ran beside the settle: %v", aerr)
+	}
+	tap.tailEnded(nil)
+	tap.finish()
+}
+
 func deviceCallFor(verb string) device.Call {
 	v := &Verb{Name: verb, Impl: ImplGo}
-	return deviceCallOf(wire.CallID(verb), v, "", principal.Principal{}, Exclusive, time.Time{})
+	return deviceCallOf(wire.CallID(verb), v, "", false, principal.Principal{}, Exclusive, time.Time{})
 }
 
 // The service account makes every delegated call with its own uid: alice's input result is hers alone, and bob's next call on
@@ -584,7 +633,7 @@ func TestAPauseAfterATapEndsItsWatchAndAPauseBehindALongerInputIsRefused(t *test
 	now := time.Now()
 	seconds := func(s *float64) time.Duration { return time.Duration(*s * float64(time.Second)) }
 	pauseCall := func(id string) device.Call {
-		return deviceCallOf(wire.CallID(id), &pause, "", principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(pause.Guard.DefaultDeadlineS)))
+		return deviceCallOf(wire.CallID(id), &pause, "", false, principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(pause.Guard.DefaultDeadlineS)))
 	}
 	input := func(deadline time.Time) device.Call {
 		c := dcall(Exclusive, 1000, true)
@@ -592,7 +641,7 @@ func TestAPauseAfterATapEndsItsWatchAndAPauseBehindALongerInputIsRefused(t *test
 		return c
 	}
 	// the tap as the catalog sends it, with its own default deadline (past the pause's): its watch is live, so the pause ends it
-	tap := mustAdmit(t, d, "d1", deviceCallOf("t1", &tapVerb, "", principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(tapVerb.Guard.DefaultDeadlineS))))
+	tap := mustAdmit(t, d, "d1", deviceCallOf("t1", &tapVerb, "", false, principal.Principal{UID: 1000}, Exclusive, now.Add(seconds(tapVerb.Guard.DefaultDeadlineS))))
 	if !now.Add(seconds(tapVerb.Guard.DefaultDeadlineS)).After(now.Add(seconds(pause.Guard.DefaultDeadlineS))) {
 		t.Fatal("the tap's default deadline is no longer past the pause's: this test no longer covers a watch that outlasts a pause")
 	}

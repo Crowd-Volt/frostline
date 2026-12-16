@@ -574,3 +574,15 @@ class UpRequires(unittest.TestCase):
         self.assertEqual(argv, ["up", "--requires", "push,keychain", "Demo"])
         with self.assertRaises(ValueError):
             broker._translate("up", {"app": "Demo", "requires": ["push"]})
+
+
+class LookNow(unittest.TestCase):
+    def test_look_now_passes_now_on_and_a_plain_look_does_not(self) -> None:
+        """d.look({now: true}) is look --now: the core reads the screen without the settle wait (agent-loop-2)."""
+        broker = RUN.Broker(mock.Mock(), run_id="r-test", journal=False)
+        self.assertEqual(broker._translate("look", {"now": True})[0], ["look", "--now"])
+        self.assertEqual(
+            broker._translate("look", {"raw": True, "now": True})[0],
+            ["look", "--raw", "--now"],
+        )
+        self.assertEqual(broker._translate("look", {})[0], ["look"])

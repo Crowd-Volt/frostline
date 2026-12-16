@@ -19,20 +19,6 @@ import (
 	observeverbs "frostline/service/verbs/observe"
 )
 
-type screenshotReply struct {
-	Command     string            `json:"cmd"`
-	Path        string            `json:"path"`
-	SHA256      string            `json:"sha256,omitempty"`
-	Width       int               `json:"w"`
-	Height      int               `json:"h"`
-	PNGBytes    int64             `json:"png_bytes"`
-	TotalMS     int64             `json:"total_ms,omitempty"`
-	Scale       uint8             `json:"scale,omitempty"`
-	Native      bool              `json:"native,omitempty"`
-	Orientation model.Orientation `json:"orientation,omitempty"`
-	OK          bool              `json:"ok"`
-}
-
 // screenshotToCaller encodes a checked resident capture under the active host session and returns it to the caller (`look --out`).
 func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Request, uid uint32, path string, native bool) (answered service.Reply) {
 	opts := ctrl.CaptureOptions{TimeoutMS: 5000, Native: native}
@@ -43,6 +29,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 	if err != nil {
 		return captureFailure(err)
 	}
+	frame := observeverbs.NowOf(ctx, c, session.Presented) // before the picture
 	started := time.Now()
 	sample, err := session.CapturePNG(ctx, opts, false)
 	if err != nil {
@@ -68,8 +55,8 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 	} else if publishErr := b.publishScreenshot(ctx, c, path, &sample.Image); publishErr != nil {
 		return artifactFailure(c, true, publishErr)
 	}
-	out := screenshotReply{
-		OK: true, Command: "look", Path: path, Width: png.Size().X, Height: png.Size().Y, PNGBytes: png.Source().Size,
+	out := observeverbs.ScreenshotReply{
+		OK: true, Command: "look", Path: path, Width: png.Size().X, Height: png.Size().Y, PNGBytes: png.Source().Size, Frame: frame,
 	}
 	if sample.Orientation != model.Portrait {
 		out.Orientation = sample.Orientation

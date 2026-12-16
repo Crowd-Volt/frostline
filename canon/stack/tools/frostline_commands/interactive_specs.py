@@ -23,6 +23,12 @@ class LookArgs:
         action="store_true",
         help="include the image inline in JSON (the presented 1x frame; --scale native: 3x)",
     )
+    now: bool = flag(
+        False,
+        "--now",
+        action="store_true",
+        help="read the screen as it is now: do not wait for the last input's screen to settle (a live view's read; the reply's frame says which presentation it is, seq, and how long ago the screen changed, presented_ms_ago)",
+    )
     out: str | None = flag(
         None,
         "--out",

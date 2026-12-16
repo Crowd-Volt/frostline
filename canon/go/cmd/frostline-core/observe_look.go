@@ -33,6 +33,7 @@ type lookLabelReply struct {
 	Rows        *[]observe.PublicRow `json:"rows,omitempty"`
 	RowsTotal   *int                 `json:"rows_total,omitempty"`
 	ImageBounds *lookBounds          `json:"image_bounds,omitempty"`
+	Frame       *observeverbs.Now    `json:"frame,omitempty"`
 	Blank       *observe.PyFloat     `json:"blank_pct,omitempty"`
 	*observe.LabelSummary
 	HistoryKey    string   `json:"_look_session,omitempty"`
@@ -104,9 +105,10 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	var publicRows *[]observe.PublicRow
 	var generation uint64
 	skippedTree := false
+	frame := observeverbs.NowOf(ctx, c, device.Presented) // before the picture
 	var pixels lookCaptureSession = device
 	var early *earlyCapture
-	if lookWantsPixels(args) {
+	if observeverbs.WantsPixels(args) {
 		early = captureEarly(ctx, device)
 		defer early.wait()
 		pixels = early
@@ -128,7 +130,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 			return captureFailure(treeErr)
 		}
 		labels.KeepRoles(*args.Only, opts.Limit)
-	case lookReadsTree(args, opts.Limit):
+	case observeverbs.ReadsTree(args, opts.Limit):
 		var treeErr error
 		labels, geometry, treeErr = device.Labels(ctx, opts)
 		if treeErr != nil {
@@ -147,7 +149,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	width, height := geometry.Bounds(model.SpaceInterface)
 	schemes, fixture := device.URLRoutes(ctx)
 	out := lookLabelReply{URLSchemes: schemes, FixtureRoutes: fixture, State: "ready", Command: "look", Verdict: "ok",
-		Width: width, Height: height, AppScale: device.AppScale(), Scale: 1, OK: true, Rows: publicRows, Generation: generation}
+		Width: width, Height: height, AppScale: device.AppScale(), Scale: 1, OK: true, Rows: publicRows, Generation: generation, Frame: frame}
 	if publicRows != nil {
 		count := len(*publicRows)
 		out.RowsTotal = &count
@@ -166,7 +168,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if note := observe.NoiseNote(labels.Hidden); note != "" {
 		out.LabelsNote = strings.TrimSpace(out.LabelsNote + " " + note)
 	}
-	if lookNeedsPixels(args, lookVisibleCount(&out)) || labels.SystemAlert != nil {
+	if observeverbs.NeedsPixels(args, lookVisibleCount(&out)) || labels.SystemAlert != nil {
 		if captureErr := addLookPixels(ctx, pixels, args, geometry.Orientation, &out); captureErr != nil {
 			return captureFailure(captureErr)
 		}
@@ -226,14 +228,6 @@ func lookVisibleCount(out *lookLabelReply) int {
 
 // lookReadsTree reports whether a look reads the accessibility tree. A limit of
 // zero skips the read unless a zoom needs the nodes.
-func lookReadsTree(args *schema.LookArgs, limit *int) bool {
-	return limit == nil || *limit != 0 || args.Zoom != nil
-}
-
-func lookNeedsPixels(args *schema.LookArgs, labels int) bool {
-	return labels < 2 || lookWantsPixels(args)
-}
-
 func lookFlag(value *bool) bool { return value != nil && *value }
 
 type lookCaptureSession interface {

@@ -5,7 +5,6 @@ import (
 
 	"frostline/adapters/ctrl"
 	"frostline/domain/model"
-	"frostline/schema"
 )
 
 // A look reads the screen twice: the accessibility tree and a fresh frame. When it is sure to want the frame, the frame is
@@ -14,10 +13,6 @@ import (
 
 // lookWantsPixels reports whether a look reads pixels whatever the tree says. Without it, only a screen with fewer than
 // two labels does.
-func lookWantsPixels(args *schema.LookArgs) bool {
-	return args.Zoom != nil || lookFlag(args.Image) || lookFlag(args.InlinePng) || lookFlag(args.BrokerFrame)
-}
-
 func lookCaptureOptions() ctrl.CaptureOptions { return ctrl.CaptureOptions{TimeoutMS: 5000} }
 
 // earlyCapture is a lookCaptureSession whose frame is already being taken. Call wait before the look ends.

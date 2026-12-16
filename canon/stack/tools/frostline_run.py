@@ -415,7 +415,7 @@ ARG_KEYS = {
     'type': 'into text submit clear via settle',
     'swipe': 'x1 y1 x2 y2 ms curve fingers hold_ms settle', 'key': 'name count hold_ms settle',
     'wait': 'label gone contains still ms timeout or_after for hold',
-    'rows': 'only diff', 'tree': 'all compact', 'look': 'image scale labels only zoom diff allLabels raw',
+    'rows': 'only diff', 'tree': 'all compact', 'look': 'image scale labels only zoom diff allLabels raw now',
     'device_open_url': 'url wait noUniversal', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '', 'net_status': '',
     'up': 'app minutes appearance clearState requires queue', 'down': '', 'relaunch': 'clearState',
@@ -869,8 +869,8 @@ class Broker:
                 argv.append('--all-labels')
             elif args.get('labels') is not None:
                 argv += ['--labels', str(_int(args['labels'], 'labels', 0, 200))]
-            if args.get('raw'):
-                argv.append('--raw')
+            argv += ['--raw'] if args.get('raw') else []
+            argv += ['--now'] if args.get('now') else []
             return argv, args.get('only') or 'look', 'look'
 
         if op == 'up':

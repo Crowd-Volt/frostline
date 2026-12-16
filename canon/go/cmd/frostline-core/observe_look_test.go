@@ -17,6 +17,7 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/schema"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 type lookPixelFixture struct {
@@ -76,13 +77,13 @@ func TestLookReadsTheTreeUnlessTheLimitIsZero(t *testing.T) {
 		"labels 0":             {limit: &zero, want: false},
 		"labels 0 with a zoom": {args: schema.LookArgs{Zoom: &zoom}, limit: &zero, want: true},
 	} {
-		if got := lookReadsTree(&tc.args, tc.limit); got != tc.want {
+		if got := observeverbs.ReadsTree(&tc.args, tc.limit); got != tc.want {
 			t.Errorf("%s: reads tree = %v, want %v", name, got, tc.want)
 		}
 	}
 	// With no tree read, the visible count is zero, which asks for the pixels and their verdict.
 	out := lookLabelReply{}
-	if lookVisibleCount(&out) != 0 || !lookNeedsPixels(&schema.LookArgs{}, lookVisibleCount(&out)) {
+	if lookVisibleCount(&out) != 0 || !observeverbs.NeedsPixels(&schema.LookArgs{}, lookVisibleCount(&out)) {
 		t.Fatal("a look that skipped the tree must capture pixels")
 	}
 }

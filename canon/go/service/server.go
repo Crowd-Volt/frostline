@@ -903,7 +903,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	if !store {
 		// The device's actor decides when the call runs: a mutation's turn, the settle of the last input for a call that reads or
 		// changes the screen, and what that input left for this call to carry (actor.go, domain/device).
-		place, berr = s.devices.admit(ctx, device, deviceCallOf(id, &verb, args.Sub(), p, class, deadline), cancel)
+		place, berr = s.devices.admit(ctx, device, deviceCallOf(id, &verb, args.Sub(), readsNow(args), p, class, deadline), cancel)
 		if berr != nil {
 			step(CeRefused)
 			s.refuse(c, string(w.Verb), w.Output, berr)
@@ -1044,10 +1044,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 }
 
-// deviceCallOf is the call as its device's actor sees it.
-func deviceCallOf(id wire.CallID, verb *Verb, sub string, p principal.Principal, class Share, deadline time.Time) device.Call {
-	return device.Call{ID: string(id), Sender: senderOf(p), Class: class, Deadline: deadline, Screen: settlesFirst(verb),
-		Carries: verb.Impl == ImplGo && carriesPrevious(verb.Name), Stops: stopsSettle(verb.Name, sub), Ends: verb.Name == "down",
+// deviceCallOf is the call as its device's actor sees it. now is a read of the screen as it is (readsNow): it waits for no settle
+// and carries nothing.
+func deviceCallOf(id wire.CallID, verb *Verb, sub string, now bool, p principal.Principal, class Share, deadline time.Time) device.Call {
+	return device.Call{ID: string(id), Sender: senderOf(p), Class: class, Deadline: deadline, Screen: settlesFirst(verb) && !now,
+		Carries: verb.Impl == ImplGo && carriesPrevious(verb.Name) && !now, Stops: stopsSettle(verb.Name, sub), Ends: verb.Name == "down",
 		Alone: verb.Name == "device pause", Reaches: PauseApplies(verb)}
 }
 

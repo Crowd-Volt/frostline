@@ -150,15 +150,31 @@ func readActivity(ctx context.Context, state string, uid uint32, session *Contro
 // LastChangeAge maps the record's time onto the host's clock as the tap's quiet wait does: a device that runs at another rate has no
 // cheap comparison, and a time in the future is no age.
 func (o observer) LastChangeAge(ctx context.Context) (time.Duration, bool) {
-	clock := pyruntime.ClockReads{}.Map(o.session.session.Control(o.session.uid))
-	if o.session.session.TimeScale != 1 || clock.Rate() != 1 {
-		return 0, false
-	}
 	activity, ok := o.activity(ctx)
-	if !ok || activity.At <= 0 {
+	if !ok {
 		return 0, false
 	}
-	changed, mapped := clock.HostTime(activity.At)
+	return o.session.age(activity.At)
+}
+
+// Presented is the display's presentation count and how long ago it last presented a changed frame (aged false when that cannot
+// be told, as LastChangeAge); ok false when the record cannot be read. `look --now` answers with it.
+func (s *ObservationSession) Presented(ctx context.Context) (count uint64, age time.Duration, aged, ok bool) {
+	activity, read := readActivity(ctx, s.state, s.uid, &s.session)
+	if !read {
+		return 0, 0, false, false
+	}
+	age, aged = s.age(activity.At)
+	return uint64(activity.Evidence.Count), age, aged, true //nolint:gosec // checked non-negative by readActivity
+}
+
+// age is how long ago the device's monotonic time at was, on the host's clock.
+func (s *ObservationSession) age(at model.MonotonicNS) (time.Duration, bool) {
+	clock := pyruntime.ClockReads{}.Map(s.session.Control(s.uid))
+	if s.session.TimeScale != 1 || clock.Rate() != 1 || at <= 0 {
+		return 0, false
+	}
+	changed, mapped := clock.HostTime(at)
 	if !mapped {
 		return 0, false
 	}
