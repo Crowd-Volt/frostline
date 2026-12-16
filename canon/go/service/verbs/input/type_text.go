@@ -459,6 +459,9 @@ func (t *typed) paced(ctx context.Context, body *fields, keys []gesture.TextKey,
 	if result.FirstWaited { // a starved device's first key was waited for past the usual limit
 		body.set("first_key_wait_ms", result.FirstKeyWait.Round(time.Millisecond).Milliseconds())
 	}
+	if result.LeftFocus { // the field showed the whole text, then left focus: the app took it (a code field that submits)
+		body.set("left_focus", true)
+	}
 	// one key over a selection: the field holds the whole text where the selection was
 	replaced := result.Reason == "changed" && before != "" && !typing.IsSecure(value) && typing.Inserted(before, value, text)
 	if result.OK || replaced {

@@ -738,6 +738,75 @@ class Bounds(unittest.TestCase):
         st, act = ACK.step(st, ACK.Read(0.1 + ACK.UNREADABLE_S, None, None))
         self.assertEqual((act, st.reason), (ACK.Act.STOP, "unreadable"))
 
+    def test_a_field_that_takes_the_whole_text_and_leaves_is_done(self) -> None:
+        # cv-switch 12-16: a code field submits on its last digit and its sheet closes before the still window ends
+        st, _ = ACK.sent(ACK.start(1, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(0.07, "1", (1, 0)))
+        st, act = ACK.step(st, ACK.Read(0.1, None, None))
+        self.assertIs(act, ACK.Act.READ)  # a moment unreadable decides nothing
+        st, act = ACK.step(st, ACK.Read(0.1 + ACK.UNREADABLE_S, None, None))
+        self.assertEqual(
+            (act, st.phase, st.k, st.left, st.reason),
+            (ACK.Act.STOP, ACK.Phase.DONE, 1, True, ""),
+        )
+
+    def test_a_field_that_leaves_short_of_the_text_still_fails(self) -> None:
+        for value, shown in (("1", (1, 0)), ("11", (1, 1)), ("x", None)):
+            st, _ = ACK.sent(ACK.start(2, 0.0)[0], 0.0, True)
+            st, _ = ACK.step(st, ACK.Read(0.07, value, shown))
+            st, _ = ACK.step(st, ACK.Read(0.1, None, None))
+            st, act = ACK.step(st, ACK.Read(0.1 + ACK.UNREADABLE_S, None, None))
+            with self.subTest(value=value):
+                self.assertEqual(
+                    (act, st.reason, st.left), (ACK.Act.STOP, "unreadable", False)
+                )
+
+    def test_a_field_back_after_a_moment_unreadable_settles_as_usual(self) -> None:
+        st, _ = ACK.sent(ACK.start(1, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(0.07, "1", (1, 0)))
+        st, _ = ACK.step(st, ACK.Read(0.1, None, None))
+        st, act = settled(st, 0.2, "1", (1, 0))
+        self.assertEqual(
+            (act, st.phase, st.left), (ACK.Act.STOP, ACK.Phase.DONE, False)
+        )
+
+    def test_a_code_field_that_submits_on_its_last_digit(self) -> None:
+        class CodeField:
+            """each key shows 30 ms after it went out; 70 ms after the last digit shows, the sheet closes"""
+
+            def __init__(self) -> None:
+                self.t, self.value, self.shown_at = 0.0, "", []
+
+            def key(self, index: int) -> bool:
+                self.shown_at.append(self.t + 0.03)
+                return True
+
+            def backspace(self) -> bool:
+                raise AssertionError("nothing to repair")
+
+            def caret_end(self) -> bool:
+                return False
+
+            def read(self) -> str | None:
+                self.t += 0.008
+                shown = sum(1 for at in self.shown_at if at <= self.t)
+                if shown == 4 and self.t >= self.shown_at[-1] + 0.07:
+                    return None
+                return "1111"[:shown]
+
+            def now(self) -> float:
+                return self.t
+
+            def sleep(self, seconds: float) -> None:
+                self.t += seconds
+
+        field = CodeField()
+        out = ACK.run(field, "", "1111")
+        self.assertEqual(
+            (out.ok, out.value, out.state.left, len(field.shown_at)),
+            (True, "1111", True, 4),
+        )
+
     def test_echo_waits_are_capped(self) -> None:
         st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
         st, _ = ACK.step(st, ACK.Read(4.0, "2", (1, 0)))  # a 4 s echo

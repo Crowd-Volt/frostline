@@ -14,7 +14,9 @@ package typing
 // X > 0 after the characters already confirmed (a key sent again arrived twice): a backspace. X > 0 with confirmed characters
 // disturbed (the app's write moved the caret): the caret is put back at the end through the observer, else the fill fails.
 // Else L == len(text): done. Else the key text[L]; a key the app wrote over is still missing, so it is sent again. The still
-// window is learned from the app itself. Success only on a positive observation of the field holding the text.
+// window is learned from the app itself. Success only on a positive observation of the field holding the text. A field seen
+// holding the whole text after the last key that then cannot be read for ackUnreadable is done (LeftFocus): the app took the
+// text (a code field that submits on its last character) before the still window ended.
 
 import (
 	"context"
@@ -199,6 +201,7 @@ type AckResult struct {
 	Typed        int // characters of the text the settled field shows
 	Repairs      int
 	FirstWaited  bool // the first key's echo was waited for past ackEchoFirst
+	LeftFocus    bool // done: the field showed the whole text after the last key, then could not be read (the app took it)
 	OK           bool
 }
 
@@ -228,8 +231,9 @@ type ackState struct { //nolint:govet // read order
 	phase    phase
 	k, extra int
 	value    *string
-	hasBase  bool // a key or a backspace has gone out
-	last     act  // what went out last
+	shown    *Shown // how value splits (nil: not yet read, or not the text plus extra characters)
+	hasBase  bool   // a key or a backspace has gone out
+	last     act    // what went out last
 	sentAt   time.Time
 	changed  time.Time // last change of the value
 	unreadAt time.Time // since when the field cannot be read (zero: it can)
@@ -245,6 +249,7 @@ type ackState struct { //nolint:govet // read order
 	carets   int
 	repairs  int
 	extended bool
+	left     bool // done: the field showed the whole text after the last key, then could not be read
 	firstFor time.Duration
 	reason   string
 	// unsure: what went out last has no known end; atK and atExtra are what the field showed when it was decided.
@@ -357,12 +362,19 @@ func (s *ackState) step(r *ackRead) act {
 			since = r.at
 		}
 		if r.at.Sub(since) >= ackUnreadable {
+			if s.phase == phaseAwaitStill && s.shown != nil && *s.shown == (Shown{Typed: s.n}) {
+				// the field showed the whole text, then left: the app took it before the still window ended (MEASURED
+				// cv-switch 12-16: a 4-digit code field that submits on its last digit closed its sheet 70-80 ms after the
+				// echo, and the flow failed "unreadable" with the code on screen)
+				s.phase, s.k, s.left = phaseDone, s.n, true
+				return actStop
+			}
 			return s.fail("unreadable")
 		}
 		s.unreadAt = since
 		return actRead
 	}
-	s.unreadAt = time.Time{}
+	s.unreadAt, s.shown = time.Time{}, r.shown
 	changed := s.value == nil || *r.value != *s.value
 	if s.phase == phaseAwaitChange {
 		if changed {
@@ -437,7 +449,7 @@ func RunAck(ctx context.Context, ports AckPorts, earlier, text string) (AckResul
 	result := func() AckResult {
 		return AckResult{Value: state.value, Reason: state.reason, OK: state.phase == phaseDone, Typed: state.k,
 			Repairs: state.repairs, StillFor: state.still, EchoSeen: state.echoSeen, FirstKeyWait: state.firstFor,
-			FirstWaited: state.extended}
+			FirstWaited: state.extended, LeftFocus: state.left}
 	}
 	for steps := 0; next != actStop; steps++ {
 		if err := ctx.Err(); err != nil {

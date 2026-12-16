@@ -126,7 +126,7 @@ def paced(case):
     res = ACK.run(fake, case['earlier'], case['text'])
     st = res.state
     return {'ok': res.ok, 'reason': st.reason, 'value': res.value, 'typed': st.k, 'repairs': st.total_repairs, 'log': fake.log,
-            'first_waited': st.first_wait_extended}
+            'first_waited': st.first_wait_extended, 'left': st.left}
 
 
 data = json.load(sys.stdin)

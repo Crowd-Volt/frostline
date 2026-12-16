@@ -80,6 +80,7 @@ type pacedAnswer struct { //nolint:govet // the Python object
 	Repairs     int      `json:"repairs"`
 	Log         []string `json:"log"`
 	FirstWaited bool     `json:"first_waited"`
+	Left        bool     `json:"left"`
 }
 
 type queuedEvent struct {
@@ -409,8 +410,11 @@ func TestTheTypedFieldCheckAgreesWithPython(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := pacedAnswer{OK: result.OK, Reason: result.Reason, Value: result.Value, Typed: result.Typed, Repairs: result.Repairs,
-			Log: field.log, FirstWaited: result.FirstWaited}
+			Log: field.log, FirstWaited: result.FirstWaited, Left: result.LeftFocus}
 		counts["paced "+got.Reason]++
+		if got.Left {
+			counts["paced left"]++
+		}
 		if !reflect.DeepEqual(got, want.Paced[i]) {
 			wrong++
 			if wrong <= 8 {
@@ -427,7 +431,7 @@ func TestTheTypedFieldCheckAgreesWithPython(t *testing.T) {
 	// A generator that stopped producing an answer would prove nothing about it.
 	for _, name := range []string{"state  ", "state ok content", "state ok insertion", "state ok length", "state ok hash",
 		"state short length", "state differs content", "loss", "formatted", "paced ", "paced changed", "paced lost", "paced unobserved",
-		"paced unreadable", "paced caret"} {
+		"paced unreadable", "paced caret", "paced left"} {
 		if counts[name] < 3 {
 			t.Fatalf("%q in %d cases: %v", name, counts[name], counts)
 		}

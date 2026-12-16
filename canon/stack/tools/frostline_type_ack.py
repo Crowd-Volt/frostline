@@ -180,6 +180,7 @@ class State:
     k: int = 0  # characters of the text the settled field shows
     extra: int = 0  # characters after those that are not the text
     value: str | None = None
+    shown: tuple[int, int] | None = None  # split() of value
     base: str | None = None  # the value when the last key or backspace went out
     last: Act = Act.KEY  # what went out last
     sent_t: float = 0.0
@@ -201,6 +202,7 @@ class State:
     )
     first_wait_s: float = 0.0  # then: from the first key to its echo, or to the failure
     reason: str = ""
+    left: bool = False  # done: the field showed the whole text, then left
 
 
 @dataclass(frozen=True)
@@ -304,9 +306,11 @@ def step(st: State, r: Read) -> tuple[State, Act]:
     if r.value is None:
         since = r.t if st.unread_t is None else st.unread_t
         if r.t - since >= UNREADABLE_S:
+            if st.phase is Phase.AWAIT_STILL and st.shown == (st.n, 0):
+                return replace(st, phase=Phase.DONE, k=st.n, left=True), Act.STOP
             return _fail(st, "unreadable")
         return replace(st, unread_t=since), Act.READ
-    st = replace(st, unread_t=None)
+    st = replace(st, unread_t=None, shown=r.shown)
     changed = r.value != st.value
     # when the read that saw this value was asked for (Read sets it): app latencies are timed by it, so the reader's own
     # latency is not learned as the app's (a 3.9 s read used to pin the still window at its cap for every later key)
