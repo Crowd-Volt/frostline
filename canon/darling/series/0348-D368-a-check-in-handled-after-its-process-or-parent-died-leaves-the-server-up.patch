@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 16 Dec 2026 18:13:30 +0000
+Subject: [PATCH] fix(darlingserver): a check-in handled after its process or
+ parent died leaves the server up (D368)
+
+What: a forked child's check-in raises its parent's fork-wait semaphore only while the parent is alive, under the parent's
+lock (Process::notifyCheckin). The death's release (Process::notifyDead's kernel microthread) takes the semaphore out under
+that lock, as it takes the task. A fork wait (ForkWaitForChild) of a process the server has already declared dead answers
+ESRCH instead of waiting on a semaphore that is gone. An exec check-in of a dead process is ignored with a warning, rather
+than building a new task and destroying a semaphore that is gone.
+
+Why: the server can handle a process's death before the calls the process (or its forked child) queued before it died. It
+does whenever the server is frozen or busy at the death: a paused device, a SIGKILL mid-frame. notifyDead released the
+parent's task and fork-wait semaphore and cleared the pointer; the child's queued check-in then raised the cleared
+pointer, and darlingserver died with SIGSEGV at address 0x8 (the semaphore's XNU object), taking every process of the
+device with it. MEASURED on lab 7 (sealed 4.38.41): the core of a darlingserver that died after DisplayHost was killed
+mid-frame shows dtape_semaphore_up(NULL) from Process::notifyCheckin; the parent was DisplayHost (dead, fork-wait semaphore
+and task cleared), the child one it had just forked. The thaw lane's autopsies of render-watchdog kills (6 of 9) named the
+same SIGSEGV at 0x8 on a worker.
+---
+ .../darlingserver/process.hpp                 |  2 +-
+ src/external/darlingserver/src/call.cpp       |  5 +-
+ src/external/darlingserver/src/process.cpp    | 47 +++++++++++++++++--
+ 3 files changed, 47 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 26b1f93..4c487c7 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -209,7 +209,7 @@ namespace DarlingServer {
+ 		void registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan);
+ 		void unregisterListeningKqchan(uintptr_t kqchanID);
+ 
+-		void waitForChildAfterFork();
++		bool waitForChildAfterFork();
+ 
+ 		bool is64Bit() const;
+ 		Architecture architecture() const;
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 37d1215..a7772ef 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -1104,7 +1104,10 @@ void DarlingServer::Call::ForkWaitForChild::processCall() {
+ 
+ 	if (auto thread = _thread.lock()) {
+ 		if (auto process = thread->process()) {
+-			process->waitForChildAfterFork();
++			// Darling D368: a process already declared dead has no fork-wait semaphore left
++			if (!process->waitForChildAfterFork()) {
++				code = -ESRCH;
++			}
+ 		} else {
+ 			code = -ESRCH;
+ 		}
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index 22ff776..c750018 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -485,6 +485,14 @@ void DarlingServer::Process::notifyCheckin(Architecture architecture, bool fromM
+ 	// launchd_sim, hung).
+ 	bool didExec = fromMainThread && _execsInFlight > 0;
+ 
++	// Darling D368: a process the server has already declared dead (its death was handled before this queued check-in:
++	// SIGKILL while the server was frozen or busy) has no task and no fork-wait semaphore left (notifyDead released both),
++	// so an exec check-in must not replace them. A fork check-in still tells the parent, which waits for it.
++	if (didExec && _dead) {
++		processLog.warning() << *this << ": exec check-in after the process died; ignored" << processLog.endLog;
++		return;
++	}
++
+ 	if (didExec) {
+ 		// exec case
+ 
+@@ -573,7 +581,17 @@ void DarlingServer::Process::notifyCheckin(Architecture architecture, bool fromM
+ 	} else {
+ 		// notify the parent process (if we have one) that we've arrived
+ 		if (auto parent = _parentProcess.lock()) {
+-			dtape_semaphore_up(parent->_dtapeForkWaitSemaphore);
++			// Darling D368: the parent may have died before this check-in was handled (a forked child's check-in queued
++			// behind the parent's death: DisplayHost killed by its render watchdog mid-frame, while it forked). notifyDead
++			// marks it dead under its lock and only then destroys its fork-wait semaphore and clears the pointer, so the
++			// semaphore is raised only under that lock, of a live parent. Raising the cleared pointer ended darlingserver
++			// (SIGSEGV at address 0x8, the semaphore's XNU object), and the device with it.
++			{
++				std::shared_lock parentLock(parent->_rwlock);
++				if (!parent->_dead && parent->_dtapeForkWaitSemaphore) {
++					dtape_semaphore_up(parent->_dtapeForkWaitSemaphore);
++				}
++			}
+ 			parent->_notifyListeningKqchannels(NOTE_FORK, nsid());
+ 		}
+ 	}
+@@ -640,9 +658,21 @@ void DarlingServer::Process::unregisterKqchan(std::shared_ptr<Kqchan> kqchan) {
+ 	_kqchannels.erase(kqchan->_idForProcess());
+ };
+ 
+-void DarlingServer::Process::waitForChildAfterFork() {
++bool DarlingServer::Process::waitForChildAfterFork() {
+ 	// this function is always called within a microthread
+-	dtape_semaphore_down_simple(_dtapeForkWaitSemaphore);
++	// Darling D368: a call queued behind the process's own death finds the semaphore gone (notifyDead); it answers ESRCH.
++	// Between the check and the wait this microthread does not yield, and a death after it interrupts the wait (Thread::
++	// notifyDead) before the semaphore is destroyed.
++	dtape_semaphore_t* semaphore = nullptr;
++	{
++		std::shared_lock lock(_rwlock);
++		if (_dead || !_dtapeForkWaitSemaphore) {
++			return false;
++		}
++		semaphore = _dtapeForkWaitSemaphore;
++	}
++	dtape_semaphore_down_simple(semaphore);
++	return true;
+ };
+ 
+ void DarlingServer::Process::registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan) {
+@@ -1060,10 +1090,17 @@ void DarlingServer::Process::notifyDead() {
+ 	// dtape_thread_release needs a microthread context, so we call it within a kernel microthread
+ 	// also destroy the fork-wait semaphore here
+ 	Thread::kernelAsync([self = shared_from_this()]() {
+-		if (self->_dtapeForkWaitSemaphore) {
+-			dtape_semaphore_destroy(self->_dtapeForkWaitSemaphore);
++		// Darling D368: taken out under the lock, as the task below is, so a check-in that raises it (notifyCheckin) has
++		// either raised it already or finds none
++		dtape_semaphore_t* forkWaitSemaphore = nullptr;
++		{
++			std::unique_lock lock(self->_rwlock);
++			forkWaitSemaphore = self->_dtapeForkWaitSemaphore;
+ 			self->_dtapeForkWaitSemaphore = nullptr;
+ 		}
++		if (forkWaitSemaphore) {
++			dtape_semaphore_destroy(forkWaitSemaphore);
++		}
+ 		// Darling D260 (review F3): taken out under the lock, so a concurrent task_identity_for_pidfd has either retained
+ 		// the task already or finds none
+ 		dtape_task_t* task = nullptr;
+-- 
+2.43.0
+
