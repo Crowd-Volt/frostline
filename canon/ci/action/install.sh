@@ -61,8 +61,10 @@ install() {
   [[ ${FL_TAG:-} =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || fail "Set version to an exact release tag."
   [[ ${FL_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "kit-repository must be OWNER/REPO."
   [[ ${FL_KIT_DIR:-} == /* ]] || fail "FL_KIT_DIR must be an absolute path."
-  # --no-prewarm: a runner never reuses the install's first launch, and on a 2-vCPU, 7.7 GiB hosted runner the shared-cache
-  # build that launch starts died, which failed the installer's Self-test (12-16, kit .41: 2 of 2 runs red; with it, green)
+  # --no-prewarm: on a 2-vCPU, 7.7 GiB hosted runner the prewarm costs the job time it never earns back. MEASURED 12-16
+  # (kit .42 with the re-entry KillMode fix, #3208): the install took 478 and 501 s with it, 297 and 314 s without; the
+  # shared-cache build it starts cannot finish within the job, and while it runs its memory reserve leaves no room for a
+  # device, so the job's first launch was refused ("the box is full") in 2 of 2 runs
   local args=(--yes --single-owner --no-prewarm)
   if [[ -n ${FL_PLATFORM:-} ]]; then
     [[ $FL_PLATFORM == /* && -d $FL_PLATFORM/Library && -d $FL_PLATFORM/usr ]] ||

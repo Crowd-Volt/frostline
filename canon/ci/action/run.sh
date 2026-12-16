@@ -86,7 +86,8 @@ if [[ -n $record_flow ]]; then
   # standby (probe 12-16), which the runner's next job reuses instead of each run leaving one behind.
   FROSTLINE_DEVICE=ci-$(printf '%s' "${RUNNER_NAME:-runner}-${FL_JOB:-job}" | sha1sum | cut -c1-10)
   export FROSTLINE_DEVICE
-  frostline up "$app_name" > /dev/null || fail "frostline up $app_name failed."
+  frostline up "$app_name" > "$FL_OUT/up.json" ||
+    fail "frostline up $app_name failed: $(grep -o '"message":"[^"]*"' "$FL_OUT/up.json" | head -1 | cut -d'"' -f4)"
   # record --video needs ffmpeg, which GitHub's runner images do not ship
   if (( ${FL_RECORD_SECONDS:-0} > 0 )) && ! command -v ffmpeg > /dev/null; then
     t2=$SECONDS

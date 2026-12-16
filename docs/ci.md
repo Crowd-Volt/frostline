@@ -71,9 +71,11 @@ app and its 10-step flow on one device:
 | Install (Apple's download and check about 3 min 45 s of it) | 5 min 05 s | 4 min 51 s |
 | Tests: the first launch (without the shared cache) and the flow | 3 min 28 s | 2 min 05 s |
 
-The install skips the setup's first launch on a runner (`--no-prewarm`): nothing reuses it, and on this runner the
-background build it starts failed the install's self-test. So the first `frostline up` of the job does that one-time
-work (about 2 minutes here). Public repositories get 4-vCPU runners, which should be faster; that has not been measured
+The install skips the setup's first launch on a runner (`--no-prewarm`). With it, the install took 3 to 3.5 minutes
+longer here, and the shared-cache build it starts cannot finish within the job. While that build runs, the job's first
+launch was refused because the box was full. So the first `frostline up` of the job does that one-time work instead
+(about 2 minutes here). With kit 4.38.42 the same two runs took 8 min 36 s and 9 min 37 s (Apple's download 3 min 01 s
+and 2 min 38 s; tests 2 min 08 s and 3 min 03 s): the actions cache saves the kit's download, and the runner sets the rest. Public repositories get 4-vCPU runners, which should be faster; that has not been measured
 yet. To skip the install on every run, use a self-hosted runner.
 
 ## A self-hosted runner: always warm

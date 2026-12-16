@@ -17,6 +17,7 @@ FROSTLINE = r'''
 echo "${FROSTLINE_DEVICE:+[$FROSTLINE_DEVICE] }$*" >> "$FAKE_LOG"
 case "$1 ${2:-}" in
   "version --json") echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
+  "up "*) if [[ -n ${FAKE_UP_FULL:-} ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
   "test xctest"|"test flow")
     out=; prev=; for a in "$@"; do case $prev in --junit) out=$a ;; --output) out=$a/junit.xml ;; esac; prev=$a; done
     if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"; fi
@@ -245,6 +246,14 @@ esac
         self.assertIn('### ❌ iOS tests failed', summary)
         self.assertIn('| Flows | failed | 1 / 2 |', summary)
         self.assertIn('- Flows: `login shows home` failed', summary)
+
+    def test_a_refused_launch_names_its_reason(self):
+        # the reason was in up's JSON, which went to /dev/null: the job said only "failed" (onboarding-2 12-16)
+        flow = self.root / 'login.yaml'
+        flow.touch()
+        result = self.run_tests(FL_APP=self.app(), FL_FLOWS=str(flow), FL_RECORD_SECONDS='20', FAKE_UP_FULL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('frostline up My App failed: the box is full: 0.0 GiB is free', result.stderr + result.stdout)
 
     def test_xctest_alone_and_recording_off(self):
         result = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FAKE_JUNIT=PASS2, FL_RECORD_SECONDS='0')
