@@ -243,7 +243,7 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 - A 4.38 team box (one `frostline` service user, the group `frostline-users`) is refused by this release, changing nothing:
   install alpha-4.38.33 first (it moves the team to per-member cores), then this release.
 
-- Requirements, and the machines that are refused: INSTALL.md.
+- Requirements, and the machines that are refused: docs/install.md.
 - An update that changes the runtime rebuilds the shared cache once. Launches are slower until it is done
   (`frostline wait --for cache-ready`). While that work runs it takes CPU beside your devices (often a core for some
   minutes): `frostline device list` and `frostline doctor` show it as Background. Time measurements after it ends.

@@ -82,7 +82,7 @@ machine, so each device boots without the shared cache, and two such boots at on
 ## With the import-only kit
 
 The import-only kit does not download the runtime: the Linux job needs Apple's runtime from your own copy
-(INSTALL.md "Bring your own runtime"). The macOS runner's preinstalled iOS 26.5 is the universal variant, so it does not
+(docs/install.md "Bring your own runtime"). The macOS runner's preinstalled iOS 26.5 is the universal variant, so it does not
 match. In the macOS job, run `xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64 -exportPath
 "$RUNNER_TEMP/rt"`: about 3 min, MEASURED 12-06. Put the export folder into the bundle (encrypted, as above: it is
 Apple's), and add `--import-from "$RUNNER_TEMP/bundle/rt"` to the install step. That moves 8.5 GB between the jobs on

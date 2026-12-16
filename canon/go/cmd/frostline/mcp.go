@@ -39,8 +39,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 	words := tokens[1:]
 	switch {
 	case len(words) > 0 && words[0] == "install":
-		_ = app.printResult(true, mcpinstall.NotHere(app.uid != nil && app.uid() == 0), "") // root opens no saved box: sudo ends here
-		return 2, true
+		return app.answered("mcp install", jsonMode, mcpinstall.OnBox(app.stdout, app.getenv, app.uid, app.self(), jsonMode).Install(words[1:])), true
 	case len(words) > 0 && words[0] == "--connect":
 		_, _ = fmt.Fprintln(app.stdout, mcpinstall.ConnectLine(app.getenv))
 		return 0, true

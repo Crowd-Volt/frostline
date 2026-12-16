@@ -46,7 +46,7 @@ class SecurityDocFacts(unittest.TestCase):
         for name in sorted(accounts):
             with self.subTest(account=name):
                 self.assertIn(f"`{name}`", self.doc)
-                self.assertIn(f"`{name}`", (REPO / "INSTALL.md").read_text())
+                self.assertIn(f"`{name}`", (REPO / "docs" / "install.md").read_text())
 
 
 if __name__ == "__main__":

@@ -294,7 +294,7 @@ class UndoForAnOlderKit(unittest.TestCase):
         )
 
     def test_the_uninstall_lists_name_every_file(self) -> None:
-        guide = (INSTALL.parents[3] / "INSTALL.md").read_text()
+        guide = (INSTALL.parents[3] / "docs" / "install.md").read_text()
         m = re.search(
             r"^uninstall_account\(\) \{.*?^\}$", INSTALL.read_text(), re.M | re.S
         )

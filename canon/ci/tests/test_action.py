@@ -98,7 +98,7 @@ esac
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         called = (self.root / 'called').read_text().splitlines()
-        self.assertEqual(called[:3] + called[4:], ['bash', 'install-test.sh', '--kit', '--yes', '--single-owner'])
+        self.assertEqual(called[:3] + called[4:], ['bash', 'install-test.sh', '--kit', '--yes', '--single-owner', '--no-prewarm'])
         self.assertEqual(Path(called[3]).name, 'frostline-kit-test.tar')   # the verified kit, by its path
 
     def test_a_cached_kit_is_checked_and_not_downloaded_again(self):

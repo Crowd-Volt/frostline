@@ -139,7 +139,7 @@ class Uninstall(unittest.TestCase):
             "remove it with sudo",
             "/usr/local/bin/frostline",
             "frostline-extract",
-            'INSTALL.md "Uninstall"',
+            'docs/install.md "Uninstall"',
         ):
             self.assertIn(word, out)
 

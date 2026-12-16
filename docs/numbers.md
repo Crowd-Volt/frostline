@@ -1,0 +1,59 @@
+# Numbers
+
+Every number here was measured, and each says on what. Kits change fast: a number names the kit it was measured on.
+How close the screens come to a Mac is on [compatibility.md](compatibility.md).
+
+## The headline numbers
+
+Measured 2026-12-15 and 12-16 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB, about $0.28 an
+hour at list price), kit 4.38.41 plus the change named in each row. N is the number of runs.
+
+| What | Result | Setup |
+|---|---|---|
+| Empty agent call (MCP `execute` with an empty script) | 46 ms (p50, back to back, N=20; p95 47 ms) | kit 4.38.41 with the Go execute broker |
+| Read the screen after a tap (`look` right after `tap`) | 256 ms (p50, N=20) | kit 4.38.41 |
+| New device to the app's UI (`up`, the host already warm) | 8.4 s (3 of 3 runs, 8.42 to 8.53 s) | kit 4.38.41 |
+| One idle device | 0.015 cores, 410 to 445 MB (the device's cgroup) | kit 4.38.41; 20 idle devices used 0.33 cores in all |
+| 16 busy devices on one VM, each doing 20 verified taps, 2 rounds | 0 of 320 steps failed; step p50 1.16 to 1.19 s | kit 4.38.41; at 20 devices, 72 to 79 of 400 steps failed |
+| Maestro flows against the iOS Simulator on an Apple M5 Mac (Xcode 27.2, Maestro 2.14) | 1.6x faster (single tap), 1.5x (four screens), 2.0x (Bluesky) | kit 4.38.41, same flows, warm device |
+| Take over a reviewed state live (from the browser's request to a live device) | p50 403 ms, p95 625 ms (N=24) | kit 4.38.41 with `frostline live`; a frozen copy of the state thawed |
+| Browser input to the first changed pixel | p50 88 ms, p95 131 ms (N=20) | Chrome over an ssh forward to the VM, same region |
+
+## Install
+
+| Machine | Install (installer, from a bare VM) | Source |
+|---|---|---|
+| 8 vCPU, 32 GiB, 128 GB Premium SSD (Azure `Standard_D8ps_v6`), `get.sh` | 7 min 39 s and 8 min 25 s (two fresh VMs), of which Apple's download and unpack 2 min 36 s to 2 min 57 s; then `up settings` 9.3 to 11.1 s | MEASURED 2026-12-16, kit 4.38.41 |
+| 4 vCPU, 16 GiB, 128 GB Standard SSD (Azure `Standard_D4ps_v6`) | 11 min 38 s, of which Apple's download 7 min 11 s | MEASURED 2026-12-11, kit 4.38.34.1 |
+| GitHub-hosted `ubuntu-24.04-arm`, private repository (2 vCPU, 8 GiB), the action | 5 min 05 s (kit not cached), 4 min 51 s (cached), without the first launch; whole job with one flow 9 min 47 s and 7 min 47 s | MEASURED 2026-12-16, kit 4.38.41 |
+
+More install timings, by disk: [install.md](install.md#3-install).
+
+## Density on older kits
+
+One 8-vCPU, 32 GiB arm64 VM, our sample app (ParityLab), [the bench](../canon/ci/examples/bench/) with its default options, two runs, kit 4.38.35, 2026-12-12:
+
+| Measure | Result | Source |
+|---|---|---|
+| Devices running a UI flow at once, every flow run passing | 8 on kit 4.38.35, which admitted one device per vCPU; kits after 4.38.36 admit 1.5 per vCPU (12 here), MEASURED on 4.38.36 in the next table | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):20 |
+| Warm launch to first frame, median of 5 | 6.21 s and 6.16 s | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):21 |
+| First frame with 8 devices started at once | 14.0 s and 14.3 s | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):23 |
+| Memory per device, idle and running the flow | 574 and 551 MiB idle; 705 and 685 MiB running | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):24-25 |
+| CPU per device running the flow | 0.741 and 0.738 cores | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):28 |
+| The same flow on 8 vCPUs with 16 GiB, then 8 GiB (kit 4.38.36, one run each) | 16 GiB: 8 devices by default using 6.2 GiB, 16 with the limit raised; 8 GiB: 3 by default, 6 raised | [HARDWARE-4.38.36.md](../canon/docs/numbers/HARDWARE-4.38.36.md) |
+| Flow step time, 95th percentile, at 8 devices | 1500 ms and 1493 ms | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):29 |
+
+Devices per vCPU, the same box, ParityLab's 9-step flow looping nonstop on every device (MEASURED, kit 4.38.36, [DENSITY-4.38.36.md](../canon/docs/numbers/DENSITY-4.38.36.md)):
+
+| Devices | Flow runs passed | Step p50, p95 | Steps a second | Cores busy |
+|---|---|---|---|---|
+| 8 | 181 of 181 | 69 ms, 1496 ms | 13.6 | 5.58 |
+| 12 (the default: 1.5 per vCPU), two runs | 226 of 226, 229 of 229 | 99-100 ms, 1683-1692 ms | 16.9-17.2 | 7.2 |
+| 16 (`FROSTLINE_MAX_DEVICES=2x`) | 236 of 236 | 134 ms, 1843 ms | 17.7 | 7.63 |
+
+About 700 MiB of active memory per device. Throughput levels off past 12.
+
+Not measured on kit 4.38.34 or newer: other box shapes, other apps, a heavy app's devices per box, and cost against another simulator project (TODO(bench)).
+
+What does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](../canon/docs/ALPHA-KNOWN-ISSUES.md).
+

@@ -15,7 +15,7 @@ RUN systemctl mask systemd-udevd.service systemd-udevd-kernel.socket systemd-ude
 # a view is a rename).
 RUN useradd -m -d /var/lib/ci -s /bin/bash ci
 # the release's installer and kit, downloaded next to this file; verify SHA256SUMS.sig with the release key before building
-# (INSTALL.md). A file SHA256SUMS does not list, or one missing, fails the build.
+# (docs/install.md). A file SHA256SUMS does not list, or one missing, fails the build.
 COPY SHA256SUMS install-*.sh frostline-kit-*.tar /opt/release/
 RUN cd /opt/release && grep -E '  (install-.*\.sh|frostline-kit-.*\.tar)$' SHA256SUMS | sha256sum -c - && \
     test "$(ls install-*.sh frostline-kit-*.tar | wc -l)" = 2

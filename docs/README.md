@@ -1,0 +1,50 @@
+# Frostline documentation
+
+Start with [Getting started](getting-started.md). Everything else is grouped by what you want to do.
+
+## Get started
+
+| Page | What is in it |
+|---|---|
+| [Getting started](getting-started.md) | a machine, the install, your first device, your app, your agent |
+| [Install](install.md) | requirements, what the install downloads, verifying by hand, your own runtime copy, updates, uninstall |
+| [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md) | what does not work yet |
+
+## Use it
+
+| Page | What is in it |
+|---|---|
+| [Agents](agents.md) | MCP for Claude Code, Codex and Cursor; Code Mode scripts; the skill |
+| [CI](ci.md) | the GitHub Action, building on macOS, caching, a self-hosted runner |
+| [Review a run](review.md) | named states in the browser, and taking over live (preview) |
+| [Testing](../canon/docs/TESTING.md) | XCTest and XCUITest bundles, Maestro flows |
+| [Slow motion](../canon/docs/TIME-SCALE.md) | recording and tests under a slowed clock |
+| [Laptops and teams](../canon/docs/ALPHA-QUICKSTART.md) | drive a box from your laptop; share one box with a team |
+| [React Native](../canon/extensions/rn/README.md) | development builds with Metro on your laptop |
+| [Serving a box](../canon/remote/SERVE.md) | how a laptop reaches the box |
+| [App bundles](../canon/docs/INSTALL-CONTRACT.md) | what an app bundle needs; `.ipa` and `.xcarchive` |
+
+## Know what to expect
+
+| Page | What is in it |
+|---|---|
+| [What works](compatibility.md) | app kinds, known gaps, how close the screens come to a Mac |
+| [Numbers](numbers.md) | speed, density and install time, each with how it was measured |
+| [Measure your own box](../canon/ci/examples/bench/) | the density bench |
+
+## Run and maintain a box
+
+| Page | What is in it |
+|---|---|
+| [Updates and rollback](../canon/docs/ALPHA-UPDATE.md) | move to a fixed release, or back |
+| [The iOS runtime](../canon/docs/SETUP.md) | how setup gets and checks Apple's runtime; moving a prepared one |
+| [Team boxes](../canon/docs/ARBITER.md) | the arbiter: members, device limits, shared parts |
+| [Security](../SECURITY.md) | what the installer changes, what runs as root, reporting a problem |
+
+## Work on Frostline
+
+| Page | What is in it |
+|---|---|
+| [Contributing](../CONTRIBUTING.md) | checks to run, commit style, what never goes in the repository |
+| [Building the kit](../BUILDING.md) | build the kit yourself from this repository |
+| [Developer overlay](../canon/docs/DEV-OVERLAY.md) | run your own build of parts of the kit |

@@ -11,7 +11,7 @@ Contents: [5 minutes from a laptop](#5-minutes-from-a-laptop) · [Agent setup](#
 
 You need:
 
-- A box that is installed ([INSTALL.md](https://github.com/crowd-volt/frostline/blob/main/INSTALL.md)): your own, or a
+- A box that is installed ([docs/install.md](../../docs/install.md)): your own, or a
   team box with a Unix account for you.
 - A macOS or Linux laptop (x86_64 or arm64) with `curl`.
 - A network route from the laptop to the box: a tailnet, a VPN or private network, or an ssh tunnel. A public internet
@@ -107,8 +107,8 @@ as `not-found`, `expectation` or `scope`.
   `FROSTLINE_SKILL_REFRESH=0` turns it off.
 - **No laptop login?** Run the server over ssh: `claude mcp add frostline -- ssh you@BOX frostline mcp`. `execute` and
   `search` work; file paths are then on the box.
-- **An agent on the box itself:** `claude mcp add frostline -- frostline mcp`. `frostline mcp install` is for a laptop
-  login and refuses on the box.
+- **An agent on the box itself:** `frostline mcp install` there adds `frostline mcp` to the box's own Claude Code,
+  Codex and Cursor (or by hand: `claude mcp add frostline -- frostline mcp`).
 - **One device only.** On the box, as yourself, make a token that is pinned to one device (it prints once; save it in a
   file on the laptop): `frostline token create --name N --scope drive --device D`. Log in with it **under its own
   name**, or it replaces your login:
@@ -242,7 +242,7 @@ Review the bundle before you send it: screenshots can show secrets.
 
 ## Run the box
 
-First install: [INSTALL.md](https://github.com/crowd-volt/frostline/blob/main/INSTALL.md). A one-person box needs
+First install: [docs/install.md](../../docs/install.md). A one-person box needs
 nothing more for your laptop: `frostline serve invite`. For several people, install with `--team`. A box installed without
 it can run the installer again with `--team`; apps and saved data are kept.
 

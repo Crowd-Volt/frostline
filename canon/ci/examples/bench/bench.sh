@@ -106,7 +106,7 @@ done
 IFS=, read -r -a RUNGS <<<"$LADDER"
 prev=0; for n in "${RUNGS[@]}"; do [ "$n" -gt "$prev" ] || die "--ladder must ascend from 1 or more"; prev=$n; done
 [ "$SKIP_LADDER" = 1 ] || [ -r "$FLOW" ] || die "no flow file at $FLOW"
-command -v frostline >/dev/null || die "no frostline on PATH (install a kit first: INSTALL.md)"
+command -v frostline >/dev/null || die "no frostline on PATH (install a kit first: docs/install.md)"
 command -v awk >/dev/null || die "needs awk"
 
 OUT=${OUT:-./bench-$(date -u +%Y%m%dT%H%M%SZ)}

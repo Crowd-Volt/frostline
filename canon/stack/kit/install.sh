@@ -4,7 +4,7 @@
 #   sudo ./install.sh                      show what it will do, ask once, install for the account that ran sudo
 #   sudo ./install.sh --yes                the same without the question (CI, scripts, agents)
 #   ./install.sh --check                   report only; changes nothing (no sudo needed)
-#   sudo ./install.sh --uninstall          stop the account's devices and remove its Frostline user units (INSTALL.md "Uninstall")
+#   sudo ./install.sh --uninstall          stop the account's devices and remove its Frostline user units (docs/install.md "Uninstall")
 #   sudo ./install.sh --devices-check      end every account's free standbys; exit 3 when any account's device is up (frostline update)
 #   sudo ./install.sh --first-setup-again  start the first setups the guard ended again (frostline update, after a failed hand-off)
 #
@@ -690,7 +690,7 @@ if { [ "$OLD_LAYOUT" = 1 ] && getent group frostline-users >/dev/null 2>&1; } \
 # uninstall_account: the account's own Frostline stops and its user units go. Its devices first (the app units and their helper
 # scopes, the shared-cache device too), then each unit by itself: `systemctl disable --now A B C` is all or nothing, and one name
 # this layout never had (frostline-ns.service) left every unit enabled and the core running with its unit file gone (first-hour,
-# fresh VM 12-11). What stays is named, with where INSTALL.md removes it.
+# fresh VM 12-11). What stays is named, with where docs/install.md removes it.
 ACCOUNT_UNITS='frostline-core.socket frostline-core.service frostline-gc.timer frostline-gc.service frostline-readahead.service
   frostline-serve.service frostline-mcp-broker.socket frostline-mcp-broker.service frostline-forward-broker.socket frostline-forward-broker.service'
 uninstall_account() {
@@ -704,7 +704,7 @@ uninstall_account() {
   left=$(user_ctl list-units --no-legend --plain --state=active 'frostline-*' 'ios-linux-app-*' 2>/dev/null | awk '{printf "%s ", $1}') || left=''
   echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units removed"
   [ -z "$left" ] || echo "install.sh: still running for $ACCOUNT: $left(systemctl --user stop them as $ACCOUNT)"
-  echo "install.sh: these stay; INSTALL.md \"Uninstall\" removes them: the root services frostline-nsd and frostline-store@$ACCOUNT_UID," \
+  echo "install.sh: these stay; docs/install.md \"Uninstall\" removes them: the root services frostline-nsd and frostline-store@$ACCOUNT_UID," \
     "/etc/frostline (with the warm pool's policy folder pool/), the kits ($PREFIX, ${PREFIX}-kits), the compiler lane copy (/opt/frostline-toolchain), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
     "read-only, remove it with sudo), /usr/local/bin/frostline, /etc/sysctl.d/*frostline*.conf, the resource usage files" \
     "(/etc/systemd/system/{user-.slice,user@.service,session-.scope}.d/90-frostline-private-usage.conf," \
@@ -1692,7 +1692,7 @@ if [ -n "$IMPORT" ]; then
   else bad "import" "$IMPORT is not a file: pass the file frostline setup --export wrote"; fi
 fi
 if [ "$KIT_ROUTE" = import-only ] && [ "$RUN_SETUP" = 1 ] && [ -z "$IMPORT_FROM$IMPORT" ] && ! runtime_here "$STATE"; then
-  bad "runtime" "this kit takes the iOS runtime only from your own copy: run it again with --import-from PATH (Apple's iOS runtime .dmg, the folder xcodebuild -exportPath wrote, or a .simruntime copied from a Mac; INSTALL.md \"Bring your own runtime\")"
+  bad "runtime" "this kit takes the iOS runtime only from your own copy: run it again with --import-from PATH (Apple's iOS runtime .dmg, the folder xcodebuild -exportPath wrote, or a .simruntime copied from a Mac; docs/install.md \"Bring your own runtime\")"
 fi
 if [ -n "$XCTEST" ]; then
   if [ "$RUN_SETUP" = 0 ]; then bad "xctest platform" "it is derived onto the runtime: drop --no-setup"
@@ -3044,10 +3044,10 @@ echo "  ${D}$ACCOUNT runs frostline directly; the core is $ACCOUNT's own user se
 cat <<EOF
 
   Next:
-    frostline app add MyApp.app ${D}install your iOS simulator build (.app, .zip or .tar.gz)${N}
-    frostline up MyApp           ${D}launch it and wait for its first screen${N}
+    frostline up ./MyApp.app     ${D}install your iOS simulator build and launch it${N}
     frostline up settings        ${D}no app handy? open iOS Settings${N}
+    frostline mcp install        ${D}give your agents here (Claude Code, Codex, Cursor) the tools${N}
 
-  Agents:  from a laptop, over ssh (this works today; put this box's name or tailnet address after the @):
+  Agents on another machine, over ssh (put this box's name or tailnet address after the @):
              claude mcp add frostline -- ssh $ACCOUNT@BOX frostline mcp
 EOF

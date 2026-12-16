@@ -1183,7 +1183,7 @@ class TheClaimsAreTrue(unittest.TestCase):
     def test_no_document_says_the_kit_ships_no_list_of_apple_files(self) -> None:
         """REVIEW-2198 R5: paths, sizes and 300 file-identity hashes remain, so only hashes and contents are claimed absent"""
         for doc in (
-            REPO / "INSTALL.md",
+            REPO / "docs" / "install.md",
             REPO / "canon/docs/SETUP.md",
             TOOLS / "frostline_setup.py",
         ):

@@ -1,0 +1,346 @@
+# Install
+
+Frostline runs arm64 iOS **simulator** builds on arm64 Linux, so you or an agent can launch apps, tap, type, swipe,
+read the accessibility tree and record video, with the `frostline` command or over MCP. If somebody already runs a box
+for you, skip this page: [the quickstart](../canon/docs/ALPHA-QUICKSTART.md) connects your laptop to it. Read
+[SECURITY.md](../SECURITY.md) before installing: the installer runs as root (Frostline itself does not).
+
+> Frostline is an independent project. It is not affiliated with, endorsed by, or sponsored by Apple Inc. No Apple software is distributed in this repository or its releases. You obtain Apple components yourself, lawfully, under Apple's terms: the iOS simulator runtime (the installer downloads it from Apple on your machine) and Xcode (to build apps). Apple, iOS, iPhone, Mac, and Xcode are trademarks of Apple Inc. See [NOTICE](../NOTICE).
+
+## Contents
+
+- [Quick install](#quick-install): one line
+- [1. Machine requirements](#1-machine-requirements)
+- [2. Download and verify by hand](#2-download-release-assets)
+- [3. Install options](#3-install): your own runtime copy, XCTest, teams, timings
+- [4. First run](#4-first-run)
+- [5. Driving apps and connecting agents](#5-driving-apps-and-connecting-agents)
+- [6. Updating and troubleshooting](#6-updating--troubleshooting)
+- [7. Uninstall](#7-uninstall)
+
+## Quick install
+
+On an arm64 Ubuntu 24.04 machine, as the account that will use Frostline (not root):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | bash
+```
+
+What it does, step by step, with progress for each part (MEASURED 2026-12-16 on a fresh 8-vCPU Azure VM,
+`Standard_D8ps_v6` with a 128 GB Premium SSD, kit 4.38.41):
+
+| Step | Size | Time |
+|---|---|---|
+| Download the newest release's installer and kit (and the sample app) into `~/frostline`; check `SHA256SUMS` against the release key it carries and the files against `SHA256SUMS` | about 250 MB | 2 s |
+| Check the machine, refresh the package lists, unpack the kit to `/opt/frostline` | | 20 s |
+| Download Apple's iOS 26.5 simulator runtime from Apple (anonymous, no Apple ID) and check every file against a pinned manifest | 8.5 GB | 2 min 57 s (48 MB/s) |
+| Seal the runtime, prepare launch inputs, check the sealed copy | | 43 s |
+| Check and fingerprint the runtime, then launch Settings once (the machine's one-time work) | | 1 min 45 s |
+| Ubuntu packages: Mesa and LLVM 19 (apps that draw with Metal), ffmpeg and build-essential | about 1 GB | 1 min 27 s |
+| Self-test (`frostline doctor`) and publish the account's views | | 33 s |
+| **Total** | | **7 min 39 s** |
+
+The download from Apple and the disk set most of the time: a Standard SSD made the same install take 11 to 12 minutes
+on a 4-vCPU VM. It needs 45 GB free; the installed kit and runtime use about 29 GB.
+
+- Options for the installer go after `bash -s --`: `... | bash -s -- --team` sets up a shared team box.
+- `FROSTLINE_VERSION=TAG` installs a given release, `FROSTLINE_RELEASE_URL=URL` installs from a mirror folder that
+  holds a release's files (`https://` or `file://`), and `FROSTLINE_DIR=DIR` keeps the files in a folder of your own
+  other than `~/frostline` (one that other accounts can write to is refused). Put them before `bash`:
+  `curl ... | FROSTLINE_VERSION=TAG bash`.
+- Every release is checked against the release key in `get.sh` itself, whichever mirror it comes from. A release older
+  than the installed one is refused unless you pass `--allow-downgrade` (`... | bash -s -- --allow-downgrade`).
+- A second run reuses the downloaded files and installs again; it is also how you update.
+- Then: `frostline doctor` checks the box and prints a fix for each problem it finds.
+
+## 1. Machine Requirements
+
+| Requirement | Minimum / Supported | Notes |
+|---|---|---|
+| **Architecture & CPU** | **ARM64 (`aarch64`), ARMv8.4+** with `ilrcpc` and `jscvt` | `uname -m` must print `aarch64`, and `grep -m1 Features /proc/cpuinfo` must include `ilrcpc`, `jscvt`, `atomics`, `asimdrdm`, and `lrcpc`. Supported CPUs: **Neoverse N2** (Azure Cobalt 100 / `Standard_D*ps_v6`), **Neoverse V1** (AWS Graviton3), **Neoverse V2** (AWS Graviton4 `m8g`/`c8g`/`r8g`, Google Cloud Axion, NVIDIA Grace), and newer (Neoverse N3/V3). **Older ARM cores — AWS Graviton2 (`m6g`/`c6g`/`t4g`/`g5g`), Ampere Altra (Neoverse N1), and Raspberry Pi / Cortex-A7x boards — fail with `SIGILL` (illegal instruction).** Both `install.sh` and `frostline doctor` detect missing features and refuse to install. |
+| **OS** | **Ubuntu 24.04 LTS arm64** | Only tested distribution. Other Linux distributions are untested. |
+| **Kernel** | **Linux 6.8+ with `PROCMAP_QUERY` ioctl (Linux 6.11+)** | `install.sh` and `frostline doctor` probe `PROCMAP_QUERY` directly. Ubuntu 24.04's 6.8 GA and `-lts-24.04` kernels lack it and are refused before any change. Install Ubuntu 24.04 HWE (`sudo apt-get install -y linux-generic-hwe-24.04 && sudo reboot`) or your cloud's rolling kernel (`linux-azure`, `linux-aws`, `linux-gcp`, `linux-oracle`). |
+| **Page size** | **4 KiB** | `getconf PAGESIZE` must print `4096`. 16 KiB / 64 KiB kernels (Asahi Linux, stock Raspberry Pi 5 kernel) cannot run Darling arm64. |
+| **CPUs** | **2 vCPUs minimum**; **8 recommended** | Installer warns on 2–3 vCPUs (launches are faster with 4 or more). 4 and 8 vCPUs are tested. A box admits 1.5 devices per vCPU, up to what its memory holds (`FROSTLINE_MAX_DEVICES=2x` admits 2 per vCPU, `=1x` one, `=N` exactly N). On 8 vCPUs, 12 devices is the default, and 16 ran with the limit raised, each repeating a short UI flow with every step passing; past about 12 busy devices the 8 vCPUs saturate and steps slow down (step p95 1.5 s at 8 devices, 1.9 s at 16). MEASURED, kit 4.38.36, 2026-12-13, our sample app, one run per size: [the numbers](../canon/docs/numbers/HARDWARE-4.38.36.md), [the bench](../canon/ci/examples/bench/). |
+| **Memory (RAM)** | **8 GiB machine minimum** (`MemTotal >= 7400 MiB`); **16 GiB recommended** | Installer refuses below `7400 MiB` and warns below `11400 MiB` (12 GiB). A box admits a device only while its memory holds 1.5 GiB for each one after 2 GiB (2.5 GiB each while launches are uncached). With 8 vCPUs that is 12 devices on 32 GiB, 8 on 16 GiB (a 16 GiB cloud box reports about 15.3 GiB; MEASURED on AWS Graviton4 `c8g.2xlarge`, alpha-4.38.37, 2026-12-13: 8 up in 15.1 s, about 524 MiB each, a 9th refused as full) and 3 on 8 GiB. 8 busy devices used about 6.2 GiB of a 16 GiB box; a device took about 535–585 MiB idle and 690–720 MiB busy. A fresh install peaked at about 2.7 GiB and the shared-cache build at about 5 GiB. On 8 GiB with 3 devices up, a shared-cache rebuild was killed by the kernel, so stop devices before an update. 8 GiB was measured with 8 vCPUs; the 4-vCPU, 8 GiB shape was not. MEASURED, kit 4.38.36, 2026-12-13, our sample app; a large app needs more. |
+| **Disk** | **45 GB free minimum** for a first install; **80 GB+ comfortable** | Installer refuses below 45 GB free for a first install (`FLOOR_DISK_GB=45`, `SETUP_KEEP_FREE_GB=15`), or, when the runtime is already cached, the launch floor (10 GB, `LAUNCH_FLOOR_GB`) plus what the kit adds (about 2 GB for a 0.25 GB kit). Installed kit + runtime uses ~29 GB (~35 GB peak during setup; Apple's runtime is ~17 GB). Fast SSD write throughput matters more than CPU count for install time. |
+| **Access & init** | `sudo`, **`systemd` as PID 1**, Python 3.10+ | Launches run as `systemd --user` units. Tested in privileged Docker; not in WSL. |
+| **Network** | Outbound HTTPS | Needed for Ubuntu `apt` packages and Apple's iOS 26.5 simulator runtime (~8.5 GB, downloaded anonymously from `gdmf.apple.com` and `updates.cdn-apple.com`; no Apple ID), unless you bring the runtime yourself (`--import-from`, §3). |
+| **GPU** | None required | All rendering runs in software. |
+
+### Tested-On Matrix
+
+| Environment | Status | Notes |
+|---|---|---|
+| Azure Arm VMs (`Standard_D4ps_v6`, `Standard_D8ps_v6` — Cobalt 100 / Neoverse N2), Ubuntu 24.04 arm64, 6.11+ kernel | **Tested (MEASURED)** | All fresh-VM install timings, floor tests (including 8 GiB / 41 GB free), and multi-app board runs were measured here. |
+| AWS Graviton4 (`c8g.2xlarge`, Neoverse V2), Ubuntu 24.04 arm64, `7.0.0-aws` kernel, 4 KiB pages | **Tested (MEASURED 12-13)** | alpha-4.38.37: installer 369 s on a 60 GB gp3 disk, `frostline doctor` clean, 8 devices ready at once in 15.1 s (about 524 MiB each), 48 of 48 flow steps passed, no `SIGILL`. Other Graviton4 shapes (`m8g`/`r8g`) have the same cores. |
+| AWS Graviton3 (`c7g`/`m7g`), Google Cloud Axion, NVIDIA Grace | **Untested (spec-compatible)** | Carry `ilrcpc` + `jscvt` by hardware spec; use Ubuntu 24.04 arm64 with a `PROCMAP_QUERY` (6.11+) kernel. |
+| Ubuntu 24.04 arm64 VM on Apple Silicon (OrbStack, UTM, Parallels) | **Untested (expected compatible)** | Must use 4 KiB kernel pages and a `PROCMAP_QUERY` (6.11+) kernel. |
+| GitHub-hosted `ubuntu-24.04-arm` (private repository: 2 vCPU, 8 GiB) | **Tested (MEASURED 12-02)** | Needs room made (about 34 GB free as shipped, 53 GB after removing unused SDKs) and `sudo chmod go-w /opt`; [the example workflow](../canon/ci/examples/ios-on-linux/) does both. |
+| Privileged Docker container on an Ubuntu 24.04 arm64 host | **Tested (MEASURED 12-02)** | [Container example](../canon/ci/examples/ios-on-linux/container/); a privileged container is root on its host. |
+| x86_64 / Intel / AMD; AWS Graviton2 (`m6g`/`c6g`/`t4g`/`g5g`); Ampere Altra (Neoverse N1); Raspberry Pi / Cortex-A7x; 16K/64K page kernels; kernels without `PROCMAP_QUERY`; rootless Podman (its account cannot make the shared store's idmapped mounts); WSL | **Unsupported** | Graviton2 (`g5g`) was measured failing at launch with `SIGILL`; installer now blocks unsupported CPUs and kernels up front. |
+
+## 2. Download Release Assets
+
+The quick install does this for you. To do it by hand:
+
+Download `install-RELEASE.sh`, `frostline-kit-RELEASE.tar`, `SHA256SUMS` and `SHA256SUMS.sig` from the
+[release page](https://github.com/crowd-volt/frostline/releases) into a directory, and the release key
+`canon/ci/release-key.pub` from this repository
+(not from the release page). Verify before running anything:
+
+```sh
+mkdir -p ~/frostline && cd ~/frostline
+# Download the release assets and release-key.pub into this folder, then verify:
+openssl dgst -sha256 -verify release-key.pub -signature SHA256SUMS.sig SHA256SUMS
+grep -E '  (install-.*\.sh|frostline-kit-.*\.tar)$' SHA256SUMS | sha256sum -c -
+```
+
+The first line must print `Verified OK`, the second `OK` for both files; a file that is missing fails it.
+Keep only the one installer and the one kit in the folder. The signature vouches for `SHA256SUMS`, `SHA256SUMS` for the
+installer, and the installer installs only the kit archive it was released with: it refuses any other kit archive, also one
+passed with `--kit` and also with `--force`. (`--kit` naming an already unpacked kit directory, as `frostline update --rollback`
+does, is not pinned: it is accepted only as a root-owned kit directory in `/opt/frostline-kits` that an earlier install
+unpacked, and its files are not hashed again.) The release key is an ECDSA P-256 key held in
+a hardware security module that never exports it; any OpenSSL 1.1 or 3, or LibreSSL (a Mac's `/usr/bin/openssl`), checks it.
+No private repository login is required for public releases.
+
+## 3. Install
+
+Check the host without modifying anything first (optional, no `sudo` needed):
+
+```sh
+bash ./install-RELEASE.sh --check
+```
+
+Then install (about 5–13 minutes, mostly Apple's 8.5 GB download and disk write speed):
+
+```sh
+sudo bash ./install-RELEASE.sh --yes --keep-prev
+frostline setup --status --json
+frostline --version
+```
+
+- Run with `bash` and `--yes` for non-interactive shells or agents (without `--yes`, the installer pauses for confirmation).
+- **Bringing the runtime yourself:** `--import-from PATH` takes Apple's iOS 26.5 runtime from your own copy instead of
+  downloading it: [Bring your own runtime](#bring-your-own-runtime). An import-only kit always needs it on a fresh box.
+- **Tests:** add your Xcode's XCTest files in the same run with `--xctest-platform DIR` ([TESTING.md](../canon/docs/TESTING.md)).
+- **CI runners:** jobs that run as a system service (GitHub, GitLab, Jenkins agents) work as they are.
+- **Whose box this is:** the installer sets Frostline up for the account that ran `sudo` (or `--user NAME`). The core, the apps and their data belong to that account: the state is `~/.local/state/frostline`, the core is a systemd user service with lingering, and its socket is private to you. No service user runs Frostline and no sudoers entry is created (the one system account added, `frostline-extract`, has no login and only unpacks a `.dmg` during setup). **A team box** (`sudo bash install.sh --team`, then `sudo frostline team add NAME` for each person) is several such accounts side by side: every member has their own core, state, apps, devices and `frostline serve` (for their laptop), and one root service, the arbiter, keeps what they share: who is a member (`/etc/frostline/team.json`), how many devices each member and the box may run at once, the forward leases, and the administrators' read-only list of everyone's devices (`frostline team ls --devices`). Details: `canon/docs/ARBITER.md`.
+- **Coming from a release with the `frostline` service user (4.38 and older, one person's box):** run the new installer or `frostline update --from KIT` as the person who uses the box, with every device down (`frostline down --all`). The apps and their saved data are copied into your own state (the runtime is downloaded and sealed again for you, as on a fresh box); the old `/var/lib/frostline` and the service user are left untouched for you to delete once you have checked the move. A box with a `frostline-users` group (a 4.38 team install) is refused, changing nothing: install alpha-4.38.33 first (it moves the team to per-member cores), then this release. Going back below this release across the move is not supported.
+- Full install logs are written to `/var/log/frostline-install.log`.
+- **Install time is disk-bound, not CPU-bound** (measured on an earlier preview release, fresh Azure VMs, single run each; 0.1 numbers are not in yet):
+
+  | Machine and disk | Installer | First app on screen (from bare VM) | First cached launch (from bare VM) |
+  |---|---|---|---|
+  | 8 vCPU, Standard SSD 128 GB | 674 s | 711 s | 1,206 s |
+  | 8 vCPU, Premium P20 (512 GB) | 322 s | 362 s | 839 s |
+  | 8 vCPU, Premium P30 (1 TB) | 275 s | 311 s | 785 s |
+  | 4 vCPU, Standard SSD 128 GB | 675 s | 716 s | 1,035 s |
+
+  MEASURED 12-02 (alpha-4.38.10, the installer only, including the first launch): 4-vCPU fresh VM with a 128 GB Standard
+  SSD 649 s (disk use 22 GB over the bare system at its peak); GitHub-hosted `ubuntu-24.04-arm` 425 to 460 s.
+  MEASURED 12-04 (alpha-4.38.15, fresh 4-vCPU VM, 128 GB Standard SSD): installer 728 s, of which Apple's download
+  was 430 s and the first launch 108 s; `frostline wait --for cache-ready` returned 4m 41s after the installer.
+  MEASURED 12-11 (alpha-4.38.34.1, fresh 4-vCPU, 16 GiB VM, 128 GB Standard SSD): installer 698 s, of which Apple's
+  download was 431 s and the first launch 107 s; `frostline wait --for cache-ready`, run after the first-run commands, took 185 s.
+
+- Optional packages (`clang-19`/`llvm-19`, `ffmpeg`, `build-essential`) finish in the background shortly after the installer returns (about 2 minutes on a 4-vCPU VM); `frostline doctor` reports when they are ready. Until `ffmpeg` is there, `record --video` records frames only. `tesseract` is optional and not installed: without it `frostline doctor` warns `missing: tesseract (ocr, tap --text)`, and text reading from pixels (`ocr`, `tap --text`) is off; `sudo apt-get install -y tesseract-ocr` turns it on.
+- Without an app of your own, two built-in apps launch: `frostline up settings` and `frostline up safari`. Other iOS apps (Contacts, Photos and so on) are not in the runtime and answer not-found.
+- You can launch apps immediately after installation. Launches are faster once the background shared cache finishes building (`frostline wait --for cache-ready`).
+
+### Bring your own runtime
+
+`--import-from PATH` sets the runtime up from a copy you got from Apple. Every kit takes it. The **import-only kit**
+(`derive/TOKENS.json` in the kit) takes nothing else: it has no download route, and its installer stops at once
+without `--import-from` on a box that has no runtime yet.
+
+`--import FILE` sets it up from a file `frostline setup --export` wrote on another box, such as a CI cache, with no
+download. On an installed box this is the only way to import one: the account's own `frostline setup --import` cannot
+write the shared store, and it says so (canon/docs/SETUP.md, "Moving a prepared runtime").
+
+On a Mac with Xcode 26.6 or later (arm64), either:
+
+```sh
+# A: Apple's download, exported as a folder (Xcode 26.4 and later write *.exportedBundle with Restore/<n>.dmg in it)
+xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64 -exportPath ~/fl-ios
+# B: the iOS 26.5 runtime Xcode already installed (xcrun simctl runtime list shows "iOS 26.5 (23F77)"): copy it as root,
+#    without macOS metadata, so the copy holds every file and nothing more
+sr=$(xcrun simctl runtime list -j | python3 -c 'import json,sys; print(next(r["runtimeBundlePath"] for r in json.load(sys.stdin).values() if r.get("build") == "23F77"))')
+sudo COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-fflags -C "$(dirname "$sr")" -cf ~/fl-ios.tar "$(basename "$sr")"
+```
+
+Copy it to the Linux box (`scp -r ~/fl-ios box:/var/tmp/`, or the `.tar`, then `tar -xf fl-ios.tar` there), and install:
+
+```sh
+sudo bash ./install-RELEASE.sh --yes --keep-prev --import-from /var/tmp/fl-ios
+```
+
+`PATH` may be the export folder, the `.dmg` in it, a `.simruntime`, a folder holding one, or a `RuntimeRoot`. A bare
+`RuntimeRoot` lacks the runtime's cache tools, so it gets no shared cache: launches stay uncached (slower, and more
+memory per device). A `.dmg` is
+unpacked by the kit's 7-Zip as an unprivileged account with no network, so it must be readable by every account
+(`chmod a+r`); root copies what it wrote into files of its own.
+
+**What the kit holds of Apple's.** No proprietary Apple program or file, and no file of the runtime. It builds and ships
+a few Apple open-source components under their licences (mDNSResponder, the lzfse decoder, the APSL parts of the Darling
+core; THIRD-PARTY-NOTICES lists them). About the runtime it holds:
+- about 3,500 runtime paths, with sizes, modes and times, in the files that build our overlays. Their hashes are
+  placeholders that setup fills in from your copy. So are the names of the trust store's 290 certificates, since each
+  name is that file's SHA-256. A test fixture names 2,887 dyld shared cache image paths, 1,739 of them beyond those.
+- 305 single file-identity hashes of 50 Apple files, each file's exact set listed in
+  `canon/stack/kit/import_only_allow.json`. Five are raw bytes in two Darling core binaries, compiled from Darling's
+  pin table: 26.5's dyld_sim and libdyld hashes in both, and iOS 27.2's dyld_sim hash in one. The kit carries no
+  descriptor of a runtime it cannot import (iOS 27.2).
+- the identifiers our patches check before they adapt Apple code: 14 Mach-O UUIDs, symbols, offsets and about 0.3 KB of
+  instruction-byte patterns.
+- identity values of seven simulated devices (`stack/devices/`), measured on Apple's simulator, and recorded test output
+  of the runtime (`observed/` folders).
+
+**What is checked.** The import must be exactly the runtime Frostline is tested with. Setup reads every file once and builds the runtime's canonical inventory: path, kind, executable bit, size and
+SHA-256 of every entry, and every link's text. That inventory's digest, the runtime's fingerprint, must equal the one the
+kit pins (`stack/runtimes/ios-26.5-23F77.json`, `pins.base_layer.inventory_sha256`). Setup also checks the build
+(SystemVersion 26.5, 23F77), that every Mach-O file is arm64, and that the copy holds only folders, files and links.
+The runtime is then sealed on this machine, and every later `up`, `update` and `doctor` checks it against that seal, as
+for a download.
+
+**What it costs** (MEASURED 12-06):
+- On the Mac: a hosted macOS 26 runner with Xcode 26.6 downloaded and exported the runtime in 179 s. The export is
+  8.5 GB (`Restore/094-56039-099.dmg`, 8,494,282,293 bytes, plus three small plists). A `sudo tar` of the installed
+  runtime took 108 s and is 16.9 GB. Both match the pinned fingerprint. Copying to the box takes as long as your network
+  needs for 8.5 GB.
+- On the box: a fresh 4-vCPU Azure VM with a 128 GB Standard SSD and Apple's domains blocked. The install from the
+  export folder took 24m 26s, rc 0. Setup was 23m 44s of that:
+  - unpack as the unprivileged account, 397 s;
+  - root's copy, 584 s;
+  - fingerprint check, 130 s;
+  - seal, about 250 s.
+
+  Disk peaked at 32.2 GB used, including the 8.5 GB `.dmg`, which you can delete afterwards. The download route needs no
+  Mac step (its install times are in the table below; not measured on this VM size).
+- Steps: one command on the Mac, one copy, then the install with `--import-from`, instead of the install alone.
+
+**What is not checked.** No Apple signature is verified: the fingerprint proves the bytes equal the runtime Frostline
+was tested with, which came from Apple. When the fingerprint differs, setup cannot say which file differs, because no
+list is shipped. It gives the counts and sizes. The usual causes are macOS metadata (`._*` files) or folders a copy
+without `sudo` could not read. Copy again with the commands above.
+
+### Cloning an Installed Machine (Private Account Only)
+
+A disk snapshot of an installed VM boots ready to run, with the shared cache already built.
+
+**Warning:** An installed disk contains Apple's iOS simulator runtime. Keep snapshots strictly inside your own account — **never** share, publish, or create a public image from an installed disk.
+
+Before taking a snapshot, stop active devices and flush the filesystem:
+
+```sh
+frostline down --all --wait
+sudo sync && sudo fstrim -a
+```
+
+Give any long-lived clone its own SSH host keys and `/etc/machine-id`.
+
+## 4. First Run
+
+```sh
+frostline doctor                                # verify machine, runtime, and host tools
+frostline up settings                                  # smoke-test with built-in iOS Settings (`safari` also works)
+frostline look --raw                                      # inspect visible labels and coordinates
+frostline tap "General" --expect-change          # tap by label and assert screen changed
+frostline wait --still --ms 500                              # wait until the screen settles (never sleep)
+frostline record /tmp/take --seconds 5 --video --min-frames 1
+frostline down --all --wait                            # stop devices and verify clean teardown
+```
+
+To run your own app, build it for the **ARM64 iOS Simulator** (`-sdk iphonesimulator -arch arm64`), copy the `.app` (or `.zip` / `.tar.gz`) to the machine, then:
+
+```sh
+frostline app add MyApp.app
+frostline up MyApp
+```
+
+A device build also runs (alpha-4.38.35 and later): an `.ipa` or `.xcarchive` from an Xcode archive or export (development, ad hoc
+or enterprise). `app add` converts it for the simulator ([INSTALL-CONTRACT.md §1f](../canon/docs/INSTALL-CONTRACT.md)). App Store
+downloads are encrypted (FairPlay) and are refused.
+
+## 5. Driving Apps and Connecting Agents
+
+The [quickstart](../canon/docs/ALPHA-QUICKSTART.md) has the commands, the laptop setup and the agent setup.
+
+```sh
+frostline look                                         # labels, roles, frames and a verdict (--image adds the picture)
+frostline tap "Sign in" --wait 5 --expect-visible "Welcome" --step sign-in
+frostline tap 200 400                                  # point coordinates (402 x 874 pt on the default iPhone)
+frostline type "hello"                                 # type into the focused field (use --secret < file for passwords)
+frostline swipe 200 700 200 200 300                    # swipe; final argument is milliseconds
+frostline wait "Loading" --gone --timeout 20       # wait on a condition, never sleep
+frostline expect --visible "Welcome" --step signed-in  # exit 16 + diagnostics if unmet
+frostline logs --native --tail 40                      # app stderr
+```
+
+- `frostline help --json` describes every verb, option, exit code and example.
+- Agents: use ssh: `claude mcp add frostline -- ssh you@BOX frostline mcp` (the session runs as your account on the box).
+  An agent running on the box itself: `claude mcp add frostline -- frostline mcp`.
+- Current limits: [canon/docs/ALPHA-KNOWN-ISSUES.md](../canon/docs/ALPHA-KNOWN-ISSUES.md).
+
+## 6. Updating & Troubleshooting
+
+Update from your admin account without `sudo` (apps and data are preserved). `HEX` is the kit's sha256 from the new release's
+`SHA256SUMS` on the release page, never a hash of the file you downloaded: that would only compare the file with itself.
+
+```sh
+frostline update --from ./frostline-kit-NEW.tar --sha256 HEX
+frostline update --rollback                            # revert to the previous kit
+```
+
+When something breaks:
+
+```sh
+frostline autopsy                                      # explain the last failed launch
+frostline doctor                                       # check host requirements, kit health and tools
+frostline report                                       # pack scrubbed logs into a .tar.gz
+```
+
+Open a GitHub issue with the steps you ran and the scrubbed `frostline report` archive (review it first if your app held sensitive data). For security vulnerabilities, see [SECURITY.md](../SECURITY.md) instead of opening a public issue.
+
+## 7. Uninstall
+
+On a one-person box, from the account Frostline was installed for:
+
+```sh
+sudo bash /opt/frostline/install/install.sh --uninstall   # stops your devices, removes your Frostline user units
+```
+
+It names what it leaves: the shared parts below. To remove those too (this deletes your apps and their saved data):
+
+```sh
+# one unit per call: `systemctl disable` refuses a whole list when one name is missing (frostline-ksm: --single-owner only)
+for u in frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service "frostline-store@$(id -u).service" frostline-ksm.service; do
+  sudo systemctl disable --now "$u" 2>/dev/null; done
+sudo systemctl kill frostline-nsd.service      # the holder process the namespace service leaves running on a stop
+[ ! -e /etc/systemd/system/frostline-ksm.service ] ||   # --single-owner: page merging back to the box's own settings
+  sudo python3 -I -B /opt/frostline/stack/tools/frostline_ksm.py disable --no-persist
+for m in $(systemctl list-units --no-legend --plain 'var-lib-frostline*.mount' | awk '{print $1}'); do sudo systemctl stop "$m"; done
+sudo rm -f /etc/systemd/system/frostline-nsd.socket /etc/systemd/system/frostline-nsd-root.socket \
+  /etc/systemd/system/frostline-nsd.service /etc/systemd/system/frostline-store@*.service /etc/systemd/system/frostline-ksm.service
+sudo rm -f /etc/systemd/system/user-.slice.d/90-frostline-private-usage.conf \
+  /etc/systemd/system/user@.service.d/90-frostline-private-usage.conf \
+  /etc/systemd/system/session-.scope.d/90-frostline-private-usage.conf /etc/dbus-1/system.d/frostline-private-usage.conf
+sudo systemctl daemon-reload                     # user slices, managers and sessions count their usage again
+sudo busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig   # process lists for every account
+sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1024 >/dev/null   # a box set up by a kit before 0.1 opened ports 80-1023; deleting its file alone keeps them open until a reboot
+sudo rm -f /etc/sysctl.d/*frostline*.conf && sudo sysctl --system >/dev/null   # after it: your own setting, if any, wins
+sudo rm -rf /etc/frostline /opt/frostline /opt/frostline-kits /opt/frostline-toolchain /var/lib/frostline /var/lib/frostline-store \
+  /var/lib/frostline-store.a /var/lib/frostline-store.d /var/log/frostline-install.log* /usr/local/bin/frostline \
+  /run/frostline-nsd /run/frostline-install.d /run/frostline-install.lock
+sudo rm -rf ~/.local/state/frostline           # parts of it are read-only, so even your own state needs sudo
+sudo userdel frostline-extract
+sudo loginctl disable-linger "$USER"             # skip this if you used lingering before Frostline
+```
+
+`/opt/frostline-toolchain` is the root copy of the compiler lane that `--toolchain DIR` made. An install without
+`--toolchain` keeps the copy already there; to change it, install again with `--toolchain DIR`.
+
+The Ubuntu packages the installer added (`binutils`, `python3-pil`, `python3-numpy`, `clang-19`, `llvm-19`, `ffmpeg`,
+`build-essential`, `mesa-vulkan-drivers`) stay; remove them with `apt` if nothing else uses them. A team box has more
+(the arbiter, every member's units and state); this recipe does not cover it yet.

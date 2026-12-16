@@ -16,7 +16,7 @@ It prints a table and writes a JSON record. Every number carries a label and its
 
 ## What you need
 
-- An arm64 Linux box with a Frostline kit installed ([INSTALL.md](../../../../INSTALL.md)), and no devices of yours up.
+- An arm64 Linux box with a Frostline kit installed ([docs/install.md](../../../../docs/install.md)), and no devices of yours up.
   Use a box that does nothing else while the bench runs: other load shows up in the per-device numbers.
 - `jq` (`sudo apt-get install -y jq`), bash 4 or later, and awk.
 - An iOS simulator build (`.app`) of the sample app below, or of your own app plus a flow for it.

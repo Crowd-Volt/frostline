@@ -1,6 +1,6 @@
 # Building the Frostline kit from source
 
-This page is for building the kit yourself. To use Frostline, install a release instead ([INSTALL.md](INSTALL.md)).
+This page is for building the kit yourself. To use Frostline, install a release instead ([docs/install.md](docs/install.md)).
 
 The kit is the one archive a release ships: `frostline-kit-RELEASE.tar`. It holds Frostline's code and metadata only. It
 holds no Apple file. Apple's files reach a machine only from the person who runs it, out of their own copy of Apple's
@@ -14,7 +14,7 @@ sha256), and which you supply yourself.
 
 | | |
 |---|---|
-| Build machine | ARM64 (`aarch64`) Linux, Ubuntu 24.04 arm64. The machine requirements in [INSTALL.md](INSTALL.md) section 1 apply, as the build installs and runs its own launches |
+| Build machine | ARM64 (`aarch64`) Linux, Ubuntu 24.04 arm64. The machine requirements in [docs/install.md](docs/install.md) section 1 apply, as the build installs and runs its own launches |
 | Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, `m4`, `build-essential` (the pinned Swift toolchain links against its libstdc++), and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it. Go fetches its pinned toolchain itself |
 | Disk | About 70 GB free: your runtime copy (17 GB), the core build (about 25 GB: its work folder 16 GB, then compose copies the sources twice and builds), our dylibs' toolchain (about 6 GB), the derived inputs (about 340 MB), the kit stage and the archive |
 | Network | Outbound HTTPS to the open source hosts in section 3. Nothing in this build contacts Apple |
@@ -25,7 +25,7 @@ sha256), and which you supply yourself.
 **The iOS 26.5 (23F77) arm64 simulator runtime.** This is Apple's software, so it comes from your own copy. Two ways:
 
 - On a Mac with Xcode, have Xcode download the iOS 26.5 simulator runtime, then copy it to the Linux machine.
-  [INSTALL.md, "Bring your own runtime"](INSTALL.md#bring-your-own-runtime) gives the commands. What the build reads is the
+  [docs/install.md, "Bring your own runtime"](docs/install.md#bring-your-own-runtime) gives the commands. What the build reads is the
   `RuntimeRoot` folder inside it: `iOS 26.5.simruntime/Contents/Resources/RuntimeRoot`.
 - Or install a Frostline release on the build machine and run `frostline setup`, which sets up the runtime and checks it.
   `frostline setup --status --json` prints the setup `cache` folder; the build reads

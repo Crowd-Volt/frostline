@@ -1,5 +1,5 @@
 // Package mcpinstall is `frostline mcp install`: it puts Frostline's MCP server into the agent configs of the machine it
-// runs on, so that Claude Code, Codex or Cursor there drives the box of a saved context. It asks nothing, shows what it
+// runs on, so that Claude Code, Codex or Cursor there drives the box of a saved context, or, on the box itself, this box. It asks nothing, shows what it
 // changed, and sends the box nothing.
 package mcpinstall
 
@@ -49,23 +49,10 @@ func ConnectLine(getenv func(string) string) string {
 	return "frostline mcp install --device " + user
 }
 
-// Elsewhere is the answer where there is no saved box to install for.
-type Elsewhere struct {
-	Command string `json:"cmd"`
-	Error   string `json:"error"`
-	Message string `json:"message"`
-	Next    string `json:"next"`
-	OK      bool   `json:"ok"`
-}
-
-// NotHere is that answer: on the box, or for root (`sudo frostline mcp install`), whose command never opens saved boxes.
-func NotHere(root bool) Elsewhere {
-	if root {
-		return Elsewhere{Command: "mcp install", Error: "usage", Next: "frostline mcp install",
-			Message: "run frostline mcp install as yourself, not with sudo: it writes your own agents' configs for a box you logged in to. Nothing was written"}
-	}
-	return Elsewhere{Command: "mcp install", Error: "usage", Next: "frostline mcp install",
-		Message: "run mcp install on your own machine, after the install line your admin gave you has logged it in: it writes that machine's agent configs"}
+// OnBox is the box's own machine: its agents start `frostline mcp` here, with no context.
+func OnBox(out io.Writer, getenv func(string) string, euid func() int, executable string, jsonMode bool) *Machine {
+	return &Machine{Out: out, Getenv: getenv, euid: euid, Executable: executable, ContextDir: filepath.Join(getenv("HOME"), ".config", "frostline"),
+		JSON: jsonMode}
 }
 
 // Machine is the caller's own: where the agents and their configs are.
@@ -76,7 +63,7 @@ type Machine struct {
 	euid       func() int
 	rootsHome  func() (string, error)
 	Executable string // this front, as the agents will start it
-	Context    string // the saved context the server connects through
+	Context    string // the saved context the server connects through; "" on the box itself
 	ContextDir string // where this front keeps its contexts
 	Device     string // --device as the caller typed it, or ""
 	JSON       bool
@@ -222,6 +209,9 @@ func choose(all []agent, named []string) ([]agent, error) {
 
 func (m *Machine) entry(folders []string) *entry {
 	want := &entry{command: m.Executable, args: []string{"--context", m.Context, "mcp"}}
+	if m.Context == "" { // on the box: the agent's server is this box's own
+		want.args = []string{"mcp"}
+	}
 	if m.Device != "" {
 		want.args = append(want.args, "--device", m.Device)
 	}

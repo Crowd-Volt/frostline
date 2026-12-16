@@ -320,7 +320,7 @@ def installer_command() -> str | None:
 
 
 IMPORT_ONLY = ('this kit takes the iOS runtime only from your own copy: frostline setup --import-from PATH '
-               '(the runtime .dmg, Xcode\'s exported folder, a .simruntime or a RuntimeRoot; INSTALL.md "Bring your own runtime")')
+               '(the runtime .dmg, Xcode\'s exported folder, a .simruntime or a RuntimeRoot; docs/install.md "Bring your own runtime")')
 
 
 def _fetch(row: dict) -> ModuleType:
@@ -830,7 +830,7 @@ def inspect_import(root, row, jobs, module_path=None):
     elif not report['ok']:
         report['failure'] = ('the imported runtime differs from the iOS %s (%s) runtime this kit was tested with (fingerprint %s, '
                              'expected %s; %s entries, %s bytes, expected %s bytes). Copy it again from Apple\'s .dmg or with tar '
-                             '(INSTALL.md "Bring your own runtime")' % (row['version'], row['build'], digest[:12], pin[:12],
+                             '(docs/install.md "Bring your own runtime")' % (row['version'], row['build'], digest[:12], pin[:12],
                                                                         '{:,}'.format(len(inventory)), '{:,}'.format(report['bytes']),
                                                                         '{:,}'.format(row['runtime_bytes'])))
     return report, shas
@@ -2531,7 +2531,7 @@ ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voi
     ('XCTest files this kit pins', "Those aren't the XCTest files of Xcode 26.6 (17F113).",
      None, 'sudo bash /opt/frostline/install/install.sh --yes --xctest-platform PATH/TO/Xcode.app   (Xcode 26.6, copied from a Mac)'),
     ('this kit takes the iOS runtime only', 'This kit sets up the iOS runtime only from your own copy.', None,
-     'frostline setup --import-from PATH   (INSTALL.md "Bring your own runtime" has the Mac steps)'),
+     'frostline setup --import-from PATH   (docs/install.md "Bring your own runtime" has the Mac steps)'),
     ('differs from the iOS', "Your runtime copy isn't the one this kit was tested with.", None,
      'frostline setup --force --import-from PATH   (copy it again from Apple\'s .dmg, or with tar)'),
     ('could not prepare pinned setup tool', "A pinned setup tool couldn't be prepared.", None,
@@ -2862,14 +2862,14 @@ def main(argv=None):
         shot = (res['prewarm'] or {}).get('screenshot')
         if prov.get('already'):
             human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if (res['prewarm'] or {'skipped': 1}).get('skipped') else ': first launch checked'),
-                     '  Next: frostline app add MyApp.app     (no app handy? frostline up settings)']
+                     '  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
         else:
             human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),
                      '  {:,} files from Apple, every one checked.'.format(prov.get('files') or 0)]
             human += [f"  runtime: {prov['route']}"] if prov.get('route') else []
             if shot:
                 human.append('  First screen: %s' % shot)
-            human += ['', '  Next:  frostline app add MyApp.app      %s' % ui.c('2', 'install your simulator build'),
+            human += ['', '  Next:  frostline up ./MyApp.app         %s' % ui.c('2', 'install your simulator build and launch it'),
                       '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]
         ui.result(res, human)
         return 0

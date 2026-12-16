@@ -11,14 +11,18 @@ built for the arm64 iOS simulator, plus its UI checks in two forms.
 | `check.ts` | the same checks as a script, the way an agent runs them through MCP `execute` |
 | `README.md` | this page |
 
+The one-line install (`get.sh`) unpacks it into `~/frostline/frostline-sample-paritylab`; by hand,
+`tar xzf frostline-sample-paritylab-*.tar.gz`. Then:
+
 ```sh
-tar xzf frostline-sample-paritylab-*.tar.gz && cd frostline-sample-paritylab
-frostline app add ParityLab.app
-frostline up ParityLab
-frostline test flow parity.yaml --app ParityLab   # 10 steps, each one passed or failed
+cd ~/frostline/frostline-sample-paritylab
+frostline up ./ParityLab.app                      # install it and launch it
 frostline run check.ts                            # prints "ParityLab sample: 4 checks passed"
+frostline test flow parity.yaml --app ParityLab   # 10 steps, each one passed or failed
 frostline down --all --wait
 ```
+
+`check.ts` starts from the app's first screen; the flow relaunches the app, so it runs from anywhere.
 
 ## What is in the archive, and what is not
 

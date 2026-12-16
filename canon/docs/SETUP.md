@@ -155,7 +155,7 @@ other than root and you can change the file or a folder above it. On a Mac, `xco
 `*.exportedBundle` folder; pass the folder or the large `.dmg` in its `Restore/` folder. Take the Apple silicon (`arm64`)
 variant: the universal one has other bytes (MEASURED on a hosted Mac: the same 727,770 paths, 22.8 GB instead of 16.9 GB),
 so its fingerprint differs. A tree is copied (`cp -a --reflink=auto`); a copy made on a Mac must be made as root
-(`sudo tar`, INSTALL.md "Bring your own runtime"): without root, a hosted Mac's tar held 81,173 of the 727,770 entries.
+(`sudo tar`, docs/install.md "Bring your own runtime"): without root, a hosted Mac's tar held 81,173 of the 727,770 entries.
 
 Every import is checked with no manifest, in every kit (`inspect_import`):
 - structure: SystemVersion 26.5 (23F77), every Mach-O arm64 (the key binaries thin arm64), only folders, files and links;
@@ -165,7 +165,7 @@ Every import is checked with no manifest, in every kit (`inspect_import`):
   sealed import is the runtime every kit is tested with.
 - what it cannot say: which file differs, when one does (the kit has no hash of Apple's files to compare with), and anything about
   Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 305 single file-identity hashes
-  of 50 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); INSTALL.md lists the rest of what
+  of 50 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
   it holds of Apple's.
 - the iOS 27.2 runtime pins no fingerprint, so neither kit imports it from a folder (`inspect_import` says the kit pins no
   fingerprint for it); before the fingerprint check the download kit accepted that import against the manifest. The

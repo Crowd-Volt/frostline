@@ -36,7 +36,7 @@ func TestMCPHelpConnectAndInstall(t *testing.T) {
 		t.Fatalf("connect %d %q", code, stdout.String())
 	}
 	app, stdout, _ = mcpApp(t, t.TempDir(), "/bin/true", "")
-	if code := app.run(t.Context(), []string{"mcp", "install"}); code != 2 || !strings.Contains(stdout.String(), `"run mcp install on your own machine, after the install line your admin gave you has logged it in: it writes that machine's agent configs"`) {
+	if code := app.run(t.Context(), []string{"--json", "mcp", "install"}); code != 2 || !strings.Contains(stdout.String(), `"ok":false`) {
 		t.Fatalf("install %d %q", code, stdout.String())
 	}
 	app, _, stderr := mcpApp(t, t.TempDir(), "/bin/true", "")

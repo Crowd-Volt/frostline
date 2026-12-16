@@ -61,7 +61,9 @@ install() {
   [[ ${FL_TAG:-} =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || fail "Set version to an exact release tag."
   [[ ${FL_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "kit-repository must be OWNER/REPO."
   [[ ${FL_KIT_DIR:-} == /* ]] || fail "FL_KIT_DIR must be an absolute path."
-  local args=(--yes --single-owner)
+  # --no-prewarm: a runner never reuses the install's first launch, and on a 2-vCPU, 7.7 GiB hosted runner the shared-cache
+  # build that launch starts died, which failed the installer's Self-test (12-16, kit .41: 2 of 2 runs red; with it, green)
+  local args=(--yes --single-owner --no-prewarm)
   if [[ -n ${FL_PLATFORM:-} ]]; then
     [[ $FL_PLATFORM == /* && -d $FL_PLATFORM/Library && -d $FL_PLATFORM/usr ]] ||
       fail "xctest-platform must name the absolute Developer directory containing Library and usr."

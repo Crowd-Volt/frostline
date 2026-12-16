@@ -1,6 +1,6 @@
 # Density on kit 4.38.35
 
-The density numbers the README and INSTALL.md quote. Kit 4.38.35 (kit id `0e97152854ae`), measured 2026-12-12.
+The density numbers the README and docs/install.md quote. Kit 4.38.35 (kit id `0e97152854ae`), measured 2026-12-12.
 
 ## Method
 

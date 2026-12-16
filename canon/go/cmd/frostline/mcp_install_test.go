@@ -88,15 +88,41 @@ func TestMCPInstallTakesOnlyATypedDeviceAndAnswersHelpHere(t *testing.T) {
 	}
 }
 
-// `sudo frostline mcp install` with the user's HOME and saved box: root opens no context, writes nothing and says to run
-// it without sudo.
+// `sudo frostline mcp install` with the user's HOME: root writes nothing there and says to run it without sudo.
 func TestMCPInstallWithSudoSaysToRunItAsYourself(t *testing.T) {
 	r, home := skillRig(t)
 	r.app.uid = func() int { return 0 }
-	if code := r.run(t, "mcp", "install", "--client", "cursor"); code != 2 || !strings.Contains(r.stdout.String(), "run frostline mcp install as yourself, not with sudo") {
+	if code := r.run(t, "mcp", "install", "--client", "cursor"); code != 2 || !strings.Contains(r.stderr.String(), "run frostline mcp install as yourself, not with sudo") {
 		t.Fatalf("code %d: %s %s", code, r.stdout, r.stderr)
 	}
 	if left, err := os.ReadDir(home); err != nil || len(left) != 0 || r.got.n != 0 {
 		t.Fatalf("written or sent: %v %v %d", left, err, r.got.n)
+	}
+}
+
+// On the box itself (no saved context), `mcp install` writes this box's own entry: the agents there start `frostline mcp`.
+func TestMCPInstallOnTheBoxWritesItsOwnEntry(t *testing.T) {
+	r, home := newRig(t, ""), t.TempDir()
+	getenv := r.app.getenv
+	r.app.getenv = func(key string) string {
+		if key == "HOME" {
+			return home
+		}
+		return getenv(key)
+	}
+	r.app.executable = "/usr/local/bin/frostline"
+	if err := os.Mkdir(filepath.Join(home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run(t, "--json", "mcp", "install"); code != 0 {
+		t.Fatalf("code %d: %s %s", code, r.stdout, r.stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml")) //nolint:gosec // a path under the test's own folder
+	if err != nil || !strings.Contains(string(data), `command = "/usr/local/bin/frostline"`) || !strings.Contains(string(data), `args = ["mcp"]`) ||
+		strings.Contains(string(data), "--context") || strings.Contains(string(data), "FROSTLINE_CONFIG") {
+		t.Fatalf("%v %s", err, data)
+	}
+	if r.got.n != 0 {
+		t.Fatalf("the box got %d calls: install only writes this machine's configs", r.got.n)
 	}
 }

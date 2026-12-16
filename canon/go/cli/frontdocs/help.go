@@ -44,7 +44,8 @@ var MCPPage = argparse.Page{
 			"snapshots it saved stay. A person takes a session's device from a shell with frostline --device NAME up APP. " +
 			"The device you start without --device (solo) is yours: an agent reaches it only through a server started with " +
 			"--device solo, which shares your live session with that agent, and so does any serve token not pinned to devices."},
-		{Title: "Install", Text: "install writes the frostline server into each agent's user config (~/.claude.json or under " +
+		{Title: "Install", Text: "install writes the frostline server into each agent's user config, on the box for its own agents " +
+			"or on a laptop for a box it logged in to (~/.claude.json or under " +
 			"CLAUDE_CONFIG_DIR, ~/.codex/config.toml or under CODEX_HOME, ~/.cursor/mcp.json) and the skill for Claude Code. " +
 			"It asks nothing and prints a line per file (--diff: diffs). " +
 			"It writes every file or none, keeps each file's owner and mode, and changes nothing on the box. A config it cannot " +
@@ -52,7 +53,8 @@ var MCPPage = argparse.Page{
 			"printed. Run it as yourself, not with sudo."},
 	},
 	Examples: []string{
-		"frostline mcp install --client claude --device NAME",
+		"frostline mcp install   (on the box: every agent found here)",
+		"frostline mcp install --client claude --device NAME   (on a laptop)",
 		`frostline mcp call execute '{"device":"sim-2","script":"console.log(d.status())"}'`,
 		"claude mcp add frostline -- ssh USER@BOX frostline mcp   (an agent on another machine)",
 	},
@@ -67,7 +69,7 @@ An agent: MCP over ssh acts as you, on your own device:
 
   claude mcp add frostline -- ssh you@BOX frostline mcp
 
-On the box itself: frostline mcp skill --install
+An agent on the box itself: frostline mcp install (Claude Code, Codex and Cursor there, with the skill)
 
 A laptop can also drive the box with its own frostline, without ssh:
 

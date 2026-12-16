@@ -1,7 +1,7 @@
 # Frostline in a Docker container
 
 Use this only when your CI cannot run a job on a VM. It needs an Ubuntu 24.04 arm64 host that meets
-[INSTALL.md](../../../../../INSTALL.md)'s machine requirements, rootful Docker, and `--privileged`: **a privileged
+[docs/install.md](../../../../../docs/install.md)'s machine requirements, rootful Docker, and `--privileged`: **a privileged
 container is root on its host**, so give it a disposable or dedicated machine.
 
 **Only privileged rootful Docker is supported** (a known limitation of 0.1). Frostline gives each account its view of the

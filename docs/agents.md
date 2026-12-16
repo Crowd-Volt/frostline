@@ -1,0 +1,103 @@
+# Agents
+
+Frostline gives an agent its own iOS device and one MCP server to drive it. The agent writes a short script of typed
+`d.*` calls, and every call can check its own result.
+
+- [Connect your agent](#connect-your-agent)
+- [What the agent gets](#what-the-agent-gets)
+- [A first script](#a-first-script)
+- [Devices and sessions](#devices-and-sessions)
+- [The skill](#the-skill)
+- [From a shell or CI](#from-a-shell-or-ci)
+- [Reference](#reference)
+
+## Connect your agent
+
+**On the box** (the agent runs on the same machine as Frostline):
+
+```sh
+frostline mcp install                     # Claude Code, Codex and Cursor: every one this machine has
+frostline mcp install --client claude     # or just one; --dry-run shows the change first
+```
+
+Restart the agent afterwards. To check the server without an agent, run one script through it:
+
+```sh
+frostline mcp call execute '{"script": "d.up({app: \"settings\"}); console.log(d.look().labels?.length)"}'
+```
+
+By hand, the same entry is:
+
+| Agent | Command or config |
+|---|---|
+| Claude Code | `claude mcp add frostline -- frostline mcp` |
+| Codex | `codex mcp add frostline -- frostline mcp` |
+| Cursor | in `~/.cursor/mcp.json`: `{"mcpServers": {"frostline": {"command": "frostline", "args": ["mcp"]}}}` |
+
+**From another machine over ssh** (the session runs as your account on the box):
+
+```sh
+claude mcp add frostline -- ssh you@BOX frostline mcp
+```
+
+**From a laptop, without ssh:** on the box run `frostline serve invite`, paste the install line it prints on your
+laptop, then run `frostline mcp install --device NAME` there. This also lets the agent run React Native's Metro and
+your backends on the laptop. [The laptop quickstart](../canon/docs/ALPHA-QUICKSTART.md).
+
+## What the agent gets
+
+Two tools, not one per command:
+
+- `execute` runs a JavaScript or TypeScript script against the agent's device. `d.*` calls are synchronous.
+- `search` finds operations and their TypeScript types. The resource `frostline://run/fl.d.ts` lists them all.
+
+An empty `execute` round trip took 46 ms, and reading the screen right after a tap 256 ms
+([numbers](numbers.md)), so a script can check after every step without slowing the agent down.
+
+## A first script
+
+```ts
+d.up({app: "settings"});
+d.tap("General", {expect: {visible: "About"}});     // tap, and fail unless "About" shows up
+console.log(d.look().labels?.map((l) => l.label)); // what is on screen
+```
+
+Each connection starts with an empty device, so a script starts with `d.up`. If a device you started from your shell
+is still up, `d.up` answers `busy`: see [Devices and sessions](#devices-and-sessions).
+
+A call that fails throws a `FrostlineError` with a `code` (`not-found`, `expectation`, `scope` and so on) and a
+`message` that says what was on screen. The script can catch the ones it can act on.
+
+## Devices and sessions
+
+- Each MCP connection gets its own device. It goes down 120 s after the agent disconnects (`--grace` changes that),
+  and so does the app data its runs made. Snapshots it saved stay.
+- `frostline mcp --device NAME` sends every call that names no device to `NAME`, so you and the agent can look at the
+  same screen.
+- On your own box, a device you start from your shell without `--device` holds the whole box. End it
+  (`frostline down --all`) before an agent starts its own, or start yours with `--device NAME`.
+
+## The skill
+
+The skill is a short guide that tells an agent how to use Frostline well: wait on conditions instead of sleeping,
+check each step, read failures. `frostline mcp install` puts it in Claude Code's skills. For another agent:
+`frostline mcp skill --install --dir DIR`, or `frostline mcp skill --print`. The MCP server also serves it as the
+resource `skill://frostline/SKILL.md`. The text: [SKILL.md](../canon/docs/agent/SKILL.md); a short version for an
+`AGENTS.md`: [AGENTS.md](../canon/docs/agent/AGENTS.md).
+
+## From a shell or CI
+
+The same script runs without an agent:
+
+```sh
+frostline run first.ts          # the script above, saved as first.ts
+```
+
+Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it). `frostline help --json` describes every verb, option, exit code and example.
+
+## Reference
+
+- [SKILL.md](../canon/docs/agent/SKILL.md): the agent skill
+- [ALPHA-QUICKSTART.md](../canon/docs/ALPHA-QUICKSTART.md): laptops, teams, React Native with a local Metro
+- [TESTING.md](../canon/docs/TESTING.md): XCTest, XCUITest and flows
+- `frostline mcp --help`, `frostline help --json`
