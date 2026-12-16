@@ -36,11 +36,11 @@ func TestUpTellsAPersonWhatToTypeWhereTheyAre(t *testing.T) {
 		agents string
 	}{
 		{wire.OriginServe, "frostline mcp install"},
-		{wire.OriginCLI, "frostline mcp --connect  (prints the command for your own machine)"},
+		{wire.OriginCLI, "frostline mcp install  (agents on this box; another machine: frostline mcp --connect)"},
 	} {
 		origin, agents := tc.origin, tc.agents
 		want := "✓ Probe is on screen  (12 s)\n" +
-			"  Drive it    frostline tap 200 400 · frostline tap \"Settings\" · frostline look\n" +
+			"  Drive it    frostline look · frostline tap \"A LABEL\" · frostline tap 200 400\n" +
 			"  Agents      " + agents + "\n" +
 			"  Stop        frostline down\n"
 		if got := run(origin, wire.OutputHuman); got != want {

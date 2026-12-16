@@ -166,7 +166,7 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as); the kit build ho
 | 3 | the two coverage failures (byte-sliced locals in Iridium; nothing for the `half(float4)` variant unless seen) | 0.5 |
 | 4 | `half` in buffers (a storage type distinct from the compute type), `packed_*` types, bool vectors, `texture2d_array`/cube/depth methods, `read`/`write` access textures, threadgroup memory and kernel builtins beyond `thread_position_in_grid` | 2–3 |
 | 5 | compile in parallel (MapLibre asks for 6 libraries at once on first frame: ~0.9 s serial now); optionally ship a pre-warmed cache for MapLibre's known sources | 0.5 |
-| 6 | an upstream-ready form for Indium (`indium/tools/mslc`?) after founder sign-off | — |
+| 6 | an upstream-ready form for Indium (`indium/tools/mslc`?) after the maintainers' sign-off | — |
 
 ## Ship form (lab 3 v46, L3-0268)
 

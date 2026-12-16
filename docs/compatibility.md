@@ -13,7 +13,7 @@ Focus on SwiftUI, UIKit and React Native/Expo for everyday UI tests. Most web an
 **Flutter support is a work in progress.** Kotlin Multiplatform, .NET, 3D, Metal, games and maps have partial
 coverage. The camera has no feed yet.
 
-The figures in this table are from older kits (alpha-4.38.32 board, 2026-12-07; React Native corpus on alpha-4.38.33). They have not been re-measured on the launch kit: TODO(bench). "Respond" means the app launches and responds to input in both of two launch-ladder runs. "Match" means at least 80% of an app's scripted steps match Apple's simulator on a Mac.
+The figures in this table are from older kits (alpha-4.38.32 board, 2026-12-07; React Native corpus on alpha-4.38.33). They have not been re-measured on this release yet. "Respond" means the app launches and responds to input in both of two launch-ladder runs. "Match" means at least 80% of an app's scripted steps match Apple's simulator on a Mac.
 
 | App kind | Status | Measured | Known gaps |
 |---|---|---|---|
@@ -29,7 +29,7 @@ The figures in this table are from older kits (alpha-4.38.32 board, 2026-12-07; 
 
 On the alpha-4.38.32 board (older kit), an app crashed during or after its test in 21 of 161 app runs (8 of them after every step had
 passed). This happened across Flutter, Kotlin Multiplatform, React Native, SwiftUI, game and two other apps, and two crash signatures
-account for 16 of the 21. Fixes for 16 of them are merged. TODO(bench): count on the launch kit.
+account for 16 of the 21. Fixes for 16 of them are merged.
 
 These are the step board (two runs each, with a third run where the first two differed) and the corpus. Some apps are compared by first screen only and are
 counted in the launch ladder below. Fixes that are built but not released are not counted here.

@@ -13,6 +13,9 @@ Frostline gives an agent its own iOS device and one MCP server to drive it. The 
 
 ## Connect your agent
 
+**Not installed yet?** Give your agent one link and it installs Frostline, connects the MCP server and drives
+the sample app: paste `Install this:` and the raw link of [SKILL.md](../SKILL.md) (the README's Agents section has it).
+
 **On the box** (the agent runs on the same machine as Frostline):
 
 ```sh

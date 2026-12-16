@@ -20,7 +20,9 @@ type HelpIndexData struct {
 	Flags       map[string]string   // "VERB --flag" (or "VERB name" for an argument): the human line; --help-all shows the full text
 	Title       string
 	LaptopGroup HelpGroup `json:"laptop_group"`
+	Start       HelpGroup // the newcomer's commands: the only group `frostline --help` shows (help --all shows Groups)
 	Groups      []HelpGroup
+	Try         []string // `frostline --help` opens with these examples ("COMMAND  (remark)")
 	More        []string
 	Guides      []string // topics the CLI answers with a guide (frostline_skill.GUIDE_TOPICS): `help NAME` is not the verb's page
 }

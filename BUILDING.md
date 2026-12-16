@@ -136,7 +136,7 @@ build a series of your own (a patch added or changed), commit it and pass `--ser
 
 **Which seal the kit gets.** `build.sh` seals a tree build's core first. With `--release X.Y.Z` the seal is a release seal,
 which is refused unless the core's series is release X.Y.Z's. Without it the seal is a contributor seal, and the kit says
-it is not a release. Only the release train passes `--release`.
+it is not a release. Only official releases pass `--release`.
 
 **`--bootstrap`.** A kit built with no `record` input (the recorded prebuilt store: every clang/ld step a launch runs,
 recorded once per launch variant on a host with the toolchain and SDK) is a `--bootstrap` kit. Launches on it compile
@@ -159,7 +159,7 @@ refuses, and says why, when:
 `-fdebug-prefix-map` from the core folder, the toolchain, the host packages, the work folder (`ARM_BOOTSTRAP_PRIVATE`) and
 your home folder to fixed names (`/frostline/core`, `/frostline/toolchain`, `/frostline/deps`, `/frostline/work`,
 `/frostline/user`), so debug info, `__FILE__` and lambda names carry none of your paths. `record` reads each of the seven
-artifacts and refuses, naming the artifact, one that still holds any `/home/` or one of those folders. The release train
+artifacts and refuses, naming the artifact, one that still holds any `/home/` or one of those folders. The official release build
 builds each release's core with these same commands, from the release's public export.
 
 `core_public.py record` takes the same folder as `--native-build`: its guest probes compile with the clang, ld and SDK that

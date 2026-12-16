@@ -54,7 +54,7 @@ inputs:
     required: false
     default: frostline-review-bundle
   review-url:
-    description: The review server that opens bundles from this repository's runs (its /gh/RUN route), e.g. http://dev-box:8486
+    description: The review server that opens bundles from this repository's runs (its /gh/RUN route), e.g. https://review.example.com
     required: false
     default: ''
   comment:

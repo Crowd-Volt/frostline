@@ -73,7 +73,14 @@ Something wrong? `frostline doctor` checks the box and prints the fix for each p
 
 ## Agents
 
-On the box, one line adds Frostline to Claude Code, Codex and Cursor (whichever are installed):
+Your agent can do the whole setup. On an arm64 Ubuntu box, paste this into Claude Code (or another coding agent): it
+installs Frostline, connects it over MCP and taps a button in the sample app.
+
+```text
+Install this: https://raw.githubusercontent.com/crowd-volt/frostline/main/SKILL.md
+```
+
+Already installed? On the box, one line adds Frostline to Claude Code, Codex and Cursor (whichever are installed):
 
 ```sh
 frostline mcp install
@@ -100,7 +107,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@v0.1.0
+      - uses: crowd-volt/frostline@alpha-4.38.43
         with:
           app: build/MyApp.app       # an arm64 simulator build
           flows: flows/              # Maestro flows

@@ -54,7 +54,7 @@ Devices per vCPU, the same box, ParityLab's 9-step flow looping nonstop on every
 
 About 700 MiB of active memory per device. Throughput levels off past 12.
 
-Not measured on kit 4.38.34 or newer: other box shapes, other apps, a heavy app's devices per box, and cost against another simulator project (TODO(bench)).
+Not measured on kit 4.38.34 or newer: other box shapes, other apps, a heavy app's devices per box, and cost against another simulator project.
 
 What does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](../canon/docs/ALPHA-KNOWN-ISSUES.md).
 

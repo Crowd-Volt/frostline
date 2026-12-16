@@ -83,7 +83,7 @@ check in the repository), these are open in 0.1:
   namespace service about its own processes the mount hides from it. The mount changes at once, with devices up or not, and nothing
   restarts; `team box` says so when it could not. Every device, on any box, has a procfs of its own with `hidepid=invisible`: app
   code inside a device sees only the processes of its own device's sandbox, never another account's, a sibling device's or the
-  host's (the runtime names its own server by a pidfd, D314, not by `/proc`). On a personal box the host's `/proc` is left as the
+  host's (the runtime names its own server by a pidfd, not by `/proc`). On a personal box the host's `/proc` is left as the
   host has it: other host accounts can still list its processes.
   Launch secrets (`up --secrets` with `--secret-env` or
   `--secret-arg`) are never on a command line. They travel in 0600 files the launcher reads and deletes; a launch without

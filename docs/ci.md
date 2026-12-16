@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@v0.1.0     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@alpha-4.38.43     # pin the commit SHA of the release you reviewed
         with:
           app: build/MyApp.app                # an arm64 simulator build
           flows: flows/                       # a Maestro flow file, or a folder run as a suite
@@ -87,7 +87,7 @@ runner for your repository, and set `install: false`:
     runs-on: [self-hosted, linux, ARM64]
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@v0.1.0
+      - uses: crowd-volt/frostline@alpha-4.38.43
         with:
           install: false
           app: build/MyApp.app

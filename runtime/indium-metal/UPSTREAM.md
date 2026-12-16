@@ -20,7 +20,7 @@
 
 - **PR-ready form:** `upstream/` holds the same patches as four independent series for `darlinghq/indium` (Impeller
   translation, primitive restart, host mapping, event loop) with PR texts and native test results. Not opened: that is public and
-  waits for the founder's sign-off.
+  waits for the maintainers' sign-off.
 
 - **Mesa lavapipe** (MIT), the **Vulkan loader** (Apache-2.0) and **LLVM 19** (Apache-2.0 with LLVM exception) load through
   Darling's `_elfcalls`. None is vendored in this repository. In the ship form (lab 3 v42 L3-0249) the kit's runtime additions

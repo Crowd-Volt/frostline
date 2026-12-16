@@ -501,8 +501,15 @@ func writeTapFailureWith(call *service.Request, start time.Time, err error, fiel
 	raw, encodeErr := withFields(&reply, fields)
 	if encodeErr == nil {
 		out.Row = raw // the call log keeps the reply the Python tap prints
-		if call.Reply == wire.ReplyText {
+		switch {
+		case call.Reply != wire.ReplyText:
+		case call.Output != wire.OutputHuman:
 			_, _ = fmt.Fprintln(call.Stdout, string(raw))
+		default: // a person at a terminal reads what went wrong and what to run, as the other verbs print it
+			_, _ = fmt.Fprintf(call.Stdout, "✗ %s\n", humanSentence(reply.Message))
+			if reply.Next != "" {
+				_, _ = fmt.Fprintf(call.Stdout, "  Next:  %s\n", reply.Next)
+			}
 		}
 	}
 	return out
@@ -537,4 +544,19 @@ func readyReply(ready *tapservice.Ready) (*tapReady, string) {
 		return out, ""
 	}
 	return out, "the screen did not go quiet within 2 s (a video, a game or a spinner keeps it moving) and the tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait"
+}
+
+// humanSentence is a refusal's message as a sentence: its first letter upper case and a full stop at the end.
+func humanSentence(message string) string {
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return "The tap was refused."
+	}
+	if r := message[0]; r >= 'a' && r <= 'z' {
+		message = string(r-'a'+'A') + message[1:]
+	}
+	if !strings.HasSuffix(message, ".") && !strings.HasSuffix(message, "?") {
+		message += "."
+	}
+	return message
 }

@@ -95,8 +95,8 @@ func TestTheFrontRendersTheBoxHelp(t *testing.T) {
 		legacy     bool
 		piped      bool
 	}{
-		{"--help", "Look and touch\n  look ", false, false},
-		{"--help", "Look and touch\n  look ", false, true},
+		{"--help", "Start here\n  up ", false, false},
+		{"--help", "Start here\n  up ", false, true},
 		{"help --all", "\n  relaunch ", false, true},
 		{"help up", "Usage\n  frostline up [flags] [TARGET]", false, true},
 		{"--help-all", "\n  relaunch ", false, false},
@@ -234,10 +234,14 @@ func TestEveryVerbPageIsComplete(t *testing.T) {
 		}
 	}
 	top := argparse.Top(nil, 80, false, []string{"limits"}, []string{"Device: d (another: --device NAME). JSON when piped or with --json."}, false)
-	if lines := strings.Count(top, "\n"); lines > 41 {
+	// Progressive disclosure: the top page is a few examples and the newcomer's commands; help --all has the rest.
+	if lines := strings.Count(top, "\n"); lines > 26 || !strings.Contains(top, "Examples\n") || !strings.Contains(top, "help --all") {
 		t.Errorf("box top help is %d lines:\n%s", lines, top)
 	}
-	for _, group := range schema.HelpIndex().Groups {
+	if start := schema.HelpIndex().Start.Verbs; len(start) < 5 || len(start) > 7 {
+		t.Errorf("help_index.json start lists %d commands, want 5 to 7: %v", len(start), start)
+	}
+	for _, group := range append(schema.HelpIndex().Groups, schema.HelpIndex().Start) {
 		for _, verb := range group.Verbs {
 			if words := len(strings.Fields(schema.HelpIndex().Summaries[verb])); words == 0 || words > 6 {
 				t.Errorf("top help %s: %d words", verb, words)

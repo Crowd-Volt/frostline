@@ -86,7 +86,11 @@ func TestHelpThroughAContextListsWhatRunsFromTheLaptop(t *testing.T) {
 			t.Fatalf("%v: %d %s", argv, code, r.stderr)
 		}
 		words := strings.Fields(r.stdout.String())
-		for _, verb := range []string{"login", "context", "update", "forward", "rn", "mcp", "version", "up", "down", "device", "look", "tap", "app", "doctor", "state"} {
+		want := []string{"login", "context", "update", "forward", "rn", "mcp", "version", "up", "down", "look", "tap", "doctor"}
+		if slices.Contains(argv, "--all") { // the short page has the newcomer's commands; --all has every one
+			want = append(want, "device", "app", "state")
+		}
+		for _, verb := range want {
 			if !slices.Contains(words, verb) {
 				t.Errorf("%v: help does not list %s:\n%s", argv, verb, r.stdout)
 			}
@@ -158,7 +162,7 @@ func TestDeviceListRunsThroughAContext(t *testing.T) {
 // Without a context help is the box's own: the front renders the box's page and nothing is sent anywhere.
 func TestHelpWithoutAContextStaysLocal(t *testing.T) {
 	r := newRig(t, "")
-	if code := r.run(t, "help"); code != 0 || r.got.n != 0 || !strings.Contains(r.stdout.String(), "Look and touch\n  look ") ||
+	if code := r.run(t, "help"); code != 0 || r.got.n != 0 || !strings.Contains(r.stdout.String(), "Start here\n  up ") ||
 		strings.Contains(r.stdout.String(), "On this machine") {
 		t.Fatalf("%d, %d sent: %s", code, r.got.n, r.stdout)
 	}
@@ -200,7 +204,7 @@ func TestHelpAllThroughAContextListsTheBoxCommands(t *testing.T) {
 	for _, flag := range []string{"--all", "--help-all"} {
 		r.stdout.Reset()
 		if code := r.run(t, "help", flag); code != 0 || r.got.n != 0 || !strings.Contains(r.stdout.String(), "\n  relaunch ") ||
-			!strings.Contains(r.stdout.String(), "\n  login ") || strings.Contains(r.stdout.String(), "Look and touch") {
+			!strings.Contains(r.stdout.String(), "\n  login ") || strings.Contains(r.stdout.String(), "Start here") {
 			t.Fatalf("help %s: %d, %d sent: %s", flag, code, r.got.n, r.stdout)
 		}
 	}

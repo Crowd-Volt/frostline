@@ -32,6 +32,30 @@ def workflow_text():
     return '\n'.join(line for line in WORKFLOW.read_text().splitlines() if not line.lstrip().startswith('#'))
 
 
+ROOT = Path(__file__).resolve().parents[3]
+# the public repository, as action.yml's kit-repository default names it (the action's own home)
+PUBLIC_REPO = re.search(r'kit-repository:(?:\n.*?)*?\n\s+default: (\S+)', (ROOT / 'action.yml').read_text()).group(1)
+ACTION_REF = re.compile(re.escape(PUBLIC_REPO) + r'@([A-Za-z0-9._-]+)')
+
+
+def action_refs():
+    """(path, ref) of every `uses: OWNER/REPO@REF` of the public repository a user copies: README, docs and the examples."""
+    files = [ROOT / 'README.md', *sorted((ROOT / 'docs').glob('*.md')), *sorted(p for p in EXAMPLES.rglob('*') if p.is_file())]
+    return [(f, m.group(1)) for f in files if f.suffix in ('.md', '.yml', '.yaml') for m in ACTION_REF.finditer(f.read_text())]
+
+
+class ActionRef(unittest.TestCase):
+    def test_every_copied_action_ref_is_one_real_release_tag(self):
+        """One place to bump at a release (RELEASE-DRIVER.md, "The public action tag"): every example names the same tag,
+        and it is a release tag (alpha-X.Y.Z), never an invented version that no release carries."""
+        refs = action_refs()
+        self.assertTrue(refs, f'no {PUBLIC_REPO}@REF found in README, docs or examples')
+        self.assertEqual(len({ref for _, ref in refs}), 1, [(str(f.relative_to(ROOT)), ref) for f, ref in refs])
+        self.assertRegex(refs[0][1], r'^alpha-\d+\.\d+\.\d+(\.\d+)?$')
+        pins = re.findall(r'FROSTLINE_VERSION=(\S+)', (ROOT / 'SKILL.md').read_text())
+        self.assertEqual(set(pins), {refs[0][1]}, 'SKILL.md must install the release the action examples pin')
+
+
 class CiExamples(unittest.TestCase):
     def test_the_example_workflow_exists_under_a_neutral_name(self):
         self.assertTrue(WORKFLOW.is_file(), 'canon/ci/examples/maestro-suite.yml')

@@ -15,7 +15,7 @@
  },
  {
   "name": "refusal/next/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stdout": "✗ Tap takes X Y or REF.\n  Next:  frostline tap --help\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "tap takes X Y or REF",
@@ -43,7 +43,7 @@
  },
  {
   "name": "refusal/default-next/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"swipe wants four numbers\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stdout": "✗ Swipe wants four numbers.\n  Next:  frostline tap --help\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "swipe wants four numbers",
@@ -71,7 +71,7 @@
  },
  {
   "name": "refusal/restart/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\",\"ok\":false}\n",
+  "stdout": "✗ This device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent).\n  Next:  frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
@@ -99,7 +99,7 @@
  },
  {
   "name": "refusal/restart-solo/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline down   (then frostline up APP; relaunch keeps the old supervisor)\",\"ok\":false}\n",
+  "stdout": "✗ This device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent).\n  Next:  frostline down   (then frostline up APP; relaunch keeps the old supervisor)\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
@@ -127,7 +127,7 @@
  },
  {
   "name": "refusal/screen/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "✗ Point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3.\n  Next:  frostline swipe 300 7 3 3   (pixels / 3; look gives points)\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3",
@@ -155,7 +155,7 @@
  },
  {
   "name": "refusal/pixels/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "✗ Point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233.\n  Next:  frostline swipe 300 200 333 233   (pixels / 3; look gives points)\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233",
@@ -183,7 +183,7 @@
  },
  {
   "name": "outside/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "✗ Point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7.\n  Next:  frostline tap 167 7   (pixels / 3; look gives points)\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7",
@@ -211,7 +211,7 @@
  },
  {
   "name": "outside-pixels/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "✗ Point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200.\n  Next:  frostline tap 300 200   (pixels / 3; look gives points)\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200",
@@ -239,7 +239,7 @@
  },
  {
   "name": "stale-ref/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}\n",
+  "stdout": "✗ That ref is from an older screen.\n  Next:  frostline look --only buttons\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "that ref is from an older screen",
@@ -267,7 +267,7 @@
  },
  {
   "name": "aim/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stdout": "✗ Tap takes X Y or REF.\n  Next:  frostline tap --help\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "tap takes X Y or REF",
@@ -295,7 +295,7 @@
  },
  {
   "name": "no-session/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stdout": "✗ No app is running: nothing has been started.\n  Next:  frostline up NAME   (frostline app list lists the names)\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started",
@@ -323,7 +323,7 @@
  },
  {
   "name": "no-session-device/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stdout": "✗ No app is running: nothing has been started on device d2.\n  Next:  frostline --device d2 up NAME   (frostline app list lists the names)\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started on device d2",

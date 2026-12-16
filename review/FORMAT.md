@@ -64,7 +64,7 @@ Rules:
 - `safe: false` marks an action that writes to a real backend (purchase, send, delete). Take over never replays past it.
 - `anchor` is what take over checks before it hands a live device to a person: every label in `labels` must be visible, and the 64-bit difference hash `dhash` (hex) of the live screen must be within 10 bits of it.
 - `source.base` (optional) names the run a pull request's states are compared with: the base commit and the workflow run whose
-  review bundle holds its states. [statediff/README.md](statediff/README.md) describes the comparison and its `diff.json`.
+  review bundle holds its states. The comparison writes its result as `diff.json` beside the bundle.
 - `missing` lists evidence that the run should have had but did not. Readers show it; they never hide a gap.
 - `flow` is the flow's own record:
   - `declared` lists the states the flow file names, read before the run: each top-level `takeScreenshot` step, its id, label

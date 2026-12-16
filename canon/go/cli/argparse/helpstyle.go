@@ -359,6 +359,14 @@ func Help(g *schema.Grammar, columns int, advanced, color bool) string {
 		usage = strings.Join(append(parts, positionals...), " ")
 	}
 	sections = append(sections, append([]string{style.Heading("Usage")}, indented(Wrap(usage, columns-2))...))
+	epilog := g.Epilog
+	if advanced && g.AdvancedEpilog != nil {
+		epilog = *g.AdvancedEpilog
+	}
+	examples, see, notes := epilogParts(epilog)
+	if len(examples) > 0 { // examples first: most readers copy one and stop there
+		sections = append(sections, exampleLines(style, examples, columns))
+	}
 
 	var blocks []helpBlock
 	for _, a := range g.Arguments {
@@ -448,16 +456,8 @@ func Help(g *schema.Grammar, columns int, advanced, color bool) string {
 		sections = append(sections, append(lines, Table(block.rows, column, columns)...))
 	}
 
-	epilog := g.Epilog
-	if advanced && g.AdvancedEpilog != nil {
-		epilog = *g.AdvancedEpilog
-	}
-	examples, see, notes := epilogParts(epilog)
 	if len(notes) > 0 {
 		sections = append(sections, paragraphs(strings.Join(notes, "\n"), raw, columns))
-	}
-	if len(examples) > 0 {
-		sections = append(sections, exampleLines(style, examples, columns))
 	}
 	see = append(see, index.SeeAlso[path]...)
 	if shortened {
@@ -542,6 +542,9 @@ func (p *Page) Render(columns int, color bool) string {
 		usage = append(usage, indented(Wrap(line, columns-2))...)
 	}
 	sections = append(sections, usage)
+	if len(p.Examples) > 0 {
+		sections = append(sections, exampleLines(style, p.Examples, columns))
+	}
 	var labels []string
 	for _, section := range p.Sections {
 		for _, row := range section.Rows {
@@ -556,33 +559,51 @@ func (p *Page) Render(columns int, color bool) string {
 		}
 		sections = append(sections, append(lines, Table(section.Rows, column, columns)...))
 	}
-	if len(p.Examples) > 0 {
-		sections = append(sections, exampleLines(style, p.Examples, columns))
-	}
 	if len(p.SeeAlso) > 0 {
 		sections = append(sections, seeAlsoLines(style, p.SeeAlso))
 	}
 	return joinSections(sections)
 }
 
-// Top is `frostline --help` in the one style: the title, then short groups
-// of one command per row, then where to look next. verbs holds the commands this caller can run (nil = all); laptop puts
+// Top is `frostline --help` in the one style: the title, a few examples to copy, the newcomer's commands (help_index.json
+// start), then where everything else is (help --all). verbs holds the commands this caller can run (nil = all); laptop puts
 // the front's own commands first, as through a context.
-func Top(verbs map[string]bool, columns int, color bool, extensions, footer []string, laptop bool) string {
+func Top(verbs map[string]bool, columns int, color bool, _, footer []string, laptop bool) string {
 	style := Style{Color: color}
 	columns = HelpWidth(columns)
 	index := schema.HelpIndex()
-	groups := index.Groups
+	groups := []schema.HelpGroup{index.Start}
 	if laptop {
 		groups = append([]schema.HelpGroup{index.LaptopGroup}, groups...)
 	}
-	type block struct {
-		title string
-		rows  []Row
+	blocks, labels := helpGroups(groups, verbs, laptop)
+	column := LabelWidth(labels)
+	lines := []string{style.Heading("frostline") + "  " + index.Title, ""}
+	if !laptop && len(index.Try) > 0 { // through a context the box's examples may not run from here
+		lines = append(append(lines, exampleLines(style, index.Try, columns)...), "")
 	}
-	var blocks []block
+	for _, b := range blocks {
+		lines = append(append(append(lines, style.Heading(b.title)), Table(b.rows, column, columns)...), "")
+	}
+	more := "More: " + strings.Join(index.More, " · ") // the kit's extensions are listed in help --all
+	for _, line := range append([]string{more}, footer...) {
+		for _, part := range Wrap(line, columns) {
+			lines = append(lines, style.Dim(part))
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+type helpGroupBlock struct {
+	title string
+	rows  []Row
+}
+
+// helpGroups is each group's rows of commands this caller can run (verbs nil = all; the first group is the laptop's own
+// when laptop), a command listed once, in the first group that names it; and every label, for the column width.
+func helpGroups(groups []schema.HelpGroup, verbs map[string]bool, laptop bool) (blocks []helpGroupBlock, labels []string) {
+	index := schema.HelpIndex()
 	seen := map[string]bool{}
-	var labels []string
 	for number, group := range groups {
 		own := laptop && number == 0
 		var rows []Row
@@ -595,30 +616,10 @@ func Top(verbs map[string]bool, columns int, color bool, extensions, footer []st
 			labels = append(labels, verb)
 		}
 		if len(rows) > 0 {
-			blocks = append(blocks, block{group.Title, rows})
+			blocks = append(blocks, helpGroupBlock{group.Title, rows})
 		}
 	}
-	column := LabelWidth(labels)
-	lines := []string{style.Heading("frostline") + "  " + index.Title, "", style.Heading("Usage"), "  frostline COMMAND [flags]", ""}
-	for _, b := range blocks {
-		lines = append(append(append(lines, style.Heading(b.title)), Table(b.rows, column, columns)...), "")
-	}
-	more := index.More
-	if laptop { // `help TOPIC` pages are text in the box's kit: through a context only the command pages answer
-		more = slices.DeleteFunc(slices.Clone(more), func(item string) bool {
-			return strings.HasPrefix(item, "frostline help ") && item != "frostline help --all"
-		})
-	}
-	tail := []string{"More: " + strings.Join(more, " · ")}
-	if len(extensions) > 0 {
-		tail = append(tail, "Extensions: "+strings.Join(extensions, ", "))
-	}
-	for _, line := range append(tail, footer...) {
-		for _, part := range Wrap(line, columns) {
-			lines = append(lines, style.Dim(part))
-		}
-	}
-	return strings.Join(lines, "\n") + "\n"
+	return blocks, labels
 }
 
 // capitalized is text with its first letter upper case (by rune; empty stays empty).
@@ -629,28 +630,50 @@ func capitalized(text string) string {
 	return text
 }
 
-// All is `frostline help --all`: every command help_index.json names (one word), one row each, then the kit's extensions.
-// verbs holds the commands this caller can run (nil = all); the laptop's own commands are always listed, and footer
-// follows the last line.
+// All is `frostline help --all`: every command help_index.json names (one word) under the groups of help_index.json, the
+// rest under "More commands", then the kit's extensions. verbs holds the commands this caller can run (nil = all); the
+// laptop's own commands are always listed, first, and footer follows the last line.
 func All(verbs map[string]bool, extensions []Row, footer []string, columns int, color bool) string {
 	style := Style{Color: color}
 	columns = HelpWidth(columns)
 	index := schema.HelpIndex()
-	var rows []Row
-	for name, summary := range index.Summaries {
+	listed := map[string]bool{}
+	for name := range index.Summaries {
 		laptop := verbs != nil && slices.Contains(index.LaptopGroup.Verbs, name)
 		if laptop || (!strings.Contains(name, " ") && (verbs == nil || verbs[name])) {
-			rows = append(rows, Row{name, summary})
+			listed[name] = true
 		}
 	}
-	slices.SortFunc(rows, func(a, b Row) int { return strings.Compare(a.Label, b.Label) })
-	var labels []string
-	for _, row := range append(slices.Clone(rows), extensions...) {
+	groups := slices.Clone(index.Groups)
+	if verbs != nil {
+		groups = append([]schema.HelpGroup{index.LaptopGroup}, groups...)
+	}
+	for i := range groups { // a group lists only what this caller has
+		groups[i].Verbs = slices.DeleteFunc(slices.Clone(groups[i].Verbs), func(verb string) bool { return !listed[verb] })
+	}
+	blocks, labels := helpGroups(groups, nil, false)
+	var rest []Row
+	grouped := map[string]bool{}
+	for _, label := range labels {
+		grouped[label] = true
+	}
+	for name := range listed {
+		if !grouped[name] {
+			rest = append(rest, Row{name, index.Summaries[name]})
+		}
+	}
+	slices.SortFunc(rest, func(a, b Row) int { return strings.Compare(a.Label, b.Label) })
+	if len(rest) > 0 {
+		blocks = append(blocks, helpGroupBlock{"More commands", rest})
+	}
+	for _, row := range append(slices.Clone(rest), extensions...) {
 		labels = append(labels, row.Label)
 	}
 	column := LabelWidth(labels)
-	lines := []string{style.Heading("frostline") + fmt.Sprintf("  every command (%d)", len(rows)), "", style.Heading("Commands")}
-	lines = append(append(lines, Table(rows, column, columns)...), "")
+	lines := []string{style.Heading("frostline") + fmt.Sprintf("  every command (%d)", len(listed)), ""}
+	for _, b := range blocks {
+		lines = append(append(append(lines, style.Heading(b.title)), Table(b.rows, column, columns)...), "")
+	}
 	if len(extensions) > 0 {
 		lines = append(append(append(lines, style.Heading("Extensions")), Table(extensions, column, columns)...), "")
 	}

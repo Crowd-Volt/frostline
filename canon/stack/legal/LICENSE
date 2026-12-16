@@ -49,7 +49,10 @@ draft for legal review.
    The complete corresponding source of the seven binaries is one archive; `frostline version --licence` prints its name,
    sha256 and where to get it (stack/SOURCE-OFFER.json in the kit).
 
-   Where it is offered: TODO(founder).
+   Where it is offered: beside the object code. Every release that ships these binaries carries the archive as a
+   release asset next to the kit, frostline-darling-source-<id>.tar.xz, on that release's page of this repository
+   (for example the release tagged alpha-4.38.43), and the rest of the release's source is this repository at the same tag.
+   TODO(founder): the name of the party making this offer (as in NOTICE) and an address for written source requests.
 
 3. Third-party components
    See THIRD-PARTY-NOTICES (the run kit and, separately, the build kit archives).

@@ -1,7 +1,7 @@
 # The sample app
 
 Try Frostline before you build an app of your own. Each release has `frostline-sample-paritylab-RELEASE.tar.gz`:
-**ParityLab** (`dev.frostline.parity.lab`), our small fixture app ([its source](../../../valtools/paritylab/app/)),
+**ParityLab** (`dev.frostline.parity.lab`), our small fixture app,
 built for the arm64 iOS simulator, plus its UI checks in two forms.
 
 | File | What it is |

@@ -128,7 +128,7 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 	})
 	var stdout, stderr bytes.Buffer
 	output := wire.OutputHuman
-	if parsed.JSON {
+	if parsed.JSON || !input.TTY { // as the front picks it: piped (the corpus was recorded without a terminal) is JSON
 		output = wire.OutputJSON
 	}
 	reply, _ := handler(ctx, &service.Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,

@@ -14,7 +14,7 @@ downloads one tagged kit (kept in the actions cache), checks both files against 
 single-owner installer with sudo, then runs your tests and reports them:
 
 ```yaml
-- uses: crowd-volt/frostline@v0.1.0            # or the full commit SHA of the tag you reviewed
+- uses: crowd-volt/frostline@alpha-4.38.43            # or the full commit SHA of the tag you reviewed
   with:
     version: <release-tag>                  # not needed when the action's own tag is a release tag
     app: build/MyApp.app                    # the simulator build your flows drive

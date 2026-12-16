@@ -795,13 +795,14 @@ class TestAllowEdge(unittest.TestCase):
     """SEC-3165 fold 1: the public repository's path is allowed, and the private one rewritten to it, only where a boundary
     follows: never `owner/repo-private`, `owner/repox` or `owner/repo/../x`."""
 
-    EDGE = '(?:\\.git)?(?:\\Z|[\\s\'"`]|[)#](?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))|@v\\d(?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))|/(?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))[^./\\s])'
+    EDGE = '(?:\\.git)?(?:\\Z|[\\s\'"`]|[)#](?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))|@(?:v|alpha-)\\d(?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))|/(?![^\\s\'"`]*(?:\\.\\.|%2[eE]|%25|\\\\))[^./\\s])'
     # SEC-3165 delta-2's sets, as what follows the path
-    GOOD = tuple('acme/repo' + end for end in ('', '@v0.1.0', '`', '.git', '.git)', '/blob/main/README.md', '#x', ' now', '"'))
+    GOOD = tuple('acme/repo' + end for end in ('', '@v0.1.0', '@alpha-4.38.43', '`', '.git', '.git)', '/blob/main/README.md', '#x', ' now', '"'))
     BAD = tuple('acme/repo' + end for end in ('@evil', '@v', '.git/../', '.git.x', '/%2e%2e/', '/x/../../', '/x\\..\\..\\', '-private', 'x',
                                               '/../', '.github', '/.', '/x/%2E./', '@main', '@<sha>', '/.hidden', '.gitx',
                                               '/blob\\main', '/x)/../../', '/x#/../../', '/%252e%252e/',   # SEC-oss-repo LOW-1
-                                              ')/../../', '#/../../', '.git)/../../', '@v1/../../'))   # and its delta read
+                                              ')/../../', '#/../../', '.git)/../../', '@v1/../../',
+                                              '@alpha-', '@alphax1', '@alpha-1/../../'))   # and its delta read
 
     def test_an_allow_with_an_edge_is_masked_only_before_it(self) -> None:
         spec = ex.Spec({'allow': [{'literal': 'acme/repo', 'edge': self.EDGE}]}, None)

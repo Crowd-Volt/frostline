@@ -14,7 +14,9 @@ install.
 
 ## 1. Get a machine
 
-An arm64 machine with Ubuntu 24.04, 8 vCPUs and 16 GiB of memory, 45 GB of free disk and outbound HTTPS. No GPU.
+An arm64 machine with Ubuntu 24.04, 8 vCPUs and 16 GiB of memory (4 vCPUs work), 45 GB of free disk and outbound HTTPS. No GPU.
+The kernel must be 6.11 or newer (`uname -r`): the cloud images below have one; on a stock Ubuntu 24.04 kernel (6.8) run
+`sudo apt-get install -y linux-generic-hwe-24.04 && sudo reboot` first ([requirements](install.md#1-machine-requirements)).
 For example:
 
 | Where | Machine |

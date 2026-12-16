@@ -1,15 +1,23 @@
 {
-  "_doc": "What `frostline --help`, `frostline help --all` and the first line of every `frostline VERB --help` say, for a human. One short line per command (at most six words), no subcommand lists; flags: the short line of a flag or argument (--help-all shows the full text). Embedded in the Go front, which renders every human help page from it and the catalog (cli/argparse/helpstyle.go). guides: the topics frostline_skill.py answers with a guide, so `help NAME` goes to it.",
+  "_doc": "What `frostline --help` (try: examples, start: the newcomer's commands), `frostline help --all` (every command under groups) and the first line of every `frostline VERB --help` say, for a human. One short line per command (at most six words), no subcommand lists; flags: the short line of a flag or argument (--help-all shows the full text). Embedded in the Go front, which renders every human help page from it and the catalog (cli/argparse/helpstyle.go). guides: the topics frostline_skill.py answers with a guide, so `help NAME` goes to it.",
   "title": "run iOS simulator apps on Linux",
   "groups": [
-    {"title": "Start", "verbs": ["setup", "app", "up", "down", "device", "state"]},
-    {"title": "Look and touch", "verbs": ["look", "tap", "type", "key", "swipe"]},
+    {"title": "Start", "verbs": ["setup", "app", "up", "relaunch", "down", "device", "state"]},
+    {"title": "Look and touch", "verbs": ["look", "tap", "type", "key", "swipe", "gesture"]},
     {"title": "Wait and check", "verbs": ["wait", "expect", "record"]},
     {"title": "When things go wrong", "verbs": ["doctor", "logs", "autopsy", "report", "status", "gc"]},
     {"title": "Tests and agents", "verbs": ["test", "run", "mcp"]}
   ],
   "laptop_group": {"title": "On this machine", "verbs": ["login", "context", "update", "net forward", "rn", "mcp", "compare", "version"]},
-  "more": ["frostline help --all", "frostline COMMAND --help", "frostline help time"],
+  "start": {"title": "Start here", "verbs": ["up", "look", "tap", "down", "mcp", "doctor"]},
+  "try": [
+    "frostline up settings  (a device with iOS Settings: no app needed)",
+    "frostline tap \"General\" --expect-visible \"About\"  (tap, and check that it worked)",
+    "frostline look  (what is on the screen)",
+    "frostline up ./MyApp.app  (your own arm64 simulator build)",
+    "frostline down  (stop the device)"
+  ],
+  "more": ["frostline help --all (every command, by task)", "frostline COMMAND --help"],
   "guides": ["record", "motion", "test", "update", "mcp", "shared", "releases", "check", "trouble", "media"],
   "summaries": {
     "app": "add, list and remove apps",
@@ -41,7 +49,7 @@
     "device trust": "trust a root certificate",
     "device types": "device models and screen sizes",
     "device untrust": "stop trusting a certificate",
-    "doctor": "check the machine, or iOS capabilities",
+    "doctor": "check the box, print fixes",
     "down": "stop the app and device",
     "expect": "fail unless the screen matches",
     "fork": "new device with this app data",
@@ -54,7 +62,7 @@
     "login": "log in to a box",
     "logs": "the app's logs",
     "look": "read the screen",
-    "mcp": "the MCP server for agents",
+    "mcp": "connect your AI agents (MCP)",
     "mcp call": "call one MCP tool",
     "mcp install": "add the server to agents",
     "mcp skill": "install the agent skill",
@@ -82,7 +90,7 @@
     "test flow": "run a flow file",
     "test xctest": "run an XCTest bundle",
     "type": "type into the focused field",
-    "up": "launch an app",
+    "up": "start a device with an app",
     "update": "change or roll back the kit",
     "version": "this kit's release and sources",
     "wait": "wait for a label or stillness"

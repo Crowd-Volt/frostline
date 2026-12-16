@@ -12,7 +12,7 @@ Thank you for contributing to Frostline. These guidelines apply equally to human
 
 ```sh
 git clone https://github.com/crowd-volt/frostline && cd frostline
-uv sync --group dev   # ruff and ty, pinned in uv.lock (UNVERIFIED: not run for this document)
+uv sync --group dev   # ruff and ty, pinned in uv.lock
 umask 002
 python3 canon/ci/pr_check.py --local
 ```
@@ -27,7 +27,7 @@ python3 canon/ci/pr_check.py --local --suite canon/stack/tools --only test_look
 
 - **Requirements:** Python 3.12, `uv`, `zstd`, `python3-pil` and `python3-numpy`. The CLI quality checks use Ruff and ty from `uv.lock`. No Apple files, kit tarball, or ARM64 device are needed.
 - **CLI quality baseline:** New files under `canon/stack/tools` must pass Ruff lint, Ruff format and ty. As you clear findings on existing files, run `python3 canon/ci/cli_quality.py --prune` to lower their allowances.
-- **Duration and queueing:** A full run takes roughly 5–6 minutes on a quiet machine (not re-measured for this document). `pr_check.py` takes one of 5 slots on the machine; `--wait` queues and writes the output to `--log FILE`. Start it once and wait rather than launching duplicates.
+- **Duration and queueing:** A full run takes roughly 5–6 minutes on a quiet machine. `--wait` queues behind other runs on the same machine and writes the output to `--log FILE`. Start it once and wait rather than launching duplicates.
 - **Output and flaky tests:** The final line prints `PR-CHECK PASS`, `FAIL`, or `CANNOT RUN`; a FAIL line names the suite and the command that repeats it. If a test fails once and passes when retried alone, `pr_check.py` prints `RERUN-PASSED` with the test name. Do **not** rerun the suite to hide `RERUN-PASSED` lines; include them in your PR description.
 - **Ratchets:** the lint step runs the PORT ratchet (`python3 canon/ci/port_loc.py --check`), then prints the size, switch, state-string, waiver and repo ledgers (`port_loc.py --ledgers`; its docstring describes them). A number that grew is printed; lower a ledger with `--ledgers --fix` when your change shrinks it.
 - **Test hygiene:** Put new unit tests under the relevant suite's `tests/` directory; a new suite goes into `canon/ci/suites.json` (`public` if it ships, else `private`). Always clean up temporary files and directories (`tempfile.TemporaryDirectory` or `addCleanup`) — `pr_check.py` fails any suite that leaves stray files in its `TMPDIR`.

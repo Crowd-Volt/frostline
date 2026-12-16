@@ -641,12 +641,13 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 		}
 	}
 	// The serve origin is a call through a context (api/https forces it): the person is on their own machine, where `mcp install`
-	// adds the server to their agents. A bare `mcp` is that server on stdio and only waits; on the box, --connect prints the command.
-	agents := "frostline mcp --connect  (prints the command for your own machine)"
+	// adds the server to their agents. A bare `mcp` is that server on stdio and only waits; on the box, install adds it to the
+	// box's own agents and --connect prints the command for another machine.
+	agents := "frostline mcp install  (agents on this box; another machine: frostline mcp --connect)"
 	if from == wire.OriginServe {
 		agents = mcpInstall
 	}
-	return append(lines, `  Drive it    frostline tap 200 400 · frostline tap "Settings" · frostline look`, "  Agents      "+agents, "  Stop        frostline down")
+	return append(lines, `  Drive it    frostline look · frostline tap "A LABEL" · frostline tap 200 400`, "  Agents      "+agents, "  Stop        frostline down")
 }
 
 // Handle answers one relaunch call.

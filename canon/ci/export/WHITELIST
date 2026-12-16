@@ -18,6 +18,7 @@ docs/review.md
 get.sh
 LICENSE
 README.md
+SKILL.md
 SECURITY.md
 THIRD-PARTY-NOTICES
 action.yml
@@ -401,7 +402,12 @@ runtime/indium-metal/msl/tests/workgroup-constant-offset.metal
 runtime/indium-metal/msl/tests/workgroup-position.metal
 # public-tree 12-11: the Go tree (CLI and core), kit inputs the kit builder reads, the Indium build inputs, user CI examples
 canon/go/
-canon/ci/examples/
+canon/ci/examples/README.md
+canon/ci/examples/bench/
+canon/ci/examples/ios-on-linux/
+canon/ci/examples/maestro-suite.yml
+canon/ci/examples/reset-fixtures.sh
+canon/ci/examples/sample/
 canon/stack/kit/
 # the derive spec: each input tree's layout (Apple runtime files by path and size, hashes tokenised) and our own files in them
 canon/stack/derive-spec/

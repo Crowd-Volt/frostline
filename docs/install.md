@@ -342,7 +342,7 @@ sudo userdel frostline-extract
 sudo loginctl disable-linger "$USER"             # skip this if you used lingering before Frostline
 ```
 
-`/opt/frostline-toolchain` is the root copy of the compiler lane that `--toolchain DIR` made. An install without
+`/opt/frostline-toolchain` is the root-owned copy of the compiler toolchain that `--toolchain DIR` made. An install without
 `--toolchain` keeps the copy already there; to change it, install again with `--toolchain DIR`.
 
 The Ubuntu packages the installer added (`binutils`, `python3-pil`, `python3-numpy`, `clang-19`, `llvm-19`, `ffmpeg`,
