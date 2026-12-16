@@ -157,17 +157,17 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(procPeer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
 	must(t, os.WriteFile(filepath.Join(procPeer, "cgroup"), []byte("0::/user.slice/user@1000.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 	workspacetest.Cgroups(t, bridge.procRoot)
-	if got, err := custody.Begin(t.Context(), call(peer)); err == nil {
+	if got, err := custody.Take(t.Context(), call(peer), true); err == nil {
 		got.Close()
 		t.Fatal("unmasked namespace admitted a recording")
 	}
 	must(t, os.RemoveAll(procPeer))
 	workspacetest.Cgroups(t, bridge.procRoot)
 	// nothing is started for a name that has no take, and nobody else's take is opened
-	if _, openErr := custody.Open(t.Context(), call(peer)); !errors.Is(openErr, lifecycleverbs.ErrTakeNone) {
+	if _, openErr := custody.Take(t.Context(), call(peer), false); !errors.Is(openErr, lifecycleverbs.ErrTakeNone) {
 		t.Fatalf("a stop of no take: %v", openErr)
 	}
-	started, err := custody.Begin(t.Context(), call(peer))
+	started, err := custody.Take(t.Context(), call(peer), true)
 	must(t, err)
 	if started == nil {
 		t.Fatal("no take")
@@ -178,18 +178,18 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 	if started.Check() != nil {
 		t.Fatalf("a take whose session is the device's: %v", started.Check())
 	}
-	if _, beginErr := custody.Begin(t.Context(), call(peer)); !errors.Is(beginErr, lifecycleverbs.ErrTakeExists) {
+	if _, beginErr := custody.Take(t.Context(), call(peer), true); !errors.Is(beginErr, lifecycleverbs.ErrTakeExists) {
 		t.Fatalf("a second take at the same name: %v", beginErr)
 	}
 	for _, other := range []principal.Principal{{UID: 1001, Account: "bob"}, {UID: 1000, Account: "recycled"}} {
-		if _, otherErr := custody.Open(t.Context(), call(other)); !errors.Is(otherErr, lifecycleverbs.ErrTakeNone) {
+		if _, otherErr := custody.Take(t.Context(), call(other), false); !errors.Is(otherErr, lifecycleverbs.ErrTakeNone) {
 			t.Fatalf("%s opened alice's take: %v", other.Account, otherErr)
 		}
 	}
 	// the recorder's output, handed over by pipe, once and again (a repeated stop), and kept
 	must(t, os.WriteFile(filepath.Join(started.Path(), "output", "summary.json"), []byte("{}"), 0o600))
 	started.Close()
-	reopened, err := custody.Open(t.Context(), call(peer))
+	reopened, err := custody.Take(t.Context(), call(peer), false)
 	must(t, err)
 	if reopened == nil {
 		t.Fatal("no take")
@@ -212,7 +212,7 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 	reopened.Close()
 	clearRecordSession(t, state)
 	bridge.owners = sessionsOf(state).(*sqlite.Store) //nolint:forcetypeassert // the fixture's store
-	if _, err := custody.Open(t.Context(), call(peer)); !errors.Is(err, lifecycleverbs.ErrTakeSession) {
+	if _, err := custody.Take(t.Context(), call(peer), false); !errors.Is(err, lifecycleverbs.ErrTakeSession) {
 		t.Fatalf("a take of a session that is gone: %v", err)
 	}
 	if _, err := os.Lstat(original); !os.IsNotExist(err) {
@@ -237,14 +237,14 @@ func TestADiscardedTakeFreesItsName(t *testing.T) {
 	args, err := service.SchemaDecoder(catalog(), "record")(raw)
 	must(t, err)
 	req := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Verb: "record", Device: "dev", Args: args}
-	first, err := custody.Begin(t.Context(), req)
+	first, err := custody.Take(t.Context(), req, true)
 	must(t, err)
 	if first == nil {
 		t.Fatal("no take")
 	}
 	must(t, first.Discard(t.Context()))
 	first.Close()
-	again, err := custody.Begin(t.Context(), req)
+	again, err := custody.Take(t.Context(), req, true)
 	must(t, err)
 	if again == nil {
 		t.Fatal("no take")
@@ -478,8 +478,8 @@ func TestARecordOnAHidepidBoxAnswersTheBoxsRefusal(t *testing.T) {
 	must(t, err)
 	req := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Verb: "record", Device: "dev", Args: args}
 	for name, take := range map[string]func() (lifecycleverbs.Take, error){
-		"begin": func() (lifecycleverbs.Take, error) { return recordTakes{&bridge}.Begin(t.Context(), req) },
-		"open":  func() (lifecycleverbs.Take, error) { return recordTakes{&bridge}.Open(t.Context(), req) },
+		"begin": func() (lifecycleverbs.Take, error) { return recordTakes{&bridge}.Take(t.Context(), req, true) },
+		"open":  func() (lifecycleverbs.Take, error) { return recordTakes{&bridge}.Take(t.Context(), req, false) },
 	} {
 		got, err := take()
 		var host *ports.HostRefusal

@@ -275,14 +275,7 @@ func (t recordTake) Discard(ctx context.Context) error {
 	return t.discard(ctx)
 }
 
-func (t recordTakes) Begin(ctx context.Context, c *service.Request) (lv.Take, error) {
-	return t.take(ctx, c, true)
-}
-func (t recordTakes) Open(ctx context.Context, c *service.Request) (lv.Take, error) {
-	return t.take(ctx, c, false)
-}
-
-func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (lv.Take, error) {
+func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (lv.Take, error) {
 	args, yes, device := *service.RecordArguments(c.Args), true, c.Device
 	if device == "" {
 		device = "solo"
@@ -424,8 +417,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		Stopped: runSessions(store), Kit: pyruntime.StopKit(home, bridge.r)}
 	deps.Down.Stopper, deps.AfterUp = stopper, stopper
 	deps.Reads.TrustedRoots, deps.Reads.WebGL = hostfacts.TrustedRoots(state), hostfacts.WebGLApps{State: state, UID: uid}
-	fork := hostfacts.NewForkSource(state, uid, bridge.owners)
-	deps.Fork, deps.Prepared, deps.Sessions = fork, hostfacts.NewPrepared(fork), sessionVerb(store, state, boost)
+	deps.Fork, deps.Sessions = hostfacts.NewForkSource(state, uid, bridge.owners), sessionVerb(store, state, boost)
 	deps.Pause, deps.PauseGate = hostfacts.NewPauser(state, uid, bridge.owners), &bridge.pause
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),

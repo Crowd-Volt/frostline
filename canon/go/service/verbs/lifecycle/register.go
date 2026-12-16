@@ -117,9 +117,8 @@ type Deps struct {
 	// pause gate (service.Config.Pause): it asks Pause whether a device is paused, and both verbs make it forget the device.
 	Pause     ports.DevicePauser
 	PauseGate *service.PauseGate
-	// Prepared is the host's share of the devices' prepared devices, and Sessions the `_session` verb that serves them
-	// (Session.Prepared): with Fork and Pause, Family gives Sessions its prepared devices; nil leaves them refused.
-	Prepared ports.PreparedHost
+	// Sessions is the `_session` verb that serves the prepared devices (Session.Prepared): with Pause and a Fork that has a host
+	// share of them (Preparing), Family gives Sessions its prepared devices; without, they are refused.
 	Sessions *Session
 	stats    *Stats
 	// WaitScreen is the share of `wait` that reads the screen (the observe family's); see Wait.Screen.
@@ -199,12 +198,12 @@ func (d *Deps) Family() service.Family {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
 		relaunch.Owners = fork.Owners
 		verbs = append(verbs, fork.Native())
-		if d.Pause != nil && d.Prepared != nil && d.Sessions != nil {
+		if host, ok := d.Fork.(Preparing); ok && d.Pause != nil && d.Sessions != nil {
 			var forget func(string)
 			if d.PauseGate != nil {
 				forget = d.PauseGate.Forget
 			}
-			d.Sessions.Prepared = newPrepared(d.Prepared, d.Pause, d.Saved, d.Sessions, fork.Handle, down.Handle, forget)
+			d.Sessions.Prepared = newPrepared(host.Prepared(), d.Pause, d.Saved, d.Sessions, fork.Handle, down.Handle, forget)
 		}
 		start = func(ctx context.Context) {
 			settleClaims(ctx, agentsession.AccountBook(), down.Sessions)
@@ -241,4 +240,9 @@ func forgetOnDown(verbs []service.Native, forget func(device string)) {
 			return handle(ctx, c)
 		}
 	}
+}
+
+// Preparing is a fork source with the host's share of the prepared devices (hostfacts ForkSource).
+type Preparing interface {
+	Prepared() ports.PreparedHost
 }

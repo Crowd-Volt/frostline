@@ -52,12 +52,11 @@ type fakeTakes struct {
 	discarded int
 }
 
-func (f *fakeTakes) Begin(context.Context, *service.Request) (Take, error) {
-	f.began++
-	return f.take, f.beginErr
-}
-
-func (f *fakeTakes) Open(context.Context, *service.Request) (Take, error) {
+func (f *fakeTakes) Take(_ context.Context, _ *service.Request, fresh bool) (Take, error) {
+	if fresh {
+		f.began++
+		return f.take, f.beginErr
+	}
 	f.opened++
 	if f.openErr != nil {
 		return nil, f.openErr

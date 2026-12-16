@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"frostline/domain/model"
 	"frostline/internal/statelayout"
 	"frostline/ports"
 )
@@ -170,7 +171,7 @@ func TestTheSwapNamesEachLaunchsTeardownSave(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(p.Fork.State, "control", run), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.SaveAfterSwap(context.Background(), "/anywhere/launch/r/"+run, "/s/appdata/dev/dev.x"); err != nil {
+	if err := p.SaveAfterSwap(context.Background(), model.NewGuestPath("/anywhere/launch/r/"+run), "/s/appdata/dev/dev.x"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(p.Fork.State, "control", run, swapAppData))
@@ -184,7 +185,7 @@ func TestTheSwapNamesEachLaunchsTeardownSave(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil || got.Store != "/s/appdata/dev/dev.x" || got.T == 0 {
 		t.Fatalf("swap-appdata.json %s (%v)", data, err)
 	}
-	if err := p.SaveAfterSwap(context.Background(), "/r/not-a-run", ""); err == nil {
+	if err := p.SaveAfterSwap(context.Background(), model.NewGuestPath("/r/not-a-run"), ""); err == nil {
 		t.Fatal("a run of another shape was written")
 	}
 }

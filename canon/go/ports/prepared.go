@@ -24,7 +24,7 @@ type PreparedHost interface {
 	Unmark(device string)
 	// SaveAfterSwap names the app-data store the launch's teardown saves to (store; "" saves none) in the launch's host-owned
 	// control folder (swap-appdata.json, which run.sh reads). run is the launch's run folder, as its session record names it.
-	SaveAfterSwap(ctx context.Context, run, store string) error
+	SaveAfterSwap(ctx context.Context, run model.GuestPath, store string) error
 }
 
 // HomeEntry is one entry of a home listing: its kind (HomeFile, HomeDir, HomeLink or HomeOther), a file's size and modification

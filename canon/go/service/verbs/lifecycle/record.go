@@ -40,11 +40,10 @@ type Take interface {
 	Close()
 }
 
-// Takes is the core's custody of recordings. Begin makes a new take for the call's output name, Open finds the one a stop or a
-// status names (the caller's own, on this device and session).
+// Takes is the core's custody of recordings. A fresh take is a new one for the call's output name; otherwise Take finds the one a
+// stop or a status names (the caller's own, on this device and session).
 type Takes interface {
-	Begin(ctx context.Context, c *service.Request) (Take, error)
-	Open(ctx context.Context, c *service.Request) (Take, error)
+	Take(ctx context.Context, c *service.Request, fresh bool) (Take, error)
 }
 
 // The refusals the custody gives (the verb says each in the CLI's words).
@@ -384,7 +383,7 @@ func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 	if f := checkRecordSession(r.args, r.scale, r.echo); f != nil {
 		return r.refuse(f), nil
 	}
-	take, err := r.Takes.Begin(ctx, r.c)
+	take, err := r.Takes.Take(ctx, r.c, true)
 	if err != nil {
 		return r.custodyFailure(err), nil
 	}
@@ -476,7 +475,7 @@ func openedReply(failed *service.Reply) service.Reply {
 
 // open finds the take a stop or a status names.
 func (r *recordCall) open(ctx context.Context) (Take, *service.Reply) {
-	take, err := r.Takes.Open(ctx, r.c)
+	take, err := r.Takes.Take(ctx, r.c, false)
 	if err != nil {
 		reply := r.custodyFailure(err)
 		return nil, &reply

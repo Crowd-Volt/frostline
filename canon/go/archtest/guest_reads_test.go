@@ -71,6 +71,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/fork_linux.go:Recover",                       // host: lists the state's own fork-holds folder (names and times only); a noted unit is thawed through freezeUnit
 		"adapters/hostfacts/fork_linux.go:Hold",                          // host: the device unit's cgroup.freeze, read before the hold (a unit frozen by another is refused)
 		"adapters/hostfacts/fork_linux.go:holdNotes",                     // host: the state's own fork-holds folder, O_DIRECTORY|O_NOFOLLOW, owner and mode checked
+		"adapters/hostfacts/prepared_linux.go:LiveHome",                  // host: the live home fork_linux.go liveHome pinned, opened again through its own descriptor (O_DIRECTORY) to list it
+		"adapters/hostfacts/prepared_linux.go:openBeneath",               // host: a path beneath the account's state folder (a saved app-data home, the prepared mark), openat2 RESOLVE_BENEATH and O_NOFOLLOW, owner checked
+		"adapters/hostfacts/prepared_linux.go:walkBelow",                 // host: a folder below a home opened by LiveHome or openBeneath, openat2 RESOLVE_BENEATH and O_NOFOLLOW
 		"adapters/hostfacts/fork_linux.go:readHoldNote",                  // host: one note of that folder, openat O_NOFOLLOW|O_NONBLOCK, regular, owner, 1 KiB
 		"adapters/hostfacts/pause_linux.go:readFreeze",                   // host: the device unit's cgroup.freeze (a pause refuses a unit a fork holds; a 0 is not paused, with no systemctl)
 		"adapters/hostfacts/pause_linux.go:cgroupFrozen",                 // host: the device unit's cgroup.events, when systemd cannot say whether it is frozen

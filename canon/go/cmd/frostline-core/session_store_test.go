@@ -46,7 +46,7 @@ func jsonArg(t *testing.T, v any) string {
 func TestSessionHandlerRolesAndOperations(t *testing.T) {
 	state := t.TempDir()
 	store := testOwners(t)
-	h := sessionHandler(store, state)
+	h := sessionVerb(store, state, nil).Handle
 	args := func(m map[string]string) string { return jsonArg(t, m) }
 
 	if out, _ := sessionCall(t, h, principal.Principal{Account: "ada"}, args(map[string]string{"action": "list"})); out.Code != 0 {
@@ -131,7 +131,7 @@ func TestSessionHandlerRolesAndOperations(t *testing.T) {
 // Two writers (a supervisor and an up) race one expect field through the handler: exactly one wins.
 func TestSessionHandlerTwoWritersOneWinner(t *testing.T) {
 	store := testOwners(t)
-	h := sessionHandler(store, t.TempDir())
+	h := sessionVerb(store, t.TempDir(), nil).Handle
 	for round := range 20 {
 		id := fmt.Sprint("s", round)
 		seedSession(t, store, "d1", []byte(`{"id":"`+id+`","state":"standby"}`))
@@ -199,7 +199,7 @@ func TestCoreStartReconcileAfterACrashedUp(t *testing.T) {
 // A long-lived box keeps hundreds of records: every list reply fits one wire frame, and the pages together are all of them.
 func TestSessionListPagesFitOneFrame(t *testing.T) {
 	store := testOwners(t)
-	h := sessionHandler(store, t.TempDir())
+	h := sessionVerb(store, t.TempDir(), nil).Handle
 	const records = 400
 	for i := range records {
 		seedSession(t, store, fmt.Sprintf("a-%04d", i),
@@ -238,7 +238,7 @@ func TestSessionListPagesFitOneFrame(t *testing.T) {
 // for the live sessions pays for those alone (lab 5: 1,001 ended records, 0.2 s a list, about 7 lists in every `up`).
 func TestSessionLiveListLeavesOutEndedRecords(t *testing.T) {
 	store := testOwners(t)
-	h := sessionHandler(store, t.TempDir())
+	h := sessionVerb(store, t.TempDir(), nil).Handle
 	for i, state := range []string{"ended", "failed", "booting", "ready", "ended", "stopping"} {
 		seedSession(t, store, fmt.Sprintf("d-%d", i), []byte(fmt.Sprintf(`{"id":"s%d","state":%q}`, i, state)))
 	}
@@ -260,7 +260,7 @@ func TestSessionLiveListLeavesOutEndedRecords(t *testing.T) {
 // are rows of the store, and nothing of them is a file beside the app.
 func TestSessionServesTheAppRegistrysRecords(t *testing.T) {
 	store := testOwners(t)
-	h := sessionHandler(store, t.TempDir())
+	h := sessionVerb(store, t.TempDir(), nil).Handle
 	args := func(m map[string]string) string { return jsonArg(t, m) }
 	by := "alice"
 	must(t, store.PutAppAdded(t.Context(), "Demo", &by, nil))

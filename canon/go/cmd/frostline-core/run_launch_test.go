@@ -12,7 +12,7 @@ import (
 func TestOnlyTheBoxsWriteRecordsARunsLaunch(t *testing.T) {
 	state := t.TempDir()
 	store := testOwners(t)
-	h := sessionHandler(store, state)
+	h := sessionVerb(store, state, nil).Handle
 	for who, c := range map[string]struct {
 		device, run string
 		as          principal.Principal

@@ -112,7 +112,8 @@ type preparedNote struct {
 
 // preparedRecord is what a take and a refill read of a session record.
 type preparedRecord struct {
-	Prepared *preparedNote `json:"prepared"`
+	Prepared *preparedNote   `json:"prepared"`
+	AppRun   model.GuestPath `json:"app_run"`
 	UpWords  struct {
 		Words map[string]any `json:"words"`
 	} `json:"up_words"`
@@ -130,7 +131,6 @@ type preparedRecord struct {
 	Phase   string `json:"state"`
 	Variant string `json:"variant"`
 	StopDir string `json:"stop_dir"`
-	AppRun  string `json:"app_run"`
 }
 
 // folder is the device folder the session was started in (its supervisor's, which holds that name's locks): the key it was
@@ -390,9 +390,12 @@ func (p *Prepared) takeOne(ctx context.Context, c *service.Request, device, key 
 	}
 	p.forget(device)
 	done := p.now()
-	for _, save := range []struct{ run, store string }{{rec.AppRun, cur.AppData.Store}, {cur.AppRun, ""}} {
+	for _, save := range []struct {
+		run   model.GuestPath
+		store string
+	}{{rec.AppRun, cur.AppData.Store}, {cur.AppRun, ""}} {
 		if err := p.Host.SaveAfterSwap(ctx, save.run, save.store); err != nil {
-			slog.Warn("prepared: the teardown save after a swap could not be named", "device", device, "run", save.run, "err", err)
+			slog.Warn("prepared: the teardown save after a swap could not be named", "device", device, "store", save.store, "err", err)
 		}
 	}
 	used := cur.ID

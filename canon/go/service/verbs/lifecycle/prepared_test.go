@@ -169,10 +169,16 @@ func (w *prepWorld) Unmark(device string) {
 	delete(w.marks, device)
 }
 
-func (w *prepWorld) SaveAfterSwap(_ context.Context, run, store string) error {
+func (w *prepWorld) SaveAfterSwap(_ context.Context, run model.GuestPath, store string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.saves = append(w.saves, run+"="+store)
+	name := "?"
+	for _, known := range []string{"/r/fresh", "/r/used"} {
+		if run == model.NewGuestPath(known) {
+			name = known
+		}
+	}
+	w.saves = append(w.saves, name+"="+store)
 	return nil
 }
 

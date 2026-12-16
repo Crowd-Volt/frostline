@@ -8,12 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"frostline/adapters/guest"
 	"frostline/adapters/pyruntime"
 	"frostline/domain/appdata"
 	"frostline/domain/model"
@@ -31,8 +31,8 @@ type Prepared struct {
 
 var _ ports.PreparedHost = (*Prepared)(nil)
 
-// NewPrepared is the prepared-device host of the core's own state and account.
-func NewPrepared(fork *ForkSource) *Prepared { return &Prepared{Fork: fork} }
+// Prepared is the prepared-device host of the fork source's own state and account (lifecycle Preparing).
+func (f *ForkSource) Prepared() ports.PreparedHost { return &Prepared{Fork: f} }
 
 const (
 	// homeEntriesMax bounds a listing: a home with more entries is not checked (and its prepared device not taken).
@@ -286,18 +286,12 @@ func (p *Prepared) Settle(ctx context.Context, device model.DeviceID) (bool, err
 
 // cpuUsed is the CPU time the unit's processes have used, in microseconds (cgroup v2 cpu.stat usage_usec).
 func cpuUsed(unit string) (int64, error) {
-	data, err := os.ReadFile(filepath.Join(unit, "cpu.stat")) //nolint:gosec // the unit's own cgroup file
+	data, err := readCapped(filepath.Join(unit, "cpu.stat"), loadFileLimit)
 	if err != nil {
 		return 0, fmt.Errorf("read the unit's CPU use: %w", err)
 	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if value, ok := strings.CutPrefix(line, "usage_usec "); ok {
-			n, convErr := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-			if convErr != nil {
-				return 0, fmt.Errorf("read the unit's CPU use: %w", convErr)
-			}
-			return n, nil
-		}
+	if usec, ok := keyed(string(data), "usage_usec"); ok {
+		return int64(usec), nil
 	}
 	return 0, errors.New("the unit's cpu.stat names no usage_usec")
 }
@@ -364,7 +358,7 @@ func (p *Prepared) Unmark(device string) {
 
 // SaveAfterSwap implements ports.PreparedHost: {"store": STORE, "t": NOW} published in the launch's control folder as the
 // runtime publishes there (pyruntime.PublishControl: the folder's lock, a private temporary file renamed into place, no link).
-func (p *Prepared) SaveAfterSwap(ctx context.Context, run, store string) error {
+func (p *Prepared) SaveAfterSwap(ctx context.Context, run model.GuestPath, store string) error {
 	body, err := json.Marshal(struct {
 		Store string  `json:"store"`
 		T     float64 `json:"t"`
@@ -372,7 +366,7 @@ func (p *Prepared) SaveAfterSwap(ctx context.Context, run, store string) error {
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", swapAppData, err)
 	}
-	ref := ports.ControlRef{Root: p.Fork.State, Launch: filepath.Base(run), UID: p.Fork.UID}
+	ref := ports.ControlRef{Root: p.Fork.State, Launch: filepath.Base(guest.Describe(run, "")), UID: p.Fork.UID}
 	if err := pyruntime.PublishControl(ctx, ref, swapAppData, body); err != nil {
 		return fmt.Errorf("name the teardown save of %s: %w", ref.Launch, err)
 	}
