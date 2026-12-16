@@ -147,16 +147,27 @@ def action_of(i: int, row: dict, stamp: dict | None, t0: int | None) -> dict:
 SYSTEM_LABELS = {'dismiss popup', 'dismiss context menu'}
 
 
-def anchor_labels(rows: list, prev: set) -> list[str]:
+IDENTIFIER_LIKE = re.compile(r'\b(View|Button|Cell|Item|Container|Controller)\b')
+
+
+def anchor_labels(rows: list, prev: set, proven: list | tuple = ()) -> list[str]:
+    """Up to 3 labels that mark this state: the ones the run's own flow found here with assertVisible (a replay finds them
+    too); when it found none, labels new since the previous state, a name built like an accessibility identifier ("App
+    Onboarding Languages View") last, because a later read can hide it"""
     def status_bar(r):   # the clock and radios change between runs: never an anchor
         c = r.get('c')
         return isinstance(c, list) and len(c) == 2 and isinstance(c[1], (int, float)) and c[1] < 54
     labels = [r.get('label') for r in rows if isinstance(r, dict) and isinstance(r.get('label'), str) and r.get('label').strip()
               and not status_bar(r)]
     labels = [x for x in labels if len(x) <= 60 and x.strip().lower() not in SYSTEM_LABELS and not re.search(r'\d{1,2}:\d{2}|^[\d%. ]+$|Wi-Fi bars|[Bb]attery', x)]
-    fresh = [x for x in labels if x not in prev and labels.count(x) == 1]
-    pick = (fresh or [x for x in labels if labels.count(x) == 1])[:3]
-    return pick
+    fresh = [x for x in labels if x not in prev and labels.count(x) == 1] or [x for x in labels if labels.count(x) == 1]
+    fresh.sort(key=lambda x: len(x.split()) >= 3 and bool(IDENTIFIER_LIKE.search(x)))
+    pick: list[str] = []
+    seen = [y for y in proven if y in labels]
+    for x in seen or fresh:      # what the flow proved here, when it proved anything: other labels of live content come and go
+        if x not in pick:
+            pick.append(x)
+    return pick[:3]
 
 
 class Recording:
@@ -200,6 +211,7 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
     run: dict = {'format': BS.FORMAT, 'created': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     checkpoints, actions, transitions, missing = [], [], [], []
     pending: list[int] = []
+    proven: list[str] = []      # labels the flow's own assertVisible steps found since the previous state
     prev_labels: set = set()
     prev_cp = None
     viewport = None
@@ -210,6 +222,9 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
                 missing.append({'what': 'step', 'why': 'step %s (%s) failed: %s' % (n, row.get('cmd'), row.get('error', ''))[:300]})
             continue
         cmd = row['cmd']
+        if cmd in WAIT:
+            proven += [m['label'] for m in (row.get('detail') or {}).get('matched') or []
+                       if isinstance(m, dict) and isinstance(m.get('label'), str)]
         if cmd != 'takeScreenshot':
             if cmd not in SKIP:
                 actions.append(action_of(len(actions), row, stamps.get(n), t0))
@@ -246,7 +261,8 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
                 viewport = {'w': pw, 'h': ph, 'scale': round(pw / o['w'], 2)}
         else:
             missing.append({'what': 'accessibility tree', 'checkpoint': cid, 'why': 'the flow observed no tree at this step'})
-        cp['anchor'] = {'labels': anchor_labels(rows, prev_labels), 'dhash': dhash(png)}
+        cp['anchor'] = {'labels': anchor_labels(rows, prev_labels, proven), 'dhash': dhash(png)}
+        proven = []
         prev_labels = {r.get('label') for r in rows if isinstance(r, dict)}
         for i in pending:
             actions[i]['into'] = cid
