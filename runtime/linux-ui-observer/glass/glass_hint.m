@@ -1175,9 +1175,15 @@ static void gh_gr_dump_view(UIView *v, double now) {
         fprintf(stderr, "frostline-gesture view %s %p zoomEnabled=%d\n", class_getName(object_getClass(v)), (__bridge void *)v,
                 ((BOOL (*)(id, SEL))objc_msgSend)(v, sel_registerName("isZoomEnabled")));
 }
+/* the trace switch file, looked at most every 500 ms: in the guest an access() is a guarded path walk (about 12 syscalls), and
+ * parity-fix 12-16 (MEASURED, lab 4, Bluesky's date sheet) saw 578 unthrottled looks from setEnabled: in one 1.75 s main-thread stall */
+static int gh_gr_trace_on(double now) {
+    if (now - gh_gr_checked > 500) { gh_gr_checked = now; gh_gr_on = gh_tmpflag("/Users/runner/tmp/frostline-gesture-trace"); }
+    return gh_gr_on;
+}
 static void gh_gr_set_state(UIGestureRecognizer *self, SEL cmd, UIGestureRecognizerState st) {
     double now = gh_now_ms();
-    if (now - gh_gr_checked > 500) { gh_gr_checked = now; gh_gr_on = gh_tmpflag("/Users/runner/tmp/frostline-gesture-trace"); }
+    gh_gr_trace_on(now);
     if (gh_gr_on && gh_gr_lines < 4000) {
         gh_gr_lines++;
         long taps = -1, touches = -1;
@@ -1195,7 +1201,7 @@ static void gh_gr_set_state(UIGestureRecognizer *self, SEL cmd, UIGestureRecogni
  * -[UIGestureRecognizer setEnabled:NO] on a recognizer requiring 2 taps or a long press requiring 1 tap (zoom gestures). */
 static IMP gh_ge_orig;
 static void gh_gr_set_enabled(UIGestureRecognizer *self, SEL cmd, BOOL en) {
-    if (!en && gh_tmpflag("/Users/runner/tmp/frostline-gesture-trace") && [self respondsToSelector:@selector(numberOfTapsRequired)]) {
+    if (!en && gh_gr_trace_on(gh_now_ms()) && [self respondsToSelector:@selector(numberOfTapsRequired)]) {
         long taps = (long)((NSUInteger (*)(id, SEL))objc_msgSend)(self, @selector(numberOfTapsRequired));
         BOOL lp = [self isKindOfClass:[UILongPressGestureRecognizer class]];
         if ((!lp && taps == 2) || (lp && taps == 1)) {
