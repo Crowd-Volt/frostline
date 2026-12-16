@@ -1900,6 +1900,12 @@ stage_kit() {
     ' _ "$KITS/$KIT_ID.partial" "$KIT"
   fi
   doit "Kit in place: $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" place "$KITS" "$KIT_ID" "$ROOT_UID"
+  # Code Mode: root compiles the worker's QuickJS once into the kit, and each run loads that native code read-only
+  # (goru-worker/cache.go). Without it a run compiles QuickJS itself (about 0.4 s of CPU), so a failure here stops nothing.
+  # The worker runs as root only as the kit pinned it, with an empty environment.
+  doit "Code Mode worker cache" sh -c '[ "$(sha256sum < "$1" | cut -d" " -f1)" = "$(cat -- "$1.sha256")" ] && env -i "$1" cache "$2" \
+    || { rm -rf -- "$2" "$2.sha256"; echo "no cache: each run compiles QuickJS"; }' _ \
+    "$KITS/$KIT_ID/stack/tools/frostline-goru" "$KITS/$KIT_ID/stack/tools/frostline-goru.cache"
 }
 
 # SEC-2425-r3 MED-2: what would stop the team box's cron and at placement (team_cron) stops the install here, before any change

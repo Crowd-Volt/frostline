@@ -199,6 +199,13 @@ func main() {
 		return
 	}
 
+	if len(os.Args) == 3 && os.Args[1] == "cache" {
+		if err := fillCache(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 3 || os.Args[1] != "run" {
 		fmt.Fprintln(os.Stderr, "expected run and its limits")
 		os.Exit(2)

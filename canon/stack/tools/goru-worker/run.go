@@ -78,19 +78,20 @@ func runOnce(args []string) (outcome, error) {
 	if _, ok := conn.(*net.UnixConn); !ok {
 		return outcome{}, errors.New("the broker descriptor must be a Unix socket")
 	}
-	if err := contain(); err != nil {
-		return outcome{}, err
-	}
 	operations := args[3:]
 	registry := brokerRegistry(operations)
 	registry.Register(rejectOp, rejectCall)
 	lockdown = guestLockdown(operations)
-	engine, err := executor.New(registry, executor.WithEngine(executor.EngineCompiler),
-		executor.WithPrecompile(javascript.New()))
+	// QuickJS is compiled, or loaded from the installer's cache (cache.go), before containment: no input has been read
+	// yet, and a contained worker opens no file.
+	engine, err := newEngine(registry, readOnlyCache())
 	if err != nil {
 		return outcome{}, err
 	}
 	defer func() { _ = engine.Close() }()
+	if err := contain(); err != nil {
+		return outcome{}, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(wall)*time.Millisecond)
 	defer cancel()
 	return execute(ctx, engine, conn, limits{WallMS: uint32(wall), CPU: uint32(cpu), Output: uint16(output)}), nil

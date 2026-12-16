@@ -22,6 +22,16 @@ exec outright because nothing is executed after it. Startup failures report
 sandbox-unavailable. No path on the host is accessible in the worker. Its only
 device channel is the inherited private broker socket.
 
+Compiled QuickJS. The installer, as root, checks the worker against its pin and
+runs it with an empty environment to compile QuickJS once into
+`frostline-goru.cache` beside the worker (`frostline-goru cache DIR`, wazero's
+compilation cache). It writes a sha256 pin of every cache file to
+`frostline-goru.cache.sha256`. A run loads the cache before containment and
+before it reads any input. It loads it only when root holds the cache alone: its
+folder, every entry and the pin are root's and not group or world writable,
+nothing in it is writable by the run, and every file matches the pin (`cache.go`,
+SEC-3190). Otherwise, and on a miss, the run compiles in memory and writes nothing.
+
 Tests: `FROSTLINE_GORU_TEST=1 bash build.sh OUT` runs the Go tests (the seccomp
 policy table, each Landlock and privilege layer alone, and the escape probes).
 `FROSTLINE_GORU_TEST_BINARY=PATH bash build.sh OUT` also writes the test binary;
