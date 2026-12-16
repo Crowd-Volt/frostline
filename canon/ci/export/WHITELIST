@@ -4,9 +4,12 @@ BUILDING.md
 CONTRIBUTING.md
 COPYING
 # the user docs, one file a line so a new page needs a reviewed line (SEC-3198 MED-3); docs/README.md is the index.
-# The picture is also pinned by its hash in FORMATS-ALLOWED.
+# Each picture and film here is also pinned by its hash in FORMATS-ALLOWED.
 docs/README.md
 docs/agents.md
+docs/assets/brand.json
+docs/assets/frostline.mp4
+docs/assets/frostline.webp
 docs/assets/review-takeover.gif
 docs/ci.md
 docs/compatibility.md

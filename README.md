@@ -10,7 +10,9 @@ The gaps, plainly: you still build the app with Xcode on a Mac or a macOS CI run
 Flutter is a work in progress; 3D, Metal, games and maps are partial; there is no camera feed; and screens do not
 always match Apple's Simulator exactly. What works, by app kind: [docs/compatibility.md](docs/compatibility.md).
 
-![A run's named states in the browser, then "Take over from here" on a live device](docs/assets/review-takeover.gif)
+[![An agent freezes a spinning record in an iOS app on Linux, steps through the animation one frame at a time, then resumes playback.](docs/assets/frostline.webp)](docs/assets/frostline.mp4)
+
+[Full demo with sound (MP4, 31 seconds)](docs/assets/frostline.mp4)
 
 ## What you get
 

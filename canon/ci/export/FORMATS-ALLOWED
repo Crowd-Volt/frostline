@@ -37,4 +37,6 @@ canon/go/vendor/modernc.org/sqlite/bench.png 8fe2aa36e92c6bbd08fec2fd7e8d08ad50a
 canon/go/vendor/modernc.org/sqlite/embed.db 74be192f1e1efe9962b29e50a0325413a93b218ba21706d1b846b1fd4bd28948  # an upstream module asset
 canon/go/vendor/modernc.org/sqlite/embed2.db f6c2c396abd1881d035bd709f16e0804809a3d08c0d35b9c1f2e4220e7593402  # an upstream module asset
 canon/go/vendor/modernc.org/sqlite/logo.png 898dbda3f7b163ef67fb21dbb649d4eeda28af6a35dd4dc5ef6201947d7bda65  # an upstream module asset
-docs/assets/review-takeover.gif c4c4bf225b3439a9a5b8b6880ebce656149bc7d778322c01fe7a47a0eeca1087  # the README picture: a screen recording of the review reader and a take-over of our sample app (ParityLab), no Apple file; the header with revision ids cropped off (SEC-3198)
+docs/assets/frostline.mp4 095bfd47a90cf47606e5bf1a265b9f683458ddc8e1658741a7261755781b1958  # README demo: our Vinyl app plus DuckDuckGo, Mastodon, Ice Cubes, VLC and Lichess running on Frostline (as apps on screen, not branding), original graphics, pixel penguin, score synthesized by sound/score.py; no DemoApp screens (SEC-3241)
+docs/assets/frostline.webp b80ce63e956b7245d365e107227368e6f83b70a68168ac7b8a8a623aa06d76d8  # silent loop from the same demo: freeze, step and resume
+docs/assets/review-takeover.gif c4c4bf225b3439a9a5b8b6880ebce656149bc7d778322c01fe7a47a0eeca1087  # docs/review.md: a screen recording of the review reader and a take-over of our sample app (ParityLab), no Apple file; the header with revision ids cropped off (SEC-3198)
