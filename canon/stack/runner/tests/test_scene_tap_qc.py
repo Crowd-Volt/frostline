@@ -697,6 +697,80 @@ int main(int argc, char **argv) {
         U((uint8_t *)stq_ptr(L[2], 0x90), 0x10, 0); C[0].seed = 3; commit(ids, 1, 6338.4);    /* UIKit's animation removed: UNANIM */
         return 0;
     }
+    if (!strcmp(argv[2], "mesh")) {   /* meshTransform animations UIKit leaves on a screen container (stq_anim_spent) */
+        enum { N = 29 };
+        uint8_t *root = layer(201, 437, 402, 874), *L[N], *a[N];
+        for (int i = 0; i < N; i++) L[i] = layer(201, 437, 402, 874);
+        uint8_t *mesh = obj(0x80); P(mesh, 0, vt(0x10ca8));
+        const uintptr_t mt = kp2(0x203, 0);
+        const uint32_t FIN = 0x200 | 0x18;   /* removed on completion (8) | 0x10, and Core Animation's finished bit */
+        for (int i = 0; i < N; i++) {   /* a spring, `from` only, one 0.5 s pass, finished; each row changes one thing */
+            if (i == 9 || i == 17 || i == 20) { a[i] = NULL; continue; }   /* rows with their own list entry */
+            double begin = i == 1 ? 9.8 : i == 24 ? INFINITY : 1, dur = i == 13 ? 0 : 0.5,
+                   rep = i == 5 ? INFINITY : i == 11 ? 1.5 : i == 12 ? 0.5 : i == 27 ? 1e38 : 0;
+            uint32_t tb = 6 | (i == 10 ? 1 : 0) | (i == 12 ? 8 : 0);
+            a[i] = anim(i == 18 ? 0x13e68 : 0x13bc0, i == 18 ? 5 : 0x35, FIN, timing(begin, dur, rep, tb), mt, 0xeff6dc522c817f76ull);
+            P(a[i], 0x70, (uintptr_t)mesh); D(a[i], 0x98, 1); D(a[i], 0xa0, 246.74); D(a[i], 0xa8, 31.4); }
+        /* 0 finished, `from` only, the layer has no meshTransform: left out, drawn */
+        /* 1 still running at the first commit (described again), finished by the second */
+        U(a[1], 0xc, 0x35 | 0x18 << 8);
+        /* 2 a `to` */
+        P(a[2], 0x78, (uintptr_t)mesh);
+        /* 3 the layer has a meshTransform of its own (cleared before the second commit) */
+        uint8_t *e3 = ext(L[3]); P(e3, 0x70, (uintptr_t)mesh);
+        /* 4 additive */
+        U(a[4], 0xc, 0x35 | (FIN | 2) << 8);
+        /* 5 repeats forever; 10 autoreverses; 11 repeats 1.5 times; 12 repeats for 0.5 s; 13 lasts 0 s (all finished) */
+        /* 6 a key path QuartzCore has whose filter this build does not name (filters.<0x7777>): never left out */
+        uint8_t *k6 = obj(16); U(k6, 0, 2); U(k6, 4, 0x100); U(k6, 8, 0x7777); P(a[6], 0x60, (uintptr_t)k6);
+        /* 7 finished meshTransform beside an opacity animation that ships */
+        uint8_t *op = anim(0x13e68, 5, 0, timing(1, 1, 0, 0), kp2(0x21b, 0), 77); P(op, 0x70, (uintptr_t)v1(0)); P(op, 0x78, (uintptr_t)v1(1));
+        /* 8 paused (speed 0) */
+        F((uint8_t *)stq_ptr(a[8], 0x28), 0x10, 0);
+        /* 14 kept on completion */
+        U(a[14], 0xc, 0x35 | 0x210 << 8);
+        /* 15 long past its end on the media clock but not finished: its layer's clock is elsewhere (a paused parent) */
+        U(a[15], 0xc, 0x35 | 0x18 << 8);
+        /* 16 an extension pointer the reader cannot read: tiled as such, never taken for "no meshTransform" */
+        static uint8_t *e16; e16 = obj(0x180); P(L[16], 0x88, (uintptr_t)e16 + 1);
+        /* 17 an animation object of a kind this reader does not know, ending right where the key path would sit: a read
+         * of +0x60 before the type is known lands in ASan's redzone */
+        uint8_t *a17 = obj(0x60); P(a17, 0, vt(0x1000)); U(a17, 0xc, 0x3d);
+        /* 18 a basic animation, finished: left out too; 19 a longer path that starts with meshTransform */
+        uint8_t *k19 = obj(12); U(k19, 0, 2); U(k19, 4, 0x203); U(k19, 8, 0x2f4); P(a[19], 0x60, (uintptr_t)k19);
+        /* 20 a list holding a null entry */
+        /* 21 a `by`; 22 cumulative; 23 NaN speed; 24 infinite begin; 25 a time offset; 26 no timing; 27 repeat 1e38 */
+        P(a[21], 0x80, (uintptr_t)mesh);
+        U(a[22], 0xc, 0x35 | (FIN | 4) << 8);
+        F((uint8_t *)stq_ptr(a[23], 0x28), 0x10, NAN);
+        D((uint8_t *)stq_ptr(a[25], 0x28), 0x30, 0.5);
+        free((void *)stq_ptr(a[26], 0x28)); P(a[26], 0x28, 0);
+        /* 28 a timing object of another type (not null): tiled */
+        P((uint8_t *)stq_ptr(a[28], 0x28), 0, vt(0x1000));
+        for (int i = 0; i < N; i++) {
+            if (i == 9) continue;   /* 9 gets its own list below */
+            uint8_t *two[2] = {i == 17 ? a17 : a[i], op};
+            if (i == 20) two[0] = NULL;
+            P(L[i], 0x90, (uintptr_t)arr(0x14220, i == 7 ? 2 : 1, two));
+        }
+        /* 9 UIKit's tab-icon bounce: transform.scale.xy (three atoms: a pointer), two values, ships */
+        uint8_t *k9 = obj(16); U(k9, 0, 3); U(k9, 4, 0x2cc); U(k9, 8, 0x26d); U(k9, 12, 0x2f7);
+        const double s0[2] = {0.9, 0.9}, s1[2] = {1, 1};
+        uint8_t *xy = anim(0x13bc0, 0x35, 0x18, timing(9.9, 0.5, 0, 6), (uintptr_t)k9, 99);
+        P(xy, 0x70, (uintptr_t)vec(2, s0)); P(xy, 0x78, (uintptr_t)vec(2, s1)); D(xy, 0x98, 1); D(xy, 0xa0, 246.74); D(xy, 0xa8, 31.4);
+        P(L[9], 0x90, (uintptr_t)arr(0x14220, 1, &xy));
+        kids(root, L, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 10.0);
+        U(a[1], 0xc, 0x35 | FIN << 8);   /* Core Animation finishes 1 */
+        U(a[15], 0xc, 0x35 | FIN << 8);  /* and 15, which asked for no retry: only its flag word changed (the signature) */
+        P(e3, 0x70, 0);                   /* 3's own meshTransform is cleared */
+        commit(ids, 1, 10.5);   /* nothing moved, but 1 asked to be looked at again: both are now drawn */
+        commit(ids, 1, 10.6);   /* and then the context is left alone (15 never asks again) */
+        return 0;
+    }
     if (!strcmp(argv[2], "maskkind")) {   /* the mask's layer becomes a shape layer at the same address: the layer it masks must name the new node */
         uint8_t *root = layer(201, 437, 402, 874), *box = layer(50, 60, 40, 30), *m = layer(20, 15, 40, 30);
         F(m, 0x1c, 1); P(box, 0x78, (uintptr_t)m); uint8_t *one[] = {box}; kids(root, one, 1); C[0] = (ctx){5, 1, root};
@@ -1280,6 +1354,32 @@ class SceneTapReader(unittest.TestCase):
         kb = {op[1]: op[2] for op in b[4] if op[0] == 'KIDS'}
         self.assertEqual(len(kb[par]), 2)
         self.assertIn(9, {op[1] for op in b[4] if op[0] == 'CTX'})
+
+    def test_spent_mesh_animations_are_left_out(self):
+        """UIKit leaves a meshTransform spring (its `from` only, removed on completion, one pass) on each screen container. Once
+        Core Animation has finished it (bit 9), it holds the layer's own meshTransform, nil, changes no pixel and is left out.
+        Anything else about it keeps the node tiled."""
+        m, out = self.run_driver('mesh')
+        self.assertEqual(out[:5], ['check 1', 'commit 1 skipped=0', 'commit 1 skipped=0', 'commit 0 skipped=1', ''])
+        snap, again = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        anims = {}
+        for op in snap[4]:
+            if op[0] == 'ANIM':
+                anims.setdefault(op[1], []).append(op[3]['kp'])
+        L = kids[ctx[5]]
+        K, M, T = ('anim-keypath',), ('meshTransform',), ('anim-timing',)
+        self.assertEqual([props[L[i]].get(24) for i in range(29)],
+                         [None, M, K, ('anim-keypath', 'meshTransform'), K, K, K, None, K, None,
+                          K, K, K, K, K, M, ('extension',), ('anim-kind',), None, K, ('animations',),
+                          K, K, T, T, K, T, K, T])
+        self.assertEqual(anims, {L[7]: ['opacity'], L[9]: ['transform.scale.xy']})   # a left-out one never travels
+        redone = {op[1]: op[2] for op in again[4] if op[0] == 'PROPS'}
+        self.assertEqual(sorted(redone), sorted([L[1], L[3], L[15]]))   # 1 asked again; 3 changed (its extension's words); 15's flags
+        self.assertEqual([redone[L[i]].get(24, ()) for i in (1, 3, 15)], [(), (), ()])   # all drawn now
+        self.assertFalse([op for op in again[4] if op[0] == 'ANIM'])
 
     def test_animations_from_the_fixture(self):
         m, out = self.run_driver('anims')

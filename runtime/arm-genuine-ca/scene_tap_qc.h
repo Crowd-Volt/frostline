@@ -16,11 +16,12 @@
  *   +0x80 name, +0x88 extension, +0x90 animations (an array: count u32 +0x10, items +0x18).
  *   extension +0x0 subclass object, +0x10 transform object (f64 4x4 at +0x18), +0x28 contentsRect, +0x30 contentsCenter (both
  *   Vectors of corners, stq_corners), +0x48 cornerRadii object (4 x f64 rx, ry at +0x18),
- *   +0x58 compositingFilter (stq_compositing), +0x60 filters, +0x68 backgroundFilters, +0xa8 anchor f64 x2, +0xc0 zPosition f64, +0xe8 cornerRadius
- *   f32, +0xf0 borderWidth f32, +0xf4 borderColor f32 RGBA premultiplied (MEASURED: the AnimProbe 4 pt border; the high byte
- *   of the width is what an older reader took for a border flag), +0x11c
- *   contentsMultiplyColor f32 RGBA premultiplied (MEASURED: SF Symbol tints and status bar glyphs live here), +0x130
- *   contentsScale f32, +0x15c contentsSwizzle u8 (1 = AAAA; 72/72 against 0/442).
+ *   +0x58 compositingFilter (stq_compositing), +0x60 filters, +0x68 backgroundFilters, +0x70 meshTransform (MEASURED 12-17:
+ *   Wikipedia's screen containers spring from and back to the object here, nil at rest), +0xa8 anchor f64 x2, +0xc0 zPosition
+ *   f64, +0xe8 cornerRadius f32, +0xf0 borderWidth f32, +0xf4 borderColor f32 RGBA premultiplied (MEASURED: the AnimProbe
+ *   4 pt border; the high byte of the width is what an older reader took for a border flag), +0x11c contentsMultiplyColor
+ *   f32 RGBA premultiplied (MEASURED: SF Symbol tints and status bar glyphs live here), +0x130 contentsScale f32,
+ *   +0x15c contentsSwizzle u8 (1 = AAAA; 72/72 against 0/442).
  *   image +0x10 w u32, +0x14 h u32, +0x48 tint f32 RGBA premultiplied (A8; INFERRED from the rest, every one measured has
  *   alpha 1: a translucent label or button colour is in the coverage), +0x70 pixels, +0xa8 format (low byte), +0xb0 rowbytes.
  *   layer-host subclass +0x1c hosted context id. Gradient subclass: stq_gradient. Contents may be a CA::Render::Surface
@@ -33,11 +34,13 @@
  * Colours are stored premultiplied.
  * Animations (read from QuartzCore's own decoders and its reverse serializer CAReverseSerialization, then MEASURED on the
  *   AnimProbe fixture, whose every parameter is known): +0xc u8 kind (5 basic, 0x35 spring, 0x1b keyframe) | flags << 8
- *   (bit 1 additive, 2 cumulative, 3 removedOnCompletion; keyframe 17/18 rotationMode auto/autoReverse), +0x28 timing,
+ *   (bit 1 additive, 2 cumulative, 3 removedOnCompletion, 9 invalidated: QuartzCore no longer evaluates it, set when it
+ *   finishes on its layer's clock or is replaced or removed; keyframe 17/18 rotationMode auto/autoReverse), +0x28 timing,
  *   +0x30 timing function (a Vector c1x c1y c2x c2y; none: linear), +0x40 hash of the key's name, +0x60 key path (bit 0 set:
  *   atoms inline, low word >> 1 then the high word; else a pointer to {u32 n, u32 atoms[n]}, bit 30 = an index).
  *   Timing +0xc flags << 8 (bit 0 autoreverses, 1 fill forwards, 2 fill backwards, 3: +0x18 is repeatDuration), +0x10 speed
- *   f32, +0x18 repeatCount (or repeatDuration) f64, +0x20 duration f64, +0x28 beginTime f64 (DisplayHost's media time),
+ *   f32, +0x18 repeatCount (or repeatDuration) f64, +0x20 duration f64, +0x28 beginTime f64 (in the layer's time: equal to
+ *   DisplayHost's media time only when no ancestor changes the clock; a parent at speed 0.1 gives 0.1 x media time),
  *   +0x30 timeOffset f64.
  *   Basic/spring +0x70 from, +0x78 to, +0x80 by (Vectors: count u32 +0x10, f64 +0x18; colours r g b a + one more).
  *   Spring +0x98 mass, +0xa0 stiffness, +0xa8 damping, +0xb0 initialVelocity (f64), +0xb8 allowsOverdamping u8.
@@ -53,7 +56,8 @@
 #include "scene_tap.h"
 
 /* QuartzCore's static key-path atoms (its built-in atom table: {s16 name offset, u16 atom} x 0x989 at +0x2d1758, names at
- * +0x2d3d7c; decoded offline from the build's QuartzCore, and the 7 atoms seen on the device name the key paths the fixture set) */
+ * +0x2d3d7c; decoded offline from the build's QuartzCore, and the 7 atoms seen on the device name the key paths the fixture set;
+ * `xy` named on the device by CAAtomGetString, 12-17: UIKit's transform.scale.xy on tab icons) */
 typedef struct { uint16_t atom; const char *name; } stq_atom;
 static const stq_atom stq_atoms_23F77[] = {
     {0x21, "anchorPoint"}, {0x3e, "backgroundColor"}, {0x4a, "borderColor"}, {0x4d, "borderWidth"}, {0x52, "bounds"},
@@ -62,7 +66,7 @@ static const stq_atom stq_atoms_23F77[] = {
     {0x223, "origin"}, {0x22a, "path"}, {0x239, "position"}, {0x268, "rotation"}, {0x26d, "scale"}, {0x27e, "shadowColor"},
     {0x283, "shadowOffset"}, {0x284, "shadowOpacity"}, {0x287, "shadowRadius"}, {0x28e, "size"}, {0x2b1, "strokeColor"},
     {0x2b2, "strokeEnd"}, {0x2b3, "strokeStart"}, {0x2b5, "sublayerTransform"}, {0x2cc, "transform"}, {0x2d0, "translation"},
-    {0x2f1, "width"}, {0x2f4, "x"}, {0x2f8, "y"}, {0x2fa, "z"}, {0x2fc, "zPosition"}};
+    {0x2f1, "width"}, {0x2f4, "x"}, {0x2f7, "xy"}, {0x2f8, "y"}, {0x2fa, "z"}, {0x2fc, "zPosition"}};
 /* compositing filters the reader ships (FLS1 5.3 type names = Core Animation's): Porter-Duff operators and the separable
  * blend modes. normalBlendMode is source-over, the default: it ships as no filter. Atoms from the same table. */
 static const stq_atom stq_blends_23F77[] = {
@@ -98,12 +102,13 @@ typedef struct {
     const stq_atom *blends; unsigned nblends;
     const stq_sub *subs; unsigned nsubs;
     const stq_fdef *fdefs; unsigned nfdefs;
+    uint32_t mesh_atom;   /* meshTransform's atom (stq_anim_spent) */
 } stq_pins;
 #define STQ_N(a) (unsigned)(sizeof a / sizeof a[0])
 static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
                                         stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8, 0x5608, 0x141b0, 0xbe90,
                                         stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77),
-                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77)};
+                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203};
 
 /* CA's contentsGravity order -> FLS1 5.2's */
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
@@ -616,8 +621,40 @@ static inline int stq_anim1(const stq *q, const void *o, st_buf *b, const char *
     st_u8(b, (uint8_t)(fl >> 17 & 1 ? 1 : fl >> 18 & 1 ? 2 : 0));
     return 1;
 }
+/* a meshTransform animation that Core Animation no longer evaluates, holding the layer's own meshTransform, which is nil: it
+ * changes no pixel, so it is left out rather than tiling the node (FLS1 5.4). UIKit leaves such a spring (its `from` only,
+ * removed on completion, one pass) on each screen container of Wikipedia after a screen change (MEASURED 12-17, lab 11).
+ * No longer evaluated: flags bit 9 (0x200), which QuartzCore's evaluator skips (AnimationEvaluator::first_pass, over this same
+ * array; SEC-3329 delta, static, 23F77). The bit is set when the animation is invalidated: when it finishes on the layer's
+ * own clock, ancestors included (MEASURED 12-17 on a fixture: 0.52 s after a 0.5 s start under a normal parent, 5.02 s under
+ * a parent at speed 0.1, 3.52 s under a parent beginning 3 s later, and not while the parent is paused, then 0.52 s after it
+ * resumes), and also when it is replaced by key or removed; a commit may carry it already set. Either way the device does not
+ * draw it, so the browser need not. The animation's beginTime is in that layer's time, not media time, so the tap never
+ * decides "ended" itself. 1 left out; 2 not invalidated, tiled and described again next commit (while it may still end soon
+ * on the media clock, for at most an hour-long pass); 3 not invalidated, tiled; 0 anything else, which goes on to stq_anim1.
+ * Never a key path just because it is unknown. */
+static inline int stq_anim_spent(const stq *q, const void *o, uintptr_t ext) {
+    uintptr_t vt = stq_ptr(o, 0) - q->layer_vt;   /* the type first: nothing past the common header of another kind is read */
+    if (vt != (uintptr_t)q->pins->basic_vt && vt != (uintptr_t)q->pins->spring_vt) return 0;
+    if (stq_ptr(o, 0x60) != ((uintptr_t)q->pins->mesh_atom << 1 | 1)) return 0;   /* exactly `meshTransform` */
+    uint32_t fl = stq_u32(o, 0xc) >> 8;
+    if ((fl & 6) || !(fl & 8)) return 0;                 /* additive, cumulative, or kept on completion: not this case */
+    if (stq_ptr(o, 0x78) || stq_ptr(o, 0x80)) return 0;  /* a `to` or `by`: it would hold a value of its own */
+    if (ext && stq_ptr((const void *)ext, 0x70)) return 0;   /* it ends on the layer's meshTransform: only nil passes */
+    uintptr_t tm = stq_ptr(o, 0x28);
+    if (!stq_is(q, tm, q->pins->timing_vt)) return 0;
+    const void *T = (const void *)tm;
+    uint32_t tf = stq_u32(T, 0xc) >> 8;
+    double speed = stq_f32(T, 0x10), rep = stq_f64(T, 0x18), dur = stq_f64(T, 0x20), begin = stq_f64(T, 0x28), off = stq_f64(T, 0x30);
+    /* one forward pass: positive duration, no autoreverse, no repeat count or duration, speed above 0, no offset */
+    if ((tf & 9) || rep != 0 || !stq_fin(dur) || !(dur > 0) || !stq_fin(speed) || !(speed > 0) || !stq_fin(begin) || off != 0)
+        return 0;
+    if (fl & 0x200) return 1;
+    double left = begin + dur / speed + 1.0 - q->media;   /* a second past its end, were the layer's time the media time */
+    return stq_fin(q->media) && dur / speed < 3600 && left > 0 && left < dur / speed + 2.0 ? 2 : 3;   /* bounded retries */
+}
 /* every animation of the layer to the core (st_anim); 0 with *why when any cannot be expressed: then none is sent */
-static inline int stq_anims(stq *q, st_tap *t, uintptr_t list, const char **why) {
+static inline int stq_anims(stq *q, st_tap *t, uintptr_t list, uintptr_t ext, const char **why) {
     if (t->ops.bad || q->overflow) { *why = "animations"; return 0; }   /* the commit is refused anyway: parse nothing more */
     if (!stq_is(q, list, q->pins->array_vt)) { *why = "animations"; return 0; }
     uint32_t n = stq_u32((const void *)list, 0x10);
@@ -626,6 +663,9 @@ static inline int stq_anims(stq *q, st_tap *t, uintptr_t list, const char **why)
     for (uint32_t i = 0; i < n && ok; i++) {
         uintptr_t o = stq_ptr((const void *)list, 0x18 + 8 * (size_t)i);
         b.n = 0; b.bad = 0;
+        int spent = o && stq_plausible(o) ? stq_anim_spent(q, (const void *)o, ext) : 0;
+        if (spent == 1) continue;
+        if (spent > 1) { ok = 0; *why = "meshTransform"; q->retry |= spent == 2; break; }   /* it may warp the layer still */
         ok = o && stq_plausible(o) && stq_anim1(q, (const void *)o, &b, why) && !b.bad;
         if (!ok && !*why) *why = "animations";
         if (!ok) break;
@@ -861,7 +901,8 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     uintptr_t mk = visible ? stq_ptr(l, 0x78) : 0;
     uint32_t mask_id = mk && stq_plausible(mk) ? stq_layer(q, t, ctx, (const void *)mk, depth + 1) : 0;
     uintptr_t ext = stq_ptr(l, 0x88);
-    if (ext && !stq_plausible(ext)) ext = 0;
+    int bad_ext = ext && !stq_plausible(ext);   /* not an extension the reader can read: tiled, never taken for "none" */
+    if (bad_ext) ext = 0;
     unsigned kind = ST_K_LAYER; uint32_t host_ctx = 0;
     uintptr_t sub = ext ? stq_ptr((const void *)ext, 0x0) : 0;
     if (sub && stq_plausible(sub) && stq_ptr((const void *)sub, 0) == (uintptr_t)((intptr_t)q->layer_vt + q->pins->layer_host_vt)) {
@@ -917,7 +958,11 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     }
     uintptr_t al = stq_ptr(l, 0x90);   /* the animation list: its items (objects are not edited in place: INFERRED) */
     if (stq_is(q, al, q->pins->array_vt)) { uint32_t na = stq_u32((const void *)al, 0x10);
-        if (na <= ST_MAX_ANIMS) sig = st_fnv(sig, (const char *)al + 0x10, 8 + 8 * (size_t)na); }
+        if (na <= ST_MAX_ANIMS) { sig = st_fnv(sig, (const char *)al + 0x10, 8 + 8 * (size_t)na);
+            for (uint32_t i = 0; i < na; i++) {   /* their flag words (the object header): bit 9, no longer evaluated */
+                uintptr_t ao = stq_ptr((const void *)al, 0x18 + 8 * (size_t)i);
+                if (ao && stq_plausible(ao)) sig = st_fnv(sig, (const char *)ao + 0xc, 4);
+            } } }
     sig = st_fnv(sig, &mask_id, sizeof mask_id);   /* the same mask layer may be a new node (its kind changed) */
     sig |= 1;
     uint32_t id; int described = 0;
@@ -958,7 +1003,8 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         if (stq_u8(l, 0x31) & 4) stq_unsup(&u, &nu, "shadow");
         if (stq_ptr(l, 0x78) && !mask_id) stq_unsup(&u, &nu, "mask");
         uintptr_t an = stq_ptr(l, 0x90); const char *why = NULL;
-        if (an && !stq_anims(q, t, an, &why)) stq_unsup(&u, &nu, why);
+        if (bad_ext) stq_unsup(&u, &nu, "extension");
+        else if (an && !stq_anims(q, t, an, ext, &why)) stq_unsup(&u, &nu, why);
         described = 1;
         if (ext) {
             if (sub && kind == ST_K_LAYER) {   /* a subclass not shipped: named when this build knows it */
@@ -1018,6 +1064,7 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
             /* backgroundFilters (MEASURED: Layer::show reads it here): CALayer documents them as unsupported on iOS, so what a
              * viewer would make of them is unknown: tiled */
             if (stq_ptr((const void *)ext, 0x68)) stq_unsup(&u, &nu, "backgroundFilters");
+            if (stq_ptr((const void *)ext, 0x70)) stq_unsup(&u, &nu, "meshTransform");   /* not shipped: a mesh warps the layer */
             /* border: width f32 at +0xf0, colour f32 RGBA premultiplied at +0xf4 (MEASURED on the fixture's 4 pt border) */
             float bw = stq_f32((const void *)ext, 0xf0);
             if (!(bw >= 0 && bw <= 1e4) || (bw > 0 && bw < 1e-6)) stq_unsup(&u, &nu, "border");   /* NaN, huge, denormal */

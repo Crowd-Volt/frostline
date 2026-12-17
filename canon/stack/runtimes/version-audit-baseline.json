@@ -622,11 +622,11 @@
   "runtime/arm-genuine-ca/scene_tap_qc.h": {
    "offset": {
     "count": 16,
-    "digest": "4cb664ee812e8ee8e617437e81962fbc363fb69dfadfb1e291c34dd4e46737ae"
+    "digest": "903e628f3e8f19d6539767ca62b4349539163fdb001c4e9412b6e613d986102d"
    },
    "version": {
-    "count": 2,
-    "digest": "7c0b26f762c2ff596cd2425cef49c9342a946eef788122e21a8ce0b468e3857b"
+    "count": 3,
+    "digest": "8f1326af55a6c3d234860b88db71644bc2cf950e9714c23fe719c0addc42c657"
    }
   },
   "runtime/arm-genuine-ca/sw_backdrop_luma.h": {
