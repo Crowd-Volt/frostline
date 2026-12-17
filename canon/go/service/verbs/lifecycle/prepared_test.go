@@ -279,7 +279,8 @@ func (w *prepWorld) fork(_ context.Context, c *service.Request) (service.Reply, 
 		return service.Reply{Err: &wire.Error{Code: w.forkErr, Message: "refused"}}, nil
 	}
 	w.put(name, map[string]any{"id": "s-" + name, "state": "ready", "app": map[string]any{"bundle_id": "dev.x", "receipt_sha256": "r1"},
-		"device_type": map[string]any{"profile_sha256": "p"}, "up_words": map[string]any{"words": map[string]any{"app": "X"}}})
+		"device_type": map[string]any{"profile_sha256": "p"}, "up_words": map[string]any{"words": map[string]any{"app": "X"}},
+		"t_up": unixSeconds(time.Now())})
 	if w.onFork != nil {
 		w.onFork()
 	}
@@ -608,6 +609,119 @@ func TestAForkThatEndsAfterItsDeviceWentDownIsDownedNotKept(t *testing.T) {
 	}
 }
 
+// standbyRec is a warm-pool standby (session sb) under the device's name: booting ("launching"), idle ("standby"), or claimed by a launch.
+func standbyRec(state string, claimedAt float64) map[string]any {
+	sb := map[string]any{"idle_s": 600}
+	if claimedAt > 0 {
+		sb["claimed_at"] = claimedAt
+	}
+	return rec("sb", map[string]any{"state": state, "standby": sb})
+}
+
+// kit-cut lab 14 12-17 (kit 4.38.46): a `down` of s46r0 while s46r0-p1 was still being forked; the down asked the warm pool for a
+// standby, which was up under s46r0 before the fork ended. The prepared device read a device that was up, froze and stayed up.
+func TestAForkThatEndsAfterAStandbyTookItsDevicesNameIsDowned(t *testing.T) {
+	for _, standby := range []map[string]any{standbyRec("launching", 0), standbyRec("standby", 0)} {
+		w := newPrepWorld()
+		w.put("dev", rec("live", nil))
+		w.onFork = func() { w.put("dev", standby) }
+		p := w.prepared()
+		if !p.Refill(t.Context(), &service.Request{}, "dev") {
+			t.Fatal("no refill")
+		}
+		p.work.Wait()
+		want := []string{"fork dev dev-p1", "down dev-p1 s-dev-p1 no_refill=true"}
+		if log := w.said(); !slices.Equal(log, want) {
+			t.Fatalf("standby %v: log %q\nwant %q", standby["state"], log, want)
+		}
+	}
+}
+
+// A `down` of the device while its prepared device's fork still runs stops that launch at once (by its session), rather than when
+// the fork ends: MEASURED lab 14 12-17, 6 of 10 such prepared devices were still stopping 5 s after the down.
+func TestADownStopsAPreparedDeviceWhoseForkStillRuns(t *testing.T) {
+	w := newPrepWorld()
+	w.put("dev", rec("live", nil))
+	p := w.prepared()
+	var left []string
+	w.onFork = func() {
+		w.onFork = nil
+		w.put("dev", rec("live", map[string]any{"state": "ended"}))
+		left = p.Retire(t.Context(), &service.Request{}, "dev", time.Minute)
+		w.say("down of dev returned")
+	}
+	p.Refill(t.Context(), &service.Request{}, "dev")
+	p.work.Wait()
+	log := w.said()
+	want := []string{"fork dev dev-p1", "resume dev-p1", "forget dev-p1", "down dev-p1 s-dev-p1 no_refill=true", "down of dev returned"}
+	if len(log) < len(want) || !slices.Equal(log[:len(want)], want) {
+		t.Fatalf("log %q\nwant it to begin %q", log, want)
+	}
+	if got := w.stateOf("dev-p1", "s-dev-p1"); got != "ended" || len(left) != 0 {
+		t.Fatalf("dev-p1 is %q, left %q, log %q", got, left, log)
+	}
+}
+
+// Only the fork's own launch is stopped: a session at the name that began before the fork, one of another device's fork, and
+// one that has a prepared note (the pool's to stop) are not.
+func TestARetireStopsOnlyTheLaunchOfAForkItsDeviceMakes(t *testing.T) {
+	for name, at := range map[string]map[string]any{
+		"older":  rec("person", map[string]any{"t_up": 1.0}),
+		"noted":  rec("noted", map[string]any{"t_up": 4e9, "prepared": map[string]any{"for": "other"}}),
+		"folder": rec("moved", map[string]any{"t_up": 4e9, "stop_dir": "/d/dev"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newPrepWorld()
+			w.put("dev", rec("live", nil))
+			w.put("other", rec("up", nil))
+			p := w.prepared()
+			w.onFork = func() {
+				w.onFork = nil
+				w.put("dev-p1", at)
+				w.put("dev", rec("live", map[string]any{"state": "ended"}))
+				p.Retire(t.Context(), &service.Request{}, "dev", time.Minute)
+				p.Retire(t.Context(), &service.Request{}, "other", time.Minute)
+				w.say("retired")
+			}
+			p.Refill(t.Context(), &service.Request{}, "dev")
+			p.work.Wait()
+			if log := w.said(); len(log) < 2 || log[1] != "retired" {
+				t.Fatalf("log %q", log)
+			}
+		})
+	}
+}
+
+// A refill finds no device to prepare for under a standby no launch has claimed: it forks nothing, and does not wait for it.
+func TestARefillPreparesNothingForAnUnclaimedStandby(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newPrepWorld()
+		w.put("dev", standbyRec("ready", 0))
+		p := w.prepared()
+		p.Refill(t.Context(), &service.Request{}, "dev")
+		p.work.Wait()
+		if log := w.said(); len(log) != 0 {
+			t.Fatalf("log %q", log)
+		}
+	})
+}
+
+// The watch of a prepared device that is frozen already sees a standby take its device's name, with no ended record between.
+func TestAPreparedDeviceGoesWhenAStandbyTakesItsDevicesName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newPrepWorld()
+		w.put("dev", rec("live", nil))
+		p := w.prepared()
+		p.Refill(t.Context(), &service.Request{}, "dev")
+		p.work.Wait()
+		w.put("dev", standbyRec("standby", 0))
+		synctest.Wait()
+		if got := w.stateOf("dev-p1", "s-dev-p1"); got != "ended" {
+			t.Fatalf("dev-p1 is %q, log %q", got, w.said())
+		}
+	})
+}
+
 func TestARefillWaitsOutADownAll(t *testing.T) {
 	w := newPrepWorld()
 	w.put("dev", rec("live", nil))
@@ -664,6 +778,12 @@ func TestADeviceThatIsOverRetiresItsPreparedDevices(t *testing.T) {
 		"starting": {rec("used", map[string]any{"state": "starting"}), nil},
 		"relaunch": {rec("used", map[string]any{"state": "relaunching"}), nil},
 		"launch":   {rec("used", map[string]any{"state": "launching"}), nil},
+		// a warm-pool standby a down asked for is up under dev's name: no session of dev's; one a launch claimed is that launch
+		"standby booting": {standbyRec("launching", 0), stopped},
+		"standby idle":    {standbyRec("standby", 0), stopped},
+		"standby ready":   {standbyRec("ready", 0), stopped},
+		"standby claimed": {standbyRec("launching", 1.7e9), nil},
+		"standby noted":   {rec("used", map[string]any{"standby": false}), nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newPrepWorld()

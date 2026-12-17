@@ -41,8 +41,8 @@ import (
 //	data   the taken session saves its app data to the device's store at its end, the used one saves none: its data is the
 //	       seed the taken one started from (swap-appdata.json in each launch's control folder, which run.sh reads)
 //	end    the used session goes down in the background, and a refill prepares the next device
-//	over   a device whose session ends takes its prepared devices with it (retire): a down, its time limit, an app that quit;
-//	       `down` waits for them. A device whose supervisor was killed is over once its record says so (the next down or core)
+//	over   a device whose session ends takes its prepared devices with it (retire): a down, its time limit, an app that quit,
+//	       and a warm-pool standby that took its name since (servesNone); `down` waits for them. A device whose supervisor was killed is over once its record says so (the next down or core)
 //
 // A refill (`_session prepared-refill`, after a launch, and after each take) runs in the core, one at a time per device: it waits
 // for the device to be ready, picks free names, forks them at once, waits for each fork to be still and freezes it. A name whose
@@ -62,11 +62,19 @@ type Prepared struct {
 	Now     func() time.Time
 	refills map[string]bool // the devices a refill runs for: true asks it to look once more when it ends
 	// held are the prepared sessions a take or a stop has in hand, by session id (hold).
-	held    map[string]preparedHold
+	held map[string]preparedHold
+	// making are the prepared names whose fork runs (prepareOne), by name: a retire stops one whose launch has begun.
+	making  map[string]preparedMaking
 	halts   int            // the `down --all` calls running (Halt): no refill starts, and none forks again
 	work    sync.WaitGroup // the background work: downs and refills
 	watches sync.WaitGroup // one per prepared device that is up (watch), and one per stop of retire
 	mu      sync.Mutex     // guards refills, halts and held
+}
+
+// preparedMaking is one prepared device being made: whose it is, and when its fork began.
+type preparedMaking struct {
+	since  time.Time
+	device string
 }
 
 // preparedHold is one hold of a prepared session: whose prepared device it is, and a channel closed once it is let go.
@@ -147,6 +155,20 @@ type preparedRecord struct {
 	// AtState is up --state's note: a device brought to a flow run's state keeps no prepared devices (a copy of the state is a
 	// device of its own, and a forked first screen is not the state).
 	AtState json.RawMessage `json:"at_state"`
+	// Standby is the warm pool's note: a standby no launch has claimed yet has none of its claimed_at.
+	Standby json.RawMessage `json:"standby"`
+	// TUp is when the session's launch began, in seconds since 1970.
+	TUp float64 `json:"t_up"`
+}
+
+// servesNone says whether a device's record (nil: it has none) is no session its prepared devices serve: one that is over, or a
+// warm-pool standby no launch has claimed. A `down` of the device asks the pool for one, which is up under the device's name about
+// 3 s later: MEASURED kit-cut lab 14 12-17, kit 4.38.46, s46r0's down returned at 13:40:03.1 and its standby launched at 13:40:05.9;
+// the prepared device that was still being forked then (it ended at 13:40:07) read a device that was up, froze, and stayed up until
+// the `down --all` a minute later, which a frozen NAME-p1 left behind makes `update` and a warm `app add` refuse. A claimed
+// standby is the launch that claimed it, which a refill after it prepares for.
+func (r *preparedRecord) servesNone() bool {
+	return r == nil || recordOver(r.Phase) || r.Phase == "standby" || given(r.Standby) && claimedAt(r.Standby) == 0
 }
 
 // folder is the device folder the session was started in (its supervisor's, which holds that name's locks): the key it was
@@ -567,7 +589,7 @@ func (p *Prepared) awaitReady(ctx context.Context, device string) (preparedRecor
 		changed := p.Sessions.Changed(storeKey(device)) // taken before the read: a write between the two is not missed
 		raw, found, err := p.Sessions.Get(ctx, device)
 		var rec preparedRecord
-		if err != nil || !found || json.Unmarshal(raw, &rec) != nil || recordOver(rec.Phase) {
+		if err != nil || !found || json.Unmarshal(raw, &rec) != nil || rec.servesNone() {
 			return rec, false
 		}
 		if rec.Phase == "ready" {
@@ -607,6 +629,7 @@ func (p *Prepared) clearLeftover(ctx context.Context, name, bundle string) bool 
 // prepareOne forks device as name, waits for its still first screen and freezes it.
 func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, name, bundle string) string {
 	started := p.now()
+	defer p.makes(name, device, started)()
 	raw, _ := json.Marshal(map[string]any{"name": name}) //nolint:errchkjson // a string
 	args, err := p.DecodeFork(raw)
 	if err != nil {
@@ -705,8 +728,8 @@ func (p *Prepared) AtStart(ctx context.Context) {
 	}
 }
 
-// watch retires device's prepared session id at name once device's own session is over, however it ended: a down, its time
-// limit, an app that quit. It ends when name no longer holds id (a take swapped it in, or it was stopped). A read or a stop that
+// watch retires device's prepared session id at name once device serves none (servesNone), however its session ended: a down,
+// its time limit, an app that quit, a warm-pool standby in its place. It ends when name no longer holds id (a take swapped it in, or it was stopped). A read or a stop that
 // failed is tried again.
 func (p *Prepared) watch(ctx context.Context, c *service.Request, device, name, id string) {
 	again := &sampler.Backoff{Steps: []time.Duration{preparedRetry}}
@@ -723,7 +746,7 @@ func (p *Prepared) watch(ctx context.Context, c *service.Request, device, name, 
 		switch {
 		case err != nil:
 			slog.Warn("prepared: a watched device's record cannot be read; trying again", "device", device, "prepared", name, "err", err)
-		case cur == nil || recordOver(cur.Phase):
+		case cur.servesNone():
 			p.retire(ctx, c, device)
 			if held, err = p.holds(ctx, name, id); err == nil && !held {
 				return
@@ -789,6 +812,41 @@ func (p *Prepared) hold(device, id string) (release func(), ok bool) {
 	}, true
 }
 
+// makes notes name as a prepared device of device whose fork began at since, until the returned func.
+func (p *Prepared) makes(name, device string, since time.Time) (done func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.making == nil {
+		p.making = map[string]preparedMaking{}
+	}
+	p.making[name] = preparedMaking{device: device, since: since}
+	return func() {
+		p.mu.Lock()
+		delete(p.making, name)
+		p.mu.Unlock()
+	}
+}
+
+// beingMade are device's prepared devices whose fork still runs and whose launch has begun: the session at the name was started
+// in its own folder no sooner than the fork, and has no prepared note yet (one that has is in the pool). Its stop cancels the
+// launch, so a `down` of the device does not leave it to come up and be seen only once its fork ends: MEASURED lab 14 12-17, a
+// fork that read the warm pool's standby as its device went down only 4-6 s after the device's `down`.
+func (p *Prepared) beingMade(all map[string]*preparedRecord, device string) []poolEntry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []poolEntry
+	for name, m := range p.making {
+		rec, ok := all[name]
+		if m.device != device || !ok || rec.ID == "" || rec.Prepared != nil || rec.folder(name) != name || recordOver(rec.Phase) ||
+			rec.TUp < unixSeconds(m.since) {
+			continue
+		}
+		out = append(out, poolEntry{key: name, rec: rec})
+	}
+	slices.SortFunc(out, func(a, b poolEntry) int { return strings.Compare(a.key, b.key) })
+	return out
+}
+
 // heldOf are the holds of device's prepared sessions.
 func (p *Prepared) heldOf(device string) []chan struct{} {
 	p.mu.Lock()
@@ -828,7 +886,7 @@ func (p *Prepared) left(ctx context.Context, device string) []string {
 	if err != nil {
 		return nil // retire has logged it
 	}
-	if cur, ok := all[device]; ok && !recordOver(cur.Phase) {
+	if cur, ok := all[device]; ok && !cur.servesNone() {
 		return nil
 	}
 	var names []string
@@ -838,10 +896,13 @@ func (p *Prepared) left(ctx context.Context, device string) []string {
 			names = append(names, key)
 		}
 	}
+	for _, entry := range p.beingMade(all, device) {
+		names = append(names, entry.key)
+	}
 	return names
 }
 
-// retire stops each of device's prepared devices by its session, at once, while device is over, and waits for those stops until
+// retire stops each of device's prepared devices by its session, at once, while device serves none (servesNone), and waits for those stops until
 // ctx ends; a stop begun goes on without its caller. One read of the records says both that device is over and which it has, so a
 // prepared device of a session that came up since is never in it. One that a take or another stop has in hand (whose record may
 // already say it is stopping) is waited for, and the records are read again: a take that did not swap leaves it here.
@@ -852,12 +913,12 @@ func (p *Prepared) retire(ctx context.Context, c *service.Request, device string
 			slog.Warn("prepared: retire", "device", device, "err", err)
 			return
 		}
-		if cur, ok := all[device]; ok && !recordOver(cur.Phase) {
+		if cur, ok := all[device]; ok && !cur.servesNone() {
 			return
 		}
 		again = false
 		waits := p.heldOf(device) // after the read: one taken in hand since shows here, or its hold below fails
-		for _, entry := range preparedPool(all, device) {
+		for _, entry := range append(preparedPool(all, device), p.beingMade(all, device)...) {
 			release, ok := p.hold(device, entry.rec.ID)
 			if !ok {
 				again = true
@@ -887,7 +948,7 @@ func (p *Prepared) retire(ctx context.Context, c *service.Request, device string
 }
 
 // unwanted says why a prepared device of device serves no one ("" when it does): a `down --all` runs, or device has no session
-// that is not over. A fork admitted late (a busy box makes it wait for its turn) can end after a `down` of its device, or a
+// it serves (servesNone). A fork admitted late (a busy box makes it wait for its turn) can end after a `down` of its device, or a
 // `down --all`, has read the sessions: lab 6 12-16, 12 prepared devices of 16 downed FlowLab devices came up 1-2 min after
 // `down --all --wait` returned, stayed frozen, and made the installer refuse. Such a prepared device goes down.
 func (p *Prepared) unwanted(ctx context.Context, device string) string {
@@ -896,7 +957,7 @@ func (p *Prepared) unwanted(ctx context.Context, device string) string {
 	}
 	raw, found, err := p.Sessions.Get(ctx, device)
 	var rec preparedRecord
-	if err != nil || !found || json.Unmarshal(raw, &rec) != nil || recordOver(rec.Phase) {
+	if err != nil || !found || json.Unmarshal(raw, &rec) != nil || rec.servesNone() {
 		return "its device went down"
 	}
 	if len(rec.AtState) > 0 && string(rec.AtState) != "null" {
