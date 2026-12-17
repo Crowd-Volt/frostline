@@ -629,5 +629,66 @@ class Generations(unittest.TestCase):
             self.assertFalse([line for line in lines if "keep-wait" in line])
 
 
+class RelaunchFromTheKeptStoreTests(unittest.TestCase):
+    """without a device host, the first relaunch after a build's registration was kept goes on as a launch from the kept store:
+    the store goes into the device and no later generation starts the helper or waits for it"""
+
+    def setUp(self) -> None:
+        tree = ast.parse(RUN_PY.read_text())
+        found = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.If) and "used_from_generation" in ast.unparse(n)
+            and ast.unparse(n.test).startswith("device is None")
+        ]
+        self.assertEqual(len(found), 1)
+        self.code = compile(ast.Module(body=[found[0]], type_ignores=[]), "x", "exec")
+        self.env = {"LINUX_DISPLAY_WAIT_READY": WAIT, "LINUX_DISPLAY_DAEMONS": JOBS}
+        self.record: dict[str, Any] = {"lsd_app_store": {"source": "save"}}
+        self.stage = mock.Mock()
+
+    def relaunch(self, kept: list[str], **over: Any) -> None:
+        names = {
+            **vars(runner),
+            "device": None,
+            "survivors": [],
+            "env": self.env,
+            "args": mock.Mock(guest_root=False),
+            "record": self.record,
+            "app": "/a.app",
+            "SRC": "/src",
+            "groot": "/g",
+            "prefix": "/g/p",
+            "generation": 3,
+            "standby_lsd_kept": lambda *_a: kept,
+            "lsd_store_stage": self.stage,
+            **over,
+        }
+        exec(self.code, names)  # noqa: S102
+
+    def test_the_kept_store_ends_the_registrations(self) -> None:
+        self.relaunch(["/kept/System"])
+        self.assertEqual(
+            self.env, {"LINUX_DISPLAY_DAEMONS": "/bin/lsd|com.apple.lsd|lsd"}
+        )
+        self.assertEqual(self.record["lsd_app_store"]["used_from_generation"], 4)
+        self.stage.assert_called_once_with(
+            "/g", Path("/g/p/shared-resources/var/db/lsd"), ["/kept/System"], user=True
+        )
+        self.relaunch(["/kept/System"])
+        self.stage.assert_called_once()  # once per launch
+
+    def test_otherwise_the_next_generation_registers_again(self) -> None:
+        before = dict(self.env)
+        self.relaunch([])
+        self.relaunch(["/k"], survivors=[7])  # an lsd left alive still has the store
+        self.relaunch(["/k"], device=mock.Mock())
+        self.stage.assert_not_called()
+        self.stage.side_effect = OSError("a link in the guest's folder")
+        self.relaunch(["/k"])
+        self.assertEqual(self.env, before)
+        self.assertNotIn("used_from_generation", self.record["lsd_app_store"])
+
+
 if __name__ == "__main__":
     unittest.main()

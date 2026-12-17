@@ -7743,13 +7743,15 @@ def _generations(S):
           write_child_args(prefix, S['launch_secrets'])
       if bootstrap is not None and (S.get('launch_secrets') or {}).get('env'):   # metal-16: and of the --secret-env values
           write_child_env(prefix, S['launch_secrets'])
-      # lab 2 t135 (lab 4 review of `frostline device appearance`): the appearance belongs to the device, not to a generation: a
-      # simulator keeps it across an app relaunch. Carry FRAMES/appearance into the new frames/ so the next scene starts in it.
-      try:
+      with contextlib.suppress(OSError):   # lab 2 t135: the appearance belongs to the device: the next generation's scene starts in it
           guest_write(groot, frames_dir / 'appearance', guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / 'appearance', 1 << 16))
-      except OSError:
-          pass
       body = relaunch.get('body') or {}
+      if device is None and not survivors and 'LINUX_DISPLAY_WAIT_READY' in env and (kept := standby_lsd_kept(args, record, app, SRC)):
+          with contextlib.suppress(OSError):   # its registration was kept since the launch: on from that store, no helper, no wait (C58)
+              lsd_store_stage(groot, Path(prefix) / 'shared-resources/var/db/lsd', kept, user=not args.guest_root)
+              env['LINUX_DISPLAY_DAEMONS'] = ':'.join(e for e in env['LINUX_DISPLAY_DAEMONS'].split(':') if '|lsregister|' not in e)
+              del env['LINUX_DISPLAY_WAIT_READY']
+              record.setdefault('lsd_app_store', {})['used_from_generation'] = generation + 1
       if device is not None:   # lab 2 C55: which app the next generation runs, and what this one registered
           try:   # L4-0140: only a finished registration counts (failed=0), under the key the generation started with
               if guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / 'lsregister.ready', 4096).strip() == b'failed=0':
@@ -7766,10 +7768,8 @@ def _generations(S):
               dev_app = str(Path(body['app']).resolve())
               dev_exe = plistlib.loads((Path(dev_app) / 'Info.plist').read_bytes())['CFBundleExecutable']
       cleared = bool(body.get('clear_state'))
-      # canon4.8 P77: reset only some paths of the application home to the seed (a cache), or start the next
-      # generation from a prepared tree under RUN (state_from: lab bisect of first-generation state)
-      reset = [r for r in (body.get('reset') or []) if isinstance(r, str) and r and not r.startswith('/')
-               and '..' not in Path(r).parts]
+      # canon4.8 P77: reset some home paths to the seed, or start from a prepared tree under RUN (state_from: lab bisect)
+      reset = [r for r in (body.get('reset') or []) if isinstance(r, str) and r and not r.startswith('/') and '..' not in Path(r).parts]
       state_from = body.get('state_from')
       if state_from and not cleared:
           copy_state_from(prefix, run, state_from, users, generation)   # lab 4 t127 review: under the prune lock
