@@ -59,10 +59,20 @@ CHECKSUMS = {
 }
 
 
+def mark_used(target):
+    """Mark a tool folder of the cache used now (its mtime): the check runner's janitor (canon/ci/pool_janitor.py) keeps the
+    folders used lately and the two most recently used of each kind, and removes the rest."""
+    try:
+        os.utime(target)
+    except OSError:
+        pass
+    return target
+
+
 def install(cache, name, url, digest, archive_root):
     target = cache / name
     if target.is_dir():
-        return target
+        return mark_used(target)
     print(f'Go gate: install {name}', flush=True)
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         download = Path(tmp) / 'download.tar.gz'
@@ -78,7 +88,7 @@ def install(cache, name, url, digest, archive_root):
         except OSError:
             if not target.is_dir():
                 raise
-    return target
+    return mark_used(target)   # an archive's folder keeps the mtime it was packed with (go1.25.14: 08-18)
 
 
 def typescript_compiler(cache, host):
@@ -95,7 +105,7 @@ def typescript_compiler(cache, host):
                     raise
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-    return target / 'frostline-tsc'
+    return mark_used(target) / 'frostline-tsc'
 
 
 def install_nilaway(cache, host, env):
@@ -105,7 +115,7 @@ def install_nilaway(cache, host, env):
     key = hashlib.sha256(inputs + f'{GO} {host}'.encode()).hexdigest()[:16]
     target = cache / f'nilaway-{key}'
     if (target / 'nilaway').is_file():
-        return target / 'nilaway'
+        return mark_used(target) / 'nilaway'
     with tempfile.TemporaryDirectory(prefix='.nilaway-', dir=cache) as tmp:
         built = Path(tmp) / 'build'
         # Go checks every module against go.sum; -mod=readonly keeps go.mod as committed.

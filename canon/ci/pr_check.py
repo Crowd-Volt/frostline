@@ -40,11 +40,15 @@ their seconds are now the span from the suite's first job starting to its last e
 sum over the jobs (it was 2,971 + 6 scripts for canon/stack/tools before; test_read_route_roles.py, which ends in
 `unittest.main()` and takes its TestCase from another file, now counts as a unittest file: 2,986 + 5).
 
-Disk (2026-12-04). A check does not start under 15 GB free on the filesystems it writes to (CANNOT RUN, exit 2, nothing
-tested), and one whose failing tests were all refused for disk space on a box that fell under that is CANNOT RUN too. A pool
-runner runs canon/ci/pool_janitor.py before each check: the user's temporary entries older than a day that nothing holds, the
-Go build cache entries unused for 12 hours, and the cache over its cap (never its fuzz corpus). While another slot of the
-runner runs a check, the cache keeps every entry that check may use (pool_janitor.py; 2026-12-11).
+Disk (2026-12-04). A check does not start under 15 GB free where its tests write (TMPDIR, /tmp) or under BUILD_SPARE +
+CHECK_DISK (6 GB) on the home folder and the checkout, the higher floor on a filesystem that holds both (CANNOT RUN, exit 2,
+nothing tested), and one whose failing tests were all refused for disk space on a box that fell under that is CANNOT RUN too.
+A pool runner's queue holds a check back while that disk lacks CHECK_DISK for it and for each check running, beyond BUILD_SPARE:
+it waits for room instead of being refused (2026-12-17). A pool runner runs canon/ci/pool_janitor.py --runner before each
+check: the user's temporary entries older than a day that nothing holds, the Go build caches' entries unused for 12 hours and
+each cache over its cap (never its fuzz corpus), the Go gate's unused tools, Frostline checkouts in ~ untouched for a week, and
+git gc of ~/fl.git past 50 packs. While another slot of the runner runs a check, the caches keep every entry that check may
+use (pool_janitor.py; 2026-12-11).
 
 A memory budget (2026-11-21). On a box with a systemd user manager the tests run in a transient user scope
 (`frostline-pr-check-PID.scope`) with MemoryMax (RAM and tmpfs pages together, no swap) and the whole scope killed at once
@@ -186,9 +190,20 @@ HOST_MODULES = {'PIL': 'sudo apt-get install -y python3-pil', 'numpy': 'sudo apt
 SUITE_TIMEOUT = 900
 
 # A box short of disk makes the product refuse work (`space`: serve's 10 GiB floor, the core's archive ledger). A test that met
-# such a refusal says nothing about the change: under this much free disk, a run whose failing tests were all refused that way
-# is CANNOT RUN, not FAIL (check-runner2 with 9.9 GB free, 12-03).
+# such a refusal says nothing about the change: under this much free disk where the tests write (TMPDIR, SHORT_PARENT), a run
+# whose failing tests were all refused that way is CANNOT RUN, not FAIL (check-runner2 with 9.9 GB free, 12-03).
 DISK_FLOOR = 15 << 30
+# The home folder and the checkout hold no test's files where /tmp is a disk of its own (the pool's runners, whose /tmp, ~/wt and
+# Go build cache are bound to a 251 GB scratch disk): there a check writes the Go gate's pins cache, golangci-lint's cache and the
+# gate's tools. MEASURED on lab-check2 12-17, five checks 16:38-16:55Z: +71 MiB in all; a goru worker and msl tools built from
+# scratch: +62 MiB at peak; the most a runner's pins cache grew in an hour of checks, 1.05 GiB (lab-check). CHECK_DISK is what
+# one check may write there, with room to spare. The runner's queue (RUNNER_QUEUE) holds a check back until that disk has
+# BUILD_SPARE beyond CHECK_DISK for it and for each check already running, so a check waits there for room instead of being
+# refused; the check itself then needs BUILD_SPARE + CHECK_DISK. A filesystem that holds both needs the higher floor (dev-box:
+# 15 GB). The flat 15 GB on the runners' 61 GB root refused checks at 14.9 GB free with 239 GB free where the tests write
+# (lab-check2, 12-17; the pins cache had grown to ~14 GB unbounded, pool_janitor.py now caps it).
+CHECK_DISK = 2 << 30
+BUILD_SPARE = 4 << 30
 SPACE_REFUSAL = re.compile(r"refused \(space\)|[\"']error[\"']: ?[\"']space[\"']|below its free-space floor|the box is short of disk")
 SHORT_OF_DISK = []   # the CANNOT RUN sentence of this run, when its failing tests were refused for disk space
 
@@ -198,17 +213,23 @@ def disk_floor():
     return size_arg(given) if given else DISK_FLOOR
 
 
-def short_of_disk(paths):
-    """-> (free bytes, path) of the fullest filesystem of PATHS when it is under the floor, else None"""
-    seen = []
-    for path in paths:
+def build_floor():
+    given = os.environ.get('FROSTLINE_PR_CHECK_DISK_FLOOR')
+    return size_arg(given) if given else BUILD_SPARE + CHECK_DISK
+
+
+def short_of_disk(paths, build=()):
+    """-> (free bytes, path, floor) of the fullest filesystem under its floor, else None: the tests write in PATHS (disk_floor()),
+    the Go caches and the checkout in BUILD (build_floor()); a filesystem of both needs the higher floor."""
+    found = {}
+    for path, floor in [(p, disk_floor()) for p in paths] + [(p, build_floor()) for p in build]:
         try:
-            st = os.statvfs(path)
+            st, dev = os.statvfs(path), os.stat(path).st_dev
         except OSError:
             continue
-        seen.append((st.f_bavail * st.f_frsize, str(path)))
-    worst = min(seen, default=None)
-    return worst if worst and worst[0] < disk_floor() else None
+        free, first, higher = found.get(dev, (st.f_bavail * st.f_frsize, str(path), 0))
+        found[dev] = (free, first, max(higher, floor))
+    return min((f for f in found.values() if f[0] < f[2]), default=None)
 
 
 def refused_for_space(out):
@@ -1822,10 +1843,10 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
     rc = max(rc, skip_report(skipped, bool(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'))))
     SHORT_OF_DISK.clear()
     failing = [sr for sr in runs if sr.done[0]]
-    short = short_of_disk([run_dir, SHORT_PARENT, Path.home()]) if failing and not rc and all(sr.space_only for sr in failing) else None
+    short = short_of_disk([run_dir, SHORT_PARENT], build=[Path.home()]) if failing and not rc and all(sr.space_only for sr in failing) else None
     if short:
         SHORT_OF_DISK.append(f'PR-CHECK tests CANNOT RUN: every failing test was refused for disk space and only {human(short[0])} is '
-                             f'free on {short[1]} (the check needs {human(disk_floor())}): those tests decided nothing about the change. '
+                             f'free on {short[1]} (the check needs {human(short[2])}): those tests decided nothing about the change. '
                              f'Free space and run it again.')
     for sr in runs:
         failed, _line, rerun_passed, leftovers = sr.done
@@ -3506,8 +3527,10 @@ def check_priority(environ=None):
     return PRIORITY_LANE if not release else PRIORITY_POST_MERGE if release == '1' else PRIORITY_TRAIN
 
 
-# The runner's queue, read by each waiting check every 2 s (RUNNER_SCRIPT): QUEUE TICKET ADMIT WORKTREES prints `GO N` when this
-# check may take worktree N now, else where it stands. A ticket is ~/wt/queue/PRIORITY-ARRIVAL_NS-ID, and its waiting check holds
+# The runner's queue, read by each waiting check every 2 s (RUNNER_SCRIPT): QUEUE TICKET ADMIT WORKTREES [SPARE RESERVE] prints `GO N`
+# when this check may take worktree N now, else where it stands. Disk: a check goes only while the disk of the slots has SPARE
+# bytes free beyond RESERVE for itself, for each check running and for each ahead of it (what they may still write, CHECK_DISK);
+# else it waits for one to end. With no check running it goes, and its own floor decides after the janitor ran (main()). A ticket is ~/wt/queue/PRIORITY-ARRIVAL_NS-ID, and its waiting check holds
 # its flock: a ticket nothing holds is a check that went away, removed here. A worktree's lock held is a check running there (an
 # older client's past ADMIT too). ETA: the median of the last 20 checks' times (~/wt/history), what the running ones have left, and
 # the checks ahead, ADMIT at a time.
@@ -3515,6 +3538,7 @@ RUNNER_QUEUE = r"""
 import fcntl, heapq, os, re, statistics, sys, time
 from pathlib import Path
 mine, admit, count = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+spare, reserve = (int(sys.argv[4]), int(sys.argv[5])) if len(sys.argv) > 5 else (0, 0)
 root = mine.parent.parent
 try:   # the operator's number, read on every pass so that a change reaches the checks already waiting
     admit = min(count, max(1, int((root / "admit").read_text().split()[0])))
@@ -3570,7 +3594,13 @@ free = [i for i in range(1, count + 1) if i not in running and not set_aside(i)]
 if live[pos][0] == 0:
     admit += 1
 if pos < admit - len(running) and pos < len(free):
-    print("GO", free[pos])
+    st = os.statvfs(root)
+    room, need = st.f_bavail * st.f_frsize, spare + reserve * (len(running) + pos + 1)
+    if not running or room >= need:
+        print("GO", free[pos])
+        sys.exit()
+    print("waiting for disk: %.1f GB free, %.1f GB needed beside the %d running (%.1f GB each and %.1f GB spare)" % (
+        room / 2**30, need / 2**30, len(running), reserve / 2**30, spare / 2**30))
     sys.exit()
 now = time.time()
 try:
@@ -3682,7 +3712,7 @@ print(n)' ~/wt/w$1 8>&- 9>&-) || inside='an unknown number of'
 said=; failed=0
 while :; do
   [ -e "$ticket" ] || take_ticket || { rm -f ~/wt/queue/new-$prio-$queued_at-$id; refuse "its queue ticket went away and could not be made again"; }
-  if ! turn=$(python3 -c "$QUEUE" "$ticket" "$admit" "$n" 8>&-); then
+  if ! turn=$(python3 -c "$QUEUE" "$ticket" "$admit" "$n" %(spare)d %(reserve)d 8>&-); then
     failed=$((failed + 1))
     [ "$failed" -lt 5 ] || { rm -f "$ticket"; refuse "the queue could not be read 5 times running"; }
     echo "PR-CHECK runner $(hostname): queued: the queue could not be read ($failed of 5), trying again"
@@ -3721,9 +3751,10 @@ git clean -q -ffdx || refuse "worktree w$i: git clean failed"
 mkdir -p %(out)s || refuse "worktree w$i: mkdir %(out)s failed"
 git -C %(repo)s update-ref -d "refs/check/$id"
 echo "PR-CHECK runner $(hostname): commit $(git rev-parse HEAD) (this worktree, as it was when the check started) in $W"
-# This user's temporary entries older than a day that nothing holds, and the Go build cache over its cap, go before each check.
+# This user's temporary entries older than a day that nothing holds, and the Go build caches over their caps, go before each check;
+# on a runner also the Go gate's unused tools, old checkouts in ~ and the runner repository's packs (pool_janitor.py --runner).
 # The shared Go build cache loses nothing a running check in another slot may still open (see pool_janitor.py).
-[ ! -f canon/ci/pool_janitor.py ] || python3 -B canon/ci/pool_janitor.py --slot-dir ~/wt --slots "$n" --own-slot "$i" < /dev/null 3<&- 9>&- || echo "PR-CHECK janitor: failed; the check goes on"
+[ ! -f canon/ci/pool_janitor.py ] || python3 -B canon/ci/pool_janitor.py --runner --runner-repo %(repo)s --slot-dir ~/wt --slots "$n" --own-slot "$i" < /dev/null 3<&- 9>&- || echo "PR-CHECK janitor: failed; the check goes on"
 # Keep sharing the runner by active check count. The higher allowance covers time spent waiting on child processes.
 export FROSTLINE_PR_CHECK_WORKERS_PER_CPU=${FROSTLINE_PR_CHECK_WORKERS_PER_CPU:-1.5}
 export FROSTLINE_PR_CHECK_RUNNER_SLOTS=$n
@@ -3747,7 +3778,11 @@ exit $rc
 
 
 def runner_script():
+    # a floor the caller sets (a test's FROSTLINE_PR_CHECK_DISK_FLOOR; 0 inside a check) is the spare, with nothing reserved
+    given = os.environ.get('FROSTLINE_PR_CHECK_DISK_FLOOR')
+    spare, reserve = (size_arg(given), 0) if given else (BUILD_SPARE, CHECK_DISK)
     return RUNNER_SCRIPT % {'per': CHECK_CPUS, 'repo': RUNNER_REPO, 'out': RUNNER_OUT, 'admit_cpus': ADMIT_CPUS,
+                            'spare': spare, 'reserve': reserve,
                             'stale': STALE_LOCK_S, 'aside': BAD_SLOT_S,
                             'queue': RUNNER_QUEUE.strip('\n')}
 
@@ -4222,9 +4257,9 @@ def main(argv=None):
             say('PR-CHECK PASS 0s (--changed: nothing to run; not the check of record)')
             return 0
     if do_tests and not os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD'):
-        short = short_of_disk([tempfile.gettempdir(), SHORT_PARENT, Path.home(), REPO])
+        short = short_of_disk([tempfile.gettempdir(), SHORT_PARENT], build=[Path.home(), REPO])
         if short:
-            say(f'PR-CHECK CANNOT RUN: only {human(short[0])} is free on {short[1]} and a check needs {human(disk_floor())} free to start. '
+            say(f'PR-CHECK CANNOT RUN: only {human(short[0])} is free on {short[1]} and a check needs {human(short[2])} free to start. '
                 f'Nothing was tested. Free space (python3 canon/ci/pool_janitor.py cleans this user\'s old temporary entries and the Go build '
                 f'cache; frostline gc the kit\'s own records) and run it again.')
             return 2

@@ -57,6 +57,16 @@ def go_gate():
     return module
 
 
+def mark_used(target):
+    """Mark a tool folder of the Go gate's cache used now (canon/go/tools/check.py mark_used: the runner's janitor keeps what is
+    used)."""
+    try:
+        os.utime(target)
+    except OSError:
+        pass
+    return target
+
+
 def node_bin(gate, cache):
     arch = {'x86_64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}[platform.machine()]
     host = f'{platform.system().lower()}-{arch}'
@@ -70,7 +80,7 @@ def worker(cache, go, env):
         p.name.encode() + b'\0' + p.read_bytes() + b'\0' for p in sorted(WORKER_SOURCE.iterdir()) if p.is_file())).hexdigest()[:16]
     target = cache / f'goru-{key}'
     if target.is_dir():
-        return target
+        return mark_used(target)
     print('PR-CHECK tools: build the Code Mode worker', flush=True)
     with tempfile.TemporaryDirectory(prefix='.goru-', dir=cache) as tmp:
         built = Path(tmp) / 'out'
@@ -103,7 +113,7 @@ def indium_source(cache, env):
     """-> a bare clone of upstream Indium holding INDIUM_BASE, fetched once into the cache"""
     bare = cache / f'indium-{INDIUM_BASE[:12]}.git'
     if bare.is_dir():
-        return bare
+        return mark_used(bare)
     print('PR-CHECK tools: fetch Indium ' + INDIUM_BASE[:12], flush=True)
     with tempfile.TemporaryDirectory(prefix='.indium-', dir=cache) as tmp:
         repo = Path(tmp) / 'indium.git'
@@ -136,7 +146,7 @@ def msl(cache, env):
         str(p.relative_to(METAL)).encode() + b'\0' + p.read_bytes() + b'\0' for p in inputs if p.is_file())).hexdigest()[:16]
     target = cache / f'msl-{key}'
     if target.is_dir():
-        return target
+        return mark_used(target)
     print('PR-CHECK tools: build the msl tools (Indium with the patch series, irtime, mslrun, the plugin)', flush=True)
     jobs = str(max(1, (os.cpu_count() or 2) // 2))
     with tempfile.TemporaryDirectory(prefix='.msl-', dir=cache) as tmp:

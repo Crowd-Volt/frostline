@@ -222,8 +222,9 @@ class Runner(unittest.TestCase):
         rc, out = self.check('--runner', 'fake-host', '--suite', 's')
         self.assertEqual(rc, 0, out)
         self.assertLess(out.index('PR-CHECK janitor: stand-in'), out.index('PR-CHECK tests PASS suite=s'), out)
-        # the janitor learns which slot is the check's own: it trims the shared Go cache only while every other one is idle
-        self.assertRegex(out, r'PR-CHECK janitor: stand-in --slot-dir \S+/wt --slots \d+ --own-slot 1\n')
+        # the janitor learns which slot is the check's own: it trims the shared Go cache only while every other one is idle; and
+        # that it runs on a runner, whose repository it may repack (12-17)
+        self.assertRegex(out, r'PR-CHECK janitor: stand-in --runner --runner-repo \S+/fl\.git --slot-dir \S+/wt --slots \d+ --own-slot 1\n')
 
     def worktree_lock(self, slot, age):
         """An index.lock in the runner's worktree wSLOT as a git killed in it would leave, AGE seconds old."""
@@ -307,8 +308,11 @@ class Runner(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('pr_check_default_runner', SRC)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        # the box's own free disk is not this test's: under the 15 GB floor the --local run stopped at CANNOT RUN (lab-check2 at
+        # 14.9 GB free, 12-17)
         with (patch.dict(os.environ, {}, clear=True),
               patch.object(mod.os, 'uname', return_value=SimpleNamespace(nodename='dev-box')),
+              patch.object(mod, 'short_of_disk', return_value=None),
               patch.object(mod, 'fast_check', return_value=0),
               patch.object(mod, 'run_on_runner', return_value=2) as remote,
               patch.object(mod, 'budgeted', return_value=0) as local):
@@ -734,6 +738,47 @@ class VerdictLedger(unittest.TestCase):
         self.assertIn('PR-CHECK verdict ledger not written', said[0])
 
 
+class DiskFloors(unittest.TestCase):
+    """Where the tests write needs 15 GB (the product's own 10 GiB floor refuses work under it); the home folder and the checkout,
+    on a disk of their own, need only BUILD_SPARE + CHECK_DISK: the runner's queue keeps room for the checks beside it. No test
+    here reads the box's disk."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('pr_check_floors', SRC)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    def short(self, free, paths, build):
+        """FREE: {path: (device, free GB)}"""
+        def statvfs(path):
+            return SimpleNamespace(f_bavail=int(free[path][1] * (1 << 30)) // 4096, f_frsize=4096)
+
+        def stat(path):
+            return SimpleNamespace(st_dev=free[path][0])
+        env = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_PR_CHECK_DISK_FLOOR'}
+        with patch.dict(os.environ, env, clear=True), patch.object(self.mod.os, 'statvfs', statvfs), \
+                patch.object(self.mod.os, 'stat', stat):
+            return self.mod.short_of_disk(paths, build=build)
+
+    def test_a_runner_with_tmp_on_its_own_disk_runs_at_14_9_gb_on_root(self):
+        free = {'/tmp': (2, 240), '/home/u': (1, 14.9), '/home/u/wt/w1': (1, 14.9)}
+        self.assertIsNone(self.short(free, ['/tmp'], ['/home/u', '/home/u/wt/w1']))
+        floor = self.mod.BUILD_SPARE + self.mod.CHECK_DISK
+        under = floor / (1 << 30) - 0.5
+        free['/home/u'] = free['/home/u/wt/w1'] = (1, under)
+        self.assertEqual(self.short(free, ['/tmp'], ['/home/u', '/home/u/wt/w1']),
+                         (int(under * (1 << 30)) // 4096 * 4096, '/home/u', floor))
+
+    def test_one_disk_for_tests_and_builds_keeps_the_15_gb_floor(self):
+        free = {'/tmp': (1, 14.9), '/home/u': (1, 14.9)}
+        self.assertEqual(self.short(free, ['/tmp'], ['/home/u'])[1:], ('/tmp', self.mod.DISK_FLOOR))
+        free = {'/tmp': (2, 14.9), '/home/u': (1, 100)}
+        self.assertEqual(self.short(free, ['/tmp'], ['/home/u'])[1:], ('/tmp', self.mod.DISK_FLOOR))
+
+    def test_the_build_floor_is_below_the_test_floor(self):
+        self.assertLess(self.mod.BUILD_SPARE + self.mod.CHECK_DISK, self.mod.DISK_FLOOR)
+
+
 class Queue(unittest.TestCase):
     """The runner's admission queue (RUNNER_QUEUE, RUNNER_SCRIPT): at most ADMIT checks at once, the train's check first, then a
     post-merge check, then lane checks, each class in arrival order; a check that went away leaves no place behind."""
@@ -763,10 +808,41 @@ class Queue(unittest.TestCase):
             path.touch()
         return path
 
-    def turn(self, ticket, admit=1, count=4):
-        r = subprocess.run([sys.executable, '-c', self.mod.RUNNER_QUEUE, str(ticket), str(admit), str(count)],
+    def turn(self, ticket, admit=1, count=4, disk=()):
+        r = subprocess.run([sys.executable, '-c', self.mod.RUNNER_QUEUE, str(ticket), str(admit), str(count), *map(str, disk)],
                            capture_output=True, text=True, timeout=30, check=True)
         return r.stdout.strip()
+
+    def test_a_check_waits_for_disk_room_beside_running_checks_instead_of_being_refused(self):
+        # lab-check2, 12-17: 14.9 GB free with two checks running, the check refused at the flat 15 GB floor. Now it waits while
+        # the slots' disk lacks a reservation for itself and each running check beyond the spare, and goes when one ends. The
+        # numbers are taken from what this disk has free now, so the test reads no fixed amount of it.
+        st = os.statvfs(self.wt)
+        room = st.f_bavail * st.f_frsize
+        first = self.ticket(2, 100, 'a')
+        self.hold(self.wt / 'lock1')
+        reserve = room // 2 + (1 << 30)            # two checks' (the running one's and this one's) are more than there is
+        self.assertRegex(self.turn(first, admit=2, disk=(0, reserve)),
+                         r'^waiting for disk: [0-9.]+ GB free, [0-9.]+ GB needed beside the 1 running \([0-9.]+ GB each')
+        self.assertEqual(self.turn(first, admit=2, disk=(0, room // 4)), 'GO 2')   # room for both
+        self.held[-1].close()                       # the running check ends: with none running it goes, and its own floor decides
+        self.assertEqual(self.turn(first, admit=2, disk=(room * 4, reserve)), 'GO 1')
+        self.assertEqual(self.turn(first, admit=2), 'GO 1')             # an older runner script passes no disk numbers
+
+    def test_a_second_check_admitted_in_the_same_pass_counts_the_first_ones_reservation(self):
+        st = os.statvfs(self.wt)
+        room = st.f_bavail * st.f_frsize
+        self.hold(self.wt / 'lock1')
+        self.ticket(2, 100, 'a')
+        second = self.ticket(2, 200, 'b')
+        self.assertEqual(self.turn(second, admit=3, disk=(0, room // 4)), 'GO 3')
+        self.assertRegex(self.turn(second, admit=3, disk=(0, room // 3 + (1 << 30))), r'^waiting for disk:')
+
+    def test_the_runner_script_passes_the_reservation_and_a_callers_floor_replaces_it(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIn(f'"$n" {self.mod.BUILD_SPARE} {self.mod.CHECK_DISK} 8>&-', self.mod.runner_script())
+        with patch.dict(os.environ, {'FROSTLINE_PR_CHECK_DISK_FLOOR': '0'}):
+            self.assertIn('"$n" 0 0 8>&-', self.mod.runner_script())
 
     def test_a_ticket_being_made_is_never_taken_for_one_that_went_away(self):
         # 12-14: a waiter's pass removed `PRIO-NS-ID.new` in the moment before its maker locked it; the maker's rename then failed
