@@ -254,6 +254,14 @@ class ThirdPartyNoticesTest(unittest.TestCase):
         next(c for c in d['run_kit'] if 'go@go1.25.14' in c.get('go_modules', ()))['paths'].append('./libexec/frostline-new')
         self.assertIn('./libexec/frostline-new is a Go program of the kit', self.g.program_problems(d)[-1])
 
+    def test_go_list_runs_the_toolchain_go_mod_names(self) -> None:
+        """12-17 .45 canary: GOTOOLCHAIN=local ran lab 3's go 1.25.5, which refuses go.mod (go 1.25.14); the kit builds pin go.mod's"""
+        seen = []
+        self.g.program_modules(run=lambda args, **kw: seen.append(kw['env']['GOTOOLCHAIN']) or subprocess.CompletedProcess(args, 0, 'm@v1\n', ''))
+        go = re.search(r'^go (\S+)$', (REPO / 'canon/go/go.mod').read_text(), re.M).group(1)
+        self.assertEqual(set(seen), {'go' + go})
+        self.assertIn('GOTOOLCHAIN=go%s ' % go, (REPO / 'canon/stack/kit/go-pins.sh').read_text())
+
     def test_the_front_targets_are_the_kit_builders(self) -> None:
         text = (REPO / 'canon/stack/kit/make_kit412.py').read_text()
         self.assertIn('FRONT_TARGETS = %r' % (self.g.FRONT_TARGETS,), text)

@@ -290,10 +290,11 @@ def program_modules(root=REPO, run=subprocess.run):
     """({kit path: [path@version]} of every Go program the kit ships, from the module graph (go list -deps for the programs
     built from canon/go, go.mod requires for the others), [problems]). A failed or empty go list and a replace are problems:
     nothing is skipped."""
-    found, problems = {}, []
+    found, problems, mod = {}, [], root / 'canon/go/go.mod'   # the toolchain is go.mod's, as every kit build pins it (12-17 .45:
+    pin = re.search(r'^go (\S+)$', mod.read_text(), re.M) if mod.is_file() else None   # 'local' ran lab 3's go 1.25.5)
     for name, (package, goos, goarch) in sorted(GO_PROGRAMS.items()):
         env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED='0', GOFLAGS='-mod=vendor', GOWORK='off', GOENV='off',
-                   GOTOOLCHAIN='local')
+                   GOTOOLCHAIN='go' + pin.group(1) if pin else 'local')
         try:
             r = run(list(GO_LIST) + [package], cwd=root / 'canon/go', env=env, capture_output=True, text=True)
         except OSError as e:
