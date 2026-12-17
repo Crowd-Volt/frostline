@@ -546,6 +546,21 @@ static int resolve(void) {
     return 0;
 }
 
+/* SEC-3280: the scene tap (genuine_ca_output.m, same process, by dlsym) reads a surface's pixels only when a guest process
+ * holds it (iosl_guest_held). Asked on the server queue, as the tap's own IOSurfaceLock is (a round trip to this queue).
+ * 1 = held by a guest process, 0 = not (unknown id, only DisplayHost, or the server not started). */
+struct guest_ask { uint32_t id; int held; };
+static void guest_held_on_q(void *p) {
+    struct guest_ask *g = p; struct surf *s = by_id(g->id);
+    g->held = s && iosl_guest_held(&s->holders, getpid());
+}
+__attribute__((visibility("default"))) int cv_iosurface_guest_held(uint32_t id) {
+    if (!q || !id) return 0;
+    struct guest_ask g = {id, 0};
+    dispatch_sync_f(q, &g, guest_held_on_q);
+    return g.held;
+}
+
 /* Starts the listener; *port = the send right DisplayHost registers as com.apple.IOSurface.Remote. */
 __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {
     if (!copy_listener_port || !port) return EINVAL;

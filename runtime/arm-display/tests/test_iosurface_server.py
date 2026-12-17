@@ -106,6 +106,7 @@ static int mach_port_mod_refs(mach_port_t t, mach_port_t p, int r, int d) {
 static int mach_port_deallocate(mach_port_t t, mach_port_t p) { (void)t; struct pname *n = pname(p); if (!n || !n->send) { bad_releases += n != NULL; return 17; } n->send--; return 0; }
 
 typedef void *xpc_object_t; typedef struct fconn *xpc_connection_t; typedef void *dispatch_queue_t;
+static void dispatch_sync_f(dispatch_queue_t dq, void *c, void (*f)(void *)) { (void)dq; f(c); }   /* inline: the test is the queue */
 struct fconn { int pid; void *ctx; };
 enum { V_U64 = 1, V_I64, V_DATA, V_BOOL, V_OBJ, V_PORT, V_STR };
 struct xent { const char *k; int kind; uint64_t u; const void *obj; size_t len; };
@@ -178,6 +179,9 @@ static void lc_drop_if_unshared(uint32_t id) { (void)id; lc_drops++; }
 '''
 
 HELPERS = r'''
+/* SEC-3280: the scene tap asks with the server started (q set) */
+int cv_iosurface_guest_held(uint32_t id);
+static int guest_held(uint32_t id) { dispatch_queue_t keep = q; q = (dispatch_queue_t)1; int r = cv_iosurface_guest_held(id); q = keep; return r; }
 static int failed;
 #define EXPECT(got, want) do { long g_ = (long)(got); if (g_ != (long)(want)) { printf("line %d: %s = %ld, want %ld\n", __LINE__, #got, g_, (long)(want)); failed = 1; } } while (0)
 #define NOT_FOUND 0xe00002f0ULL
@@ -235,6 +239,9 @@ int main(void) {
     uint32_t x = create(a, -1);
     EXPECT(x != 0, 1);
     EXPECT(req(a, 4, x, 0, 0, NULL, NULL, NULL), 0);                       /* the creator holds it from create */
+    EXPECT(guest_held(x), 1);                                              /* SEC-3280: a guest process holds it */
+    EXPECT(cv_iosurface_guest_held(x), 0);                                 /* no server queue yet: never read */
+    EXPECT(guest_held(0), 0); EXPECT(guest_held(0x7fffffff), 0);           /* no surface by that id */
 
     /* B by id: the unknown-id answer, no memory, no state; every method that names it likewise */
     EXPECT(req(b, 2, 0, x, 0, NULL, &mem, &state), NOT_FOUND); EXPECT(mem, 0); EXPECT(state, 0);
@@ -289,6 +296,7 @@ int main(void) {
     conn_gone(a);
     struct fconn *a2 = peer(100, 1);
     EXPECT(by_id(x) != NULL, 1);
+    EXPECT(guest_held(x), 0);                                              /* only DisplayHost holds x now: the tap tiles it */
     EXPECT(found(a2, x), 0);
     EXPECT(req(a2, 4, x, 0, 0, NULL, NULL, NULL), NOT_FOUND);
     EXPECT(by_id(g), NULL); EXPECT(by_id(ng), NULL);                       /* A's own surfaces went with it */
@@ -429,6 +437,8 @@ def server_parts(src):
         cut(r'\n(enum \{ ST_OFF = .*?\n#define LOG_REFUSAL\(.*?\n)', src, 'surface structs and globals'),
         cut(r'\n(static int peer_pid\(.*?\nstatic void conn_gone\(.*?\n\}\n)', src, 'connection functions'),
         cut(r'\n(static struct surf \*surf_new\(.*?\nstatic void handle\(.*?\n\}\n)', src, 'surf_new and handle'),
+        cut(r'\n(struct guest_ask \{.*?\nint cv_iosurface_guest_held\(uint32_t id\) \{.*?\n\}\n)', src.replace(
+            '__attribute__((visibility("default"))) int cv_iosurface_guest_held', 'int cv_iosurface_guest_held'), 'cv_iosurface_guest_held'),
     ])
 
 
@@ -502,6 +512,9 @@ class ServerTest(unittest.TestCase):
             'creator gets no row': (src.replace('        s->refs++; conn_ref(conn, s, 1);', '        s->refs++; if (lid || MACH_PORT_VALID(mp)) conn_ref(conn, s, 1);'), header),
             'every surface global': (src.replace('== kCFBooleanTrue) { s->global = 1; globals++; }', ') { s->global = 1; globals++; }'), header),
             'compositor is anyone': (src.replace('conn_pid(conn) == getpid()))', '1))'), header),
+            'tap: DisplayHost is a guest': (src, header.replace('h->row[i].pid > 0 && h->row[i].pid != self && h->row[i].refs > 0', 'h->row[i].pid > 0 && h->row[i].refs > 0')),
+            'tap: the server answers for any id': (src.replace('g->held = s && iosl_guest_held(&s->holders, getpid());', 'g->held = s != NULL;'), header),
+            'tap: asked with no server': (src.replace('    if (!q || !id) return 0;\n    struct guest_ask', '    if (!id) return 0;\n    struct guest_ask'), header),
             'any port finds the first surface with a port': (src.replace('if (s->port && s->port == p) return s;', 'if (s->port) return s;'), header),
             'no context check': (src.replace('if (!xpc_connection_get_context(conn)) { err = IOS_NOT_FOUND; break; }', ''), header),
             'release by anyone': (src.replace('if (s && !conn_holds_ref(conn, s->id)) {', 'if (0) {'), header),

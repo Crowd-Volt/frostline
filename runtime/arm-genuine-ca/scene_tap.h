@@ -62,6 +62,8 @@ enum {
     ST_GRADIENT_BUDGET = 1 << 20,   /* gradient bytes one commit may carry (more: the node is tiled, retried next commit) */
     ST_FILTER_BUDGET = 1 << 20,     /* filter bytes one commit may carry (more: the node is tiled, retried next commit) */
     ST_IMAGE_BUDGET = 20 << 20,     /* RAWIMAGE bytes one commit may queue (more: the node is tiled now, retried next commit) */
+    ST_SURFACE_BUDGET = 16 << 20,   /* IOSurface pixel bytes one commit may read (a 3x full screen fits; more: tiled, next commit) */
+    ST_SURFACE_LOCKS = 256,         /* IOSurface locks one commit may take (each two round trips to the surface server: SEC-3280 F4) */
     ST_BACKOFF_NS = 30000000000ull, /* after a refused commit the tap rests this long; the third refusal turns it off */
 };
 

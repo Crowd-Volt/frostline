@@ -571,8 +571,8 @@
   },
   "runtime/arm-genuine-ca/genuine_ca_output.m": {
    "offset": {
-    "count": 86,
-    "digest": "d9571960739677e89f067c739b3c9eb7bc6e9575fde90ff0fe285d12b8a5624a"
+    "count": 88,
+    "digest": "5d2161c971d5355d3634f4ee73f6ca2625321285a347748d8157eb5812ed0731"
    },
    "version": {
     "count": 5,
@@ -621,8 +621,8 @@
   },
   "runtime/arm-genuine-ca/scene_tap_qc.h": {
    "offset": {
-    "count": 13,
-    "digest": "d910fdbd9bac75f269fc3a6e50293a707913e239fddcfd3d061779917719a2e8"
+    "count": 15,
+    "digest": "6b851c4c34a61101f43aa5be33977292db1b7b743c5a8c02158983c122afd3be"
    },
    "version": {
     "count": 2,

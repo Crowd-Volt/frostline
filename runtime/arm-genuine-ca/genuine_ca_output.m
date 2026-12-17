@@ -2508,6 +2508,40 @@ static void cvst_end(const char *why) {
     cvst.active = 0;
     if (cvst.init > 0) { st_tap_free(&cvst.t); stq_free(&cvst.q); free(cvst.out.p); memset(&cvst.out, 0, sizeof cvst.out); cvst.init = 0; }
 }
+/* IOSurface contents for the reader: IOSurface's own calls (dlsym: a runtime without IOSurface tiles surfaces), each ref checked
+ * to be an IOSurface before any call on it and to be held by a guest process in this DisplayHost's surface server (iosurface_remote.c
+ * cv_iosurface_guest_held: a surface only DisplayHost holds, looked up by id as the compositor, is never read: SEC-3280), locked
+ * read-only (kIOSurfaceLockReadOnly) as Surface::opacity_at locks it. The reader checks the geometry against the allocation. */
+static struct { int looked; unsigned long (*type)(void); unsigned long (*typeOf)(const void *); uint32_t (*seed)(void *);
+    int (*lock)(void *, uint32_t, uint32_t *), (*unlock)(void *, uint32_t, uint32_t *); void *(*base)(void *);
+    size_t (*bpr)(void *), (*w)(void *), (*h)(void *), (*alloc)(void *), (*planes)(void *); uint32_t (*fmt)(void *), (*id)(void *);
+    int (*held)(uint32_t); } cvxs;
+static int cvxs_ok(uintptr_t ref) { return ref && cvxs.typeOf((const void *)ref) == cvxs.type(); }
+static uint32_t cvxs_seed(uintptr_t ref) { return cvxs_ok(ref) ? cvxs.seed((void *)ref) : 0; }
+static int cvxs_lock(uintptr_t ref, stq_surf_px *px) {
+    if (!cvxs_ok(ref) || cvxs.held(cvxs.id((void *)ref)) != 1 || cvxs.lock((void *)ref, 1, NULL)) return -1;
+    void *s = (void *)ref; size_t sw = cvxs.w(s), sh = cvxs.h(s), pl = cvxs.planes(s);
+    px->base = (const uint8_t *)cvxs.base(s); px->rb = cvxs.bpr(s); px->alloc = cvxs.alloc(s);
+    px->w = sw > 0xffffffffu ? 0 : (uint32_t)sw; px->h = sh > 0xffffffffu ? 0 : (uint32_t)sh; px->fourcc = cvxs.fmt(s);
+    px->planes = pl > 0xffffffffu ? 0xffffffffu : (uint32_t)pl;
+    return 0;
+}
+static void cvxs_unlock(uintptr_t ref) { cvxs.unlock((void *)ref, 1, NULL); }
+static void cvxs_wire(stq *q) {
+    if (!cvxs.looked) {
+        cvxs.looked = 1;
+#define XS(f, n) *(void **)&cvxs.f = dlsym(RTLD_DEFAULT, n)
+        XS(type, "IOSurfaceGetTypeID"); XS(typeOf, "CFGetTypeID"); XS(seed, "IOSurfaceGetSeed"); XS(lock, "IOSurfaceLock");
+        XS(unlock, "IOSurfaceUnlock"); XS(base, "IOSurfaceGetBaseAddress"); XS(bpr, "IOSurfaceGetBytesPerRow");
+        XS(w, "IOSurfaceGetWidth"); XS(h, "IOSurfaceGetHeight"); XS(fmt, "IOSurfaceGetPixelFormat"); XS(id, "IOSurfaceGetID");
+        XS(alloc, "IOSurfaceGetAllocSize"); XS(planes, "IOSurfaceGetPlaneCount"); XS(held, "cv_iosurface_guest_held");
+#undef XS
+        if (!(cvxs.type && cvxs.typeOf && cvxs.seed && cvxs.lock && cvxs.unlock && cvxs.base && cvxs.bpr && cvxs.w && cvxs.h && cvxs.fmt &&
+              cvxs.id && cvxs.alloc && cvxs.planes && cvxs.held)) {
+            cvxs.looked = -1; fprintf(stderr, "frostline-scene-tap surfaces tiled: IOSurface calls or the surface server missing\n"); }
+    }
+    if (cvxs.looked > 0) { q->surf_seed = cvxs_seed; q->surf_lock = cvxs_lock; q->surf_unlock = cvxs_unlock; }
+}
 static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *), uint32_t (*changed)(void *), const uint32_t *ids,
                       unsigned n, uint32_t owned, uint32_t w, uint32_t h, unsigned scale, uint64_t now) {
     if (cvst.init < 0) return;
@@ -2520,7 +2554,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         void *(*root)(void *) = dlsym(image, "CARenderContextGetRootLayer");
         if (st_tap_init(&cvst.t) || stq_init(&cvst.q, &stq_pins_23F77, byId, rel, lk, ulk, root)) {
             cvst.init = -1; fprintf(stderr, "frostline-scene-tap off\n"); return; }
-        cvst.q.changed = changed; cvst.q.emit = cvst_emit; cvst.init = 1;
+        cvst.q.changed = changed; cvst.q.emit = cvst_emit; cvxs_wire(&cvst.q); cvst.init = 1;
     }
     if (stq_check(&cvst.q, owned, w, h) != 1) {
         if (cvst.q.ok < 0 && !cvst.refused_logged) { cvst.refused_logged = 1; fprintf(stderr, "frostline-scene-tap refused: pins do not match this runtime\n"); }
@@ -2549,10 +2583,13 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
     if (now - cvst.clockNS >= 1000000000ull) {
         cvst.clockNS = now; st_buf m = {0}; st_msg_clock(&m, media, now, scale, 0); cvst_put(m.p, m.n); free(m.p); }
     if (now - cvst.statNS >= 5000000000ull) {
-        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu\n",
+        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu surf_reads=%llu surf_hits=%llu surf_cpu_ms=%.2f surf_kb=%llu surf_other=%llu surf_wait=%llu surf_spent=%llu surf_seeds=%llu surf_checks=%llu scratch_kb=%llu\n",
             (unsigned long long)cvst.walks, cvst.walkNS / 1e6, (unsigned long long)cvst.q.layers, (unsigned long long)cvst.q.skipped_ctx,
             (unsigned long long)cvst.q.img_new, (unsigned long long)(cvst.q.img_bytes >> 10), (unsigned long long)cvst.q.unsupported,
-            (unsigned long long)cvst.t.commits, (unsigned long long)cvst.t.bytes, (unsigned long long)cvst.t.refused);
+            (unsigned long long)cvst.t.commits, (unsigned long long)cvst.t.bytes, (unsigned long long)cvst.t.refused,
+            (unsigned long long)cvst.q.surf_reads, (unsigned long long)cvst.q.surf_hits, cvst.q.surf_ns / 1e6,
+            (unsigned long long)(cvst.q.surf_bytes >> 10), (unsigned long long)cvst.q.surf_other, (unsigned long long)cvst.q.surf_wait, (unsigned long long)cvst.q.surf_spent, (unsigned long long)cvst.q.surf_seeds, (unsigned long long)cvst.q.surf_checks,
+            (unsigned long long)(cvst.q.scratch_cap >> 10));
         cvst.statNS = now; cvst.walks = 0; cvst.walkNS = 0;
     }
 }

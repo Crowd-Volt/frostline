@@ -96,6 +96,14 @@ int main(void) {
     struct iosl_holders oh = {odd, 3, 3};
     EXPECT(iosl_holds(&oh, -1), 0); EXPECT(iosl_holds(&oh, 0), 0); EXPECT(iosl_holds(&oh, 500), 0);
     EXPECT(iosl_apply(&oh, 500, 1), 0); EXPECT(iosl_apply(&oh, 0, 1), 0);
+    /* the scene tap's rule (SEC-3280): held by a process other than DisplayHost (self, 1 here), by references, not rows */
+    struct iosl_holders gh = {0};
+    EXPECT(iosl_guest_held(&gh, 1), 0); EXPECT(iosl_guest_held(NULL, 1), 0);
+    iosl_ref(&gh, 1, 1, NULL); EXPECT(iosl_guest_held(&gh, 1), 0);       /* DisplayHost alone: no */
+    iosl_ref(&gh, 100, 1, NULL); EXPECT(iosl_guest_held(&gh, 1), 1);     /* and a guest process: yes */
+    iosl_ref(&gh, 100, -1, NULL); EXPECT(iosl_guest_held(&gh, 1), 0);    /* the guest let go: no again */
+    iosl_free(&gh);
+    EXPECT(iosl_guest_held(&oh, 1), 0);   /* pid -1 or 0 with references, pid 500 at 0: none is a guest holder */
 
     /* the ledger: holders only, never below the pid's own 0, never above the cap, +1/-1 only */
     struct iosl_holders l = {0};
@@ -549,6 +557,9 @@ class LedgerTest(unittest.TestCase):
             'gone handed back': ('server', H('if (gone) *gone = *r;', '')),
             'holder methods from 4': ('ledger', H('return m >= 4;', 'return m >= 15;')),
             'holder methods not 3': ('ledger', H('return m >= 4;', 'return m >= 3;')),
+            'guest held: DisplayHost counts': ('ledger', H('h->row[i].pid > 0 && h->row[i].pid != self && h->row[i].refs > 0', 'h->row[i].pid > 0 && h->row[i].refs > 0')),
+            'guest held: refs': ('ledger', H('h->row[i].pid > 0 && h->row[i].pid != self && h->row[i].refs > 0', 'h->row[i].pid > 0 && h->row[i].pid != self')),
+            'guest held: pid > 0': ('ledger', H('h->row[i].pid > 0 && h->row[i].pid != self && h->row[i].refs > 0', 'h->row[i].pid != self && h->row[i].refs > 0')),
             'lookup: holder': ('ledger', H('return compositor || global || iosl_holds(h, pid);', 'return compositor || global || pid > 0;')),
             'lookup: global': ('ledger', H('return compositor || global || iosl_holds(h, pid);', 'return compositor || iosl_holds(h, pid);')),
             'lookup: compositor': ('ledger', H('return compositor || global || iosl_holds(h, pid);', 'return global || iosl_holds(h, pid);')),

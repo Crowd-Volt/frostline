@@ -110,6 +110,13 @@ static inline long iosl_ref(struct iosl_holders *h, int pid, long delta, struct 
 static inline int iosl_may_lookup_id(const struct iosl_holders *h, int pid, int global, int compositor) {
     return compositor || global || iosl_holds(h, pid);
 }
+/* the scene tap: whether a process other than `self` (DisplayHost) holds the surface. DisplayHost may look up any
+ * id as the compositor (CAShmemImageQueue), so a surface only DisplayHost holds is one no guest process holds: its pixels
+ * are never read into the scene stream (tiled instead). */
+static inline int iosl_guest_held(const struct iosl_holders *h, int self) {
+    for (unsigned i = 0; h && i < h->n; i++) if (h->row[i].pid > 0 && h->row[i].pid != self && h->row[i].refs > 0) return 1;
+    return 0;
+}
 static inline void iosl_free(struct iosl_holders *h) { if (h) { free(h->row); h->row = NULL; h->n = h->cap = 0; } }
 
 /* pid applies +1 or -1 to its plain count. 1 = applied (the caller changes the surface's count the same way), 0 = refused:

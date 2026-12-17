@@ -85,6 +85,25 @@ static void commit(uint32_t *ids, unsigned n, double media) {
     printf("commit %d skipped=%llu\n", r, (unsigned long long)Q.skipped_ctx);
     free(m.p);
 }
+/* a fake IOSurface: the host's surf_* callbacks over it count locks and unlocks; a call on a ref that is not one counts in bad_ref */
+/* seen: the seed as DisplayHost's IOSurface client knows it, brought up to date by a lock only (MEASURED: lab 11, 23F77) */
+typedef struct { uint32_t seed, seen, fourcc, w, h, planes; size_t rb, alloc; uint8_t *px; int fail, locks, unlocks; } fsurf;
+static int bad_ref;
+static fsurf *fs_of(uintptr_t r) { if (r < 0x100000000ull) { bad_ref++; return NULL; } return (fsurf *)r; }
+static int fs_stale;   /* 1: fs_seed answers DisplayHost's copy (seen), as on 23F77; 0: the surface's own seed */
+static uint32_t fs_seed(uintptr_t r) { fsurf *f = fs_of(r); return f ? (fs_stale ? f->seen : f->seed) : 0; }
+static int fs_lock(uintptr_t r, stq_surf_px *px) {
+    fsurf *f = fs_of(r); if (!f || f->fail) return -1;
+    f->locks++; f->seen = f->seed; *px = (stq_surf_px){f->px, f->rb, f->alloc, f->w, f->h, f->fourcc, f->planes}; return 0;
+}
+static void fs_unlock(uintptr_t r) { fsurf *f = fs_of(r); if (f) f->unlocks++; }
+static fsurf *fsurface(uint32_t fourcc, uint32_t w, uint32_t h, uint8_t fill) {
+    fsurf *f = (fsurf *)obj(sizeof(fsurf)); f->seed = 1; f->fourcc = fourcc; f->w = w; f->h = h; f->rb = (size_t)w * 4;
+    f->seen = 1; f->alloc = f->rb * h; f->px = obj(f->alloc); memset(f->px, fill, f->alloc); return f;
+}
+static uint8_t *surface(fsurf *f, uint32_t w, uint32_t h) {   /* a CA::Render::Surface: +0x10/+0x14 size, +0x80 its IOSurface */
+    uint8_t *o = obj(0x90); P(o, 0, vt(0x10dd8)); U(o, 0x10, w); U(o, 0x14, h); P(o, 0x80, (uintptr_t)f); return o;
+}
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
     vts = obj(0x20000); out = fopen(argv[1], "wb");
@@ -191,6 +210,116 @@ int main(int argc, char **argv) {
                 px[i][0] = (uint8_t)(c * 16 + i); P(o, 0x70, (uintptr_t)px[i]); if (c) held[nh++] = stq_ptr(ks[i], 0x68); P(ks[i], 0x68, (uintptr_t)o);
             }
             C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.016);
+        }
+        return 0;
+    }
+    if (!strcmp(argv[2], "surf")) {   /* IOSurface contents: read once held still, never while moving, refusals not locked again */
+        enum { N = 10, BIG = 1500 };   /* two 1500 x 1500 BGRA surfaces (9 MB each) do not fit one commit's 16 MiB of reads */
+        fsurf *fs[N] = {fsurface(0x42475241u, 8, 8, 40),      /* 0 still BGRA: read once settled, hits after */
+                        fsurface(0x52474241u, 8, 8, 50),      /* 1 RGBA, its seed moves every commit (video): never read */
+                        fsurface(0x34323076u, 8, 8, 60),      /* 2 '420v': refused once, not locked again */
+                        fsurface(0x42475241u, 9, 8, 70),      /* 3 its lock reports another size than the object: refused */
+                        fsurface(0x42475241u, 8, 8, 80),      /* 4 the lock fails: never unlocked */
+                        fsurface(0x42475241u, BIG, BIG, 90),  /* 5, 6 together past the read budget: one a commit */
+                        fsurface(0x42475241u, BIG, BIG, 100),
+                        fsurface(0x42475241u, 8, 8, 110),     /* 7 its memory one byte short of its rows (SEC-3280 F1) */
+                        fsurface(0x42475241u, 8, 8, 120),     /* 8 two planes (F1) */
+                        fsurface(0x42475241u, 8, 8, 130)};    /* 9 named by a ref that fails the pointer check (F5) */
+        fs[4]->fail = 1; fs[7]->alloc--; fs[8]->planes = 2;
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N];
+        for (int i = 0; i < N; i++) {
+            uint32_t w = i == 3 ? 8 : fs[i]->w, h = fs[i]->h;
+            ks[i] = layer(10.0 * i, 10, 4, 4); P(ks[i], 0x68, (uintptr_t)surface(fs[i], w, h));
+        }
+        P((uint8_t *)stq_ptr(ks[9], 0x68), 0x80, 0x1000); held[148] = (uintptr_t)fs[9];   /* reachable at exit */
+        kids(root, ks, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 8; c++) {   /* a commit every 100 ms: settled (250 ms still) at the fourth */
+            fs[1]->seed = (uint32_t)c + 2; ((uint32_t *)fs[1]->px)[0] = (uint32_t)c;
+            if (c >= 5) for (int i = 0; i < N; i++) D(ks[i], 0x38, 10.0 * i + c);   /* every layer moves: described again */
+            C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.1);
+            printf("surf reads=%llu hits=%llu wait=%llu other=%llu spent=%llu out=%zu\n", (unsigned long long)Q.surf_reads,
+                   (unsigned long long)Q.surf_hits, (unsigned long long)Q.surf_wait, (unsigned long long)Q.surf_other,
+                   (unsigned long long)Q.surf_spent, Q.surf_out);
+        }
+        for (int i = 0; i < N; i++) printf("locks %d %d %d\n", i, fs[i]->locks, fs[i]->unlocks);
+        printf("bad_ref %d\n", bad_ref);
+        return 0;
+    }
+    if (!strcmp(argv[2], "surfinplace")) {   /* SEC-3280 F3: pixels rewritten in place; neither the layer nor the context moves */
+        fsurf *f = fsurface(0x42475241u, 8, 8, 40); fs_stale = 1;
+        uint8_t *root = layer(201, 437, 402, 874), *ks[2] = {layer(10, 10, 4, 4), layer(50, 10, 4, 4)};
+        P(ks[0], 0x68, (uintptr_t)surface(f, 8, 8));
+        kids(root, ks, 2);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 20; c++) {   /* 100 ms apart; the pixels change in place at commit 5 */
+            if (c == 5) { f->seed++; memset(f->px, 200, f->alloc); }
+            commit(ids, 1, 1.0 + c * 0.1);   /* the context's seed stays: QuartzCore's, for contents set again to the same surface */
+            printf("surf locks=%d reads=%llu wait=%llu\n", f->locks, (unsigned long long)Q.surf_reads, (unsigned long long)Q.surf_wait);
+        }
+        return 0;
+    }
+    if (!strcmp(argv[2], "surfbig")) {   /* still surfaces past one message or one commit's reads: never locked, never walked again */
+        fsurf *fs[2] = {fsurface(0x42475241u, 1990, 1990, 10),    /* 15.8 MB: under the read budget, over one message */
+                        fsurface(0x42475241u, 2100, 2100, 20)};   /* 17.6 MB: over the read budget */
+        uint8_t *root = layer(201, 437, 402, 874), *ks[2];
+        for (int i = 0; i < 2; i++) { ks[i] = layer(10.0 * i, 10, 4, 4); P(ks[i], 0x68, (uintptr_t)surface(fs[i], fs[i]->w, fs[i]->h)); }
+        kids(root, ks, 2);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 8; c++) commit(ids, 1, 1.0 + c * 0.1);   /* nothing changes after the first commit */
+        printf("locks %d %d other=%llu\n", fs[0]->locks, fs[1]->locks, (unsigned long long)Q.surf_other);
+        return 0;
+    }
+    if (!strcmp(argv[2], "surfmany")) {   /* 300 still 1x1 surfaces: at most ST_SURFACE_LOCKS locks a commit (SEC-3280 F4) */
+        enum { N = 300 };
+        fsurf **fs = (fsurf **)obj(N * sizeof *fs); uint8_t **ks = (uint8_t **)obj(N * sizeof *ks), *root = layer(201, 437, 402, 874);
+        for (int i = 0; i < N; i++) { fs[i] = fsurface(0x42475241u, 1, 1, (uint8_t)i); ks[i] = layer(i, 10, 1, 1); P(ks[i], 0x68, (uintptr_t)surface(fs[i], 1, 1)); }
+        kids(root, ks, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 6; c++) {
+            commit(ids, 1, 1.0 + c * 0.1);
+            int n = 0; for (int i = 0; i < N; i++) n += fs[i]->locks;
+            printf("locked %d spent=%llu\n", n, (unsigned long long)Q.surf_spent);
+        }
+        held[159] = (uintptr_t)fs; held[158] = (uintptr_t)ks;
+        return 0;
+    }
+    if (!strcmp(argv[2], "surfroom")) {   /* images fill the commit's image budget ahead of a still surface: it is not locked
+                                           * until its pixels can be sent (SEC-3280 F6) */
+        enum { N = 4, W = 1200, H = 1200 };
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N + 1], *io[N];
+        for (int i = 0; i < N; i++) {
+            uint8_t *px = obj((size_t)W * H * 4); memset(px, i, (size_t)W * H * 4);
+            io[i] = image(1, W, H, W * 4, px); free(px); ks[i] = layer(10.0 * i, 10, 4, 4); P(ks[i], 0x68, (uintptr_t)io[i]);
+        }
+        fsurf *f = fsurface(0x42475241u, 1500, 1500, 77);   /* 9 MB: never beside three 5.5 MiB images in 20 MiB */
+        ks[N] = layer(100, 10, 4, 4); P(ks[N], 0x68, (uintptr_t)surface(f, 1500, 1500));
+        kids(root, ks, N + 1);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 12; c++) {   /* the images change every commit */
+            for (int i = 0; i < N; i++) { U(io[i], 0x28, (uint32_t)c + 1); ((uint8_t *)stq_ptr(io[i], 0x70))[0] = (uint8_t)(c * 16 + i); }
+            C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.1);
+            printf("surf locks=%d unlocks=%d reads=%llu\n", f->locks, f->unlocks, (unsigned long long)Q.surf_reads);
         }
         return 0;
     }
@@ -879,6 +1008,104 @@ class SceneTapReader(unittest.TestCase):
 
     def test_moving_nodes_never_starve_the_gradient_budget(self):
         self.moving('gradmove', 19, 1362)
+
+    def test_surfaces_read_once_still_and_never_while_moving(self):
+        m, out = self.run_driver('surf')
+        self.assertEqual(out[0], 'check 1')
+        stats = [dict(kv.split('=') for kv in line.split()[1:]) for line in out if line.startswith('surf ')]
+        locks = {int(line.split()[1]): tuple(map(int, line.split()[2:])) for line in out if line.startswith('locks ')}
+        sent = iter(x for x in m if x[0] in ('SNAPSHOT', 'COMMIT'))
+        commits = [next(sent) if line == 'commit 1 skipped=0' else None for line in out if line.startswith('commit ')]
+        self.assertEqual(len(commits), 8)
+        named, props = [], {}
+        for x in commits:
+            ops = x[4] if x else []
+            named.append({op[1] for op in ops if op[0] == 'PROPS' and op[2].get(13)})
+            for op in ops:
+                if op[0] == 'PROPS':
+                    props.setdefault(op[1], {}).update(op[2])
+        ctx = {op[1]: op[2] for op in commits[0][4] if op[0] == 'CTX'}
+        k = {op[1]: op[2] for op in commits[0][4] if op[0] == 'KIDS'}[ctx[5]]
+        # nothing is locked before a surface has held still for 250 ms (commits 100 ms apart: the fourth); meanwhile tiled
+        self.assertEqual([s['reads'] for s in stats[:3]], ['0', '0', '0'])
+        self.assertEqual(named[:3], [set(), set(), set()])
+        self.assertEqual(int(stats[0]['wait']), 9)   # all but the bad ref (9), which is never looked at
+        # the still surface is read once, its pixels sent
+        self.assertIn(k[0], named[3])
+        self.assertFalse(props[k[0]].get(24))   # its unsupported reason cleared
+        self.assertEqual(locks[0], (1, 1))
+        raws = [x for x in m if x[0] == 'RAWIMAGE']
+        self.assertTrue(any(r[3:5] == (8, 8) and r[5][:4] == bytes([40] * 4) for r in raws))
+        # a surface that changes every frame gets zero reads: never locked, tiled throughout, looked at every commit
+        self.assertEqual(locks[1], (0, 0))
+        self.assertFalse(any(k[1] in n for n in named))
+        self.assertEqual(props[k[1]][24], ('contentsSurface',))
+        self.assertEqual([int(s['wait']) - int(p['wait']) for p, s in zip(stats[3:], stats[4:])], [1] * 4)
+        # refused pixels (a format other than BGRA/RGBA, a size other than the object's, a failed lock, memory short of
+        # the rows, more than one plane) are tried once, then left tiled; a failed lock is never unlocked
+        self.assertEqual((locks[2], locks[3], locks[4], locks[7], locks[8]), ((1, 1), (1, 1), (0, 0), (1, 1), (1, 1)))
+        self.assertEqual(int(stats[-1]['other']), 5)
+        # a ref that fails the pointer check never reaches the host
+        self.assertIn('bad_ref 0', out)
+        for i in (2, 3, 4, 7, 8, 9):
+            self.assertFalse(any(k[i] in n for n in named))
+            self.assertEqual(props[k[i]][24], ('contentsSurface',))
+        # the read budget: the two 9 MB surfaces go out in two commits, and a commit never reads past 16 MiB
+        self.assertEqual((locks[5], locks[6]), ((1, 1), (1, 1)))
+        self.assertIn(k[5], named[3]); self.assertNotIn(k[6], named[3]); self.assertIn(k[6], named[4])
+        self.assertEqual(int(stats[3]['spent']), 3)   # 6, then 7 and 8 behind it: a spent budget stays spent that commit
+        self.assertTrue(all(int(s['out']) <= 16 << 20 for s in stats))
+        self.assertEqual(int(stats[-1]['reads']), 7)   # 0, 2, 3, 5, 6, 7 and 8 (4's failed lock is not a read)
+        # described again (the last three commits move every layer): read surfaces are hits, refused ones are not locked
+        self.assertEqual(int(stats[-1]['hits']) - int(stats[4]['hits']), 9)
+
+    def test_a_surface_changed_in_place_is_read_again(self):
+        # SEC-3280 F3 (MEASURED in QuartzCore: contents set again to the same IOSurface moves neither the layer's words nor
+        # the context's seed, and DisplayHost's copy of the surface's seed moves only with a lock): a context with a read
+        # surface is walked again once a second, the surface locked once to bring its seed up to date, and the seed in the
+        # node's signature sends the node back to tiled while the pixels move; it is read again once they are still
+        m, out = self.run_driver('surfinplace')
+        sent = iter(x for x in m if x[0] in ('SNAPSHOT', 'COMMIT'))
+        commits = [next(sent) if line.startswith('commit 1 ') else None for line in out if line.startswith('commit ')]
+        stats = [dict(kv.split('=') for kv in line.split()[1:]) for line in out if line.startswith('surf ')]
+        ctx = {op[1]: op[2] for op in commits[0][4] if op[0] == 'CTX'}
+        k = {op[1]: op[2] for op in commits[0][4] if op[0] == 'KIDS'}[ctx[5]][0]
+        def props(c):
+            return {g: v for op in (commits[c][4] if commits[c] else []) if op[0] == 'PROPS' and op[1] == k for g, v in op[2].items()}
+        self.assertIn(13, props(3))                                  # read once still (commit 3, t = 1.3)
+        self.assertEqual(commits[4:14], [None] * 10)                 # the context is quiet until the recheck is due (1 s)
+        self.assertEqual(props(14).get(24), ('contentsSurface',))    # 2.4: one lock brings the seed up to date: tiled again
+        self.assertEqual([s['locks'] for s in stats], ['0'] * 3 + ['1'] * 11 + ['2'] * 3 + ['3'] * 3)   # read again (2.7)
+        self.assertIn(13, props(17))
+        self.assertFalse(props(17).get(24))
+        self.assertNotEqual(props(3)[13]['hash'], props(17)[13]['hash'])
+        self.assertEqual(commits[18:], [None] * 2)                   # still again: quiet again
+
+    def test_surfaces_past_a_message_or_the_budget_are_never_locked(self):
+        # SEC-3280 F2: a still surface that can never be sent is refused at once, so its context goes quiet (skipped)
+        m, out = self.run_driver('surfbig')
+        self.assertEqual(out[0], 'check 1')
+        commits = [line for line in out if line.startswith('commit ')]
+        self.assertEqual(commits, ['commit 1 skipped=0'] + ['commit 0 skipped=%d' % k for k in range(1, 8)])
+        self.assertIn('locks 0 0 other=2', out)
+        snap = [x for x in m if x[0] == 'SNAPSHOT'][0]
+        tiled = [op[2].get(24) for op in snap[4] if op[0] == 'PROPS' and op[2].get(24)]
+        self.assertEqual(tiled, [('contentsSurface',)] * 2)
+
+    def test_surface_locks_per_commit_are_capped(self):
+        # SEC-3280 F4: 300 still 1x1 surfaces settle at once; 256 are locked in that commit, the rest in the next
+        _m, out = self.run_driver('surfmany')
+        locked = [int(line.split()[1]) for line in out if line.startswith('locked ')]
+        self.assertEqual(locked, [0, 0, 0, 256, 300, 300])
+        self.assertTrue(all(b - a <= 256 for a, b in zip([0] + locked, locked)))
+
+    def test_a_surface_is_not_locked_while_the_image_budget_is_full(self):
+        # SEC-3280 F6: images changing every commit fill the image budget ahead of a still surface; it is locked only in
+        # the commit that sends it, once
+        m, out = self.run_driver('surfroom')
+        stats = [dict(kv.split('=') for kv in line.split()[1:]) for line in out if line.startswith('surf ')]
+        self.assertEqual(stats[-1], {'locks': '1', 'unlocks': '1', 'reads': '1'})
+        self.assertTrue(any(x[0] == 'RAWIMAGE' and x[3:5] == (1500, 1500) for x in m))
 
     def test_colours_are_sent_straight(self):
         m, out = self.run_driver('colors')

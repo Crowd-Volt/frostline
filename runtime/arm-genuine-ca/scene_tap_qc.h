@@ -94,7 +94,7 @@ typedef struct {
     int64_t image_vt, layer_host_vt, radii_vt, shape_vt, path_vt;
     int64_t basic_vt, spring_vt, keyframe_vt, timing_vt, array_vt;   /* animations; radii_vt is CA::Render::Vector */
     const stq_atom *atoms; unsigned natoms;
-    int64_t gradient_vt, filter_vt, surface_vt, backdrop_vt, keyvalue_vt, string_vt;   /* surface: IOSurface-backed contents (decoded photos), not read yet */
+    int64_t gradient_vt, filter_vt, surface_vt, backdrop_vt, keyvalue_vt, string_vt;   /* surface: IOSurface-backed contents (stq_surface) */
     const stq_atom *blends; unsigned nblends;
     const stq_sub *subs; unsigned nsubs;
     const stq_fdef *fdefs; unsigned nfdefs;
@@ -108,7 +108,12 @@ static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x194
 /* CA's contentsGravity order -> FLS1 5.2's */
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
 
-typedef struct { uintptr_t obj; uint64_t key; uint8_t hash[16]; uint32_t w, h; uint8_t format; uint32_t epoch; } stq_img;
+typedef struct { uintptr_t obj; uint64_t key; uint8_t hash[16]; uint32_t w, h; uint8_t format; uint32_t epoch;
+                 uint32_t seed; double moved, checked; uint64_t refused; } stq_img;   /* seed, moved: a surface's last IOSurface seed and
+                 * when it moved; refused: the key of surface pixels refused (no lock, or its format, size or rows), tiled until
+                 * they change */
+/* a locked surface as IOSurface reports it: its pixels, rows, the bytes its memory holds, its size, format and planes */
+typedef struct { const uint8_t *base; size_t rb, alloc; uint32_t w, h, fourcc, planes; } stq_surf_px;
 typedef struct {
     const stq_pins *pins;
     uintptr_t layer_vt;
@@ -118,7 +123,8 @@ typedef struct {
     stq_img *imgs; uint32_t icap, icount; uint32_t epoch;
     /* each RAWIMAGE goes out at once, before the commit that names it: emit returns 0 when it is in the ring */
     int (*emit)(void *, const uint8_t *, size_t); void *emit_ctx;
-    size_t img_out, path_out, anim_out, grad_out, filt_out;   /* bytes this commit (ST_IMAGE_BUDGET, ST_PATH_BUDGET, ST_ANIM_BUDGET, ST_GRADIENT_BUDGET, ST_FILTER_BUDGET) */
+    size_t img_out, path_out, anim_out, grad_out, filt_out, surf_out; uint32_t surf_locks;   /* bytes this commit (ST_IMAGE_BUDGET, ST_PATH_BUDGET,
+                                                                         * ST_ANIM_BUDGET, ST_GRADIENT_BUDGET, ST_FILTER_BUDGET, ST_SURFACE_BUDGET) */
     uint64_t early;             /* nodes tiled at once because their budget was spent (not built: SEC-3271 F2) */
     uint8_t salt[16];           /* per stream epoch: backdrop group ids are keyed with it */
     int retry;                  /* the node being described could not ship something now: describe it again next commit */
@@ -133,10 +139,23 @@ typedef struct {
     /* contexts reached through host links during this walk */
     uint32_t hosted[ST_MAX_CTX]; unsigned nhosted;
     /* per context: the changed seed of the last walk and the contexts its host links reached then */
-    struct { uint32_t ctx, seed; uint32_t hosted[32]; uint8_t nh, again; } seen[ST_MAX_CTX]; unsigned nseen;   /* again: a node was left over */
+    struct { uint32_t ctx, seed; uint32_t hosted[32]; uint8_t nh, again, surf; double walked; } seen[ST_MAX_CTX]; unsigned nseen;
+    /* again: a node was left over; surf: the walk met Surface contents, whose pixels change in place without moving the
+     * context's seed (contents set again to the same IOSurface: MEASURED lab 11, SEC-3280 F3), so such a context is walked
+     * again once STQ_SURF_RECHECK has passed since `walked` (its media time), and the surface's seed in the node's signature
+     * (brought up to date by a lock) says whether it changed */
     uint32_t (*changed)(void *);
     /* stats */
     uint64_t skipped_ctx, layers, img_new, img_bytes, img_ns, walk_ns, unsupported;
+    /* IOSurface contents (Surface objects): the host lends a surface read-only. surf_seed says whether it changed without a
+     * lock; surf_lock fills its pixels and holds it until surf_unlock. Unset (a host without IOSurface): surfaces are tiled */
+    uint32_t (*surf_seed)(uintptr_t ref);
+    int (*surf_lock)(uintptr_t ref, stq_surf_px *px);   /* 0 = locked (then surf_unlock), else not locked: refused */
+    void (*surf_unlock)(uintptr_t ref);
+    uint64_t surf_reads, surf_hits, surf_ns, surf_bytes, surf_other, surf_wait, surf_spent, surf_seeds, surf_checks;   /* surfaces read, unchanged, CPU ns
+                                * reading, bytes, refused pixels, tiled while moving, tiled because the commit's locks or reads were
+                                * spent, seeds read for node signatures, locks to bring a read surface's seed up to date */
+    double media;               /* this commit's media time (a surface is read once it has held still: STQ_SURF_SETTLE) */
     uint8_t *scratch; size_t scratch_cap;
 } stq;
 
@@ -246,14 +265,56 @@ static inline stq_img *stq_img_slot(stq *q, uintptr_t obj) {
     return &q->imgs[j];
 }
 
+/* the node's wait from the last commit: its reserved room is paid back now, whatever its contents are this time */
+static inline unsigned stq_iwait(stq *q, st_node *nd) {
+    unsigned lv = nd && nd->iwgen && nd->iwgen == q->cgen - 1 ? nd->iwait : 0;
+    if (lv) q->wseen[lv] += nd->iwn;
+    if (nd) { nd->iwait = 0; nd->iwgen = 0; nd->iwn = 0; }
+    return lv;
+}
+/* whether n more image bytes fit this commit. The budget keeps room for images that have waited longer than this one and
+ * are not met yet, so an image that keeps changing early in the walk can never hold back one later in it for good. When
+ * they do not fit, the node waits one more commit (its wait level goes up) and is described again then. */
+static inline int stq_room(stq *q, st_node *nd, unsigned lv, size_t n) {
+    size_t keep = 0; for (unsigned l = lv + 1; l < 8; l++) keep += q->wbytes[l] > q->wseen[l] ? q->wbytes[l] - q->wseen[l] : 0;
+    if (q->img_out + n + keep <= ST_IMAGE_BUDGET) return 1;
+    unsigned wl = lv < 7 ? lv + 1 : 7; q->wnext[wl] += n; q->retry = 1;   /* this commit's images are full: next commit */
+    if (nd) { nd->iwait = (uint8_t)wl; nd->iwgen = q->cgen; nd->iwn = (uint32_t)n; }
+    return 0;
+}
+/* pixels (w x h, format f, rows rb apart) -> converted, hashed and queued as a RAWIMAGE, then the slot remembers key.
+ * Returns 1 when the slot holds this content's hash, 0 when it is not sent now (the node is tiled; retried when room ran out). */
+static inline int stq_send(stq *q, st_node *nd, stq_img *s, uint64_t key, unsigned lv, const uint8_t *px, size_t rb, uint32_t w,
+                           uint32_t h, unsigned f, int alpha_only) {
+    size_t cw = f == 9 || alpha_only ? 1 : 4, n = (size_t)w * h * cw;
+    if (n + 64 > ST_MAX_MSG) return 0;                               /* never one message: tiled, nothing converted */
+    if (!stq_room(q, nd, lv, n)) return 0;
+    if (n > q->scratch_cap) { uint8_t *p = (uint8_t *)realloc(q->scratch, n); if (!p) return 0; q->scratch = p; q->scratch_cap = n; }
+    unsigned of;
+    if (stq_convert(px, rb, w, h, f, alpha_only, q->scratch, &of)) return 0;
+    uint8_t hash[16];
+    if (s->key != key) { st_image_hash(of, w, h, q->scratch, n, hash); q->img_new++; } else memcpy(hash, s->hash, 16);
+    /* to the ring now, before the commit that names it; a hash is named only once its pixels are out */
+    st_buf m = {0};
+    int sent = !st_msg_rawimage(&m, hash, of, w, h, q->scratch) && q->emit && !q->emit(q->emit_ctx, m.p, m.n);
+    if (sent) { q->img_out += m.n; q->img_bytes += m.n; }
+    free(m.p);
+    if (!sent) { s->key = 0; s->epoch = 0; q->retry = 1; return 0; }
+    memcpy(s->hash, hash, 16); s->key = key; s->w = w; s->h = h; s->format = (uint8_t)of; s->epoch = q->epoch;
+    return 1;
+}
+/* FLS1 5.2 `contents` of an image in slot s */
+static inline void stq_contents(const stq_img *s, double scale, unsigned gravity, const float rect[4], const float center[4], st_buf *b) {
+    st_u8(b, 1); st_raw(b, s->hash, 16); st_vu(b, s->w); st_vu(b, s->h); st_u8(b, s->format);
+    st_f32(b, scale); st_rect(b, rect[0], rect[1], rect[2], rect[3]); st_rect(b, center[0], center[1], center[2], center[3]);
+    st_u8(b, gravity < 12 ? stq_gravity[gravity] : 0); st_u8(b, 0); st_u8(b, 0); st_u8(b, 0);
+}
+
 /* one image: from the cache when the object and its change words are the same, else read, converted, hashed and queued.
  * Returns 1 with the CONTENTS bytes written to b, 0 when the image is not read (the caller marks the node unsupported). */
 static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, unsigned gravity, int alpha_only,
                             const float rect[4], const float center[4], st_buf *b, float tint[4], int *a8) {
-    /* the node's wait from the last commit: its reserved room is paid back now, whatever its contents are this time */
-    unsigned lv = nd && nd->iwgen && nd->iwgen == q->cgen - 1 ? nd->iwait : 0;
-    if (lv) q->wseen[lv] += nd->iwn;
-    if (nd) { nd->iwait = 0; nd->iwgen = 0; nd->iwn = 0; }
+    unsigned lv = stq_iwait(q, nd);
     if (stq_ptr(img, 0) != (uintptr_t)((intptr_t)q->layer_vt + q->pins->image_vt)) return 0;
     uint32_t w = stq_u32(img, 0x10), h = stq_u32(img, 0x14);
     unsigned f = stq_u8(img, 0xa8); unsigned bpp = stq_fmt_bpp(f);
@@ -263,38 +324,77 @@ static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, 
     uint64_t key = stq_ptr(img, 0x8) ^ (stq_ptr(img, 0x28) * 0x9e3779b97f4a7c15ull) ^ px ^ ((uint64_t)w << 32 | h) ^ (alpha_only ? 0xa5a5u : 0);
     stq_img *s = stq_img_slot(q, (uintptr_t)img);
     if (!s) return 0;
-    if (s->key != key || s->epoch != q->epoch) {
-        size_t cw = f == 9 || alpha_only ? 1 : 4, n = (size_t)w * h * cw;
-        if (n + 64 > ST_MAX_MSG) return 0;                               /* never one message: tiled, nothing converted */
-        /* the budget: room is kept for images that have waited longer than this one and are not met yet, so an image
-         * that keeps changing early in the walk can never hold back one later in it for good */
-        size_t keep = 0; for (unsigned l = lv + 1; l < 8; l++) keep += q->wbytes[l] > q->wseen[l] ? q->wbytes[l] - q->wseen[l] : 0;
-        if (q->img_out + n + keep > ST_IMAGE_BUDGET) {   /* this commit's images are full: next commit */
-            unsigned w = lv < 7 ? lv + 1 : 7; q->wnext[w] += n; q->retry = 1;
-            if (nd) { nd->iwait = (uint8_t)w; nd->iwgen = q->cgen; nd->iwn = (uint32_t)n; }
-            return 0;
-        }
-        if (n > q->scratch_cap) { uint8_t *p = (uint8_t *)realloc(q->scratch, n); if (!p) return 0; q->scratch = p; q->scratch_cap = n; }
-        unsigned of;
-        if (stq_convert((const uint8_t *)px, (size_t)rb, w, h, f, alpha_only, q->scratch, &of)) return 0;
-        uint8_t hash[16];
-        if (s->key != key) { st_image_hash(of, w, h, q->scratch, n, hash); q->img_new++; } else memcpy(hash, s->hash, 16);
-        /* to the ring now, before the commit that names it; a hash is named only once its pixels are out */
-        st_buf m = {0};
-        int sent = !st_msg_rawimage(&m, hash, of, w, h, q->scratch) && q->emit && !q->emit(q->emit_ctx, m.p, m.n);
-        if (sent) { q->img_out += m.n; q->img_bytes += m.n; }
-        free(m.p);
-        if (!sent) { s->key = 0; s->epoch = 0; q->retry = 1; return 0; }
-        memcpy(s->hash, hash, 16); s->key = key; s->w = w; s->h = h; s->format = (uint8_t)of; s->epoch = q->epoch;
-    }
-    st_u8(b, 1); st_raw(b, s->hash, 16); st_vu(b, s->w); st_vu(b, s->h); st_u8(b, s->format);
-    st_f32(b, scale); st_rect(b, rect[0], rect[1], rect[2], rect[3]); st_rect(b, center[0], center[1], center[2], center[3]);
-    st_u8(b, gravity < 12 ? stq_gravity[gravity] : 0); st_u8(b, 0); st_u8(b, 0); st_u8(b, 0);
+    if ((s->key != key || s->epoch != q->epoch) && !stq_send(q, nd, s, key, lv, (const uint8_t *)px, (size_t)rb, w, h, f, alpha_only)) return 0;
+    stq_contents(s, scale, gravity, rect, center, b);
     *a8 = s->format == 1;
     if (f == 9) for (int k = 0; k < 4; k++) tint[k] = stq_f32(img, 0x48 + 4 * (size_t)k);   /* A8: its tint lives on the image */
     return 1;
 }
 
+/* IOSurface contents (a CA::Render::Surface: +0x10 width, +0x14 height i32, +0x80 its IOSurfaceRef; Surface::opacity_at reads
+ * the pixels so, under IOSurfaceLock read-only: MEASURED in its code). Read only while a viewer holds the scene lease (the tap
+ * runs only then), and only once the surface's seed has held still for STQ_SURF_SETTLE: a decoded photo is read once, a surface
+ * that keeps changing (video, a camera preview, a game's frames) stays a tile. Reading one every frame cost as much as the
+ * whole tile path (a 1170x658 surface at 30 fps: 13.5 ms a read, 0.71 cores, 90 MB/s into the ring, against 0.73 cores for
+ * the live frame stream: MEASURED lab 11), so a tile is the cheaper picture of a moving surface. An unchanged surface costs
+ * one seed read. The IOSurface must be the Surface's size, BGRA or RGBA (premultiplied, as Core Animation composites them);
+ * anything else is tiled. */
+#define STQ_SURF_SETTLE 0.25
+/* DisplayHost's IOSurface client learns a surface's seed only from the server's replies (a lock: MEASURED lab 11, its seed
+ * stayed put while the app rewrote the surface in place), so a read surface is locked again at most once per
+ * STQ_SURF_RECHECK while watched, which brings its seed up to date */
+#define STQ_SURF_RECHECK 1.0
+/* a w x h surface can never be sent: its pixels (4 bytes each as read) are past one message, so past one commit's reads too
+ * (ST_MAX_MSG < ST_SURFACE_BUDGET). Refused for good, never locked, its seed never watched */
+static inline int stq_surf_big(int32_t w, int32_t h) {
+    return w <= 0 || h <= 0 || w > (int32_t)ST_MAX_IMAGE_SIDE || h > (int32_t)ST_MAX_IMAGE_SIDE || (size_t)w * (size_t)h * 4 + 64 > ST_MAX_MSG;
+}
+static inline uint64_t stq_cpu_ns(void) {
+    struct timespec ts; return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+static inline int stq_surface(stq *q, st_node *nd, const void *sf, double scale, unsigned gravity, int alpha_only,
+                              const float rect[4], const float center[4], st_buf *b, int *a8) {
+    unsigned lv = stq_iwait(q, nd);
+    if (!q->surf_seed || !q->surf_lock || !q->surf_unlock || stq_ptr(sf, 0) != (uintptr_t)((intptr_t)q->layer_vt + q->pins->surface_vt)) return 0;
+    int32_t w = (int32_t)stq_u32(sf, 0x10), h = (int32_t)stq_u32(sf, 0x14);
+    uintptr_t ref = stq_ptr(sf, 0x80);
+    /* the ref passes the pointer check every other CA pointer passes before the host calls anything on it */
+    if (!stq_plausible(ref) || w <= 0 || h <= 0 || w > (int32_t)ST_MAX_IMAGE_SIDE || h > (int32_t)ST_MAX_IMAGE_SIDE) return 0;   /* before any call */
+    uint32_t seed = q->surf_seed(ref);
+    uint64_t key = ((uint64_t)seed * 0x9e3779b97f4a7c15ull) ^ ref ^ ((uint64_t)(uint32_t)w << 32 | (uint32_t)h) ^ (alpha_only ? 0xa5a5u : 0);
+    stq_img *s = stq_img_slot(q, (uintptr_t)sf);
+    if (!s) return 0;
+    if (s->seed != seed || !s->moved) { s->seed = seed; s->moved = q->media > 0 ? q->media : 1e-9; }
+    size_t rd = (size_t)w * (size_t)h * 4, n = (size_t)w * (size_t)h * (alpha_only ? 1 : 4);
+    if (s->key == key && s->epoch == q->epoch) q->surf_hits++;
+    else if (s->refused == key) return 0;   /* these pixels were refused: tiled, not locked again until they change */
+    else if (stq_surf_big(w, h)) { q->surf_other++; s->refused = key; return 0; }   /* never sent: refused, costs no walk (F2) */
+    else if (q->media - s->moved < STQ_SURF_SETTLE) { q->surf_wait++; q->retry = 1; return 0; }   /* moving: a tile; looked at again */
+    else if (q->surf_locks >= ST_SURFACE_LOCKS || q->surf_out + rd > ST_SURFACE_BUDGET) {   /* this commit's locks or reads are */
+        q->surf_spent++; q->retry = 1; q->surf_out = ST_SURFACE_BUDGET; return 0;            /* spent: tiled now, not locked (F4) */
+    }
+    else if (!stq_room(q, nd, lv, n)) return 0;   /* this commit's images are full: not locked either (F6); next commit */
+    else {
+        q->surf_out += rd; q->surf_locks++;
+        uint64_t t0 = stq_cpu_ns();
+        stq_surf_px px = {0};
+        if (q->surf_lock(ref, &px)) { q->surf_other++; s->refused = key; return 0; }   /* not locked: not unlocked */
+        unsigned f = px.fourcc == 0x42475241u ? 1 : px.fourcc == 0x52474241u ? 11 : 0;   /* 'BGRA', 'RGBA' */
+        /* one plane, the size the object says, rows of at least w pixels, and memory that holds every row: the copy reads
+         * rb * (h - 1) + 4w bytes, and the allocation is the guest's to choose */
+        int ok = f && px.base && !px.planes && px.w == (uint32_t)w && px.h == (uint32_t)h && px.rb >= (size_t)w * 4 &&
+                 px.rb <= (size_t)w * 4 + 256 && px.alloc >= px.rb * ((size_t)h - 1) + (size_t)w * 4;
+        if (!ok) { q->surf_other++; s->refused = key; }
+        if (ok) ok = stq_send(q, nd, s, key, lv, px.base, px.rb, px.w, px.h, f, alpha_only);
+        q->surf_unlock(ref);
+        q->surf_reads++; q->surf_ns += stq_cpu_ns() - t0;
+        if (!ok) return 0;
+        q->surf_bytes += rd; s->checked = q->media;
+    }
+    stq_contents(s, scale, gravity, rect, center, b);
+    *a8 = s->format == 1;
+    return 1;
+}
 
 /* a path object -> a PATH op in this commit (once per stream epoch per content); hash = SHA-256 over "FLP1" and the op body
  * after the hash, first 16 bytes. Returns 1 (hash written), 0 when the path cannot be read (the node is tiled). */
@@ -713,7 +813,22 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     uintptr_t con = stq_ptr(l, 0x68);
     if (con && stq_plausible(con) && stq_ptr((const void *)con, 0) == (uintptr_t)((intptr_t)q->layer_vt + q->pins->image_vt))
         sig = st_fnv(st_fnv(sig, (const char *)con + 0x8, 0x28), (const char *)con + 0x48, 16) ^ stq_ptr((const void *)con, 0x70);   /* image words (and tint) only once it is one */
-    else if (con) sig ^= (uint64_t)con;
+    else if (con) {
+        sig ^= (uint64_t)con;
+        /* a Surface's pixels change in place under the same objects (contents set again to the same IOSurface: MEASURED lab
+         * 11, SEC-3280 F3): its seed is in the signature, so the node is described again (tiled while it moves, read once still) */
+        uintptr_t sref = q->surf_seed && stq_is(q, con, q->pins->surface_vt) &&
+                         !stq_surf_big((int32_t)stq_u32((const void *)con, 0x10), (int32_t)stq_u32((const void *)con, 0x14)) ?
+                         stq_ptr((const void *)con, 0x80) : 0;
+        if (stq_plausible(sref)) {
+            stq_img *si = stq_img_slot(q, con);   /* a surface read before and due: lock and unlock it, its seed comes back */
+            if (si && si->key && q->media - si->checked >= STQ_SURF_RECHECK && q->surf_locks < ST_SURFACE_LOCKS) {
+                stq_surf_px px = {0}; q->surf_locks++; q->surf_checks++; si->checked = q->media;
+                if (!q->surf_lock(sref, &px)) q->surf_unlock(sref);
+            }
+            uint32_t seed = q->surf_seed(sref); sig = st_fnv(sig, &seed, sizeof seed); q->surf_seeds++;
+        }
+    }
     if (kind == ST_K_SHAPE) {   /* the shape's words and its path's points (paths may be edited in place: INFERRED) */
         sig = st_fnv(sig, (const char *)sub + 0x8, 0xa0);
         uintptr_t pa = stq_ptr((const void *)sub, 0x10), pp = pa && stq_plausible(pa) ? stq_ptr((const void *)pa, 0x20) : 0;
@@ -847,8 +962,11 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
             int rr = stq_corners(q, ext ? stq_ptr((const void *)ext, 0x28) : 0, 0, crc), cr2 = stq_corners(q, ext ? stq_ptr((const void *)ext, 0x30) : 0, 1, ccn);
             if (rr < 0) stq_unsup(&u, &nu, "contentsRect");
             if (cr2 < 0) stq_unsup(&u, &nu, "contentsCenter");
-            if (!stq_plausible(con) || !stq_image(q, t->cur ? &t->nodes[t->cur - 1] : NULL, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, crc, ccn, cb, ti, &a8)) {
-                cb->n = 0; st_u8(cb, 0); stq_unsup(&u, &nu, stq_is(q, con, q->pins->surface_vt) ? "contentsSurface" : "contents");
+            st_node *cn = t->cur ? &t->nodes[t->cur - 1] : NULL;
+            int surf = stq_is(q, con, q->pins->surface_vt);
+            if (!stq_plausible(con) || !(surf ? stq_surface(q, cn, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, crc, ccn, cb, &a8)
+                                              : stq_image(q, cn, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, crc, ccn, cb, ti, &a8))) {
+                cb->n = 0; st_u8(cb, 0); stq_unsup(&u, &nu, surf ? "contentsSurface" : "contents");
             } else {   /* contentsMultiplyColor (extension +0x11c): A8 coverage takes it with the image's tint, RGBA as role 1 */
                 float mc[4] = {1, 1, 1, 1};
                 if (ext) for (int k = 0; k < 4; k++) mc[k] = stq_f32((const void *)ext, 0x11c + 4 * (size_t)k);
@@ -873,10 +991,11 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
 static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n, uint32_t display_ctx, double media, st_buf *out) {
     if (q->ok != 1) return -1;
     if (t->next_id > ST_MAX_ID / 2) t->snapshot = 1;   /* the ids restart (st_commit_begin): a full SNAPSHOT, paths too */
+    q->media = media;
     if (t->snapshot) { q->epoch++; q->nseen = 0; stq_random(q->salt, sizeof q->salt); }   /* a new stream: every context walked, every image sent again */
     if (!++q->cgen) q->cgen = 1;
     memcpy(q->wbytes, q->wnext, sizeof q->wbytes); memset(q->wnext, 0, sizeof q->wnext); memset(q->wseen, 0, sizeof q->wseen);
-    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->filt_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
+    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->filt_out = 0; q->surf_out = 0; q->surf_locks = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
     if (!++q->gen) { memset(q->vis_gen, 0, q->vis_cap * sizeof(uint32_t)); q->gen = 1; }
     st_commit_begin(t, media);
     uint32_t done[ST_MAX_CTX]; unsigned nd = 0;
@@ -891,21 +1010,25 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
         if (!c) continue;
         uint32_t seed = q->changed ? q->changed(c) : 0;
         unsigned si = 0; while (si < q->nseen && q->seen[si].ctx != ctx) si++;
-        if (si == q->nseen && q->nseen < ST_MAX_CTX) { q->seen[si].ctx = ctx; q->seen[si].seed = seed; q->seen[si].nh = 0; q->seen[si].again = 1; q->nseen++; }
+        if (si == q->nseen && q->nseen < ST_MAX_CTX) {
+            q->seen[si].ctx = ctx; q->seen[si].seed = seed; q->seen[si].nh = 0; q->seen[si].again = 1; q->seen[si].surf = 0; q->nseen++;
+        }
         int known = si < q->nseen && st_ctx_find(t, ctx);
-        if (known && q->changed && q->seen[si].seed == seed && !q->seen[si].again) {   /* nothing in this context moved: its nodes stay */
+        if (known && q->changed && q->seen[si].seed == seed && !q->seen[si].again &&
+            !(q->seen[si].surf && q->media - q->seen[si].walked >= STQ_SURF_RECHECK)) {   /* nothing in this context moved: its nodes stay */
             q->release(c); q->skipped_ctx++;
             for (unsigned k = 0; k < q->seen[si].nh && nt < ST_MAX_CTX; k++) todo[nt++] = q->seen[si].hosted[k];
             continue;
         }
         q->lock(c);
         const void *root = q->root(c);
-        unsigned h0 = q->nhosted; uint32_t r0 = q->nretry;
+        unsigned h0 = q->nhosted; uint32_t r0 = q->nretry; uint64_t sf0 = q->surf_seeds;
         uint32_t rid = root ? stq_layer(q, t, ctx, root, 0) : 0;
         q->unlock(c); q->release(c);
         st_ctx_root(t, ctx, rid);
         if (si < q->nseen) {
             q->seen[si].seed = seed; q->seen[si].again = q->nretry != r0; q->seen[si].nh = 0;   /* a node left over: walk again */
+            q->seen[si].surf = q->surf_seeds != sf0; q->seen[si].walked = q->media;
             for (unsigned k = h0; k < q->nhosted && q->seen[si].nh < 32; k++) q->seen[si].hosted[q->seen[si].nh++] = q->hosted[k];
         }
         for (unsigned k = h0; k < q->nhosted && nt < ST_MAX_CTX; k++) todo[nt++] = q->hosted[k];
