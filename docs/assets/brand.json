@@ -1,28 +1,27 @@
 {
   "name": "Frostline",
-  "note": "Brand tokens for the film, README loop, site and docs. Sprites: one string per row; '.' is empty, every other letter is a palette key in penguin.colors.",
+  "note": "Brand tokens for the film, README loop, site and docs. Mostly black and white; blue is the accent; orange is a rare second accent for one or two moments. grey, greyDark and line are neutral tints of black and white for secondary text and rules, not extra colours. Sprites: one string per row; '.' is empty, every other letter is a key in penguin.colors. The penguin is a small brand moment (end card), not on every screen.",
   "color": {
-    "night": "#07111d",
-    "deep": "#0d1c2e",
-    "panel": "#16283d",
-    "frost": "#9cc4f0",
-    "ice": "#3fa9ff",
-    "iceDark": "#1769c4",
-    "paper": "#eaf2fb",
-    "ink": "#0a1626",
-    "mist": "#9db4cc",
-    "slate": "#4f6a88",
-    "snow": "#f4f9ff",
-    "ember": "#ff9a3c"
+    "black": "#0b0b0c",
+    "white": "#f6f6f4",
+    "blue": "#2d6bff",
+    "orange": "#ff6a1f",
+    "grey": "#a8a8ac",
+    "greyDark": "#555558",
+    "line": "#aeaeac"
   },
   "type": {
-    "display": "Inter, weights 220 to 900, tracking -0.055em",
-    "editorial": "Newsreader italic 420",
-    "code": "JetBrains Mono 480 to 500, tracking -0.03em"
+    "display": "Inter 560-900, tracking -0.064em",
+    "code": "JetBrains Mono 480, tracking -0.04em"
   },
   "penguin": {
     "size": [14, 15],
-    "colors": {"k": "#3f7fd1", "w": "#f4f9ff", "o": "#ff9a3c", "e": "#0a1626"},
+    "colors": {
+      "k": "#2d6bff",
+      "w": "#f6f6f4",
+      "o": "#ff6a1f",
+      "e": "#0b0b0c"
+    },
     "frames": {
       "idle": ["....kkkkkk....","...kkkkkkkk...","..kkkkkkkkkk..","..kkwwkkwwkk..","..kkwekkwekk..","..kkkkookkkk..",".kkkwwoowwkkk.",".kkwwwwwwwwkk.","kkkwwwwwwwwkkk","kkkwwwwwwwwkkk",".kkwwwwwwwwkk.",".kkwwwwwwwwkk.","..kkwwwwwwkk..","...kkkkkkkk...","...oo....oo..."],
       "blink": ["....kkkkkk....","...kkkkkkkk...","..kkkkkkkkkk..","..kkkkkkkkkk..","..kkwwkkwwkk..","..kkkkookkkk..",".kkkwwoowwkkk.",".kkwwwwwwwwkk.","kkkwwwwwwwwkkk","kkkwwwwwwwwkkk",".kkwwwwwwwwkk.",".kkwwwwwwwwkk.","..kkwwwwwwkk..","...kkkkkkkk...","...oo....oo..."],
@@ -33,6 +32,6 @@
       "shock": ["....kkkkkk....","...kkkkkkkk...","..kwwwkkwwwk..","..kwewkkwewk..","..kwwwkkwwwk..","..kkkooookkk..","k.kkkooookk.k.","kkkwwwwwwwwkkk",".kkwwwwwwwwkk.",".kkwwwwwwwwkk.",".kkwwwwwwwwkk.",".kkwwwwwwwwkk.","..kkwwwwwwkk..","...kkkkkkkk...","...oo....oo..."],
       "happy": ["....kkkkkk....","...kkkkkkkk...","..kkkkkkkkkk..","..kkkwkkkwkk..","..kkwkwkwkwk..","..kkkkookkkk..","kkkkwwoowwkkkk","k.kwwwwwwwwk.k","..kwwwwwwwwk..",".kkwwwwwwwwkk.",".kkwwwwwwwwkk.",".kkwwwwwwwwkk.","..kkwwwwwwkk..","...kkkkkkkk...","..oo......oo.."]
     },
-    "walkCycle": ["walkA", "walkB", "walkC", "walkB"]
+    "walkCycle": ["walkA","walkB","walkC","walkB"]
   }
 }

@@ -12,7 +12,7 @@ always match Apple's Simulator exactly. What works, by app kind: [docs/compatibi
 
 [![An agent freezes a spinning record in an iOS app on Linux, steps through the animation one frame at a time, then resumes playback.](docs/assets/frostline.webp)](docs/assets/frostline.mp4)
 
-[Full demo with sound (MP4, 31 seconds)](docs/assets/frostline.mp4)
+[Full demo with sound (MP4, 38 seconds)](docs/assets/frostline.mp4)
 
 ## What you get
 
