@@ -318,6 +318,13 @@ def lint(env):
             rc = subprocess.run([sys.executable, '-B', str(renames)], cwd=REPO, env=env).returncode
             if rc:
                 return rc
+        # the page's committed build is the build of its source (SEC-3259 F1; the rename gate reads the page through its
+        # source): rebuilt with the pinned node when a change touches it, CANNOT RUN where node cannot be had, never skipped
+        canvas = REPO / 'canon/ci/canvas_build_gate.py'
+        if canvas.is_file():
+            rc = subprocess.run([sys.executable, '-B', str(canvas)], cwd=REPO, env=env).returncode
+            if rc:
+                return rc
         # the public export's own secret scan over the changed files (ESCAPES 12-13: a seventh reviewed key header in a test
         # file passed every check and stopped the release export); 1-3 s
         exported = REPO / 'canon/ci/export_changed_scan.py'

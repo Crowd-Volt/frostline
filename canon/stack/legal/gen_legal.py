@@ -16,7 +16,9 @@ files and the top-level copy. The licence texts (section D) cannot be read witho
 these two modes take them from the checked-in notices' own section D (MIT and the BSD texts are inline here, REPO: texts
 are read from the repository); a licence that neither checked-in notice holds yet needs a run with --kit. Both also refuse
 (exit 1) a Go module the repository vendors or requires (canon/go/vendor/modules.txt, the kit workers' go.mod) that no
-component lists, and a third-party licence file in the repository that no component's source names (repo_problems)."""
+component lists, a third-party licence file in the repository that no component's source names (repo_problems), and a package
+in a source_only build's generated licence list whose licence is not one of BUNDLE_LICENCES or that carries no licence text
+(bundle_problems)."""
 import argparse
 import difflib
 import fnmatch
@@ -354,6 +356,15 @@ LICENCE_FILE = re.compile(r'(?:^|/)(?:[A-Za-z0-9.]+-)*(?:UN)?(?:LICEN[CS]E|COPYI
 NOT_LICENCE_SUFFIXES = ('.patch', '.diff', '.py', '.go', '.c', '.h', '.m', '.mm', '.cpp', '.sh', '.js', '.ts', '.swift', '.json', '.yml',
                         '.yaml', '.toml')
 GO_MODS = ('canon/go/vendor/modules.txt', 'canon/stack/tools/goru-worker/go.mod', 'canon/stack/tools/resident-worker/go.mod')
+# The licences a source_only build's generated list (licence_list) may name, each one SPDX identifier: permissive licences
+# whose terms the list meets by carrying each package's own LICENSE, COPYING and NOTICE text. Anything else
+# (copyleft, an SPDX expression, a missing licence field) is refused until a person reviews it and changes this set.
+BUNDLE_LICENCES = frozenset({'MIT', 'ISC', '0BSD', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0', 'OFL-1.1'})
+# review/canvas/vite.config.ts licenses() writes the list: a header line that counts the packages, then for each package, after
+# a rule, its `name version (licence)` line (the licence field of its package.json) and its licence files' text.
+BUNDLE_HEAD = re.compile(r'Third-party code in this build \((\d+) packages\)')
+BUNDLE_RULE = '\n\n' + '-' * 72 + '\n\n'
+BUNDLE_ENTRY = re.compile(r'(\S+) (\S+) \(([^()\n]*)\)')
 
 
 def _go_mod_lines(text):
@@ -408,9 +419,35 @@ def repo_go_modules(root=REPO):
     return found, unknown
 
 
+def bundle_problems(rel, text):
+    """What a build's generated list of the packages it bundles (REL, its text TEXT) breaks: a package whose licence is not one
+    of BUNDLE_LICENCES, a package with no licence text, a line that is not the list's, a header that miscounts the packages."""
+    head, _, rest = text.partition(BUNDLE_RULE)
+    count = BUNDLE_HEAD.fullmatch(head)
+    if not count:
+        return ['%s: not a bundle licence list (its first line is not "Third-party code in this build (N packages)")' % rel]
+    parts = rest.rstrip('\n').split(BUNDLE_RULE) if rest.strip() else []
+    problems = [] if int(count[1]) == len(parts) else ['%s: the header counts %s packages, the list holds %d' % (rel, count[1], len(parts))]
+    for part in parts:
+        first, _, body = part.partition('\n\n')
+        entry = BUNDLE_ENTRY.fullmatch(first)
+        if not entry:
+            problems.append('%s: %r is not a "name version (licence)" line' % (rel, first[:100]))
+        elif entry[3] not in BUNDLE_LICENCES:
+            problems.append('%s: %s %s is under %s, which is not one of %s: review it, then drop the package or add the licence '
+                            'to BUNDLE_LICENCES' % (rel, entry[1], entry[2], entry[3] or 'no licence', ', '.join(sorted(BUNDLE_LICENCES))))
+        elif not body.strip():
+            problems.append('%s: %s %s carries no licence text (its package has no LICENSE, COPYING or NOTICE file)'
+                            % (rel, entry[1], entry[2]))
+    return problems
+
+
 def repo_problems(d, root=REPO, tracked=None):
     """What components.json misses in the repository: a vendored or required Go module no component (or source_only) lists,
-    a go_modules entry nothing requires (a stale one hides a bump), and a third-party licence file no component's source names."""
+    a go_modules entry nothing requires (a stale one hides a bump), a third-party licence file no component's source names,
+    and what a source_only build's licence list breaks (bundle_problems). A build is third-party code the repository keeps
+    that no kit carries: its only licence file is its generated licence_list, which is read whenever the tree holds the build
+    (the public export leaves it out)."""
     problems = []
     listed = {m for c in d['run_kit'] + d.get('source_only', []) for m in c.get('go_modules', ())}
     found, unknown = repo_go_modules(root)
@@ -426,12 +463,27 @@ def repo_problems(d, root=REPO, tracked=None):
         if r.returncode or not tracked:   # never a vacuous pass (SEC-oss-repo MED-3)
             return problems + ['git ls-files failed in %s: the licence files cannot be listed (%s)' % (root, r.stderr.strip()[:200])]
     sources = [s for c in d['run_kit'] + d['build_kit'] for s in c.get('source', ())]
+    builds = [c for c in d.get('source_only', []) if 'build' in c or 'licence_list' in c]
+    lists = {c.get('licence_list') for c in builds}
     for rel in tracked:
         if not LICENCE_FILE.search(rel) or rel.endswith(NOT_LICENCE_SUFFIXES) or rel in OWN_LICENCE_FILES \
                 or rel.startswith(NOT_THIRD_PARTY):
             continue
-        if not any(rel.startswith(s) for s in sources):
+        if rel not in lists and not any(rel.startswith(s) for s in sources):
             problems.append('%s is a third-party licence file that no component names as its source: add the component' % rel)
+    held = set(tracked)
+    for c in builds:
+        build, rel = c.get('build'), c.get('licence_list')
+        if not (isinstance(build, str) and build.endswith('/') and isinstance(rel, str) and rel.startswith(build)) or 'licence' in c:
+            problems.append('%s: a build names its folder (build, ending in /) and the licence list inside it (licence_list); '
+                            'its licences come from that list, never a written licence' % c.get('name'))
+            continue
+        if not any(p.startswith(build) for p in held):
+            continue   # this tree does not hold the build (the public export leaves review/canvas out)
+        if rel not in held or not (root / rel).is_file():
+            problems.append('%s: %s holds no %s: build it and commit the list' % (c.get('name'), build, rel))
+            continue
+        problems += bundle_problems(rel, (root / rel).read_text(encoding='utf-8', errors='replace'))
     return problems
 
 

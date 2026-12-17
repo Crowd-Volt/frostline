@@ -188,6 +188,55 @@ class ThirdPartyNoticesTest(unittest.TestCase):
         self.assertIn('example.org/gone@v0.1.0', problems[1])
         self.assertIn('third/new/LICENSE.txt', problems[2])
 
+    def test_a_build_s_licence_list_names_only_allowed_licences_with_their_text(self) -> None:
+        """the page's bundled npm packages: every package on the generated list is under one licence of the
+        allow-set and carries its text; nothing about them is written by hand"""
+        def listing(*entries: tuple[str, str]) -> str:
+            rule = '\n\n' + '-' * 72 + '\n\n'
+            return 'Third-party code in this build (%d packages)%s%s\n' % (len(entries), rule, rule.join(
+                head + ('\n\n' + text if text else '') for head, text in entries))
+
+        ok = ('react 19.1.0 (MIT)', 'MIT License\n\nCopyright (c) Meta'), ('@fontsource-variable/inter 5.3.2 (OFL-1.1)', 'SIL OPEN FONT LICENSE')
+        page = {'name': 'page', 'build': 'page/', 'licence_list': 'page/dist/licenses.txt', 'why': 'bundled'}
+        d = {'run_kit': [], 'build_kit': [], 'source_only': [page]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'canon/go/vendor').mkdir(parents=True)
+            (root / 'canon/go/vendor/modules.txt').write_text('')
+            (root / 'page/dist').mkdir(parents=True)
+            tracked = ['page/package.json', 'page/dist/licenses.txt']
+
+            def problems(*entries: tuple[str, str], text: str | None = None, files: list[str] = tracked) -> list[str]:
+                (root / 'page/dist/licenses.txt').write_text(listing(*entries) if text is None else text)
+                return self.g.repo_problems(d, root, files)
+
+            self.assertEqual(problems(*ok), [])
+            for head, why in (('left-pad 1.3.0 (GPL-3.0-only)', 'GPL-3.0-only'), ('dual 1.0.0 (MIT OR GPL-2.0)', 'MIT OR GPL-2.0'),
+                              ('nolicence 1.0.0 (undefined)', 'undefined'), ('empty 1.0.0 ()', 'no licence')):
+                found = problems(*ok, (head, 'some text'))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(head.split(' (')[0], found[0])
+                self.assertIn('is under %s, which is not one of' % why, found[0])
+            found = problems(*ok, ('bare 2.0.0 (ISC)', ''))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn('bare 2.0.0 carries no licence text', found[0])
+            found = problems(text=listing(*ok).replace('(2 packages)', '(3 packages)'))
+            self.assertIn('the header counts 3 packages, the list holds 2', found[0])
+            self.assertIn('not a bundle licence list', problems(text='MIT\n')[0])
+            # the list is the build's only licence file: another one beside it is unlisted third-party code
+            (root / 'page/dist/LICENSE-extra').write_text('GPL')
+            found = problems(*ok, files=[*tracked, 'page/dist/LICENSE-extra'])
+            self.assertEqual(len(found), 1, found)
+            self.assertIn('page/dist/LICENSE-extra is a third-party licence file', found[0])
+            # a tree with the build must hold its list; a tree without it (the public export) has nothing of it to read
+            self.assertIn('page/ holds no page/dist/licenses.txt', problems(*ok, files=['page/package.json'])[0])
+            self.assertEqual(problems(*ok, files=['README.md']), [])
+            # a written licence is refused: the list is the record
+            page['licence'] = 'MIT'
+            self.assertIn('never a written licence', problems(*ok)[0])
+        mine = [c for c in self.d['source_only'] if c.get('build') == 'review/canvas/']
+        self.assertEqual([(c['licence_list'], 'licence' in c) for c in mine], [('review/canvas/dist/licenses.txt', False)])
+
     def test_a_go_binary_links_only_listed_modules(self) -> None:
         blob = buildinfo('go1.25.14', [('golang.org/x/sys', 'v0.42.0'), ('example.org/new', 'v1.0.0')])
         self.assertEqual(self.g.go_modules(blob), ['go@go1.25.14', 'golang.org/x/sys@v0.42.0', 'example.org/new@v1.0.0'])
