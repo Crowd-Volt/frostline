@@ -97,8 +97,17 @@ func (h *Hold) hold(ctx context.Context, c *service.Request) (service.Reply, err
 	if c.StopAgents != nil {
 		c.StopAgents(device) // after the hold: the agent's next input is refused, the one it is sending stops
 	}
+	landed := c.People.Landed(ctx, device, owner) // an earlier person's live line still being sent
+	renewed, ok := c.People.Renew(device, owner, d)
+	if !ok { // it lapsed during the wait, or another person took it: never "held" with an end that has passed
+		f := cliFail(string(service.ClassBusy), "the hold lapsed or was taken while an earlier line was being sent: take it again", nil)
+		f.Cmd = cmd
+		f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
+		return f.Reply(c, h.marks(c)), nil
+	}
+	until = renewed // the hold runs from this answer, not from before the wait
 	res := map[string]any{"ok": true, "device": nilIfEmpty(device), "held": true, "until": unixSeconds(until)}
-	if !c.People.Landed(ctx, device, owner) { // an earlier person's live line still being sent
+	if !landed {
 		res["landed"] = false
 	}
 	return h.reply(c, cmd, started, res, func(status.Marks) []string {

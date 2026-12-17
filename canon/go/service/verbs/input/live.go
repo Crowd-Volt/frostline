@@ -384,6 +384,9 @@ func (in *liveInput) paths() ([][]gesture.Sample, error) {
 		out := make([][]gesture.Sample, len(in.Fingers))
 		for i, f := range in.Fingers {
 			for _, s := range f {
+				if !(s[0] >= 0 && s[0] <= float64(livePlayMax.Milliseconds())) { // planned in frames before it is fitted (N1)
+					return nil, fmt.Errorf("a touch's times are 0 to %d ms", livePlayMax.Milliseconds())
+				}
 				out[i] = append(out[i], gesture.Sample{TMS: s[0], X: s[1], Y: s[2]})
 			}
 		}
@@ -477,12 +480,12 @@ func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int, 
 	}
 	id := model.RequestID(string(request.Call.RequestID) + "/live-" + strconv.Itoa(n))
 	scale := max(1, int64(device.Call.Snapshot.TimeScale))
-	play := time.Duration(gesture.Duration(steps)*scale) * time.Millisecond
-	if play > livePlayMax {
-		return fmt.Errorf("the %s would take %s at this device's time scale (%d): send at most %s of it at once", in.Kind,
-			play.Round(time.Second), scale, livePlayMax)
+	ms := gesture.Duration(steps)
+	if ms > livePlayMax.Milliseconds()/scale { // compared before multiplying: no line's length can overflow it
+		return fmt.Errorf("the %s would take longer than %s at this device's time scale (%d): send less of it at once",
+			in.Kind, livePlayMax, scale)
 	}
-	await := injectorMargin + play
+	await := injectorMargin + time.Duration(ms*scale)*time.Millisecond
 	salt := []byte(id)
 	if typed {
 		salt = newSalt() // the request id is in the journal beside the digest: text salted by it could be guessed
@@ -496,12 +499,16 @@ func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int, 
 	played, cancelPlay := context.WithTimeout(ctx, liveInputWait+await) // a long line on a slow device still has its time (F3)
 	defer cancelPlay()
 	result, err := h.verbs.runner.Run(played, call)
+	var plan model.PlanID
+	if typed && err == nil && result.Receipt != nil {
+		info, _ := model.ReceiptOf(result.Receipt)
+		plan = info.InjectorPlan
+	}
+	if !typed || plan != 0 {
+		end() // played: a take or give-back waits no longer, and the plan's own files go after
+	}
 	if typed {
-		var plan model.PlanID
-		if err == nil && result.Receipt != nil {
-			info, _ := model.ReceiptOf(result.Receipt)
-			plan = info.InjectorPlan
-		}
+		// a sweep of every plan (its number not known) stays in flight: it never takes the next person's
 		h.forget(ctx, model.DeviceID(request.Call.Device), plan)
 	}
 	if err != nil {

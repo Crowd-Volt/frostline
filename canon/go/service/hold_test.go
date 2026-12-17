@@ -236,3 +236,23 @@ func TestALiveLineGoesOnlyWhileItsOwnerHoldsAndATakeWaitsForIt(t *testing.T) {
 		t.Fatal("a line went under a hold that lapsed")
 	}
 }
+
+// SEC-3350 T-gap 4: a hold renews only while it is live and its owner's: a lapsed one is not revived, not even by its owner.
+func TestARenewNeverRevivesALapsedHold(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	h := &service.Holds{Now: func() time.Time { return now }}
+	h.Hold("b", "L1", time.Minute)
+	if until, ok := h.Renew("b", "L1", time.Minute); !ok || !until.Equal(now.Add(time.Minute)) {
+		t.Fatalf("the holder's renewal = %v, %v", until, ok)
+	}
+	if _, ok := h.Renew("b", "L2", time.Minute); ok {
+		t.Fatal("another owner renewed L1's hold")
+	}
+	now = now.Add(61 * time.Second)
+	if _, ok := h.Renew("b", "L1", time.Minute); ok {
+		t.Fatal("a lapsed hold was revived")
+	}
+	if _, held := h.Held("b"); held {
+		t.Fatal("a lapsed hold is held")
+	}
+}

@@ -300,8 +300,11 @@ func TestATypedPlanIsForgottenWhenItsCallWasCancelled(t *testing.T) {
 // SEC-3290 L1/L2: a line that would play longer than livePlayMax at its device's time scale is refused before anything is
 // sent, so the line a take or give-back waits for always ends inside service.LandMax.
 func TestALiveLineThatWouldOutlastTheWaitIsRefused(t *testing.T) {
-	if livePlayMax >= service.LandMax/2 {
-		t.Fatalf("a line may play %s: a take waits only %s for it, after its device is opened", livePlayMax, service.LandMax)
+	// a line's flight: its device opened, its play waited for, then (its plan not known) every plan's files removed; with
+	// room for the steps between
+	flight := liveInputWait + liveInputWait + injectorMargin + livePlayMax + liveForgetWait
+	if room := 5 * time.Second; flight+room > service.LandMax {
+		t.Fatalf("a line may be in flight %s: a take waits only %s for it", flight, service.LandMax)
 	}
 	target := func(context.Context, *service.Request) (Device, error) {
 		// no Send: a line that got past the check would panic here
@@ -313,5 +316,28 @@ func TestALiveLineThatWouldOutlastTheWaitIsRefused(t *testing.T) {
 		&liveInput{Kind: "type", Text: strings.Repeat("a", liveMaxText)}, 1, &pin)
 	if err == nil || !strings.Contains(err.Error(), "time scale (4)") || strings.Contains(err.Error(), "aaa") {
 		t.Fatalf("200 characters at time scale 4: %v", err)
+	}
+}
+
+// SEC-3347 N1: a touch's times are bounded before its fingers are planned, and a long line at a high time scale is refused
+// without its length times the scale overflowing.
+func TestALiveTouchsTimesAreBoundedBeforeItIsPlanned(t *testing.T) {
+	for _, ms := range []float64{-1, 1e12, float64(livePlayMax.Milliseconds()) + 1} {
+		in := &liveInput{Kind: "touch", Fingers: [][][3]float64{{{0, 1, 1}, {ms, 2, 2}}}}
+		if _, err := in.paths(); err == nil {
+			t.Fatalf("a touch at %v ms was planned", ms)
+		}
+	}
+	if _, err := (&liveInput{Kind: "touch", Fingers: [][][3]float64{{{0, 1, 1}, {500, 2, 2}}}}).paths(); err != nil {
+		t.Fatalf("a half-second touch: %v", err)
+	}
+	target := func(context.Context, *service.Request) (Device, error) {
+		return Device{Call: tapservice.Call{Snapshot: model.Snapshot{Session: model.SessionKey{DeviceID: "b", Generation: 1}, TimeScale: 1000}}}, nil
+	}
+	h := &Live{verbs: New(nil, target, nil, nil)}
+	var pin model.SessionKey
+	err := h.send(context.Background(), Request{Call: &service.Request{Device: "b"}}, &liveInput{Kind: "key", Name: "return"}, 1, &pin)
+	if err == nil || !strings.Contains(err.Error(), "time scale (1000)") {
+		t.Fatalf("a key at time scale 1000: %v", err)
 	}
 }

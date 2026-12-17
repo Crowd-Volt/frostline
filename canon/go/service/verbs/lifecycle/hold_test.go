@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,5 +157,76 @@ func TestAGiveBackAnswersTheAgentOnlyOnceThePersonsLastLineLanded(t *testing.T) 
 	}
 	if got := <-asked; got["answered"] != true {
 		t.Fatalf("ask: %v", got)
+	}
+}
+
+// SEC-3347 F-A: a take that waited for the earlier person's line holds the device for its whole time from its answer, so the
+// wait never uses up the taker's hold; a take whose hold another person took meanwhile renews nothing.
+func TestATakeHoldsFromItsAnswerNotFromBeforeTheWait(t *testing.T) {
+	var clock atomic.Int64
+	clock.Store(time.Unix(1_790_000_000, 0).UnixNano())
+	people := &service.Holds{Now: func() time.Time { return time.Unix(0, clock.Load()) }}
+	holdCall(t, people, "device hold", `{"seconds": 60, "owner": "L1"}`, false)
+	end, ok := people.Drive("b", "L1") // A's line, still being typed
+	if !ok {
+		t.Fatal("the holder's line did not go")
+	}
+	took := make(chan map[string]any, 1)
+	go func() { took <- holdCall(t, people, "device hold", `{"seconds": 60, "owner": "L2"}`, false) }()
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		probe, went := people.Drive("b", "L1")
+		if !went {
+			break // L2's hold is in the book: the take now waits for A's line
+		}
+		probe()
+		if time.Now().After(until) {
+			t.Fatal("the take never placed its hold")
+		}
+	}
+	clock.Add(int64(50 * time.Second)) // A's line takes 50 s more
+	end()
+	out := <-took
+	answered := time.Unix(0, clock.Load())
+	if got, _ := out["until"].(float64); got != unixSeconds(answered.Add(time.Minute)) {
+		t.Fatalf("the take's hold ends at %v, want 60 s from its answer (%v)", got, unixSeconds(answered.Add(time.Minute)))
+	}
+	if until, held := people.Held("b"); !held || !until.Equal(answered.Add(time.Minute)) {
+		t.Fatalf("the book holds until %v (%v), want 60 s from the answer", until, held)
+	}
+	if _, ok := people.Renew("b", "L1", time.Minute); ok {
+		t.Fatal("A renewed the hold L2 took")
+	}
+}
+
+// SEC-3350 F1: a take whose hold lapsed while it waited for the earlier person's line is refused, never "held" with an end that
+// has passed: the page takes the device again, and meanwhile an agent's call is not let through under a hold nobody has.
+func TestATakeWhoseHoldLapsedDuringTheWaitIsRefused(t *testing.T) {
+	var clock atomic.Int64
+	clock.Store(time.Unix(1_790_000_000, 0).UnixNano())
+	people := &service.Holds{Now: func() time.Time { return time.Unix(0, clock.Load()) }}
+	holdCall(t, people, "device hold", `{"seconds": 60, "owner": "L1"}`, false)
+	end, ok := people.Drive("b", "L1")
+	if !ok {
+		t.Fatal("the holder's line did not go")
+	}
+	took := make(chan map[string]any, 1)
+	go func() { took <- holdCall(t, people, "device hold", `{"seconds": 60, "owner": "L2"}`, false) }()
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		probe, went := people.Drive("b", "L1")
+		if !went {
+			break
+		}
+		probe()
+		if time.Now().After(until) {
+			t.Fatal("the take never placed its hold")
+		}
+	}
+	clock.Add(int64(61 * time.Second)) // A's line outlasts L2's hold
+	end()
+	if out := <-took; out["ok"] != false || out["held"] == true {
+		t.Fatalf("a take whose hold lapsed answered %v", out)
+	}
+	if _, held := people.Held("b"); held {
+		t.Fatal("the lapsed take holds the device")
 	}
 }

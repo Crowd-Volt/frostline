@@ -93,6 +93,22 @@ func (h *Holds) Hold(device, owner string, d time.Duration) time.Time {
 	return until
 }
 
+// Renew restarts owner's hold of device for d (at most HoldMax) from now and says until when; ok false when the device is no
+// longer owner's (another person took it since, or the hold lapsed), which it then leaves alone. A take renews its hold once
+// the earlier person's line has landed, so the wait for it never uses up the taker's hold.
+func (h *Holds) Renew(device, owner string, d time.Duration) (until time.Time, ok bool) {
+	d = min(max(d, time.Second), HoldMax)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cur, held := h.held[device]
+	if !held || cur.owner != owner || !h.now().Before(cur.until) {
+		return time.Time{}, false
+	}
+	cur.until = h.now().Add(d)
+	h.held[device] = cur
+	return cur.until, true
+}
+
 // Release ends device's hold for owner. A hold another owner took since is left alone (Other): that person still drives. An
 // empty owner (a shell's give-back) ends any hold. The agent's ask stays open: Answer gives it the note once the person's last
 // live line has landed.
@@ -109,8 +125,9 @@ func (h *Holds) Release(device, owner string) Released {
 }
 
 // LandMax bounds how long a take or a give-back waits for the earlier owner's live line being sent to end (Landed): a line
-// plays for at most 20 s at its device's time scale (`live` refuses a longer one), after its device is opened.
-const LandMax = 60 * time.Second
+// plays for at most 20 s at its device's time scale (`live` refuses a longer one), after its device is opened, and a line
+// whose plan is not known stays in flight while every plan's files are removed. Its worst case, 65 s, fits with room.
+const LandMax = 75 * time.Second
 
 // Drive says whether a live session's line of owner's (`frostline live`, a canvas lease's hold id; "" for none) may go to
 // device now: only while owner holds it, or, for "", while nobody does. A line is checked as it is sent, never as it is read:
