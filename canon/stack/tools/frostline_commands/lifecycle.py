@@ -47,8 +47,8 @@ def _ls_prep(host: Host, path: str, bundle_id: str | None) -> Result:
 
 def warm_app(a: argparse.Namespace, host: Host) -> Result:
     """`_warm-app`: what `add` leaves to the launch machinery once the Go core has filed an app (service/verbs/lifecycle/add.go).
-    One warm-up launch does the app's one-time work (skipped with --no-warm, or while another app runs), then the
-    LaunchServices prep. Prints {"warm": ..., "ls_prep": ...}: the keys the add reply takes over."""
+    One warm-up launch does the app's one-time work (skipped with --no-warm, or while the solo session runs), on a device of
+    its own (#3334: never the whole box), then the LaunchServices prep. Prints {"warm": ..., "ls_prep": ...}: the keys the add reply takes over."""
     out: Result = {}
     host._order_launches(a.app)  # w2-prewarm-order: an add counts as a launch
     if not a.no_warm:
@@ -219,9 +219,16 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     return {"launch": {**keep, "device": launched.get("device"), "token": launched}}
 
 
+# #3334: why add keeps the warm launch's order record provisional when the host is not over its budget either
+ORDER_LATER = "the background pass records it once the box is quiet"
+
+
 def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     """lab 4 L4-0117: the warm-up launch is traced (as prewarm traces its launches), so the order launch has a record of this app's
-    files to evict first; untraced, the order launch recorded every already-resident page (MEASURED c415p: Ice Cubes 3.17 GB)."""
+    files to evict first; untraced, the order launch recorded every already-resident page (MEASURED c415p: Ice Cubes 3.17 GB).
+
+    #3334: with no device it warms up on a free slot (`--device auto`), never the solo session (every other `up` was refused busy
+    for the whole add), and its order record stays provisional for the background pass, which records it once the box is quiet."""
     s = host.read_session()
     if s and s.get("state") not in ("ended", "failed") and host.supervisor_alive(s):
         return {"skipped": "another app is running; it warms up on its first launch"}
@@ -231,10 +238,11 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         "FROSTLINE_CORE_NONDUMPABLE", None
     )  # the launch is a child of this command, as under sudo
     cli = [sys.executable, "-B", str(Path(host.entry_file).resolve())]
-    if host.DEVICE:
-        cli += ["--device", host.DEVICE]
-    shared = bool(host.DEVICE) and any(
-        x.get("device") != host.DEVICE for _, x in host.live_sessions()
+    # the launch is traced only on an otherwise idle box: another device's processes would be in its record (the background
+    # devices stop their recordings for any foreground launch, so they do not count)
+    shared = any(
+        x.get("device") not in (host.DEVICE, host.BG_DEVICE, host.LS_DEVICE)
+        for _, x in host.live_sessions()
     )
     # canon4.19 goal 4: the first services launch on a host seeds the LaunchServices store (MEASURED canon4.19 r2 VMs: iSH's
     # warm-up first frame 123-125 s instead of ~12 s; one VM's later launches never drew). For an app that needs the services
@@ -255,9 +263,11 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         "400",
         "--minutes",
         "10",
+        "--name",  # a plain `up` takes a free device instead of waiting for it (up_effects.reserve_launch)
+        f"{up_effects.ADD_WARM_UP}{int(t)}-{os.getpid()}",
     ]
     p = host.subprocess.run(
-        [*cli, *_UP_STEP],
+        [*cli, "--device", host.DEVICE or "auto", *_UP_STEP],
         input=json.dumps(
             {
                 "v": PROTOCOL,
@@ -282,14 +292,15 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         "first_frame_s": (r.get("boot") or {}).get("first_frame"),
         "run": r.get("run"),
     }
+    device = host.DEVICE or r.get("device")  # the slot `auto` took
+    if device:
+        cli += ["--device", device]
     if r.get("ok"):
         shot = host.warm_shots_dir() / (
             "{}-first.png".format(re.sub(r"[^0-9A-Za-z.-]+", "-", a.name))
         )
         shot.parent.mkdir(parents=True, exist_ok=True)
-        front = [host.KIT_FRONT]
-        if host.DEVICE:
-            front += ["--device", host.DEVICE]
+        front = [host.KIT_FRONT, *cli[3:]]
         host.subprocess.run(
             [*front, "screenshot", str(shot)], capture_output=True, env=env
         )
@@ -311,31 +322,14 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         w["services"] = (
             "off for this warm-up; the background LaunchServices prep seeds the store and records the order"
         )
-    over = (
-        host._order_over_budget(w) if w["ok"] and not ls_cold and not shared else None
-    )  # lab 4 L4-0140
-    if over:  # bounded under host load: the warm launch's record, provisional; the background pass refines it
-        o = host._order_provisional(Path(a.app), argparse.Namespace(variant=None), over)
-        w["order"] = {k: o.get(k) for k in ("ok", "seconds", "order", "provisional")}
-        w["seconds"] = round(host.time.time() - t, 1)
-    elif (
-        w["ok"] and not ls_cold
-    ):  # canon4.12 r7 (lab 4 L4-0081): record the first-touch order (one evicted launch, ~15-20 s)
-        o = host._prewarm_order(
-            cli, env, Path(a.app), argparse.Namespace(variant=None, timeout=400)
-        )
-        w["order"] = {
-            k: o.get(k)
-            for k in (
-                "ok",
-                "seconds",
-                "first_frame_s",
-                "order",
-                "message",
-                "skipped",
-                "coverage",
-            )
-        }
+    # #3334: never a second (evicting) launch inside add (see the docstring). The warm-up's own down kicked the background
+    # pass before this queued the app, so it is kicked again (advisory).
+    if w["ok"] and not ls_cold:
+        why = host._order_over_budget(w) or ORDER_LATER
+        o = host._order_provisional(Path(a.app), argparse.Namespace(variant=None), why)
+        with contextlib.suppress(Exception):
+            host._cache_reorder_kick()
+        w["order"] = {k: v for k, v in o.items() if k not in ("app", "attempt")}
         w["seconds"] = round(host.time.time() - t, 1)
     return w
 

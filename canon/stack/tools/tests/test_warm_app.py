@@ -1,6 +1,7 @@
 """`_warm-app`: what `add` leaves to the launch machinery once the Go core filed an app (lifecycle.warm_app)."""
 
 import argparse
+import fcntl
 import json
 import os
 import sys
@@ -14,7 +15,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-from frostline_commands import lifecycle  # noqa: E402
+from frostline_commands import lifecycle, up_effects  # noqa: E402
 
 
 def _host(
@@ -33,7 +34,15 @@ def _host(
     host._ls_kept.return_value = None
     host._bg_ls_queue.return_value = {"state": "queued"}
     host._order_over_budget.return_value = None
-    host._prewarm_order.return_value = {"ok": True, "seconds": 3, "order": "recorded"}
+    host._order_provisional.return_value = {
+        "ok": True,
+        "seconds": 0.5,
+        "order": {"bytes": 1},
+        "provisional": "later",
+    }
+    host._prewarm_order.side_effect = AssertionError(
+        "add records no order itself (#3334)"
+    )
     host.warm_shots_dir.return_value = root / "shots"
     host.own_launch_session.return_value = "sid1"
     host.down_own.side_effect = lambda me, sid, why: [
@@ -54,6 +63,7 @@ def _host(
                     "boot": {"first_frame": 5.5},
                     "run": "/r",
                     "session": "sid1",
+                    "device": host.DEVICE or "d3",
                 }
             )
             if "_runtime" in argv
@@ -109,13 +119,23 @@ class WarmApp(unittest.TestCase):
         self.assertEqual(Path(warm["screenshot"]).name, "alice-X-first.png")
         argvs = [argv for argv, _ in runs]
         self.assertEqual(
-            argvs[0][3:], ["_runtime", "up"]
-        )  # the runtime's own launch: `boot.run` of `up`
+            argvs[0][3:], ["--device", "auto", "_runtime", "up"]
+        )  # the runtime's own launch: `boot.run` of `up`, on a free device slot (#3334)
         request = json.loads(runs[0][1]["input"])
         self.assertEqual(request["method"], "boot.run")
         self.assertEqual(request["spec"]["words"][:2], ["--app", "/s/apps/alice/X.app"])
+        self.assertEqual(argvs[1][1:3], ["--device", "d3"])  # the slot the launch took
         self.assertIn("screenshot", argvs[1])
-        self.assertEqual(argvs[2][3:], ["down", "--session", "sid1"])
+        self.assertEqual(argvs[2][3:], ["--device", "d3", "down", "--session", "sid1"])
+        self.assertEqual(
+            len(argvs), 3
+        )  # no order launch (#3334): the background pass records it
+        host._order_provisional.assert_called_once()
+        self.assertEqual(
+            host._order_provisional.call_args.args[2], lifecycle.ORDER_LATER
+        )
+        host._cache_reorder_kick.assert_called_once()  # after the queue: the warm-up's own down kicked before it
+        self.assertEqual(warm["order"]["provisional"], "later")
         for _, kw in runs:
             self.assertNotIn(
                 "FROSTLINE_CORE_NONDUMPABLE", kw["env"]
@@ -175,6 +195,154 @@ class WarmApp(unittest.TestCase):
                 host,
             )
         self.assertEqual(got, {"ls_prep": {"state": "queued", "why": "learned"}})
+
+
+class FirstAddSharesTheBox(unittest.TestCase):
+    """#3334: the first `add` of a build warmed it up in the solo session, which holds the host LAUNCH.lock exclusive, so every
+    device `up` on the box was refused busy until the add ended (MEASURED lab 13, 4.38.45: 3 of 3 runs). A device takes the
+    lock shared (up_effects.share_the_box); the warm-up now names a device too, so another device starts beside it."""
+
+    def test_another_devices_up_starts_while_an_add_warms_up(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / "LAUNCH.lock"
+            outcome: dict[str, object] = {}
+            runs: list[tuple[list[str], dict[str, Any]]] = []
+            host = _host(Path(d), runs)
+            plain = host.subprocess.run.side_effect
+
+            def launch(
+                argv: list[str], **kw: str | bool | dict[str, str]
+            ) -> SimpleNamespace:
+                if "_runtime" not in argv:
+                    return plain(argv, **kw)
+                head = argv[: argv.index("_runtime")]
+                device = (
+                    head[head.index("--device") + 1] if "--device" in head else None
+                )
+                warm_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+                # the launch's hold: a device's is shared, the solo session's exclusive (frostline_core L4-0097)
+                fcntl.flock(
+                    warm_fd,
+                    (fcntl.LOCK_SH if device else fcntl.LOCK_EX) | fcntl.LOCK_NB,
+                )
+                try:
+                    outcome["device"] = device
+                    other = mock.MagicMock()
+                    other._launch_lock.side_effect = lambda fd, mode, timeout=30: (
+                        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                    )
+                    other.live_sessions.return_value = [("p", {"device": device})]
+                    other._session_device.return_value = (
+                        None if device is None else "d3"
+                    )
+                    other.busy_solo_holds_box.side_effect = RuntimeError(
+                        "busy: a solo session is using the whole box"
+                    )
+                    up_fd = os.open(lock, os.O_RDWR)
+                    try:
+                        up_effects.share_the_box(
+                            other, up_fd
+                        )  # another device's `up`, as it starts
+                        outcome["other_up"] = "started"
+                    except RuntimeError as e:
+                        outcome["other_up"] = str(e)
+                    finally:
+                        os.close(up_fd)
+                finally:
+                    os.close(warm_fd)
+                return plain(argv, **kw)
+
+            host.subprocess.run.side_effect = launch
+            host._prewarm_order.side_effect = (
+                None  # this test is about the warm launch's hold only
+            )
+            got = lifecycle.warm_app(
+                argparse.Namespace(
+                    app="/s/apps/X.app", name="X", bundle_id=None, no_warm=False
+                ),
+                host,
+            )
+        self.assertTrue(cast("dict[str, Any]", got["warm"])["ok"])
+        self.assertEqual(outcome["other_up"], "started")
+        self.assertEqual(outcome["device"], "auto")
+
+    def test_an_add_naming_a_device_warms_on_it_and_a_busy_box_skips_the_trace(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runs: list[tuple[list[str], dict[str, Any]]] = []
+            host = _host(Path(d), runs)
+            host.DEVICE = "alice-1"
+            host.live_sessions.return_value = [
+                ("p", {"device": "d2"}),
+                ("q", {"device": host.BG_DEVICE}),
+            ]
+            lifecycle.warm_app(
+                argparse.Namespace(
+                    app="/a.app", name="a", bundle_id=None, no_warm=False
+                ),
+                host,
+            )
+        self.assertEqual(runs[0][0][3:5], ["--device", "alice-1"])
+        self.assertNotIn(
+            "FROSTLINE_READAHEAD_TRACE", runs[0][1]["env"]
+        )  # d2 is another device's launch
+        host._order_provisional.assert_called_once()  # queued for the background pass, never recorded with d2 up
+
+    def test_a_plain_up_takes_a_free_device_instead_of_waiting_for_an_add_warm_up(
+        self,
+    ) -> None:
+        """a plain `up` (the solo session) waited for the warm-up's device to end (MEASURED lab 13: 15.9 s against ~10 s);
+        beside only tool devices it takes a free device (L4-0232 c), and an add's warm-up is one of them"""
+
+        class Reserved(Exception):
+            pass
+
+        def reserve(live_id: str) -> argparse.Namespace:
+            host = mock.MagicMock()
+            host.DEVICE, host.SOLO, host.GATED, host.AGENT_ROOT = (
+                None,
+                False,
+                False,
+                Path("/s/agent"),
+            )
+            host.live_sessions.return_value = [
+                ("/s/agent/devices/d1/session.json", {"id": live_id, "state": "ready"})
+            ]
+            host.readahead_start.side_effect = (
+                Reserved  # past the device decision: the test ends here
+            )
+            a = argparse.Namespace(no_wait=False, standby=False, _pool=None, _locks=[])
+            intent = up_effects.LaunchIntent(
+                None, None, None, float("inf"), 0, None, {}, {}
+            )
+            with mock.patch.dict(os.environ), self.assertRaises(Reserved):
+                up_effects.reserve_launch(a, host, intent)
+            a.host = host
+            return a
+
+        moved = reserve("add-warm-1797518532-4242")
+        moved.host.select_auto_device.assert_called_once()
+        self.assertIn("add's warm-up", moved._moved)
+        stays = reserve(
+            "agent-20261217T144213-815729482"
+        )  # somebody's own device: the plain up is solo, as before
+        stays.host.select_auto_device.assert_not_called()
+
+    def test_the_warm_up_session_is_named_as_an_add_warm_up(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runs: list[tuple[list[str], dict[str, Any]]] = []
+            host = _host(Path(d), runs)
+            lifecycle.warm_app(
+                argparse.Namespace(
+                    app="/a.app", name="a", bundle_id=None, no_warm=False
+                ),
+                host,
+            )
+        words = json.loads(runs[0][1]["input"])["spec"]["words"]
+        self.assertTrue(
+            words[words.index("--name") + 1].startswith(up_effects.ADD_WARM_UP)
+        )
 
 
 if __name__ == "__main__":

@@ -26,6 +26,12 @@ from .host import Host
 from .schema import Result
 from .specs import UP
 
+ADD_WARM_UP = "add-warm-"  # #3334: the session name of `add`'s warm-up (lifecycle._warm_launch), which a plain `up` never waits for
+
+
+def _warming(session: dict[str, Any]) -> bool:
+    return str(session.get("id")).startswith(ADD_WARM_UP)
+
 
 def share_the_box(host: Host, fd: int) -> None:
     """a device's shared hold of the host LAUNCH.lock. A live solo session holds it exclusive until its down, so no wait ends
@@ -476,17 +482,16 @@ def reserve_launch(
     if host.DEVICE is None and not host.SOLO and not host.GATED:
         # lab 4 L4-0232 (team decision c): a plain up while only tool devices (exec-host) are up takes a free device (as
         # --device auto) instead of waiting 30 s on their host lock and failing busy; --solo still waits for the whole box
+        # #3334: an add's warm-up (its own short session on a free slot) is one of those too
         live = host.live_sessions()
         if (
             live
-            and all(x.get("exec_host") or x.get("xct") for _, x in live)
+            and all(x.get("exec_host") or x.get("xct") or _warming(x) for _, x in live)
             and all(Path(p).parent != host.AGENT_ROOT for p, _ in live)
         ):
             host.select_auto_device()
             os.environ["FROSTLINE_DEVICE"] = "auto"
-            a._moved = (
-                "only tool devices (exec-host) were up: this launch took a free device"
-            )
+            a._moved = "only tool devices (exec-host) or an add's warm-up were up: this launch took a free device"
     if host._DEV_ARG == "auto":  # lab 4 L4-0097: first free d1..d16
         lock_fd = host.auto_slot(a)
     trace_stop = (

@@ -14310,7 +14310,7 @@ def _fg_quiet(since):
     except SS.SessionStoreError:   # no answer is never a quiet host
         return False, time.time()
     for s in sessions.values():
-        if s.get('device') == BG_DEVICE:
+        if s.get('device') == BG_DEVICE or _free_standby(s):   # #3334: an unclaimed standby idles (its claim is a foreground start)
             continue
         if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
             return False, time.time()
