@@ -14,6 +14,11 @@
 #include <string.h>
 #include <stdatomic.h>
 #include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <errno.h>
+#include <signal.h>
 struct bootstrap_lookup {
  uint64_t handle,flags,type,lookup_handle;
  int64_t targetpid;
@@ -191,7 +196,7 @@ static inline uint32_t bootstrap_registry_lookup(const char *name) {
  * its first check-in-style lookup; every other peer gets a send right, so
  * messages queue until the owner services them. Independent of the six
  * hardcoded names above. */
-#define BOOTSTRAP_RESERVED_MAX 256   /* lab 2 L2-LS-0007: was 24; lsd alone owns 14 MachServices (MEASURED ls08: 11 of them reserve-refused); covers lab 4 L4-0002 (160: + dynamic org.frostline.webkit.* helper names) */
+#define BOOTSTRAP_RESERVED_MAX 256   /* lab 2 L2-LS-0007: was 24; lsd alone owns 14 MachServices (MEASURED ls08: 11 of them reserve-refused); the dynamic org.frostline.webkit.* names have their own table below, issue #3287) */
 /* lab 2 C74: failed_until = CLOCK_MONOTONIC second until which the name answers 124 (its job crash-looped or exited for good;
  * 0 = serving, LONG_MAX = for the rest of the launch). orphan_deaths = job deaths while callers waited on the name unchecked-in. */
 struct bootstrap_reserved_entry { char name[128]; uint32_t recv_port; uint32_t send_port; long owner; int moved; long failed_until; int orphan_deaths; };
@@ -205,14 +210,28 @@ static inline int bootstrap_reserved_failed(struct bootstrap_reserved_entry *e) 
 }
 static struct bootstrap_reserved_entry bootstrap_reserved[BOOTSTRAP_RESERVED_MAX];
 static _Atomic int bootstrap_reserved_n;
+/* Why a reservation was refused: > 0 is the kern_return of the failed port call. */
+#define BOOTSTRAP_RESERVE_FULL (-1)
+#define BOOTSTRAP_RESERVE_NAME (-2)
+#define BOOTSTRAP_RESERVE_SENDER (-3)   /* a WebKit name asked for by neither its UI process nor a descendant of it */
+static inline const char *bootstrap_reserve_reason(int rc) {
+ return !rc?"none":rc==BOOTSTRAP_RESERVE_FULL?"table-full":rc>0?"port-allocation":rc==BOOTSTRAP_RESERVE_SENDER?"foreign-sender":"bad-name";
+}
+/* A fresh port whose receive and send rights this provider holds under one name. 0, or the kern_return. */
+static inline int bootstrap_reserve_port(uint32_t *port) {
+ int kr=(int)mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,port);
+ if(kr)return kr;
+ kr=(int)mach_port_insert_right(mach_task_self(),*port,*port,MACH_MSG_TYPE_MAKE_SEND);
+ if(kr)mach_port_mod_refs(mach_task_self(),*port,MACH_PORT_RIGHT_RECEIVE,-1);
+ return kr;
+}
 static inline int bootstrap_reserve_name(const char *name) {
  int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
- if(!name||!*name)return -1;
+ if(!name||!*name||strlen(name)>=sizeof(bootstrap_reserved[0].name))return BOOTSTRAP_RESERVE_NAME;
  for(int i=0;i<n;i++)if(!strcmp(bootstrap_reserved[i].name,name))return 0;
- if(n>=BOOTSTRAP_RESERVED_MAX)return -1;
- uint32_t port=0;
- if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port))return -1;
- if(mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND))return -1;
+ if(n>=BOOTSTRAP_RESERVED_MAX)return BOOTSTRAP_RESERVE_FULL;
+ uint32_t port=0; int kr=bootstrap_reserve_port(&port);
+ if(kr)return kr;
  strcpy(bootstrap_reserved[n].name,name);
  bootstrap_reserved[n].recv_port=port;
  bootstrap_reserved[n].send_port=port;
@@ -240,6 +259,137 @@ static inline struct bootstrap_reserved_entry *bootstrap_reserved_find(const cha
 static inline int bootstrap_webkit_dynamic(const char *name) {
  return name&&!strncmp(name,BOOTSTRAP_WEBKIT_PREFIX,sizeof(BOOTSTRAP_WEBKIT_PREFIX)-1)&&strlen(name)<128;
 }
+/* Issue #3287: those names, org.frostline.webkit.<kind>.<UI pid>.<n>, in a table of their own. Every web view launch uses a new
+ * one, and they used to take bootstrap_reserved entries that nothing gives back (a plist name outlives its job on purpose):
+ * MEASURED 4.38.45: 191 to 211 of the 256 were launchd names, so the 44th to 64th web view of a session, open or closed, got no
+ * port and stayed blank. An entry here ends with its helper: the port the helper took is dead, the helper is gone, or it ended (or
+ * its UI process did) without taking it. An ended entry keeps its name, holds no port and owner -1, and answers 124; the slot that ended
+ * first is used again once every slot has been used, so a late lookup of a dead helper's name is refused, not left to wait on a
+ * new port nobody will check in.
+ * Only the registry thread (display.c registry_main) touches this table, so a slot cannot change name under a reader. Other
+ * threads use bootstrap_reserved_find, which never looks here. */
+#define BOOTSTRAP_WEBKIT_MAX 512
+/* ended: 0 = in use, else the order it ended in. start: when the process the entry hangs on started (the UI process until the
+ * check-in, the helper after it), so that another process with its pid later is not taken for it; 0 = not known. */
+struct bootstrap_webkit_entry { struct bootstrap_reserved_entry e; unsigned long long ended,start; };
+static struct bootstrap_webkit_entry bootstrap_webkit[BOOTSTRAP_WEBKIT_MAX];
+static int bootstrap_webkit_n;
+static unsigned long long bootstrap_webkit_ended;
+static inline int bootstrap_webkit_live(void) {
+ int live=0; for(int i=0;i<bootstrap_webkit_n;i++)live+=!bootstrap_webkit[i].ended;
+ return live;
+}
+static inline struct bootstrap_webkit_entry *bootstrap_webkit_find(const char *name) {
+ if(!bootstrap_webkit_dynamic(name))return NULL;
+ for(int i=0;i<bootstrap_webkit_n;i++)if(!strcmp(bootstrap_webkit[i].e.name,name))return &bootstrap_webkit[i];
+ return NULL;
+}
+/* The entry a request's name has in either table. Registry thread only. */
+static inline struct bootstrap_reserved_entry *bootstrap_service_find(const char *name) {
+ struct bootstrap_webkit_entry *w=bootstrap_webkit_find(name);
+ return w?&w->e:bootstrap_reserved_find(name);
+}
+/* The UI process that launched the helper: the last part but one of the name (a kind can have a dot in it). 0 when the name does
+ * not end in .<pid>.<n>. */
+static inline long bootstrap_webkit_ui_pid(const char *name) {
+ if(!bootstrap_webkit_dynamic(name))return 0;
+ const char *kind=name+sizeof(BOOTSTRAP_WEBKIT_PREFIX)-1,*p=name+strlen(name); long pid=0,unit=1; int digits=0;
+ while(p>kind&&p[-1]>='0'&&p[-1]<='9'){ p--; digits++; }
+ if(!digits||p<=kind||*--p!='.')return 0;
+ for(digits=0;p>kind&&p[-1]>='0'&&p[-1]<='9'&&digits<10;digits++,unit*=10)pid+=(*--p-'0')*unit;
+ return digits&&p-1>kind&&p[-1]=='.'&&pid>1&&pid<=INT_MAX?pid:0;
+}
+static inline void bootstrap_webkit_end(struct bootstrap_webkit_entry *w,const char *why) {
+ uint32_t port=w->e.send_port;
+ fprintf(stderr,"linux-display webkit-dynamic-end name=%s owner=%ld why=%s live=%d\n",w->e.name,w->e.owner,why,bootstrap_webkit_live()-1);
+ w->e.recv_port=w->e.send_port=0; w->e.owner=-1; w->e.failed_until=LONG_MAX;
+ w->ended=++bootstrap_webkit_ended;
+ if(!w->e.moved)mach_port_mod_refs(mach_task_self(),port,MACH_PORT_RIGHT_RECEIVE,-1);   /* messages queued for the helper die, and their reply rights */
+ mach_port_deallocate(mach_task_self(),port);   /* the send right, a dead name by now */
+ w->e.moved=0;
+}
+/* The port behind this name is gone: its receive right's holder died and took it along (no port-destroyed request was armed). */
+static inline int reserved_port_dead(uint32_t name) {
+ mach_port_type_t type=0;
+ return name&&!mach_port_type(mach_task_self(),name,&type)&&(type&MACH_PORT_TYPE_DEAD_NAME);
+}
+#ifndef BOOTSTRAP_PROC_STAT
+#define BOOTSTRAP_PROC_STAT "/Volumes/SystemRoot/proc/%ld/stat"
+#endif
+/* Field 22 of the process's stat line, clock ticks since boot; 0 when it cannot be read. */
+static inline unsigned long long bootstrap_pid_start(long pid) {
+ char path[96],line[1024]; snprintf(path,sizeof(path),BOOTSTRAP_PROC_STAT,pid);
+ FILE *f=fopen(path,"r"); if(!f)return 0;
+ size_t n=fread(line,1,sizeof(line)-1,f); fclose(f); line[n]=0;
+ char *p=strrchr(line,')'); unsigned long long start=0;
+ if(!p||sscanf(p+1," %*c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu",&start)!=1)return 0;
+ return start;
+}
+/* The process is gone. exact also reads its start time: the pid can be another process's by now. */
+static inline int bootstrap_pid_gone(long pid,unsigned long long start,int exact) {
+ if(pid<=0)return 0;
+ if(kill((pid_t)pid,0)&&errno==ESRCH)return 1;
+ unsigned long long now=exact&&start?bootstrap_pid_start(pid):0;
+ return now&&now!=start;
+}
+/* Ends the entry when its helper is gone. Returns 1 when the entry has ended. The bridge's report, a lookup and the trust check are
+ * exact; a reservation looks at every entry, so it is exact only when the table is full (a missed report costs a slot until then). */
+static inline int bootstrap_webkit_check(struct bootstrap_webkit_entry *w,int exact) {
+ if(w->ended)return 1;
+ if(w->e.moved) {
+  if(reserved_port_dead(w->e.send_port)){ bootstrap_webkit_end(w,"port-dead"); return 1; }
+  /* MEASURED (lab 8): a helper killed right after its check-in leaves a port that never becomes a dead name. The process decides
+   * then, and the bridge reports each helper once it is reaped */
+  if(!bootstrap_pid_gone(w->e.owner,w->start,exact))return 0;
+  bootstrap_webkit_end(w,"helper-gone"); return 1;
+ }
+ if(!bootstrap_pid_gone(bootstrap_webkit_ui_pid(w->e.name),w->start,exact))return 0;
+ bootstrap_webkit_end(w,"ui-process-gone"); return 1;
+}
+/* The check-in's answer was not sent: the helper died first. Its receive right can still be in this task, and its port would never
+ * die by itself. Asked here only, right after the failed reply: a receive right seen later is one the helper sent to some XPC
+ * listener of this process, and belongs to that connection. */
+static inline void bootstrap_webkit_reply_lost(const char *name) {
+ struct bootstrap_webkit_entry *w=bootstrap_webkit_find(name); mach_port_type_t type=0;
+ if(!w||w->ended||!w->e.moved)return;
+ if(!mach_port_type(mach_task_self(),w->e.send_port,&type)&&(type&MACH_PORT_TYPE_RECEIVE))w->e.moved=0;
+ bootstrap_webkit_end(w,"reply-lost");
+}
+/* pid is a running helper that checked its name in. A dead helper's pid can belong to another process by now; without both start
+ * times it is not trusted. */
+static inline int bootstrap_webkit_is_helper(long pid) {
+ for(int i=0;i<bootstrap_webkit_n;i++)if(pid>0&&bootstrap_webkit[i].e.owner==pid&&!bootstrap_webkit_check(&bootstrap_webkit[i],1)&&bootstrap_webkit[i].start&&bootstrap_pid_start(pid)==bootstrap_webkit[i].start)return 1;
+ return 0;
+}
+/* pid checks the name in: the entry hangs on it from now on. */
+static inline void bootstrap_webkit_claim(const char *name,long pid) {
+ struct bootstrap_webkit_entry *w=bootstrap_webkit_find(name);
+ if(w&&!w->ended){ w->e.owner=pid; w->start=bootstrap_pid_start(pid); }
+}
+static inline int bootstrap_webkit_reserve(const char *name) {
+ if(!bootstrap_webkit_dynamic(name))return BOOTSTRAP_RESERVE_NAME;
+ if(bootstrap_webkit_find(name))return 0;
+ struct bootstrap_webkit_entry *w=NULL;
+ for(int i=0;i<bootstrap_webkit_n;i++)
+  if(bootstrap_webkit_check(&bootstrap_webkit[i],0)&&(!w||bootstrap_webkit[i].ended<w->ended))w=&bootstrap_webkit[i];
+ if(bootstrap_webkit_n<BOOTSTRAP_WEBKIT_MAX)w=&bootstrap_webkit[bootstrap_webkit_n];
+ for(int i=0;i<bootstrap_webkit_n&&!w;i++)if(bootstrap_webkit_check(&bootstrap_webkit[i],1))w=&bootstrap_webkit[i];
+ if(!w)return BOOTSTRAP_RESERVE_FULL;
+ uint32_t port=0; int kr=bootstrap_reserve_port(&port);
+ if(kr)return kr;
+ memset(w,0,sizeof(*w));
+ strcpy(w->e.name,name); w->e.recv_port=w->e.send_port=port; w->start=bootstrap_pid_start(bootstrap_webkit_ui_pid(name));
+ if(w==&bootstrap_webkit[bootstrap_webkit_n])bootstrap_webkit_n++;
+ return 0;
+}
+/* A helper that ended before its check-in (WebKit can end one right after launch) leaves a port nobody will take. The bridge
+ * says so by checking the name in itself once the helper has been reaped. A name this table does not know yet gets an ended entry:
+ * the UI process can look the helper up after it ended, and that lookup must not make a live entry nobody ever ends. */
+static inline void bootstrap_webkit_abandoned(const char *name) {
+ if(bootstrap_webkit_reserve(name))return;
+ struct bootstrap_webkit_entry *w=bootstrap_webkit_find(name);
+ if(w&&!w->ended&&!w->e.moved)bootstrap_webkit_end(w,"never-checked-in");
+}
 static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup *r) {
  if((routine!=207&&routine!=804)||!r)return 45;
  if(routine==207&&bootstrap_lookup_supported(r)&&bootstrap_registry_lookup(r->name))return 0;
@@ -252,7 +402,7 @@ static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup
   int zero=1; for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])zero=0;
   if(zero)return 0;
  }
- { struct bootstrap_reserved_entry *e0=bootstrap_reserved_find(r->name); if(e0)return bootstrap_reserved_failed(e0)?124:0; }   /* lab 2 C74 */
+ { struct bootstrap_reserved_entry *e0=bootstrap_service_find(r->name); if(e0)return bootstrap_reserved_failed(e0)?124:0; }   /* lab 2 C74 */
  if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc")) {
   if(!atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire))return 124;
   /* Same genuine BS named endpoint API as FrontBoard: routine804, flags512,
@@ -317,7 +467,7 @@ static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup
 /* The real right bound to an exact admitted name; 0 when none exists. */
 static inline uint32_t bootstrap_lookup_port(const struct bootstrap_lookup *r) {
  if(!r)return 0;
- { struct bootstrap_reserved_entry *e=bootstrap_reserved_find(r->name); if(e)return e->send_port; } /* launchd: clients get the send right immediately; messages queue until the owner checks in */
+ { struct bootstrap_reserved_entry *e=bootstrap_service_find(r->name); if(e)return e->send_port; } /* launchd: clients get the send right immediately; messages queue until the owner checks in */
  { uint32_t registered=bootstrap_registry_lookup(r->name); if(registered)return registered; }
  if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc"))
   return atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire);

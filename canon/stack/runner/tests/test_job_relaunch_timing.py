@@ -15,6 +15,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[4] / 'runtime/arm-display'
 LAUNCHER = (SRC / 'launcher.c').read_text()
 DISPLAY = (SRC / 'display.c').read_text()
+WIRE = (SRC / 'bootstrap_wire.h').read_text()
 
 
 def function(source, signature):
@@ -134,7 +135,7 @@ class RelaunchThrottle(unittest.TestCase):
 
 class Reclaim(unittest.TestCase):
     def test_waits_only_for_rights_that_can_still_come_back(self):
-        out = run_c(RECLAIM % {'dead': function(DISPLAY, 'static int reserved_port_dead(mach_port_t name)'),
+        out = run_c(RECLAIM % {'dead': function(WIRE, 'static inline int reserved_port_dead(uint32_t name)'),
                                'reclaim': function(DISPLAY, 'int linux_display_job_reclaim(long pid,int wait_ms,int demand)')})
         lines = dict(line.split(' ', 1) for line in out.splitlines())
         self.assertEqual(lines['dead'], 'slept=0 back=0 fresh_moved=0,0', 'dead rights are replaced at once')

@@ -51,6 +51,9 @@ extern xpc_connection_t wkb_xpc_connection_create_mach_service(const char *name,
     __asm__("_xpc_connection_create_mach_service");
 extern pid_t wkb_xpc_connection_get_pid(xpc_connection_t c) __asm__("_xpc_connection_get_pid");
 #define WKB_MACH_SERVICE_LISTENER (1 << 0)
+/* the iOS SDK ships no <servers/bootstrap.h> */
+extern mach_port_t bootstrap_port;
+extern kern_return_t bootstrap_check_in(mach_port_t bp, const char *name, mach_port_t *port);
 extern int NSExtensionMain(int argc, char *argv[]);
 
 #define WKB_LOG(fmt, ...) do { fprintf(stderr, "frostline-wkbridge pid=%d " fmt "\n", getpid(), ##__VA_ARGS__); fflush(stderr); } while (0)
@@ -873,11 +876,16 @@ static char **wkb_child_env(const char *service, const char *bundle) {
     return envp;
 }
 
-struct wkb_reap { pid_t pid; void (^interruption)(void); char bundle[160]; };
+struct wkb_reap { pid_t pid; void (^interruption)(void); char bundle[160], service[160]; };
 static void *wkb_reaper(void *arg) {
     struct wkb_reap *r = arg; int status = 0; pid_t w;
     do { w = (pid_t)wkb_linux(WKB_L_WAIT4, r->pid, (long)&status, 0, 0, 0); } while (w == -4 /* -EINTR */);
     WKB_LOG("helper %s pid=%d exited waited=%d status=0x%x", r->bundle, r->pid, w, status);
+    /* Issue #3287: this helper's name ends with it. One that ended before its own check-in left a port with the provider that nobody
+     * will take; the provider drops it when this process, the name's UI process, checks the name in. The answer is always an error
+     * (124, no such service): the right never comes here. */
+    mach_port_t none = MACH_PORT_NULL;
+    if (bootstrap_check_in(bootstrap_port, r->service, &none) == KERN_SUCCESS && none != MACH_PORT_NULL) mach_port_mod_refs(mach_task_self(), none, MACH_PORT_RIGHT_RECEIVE, -1);
     if (r->interruption) { void (^h)(void) = r->interruption; dispatch_async(dispatch_get_main_queue(), ^{ h(); }); }
     return NULL;
 }
@@ -1004,7 +1012,7 @@ static void wkb_launch(Class genuine, NSString *bundleID, id interruption, id co
     objc_setAssociatedObject(process, kWKBPid, @(pid), OBJC_ASSOCIATION_RETAIN);
     objc_setAssociatedObject(process, kWKBBundle, bundleID, OBJC_ASSOCIATION_RETAIN);
     struct wkb_reap *r = calloc(1, sizeof(*r));
-    r->pid = pid; r->interruption = [interruption copy]; strlcpy(r->bundle, bundleID.UTF8String, sizeof(r->bundle));
+    r->pid = pid; r->interruption = [interruption copy]; strlcpy(r->bundle, bundleID.UTF8String, sizeof(r->bundle)); strlcpy(r->service, service.UTF8String, sizeof(r->service));
     (void)CFBridgingRetain(r->interruption);
     pthread_t th; if (!pthread_create(&th, NULL, wkb_reaper, r)) pthread_detach(th);
     dispatch_async(dispatch_get_main_queue(), ^{ WKB_LOG("ui completion %s process=%p", bundleID.UTF8String, (__bridge void *)process); done(process, nil); });

@@ -95,6 +95,7 @@ static int launchd_socket_declared(const char *name) {
  return 0;
 }
 static int launchd_socket_sender_hosted(long pid) {
+ if(bootstrap_webkit_is_helper(pid))return 1;
  int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
  for(int i=0;i<rn;i++)if(bootstrap_reserved[i].owner>0&&pid_owner_match(pid,bootstrap_reserved[i].owner))return 1;
  return 0;
@@ -554,12 +555,6 @@ int linux_display_job_watch_owner(long pid) {
 /* After the job (owner pid) died: wait up to wait_ms for its receive rights to come back; a right that did not
  * (no notification) is replaced by a fresh one, so later lookups still name a live service. demand>0 marks the
  * job's names as demand-launched (owner = -pid) until the launcher starts it again. Returns rights recovered. */
-/* lab 3 v196: the right is gone for good: the name this provider keeps for lookups (the receive right's own name) is a dead name,
- * so the port was destroyed with the job instead of coming back through its port-destroyed request. */
-static int reserved_port_dead(mach_port_t name) {
- mach_port_type_t type=0;
- return name&&!mach_port_type(mach_task_self(),name,&type)&&(type&MACH_PORT_TYPE_DEAD_NAME);
-}
 int linux_display_job_reclaim(long pid,int wait_ms,int demand) {
  int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),back=0,fresh=0,dead=0,waited=0;
  /* lab 3 v196: wait only for rights that can still come back. MEASURED (lab 3 v195, 479 runs): no port-destroyed notification
@@ -639,10 +634,15 @@ int linux_display_job_drain_orphans(long pid) {
  }
  return drained;
 }
+static int display_reserve_name(const char *name) {
+ int rc=bootstrap_reserve_name(name);
+ if(rc)fprintf(stderr,"linux-display reserve-refused name=%s reason=%s rc=%d reserved=%d max=%d\n",name?name:"(null)",bootstrap_reserve_reason(rc),rc,
+  atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),BOOTSTRAP_RESERVED_MAX);
+ return rc;
+}
 /* Called by the launcher (same image) before a job is spawned. */
 void linux_display_reserve_service(const char *name) {
- if(bootstrap_reserve_name(name))fprintf(stderr,"linux-display reserve-refused name=%s\n",name);
- else fprintf(stderr,"linux-display reserved-service name=%s\n",name);
+ if(!display_reserve_name(name))fprintf(stderr,"linux-display reserved-service name=%s\n",name);
 }
 /* canon4.2 (lab 3 verdict15 0124) diagnosticd stub (LINUX_DISPLAY_DIAGNOSTICD_STUB=1, launcher.c). No diagnosticd
  * runs under Frostline. The simulator's libsystem_trace streams every os_log of a process that has OS_ACTIVITY_MODE unset
@@ -713,7 +713,7 @@ static void *diagnosticd_stub_main(void *arg) {
  }
 }
 int linux_display_start_diagnosticd_stub(void) {
- if(bootstrap_reserve_name("com.apple.diagnosticd"))return -1;
+ if(display_reserve_name("com.apple.diagnosticd"))return -1;
  struct bootstrap_reserved_entry *e=bootstrap_reserved_find("com.apple.diagnosticd");
  if(!e||e->owner)return -2;
  mach_port_limits_t lim={.mpl_qlimit=MACH_PORT_QLIMIT_LARGE};
@@ -991,6 +991,7 @@ static long uis_bootstrap_sender_pid(const void *bytes,size_t length) {
 static int uis_sender_is_hosted_job(long pid) {
  if(pid<=1)return 0;
  if(device_host_pid>0&&pid==device_host_pid)return 1;   /* lab 2 C55: a lookup the device host forwards for one of its jobs */
+ if(bootstrap_webkit_is_helper(pid))return 1;
  int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
  for(int i=0;i<rn;i++) if(bootstrap_reserved[i].owner>0&&pid_owner_match(pid,bootstrap_reserved[i].owner))return 1;
  return 0;
@@ -1732,7 +1733,7 @@ static void *registry_main(void *unused) {
    if(raw.h.msgh_size>=24&&raw.h.msgh_size<=sizeof(raw)-52) {
     mach_msg_audit_trailer_t dtr; memset(&dtr,0,sizeof(dtr));
     memcpy(&dtr,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(dtr));
-    long dpid=(long)dtr.msgh_audit.val[5]; int is_daemon=0;
+    long dpid=(long)dtr.msgh_audit.val[5]; int is_daemon=bootstrap_webkit_is_helper(dpid);
     int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
     for(int i=0;i<rn&&!is_daemon;i++)
      if(bootstrap_reserved[i].owner>0&&pid_owner_match(dpid,bootstrap_reserved[i].owner))is_daemon=1;
@@ -1839,16 +1840,23 @@ static void *registry_main(void *unused) {
   }
   /* Snapshot the real right before the policy check. The optional observer
    * only retires its admission; its right remains alive until process exit. */
-  if(decoded&&(routine==804||routine==805)&&bootstrap_webkit_dynamic(request.name)&&!bootstrap_reserved_find(request.name)) {
-   int rr=bootstrap_reserve_name(request.name);   /* lab 4 L4-0002 */
-   fprintf(stderr,"linux-display webkit-dynamic-reserve name=%s routine=%llu pid=%u rc=%d\n",request.name,
-    (unsigned long long)routine,sender.val[5],rr);
+  if(decoded&&(routine==804||routine==805||routine==206)&&bootstrap_webkit_dynamic(request.name)) {   /* lab 4 L4-0002, issue #3287 */
+   struct bootstrap_webkit_entry *we=bootstrap_webkit_find(request.name);
+   if(we)bootstrap_webkit_check(we,1);
+   if(routine!=804&&bootstrap_webkit_ui_pid(request.name)==(long)sender.val[5])bootstrap_webkit_abandoned(request.name);   /* the bridge: its helper ended */
+   else if(!we&&routine!=206) {
+    /* only the UI process the name carries, or a descendant of it (the helper), makes the entry; every process here descends from this one */
+    int rr=pid_owner_match((long)sender.val[5],bootstrap_webkit_ui_pid(request.name))&&!pid_owner_match((long)getpid(),bootstrap_webkit_ui_pid(request.name))?bootstrap_webkit_reserve(request.name):BOOTSTRAP_RESERVE_SENDER; static unsigned long long refused;
+    if(!rr||ld_reply_due(++refused))
+     fprintf(stderr,"linux-display webkit-dynamic-reserve name=%s routine=%llu pid=%u rc=%d reason=%s live=%d max=%d refused=%llu\n",request.name,
+      (unsigned long long)routine,sender.val[5],rr,bootstrap_reserve_reason(rr),bootstrap_webkit_live(),BOOTSTRAP_WEBKIT_MAX,refused);
+   }
   }
   /* lab 2 C95: a lookup of a running extension job's sub-service before the job checked it in (launchd: registered from the job) */
-  if(decoded&&(routine==804||routine==207)&&!bootstrap_reserved_find(request.name)) {
+  if(decoded&&(routine==804||routine==207)&&!bootstrap_service_find(request.name)) {
    extern long linux_display_job_extension_for_name(const char *) __attribute__((weak));
    long xo=linux_display_job_extension_for_name?linux_display_job_extension_for_name(request.name):0;
-   if(xo>0&&!bootstrap_reserve_name(request.name)){ struct bootstrap_reserved_entry *xe=bootstrap_reserved_find(request.name); if(xe)xe->owner=xo;
+   if(xo>0&&!display_reserve_name(request.name)){ struct bootstrap_reserved_entry *xe=bootstrap_service_find(request.name); if(xe)xe->owner=xo;
     fprintf(stderr,"linux-display extension-lookup-reserve name=%s owner=%ld sender=%u\n",request.name,xo,sender.val[5]); }
   }
   /* lab 2 C105: per-pid services (see perpid_service_checkin) */
@@ -1856,7 +1864,7 @@ static void *registry_main(void *unused) {
    static unsigned axlog; if(axlog++<64)fprintf(stderr,"linux-display axserver-request routine=%llu name=%s flags=%#llx targetpid=%lld sender=%u declared=%d\n",
     (unsigned long long)routine,request.name,(unsigned long long)request.flags,(long long)request.targetpid,sender.val[5],perpid_service_declared(request.name));
   }
-  if(decoded&&perpid_service_declared(request.name)&&!bootstrap_reserved_find(request.name)&&
+  if(decoded&&perpid_service_declared(request.name)&&!bootstrap_service_find(request.name)&&
      ((routine==805||routine==206)||((routine==207||routine==804)&&request.targetpid>0))) {
    extern void xpc_dictionary_set_mach_recv(xpc_object_t, const char *, mach_port_t);
    int pin=routine==805||routine==206; mach_port_t pport=pin?perpid_service_checkin(request.name,(long)sender.val[5]):perpid_service_find(request.name,(long)request.targetpid);
@@ -1879,15 +1887,15 @@ static void *registry_main(void *unused) {
   if(routine==805||routine==206) {   /* lab 4 L4-0009: 206 = legacy check-in, same reply */
    /* launchd check-in: the owner's first check-in takes the reserved receive
     * right (MOVE_RECEIVE) and the provider keeps its send right for lookups. */
-   struct bootstrap_reserved_entry *re=decoded?bootstrap_reserved_find(request.name):NULL;
+   struct bootstrap_reserved_entry *re=decoded?bootstrap_service_find(request.name):NULL;
    /* lab 2 C95: an extension job checks in the Mach services its bundle's launchd job would declare; launchd would have
     * reserved them from the job, here the job's first check-in of a name nobody holds reserves it for the job */
-   if(decoded&&!re&&linux_display_job_is_extension&&linux_display_job_is_extension((long)sender.val[5])&&!bootstrap_reserve_name(request.name)) {
-    re=bootstrap_reserved_find(request.name); if(re)re->owner=(long)sender.val[5];
+   if(decoded&&!re&&!bootstrap_webkit_dynamic(request.name)&&linux_display_job_is_extension&&linux_display_job_is_extension((long)sender.val[5])&&!display_reserve_name(request.name)) {
+    re=bootstrap_service_find(request.name); if(re)re->owner=(long)sender.val[5];
     fprintf(stderr,"linux-display extension-checkin-reserve name=%s pid=%u ok=%d\n",request.name,sender.val[5],re!=NULL);
    }
-   if(re&&re->owner==0&&bootstrap_webkit_dynamic(re->name)) {   /* lab 4 L4-0002: first checker owns it */
-    re->owner=(long)sender.val[5];
+   if(re&&re->owner==0&&bootstrap_webkit_dynamic(re->name)&&pid_owner_match((long)sender.val[5],bootstrap_webkit_ui_pid(re->name))) {   /* lab 4 L4-0002: first checker owns it; issue #3287: a descendant of its UI process */
+    bootstrap_webkit_claim(re->name,(long)sender.val[5]);
     fprintf(stderr,"linux-display webkit-dynamic-owner name=%s pid=%ld\n",re->name,re->owner);
    }
    if(!decoded) error=45;
@@ -1919,7 +1927,7 @@ static void *registry_main(void *unused) {
     * found no job and was answered 124 as well. After the gate opens, the provider's lookups are answered normally. */
    if(!error&&decoded&&(routine==207||routine==804)&&atomic_load_explicit(&bootstrap_gate_closed,memory_order_acquire)&&
       sender.val[5]==(uint32_t)getpid()) {
-    struct bootstrap_reserved_entry *ge=bootstrap_reserved_find(request.name);
+    struct bootstrap_reserved_entry *ge=bootstrap_service_find(request.name);
     if(ge&&ge->owner&&!ge->moved) {
      error=124;
      { static unsigned gate_own; if(gate_own++<16)fprintf(stderr,"linux-display early-children own-lookup name=%s answered=124 (job requests held)\n",request.name); }
@@ -1928,7 +1936,7 @@ static void *registry_main(void *unused) {
    /* lab 2 L2-LS-0018: a lookup of a demand-launched job's name starts the job again (the lookup is answered at once
     * with the provider-held send right; messages queue on the returned receive right until the job checks in). */
    if(!error&&decoded&&(routine==207||routine==804)&&linux_display_job_demand_hook) {   /* lab 2 C74: not while failed */
-    struct bootstrap_reserved_entry *de=bootstrap_reserved_find(request.name);
+    struct bootstrap_reserved_entry *de=bootstrap_service_find(request.name);
     if(de&&de->owner<0){ long old=-de->owner; fprintf(stderr,"linux-display job-demand name=%s old_owner=%ld\n",de->name,old);
      linux_display_job_demand_hook(old); }
    }
@@ -1988,12 +1996,13 @@ static void *registry_main(void *unused) {
 #endif
   /* lab 2 C55: a name nobody serves here is looked up in the other registry of the device (generation <-> device host) */
   if(error==124&&decoded&&(routine==207||routine==804)&&(MACH_PORT_VALID(registry_parent)||device_host_mode)&&
-     !bootstrap_reserved_find(request.name)&&   /* lab 2 C74: a failed hosted job's name is not served elsewhere */
+     !bootstrap_service_find(request.name)&&   /* lab 2 C74: a failed hosted job's name is not served elsewhere */
+     !bootstrap_webkit_dynamic(request.name)&&   /* issue #3287: a helper and its UI process share this registry; a refused name must not take a slot in the other one */
      registry_try_forward(&raw.h,request.name,(uint32_t)routine,(long)sender.val[5])){mach_msg_destroy(&raw.h);continue;}
   int known=error==0;
   if(!known)service=MACH_PORT_NULL;
   xpc_object_t reply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
-  if(!reply){bootstrap_reply_lost("context",name,sender.val[5],0);mach_msg_destroy(&raw.h);continue;}
+  if(!reply){if(checkin)bootstrap_webkit_reply_lost(name);bootstrap_reply_lost("context",name,sender.val[5],0);mach_msg_destroy(&raw.h);continue;}
   raw.h.msgh_remote_port=MACH_PORT_NULL; /* the reply object owns this actual right */
   /* routine 904 arrives with an empty dictionary (a libxpc start-up handshake);
    * answer it with an empty dictionary rather than an error dictionary. */
@@ -2007,6 +2016,7 @@ static void *registry_main(void *unused) {
     if(rc||ld_reply_due(reply_n))
      fprintf(stderr,"linux-display bootstrap-reply routine=%llu service=%s decoded=%d error=%d provided=%d port=%u rc=%d n=%llu sender=%u\n",(unsigned long long)routine,name,decoded,error,known,service,rc,reply_n,sender.val[5]); }
   xpc_release(reply);mach_msg_destroy(&raw.h);
+  if(rc&&checkin)bootstrap_webkit_reply_lost(name);
   if(rc)bootstrap_reply_lost("send",name,sender.val[5],rc);
  }
 }
