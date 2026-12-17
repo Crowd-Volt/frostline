@@ -11,7 +11,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"frostline/domain/fls1"
 )
@@ -377,6 +379,63 @@ func imageScene(seq uint32, n int) fls1.Snapshot {
 				Contents: fls1.Contents{Kind: fls1.ContentsImage, Hash: h, W: 1, H: 1, Format: fls1.FormatA8}})
 	}
 	return scene0(seq, ops...)
+}
+
+// SEC-scene-delta2 D4: every viewer frees an image once a checkpoint no longer names it. When it comes back the tap does not
+// offer it again by itself, so the verb asks for a SNAPSHOT, and sends the image again. An image the tap never sent is not
+// asked for, nor one a SNAPSHOT could not bring back, and the tap is asked at most once per askAgain.
+func TestAnImageThatLeftAndCameBackIsSentAgain(t *testing.T) {
+	img := rawImage(fls1.FormatA8, 2, 1, []byte{0, 128})
+	show := func(seq uint32, h fls1.Hash) fls1.Commit {
+		return fls1.Commit{Seq: seq, Media: float64(seq), Ops: []fls1.Op{fls1.PropsOp{ID: 1, Groups: 1 << fls1.GContents,
+			Contents: fls1.Contents{Kind: fls1.ContentsImage, Hash: h, W: 2, H: 1, Format: fls1.FormatA8}}}}
+	}
+	hide := func(seq uint32) fls1.Commit {
+		return fls1.Commit{Seq: seq, Media: float64(seq), Ops: []fls1.Op{fls1.PropsOp{ID: 1, Groups: 1 << fls1.GContents}}}
+	}
+	node := func(seq uint32) fls1.Snapshot { return scene0(seq, fls1.NodeOp{ID: 1, Ctx: 1}) }
+	shown := func(seq uint32, h fls1.Hash) fls1.Snapshot {
+		return scene0(seq, append([]fls1.Op{fls1.NodeOp{ID: 1, Ctx: 1}}, show(seq, h).Ops...)...)
+	}
+	never := fls1.Hash{9}
+	start := []fls1.Message{hello(), node(1), img, show(2, img.Hash), hide(3)} // each commit is followed by a checkpoint
+	for _, c := range []struct {
+		name            string
+		then            []fls1.Message
+		askAgain        time.Duration
+		images, resyncs int
+	}{
+		{"the tap offers it again", []fls1.Message{img, show(4, img.Hash)}, 0, 2, 0},
+		{"the tap does not: asked", []fls1.Message{show(4, img.Hash), hello(), img, shown(5, img.Hash), show(6, img.Hash)}, 0, 2, 1},
+		{"a SNAPSHOT without it ends the asking", []fls1.Message{show(4, img.Hash), hello(), shown(5, img.Hash), show(6, img.Hash), show(7, img.Hash)}, 0, 1, 1},
+		{"never sent: not asked", []fls1.Message{show(4, never), show(5, never)}, 0, 1, 0},
+		{"asked once per askAgain", []fls1.Message{show(4, img.Hash), hello(), node(5), img, show(6, img.Hash), hide(7), show(8, img.Hash), show(9, img.Hash)}, time.Hour, 2, 1},
+	} {
+		feed := &tapFeed{frames: framed(t, append(append([]fls1.Message{}, start...), c.then...)...)}
+		out, s, end := runScene(t, feed, func(s *sceneSession) { s.checkpointMin, s.checkpointCommits, s.askAgain = 0, 1, c.askAgain })
+		if !errors.Is(end.err, io.EOF) || s.refused != 0 {
+			t.Fatalf("%s: ended with %v after %d refusals", c.name, end.err, s.refused)
+		}
+		if s.images != c.images || feed.resyncs != c.resyncs {
+			t.Errorf("%s: images %d (want %d), resyncs %d (want %d)", c.name, s.images, c.images, feed.resyncs, c.resyncs)
+		}
+		held := map[string]bool{} // what a relay holds: the images since, and those the newest SNAPSHOT or checkpoint names
+		for _, h := range out.heads {
+			if h.Img != "" {
+				held[h.Img] = true
+			}
+			if h.Checkpoint != nil || h.Tag == "snapshot" {
+				for k := range held {
+					if !slices.Contains(h.Images, k) {
+						delete(held, k)
+					}
+				}
+			}
+		}
+		if c.images == 2 && c.askAgain == 0 && !held[img.Hash.String()] {
+			t.Errorf("%s: a late viewer would not get the image", c.name)
+		}
+	}
 }
 
 // SEC re-check N1: a record header never outgrows a relay's line (live.py reads at most 1 MiB of one). A scene naming more

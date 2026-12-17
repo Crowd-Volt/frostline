@@ -31,7 +31,8 @@ import (
 //	{"fls1":K,"tag":"commit","seq":S,"bytes":N}                        then N bytes: one FLS1 message, its length field included
 //	{"fls1":K,"tag":"snapshot","seq":S,"images":["<hex>",...],"bytes":N}   a SNAPSHOT names the images its scene uses
 //	{"img":"<32 hex>","format":0,"w":W,"h":H,"type":"image/png","bytes":N}   then a PNG (FLS1 section 6), before the
-//	                                                                   first message that names it
+//	                                                                   first message that names it; again if
+//	                                                                   a checkpoint had dropped it
 //	{"checkpoint":S,"images":["<hex>",...],"bytes":N}                 then a SNAPSHOT of the scene as of seq S, for a viewer
 //	                                                                   that joins later (live.py keeps it, never forwards it)
 //	{"refused":"bad scene","detail":"...","resyncs":R}                a tap message the host refused: the tap is asked for a
@@ -53,7 +54,11 @@ const (
 	// sceneCheckpointCommits commits, so a late viewer's catch-up stays small
 	sceneCheckpointMin     = 256 << 10
 	sceneCheckpointCommits = 600
-	// sceneSentImages bounds the hashes remembered as sent; past it the set starts again (a repeat costs one PNG)
+	// sceneAskAgain: a scene that shows an image again after a checkpoint dropped it asks the tap for a SNAPSHOT, which
+	// brings every image, at most this often
+	sceneAskAgain = time.Second
+	// sceneSentImages bounds the hashes remembered as sent, and as dropped; past it the set starts again (a repeat costs one
+	// PNG; a forgotten drop leaves that image to the frames until the next SNAPSHOT)
 	sceneSentImages = 1 << 16
 	// sceneCheckpointShare: a checkpoint due to sceneCheckpointCommits alone waits until the commits since the last one are
 	// worth 1/sceneCheckpointShare of the scene, so a checkpoint's bytes stay within that multiple of the bytes that came in
@@ -188,10 +193,14 @@ func watchSession(ctx context.Context, obs ports.Observer) error {
 type sceneSession struct {
 	w      io.Writer
 	mirror *fls1.Mirror
-	sent   map[fls1.Hash]struct{}
+	// sent is the images a late viewer still holds: live.py keeps only those the newest SNAPSHOT or checkpoint names, so an
+	// image it no longer names moves to dropped, and is written again when the tap sends it again
+	sent, dropped map[fls1.Hash]struct{}
 	// readBack is the decoder's limits a checkpoint must pass (fls1.DefaultLimits, a viewer's; tests lower them)
 	readBack *fls1.Limits
-	errs     []time.Time // refusals within the window
+	asked    time.Time     // when the tap was last asked for a dropped image
+	errs     []time.Time   // refusals within the window
+	askAgain time.Duration // sceneAskAgain (tests lower it)
 
 	checkpointMin, checkpointCommits        int // sceneCheckpointMin, sceneCheckpointCommits (tests lower them)
 	sinceBytes, sinceCommits, snapshotBytes int
@@ -202,10 +211,13 @@ type sceneSession struct {
 	seq    uint32 // the last SNAPSHOT/COMMIT seq written
 	closed bool
 	bye    bool // the tap said BYE
+	// missing: the scene shows a dropped image: ask the tap, askAgain after the last time
+	missing bool
 }
 
 func newSceneSession(w io.Writer) *sceneSession {
-	return &sceneSession{w: w, mirror: fls1.NewMirror(), sent: map[fls1.Hash]struct{}{}, readBack: &fls1.DefaultLimits,
+	return &sceneSession{w: w, mirror: fls1.NewMirror(), sent: map[fls1.Hash]struct{}{}, dropped: map[fls1.Hash]struct{}{},
+		readBack: &fls1.DefaultLimits, askAgain: sceneAskAgain,
 		checkpointMin: sceneCheckpointMin, checkpointCommits: sceneCheckpointCommits}
 }
 
@@ -257,6 +269,11 @@ func (s *sceneSession) run(ctx context.Context, src ports.SceneSource) error {
 		}
 		if s.ended() {
 			return errSceneBye
+		}
+		if s.missing && time.Since(s.asked) >= s.askAgain {
+			s.missing, s.asked = false, time.Now()
+			s.resyncs++
+			src.Resync(ctx)
 		}
 	}
 }
@@ -319,7 +336,15 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 			return err
 		}
 		s.seq = m.Seq
-		return s.message(m, func(b []byte) { s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0 })
+		if err := s.message(m, func(b []byte) { s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0 }); err != nil {
+			return err
+		}
+		s.prune()
+		s.missing = false
+		for _, h := range s.mirror.Images() { // the tap sent what it can of these: asking again would bring no more
+			delete(s.dropped, h)
+		}
+		return nil
 	case fls1.Commit:
 		if err := s.apply(ctx, m); err != nil {
 			return err
@@ -328,6 +353,7 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 		if err := s.message(m, func(b []byte) { s.sinceBytes += len(b); s.sinceCommits++ }); err != nil {
 			return err
 		}
+		s.missing = s.missing || s.showsDropped(m)
 		return s.checkpoint()
 	case fls1.Hello, fls1.Clock:
 		return s.message(m, nil)
@@ -412,7 +438,42 @@ func (s *sceneSession) checkpoint() error {
 	}
 	s.checkpoints++
 	s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0
+	s.prune()
 	return nil
+}
+
+// prune moves the images the scene no longer names from sent to dropped: the SNAPSHOT or checkpoint just written makes every
+// relay and viewer free them.
+func (s *sceneSession) prune() {
+	named := map[fls1.Hash]struct{}{}
+	for _, h := range s.mirror.Images() {
+		named[h] = struct{}{}
+	}
+	for h := range s.sent {
+		if _, ok := named[h]; ok {
+			continue
+		}
+		delete(s.sent, h)
+		if len(s.dropped) >= sceneSentImages {
+			clear(s.dropped)
+		}
+		s.dropped[h] = struct{}{}
+	}
+}
+
+// showsDropped says a commit shows an image every viewer has freed. The tap sends an image once per stream, so it does not
+// offer this one again by itself; an image this call never sent is not asked for (the tap could not send it).
+func (s *sceneSession) showsDropped(m fls1.Commit) bool {
+	for _, op := range m.Ops {
+		p, ok := op.(fls1.PropsOp)
+		if !ok || !p.Has(fls1.GContents) || p.Contents.Kind != fls1.ContentsImage {
+			continue
+		}
+		if _, gone := s.dropped[p.Contents.Hash]; gone {
+			return true
+		}
+	}
+	return false
 }
 
 // imageNames is the hashes of the images the mirror's scene names, in hex. Past sceneHeaderImages it is a refusal: the
@@ -446,6 +507,7 @@ func (s *sceneSession) image(m fls1.RawImage) error {
 		clear(s.sent)
 	}
 	s.sent[m.Hash] = struct{}{}
+	delete(s.dropped, m.Hash)
 	format := m.Format
 	if err := s.write(&sceneRecord{Img: m.Hash.String(), Format: &format, W: m.W, H: m.H, Type: "image/png"}, body); err != nil {
 		return err
