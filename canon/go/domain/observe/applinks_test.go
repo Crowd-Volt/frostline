@@ -9,7 +9,7 @@ import (
 func TestAppLinksKeepOnlyUniversalLinkDomainsOfTheirShape(t *testing.T) {
 	got := AppLinks([]string{
 		"applinks:Example.TEST", "webcredentials:example.test", "applinks:*.users.example.test?mode=developer",
-		"applinks:example.test:8443", "applinks:example.test?mode=developer+managed", "applinks:10.1.2.7",
+		"applinks:example.test:8443", "applinks:example.test?mode=developer+managed", "applinks:10.1.1.1",
 		"applinks:", "applinks:localhost", "applinks:*.test", "applinks:ex ample.test", "applinks:example.test:0",
 		"applinks:example.test:99999", "applinks:example.test?mode=public", "applinks:example.test?debug=1",
 		"applinks:-bad.example.test", "applinks:**.example.test", "applinks:[::1]", "applinks:exämple.test",
@@ -21,7 +21,7 @@ func TestAppLinksKeepOnlyUniversalLinkDomainsOfTheirShape(t *testing.T) {
 		{Entry: "applinks:*.users.example.test?mode=developer", Host: "users.example.test", Wildcard: true},
 		{Entry: "applinks:example.test:8443", Host: "example.test", Port: "8443"},
 		{Entry: "applinks:example.test?mode=developer+managed", Host: "example.test"},
-		{Entry: "applinks:10.1.2.7", Host: "10.1.2.7"},
+		{Entry: "applinks:10.1.1.1", Host: "10.1.1.1"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("kept %v, want %v", got, want)

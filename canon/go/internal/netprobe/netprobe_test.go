@@ -125,7 +125,7 @@ const trie = `Local:
      |-- 0.0.0.0
         /0 universe UNICAST
      +-- 10.0.0.0/8 2 0 2
-        |-- 10.1.2.4
+        |-- 10.2.3.4
            /32 host LOCAL
      +-- 100.64.0.0/10 2 0 2
         |-- 100.101.102.103
@@ -154,7 +154,7 @@ func TestOwnTailnetKeepsOnlyTheBoxsTailnetAddresses(t *testing.T) {
 
 func TestOwnTailnetRefusesAFileCutShortAndMoreAddressesThanTheDeviceCanBeTold(t *testing.T) {
 	t.Parallel()
-	for name, fib := range map[string]string{"empty": "", "no local entry": "        |-- 10.1.2.4\n           /32 link UNICAST\n"} {
+	for name, fib := range map[string]string{"empty": "", "no local entry": "        |-- 10.2.3.4\n           /32 link UNICAST\n"} {
 		if got, err := netprobe.OwnTailnet([]byte(fib), nil, false); !errors.Is(err, netprobe.ErrOwnAddresses) || got != nil {
 			t.Errorf("%s: %v, %v; a real fib_trie always holds a local address", name, got, err)
 		}

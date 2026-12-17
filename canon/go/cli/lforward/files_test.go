@@ -40,7 +40,7 @@ func TestOnlyOneDaemonHoldsAForwardsLock(t *testing.T) {
 
 func TestLoopbackIsLocalhostAndTheLoopbackAddresses(t *testing.T) {
 	for target, want := range map[string]bool{"localhost:8081": true, "LOCALHOST:1": true, "127.0.0.1:3000": true, "127.9.9.9:80": true, "[::1]:3000": true,
-		"metro.local:8081": false, "10.1.2.5:80": false, "0.0.0.0:80": false, "[fe80::1]:80": false, "localhost.evil.test:80": false} {
+		"metro.local:8081": false, "10.9.8.7:80": false, "0.0.0.0:80": false, "[fe80::1]:80": false, "localhost.evil.test:80": false} {
 		checked, err := ParseTarget(target)
 		if err != nil {
 			t.Fatal(err)

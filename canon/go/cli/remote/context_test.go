@@ -235,7 +235,7 @@ func TestBoxNameAndDisplayName(t *testing.T) {
 		"https://100.64.7.51:7401": "team-box",
 		"https://100.64.0.9:7401":    "100.64.0.9",
 		"https://100.64.0.10:7401":   "studio-box", // REV-2429 nit 2: the store on a Mac is case-insensitive
-		"https://10.1.2.5:7401":      "10.1.2.5",
+		"https://10.9.8.7:7401":      "10.9.8.7",
 		"https://127.0.0.1:7401":     "127.0.0.1",
 		"https://box.example:7401":   "box.example",
 		"https://[fd7a::1]:7401":     "",
@@ -251,7 +251,7 @@ func TestBoxNameAndDisplayName(t *testing.T) {
 	if got := DisplayName(t.Context(), &Context{Name: "100.64.7.51", URL: "https://100.64.7.51:7401"}); got != "team-box" {
 		t.Errorf("an address-named context: %q", got)
 	}
-	if got := DisplayName(t.Context(), &Context{Name: "10.1.2.5", URL: "https://10.1.2.5:7401"}); got != "10.1.2.5" {
+	if got := DisplayName(t.Context(), &Context{Name: "10.9.8.7", URL: "https://10.9.8.7:7401"}); got != "10.9.8.7" {
 		t.Errorf("no name: %q", got)
 	}
 }
