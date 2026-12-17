@@ -30,7 +30,9 @@ state into another (the process-wide first import, os.environ, a module global).
 among the checks holding a slot right now (8 CPUs: 8 alone, 4 with two checks, 2 with three), at most MAX_WORKERS, read again every
 2 s as checks come and go. Tests that wait (a sleep, a socket, a child) use no CPU, so beyond that share a check may start one more process
 at a time, up to twice the share (never over 16), while the box's CPU is not busy: more than 25% of its CPU time idle and tasks waiting for a CPU
-less than 10% of the time (/proc/stat and /proc/pressure/cpu, read every second; other lanes' load counts). FROSTLINE_PR_CHECK_WORKERS=N fixes
+less than 10% of the time (/proc/stat and /proc/pressure/cpu, read every second; other lanes' load counts). Memory bounds it too (2026-12-17,
+#3274): a job starts only while the running jobs' recorded peaks and what the check's cgroup holds now leave room for its own (see
+MEM_GUESS); `PR-CHECK memory` names the jobs that held the most, and a check over 80% of its MemoryMax warns. FROSTLINE_PR_CHECK_WORKERS=N fixes
 the number (no extras) and the Go race run's -p and -parallel, also on a --runner check; =1 runs the files one after another. `--profile [FILE]` lists the 30 slowest tests with wall and CPU seconds. canon/ci/test_durations.json
 (`--record-durations` after a full passing run) says how long each file took, so the long ones start first; a file without a
 record is sized by its bytes. Files in SERIAL_UNITS run alone, after everything else (none today). The suite lines keep their format;
@@ -373,10 +375,11 @@ def force_rmtree(path):
         shutil.rmtree(path, onerror=retry)
 
 
-def test_process(argv, *, base, env, timeout, legacy=False, stopped=None):
+def test_process(argv, *, base, env, timeout, legacy=False, stopped=None, on_start=None):
     """Run one test process in its own session; on a timeout or any way out of this function its whole group is killed. STOPPED, when
     given, says whether the pool that runs it has stopped: a process started after the pool stopped is ended here at once, as
-    kill_live (which the pool calls once it has stopped) may not have seen it in LIVE."""
+    kill_live (which the pool calls once it has stopped) may not have seen it in LIVE. ON_START(popen) is called once it runs (the
+    pool's memory meter reads its process tree)."""
     scratch = tempfile.mkdtemp(prefix='scoreboard-fixtures-', dir=env['TMPDIR']) if legacy else env['TMPDIR']
     env = dict(env)
     trace = env.pop('_FPC_TRACE', None)
@@ -387,6 +390,8 @@ def test_process(argv, *, base, env, timeout, legacy=False, stopped=None):
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     with LIVE_LOCK:
         LIVE.add(p)
+    if on_start:
+        on_start(p)
     if stopped and stopped():  # after the add: either kill_live saw it in LIVE or the pool had already stopped, which this sees
         kill_group(p)
     if trace:
@@ -704,14 +709,14 @@ def inventory(suites, only=None):
     return out
 
 
-def units_process(names, *, base, env, result, legacy=False, stopped=None):
+def units_process(names, *, base, env, result, legacy=False, stopped=None, on_start=None):
     """-> (output, exit code, record or None). The record is missing when the process timed out or died."""
     result.unlink(missing_ok=True)
     limit = SUITE_TIMEOUT * (3 if env.get('_FPC_TRACE') else 1)   # strace slows a job down
     env = dict(env, **{DUMP_AFTER: str(max(limit - STACKS_BEFORE_S, limit / 2))})
     try:
         r = test_process([sys.executable, '-P', str(Path(__file__).resolve()), '--_units', str(result)] + names, base=base, env=env,
-                         timeout=limit, legacy=legacy, stopped=stopped)
+                         timeout=limit, legacy=legacy, stopped=stopped, on_start=on_start)
         out, rc = r.stdout, r.returncode
     except subprocess.TimeoutExpired as e:
         out, rc = e.output or '', 124
@@ -757,6 +762,23 @@ DURATIONS_CACHE = Path(os.environ.get('FROSTLINE_PR_CHECK_DURATIONS_CACHE')
 # Test files that must not share the box with other tests (they read the machine's process list, or hold a fixed port): they run
 # alone, after everything else. suite -> file names. Add a file here only with the run that showed it failing beside others.
 SERIAL_UNITS = {}
+# Memory (2026-12-17, #3274). The check's whole tree shares one MemoryMax (the budget below), and the CPU share alone let a full check
+# run up to 16 test processes beside each other whatever they held. MEASURED on check-runner2 (16 CPUs): one full check without the Go gate
+# peaked at 2.9 and 3.0 GB of its 3.0 GB and was killed once at it (#3271). test_scene_tap_qc alone held 0.9 GB (its reader 640 MB, its
+# ASan driver 290 MB), runtime/indium-metal/msl's clang -E 930 MB, beside a dozen 30-100 MB test processes. So the pool also admits a job
+# by memory: run_pool's MemMeter samples each running job's process tree (anon + tmpfs pages: what the kernel cannot reclaim) every
+# MEM_SAMPLE_S, a file's peak is kept with its seconds (key 'mem', in MB), and a job starts only while
+#   the running jobs' recorded peaks plus its own stay within TEST_MEM_SHARE of the check's MemoryMax, and
+#   what the check's cgroup holds now (anon + tmpfs + dirty pages, its Go gate and canary included) plus its own stays within
+#   LIVE_MEM_SHARE of it.
+# One job always may run. A job that does not fit lets the smaller ones after it start for at most MEM_HOL_S; then nothing else starts
+# before it. Without a MemoryMax (no budget, FROSTLINE_PR_CHECK_BUDGET=0) nothing is admitted by memory, unless
+# FROSTLINE_PR_CHECK_TEST_MEM gives the test jobs' share as a size.
+MEM_SAMPLE_S = 1.0
+MEM_GUESS = 120 << 20           # a file with no record (MEASURED 12-17 on check-runner2, 663 files: median 31 MB, 90th percentile 91 MB)
+TEST_MEM_SHARE = float(os.environ.get('FROSTLINE_PR_CHECK_TEST_MEM_SHARE') or 0.65)
+LIVE_MEM_SHARE = float(os.environ.get('FROSTLINE_PR_CHECK_LIVE_MEM_SHARE') or 0.65)
+MEM_HOL_S = 20
 PROFILE_MIN_S = 0.5             # a test at least this long is kept, with its CPU seconds, in the job's record (--profile lists the slowest)
 
 _say_lock = threading.Lock()
@@ -824,6 +846,24 @@ def run_cpu(runs):
     return got
 
 
+def run_mem(runs):
+    """{suite: {file: MB}} the most each file's process tree held at once in this run (MemMeter): a split file under its own name (the
+    largest of its parts) and each part as `module@i/k`, a script as 'script NAME' (as its seconds are kept). What run_pool admits a job
+    by next time (Job.mem)."""
+    got = {}
+    for sr in runs:
+        d = {}
+        for job in sr.jobs:
+            if not job.mem_peak:
+                continue
+            mb = round(job.mem_peak / 2**20)
+            for k in ({x for n in job.names for x in (n, n.split('@')[0])} if job.kind == 'units' else {'script ' + job.script.name}):
+                d[k] = max(d.get(k, 0), mb)
+        if d:
+            got[sr.suite] = d
+    return got
+
+
 def update_duration_cache(runs, path=None):
     """Keep what this run measured in the box's cache (pass or fail: a slow file is slow either way), so the next run sizes its jobs by
     today's code, not by the durations file of the last --record-durations. Best effort: a check never fails on its cache."""
@@ -836,7 +876,7 @@ def update_duration_cache(runs, path=None):
     except (OSError, ValueError):
         old = {}
     try:
-        for key, new in (('suites', files), ('classes', classes), ('tests', tests_), ('cpu', run_cpu(runs))):
+        for key, new in (('suites', files), ('classes', classes), ('tests', tests_), ('cpu', run_cpu(runs)), ('mem', run_mem(runs))):
             got = old.get(key) if isinstance(old.get(key), dict) else {}
             for s, d in new.items():
                 got.setdefault(s, {}).update(d)
@@ -950,6 +990,7 @@ class SuiteRun:
         self.lock = threading.Lock()
         self.done = None             # (failed, line, rerun_passed, leftovers) when the suite has finished
         self.cpu = {}                # {file: CPU seconds} of the last runs (load_durations(key='cpu')): what plan_jobs weighs jobs by
+        self.mem = {}                # {file: MB} the most a file's process tree held at once in the last runs (key='mem'): job_mem
 
 
 class Job:
@@ -960,6 +1001,12 @@ class Job:
         self.res = None
         self.stopped = None              # set by run_pool: whether its pool has stopped (test_process)
         self.share = 1.0                 # the CPUs it is counted as while it runs (plan_jobs: its files' recorded CPU per wall second)
+        self.mem = MEM_GUESS             # the memory it is counted as while it runs (plan_jobs: its files' recorded peak, job_mem)
+        self.pid = None                  # its test process (the leader of its process group) while it runs
+        self.mem_peak = 0                # the most its process tree (group_rss) held at once (anon + tmpfs), sampled by run_pool's MemMeter
+
+    def started(self, popen):
+        self.pid = popen.pid
 
 
 def prepare_suite(suite, env, work, only, durations):
@@ -1041,10 +1088,13 @@ def plan_jobs(runs):
         for secs, names, legacy, _alone, _folder in bins:
             job = Job(sr, len(sr.jobs), 'units', sorted(names), est=secs, legacy=legacy)
             job.share = cpu_share(sr, names)
+            job.mem = job_mem(sr, names)
             sr.jobs.append(job)
         for f in sr.scripts:
             legacy = sr.suite == SCOREBOARD_SUITE and f.stem in LEGACY_SCOREBOARD_SCRIPTS
-            sr.jobs.append(Job(sr, len(sr.jobs), 'script', script=f, est=sr.durations.get('script ' + f.name, SCRIPT_GUESS_S), legacy=legacy))
+            job = Job(sr, len(sr.jobs), 'script', script=f, est=sr.durations.get('script ' + f.name, SCRIPT_GUESS_S), legacy=legacy)
+            job.mem = job_mem(sr, ['script ' + f.name])
+            sr.jobs.append(job)
         sr.left = len(sr.jobs)
 
 
@@ -1058,6 +1108,16 @@ def cpu_share(sr, names):
             return 1.0
         wall, cpu = wall + w, cpu + c
     return min(1.0, max(SHARE_MIN, cpu / wall)) if wall > 0 else 1.0
+
+
+def job_mem(sr, keys):
+    """The memory a job of these files is counted as while it runs: the largest recorded peak of its files (a job of several files
+    runs them one after another). A part of a split file (`module@i/k`) by its own record, else by its file's (the largest part's);
+    MEM_GUESS for a file with no record."""
+    def one(k):
+        mb = sr.mem.get(k) or sr.mem.get(k.split('@')[0])
+        return int(mb * 2**20) if mb else MEM_GUESS
+    return max(one(k) for k in keys) if keys else MEM_GUESS
 
 
 def job_env(job):
@@ -1083,7 +1143,7 @@ def run_job(job):
     t0 = time.time()
     if job.kind == 'units':
         out, rc, rec = units_process(job.names, base=sr.base, env=e, result=sr.work / f'{"r" if job.retry else "u"}{job.n}.json', legacy=job.legacy,
-                                     stopped=job.stopped)
+                                     stopped=job.stopped, on_start=job.started)
         job.res = {'out': out, 'rc': rc, 'rec': rec, 'seconds': time.time() - t0}
         ended = traced_end(e)
         if ended and rec is not None and not rec.get('failed') and not rec.get('not_rerunnable') and rec.get('ran', 0) > 0:
@@ -1091,7 +1151,8 @@ def run_job(job):
         job.res['impact'] = None if ended == 'killed' else parse_job_trace(e)
         return
     try:
-        r = test_process([sys.executable, str(job.script)], base=sr.base, env=e, timeout=300, legacy=job.legacy, stopped=job.stopped)
+        r = test_process([sys.executable, str(job.script)], base=sr.base, env=e, timeout=300, legacy=job.legacy, stopped=job.stopped,
+                         on_start=job.started)
         out, rc = r.stdout, r.returncode
     except subprocess.TimeoutExpired:
         out, rc = '', 124
@@ -1195,6 +1256,7 @@ def analyze_first(sr):
             with _say_lock:
                 say(job.res['out'][-6000:])
             sr.retries.append(Job(sr, 1000 + job.n, 'script', script=job.script, est=job.est, legacy=job.legacy, retry=True))
+            sr.retries[-1].mem = job.mem
     want = {}
     for job in sr.jobs:
         for x in job.names:
@@ -1218,6 +1280,7 @@ def analyze_first(sr):
                 say(f'PR-CHECK rerun suite={sr.suite}: {len(failed)} failed, running them once more, alone')
             sr.retries.append(Job(sr, 2000 + 2 * int(legacy) + int(folder), 'units', names=failed, est=SCRIPT_GUESS_S, legacy=legacy,
                                   retry=True))
+            sr.retries[-1].mem = job_mem(sr, sorted({t.split('.')[0] for t in failed}))
     return sr.retries
 
 
@@ -1277,12 +1340,164 @@ def finish_suite(sr):
     return False, f'PR-CHECK tests PASS {what}', rerun_passed, leftovers
 
 
-def run_pool(jobs, own_slot, done):
-    """Run JOBS, biggest first, with as many processes at once as worker_allowance() says (and the extra ones the box's idle CPU allows);
+def own_cgroup():
+    """This process's cgroup folder (cgroup v2), or None."""
+    try:
+        rel = Path('/proc/self/cgroup').read_text().split('0::', 1)[1].splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    return CGROUP_ROOT + rel if rel.startswith('/') else None
+
+
+def cgroup_limit(cg):
+    """The cgroup's memory.max in bytes, None when it has none ('max') or it cannot be read."""
+    try:
+        v = Path(cg + '/memory.max').read_text().strip()
+    except (OSError, TypeError):
+        return None
+    return int(v) if v.isdigit() else None
+
+
+def cgroup_held(cg):
+    """What the cgroup holds that the kernel cannot drop at once: anon + shmem (tmpfs) + dirty and writeback pages; None unreadable."""
+    try:
+        st = dict(l.split() for l in Path(cg + '/memory.stat').read_text().splitlines() if l.strip())
+        return sum(int(st.get(k, 0)) for k in ('anon', 'shmem', 'file_dirty', 'file_writeback'))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+CHECK_CGROUP = []   # the cgroup of this check's own budget scope, when this process is the check its supervisor started (main)
+
+
+def test_mem_budget():
+    """-> (the share of memory the running test jobs' records may add up to, the cap what the check's cgroup may hold now plus the
+    next job, the cgroup) for run_pool; None where nothing bounds it. Only the check in its own budget scope reads a cgroup: a check a
+    test starts with no budget of its own (or run_pool called from a test) shares the outer check's cgroup, which is not its to fill."""
+    cg = CHECK_CGROUP[0] if CHECK_CGROUP else None
+    limit = cgroup_limit(cg) if cg else None
+    given = os.environ.get('FROSTLINE_PR_CHECK_TEST_MEM')
+    if given:
+        try:
+            return size_arg(given), (limit * LIVE_MEM_SHARE if limit else None), cg
+        except ValueError:
+            pass
+    if not limit:
+        return None, None, cg
+    return limit * TEST_MEM_SHARE, limit * LIVE_MEM_SHARE, cg
+
+
+def group_rss(pgids):
+    """{pgid: bytes} what each process group and every descendant of its processes hold now (RssAnon + RssShmem of each): a test's
+    worker that starts a session of its own (flmslc's compile worker, a daemon) still counts for the job that started it. One pass
+    over /proc."""
+    got = dict.fromkeys(pgids, 0)
+    if not got:
+        return got
+    kids, owner, todo = {}, {}, []
+    for d in os.scandir('/proc'):
+        if not d.name.isdigit():
+            continue
+        try:
+            with open(f'/proc/{d.name}/stat', 'rb') as f:
+                fields = f.read().rsplit(b')', 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        pid, ppid, pgrp = int(d.name), int(fields[1]), int(fields[2])
+        kids.setdefault(ppid, []).append(pid)
+        if pgrp in got:
+            todo.append((pid, pgrp))
+    while todo:
+        pid, pgrp = todo.pop()
+        if pid in owner:
+            continue
+        owner[pid] = pgrp
+        todo += [(k, pgrp) for k in kids.get(pid, ())]
+    for pid, pgrp in owner.items():
+        try:
+            with open(f'/proc/{pid}/status', 'rb') as f:
+                for l in f:
+                    if l.startswith((b'RssAnon:', b'RssShmem:')):
+                        got[pgrp] += int(l.split()[1]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
+    return got
+
+
+class MemMeter:
+    """Samples the running jobs' process trees (group_rss) every MEM_SAMPLE_S: each job's peak (Job.mem_peak), what the jobs held together at most
+    and who held it then (top), and the check's cgroup (held). Started and stopped by run_pool."""
+    def __init__(self, running, cv, state, cg):
+        self.running, self.cv, self.state, self.cg = running, cv, state, cg
+        self.top = (0, [])                  # (bytes, [(bytes, job)]) the most the test jobs held at once
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        try:
+            self.sample()      # the cgroup's charge before the first job, so the live cap holds from the first admission
+        except Exception:
+            pass
+        self.thread.start()
+        return self
+
+    def sample(self):
+        with self.cv:
+            jobs = [j for j in self.running if j.pid]
+        rss = group_rss({j.pid for j in jobs})
+        now = []
+        for j in jobs:
+            b = rss.get(j.pid, 0)
+            j.mem_peak = max(j.mem_peak, b)
+            now.append((b, j))
+        total = sum(b for b, _ in now)
+        if total > self.top[0]:
+            self.top = (total, sorted(now, key=lambda x: -x[0])[:6])
+        held = cgroup_held(self.cg) if self.cg else None
+        with self.cv:
+            self.state['held'] = held
+            self.cv.notify_all()
+
+    def _run(self):
+        while not self.stop.wait(MEM_SAMPLE_S):
+            try:
+                self.sample()
+            except Exception:   # a meter that cannot read never fails the check: admission falls back to the records
+                pass
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(5)
+
+
+MEM_TOP = []   # the MemMeter.top of each pool of this run, for mem_report
+MEM_WAIT = [0.0]   # seconds a pool had CPU room for one more job and held it back for memory (fits), for mem_report
+
+
+def mem_report(runs):
+    """The line that names what held the check's memory: the test jobs' largest peaks, and the most they held at once."""
+    peaks = sorted(((j.mem_peak, j) for sr in runs for j in sr.jobs + sr.retries if j.mem_peak), key=lambda x: -x[0])
+    if not peaks:
+        return None
+    def name(j):
+        return f'{j.sr.suite} {",".join(j.names) if j.kind == "units" else j.script.name}'[:90]
+    top = max(MEM_TOP, key=lambda t: t[0], default=(0, []))
+    at_once = ', '.join(f'{name(j)} {human(b)}' for b, j in top[1])
+    return (f'PR-CHECK memory: the test jobs held at most {human(top[0])} at once ({at_once}); the largest jobs: '
+            + ', '.join(f'{name(j)} {human(b)}' for b, j in peaks[:6])
+            + f' (process trees, anon + tmpfs, sampled every {MEM_SAMPLE_S:g} s); memory held the next job back for {MEM_WAIT[0]:.0f} s')
+
+
+def run_pool(jobs, own_slot, done, mem=(None, None, None)):
+    """Run JOBS, biggest first, with as many processes at once as worker_allowance() says (and the extra ones the box's idle CPU allows)
+    and their memory fits (MEM = test_mem_budget(): the jobs' share, the cgroup's cap, the cgroup; see MEM_GUESS);
     DONE(job) is called by the worker that ended the job. Files named in SERIAL_UNITS run alone, at the end."""
     pending = sorted(jobs, key=lambda j: (j.exclusive, -j.est))
     cv = threading.Condition()
-    state = {'running': 0, 'load': 0.0, 'alone': False, 'stop': False, 'allow': 1, 'asked': -10.0, 'ended': 0}
+    state = {'running': 0, 'load': 0.0, 'alone': False, 'stop': False, 'allow': 1, 'asked': -10.0, 'ended': 0,
+             'mem': 0, 'held': None, 'blocked': None, 'mem_wait': None}
+    running = set()
+    mem_share, live_cap, cg = mem
 
     def stopped() -> bool:
         with cv:
@@ -1299,8 +1514,39 @@ def run_pool(jobs, own_slot, done):
     meter = CpuMeter()
     extra_at = [0]                  # meter.samples when the last extra process was admitted: the next waits for a fresh reading
 
+    def fits(job):
+        """Whether JOB's memory fits beside the running jobs (cv held): see MEM_GUESS."""
+        if not state['running']:
+            return True
+        if mem_share is not None and state['mem'] + job.mem > mem_share:
+            return False
+        return live_cap is None or state['held'] is None or state['held'] + job.mem <= live_cap
+
+    def pick():
+        """The index in pending of the job that starts now, or None (cv held). CPU first (admit), then memory (fits): the first job
+        that fits, unless the first has waited MEM_HOL_S for room, then only it."""
+        if not admit():
+            return None
+        for i, job in enumerate(pending):
+            if job.exclusive and state['running']:
+                return None
+            if fits(job):
+                if i == 0:
+                    state['blocked'] = None
+                if state['mem_wait'] is not None:          # the CPUs had room and memory had not: how long, for mem_report
+                    MEM_WAIT[0] += time.monotonic() - state['mem_wait']
+                    state['mem_wait'] = None
+                return i
+            if i == 0:
+                state['blocked'] = state['blocked'] or time.monotonic()
+                if time.monotonic() - state['blocked'] > MEM_HOL_S:
+                    break
+        if state['mem_wait'] is None:
+            state['mem_wait'] = time.monotonic()
+        return None
+
     def admit():
-        """True when the first pending job may start now (cv held)."""
+        """True when the first pending job may start now as far as the CPUs go (cv held)."""
         if state['alone'] or not pending:
             return False
         r = state['running']
@@ -1325,13 +1571,18 @@ def run_pool(jobs, own_slot, done):
                 while True:
                     if state['stop'] or not pending:
                         return
-                    if admit():
+                    i = pick()
+                    if i is not None:
                         break
                     cv.wait(0.5)
-                job = pending.pop(0)
+                job = pending.pop(i)
                 state['running'] += 1
                 state['load'] += job.share
+                state['mem'] += job.mem
+                if state['held'] is not None:   # counted at once: the next sample sees what it really holds
+                    state['held'] += job.mem
                 state['alone'] = job.exclusive
+                running.add(job)
             sr = job.sr
             with sr.lock:
                 if sr.t0 is None:
@@ -1343,7 +1594,10 @@ def run_pool(jobs, own_slot, done):
             with cv:
                 state['running'] -= 1
                 state['load'] -= job.share
+                state['mem'] -= job.mem
                 state['alone'] = False
+                running.discard(job)
+                job.pid = None
                 cv.notify_all()
             done(job)
 
@@ -1360,6 +1614,7 @@ def run_pool(jobs, own_slot, done):
     # own lock), so the clean-up below did not wait for it, and it printed its report while the interpreter shut down (2026-12-11:
     # exit -6, "_enter_buffered_busy", test_sigterm_during_parallel_jobs_leaves_nothing_behind on a loaded runner).
     threads = [threading.Thread(target=counted, args=(i,), daemon=True) for i in range(max(MAX_WORKERS, HARD_WORKERS))]
+    mem_meter = MemMeter(running, cv, state, cg).start()
     for t in threads:
         t.start()
     try:
@@ -1377,6 +1632,8 @@ def run_pool(jobs, own_slot, done):
         with cv:
             while state['ended'] < len(threads) and (left := end - time.monotonic()) > 0:
                 cv.wait(left)
+        mem_meter.close()
+        MEM_TOP.append(mem_meter.top)
 
 
 def run_jobs(runs, own_slot=True):
@@ -1405,7 +1662,8 @@ def run_jobs(runs, own_slot=True):
             if not sr.retries:
                 finish(sr)
 
-    run_pool([j for sr in runs for j in sr.jobs], own_slot, first_done)
+    mem = test_mem_budget()
+    run_pool([j for sr in runs for j in sr.jobs], own_slot, first_done, mem)
 
     def retry_done(job):
         sr = job.sr
@@ -1415,7 +1673,7 @@ def run_jobs(runs, own_slot=True):
         if last:
             finish(sr)
 
-    run_pool([j for sr in runs for j in sr.retries], own_slot, retry_done)
+    run_pool([j for sr in runs for j in sr.retries], own_slot, retry_done, mem)
 
 
 def write_durations(runs, path):
@@ -1433,6 +1691,10 @@ def write_durations(runs, path):
         got_cpu = json.loads(Path(path).read_text()).get('cpu', {})
     except (OSError, ValueError, AttributeError):
         got_cpu = {}
+    try:
+        got_mem = json.loads(Path(path).read_text()).get('mem', {})
+    except (OSError, ValueError, AttributeError):
+        got_mem = {}
     files, classes, _tests = run_seconds(runs)
     for suite, d in files.items():
         got[suite] = dict(sorted(d.items()))
@@ -1440,11 +1702,14 @@ def write_durations(runs, path):
         got_classes[suite] = dict(sorted(d.items()))
     for suite, d in run_cpu(runs).items():
         got_cpu[suite] = dict(sorted(d.items()))
+    for suite, d in run_mem(runs).items():
+        got_mem[suite] = dict(sorted(d.items()))
     Path(path).write_text(json.dumps({'_doc': 'Seconds each test file (suites) and each TestCase class (classes) took in one full run of '
                                       'canon/ci/pr_check.py. pr_check.py cuts its jobs by these, and splits a long file into parts by its classes; '
                                       'a file without a record is sized by its bytes. The box\'s own cache of its last runs (DURATIONS_CACHE) is '
-                                      'read over this file; cpu: the CPU seconds of each file in the same run. Rewrite: python3 canon/ci/pr_check.py --record-durations FILE',
-                                      'suites': got, 'classes': got_classes, 'cpu': got_cpu}, indent=1) + '\n')
+                                      'read over this file; cpu: the CPU seconds of each file in the same run; mem: the MB its process tree held at most (what the pool '
+                                      'admits it by). Rewrite: python3 canon/ci/pr_check.py --record-durations FILE',
+                                      'suites': got, 'classes': got_classes, 'cpu': got_cpu, 'mem': got_mem}, indent=1) + '\n')
 
 
 def print_profile(runs, top=30, dump=None):
@@ -1529,6 +1794,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
     durations = load_durations()
     classes, per_test = load_durations(key='classes'), load_durations(key='tests')
     cpu = load_durations(key='cpu')
+    mem = load_durations(key='mem')
     runs = []
     for n, s in enumerate(suites):
         sr, line = prepare_suite(s, env, Path(run_dir) / f's{n}', only.get(s) if isinstance(only, dict) else only, durations)
@@ -1537,6 +1803,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
             rc = 1
         else:
             sr.cpu = cpu.get(s, {})
+            sr.mem = mem.get(s, {})
             runs.append(sr)
             parts = sr.work / 'parts.json'                   # what every part of a split file deals by: one copy, so all parts agree
             parts.write_text(json.dumps({'classes': classes.get(s, {}), 'tests': per_test.get(s, {})}))
@@ -1547,6 +1814,9 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
             sr.done = finish_suite(sr)
             say(sr.done[1])
     run_jobs(runs, own_slot)
+    line = mem_report(runs)
+    if line:
+        say(line)
     skipped = {(sr.suite, test): why for sr in runs for job in sr.jobs + sr.retries if job.kind == 'units'
                for test, why in (job.res.get('rec') or {}).get('skipped', [])}
     rc = max(rc, skip_report(skipped, bool(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'))))
@@ -2593,6 +2863,10 @@ WAIT_LINES = 15
 # hold about what one holds alone, not five times as much.
 MEM_MAX = '3G'
 SCRATCH_MAX = '1G'
+# A check that peaks over this share of its MemoryMax says so (PR-CHECK WARNING memory), so headroom does not creep away unseen: on
+# 2026-12-17 full checks of main had reached 2.9 and 3.0 GB of 3.0 before one was killed (#3274). The PR-CHECK memory line above it
+# names the test jobs that held the most.
+MEM_WARN_SHARE = 0.8
 BUDGET_WATCH_S = 2
 
 
@@ -2833,7 +3107,7 @@ def budgeted(argv, *, fast_checked=False):
     cmd = [os.environ.get('FROSTLINE_PR_CHECK_SYSTEMD_RUN', 'systemd-run'), '--user', '--scope', '--quiet', '--unit', unit,
            '-p', 'MemoryMax=%d' % mem, '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=kill', '--',
            sys.executable, str(Path(__file__).resolve())] + list(argv)
-    seen = {'peak': 0, 'scratch': 0, 'largest': [0, 'no file'], 'oom': 0, 'over': None, 'cg': None, 'cpu': 0}
+    seen = {'peak': 0, 'held': 0, 'scratch': 0, 'largest': [0, 'no file'], 'oom': 0, 'over': None, 'cg': None, 'cpu': 0}
     stop = threading.Event()
 
     def kill_scope(sig='SIGKILL'):
@@ -2850,6 +3124,7 @@ def budgeted(argv, *, fast_checked=False):
                 return
         if seen['cg']:
             seen['peak'] = max(seen['peak'], read_int(seen['cg'] + '/memory.peak') or 0)
+            seen['held'] = max(seen['held'], cgroup_held(seen['cg']) or 0)
             try:      # CPU the whole check used, in seconds (every test process and what it started)
                 for l in Path(seen['cg'] + '/cpu.stat').read_text().splitlines():
                     if l.startswith('usage_usec '):
@@ -2961,8 +3236,23 @@ def budgeted(argv, *, fast_checked=False):
             'its folder is removed' % (res or '?', human(seen['peak'])))
         return 1
     say(f'PR-CHECK budget: peak memory {human(seen["peak"])} of {human(mem)}, peak scratch {human(seen["scratch"])} of {human(cap)} '
-        f'(sampled every {BUDGET_WATCH_S} s), CPU {seen["cpu"]:.0f} s')
+        f'(sampled every {BUDGET_WATCH_S} s), CPU {seen["cpu"]:.0f} s; of the memory at most {human(seen["held"])} anon, tmpfs and '
+        f'dirty pages (the rest is page cache the kernel can reclaim)')
+    line = memory_warning(seen['peak'], seen['held'], mem)
+    if line:
+        say(line)
     return rc if rc >= 0 else 128 - rc
+
+
+def memory_warning(peak, held, mem):
+    """The PR-CHECK WARNING a check prints when its memory peaked over MEM_WARN_SHARE of its MemoryMax MEM, else None. PEAK is
+    memory.peak (page cache included), HELD what of it the kernel could not reclaim."""
+    if not mem or peak <= mem * MEM_WARN_SHARE:
+        return None
+    return (f'PR-CHECK WARNING memory: the check peaked at {human(peak)}, {100 * peak / mem:.0f}% of its MemoryMax {human(mem)} '
+            f'(warned over {100 * MEM_WARN_SHARE:.0f}%; {human(held)} of it anon, tmpfs and dirty pages): its headroom is going. The '
+            f'PR-CHECK memory line names the test jobs that held the most; lower what runs at once (TEST_MEM_SHARE, the Go gate beside) '
+            f'or make the largest job smaller before any MEM_MAX raise (#3274)')
 
 
 def summarize(log_text, rc, log_path, limit=WAIT_LINES):
@@ -3807,6 +4097,9 @@ def main(argv=None):
     supervisor, waiter = os.environ.pop(SUPERVISOR_ENV, None), os.environ.pop(WAITER_ENV, None)
     if supervisor:
         end_with_supervisor(int(supervisor))
+        own = own_cgroup()
+        if own and own.endswith('/%s.scope' % scope_unit(int(supervisor))):
+            CHECK_CGROUP[:] = [own]
     if waiter:
         when_process_ends(int(waiter), lambda: os.kill(os.getpid(), signal.SIGTERM))
     if a.wait:

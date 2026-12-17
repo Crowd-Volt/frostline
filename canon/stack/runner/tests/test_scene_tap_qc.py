@@ -583,17 +583,22 @@ class SceneTapReader(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_driver(self, scenario):
+    def run_driver(self, scenario, pixels=True):
+        """(messages, the driver's output lines). pixels=False keeps a RAWIMAGE's byte count in place of its bytes: the churn and
+        starve streams carry ~200 MB of images that those tests only count by name"""
         path = os.path.join(self.tmp, scenario + '.bin')
         p = subprocess.run([self.exe, path, scenario], capture_output=True, text=True, check=True)
-        b = Path(path).read_bytes()
-        os.unlink(path)   # churn12 writes ~200 MB: one output at a time stays inside pr_check's 1 GB scratch
-        frames, i = [], 0
-        while i < len(b):
-            n = struct.unpack('>I', b[i:i + 4])[0]
-            frames.append(b[i:i + 4 + n])
-            i += 4 + n
-        return messages(frames), p.stdout.split('\n')
+        # churn12 writes ~200 MB: one output at a time stays inside pr_check's 1 GB scratch, and it is read one frame at a time
+        # (the whole file, its frames and their images at once held 640 MB of the check's 3 GB, #3274)
+        m = []
+        with open(path, 'rb') as f:
+            os.unlink(path)
+            while head := f.read(4):
+                n = struct.unpack('>I', head)[0]
+                body = f.read(n)
+                self.assertEqual(len(body), n, 'a frame cut short')
+                m += [x[:5] + (len(x[5]),) if x[0] == 'RAWIMAGE' and not pixels else x for x in messages([head + body])]
+        return m, p.stdout.split('\n')
 
     def test_refuses_a_root_that_is_not_the_display(self):
         _m, out = self.run_driver('refuse')
@@ -643,7 +648,7 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual([op for op in b[4] if op[0] == 'PATH'], pa)
 
     def test_changing_images_never_starve(self):
-        m, out = self.run_driver('starve')
+        m, out = self.run_driver('starve', pixels=False)
         self.assertEqual(out[0], 'check 1')
         commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
         named = [{op[1] for op in x[4] if op[0] == 'PROPS' and op[2].get(13)} for x in commits]
@@ -658,7 +663,7 @@ class SceneTapReader(unittest.TestCase):
     def test_new_image_objects_never_starve(self):
         for n in (4, 7, 12):
             with self.subTest(n=n):
-                m, out = self.run_driver('churn%d' % n)
+                m, out = self.run_driver('churn%d' % n, pixels=False)
                 self.assertEqual(out[0], 'check 1')
                 commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
                 named = [{op[1] for op in x[4] if op[0] == 'PROPS' and op[2].get(13)} for x in commits]

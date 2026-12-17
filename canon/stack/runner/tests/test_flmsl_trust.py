@@ -1406,7 +1406,8 @@ class HostileClang(Tmp):
 
     def test_a_slow_compile_times_out(self):
         bomb = '#define A0(x) x x\n' + ''.join('#define A%d(x) A%d(A%d(x))\n' % (i, i - 1, i - 1) for i in range(1, 40)) + 'A39(int)\n'
-        (status, msg, _), took = self.compile(bomb, STEP_TIMEOUT=3, REQUEST_TIMEOUT=20)
+        # 1 s: the bomb grows clang by ~0.4 GB a second, and the timeout is the same kill at 1 s as at 3 (#3274: 1.2 GB at 3 s)
+        (status, msg, _), took = self.compile(bomb, STEP_TIMEOUT=1, REQUEST_TIMEOUT=20)
         self.assertEqual(status, 'transient', msg)
         self.assertLess(took, 15)
 

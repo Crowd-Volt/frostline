@@ -41,6 +41,15 @@ class T(unittest.TestCase):
         time.sleep(60)
 '''
 
+# 300 MB held for 3 s: over 80% of a 360 MB budget, under the budget itself (#3274: the check warns before it is killed)
+HOLDER = '''
+import time, unittest
+class T(unittest.TestCase):
+    def test_holds(self):
+        b = bytearray(b'\\x01') * (300 << 20)
+        time.sleep(3)
+'''
+
 # 5 MB of incompressible bytes into the scratch every 0.2 s for 30 s: the 2 s watchdog sees it pass a 20 MB cap long before the end
 WRITER = '''
 import os, tempfile, time, unittest
@@ -494,6 +503,18 @@ class Budget(unittest.TestCase):
         finally:
             bystander.kill()
             bystander.wait()
+
+    @unittest.skipUnless(HAVE_SCOPE, 'no systemd user manager here')
+    def test_a_check_near_its_memory_budget_warns_and_names_the_job_that_held_it(self):
+        self.env['FROSTLINE_PR_CHECK_MEM_MAX'] = '360M'
+        rc, out = self.run_check('--suite', self.suite('s', test_holder=HOLDER))
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'PR-CHECK memory: the test jobs held at most 3\d\d MB at once \(s test_holder 3\d\d MB\)')
+        self.assertRegex(out, r'PR-CHECK WARNING memory: the check peaked at 3\d\d MB, (8\d|9\d|100)% of its MemoryMax 360 MB '
+                              r'\(warned over 80%; 3\d\d MB of it anon, tmpfs and dirty pages\)')
+        rc, out = self.run_check('--suite', self.suite('t', test_ok=OK))
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('PR-CHECK WARNING memory', out)
 
     @unittest.skipUnless(HAVE_SCOPE, 'no systemd user manager here')
     def test_a_daemon_a_test_left_behind_ends_with_the_check(self):
