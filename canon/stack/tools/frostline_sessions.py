@@ -58,6 +58,11 @@ def _call(action: str, device: str | None = None, **args: object) -> dict[str, A
                 if v is not None
             }
         )
+        if action in READS:
+            return _again(
+                "_session " + action,
+                lambda: CC.core_call("_session", wire, "the session store", action),
+            )
         return CC.core_call("_session", wire, "the session store", action)
     except (TypeError, ValueError) as e:  # not JSON (NaN)
         raise SessionRefused(errno.EINVAL, f"the session store: {action}: {e}") from e
@@ -66,6 +71,38 @@ def _call(action: str, device: str | None = None, **args: object) -> dict[str, A
         if e.wire_code == "stale_session":
             kind = TransitionRefused
         raise kind(e.errno, str(e)) from e
+
+
+# The store's reads: asking again changes nothing. One the core took but did not answer within CC.CALL_TIMEOUT_S is asked again for up to
+# RESUME_WAIT_S (#3230's bound in the Go wait): MEASURED lab 3 .43 canary 12-16, `_ps` 10.3 s and `_session` 11.4 s on a box near OOM
+# at a shared-cache build's end, each a failed caller although the core answered. A core that is down or refuses still fails at once.
+READS = frozenset(
+    {"get", "list", "live", "run-get", "boot-get", "run-recent", "app-list"}
+)
+
+
+def _again[T](what: str, call: Callable[[], T]) -> T:
+    start = 0.0  # the clock is read only after a timeout, so the first call's wait counts as CALL_TIMEOUT_S
+    asked = 0
+    while True:
+        try:
+            got = call()
+        except CC.CoreCallError as e:
+            if not isinstance(e.__cause__, TimeoutError):
+                raise
+            asked += 1
+            now = time.monotonic()
+            start = start if asked > 1 else now - CC.CALL_TIMEOUT_S
+            if now >= start + RESUME_WAIT_S:
+                raise
+            continue
+        if asked:  # a retry never hides a stall
+            print(
+                f"store slow: {what} answered after {time.monotonic() - start:.0f} s",
+                file=sys.stderr,
+                flush=True,
+            )
+        return got
 
 
 def retry[T](call: Callable[[], T], wait_s: float = RESUME_WAIT_S) -> T:
@@ -402,7 +439,7 @@ def ps() -> dict[str, Any]:
     """the core's `ps` answer for the caller: the live devices (with their pids and prefix) and the device processes of no
     live session. A caller sees what `ps` shows them."""
     try:
-        return CC.core_call("_ps", {}, "the process query", "ps")
+        return _again("_ps", lambda: CC.core_call("_ps", {}, "the process query", "ps"))
     except CC.CoreCallError as e:
         kind = SessionStoreError if e.unreachable else SessionRefused
         raise kind(e.errno, str(e)) from e
