@@ -3,6 +3,13 @@
 Which apps run, what is missing, and how close the screens come to Apple's Simulator on a Mac. Speed and density
 numbers are on [numbers.md](numbers.md). The current list of known problems: [known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md).
 
+## Headline
+
+- **React Native / Expo:** 6 of 6 apps with a Mac capture open and reach every scripted step, and 4 of 4 release-board core flows pass (kit 4.38.44, 2026-12-17). A separate corpus of 10 open-source React Native apps: 10 of 10 reach the right first screen (alpha-4.38.33, 2026-12-07).
+- **76 open-source apps with a Mac capture:** 75 open, 74 reach every scripted step, and 42 match Apple's Simulator on every step in every run, 6 more in some runs (kit 4.38.44, 2026-12-17).
+- **Release board:** 25 of 26 core flows pass (kit 4.38.44, 2026-12-16).
+- Built for agents that drive React Native apps. Counted only where Apple's Simulator runs the app too; every gap is listed in [the numbers](../canon/docs/numbers/PARITY-4.38.44.md).
+
 ## What it does not do
 
 Frostline is not Apple's Simulator, and it does not replace a Mac. You still need Xcode, on a Mac or a macOS CI runner, to build your app and to ship it to the App Store. App Store downloads are encrypted and do not run. It has one runtime, iOS 26.5. It does not look or behave exactly like Apple's Simulator. Counting only what Apple's Simulator itself runs, on kit 4.38.44 (2026-12-17): of 76 open-source apps with a Mac capture, 75 open, 74 reach every scripted step and 42 match the Mac on every step in every run; 25 of 26 release-board core flows pass ([the numbers](../canon/docs/numbers/PARITY-4.38.44.md)). SwiftUI, UIKit and React Native are the focus. Flutter support is a work in progress. 3D, Metal, games and maps are partial, everything is drawn on the CPU, there is no camera, and some apps crash. It is not a sandbox for code you do not trust: run it on a box that holds no secrets. Read [the known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md) first.
