@@ -147,15 +147,15 @@ func (h *Up) handleState(ctx context.Context, c *service.Request, args *schema.U
 		return h.refuseUnstarted(c, "up", started, stateUsage("up --state starts a named device", "frostline --device NAME up --state "+deref(args.State))), nil
 	}
 	paused := args.Paused != nil && *args.Paused
-	if paused && launchShaped(args, c) { // a copy is taken by a plain up --state, which never names what the copy was launched with
+	if paused && launchShaped(args, c) != "" { // a copy is taken by a plain up --state, which never names what the copy was launched with
 		return h.refuseUnstarted(c, "up", started, stateUsage("--paused makes a copy for a plain up --state to take: it takes no launch options",
 			"frostline --device NAME up --state "+deref(args.State)+" --paused")), nil
 	}
 	took := &reached{Run: run.ID, State: state.ID, Step: state.Step, Paused: paused}
 	switch {
 	case paused, c.Pinned: // a pinned token reaches only its own device: no copy is moved into it
-	case launchShaped(args, c):
-		took.Fallback = "the call names launch options a paused copy was not launched with"
+	case launchShaped(args, c) != "":
+		took.Fallback = "the call names launch options a paused copy was not launched with: " + launchShaped(args, c)
 	default:
 		if reply, ok := h.takeCopy(ctx, c, run, state, took, started); ok {
 			return reply, nil
@@ -164,14 +164,34 @@ func (h *Up) handleState(ctx context.Context, c *service.Request, args *schema.U
 	return h.replayState(ctx, c, args, run, plan, state, took, started)
 }
 
-// launchShaped says whether an up --state call names how its device is launched (--requires, secrets, an environment, a
-// locale, an uploaded app, ...): a paused copy was launched without them, so only a replay's fresh launch honours them. How long the
-// device lives and how long the call waits shape no launch.
-func launchShaped(args *schema.UpArgs, c *service.Request) bool {
+// launchShaped names how an up --state call has its device launched (--requires, secrets, an environment, a locale, an uploaded
+// app, ...), "" when it names nothing: a paused copy was launched without such options, so only a replay's fresh launch honours
+// them. How long the device lives and how long the call waits shape no launch, and neither does an option left at its
+// zero value, which the CLI sends for every option it was not given (MEASURED lab 6, 12-17: every take was replayed).
+func launchShaped(args *schema.UpArgs, c *service.Request) string {
 	sub := *args
 	sub.State, sub.Paused, sub.Target, sub.App, sub.Minutes, sub.Deadline, sub.Timeout, sub.Queue, sub.NoWait = nil, nil, nil, nil, nil, nil, nil, nil, nil
+	var named []string
 	raw, err := json.Marshal(&sub)
-	return err != nil || string(raw) != "{}" || len(c.LaunchSecrets) > 0 || c.InputFile != nil // an uploaded app: not the copy's
+	var fields map[string]json.RawMessage
+	if err != nil || json.Unmarshal(raw, &fields) != nil {
+		return "its options"
+	}
+	for k, v := range fields {
+		switch string(v) {
+		case "null", "false", "0", `""`, "[]", "{}":
+		default:
+			named = append(named, "--"+strings.ReplaceAll(k, "_", "-"))
+		}
+	}
+	if len(c.LaunchSecrets) > 0 {
+		named = append(named, "launch secrets")
+	}
+	if c.InputFile != nil { // an uploaded app: not the copy's
+		named = append(named, "an uploaded app")
+	}
+	slices.Sort(named)
+	return strings.Join(named, ", ")
 }
 
 // resolve reads RUN:STATE: the kept run, its flow's plan and the state.

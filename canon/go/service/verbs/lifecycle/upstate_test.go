@@ -638,19 +638,40 @@ func TestOnlyTheCoreWritesTheStateNote(t *testing.T) {
 	}
 }
 
+// The CLI sends every up option, at its zero value when it was not given (cli/argparse, `frostline up --state R:S --minutes 60`):
+// such a take is a plain one and takes the copy.
+func TestUpStateTakesACopyForTheCLIsPlainCall(t *testing.T) {
+	w := newStateWorld(t)
+	w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "stop_dir": "/s/devices/mia-1", "app": map[string]any{"source": "/x/Parity.app"}}))
+	w.copyAt("mia-1-c1", "c1", "success", 6, "", rampHash(false))
+	cli := `{"app":null,"app_arg":[],"appearance":null,"auto_allow_alerts":false,"clear_state":false,"cpus":null,"deadline":null,` +
+		`"dev":false,"device_type":null,"ephemeral":false,"exec_host":false,"fixture_route":[],"force":false,"from_device":null,` +
+		`"idle":null,"keep_keychain":false,"keychain":false,"label":null,"language":null,"locale":null,"location":null,"minutes":60,` +
+		`"name":null,"no_recipe":false,"no_wait":false,"no_warm":false,"paused":false,"posture":null,"profile":null,"queue":null,` +
+		`"requires":null,"scale":null,"secret_env":[],"secrets":null,"sigtrace":false,"slots":null,"standby":false,"standby_idle":null,` +
+		`"state":"0123456789ab:success","status_bar_941":false,"status_bar_time":null,"take_over_data":null,"target":null,` +
+		`"time_scale":null,"timeout":null,"timezone":null,"ui_timeout":null,"variant":null}`
+	answer, reply := stateCall(t, w.up(), "mia-1", cli, nil)
+	if reply.Err != nil || reachedOf(t, answer)["via"] != "copy" {
+		t.Fatalf("the CLI's plain take: %+v %v", reply.Err, answer)
+	}
+}
+
 // A call that names how its device is launched is replayed onto a fresh launch, never given a copy launched without it.
 func TestUpStateLaunchOptionsNeedAReplay(t *testing.T) {
 	str := func(s string) *string { return &s }
 	n := int64(30)
+	no := false
 	for _, tc := range []struct {
 		secrets map[string]string
+		want    string
 		args    schema.UpArgs
-		want    bool
 	}{
-		{nil, schema.UpArgs{State: str("0123456789ab:success"), Minutes: &n}, false},
-		{nil, schema.UpArgs{State: str("0123456789ab:success"), Requires: str("camera")}, true},
-		{nil, schema.UpArgs{State: str("0123456789ab:success"), Locale: str("fr_FR")}, true},
-		{map[string]string{"TOKEN": "x"}, schema.UpArgs{State: str("0123456789ab:success")}, true},
+		{nil, "", schema.UpArgs{State: str("0123456789ab:success"), Minutes: &n}},
+		{nil, "", schema.UpArgs{State: str("0123456789ab:success"), Dev: &no, Locale: str("")}}, // zero values name nothing
+		{nil, "--requires", schema.UpArgs{State: str("0123456789ab:success"), Requires: str("camera")}},
+		{nil, "--locale", schema.UpArgs{State: str("0123456789ab:success"), Locale: str("fr_FR")}},
+		{map[string]string{"TOKEN": "x"}, "launch secrets", schema.UpArgs{State: str("0123456789ab:success")}},
 	} {
 		if got := launchShaped(&tc.args, &service.Request{LaunchSecrets: tc.secrets}); got != tc.want {
 			t.Errorf("%+v %v: %v, want %v", tc.args, tc.secrets, got, tc.want)
@@ -661,7 +682,7 @@ func TestUpStateLaunchOptionsNeedAReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = upload.Close() }()
-	if !launchShaped(&schema.UpArgs{State: str("0123456789ab:success")}, &service.Request{InputFile: upload}) {
+	if launchShaped(&schema.UpArgs{State: str("0123456789ab:success")}, &service.Request{InputFile: upload}) != "an uploaded app" {
 		t.Error("an uploaded app took a copy of the run's")
 	}
 	// SEC-3258: a copy made with launch options would reach a later plain take that never named them: --paused refuses them
