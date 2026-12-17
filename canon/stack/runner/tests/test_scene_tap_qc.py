@@ -20,6 +20,7 @@ from test_scene_tap import CC, HDR, messages
 DRIVER = r'''
 #include <stdio.h>
 #include <math.h>
+#include <stdarg.h>
 #include "scene_tap_qc.h"
 #define LVT 0x3000
 static uint8_t *vts;                       /* fake vtables: the layer's and the pinned deltas from it */
@@ -56,6 +57,14 @@ static uint8_t *timing(double begin, double dur, double rep, uint32_t bits) {
 static uintptr_t kp2(uint32_t a, uint32_t b) { return ((uintptr_t)a << 1 | 1) | (uintptr_t)b << 32; }
 static uint8_t *anim(int64_t d, unsigned type, uint32_t flags, uint8_t *tm, uintptr_t kp, uint64_t keyhash) {
     uint8_t *o = obj(0xc0); P(o, 0, vt(d)); U(o, 0xc, type | flags << 8); P(o, 0x28, (uintptr_t)tm); P(o, 0x40, keyhash); P(o, 0x60, kp); return o;
+}
+/* a Filter (+0xc 0x11 | enabled << 8 | flags << 16, +0x18 type atom, +0x28 a KeyValueArray) and a KeyValue (+0x10 key, +0x18 value) */
+static uint8_t *kv(uint32_t key, uint8_t *v) { uint8_t *o = obj(0x20); P(o, 0, vt(0x141b0)); U(o, 0x10, key); P(o, 0x18, (uintptr_t)v); return o; }
+static uint8_t *filt(uint32_t type, unsigned on, unsigned flags, unsigned np, ...) {
+    uint8_t *f = obj(0x30), *items[8]; P(f, 0, vt(0x3c8)); U(f, 0xc, 0x11 | on << 8 | flags << 16); U(f, 0x18, type);
+    va_list ap; va_start(ap, np); for (unsigned i = 0; i < np; i++) items[i] = va_arg(ap, uint8_t *); va_end(ap);
+    if (np) P(f, 0x28, (uintptr_t)arr(0x14220, np, items));
+    return f;
 }
 typedef struct { uint32_t id, seed; uint8_t *root; } ctx;
 static ctx C[2];
@@ -261,7 +270,7 @@ int main(int argc, char **argv) {
         }
         /* 25-27: subclasses not shipped, one unknown; 28: IOSurface contents */
         int64_t sv[3] = {0x5608, 0xc920, 0x777};
-        for (int i = 0; i < 3; i++) { uint8_t *o = obj(0x40); P(o, 0, vt(sv[i])); P(ext(ks[25 + i]), 0, (uintptr_t)o); }
+        for (int i = 0; i < 3; i++) { uint8_t *o = obj(0x90); P(o, 0, vt(sv[i])); P(ext(ks[25 + i]), 0, (uintptr_t)o); }   /* BackdropLayer reaches +0x88 */
         { uint8_t *o = obj(0x90); P(o, 0, vt(0x10dd8)); U(o, 0x10, 30); U(o, 0x14, 30); P(ks[28], 0x68, (uintptr_t)o); }
         /* 29: a layer whose mask holds a destOut hole: the mask ships, the hole is drawn natively */
         { uint8_t *m = layer(20, 10, 40, 20), *hole = layer(5, 5, 4, 4), *f = obj(0x30); P(f, 0, vt(0x3c8)); U(f, 0xc, 0x10111); U(f, 0x18, 0xbc);
@@ -285,6 +294,109 @@ int main(int argc, char **argv) {
         C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
         printf("check %d\n", stq_check(&Q, 5, 402, 874));
         uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0);
+        return 0;
+    }
+    if (!strcmp(argv[2], "filters")) {   /* filter lists (extension +0x60) and backdrop layers */
+        enum { NL = 33 };
+        uint8_t *ks[NL];
+        for (int i = 0; i < NL; i++) ks[i] = layer(10 + i, 10, 40, 20);
+        double m20[20], m19[20], big[20];
+        for (int i = 0; i < 20; i++) { m20[i] = i % 6 == 0 ? 1 : 0.125; m19[i] = 1; big[i] = 0; }
+        big[3] = 2e4;
+        #define FL(i, n, ...) do { uint8_t *fs_[] = {__VA_ARGS__}; uint8_t *e_ = (uint8_t *)stq_ptr(ks[i], 0x88); \
+                                 P(e_ ? e_ : ext(ks[i]), 0x60, (uintptr_t)arr(0x14220, n, fs_)); } while (0)
+        /* 0: a blur that normalises its edges, then a saturation (Ice Cubes' header backdrop's list, as a content filter) */
+        FL(0, 2, filt(0x118, 1, 0, 2, kv(0x190, v1(18)), kv(0x188, v1(1))), filt(0x75, 1, 0, 1, kv(0x145, v1(1.8))));
+        /* 1: vibrantColorMatrix with its 20-value matrix and a clamp */
+        FL(1, 1, filt(0x2e5, 1, 0, 2, kv(0x16c, vec(20, m20)), kv(0x166, v1(1))));
+        /* 2: a disabled filter is left out, the brightness ships; 3: an identity alone: an empty list */
+        FL(2, 2, filt(0x75, 0, 0, 1, kv(0x145, v1(0.5))), filt(0x68, 1, 0, 1, kv(0x145, v1(0.1))));
+        FL(3, 1, filt(0x75, 1, 4, 1, kv(0x145, v1(1))));
+        /* 4: a source sublayer; 5: a type not shipped (glassBackground); 6: a parameter the type does not take;
+         * 7: 19 values for a matrix; 8: a NaN radius; 9: a radius past 500; 10: a matrix value past 1e4 */
+        FL(4, 1, filt(0x118, 1, 8, 1, kv(0x190, v1(4))));
+        FL(5, 1, filt(0x11b, 1, 0, 0));
+        FL(6, 1, filt(0x118, 1, 0, 1, kv(0x145, v1(4))));
+        FL(7, 1, filt(0x71, 1, 0, 1, kv(0x16c, vec(19, m19))));
+        FL(8, 1, filt(0x118, 1, 0, 1, kv(0x190, v1(NAN))));
+        FL(9, 1, filt(0x118, 1, 0, 1, kv(0x190, v1(600))));
+        FL(10, 1, filt(0x71, 1, 0, 1, kv(0x16c, vec(20, big))));
+        /* 11: a parameter item that is not a KeyValue; 12: nine filters; 13: an item that is not a Filter */
+        { uint8_t *f = filt(0x118, 1, 0, 1, kv(0x190, v1(4))); uint8_t *it = (uint8_t *)stq_ptr(f, 0x28); P((uint8_t *)stq_ptr(it, 0x18), 0, vt(0x13858)); FL(11, 1, f); }
+        { uint8_t *f = filt(0x68, 1, 0, 1, kv(0x145, v1(0.1))); FL(12, 9, f, f, f, f, f, f, f, f, f); }
+        FL(13, 1, image(1, 1, 1, 4, (const uint8_t *)"abcd"));
+        /* 14: a shared filter: its type alone, its parameter slot never read (a Filter, not an Array, sits there) */
+        { uint8_t *f = filt(0x118, 1, 1, 0); P(f, 0x28, (uintptr_t)filt(0x118, 1, 0, 0)); FL(14, 1, f); }
+        /* 15: a filter list that is not an Array */
+        P(ext(ks[15]), 0x60, (uintptr_t)filt(0x118, 1, 0, 0));
+        /* 16-29: backdrop layers (subclass, BackdropLayer::show's layout): flags +0xc, groupName +0x18 (a String: +0xc 0x36,
+         * +0x18 length, +0x1c bytes), scale +0x20, margin +0x24, zoom +0x28, backdropRect +0x60 */
+        uint32_t bfl[14] = {0x1103, 0xc0503, 0x3, 0x103, 0x103, 0x103, 0x103, 0x103, 0x103, 0x2103, 0x104, 0x1103, 0x103, 0x103};
+        float bsc[14] = {1, 0.0625f, 1, 1, 0, NAN, 1, 1, 1, 1, 1, 0.5f, 1, 1};
+        uint8_t *gname = obj(0x30); P(gname, 0, vt(0xbe90)); U(gname, 0xc, 0x36); U(gname, 0x18, 9); memcpy(gname + 0x1c, "toolbar-1", 10);
+        uint8_t *glong = obj(0x20); P(glong, 0, vt(0xbe90)); U(glong, 0xc, 0x36); U(glong, 0x18, 300);   /* its bytes never read */
+        for (int i = 0; i < 14; i++) {
+            uint8_t *o = obj(0x90); P(o, 0, vt(0x5608)); U(o, 0xc, bfl[i]); F(o, 0x20, bsc[i]);
+            if (i == 3 || i == 11) P(o, 0x18, (uintptr_t)gname);   /* one named group, two members */
+            if (i == 12) P(o, 0x18, (uintptr_t)glong);              /* a name past 256 bytes */
+            if (i == 13) P(o, 0x18, (uintptr_t)v1(1));              /* a name that is not a String */
+            if (i == 6) F(o, 0x24, 1);                      /* a margin */
+            if (i == 7) F(o, 0x28, 1);                      /* a zoom */
+            if (i == 8) D(o, 0x70, 10);                     /* a backdrop rect */
+            P(ext(ks[16 + i]), 0, (uintptr_t)o);
+        }
+        FL(17, 1, filt(0x118, 1, 0, 1, kv(0x190, v1(2))));   /* the backdrop's own filters: the capture goes through them */
+        /* 30: a parameter key twice (SEC-3271 F5); 31, 32: backdrop scales 1/512 and denormal (F6) */
+        FL(30, 1, filt(0x118, 1, 0, 2, kv(0x190, v1(4)), kv(0x190, v1(8))));
+        for (int i = 0; i < 2; i++) { uint8_t *o = obj(0x90); P(o, 0, vt(0x5608)); U(o, 0xc, 0x103); F(o, 0x20, i ? 1e-45f : 1.0f / 512); P(ext(ks[31 + i]), 0, (uintptr_t)o); }
+        #undef FL
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, NL);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0);
+        T.snapshot = 1; commit(ids, 1, 1.1);   /* a second stream: group ids keyed afresh */
+        return 0;
+    }
+    if (!strcmp(argv[2], "filterheavy")) {   /* 1500 layers, eight 20-value matrices each: more than one commit's filter budget */
+        enum { NF = 1500 };
+        double m20[20]; for (int i = 0; i < 20; i++) m20[i] = 0.25;
+        uint8_t *f = filt(0x71, 1, 0, 1, kv(0x16c, vec(20, m20))), *fs[8] = {f, f, f, f, f, f, f, f};
+        uint8_t *fl = arr(0x14220, 8, fs);
+        uint8_t **ks = (uint8_t **)obj(sizeof(uint8_t *) * NF);
+        held[154] = (uintptr_t)ks;   /* reachable at exit */
+        for (int i = 0; i < NF; i++) { ks[i] = layer(1, 1, 4, 4); P(ext(ks[i]), 0x60, (uintptr_t)fl); }
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, NF);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0); printf("early %llu\n", (unsigned long long)Q.early);
+        commit(ids, 1, 1.016);
+        return 0;
+    }
+    if (!strcmp(argv[2], "filtermove") || !strcmp(argv[2], "gradmove")) {   /* every node moves every commit (SEC-3271 F1) */
+        enum { NM = 1500 };
+        int grad = !strcmp(argv[2], "gradmove");
+        double m20[20]; for (int i = 0; i < 20; i++) m20[i] = 0.25;
+        uint8_t *f = filt(0x71, 1, 0, 1, kv(0x16c, vec(20, m20))), *fs[8] = {f, f, f, f, f, f, f, f};
+        uint8_t *fl = arr(0x14220, 8, fs);
+        float *vals = (float *)obj(20 * 64); for (int s2 = 0; s2 < 64; s2++) { vals[5 * s2] = 0.5f; vals[5 * s2 + 3] = 1; }
+        uint8_t **ks = (uint8_t **)obj(sizeof(uint8_t *) * NM);
+        held[155] = (uintptr_t)ks; held[156] = (uintptr_t)vals; held[157] = (uintptr_t)fl;   /* reachable at exit */
+        for (int i = 0; i < NM; i++) {
+            ks[i] = layer(1, 1, 4, 4);
+            if (!grad) { P(ext(ks[i]), 0x60, (uintptr_t)fl); continue; }
+            uint8_t *g = obj(0x90); P(g, 0, vt(0x15698));
+            g[0x1d] = 0; P(g, 0x20, 64); U(g, 0x28, 5); P(g, 0x30, (uintptr_t)vals);
+            D(g, 0x58, 1); D(g, 0x60, 1); U(g, 0x68, 0x3a); F(g, 0x6c, 1);
+            P(ext(ks[i]), 0, (uintptr_t)g);
+        }
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, NM);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1;
+        for (int c = 0; c < 4; c++) {
+            for (int i = 0; i < NM; i++) D(ks[i], 0x38, 1 + c + 0.5 * i);   /* every position moves */
+            C[0].seed++; commit(ids, 1, 1.0 + 0.016 * c);
+        }
         return 0;
     }
     if (!strcmp(argv[2], "colors")) {   /* every colour path sends straight sRGB (values from the AnimProbe Colors panel) */
@@ -652,6 +764,116 @@ class SceneTapReader(unittest.TestCase):
         props, k = self.fills()
         self.assertEqual([props[k[i]][24] for i in (25, 26, 27, 28, 30)],
                          [('backdrop',), ('sdf',), ('subclass',), ('contentsSurface',), ('backgroundFilters',)])
+
+    def filt(self, which=0):
+        m, out = self.run_driver('filters')
+        self.assertEqual(out[:3], ['check 1', 'commit 1 skipped=0', 'commit 1 skipped=0'])
+        a = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')][which]
+        props = {op[1]: op[2] for op in a[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in a[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in a[4] if op[0] == 'CTX'}
+        return props, kids[ctx[5]]
+
+    def test_filters_ship_with_their_parameters(self):
+        props, k = self.filt()
+        (b, bp), (s, sp) = props[k[0]][15]
+        self.assertEqual((b, bp), ('gaussianBlur', {'inputRadius': 18.0, 'inputNormalizeEdges': 1.0}))
+        self.assertEqual(s, 'colorSaturate'); self.assertAlmostEqual(sp['inputAmount'], 1.8, places=5)
+        (v, vp), = props[k[1]][15]
+        self.assertEqual(v, 'vibrantColorMatrix')
+        self.assertEqual(vp['inputColorMatrix'], tuple(1.0 if i % 6 == 0 else 0.125 for i in range(20)))
+        self.assertEqual(vp['inputClamp'], 1.0)
+        for i in (0, 1):
+            self.assertNotIn(24, props[k[i]], i)
+
+    def test_filters_with_no_effect_are_left_out(self):
+        props, k = self.filt()
+        (b, bp), = props[k[2]][15]                                   # the disabled saturation is gone
+        self.assertEqual(b, 'colorBrightness'); self.assertAlmostEqual(bp['inputAmount'], 0.1, places=6)
+        self.assertEqual(props[k[3]].get(15, ()), ())                # an identity alone: nothing to do (the default)
+        self.assertEqual(props[k[14]][15], (('gaussianBlur', {}),))   # shared: its type, defaults; its parameter slot unread
+        for i in (2, 3, 14):
+            self.assertNotIn(24, props[k[i]], i)
+
+    def test_filters_not_shipped_are_tiled(self):
+        props, k = self.filt()
+        # a source sublayer, glassBackground, an unknown parameter, 19 matrix values, NaN and 600 radii, a value past 1e4,
+        # a non-KeyValue item, nine filters, a non-Filter item, a list that is not an Array
+        for i in range(4, 16):
+            if i == 14:
+                continue
+            self.assertEqual(props[k[i]][24], ('filters',), i)
+            self.assertEqual(props[k[i]].get(15, ()), (), i)
+
+    def test_backdrops_ship_when_plain(self):
+        props, k = self.filt()
+        self.assertEqual(props[k[16]][26], {'group': '', 'scale': 1.0, 'flags': 1})        # captureOnly
+        self.assertEqual(props[k[17]][26], {'group': '', 'scale': 0.0625, 'flags': 0})     # luma tracking draws the same
+        self.assertEqual(props[k[17]][15], (('gaussianBlur', {'inputRadius': 2.0}),))      # its own filters
+        for i in (16, 17, 19, 27):
+            self.assertNotIn(24, props[k[i]], i)
+        # disabled, scale 0 and NaN, a margin, a zoom, a rect, reducesCaptureBitDepth, not a backdrop's kind byte,
+        # a name past 256 bytes, a name that is not a String
+        for i in (18, 20, 21, 22, 23, 24, 25, 26, 28, 29):
+            self.assertEqual(props[k[i]][24], ('backdrop',), i)
+            self.assertEqual(props[k[i]][26], {'group': '', 'scale': 0.0, 'flags': 0}, i)
+
+    def test_backdrop_group_names_go_out_keyed(self):
+        h = 0xcbf29ce484222325
+        for c in b'toolbar-1':
+            h = (h ^ c) * 0x100000001b3 & (1 << 64) - 1
+        ids = []
+        for which in (0, 1):
+            props, k = self.filt(which)
+            a, b = props[k[19]][26], props[k[27]][26]
+            self.assertEqual((a['scale'], a['flags'], b['scale'], b['flags']), (1.0, 0, 0.5, 1))
+            self.assertRegex(a['group'], '^g[0-9a-f]{16}$')
+            self.assertEqual(a['group'], b['group'])                  # one group, two members
+            self.assertNotEqual(a['group'], 'g%016x' % h)             # keyed: not the bare hash of the app's text (SEC-3271 F7)
+            ids.append(a['group'])
+        self.assertNotEqual(ids[0], ids[1])                           # a new stream, a new key
+
+    def test_repeated_keys_and_tiny_scales_are_refused(self):
+        props, k = self.filt()
+        self.assertEqual(props[k[30]][24], ('filters',))              # inputRadius twice (SEC-3271 F5)
+        self.assertEqual(props[k[31]][24], ('backdrop',))             # scale 1/512 (F6)
+        self.assertEqual(props[k[32]][24], ('backdrop',))             # a denormal scale
+
+    def test_filter_budget_tiles_only_the_extra_nodes(self):
+        m, out = self.run_driver('filterheavy')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
+        self.assertEqual(out[3], 'commit 1 skipped=0')
+        commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        props = [{op[1]: op[2] for op in c[4] if op[0] == 'PROPS'} for c in commits]
+        shipped = [n for n, p in props[0].items() if p.get(15)]
+        tiled = [n for n, p in props[0].items() if p.get(24) == ('filters',)]
+        self.assertEqual(len(shipped) + len(tiled), 1500)
+        self.assertGreater(len(tiled), 0)
+        self.assertLessEqual(len(shipped) * (1 + 8 * 112), 1 << 20)        # 112 bytes a 20-value colorMatrix, 1 the count
+        self.assertEqual(sorted(n for n, p in props[1].items() if p.get(15)), sorted(tiled))
+        self.assertFalse(any(p.get(24) for p in props[1].values()))
+        # past the budget, a node waiting for its first filters is tiled without being built: all but the one that
+        # found the budget full
+        self.assertEqual(out[2], 'early %d' % (len(tiled) - 1))
+
+    def moving(self, scenario, group, size):
+        shipped = (lambda v: v and v['stops']) if group == 19 else bool   # a tiled gradient still sends its (empty) group
+        m, out = self.run_driver(scenario)
+        self.assertEqual(out[:5], ['check 1'] + ['commit 1 skipped=0'] * 4)
+        commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        need = -(-1500 * size // (1 << 20))                         # commits the bytes need
+        got_by = set()
+        for c in commits[:need + 1]:
+            got_by |= {op[1] for op in c[4] if op[0] == 'PROPS' and shipped(op[2].get(group))}
+        self.assertEqual(len(got_by), 1500)                           # every node, though every node moves every commit
+        last = {op[1]: op[2] for op in commits[-1][4] if op[0] == 'PROPS'}
+        self.assertFalse(any(p.get(24) for p in last.values()))       # nothing left tiled
+
+    def test_moving_nodes_never_starve_the_filter_budget(self):
+        self.moving('filtermove', 15, 1 + 8 * 112)                    # SEC-3271 F1: unchanged filters are not charged again
+
+    def test_moving_nodes_never_starve_the_gradient_budget(self):
+        self.moving('gradmove', 19, 1362)
 
     def test_colours_are_sent_straight(self):
         m, out = self.run_driver('colors')

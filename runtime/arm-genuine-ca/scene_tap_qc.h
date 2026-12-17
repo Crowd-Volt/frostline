@@ -47,6 +47,9 @@
  * (non-uniform) only its four corner squares; every other reason tiles the node's subtree. */
 #ifndef FL_SCENE_TAP_QC_H
 #define FL_SCENE_TAP_QC_H
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
 #include "scene_tap.h"
 
 /* QuartzCore's static key-path atoms (its built-in atom table: {s16 name offset, u16 atom} x 0x989 at +0x2d1758, names at
@@ -68,6 +71,18 @@ static const stq_atom stq_blends_23F77[] = {
     {0x232, "plusD"}, {0x234, "plusL"}, {0x20d, "multiplyBlendMode"}, {0x271, "screenBlendMode"}, {0x225, "overlayBlendMode"},
     {0xb3, "darkenBlendMode"}, {0x1db, "lightenBlendMode"}, {0x6b, "colorDodgeBlendMode"}, {0x69, "colorBurnBlendMode"},
     {0x293, "softLightBlendMode"}, {0x125, "hardLightBlendMode"}, {0xbf, "differenceBlendMode"}, {0xf0, "exclusionBlendMode"}};
+/* filters the reader ships (FLS1 5.3), each with the parameters it may carry: key atom, value count, CA input name.
+ * Every parameter value is a Vector of f64 (KeyValueArray's getters read them so). A filter with any other parameter,
+ * or another type, is not shipped (the node is tiled). Absent parameters take Core Animation's defaults in the viewer. */
+typedef struct { uint16_t key; uint8_t n; const char *name; } stq_fparam;
+typedef struct { uint16_t type; const char *name; uint8_t np; stq_fparam p[4]; } stq_fdef;
+static const stq_fdef stq_fdefs_23F77[] = {
+    {0x118, "gaussianBlur", 3, {{0x190, 1, "inputRadius"}, {0x188, 1, "inputNormalizeEdges"}, {0x16e, 1, "inputDither"}}},
+    {0x75, "colorSaturate", 1, {{0x145, 1, "inputAmount"}}},
+    {0x68, "colorBrightness", 1, {{0x145, 1, "inputAmount"}}},
+    {0x71, "colorMatrix", 1, {{0x16c, 20, "inputColorMatrix"}}},
+    {0x2e5, "vibrantColorMatrix", 4, {{0x16c, 20, "inputColorMatrix"}, {0x166, 1, "inputClamp"}, {0x167, 1, "inputClampPreserveHue"},
+                                      {0x14b, 1, "inputBackdropAware"}}}};
 /* layer subclasses the reader does not ship, by name (the viewer tiles them; the name says which feature is missing) */
 typedef struct { int64_t vt; const char *why; } stq_sub;
 static const stq_sub stq_subs_23F77[] = {
@@ -79,14 +94,16 @@ typedef struct {
     int64_t image_vt, layer_host_vt, radii_vt, shape_vt, path_vt;
     int64_t basic_vt, spring_vt, keyframe_vt, timing_vt, array_vt;   /* animations; radii_vt is CA::Render::Vector */
     const stq_atom *atoms; unsigned natoms;
-    int64_t gradient_vt, filter_vt, surface_vt;   /* surface: IOSurface-backed contents (decoded photos), not read yet */
+    int64_t gradient_vt, filter_vt, surface_vt, backdrop_vt, keyvalue_vt, string_vt;   /* surface: IOSurface-backed contents (decoded photos), not read yet */
     const stq_atom *blends; unsigned nblends;
     const stq_sub *subs; unsigned nsubs;
+    const stq_fdef *fdefs; unsigned nfdefs;
 } stq_pins;
 #define STQ_N(a) (unsigned)(sizeof a / sizeof a[0])
 static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
-                                        stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8,
-                                        stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77)};
+                                        stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8, 0x5608, 0x141b0, 0xbe90,
+                                        stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77),
+                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77)};
 
 /* CA's contentsGravity order -> FLS1 5.2's */
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
@@ -101,7 +118,9 @@ typedef struct {
     stq_img *imgs; uint32_t icap, icount; uint32_t epoch;
     /* each RAWIMAGE goes out at once, before the commit that names it: emit returns 0 when it is in the ring */
     int (*emit)(void *, const uint8_t *, size_t); void *emit_ctx;
-    size_t img_out, path_out, anim_out, grad_out;   /* bytes this commit (ST_IMAGE_BUDGET, ST_PATH_BUDGET, ST_ANIM_BUDGET, ST_GRADIENT_BUDGET) */
+    size_t img_out, path_out, anim_out, grad_out, filt_out;   /* bytes this commit (ST_IMAGE_BUDGET, ST_PATH_BUDGET, ST_ANIM_BUDGET, ST_GRADIENT_BUDGET, ST_FILTER_BUDGET) */
+    uint64_t early;             /* nodes tiled at once because their budget was spent (not built: SEC-3271 F2) */
+    uint8_t salt[16];           /* per stream epoch: backdrop group ids are keyed with it */
     int retry;                  /* the node being described could not ship something now: describe it again next commit */
     uint32_t nretry;            /* nodes left for the next commit (their context is walked again even if it did not move) */
     /* images left over, by how many commits in a row their node waited (1..7): the older ones get the budget first. The wait
@@ -536,6 +555,110 @@ static inline int stq_gradient(const void *g, st_buf *b, const char **why) {
     return 1;
 }
 
+/* random bytes for the group-id key: arc4random_buf on Darwin (the iOS SDK has no getentropy header; it cannot fail),
+ * getentropy elsewhere (the host tests) and on its failure the clock (still different per stream, only guessable) */
+static inline void stq_random(uint8_t *p, size_t n) {
+#ifdef __APPLE__
+    arc4random_buf(p, n);
+#else
+    if (!getentropy(p, n)) return;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); uint64_t x = (uint64_t)ts.tv_nsec ^ (uint64_t)ts.tv_sec << 32;
+    for (size_t i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; p[i] = (uint8_t)x; }
+#endif
+}
+/* 1 when group g's bytes in b differ from what the current node last sent: st_node_end sends them, so a budget is charged
+ * only then (an unchanged group described again costs nothing: SEC-3271 F1) */
+static inline int stq_unsent(const st_tap *t, unsigned g, const st_buf *b) {
+    return !t->cur || (st_fnv(ST_FNV0 ^ g, b->p, b->n) | 1) != t->nodes[t->cur - 1].group[g];
+}
+/* 1 when the current node never sent group g: a node that waits for a spent budget is tiled without being built (F2) */
+static inline int stq_never_sent(const st_tap *t, unsigned g) { return !t->cur || !t->nodes[t->cur - 1].group[g]; }
+/* one filter (a CA::Render::Filter): +0xc u8 0x11 | flags << 8: +0xd bit 0 enabled (Filter::show), +0xe bit 0 shared (its
+ * type alone), bit 2 identity (Filter::Filter sets it when evaluate_identity holds: no effect), bit 3 it names a source
+ * sublayer (inputSourceSublayerName); +0x18 type atom, +0x28 parameters: a KeyValueArray (Array vtable: count +0x10, items
+ * +0x18) of KeyValue objects (key atom +0x10, value +0x18). Writes FLS1 5.3's `filter` to b and returns 1; 0 when it has
+ * no effect (disabled, identity: nothing written); -1 when it is not shipped. */
+static inline int stq_filter(const stq *q, uintptr_t f, st_buf *b) {
+    if (!stq_is(q, f, q->pins->filter_vt)) return -1;
+    uint32_t kf = stq_u32((const void *)f, 0xc);
+    unsigned d = kf >> 8 & 0xff, e = kf >> 16 & 0xff;
+    if ((kf & 0xff) != 0x11 || d > 1 || (e & ~5u) || kf >> 24) return -1;   /* a sublayer source or bits never seen */
+    if (!d || (e & 4)) return 0;                                            /* disabled or an identity: no effect */
+    uint32_t a = stq_u32((const void *)f, 0x18);
+    const stq_fdef *fd = NULL;
+    for (unsigned i = 0; i < q->pins->nfdefs && !fd; i++) if (q->pins->fdefs[i].type == a) fd = &q->pins->fdefs[i];
+    if (!fd) return -1;
+    uintptr_t kv = e & 1 ? 0 : stq_ptr((const void *)f, 0x28);
+    uint32_t np = 0;
+    if (kv) { if (!stq_is(q, kv, q->pins->array_vt) || (np = stq_u32((const void *)kv, 0x10)) > fd->np) return -1; }
+    unsigned seen = 0;   /* a key once (a dictionary never repeats one; decoders differ on what a repeat means: SEC-3271 F5) */
+    st_str(b, fd->name, strlen(fd->name)); st_u8(b, (uint8_t)np);
+    for (uint32_t i = 0; i < np; i++) {
+        uintptr_t it = stq_ptr((const void *)kv, 0x18 + 8 * (size_t)i);
+        if (!stq_is(q, it, q->pins->keyvalue_vt)) return -1;
+        uint32_t key = stq_u32((const void *)it, 0x10); uintptr_t v = stq_ptr((const void *)it, 0x18);
+        const stq_fparam *fp = NULL;
+        unsigned pk = 0;
+        for (unsigned k = 0; k < fd->np && !fp; k++) if (fd->p[k].key == key) { fp = &fd->p[k]; pk = k; }
+        if (!fp || (seen >> pk & 1) || !stq_is(q, v, q->pins->radii_vt) || stq_u32((const void *)v, 0x10) != fp->n) return -1;
+        seen |= 1u << pk;
+        st_str(b, fp->name, strlen(fp->name));
+        if (fp->n == 1) st_u8(b, 0); else { st_u8(b, 1); st_u8(b, fp->n); }
+        for (unsigned k = 0; k < fp->n; k++) {
+            double x = stq_f64((const void *)v, 0x18 + 8 * (size_t)k);
+            if (!(x >= -1e4 && x <= 1e4) || (key == 0x190 && !(x >= 0 && x <= 500))) return -1;   /* NaN fails; a blur radius 0..500 */
+            st_f32(b, (float)x);
+        }
+    }
+    return 1;
+}
+/* a filter list (an Array of Filters, extension +0x60 filters or +0x68 backgroundFilters) -> FLS1 5.3 `filters` in b.
+ * Returns 0 when one of them is not shipped (the node is tiled; b holds an empty list). */
+static inline int stq_filters(const stq *q, uintptr_t arr, st_buf *b) {
+    b->n = 0;
+    if (!stq_is(q, arr, q->pins->array_vt)) { st_u8(b, 0); return 0; }
+    uint32_t n = stq_u32((const void *)arr, 0x10);
+    st_buf body = {0}; unsigned m = 0; int ok = n <= 8;
+    for (uint32_t i = 0; i < n && ok; i++) {
+        int r = stq_filter(q, stq_ptr((const void *)arr, 0x18 + 8 * (size_t)i), &body);
+        if (r < 0 || body.bad) ok = 0; else m += (unsigned)r;
+    }
+    if (ok) { st_u8(b, (uint8_t)m); st_raw(b, body.p, body.n); } else st_u8(b, 0);
+    free(body.p);
+    return ok;
+}
+
+/* a backdrop layer (subclass; BackdropLayer::BackdropLayer(Decoder*) and ::show): +0xc u8 3 | flags << 8 (bit 8 enabled,
+ * 9 allowsInPlaceFiltering, 10 tracksLuma, 12 captureOnly, 13 reducesCaptureBitDepth, 14 inverseMeshed, 16 ignoresScreenClip,
+ * 17 preallocatesScreenArea, 18 allowsFilteredLuma, 20 disableFilterCache), +0x18 groupName (a String or NULL), +0x20 scale
+ * f32, +0x24 marginWidth f32, +0x28 zoom f32, +0x60 backdropRect (4 f64); the object ends at +0x90. Ships (FLS1 group 26)
+ * when enabled, with only the flags seen on real apps (enabled, captureOnly, and luma tracking, which does not change what
+ * is drawn: bits 10, 18, 19), scale in (0, 4], and margin, zoom and rect at zero. MEASURED on Ice Cubes' 12 backdrops (lab 11).
+ * A group name goes out as "g" and 16 hex digits of its FNV-1a hash keyed with a random salt drawn for each stream epoch:
+ * backdrops in one group share one capture, and the viewer needs only to tell groups apart within its stream, not the app's
+ * text (unkeyed, a short name could be found by trying names: SEC-3271 F7). A String (String::new_string): +0xc u8 0x36, +0x18 u32
+ * length, +0x1c the bytes; names past 256 bytes are not shipped. */
+static inline int stq_backdrop(const stq *q, const void *bd, st_buf *b) {
+    uint32_t fl = stq_u32(bd, 0xc);
+    float sc = stq_f32(bd, 0x20);
+    if ((fl & 0xff) != 3 || !(fl & 0x100) || (fl & ~0xc15ffu)) return 0;
+    if (!(sc >= 1.0f / 256 && sc <= 4) || stq_f32(bd, 0x24) != 0 || stq_f32(bd, 0x28) != 0) return 0;   /* no tiny or denormal scale */
+    for (int k = 0; k < 4; k++) if (stq_f64(bd, 0x60 + 8 * (size_t)k) != 0) return 0;
+    char g[18] = "g"; size_t gl = 0;
+    uintptr_t gn = stq_ptr(bd, 0x18);
+    if (gn) {
+        if (!stq_is(q, gn, q->pins->string_vt) || stq_u8((const void *)gn, 0xc) != 0x36) return 0;
+        uint32_t n = stq_u32((const void *)gn, 0x18);
+        if (n > 256) return 0;
+        uint64_t h = st_fnv(st_fnv(ST_FNV0, q->salt, sizeof q->salt), (const char *)gn + 0x1c, n);   /* keyed per stream */
+        for (int k = 0; k < 16; k++) g[1 + k] = "0123456789abcdef"[h >> (60 - 4 * k) & 0xf];
+        gl = 17;
+    }
+    st_str(b, g, gl);
+    st_f32(b, sc); st_u8(b, fl & 0x1000 ? 1 : 0);
+    return 1;
+}
+
 static inline void stq_unsup(st_buf *u, unsigned *n, const char *why) {
     if (*n >= 16) return;
     (*n)++; st_str(u, why, strlen(why));
@@ -581,6 +704,8 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         kind = ST_K_SHAPE;
     } else if (stq_is(q, sub, q->pins->gradient_vt)) {
         kind = ST_K_GRADIENT;
+    } else if (stq_is(q, sub, q->pins->backdrop_vt)) {
+        kind = ST_K_BACKDROP;
     }
     /* the signature: the layer's own words, its extension's words and its contents' change words */
     uint64_t sig = st_fnv(ST_FNV0, (const char *)l + 0x8, 0x98) ^ kind;
@@ -596,6 +721,7 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         if (pa && stq_plausible(pa)) sig = st_fnv(sig, (const char *)pa + 0x10, 0x20);
         if (pp && stq_plausible(pp) && np <= 4096) sig = st_fnv(sig, (const void *)pp, 16 * (size_t)np);
     }
+    if (kind == ST_K_BACKDROP) sig = st_fnv(sig, (const char *)sub + 0xc, 0x7c);   /* flags .. backdropRect, not the refcount */
     if (kind == ST_K_GRADIENT) {   /* the gradient's words and its stops (edited in place by set_colors: MEASURED in its code) */
         uint64_t gn; uintptr_t gv, gl;
         sig = st_fnv(sig, (const char *)sub + 0xc, 0x64);   /* +0xc..+0x70: not the refcount, not the colour-map caches */
@@ -654,12 +780,19 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
                 for (unsigned i = 0; i < q->pins->nsubs; i++) if (stq_is(q, sub, q->pins->subs[i].vt)) sw = q->pins->subs[i].why;
                 stq_unsup(&u, &nu, sw);
             }
+            if (kind == ST_K_BACKDROP) {
+                b = st_group(t, ST_G_BACKDROP);
+                if (!stq_backdrop(q, (const void *)sub, b)) { b->n = 0; st_str(b, "", 0); st_f32(b, 0); st_u8(b, 0); stq_unsup(&u, &nu, "backdrop"); }
+            }
             if (kind == ST_K_GRADIENT) {
                 b = st_group(t, ST_G_GRADIENT);
                 const char *gw = "gradient";
-                int ok = stq_gradient((const void *)sub, b, &gw);
-                if (ok && q->grad_out + b->n > ST_GRADIENT_BUDGET) { ok = 0; gw = "gradient"; q->retry = 1; }   /* spent: tiled now, next commit */
-                else if (ok) q->grad_out += b->n;
+                int ok;
+                if (q->grad_out >= ST_GRADIENT_BUDGET && stq_never_sent(t, ST_G_GRADIENT)) { ok = 0; q->retry = 1; q->early++; }   /* spent: not built */
+                else if ((ok = stq_gradient((const void *)sub, b, &gw)) && stq_unsent(t, ST_G_GRADIENT, b)) {
+                    if (q->grad_out + b->n > ST_GRADIENT_BUDGET) { ok = 0; gw = "gradient"; q->retry = 1; q->grad_out = ST_GRADIENT_BUDGET; }   /* tiled now, next commit */
+                    else q->grad_out += b->n;
+                }
                 if (!ok) { b->n = 0; st_u8(b, 0); st_u8(b, 0); for (int k = 0; k < 4; k++) st_f32(b, 0); stq_unsup(&u, &nu, gw); }
             }
             if (kind == ST_K_SHAPE) {
@@ -684,8 +817,21 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
             uintptr_t cf = stq_ptr((const void *)ext, 0x58); const char *cfn = NULL;
             if (cf && !stq_compositing(q, cf, &cfn)) stq_unsup(&u, &nu, "compositingFilter");
             else if (cfn) { b = st_group(t, ST_G_COMPOSITING_FILTER); st_u8(b, 1); st_str(b, cfn, strlen(cfn)); st_u8(b, 0); }
-            if (stq_ptr((const void *)ext, 0x60)) stq_unsup(&u, &nu, "filters");
-            if (stq_ptr((const void *)ext, 0x68)) stq_unsup(&u, &nu, "backgroundFilters");   /* MEASURED: Layer::show reads it here */
+            uintptr_t fa = stq_ptr((const void *)ext, 0x60);
+            if (fa) {   /* filters (FLS1 group 15); filter objects are not edited in place (INFERRED, as images): the extension's
+                         * words carry the list's pointer */
+                b = st_group(t, ST_G_FILTERS);
+                int ok;
+                if (q->filt_out >= ST_FILTER_BUDGET && stq_never_sent(t, ST_G_FILTERS)) { ok = 0; q->retry = 1; q->early++; }   /* spent: not built */
+                else if ((ok = stq_filters(q, fa, b)) && stq_unsent(t, ST_G_FILTERS, b)) {
+                    if (q->filt_out + b->n > ST_FILTER_BUDGET) { ok = 0; q->retry = 1; q->filt_out = ST_FILTER_BUDGET; }   /* tiled now, next commit */
+                    else q->filt_out += b->n;
+                }
+                if (!ok) { b->n = 0; st_u8(b, 0); stq_unsup(&u, &nu, "filters"); }
+            }
+            /* backgroundFilters (MEASURED: Layer::show reads it here): CALayer documents them as unsupported on iOS, so what a
+             * viewer would make of them is unknown: tiled */
+            if (stq_ptr((const void *)ext, 0x68)) stq_unsup(&u, &nu, "backgroundFilters");
             /* border: width f32 at +0xf0, colour f32 RGBA premultiplied at +0xf4 (MEASURED on the fixture's 4 pt border) */
             float bw = stq_f32((const void *)ext, 0xf0);
             if (!(bw >= 0 && bw <= 1e4) || (bw > 0 && bw < 1e-6)) stq_unsup(&u, &nu, "border");   /* NaN, huge, denormal */
@@ -727,10 +873,10 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
 static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n, uint32_t display_ctx, double media, st_buf *out) {
     if (q->ok != 1) return -1;
     if (t->next_id > ST_MAX_ID / 2) t->snapshot = 1;   /* the ids restart (st_commit_begin): a full SNAPSHOT, paths too */
-    if (t->snapshot) { q->epoch++; q->nseen = 0; }   /* a new stream: every context walked, every image sent again */
+    if (t->snapshot) { q->epoch++; q->nseen = 0; stq_random(q->salt, sizeof q->salt); }   /* a new stream: every context walked, every image sent again */
     if (!++q->cgen) q->cgen = 1;
     memcpy(q->wbytes, q->wnext, sizeof q->wbytes); memset(q->wnext, 0, sizeof q->wnext); memset(q->wseen, 0, sizeof q->wseen);
-    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
+    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->filt_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
     if (!++q->gen) { memset(q->vis_gen, 0, q->vis_cap * sizeof(uint32_t)); q->gen = 1; }
     st_commit_begin(t, media);
     uint32_t done[ST_MAX_CTX]; unsigned nd = 0;

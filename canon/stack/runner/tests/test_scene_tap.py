@@ -237,6 +237,8 @@ def group(r, bit):
         return (r.f32(), r.color())
     if bit in (15, 16, 17):
         return filters(r)
+    if bit == 26:
+        return {'group': r.str(), 'scale': r.f32(), 'flags': r.u8()}
     if bit == 19:
         kind, n = r.u8(), r.u8()
         return {'type': kind, 'stops': tuple((r.color(), r.f32()) for _ in range(n)), 'points': tuple(r.f32() for _ in range(4))}

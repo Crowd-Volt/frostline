@@ -60,6 +60,7 @@ enum {
     ST_PATH_BUDGET = 4 << 20,       /* PATH bytes one commit may define (more: the shape is tiled) */
     ST_ANIM_BUDGET = 2 << 20,       /* animation bytes one commit may carry (more: the node is tiled, retried next commit) */
     ST_GRADIENT_BUDGET = 1 << 20,   /* gradient bytes one commit may carry (more: the node is tiled, retried next commit) */
+    ST_FILTER_BUDGET = 1 << 20,     /* filter bytes one commit may carry (more: the node is tiled, retried next commit) */
     ST_IMAGE_BUDGET = 20 << 20,     /* RAWIMAGE bytes one commit may queue (more: the node is tiled now, retried next commit) */
     ST_BACKOFF_NS = 30000000000ull, /* after a refused commit the tap rests this long; the third refusal turns it off */
 };
