@@ -92,11 +92,13 @@ func (s *Stopper) Ask(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid
 	if err := ctx.Err(); err != nil {
 		return ports.StopAsk{}, fmt.Errorf("the stop was cancelled before it was asked: %w", err)
 	}
-	if err := writeStopFile(filepath.Join(stopDir(s.State, as.Device, doc), "stop-"+sid), by.encode(", ", ": ")); err != nil {
+	stopFile := filepath.Join(stopDir(s.State, as.Device, doc), "stop-"+sid)
+	again := s.stopBegan(ctx, as.Device, sid, stopFile) // after the app was looked for
+	if err := writeStopFile(stopFile, by.encode(", ", ": ")); err != nil {
 		return ports.StopAsk{}, err
 	}
 	s.noteStop(doc, append(slices.Clone(by), kv{k: "action", v: "stop"}, kv{k: "session", v: sid}))
-	out := ports.StopAsk{By: by.encode(",", ":"), AliveAtDown: alive, ExecsStopped: execs.encode(), Audio: json.RawMessage("null")}
+	out := ports.StopAsk{By: by.encode(",", ":"), AliveAtDown: alive, Again: again, ExecsStopped: execs.encode(), Audio: json.RawMessage("null")}
 	if audio != nil {
 		out.Audio = audio.encode(",", ":")
 	}
@@ -132,6 +134,19 @@ func (s *Stopper) session(raw []byte) stopSession {
 	}
 	return stopSession{Seconds: seconds, ControlSession: ControlSession{Frames: rec.Frames, Run: rec.Run, Launch: rec.Launch,
 		RunShPID: runSh, Unit: rec.Unit, Endpoint: ControlEndpoint{Root: s.State, UID: s.uid()}}}
+}
+
+// stopBegan says session sid's end has begun before this stop: an earlier stop's file is there or, once its supervisor has removed
+// that, the record is no longer a running session's. The supervisor writes the record before it removes the file.
+func (s *Stopper) stopBegan(ctx context.Context, device, sid, stopFile string) bool {
+	if _, err := os.Lstat(stopFile); err == nil {
+		return true
+	}
+	doc, _, err := s.record(ctx, device)
+	if err != nil {
+		return false
+	}
+	return doc["id"] != sid || slices.Contains([]any{"stopping", "ended", "failed"}, doc["state"])
 }
 
 // writeStopFile writes the device's stop marker for the session (the supervisor ends at it), never through a link.

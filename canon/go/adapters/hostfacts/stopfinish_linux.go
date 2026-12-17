@@ -208,7 +208,7 @@ func (s *Stopper) finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, 
 	if len(in.Audio) > 0 && string(in.Audio) != "null" && truthy(decodeAny(in.Audio)) {
 		out["audio"] = in.Audio
 	}
-	s.tail(ctx, as, w, rec, tailIn{OK: out["ok"] == true, AliveAtDown: in.AliveAtDown, PoolEpoch: in.PoolEpoch}, out)
+	s.tail(ctx, as, w, rec, tailIn{OK: out["ok"] == true, AliveAtDown: in.AliveAtDown, Again: in.Again, PoolEpoch: in.PoolEpoch}, out)
 	return out, nil
 }
 

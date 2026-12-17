@@ -302,6 +302,26 @@ func TestAskSaysWhetherTheAppRunsBelowTheSession(t *testing.T) {
 	}
 }
 
+// A second stop of a session finds its app gone because the first one ended it. The first stop's file says so and, once the
+// supervisor has removed that, the record does.
+func TestAskSaysTheSessionWasEndingAlready(t *testing.T) {
+	for state, removed := range map[string]bool{"ready": false, "stopping": true, "ended": true, "failed": true} {
+		b, s := askBox(t)
+		for i, want := range []bool{false, true} {
+			got, err := s.Ask(t.Context(), ports.RunAs{Device: "d1", Solo: true}, asking(""), "s1")
+			if err != nil || got.AliveAtDown || got.Again != want {
+				t.Fatalf("%s, stop %d: %+v %v", state, i+1, got, err)
+			}
+			b.set("state", state)
+			if removed {
+				if err := os.Remove(filepath.Join(b.d1(), "stop-s1")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}
+
 func TestAskKeepsTheAudioWithAHeaderForTheBytesOnDisk(t *testing.T) {
 	b, s := askBox(t)
 	audio := filepath.Join(b.state, "frames-s1", "audio")

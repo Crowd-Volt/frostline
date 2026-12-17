@@ -156,6 +156,24 @@ func learnGolden(t *testing.T) map[string]learnAnswer {
 }
 
 // A learned-services file that is JSON but not an object is said, and nothing is written over it.
+// An app that exited by itself is learned from; one that an earlier stop of the session ended is not (lab 5 12-17: a second stop
+// within 0.75 s turned the services on for every later launch of the app).
+func TestASecondStopOfASessionLearnsNothing(t *testing.T) {
+	for again, state := range map[bool]any{false: "pending", true: nil} {
+		b := newTailBox(t)
+		s, _ := b.stopper(t, "")
+		out := map[string]any{}
+		s.tail(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{NoRefill: true}, b.record(), tailIn{OK: false, Again: again}, out)
+		row, _ := out["services_learned"].(map[string]any)
+		if row["state"] != state {
+			t.Errorf("again %v: learned %v", again, out["services_learned"])
+		}
+		if _, err := os.Lstat(filepath.Join(statelayout.AgentRoot(b.state), learnedFile)); (err != nil) != again {
+			t.Errorf("again %v: the learned file: %v", again, err)
+		}
+	}
+}
+
 func TestALearnedFileThatIsNotAnObjectIsLeftAlone(t *testing.T) {
 	b := newTailBox(t)
 	learned := filepath.Join(statelayout.AgentRoot(b.state), learnedFile)

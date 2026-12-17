@@ -408,7 +408,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	if err != nil {
 		return nil, err
 	}
-	fin := &ports.StopFinish{Execs: asked.ExecsStopped, Audio: asked.Audio, AliveAtDown: asked.AliveAtDown, PoolEpoch: begun.PoolEpoch,
+	fin := &ports.StopFinish{Execs: asked.ExecsStopped, Audio: asked.Audio, AliveAtDown: asked.AliveAtDown, Again: asked.Again, PoolEpoch: begun.PoolEpoch,
 		Started: unixSeconds(started), Deadline: unixSeconds(deadline)}
 	before := cur.state
 	if after != nil && after.id == cur.id {

@@ -67,17 +67,22 @@ var (
 var servicesLaunchRE = regexp.MustCompile(`canon4\.19 launch: services=(True|False) auto=(True|False)`)
 
 // tailIn is what the tail is told of its finish: whether it ended clean, whether the app was alive
-// when the stop was asked, and the pool epoch the begin read.
+// when the stop was asked, whether an earlier stop of the session was asked before it, and the pool epoch the begin read.
 type tailIn struct {
 	PoolEpoch   *int
 	OK          bool
 	AliveAtDown bool
+	Again       bool
 }
 
 // tail adds what follows the finish of rec to out.
 func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, rec map[string]any, in tailIn, out map[string]any) {
-	if row := s.learnServices(ctx, as.Device, rec, in.AliveAtDown); row != nil { // canon4.19 goal 4
-		out["services_learned"] = row
+	// A second stop finds the app the first one ended, not an app that exited: it teaches nothing. MEASURED lab 5 12-17: 3 of 66
+	// prepared devices were stopped twice within 0.75 s, and those 3 turned the services on for every later launch of the app.
+	if !in.Again {
+		if row := s.learnServices(ctx, as.Device, rec, in.AliveAtDown); row != nil { // canon4.19 goal 4
+			out["services_learned"] = row
+		}
 	}
 	traceAbort(rec) // lab 4 L4-0143
 	if !in.OK || truthy(rec["dev_overlay"]) {
