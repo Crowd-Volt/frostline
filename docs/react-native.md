@@ -1,0 +1,214 @@
+# React Native and Expo
+
+Build your app once as a development build. After that, edit JavaScript, save, and check the screen, with no new native
+build. `frostline rn` connects the device to Metro and your backends, on the box or on your laptop.
+
+- [The loop](#the-loop)
+- [Two ways to set it up](#two-ways-to-set-it-up)
+- [Before the first run](#before-the-first-run)
+- [A backend on your machine](#a-backend-on-your-machine)
+- [Commands and options](#commands-and-options)
+- [From an agent](#from-an-agent)
+- [Expo and bare React Native](#expo-and-bare-react-native)
+- [Project defaults](#project-defaults)
+- [When a launch fails](#when-a-launch-fails)
+- [Limits](#limits)
+
+## The loop
+
+[Add the app and start Metro](#before-the-first-run) first. Then, on the machine that runs Metro:
+
+```sh
+frostline --device my-device rn up MyApp --wait-for "Home"     # carry Metro to the device, launch the app, wait for "Home"
+# edit some JavaScript and save it: Fast Refresh updates the app by itself
+frostline --device my-device wait "new text"                   # the edit is on screen
+frostline --device my-device look --out screen.png
+frostline --device my-device rn down                           # stop the device and its forwards
+```
+
+For a full reload, for example after a change that Fast Refresh cannot apply:
+
+```sh
+frostline --device my-device rn reload --expect "new text"     # reload, and prove that the new bundle loaded
+```
+
+**How long it takes**, with Metro on the box (kit 4.38.45): `rn up` took 15 to 18 s, and a saved edit was on screen after 0.3 s,
+in 10 of 10 edits. A full reload of the Expo app took 2 s. The first `app add` took up to 171 s
+([numbers](numbers.md#react-native-on-the-box)).
+
+`--wait-for` and `--expect` match a whole label, not a part of one: for "Welcome to Expo", "Welcome" does not match. When a
+label is not found, the answer lists the near ones; copy yours from there.
+
+`rn up` returns when the app is ready, and a background process keeps the forwards open until the device goes down. Between
+commands, drive the app as usual: `frostline tap`, `frostline look`, or an agent's script.
+
+## Two ways to set it up
+
+The box is the arm64 Linux machine that Frostline is installed on. The rule for both ways: run `frostline rn` where Metro runs.
+
+| | Everything on the box | Metro on your laptop |
+|---|---|---|
+| **On the box** | your project, Metro, your backends, the agent and the device | the device |
+| **On the laptop** | nothing: no laptop client needed | your project, Metro, your backends and the agent |
+| **Good for** | an agent that works on the Linux machine, over `ssh` or in the cloud | a project you already have open on your laptop |
+| **Set it up** | install Node and your project on the box | install the [Frostline laptop client](laptop.md) |
+
+For the second way, on the Mac or Linux machine that runs Metro, run the install line your admin gave you there once (on your
+own box, `frostline serve invite` prints it).
+
+The commands on this page are the same for both.
+
+## Before the first run
+
+**1. Register one development build.** Build it for the arm64 iOS simulator with Xcode, on a Mac or a macOS CI runner:
+
+```sh
+frostline app add MyApp.app --name MyApp
+```
+
+Do this before you start Metro. Expo's Metro holds a network port (UDP 5353) that the last step of `app add` needs; if it is
+running, that step fails, but the app is still added.
+
+You need a new build only when native code changes: a new native package or config plugin, an SDK upgrade, or a new icon.
+
+**2. Start Metro on `127.0.0.1`.** Frostline never starts Metro or a backend. For an Expo development client:
+
+```sh
+npx expo start --dev-client --host localhost --port 8081
+npx react-native start --host 127.0.0.1 --port 8081            # or this one, for a bare React Native app
+```
+
+Metro's `--host localhost` can listen on `[::1]` (IPv6) only. `rn up` says so when it finds that. The fix is
+`--host 127.0.0.1`, or `NODE_OPTIONS=--dns-result-order=ipv4first`.
+
+## A backend on your machine
+
+Add `--forward PORT` for each server the app talks to, up to seven:
+
+```sh
+frostline rn up MyApp --forward 3000 --forward 4000 --wait-for "Home"
+```
+
+The device's own `localhost` is not the machine your backend runs on, even when both are on the box. The app must use the
+device address that `rn up` prints for each port, such as `127.150.2.3:3000`. The address stays the same for a device name, so
+you can read it first and give it to the app's configuration:
+
+```sh
+ADDR=$(frostline --device my-device net status --json | sed -n 's/.*"address": *"\([^"]*\)".*/\1/p')
+EXPO_PUBLIC_BASE_URL=http://$ADDR:3000 npx expo start --dev-client --host 127.0.0.1 --port 8081
+# in another terminal:
+frostline --device my-device rn up MyApp --forward 3000 --wait-for "Home"
+```
+
+`EXPO_PUBLIC_BASE_URL` is an example: use the variable your app reads. A device name you have not used before works: `rn up`
+creates the device. A backend that is already on your private network or the internet needs no `--forward`; the device
+reaches those hosts itself.
+
+Before it touches the device, `rn up` checks that Metro and every `--forward` port answer on `127.0.0.1`. If one does not, it
+stops and names the port. It carries only your own servers: the listener must belong to your account, or be a port that
+Docker publishes. On a shared machine, a published port can belong to another account's container.
+
+## Commands and options
+
+| Command | What it does |
+|---|---|
+| `frostline rn up [APP]` | launch the app against Metro and leave it running. The device must be down first |
+| `frostline rn reload` | reload the JavaScript |
+| `frostline rn devmenu` | open the app's dev menu |
+| `frostline rn status` | the running session, or the last launch's run folder |
+| `frostline rn down` | stop the device and wait for its forwards to close |
+
+| Option | What it does |
+|---|---|
+| `--port PORT` | `up`: Metro's port (default 8081) |
+| `--forward PORT` | `up`: a backend port; repeat it, or write `--forward 3000,4000` |
+| `--wait-for LABEL` | `up`: return once LABEL is on screen |
+| `--minutes N` | `up`: how long the device runs (default 60, at most 1440) |
+| `--app-arg=VALUE` | `up`: one more launch argument for the app |
+| `--attach` | `up`: stay in the foreground until the device goes down; Ctrl-C closes the forwards |
+| `--expect LABEL` | `reload`: wait for a new bundle request, its answer, then LABEL on screen |
+| `--settle S` | `reload`: keep at least S seconds between two proven reloads (default 20; `0` does not wait) |
+
+Use `--attach` when your script supervises the process, or when your runner kills background processes after each command.
+Put `--device NAME` before `rn` to choose a device: `frostline --device my-device rn up MyApp`. `rn up` prints one JSON object,
+with the `session` and a `forwards` list, and a short summary for people.
+
+## From an agent
+
+**On the box**, the agent runs the same commands in its shell, and drives the app with the `execute` tool
+([set it up](agents.md)). With Metro running:
+
+```sh
+frostline --device dev rn up MyApp --wait-for "Home"
+# the agent edits App.tsx and saves it
+frostline --device dev wait "Welcome back"
+```
+
+On the box, `rn up` is a shell command: the MCP server there has no `rn` tool. `--device` must name the device that the agent's
+MCP session uses.
+
+```js
+execute({device: "dev", script: `d.tap("Sign in", {expect: {visible: "Welcome"}}); return d.look().labels`})
+```
+
+**On a laptop**, the same loop is also an MCP tool, `rn` ([set it up](laptop.md#give-your-agents-the-tools)):
+
+```js
+rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"})
+```
+
+## Expo and bare React Native
+
+**Expo development builds** are the main path. `rn up` fetches the first bundle from Metro before it launches the app, then
+starts the app with Metro's address. The dev client opens your project with no deep link and no launcher screen, and the dev
+menu's first-run screens are off. If your client still wants its launcher link, `rn up` answers with `metro_url`. Build the link
+from it and open it from a script with `d.device.openUrl({url})`.
+
+**Bare React Native debug builds** take the same commands: Metro's address goes in as `RCT_jsLocation`. The first bundle is not
+fetched ahead, because bare Metro has no Expo manifest, so the app waits for it on its first launch.
+
+**Expo Go** is not covered here. Use a development build of your own app.
+
+## Project defaults
+
+To type less, add `.frostline.yaml` to the project root (the nearest folder with a `package.json` or `.git`). Then
+`frostline rn up` is enough.
+
+```yaml
+app: MyApp
+metro: 8081
+forward: [3000, 4000]
+ready_label: Home
+```
+
+All four keys are optional, and command-line options override them. `--forward` replaces the whole list. Ports must be from 1024
+to 65535. The file holds no URLs or commands, and an unknown key stops the command with its line number. It must be a plain file
+of yours that other accounts cannot write. Frostline never changes it.
+
+## When a launch fails
+
+Each launch keeps a run folder under `~/.local/state/frostline/rn/`; the ten newest stay. A failed `rn up` names it in `run`,
+and so does `frostline rn status` when nothing is running. `result.json` has the last answer, `front.log` what the app asked
+Metro for, and `forward.log` what the box said.
+
+| What you see | What to do |
+|---|---|
+| `preflight`, naming a port | start that server on `127.0.0.1`, or drop the port. The device was not touched |
+| `cold-bundle` | Metro could not build the bundle: read Metro's own output, then run `rn up` again |
+| a red error screen after an edit | `frostline look` prints its text, with the file, the line and the code. Fix it and save; if the red screen stays, run `rn reload` |
+| the device is already up | `frostline down`, then `rn up` again |
+| the device forward closed before startup | read the reason after it, and the `next` line |
+
+If the answer says `"device_started": true`, run `frostline down` before you try again.
+
+## Limits
+
+- Only JavaScript reloads. A change to native code, a config plugin or a native package needs a new build from Xcode.
+- The app must be a simulator development build. A release build has its JavaScript baked in and does not ask Metro.
+- One `rn up` session runs per device. An account can hold eight forwards at once, and Metro takes one of them.
+- From a laptop, the login needs the `forward` permission. The install line gives it; a token made for one device may not
+  have it. Without it, `rn up` stops before it starts anything.
+- Keep user names, passwords, queries and fragments out of URLs in `--app-arg`: `rn up` refuses them.
+- Maps in a React Native app are untested. App kinds and known gaps: [what works](compatibility.md).
+
+To run a release build in CI, see [CI](ci.md).

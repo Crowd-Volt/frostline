@@ -14,6 +14,25 @@ numbers are on [numbers.md](numbers.md). The current list of known problems: [kn
 
 Frostline is not Apple's Simulator, and it does not replace a Mac. You still need Xcode, on a Mac or a macOS CI runner, to build your app and to ship it to the App Store. App Store downloads are encrypted and do not run. It has one runtime, iOS 26.5. It does not look or behave exactly like Apple's Simulator. Counting only what Apple's Simulator itself runs, on kit 4.38.45 (2026-12-17): of 76 open-source apps with a Mac capture, 75 open, 75 reach every scripted step and 48 match the Mac on every step in every run; 26 of 26 release-board core flows pass ([the numbers](../canon/docs/numbers/PARITY-4.38.45.md)). SwiftUI, UIKit and React Native are the focus. Flutter support is a work in progress. 3D, Metal, games and maps are partial, everything is drawn on the CPU, there is no camera, and some apps crash. It is not a sandbox for code you do not trust: run it on a box that holds no secrets. Read [the known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md) first.
 
+## Devices and iOS version
+
+Choose a device with `frostline up MyApp --device-type iphone-air`. A similar model's name works too:
+`--device-type "iPhone 16 Pro"` gives its screen size, as an iPhone 17. `frostline device types` prints the list on your box.
+
+| Device | `--device-type` | Screen (points) | Also stands in for |
+|---|---|---|---|
+| iPhone 17 (the default) | `iphone-17` | 402 x 874 | iPhone 16 Pro, iPhone 17 Pro |
+| iPhone 17 Pro Max | `iphone-17-pro-max` | 440 x 956 | iPhone 16 Pro Max |
+| iPhone Air | `iphone-air` | 420 x 912 | |
+| iPhone 16 | `iphone-16` | 393 x 852 | iPhone 15, iPhone 15 Pro |
+| iPhone 16 Plus | `iphone-16-plus` | 430 x 932 | iPhone 15 Plus, iPhone 15 Pro Max |
+
+There is no iPad. The list on your box also names the iPhone Duo (`iphone-duo`, `iphone-duo-closed`), but it does not start: it
+needs iOS 27.1 or later.
+
+**iOS 26.5 (build 23F77) is the only version apps run on.** Other versions, iOS 27 included, do not work yet.
+[Where does iOS come from?](install.md#where-does-ios-come-from)
+
 ## App kinds
 
 Focus on SwiftUI, UIKit and React Native/Expo for everyday UI tests. Most web and hybrid apps also work.

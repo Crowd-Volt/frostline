@@ -261,7 +261,7 @@ Then add the build's full manifest (made once from a verified tree, for example 
 ## Licensing (INFERRED)
 
 Anonymous access is not a license grant. Apple's Xcode and SDK agreement limits simulator use to Apple-branded
-hardware. Each user downloads their own copy; Frostline ships no Apple files or keys. Legal review is pending.
+hardware. Each user downloads their own copy; Frostline ships no part of the runtime and no Apple keys. Legal review is pending.
 
 ## Sandboxed code mode and restricted SSH keys
 

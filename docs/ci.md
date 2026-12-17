@@ -41,6 +41,9 @@ with `xcodebuild build-for-testing`, passes the build (encrypted in a public rep
 your Maestro flows, and a scripted agent drive on Linux. A sample app comes with it to try first.
 [Its README](../canon/ci/examples/ios-on-linux/README.md) walks through it.
 
+React Native and Expo: the action needs a build with its JavaScript embedded (a Release simulator build), because no Metro
+runs in the job. For live work against Metro, see [React Native](react-native.md).
+
 ## Inputs and outputs
 
 | Input | Default | What it does |
@@ -80,7 +83,7 @@ yet. To skip the install on every run, use a self-hosted runner.
 
 ## A self-hosted runner: always warm
 
-Install Frostline once on an arm64 machine with the [quick install](install.md#quick-install), register it as a GitHub
+Install Frostline once on an arm64 machine with the [install](install.md#install-on-the-box-everyone), register it as a GitHub
 runner for your repository, and set `install: false`:
 
 ```yaml

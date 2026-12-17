@@ -18,7 +18,7 @@
 
 ## Reaching the box: local / tailnet / your VPN or private network / ssh tunnel
 
-The steps are in `canon/docs/ALPHA-QUICKSTART.md`, under the heading of the same name. In short:
+The steps are in [docs/laptop.md](../../docs/laptop.md#how-the-laptop-reaches-the-box). In short:
 
 | Route | The serve listens on | The invite names | On the laptop |
 |---|---|---|---|

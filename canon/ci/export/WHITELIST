@@ -15,8 +15,11 @@ docs/ci.md
 docs/compatibility.md
 docs/getting-started.md
 docs/install.md
+docs/laptop.md
 docs/numbers.md
+docs/react-native.md
 docs/review.md
+docs/team.md
 # the one-line installer the README starts with
 get.sh
 LICENSE

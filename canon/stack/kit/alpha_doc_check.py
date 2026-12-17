@@ -80,7 +80,7 @@ RN_VERBS = {
     'push': ({'--project', '--shell', '--cache-dir', '--exporter', '--entry-file', '--hermesc', '--bundle-path', '--assets-path',
               '--native-input'}, {'--stage-only', '--shared'}),
     'reload': ({'--expect', '--settle'}, set()),
-    'down': (set(), set()), 'status': (set(), set()), '_rn-adapter': (set(), set()),
+    'down': (set(), set()), 'devmenu': (set(), set()), 'status': (set(), set()), '_rn-adapter': (set(), set()),
 }
 RN_VERBS['_rn-push'] = RN_VERBS.pop('push')
 # `frostline record analyze PATH` is Go too (go/cli/recordanalyze, a take read on the caller's machine): the same two sets
@@ -164,6 +164,8 @@ def tokens(cmd):
     t = t[1:]   # 'frostline'
     out, k = [], 0
     device_is_local_option = t[:2] == ['mcp', 'install']
+    if t[:1] == ['--context']:   # the Go front takes a saved box's name before the verb only
+        t = t[2:]
     while k < len(t):   # global flags are accepted anywhere (frostline_human.strip_global_flags), --device takes a value
         if t[k] in GLOBAL_FLAGS:
             k += 1

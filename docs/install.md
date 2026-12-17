@@ -2,14 +2,16 @@
 
 Frostline runs arm64 iOS **simulator** builds on arm64 Linux, so you or an agent can launch apps, tap, type, swipe,
 read the accessibility tree and record video, with the `frostline` command or over MCP. If somebody already runs a box
-for you, skip this page: [the quickstart](../canon/docs/ALPHA-QUICKSTART.md) connects your laptop to it. Read
+for you, skip this page: use it over `ssh`, or with [the laptop client](laptop.md). Read
 [SECURITY.md](../SECURITY.md) before installing: the installer runs as root (Frostline itself does not).
 
-> Frostline is an independent project. It is not affiliated with, endorsed by, or sponsored by Apple Inc. No Apple software is distributed in this repository or its releases. You obtain Apple components yourself, lawfully, under Apple's terms: the iOS simulator runtime (the installer downloads it from Apple on your machine) and Xcode (to build apps). Apple, iOS, iPhone, Mac, and Xcode are trademarks of Apple Inc. See [NOTICE](../NOTICE).
+> Frostline is an independent project. It is not affiliated with, endorsed by, or sponsored by Apple Inc. No part of iOS, the simulator runtime or Xcode is in this repository or its releases; some Apple open-source components are, under their own licences ([THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES)). You obtain Apple's software yourself, lawfully, under Apple's terms: the iOS simulator runtime (the installer downloads it from Apple on your machine) and Xcode (to build apps). Apple, iOS, iPhone, Mac, and Xcode are trademarks of Apple Inc. See [NOTICE](../NOTICE).
 
 ## Contents
 
-- [Quick install](#quick-install): one line
+- [Install on the box (everyone)](#install-on-the-box-everyone): one line
+- [Connect a laptop (optional)](#connect-a-laptop-optional)
+- [Where does iOS come from?](#where-does-ios-come-from)
 - [1. Machine requirements](#1-machine-requirements)
 - [2. Download and verify by hand](#2-download-release-assets)
 - [3. Install options](#3-install): your own runtime copy, XCTest, teams, timings
@@ -18,9 +20,9 @@ for you, skip this page: [the quickstart](../canon/docs/ALPHA-QUICKSTART.md) con
 - [6. Updating and troubleshooting](#6-updating--troubleshooting)
 - [7. Uninstall](#7-uninstall)
 
-## Quick install
+## Install on the box (everyone)
 
-On an arm64 Ubuntu 24.04 machine, as the account that will use Frostline (not root):
+The box is the machine where Frostline is installed and your devices run. On an arm64 Ubuntu 24.04 machine, as the account that will use Frostline (not root):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | bash
@@ -47,7 +49,7 @@ Apple's download speed moves the total most: the same steps with a 55 MB/s downl
 The download from Apple and the disk set most of the time: a Standard SSD made the same install take 11 to 12 minutes
 on a 4-vCPU VM. It needs 45 GB free; the installed kit and runtime use about 29 GB.
 
-- Options for the installer go after `bash -s --`: `... | bash -s -- --team` sets up a shared team box.
+- Options for the installer go after `bash -s --`: `... | bash -s -- --team` sets up a [team box](team.md).
 - `FROSTLINE_VERSION=TAG` installs a given release, `FROSTLINE_RELEASE_URL=URL` installs from a mirror folder that
   holds a release's files (`https://` or `file://`), and `FROSTLINE_DIR=DIR` keeps the files in a folder of your own
   other than `~/frostline` (one that other accounts can write to is refused). Put them before `bash`:
@@ -56,6 +58,30 @@ on a 4-vCPU VM. It needs 45 GB free; the installed kit and runtime use about 29 
   than the installed one is refused unless you pass `--allow-downgrade` (`... | bash -s -- --allow-downgrade`).
 - A second run reuses the downloaded files and installs again; it is also how you update.
 - Then: `frostline doctor` checks the box and prints a fix for each problem it finds.
+
+## Connect a laptop (optional)
+
+If you or your agent work on the box, or over `ssh`, you are done. To use builds, Metro or backends that are on your laptop, add
+[the laptop client](laptop.md): that page says when it is worth it, and how to install it.
+
+## Where does iOS come from?
+
+From Apple, to your machine. Frostline does not include iOS: no part of iOS, the simulator runtime or Xcode is in this
+repository or its releases.
+
+- **What is downloaded.** Apple's iOS 26.5 simulator runtime (build 23F77, 8.5 GB): the system frameworks your app runs against.
+- **From where.** The installer asks Apple's update service (`gdmf.apple.com`) and downloads from Apple's servers
+  (`updates.cdn-apple.com`), straight to your machine. It needs no Apple ID and uploads
+  nothing.
+- **How it is checked.** Every file must match a manifest that is fixed in the Frostline release. A runtime that differs is
+  refused.
+- **Your own copy instead.** `--import-from PATH` takes a copy you got from Apple, for example with Xcode:
+  [bring your own runtime](#bring-your-own-runtime).
+- **What Frostline does ship of Apple's.** Some open-source components, under their own licences
+  ([THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES)), and facts about the runtime, such as file names and hashes
+  ([the full list](#bring-your-own-runtime)).
+- **Apple's terms.** Frostline is not affiliated with Apple. Apple's software comes to you under Apple's terms, not ours. Read
+  them yourself: these pages do not tell you what they allow. See [NOTICE](../NOTICE).
 
 ## 1. Machine Requirements
 
@@ -269,7 +295,8 @@ downloads are encrypted (FairPlay) and are refused.
 
 ## 5. Driving Apps and Connecting Agents
 
-The [quickstart](../canon/docs/ALPHA-QUICKSTART.md) has the commands, the laptop setup and the agent setup.
+The [quickstart](../canon/docs/ALPHA-QUICKSTART.md) has the everyday commands, [agents.md](agents.md) the agent setup and
+[laptop.md](laptop.md) the laptop client.
 
 ```sh
 frostline look                                         # labels, roles, frames and a verdict (--image adds the picture)

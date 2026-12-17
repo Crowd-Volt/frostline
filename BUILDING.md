@@ -3,9 +3,9 @@
 This page is for building the kit yourself. To use Frostline, install a release instead ([docs/install.md](docs/install.md)).
 
 The kit is the one archive a release ships: `frostline-kit-RELEASE.tar`. It holds Frostline's code and metadata only. It
-holds no Apple file. Apple's files reach a machine only from the person who runs it, out of their own copy of Apple's
-software. This page says which parts are ours, which come from other open source projects (each pinned by version and
-sha256), and which you supply yourself.
+holds no part of iOS, the simulator runtime or Xcode. Apple's files reach a machine only from the person who runs it,
+out of their own copy of Apple's software. This page says which parts are ours, which come from other open source
+projects (each pinned by version and sha256), and which you supply yourself.
 
 > Frostline is an independent project. It is not affiliated with, endorsed by, or sponsored by Apple Inc. You get Apple
 > software from Apple under Apple's terms. Read those terms and follow them; this page does not tell you what they allow.

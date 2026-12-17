@@ -9,48 +9,14 @@ Contents: [5 minutes from a laptop](#5-minutes-from-a-laptop) · [Agent setup](#
 
 ## 5 minutes from a laptop
 
-You need:
-
-- A box that is installed ([docs/install.md](../../docs/install.md)): your own, or a
-  team box with a Unix account for you.
-- A macOS or Linux laptop (x86_64 or arm64) with `curl`.
-- A network route from the laptop to the box: a tailnet, a VPN or private network, or an ssh tunnel. A public internet
-  route is not supported.
-
-**1. Invite.** On your own box, run this from your own shell on the box (no `sudo`):
+**1 to 3. Connect the laptop.** The [laptop page](../../docs/laptop.md) has each step, the routes to the box, logins and
+updates. In short:
 
 ```sh
-frostline serve invite                    # no tailnet: add --host 127.0.0.1 and use an ssh tunnel
+frostline serve invite                    # on your own box (a team box: an admin runs sudo frostline team add NAME)
+# paste the install line it prints on the laptop, whole, with its --pinnedpubkey part; it also logs you in
+frostline mcp install --device NAME       # on the laptop: the tools for your agents; then restart them
 ```
-
-It switches on your serve (it stays on, also after a reboot or upgrade). A login ends with
-`frostline token revoke NAME` (`frostline token ls` names them). Switching the serve off does not end logins; to do that:
-`systemctl --user disable --now frostline-serve.service frostline-forward-broker.socket frostline-mcp-broker.socket`.
-On a team box an admin runs this instead:
-
-```sh
-sudo frostline team add NAME
-```
-
-It prints one install line, `curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX -w '...;exit 1' | sh`. The
-8-character code after `/i/` is the invite: one use, valid 24 hours, shown once. Do not remove the pin; without it anyone on the network path can run code on your laptop. If the line says `not installed`, nothing was installed: the
-line above it from curl says why. `Failed to connect` means the laptop does not reach the box (check the VPN or tailnet);
-a `401` means the code is used or expired, and a `pinned public key` error that the line is wrong: ask for a new one.
-
-**2. Install.** Paste that line on your laptop, as yourself (not root). Copy it whole; never drop the
-`--pinnedpubkey` part. It
-installs `~/.local/bin/frostline`, checks the download against the box's key and logs you in, so there is no separate
-login step. The login lasts 30 days; then ask for a new invite.
-
-**3. Give your agents the tools.**
-
-```sh
-frostline mcp install --device NAME
-```
-
-It adds the `frostline` MCP server to Claude Code (with the agent skill), Codex and Cursor, whichever are on the laptop.
-It prints one line per file, and `--diff` shows the changed lines. `--dry-run` writes nothing, and
-`--client claude|codex|cursor` picks one. Restart the agent.
 
 **4. First look and tap.** Build your app for the arm64 iOS simulator (`-sdk iphonesimulator -arch arm64`) with an iOS Deployment
 Target no newer than the runtime (26.5); `app add` refuses a newer one. A device build
@@ -84,7 +50,7 @@ The MCP server has two tools. There is no tool per command.
 - `execute` runs a JavaScript or TypeScript script against a device. `d.*` calls are synchronous.
 - `search` finds operations and their TypeScript types. The resource `frostline://run/fl.d.ts` lists them all.
 
-A server started by `mcp install` (a laptop login) adds two tools that run on the laptop: `rn` (React Native with your
+On a laptop login the server adds three tools that run on the laptop: `app` (upload a build), `rn` (React Native with your
 local Metro) and `net` (a backend on your laptop).
 
 ```js
@@ -109,33 +75,20 @@ as `not-found`, `expectation` or `scope`.
   `search` work; file paths are then on the box.
 - **An agent on the box itself:** `frostline mcp install` there adds `frostline mcp` to the box's own Claude Code,
   Codex and Cursor (or by hand: `claude mcp add frostline -- frostline mcp`).
-- **One device only.** On the box, as yourself, make a token that is pinned to one device (it prints once; save it in a
-  file on the laptop): `frostline token create --name N --scope drive --device D`. Log in with it **under its own
-  name**, or it replaces your login:
-
-  ```sh
-  frostline login URL --pin PIN --core-key FP --name BOX-agent --token-file FILE
-  frostline context ls --json              # URL, PIN and FP are the url, pin and core fields here
-  ```
-
-  `FP` is the `core` field of `frostline context ls --json`.
+- **One device only.** Make a token pinned to one device: [Your login](../../docs/laptop.md#your-login).
 - **Turn scripts off.** `execute` (Code Mode) is on by default. A box admin turns it off with `--no-code-mode` at
   install, or `echo off | sudo tee /etc/frostline/run`.
 - **Secrets.** Agents log tool arguments. Do not put a password or token in a script.
 
 ### React Native, and backends on your laptop
 
-Start Metro and your backends yourself; Frostline starts neither. Run these where they run:
+React Native and Expo with your own Metro: [docs/react-native.md](../../docs/react-native.md). Any other service on your laptop:
 
 ```sh
-frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home
-frostline rn down
-frostline net forward 8081               # any other service on this machine: carry it to the device
-frostline net status                     # the forwards and the address
+frostline net forward 8081               # carry this machine's port 8081 to the device
+frostline net status                     # the forwards, and the address the app uses for them
 frostline net forward 8081 --end         # end it
 ```
-
-The app reaches a forward at the address that `frostline net status` prints. Read it before you start Metro.
 
 ## From a shell: the first hour
 
@@ -242,66 +195,24 @@ Review the bundle before you send it: screenshots can show secrets.
 
 ## Run the box
 
-First install: [docs/install.md](../../docs/install.md). A one-person box needs
-nothing more for your laptop: `frostline serve invite`. For several people, install with `--team`. A box installed without
-it can run the installer again with `--team`; apps and saved data are kept.
+First install: [docs/install.md](../../docs/install.md). A one-person box needs nothing more for your laptop:
+`frostline serve invite`.
 
-```sh
-sudo bash ./install-RELEASE.sh --yes --team
-```
+**A team box:** install with `--team`, then `sudo frostline team add NAME` for each person (the account must exist). People,
+invites, limits and isolation: [docs/team.md](../../docs/team.md). Team members are trusted: add only people to whom you would
+give a shell on the box ([SECURITY.md](https://github.com/crowd-volt/frostline/blob/main/SECURITY.md)).
 
-| Task | On the box |
-|---|---|
-| Add a person (the account must exist: `sudo adduser NAME`) | `sudo frostline team add NAME` |
-| New invite, or the old login expired | `sudo frostline team invite NAME` |
-| Withdraw an unused invite | `sudo frostline team invite --revoke ID NAME` |
-| List people or devices, remove a person | `sudo frostline team ls`, `sudo frostline team ls --devices`, `sudo frostline team remove NAME` |
-| Make somebody an admin, or set a device cap | `sudo frostline team set NAME --admin`, `sudo frostline team set NAME --slots 6` |
-| Set the box-wide device cap | `sudo frostline team box --slots 24` |
-
-**Team members are trusted.** Each member runs their own core, state (`~/.local/state/frostline`), apps, devices and
-serve under their own Unix account. The OS separates members like shell accounts on a shared host: it does not defend
-against a member with root or a kernel exploit, and members share CPU, memory, disk and network. Add only people you
-would give shell access on the box.
-Details: [SECURITY.md](https://github.com/crowd-volt/frostline/blob/main/SECURITY.md).
-
-Each member has their own user unit `frostline-serve.service` (a port from 7401 up). `team add` and `team invite`
-switch it on; upgrades restart the ones that are on. To switch one off: as the member,
-`systemctl --user disable --now frostline-serve.service` (or as root,
-`sudo systemctl --machine=NAME@.host --user disable --now frostline-serve.service`).
+Each account's service is the user unit `frostline-serve.service`. An invite switches it on, and upgrades restart it. To switch
+it off, as that account: `systemctl --user disable --now frostline-serve.service`.
 
 ### How a laptop reaches the box
 
-The invite pins the serve's key, so a proxy that ends TLS in the middle cannot work. The route must carry the TCP
-connection to the serve.
-
-- **Tailnet.** Nothing to set up: the invite names the box's tailnet address.
-- **VPN or private network.** Name one address of the box, restart each member's serve and make a new invite. Open TCP
-  7401-7499 to your laptops only.
-
-  ```sh
-  echo 192.168.1.20 | sudo tee /etc/frostline/serve-listen    # root-owned; loopback, private, link-local or tailnet only
-  sudo systemctl --machine=NAME@.host --user restart frostline-serve.service
-  sudo frostline team invite NAME
-  ```
-
-  If a member's serve does not come back, fix or remove the file, then:
-  `sudo systemctl --machine=NAME@.host --user reset-failed frostline-serve.service && sudo systemctl --machine=NAME@.host --user restart frostline-serve.service`.
-- **ssh tunnel.** With no tailnet and no `serve-listen`, a serve listens on loopback.
-
-  ```sh
-  sudo frostline team invite NAME --host 127.0.0.1    # on the box
-  ssh -N -L 7401:127.0.0.1:7401 you@BOX               # on the laptop; use NAME's port; keep it running
-  ```
-
-  Then run the install line. For another local port, change the port in the line's URL; the box writes the address
-  you used into the installer. Keep the pin.
-- **Public internet: not supported in 0.1.** Do not give a serve a public address, forward a public port to it or
-  publish it through a public tunnel.
+A tailnet, a VPN or private network, or an ssh tunnel; never the public internet. The steps for each:
+[docs/laptop.md](../../docs/laptop.md#how-the-laptop-reaches-the-box).
 
 ### Updates
 
-`frostline update` on a laptop replaces the laptop's program with the build its box serves. On the box, see
+On a laptop: [docs/laptop.md](../../docs/laptop.md#updating). On the box, see
 `ALPHA-UPDATE.md` (`frostline update --from KIT.tar --sha256 HEX`, `frostline update --rollback`).
 
 ## Limits

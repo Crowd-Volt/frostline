@@ -25,9 +25,14 @@ class AlphaDocCheck(unittest.TestCase):
         self.assertGreater(len(rows), 50)
         self.assertEqual([r for r in rows if not r['ok']], [])
 
+    def test_the_laptop_team_and_react_native_pages_match_the_cli(self) -> None:
+        rows = DC.run(REPO / 'docs', ('laptop.md', 'react-native.md', 'team.md'))
+        self.assertGreater(len(rows), 30)
+        self.assertEqual([r for r in rows if not r['ok'] and r['command'] != 'frostline rn'], [])   # `frostline rn` names the group
+
     def test_rn_words_and_options_are_checked_against_the_go_verbs(self) -> None:
         good = [['up', 'MyApp', '--port', '8081', '--forward', '3000,4000', '--wait-for', 'Home', '--attach'], ['down'], ['status'],
-                ['reload', '--expect=Home'], ['_rn-push', 'MyApp', '--stage-only', '--shared']]
+                ['reload', '--expect=Home'], ['devmenu'], ['_rn-push', 'MyApp', '--stage-only', '--shared']]
         self.assertEqual([DC._rn(words) for words in good], [None] * len(good))
         for words in (['start'], ['push', 'MyApp'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
             self.assertIsNotNone(DC._rn(words), words)

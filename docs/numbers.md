@@ -31,6 +31,18 @@ hour at list price), kit 4.38.41 plus the change named in each row. N is the num
 
 More install timings, by disk: [install.md](install.md#3-install).
 
+## React Native on the box
+
+Metro, the project and the edits on the box: an arm64 Ubuntu 24.04 container with 8 vCPU, kit 4.38.45, MEASURED 2026-12-17. Two
+new apps, each built once on a macOS runner.
+
+| What | Expo 58 (React Native 0.88) | Bare React Native 0.89 |
+|---|---|---|
+| `rn up` until the app is ready | 15.5 s and 16.9 s, until a label was on screen | 18.4 s, one run, not waiting for a label |
+| Save a JavaScript edit until `wait` sees the new text (Fast Refresh) | 0.32 s, 5 of 5 edits | 0.32 s, 5 of 5 edits |
+| Full reload until the new text is on screen (`rn reload --expect`) | 2.0 to 2.2 s, without the wait between reloads | 0.8 s, one run |
+| First `app add` of the build | 171 s, right after the kit was installed | 35 s, but its warm-up step failed |
+
 ## Density on older kits
 
 One 8-vCPU, 32 GiB arm64 VM, our sample app (ParityLab), [the bench](../canon/ci/examples/bench/) with its default options, two runs, kit 4.38.35, 2026-12-12:

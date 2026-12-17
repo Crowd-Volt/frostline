@@ -39,7 +39,7 @@ class ForwardClientHint(unittest.TestCase):
         self.assertIn('strings.HasPrefix(argv[0], "_forward-")', routes)
 
     def test_react_native_guide_says_any_machine(self) -> None:
-        text = (HERE.parents[1] / "extensions/rn/README.md").read_text()
+        text = (HERE.parents[2] / "docs/react-native.md").read_text()
         self.assertIn("the Mac or Linux machine that runs Metro", text)
         self.assertIn(INSTALL, text)
 

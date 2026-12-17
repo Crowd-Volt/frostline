@@ -14,7 +14,7 @@ Frostline gives an agent its own iOS device and one MCP server to drive it. The 
 ## Connect your agent
 
 **Not installed yet?** Give your agent one link and it installs Frostline, connects the MCP server and drives
-the sample app: paste `Install this:` and the raw link of [SKILL.md](../SKILL.md) (the README's Agents section has it).
+the sample app: paste `Install this:` and the raw link of [SKILL.md](../SKILL.md) (the README's Quickstart has the line).
 
 **On the box** (the agent runs on the same machine as Frostline):
 
@@ -43,9 +43,10 @@ By hand, the same entry is:
 claude mcp add frostline -- ssh you@BOX frostline mcp
 ```
 
-**From a laptop, without ssh:** on the box run `frostline serve invite`, paste the install line it prints on your
-laptop, then run `frostline mcp install --device NAME` there. This also lets the agent run React Native's Metro and
-your backends on the laptop. [The laptop quickstart](../canon/docs/ALPHA-QUICKSTART.md).
+That needs nothing on your machine but `ssh`, and no password prompt. The agent uses apps that are already on the box.
+
+**From a laptop, with your own builds, Metro or backends:** install the [Frostline laptop client](laptop.md), then run `frostline mcp install --device NAME`
+on the laptop. The agent can then also use Metro and backends that run on the laptop ([React Native](react-native.md)).
 
 ## What the agent gets
 
@@ -101,6 +102,6 @@ Every command prints one JSON object when its output is piped (check `ok`; when 
 ## Reference
 
 - [SKILL.md](../canon/docs/agent/SKILL.md): the agent skill
-- [ALPHA-QUICKSTART.md](../canon/docs/ALPHA-QUICKSTART.md): laptops, teams, React Native with a local Metro
+- [The laptop client](laptop.md) and [React Native](react-native.md)
 - [TESTING.md](../canon/docs/TESTING.md): XCTest, XCUITest and flows
 - `frostline mcp --help`, `frostline help --json`

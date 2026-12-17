@@ -55,6 +55,24 @@ run_folder_tmp()  # fixtures in a device run folder: its guest files are opened 
 
 
 class DeviceProfilesCatalog(unittest.TestCase):
+    def test_the_public_device_table_is_the_device_data(self) -> None:
+        text = (REPO / 'docs/compatibility.md').read_text()
+        section = text.split('## Devices and iOS version\n', 1)[1].split('\n## ', 1)[0]
+        rows = {}
+        for line in section.splitlines():
+            cells = [c.strip() for c in line.strip('|').split('|')]
+            if line.startswith('| iPhone'):
+                rows[cells[1].strip('`')] = (cells[0].removesuffix(' (the default)'), cells[0].endswith('(the default)'), cells[2], cells[3])
+        want = {}
+        for p in DEV.load_profiles(DEVICES):
+            if p.get('requires_runtime'):
+                self.assertIn(f"`{p['id']}`", section)
+                continue
+            models = [c['model'] for c in p['covers'] if c['model'] != p['name']]
+            w, h = p['screen']['points']
+            want[p['id']] = (p['name'], bool(p.get('default')), f'{w} x {h}', ', '.join(models))
+        self.assertEqual(rows, want)
+
     def test_resolve_type_accepts_id_model_and_dimensions(self):
         cases = [
             ('iphone-16', 'iphone-16'),

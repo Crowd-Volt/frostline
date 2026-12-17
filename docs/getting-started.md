@@ -123,4 +123,6 @@ Known problems: [known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md).
 - [Agents](agents.md): scripts, the skill, agents on a laptop.
 - [CI](ci.md): run your flows and XCUITests on every pull request.
 - [Testing](../canon/docs/TESTING.md): XCTest and XCUITest bundles, Maestro flows.
-- [Laptops and teams](../canon/docs/ALPHA-QUICKSTART.md): drive the box from your laptop; share it with a team.
+- [React Native and Expo](react-native.md): edit JavaScript and reload, with your own Metro.
+- [The Frostline laptop client](laptop.md): drive the box from your laptop.
+- [One person or a team](team.md): share the box.
