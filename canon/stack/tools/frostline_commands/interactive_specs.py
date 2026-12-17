@@ -332,6 +332,22 @@ LIVE = Command[LiveArgs, Host, Result | None](
 
 
 @dataclass(frozen=True, slots=True)
+class SceneArgs:
+    pass
+
+
+# A held session for a scene viewer: the device's scene as checked FLS1 records on stdout (service/verbs/input/scene.go).
+SCENE = Command[SceneArgs, Host, Result | None](
+    name="scene",
+    args_type=SceneArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER)),
+    summary="a scene session: the device's Core Animation scene as checked FLS1 records and its images on stdout, until stdin ends",
+    examples=("frostline --device NAME scene > scene.records",),
+)
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceArgs:
     name: str | None = flag(None, "name")
 
@@ -356,5 +372,6 @@ COMMANDS = {
         PS,
         ADMIT,
         LIVE,
+        SCENE,
     )
 }

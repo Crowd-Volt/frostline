@@ -28,5 +28,10 @@ func (v *Verbs) Family(catalog *schema.Catalog, pages *service.Lent, first ...se
 		// a held session: its touches are journaled one by one, and the device's other calls run beside it
 		out = append(out, service.Native{Name: "live", Handle: v.Serve(v.Live()), Repeat: service.Journaled, Concurrent: true, Stream: true})
 	}
+	if row, ok := catalog.Verbs["scene"]; ok && row.Impl == string(service.ImplGo) {
+		// a held session for a drawn viewer: it reads the scene and sets the demand page (a lease a repeat renews), and the
+		// device's other calls run beside it
+		out = append(out, service.Native{Name: "scene", Handle: v.Serve(v.Scene()), Repeat: service.Converges, Concurrent: true, Stream: true})
+	}
 	return service.Family{Name: "input", Verbs: out}
 }

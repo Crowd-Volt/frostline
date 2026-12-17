@@ -1,0 +1,391 @@
+// Package scenetap reads a device's scene stream: the FLS1 messages (docs/scene/FLS1.md) that DisplayHost's scene tap
+// (runtime/arm-genuine-ca/scene_tap.h) writes to the ring FRAMES/scene.fls1 while a host reader holds the lease on
+// FRAMES/scene.demand.
+//
+// Everything in FRAMES is guest-written. This package only frames: it bounds every length before it allocates, re-reads the
+// ring header after each copy to catch an overwrite, and hands out whole frames. The caller (the relay) decodes and
+// validates every message with frostline/domain/fls1 and its caps before anything reaches a viewer.
+//
+// Each Stream has its own cursor, so two readers of one device each get a valid stream: HELLO, then a SNAPSHOT, then
+// COMMIT/CLOCK/RAWIMAGE. SNAPSHOT/COMMIT seq is renumbered per reader from 1. A reader that falls more than the ring behind
+// asks the tap for a SNAPSHOT and drops everything until the next HELLO; a SNAPSHOT another reader asked for passes through
+// (the relay's mirror resets on it).
+package scenetap
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"frostline/adapters/guest"
+	"frostline/internal/sampler"
+)
+
+// Names in FRAMES and the formats of scene_tap.h.
+const (
+	DemandPage = "scene.demand"
+	RingFile   = "scene.fls1"
+
+	demandMagic = 0x44534C46 // 'FLSD'
+	demandSize  = 4096
+	ringMagic   = 0x52534C46 // 'FLSR'
+	ringHead    = 4096
+
+	// MaxRing bounds the ring file the host opens; MaxFrame one frame (FLS1's 16 MiB message cap plus the length field).
+	MaxRing  = 256 << 20
+	MaxFrame = 16<<20 + 5
+
+	// BeatEvery keeps the lease (the tap idles 2 s after the last beat); Poll is the wait between empty reads.
+	BeatEvery = 250 * time.Millisecond
+	Poll      = 4 * time.Millisecond
+	lockWait  = 50 * time.Millisecond
+
+	tagHello    = 0x10
+	tagSnapshot = 0x11
+	tagCommit   = 0x12
+	tagClock    = 0x13
+)
+
+// ErrNoTap means the device has no scene ring yet (an older kit, or the tap is off: no pins for this runtime).
+var ErrNoTap = errors.New("scene tap: no ring")
+
+// Frames is what a Stream needs of a device's FRAMES folder (a *guest.Directory).
+type Frames interface {
+	OpenRanges(ctx context.Context, name string, limit int64) (*guest.Ranges, error)
+	EditPage(ctx context.Context, name string, size int, wait time.Duration, create bool, edit func([]byte)) error
+}
+
+// Stream is one reader of a device's scene ring.
+type Stream struct {
+	frames  Frames
+	stop    chan struct{}
+	sameAs  func(ctx context.Context, r *guest.Ranges) bool
+	now     func() uint64
+	ring    *guest.Ranges
+	done    chan struct{}
+	epoch   uint64
+	synced  int // 0 waiting for HELLO, 1 HELLO seen (a SNAPSHOT must follow), 2 streaming
+	resyncs uint64
+	pos     uint64
+	cap     uint64
+	once    sync.Once
+	mu      sync.Mutex
+	seq     uint32
+	want    bool // a SNAPSHOT request is owed to the page (the beat goroutine retries it)
+}
+
+// Open starts the lease, asks the tap for a SNAPSHOT and opens the ring. same reports whether FRAMES/scene.fls1 is still the
+// file r reads (nil: never re-checked). now is the host's CLOCK_MONOTONIC in ns, 0 when it cannot be read (nil: CLOCK
+// stamps pass as the tap wrote them). The lease ends with Close or when ctx ends.
+func Open(ctx context.Context, frames Frames, same func(ctx context.Context, r *guest.Ranges) bool, now func() uint64) (*Stream, error) {
+	s := &Stream{frames: frames, sameAs: same, now: now, stop: make(chan struct{}), done: make(chan struct{}), want: true}
+	s.bump(ctx)
+	// the cursor starts at the ring's head now, so every frame written after Open returns is seen
+	if err := s.open(ctx); err != nil && !errors.Is(err, ErrNoTap) && !errors.Is(err, errTorn) {
+		return nil, err
+	}
+	go s.beat(ctx)
+	return s, nil
+}
+
+// bump writes the page: beat + 1, and want + 1 when a SNAPSHOT is owed. A page that is torn, foreign or missing is
+// rewritten from zero (it is guest-writable: nothing in it is believed).
+func (s *Stream) bump(ctx context.Context) {
+	s.mu.Lock()
+	want := s.want
+	s.mu.Unlock()
+	err := s.frames.EditPage(ctx, DemandPage, demandSize, lockWait, true, func(p []byte) {
+		w0 := binary.LittleEndian.Uint64(p[0:])
+		w := [3]uint64{w0, binary.LittleEndian.Uint64(p[8:]), binary.LittleEndian.Uint64(p[16:])}
+		if w0&0xffff_ffff != demandMagic || w0>>32 != 1 || binary.LittleEndian.Uint64(p[24:]) != demandCheck(w[0], w[1], w[2]) {
+			w = [3]uint64{demandMagic | 1<<32, 0, 0}
+		}
+		if want {
+			w[1]++
+		}
+		w[2]++
+		if w[2] == 0 { // 0 is "released"
+			w[2] = 1
+		}
+		binary.LittleEndian.PutUint64(p[0:], w[0])
+		binary.LittleEndian.PutUint64(p[8:], w[1])
+		binary.LittleEndian.PutUint64(p[16:], w[2])
+		binary.LittleEndian.PutUint64(p[24:], demandCheck(w[0], w[1], w[2]))
+	})
+	if err == nil && want {
+		s.mu.Lock()
+		s.want = false
+		s.mu.Unlock()
+	}
+}
+
+func demandCheck(w0, want, beat uint64) uint64 {
+	h := uint64(0xcbf29ce484222325)
+	for _, w := range [3]uint64{w0, want, beat} {
+		h ^= w
+		h *= 0x9e3779b97f4a7c15
+		h ^= h >> 29
+	}
+	return h
+}
+
+// beat renews the lease every BeatEvery until Close or ctx ends: a keepalive, whose period is the point.
+func (s *Stream) beat(ctx context.Context) {
+	defer close(s.done)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.stop:
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
+	sampler.Heartbeat(ctx, sampler.Keepalive, BeatEvery, func() { s.bump(ctx) })
+}
+
+// Resync asks the tap for a fresh SNAPSHOT (a viewer's RESYNC) and drops frames until it arrives.
+func (s *Stream) Resync(ctx context.Context) {
+	s.mu.Lock()
+	s.want = true
+	s.mu.Unlock()
+	s.synced = 0
+	s.resyncs++
+	s.bump(ctx)
+}
+
+// Close stops the lease at once (the tap idles within 2 s) and releases the ring.
+func (s *Stream) Close() error {
+	s.once.Do(func() { close(s.stop) })
+	<-s.done
+	if s.ring != nil {
+		return s.ring.Close() //nolint:wrapcheck // plain close
+	}
+	return nil
+}
+
+// Resyncs counts SNAPSHOT requests after the first (overruns, a replaced ring, Resync).
+func (s *Stream) Resyncs() uint64 { return s.resyncs }
+
+type header struct{ epoch, head, cap uint64 }
+
+func (s *Stream) header() (header, error) {
+	var b [40]byte
+	if err := s.ring.ReadAt(b[:], 0); err != nil {
+		return header{}, err //nolint:wrapcheck // guest read error
+	}
+	w0 := binary.LittleEndian.Uint64(b[0:])
+	h := header{binary.LittleEndian.Uint64(b[8:]), binary.LittleEndian.Uint64(b[16:]), binary.LittleEndian.Uint64(b[24:])}
+	if w0&0xffff_ffff != ringMagic || w0>>32 != 1 || binary.LittleEndian.Uint64(b[32:]) != ringCheck(h) {
+		return header{}, errTorn
+	}
+	if h.cap < 4096 || h.cap > MaxRing-ringHead || int64(h.cap)+ringHead > s.ring.Size() {
+		return header{}, errTorn
+	}
+	return h, nil
+}
+
+var errTorn = errors.New("scene tap: torn or foreign ring header")
+
+func ringCheck(h header) uint64 {
+	x := uint64(0xcbf29ce484222325)
+	for _, w := range [4]uint64{ringMagic | 1<<32, h.epoch, h.head, h.cap} {
+		x ^= w
+		x *= 0x9e3779b97f4a7c15
+		x ^= x >> 29
+	}
+	return x
+}
+
+// open (re)opens the ring at its current head and asks for a SNAPSHOT.
+func (s *Stream) open(ctx context.Context) error {
+	if s.ring != nil {
+		_ = s.ring.Close()
+		s.ring = nil
+	}
+	r, err := s.frames.OpenRanges(ctx, RingFile, MaxRing)
+	if err != nil {
+		if guest.IsMissing(err) {
+			return ErrNoTap
+		}
+		return fmt.Errorf("scene tap ring: %w", err)
+	}
+	s.ring = r
+	h, err := s.header()
+	if err != nil {
+		return err
+	}
+	s.epoch, s.cap, s.pos, s.synced = h.epoch, h.cap, h.head, 0
+	return nil
+}
+
+// Next returns the next whole FLS1 frame (u32 BE length, tag, payload). It waits for one; it returns ctx's error when ctx
+// ends. A device with no ring (yet) waits for one.
+func (s *Stream) Next(ctx context.Context) ([]byte, error) {
+	var out []byte
+	reopenAt := time.Time{}
+	err := sampler.Until(ctx, sampler.GuestRing, Poll, func(ctx context.Context) (bool, error) {
+		f, err := s.step(ctx, &reopenAt)
+		out = f
+		return f != nil, err
+	})
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller's own cancel, or the ring's named failure
+	}
+	if out == nil { // Until ends without an error only when the probe returned a frame
+		return nil, errNoFrame
+	}
+	return out, nil
+}
+
+// step reads what the ring holds now: the next frame, or nil when there is none yet (then the sampler waits a poll).
+func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) {
+	for {
+		if s.ring == nil || (!reopenAt.IsZero() && time.Now().After(*reopenAt)) {
+			*reopenAt = time.Time{}
+			if err := s.open(ctx); err != nil {
+				if errors.Is(err, ErrNoTap) || errors.Is(err, errTorn) {
+					return nil, nil // no ring yet, or one being made: look again
+				}
+				return nil, err
+			}
+		}
+		f, err := s.read()
+		switch {
+		case err == nil && f != nil:
+			if out := s.accept(f); out != nil {
+				return out, nil
+			}
+			continue
+		case errors.Is(err, errLost):
+			s.Resync(ctx)
+			continue
+		case errors.Is(err, errTorn), errors.Is(err, errNewEpoch):
+			if s.ring != nil {
+				_ = s.ring.Close() // reopened on the next look
+				s.ring = nil
+			}
+			s.Resync(ctx)
+			continue
+		case err != nil:
+			return nil, err
+		}
+		// nothing new: a replaced ring (the tap started over) is found by its epoch or by its inode
+		if s.sameAs != nil && reopenAt.IsZero() && !s.sameAs(ctx, s.ring) {
+			*reopenAt = time.Now()
+			continue
+		}
+		return nil, nil
+	}
+}
+
+var (
+	errNoFrame  = errors.New("scene tap: no frame")
+	errLost     = errors.New("scene tap: reader fell behind the ring")
+	errNewEpoch = errors.New("scene tap: the ring started over")
+)
+
+// read copies the record at the cursor: (nil, nil) when there is none yet.
+func (s *Stream) read() ([]byte, error) {
+	for {
+		h, err := s.header()
+		if err != nil {
+			return nil, err
+		}
+		if h.epoch != s.epoch || h.cap != s.cap {
+			return nil, errNewEpoch
+		}
+		if h.head == s.pos {
+			return nil, nil
+		}
+		if h.head < s.pos || h.head-s.pos > s.cap {
+			s.pos = h.head
+			return nil, errLost
+		}
+		off := s.pos % s.cap
+		if off+4 > s.cap {
+			s.pos += s.cap - off
+			continue
+		}
+		var lb [4]byte
+		if rerr := s.ring.ReadAt(lb[:], int64(ringHead+off)); rerr != nil { //nolint:gosec // off < cap <= MaxRing
+			return nil, rerr //nolint:wrapcheck // guest read error
+		}
+		n := uint64(binary.LittleEndian.Uint32(lb[:]))
+		if n == 0 {
+			s.pos += s.cap - off
+			continue
+		}
+		if n < 5 || n > MaxFrame || off+4+n > s.cap || s.pos+4+n > h.head {
+			return nil, errTorn
+		}
+		f := make([]byte, n)
+		if rerr := s.ring.ReadAt(f, int64(ringHead+off+4)); rerr != nil { //nolint:gosec // off+4+n <= cap <= MaxRing
+			return nil, rerr //nolint:wrapcheck // guest read error
+		}
+		after, err := s.header()
+		if err != nil {
+			return nil, err
+		}
+		if after.epoch != s.epoch || after.head-s.pos > s.cap { // overwritten while we copied it
+			s.pos = after.head
+			return nil, errLost
+		}
+		s.pos += 4 + n
+		if uint64(binary.BigEndian.Uint32(f)) != n-4 {
+			return nil, errTorn
+		}
+		return f, nil
+	}
+}
+
+// accept applies the reader's sync state and seq renumbering; nil drops the frame.
+func (s *Stream) accept(f []byte) []byte {
+	tag := f[4]
+	switch {
+	case tag == tagHello:
+		s.synced = 1
+		return f
+	case s.synced == 0:
+		return nil
+	case tag == tagSnapshot:
+		if len(f) < 9 {
+			return nil
+		}
+		s.synced = 2
+		s.seq++
+		binary.LittleEndian.PutUint32(f[5:], s.seq)
+		return f
+	case tag == tagClock:
+		if s.now != nil {
+			restamp(f, s.now())
+		}
+		return f
+	case tag == tagCommit:
+		if s.synced == 1 || len(f) < 9 {
+			return nil // after HELLO only a SNAPSHOT starts the scene; CLOCK and RAWIMAGE before it pass
+		}
+		s.seq++
+		binary.LittleEndian.PutUint32(f[5:], s.seq)
+		return f
+	default:
+		return f
+	}
+}
+
+// restamp makes CLOCK's host_mono_ns the host's CLOCK_MONOTONIC (the relay stamps input acks from it). DisplayHost writes
+// its own monotonic clock, which is the host's unless the device runs in a time namespace: a stamp in the past within a
+// second of now is kept (exact), anything else is replaced by the read time (late by at most one poll).
+func restamp(f []byte, now uint64) {
+	if len(f) < 21 || now == 0 {
+		return
+	}
+	guestNS := binary.LittleEndian.Uint64(f[13:])
+	if guestNS <= now && now-guestNS < uint64(time.Second) {
+		return
+	}
+	binary.LittleEndian.PutUint64(f[13:], now)
+}

@@ -15,6 +15,7 @@ from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LIVE as LIVE
 from .interactive_specs import LOOK as LOOK
 from .interactive_specs import PS as PS
+from .interactive_specs import SCENE as SCENE
 from .interactive_specs import SESSION as SESSION
 from .interactive_specs import SHOT as SHOT
 from .interactive_specs import TAP as TAP

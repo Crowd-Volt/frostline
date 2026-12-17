@@ -7,6 +7,7 @@ COMMANDS = (
     specs.TAP,
     specs.UP,
     specs.LIVE,
+    specs.SCENE,
     *specs.HOST_READS_COMMANDS,
     *specs.OBSERVATION_COMMANDS,
     *specs.INPUT_COMMANDS,

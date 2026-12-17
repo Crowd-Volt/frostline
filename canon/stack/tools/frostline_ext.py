@@ -25,7 +25,7 @@ PARSER_VERBS = frozenset("""
  app artifacts autopsy device
  doctor down expect fork frame gc gesture help key
  live logs look net
- record relaunch report run state
+ record relaunch report run scene state
  status swipe tap test
  type up version wait
 """.split())

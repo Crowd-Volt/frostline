@@ -78,6 +78,7 @@
     "report": "a bug bundle to send us",
     "rn": "React Native Metro for a device",
     "run": "run a script, or show runs",
+    "scene": "stream the scene, for a drawn viewer",
     "setup": "set up the iOS runtime",
     "state": "kept app data and snapshots",
     "state clear": "erase an app's kept data",

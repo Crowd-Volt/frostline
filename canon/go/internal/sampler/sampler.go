@@ -68,6 +68,10 @@ var (
 	// Progress: a person's progress line counts the seconds of a step that reports nothing until it ends (app add's first
 	// launch): the time is what is shown, and nothing is polled.
 	Progress = Reason{"progress", "a progress line shows the seconds a step has taken: the period is the point, nothing is polled"}
+	// GuestRing: the guest's scene tap appends to its ring file through a shared mapping, which raises no file event (inotify
+	// reports write(2), not stores into a mapping), and the guest cannot signal a host process; the reader looks again every poll,
+	// and only while a viewer holds the lease (the tap is idle otherwise).
+	GuestRing = Reason{"guest-ring", "the guest appends to its scene ring through a shared mapping, which raises no file event"}
 )
 
 // ErrNoReason is returned when Until is given the zero Reason.

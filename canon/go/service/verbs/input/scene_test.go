@@ -1,0 +1,444 @@
+package inputverbs
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/png"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"frostline/domain/fls1"
+)
+
+// tapFeed is a scene tap as the ring reader hands it out: whole frames in order, and after a Resync nothing until the next
+// HELLO (scenetap.Stream's rule). At the end it returns io.EOF.
+type tapFeed struct {
+	frames  [][]byte
+	at      int
+	resyncs int
+	skip    bool
+}
+
+func (f *tapFeed) Next(context.Context) ([]byte, error) {
+	for f.at < len(f.frames) {
+		b := f.frames[f.at]
+		f.at++
+		if f.skip && b[4] != byte(fls1.TagHello) {
+			continue
+		}
+		f.skip = false
+		return b, nil
+	}
+	return nil, io.EOF
+}
+
+func (f *tapFeed) Resync(context.Context) { f.resyncs++; f.skip = true }
+func (f *tapFeed) Close() error           { return nil }
+
+func framed(t testing.TB, msgs ...fls1.Message) [][]byte {
+	t.Helper()
+	out := make([][]byte, 0, len(msgs))
+	for _, m := range msgs {
+		b, err := fls1.AppendFrame(nil, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+func fixtureFrames(t testing.TB, route string) [][]byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "domain", "fls1", "testdata", route+".fls1")) //nolint:gosec // a test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, _, err := fls1.ReadTrace(b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([][]byte, 0, len(frames))
+	for _, f := range frames {
+		out = append(out, append(binaryLength(len(f.Raw)), f.Raw...))
+	}
+	return out
+}
+
+func binaryLength(n int) []byte {
+	return []byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
+}
+
+type sceneOut struct {
+	heads  []sceneRecord
+	bodies [][]byte
+}
+
+func readScene(t *testing.T, raw []byte) sceneOut {
+	t.Helper()
+	r := bufio.NewReader(bytes.NewReader(raw))
+	var out sceneOut
+	for {
+		line, err := r.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		var h sceneRecord
+		if json.Unmarshal(line, &h) != nil {
+			t.Fatalf("not a record: %q", line)
+		}
+		body := make([]byte, h.Bytes)
+		if _, err := io.ReadFull(r, body); err != nil {
+			t.Fatalf("short body: %v", err)
+		}
+		out.heads, out.bodies = append(out.heads, h), append(out.bodies, body)
+	}
+}
+
+// sceneEnd is how run ended (not an error result, so the session beside it is never taken for nil).
+type sceneEnd struct{ err error }
+
+func runScene(t *testing.T, feed *tapFeed, tune func(*sceneSession)) (sceneOut, *sceneSession, sceneEnd) {
+	t.Helper()
+	var buf bytes.Buffer
+	s := newSceneSession(&buf)
+	if tune != nil {
+		tune(s)
+	}
+	err := s.run(context.Background(), feed)
+	return readScene(t, buf.Bytes()), s, sceneEnd{err}
+}
+
+// Every fixture passes through unchanged: each message is written again byte for byte, in order, tagged, with its seq.
+func TestEveryFixtureMessagePassesThroughAsItWas(t *testing.T) {
+	for _, route := range []string{"spring-curves", "drag-coast", "push-pop", "sheet-detent", "glass-overlap"} {
+		frames := fixtureFrames(t, route)
+		out, s, end := runScene(t, &tapFeed{frames: frames}, nil)
+		err := end.err
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("%s: %v", route, err)
+		}
+		if s.refused != 0 || len(out.heads) != len(frames) {
+			t.Fatalf("%s: %d records for %d frames, %d refused", route, len(out.heads), len(frames), s.refused)
+		}
+		for i, h := range out.heads {
+			if h.FLS1 == nil || *h.FLS1 != i+1 || !bytes.Equal(out.bodies[i], frames[i]) {
+				t.Fatalf("%s record %d: %+v differs from the fixture", route, i, h)
+			}
+			if (h.Tag == "commit" || h.Tag == "snapshot") != (h.Seq != nil) {
+				t.Fatalf("%s record %d: tag %s with seq %v", route, i, h.Tag, h.Seq)
+			}
+			if (h.Tag == "snapshot") != (h.Images != nil) {
+				t.Fatalf("%s record %d: tag %s names images %v", route, i, h.Tag, h.Images)
+			}
+		}
+	}
+}
+
+// A late viewer that takes the last checkpoint and the commits after it ends in the scene of one that saw everything.
+func TestACheckpointAndTheCommitsAfterItAreTheWholeScene(t *testing.T) {
+	frames := fixtureFrames(t, "drag-coast")
+	out, s, end := runScene(t, &tapFeed{frames: frames}, func(s *sceneSession) { s.checkpointMin, s.checkpointCommits = 1, 40 })
+	err := end.err
+	if !errors.Is(err, io.EOF) || s.checkpoints < 3 {
+		t.Fatalf("%d checkpoints, %v", s.checkpoints, err)
+	}
+	whole, late := fls1.NewMirror(), fls1.NewMirror()
+	last := -1
+	for i, h := range out.heads {
+		if h.Checkpoint != nil {
+			last = i
+		}
+	}
+	for i, h := range out.heads {
+		if h.Tag != "snapshot" && h.Tag != "commit" && h.Checkpoint == nil {
+			continue
+		}
+		m, err := fls1.Decode(out.bodies[i][4:], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Checkpoint == nil {
+			if err := whole.Apply(t.Context(), m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if i == last || (i > last && h.Checkpoint == nil) {
+			if err := late.Apply(t.Context(), m); err != nil {
+				t.Fatalf("record %d after the checkpoint: %v", i, err)
+			}
+		}
+	}
+	a, _ := fls1.AppendMessage(nil, whole.Snapshot(1))
+	b, _ := fls1.AppendMessage(nil, late.Snapshot(1))
+	if !bytes.Equal(a, b) {
+		t.Fatal("the checkpoint and its commits are another scene")
+	}
+	if names := out.heads[last].Images; len(names) != len(whole.Images()) {
+		t.Fatalf("the checkpoint names %d images, the scene uses %d", len(names), len(whole.Images()))
+	}
+}
+
+func scene0(seq uint32, ops ...fls1.Op) fls1.Snapshot {
+	return fls1.Snapshot{Seq: seq, Media: 1, DisplayCtx: 1, Ops: ops}
+}
+
+func hello() fls1.Hello { return fls1.Hello{Major: 1, Width: 402, Height: 874, Scale: 3, Media: 1} }
+
+// A message that breaks the format or the scene is never passed on: the tap is asked for a SNAPSHOT, and the viewer gets a
+// refusal record and then the new scene.
+func TestABrokenTapMessageIsRefusedAndTheTapResyncs(t *testing.T) {
+	frames := framed(t, hello(), scene0(1, fls1.NodeOp{ID: 1, Ctx: 1}),
+		fls1.Commit{Seq: 2, Media: 2, Ops: []fls1.Op{fls1.PropsOp{ID: 9, Groups: 1 << fls1.GOpacity, Opacity: 1}}}, // unknown node
+		fls1.Commit{Seq: 3, Media: 3}, // dropped by the reader until the next HELLO
+		hello(), scene0(4, fls1.NodeOp{ID: 1, Ctx: 1}), fls1.Commit{Seq: 5, Media: 5})
+	frames = append(frames, []byte{0, 0, 0, 3, byte(fls1.TagCommit), 1, 2}, []byte{0, 0, 0, 1, 0x7e}) // truncated, unknown tag
+	frames = append(frames, framed(t, fls1.Touch{Phase: fls1.TouchBegan, X: 1, Y: 1}, hello(), scene0(6))...)
+	feed := &tapFeed{frames: frames}
+	out, s, end := runScene(t, feed, nil)
+	err := end.err
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	var tags, refusals []string
+	for _, h := range out.heads {
+		if h.Refused != "" {
+			refusals = append(refusals, h.Refused)
+		} else {
+			tags = append(tags, h.Tag)
+		}
+	}
+	want := []string{"hello", "snapshot", "hello", "snapshot", "commit", "hello", "snapshot"}
+	if !equalStrings(tags, want) || s.refused != 2 || feed.resyncs != 2 {
+		t.Fatalf("passed %v (want %v), refused %v, resyncs %d", tags, want, refusals, feed.resyncs)
+	}
+	if len(refusals) == 0 || refusals[0] != fls1.ErrScene.Error() {
+		t.Fatalf("refusal classes %v", refusals)
+	}
+	// the truncated frame and the foreign tags were dropped by the reader's resync (skip to HELLO): check them alone
+	for name, frame := range map[string][]byte{"truncated": frames[7], "unknown tag": frames[8], "viewer tag": frames[9]} {
+		_, s, _ := runScene(t, &tapFeed{frames: append(framed(t, hello(), scene0(1)), frame)}, nil)
+		if s.refused != 1 {
+			t.Errorf("%s: refused %d", name, s.refused)
+		}
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// A tap that keeps breaking the format ends the session.
+func TestATapThatKeepsBreakingTheFormatIsEnded(t *testing.T) {
+	var frames [][]byte
+	for range sceneRefusals + 5 {
+		frames = append(frames, framed(t, hello())...)
+		frames = append(frames, []byte{0, 0, 0, 1, 0x7e})
+	}
+	_, s, end := runScene(t, &tapFeed{frames: frames}, nil)
+	err := end.err
+	if err == nil || errors.Is(err, io.EOF) || s.refused != sceneRefusals {
+		t.Fatalf("after %d refusals: %v", s.refused, err)
+	}
+}
+
+func rawImage(format uint8, w, h uint32, px []byte) fls1.RawImage {
+	return fls1.RawImage{Hash: fls1.ImageHash(format, w, h, px), Format: format, W: uint64(w), H: uint64(h), Pixels: px}
+}
+
+// An image is sent once, as a straight-alpha PNG of its pixels; an image whose pixels do not hash to its name is refused.
+func TestImagesAreHashedByTheHostAndSentOnce(t *testing.T) {
+	rgba := rawImage(fls1.FormatRGBA8, 2, 1, []byte{100, 50, 0, 200, 0, 0, 0, 0})
+	mask := rawImage(fls1.FormatA8, 2, 1, []byte{0, 128})
+	forged := rawImage(fls1.FormatA8, 1, 1, []byte{7})
+	forged.Pixels = []byte{8}
+	out, s, end := runScene(t, &tapFeed{frames: framed(t, hello(), rgba, mask, rgba, forged, scene0(1))}, nil)
+	err := end.err
+	if !errors.Is(err, io.EOF) || s.images != 2 || s.refused != 1 {
+		t.Fatalf("images %d, refused %d, %v", s.images, s.refused, err)
+	}
+	for i, h := range out.heads {
+		if h.Img == "" {
+			continue
+		}
+		img, err := png.Decode(bytes.NewReader(out.bodies[i]))
+		if err != nil || h.Type != "image/png" || h.W != 2 || h.H != 1 {
+			t.Fatalf("%+v: %v", h, err)
+		}
+		straight, ok := img.(*image.NRGBA)
+		if !ok {
+			t.Fatalf("%T, want straight alpha", img)
+		}
+		px := straight.Pix // straight alpha, as written
+		switch h.Img {
+		case rgba.Hash.String(): // 100,50,0 premultiplied by 200/255 is 128,64,0 straight
+			if !bytes.Equal(px, []byte{128, 64, 0, 200, 0, 0, 0, 0}) {
+				t.Fatalf("rgba pixels %v", px)
+			}
+		case mask.Hash.String():
+			if !bytes.Equal(px, []byte{255, 255, 255, 0, 255, 255, 255, 128}) {
+				t.Fatalf("mask pixels %v", px)
+			}
+		default:
+			t.Fatalf("unexpected image %s", h.Img)
+		}
+	}
+}
+
+// BYE is passed on and ends the session.
+func TestByeEndsTheSession(t *testing.T) {
+	out, _, end := runScene(t, &tapFeed{frames: framed(t, hello(), scene0(1), fls1.Bye{Reason: "pins"}, fls1.Commit{Seq: 2})}, nil)
+	err := end.err
+	if !errors.Is(err, errSceneBye) || len(out.heads) != 3 || out.heads[2].Tag != "bye" {
+		t.Fatalf("%v after %+v", err, out.heads)
+	}
+}
+
+// SEC-3246 F3: a checkpoint the viewer could not read is a refusal: the tap resyncs and the session goes on.
+func TestACheckpointAViewerCannotReadIsARefusalNotTheEnd(t *testing.T) {
+	commits := func(from uint32, n int) []fls1.Message {
+		var out []fls1.Message
+		for i := range n {
+			seq := from + uint32(i) //nolint:gosec // a few
+			out = append(out, fls1.Commit{Seq: seq, Media: float64(seq),
+				Ops: []fls1.Op{fls1.PropsOp{ID: 1, Groups: 1 << fls1.GOpacity, Opacity: 0.5}}})
+		}
+		return out
+	}
+	msgs := append([]fls1.Message{hello(), scene0(1, fls1.NodeOp{ID: 1, Ctx: 1})}, commits(2, 3)...)
+	msgs = append(msgs, hello(), scene0(10, fls1.NodeOp{ID: 1, Ctx: 1}))
+	msgs = append(msgs, commits(11, 1)...)
+	feed := &tapFeed{frames: framed(t, msgs...)}
+	out, s, end := runScene(t, feed, func(s *sceneSession) {
+		s.checkpointMin, s.checkpointCommits = 0, 2
+		small := fls1.DefaultLimits
+		small.Decoded = 64 // no SNAPSHOT of a node and its properties reads back under this
+		s.readBack = &small
+	})
+	if !errors.Is(end.err, io.EOF) {
+		t.Fatalf("the session ended: %v", end.err)
+	}
+	var tags []string
+	for _, h := range out.heads {
+		switch {
+		case h.Refused != "":
+			tags = append(tags, "refused:"+h.Refused)
+		case h.Checkpoint != nil:
+			tags = append(tags, "checkpoint")
+		default:
+			tags = append(tags, h.Tag)
+		}
+	}
+	want := []string{"hello", "snapshot", "commit", "commit", "refused:" + fls1.ErrScene.Error(), "hello", "snapshot", "commit"}
+	if !equalStrings(tags, want) || s.refused != 1 || feed.resyncs != 1 || s.checkpoints != 0 {
+		t.Fatalf("records %v (want %v), refused %d, resyncs %d", tags, want, s.refused, feed.resyncs)
+	}
+}
+
+// The scene call's end stops the mirror mid-message, and it is the session's end, not a refusal.
+func TestTheCallsEndStopsTheMirrorMidMessage(t *testing.T) {
+	ops := []fls1.Op{fls1.NodeOp{ID: 1, Ctx: 1}}
+	for range 1 << 16 {
+		ops = append(ops, fls1.PropsOp{ID: 1})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var buf bytes.Buffer
+	s := newSceneSession(&buf)
+	err := s.run(ctx, &tapFeed{frames: framed(t, hello(), scene0(1, ops...))})
+	if !errors.Is(err, context.Canceled) || s.refused != 0 {
+		t.Fatalf("ended with %v after %d refusals", err, s.refused)
+	}
+}
+
+// imageScene is a SNAPSHOT of n nodes, each showing its own image (the images need not exist: a scene may name any hash).
+func imageScene(seq uint32, n int) fls1.Snapshot {
+	ops := make([]fls1.Op, 0, 2*n)
+	for i := range n {
+		id := uint64(i) + 1 //nolint:gosec // a few thousand
+		var h fls1.Hash
+		h[0], h[1], h[2] = byte(i), byte(i>>8), 0xa5
+		ops = append(ops, fls1.NodeOp{ID: id, Ctx: 1},
+			fls1.PropsOp{ID: id, Groups: 1 << fls1.GContents,
+				Contents: fls1.Contents{Kind: fls1.ContentsImage, Hash: h, W: 1, H: 1, Format: fls1.FormatA8}})
+	}
+	return scene0(seq, ops...)
+}
+
+// SEC re-check N1: a record header never outgrows a relay's line (live.py reads at most 1 MiB of one). A scene naming more
+// images than one header carries is refused, as a scene a relay could not be handed, and the tap is asked again.
+func TestARecordHeaderNeverOutgrowsARelaysLine(t *testing.T) {
+	for _, c := range []struct {
+		images  int
+		refused bool
+	}{{sceneHeaderImages, false}, {sceneHeaderImages + 1, true}} {
+		var buf bytes.Buffer
+		s := newSceneSession(&buf)
+		feed := &tapFeed{frames: framed(t, hello(), imageScene(1, c.images))}
+		if err := s.run(context.Background(), feed); !errors.Is(err, io.EOF) {
+			t.Fatalf("%d images: the session ended: %v", c.images, err)
+		}
+		out := readScene(t, buf.Bytes())
+		longest, snapshots := 0, 0
+		for _, h := range out.heads {
+			line, _ := json.Marshal(h)
+			longest = max(longest, len(line))
+			if h.Tag == "snapshot" {
+				snapshots++
+				if len(h.Images) != c.images {
+					t.Fatalf("%d images: the SNAPSHOT names %d", c.images, len(h.Images))
+				}
+			}
+		}
+		if longest > 1<<20 {
+			t.Fatalf("%d images: a %d-byte header", c.images, longest)
+		}
+		if got := s.refused == 1 && snapshots == 0 && feed.resyncs == 1; got != c.refused {
+			t.Fatalf("%d images: refused %d, snapshots %d, resyncs %d", c.images, s.refused, snapshots, feed.resyncs)
+		}
+	}
+}
+
+// SEC re-check N5: a checkpoint is the whole scene, so the commits that call one must be worth a share of it. 6000 one-op
+// commits on a large scene write at most sceneCheckpointShare times their own bytes in checkpoints, and still some.
+func TestCheckpointsCostAShareOfTheCommitsThatCallThem(t *testing.T) {
+	msgs := []fls1.Message{hello(), imageScene(1, sceneHeaderImages)}
+	for i := range 6000 {
+		seq := uint32(i) + 2 //nolint:gosec // a few
+		msgs = append(msgs, fls1.Commit{Seq: seq, Media: float64(seq),
+			Ops: []fls1.Op{fls1.PropsOp{ID: 1, Groups: 1 << fls1.GOpacity, Opacity: float32(i%100) / 100}}})
+	}
+	out, s, end := runScene(t, &tapFeed{frames: framed(t, msgs...)}, nil)
+	if !errors.Is(end.err, io.EOF) {
+		t.Fatalf("the session ended: %v", end.err)
+	}
+	in, written := 0, 0
+	for i, h := range out.heads {
+		switch {
+		case h.Tag == "commit":
+			in += len(out.bodies[i])
+		case h.Checkpoint != nil:
+			written += len(out.bodies[i])
+		}
+	}
+	// before the share, every 600 commits called one: 10 checkpoints of the whole scene, about 19x the commits' bytes
+	if s.checkpoints == 0 || written > sceneCheckpointShare*in {
+		t.Fatalf("%d checkpoints wrote %d bytes for %d bytes of commits (at most %dx)", s.checkpoints, written, in,
+			sceneCheckpointShare)
+	}
+	t.Logf("%d checkpoints, %d bytes for %d bytes of commits", s.checkpoints, written, in)
+}

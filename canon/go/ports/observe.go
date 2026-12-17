@@ -131,6 +131,8 @@ type Observer interface {
 	// carried it out), `device lock` (the same, and the core's lock record names that request), or nothing. Anything it cannot
 	// read is SceneShown.
 	Scene(ctx context.Context) SceneHold
+	// SceneStream opens a reader of the device's scene stream. The device's tap works only while a reader is open.
+	SceneStream(ctx context.Context) (SceneSource, error)
 }
 
 // SceneHold is what keeps the app's scene from the screen.
