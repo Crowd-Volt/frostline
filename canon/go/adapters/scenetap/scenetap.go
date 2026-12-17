@@ -82,11 +82,12 @@ type Stream struct {
 // stamps pass as the tap wrote them). The lease ends with Close or when ctx ends.
 func Open(ctx context.Context, frames Frames, same func(ctx context.Context, r *guest.Ranges) bool, now func() uint64) (*Stream, error) {
 	s := &Stream{frames: frames, sameAs: same, now: now, stop: make(chan struct{}), done: make(chan struct{}), want: true}
-	s.bump(ctx)
-	// the cursor starts at the ring's head now, so every frame written after Open returns is seen
+	// the cursor starts at the ring's head, and only then does the page ask for a SNAPSHOT (want is set): the tap's answer
+	// is written after the cursor, never behind it
 	if err := s.open(ctx); err != nil && !errors.Is(err, ErrNoTap) && !errors.Is(err, errTorn) {
 		return nil, err
 	}
+	s.bump(ctx)
 	go s.beat(ctx)
 	return s, nil
 }
@@ -149,11 +150,16 @@ func (s *Stream) beat(ctx context.Context) {
 
 // Resync asks the tap for a fresh SNAPSHOT (a viewer's RESYNC) and drops frames until it arrives.
 func (s *Stream) Resync(ctx context.Context) {
+	s.resyncs++
+	s.ask(ctx)
+}
+
+// ask asks the tap for a fresh SNAPSHOT and drops frames until it arrives.
+func (s *Stream) ask(ctx context.Context) {
 	s.mu.Lock()
 	s.want = true
 	s.mu.Unlock()
 	s.synced = 0
-	s.resyncs++
 	s.bump(ctx)
 }
 
@@ -200,7 +206,8 @@ func ringCheck(h header) uint64 {
 	return x
 }
 
-// open (re)opens the ring at its current head and asks for a SNAPSHOT.
+// open (re)opens the ring at its current head. What the tap wrote before is behind the cursor, so a caller that opens a
+// ring after the page asked (step) asks again.
 func (s *Stream) open(ctx context.Context) error {
 	if s.ring != nil {
 		_ = s.ring.Close()
@@ -252,6 +259,9 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 				}
 				return nil, err
 			}
+			// a ring that appeared after Open (the tap makes it on the lease's first tick, HELLO and SNAPSHOT with it) or
+			// that replaced the last one: its opening frames are behind the cursor, so the tap is asked again
+			s.ask(ctx)
 		}
 		f, err := s.read()
 		switch {
@@ -262,20 +272,21 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 			continue
 		case errors.Is(err, errLost):
 			s.Resync(ctx)
-			continue
+			return nil, nil // and wait a poll: a guest that keeps the ring moving gets one page write per look
 		case errors.Is(err, errTorn), errors.Is(err, errNewEpoch):
 			if s.ring != nil {
-				_ = s.ring.Close() // reopened on the next look
+				_ = s.ring.Close() // reopened on the next look, which asks for a SNAPSHOT
 				s.ring = nil
 			}
-			s.Resync(ctx)
-			continue
+			s.resyncs++
+			return nil, nil // and wait a poll: a guest that flips the epoch gets one reopen per look
 		case err != nil:
 			return nil, err
 		}
 		// nothing new: a replaced ring (the tap started over) is found by its epoch or by its inode
 		if s.sameAs != nil && reopenAt.IsZero() && !s.sameAs(ctx, s.ring) {
 			*reopenAt = time.Now()
+			s.resyncs++
 			continue
 		}
 		return nil, nil

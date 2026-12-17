@@ -329,3 +329,39 @@ func TestClockRestamp(t *testing.T) {
 		}
 	}
 }
+
+// A fresh device has no ring when the reader opens: the tap makes it on the lease's first tick and writes HELLO and a
+// SNAPSHOT at once, before the reader's next look. The reader opens at the ring's head, past them, so it must ask again:
+// before, it waited for a SNAPSHOT nobody asked for and the first session on a device streamed nothing (lab 5, 12-17).
+func TestARingMadeAfterOpenIsReadFromAFreshSnapshot(t *testing.T) {
+	dir, d := openDir(t)
+	s, err := Open(context.Background(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	asked, _ := page(t, dir)
+	w := newRing(t, dir, 4096, 1) // the tap's first tick: the ring, HELLO, the SNAPSHOT for `asked`, a COMMIT
+	w.put(t, frame(tagHello, 1))
+	w.put(t, seqFrame(tagSnapshot, 1, 8))
+	w.put(t, seqFrame(tagCommit, 2, 8))
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if f, err := s.Next(ctx); err == nil {
+		t.Fatalf("a frame from behind the cursor: %x", f)
+	}
+	if again, _ := page(t, dir); again <= asked {
+		t.Fatalf("the reader opened the ring past its SNAPSHOT and did not ask again (want %d, then %d)", asked, again)
+	}
+	w.put(t, frame(tagHello, 1)) // the tap answers the new want
+	w.put(t, seqFrame(tagSnapshot, 1, 8))
+	w.put(t, seqFrame(tagCommit, 2, 8))
+	for i, tag := range []byte{tagHello, tagSnapshot, tagCommit} {
+		if f := next(t, s); f[4] != tag {
+			t.Fatalf("frame %d: tag %#x, want %#x", i, f[4], tag)
+		}
+	}
+	if s.Resyncs() != 0 {
+		t.Fatalf("%d resyncs: a ring's first SNAPSHOT is not a resync", s.Resyncs())
+	}
+}
