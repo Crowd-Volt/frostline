@@ -239,18 +239,44 @@ def group(r, bit):
     raise AssertionError('group %d not used by the driver' % bit)
 
 
+def aval(r):
+    t = r.u8()
+    if t == 0:
+        return r.f32()
+    if t == 1:
+        return tuple(r.f32() for _ in range(r.u8()))
+    if t == 2:
+        return ('color', r.u8(), r.f32(), r.f32(), r.f32(), r.f32())
+    if t == 3:
+        return ('mat',) + tuple(r.f32() for _ in range(r.u8()))
+    raise AssertionError('aval type %d not used' % t)
+
+
+def timing(r):
+    return 'linear' if r.u8() == 0 else tuple(r.f32() for _ in range(4))
+
+
 def anim(r):
-    kind = r.u8()
-    head = (r.f64(), r.f32(), r.f32(), r.f64(), r.f32(), r.f32(), r.u8(), r.u8(), r.str())
-    assert kind == 0
-    present = r.u8()
-    vals = []
-    for bit in (1, 2, 4):
-        if present & bit:
-            assert r.u8() == 0
-            vals.append(r.f32())
-    assert r.u8() == 0  # linear timing
-    return (head[1], head[8], tuple(vals))
+    """FLS1 5.4 `anim` as a dict (kinds 0 basic, 1 keyframe, 2 spring)."""
+    d = dict(kind=r.u8(), begin=r.f64(), dur=r.f32(), speed=r.f32(), off=r.f64(), repeat=r.f32(), repeat_dur=r.f32(),
+             flags=r.u8(), fill=r.u8(), kp=r.str())
+    if d['kind'] in (0, 2):
+        present = r.u8()
+        d['vals'] = tuple(aval(r) for bit in (1, 2, 4) if present & bit)
+        d['present'] = present
+        d['timing'] = timing(r)
+        if d['kind'] == 2:
+            d.update(mass=r.f32(), stiffness=r.f32(), damping=r.f32(), v0=r.f32(), overdamp=r.u8(), settle=r.f32())
+    elif d['kind'] == 1:
+        d['calc'] = r.u8()
+        d['vals'] = tuple(aval(r) for _ in range(r.vu()))
+        d['times'] = tuple(r.f32() for _ in range(r.vu()))
+        d['timings'] = tuple(timing(r) for _ in range(r.vu()))
+        d['path'] = r.take(16).hex()
+        d['rotation'] = r.u8()
+    else:
+        raise AssertionError('anim kind %d not used' % d['kind'])
+    return d
 
 
 def ops(r, n):
@@ -405,9 +431,11 @@ class SceneTap(unittest.TestCase):
 
     def test_animations(self):
         m, _ = self.scenario('anim')
-        self.assertIn(('ANIM', 1, 'fade', (0.25, 'opacity', (0.0, 1.0))), m[1][4])
+        short = [(o[0], o[1], o[2], (o[3]['dur'], o[3]['kp'], o[3]['vals'])) if o[0] == 'ANIM' else o for o in m[1][4]]
+        self.assertIn(('ANIM', 1, 'fade', (0.25, 'opacity', (0.0, 1.0))), short)
         c = m[2][4]
         self.assertIn(('UNANIM', 1, 'fade'), c)
+        c = [(o[0], o[1], o[2], (o[3]['dur'], o[3]['kp'], o[3]['vals'])) if o[0] == 'ANIM' else o for o in c]
         self.assertIn(('ANIM', 1, 'fade2', (0.25, 'opacity', (0.0, 1.0))), c)
         self.assertEqual(m[3][4], [('UNANIM', 1, 'fade2')])
 

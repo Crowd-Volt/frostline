@@ -13,12 +13,14 @@
  *   contentsGravity (CA order), +0x2c.0 continuous corners, +0x2d.0 masksToBounds, +0x2d.2 hidden, +0x30.2 allowsGroupOpacity,
  *   +0x31.2 shadow, +0x32.6 anchor (0, 0) when there is no extension (else (0.5, 0.5)), +0x38 position f64 x2, +0x48 bounds
  *   f64 x4, +0x68 contents, +0x70 sublayers (+0xd.5: a single layer, else an array: count u32 +0x10, items +0x18), +0x78 mask,
- *   +0x80 name, +0x88 extension, +0x90 animations.
+ *   +0x80 name, +0x88 extension, +0x90 animations (an array: count u32 +0x10, items +0x18).
  *   extension +0x0 subclass object, +0x10 transform object (f64 4x4 at +0x18), +0x30 contentsCenter, +0x48 cornerRadii object
  *   (4 x f64 rx, ry at +0x18),
- *   +0x58 compositingFilter, +0x60 filters, +0xa8 anchor f64 x2, +0xc0 zPosition f64, +0xe8 cornerRadius f32, +0x130
+ *   +0x58 compositingFilter, +0x60 filters, +0xa8 anchor f64 x2, +0xc0 zPosition f64, +0xe8 cornerRadius f32, +0x11c
+ *   contentsMultiplyColor f32 RGBA premultiplied (MEASURED: SF Symbol tints and status bar glyphs live here), +0x130
  *   contentsScale f32, +0x15c contentsSwizzle u8 (1 = AAAA; 72/72 against 0/442).
- *   image +0x10 w u32, +0x14 h u32, +0x48 tint f32 RGBA (A8), +0x70 pixels, +0xa8 format (low byte), +0xb0 rowbytes.
+ *   image +0x10 w u32, +0x14 h u32, +0x48 tint f32 RGBA premultiplied (A8; INFERRED from the rest, every one measured has
+ *   alpha 1: a translucent label or button colour is in the coverage), +0x70 pixels, +0xa8 format (low byte), +0xb0 rowbytes.
  *   layer-host subclass +0x1c hosted context id.
  *   shape-layer subclass +0x10 path object (null: no path), +0x18 fillColor f32 RGBA, +0x38 strokeColor f32 RGBA, +0x60 strokeEnd
  *   f64, +0x68 lineWidth f64, +0x70 miterLimit f64; +0x50..0x60 and +0x78..0xa0 zero in every shape seen (76: no dashes, caps,
@@ -26,18 +28,44 @@
  *   u32, +0x18 point count u32, +0x20 points (f64 x, y), +0x28 element codes u8 (1 move, 2 line, 3 quad (INFERRED), 4 curve,
  *   0 close).
  * Colours are stored premultiplied.
+ * Animations (read from QuartzCore's own decoders and its reverse serializer CAReverseSerialization, then MEASURED on the
+ *   AnimProbe fixture, whose every parameter is known): +0xc u8 kind (5 basic, 0x35 spring, 0x1b keyframe) | flags << 8
+ *   (bit 1 additive, 2 cumulative, 3 removedOnCompletion; keyframe 17/18 rotationMode auto/autoReverse), +0x28 timing,
+ *   +0x30 timing function (a Vector c1x c1y c2x c2y; none: linear), +0x40 hash of the key's name, +0x60 key path (bit 0 set:
+ *   atoms inline, low word >> 1 then the high word; else a pointer to {u32 n, u32 atoms[n]}, bit 30 = an index).
+ *   Timing +0xc flags << 8 (bit 0 autoreverses, 1 fill forwards, 2 fill backwards, 3: +0x18 is repeatDuration), +0x10 speed
+ *   f32, +0x18 repeatCount (or repeatDuration) f64, +0x20 duration f64, +0x28 beginTime f64 (DisplayHost's media time),
+ *   +0x30 timeOffset f64.
+ *   Basic/spring +0x70 from, +0x78 to, +0x80 by (Vectors: count u32 +0x10, f64 +0x18; colours r g b a + one more).
+ *   Spring +0x98 mass, +0xa0 stiffness, +0xa8 damping, +0xb0 initialVelocity (f64), +0xb8 allowsOverdamping u8.
+ *   Keyframe +0x70 values (an array of Vectors), +0x78 keyTimes, +0x80 timing functions (4 values each), +0x88 path,
+ *   +0x90 calculationMode u8 (0 discrete, 1 linear, 2 paced, 3 cubic, 4 cubicPaced), +0x98/+0xa0/+0xa8 tension/continuity/bias.
  * Viewer tiling by reason: "shadow" tiles only the ring outside the node's bounds (the node itself draws), "cornerRadii"
  * (non-uniform) only its four corner squares; every other reason tiles the node's subtree. */
 #ifndef FL_SCENE_TAP_QC_H
 #define FL_SCENE_TAP_QC_H
 #include "scene_tap.h"
 
+/* QuartzCore's static key-path atoms (its built-in atom table: {s16 name offset, u16 atom} x 0x989 at +0x2d1758, names at
+ * +0x2d3d7c; decoded offline from the build's QuartzCore, and the 7 atoms seen on the device name the key paths the fixture set) */
+typedef struct { uint16_t atom; const char *name; } stq_atom;
+static const stq_atom stq_atoms_23F77[] = {
+    {0x21, "anchorPoint"}, {0x3e, "backgroundColor"}, {0x4a, "borderColor"}, {0x4d, "borderWidth"}, {0x52, "bounds"},
+    {0x5b, "center"}, {0x83, "contents"}, {0x86, "contentsCenter"}, {0x96, "contentsRect"}, {0xa4, "cornerRadius"},
+    {0xf6, "fillColor"}, {0x10a, "frame"}, {0x127, "height"}, {0x128, "hidden"}, {0x1e3, "lineWidth"}, {0x21b, "opacity"},
+    {0x223, "origin"}, {0x22a, "path"}, {0x239, "position"}, {0x268, "rotation"}, {0x26d, "scale"}, {0x27e, "shadowColor"},
+    {0x283, "shadowOffset"}, {0x284, "shadowOpacity"}, {0x287, "shadowRadius"}, {0x28e, "size"}, {0x2b1, "strokeColor"},
+    {0x2b2, "strokeEnd"}, {0x2b3, "strokeStart"}, {0x2b5, "sublayerTransform"}, {0x2cc, "transform"}, {0x2d0, "translation"},
+    {0x2f1, "width"}, {0x2f4, "x"}, {0x2f8, "y"}, {0x2fa, "z"}, {0x2fc, "zPosition"}};
 typedef struct {
     const char *build;
     /* vtable deltas from the layer vtable (stable within one runtime build) */
     int64_t image_vt, layer_host_vt, radii_vt, shape_vt, path_vt;
+    int64_t basic_vt, spring_vt, keyframe_vt, timing_vt, array_vt;   /* animations; radii_vt is CA::Render::Vector */
+    const stq_atom *atoms; unsigned natoms;
 } stq_pins;
-static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960};
+static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
+                                        stq_atoms_23F77, sizeof stq_atoms_23F77 / sizeof stq_atoms_23F77[0]};
 
 /* CA's contentsGravity order -> FLS1 5.2's */
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
@@ -52,7 +80,7 @@ typedef struct {
     stq_img *imgs; uint32_t icap, icount; uint32_t epoch;
     /* each RAWIMAGE goes out at once, before the commit that names it: emit returns 0 when it is in the ring */
     int (*emit)(void *, const uint8_t *, size_t); void *emit_ctx;
-    size_t img_out, path_out;   /* bytes this commit (budgets ST_IMAGE_BUDGET, ST_PATH_BUDGET) */
+    size_t img_out, path_out, anim_out;   /* bytes this commit (budgets ST_IMAGE_BUDGET, ST_PATH_BUDGET, ST_ANIM_BUDGET) */
     int retry;                  /* the node being described could not ship something now: describe it again next commit */
     uint32_t nretry;            /* nodes left for the next commit (their context is walked again even if it did not move) */
     /* images left over, by how many commits in a row their node waited (1..7): the older ones get the budget first. The wait
@@ -153,6 +181,17 @@ static inline int stq_check(stq *q, uint32_t owned_ctx, double w_pt, double h_pt
     return ok;
 }
 
+/* every colour the reader sends goes through here: Core Animation holds colours premultiplied (MEASURED for backgrounds,
+ * shape fill and stroke, animation values and contentsMultiplyColor: (1, 0.5, 0, 0.5) reads (0.5, 0.25, 0, 0.5)); FLS1's are
+ * straight sRGB. Extended values (a Display P3 colour can read (0.98, 0.23, -0.10)) are clamped to sRGB, as the device's
+ * frame is (MEASURED: that P3 probe's blue reads 127 on the device, not 114). */
+static inline float stq_unit(float v) { return v > 0 ? (v < 1 ? v : 1) : 0; }   /* NaN -> 0 */
+static inline void stq_color(st_buf *b, float r, float g, float bl, float a) {
+    a = stq_unit(a);
+    if (a > 0 && a < 1) { r /= a; g /= a; bl /= a; }
+    st_color(b, 0, stq_unit(r), stq_unit(g), stq_unit(bl), a);
+}
+
 static inline stq_img *stq_img_slot(stq *q, uintptr_t obj) {
     if (q->icount * 2 >= q->icap) {   /* grow: rehash */
         uint32_t oc = q->icap; stq_img *old = q->imgs; stq_img *nw = (stq_img *)calloc(oc * 2, sizeof(stq_img));
@@ -170,7 +209,7 @@ static inline stq_img *stq_img_slot(stq *q, uintptr_t obj) {
 /* one image: from the cache when the object and its change words are the same, else read, converted, hashed and queued.
  * Returns 1 with the CONTENTS bytes written to b, 0 when the image is not read (the caller marks the node unsupported). */
 static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, unsigned gravity, int alpha_only, st_buf *b,
-                            st_buf *tint) {
+                            float tint[4], int *a8) {
     /* the node's wait from the last commit: its reserved room is paid back now, whatever its contents are this time */
     unsigned lv = nd && nd->iwgen && nd->iwgen == q->cgen - 1 ? nd->iwait : 0;
     if (lv) q->wseen[lv] += nd->iwn;
@@ -211,18 +250,11 @@ static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, 
     st_u8(b, 1); st_raw(b, s->hash, 16); st_vu(b, s->w); st_vu(b, s->h); st_u8(b, s->format);
     st_f32(b, scale); st_rect(b, 0, 0, 1, 1); st_rect(b, 0, 0, 1, 1);
     st_u8(b, gravity < 12 ? stq_gravity[gravity] : 0); st_u8(b, 0); st_u8(b, 0); st_u8(b, 0);
-    if (f == 9) {   /* A8: the tint colour lives on the image */
-        float r = stq_f32(img, 0x48), g = stq_f32(img, 0x4c), bl = stq_f32(img, 0x50), a = stq_f32(img, 0x54);
-        if (!(r == 1 && g == 1 && bl == 1 && a == 1)) { st_u8(tint, 1); st_u8(tint, 0); st_color(tint, 0, r, g, bl, a); }
-    }
+    *a8 = s->format == 1;
+    if (f == 9) for (int k = 0; k < 4; k++) tint[k] = stq_f32(img, 0x48 + 4 * (size_t)k);   /* A8: its tint lives on the image */
     return 1;
 }
 
-/* a colour stored premultiplied, as FLS1's straight colour */
-static inline void stq_color(st_buf *b, float r, float g, float bl, float a) {
-    if (a > 0 && a < 1) { r /= a; g /= a; bl /= a; r = r > 1 ? 1 : r; g = g > 1 ? 1 : g; bl = bl > 1 ? 1 : bl; }
-    st_color(b, 0, r, g, bl, a);
-}
 
 /* a path object -> a PATH op in this commit (once per stream epoch per content); hash = SHA-256 over "FLP1" and the op body
  * after the hash, first 16 bytes. Returns 1 (hash written), 0 when the path cannot be read (the node is tiled). */
@@ -253,6 +285,161 @@ static inline int stq_path(stq *q, st_tap *t, const void *path, uint8_t hash[16]
     return 1;
 }
 
+/* ---------- animations ---------- */
+#define STQ_FOREVER 1.0e38   /* FLS1 refuses infinities: a repeat that never ends travels as this */
+static inline int stq_is(const stq *q, uintptr_t o, int64_t vt) {
+    return o && stq_plausible(o) && stq_ptr((const void *)o, 0) == (uintptr_t)((intptr_t)q->layer_vt + vt);
+}
+static inline int stq_fin(double v) { return v == v && v < 1.0e30 && v > -1.0e30; }
+/* a key path -> its text ("transform.rotation.z"); 0 when an atom is not one this build names (or is an index) */
+static inline size_t stq_keypath(const stq *q, uintptr_t kp, char *out, size_t cap) {
+    uint32_t a[4]; unsigned n = 0;
+    if (!kp) return 0;
+    if (kp & 1) { a[n++] = (uint32_t)kp >> 1; if (kp >> 32) a[n++] = (uint32_t)(kp >> 32); }
+    else {
+        if (!stq_plausible(kp)) return 0;
+        uint32_t c = stq_u32((const void *)kp, 0);
+        if (!c || c > 4) return 0;
+        for (unsigned i = 0; i < c; i++) a[n++] = stq_u32((const void *)kp, 4 + 4 * (size_t)i);
+    }
+    size_t len = 0;
+    for (unsigned i = 0; i < n; i++) {
+        const char *name = NULL;
+        if (!(a[i] & 0x40000000u)) for (unsigned k = 0; k < q->pins->natoms && !name; k++) if (q->pins->atoms[k].atom == a[i]) name = q->pins->atoms[k].name;
+        if (!name) return 0;
+        size_t l = strlen(name);
+        if (len + l + 2 > cap) return 0;
+        if (i) out[len++] = '.';
+        memcpy(out + len, name, l); len += l;
+    }
+    out[len] = 0;
+    return len;
+}
+/* one animated value (a Vector) as FLS1's aval; colour key paths as colours, 4x4 transforms as mat */
+static inline int stq_aval(const stq *q, uintptr_t v, const char *kp, size_t kpl, st_buf *b) {
+    if (!stq_is(q, v, q->pins->radii_vt)) return 0;
+    uint32_t n = stq_u32((const void *)v, 0x10);
+    if (!n || n > 16) return 0;
+    double f[16];
+    for (uint32_t i = 0; i < n; i++) { f[i] = stq_f64((const void *)v, 0x18 + 8 * (size_t)i); if (!stq_fin(f[i])) return 0; }
+    if (kpl >= 5 && !memcmp(kp + kpl - 5, "Color", 5)) {   /* r g b a premultiplied (MEASURED), sent straight */
+        if (n < 4) return 0;
+        st_u8(b, 2); stq_color(b, (float)f[0], (float)f[1], (float)f[2], (float)f[3]); return 1;
+    }
+    if (n == 16 && (!strcmp(kp, "transform") || !strcmp(kp, "sublayerTransform"))) { st_u8(b, 3); st_mat(b, f); return 1; }
+    if (n == 1) { st_u8(b, 0); st_f32(b, f[0]); return 1; }
+    st_u8(b, 1); st_u8(b, (uint8_t)n); for (uint32_t i = 0; i < n; i++) st_f32(b, f[i]);
+    return 1;
+}
+/* FLS1 timing: linear, or the cubic's control points; o is a 4-value Vector at the given float offset (none: linear) */
+/* a value as the f32 the viewer gets: 1 when it is a normal float above 0 (not 0, subnormal, negative or past f32) */
+static inline int stq_pos32(double v) { float f = (float)v; return f >= 1.17549435e-38f && f <= 3.4e38f; }
+static inline int stq_timing_fn(const stq *q, uintptr_t o, uint32_t first, st_buf *b) {
+    if (!o) { st_u8(b, 0); return 1; }
+    if (!stq_is(q, o, q->pins->radii_vt) || stq_u32((const void *)o, 0x10) < first + 4) return 0;
+    double c[4]; for (int i = 0; i < 4; i++) { c[i] = stq_f64((const void *)o, 0x18 + 8 * (size_t)(first + i)); if (!stq_fin(c[i])) return 0; }
+    for (int i = 0; i < 4; i += 2) c[i] = c[i] < 0 ? 0 : c[i] > 1 ? 1 : c[i];   /* a cubic's x is time: [0, 1], as CA clamps it */
+    if (c[0] == 0 && c[1] == 0 && c[2] == 1 && c[3] == 1) { st_u8(b, 0); return 1; }
+    st_u8(b, 1); for (int i = 0; i < 4; i++) st_f32(b, c[i]);
+    return 1;
+}
+/* one animation -> FLS1's `anim` bytes in b; 0 with *why when this reader cannot express it (the node is then tiled) */
+static inline int stq_anim1(const stq *q, const void *o, st_buf *b, const char **why) {
+    uintptr_t vt = stq_ptr(o, 0) - q->layer_vt;
+    unsigned kind = vt == (uintptr_t)q->pins->basic_vt ? 0 : vt == (uintptr_t)q->pins->spring_vt ? 2 : vt == (uintptr_t)q->pins->keyframe_vt ? 1 : 9;
+    if (kind == 9) { *why = "anim-kind"; return 0; }
+    uint32_t fl = stq_u32(o, 0xc) >> 8;
+    uintptr_t tm = stq_ptr(o, 0x28);
+    if (!stq_is(q, tm, q->pins->timing_vt)) { *why = "anim-timing"; return 0; }
+    const void *T = (const void *)tm;
+    uint32_t tf = stq_u32(T, 0xc) >> 8;
+    double speed = stq_f32(T, 0x10), rep = stq_f64(T, 0x18), dur = stq_f64(T, 0x20), begin = stq_f64(T, 0x28), off = stq_f64(T, 0x30);
+    double rc = tf & 8 ? 0 : rep, rd = tf & 8 ? rep : 0;
+    if (rc > 1e30) rc = STQ_FOREVER;
+    if (rd > 1e30) rd = STQ_FOREVER;
+    if (!stq_fin(speed) || !stq_fin(dur) || dur < 0 || !stq_fin(begin) || !stq_fin(off) || !(rc >= 0) || !(rd >= 0)) { *why = "anim-timing"; return 0; }
+    char kp[96]; size_t kpl = stq_keypath(q, stq_ptr(o, 0x60), kp, sizeof kp);
+    if (!kpl) { *why = "anim-keypath"; return 0; }
+    st_u8(b, (uint8_t)kind); st_f64(b, begin); st_f32(b, dur); st_f32(b, speed); st_f64(b, off); st_f32(b, rc); st_f32(b, rd);
+    st_u8(b, (uint8_t)((tf & 1) | (fl & 2) | (fl & 4) | (fl & 8))); st_u8(b, (uint8_t)(tf >> 1 & 3));
+    st_str(b, kp, kpl);
+    if (kind != 1) {   /* basic and spring */
+        uintptr_t v[3] = {stq_ptr(o, 0x70), stq_ptr(o, 0x78), stq_ptr(o, 0x80)};
+        st_u8(b, (uint8_t)((v[0] ? 1 : 0) | (v[1] ? 2 : 0) | (v[2] ? 4 : 0)));
+        for (int i = 0; i < 3; i++) if (v[i] && !stq_aval(q, v[i], kp, kpl, b)) { *why = "anim-value"; return 0; }
+        if (!stq_timing_fn(q, stq_ptr(o, 0x30), 0, b)) { *why = "anim-timing"; return 0; }
+        if (kind == 2) {
+            double m = stq_f64(o, 0x98), k = stq_f64(o, 0xa0), c = stq_f64(o, 0xa8), v0 = stq_f64(o, 0xb0);
+            /* checked as the f32s the viewer gets: mass and stiffness normal and above 0, a sane ratio, damping 0 or normal */
+            if (!stq_fin(c) || !stq_fin(v0) || !stq_pos32(m) || !stq_pos32(k) || c < 0 || (c > 0 && !stq_pos32(c)) ||
+                !((float)k / (float)m >= 1e-6f && (float)k / (float)m <= 1e8f)) { *why = "anim-spring"; return 0; }
+            st_f32(b, m); st_f32(b, k); st_f32(b, c); st_f32(b, v0); st_u8(b, stq_u8(o, 0xb8) ? 1 : 0); st_f32(b, dur);
+        }
+        return 1;
+    }
+    /* keyframe */
+    if (stq_ptr(o, 0x88)) { *why = "anim-path"; return 0; }
+    if (stq_ptr(o, 0x98) || stq_ptr(o, 0xa0) || stq_ptr(o, 0xa8)) { *why = "anim-cubic"; return 0; }
+    static const uint8_t calc[5] = {1, 0, 2, 3, 4};   /* QuartzCore's order -> FLS1's */
+    unsigned cm = stq_u8(o, 0x90);
+    if (cm > 4) { *why = "anim-calc"; return 0; }
+    st_u8(b, calc[cm]);
+    uintptr_t vals = stq_ptr(o, 0x70);
+    if (!stq_is(q, vals, q->pins->array_vt)) { *why = "anim-value"; return 0; }
+    uint32_t nv = stq_u32((const void *)vals, 0x10);
+    if (!nv || nv > 64) { *why = "anim-value"; return 0; }
+    st_vu(b, nv);
+    for (uint32_t i = 0; i < nv; i++) if (!stq_aval(q, stq_ptr((const void *)vals, 0x18 + 8 * (size_t)i), kp, kpl, b)) { *why = "anim-value"; return 0; }
+    uintptr_t kt = stq_ptr(o, 0x78);
+    uint32_t nt = kt ? (stq_is(q, kt, q->pins->radii_vt) ? stq_u32((const void *)kt, 0x10) : 65) : 0;
+    if (nt > 64) { *why = "anim-value"; return 0; }
+    st_vu(b, nt);
+    float last = 0;   /* key times: in [0, 1] and never going back */
+    for (uint32_t i = 0; i < nt; i++) {
+        double x = stq_f64((const void *)kt, 0x18 + 8 * (size_t)i);
+        if (!(x >= 0 && x <= 1) || (float)x < last) { *why = "anim-timing"; return 0; }
+        last = (float)x; st_f32(b, x);
+    }
+    uintptr_t tfs = stq_ptr(o, 0x80);
+    uint32_t ntf = tfs ? (stq_is(q, tfs, q->pins->radii_vt) ? stq_u32((const void *)tfs, 0x10) : 1) : 0;
+    if (ntf % 4 || ntf > 256) { *why = "anim-timing"; return 0; }
+    st_vu(b, ntf / 4);
+    for (uint32_t i = 0; i < ntf / 4; i++) if (!stq_timing_fn(q, tfs, 4 * i, b)) { *why = "anim-timing"; return 0; }
+    uint8_t zero[16] = {0}; st_raw(b, zero, 16);
+    st_u8(b, (uint8_t)(fl >> 17 & 1 ? 1 : fl >> 18 & 1 ? 2 : 0));
+    return 1;
+}
+/* every animation of the layer to the core (st_anim); 0 with *why when any cannot be expressed: then none is sent */
+static inline int stq_anims(stq *q, st_tap *t, uintptr_t list, const char **why) {
+    if (t->ops.bad || q->overflow) { *why = "animations"; return 0; }   /* the commit is refused anyway: parse nothing more */
+    if (!stq_is(q, list, q->pins->array_vt)) { *why = "animations"; return 0; }
+    uint32_t n = stq_u32((const void *)list, 0x10);
+    if (n > ST_MAX_ANIMS) { *why = "animations"; return 0; }
+    st_buf b = {0}; int ok = 1; size_t used = 0;
+    for (uint32_t i = 0; i < n && ok; i++) {
+        uintptr_t o = stq_ptr((const void *)list, 0x18 + 8 * (size_t)i);
+        b.n = 0; b.bad = 0;
+        ok = o && stq_plausible(o) && stq_anim1(q, (const void *)o, &b, why) && !b.bad;
+        if (!ok && !*why) *why = "animations";
+        if (!ok) break;
+        used += b.n + 18;
+        if (q->anim_out + used > ST_ANIM_BUDGET) {   /* this commit's animation bytes are spent: tiled now, retried next commit */
+            ok = 0; *why = "animations"; q->retry = 1; break;
+        }
+        char key[18]; uint64_t kh = stq_ptr((const void *)o, 0x40);   /* the CA key's name hash (stable across commits); none: its place */
+        if (!kh) kh = i;
+        key[0] = kh == i ? 'i' : 'k';
+        for (int d = 0; d < 16; d++) key[1 + d] = "0123456789abcdef"[kh >> (60 - 4 * d) & 15];
+        st_buf *a = st_anim(t, key, 17);
+        if (!a) { ok = 0; *why = "animations"; break; }
+        st_raw(a, b.p, b.n); st_anim_done(t);
+    }
+    free(b.p);
+    if (!ok) { t->nak = 0; t->abuf.n = 0; }   /* all or nothing: a tiled node carries no animations */
+    else q->anim_out += used;
+    return ok;
+}
+
 static inline void stq_unsup(st_buf *u, unsigned *n, const char *why) {
     if (*n >= 16) return;
     (*n)++; st_str(u, why, strlen(why));
@@ -260,6 +447,7 @@ static inline void stq_unsup(st_buf *u, unsigned *n, const char *why) {
 
 /* one layer and its subtree; returns the node id (0: refused) */
 static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsigned depth) {
+    if (t->ops.bad) return 0;   /* the commit is over the cap and will be refused: walk no further */
     if (depth > 128 || !stq_plausible((uintptr_t)l) || stq_ptr(l, 0) != q->layer_vt || !stq_visit(q, (uintptr_t)l)) return 0;
     q->layers++;
     /* an invisible layer (hidden, or opacity 0, and no animations) ships no pixels, links no other context, and nothing
@@ -301,7 +489,7 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     if (ext) sig = st_fnv(sig, (const void *)ext, 0x160);
     uintptr_t con = stq_ptr(l, 0x68);
     if (con && stq_plausible(con) && stq_ptr((const void *)con, 0) == (uintptr_t)((intptr_t)q->layer_vt + q->pins->image_vt))
-        sig = st_fnv(sig, (const char *)con + 0x8, 0x28) ^ stq_ptr((const void *)con, 0x70);   /* image words only once it is one */
+        sig = st_fnv(st_fnv(sig, (const char *)con + 0x8, 0x28), (const char *)con + 0x48, 16) ^ stq_ptr((const void *)con, 0x70);   /* image words (and tint) only once it is one */
     else if (con) sig ^= (uint64_t)con;
     if (kind == ST_K_SHAPE) {   /* the shape's words and its path's points (paths may be edited in place: INFERRED) */
         sig = st_fnv(sig, (const char *)sub + 0x8, 0xa0);
@@ -310,8 +498,11 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         if (pa && stq_plausible(pa)) sig = st_fnv(sig, (const char *)pa + 0x10, 0x20);
         if (pp && stq_plausible(pp) && np <= 4096) sig = st_fnv(sig, (const void *)pp, 16 * (size_t)np);
     }
+    uintptr_t al = stq_ptr(l, 0x90);   /* the animation list: its items (objects are not edited in place: INFERRED) */
+    if (stq_is(q, al, q->pins->array_vt)) { uint32_t na = stq_u32((const void *)al, 0x10);
+        if (na <= ST_MAX_ANIMS) sig = st_fnv(sig, (const char *)al + 0x10, 8 + 8 * (size_t)na); }
     sig |= 1;
-    uint32_t id;
+    uint32_t id; int described = 0;
     if (st_node_begin(t, ctx, (uint64_t)(uintptr_t)l, kind, sig, &id)) {
         st_buf *b;
         double bx = stq_f64(l, 0x48), by = stq_f64(l, 0x50), bw = stq_f64(l, 0x58), bh = stq_f64(l, 0x60);
@@ -348,7 +539,9 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         st_buf u = {0}; unsigned nu = 0;
         if (stq_u8(l, 0x31) & 4) stq_unsup(&u, &nu, "shadow");
         if (stq_ptr(l, 0x78) && !mask_id) stq_unsup(&u, &nu, "mask");
-        if (stq_ptr(l, 0x90)) stq_unsup(&u, &nu, "animations");
+        uintptr_t an = stq_ptr(l, 0x90); const char *why = NULL;
+        if (an && !stq_anims(q, t, an, &why)) stq_unsup(&u, &nu, why);
+        described = 1;
         if (ext) {
             if (sub && kind == ST_K_LAYER) stq_unsup(&u, &nu, "subclass");
             if (kind == ST_K_SHAPE) {
@@ -377,13 +570,18 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         }
         if (con && visible) {
             double scale = ext ? stq_f32((const void *)ext, 0x130) : stq_u8(l, 0x26);
-            st_buf *cb = st_group(t, ST_G_CONTENTS); st_buf tint = {0};
+            st_buf *cb = st_group(t, ST_G_CONTENTS); float ti[4] = {1, 1, 1, 1}; int a8 = 0;
             unsigned swz = ext ? stq_u8((const void *)ext, 0x15c) : 0;   /* contentsSwizzle: 0 RGBA, 1 AAAA, others not shipped */
             if (swz > 1) stq_unsup(&u, &nu, "contentsSwizzle");
-            if (!stq_plausible(con) || !stq_image(q, t->cur ? &t->nodes[t->cur - 1] : NULL, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, cb, &tint)) {
+            if (!stq_plausible(con) || !stq_image(q, t->cur ? &t->nodes[t->cur - 1] : NULL, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, cb, ti, &a8)) {
                 cb->n = 0; st_u8(cb, 0); stq_unsup(&u, &nu, "contents");
-            } else if (tint.n) { b = st_group(t, ST_G_TINT); st_raw(b, tint.p, tint.n); }
-            free(tint.p);
+            } else {   /* contentsMultiplyColor (extension +0x11c): A8 coverage takes it with the image's tint, RGBA as role 1 */
+                float mc[4] = {1, 1, 1, 1};
+                if (ext) for (int k = 0; k < 4; k++) mc[k] = stq_f32((const void *)ext, 0x11c + 4 * (size_t)k);
+                float c[4]; int white = 1;
+                for (int k = 0; k < 4; k++) { c[k] = a8 ? ti[k] * mc[k] : mc[k]; white &= c[k] == 1; }
+                if (!white) { b = st_group(t, ST_G_TINT); st_u8(b, 1); st_u8(b, a8 ? 0 : 1); stq_color(b, c[0], c[1], c[2], c[3]); }
+            }
         }
         if (q->retry) { t->nodes[t->cur - 1].sig = 0; q->retry = 0; q->nretry++; }   /* described again next commit */
         if (nu) { q->unsupported++; b = st_group(t, ST_G_UNSUPPORTED); st_u8(b, nu); st_raw(b, u.p, u.n); }
@@ -391,7 +589,7 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     }
     st_mask(t, mask_id);
     st_kids(t, kids, nk);
-    st_node_end(t, 0);
+    st_node_end(t, described);
     if (kids != kid_stack) free(kids);
     return id;
 }
@@ -404,7 +602,7 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
     if (t->snapshot) { q->epoch++; q->nseen = 0; }   /* a new stream: every context walked, every image sent again */
     if (!++q->cgen) q->cgen = 1;
     memcpy(q->wbytes, q->wnext, sizeof q->wbytes); memset(q->wnext, 0, sizeof q->wnext); memset(q->wseen, 0, sizeof q->wseen);
-    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
+    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
     if (!++q->gen) { memset(q->vis_gen, 0, q->vis_cap * sizeof(uint32_t)); q->gen = 1; }
     st_commit_begin(t, media);
     uint32_t done[ST_MAX_CTX]; unsigned nd = 0;

@@ -57,6 +57,7 @@ enum {
     ST_MAX_ID = 1 << 20,            /* node ids restart at every SNAPSHOT; past this a SNAPSHOT is forced */
     ST_VISIT_BUDGET = 2 * 60000,    /* layers one commit may visit (a malformed tree is refused, not walked forever) */
     ST_PATH_BUDGET = 4 << 20,       /* PATH bytes one commit may define (more: the shape is tiled) */
+    ST_ANIM_BUDGET = 2 << 20,       /* animation bytes one commit may carry (more: the node is tiled, retried next commit) */
     ST_IMAGE_BUDGET = 20 << 20,     /* RAWIMAGE bytes one commit may queue (more: the node is tiled now, retried next commit) */
     ST_BACKOFF_NS = 30000000000ull, /* after a refused commit the tap rests this long; the third refusal turns it off */
 };

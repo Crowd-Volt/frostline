@@ -621,12 +621,12 @@
   },
   "runtime/arm-genuine-ca/scene_tap_qc.h": {
    "offset": {
-    "count": 5,
-    "digest": "e5681868b3e20e46165e94e4f7c7d3fe14ceb98f2c52cd4534b1c9e0337f0b63"
+    "count": 8,
+    "digest": "4d0a04efd0921a3c1fcb44b8ffd49182ace8522e0eda78b817fa19551da2a538"
    },
    "version": {
     "count": 2,
-    "digest": "339fae2022058d373afeaa9e3e7b8527f66cb5444a7f57a6efe11587916a53a0"
+    "digest": "7c0b26f762c2ff596cd2425cef49c9342a946eef788122e21a8ce0b468e3857b"
    }
   },
   "runtime/arm-genuine-ca/sw_backdrop_luma.h": {

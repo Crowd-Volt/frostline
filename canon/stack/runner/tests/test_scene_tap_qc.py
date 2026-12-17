@@ -19,6 +19,7 @@ from test_scene_tap import CC, HDR, messages
 
 DRIVER = r'''
 #include <stdio.h>
+#include <math.h>
 #include "scene_tap_qc.h"
 #define LVT 0x3000
 static uint8_t *vts;                       /* fake vtables: the layer's and the pinned deltas from it */
@@ -31,7 +32,10 @@ static void U(uint8_t *o, size_t off, uint32_t v) { memcpy(o + off, &v, 4); }
 static uint8_t *layer(double x, double y, double w, double h) {
     uint8_t *l = obj(0xa0); P(l, 0, vt(0)); D(l, 0x38, x); D(l, 0x40, y); D(l, 0x58, w); D(l, 0x60, h); l[0x24] = 255; return l;
 }
-static uint8_t *ext(uint8_t *l) { uint8_t *e = obj(0x180); D(e, 0xa8, 0.5); D(e, 0xb0, 0.5); P(l, 0x88, (uintptr_t)e); return e; }
+static uint8_t *ext(uint8_t *l) {   /* contentsMultiplyColor white, as Core Animation makes it */
+    uint8_t *e = obj(0x180); D(e, 0xa8, 0.5); D(e, 0xb0, 0.5); for (int k = 0; k < 4; k++) F(e, 0x11c + 4 * k, 1);
+    P(l, 0x88, (uintptr_t)e); return e;
+}
 static uintptr_t held[160];   /* churn: objects a layer let go of */
 static void kids(uint8_t *l, uint8_t **k, unsigned n) {
     uint8_t *a = obj(0x18 + 8 * n); U(a, 0x10, n); for (unsigned i = 0; i < n; i++) P(a, 0x18 + 8 * i, (uintptr_t)k[i]);
@@ -41,6 +45,17 @@ static uint8_t *radii(double *r8) { uint8_t *o = obj(0x60); P(o, 0, vt(0x13858))
 static uint8_t *image(unsigned fmt, uint32_t w, uint32_t h, uint32_t rb, const uint8_t *px) {
     uint8_t *o = obj(0xc0); P(o, 0, vt(-0x1018)); U(o, 0x10, w); U(o, 0x14, h); o[0xa8] = (uint8_t)fmt; P(o, 0xb0, rb);
     uint8_t *p = obj((size_t)rb * h); memcpy(p, px, (size_t)rb * h); P(o, 0x70, (uintptr_t)p); return o;
+}
+/* animations, laid out as QuartzCore 23F77 keeps them (scene_tap_qc.h's layout notes) */
+static uint8_t *vec(unsigned n, const double *v) { uint8_t *o = obj(0x18 + 8 * n); P(o, 0, vt(0x13858)); U(o, 0x10, n); for (unsigned i = 0; i < n; i++) D(o, 0x18 + 8 * i, v[i]); return o; }
+static uint8_t *v1(double x) { return vec(1, &x); }
+static uint8_t *arr(int64_t d, unsigned n, uint8_t **items) { uint8_t *o = obj(0x18 + 8 * n); P(o, 0, vt(d)); U(o, 0x10, n); for (unsigned i = 0; i < n; i++) P(o, 0x18 + 8 * i, (uintptr_t)items[i]); return o; }
+static uint8_t *timing(double begin, double dur, double rep, uint32_t bits) {
+    uint8_t *o = obj(0x40); P(o, 0, vt(0x10f20)); U(o, 0xc, 0x3a | bits << 8); F(o, 0x10, 1); D(o, 0x18, rep); D(o, 0x20, dur); D(o, 0x28, begin); return o;
+}
+static uintptr_t kp2(uint32_t a, uint32_t b) { return ((uintptr_t)a << 1 | 1) | (uintptr_t)b << 32; }
+static uint8_t *anim(int64_t d, unsigned type, uint32_t flags, uint8_t *tm, uintptr_t kp, uint64_t keyhash) {
+    uint8_t *o = obj(0xc0); P(o, 0, vt(d)); U(o, 0xc, type | flags << 8); P(o, 0x28, (uintptr_t)tm); P(o, 0x40, keyhash); P(o, 0x60, kp); return o;
 }
 typedef struct { uint32_t id, seed; uint8_t *root; } ctx;
 static ctx C[2];
@@ -186,6 +201,131 @@ int main(int argc, char **argv) {
         par[0x2d] = 0; C[0].seed = 2; commit(ids, 1, 1.1);   /* shown again: its subtree comes back */
         return 0;
     }
+    if (!strcmp(argv[2], "colors")) {   /* every colour path sends straight sRGB (values from the AnimProbe Colors panel) */
+        uint8_t px4[16]; memset(px4, 0x80, sizeof px4); uint8_t a8[4] = {255, 128, 64, 0};
+        uint8_t *root = layer(201, 437, 402, 874), *L[6];
+        for (int i = 0; i < 6; i++) L[i] = layer(20, 20 + 30 * i, 2, 2);
+        /* 0 a Display P3 background: extended, premultiplied */
+        F(L[0], 0x10, 0.4884f); F(L[0], 0x14, 0.1149f); F(L[0], 0x18, -0.0506f); F(L[0], 0x1c, 0.5f);
+        /* 1 an SF Symbol: RGBA contents swizzled AAAA, its tint in contentsMultiplyColor (1, 0.5, 0, 0.5) */
+        uint8_t *e1 = ext(L[1]); e1[0x15c] = 1; F(e1, 0x11c, 0.5f); F(e1, 0x120, 0.25f); F(e1, 0x124, 0); F(e1, 0x128, 0.5f);
+        P(L[1], 0x68, (uintptr_t)image(15, 2, 2, 8, px4));
+        /* 2 a status bar glyph: A8, white image tint, black multiply colour */
+        uint8_t *e2 = ext(L[2]); F(e2, 0x11c, 0); F(e2, 0x120, 0); F(e2, 0x124, 0); F(e2, 0x128, 1);
+        uint8_t *g2 = image(9, 4, 1, 4, a8); F(g2, 0x48, 1); F(g2, 0x4c, 1); F(g2, 0x50, 1); F(g2, 0x54, 1); P(L[2], 0x68, (uintptr_t)g2);
+        /* 3 A8 with both: image tint (0, 0.5333, 1, 1) x multiply (0.5, 0.5, 0.5, 0.5) */
+        uint8_t *e3 = ext(L[3]); for (int k = 0; k < 4; k++) F(e3, 0x11c + 4 * k, 0.5f);
+        uint8_t *g3 = image(9, 4, 1, 4, a8); F(g3, 0x48, 0); F(g3, 0x4c, 0.5333f); F(g3, 0x50, 1); F(g3, 0x54, 1); P(L[3], 0x68, (uintptr_t)g3);
+        /* 4 RGBA contents with a multiply colour (0.5, 0.5, 0.5, 0.5): role 1 */
+        uint8_t *e4 = ext(L[4]); for (int k = 0; k < 3; k++) F(e4, 0x11c + 4 * k, 0.25f); F(e4, 0x128, 0.5f);
+        P(L[4], 0x68, (uintptr_t)image(1, 2, 2, 8, px4));
+        /* 5 RGBA contents, white multiply colour: no tint at all */
+        uint8_t *e5 = ext(L[5]); for (int k = 0; k < 4; k++) F(e5, 0x11c + 4 * k, 1); P(L[5], 0x68, (uintptr_t)image(1, 2, 2, 8, px4));
+        kids(root, L, 6);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        F(g3, 0x4c, 0); C[0].seed = 2; commit(ids, 1, 1.1);   /* the tint changes on the same image object: sent again */
+        return 0;
+    }
+    if (!strcmp(argv[2], "animbad")) {   /* SEC-3257 N1: values checked as the f32s the viewer gets */
+        uint8_t *root = layer(201, 437, 402, 874), *L[6];
+        for (int i = 0; i < 6; i++) L[i] = layer(60, 100 + 60 * i, 80, 44);
+        uint8_t *as[6];
+        /* 0, 1: springs whose f32 mass or stiffness is 0 or subnormal */
+        for (int i = 0; i < 2; i++) {
+            as[i] = anim(0x13bc0, 0x35, 0, timing(1, 1, 0, 0), kp2(0x21b, 0), 10 + i); P(as[i], 0x70, (uintptr_t)v1(0)); P(as[i], 0x78, (uintptr_t)v1(1));
+            D(as[i], 0x98, i ? 1e29 : 1e-300); D(as[i], 0xa0, i ? 1e-40 : 1e-300); D(as[i], 0xa8, 0);
+        }
+        /* 2: a cubic whose x leaves [0, 1]: clamped */
+        const double tfx[4] = {-0.5, 0.3, 1.5, 0.7};
+        as[2] = anim(0x13e68, 5, 0, timing(1, 1, 0, 0), kp2(0x21b, 0), 12); P(as[2], 0x70, (uintptr_t)v1(0)); P(as[2], 0x78, (uintptr_t)v1(1)); P(as[2], 0x30, (uintptr_t)vec(4, tfx));
+        /* 3, 4: key times going back, and past 1 */
+        const double kb[3] = {0, 0.5, 0.3}, kp[2] = {0, 1.5};
+        for (int i = 3; i < 5; i++) {
+            uint8_t *vv[3] = {v1(0), v1(1), i == 3 ? v1(2) : NULL};
+            as[i] = anim(0x13c88, 0x1b, 0, timing(1, 1, 0, 0), kp2(0x21b, 0), 10 + i);
+            P(as[i], 0x70, (uintptr_t)arr(0x14220, i == 3 ? 3 : 2, vv)); P(as[i], 0x78, (uintptr_t)vec(i == 3 ? 3 : 2, i == 3 ? kb : kp)); as[i][0x90] = 1;
+        }
+        /* 5: a sane spring still ships */
+        as[5] = anim(0x13bc0, 0x35, 0, timing(1, 1, 0, 0), kp2(0x21b, 0), 15); P(as[5], 0x70, (uintptr_t)v1(0)); P(as[5], 0x78, (uintptr_t)v1(1));
+        D(as[5], 0x98, 1); D(as[5], 0xa0, 100); D(as[5], 0xa8, 10);
+        for (int i = 0; i < 6; i++) P(L[i], 0x90, (uintptr_t)arr(0x14220, 1, &as[i]));
+        kids(root, L, 6);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        return 0;
+    }
+    if (!strcmp(argv[2], "animheavy")) {   /* SEC-3257 N2: 50 worst-case nodes; the commit is sent, the nodes past the budget tile */
+        enum { N = 50 };
+        uint8_t *root = layer(201, 437, 402, 874), *L[N];
+        double m16[16]; for (int i = 0; i < 16; i++) m16[i] = i % 5 == 0 ? 1 : 0.5;
+        uint8_t *vv[64]; double kt[64], tf[256];
+        for (int i = 0; i < 64; i++) { vv[i] = vec(16, m16); kt[i] = i / 63.0; tf[4 * i] = 0.25; tf[4 * i + 1] = 0.1; tf[4 * i + 2] = 0.25; tf[4 * i + 3] = 1; }
+        uint8_t *va = arr(0x14220, 64, vv), *kv = vec(64, kt), *tv = vec(256, tf);
+        uint8_t *as[64];
+        for (int i = 0; i < 64; i++) {
+            as[i] = anim(0x13c88, 0x1b, 0, timing(1, 1, 0, 0), kp2(0x2cc, 0), 1000 + i);
+            P(as[i], 0x70, (uintptr_t)va); P(as[i], 0x78, (uintptr_t)kv); P(as[i], 0x80, (uintptr_t)tv); as[i][0x90] = 1;
+        }
+        uint8_t *list = arr(0x14220, 64, as);
+        for (int i = 0; i < N; i++) { L[i] = layer(4, 4 + i, 2, 2); P(L[i], 0x90, (uintptr_t)list); }
+        kids(root, L, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        printf("anim_out %zu\n", Q.anim_out);
+        commit(ids, 1, 1.1);   /* the tiled ones are described again */
+        return 0;
+    }
+    if (!strcmp(argv[2], "anims")) {
+        const double lin[4] = {0, 0, 1, 1}, eio[4] = {0.42, 0, 0.58, 1};
+        uint8_t *root = layer(201, 437, 402, 874), *L[9];
+        for (int i = 0; i < 9; i++) L[i] = layer(60, 118 + 56 * i, 80, 44);
+        /* 0 Linear: position.x 60 -> 340, 2 s, autoreverses, forever (timing bits: 1 autoreverses | 16) */
+        uint8_t *a0 = anim(0x13e68, 5, 0x1819, timing(6320.25, 2, INFINITY, 0x11), kp2(0x239, 0x2f4), 0xd92d0f5a57cb382ull);
+        P(a0, 0x30, (uintptr_t)vec(4, lin)); P(a0, 0x70, (uintptr_t)v1(60)); P(a0, 0x78, (uintptr_t)v1(340));
+        /* 1 Spring: mass 1, stiffness 100, damping 10, no timing function */
+        uint8_t *a1 = anim(0x13bc0, 0x35, 0x1819, timing(6320.25, 1.4727, INFINITY, 0x10), kp2(0x239, 0x2f4), 0xd9317e60cbd439aull);
+        P(a1, 0x70, (uintptr_t)v1(60)); P(a1, 0x78, (uintptr_t)v1(340)); D(a1, 0x98, 1); D(a1, 0xa0, 100); D(a1, 0xa8, 10);
+        /* 2 UIKit: additive position (-280, 0) -> (0, 0), easeInEaseOut, fill both */
+        double f2[2] = {-280, 0}, t2[2] = {0, 0};
+        uint8_t *a2 = anim(0x13e68, 5, 0x181b, timing(6338.0127, 0.8, 0, 0x16), kp2(0x239, 0), 0x4d803369c1c3ea7dull);
+        P(a2, 0x30, (uintptr_t)vec(4, eio)); P(a2, 0x70, (uintptr_t)vec(2, f2)); P(a2, 0x78, (uintptr_t)vec(2, t2));
+        /* 3 Color: backgroundColor (1, 0, 0, 0.5) -> (0, 0, 1, 0.5), held premultiplied, five values (r g b a and one more) */
+        double c0[5] = {0.5, 0, 0, 0.5, 1}, c1[5] = {0, 0, 0.5, 0.5, 1};
+        uint8_t *a3 = anim(0x13e68, 5, 0x29, timing(6320.25, 2, INFINITY, 0x11), kp2(0x3e, 0), 0x10361986d1c7b025ull);
+        P(a3, 0x30, (uintptr_t)vec(4, lin)); P(a3, 0x70, (uintptr_t)vec(5, c0)); P(a3, 0x78, (uintptr_t)vec(5, c1));
+        /* 4 Spin: transform.rotation.z (three atoms: a pointer) */
+        uint8_t *k4 = obj(16); U(k4, 0, 3); U(k4, 4, 0x2cc); U(k4, 8, 0x268); U(k4, 12, 0x2fa);
+        uint8_t *a4 = anim(0x13e68, 5, 0x1819, timing(6320.25, 2, INFINITY, 0x10), (uintptr_t)k4, 0x409ec116de00df3full);
+        P(a4, 0x30, (uintptr_t)vec(4, lin)); P(a4, 0x70, (uintptr_t)v1(0)); P(a4, 0x78, (uintptr_t)v1(6.2832));
+        /* 5 Keys: position keyframes, linear calc (QuartzCore 1), key times 0 0.3 1 */
+        double p0[2] = {60, 454}, p1[2] = {340, 454}, p2[2] = {200, 434}, kt[3] = {0, 0.3, 1};
+        uint8_t *pv[3] = {vec(2, p0), vec(2, p1), vec(2, p2)};
+        uint8_t *a5 = anim(0x13c88, 0x1b, 0x81819, timing(6320.25, 2.4, INFINITY, 0x10), kp2(0x239, 0), 0x409ec112c44ec241ull);
+        P(a5, 0x70, (uintptr_t)arr(0x14220, 3, pv)); P(a5, 0x78, (uintptr_t)vec(3, kt)); a5[0x90] = 1;
+        /* 6 an animation kind this reader does not ship (a match animation): the node is tiled, no ANIM */
+        uint8_t *a6 = anim(0x1000, 0x3d, 0, timing(1, 1, 0, 0), kp2(0x239, 0), 7);
+        /* 7 a key path atom this build does not name */
+        uint8_t *a7 = anim(0x13e68, 5, 0, timing(1, 1, 0, 0), kp2(0x7777, 0), 8); P(a7, 0x70, (uintptr_t)v1(1));
+        /* 8 a NaN value: refused, tiled */
+        uint8_t *a8 = anim(0x13e68, 5, 0, timing(1, 1, 0, 0), kp2(0x21b, 0), 9); P(a8, 0x70, (uintptr_t)v1(NAN));
+        uint8_t *as[9] = {a0, a1, a2, a3, a4, a5, a6, a7, a8};
+        for (int i = 0; i < 9; i++) P(L[i], 0x90, (uintptr_t)arr(0x14220, 1, &as[i]));
+        kids(root, L, 9);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 6338.2);
+        C[0].seed = 2; commit(ids, 1, 6338.3);                     /* nothing changed: no ANIM again */
+        U((uint8_t *)stq_ptr(L[2], 0x90), 0x10, 0); C[0].seed = 3; commit(ids, 1, 6338.4);    /* UIKit's animation removed: UNANIM */
+        return 0;
+    }
     /* display root; kids: a styled box, uniform radii, non-uniform radii, a masked box, a shadowed box, two images, a host link */
     uint8_t *root = layer(201, 437, 402, 874);
     uint8_t *box = layer(50, 60, 40, 30); D(box, 0x48, 2); D(box, 0x50, 3);
@@ -249,6 +389,7 @@ class SceneTapReader(unittest.TestCase):
         path = os.path.join(self.tmp, scenario + '.bin')
         p = subprocess.run([self.exe, path, scenario], capture_output=True, text=True, check=True)
         b = Path(path).read_bytes()
+        os.unlink(path)   # churn12 writes ~200 MB: one output at a time stays inside pr_check's 1 GB scratch
         frames, i = [], 0
         while i < len(b):
             n = struct.unpack('>I', b[i:i + 4])[0]
@@ -336,6 +477,62 @@ class SceneTapReader(unittest.TestCase):
                     gaps = [k for k in range(len(named)) if i in named[k]]
                     self.assertLessEqual(max(b - a for a, b in zip([-1] + gaps, gaps + [len(named)])), -(-n // 3) + 1, (i, gaps))
 
+    def test_colours_are_sent_straight(self):
+        m, out = self.run_driver('colors')
+        self.assertEqual(out[:3], ['check 1', 'commit 1 skipped=0', 'commit 1 skipped=0'])
+        a, b = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        props = {op[1]: op[2] for op in a[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in a[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in a[4] if op[0] == 'CTX'}
+        p3, sym, glyph, both, rgba, plain = kids[ctx[5]]
+        bg = props[p3][9]
+        self.assertEqual(bg[0], 0)
+        self.assertEqual([round(v, 4) for v in bg[1:]], [0.9768, 0.2298, 0.0, 0.5])   # un-premultiplied, clamped to sRGB
+        self.assertEqual(props[sym][13]['fmt'], 1)                                       # AAAA: A8 coverage
+        self.assertEqual(props[sym][14], ((0, (0, 1.0, 0.5, 0.0, 0.5)),))             # multiply colour as the A8 tint
+        self.assertEqual(props[glyph][14], ((0, (0, 0.0, 0.0, 0.0, 1.0)),))           # a black status bar glyph, not white
+        t = props[both][14]
+        self.assertEqual((t[0][0], [round(v, 4) for v in t[0][1][1:]]), (0, [0.0, 0.5333, 1.0, 0.5]))   # tint x multiply
+        self.assertEqual(props[rgba][14], ((1, (0, 0.5, 0.5, 0.5, 0.5)),))            # RGBA: role 1 multiply colour
+        self.assertNotIn(14, props[plain])
+        changed = {op[1]: op[2] for op in b[4] if op[0] == 'PROPS'}
+        self.assertEqual(changed[both][14], ((0, (0, 0.0, 0.0, 1.0, 0.5)),))          # tint edited in place: sent again
+
+    def test_animation_values_checked_as_sent(self):
+        m, out = self.run_driver('animbad')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
+        snap, = [x for x in m if x[0] == 'SNAPSHOT']
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        anims = {op[1]: op[3] for op in snap[4] if op[0] == 'ANIM'}
+        n = kids[ctx[5]]
+        self.assertEqual(props[n[0]][24], ('anim-spring',))   # f32 mass and stiffness 0
+        self.assertEqual(props[n[1]][24], ('anim-spring',))   # f32 stiffness subnormal
+        self.assertEqual(anims[n[2]]['timing'], tuple(struct.unpack('<4f', struct.pack('<4f', 0, 0.3, 1, 0.7))))   # x clamped
+        self.assertEqual(props[n[3]][24], ('anim-timing',))   # key times going back
+        self.assertEqual(props[n[4]][24], ('anim-timing',))   # a key time past 1
+        self.assertNotIn(24, props[n[5]])
+        self.assertEqual(anims[n[5]]['mass'], 1.0)
+
+    def test_animation_budget_tiles_only_the_heavy_nodes(self):
+        m, out = self.run_driver('animheavy')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])   # sent, not refused
+        self.assertLessEqual(int(out[2].split()[1]), 2 << 20)
+        snap, nxt = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        nodes = kids[ctx[5]]
+        shipped = {op[1] for op in snap[4] if op[0] == 'ANIM'}
+        tiled = [i for i in nodes if props.get(i, {}).get(24) == ('animations',)]
+        self.assertTrue(shipped and tiled)
+        self.assertEqual(set(nodes), shipped | set(tiled))
+        self.assertEqual(list(nodes[:len(shipped)]), sorted(shipped, key=nodes.index))   # in walk order, until the budget is spent
+        self.assertEqual(out[3], 'commit 1 skipped=0')
+        again = {op[1] for op in nxt[4] if op[0] == 'ANIM'}
+        self.assertTrue(again and again <= set(tiled))   # the next commit carries the next ones
+
     def test_hidden_parent_prunes_its_subtree(self):
         m, out = self.run_driver('prune')
         self.assertEqual(out[:3], ['check 1', 'commit 1 skipped=0', 'commit 1 skipped=0'])
@@ -352,6 +549,45 @@ class SceneTapReader(unittest.TestCase):
         kb = {op[1]: op[2] for op in b[4] if op[0] == 'KIDS'}
         self.assertEqual(len(kb[par]), 2)
         self.assertIn(9, {op[1] for op in b[4] if op[0] == 'CTX'})
+
+    def test_animations_from_the_fixture(self):
+        m, out = self.run_driver('anims')
+        self.assertEqual(out[:4], ['check 1', 'commit 1 skipped=0', 'commit 0 skipped=0', 'commit 1 skipped=0'])
+        snap, nxt = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        anims = {}
+        for op in snap[4]:
+            if op[0] == 'ANIM':
+                anims.setdefault(op[1], []).append((op[2], op[3]))
+        L = kids[ctx[5]]
+        forever = struct.unpack('<f', struct.pack('<f', 1e38))[0]
+        (k0, a0), = anims[L[0]]
+        self.assertEqual(k0, 'k0d92d0f5a57cb382')
+        self.assertEqual((a0['kind'], a0['kp'], a0['vals'], a0['dur'], a0['repeat'], a0['flags'], a0['fill'], a0['timing'], a0['begin']),
+                         (0, 'position.x', (60.0, 340.0), 2.0, forever, 1 | 8, 0, 'linear', 6320.25))
+        (_, a1), = anims[L[1]]
+        self.assertEqual((a1['kind'], a1['kp'], a1['mass'], a1['stiffness'], a1['damping'], a1['v0'], a1['timing']),
+                         (2, 'position.x', 1.0, 100.0, 10.0, 0.0, 'linear'))
+        self.assertAlmostEqual(a1['settle'], 1.4727, places=4)
+        (_, a2), = anims[L[2]]
+        self.assertEqual((a2['kp'], a2['vals'], a2['flags'], a2['fill'], a2['repeat']), ('position', ((-280.0, 0.0), (0.0, 0.0)), 2 | 8, 3, 0.0))
+        self.assertEqual(a2['timing'], tuple(struct.unpack('<4f', struct.pack('<4f', 0.42, 0, 0.58, 1))))
+        (_, a3), = anims[L[3]]
+        self.assertEqual((a3['kp'], a3['vals']), ('backgroundColor', (('color', 0, 1.0, 0.0, 0.0, 0.5), ('color', 0, 0.0, 0.0, 1.0, 0.5))))  # straight
+        (_, a4), = anims[L[4]]
+        self.assertEqual(a4['kp'], 'transform.rotation.z')
+        (_, a5), = anims[L[5]]
+        self.assertEqual((a5['kind'], a5['kp'], a5['calc'], a5['vals'], a5['timings'], a5['path'], a5['rotation']),
+                         (1, 'position', 0, ((60.0, 454.0), (340.0, 454.0), (200.0, 434.0)), (), '0' * 32, 0))
+        self.assertEqual(len(a5['times']), 3)
+        for i in range(6):
+            self.assertNotIn(24, props[L[i]], i)                       # drawn: their animations travel
+        self.assertEqual([props[L[i]].get(24) for i in (6, 7, 8)], [('anim-kind',), ('anim-keypath',), ('anim-value',)])
+        for i in (6, 7, 8):
+            self.assertNotIn(L[i], anims)                               # all or nothing: a tiled node carries none
+        self.assertEqual([op for op in nxt[4] if op[0] in ('ANIM', 'UNANIM')], [('UNANIM', L[2], 'k4d803369c1c3ea7d')])
 
     def test_fields_groups_and_commits(self):
         m, out = self.run_driver('walk')
