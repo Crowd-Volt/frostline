@@ -107,9 +107,9 @@ func (g *gate) wait(ctx context.Context, env Env, p *pool, i int, up *Up, answer
 	defer func() { up.Waited += seconds(env.Now().Sub(t0)) }()
 	wanted, stop := p.whileFlowsWait(ctx)
 	defer stop()
-	select {
+	select { // not wanted: on a box with no load readout every device starts at once, as before the gate, even when the flows are taken
 	case <-g.known:
-	case <-wanted.Done():
+	case <-ctx.Done():
 		return g.gone(ctx, "")
 	}
 	if g.blind {

@@ -197,11 +197,13 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 		}
 		ups := make(chan upDone, n)
 		s.Ups = make([]Up, n)
+		answered := make([]func(), n)
 		for i := range n {
 			name := DevicePrefix + fmt.Sprint(i+1)
 			started = append(started, name)
+			answered[i] = sync.OnceFunc(p.answered)
 			go func() {
-				ups <- upDone{bringUp(ctx, env, p, g, i, name, o.App, o.AdoptUp, filepath.Join(o.Output, "up-"+name+".log")), i}
+				ups <- upDone{bringUp(ctx, env, p, g, i, name, o.App, o.AdoptUp, filepath.Join(o.Output, "up-"+name+".log"), answered[i]), i}
 			}()
 		}
 		for range n {
@@ -210,6 +212,9 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 			if d.up.Code == 0 {
 				join(d.up.Device)
 			}
+			// Only now, in the pool or failed, is it no longer a device that may still come up: a device let in by its end may be
+			// refused at once, and must still see this one as a peer to wait with (pool.somePeer).
+			answered[d.i]()
 		}
 		for _, up := range s.Ups { // in device order
 			if up.Code == 0 {
@@ -270,14 +275,14 @@ func runDevice(ctx context.Context, env Env, o *Options, flows []Flow, rows []Ro
 // `relaunch --app`, which keeps its device host; a relaunch it refuses (no device host, or a build that needs a new session) means a
 // `down` and a new up. Without it, such a device is busy like any other: tried again, then failed.
 //
+// first says the device's first answer is in (pool.answered); a device that came up is answered by Run after it joins.
+//
 // An up the box refuses as full is asked again while flows wait for a device, for at most RoomWait: the others run flows meanwhile.
 // Admission counts a starting device at all it may take, and one that is up at what it holds. MEASURED 4.38.45, 4 vCPU / 16 GB, an
 // app priced at 1.5 GiB: of 8 ups at once 3 were refused; 8 one after another all came up, with 6.0 GiB still available.
-func bringUp(ctx context.Context, env Env, p *pool, g *gate, i int, device, app string, adopt bool, log string) Up {
+func bringUp(ctx context.Context, env Env, p *pool, g *gate, i int, device, app string, adopt bool, log string, first func()) Up {
 	up := Up{Device: device}
 	t0 := env.Now() // its seconds count the wait for its turn and for room
-	first := sync.OnceFunc(p.answered)
-	defer first()
 	defer g.done(i)
 	if err := g.wait(ctx, env, p, i, &up, first); err != nil {
 		up.Code, up.Error, up.Held = exitNoRoom, err.Error(), true
