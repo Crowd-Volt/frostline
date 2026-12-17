@@ -296,18 +296,18 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     if device:
         cli += ["--device", device]
     if r.get("ok"):
-        shot = host.warm_shots_dir() / (
-            "{}-first.png".format(re.sub(r"[^0-9A-Za-z.-]+", "-", a.name))
-        )
+        stem = re.sub(r"[^0-9A-Za-z.-]+", "-", a.name)
+        shot = host.warm_shots_dir() / f"{stem}-first.png"
         shot.parent.mkdir(parents=True, exist_ok=True)
-        front = [host.KIT_FRONT, *cli[3:]]
-        host.subprocess.run(
-            [*front, "screenshot", str(shot)], capture_output=True, env=env
-        )
+        # #3342: look cannot reach the warm-up (the core has no channel to its supervisor): this step reads the frame
+        sid = host.own_launch_session(r)
+        s = next((x for _, x in host.live_sessions() if sid and x.get("id") == sid), {})
+        if raw := host.frame_bytes(s) if s else None:
+            rgba, sw, sh = host.interface_frame(raw, host.scene_orientation(s))
+            shot.write_bytes(host.png_bytes(rgba, w=sw, h=sh))
         w["screenshot"] = str(shot) if shot.exists() else None
-    own = host.down_own(
-        cli, host.own_launch_session(r), "add: the warm-up launch"
-    )  # REVIEW-1286 F8: never after a busy refusal
+    # REVIEW-1286 F8: never after a busy refusal
+    own = host.down_own(cli, host.own_launch_session(r), "add: the warm-up launch")
     stopped = host.subprocess.run(own, capture_output=True, env=env) if own else None
     if (
         r.get("error") == "launch-failed"

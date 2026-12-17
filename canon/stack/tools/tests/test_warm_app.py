@@ -17,6 +17,9 @@ sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 from frostline_commands import lifecycle, up_effects  # noqa: E402
 
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(16)
+RAW = bytes(range(8))  # the warm-up's display pixels
+
 
 def _host(
     root: Path, runs: list, *, live: bool = False, needs: str | None = None
@@ -28,7 +31,17 @@ def _host(
     host.time.time.side_effect = iter(range(100, 200))
     host.read_session.return_value = {"state": "ready"} if live else None
     host.supervisor_alive.return_value = live
-    host.live_sessions.return_value = []
+    warm = {
+        "id": "sid1",
+        "device": "d3",
+    }  # the warm-up's session, live once it launched
+    host.live_sessions.side_effect = lambda: [("d3", warm)] if runs else []
+    host.frame_bytes.side_effect = lambda s: RAW if s is warm else None
+    host.scene_orientation.return_value = 3
+    host.interface_frame.side_effect = lambda raw, o: (raw[::-1], 2, 1)
+    host.png_bytes.side_effect = lambda rgba, w, h: (
+        PNG if (rgba, w, h) == (RAW[::-1], 2, 1) else b""
+    )
     host._app_needs_services.return_value = needs
     host._ls_any_kept.return_value = False
     host._ls_kept.return_value = None
@@ -54,8 +67,6 @@ def _host(
 
     def run(argv: list[str], **kw: str | bool | dict[str, str]) -> SimpleNamespace:
         runs.append((argv, cast("dict[str, Any]", kw)))
-        if "screenshot" in argv:
-            Path(argv[-1]).write_bytes(b"png")
         out = (
             json.dumps(
                 {
@@ -76,6 +87,25 @@ def _host(
 
 
 class WarmApp(unittest.TestCase):
+    def test_a_warm_up_gone_before_its_frame_has_no_screenshot(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            host = _host(Path(d), [])
+            host.live_sessions.side_effect = None
+            host.live_sessions.return_value = [("d3", {"id": "someone-else"})]
+            got = lifecycle.warm_app(
+                argparse.Namespace(
+                    app="/s/apps/alice/X.app",
+                    name="alice/X",
+                    bundle_id="b.x",
+                    no_warm=False,
+                ),
+                host,
+            )
+        warm = cast("dict[str, Any]", got["warm"])
+        self.assertTrue(warm["ok"])
+        self.assertIsNone(warm["screenshot"])  # never another session's screen
+        host.frame_bytes.assert_not_called()
+
     def test_no_warm_asks_only_for_the_services_prep(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             runs: list[tuple[list[str], dict[str, Any]]] = []
@@ -113,7 +143,8 @@ class WarmApp(unittest.TestCase):
                 ),
                 host,
             )
-        warm = cast("dict[str, Any]", got["warm"])
+            warm = cast("dict[str, Any]", got["warm"])
+            self.assertEqual(Path(warm["screenshot"]).read_bytes(), PNG)  # it wrote it
         self.assertTrue(warm["ok"])
         self.assertEqual(warm["first_frame_s"], 5.5)
         self.assertEqual(Path(warm["screenshot"]).name, "alice-X-first.png")
@@ -124,11 +155,11 @@ class WarmApp(unittest.TestCase):
         request = json.loads(runs[0][1]["input"])
         self.assertEqual(request["method"], "boot.run")
         self.assertEqual(request["spec"]["words"][:2], ["--app", "/s/apps/alice/X.app"])
-        self.assertEqual(argvs[1][1:3], ["--device", "d3"])  # the slot the launch took
-        self.assertIn("screenshot", argvs[1])
-        self.assertEqual(argvs[2][3:], ["--device", "d3", "down", "--session", "sid1"])
+        # #3342: no `look` (it cannot reach the warm-up): the frame was read from its session and turned upright
+        host.interface_frame.assert_called_once_with(RAW, 3)
+        self.assertEqual(argvs[1][3:], ["--device", "d3", "down", "--session", "sid1"])
         self.assertEqual(
-            len(argvs), 3
+            len(argvs), 2
         )  # no order launch (#3334): the background pass records it
         host._order_provisional.assert_called_once()
         self.assertEqual(
@@ -273,6 +304,7 @@ class FirstAddSharesTheBox(unittest.TestCase):
             runs: list[tuple[list[str], dict[str, Any]]] = []
             host = _host(Path(d), runs)
             host.DEVICE = "alice-1"
+            host.live_sessions.side_effect = None
             host.live_sessions.return_value = [
                 ("p", {"device": "d2"}),
                 ("q", {"device": host.BG_DEVICE}),
