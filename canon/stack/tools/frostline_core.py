@@ -620,8 +620,14 @@ def guest_root(fr):
     return Path(fr).parent.parent
 
 
+def session_folder(s: dict) -> Path:
+    """S's start folder (stop_dir), where its resident counts the in-app reads: a take or a bet2 swap moves the name, not the folder"""
+    d = Path(str(s.get('stop_dir') or STATE))
+    return d if d == AGENT_ROOT or d.parent == AGENT_ROOT / 'devices' else STATE
+
+
 def counter_path(s, name):
-    return STATE / ('%s-%s.n' % (name, s['id']))
+    return session_folder(s) / ('%s-%s.n' % (name, s['id']))
 
 
 def counter_get(s, name):
@@ -5189,9 +5195,9 @@ def _control_record(s):
         app_scale = int(session_device_type(s).get('scale') or 3)   # native capture's scale 0: the scale the app sees
     except (OSError, KeyError, ValueError, TypeError):
         app_scale = 3
-    return {'key': _control_session_key(s, os.getpid()), 'state': str(STATE),
+    return {'key': _control_session_key(s, os.getpid()), 'state': str(session_folder(s)),
             'app_scale': app_scale if app_scale in (1, 2, 3) else 3,
-            'session_key': SS.key(DEVICE), 'sid': s['id'],
+            'session_key': (SUPERVISED[0] == s['id'] and SUPERVISED[1]) or SS.key(DEVICE), 'sid': s['id'],
             't_up': s.get('t_up'), 'frames': str(s['frames']), 'text_timeout_s': float(text_cmd_timeout()),
             'screen_w': SCREEN_W, 'screen_h': SCREEN_H}
 
