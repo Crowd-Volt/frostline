@@ -14,9 +14,10 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 
 | Page | What is in it |
 |---|---|
+| [What you can do](features.md) | what Frostline does, by task, with an example and the limits |
 | [Agents](agents.md) | MCP for Claude Code, Codex and Cursor; Code Mode scripts; the skill |
 | [CI](ci.md) | the GitHub Action, building on macOS, caching, a self-hosted runner |
-| [Review a run](review.md) | named states in the browser, and taking over live (preview) |
+| [Review a run](review.md) | keep a CI run as named states: pictures, accessibility trees and clips |
 | [Testing](../canon/docs/TESTING.md) | XCTest and XCUITest bundles, Maestro flows |
 | [Slow motion](../canon/docs/TIME-SCALE.md) | recording and tests under a slowed clock |
 | [React Native and Expo](react-native.md) | edit JavaScript and reload: your Metro and backends, carried to the device |

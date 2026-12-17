@@ -50,11 +50,14 @@ runs in the job. For live work against Metro, see [React Native](react-native.md
 | --- | --- | --- |
 | `app`, `flows` | | run the flows against the app; a folder of flows is a suite with JUnit results |
 | `xctest-products`, `xctest-platform` | | run `frostline test xctest` on the `build-for-testing` products |
+| `record-flow` | the folder's first | with a folder of flows, the one to record |
 | `devices` | `1` | devices a suite runs on at once |
 | `record-seconds` | `30` | record one flow as an MP4; `0` turns it off |
 | `comment` | `true` | post (and update) a results comment on the pull request |
 | `review` | `false` | pack the recorded flow as a [review bundle](review.md) |
 | `cache` | `true` | keep the downloaded kit in the actions cache |
+| `import-from` | | your own copy of the iOS simulator runtime, instead of the download |
+| `make-room` | `true` | on a GitHub-hosted runner, delete preinstalled SDKs to free disk space |
 | `install` | `true` | `false` uses a Frostline already set up on a self-hosted runner |
 | `version` | the action's tag | the release to install |
 

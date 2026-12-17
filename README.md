@@ -203,6 +203,8 @@ from?](docs/install.md#where-does-ios-come-from)
 
 ## Documentation and licence
 
+[What you can do with Frostline](docs/features.md), by task, with an example and the limits.
+
 [All documentation](docs/README.md) · [Build the kit yourself](BUILDING.md) · [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md) · Source: https://github.com/crowd-volt/frostline
 

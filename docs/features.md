@@ -1,0 +1,443 @@
+# What you can do with Frostline
+
+What Frostline does, grouped by what you want to get done, with one example each. Commands run on the box, the arm64 Linux
+machine that Frostline is installed on. `frostline help --all` lists every command, and `frostline help COMMAND` every option.
+
+Features marked **(preview)** work, but their options may change.
+
+| I want to | |
+|---|---|
+| [Run an app](#run-an-app) | start, stop, choose a device and its language |
+| [Drive it](#drive-it) | tap, type, swipe, from a shell or a script |
+| [Check it](#check-it) | read the screen, wait, expect, compare pictures |
+| [Look at animations](#look-at-animations) | freeze, step, record, measure |
+| [Change device conditions](#change-device-conditions) | appearance, location, permissions, push, media |
+| [Save and fork app data](#save-and-fork-app-data) | snapshots, and a second device from the first |
+| [Test](#test) | Maestro flows, XCTest and XCUITest, a screen matrix |
+| [Review a change](#review-a-change) | compare two builds, keep a run as named states |
+| [Work on a React Native app](#work-on-a-react-native-app) | Metro, reload, your own backends |
+| [Let an agent do it](#let-an-agent-do-it) | MCP, typed scripts, the agent skill |
+| [Work from a laptop, or share a box](#work-from-a-laptop-or-share-a-box) | over `ssh`, with the laptop client, as a team |
+| [Run in CI](#run-in-ci) | the GitHub Action |
+| [Find out why something failed](#find-out-why-something-failed) | logs, autopsy, doctor, report |
+| [Run many devices](#run-many-devices) | named devices, one script on all of them |
+
+## Run an app
+
+**Start an app.** One command starts a device and opens the app. The built-in Settings app needs no build.
+
+```sh
+frostline up settings
+frostline up ./MyApp.app          # your own arm64 simulator build
+frostline app add MyApp.app       # or add it once, then use its name
+frostline up MyApp
+```
+
+A device stops by itself after 23 minutes. `--minutes N` changes that, up to 1440.
+
+**Restart or stop it.**
+
+```sh
+frostline relaunch
+frostline down
+```
+
+**Swap in a new build without a new device.** Start with `--dev`, then relaunch with the build you just made.
+
+```sh
+frostline up MyApp --dev
+frostline relaunch --app ./MyApp.app
+```
+
+**Choose the device.** iPhone 17 is the default. There is no iPad.
+
+```sh
+frostline device types
+frostline up MyApp --device-type iphone-17-pro-max
+```
+
+Limit: on any type but the default, reading the screen and tapping work, but saving a picture (`look --out`) fails.
+
+**Set the language, time zone and status bar at launch.** Useful for screenshots that must look the same every time.
+
+```sh
+frostline up MyApp --appearance dark --language ja --locale ja_JP --timezone Asia/Tokyo --status-bar-941
+```
+
+**Pass launch arguments and secrets to the app.** Secrets come from a file that only you can read (mode 600). The app gets
+them in its environment. They are not on any command line, and not in the logs, the run record or a `report` bundle.
+
+```sh
+frostline up MyApp --app-arg=-useStaging
+echo '{"LOGIN.TOKEN": "abc123"}' > secrets.json && chmod 600 secrets.json
+frostline up MyApp --secrets secrets.json --secret-env API_TOKEN=LOGIN.TOKEN
+```
+
+Limits: Frostline runs arm64 simulator builds. It does not build apps, and App Store downloads do not run.
+[What works](compatibility.md) · [App bundles](../canon/docs/INSTALL-CONTRACT.md)
+
+## Drive it
+
+**Tap, type, swipe and press keys.** Use the text you see on the screen, or a point.
+
+```sh
+frostline tap "General"
+frostline tap 200 400
+frostline type "hello"
+frostline swipe 200 700 200 200 300      # from, to, and how many ms
+frostline key return
+frostline key back                       # the back button, or the edge swipe
+```
+
+**Act and check in one call.** The command fails if the result does not show up.
+
+```sh
+frostline tap "General" --expect-visible "About"
+```
+
+**Pinch, rotate and drag.**
+
+```sh
+frostline gesture pinch 201 437 1.5      # zoom in at a point
+frostline gesture rotate 201 437 90      # two fingers, a quarter turn
+```
+
+**Answer alerts as they appear,** from a script. The handler runs whenever an alert comes up.
+
+```ts
+d.when("alert", (e) => e.tap("Allow"));
+d.tap("Take a photo");
+```
+
+To allow every permission alert in CI, start the app with `frostline up MyApp --auto-allow-alerts`.
+
+**Use an agent-device client (preview).** `frostline agent-device` lets an unmodified agent-device tool drive a Frostline
+device.
+
+```sh
+frostline agent-device --device d1 -- agent-device snapshot -i
+```
+
+## Check it
+
+**Read the screen.** `look` lists what a person sees, with a point for each item. `--out` saves the picture.
+
+```console
+$ frostline look
+Screen: 18 labels
+  82.5,140     text    "Settings"
+  201,319.3    button  "General"
+  201,371.3    button  "Accessibility"
+  ...
+$ frostline look --out home.png
+```
+
+**Wait for something, or require it.**
+
+```sh
+frostline wait "Home"
+frostline wait --still                          # until the screen stops moving
+frostline expect --visible "About" --gone "Loading"
+```
+
+**Compare with a saved picture.** Hide the parts that always change with `--mask`.
+
+```console
+$ frostline look --out base.png
+$ frostline look --compare base.png --mask 0,0,402,50
+✓ matches base.png (0.00% of 351,348 pixels differ)
+```
+
+Limit: screens are close to Apple's Simulator, not always identical. Compare Frostline pictures with Frostline pictures.
+[How close](compatibility.md)
+
+## Look at animations
+
+**Freeze the app and step it.** Each step shows one frame, and `--out` saves every frame as a PNG.
+
+```sh
+frostline frame freeze
+frostline frame step 10 --out frames/
+frostline frame resume
+```
+
+**Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4 (needs `ffmpeg`).
+
+```sh
+frostline record take --seconds 5 --video
+```
+
+**Measure what moved.** With `layers`, a recording also keeps the position and opacity of every layer, and tells you what
+moved, along which curve, and where frames were missed. From a shell: `frostline record DIR --layers`, then
+`frostline record analyze DIR`.
+
+```ts
+const take = d.record({layers: true, during: () => { d.tap("Animate"); d.wait({still: true}); }});
+console.log(take.presented, take.missed, take.moved);
+```
+
+**Measure smoothness, memory and CPU.**
+
+```sh
+frostline frame stats --seconds 5
+```
+
+**Slow the device's clock,** so that a busy machine still shows every frame. [Slow motion](../canon/docs/TIME-SCALE.md)
+
+```sh
+frostline up MyApp --time-scale 4
+```
+
+Limits: everything is drawn on the CPU, so frame rates are not those of an iPhone. `frame stats` counts an app's frame rate
+only while it draws with Metal.
+
+## Change device conditions
+
+| You want to | Command |
+|---|---|
+| switch light and dark | `frostline device appearance dark` |
+| rotate | `frostline device rotate landscape-left` (the app turns only if it supports it) |
+| set a location | `frostline device location set 37.3346,-122.0090` |
+| drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |
+| grant or revoke a permission | `frostline device privacy grant com.example.myapp camera` |
+| deliver a push notification | `frostline device push com.example.myapp payload.json` |
+| open a URL or a deep link | `frostline device open-url myapp://settings` |
+| read or set the clipboard | `frostline device clipboard --set "hello"` |
+| add photos, videos or contacts | `frostline device media add beach.jpg people.vcf` |
+| put files into the app | `frostline state push` (`frostline help media` has examples) |
+| go Home, and come back | `frostline device home`, `frostline device foreground` |
+| lock and unlock | `frostline device lock`, `frostline device unlock` |
+| shake | `frostline device shake` |
+| pause the whole device | `frostline device pause`, `frostline device resume` |
+| use another app's keyboard | `frostline device keyboard add KEYBOARD-ID` |
+| trust your own root certificate | `frostline device trust ca.pem` |
+
+**Check the network from inside the device.** It reaches public hosts that the app has already contacted.
+
+```sh
+frostline net probe https://api.example.com/health
+```
+
+Limits: a push is simulated on the device, and nothing comes from Apple's servers. As on an iPhone, an open app shows no banner
+unless it asks for one. A camera permission can be granted, but there is no camera picture.
+
+## Save and fork app data
+
+**Save the app's data, and start from it later.** Sign in once, then skip the login. The device must be down.
+
+```sh
+frostline down
+frostline state save signed-in --app MyApp
+frostline --device two state restore signed-in
+frostline --device two up MyApp
+```
+
+A snapshot does not go over data that is already there: run `frostline state clear MyApp` first.
+
+**Fork a running device.** The new device starts with the app data of the first one, as it is now.
+
+```sh
+frostline fork two
+```
+
+It copies data, not memory: the app starts again on its first screen.
+
+**Go back to a state of a flow run.** Each `takeScreenshot` step names a state. After a run, you can open the app at one of
+them: Frostline replays the steps up to it. `test flow` prints the run's id.
+
+```sh
+frostline up --state RUN:Compose
+```
+
+Limits: a snapshot holds the app's data and keychain items, so treat it like a password. `state save` refuses a device that got
+photos from `device media add`.
+
+## Test
+
+**Run Maestro flows.** One file runs on the app that is up. A folder runs as a suite on up to 8 devices and writes
+`junit.xml`.
+
+```sh
+frostline test flow login.yaml
+frostline test flow flows/ --app MyApp --devices 4 --output results
+```
+
+Frostline runs a subset of Maestro:
+
+| | |
+|---|---|
+| **App** | `launchApp`, `stopApp`, `killApp`, `clearState`, `clearKeychain`, `openLink` |
+| **Touch and type** | `tapOn`, `doubleTapOn`, `longPressOn`, `swipe`, `scroll`, `scrollUntilVisible`, `inputText`, `eraseText`, `pasteText`, `copyTextFrom`, `pressKey`, `back` |
+| **Check** | `assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`, `waitForAnimationToEnd` |
+| **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values |
+| **Evidence** | `takeScreenshot`, `startRecording`, `stopRecording` |
+| **Not supported** | `runScript`, `evalScript`, `setLocation`, `travel`, `addMedia`, airplane mode, the AI commands |
+
+`--dry-run` checks a file without running it, and names anything that is not supported.
+
+**Run your XCTest and XCUITest bundles.** Build them with Xcode (`build-for-testing`), then run them on Linux.
+
+```sh
+frostline test xctest Products/ --junit results.xml
+```
+
+This needs the XCTest files from your own Xcode, copied once. [Testing](../canon/docs/TESTING.md)
+
+**Capture one screen in many settings (preview).** `matrix` runs a flow in light and dark, with text sizes and languages, and
+writes one page with all the pictures. It can compare each with an older build.
+
+```sh
+frostline matrix --app MyApp.app --flow home.yaml --appearances light,dark --locales en_US,ar_SA
+```
+
+## Review a change
+
+**Compare two builds.** Frostline runs one flow on both and reports what changed, step by step. The old build runs twice, so
+that its own noise is left out.
+
+```sh
+frostline compare --base-app old/MyApp.app --head-app new/MyApp.app --flow home.yaml
+```
+
+**Keep a run as named states.** In CI, `review: true` packs each state's picture, accessibility tree and clip as files.
+[Review a run](review.md)
+
+## Work on a React Native app
+
+**Edit JavaScript and reload,** with no new native build. `frostline rn` carries Metro and your backends to the device.
+[React Native and Expo](react-native.md)
+
+```sh
+frostline rn up MyApp --forward 3000 --wait-for "Home"
+frostline rn reload --expect "Home"
+frostline rn down
+```
+
+Limit: Frostline does not start Metro for you.
+
+## Let an agent do it
+
+**Connect Claude Code, Codex or Cursor.** [Agents](agents.md)
+
+```sh
+frostline mcp install
+```
+
+The agent gets a device of its own and two tools: `execute` runs a script, and `search` finds the calls and their types.
+Through the [laptop client](laptop.md) it also gets `app`, `rn` and `net`.
+
+**Run the same script yourself.** A script is JavaScript or TypeScript. Its types are checked before anything runs.
+
+```ts
+// check.ts
+d.up({app: "settings"});
+d.tap("General", {expect: {visible: "About"}});
+console.log(d.look().labels?.map((l) => l.label));
+```
+
+```sh
+frostline run check.ts
+```
+
+Almost every command on this page is also a script call: `frostline device appearance dark` is
+`d.device.appearance("dark")`.
+
+Limits: a script runs for 300 seconds unless you pass `--timeout`, up to 600. There are no timers: wait with `d.wait`.
+
+## Work from a laptop, or share a box
+
+**Work on the box over `ssh`.** Nothing to install on the laptop. This is the simplest way.
+
+```sh
+ssh you@BOX
+frostline up settings
+```
+
+**Keep the agent on your laptop.** Its tools run over `ssh`, which must work without a password prompt.
+
+```sh
+claude mcp add frostline -- ssh you@BOX frostline mcp
+```
+
+**Use the laptop client** when your code, Metro or a backend is on the laptop. It sends builds and carries ports to the device.
+Today it works best with both machines on one tailnet. [Do you need it, and how to set it up](laptop.md)
+
+**Share one box.** Each person has their own devices, apps and login. [One person or a team](team.md)
+
+```sh
+sudo frostline team add ana
+sudo frostline team ls
+```
+
+**Make a token for one device or one job.** `frostline token revoke NAME` ends it.
+
+```sh
+frostline token create --name ci --scope drive --device ci --ttl 7d
+```
+
+Limit: Frostline is not a sandbox. Share a box only with people you trust. [Security](../SECURITY.md)
+
+## Run in CI
+
+**Test every pull request on GitHub's arm64 runners.** The action installs Frostline, runs your tests, records a flow and
+comments on the pull request. [CI](ci.md)
+
+```yaml
+with:
+  app: build/MyApp.app
+  flows: flows/
+```
+
+[The smallest workflow](ci.md#the-smallest-workflow) shows the whole file.
+
+## Find out why something failed
+
+```sh
+frostline autopsy              # what went wrong in the last run, and what to try next
+frostline logs --tail 50       # the app's log
+frostline doctor               # is this machine set up right?
+frostline run show             # what the last run did, call by call
+frostline report --out /tmp    # one file to attach to a bug report
+```
+
+`report` writes a file and sends nothing. Read it before you share it: it can hold pictures of your app.
+
+**Find and keep files from a run.** Screenshots, recordings and reports stay for a while after a run.
+
+```sh
+frostline artifacts list
+frostline artifacts save ID home.png
+frostline gc --dry-run         # what could be deleted to free disk space
+```
+
+## Run many devices
+
+**Give a device a name.** Each name is a separate device with its own app data.
+
+```sh
+frostline --device one up MyApp
+frostline --device two up MyApp
+frostline device list
+frostline down --all
+```
+
+**Run one script on several devices.**
+
+```sh
+frostline run check.ts --device one --device two
+```
+
+**Act on several devices from one script.**
+
+```ts
+const r = d.all(["one", "two"]).tap("Sign in");
+console.log(r.ok, r.failed);
+```
+
+How many fit depends on your apps and the machine. [Measured numbers](numbers.md). `frostline limits` shows the caps on your
+box, and `frostline usage` shows who ran what.
+
+## What it cannot do
+
+No iPad, no iOS version other than 26.5, no camera picture, no Bluetooth, no App Store downloads, and no building or signing
+of apps. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)
