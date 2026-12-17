@@ -457,4 +457,9 @@ func TestWaitForCacheReadyLooksAgainAfterAFailedRead(t *testing.T) {
 	if o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":600}`); obj["error"] != "usage" || len(r.asked) != 1 {
 		t.Fatalf("a usage refusal: %+v %q %v", o, text, r.asked)
 	}
+	// 12-17 .45 canary: run-done on a run nobody has answers not-found at once, not after the grace
+	r = rig(1<<20, &ports.StopFailure{Class: "not-found", Message: "no run agent-20261117T224057-961439950"})
+	if o, obj, text = r.run(t, `{"cond":["run-done","agent-20261117T224057-961439950"],"timeout":600}`); obj["error"] != "not-found" || len(r.asked) != 1 {
+		t.Fatalf("an unknown run: %+v %q %v", o, text, r.asked)
+	}
 }

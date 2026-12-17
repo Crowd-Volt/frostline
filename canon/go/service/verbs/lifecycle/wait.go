@@ -532,11 +532,12 @@ func stepRefusal(err error) *service.Failure {
 // readFailed is one failed read of the device runtime by a sampled condition: looked at again until reads have failed for
 // readGraceS in a row, or the wait's own timeout ends it with the failure as the last thing seen. 12-16 .43 canary (lab 3): the
 // session store answered nothing for ~14 s while the shared-cache build ended (two store reads refused after 10-11 s), and that
-// one failed read ended a cache-ready wait with ok=False error=internal; the build was done 20 s later. A refusal of what was
-// asked (usage, permission) is final at once.
+// one failed read ended a cache-ready wait with ok=False error=internal; the build was done 20 s later. Only a read nothing
+// answered (internal, or no answer at all) is looked at again: any other class the runtime answered is final at once (12-17 .45
+// canary: run-done on an unknown run answered not-found and waited out the grace, past the contract's 45 s).
 func (r *waitRun) readFailed(rep *waitReport, err error) *waitReport {
 	var f *ports.StopFailure
-	if errors.As(err, &f) && (f.Class == "usage" || f.Class == "permission") {
+	if errors.As(err, &f) && f.Class != "internal" {
 		rep.refusal = stepRefusal(err)
 		return rep
 	}
