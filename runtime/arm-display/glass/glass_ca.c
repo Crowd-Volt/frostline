@@ -398,6 +398,24 @@ static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int 
     return o ? 1 : 2;
 }
 
+/* One axis of the pixel asked "does the output already hold the page?": the centre of the glass a..b (points, s px each), or of the part
+ * of it on the output's pixels o..o+n-1 when an edge cuts it. 0: no part of the glass is there (a pixel is always >= 1). */
+static int fg_seed_axis(float a, float b, float s, int o, int n) {
+    float lo = a * s, hi = b * s, first = (float)(o > 1 ? o : 1), end = (float)(o + n);
+    if (end <= first || hi <= first || lo >= end) return 0;
+    int c = (int)lrintf(lo >= o && hi <= end ? (a + b) / 2 * s : (fmaxf(lo, first) + fminf(hi, end)) / 2);
+    return c < (int)first ? (int)first : c >= o + n ? o + n - 1 : c;
+}
+/* The output of a glass at u = x0, y0, x1, y1 (points), seeded when it holds nothing under that glass. A sheet or keyboard sliding off the
+ * screen has its centre past the frame's edge: asked there, the frame counted as an empty intermediate and the capture was copied over
+ * it, clear pixels included (a full-width black block behind the glass). A glass with no part on the output seeds nothing. */
+static int fg_glass_dest(void *ctx, void *s0, fg_dst *d, int *seeded, const float u[4], float scale) {
+    int dk = fg_out_dest(ctx, s0, d, seeded, -1, -1, 0, 1.f);
+    if (!dk) return 0;
+    int gx = fg_seed_axis(u[0], u[2], scale, d->x0, d->w), gy = fg_seed_axis(u[1], u[3], scale, d->y0, d->h);
+    return gx && gy ? fg_out_dest(ctx, s0, d, seeded, gx, gy, 0, 1.f) : dk;
+}
+
 /* backdrop scale k < 1 (fallback when the app-side scale lift did not apply): nearest-upsample the destination to
  * device pixels, render there, box-downsample back. Correct placement, low resolution. */
 static uint8_t *fg_up; static size_t fg_up_cap;
@@ -1219,10 +1237,9 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     {
         float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
         for (int q = 0; q < sh.n; q++) { ux0 = fminf(ux0, sh.x[q]); uy0 = fminf(uy0, sh.y[q]); ux1 = fmaxf(ux1, sh.x[q] + sh.w[q]); uy1 = fmaxf(uy1, sh.y[q] + sh.h[q]); }
-        int gx = (int)lrintf((ux0 + ux1) / 2 * scale), gy = (int)lrintf((uy0 + uy1) / 2 * scale);
         if (devout || nxdev) {   /* phase M: device-space output, no seeding from the 1/k capture */
             float gs = devout ? 1.f : (float)fg_render_n;
-            gx = (int)lrintf((ux0 + ux1) / 2 * gs); gy = (int)lrintf((uy0 + uy1) / 2 * gs);
+            int gx = (int)lrintf((ux0 + ux1) / 2 * gs), gy = (int)lrintf((uy0 + uy1) / 2 * gs);
             /* 2b (MEASURED lab 4, S17-YOLO's model popover at `look --native --scale 3`): a native pass has no later pass, and a
              * glass in a masked offscreen intermediate (the popover chrome, phase L) gets a fresh, empty output: it returned below
              * untouched, so native shots had no popover card while 1x frames, seeded from the push stack, drew it. A render-space
@@ -1238,7 +1255,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             int lx = gx - d.x0, ly = gy - d.y0;
             if (lx < 0 || ly < 0 || lx >= d.w || ly >= d.h || d.px[(long)ly * d.st + (long)lx * 4 + 3] == 0) return;
         } else
-        dk = fg_out_dest(ctx, s0, &d, &seeded, gx > 0 ? gx : 1, gy > 0 ? gy : 1, 0, 1.f);
+        dk = fg_glass_dest(ctx, s0, &d, &seeded, (float[4]){ux0, uy0, ux1, uy1}, scale);
         if (!dk) return;
         if (k == 1 && fg_repeat_draw < 0.5f) {   /* lab 2 t139: a repeat of this glass in this render over content drawn since (see fg_once_t) */
             const float rs = nxdev ? (float)fg_render_n : scale;   /* glass-artifact: a render-space output is in the render's px */
