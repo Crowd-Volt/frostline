@@ -2005,7 +2005,10 @@ def write_reports(out_dir, ts, meta, rows, final, registry, summary):
           '%s; %d devices; wall %.0f s; recipe %s; variant `%s`; CLI `%s` (%s).' % (meta['host'], meta['devices'], meta['wall_s'], meta.get('recipe'), meta.get('variant'),
                                                                      meta.get('cli', 'frostline'), meta.get('cli_mode', 'lab')),
           '', mac_valid_line(summary), '', flake_line(summary), '',
-          'All builds: usable %s/%s = %s%% (bar 90%%). Core flow: %s/%s = %s%% all apps; %s%% without login-gated (%s); %s%% without any gated (%s) (bar 80%%).'
+          # founder 12-16: public numbers count only what Apple's simulator runs; this all-builds line stays internal.
+          'Internal only, never a public number: all builds, the '
+          'builds Apple\'s simulator cannot run included: usable %s/%s = %s%% (bar 90%%). Core flow: %s/%s = %s%% all apps; %s%% '
+          'without login-gated (%s); %s%% without any gated (%s) (bar 80%%).'
           % (summary['usable'], summary['apps'], summary['usable_pct'], summary['core_pass'], summary['apps'], summary['core_pct_all'],
              summary['core_pct_excl_login_gated'], ', '.join(summary['login_gated']) or 'none', summary['core_pct_excl_all_gated'],
              ', '.join('%s: %s' % kv for kv in summary['gated'].items()) or 'none'), '',
@@ -2095,7 +2098,7 @@ main{max-width:1200px;margin:0 auto;padding:24px 16px}h1{font-size:24px;margin:0
 .why{color:var(--mute);font-size:13px;margin:8px 0 0;word-break:break-word}</style></head><body><main>
 <h1>Frostline alpha scoreboard</h1><p class="lead">Run %s on %s, %d devices, recipe %s, CLI %s. Bar: 90%% usable screen, 80%% core flows.</p>
 <div class="stats"><div class="stat"><b>%s%%</b><span>usable, Mac-valid builds (%s/%s)</span></div><div class="stat"><b>%s%%</b><span>core flow, Mac-valid builds (%s/%s)</span></div>
-<div class="stat"><b>%s%%</b><span>usable, all builds (%d/%d)</span></div><div class="stat"><b>%s%%</b><span>core flow, all builds (%s/%s)</span></div>
+<div class="stat"><b>%s%%</b><span>internal: usable, all builds (%d/%d)</span></div><div class="stat"><b>%s%%</b><span>internal: core flow, all builds (%s/%s)</span></div>
 <div class="stat"><b>%s%%</b><span>core flow without any gated</span></div></div><p class="lead">%s</p>
 <div class="grid">%s</div></main></body></html>''' % (
         html.escape(ts), html.escape(meta['host']), meta['devices'], html.escape(str(meta.get('recipe'))), html.escape(str(meta.get('cli_mode', 'lab'))),

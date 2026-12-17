@@ -11,7 +11,7 @@
    {
     "tap_label": "OK",
     "wait": 8,
-    "note": "the Metal-renderer alert"
+    "note": "the Metal-renderer alert of older kits; optional, not shown on 4.38.43 (MEASURED)"
    }
   ],
   "any_label": [
@@ -23,9 +23,8 @@
   "note": "lab 4 turn 24: with the AX runtime the SwiftUI camera UI is in the tree (28 nodes)"
  },
  "core": {
-  "gate": "hardware",
-  "validated": "lab 4 turn 24 on canon4.13 + L4-0104/0105 (live, axrt): camera UI by label",
-  "why": "camera capture needs a camera and a Metal device (MTLCreateSystemDefaultDevice is nil here)",
+  "validated": "lab 4 turn 24 on canon4.13 + L4-0104/0105 (live, axrt): camera UI by label; all 5 steps pass on 4.38.43 (release board 20261216T194320Z, MEASURED)",
+  "why": "the camera UI: photo mode and its record control. Apple's iOS Simulator has no camera either, so no step takes a picture; the flow checks the controls, not a capture. Was gated \"hardware\" until 12-16: its reason, no Metal device, is out of date (the Metal alert no longer shows on 4.38.43, MEASURED)",
   "steps": [
    {
     "tap_label": "PHOTO"
