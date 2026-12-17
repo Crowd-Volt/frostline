@@ -103,11 +103,9 @@ def declaration(path: str, method: dict[str, Any], *, prefix: str = "d.") -> str
     return f"{prefix}{path}({params}): {method['reply']}"
 
 
-def description(path: str, method: dict[str, Any]) -> str:
+def description(method: dict[str, Any]) -> str:
     lines = [method["description"]]
-    for options in method.get("examples", ()):
-        argument = json.dumps(options, ensure_ascii=False) if options else ""
-        lines.append(f"Example: d.{path}({argument})")
+    lines += [f"Example: {example}" for example in method.get("examples", ())]
     return "\n".join(lines)
 
 
@@ -120,7 +118,7 @@ def _entries(capabilities: tuple[str, ...]) -> tuple[dict[str, str], ...]:
     return tuple(
         {
             "path": f"d.{path}",
-            "description": description(path, method),
+            "description": description(method),
             "signature": declaration(path, method),
             **({"group": method["group"]} if "group" in method else {}),
         }

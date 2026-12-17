@@ -130,15 +130,11 @@ func declaration(path string, method *value, prefix string) string {
 	return fmt.Sprintf("%s%s(%s): %s", prefix, path, params, method.text("reply"))
 }
 
-// description is the method's documentation followed by one line per example.
-func description(path string, method *value) string {
+// description is the method's documentation followed by one line per example, a script line as the catalog writes it.
+func description(method *value) string {
 	lines := []string{method.text("description")}
-	for _, options := range method.get("examples").items {
-		argument := ""
-		if truthy(options) {
-			argument = options.pythonJSON(false)
-		}
-		lines = append(lines, fmt.Sprintf("Example: d.%s(%s)", path, argument))
+	for _, example := range method.get("examples").items {
+		lines = append(lines, "Example: "+example.str)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -175,7 +171,7 @@ func (s *Surface) Entries() []Entry {
 func entryOf(m member) Entry {
 	return Entry{
 		Path:        "d." + m.key,
-		Description: description(m.key, m.value),
+		Description: description(m.value),
 		Signature:   declaration(m.key, m.value, "d."),
 		Group:       m.value.text("group"),
 	}

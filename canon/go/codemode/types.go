@@ -167,7 +167,7 @@ func grouped(method *value) *value {
 func documentedLines(path, name string, method *value) []string {
 	doc := []string{method.text("description")}
 	if path != name {
-		doc = splitLines(description(path, method))
+		doc = splitLines(description(method))
 	}
 	var lines []string
 	if len(doc) == 1 {

@@ -63,5 +63,5 @@ class RunTypes(unittest.TestCase):
 
     def test_advanced_methods_remain_in_their_namespaces(self) -> None:
         docs = DECLARATIONS
-        self.assertIn("// Advanced\n  /** Check whether the frame", docs)
-        self.assertIn("// Advanced\n  /** Remove a named app-data snapshot", docs)
+        self.assertIn("// Advanced\n  /**\n   * Check whether the frame", docs)
+        self.assertIn("// Advanced\n  /**\n   * Remove a named app-data snapshot", docs)
