@@ -225,7 +225,7 @@ func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (
 	if name == "report" {
 		delete(reply, "summary")
 	}
-	return merged(runverbs.Project(reply), kept), nil
+	return merged(runverbs.ProjectVerb(name, reply), kept), nil
 }
 
 // genericRun makes the verb's call and publishes what it wrote: (reply, handles, an early answer, an error to refuse with).

@@ -159,12 +159,50 @@ func pythonSize(v any) int {
 	return len(record.JSON(codemode.JSONStyle{}))
 }
 
+// verbReplyFields are fields one verb's reply may pass to a script beyond RESULT_FIELDS, each reviewed for what its value is
+// : a generic name opens for that verb only, so another verb's value under the same name (a session record's launch
+// token) never rides on it. Add a field here only with the verb that emits it and what the value holds.
+var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals // a reviewed constant table
+	"device-ask": {"answered": "bool: a person gave the device back", "waited_s": "number"},
+	"device-clipboard": {"change_count": "number", "text_bytes": "number", "has_strings": "bool", "has_urls": "bool",
+		"has_images": "bool", "set": "bool: the script set the clipboard"},
+	"device-push": {"delivered": "bool", "outcome": "fixed word from the display host", "foreground": "bool",
+		"fetch": "fixed word", "fetch_answered": "bool", "fetch_ms": "number"},
+	"device-keyboard": {"change": "the script's own change word", "enabled": "the guest's enabled keyboard ids"},
+	"device-location": {"change": "the script's own change word", "latitude": "number", "longitude": "number",
+		"points": "the script's own waypoints", "metres": "number"},
+	"device-privacy": {"change": "the script's own change word", "bundle": "the script's own bundle id",
+		"services": "the script's own service names"},
+	"device-shake":      {"shaken": "bool", "route": "guest route string, at most 64 runes"},
+	"device-pause":      {"paused": "bool", "already": "bool"},
+	"device-resume":     {"paused": "bool", "already": "bool"},
+	"device-home":       {"foreground": "bool", "frame_returned": "bool", "for_s": "number"},
+	"device-foreground": {"foreground": "bool", "frame_returned": "bool", "for_s": "number"},
+	"device-lock":       {"locked": "bool", "already": "bool", "foreground": "bool", "frame_returned": "bool"},
+	"device-unlock":     {"locked": "bool", "already": "bool", "foreground": "bool", "frame_returned": "bool"},
+	"test-flow":         {"flow_run": "{id, steps, states: [{id, step, labels}]} from the caller's own flow"},
+	"test-xctest":       {"flow_run": "{id, steps, states: [{id, step, labels}]} from the caller's own flow"},
+}
+
+// ProjectVerb is Project for one verb's reply: RESULT_FIELDS and the verb's own reviewed fields (verbReplyFields).
+func ProjectVerb(route string, result runjson.Object) runjson.Object {
+	own := verbReplyFields[route]
+	return project(result, func(key string) bool {
+		_, reviewed := own[key]
+		return reviewed || resultFields()[key]
+	})
+}
+
 // Project is a total projection of a verb's reply with no unbounded tool fields, paths or credentials: the fields a script may
 // read (RESULT_FIELDS), six levels deep, cut as clean cuts them; one larger than 64 KiB keeps its verdict and says truncated.
 func Project(result runjson.Object) runjson.Object {
+	return project(result, func(key string) bool { return resultFields()[key] })
+}
+
+func project(result runjson.Object, allowed func(string) bool) runjson.Object {
 	kept := runjson.Object{}
 	for key, value := range result {
-		if resultFields()[key] {
+		if allowed(key) {
 			kept[key] = value
 		}
 	}

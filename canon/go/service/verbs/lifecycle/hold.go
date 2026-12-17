@@ -243,6 +243,6 @@ func (h *Hold) ask(ctx context.Context, c *service.Request) (service.Reply, erro
 		case wait > 0:
 			return []string{"no person answered in time"}
 		}
-		return []string{"asked; a person sees it on the live canvas"}
+		return []string{"asked; frostline device list shows the need"}
 	})
 }
