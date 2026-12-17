@@ -3356,6 +3356,8 @@ def wait_run(argv):
 # that choice, so do it only to look at that host; and leave FROSTLINE_PR_CHECK_WORKERS unset, or the check takes no share of the runner.
 # Other invocations fall back to the calling host when the runner cannot start the check.
 # Runner set-up: a private note (a bare repo at ~/fl.git, python3, git, the HOST_TOOLS/HOST_MODULES below, a user manager).
+# Its data disk at /srv/scratch (by UUID, nofail) takes /tmp, ~/wt and the Go caches as bind mounts: canon/ci/runner_scratch.py --apply
+# (it holds the queue while it moves them; run it again on a rebuilt runner).
 
 RUNNER_ENV = 'FROSTLINE_PR_CHECK_RUNNER'
 RUNNER_REPO = '~/fl.git'
