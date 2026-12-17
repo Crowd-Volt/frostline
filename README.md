@@ -115,7 +115,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@alpha-4.38.45
+      - uses: crowd-volt/frostline@alpha-4.38.46
         with:
           app: build/MyApp.app       # an arm64 simulator build
           flows: flows/              # Maestro flows

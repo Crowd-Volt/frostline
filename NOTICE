@@ -1,6 +1,5 @@
 Frostline
-Copyright (C) 2026 Frostline contributors
-TODO(founder, lawyer): name the copyright holder. Placeholder until then; do not publish with this line.
+Copyright (C) 2026 CrowdVolt Corp. and the Frostline contributors
 
 Frostline is free software, licensed under the GNU General Public License,
 version 3 only (GPL-3.0-only). The licence text is in COPYING. LICENSE
@@ -9,10 +8,12 @@ explains what that covers and what it does not.
 Not affiliated with Apple
 -------------------------
 Frostline is an independent project. It is not affiliated with, endorsed by,
-or sponsored by Apple Inc. No Apple software is distributed in this
-repository or in its releases. You obtain Apple components yourself,
-lawfully, under Apple's terms: the iOS simulator runtime (the installer
-downloads it from Apple on your machine) and Xcode (to build your apps).
+or sponsored by Apple Inc. No part of iOS, the simulator runtime or Xcode
+is in this repository or in its releases. Some Apple open-source components
+are, under their own licences: see the list below and THIRD-PARTY-NOTICES.
+You obtain Apple's software yourself, lawfully, under Apple's terms: the iOS
+simulator runtime (the installer downloads it from Apple on your machine)
+and Xcode (to build your apps).
 Apple, iOS, iPhone, Mac, and Xcode are trademarks of Apple Inc.
 This notice is not legal advice, and the project has not had a legal
 clearance yet.

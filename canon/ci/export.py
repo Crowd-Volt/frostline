@@ -791,6 +791,22 @@ def patch_body_kept(path: str, before: bytes, after: bytes, exceptions: dict | N
                      'so no rule matches its diff' % path)
 
 
+_LEGAL_FILE = re.compile(r'(?:.*/)?(?:NOTICE|LICEN[CS]E|COPYING|THIRD-PARTY-NOTICES)[^/]*')
+_LEGAL_LINE = re.compile(rb'copyright|\(c\)|\boffer', re.IGNORECASE)
+
+
+def legal_lines_kept(path: str, before: bytes, after: bytes) -> None:
+    """Refuse a NOTICE, licence or third-party notice whose copyright or source-offer lines the export changed. Such a line names
+    a legal party: a rewrite that replaces the name is clean for the scrub and false for the reader (12-17: the holder's name came
+    out as the placeholder of the customer-name rule, with every check green)."""
+    if before == after or not _LEGAL_FILE.fullmatch(path):
+        return
+    old, new = ([line for line in data.splitlines() if _LEGAL_LINE.search(line)] for data in (before, after))
+    if old != new:
+        raise Refuse('%s: the export would change a copyright or source-offer line (%d of them differ); allow the exact line in the '
+                     'word list, or reword it' % (path, len(set(old) ^ set(new))))
+
+
 def unpin_recipe(path, data, roots, tracked, kept):
     """(data without the pins of files that REF tracks and the export leaves out, the removed entries as 'folder/key')."""
     try:
@@ -873,6 +889,7 @@ def transform(out, selected, generated, spec, tracked=frozenset()):
         raise Refuse('the re-pin did not settle in 8 passes')
     for p in sorted(cur):
         patch_body_kept(srcpath[p], orig[p], cur[p])
+        legal_lines_kept(srcpath[p], orig[p], cur[p])
     # write the result: unchanged files stay, renamed ones move, changed ones are rewritten
     for p in sorted(cur):
         src = srcpath[p]

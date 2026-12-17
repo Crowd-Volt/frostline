@@ -1,14 +1,14 @@
 Frostline: licences
 ===================
 
-Frostline is in a private, invite-only alpha. Nothing in this repository or kit is published. Sections 2 and 3 are a
-draft for legal review.
+This file says which licence covers which part of Frostline. It is not legal advice, and the project has not had a legal
+clearance yet (see NOTICE in the source repository).
 
 1. Frostline's own code
    Everything that is not listed in 2, in 3 or in THIRD-PARTY-NOTICES.
    Licence: GNU General Public License, version 3 only (SPDX: GPL-3.0-only). Its text is below (and, alone, in the
    source repository's COPYING).
-   Copyright (C) the Frostline authors.
+   Copyright (C) 2026 CrowdVolt Corp. and the Frostline contributors.
 
    Not covered by this section:
    - changes Frostline makes to third-party code (the Darling series in canon/darling/series, the Indium patches in
@@ -45,14 +45,15 @@ draft for legal review.
        unmodified, built once)                    their headers
 
    Frostline's changes to it are the series in canon/darling/series:
-     D01-D251 and D253-D264 as shipped (243 patches; D165, D178, D182, D192, D204-D209, D219-D221, D232, D237, D245, D252 unused; D177 replaced by D186). D265–D267 are in the working series for a later source seal.
+     every patch in canon/darling/series; SOURCE-OFFER.json gives the count.
    The complete corresponding source of the seven binaries is one archive; `frostline version --licence` prints its name,
    sha256 and where to get it (stack/SOURCE-OFFER.json in the kit).
 
    Where it is offered: beside the object code. Every release that ships these binaries carries the archive as a
    release asset next to the kit, frostline-darling-source-<id>.tar.xz, on that release's page of this repository
-   (for example the release tagged alpha-4.38.45), and the rest of the release's source is this repository at the same tag.
-   TODO(founder): the name of the party making this offer (as in NOTICE) and an address for written source requests.
+   (for example the release tagged alpha-4.38.46), and the rest of the release's source is this repository at the same tag.
+   CrowdVolt Corp. makes this offer. The source is in the same place as the binaries, at no charge (GPL version 3,
+   section 6(d)), so nobody has to ask for it in writing.
 
 3. Third-party components
    See THIRD-PARTY-NOTICES (the run kit and, separately, the build kit archives).

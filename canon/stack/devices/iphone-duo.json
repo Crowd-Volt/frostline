@@ -4,7 +4,7 @@
   "name": "iPhone Duo (open)",
   "family": "dual-panel",
   "default": false,
-  "status": "lab 3 v187 (2026-11-22): first iPhone Duo profile, fixed posture 'open'. Written by Frostline from the Xcode 27.2 device type's published geometry; no Apple file is copied. The device type declares iOS 27.1 as its minimum, so requires_runtime refuses it on 26.5. Identity values: private kits only until the lawyer answers (root ruling 2026-11-20). This is the open posture: the inner panel (screenID 3).",
+  "status": "lab 3 v187 (2026-11-22): first iPhone Duo profile, fixed posture 'open'. Written by Frostline from the Xcode 27.2 device type's published geometry; no Apple file is copied. The device type declares iOS 27.1 as its minimum, so requires_runtime refuses it on 26.5. Identity values: model names, numbers and codes, observed on Apple's iOS Simulator or taken from Apple's public specifications. They have had no legal review (see NOTICE). This is the open posture: the inner panel (screenID 3).",
   "requires_runtime": {
     "min_version": "27.1",
     "source": "MEASURED: Mac lane 2026-11-21 ~23:20 UTC, Xcode 27.2 on macOS 27.2.1, the iPhone Duo device type's own profile (com.apple.CoreSimulator.SimDeviceType.iPhone-Duo, iPhone19,4, productClass V68, minRuntimeVersion 27.1): screenID 1 'primary' 1398x2034 px @3 (466x678 pt), corners 8 on the spine side / 59, rotation 0; screenID 3 'primary-1' 2007x2853 px @3 (669x951 pt), corners 55, nativeOrientation 270 (inbox/fold/FOLD-FINDINGS-mac-1121.md). Apple iOS 27.2 build 24B8117 excludes this device type, so Duo safe areas and status geometry remain unmeasured."

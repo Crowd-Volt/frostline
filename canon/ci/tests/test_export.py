@@ -686,6 +686,25 @@ class TestTransform(Fixture):
             self.assertIn(hashlib.sha256(data[m.start():]).hexdigest(), pin,
                              '%s changed: reword it so the export is an identity and drop its exception' % path)
 
+    def test_a_rewritten_copyright_or_offer_line_is_refused(self):
+        for name, line in (('NOTICE', 'Copyright (C) 2026 AcmeApp Corp.'), ('pub/LICENSE.head', 'AcmeApp Corp. makes this offer.'),
+                           ('pub/THIRD-PARTY-NOTICES', '(c) AcmeApp')):
+            with self.subTest(path=name):
+                self.write(name, 'a notice\n%s\n' % line)
+                self.commit('a legal line with a customer name')
+                self.assertEqual(self.export('pub/\nNOTICE\n', ['--report', '--words', self.rules()]), 2)
+                self.assertFalse((self.root / 'out').exists())
+                self.write(name, 'a notice\n')
+
+    def test_other_lines_of_a_notice_and_other_files_are_rewritten_as_before(self):
+        self.write('NOTICE', 'Copyright (C) 2026 The authors\nfirst run with AcmeApp\n')
+        self.write('pub/notes.txt', 'Copyright (C) 2026 AcmeApp\n')
+        self.commit('a customer name outside a legal line')
+        code, r = self.run_export('pub/\nNOTICE\n', self.rules())
+        self.assertEqual(code, 0, r['transform']['findings'])
+        self.assertEqual((self.root / 'out/NOTICE').read_text(), 'Copyright (C) 2026 The authors\nfirst run with demoapp\n')
+        self.assertEqual((self.root / 'out/pub/notes.txt').read_text(), 'Copyright (C) 2026 demoapp\n')
+
     def test_a_stale_rule_fails_the_transform(self):
         rules = self.rules(drop=[{'glob': 'pub/customer/', 'category': 'customer-data'}, {'glob': 'pub/gone/', 'category': 'x'}])
         _, r = self.run_export('pub/\n', rules)

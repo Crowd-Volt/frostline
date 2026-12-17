@@ -36,7 +36,7 @@
   },
   {
    "name": "Darling (modified)",
-   "version": "upstream kkHAIKE/darling b91f0948 + series @SERIES@",
+   "version": "upstream kkHAIKE/darling b91f0948 + @SERIES@",
    "url": "https://github.com/darlinghq/darling",
    "licence": "GPL-3.0; parts APSL-2.0 and ISC (see LICENSE section 2)",
    "paths": [

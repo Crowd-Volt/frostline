@@ -96,6 +96,19 @@ class LicenceTest(unittest.TestCase):
         for path in (LEGAL / 'LICENSE', REPO / 'LICENSE'):
             self.assertTrue(path.read_text().startswith(head), f'regenerate {path.relative_to(REPO)} from LICENSE.head')
 
+    def test_the_public_legal_files_hold_no_placeholder(self) -> None:
+        for rel in ('NOTICE', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'canon/stack/legal/LICENSE.head',
+                    'canon/stack/legal/SOURCE-OFFER.json', 'THIRD-PARTY-NOTICES', 'canon/stack/legal/THIRD-PARTY-NOTICES',
+                    'canon/stack/legal/THIRD-PARTY-NOTICES.import-only'):
+            text = (REPO / rel).read_text()
+            for word in ('TODO(', 'TODO-', 'invite-only', 'DRAFT', 'draft for legal'):
+                self.assertNotIn(word, text, rel)
+
+    def test_notice_and_license_name_one_copyright_holder(self) -> None:
+        holder = (REPO / 'NOTICE').read_text().splitlines()[1]
+        self.assertRegex(holder, r'^Copyright \(C\) 2026 \S.* and the Frostline contributors$')
+        self.assertIn(holder, section_one((LEGAL / 'LICENSE.head').read_text()))
+
     def test_pyproject_licence(self) -> None:
         project = tomllib.loads((REPO / 'pyproject.toml').read_text())['project']
         self.assertEqual(project['license'], 'GPL-3.0-only')

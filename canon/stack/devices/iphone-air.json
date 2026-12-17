@@ -4,7 +4,7 @@
   "name": "iPhone Air",
   "family": "dynamic-island",
   "default": false,
-  "status": "Device-sizes step 1 (2026-11-20). Written by Frostline from public specifications and numbers observed on the Mac simulator (iOS 26.5 23F77, our FLSizeProbe); no Apple file is copied. Identity values: private kits only until the lawyer answers (root ruling 2026-11-20).",
+  "status": "Device-sizes step 1 (2026-11-20). Written by Frostline from public specifications and numbers observed on the Mac simulator (iOS 26.5 23F77, our FLSizeProbe); no Apple file is copied. Identity values: model names, numbers and codes, observed on Apple's iOS Simulator or taken from Apple's public specifications. They have had no legal review (see NOTICE).",
   "covers": [
     {
       "model": "iPhone Air",
@@ -63,6 +63,6 @@
     "is_large_format_phone": true,
     "has_thin_bezel": true,
     "main_screen_pitch_at_scale_3": 460,
-    "source": "MEASURED: Mac simulator, iOS 26.5 (23F77), Xcode 27.2, macOS 27.2.1, FLSizeProbe (our probe), 2026-11-20 (MobileGestalt answers the app received and the SIMULATOR_* environment). main_screen_pitch_at_scale_3: the Mac answers 460. MainScreenClass is not set (the simulator answers null; root ruling 2026-11-20)."
+    "source": "MEASURED: Mac simulator, iOS 26.5 (23F77), Xcode 27.2, macOS 27.2.1, FLSizeProbe (our probe), 2026-11-20 (MobileGestalt answers the app received and the SIMULATOR_* environment). main_screen_pitch_at_scale_3: the Mac answers 460. MainScreenClass is not set (the simulator answers null)."
   }
 }

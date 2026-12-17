@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """frostline update (lab 4 t65, L4-0180): move to a fixed kit in one command, without a reinstall, and roll back.
 
-During the private alpha we fix bugs daily. An operator (usually an agent) moves to the fixed kit with:
+During the alpha we fix bugs daily. An operator (usually an agent) moves to the fixed kit with:
 
     frostline update --from ./frostline-kit-4.32.1.tar --sha256 HEX     # a path
     frostline update --from https://.../kit.tar --sha256 HEX            # a URL (--sha256 is REQUIRED here)
