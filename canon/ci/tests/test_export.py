@@ -835,14 +835,14 @@ class TestTransform(Fixture):
     def test_a_network_word_inside_an_encoded_field_becomes_a_documentation_value(self):
         import base64 as b64
         lab = '.'.join(['10', '0', '0', '5'])
-        self.write('pub/case.json', json.dumps({'in': b64.b64encode(('postgres://app:x@%s/app' % lab).encode()).decode()}) + '\n')
+        self.write('pub/case.json', json.dumps({'in': b64.b64encode(('tcp://%s:5432/app' % lab).encode()).decode()}) + '\n')
         self.commit('net')
         rules = self.rules(kinds={'app_name': 'acmeapp', 'lab_host': 'box-[0-9]+',
                                   'network': r'(?<![0-9])10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?![0-9])'})
         _, r = self.run_export('pub/\n', rules)
         self.assertEqual(r['scrub']['status'], 'PASS', r['scrub']['findings'])
         got = json.loads((self.root / 'out/pub/case.json').read_text())
-        self.assertEqual(b64.b64decode(got['in']), b'postgres://app:x@192.0.2.5/app')
+        self.assertEqual(b64.b64decode(got['in']), b'tcp://192.0.2.5:5432/app')
 
     def test_an_allow_for_a_file_covers_what_its_encoded_fields_hide(self):
         import base64 as b64

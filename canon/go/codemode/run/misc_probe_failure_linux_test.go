@@ -23,7 +23,7 @@ func TestANetProbeRefusalKeepsItsReason(t *testing.T) {
 			probeNotReachable, ""},
 		{map[string]any{"ok": false, "error": "usage", "message": "The device could not use this probe request.", "next": "Check the URL, --method and --contains."},
 			"The device could not use this probe request.", "Check the URL, --method and --contains."},
-		{map[string]any{"ok": false, "error": "device-failed", "message": "the screen could not be read: dial tcp 192.0.2.4:443: connection refused"},
+		{map[string]any{"ok": false, "error": "device-failed", "message": "the screen could not be read: dial tcp 10.1.2.3:443: connection refused"},
 			"net_probe failed (device-failed)", ""},
 		{map[string]any{"ok": false, "error": "tool-failed", "message": "read /home/someone/.cache/x: no such file"},
 			"net_probe failed (tool-failed)", ""},
