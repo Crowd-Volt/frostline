@@ -19,6 +19,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/appdata"
 	"frostline/domain/model"
+	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -40,6 +41,8 @@ import (
 //	data   the taken session saves its app data to the device's store at its end, the used one saves none: its data is the
 //	       seed the taken one started from (swap-appdata.json in each launch's control folder, which run.sh reads)
 //	end    the used session goes down in the background, and a refill prepares the next device
+//	over   a device whose session ends takes its prepared devices with it (retire): a down, its time limit, an app that quit;
+//	       `down` waits for them. A device whose supervisor was killed is over once its record says so (the next down or core)
 //
 // A refill (`_session prepared-refill`, after a launch, and after each take) runs in the core, one at a time per device: it waits
 // for the device to be ready, picks free names, forks them at once, waits for each fork to be still and freezes it. A name whose
@@ -58,9 +61,18 @@ type Prepared struct {
 	// Now is the clock (nil: time.Now).
 	Now     func() time.Time
 	refills map[string]bool // the devices a refill runs for: true asks it to look once more when it ends
-	halts   int             // the `down --all` calls running (Halt): no refill starts, and none forks again
-	work    sync.WaitGroup  // the background work: downs and refills
-	mu      sync.Mutex      // guards refills
+	// held are the prepared sessions a take or a stop has in hand, by session id (hold).
+	held    map[string]preparedHold
+	halts   int            // the `down --all` calls running (Halt): no refill starts, and none forks again
+	work    sync.WaitGroup // the background work: downs and refills
+	watches sync.WaitGroup // one per prepared device that is up (watch), and one per stop of retire
+	mu      sync.Mutex     // guards refills, halts and held
+}
+
+// preparedHold is one hold of a prepared session: whose prepared device it is, and a channel closed once it is let go.
+type preparedHold struct {
+	done   chan struct{}
+	device string
 }
 
 // preparedDepth is how many prepared devices a device keeps; Refill prepares as many as are missing at once.
@@ -348,7 +360,14 @@ func (p *Prepared) Take(ctx context.Context, c *service.Request, device string, 
 			why = key + " has other launch options or another build"
 			continue
 		}
-		return p.takeOne(ctx, c, device, key, cur, rec, started)
+		release, ok := p.hold(device, rec.ID)
+		if !ok {
+			why = key + " is being stopped"
+			continue
+		}
+		took := p.takeOne(ctx, c, device, key, cur, rec, started)
+		release()
+		return took
 	}
 	return preparedTake{Why: why}
 }
@@ -639,7 +658,199 @@ func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, n
 	}
 	slog.Info("prepared: a device is prepared", "device", name, "for", device, "prepare_s", note.PrepareS, "fork_s", note.ForkS,
 		"still_s", note.StillS, "pause_s", note.PauseS, "still", still)
+	p.watches.Go(func() { p.watch(context.WithoutCancel(ctx), c, device, name, rec.ID) })
 	return prepOK
+}
+
+const (
+	// preparedRetry is how long a watch waits after a read or a stop that failed; preparedRetires bounds its stops.
+	preparedRetry   = 5 * time.Second
+	preparedRetires = 3
+	// preparedRetireWait bounds a `down`'s wait for its prepared devices, whose stops go on past it; preparedRetireSpare is what
+	// it leaves of the call's deadline for the answer.
+	preparedRetireWait  = 30 * time.Second
+	preparedRetireSpare = 2 * time.Second
+)
+
+// AtStart watches the prepared devices a core that ended left, as the one that made them did.
+func (p *Prepared) AtStart(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	all, err := p.records(ctx)
+	if err != nil {
+		slog.Warn("prepared: the devices an earlier core prepared are not watched", "err", err)
+		return
+	}
+	devices := map[string]bool{}
+	for _, rec := range all {
+		if rec.Prepared != nil {
+			devices[rec.Prepared.For] = true
+		}
+	}
+	for device := range devices {
+		for _, entry := range preparedPool(all, device) {
+			p.watches.Go(func() { p.watch(ctx, &service.Request{}, device, entry.key, entry.rec.ID) })
+		}
+	}
+}
+
+// watch retires device's prepared session id at name once device's own session is over, however it ended: a down, its time
+// limit, an app that quit. It ends when name no longer holds id (a take swapped it in, or it was stopped). A read or a stop that
+// failed is tried again.
+func (p *Prepared) watch(ctx context.Context, c *service.Request, device, name, id string) {
+	again := &sampler.Backoff{Steps: []time.Duration{preparedRetry}}
+	for retires := 0; ; {
+		deviceChanged, nameChanged := p.Sessions.Changed(storeKey(device)), p.Sessions.Changed(storeKey(name)) // before the reads
+		held, err := p.holds(ctx, name, id)
+		if err == nil && !held {
+			return
+		}
+		var cur *preparedRecord
+		if err == nil {
+			cur, err = p.session(ctx, device)
+		}
+		switch {
+		case err != nil:
+			slog.Warn("prepared: a watched device's record cannot be read; trying again", "device", device, "prepared", name, "err", err)
+		case cur == nil || recordOver(cur.Phase):
+			p.retire(ctx, c, device)
+			if held, err = p.holds(ctx, name, id); err == nil && !held {
+				return
+			}
+			if retires++; retires == preparedRetires {
+				slog.Warn("prepared: could not be stopped; it ends at its own time limit", "prepared", name, "for", device)
+				return
+			}
+		default:
+			select {
+			case <-deviceChanged:
+				continue
+			case <-nameChanged:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		if again.Wait(ctx) != nil {
+			return
+		}
+	}
+}
+
+// holds says whether the session at name is still the prepared one id, and not over.
+func (p *Prepared) holds(ctx context.Context, name, id string) (bool, error) {
+	cur, err := p.session(ctx, name)
+	return err == nil && cur != nil && cur.ID == id && !recordOver(cur.Phase), err
+}
+
+// session is device's session record, nil when it has none.
+func (p *Prepared) session(ctx context.Context, device string) (*preparedRecord, error) {
+	raw, found, err := p.Sessions.Get(ctx, device)
+	if err != nil || !found {
+		return nil, err
+	}
+	rec := &preparedRecord{}
+	if err := json.Unmarshal(raw, rec); err != nil {
+		return nil, fmt.Errorf("the session record of %s: %w", device, err)
+	}
+	return rec, nil
+}
+
+// hold takes device's prepared session id for a take or a stop, until release; false while another has it. So no take swaps in a
+// session that is being stopped, and no stop begins on one that is being swapped in.
+func (p *Prepared) hold(device, id string) (release func(), ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, taken := p.held[id]; taken {
+		return nil, false
+	}
+	if p.held == nil {
+		p.held = map[string]preparedHold{}
+	}
+	done := make(chan struct{})
+	p.held[id] = preparedHold{device: device, done: done}
+	return func() {
+		p.mu.Lock()
+		delete(p.held, id)
+		p.mu.Unlock()
+		close(done)
+	}, true
+}
+
+// heldOf are the holds of device's prepared sessions.
+func (p *Prepared) heldOf(device string) []chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []chan struct{}
+	for _, h := range p.held {
+		if h.device == device {
+			out = append(out, h.done)
+		}
+	}
+	return out
+}
+
+// Retire stops device's prepared devices when device itself is over, and returns once they are stopped, at most within later; a
+// device that is up keeps them. `down` calls it: a frozen NAME-p1 left behind its device served no one, held its memory until its
+// own time limit and made every solo launch on the box refuse. MEASURED on CI runners, 12-16/17: 4 of them from the job before
+// made `app add` skip its warm launch, so every launch of the new build took about 2 s longer.
+func (p *Prepared) Retire(ctx context.Context, c *service.Request, device string, within time.Duration) {
+	if p == nil || preparedOff(device) {
+		return
+	}
+	within = min(within, preparedRetireWait)
+	if end, bounded := ctx.Deadline(); bounded {
+		within = min(within, time.Until(end)-preparedRetireSpare)
+	}
+	ctx, cancel := context.WithTimeout(ctx, max(within, 0))
+	defer cancel()
+	p.retire(ctx, c, device)
+}
+
+// retire stops each of device's prepared devices by its session, at once, while device is over, and waits for those stops until
+// ctx ends; a stop begun goes on without its caller. One read of the records says both that device is over and which it has, so a
+// prepared device of a session that came up since is never in it. One that a take or another stop has in hand (whose record may
+// already say it is stopping) is waited for, and the records are read again: a take that did not swap leaves it here.
+func (p *Prepared) retire(ctx context.Context, c *service.Request, device string) {
+	for again := true; again; {
+		all, err := p.records(context.WithoutCancel(ctx))
+		if err != nil {
+			slog.Warn("prepared: retire", "device", device, "err", err)
+			return
+		}
+		if cur, ok := all[device]; ok && !recordOver(cur.Phase) {
+			return
+		}
+		again = false
+		waits := p.heldOf(device) // after the read: one taken in hand since shows here, or its hold below fails
+		for _, entry := range preparedPool(all, device) {
+			release, ok := p.hold(device, entry.rec.ID)
+			if !ok {
+				again = true
+				continue
+			}
+			done := make(chan struct{})
+			waits = append(waits, done)
+			p.watches.Go(func() {
+				defer close(done)
+				defer release()
+				bg := context.WithoutCancel(ctx)
+				if _, rerr := p.Pauser.Resume(bg, model.DeviceID(entry.key)); rerr == nil {
+					p.forget(entry.key)
+				}
+				p.down(bg, c, entry.key, entry.rec.ID)
+			})
+		}
+		for _, done := range waits {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				slog.Warn("prepared: a prepared device is still being stopped", "for", device)
+				return
+			}
+		}
+	}
 }
 
 // unwanted says why a prepared device of device serves no one ("" when it does): a `down --all` runs, or device has no session
@@ -711,6 +922,11 @@ func (p *Prepared) handle(ctx context.Context, c *service.Request, action, devic
 	}
 	if action == "prepared-take" {
 		return p.Take(ctx, c, device, ask), nil
+	}
+	// Take never serves a launch from cleared data, and a suite that clears it does so at each launch. A plain launch that follows
+	// one is relaunched, and finds a prepared device from the next one on.
+	if ask.ClearState {
+		return map[string]any{"refill": false}, nil
 	}
 	return map[string]any{"refill": p.Refill(ctx, c, device)}, nil
 }

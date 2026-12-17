@@ -5,10 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
@@ -23,21 +29,28 @@ import (
 // saved stores and the lent fork and down, with every step written to one log.
 type prepWorld struct {
 	Store
+	getErr  error // what the next reads of one record fail with
 	docs    map[string]map[string]any
 	owners  map[string]string // device -> its owner record (none: unowned)
 	live    ports.HomeListing
 	seeds   map[string]ports.HomeListing // store key -> its home
 	marks   map[string]string
-	forkErr wire.Code // a fork's refusal ("" forks)
-	onFork  func()    // runs as a fork ends (a down of its device meanwhile)
+	changed chan struct{} // closed at the next put (SessionsChanged)
+	onDown  func()        // runs before a down ends its session
+	onList  func()        // runs after a read of every record
+	onThaw  func()        // runs as a device is resumed
+	forkErr wire.Code     // a fork's refusal ("" forks)
+	onFork  func()        // runs as a fork ends (a down of its device meanwhile)
 	stores  []appdata.Store
 	saves   []string
 	log     []string
+	downs   int // the downs that stop nothing (a supervisor that does not end)
 	mu      sync.Mutex
 }
 
 func newPrepWorld() *prepWorld {
-	return &prepWorld{docs: map[string]map[string]any{}, live: liveHome(), seeds: map[string]ports.HomeListing{}, marks: map[string]string{}}
+	return &prepWorld{docs: map[string]map[string]any{}, live: liveHome(), seeds: map[string]ports.HomeListing{}, marks: map[string]string{},
+		changed: make(chan struct{})}
 }
 
 func liveHome() ports.HomeListing {
@@ -60,6 +73,8 @@ func (w *prepWorld) put(key string, doc map[string]any) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.docs[key] = doc
+	close(w.changed)
+	w.changed = make(chan struct{})
 }
 
 func (w *prepWorld) id(key string) string {
@@ -75,6 +90,9 @@ func (w *prepWorld) Session(_ context.Context, key string) ([]byte, int64, bool,
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	doc, ok := w.docs[key]
+	if w.getErr != nil {
+		return nil, 0, false, w.getErr
+	}
 	if !ok {
 		return nil, 0, false, nil
 	}
@@ -95,6 +113,9 @@ func (w *prepWorld) MovedSession(_ context.Context, from, id string) (string, []
 }
 
 func (w *prepWorld) Sessions(context.Context) (map[string]json.RawMessage, error) {
+	if w.onList != nil {
+		defer w.onList() // after the lock is let go
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	out := map[string]json.RawMessage{}
@@ -130,7 +151,7 @@ func (w *prepWorld) SwapSessions(_ context.Context, a, b, idA, idB string) error
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	da, db := w.docs[a], w.docs[b]
-	if da == nil || db == nil || da["id"] != idA || db["id"] != idB {
+	if da == nil || db == nil || da["id"] != idA || db["id"] != idB || da["state"] == "ended" || db["state"] == "ended" { // as the store
 		return ports.ErrSwapChanged
 	}
 	w.docs[a], w.docs[b] = db, da
@@ -145,8 +166,12 @@ func (w *prepWorld) DeviceOwner(_ context.Context, device string) (string, bool,
 	return owner, ok, nil
 }
 
-func (w *prepWorld) SessionsChanged(string) <-chan struct{} { return make(chan struct{}) }
-func (w *prepWorld) IsRecordError(error) bool               { return false }
+func (w *prepWorld) SessionsChanged(string) <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.changed
+}
+func (w *prepWorld) IsRecordError(error) bool { return false }
 
 // the host
 
@@ -211,6 +236,9 @@ func (w *prepWorld) Pause(_ context.Context, d model.DeviceID) (bool, error) {
 
 func (w *prepWorld) Resume(_ context.Context, d model.DeviceID) (bool, error) {
 	w.say("resume " + string(d))
+	if w.onThaw != nil {
+		w.onThaw()
+	}
 	return false, nil
 }
 
@@ -259,7 +287,26 @@ func (w *prepWorld) fork(_ context.Context, c *service.Request) (service.Reply, 
 func (w *prepWorld) down(_ context.Context, c *service.Request) (service.Reply, error) {
 	args, _ := typedArgs[schema.DownArgs](c.Args)
 	w.say("down " + string(c.Device) + " " + deref(args.Session) + fmt.Sprint(" no_refill=", isSet(args.NoRefill)))
+	if w.onDown != nil {
+		w.onDown()
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.downs--; w.downs >= 0 {
+		return service.Reply{Err: &wire.Error{Code: wire.CodeBusy, Message: "still tearing down"}}, nil
+	}
+	if doc := w.docs[string(c.Device)]; doc != nil && doc["id"] == deref(args.Session) { // another session is never stopped (TestADownMeantForAnotherSessionLeavesTheDeviceAlone)
+		w.docs[string(c.Device)] = withState(doc, "ended")
+		close(w.changed)
+		w.changed = make(chan struct{})
+	}
 	return service.Reply{}, nil
+}
+
+func withState(doc map[string]any, state string) map[string]any {
+	out := maps.Clone(doc)
+	out["state"] = state
+	return out
 }
 
 func (w *prepWorld) prepared() *Prepared {
@@ -290,6 +337,7 @@ func TestAMatchingPreparedDeviceIsThawedAndSwappedIn(t *testing.T) {
 	w := newPrepWorld()
 	w.prepare(liveHome())
 	w.forkErr = wire.CodeBusy // the refill after the take finds no name free
+	w.downs = 1               // the used one holds its name while it goes down
 	p := w.prepared()
 	took := p.Take(t.Context(), &service.Request{}, "dev", preparedAsk{Plain: true})
 	if !took.Swapped || took.Used != "dev-p1" || took.From != "dev-p1" {
@@ -597,4 +645,340 @@ func TestAForkThatEndsDuringADownAllIsDownedAndNoOtherStarts(t *testing.T) {
 func TestANilPreparedHaltsNothing(t *testing.T) {
 	var p *Prepared
 	p.Halt()()
+}
+
+// A device that is over takes its prepared devices with it: CI runners, 12-16/17, where the frozen suite-N-p1 of the job before
+// held the box, so `app add` skipped the new build's warm launch. A relaunch is never over.
+func TestADeviceThatIsOverRetiresItsPreparedDevices(t *testing.T) {
+	stopped := []string{"resume dev-p1", "forget dev-p1", "down dev-p1 fresh no_refill=true"}
+	for name, c := range map[string]struct {
+		dev  map[string]any // dev's record (nil: none)
+		want []string
+	}{
+		"ended":    {rec("used", map[string]any{"state": "ended"}), stopped},
+		"stopping": {rec("used", map[string]any{"state": "stopping"}), stopped},
+		"gone":     {nil, stopped},
+		"up":       {rec("used", nil), nil},
+		"starting": {rec("used", map[string]any{"state": "starting"}), nil},
+		"relaunch": {rec("used", map[string]any{"state": "relaunching"}), nil},
+		"launch":   {rec("used", map[string]any{"state": "launching"}), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newPrepWorld()
+			w.prepare(liveHome())
+			w.put("other-p1", rec("person", nil)) // someone's own device, of a name that looks like one
+			if w.put("dev", c.dev); c.dev == nil {
+				delete(w.docs, "dev")
+			}
+			p := w.prepared()
+			p.Retire(t.Context(), &service.Request{}, "dev", time.Minute)
+			p.Retire(t.Context(), &service.Request{}, "other", time.Minute)
+			if log := w.said(); !slices.Equal(log, c.want) {
+				t.Fatalf("log %q\nwant %q", log, c.want)
+			}
+		})
+	}
+	var none *Prepared
+	none.Retire(t.Context(), &service.Request{}, "dev", time.Minute)
+}
+
+// A used session a take swapped out to dev-p1 is not a prepared device: the take's own down ends it.
+func TestRetireLeavesAUsedSessionAtAPreparedName(t *testing.T) {
+	w := newPrepWorld()
+	w.put("dev", rec("fresh", map[string]any{"state": "ended"}))
+	w.put("dev-p1", rec("used", map[string]any{"stop_dir": "/d/dev"}))
+	w.prepared().Retire(t.Context(), &service.Request{}, "dev", time.Minute)
+	if log := w.said(); len(log) != 0 {
+		t.Fatalf("log %q", log)
+	}
+}
+
+// The device's end is seen by the watch, which usually begins the stop before a `down` of the device asks for it: both records say
+// `stopping` first, as their supervisors write it. The down waits for that stop, also when its record is over already, and no
+// longer than it was given.
+func TestADownWaitsForAStopTheWatchBegan(t *testing.T) {
+	for name, stuck := range map[string]bool{"it ends": false, "it does not end in time": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newPrepWorld()
+				w.put("dev", rec("live", nil))
+				p := w.prepared()
+				p.Refill(t.Context(), &service.Request{}, "dev")
+				p.work.Wait()
+				before := len(w.said())
+				let := make(chan struct{})
+				w.onDown = sync.OnceFunc(func() {
+					w.state("dev-p1", "s-dev-p1", "stopping")
+					<-let
+				})
+				w.state("dev", "live", "stopping")
+				synctest.Wait() // the watch's stop runs
+				w.state("dev", "live", "ended")
+				var ended atomic.Int64 // after how long the down answered (0: not yet)
+				started := time.Now()
+				go func() {
+					p.Retire(t.Context(), &service.Request{}, "dev", 20*time.Second)
+					ended.Store(int64(time.Since(started)))
+				}()
+				if time.Sleep(3 * time.Second); ended.Load() != 0 {
+					t.Error("a down returned while its prepared device was still being stopped")
+				}
+				if stuck {
+					if time.Sleep(time.Minute); ended.Load() != int64(20*time.Second) {
+						t.Errorf("a down given 20 s answered after %s", time.Duration(ended.Load()))
+					}
+				}
+				close(let)
+				synctest.Wait()
+				if !stuck && ended.Load() != int64(3*time.Second) {
+					t.Errorf("the down ended %s after it began, its prepared device after 3 s", time.Duration(ended.Load()))
+				}
+				p.watches.Wait()
+				want := []string{"resume dev-p1", "forget dev-p1", "down dev-p1 s-dev-p1 no_refill=true"}
+				if log := w.said()[before:]; !slices.Equal(log, want) {
+					t.Fatalf("log %q\nwant %q", log, want)
+				}
+			})
+		})
+	}
+}
+
+// The wait ends with the call's own deadline, early enough to answer, and a caller that left is not waited for; the stop goes on.
+func TestARetireEndsWithItsCaller(t *testing.T) {
+	for name, want := range map[string]time.Duration{"deadline": 8 * time.Second, "left": time.Second, "bound": preparedRetireWait} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newPrepWorld()
+				w.prepare(liveHome())
+				w.state("dev", "used", "ended")
+				let := make(chan struct{})
+				w.onDown = func() { <-let }
+				p := w.prepared()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				switch name {
+				case "deadline":
+					var done context.CancelFunc
+					ctx, done = context.WithTimeout(ctx, 10*time.Second)
+					defer done()
+				case "left":
+					time.AfterFunc(time.Second, cancel)
+				}
+				started := time.Now()
+				p.Retire(ctx, &service.Request{}, "dev", time.Hour)
+				if took := time.Since(started); took != want {
+					t.Errorf("it waited %s, not %s", took, want)
+				}
+				close(let)
+				p.watches.Wait()
+				if got := w.stateOf("dev-p1", "fresh"); got != "ended" {
+					t.Fatalf("dev-p1 is %q", got)
+				}
+			})
+		})
+	}
+}
+
+// `down` itself retires, also when the device was over before it.
+func TestADownRetiresItsPreparedDevices(t *testing.T) {
+	w := newPrepWorld()
+	w.prepare(liveHome())
+	w.state("dev", "used", "ended")
+	d := newDown(t, map[string]string{"dev": `{"id":"used","device":"dev","state":"ended","ended":1050,"t_up":1000}`}).down()
+	d.Prepared = w.prepared()
+	if _, err := d.Handle(t.Context(), &service.Request{Device: "dev", Args: downArgs(t, `{}`), Stdout: io.Discard, Output: wire.OutputJSON}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.stateOf("dev-p1", "fresh"); got != "ended" {
+		t.Fatalf("dev-p1 is %q, log %q", got, w.said())
+	}
+}
+
+func TestAWatchEndsWhenATakeSwapsItsDeviceIn(t *testing.T) {
+	w := newPrepWorld()
+	w.put("dev", rec("live", nil))
+	p := w.prepared()
+	p.Refill(t.Context(), &service.Request{}, "dev")
+	p.work.Wait()
+	before := len(w.said())
+	w.put("dev-p1", rec("used", nil))
+	p.watches.Wait()
+	if log := w.said()[before:]; len(log) != 0 {
+		t.Fatalf("log %q", log)
+	}
+}
+
+// A launch from cleared data never takes a prepared device, so none is made after one (a CI suite: 1848 launches, all so).
+func TestNoDeviceIsPreparedAfterALaunchFromClearedData(t *testing.T) {
+	for doc, want := range map[string]bool{`{"clear_state":true,"plain":true}`: false, `{"clear_state":false,"plain":true}`: true, "": true} {
+		w := newPrepWorld()
+		w.put("dev", rec("live", nil))
+		p := w.prepared()
+		got, err := p.handle(t.Context(), &service.Request{}, "prepared-refill", "dev", doc)
+		p.work.Wait()
+		if forked := len(w.said()) > 0; err != nil || !reflect.DeepEqual(got, map[string]any{"refill": want}) || forked != want {
+			t.Fatalf("%s: %v %v, log %q", doc, got, err, w.said())
+		}
+	}
+}
+
+// stateOf is the state of the session at key, "" when it holds another session than id.
+func (w *prepWorld) stateOf(key, id string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.docs[key]["id"] != id {
+		return ""
+	}
+	state, _ := w.docs[key]["state"].(string)
+	return state
+}
+
+// state writes the state of session id at key, as its supervisor does.
+func (w *prepWorld) state(key, id, state string) {
+	w.mu.Lock()
+	doc := w.docs[key]
+	w.mu.Unlock()
+	if doc["id"] == id {
+		w.put(key, withState(doc, state))
+	}
+}
+
+// The take comes while the stop runs: the device's next session is up and its launchApp finds the prepared device of the one
+// before. It is relaunched, not given a session that is going down.
+func TestATakeLeavesAPreparedDeviceThatIsBeingStopped(t *testing.T) {
+	w := newPrepWorld()
+	w.prepare(liveHome())
+	w.put("dev", rec("used", map[string]any{"state": "ended"}))
+	p := w.prepared()
+	var took preparedTake
+	w.onDown = sync.OnceFunc(func() {
+		w.put("dev", rec("next", nil))
+		took = p.Take(t.Context(), &service.Request{}, "dev", preparedAsk{Plain: true})
+	})
+	p.Retire(t.Context(), &service.Request{}, "dev", time.Minute)
+	if took.Swapped || took.Why != "dev-p1 is being stopped" {
+		t.Fatalf("take: %+v", took)
+	}
+	if w.stateOf("dev", "next") != "ready" || w.stateOf("dev-p1", "fresh") != "ended" {
+		t.Fatalf("docs %v", w.docs)
+	}
+}
+
+// The stop comes while the take runs: it waits for the take. A take that swapped leaves nothing to stop, one whose device ended
+// meanwhile (the store refuses the swap) leaves the prepared device, which then goes.
+func TestARetireWaitsForATake(t *testing.T) {
+	for name, ends := range map[string]bool{"the take swaps": false, "the device ends first": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newPrepWorld()
+				w.prepare(liveHome())
+				w.forkErr = wire.CodeBusy
+				p := w.prepared()
+				retired := make(chan struct{})
+				w.onThaw = sync.OnceFunc(func() { // the take has the prepared device in hand
+					w.put("dev", rec("used", map[string]any{"state": "ended"}))
+					go func() { p.Retire(t.Context(), &service.Request{}, "dev", time.Minute); close(retired) }()
+					synctest.Wait()
+					if slices.ContainsFunc(w.said(), func(l string) bool { return strings.HasPrefix(l, "down") }) {
+						t.Error("a prepared device was stopped while a take had it")
+					}
+					if !ends {
+						w.put("dev", rec("used", nil))
+					}
+				})
+				took := p.Take(t.Context(), &service.Request{}, "dev", preparedAsk{Plain: true})
+				<-retired
+				p.work.Wait()
+				if took.Swapped == ends {
+					t.Fatalf("take: %+v", took)
+				}
+				if ends && w.stateOf("dev-p1", "fresh") != "ended" || !ends && w.stateOf("dev", "fresh") != "ready" {
+					t.Fatalf("docs %v, log %q", w.docs, w.said())
+				}
+			})
+		})
+	}
+}
+
+// A session that takes the prepared name after the records were read is not the one the stop names.
+func TestARetireStopsOnlyTheSessionItRead(t *testing.T) {
+	w := newPrepWorld()
+	w.prepare(liveHome())
+	w.put("dev", rec("used", map[string]any{"state": "ended"}))
+	w.onList = sync.OnceFunc(func() {
+		w.put("dev", rec("next", nil))
+		w.put("dev-p1", rec("other", nil))
+	})
+	w.prepared().Retire(t.Context(), &service.Request{}, "dev", time.Minute)
+	if w.stateOf("dev", "next") != "ready" || w.stateOf("dev-p1", "other") != "ready" {
+		t.Fatalf("docs %v, log %q", w.docs, w.said())
+	}
+}
+
+// A core that starts watches what the one before it prepared: the device's end (its time limit, an app that quit) is seen, also
+// when it came while no core ran.
+func TestAStartedCoreWatchesTheDevicesAnEarlierOnePrepared(t *testing.T) {
+	for _, down := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			w := newPrepWorld()
+			w.prepare(liveHome())
+			w.put("other-p1", rec("person", nil))
+			over := rec("used", map[string]any{"state": "ended"})
+			if down {
+				w.put("dev", over)
+			}
+			p := w.prepared()
+			p.AtStart(t.Context())
+			synctest.Wait()
+			if !down {
+				if log := w.said(); len(log) != 0 {
+					t.Fatalf("log %q", log)
+				}
+				w.put("dev", over)
+			}
+			p.watches.Wait()
+			if w.stateOf("dev-p1", "fresh") != "ended" || w.stateOf("other-p1", "person") != "ready" {
+				t.Fatalf("docs %v", w.docs)
+			}
+		})
+	}
+	var none *Prepared
+	none.AtStart(t.Context())
+}
+
+// A read that fails ends no watch, and a stop that fails is tried again.
+func TestAWatchGoesOnAfterAFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newPrepWorld()
+		w.prepare(liveHome())
+		w.getErr = errors.New("the store is busy")
+		w.downs = 1
+		p := w.prepared()
+		p.AtStart(t.Context())
+		time.Sleep(3 * preparedRetry)
+		w.mu.Lock()
+		w.getErr = nil
+		w.mu.Unlock()
+		w.put("dev", rec("used", map[string]any{"state": "ended"}))
+		p.watches.Wait()
+		if w.stateOf("dev-p1", "fresh") != "ended" {
+			t.Fatalf("docs %v, log %q", w.docs, w.said())
+		}
+	})
+}
+
+// A prepared device that never ends is not asked for ever.
+func TestAWatchGivesUpOnADeviceThatDoesNotStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newPrepWorld()
+		w.prepare(liveHome())
+		w.put("dev", rec("used", map[string]any{"state": "ended"}))
+		w.downs = 100
+		p := w.prepared()
+		p.AtStart(t.Context())
+		p.watches.Wait()
+		if downs := len(slices.DeleteFunc(w.said(), func(l string) bool { return !strings.HasPrefix(l, "down") })); downs != preparedRetires {
+			t.Fatalf("%d stops, log %q", downs, w.said())
+		}
+	})
 }

@@ -215,6 +215,7 @@ func (d *Deps) Family() service.Family {
 		start = func(ctx context.Context) {
 			settleClaims(ctx, agentsession.AccountBook(), down.Sessions)
 			fork.AtStart(ctx)
+			down.Prepared.AtStart(ctx)
 		}
 	}
 	if reads.atStart != nil { // the host's own work beside the family (the per-app cost tracker), on the core's context

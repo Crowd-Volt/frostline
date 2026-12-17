@@ -49,7 +49,8 @@ type Down struct {
 	FinalSave func(ctx context.Context, run string) (saved bool, why string)
 	// ups are the launches in flight (Family shares them with up).
 	ups *launches
-	// Prepared is the core's prepared devices (nil: none); `down --all` halts their refills while it runs.
+	// Prepared is the core's prepared devices (nil: none); `down --all` halts their refills while it runs, and a
+	// device's `down` stops its own.
 	Prepared *Prepared
 	Reads
 	// Appear is how long a record whose launch names no supervisor yet gets to name one (0: supervisorAppears).
@@ -283,6 +284,8 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	// would end the session's claim and hand its saved data to the next `up` (REVIEW-2180 F1).
 	opts.noRefill = opts.noRefill || c.RunOwnerOnly || c.AgentOwned(string(c.Device))
 	res, err := h.one(ctx, c, string(c.Device), ask, opts, started)
+	// also after a refusal: a device already over may have left some. What --timeout has left bounds the wait
+	h.Prepared.Retire(ctx, c, string(c.Device), time.Duration(opts.timeout*float64(time.Second))-h.now().Sub(started))
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
 	}
