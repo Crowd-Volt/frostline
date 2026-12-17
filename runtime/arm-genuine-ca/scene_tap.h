@@ -357,6 +357,17 @@ static inline void st_commit_begin(st_tap *t, double media) {
     /* latched: a flag raised during the walk (a ring write failed) asks for the next commit, never relabels this one */
     t->snap_cur = t->snapshot; t->snapshot = 0;
 }
+/* a node that may be an orphan at the end of the commit */
+static inline void st_queue_drop(st_tap *t, uint32_t id) {
+    if (t->ndrops == t->drops_cap) { uint32_t nc = t->drops_cap ? t->drops_cap * 2 : 256;
+        uint32_t *q = (uint32_t *)realloc(t->drops, nc * sizeof(uint32_t)); if (!q) return; t->drops = q; t->drops_cap = nc; }
+    t->drops[t->ndrops++] = id;
+}
+/* `holder` lets go of node `id` (a child, or its mask): an orphan unless something else holds it by the end of the commit */
+static inline void st_let_go(st_tap *t, uint32_t id, uint32_t holder) {
+    st_node *c = st_byid(t, id);
+    if (c && c->parent == holder) { c->parent = 0; c->pending_drop = 1; st_queue_drop(t, id); }
+}
 /* the reader's description of one layer. sig: a cheap signature of everything the reader would ship for it (0: unknown,
  * always re-encode). Returns 1 when the reader must describe the node's groups (new, changed), 0 when it may skip straight
  * to st_kids/st_node_end because nothing it ships changed. *id gets the node id. */
@@ -365,6 +376,9 @@ static inline int st_node_begin(st_tap *t, uint32_t ctx, uint64_t ident, unsigne
     int fresh = 0;
     if (s && t->nodes[s - 1].kind != kind) {   /* a kind change is a new node: drop the old one */
         st_node *o = &t->nodes[s - 1];
+        /* what it held stays only where this commit lists it: the address may be another layer's by now */
+        for (uint32_t i = 0; i < o->nkids; i++) st_let_go(t, o->kids[i], o->id);
+        st_let_go(t, o->mask, o->id);
         st_op_begin(t, ST_OP_DROP); st_vu(&t->ops, o->id);
         st_remove_slot(t, s - 1); s = 0;
     }
@@ -389,12 +403,6 @@ static inline st_buf *st_group(st_tap *t, unsigned bit) {
     t->gset |= 1u << bit; t->gbuf[bit].n = 0; t->gbuf[bit].bad = 0;
     return &t->gbuf[bit];
 }
-/* a node that may be an orphan at the end of the commit */
-static inline void st_queue_drop(st_tap *t, uint32_t id) {
-    if (t->ndrops == t->drops_cap) { uint32_t nc = t->drops_cap ? t->drops_cap * 2 : 256;
-        uint32_t *q = (uint32_t *)realloc(t->drops, nc * sizeof(uint32_t)); if (!q) return; t->drops = q; t->drops_cap = nc; }
-    t->drops[t->ndrops++] = id;
-}
 /* the full child list of the current node (node ids from st_node_begin, back to front) */
 static inline void st_kids(st_tap *t, const uint32_t *ids, uint32_t n) {
     if (!t->cur) return;
@@ -407,7 +415,7 @@ static inline void st_kids(st_tap *t, const uint32_t *ids, uint32_t n) {
     for (uint32_t k = 0; k < n; k++) { st_node *c = st_byid(t, ids[k]); if (c) c->kmark = stamp; }
     for (uint32_t i = 0; i < me->nkids; i++) {
         st_node *c = st_byid(t, me->kids[i]);
-        if (c && c->parent == me->id && c->kmark != stamp) { c->parent = 0; c->pending_drop = 1; st_queue_drop(t, c->id); }
+        if (c && c->kmark != stamp && c->id != me->mask) st_let_go(t, c->id, me->id);   /* a child may have become the mask */
     }
     uint32_t *k = n ? (uint32_t *)realloc(me->kids, n * sizeof(uint32_t)) : NULL;
     if (n && !k) return;
@@ -462,11 +470,12 @@ static inline int st_default_group(unsigned bit, st_buf *b) {
     default: return 0;
     }
 }
-/* the mask layer of the current node (0: none). The mask node is held by this node and dropped with it. */
+/* the mask layer of the current node (0: none). The mask node is held by this node and dropped with it.
+ * Called before st_kids, which takes a mask that became a child. */
 static inline void st_mask(st_tap *t, uint32_t mask) {
     if (!t->cur) return;
     st_node *me = &t->nodes[t->cur - 1];
-    if (me->mask && me->mask != mask) { st_node *o = st_byid(t, me->mask); if (o && o->parent == me->id) { o->parent = 0; o->pending_drop = 1; st_queue_drop(t, o->id); } }
+    if (me->mask != mask) st_let_go(t, me->mask, me->id);
     me->mask = mask;
     st_node *m = st_byid(t, mask); if (m) { m->parent = me->id; m->pending_drop = 0; }
 }

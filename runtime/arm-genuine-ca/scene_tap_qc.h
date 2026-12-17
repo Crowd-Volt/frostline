@@ -109,7 +109,9 @@ static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x194
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
 
 typedef struct { uintptr_t obj; uint64_t key; uint8_t hash[16]; uint32_t w, h; uint8_t format; uint32_t epoch;
-                 uint32_t seed; double moved, checked; uint64_t refused; } stq_img;   /* seed, moved: a surface's last IOSurface seed and
+                 uint32_t seed; double moved, checked; uint64_t refused;
+                 uint64_t dig, words; double dug; } stq_img;   /* dig: an image's pixels as last read (stq_digest), at media time
+                 * dug under the change words `words`. seed, moved: a surface's last IOSurface seed and
                  * when it moved; refused: the key of surface pixels refused (no lock, or its format, size or rows), tiled until
                  * they change */
 /* a locked surface as IOSurface reports it: its pixels, rows, the bytes its memory holds, its size, format and planes */
@@ -155,6 +157,7 @@ typedef struct {
     uint64_t surf_reads, surf_hits, surf_ns, surf_bytes, surf_other, surf_wait, surf_spent, surf_seeds, surf_checks;   /* surfaces read, unchanged, CPU ns
                                 * reading, bytes, refused pixels, tiled while moving, tiled because the commit's locks or reads were
                                 * spent, seeds read for node signatures, locks to bring a read surface's seed up to date */
+    size_t dig_out; uint64_t dig_bytes, dig_ns, dig_late;   /* image pixels digested this commit and in all, CPU ns, put off to a later walk */
     double media;               /* this commit's media time (a surface is read once it has held still: STQ_SURF_SETTLE) */
     uint8_t *scratch; size_t scratch_cap;
 } stq;
@@ -293,7 +296,11 @@ static inline int stq_send(stq *q, st_node *nd, stq_img *s, uint64_t key, unsign
     unsigned of;
     if (stq_convert(px, rb, w, h, f, alpha_only, q->scratch, &of)) return 0;
     uint8_t hash[16];
-    if (s->key != key) { st_image_hash(of, w, h, q->scratch, n, hash); q->img_new++; } else memcpy(hash, s->hash, 16);
+    if (s->key != key) {
+        st_image_hash(of, w, h, q->scratch, n, hash);
+        if (s->key && s->epoch == q->epoch && !memcmp(hash, s->hash, 16) && s->format == of) { s->key = key; return 1; }   /* the same content: the stream has it */
+        q->img_new++;
+    } else memcpy(hash, s->hash, 16);
     /* to the ring now, before the commit that names it; a hash is named only once its pixels are out */
     st_buf m = {0};
     int sent = !st_msg_rawimage(&m, hash, of, w, h, q->scratch) && q->emit && !q->emit(q->emit_ctx, m.p, m.n);
@@ -310,21 +317,84 @@ static inline void stq_contents(const stq_img *s, double scale, unsigned gravity
     st_u8(b, gravity < 12 ? stq_gravity[gravity] : 0); st_u8(b, 0); st_u8(b, 0); st_u8(b, 0);
 }
 
-/* one image: from the cache when the object and its change words are the same, else read, converted, hashed and queued.
+static inline uint64_t stq_cpu_ns(void) {
+    struct timespec ts; return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+/* ---------- is this image what it was ----------
+ * An app that draws into a buffer it has used before leaves every word of the image object as it was (a label counting in
+ * ParityLab's glass-overlap: three buffers in turn, each with its old address, header and generation: MEASURED lab 5), so
+ * only the pixels tell. Each image on a walk is digested, and the digest is part of its node's signature and of its cache
+ * key: pixels that changed are described and sent, whatever the words say. A context that did not move is not walked, so a
+ * still screen costs nothing.
+ * Not cryptographic, so it is keyed with the stream's random salt: an app cannot choose pixels that keep a digest. */
+#define STQ_DIGEST_SMALL (1u << 20)    /* pixel bytes of an image looked at on every walk: a label, a row, an icon */
+#define STQ_DIGEST_EVERY 0.1           /* one past that at most this often (media s): its change is sent that late at most */
+#define STQ_DIGEST_BUDGET (16u << 20)  /* pixel bytes looked at in one commit (the context is locked meanwhile; about 1 ms). Past
+                                        * half of it the small ones take turns too, so the last of many is never left out for good */
+#define STQ_ROTL(x, r) ((x) << (r) | (x) >> (64 - (r)))
+static inline uint64_t stq_digest(const uint8_t *px, size_t rb, size_t row, uint32_t h, const uint8_t salt[16]) {
+    const uint64_t P1 = 0x9e3779b185ebca87ull, P2 = 0xc2b2ae3d27d4eb4full, P3 = 0x165667b19e3779f9ull;
+    uint64_t k[2]; memcpy(k, salt, 16);
+    uint64_t a = k[0] + P1, b = k[1] + P2, c = k[0] ^ P3, d = k[1] - P1;
+    for (uint32_t y = 0; y < h; y++, px += rb) {
+        size_t x = 0; uint64_t v[4];
+        for (; x + 32 <= row; x += 32) {
+            memcpy(v, px + x, 32);
+            a = STQ_ROTL(a + v[0] * P2, 31) * P1; b = STQ_ROTL(b + v[1] * P2, 31) * P1;
+            c = STQ_ROTL(c + v[2] * P2, 31) * P1; d = STQ_ROTL(d + v[3] * P2, 31) * P1;
+        }
+        if (x < row) { memset(v, 0, sizeof v); memcpy(v, px + x, row - x);
+            a = STQ_ROTL(a + v[0] * P2, 29) * P1; b = STQ_ROTL(b + v[1] * P2, 29) * P1;
+            c = STQ_ROTL(c + v[2] * P2, 29) * P1; d = STQ_ROTL(d + v[3] * P2, 29) * P1; }
+    }
+    uint64_t z = STQ_ROTL(a, 1) + STQ_ROTL(b, 7) + STQ_ROTL(c, 12) + STQ_ROTL(d, 18) + k[0];
+    const uint64_t l[4] = {a, b, c, d};
+    for (int i = 0; i < 4; i++) z = (z ^ STQ_ROTL(l[i] * P2, 31) * P1) * P1 + P3;
+    z ^= z >> 33; z *= P2; z ^= z >> 29; z *= P3; z ^= z >> 32;
+    return z;
+}
+typedef struct { uint32_t w, h; unsigned f, bpp; const uint8_t *px; size_t rb; uint64_t words; } stq_pix;
+/* an image object's pixels as it names them; 0: not read (the caller tiles the node), nor when they are too many to look at
+ * in one commit: whether those changed would not be known */
+static inline int stq_pixels(const stq *q, const void *img, stq_pix *p) {
+    if (stq_ptr(img, 0) != (uintptr_t)((intptr_t)q->layer_vt + q->pins->image_vt)) return 0;
+    uint32_t w = stq_u32(img, 0x10), h = stq_u32(img, 0x14);
+    unsigned f = stq_u8(img, 0xa8), bpp = stq_fmt_bpp(f);
+    uintptr_t px = stq_ptr(img, 0x70); uint64_t rb = stq_ptr(img, 0xb0);
+    if (!bpp || !w || !h || w > ST_MAX_IMAGE_SIDE || h > ST_MAX_IMAGE_SIDE || !px || rb < (uint64_t)w * bpp || rb > (uint64_t)w * bpp + 256 ||
+        (size_t)w * bpp * h > STQ_DIGEST_BUDGET) return 0;
+    *p = (stq_pix){w, h, f, bpp, (const uint8_t *)px, (size_t)rb,
+        /* the object's header word and +0x28 (a QuartzCore generation; INFERRED), the pixel pointer and the size */
+        stq_ptr(img, 0x8) ^ (stq_ptr(img, 0x28) * 0x9e3779b97f4a7c15ull) ^ px ^ ((uint64_t)w << 32 | h)};
+    return 1;
+}
+/* the digest of an image's pixels, for its node's signature; 0 when it is not read. One put off (a large one looked at just
+ * now, or the commit's budget is spent) keeps its last digest, and its context is walked again until it is looked at. */
+static inline uint64_t stq_image_digest(stq *q, const void *img) {
+    stq_pix p; if (!stq_pixels(q, img, &p)) return 0;
+    size_t row = (size_t)p.w * p.bpp, n = row * p.h;
+    stq_img *s = stq_img_slot(q, (uintptr_t)img);
+    if (!s) return 0;
+    int fresh = !s->dig || s->words != p.words;
+    if ((!fresh && (n > STQ_DIGEST_SMALL || q->dig_out > STQ_DIGEST_BUDGET / 2) && q->media - s->dug < STQ_DIGEST_EVERY && q->media >= s->dug) ||
+        (q->dig_out && q->dig_out + n > STQ_DIGEST_BUDGET)) { q->nretry++; q->dig_late++; return s->dig; }
+    uint64_t t0 = stq_cpu_ns();
+    s->dig = stq_digest(p.px, p.rb, row, p.h, q->salt) | 1; s->words = p.words; s->dug = q->media;
+    q->dig_out += n; q->dig_bytes += n; q->dig_ns += stq_cpu_ns() - t0;
+    return s->dig;
+}
+
+/* one image: from the cache when its words and its pixels' digest are the same, else read, converted, hashed and queued.
  * Returns 1 with the CONTENTS bytes written to b, 0 when the image is not read (the caller marks the node unsupported). */
 static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, unsigned gravity, int alpha_only,
                             const float rect[4], const float center[4], st_buf *b, float tint[4], int *a8) {
     unsigned lv = stq_iwait(q, nd);
-    if (stq_ptr(img, 0) != (uintptr_t)((intptr_t)q->layer_vt + q->pins->image_vt)) return 0;
-    uint32_t w = stq_u32(img, 0x10), h = stq_u32(img, 0x14);
-    unsigned f = stq_u8(img, 0xa8); unsigned bpp = stq_fmt_bpp(f);
-    uintptr_t px = stq_ptr(img, 0x70); uint64_t rb = stq_ptr(img, 0xb0);
-    if (!bpp || !w || !h || w > ST_MAX_IMAGE_SIDE || h > ST_MAX_IMAGE_SIDE || !px || rb < (uint64_t)w * bpp || rb > (uint64_t)w * bpp + 256) return 0;
-    /* change words: the object's header word and +0x28 (a QuartzCore generation; INFERRED), plus the pixel pointer */
-    uint64_t key = stq_ptr(img, 0x8) ^ (stq_ptr(img, 0x28) * 0x9e3779b97f4a7c15ull) ^ px ^ ((uint64_t)w << 32 | h) ^ (alpha_only ? 0xa5a5u : 0);
+    stq_pix p; if (!stq_pixels(q, img, &p)) return 0;
     stq_img *s = stq_img_slot(q, (uintptr_t)img);
     if (!s) return 0;
-    if ((s->key != key || s->epoch != q->epoch) && !stq_send(q, nd, s, key, lv, (const uint8_t *)px, (size_t)rb, w, h, f, alpha_only)) return 0;
+    uint64_t key = p.words ^ s->dig ^ (alpha_only ? 0xa5a5u : 0);
+    if ((s->key != key || s->epoch != q->epoch) && !stq_send(q, nd, s, key, lv, p.px, p.rb, p.w, p.h, p.f, alpha_only)) return 0;
+    const unsigned f = p.f;
     stq_contents(s, scale, gravity, rect, center, b);
     *a8 = s->format == 1;
     if (f == 9) for (int k = 0; k < 4; k++) tint[k] = stq_f32(img, 0x48 + 4 * (size_t)k);   /* A8: its tint lives on the image */
@@ -348,9 +418,6 @@ static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, 
  * (ST_MAX_MSG < ST_SURFACE_BUDGET). Refused for good, never locked, its seed never watched */
 static inline int stq_surf_big(int32_t w, int32_t h) {
     return w <= 0 || h <= 0 || w > (int32_t)ST_MAX_IMAGE_SIDE || h > (int32_t)ST_MAX_IMAGE_SIDE || (size_t)w * (size_t)h * 4 + 64 > ST_MAX_MSG;
-}
-static inline uint64_t stq_cpu_ns(void) {
-    struct timespec ts; return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 static inline int stq_surface(stq *q, st_node *nd, const void *sf, double scale, unsigned gravity, int alpha_only,
                               const float rect[4], const float center[4], st_buf *b, int *a8) {
@@ -812,7 +879,10 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     if (ext) sig = st_fnv(sig, (const void *)ext, 0x160);
     uintptr_t con = stq_ptr(l, 0x68);
     if (con && stq_plausible(con) && stq_ptr((const void *)con, 0) == (uintptr_t)((intptr_t)q->layer_vt + q->pins->image_vt))
-        sig = st_fnv(st_fnv(sig, (const char *)con + 0x8, 0x28), (const char *)con + 0x48, 16) ^ stq_ptr((const void *)con, 0x70);   /* image words (and tint) only once it is one */
+    {   /* image words (and tint) only once it is one, and its pixels */
+        sig = st_fnv(st_fnv(sig, (const char *)con + 0x8, 0x28), (const char *)con + 0x48, 16) ^ stq_ptr((const void *)con, 0x70);
+        if (visible) { uint64_t dig = stq_image_digest(q, (const void *)con); sig = st_fnv(sig, &dig, sizeof dig); }
+    }
     else if (con) {
         sig ^= (uint64_t)con;
         /* a Surface's pixels change in place under the same objects (contents set again to the same IOSurface: MEASURED lab
@@ -848,6 +918,7 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     uintptr_t al = stq_ptr(l, 0x90);   /* the animation list: its items (objects are not edited in place: INFERRED) */
     if (stq_is(q, al, q->pins->array_vt)) { uint32_t na = stq_u32((const void *)al, 0x10);
         if (na <= ST_MAX_ANIMS) sig = st_fnv(sig, (const char *)al + 0x10, 8 + 8 * (size_t)na); }
+    sig = st_fnv(sig, &mask_id, sizeof mask_id);   /* the same mask layer may be a new node (its kind changed) */
     sig |= 1;
     uint32_t id; int described = 0;
     if (st_node_begin(t, ctx, (uint64_t)(uintptr_t)l, kind, sig, &id)) {
@@ -995,7 +1066,7 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
     if (t->snapshot) { q->epoch++; q->nseen = 0; stq_random(q->salt, sizeof q->salt); }   /* a new stream: every context walked, every image sent again */
     if (!++q->cgen) q->cgen = 1;
     memcpy(q->wbytes, q->wnext, sizeof q->wbytes); memset(q->wnext, 0, sizeof q->wnext); memset(q->wseen, 0, sizeof q->wseen);
-    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->filt_out = 0; q->surf_out = 0; q->surf_locks = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
+    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->filt_out = 0; q->surf_out = 0; q->surf_locks = 0; q->dig_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
     if (!++q->gen) { memset(q->vis_gen, 0, q->vis_cap * sizeof(uint32_t)); q->gen = 1; }
     st_commit_begin(t, media);
     uint32_t done[ST_MAX_CTX]; unsigned nd = 0;

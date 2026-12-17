@@ -63,6 +63,35 @@ static void commit(L *ls, unsigned n, double media) {
     if (r > 0) put();
     printf("commit %d ops=%u\n", r, T.nops);
 }
+#define POOL 14
+static unsigned rn(unsigned *r, unsigned n) { *r = *r * 1103515245u + 12345u; return (*r >> 16) % n; }
+typedef struct { int kind, up, mask; } C;   /* up: the parent's index (-1: not in the tree) */
+static uint32_t churn_visit(const C *c, const int *order, int self) {
+    uint32_t kid[POOL], id, mask = 0; unsigned nk = 0;
+    for (int k = 0; k < POOL; k++) if (c[order[k]].up == self && !c[order[k]].mask) kid[nk++] = churn_visit(c, order, order[k]);
+    for (int k = 0; k < POOL; k++) if (c[order[k]].up == self && c[order[k]].mask) mask = churn_visit(c, order, order[k]);
+    if (st_node_begin(&T, 7, (uint64_t)self + 1, (unsigned)c[self].kind, st_mix(c[self].kind, mask) | 1, &id) && mask) { st_buf *b = st_group(&T, ST_G_MASK); st_vu(b, mask); }
+    st_mask(&T, mask); st_kids(&T, kid, nk); st_node_end(&T, 1);
+    return id;
+}
+static void churn_commit(unsigned *r, int deep, double media) {
+    C c[POOL]; int order[POOL];
+    for (int i = 0; i < POOL; i++) { int j = (int)rn(r, (unsigned)i + 1); order[i] = order[j]; order[j] = i; }
+    for (int i = 0; i < POOL; i++) c[i] = (C){(int)rn(r, 3), -1, 0};
+    int in = 2 + (int)rn(r, POOL - 1);
+    for (int i = 1; i < in; i++) {
+        int up = order[deep && rn(r, 4) ? i - 1 : (int)rn(r, (unsigned)i)], taken = 0;
+        for (int k = 0; k < i; k++) taken |= c[order[k]].up == up && c[order[k]].mask;
+        c[order[i]].up = up; c[order[i]].mask = !taken && !rn(r, 4);
+    }
+    c[order[0]].up = -2;
+    st_commit_begin(&T, media);
+    st_ctx_root(&T, 7, churn_visit(c, order, order[0]));
+    if (st_commit_end(&T, 7, &M) <= 0) return;   /* the same tree again */
+    put();
+    /* what the tree is, for the test to compare: own address, parent's, kind, whether it is its parent's mask */
+    printf("tree"); for (int i = 0; i < in; i++) printf(" %d:%d:%d:%d", order[i], c[order[i]].up, c[order[i]].kind, c[order[i]].mask); printf("\n");
+}
 int main(int argc, char **argv) {
     if (argc < 5) return 2;
     if (st_tap_init(&T)) return 2;
@@ -114,6 +143,11 @@ int main(int argc, char **argv) {
     } else if (!strcmp(scenario, "wrap")) {
         L a[] = {{1, 0, 0, 402, 874, 1, NULL, 0}};
         for (int i = 0; i < 2000; i++) { a[0].x = i; commit(a, 1, 1.0 + i / 60.0); }
+    } else if (!strcmp(scenario, "churn")) {
+        /* an app that rebuilds its tree: every commit is another random tree over a few addresses, so a freed layer's address
+         * comes back as another layer, of any kind, anywhere, as a child or a mask (walk order as stq_layer's) */
+        unsigned rnd = (unsigned)strtoul(argv[5], 0, 10); int deep = atoi(argv[6]);
+        for (int i = 0; i < 400; i++) churn_commit(&rnd, deep, 1.0 + i / 60.0);
     } else if (!strcmp(scenario, "image")) {
         uint8_t px[2 * 3 * 4]; for (int i = 0; i < 24; i++) px[i] = (uint8_t)(i * 7);
         uint8_t h[16]; st_image_hash(0, 2, 3, px, sizeof px, h);
@@ -463,6 +497,45 @@ class SceneTap(unittest.TestCase):
         self.assertEqual(len(drops), 4)  # node 2, its child 3, grandchild 4 and its mask 5; the root stays
         root = [o for o in snap if o[0] == 'CTX'][0][2]
         self.assertNotIn(root, drops)
+
+    def test_a_tree_rebuilt_over_the_same_addresses(self):
+        """After every commit the viewer holds the app's tree and nothing else: no node left over, none under two parents.
+        (Wikipedia, lab 8: a layer freed and its address taken by one of another kind left its children behind, and the host
+        refused the scene 15 times in one scroll.)"""
+        for deep in (0, 1):
+            for seed in range(12):
+                ring, _, out = self.run_scenario('churn', 1 << 22, extra=(str(seed), str(deep)))
+                trees = [[tuple(map(int, n.split(':'))) for n in line.split()[1:]] for line in out.splitlines() if line.startswith('tree')]
+                nodes, root, seen = {}, 0, 0
+                for msg in messages(read_ring(ring)[0]):
+                    if msg[0] not in ('SNAPSHOT', 'COMMIT'):
+                        continue
+                    for op in msg[4]:
+                        if op[0] == 'NODE':
+                            nodes[op[1]] = {'kind': op[2], 'kids': (), 'mask': 0}
+                        elif op[0] == 'DROP':
+                            del nodes[op[1]]
+                        elif op[0] == 'KIDS':
+                            nodes[op[1]]['kids'] = op[2]
+                        elif op[0] == 'PROPS':
+                            nodes[op[1]]['mask'] = op[2].get(12, nodes[op[1]]['mask'])
+                        elif op[0] == 'CTX':
+                            root = op[2]
+
+                    def shape(i):
+                        n = nodes[i]
+                        return (n['kind'], tuple(shape(k) for k in n['kids']), shape(n['mask']) if n['mask'] else None)
+
+                    tree = trees[msg[1] - 1]
+
+                    def want(at, kind):
+                        under = [(n[3], want(n[0], n[2])) for n in tree if n[1] == at]
+                        return (kind, tuple(w for mask, w in under if not mask), next((w for mask, w in under if mask), None))
+                    where = 'seed %d deep %d commit %d' % (seed, deep, msg[1])
+                    self.assertEqual(len(nodes), len(tree), where)
+                    self.assertEqual(shape(root), want(tree[0][0], tree[0][2]), where)
+                    seen += 1
+                self.assertGreater(seen, 300)
 
     def test_animations(self):
         m, _ = self.scenario('anim')

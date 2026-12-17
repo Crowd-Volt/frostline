@@ -192,6 +192,50 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (!strcmp(argv[2], "reused")) {   /* a label counting to 50 in one buffer, then in three by turns; a big image beside it */
+        enum { W = 60, H = 20, BW = 1024, BH = 512 };
+        uint8_t *root = layer(201, 437, 402, 874), *l = layer(60, 60, 60, 20), *g = layer(60, 200, 100, 50), *px = obj(W * H * 4), *io[3];
+        uint8_t *big = obj((size_t)BW * BH * 4), *still = layer(60, 400, 60, 20);
+        for (int k = 0; k < 3; k++) io[k] = image(11, W, H, W * 4, px);   /* every word of the three alike but the pixel address */
+        uint8_t *bo = image(11, BW, BH, BW * 4, big), *bp = (uint8_t *)stq_ptr(bo, 0x70), *ks[] = {l, g, still};
+        P(g, 0x68, (uintptr_t)bo); P(still, 0x68, (uintptr_t)image(11, W, H, W * 4, px));
+        kids(root, ks, 3);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 100; c++) {
+            uint8_t *o = io[c < 50 ? 0 : c % 3], *p = (uint8_t *)stq_ptr(o, 0x70);
+            memset(p, 0, W * H * 4); p[4 * (c % W)] = 1; p[4 * W * H - 1 - c] = (uint8_t)(c + 1);   /* the value drawn: one pixel, near an edge */
+            P(l, 0x68, (uintptr_t)o);
+            if (c == 30) U((uint8_t *)stq_ptr(still, 0x68), 0x28, 9);   /* other words, the same pixels: named again, not sent again */
+            if (c == 60) bp[(size_t)BW * BH * 4 - 1] = 7;   /* and the big one once */
+            C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.016);
+        }
+        uint64_t late = Q.dig_late, walked = Q.layers;
+        for (int c = 0; c < 20; c++) commit(ids, 1, 2.6 + c * 0.016);   /* a still screen: looked at once more for the big one, then never */
+        uint64_t after = Q.layers;
+        for (int c = 0; c < 20; c++) commit(ids, 1, 3.0 + c * 0.016);
+        printf("late %d walked %d still %d\n", late > 0, after > walked && after - walked <= 4 * 8, (int)(Q.layers - after));
+        free(px); free(big);
+        return 0;
+    }
+    if (!strcmp(argv[2], "turns")) {   /* 40 images of 1 MB, more than a commit looks at: the last one's change is sent too */
+        enum { N = 40, W = 512, H = 512 };
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N], *px = obj((size_t)W * H * 4), *last = NULL;
+        for (int i = 0; i < N; i++) { memset(px, i, 64); uint8_t *o = image(11, W, H, W * 4, px); last = (uint8_t *)stq_ptr(o, 0x70); ks[i] = layer(10.0 * i, 10, 4, 4); P(ks[i], 0x68, (uintptr_t)o); }
+        kids(root, ks, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 80; c++) {
+            if (c >= 40) last[(size_t)W * H * 4 - 1] = (uint8_t)(c < 60 ? 99 : 100);
+            D(root, 0x38, 201 + c); C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.016);
+        }
+        free(px);
+        return 0;
+    }
     if (!strncmp(argv[2], "churn", 5)) {   /* N images of 5.5 MiB, each layer gets a new image object every commit (N5) */
         enum { W = 1200, H = 1200, M = 12 };
         int N = atoi(argv[2] + 5); if (N < 1 || N > M) return 2;
@@ -653,6 +697,16 @@ int main(int argc, char **argv) {
         U((uint8_t *)stq_ptr(L[2], 0x90), 0x10, 0); C[0].seed = 3; commit(ids, 1, 6338.4);    /* UIKit's animation removed: UNANIM */
         return 0;
     }
+    if (!strcmp(argv[2], "maskkind")) {   /* the mask's layer becomes a shape layer at the same address: the layer it masks must name the new node */
+        uint8_t *root = layer(201, 437, 402, 874), *box = layer(50, 60, 40, 30), *m = layer(20, 15, 40, 30);
+        F(m, 0x1c, 1); P(box, 0x78, (uintptr_t)m); uint8_t *one[] = {box}; kids(root, one, 1); C[0] = (ctx){5, 1, root};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        uint8_t *sub = obj(0xc0); P(sub, 0, vt(0x1940)); P(ext(m), 0, (uintptr_t)sub);
+        C[0].seed = 2; commit(ids, 1, 1.1);
+        return 0;
+    }
     /* display root; kids: a styled box, uniform radii, non-uniform radii, a masked box, a shadowed box, two images, a host link */
     uint8_t *root = layer(201, 437, 402, 874);
     uint8_t *box = layer(50, 60, 40, 30); D(box, 0x48, 2); D(box, 0x50, 3);
@@ -788,6 +842,44 @@ class SceneTapReader(unittest.TestCase):
         for i in ids:   # every image goes out at least once in every 3 commits
             gaps = [k for k in range(len(named)) if i in named[k]]
             self.assertLessEqual(max(b - a for a, b in zip([-1] + gaps, gaps + [len(named)])), 3, (i, gaps))
+
+    def test_a_label_redrawn_into_a_reused_buffer_is_never_stale(self):
+        """a counter drawn into the same buffer, then into three by turns, with every word of its image object as before: each
+        commit names the pixels of its own value (they were the last value's, or one three values old: wrong text on a viewer)"""
+        m, out = self.run_driver('reused')
+        self.assertEqual(out[0], 'check 1')
+        sent, shown, big = {}, {}, []
+        values = []
+        for x in m:
+            if x[0] == 'RAWIMAGE':
+                sent[x[1]] = x[5]
+            elif x[0] in ('SNAPSHOT', 'COMMIT'):
+                for op in x[4]:
+                    if op[0] == 'PROPS' and op[2].get(13):
+                        shown[op[1]] = op[2][13]['hash']
+                if x[0] == 'SNAPSHOT':
+                    root = next(op[2] for op in x[4] if op[0] == 'CTX')
+                    label, large, _still = next(op[2] for op in x[4] if op[0] == 'KIDS' and op[1] == root)
+                px = sent[shown[label]]
+                values.append(px[len(px) - 1 - len(values)] if len(values) < 100 else None)
+                big.append(sent[shown[large]][-1])
+        self.assertEqual(values[:100], [c + 1 for c in range(100)])
+        at = big.index(7)
+        self.assertTrue(60 <= at <= 67, at)                       # 1 MB and more: a tenth of a second late at most
+        self.assertEqual(sum(1 for x in m if x[0] == 'RAWIMAGE'), 103)   # every value, the still one, the big one twice
+        self.assertIn('late 1 walked 1 still 0', out)             # a still screen is not walked
+
+    def test_more_images_than_a_commit_looks_at_take_turns(self):
+        m, out = self.run_driver('turns')
+        self.assertEqual(out[0], 'check 1')
+        at, n = {}, 0
+        for x in m:
+            if x[0] in ('SNAPSHOT', 'COMMIT'):
+                n += 1
+            elif x[5][-1] in (99, 100):
+                at.setdefault(x[5][-1], n)
+        self.assertEqual(n, 80)
+        self.assertTrue(40 <= at[99] <= 50 and 60 <= at[100] <= 70, at)
 
     def test_new_image_objects_never_starve(self):
         for n in (4, 7, 12):
@@ -1162,6 +1254,15 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(out[3], 'commit 1 skipped=0')
         again = {op[1] for op in nxt[4] if op[0] == 'ANIM'}
         self.assertTrue(again and again <= set(tiled))   # the next commit carries the next ones
+
+    def test_a_mask_that_changes_kind_is_named_again(self):
+        m, out = self.run_driver('maskkind')
+        self.assertEqual(out[0], 'check 1')
+        first, second = [x[4] for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        box, old = next((op[1], op[2][12]) for op in first if op[0] == 'PROPS' and 12 in op[2])
+        new = next(op[1] for op in second if op[0] == 'NODE')
+        self.assertIn(('DROP', old), second)
+        self.assertEqual([op[2][12] for op in second if op[0] == 'PROPS' and op[1] == box], [new])
 
     def test_hidden_parent_prunes_its_subtree(self):
         m, out = self.run_driver('prune')
