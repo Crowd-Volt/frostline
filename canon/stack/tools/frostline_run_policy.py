@@ -124,22 +124,6 @@ class Refused(Exception):
         self.next = next_step
 
 
-def scope_refusal(rec: dict[str, Any], what: str, allowed: tuple[str, ...]) -> Refused:
-    """The refusal of a call the token's scopes do not cover: what is needed, what the token holds, and the one command
-    that would let it through (a member mints their own tokens on their serve; a token cannot raise itself)."""
-    held = sorted(scopes_of(rec))
-    return Refused(
-        403,
-        "scope",
-        "{} requires {} permission. This token holds {}.".format(
-            what, " or ".join(allowed), ", ".join(held) or "no scopes"
-        ),
-        "mint a token with the {} scope yourself on the box, outside this token: frostline token create --name NAME --scope {}".format(
-            allowed[0], ",".join(held + [allowed[0]])
-        ),
-    )
-
-
 def scopes_of(rec: dict[str, Any]) -> set[str]:
     return set(rec.get("scopes") or [])
 
@@ -213,13 +197,6 @@ def piped_flow_refusal(text: str) -> str | None:
     return None
 
 
-def require_verb_scope(rec: dict[str, Any], verb: str) -> None:
-    required = VERBS.get(verb, "admin")
-    allowed = required if isinstance(required, tuple) else (required,)
-    if not is_admin(rec) and not scopes_of(rec).intersection(allowed):
-        raise scope_refusal(rec, verb, allowed)
-
-
 def mcp_run_auth(raw: str, uid: int) -> dict[str, Any]:
     """Decode the policy from the authenticated daemon's private child environment."""
     rec = json.loads(raw)
@@ -256,55 +233,6 @@ def verb_of(argv: list[str]) -> str:
     return " ".join(argv[:2]) if len(argv) > 1 and argv[0] in PATH_PARENTS else argv[0]
 
 
-def authorize_code_call(
-    rec: dict[str, Any], device: str | None, argv: list[str]
-) -> None:
-    if is_admin(rec):
-        return
-    if device_for(rec, device) != device:
-        raise Refused(
-            403, "scope", "the token needs permission for the selected device"
-        )
-    verb = verb_of(argv)
-    # Background take leases can outlive an individual output reservation.
-    # The manifest separately permits quota-reserved foreground recording.
-    if verb == "record":
-        raise Refused(403, "scope", "record requires admin permission")
-    action = " ".join(
-        argv[:2]
-    )  # an action with a scope of its own (test flow, net status), else its verb
-    require_verb_scope(rec, action if action in VERBS else verb)
-    if "--" in argv and any(
-        value.startswith("--") for value in argv[argv.index("--") + 1 :]
-    ):
-        raise Refused(
-            403,
-            "scope",
-            f"{verb} cannot use flag-like positional text with scoped permission",
-        )
-
-
-def device_for(rec: dict[str, Any], device: str | None) -> str | None:
-    """the device the call runs on: a pinned token's (forced; another is refused), else the device field (a name) or none"""
-    if device is not None and (
-        not isinstance(device, str) or not DEVICE.fullmatch(device)
-    ):
-        raise Refused(400, "usage", "device is a name")
-    devs = rec.get("devices") or []
-    if devs and not is_admin(rec):
-        if device and device not in devs:
-            raise Refused(403, "device", f"this token may not act on device {device}")
-        if not device:
-            if len(devs) > 1:
-                raise Refused(
-                    403,
-                    "device",
-                    "this token acts on {}: pass device".format(",".join(devs)),
-                )
-            device = devs[0]
-    return device
-
-
 # ---------------------------------------------------------------------- token areas, quota, app counts, runs, CLI children
 # Moved from the Python serve unchanged apart from type annotations, f-strings and run_cli's `admit` hook. The formatter
 # stays off so the layout matches the source it came from.
@@ -315,7 +243,6 @@ AREA_QUOTA = int(os.environ.get('FROSTLINE_SERVE_SPOOL_GB', '20')) << 30   # per
 MIN_FREE = 10 << 30                                                          # never fill the box's disk below this
 MAX_CHILDREN = 4           # concurrent CLI calls per token
 MAX_OUTPUT = 64 << 20
-ADD_MAX = int(os.environ.get('FROSTLINE_SERVE_ADD_MAX', '20'))   # review 3 T2: app-store copies a token may make
 RES_LOCK = threading.Lock()
 RES: dict[str, dict[str, set[Any]]] = {}   # token hash -> {'children': set(Popen), 'socks': set(socket)}
 
@@ -469,78 +396,6 @@ def token_id(rec: dict[str, Any]) -> str:
     if not has_identity(rec):
         raise Refused(403, "permission", "a token needs its name and id")
     return 't' + hashlib.sha256(f"{rec['name']}\0{rec['hash']}".encode()).hexdigest()[:16]
-
-
-_APPS_LOCK = threading.Lock()
-
-
-def _apps_file(rec: dict[str, Any]) -> Path:
-    """review 4 F2: the token's live apps, kept under CONF (the token cannot write there), not in its area"""
-    d = CONF / 'apps'
-    d.mkdir(parents=True, mode=0o700, exist_ok=True)
-    return d / (token_id(rec) + '.json')
-
-
-def _apps(rec: dict[str, Any]) -> list[str] | None:
-    """the token's live app names; None when the list cannot be read (then the token counts as full)"""
-    f = _apps_file(rec)
-    if not f.exists():
-        return []
-    try:
-        lst = json.loads(f.read_text())
-        return lst if isinstance(lst, list) and all(isinstance(x, str) for x in lst) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _save_apps(rec: dict[str, Any], lst: list[str]) -> None:
-    f = _apps_file(rec)
-    tmp = f.with_name(f'.{f.name}.{secrets.token_hex(4)}')
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as fo:
-        json.dump(lst, fo)
-    os.replace(tmp, f)
-
-
-def app_name(argv: list[str]) -> str | None:
-    """the name an app add / app remove acts on (scoped add needs --name: review 4 F2), without an owner/ prefix"""
-    if verb_of(argv) == 'app add':
-        n = next((x.split('=', 1)[1] for x in argv if x.startswith('--name=')), None)
-    else:
-        n = next((x for x in argv[2:] if not x.startswith('-')), None)
-    return n.split('/')[-1] if n else None
-
-
-def add_allowed(rec: dict[str, Any], argv: list[str]) -> None:
-    """review 3 T2 / review 4 F2: each add copies the app into the box's app store, outside the area: at most ADD_MAX live
-    apps per token. A name already listed (a replace) is free; any other add needs room; remove takes the name off"""
-    name = app_name(argv)
-    if not name:
-        raise Refused(400, 'usage', 'add needs --name NAME for this token (the app count is kept by name)')
-    with _APPS_LOCK:
-        lst = _apps(rec)
-        if lst is None:
-            raise Refused(507, 'space', 'this token\'s app list cannot be read: ask the box admin')
-        if name not in lst and len(lst) >= ADD_MAX:
-            raise Refused(507, 'space', f'this token has {len(lst)} apps (the most it may): remove one first')
-
-
-def note_app(rec: dict[str, Any], argv: list[str], ok: bool) -> None:
-    """after a successful add or remove: keep the live list"""
-    if not ok:
-        return
-    name = app_name(argv)
-    if not name:
-        return
-    with _APPS_LOCK:
-        lst = _apps(rec)
-        if lst is None:
-            return
-        if verb_of(argv) == 'app add' and name not in lst:
-            lst.append(name)
-        elif verb_of(argv) == 'app remove' and name in lst:
-            lst.remove(name)
-        _save_apps(rec, lst)
 
 
 def _same_device(a: object, b: object) -> bool:

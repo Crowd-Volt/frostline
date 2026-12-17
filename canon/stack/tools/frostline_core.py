@@ -6536,7 +6536,7 @@ def native_frame(s, scale=0, timeout=30.0):
                     OA.unlink_beneath(guest_root(fr), fr / 'frostline-native-shot.req')
                 raise Fail('timeout', 'DisplayHost did not answer the native screenshot in %.0f s (a kit before lab 3 v126 has no '
                            'native screenshots)' % timeout)
-            time.sleep(0.05)
+            time.sleep(0.01)   # flow-slowdown: a flow shot waited 25 ms on average for this poll at 0.05
         import frostline_runs as FRU  # frames/ is the guest's: no link (nor a swapped frames/), no FIFO, bounded
         info = FRU.read_guest_json(js, 64 << 10) or {'error': 'an answer that is not a readable JSON file'}
         try:
@@ -12776,11 +12776,36 @@ def _flow_step(s, st, out_dir, state):
         raw, sw, sh = (frame_bytes(s), *screen_size(s)) if want == '1' else native_frame(s, timeout=10.0 + 2.0 * session_time_scale(s))[:3]
         if not raw:
             raise StepFailed('no framebuffer')
-        raw, sw, sh = rotate_upright(raw, sw, sh, scene_orientation(s))
-        path = out_dir / (name if name.endswith('.png') else name + '.png')
-        path.write_bytes(png_bytes(raw, w=sw, h=sh))
+        path, o = out_dir / (name if name.endswith('.png') else name + '.png'), scene_orientation(s)
+        shot_later(state, path, raw, sw, sh, o)   # made beside the next steps, joined before the report
+        sw, sh = (sh, sw) if o in (3, 4) else (sw, sh)   # rotate_upright's size
         return {'path': str(path), 'scale': round(max(sw, sh) / max(screen_size(s))), 'width': sw, 'height': sh}
     raise StepFailed('internal: no handler for %s' % cmd)
+
+
+def shot_later(state: dict, path: Path, raw: bytes, w: int, h: int, o: int) -> None:
+    """flow-slowdown 12-17: a takeScreenshot's upright PNG (60-100 ms of Python at 3x) is made on a thread while the next steps
+    run, one shot at a time; the flow joins it before its report (shot_join), so a report never names a shot that is not on disk"""
+    import threading
+    shot_join(state, None)
+
+    def write() -> None:
+        try:
+            path.write_bytes(png_bytes(*(u := rotate_upright(raw, w, h, o))[:1], w=u[1], h=u[2]))
+        except Exception as e:  # noqa: BLE001 - said by the report: a shot that is not on disk fails the flow
+            state['_shot_error'] = f'{path.name} not written: {e}'
+    (t := threading.Thread(target=write, name='flow-shot')).start()
+    state['_shot'] = t
+
+
+def shot_join(state: dict, rows: list | None) -> dict | None:
+    """wait for the shot shot_later is making; a shot that could not be written is a failed row of ROWS (the flow fails)"""
+    if t := state.pop('_shot', None):
+        t.join()
+    if (err := state.pop('_shot_error', None)) and rows is not None:
+        rows.append(row := {'n': 'shot', 'cmd': 'takeScreenshot', 'status': 'failed', 'error': 'the screenshot ' + err})
+        return row
+    return None
 
 
 def flow_scene(verb):
@@ -13244,6 +13269,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                            'error': flow_diagnostic(runner.state, str(exc))}
                     runner.rows.append(row)
                     failed = failed or row
+            shot = shot_join(runner.state, runner.rows)   # always joined, also after a failed step
+            failed = failed or shot
     rows = runner.rows
     out_dir = box.get('dir')
     if out_dir is None:   # the flow ended before it had a session (launchApp failed)

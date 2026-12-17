@@ -84,7 +84,7 @@ class RunArtifactTests(unittest.TestCase):
     def test_a_token_made_again_under_the_same_name_starts_with_no_files_and_no_apps(
         self,
     ) -> None:
-        """REVIEW-goru-jail finding 1.3: the area, the app list and the quota ledger key on the credential's id"""
+        """REVIEW-goru-jail finding 1.3: the area and the quota ledger key on the credential's id (the app list: Go, policy_test.go)"""
         again = {**self.alice, "hash": "c" * 64}
         first, second = auth.area(self.alice), auth.area(again)
         self.assertNotEqual(first, second)
@@ -97,7 +97,6 @@ class RunArtifactTests(unittest.TestCase):
         (first / "out").mkdir()
         (first / "out" / "old.png").write_bytes(b"x")
         self.assertEqual(list(second.iterdir()), [])
-        self.assertNotEqual(auth._apps_file(self.alice), auth._apps_file(again))
 
     def test_links_and_failed_publications_leave_no_readable_handle(self) -> None:
         root = auth.area(self.alice)
