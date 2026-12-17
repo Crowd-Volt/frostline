@@ -71,11 +71,10 @@ An agent: MCP over ssh acts as you, on your own device:
 
 An agent on the box itself: frostline mcp install (Claude Code, Codex and Cursor there, with the skill)
 
-A laptop can also drive the box with its own frostline, without ssh:
+A laptop can also drive the box with its own frostline:
 
-  0. Your own one-person box needs no team: on the box, from your own shell, run  frostline serve invite
-     (--host HOST names the address the laptop uses when the box has no tailnet; --revoke ID withdraws an
-     unused invite). Then go on at step 2.
+  0. Your own one-person box needs no team: on the laptop run  ssh you@BOX frostline connect you@BOX | sh
+     It installs the client and connects it to the box through ssh, with no port or code. Then go on at step 3.
   1. On a team box your admin runs:  sudo frostline team add NAME
      (team invite NAME makes a fresh invite; team invite --revoke ID NAME withdraws one). It switches on your
      serve and prints one install line (curl ... /i/XXXX-XXXX | sh; the code is the invite). Keep its pin.

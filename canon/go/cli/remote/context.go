@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -43,6 +44,9 @@ const (
 
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
+// ValidName reports a context or device name: letters, digits and . _ -, at most 64.
+func ValidName(s string) bool { return nameRE.MatchString(s) }
+
 // Context is one saved box.
 type Context struct {
 	Name   string `json:"name"`
@@ -52,12 +56,20 @@ type Context struct {
 	// Core is the fingerprint of the box core's manifest-signing key, from the invite; a context without one cannot
 	// update the front.
 	Core string `json:"core,omitempty"`
-	V    int    `json:"v"`
+	// SSH is set for a context `frostline connect` made: its box is reached through ssh (Link), and URL names the literal
+	// address the box's serve listens on there, as the box answered.
+	SSH *SSH `json:"ssh,omitempty"`
+	// TokenName and Expires are the token's name on the box and its end (Unix seconds), for a context a login by invite or
+	// connect made: connect renews a token near its end, and `context rm` revokes it on the box over ssh.
+	TokenName string `json:"token_name,omitempty"`
+	Expires   int64  `json:"expires,omitempty"`
+	V         int    `json:"v"`
 }
 
 // Resolved is a context with its token read.
 type Resolved struct {
 	Token string
+	dir   string // the config directory the context was read from: where its ssh master's socket and moves are kept
 	Context
 }
 
@@ -155,7 +167,90 @@ func (c *Context) Validate() error {
 	if c.Device != "" && !nameRE.MatchString(c.Device) {
 		return fmt.Errorf("%w: a device name is letters, digits, . _ - (got %q)", ErrContext, truncate(c.Device))
 	}
+	if c.TokenName != "" && !nameRE.MatchString(c.TokenName) || c.Expires < 0 {
+		return fmt.Errorf("%w: the token's name or end is malformed", ErrContext)
+	}
+	if c.SSH != nil {
+		if err := c.SSH.Validate(); err != nil {
+			return err
+		}
+		if _, err := c.serveAddr(); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// serveAddr is the literal address of an ssh context's URL.
+func (c *Context) serveAddr() (netip.AddrPort, error) {
+	u, err := url.Parse(c.URL)
+	if err == nil {
+		if a, perr := netip.ParseAddrPort(u.Host); perr == nil && a.Port() != 0 {
+			return a, nil
+		}
+	}
+	return netip.AddrPort{}, fmt.Errorf("%w: a connected context names its serve by IP and port (got %q)", ErrContext, truncate(c.URL))
+}
+
+// newClient is the context's https.Client: pinned TLS straight to its URL, or, for a context connect made, through ssh.
+// configDir is where the ssh master's socket is kept.
+func (c *Context) newClient(configDir, token string, build https.Build) (*https.Client, error) {
+	client, _, err := c.newClientLink(configDir, token, build, "")
+	return client, err
+}
+
+// newClientLink is newClient with the ssh link a connected context's calls go through (nil for a direct one).
+func (c *Context) newClientLink(configDir, token string, build https.Build, tempDir string) (*https.Client, *Link, error) {
+	pin, err := https.ParsePin(c.Pin)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	if c.SSH == nil {
+		client, cerr := https.NewClient(c.URL, pin, token, build, tempDir)
+		if cerr != nil {
+			return nil, nil, fmt.Errorf("%w: %w", ErrContext, cerr)
+		}
+		return client, nil, nil
+	}
+	if configDir == "" {
+		return nil, nil, fmt.Errorf("%w: a connected context is read from a store", ErrContext)
+	}
+	addr, err := c.serveAddr()
+	if err != nil {
+		return nil, nil, err
+	}
+	name, old := c.Name, c.URL
+	link, err := NewLink(c.SSH, configDir, addr, pin, func(to netip.AddrPort) error { return saveMoved(configDir, name, old, to) })
+	if err != nil {
+		return nil, nil, err
+	}
+	client, err := https.NewClientVia(c.URL, link.DialTLS, token, build, tempDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	return client, link, nil
+}
+
+// saveMoved records a connected box's serve at its new address, when the saved context still names the old one.
+func saveMoved(configDir, name, old string, to netip.AddrPort) error {
+	store, err := OpenStore(configDir, false)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	r, err := store.Get(name)
+	if err != nil || r.URL != old {
+		return err
+	}
+	r.URL = "https://" + to.String()
+	if verr := r.Validate(); verr != nil {
+		return verr
+	}
+	data, err := json.Marshal(&r.Context)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	return store.write(name+".json", data)
 }
 
 func truncate(s string) string {
@@ -317,7 +412,7 @@ func (s *Store) Get(name string) (*Resolved, error) {
 	if !ValidToken(token) {
 		return nil, fmt.Errorf("%w: the token file of %s is malformed", ErrContext, name)
 	}
-	return &Resolved{Context: c, Token: token}, nil
+	return &Resolved{Context: c, Token: token, dir: filepath.Dir(s.dir)}, nil
 }
 
 // List returns every saved context, in name order, and the current one's name.
@@ -498,13 +593,9 @@ func Login(ctx context.Context, store *Store, c *Context, token string, build ht
 	if !ValidToken(token) {
 		return fmt.Errorf("%w: the token must be one line of printable characters", ErrContext)
 	}
-	pin, err := https.ParsePin(c.Pin)
+	client, err := c.newClient(filepath.Dir(store.dir), token, build)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrContext, err)
-	}
-	client, err := https.NewClient(c.URL, pin, token, build, "")
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrContext, err)
+		return err
 	}
 	if err = client.Check(ctx); err != nil {
 		return fmt.Errorf("login to %s: %w", c.URL, err)

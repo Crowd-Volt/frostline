@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -179,13 +180,14 @@ var ErrInviteSpent = errors.New("the invite is used now; ask your admin for a ne
 // floor would then admit the older builds.
 func LoginInvite(ctx context.Context, store *Store, c *Context, inv Invite, build https.Build, origin bool) (Enrolled, error) { //nolint:gocritic // hugeParam: the invite is read once
 	var done Enrolled
-	client, err := https.NewClient(inv.URL(), inv.Pin, "", build, "")
-	if err != nil {
-		return done, fmt.Errorf("%w: %w", ErrContext, err)
-	}
 	c.V, c.URL, c.Pin, c.Core = 1, inv.URL(), inv.PinString(), inv.Core
 	if verr := c.Validate(); verr != nil {
 		return done, verr
+	}
+	configDir := filepath.Dir(store.dir)
+	client, err := c.newClient(configDir, "", build)
+	if err != nil {
+		return done, err
 	}
 	manifest, err := client.InviteManifest(ctx, inv.Code)
 	if err != nil {
@@ -208,9 +210,13 @@ func LoginInvite(ctx context.Context, store *Store, c *Context, inv Invite, buil
 	if !ValidToken(got.Token) {
 		return done, fmt.Errorf("%w: the box issued a token this client cannot keep: %w", ErrContext, ErrInviteSpent)
 	}
-	checked, err := https.NewClient(c.URL, inv.Pin, got.Token, build, "")
+	c.TokenName, c.Expires = got.Name, got.Expires
+	if c.TokenName != "" && !nameRE.MatchString(c.TokenName) || c.Expires < 0 {
+		c.TokenName, c.Expires = "", 0 // kept only to renew and revoke: a box that names its token oddly just does not get those
+	}
+	checked, err := c.newClient(configDir, got.Token, build)
 	if err != nil {
-		return done, fmt.Errorf("%w: %w: %w", ErrContext, err, ErrInviteSpent)
+		return done, fmt.Errorf("%w: %w", err, ErrInviteSpent)
 	}
 	var update *https.UpdateRequired
 	if err = checked.Check(ctx); errors.As(err, &update) {

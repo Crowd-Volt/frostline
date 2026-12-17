@@ -88,14 +88,17 @@ func (app *frontend) openStore(create bool) (*remote.Store, error) {
 	return remote.OpenStore(dir, create)
 }
 
-// routeContexts answers `login` and `context`, which belong to the laptop front and never reach a box.
+// routeContexts answers `login`, `context` and `connect` (connect.go), which belong to the laptop front and never reach a box, and
+// the box's side of connect.
 func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMode bool) (int, bool) {
-	if len(tokens) == 0 || (tokens[0] != "login" && tokens[0] != "context") || helpRequested(tokens[1:]) {
+	if len(tokens) == 0 || (tokens[0] != "login" && tokens[0] != "context" && !connectVerb(tokens[0])) || helpRequested(tokens[1:]) {
 		return 0, false // help: cli/frontdocs writes the page
 	}
 	usage := loginUsage
 	if tokens[0] == "context" {
 		usage = contextUsage
+	} else if connectVerb(tokens[0]) {
+		usage = remote.SSHUsage
 	}
 	fail := func(kind render.ClientErrorKind, message, next string) (int, bool) {
 		return writeCommandError(app.stdout, app.stderr, tokens[0], jsonMode, kind, message, next, 2), true
@@ -106,10 +109,13 @@ func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMod
 	if (len(tokens) != 2 || tokens[0] != "context" || tokens[1] != "ls") && restrictedOrigin(app.lookupEnv) { // where the next calls go
 		return fail(render.ClientPermission, contextsRestricted, usage)
 	}
+	if connectVerb(tokens[0]) {
+		return app.routeConnect(ctx, tokens, jsonMode), true
+	}
 	if tokens[0] == "login" {
 		return app.login(ctx, tokens[1:], jsonMode, fail)
 	}
-	return app.contextVerb(tokens[1:], jsonMode, fail)
+	return app.contextVerb(ctx, tokens[1:], jsonMode, fail)
 }
 
 type failFn = func(render.ClientErrorKind, string, string) (int, bool)
@@ -361,7 +367,7 @@ type contextRow struct {
 	Current bool   `json:"current"`
 }
 
-func (app *frontend) contextVerb(args []string, jsonMode bool, fail failFn) (int, bool) {
+func (app *frontend) contextVerb(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
 	if len(args) == 0 || (args[0] != "ls" && len(args) != 2) || (args[0] == "ls" && len(args) != 1) {
 		return fail(render.ClientUsage, "usage: "+contextUsage, contextUsage)
 	}
@@ -414,14 +420,12 @@ func (app *frontend) contextVerb(args []string, jsonMode bool, fail failFn) (int
 			OK      bool   `json:"ok"`
 		}{"context use", args[1], true}, "using context "+args[1]), true
 	case "rm":
-		if err = store.Remove(args[1]); err != nil {
-			return fail(render.ClientUsage, err.Error(), "frostline context ls")
+		forgot, rerr := store.Forget(ctx, args[1])
+		if rerr != nil {
+			return fail(render.ClientUsage, rerr.Error(), "frostline context ls")
 		}
-		return app.printResult(jsonMode, struct {
-			Command string `json:"cmd"`
-			Name    string `json:"name"`
-			OK      bool   `json:"ok"`
-		}{"context rm", args[1], true}, "removed context "+args[1]), true
+		answer, said := forgot.Answer(args[1])
+		return app.printResult(jsonMode, answer, said), true
 	}
 	return fail(render.ClientUsage, "usage: "+contextUsage, contextUsage)
 }

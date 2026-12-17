@@ -73,8 +73,10 @@ func (c *teamCall) mutates() bool { return c.verb != "ls" }
 
 // Env is what the verbs take from the front.
 type Env struct {
-	// Owner is what `serve invite` takes beyond the rest (nil takes this machine's own).
-	Owner    *Owner
+	// Owner is what `_connect` takes beyond the rest (nil takes this machine's own).
+	Owner *Owner
+	// Kit is the kit this front belongs to: `_connect client` and the installer read its client builds.
+	Kit      string
 	Out, Err io.Writer
 	Asker    Asker // nil asks the arbiter at its socket
 	// Fail writes a command error the way the front does and returns the exit code.
@@ -95,15 +97,10 @@ type run struct {
 	json  bool
 }
 
-// OwnerInvite reports the words of `frostline serve invite ...`, which Route answers.
-func OwnerInvite(tokens []string) bool {
-	return len(tokens) > 1 && tokens[0] == "serve" && tokens[1] == "invite"
-}
-
-// Route answers the words of this package: `team ...` and the owner's `serve invite ...`.
+// Route answers the words of this package: `team ...`, and the box's side of `frostline connect` (`_connect ...`).
 func Route(ctx context.Context, env *Env, tokens []string, jsonMode bool) int {
-	if len(tokens) > 1 && OwnerInvite(tokens) { // the length again, where a reader (and nilaway) sees the slice
-		return runOwner(ctx, env, tokens[2:], jsonMode)
+	if len(tokens) > 0 && tokens[0] == "_connect" {
+		return Connect(ctx, env, tokens[1:])
 	}
 	if len(tokens) > 0 {
 		tokens = tokens[1:] // the word `team`
@@ -257,7 +254,7 @@ func teamProblem(c *teamCall) string {
 func teamNext(code, verb, name string) string {
 	switch code {
 	case arbiter.CodeNoTeam:
-		return "frostline serve invite   (your own laptop on a one-person box), or: sudo frostline team box --slots N --admin NAME"
+		return "ssh YOU@BOX frostline connect YOU@BOX | sh   (your own laptop, on a one-person box), or: sudo frostline team box --slots N --admin NAME"
 	case arbiter.CodeMemberBusy:
 		return "sudo frostline team remove " + name + " --force"
 	case arbiter.CodeNotMember:
@@ -487,7 +484,7 @@ type minted struct {
 // core answers, only plain tokens of the shapes the minting makes may reach either (the code: invitecode.Valid).
 var idShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// enroller asks a member's own core for an invite: through the arbiter (`team invite`) or directly (`serve invite`).
+// enroller asks a member's own core for an invite: through the arbiter (`team invite`) or directly (`_connect grant`).
 type enroller interface {
 	TeamEnroll(ctx context.Context, name, action, value string) (json.RawMessage, error)
 }

@@ -19,7 +19,8 @@ os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-fwdhint-"))
 sys.argv = ["frostline"]
 import frostline_core as frostline  # noqa: E402
 
-INSTALL = "run the install line your admin gave you there once"
+INSTALL = "or the install line your admin gave you (a team box)"
+CONNECT = "frostline connect you@BOX | sh"
 
 
 class ForwardClientHint(unittest.TestCase):
@@ -41,6 +42,7 @@ class ForwardClientHint(unittest.TestCase):
     def test_react_native_guide_says_any_machine(self) -> None:
         text = (HERE.parents[2] / "docs/react-native.md").read_text()
         self.assertIn("the Mac or Linux machine that runs Metro", text)
+        self.assertIn(CONNECT, text)
         self.assertIn(INSTALL, text)
 
 

@@ -32,7 +32,7 @@ import threading
 import time
 from pathlib import Path
 
-CLIENT_INSTALL = 'run the install line that `frostline serve invite` prints on the box (a team box: `sudo frostline team add NAME`; it runs `frostline login INVITE`)'   # dj-field B1
+CLIENT_INSTALL = 'on the laptop, run `ssh YOU@BOX frostline connect YOU@BOX | sh` (a team box: run the install line `sudo frostline team add NAME` prints)'   # dj-field B1
 
 
 PROTO = 1

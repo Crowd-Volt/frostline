@@ -68,6 +68,23 @@ def _login(args):
     return None if args and not args[0].startswith('-') else 'login takes an invite or URL first'
 
 
+def _connect(args):
+    # go/cli/remote ParseSSH: one [user@]host, then -p PORT, -J JUMP or -i KEY; a bare `frostline connect` names the verb in prose
+    if not args:
+        return None
+    if args[0].startswith('-'):
+        return 'connect takes [user@]host first'
+    rest = iter(args[1:])
+    for word in rest:
+        if word not in ('-p', '-J', '-i') or next(rest, None) is None:
+            return 'connect takes only -p PORT, -J JUMP or -i KEY after the host'
+    return None
+
+
+def _serve(args):
+    return 'serve invite is gone: frostline connect on the laptop' if args[:1] == ['invite'] else None
+
+
 def _words(*allowed):
     def check(args):
         return None if args and args[0] in allowed else 'takes one of: %s' % ', '.join(allowed)
@@ -106,11 +123,12 @@ def _options(verb, args, valued, switches):
     return None
 
 
-# verbs the Go front handles on the caller's machine or the box before any Python runs (a laptop login, a team box's members,
-# saved contexts, the serve and its tokens): only their first word is checked here, the front checks the rest
+# verbs the Go front handles on the caller's machine or the box before any Python runs (a laptop login, connect, a team box's
+# members, saved contexts, the serve and its tokens): only their first word is checked here, the front checks the rest
 FRONT_ONLY = {
     'login': _login,
-    'serve': _words('invite'),
+    'connect': _connect,
+    'serve': _serve,
     'team': _words('add', 'invite', 'remove', 'ls', 'set', 'box'),
     'context': _words('ls', 'use', 'rm'),
     'token': _words('ls', 'create', 'revoke'),

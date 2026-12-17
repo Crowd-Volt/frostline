@@ -16,7 +16,7 @@
 - It starts only when the kit pins a client build (`libexec/frostline-client/<target>.sha256`), and refuses root, the service user and any store another account could read.
 - Tokens, the TLS key and the audit log are the member's own files: `~/.config/frostline/serve` and `~/.local/state/frostline/serve`. The unit gives the member a tmpfs home with only those two directories bound in.
 
-## Reaching the box: local / tailnet / your VPN or private network / ssh tunnel
+## Reaching the box: local / ssh / tailnet / your VPN or private network / ssh tunnel
 
 The steps are in [docs/laptop.md](../../docs/laptop.md#how-the-laptop-reaches-the-box). In short:
 
@@ -25,7 +25,8 @@ The steps are in [docs/laptop.md](../../docs/laptop.md#how-the-laptop-reaches-th
 | Local | nothing needed | none | run `frostline` on the box (a shell or ssh) |
 | Tailnet | the tailnet address (default) | that address | the install line |
 | VPN or private network | the address in `/etc/frostline/serve-listen` | that address (or `--host`) | the install line |
-| ssh tunnel | loopback (default without a tailnet) | `team invite NAME --host 127.0.0.1` | `ssh -L`, then the install line; for another local port, change the port in its URL |
+| ssh (a one-person box) | loopback, or the tailnet address | nothing the person sees: the box answers its address and key over ssh | `ssh you@BOX frostline connect you@BOX \| sh` once; the client then reaches the serve with `ssh -W ADDR:PORT` through a kept ssh master |
+| ssh tunnel (a team box without a tailnet) | loopback | `team invite NAME --host 127.0.0.1` | `ssh -L`, then the install line; for another local port, change the port in its URL |
 
 The installer writes into the invite the address the laptop dialed, so an install through a tunnel needs nothing but the tunnel's port in the line's URL; a tool that logs in with the `invite` field of `--json` passes `--address HOST:PORT` to `frostline login` for the same. Either changes the address only: the front still accepts nothing but the pinned key, so no key is ever trusted on first use. A proxy that ends TLS cannot sit between them.
 

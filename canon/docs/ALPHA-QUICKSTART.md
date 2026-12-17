@@ -13,8 +13,8 @@ Contents: [5 minutes from a laptop](#5-minutes-from-a-laptop) · [Agent setup](#
 updates. In short:
 
 ```sh
-frostline serve invite                    # on your own box (a team box: an admin runs sudo frostline team add NAME)
-# paste the install line it prints on the laptop, whole, with its --pinnedpubkey part; it also logs you in
+ssh you@BOX frostline connect you@BOX | sh   # on the laptop, for your own box: installs the client and connects it over ssh
+# a team box: an admin runs sudo frostline team add NAME; paste the install line it prints on the laptop, whole
 frostline mcp install --device NAME       # on the laptop: the tools for your agents; then restart them
 ```
 
@@ -196,18 +196,18 @@ Review the bundle before you send it: screenshots can show secrets.
 ## Run the box
 
 First install: [docs/install.md](../../docs/install.md). A one-person box needs nothing more for your laptop:
-`frostline serve invite`.
+`ssh you@BOX frostline connect you@BOX | sh`, run on the laptop.
 
 **A team box:** install with `--team`, then `sudo frostline team add NAME` for each person (the account must exist). People,
 invites, limits and isolation: [docs/team.md](../../docs/team.md). Team members are trusted: add only people to whom you would
 give a shell on the box ([SECURITY.md](https://github.com/crowd-volt/frostline/blob/main/SECURITY.md)).
 
-Each account's service is the user unit `frostline-serve.service`. An invite switches it on, and upgrades restart it. To switch
+Each account's service is the user unit `frostline-serve.service`. `frostline connect` or an invite switches it on, and upgrades restart it. To switch
 it off, as that account: `systemctl --user disable --now frostline-serve.service`.
 
 ### How a laptop reaches the box
 
-A tailnet, a VPN or private network, or an ssh tunnel; never the public internet. The steps for each:
+ssh (`frostline connect`, a one-person box), a tailnet, or a VPN or private network; never the public internet. The steps for each:
 [docs/laptop.md](../../docs/laptop.md#how-the-laptop-reaches-the-box).
 
 ### Updates

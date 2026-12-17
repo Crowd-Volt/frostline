@@ -23,12 +23,21 @@ import (
 
 const ownerMint = `{"name":"dev","code":"BBBB9XPM","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":9,"expires":1900000000}`
 
-// ownerBox is a one-person box seen by `serve invite`: it records everything the verb did to it.
+// ownerBox is a one-person box seen by `_connect`: it records everything the verb did to it.
 type ownerBox struct {
 	startErr, answerErr, mintErr, identityErr error
 	minted                                    string
 	did                                       []string
 	notInstalled                              bool
+	restartFixes                              bool // a restart makes the serve answer
+}
+
+func (b *ownerBox) Restart(_ context.Context, unit string) error {
+	b.did = append(b.did, "restart "+unit)
+	if b.restartFixes {
+		b.answerErr = nil
+	}
+	return nil
 }
 
 func (b *ownerBox) Enabled(_ context.Context, unit string) bool {
@@ -70,29 +79,36 @@ func ownerEnv(t *testing.T, box *ownerBox) (*Env, func() string, func() string) 
 	return env, out.String, errs.String
 }
 
-func invite(env *Env, jsonMode bool, args ...string) int {
-	return Route(context.Background(), env, append([]string{"serve", "invite"}, args...), jsonMode)
+func connectCall(env *Env, words ...string) int {
+	return Route(context.Background(), env, append([]string{"_connect"}, words...), true)
 }
 
 const startUnits = "start frostline-serve.service frostline-forward-broker.socket frostline-mcp-broker.socket"
 
-func TestOwnerInviteIsTheTeamInviteForTheOwnAccount(t *testing.T) {
+// answer is the marked line of a `_connect` answer, read by the laptop's own parser.
+func answer(t *testing.T, out string) (remote.ConnectAnswer, remote.Where) {
+	t.Helper()
+	a, w, err := remote.ParseAnswer([]byte("Welcome to the box\n" + out))
+	if err != nil {
+		t.Fatalf("%v in %q", err, out)
+	}
+	return a, w
+}
+
+// grant is the team invite for the own account, answered on the ssh pipe with the address the serve answers on.
+func TestConnectGrantIsTheTeamInviteForTheOwnAccount(t *testing.T) {
 	box := &ownerBox{}
 	env, out, errs := ownerEnv(t, box)
-	if code := invite(env, true); code != 0 {
+	if code := connectCall(env, "grant"); code != 0 {
 		t.Fatalf("code %d: %s", code, errs())
 	}
-	var got teamOutcome
-	if err := json.Unmarshal([]byte(out()), &got); err != nil {
-		t.Fatal(err)
-	}
-	inv, err := remote.ParseInvite(got.Invite) // the very parser `frostline login` uses
+	a, w := answer(t, out())
+	inv, err := remote.ParseInvite(a.Invite) // the very parser `frostline login` uses
 	if err != nil || inv.Host != "100.100.1.2" || inv.Port != servebox.DefaultPort || inv.Code != "BBBB9XPM" || inv.Pin != (https.Pin{1, 2, 3}) || inv.Core != coreFP || inv.Seq != 9 {
 		t.Fatalf("invite %+v %v", inv, err)
 	}
-	if got.Name != "dev" || got.ID != "0123456789ab" || got.Code != "BBBB-9XPM" ||
-		got.Install != "curl -q -fsS --connect-timeout 20 --pinnedpubkey "+inv.PinString()+" -k https://100.100.1.2:7400/i/BBBB-9XPM"+lineTail {
-		t.Fatalf("outcome %+v", got)
+	if w.Addr != netip.MustParseAddrPort("100.100.1.2:7400") || w.Pin != (https.Pin{1, 2, 3}) {
+		t.Fatalf("where %+v", w)
 	}
 	// identity before the serve starts, the serve answering before a code exists, one code for the own account
 	want := []string{"identity", startUnits, "answers 100.100.1.2:7400", "mint dev"}
@@ -101,54 +117,61 @@ func TestOwnerInviteIsTheTeamInviteForTheOwnAccount(t *testing.T) {
 	}
 }
 
-func TestOwnerInviteThroughATunnel(t *testing.T) {
+// where mints nothing; a box with no tailnet answers loopback, which ssh -W reaches on the box itself.
+func TestConnectWhereOnLoopback(t *testing.T) {
 	box := &ownerBox{}
 	env, out, errs := ownerEnv(t, box)
 	env.Interfaces = func() (map[string][]netip.Addr, error) { return map[string][]netip.Addr{}, nil }
-	if code := invite(env, false); code != 2 || len(box.did) != 0 || !strings.Contains(errs(), "--host 127.0.0.1") {
-		t.Fatalf("no tailnet and no --host: code %d did %q err %s", code, box.did, errs())
-	}
-	if code := invite(env, false, "--host=127.0.0.1"); code != 0 {
+	if code := connectCall(env, "where"); code != 0 {
 		t.Fatalf("code %d: %s", code, errs())
 	}
-	for _, part := range []string{"ssh -N -L 7400:127.0.0.1:7400 dev@BOX", "-k https://127.0.0.1:7400/i/BBBB-9XPM" + lineTail, "frostline serve invite --revoke 0123456789ab", PinWarning} {
-		if !strings.Contains(out(), part) {
-			t.Fatalf("missing %q in:\n%s", part, out())
-		}
+	a, w := answer(t, out())
+	if a.Invite != "" || w.Addr != netip.MustParseAddrPort("127.0.0.1:7400") || slices.ContainsFunc(box.did, func(s string) bool { return strings.HasPrefix(s, "mint") }) {
+		t.Fatalf("answer %+v did %q", a, box.did)
 	}
 }
 
-// Only a direct shell of the account mints: every other origin is refused before anything is touched, an extension child too.
-func TestOwnerInviteRefusesEveryOriginButADirectShell(t *testing.T) {
+// A serve started before its settings changed (#3318: an install over it) does not answer where they say: it is restarted once.
+func TestConnectRestartsAServeThatMoved(t *testing.T) {
+	box := &ownerBox{answerErr: errors.New("refused"), restartFixes: true}
+	env, out, errs := ownerEnv(t, box)
+	if code := connectCall(env, "where"); code != 0 {
+		t.Fatalf("code %d: %s", code, errs())
+	}
+	answer(t, out())
+	want := []string{"identity", startUnits, "answers 100.100.1.2:7400", "restart frostline-serve.service", "answers 100.100.1.2:7400"}
+	if !slices.Equal(box.did, want) {
+		t.Fatalf("did %q, want %q", box.did, want)
+	}
+}
+
+// Only a direct shell of the account answers: every other origin is refused before anything is touched, an extension child too.
+func TestConnectRefusesEveryOriginButADirectShell(t *testing.T) {
 	for _, origin := range []wire.Origin{"", wire.OriginSSHForced, wire.OriginServe, wire.OriginCodeMode, wire.OriginMCP, wire.OriginJournal, wire.OriginGated, wire.OriginExtension} {
-		for _, args := range [][]string{nil, {"--revoke", "0123456789ab"}} {
+		for _, words := range [][]string{{"grant"}, {"where"}, {"client", "linux-arm64"}} {
 			box := &ownerBox{}
-			env, _, errs := ownerEnv(t, box)
+			env, out, errs := ownerEnv(t, box)
 			env.Origin = origin
-			if code := invite(env, false, args...); code != 2 || len(box.did) != 0 || !strings.Contains(errs(), "direct shell") {
-				t.Errorf("origin %q %q: code %d did %q err %s", origin, args, code, box.did, errs())
+			if code := connectCall(env, words...); code != 2 || len(box.did) != 0 || !strings.Contains(errs(), "direct shell") || strings.Contains(out(), remote.ConnectMarker) {
+				t.Errorf("origin %q %q: code %d did %q err %s", origin, words, code, box.did, errs())
 			}
 		}
 	}
 }
 
-func TestOwnerInviteRefusals(t *testing.T) {
+func TestConnectRefusals(t *testing.T) {
 	team := `{"v":1,"box_slots":8,"members":{"dev":{"uid":1000,"port":7401,"net":1,"slots":4,"admin":false}}}`
 	for name, c := range map[string]struct {
 		arrange func(t *testing.T, env *Env, box *ownerBox)
 		says    string
-		args    []string
+		words   []string
 		code    int
 		touched bool // the serve was switched on before the refusal
 	}{
-		"root":                 {arrange: func(_ *testing.T, env *Env, _ *ownerBox) { env.Euid = 0 }, says: "not as root", code: 2},
-		"unknown word":         {args: []string{"alice"}, says: "unexpected", code: 2},
-		"host without value":   {args: []string{"--host"}, says: "takes one value", code: 2},
-		"host twice":           {args: []string{"--host", "a", "--host", "b"}, says: "takes one value", code: 2},
-		"revoke with host":     {args: []string{"--revoke", "x", "--host", "h"}, says: "takes no --host", code: 2},
-		"revoke of a non id":   {args: []string{"--revoke", "a b"}, says: "takes the id", code: 2},
-		"host that is no host": {args: []string{"--host", "evil/x"}, says: "cannot be used", code: 2},
-		"host with a space":    {args: []string{"--host", "a b"}, says: "cannot be used", code: 2},
+		"root":         {arrange: func(_ *testing.T, env *Env, _ *ownerBox) { env.Euid = 0 }, says: "not as root", code: 2},
+		"unknown word": {words: []string{"alice"}, says: "unexpected", code: 2},
+		"two words":    {words: []string{"grant", "x"}, says: "unexpected", code: 2},
+		"no words":     {words: []string{}, says: "unexpected", code: 2},
 		"unnamed account": {arrange: func(_ *testing.T, env *Env, _ *ownerBox) {
 			env.Admin.Account = func(int) (string, error) { return "", errors.New("no such uid") }
 		}, says: "cannot name this account", code: 1},
@@ -177,8 +200,12 @@ func TestOwnerInviteRefusals(t *testing.T) {
 		if c.arrange != nil {
 			c.arrange(t, env, box)
 		}
-		code := invite(env, false, c.args...)
-		if code != c.code || !strings.Contains(strings.ToLower(errs()), strings.ToLower(c.says)) || strings.Contains(out(), "/i/") {
+		words := c.words
+		if words == nil {
+			words = []string{"grant"}
+		}
+		code := connectCall(env, words...)
+		if code != c.code || !strings.Contains(strings.ToLower(errs()), strings.ToLower(c.says)) || strings.Contains(out(), remote.ConnectMarker) {
 			t.Errorf("%s: code %d err %q out %q", name, code, errs(), out())
 		}
 		started := slices.Contains(box.did, startUnits)
@@ -187,18 +214,6 @@ func TestOwnerInviteRefusals(t *testing.T) {
 		if started != c.touched || minted != wantMint {
 			t.Errorf("%s: did %q", name, box.did)
 		}
-	}
-}
-
-func TestOwnerRevoke(t *testing.T) {
-	box := &ownerBox{minted: `{"id":"0123456789ab","revoked":1}`}
-	env, out, errs := ownerEnv(t, box)
-	if code := invite(env, false, "--revoke", "0123456789ab"); code != 0 || !slices.Equal(box.did, []string{"revoke 0123456789ab"}) || !strings.Contains(out(), "withdrawn") {
-		t.Fatalf("code %d did %q out %s err %s", code, box.did, out(), errs())
-	}
-	box.mintErr = errors.New("core is down")
-	if code := invite(env, false, "--revoke", "0123456789ab"); code != 1 || !strings.Contains(errs(), "Core is down") {
-		t.Fatalf("code %d err %s", code, errs())
 	}
 }
 

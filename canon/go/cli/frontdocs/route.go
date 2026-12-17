@@ -12,7 +12,7 @@ import (
 	"frostline/schema"
 )
 
-// LoginPage and ContextPage are `frostline login --help` and `frostline context --help`.
+// LoginPage, ConnectPage and ContextPage are `frostline login --help`, `frostline connect --help` and `frostline context --help`.
 var (
 	LoginPage = argparse.Page{
 		Summary: "Log in to a box",
@@ -35,6 +35,23 @@ var (
 		Examples: []string{"frostline login fl-invite-XXXX --name team", "frostline context ls"},
 		SeeAlso:  []string{"frostline context", "frostline help team"},
 	}
+	ConnectPage = argparse.Page{
+		Summary: "Connect this machine to a box over ssh",
+		Body: "Whoever can ssh to the box connects with one line; nothing to keep open, no port, no code. The first time, on this " +
+			"machine: ssh you@BOX frostline connect you@BOX | sh. It installs the box's client at ~/.local/bin/frostline and " +
+			"connects. Later boxes: frostline connect you@BOX. Calls then reach the box through ssh, and ssh is opened again by " +
+			"itself when the network drops. A host of ~/.ssh/config works as typed (its port, jump host and key apply).",
+		Usage: []string{"frostline connect [-p PORT] [-J JUMP] [-i KEY] [--name NAME] [--default-device DEVICE] [USER@]HOST"},
+		Sections: []argparse.Section{{Title: "Flags", Rows: []argparse.Row{
+			{Label: "-p PORT", Text: "the box's ssh port"},
+			{Label: "-J JUMP", Text: "jump host(s), as ssh -J takes them"},
+			{Label: "-i KEY", Text: "the ssh key file"},
+			{Label: "--name NAME", Text: "the context's name (default: the host)"},
+			{Label: "--default-device DEVICE", Text: "the device commands use when they name none"},
+		}}},
+		Examples: []string{"ssh you@box frostline connect you@box | sh", "frostline connect lab", "frostline context rm lab"},
+		SeeAlso:  []string{"frostline context", "frostline login"},
+	}
 	ContextPage = argparse.Page{
 		Summary: "The boxes this machine uses",
 		Usage:   []string{"frostline context ls | use NAME | rm NAME", "frostline --context NAME COMMAND"},
@@ -48,14 +65,16 @@ var (
 	}
 )
 
-// Front is the page the front writes by hand for login, context, compare, agent-device, rn, mcp, serve, token and team; nil for
-// any other name.
+// Front is the page the front writes by hand for login, connect, context, compare, agent-device, rn, mcp, serve, token and
+// team; nil for any other name.
 func Front(name string) *argparse.Page {
 	switch name {
 	case "login":
 		return &LoginPage
 	case "context":
 		return &ContextPage
+	case "connect":
+		return &ConnectPage
 	case "compare":
 		return &compare.HelpPage
 	case "agent-device":

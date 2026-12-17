@@ -81,10 +81,10 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 
 ## Laptop login
 
-- **A route to the box is required:** tailnet, VPN or private network, or an ssh tunnel. Public internet exposure of a
+- **A route to the box is required:** ssh (`frostline connect`, a one-person box), tailnet, or VPN or private network. Public internet exposure of a
   serve is not supported.
-- **One serve port on a one-person box.** `frostline serve invite` uses port 7400; if another account's program holds it,
-  no invite is made. A one-person box serves its tailnet address or loopback (ssh tunnel); for a VPN or private-network
+- **One serve port on a one-person box.** `frostline connect` uses port 7400 on the box; if another account's program holds
+  it, connect stops and says so. A one-person box serves its tailnet address or loopback; for a VPN or private-network
   address use team mode.
 - **Some commands are box-only for now** (`run`, `gc`, `artifacts`, `setup`, `serve`, `team`, `token`,
   `device trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh

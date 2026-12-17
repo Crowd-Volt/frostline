@@ -13,8 +13,8 @@ import (
 )
 
 // forwardInstall is how a machine that holds the target gets its client (frostline_forward.CLIENT_INSTALL).
-const forwardInstall = "run the install line that `frostline serve invite` prints on the box (a team box: `sudo frostline team add NAME`; " +
-	"it runs `frostline login INVITE`)"
+const forwardInstall = "on the laptop, run `ssh YOU@BOX frostline connect YOU@BOX | sh` (a team box: run the install line " +
+	"`sudo frostline team add NAME` prints)"
 
 // Forward is `net status`: what a device's forwards are and the address it reaches them at, in one reply. A forward is added
 // by the client on the machine that holds the target (`net forward`); its box end (the hidden `_forward-agent` step) is started

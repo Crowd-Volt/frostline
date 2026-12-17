@@ -6,26 +6,21 @@ import "frostline/cli/argparse"
 // guide (TeamGuide): how a teammate gets onto the box, step by step.
 var (
 	ServePage = argparse.Page{
-		Summary: "Let your laptop reach this box",
-		Body: "serve invite makes an invite for your own laptop on a one-person box and switches the box's HTTPS service on for " +
-			"your account. On a team box an admin makes it with frostline team invite. The service itself runs in the " +
-			"background: frostline serve starts it by hand, in this shell.",
+		Summary: "Run this box's HTTPS service for your laptop",
+		Body: "To reach this box from your laptop, run on the laptop: ssh you@BOX frostline connect you@BOX | sh. connect " +
+			"switches this service on for your account; on a team box an admin lets people in with frostline team add. The " +
+			"service runs in the background: frostline serve starts it by hand, in this shell.",
 		Usage: []string{
-			"frostline serve invite [--host HOST]",
-			"frostline serve invite --revoke ID",
 			"frostline serve [--listen IP:PORT] [--i-understand-public]",
 		},
 		Sections: []argparse.Section{{Title: "Flags", Rows: []argparse.Row{
-			{Label: "--host HOST", Text: "invite: the name or address the laptop uses, when the box has no tailnet"},
-			{Label: "--revoke ID", Text: "invite: withdraw an invite nobody used"},
-			{Label: "--listen IP:PORT", Text: "serve: the one address to listen on"},
-			{Label: "--i-understand-public", Text: "serve: allow an address that is not private (not supported)"},
+			{Label: "--listen IP:PORT", Text: "the one address to listen on"},
+			{Label: "--i-understand-public", Text: "allow an address that is not private (not supported)"},
 		}}},
 		Examples: []string{
-			"frostline serve invite",
-			"frostline serve invite --host 127.0.0.1   (through an ssh tunnel)",
+			"frostline serve",
 		},
-		SeeAlso: []string{"frostline help team", "frostline token"},
+		SeeAlso: []string{"frostline connect", "frostline help team", "frostline token"},
 	}
 	TokenPage = argparse.Page{
 		Summary: "Tokens for a laptop, an agent or a job",

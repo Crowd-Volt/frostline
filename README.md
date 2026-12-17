@@ -98,7 +98,7 @@ and no separate server to install.
 |---|---|---|
 | **Both on the box.** You `ssh` in, or your agent runs there | Frostline on the box. Nothing else | Everything. The simplest way, and the one we recommend for agents |
 | **Agent on your laptop, app on the box** | Frostline on the box. Nothing on the laptop | The agent's two tools, over `ssh`. No Metro or backend from the laptop |
-| **Code, Metro or a backend on your laptop** | Frostline on the box, and [the laptop client](docs/laptop.md), with both machines on one tailnet | All of that, and your local builds, Metro and backends reach the device |
+| **Code, Metro or a backend on your laptop** | Frostline on the box, and [the laptop client](docs/laptop.md): one line on the laptop, `ssh you@BOX frostline connect you@BOX \| sh` | All of that, and your local builds, Metro and backends reach the device |
 
 For the second row, give the agent this line:
 

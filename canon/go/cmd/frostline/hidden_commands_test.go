@@ -28,8 +28,8 @@ var earlyRoutes = map[string]string{
 		"and a serve child naming no context open no store (resolveRemote). No origin rule of its own",
 	"argparse.AnswerVersion": "`version`: its usage error or --help page from the catalog, and whether --licence was asked",
 	"render.Version":         "`version`: prints this kit's release from its metadata files (local.InstalledKit); no call to the core",
-	"app.routeContexts": "`login` and `context`: refuses root and every restricted origin but `context ls`, which prints the saved " +
-		"contexts' names, URLs, public pins and default devices (contextsRestricted, contextVerb)",
+	"app.routeContexts": "`login`, `context`, `connect` and the box's `_connect`: refuses root and every restricted origin but `context ls`, " +
+		"which prints the saved contexts' names, URLs, public pins and default devices (contextsRestricted, contextVerb)",
 	"app.routeUpdate": "`update`: refuses every restricted origin first, a box's own update too (update.go); then a box's own " +
 		"`update` with no context steps aside to the kit's updater past the origin, and the laptop route refuses root",
 	"team.StrangerHelp": "help for an account the team box does not list: argparse.Answer prints the catalog's --help page",
@@ -172,7 +172,7 @@ var refusingRoutes = map[string]struct {
 	file   string
 	before []string
 }{
-	"routeContexts": {"cmd/frostline/remote.go", []string{"len", "helpRequested", "writeCommandError", "app.contextsAllowed", "fail"}},
+	"routeContexts": {"cmd/frostline/remote.go", []string{"len", "helpRequested", "writeCommandError", "app.contextsAllowed", "fail", "connectVerb"}},
 	"routeUpdate":   {"cmd/frostline/update.go", []string{"len", "writeCommandError"}},
 }
 

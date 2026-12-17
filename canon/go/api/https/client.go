@@ -76,6 +76,23 @@ func NewClient(base string, pin Pin, token string, build Build, tempDir string) 
 	return newClient(u, &http.Client{Transport: transport, CheckRedirect: noRedirect}, token, build, tempDir), nil
 }
 
+// DialTLS opens a connection to the box that has finished its TLS handshake with the pinned key (ClientTLS) and offered h2.
+type DialTLS func(ctx context.Context) (net.Conn, error)
+
+// NewClientVia is NewClient over a transport of the caller's: every connection comes from dial, which must check the pin
+// itself (an ssh-carried context: cli/remote). base still names the box in requests; nothing dials it.
+func NewClientVia(base string, dial DialTLS, token string, build Build, tempDir string) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.User != nil || dial == nil {
+		return nil, fmt.Errorf("%w: %q: want https://HOST:PORT", ErrEndpoint, base)
+	}
+	transport := clientTransport(Pin{}, 30*time.Second, 15*time.Second)
+	transport.TLSClientConfig = nil
+	transport.DialContext = nil
+	transport.DialTLSContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }
+	return newClient(u, &http.Client{Transport: transport, CheckRedirect: noRedirect}, token, build, tempDir), nil
+}
+
 // neverConnected reports a request whose connection did not open.
 func neverConnected(err error) bool {
 	var op *net.OpError

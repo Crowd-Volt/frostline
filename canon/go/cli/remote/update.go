@@ -151,16 +151,12 @@ func install(ctx context.Context, rc *Resolved, self https.Build, exe string, op
 	if err := checkInstallDir(exe); err != nil {
 		return res, err
 	}
-	pin, err := https.ParsePin(rc.Pin)
-	if err != nil {
-		return res, fmt.Errorf("%w: %w", ErrContext, err)
-	}
 	if rc.Core == "" {
 		return res, fmt.Errorf("%w: this context has no core key, so its box cannot update the front; log in again with a new invite (frostline team invite NAME)", ErrUpdate)
 	}
-	client, err := https.NewClient(rc.URL, pin, rc.Token, self, "")
+	client, err := rc.newClient(rc.dir, rc.Token, self)
 	if err != nil {
-		return res, fmt.Errorf("%w: %w", ErrContext, err)
+		return res, err
 	}
 	m, err := client.ClientManifest(ctx)
 	if err != nil {

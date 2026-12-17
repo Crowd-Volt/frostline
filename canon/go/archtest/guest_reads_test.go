@@ -375,6 +375,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/clientkit.go:Open",                                    // host: the kit's own client build, checked against its pin before it is sent
 		"cli/remote/caller.go:SelfBuild",                                 // host: the caller's own executable, hashed to name this build to the box
 		"cli/remote/context.go:OpenStore",                                // host: the caller's own private contexts directory
+		"cli/remote/ssh.go:canAsk",                                       // host: the caller's own terminal, to know whether ssh may ask
 		"cli/remote/context.go:List",                                     // host: the caller's own private contexts directory
 		"cmd/treecensus/main.go:run",                                     // host: an offline tool reading the recorded tree files the operator names, never a live guest path
 		"adapters/hostfacts/recording_linux.go:Live",                     // host: the core's private take folder, an os.Root of it, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded

@@ -43,6 +43,11 @@ func (userUnits) Start(ctx context.Context, units ...string) error {
 	return systemctlUser(ctx, append([]string{"enable", "--now"}, units...)...)
 }
 
+// Restart restarts a unit that runs with settings it read before they changed.
+func (userUnits) Restart(ctx context.Context, unit string) error {
+	return systemctlUser(ctx, "restart", unit)
+}
+
 // coreEnroll asks the account's own core the way `team invite` does for a member (serve.RunEnroll).
 func coreEnroll(socket string) func(context.Context, string, string) (json.RawMessage, error) {
 	return func(ctx context.Context, action, value string) (json.RawMessage, error) {

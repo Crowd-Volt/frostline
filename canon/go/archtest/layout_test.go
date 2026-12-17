@@ -107,7 +107,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/tap_records_linux.go":   699,
 	"cmd/frostline/agentdevice.go":              2377, // `frostline agent-device`: its usage refusals, the front's call path handed to cli/agentdevice, the context check; +153: a launch's watcher (the same verb run again by cli/agentdevice) ends the client's process group
 	"cmd/frostline/compare.go":                  4181,
-	"cmd/frostline/context_info.go":             5567,
+	"cmd/frostline/context_info.go":             5578, // +11: connect is a verb of this machine
 	"cmd/frostline/device.go":                   1332,
 	"cmd/frostline/extension_darwin.go":         83,
 	"cmd/frostline/extension_linux.go":          4463,
@@ -115,15 +115,16 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/keeper.go":                   1072,
 	"cmd/frostline/main.go":                     20784, // -7: version answers JSON only when asked (argparse Options.AskedJSON), a comment shortened; +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser
 	"cmd/frostline/mcp.go":                      10732, // -1: `mcp install` on the box writes its own agents' `frostline mcp` entry (mcpinstall.OnBox)
-	"cmd/frostline/mcp_remote.go":               2641,
-	"cmd/frostline/mcpbroker_linux.go":          568, // +38: the caller's origin wired into the unit host, so `_team-enroll` tells the core who asks
+	"cmd/frostline/mcp_remote.go":               2821,  // +180: a connected box's ssh master ends with the agent's session
+	"cmd/frostline/mcpbroker_linux.go":          568,   // +38: the caller's origin wired into the unit host, so `_team-enroll` tells the core who asks
 	"cmd/frostline/mcpbroker_other.go":          143,
+	"cmd/frostline/connect.go":                  4027, // `frostline connect`: which side of the ssh line this is; the flow is cli/remote/connect.go
 	"cmd/frostline/refusals.go":                 845,
-	"cmd/frostline/remote.go":                   18281, // +317: logins and context changes need a direct shell; `context ls` stays readable (T-14)
+	"cmd/frostline/remote.go":                   18450, // +169: connect and _connect behind the same refusals as login, and context rm revokes a connected token; +317: logins and context changes need a direct shell; `context ls` stays readable (T-14)
 	"cmd/frostline/rn.go":                       3298,
 	"cmd/frostline/rn_linux.go":                 637,
 	"cmd/frostline/rn_other.go":                 325,
-	"cmd/frostline/routes.go":                   8739,
+	"cmd/frostline/routes.go":                   8711,
 	"cmd/frostline/screenshot.go":               3403,
 	"cmd/frostline/serve_linux.go":              2838,
 	"cmd/frostline/serve_other.go":              266,

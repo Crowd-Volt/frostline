@@ -11,7 +11,7 @@ with examples.
 - [Wait and check](#wait-and-check): wait, expect, record
 - [When things go wrong](#when-things-go-wrong): doctor, logs, autopsy, report, status, gc
 - [Tests and agents](#tests-and-agents): test, run, mcp
-- [Laptops and teams](#laptops-and-teams): serve, token, team
+- [Laptops and teams](#laptops-and-teams): connect, serve, token, team
 - [More commands](#more-commands): agent-device, artifacts, compare, context, fork, frame, help, login, net, rn, update, version
 - [Kit extensions](#kit-extensions)
 
@@ -1715,32 +1715,60 @@ See also
 
 ## Laptops and teams
 
+### `frostline connect`
+
+```text
+Connect this machine to a box over ssh
+
+Whoever can ssh to the box connects with one line; nothing to keep open, no port, no code. The
+first time, on this machine: ssh you@BOX frostline connect you@BOX | sh. It installs the box's
+client at ~/.local/bin/frostline and connects. Later boxes: frostline connect you@BOX. Calls then
+reach the box through ssh, and ssh is opened again by itself when the network drops. A host of
+~/.ssh/config works as typed (its port, jump host and key apply).
+
+Usage
+  frostline connect [-p PORT] [-J JUMP] [-i KEY] [--name NAME] [--default-device DEVICE]
+  [USER@]HOST
+
+Examples
+  ssh you@box frostline connect you@box | sh
+  frostline connect lab
+  frostline context rm lab
+
+Flags
+  -p PORT                  the box's ssh port
+  -J JUMP                  jump host(s), as ssh -J takes them
+  -i KEY                   the ssh key file
+  --name NAME              the context's name (default: the host)
+  --default-device DEVICE  the device commands use when they name none
+
+See also
+  frostline context
+  frostline login
+```
+
 ### `frostline serve`
 
 ```text
-Let your laptop reach this box
+Run this box's HTTPS service for your laptop
 
-serve invite makes an invite for your own laptop on a one-person box and switches the box's HTTPS
-service on for your account. On a team box an admin makes it with frostline team invite. The
-service itself runs in the background: frostline serve starts it by hand, in this shell.
+To reach this box from your laptop, run on the laptop: ssh you@BOX frostline connect you@BOX | sh.
+connect switches this service on for your account; on a team box an admin lets people in with
+frostline team add. The service runs in the background: frostline serve starts it by hand, in this
+shell.
 
 Usage
-  frostline serve invite [--host HOST]
-  frostline serve invite --revoke ID
   frostline serve [--listen IP:PORT] [--i-understand-public]
 
 Examples
-  frostline serve invite
-  # through an ssh tunnel
-  frostline serve invite --host 127.0.0.1
+  frostline serve
 
 Flags
-  --host HOST            invite: the name or address the laptop uses, when the box has no tailnet
-  --revoke ID            invite: withdraw an invite nobody used
-  --listen IP:PORT       serve: the one address to listen on
-  --i-understand-public  serve: allow an address that is not private (not supported)
+  --listen IP:PORT       the one address to listen on
+  --i-understand-public  allow an address that is not private (not supported)
 
 See also
+  frostline connect
   frostline help team
   frostline token
 ```

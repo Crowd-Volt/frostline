@@ -39,6 +39,9 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 	if err != nil {
 		return writeFailure(app.stderr, err)
 	}
+	if c, ok := app.remote.(interface{ CloseSSH(ctx context.Context) }); ok {
+		defer c.CloseSSH(ctx) // a connected box's ssh master (a shell there) ends with the agent's session
+	}
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close() }() // ends the pump when the call ends first
 	// What the agent starts with the machine tools (on the session's device) ends with the session.

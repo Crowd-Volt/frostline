@@ -291,13 +291,14 @@ one member's, never all crowd onto the CPUs apps are otherwise kept off. Weight 
 | `frostline-mcp-broker.socket/.service` | `%t/frostline/mcp.sock` (0600): the one place a served `frostline mcp` session starts; accepts only the member's own serve unit |
 | `frostline-forward-broker.socket/.service` | `%t/frostline/forward.sock` (0600): runs the forward agent (no sudo: `frostline_launch.py enter -- python3 -B frostline.py ... _forward-agent ...`), which asks the arbiter for the lease |
 
-**A personal box's laptop** uses these units too. The installer writes them but switches none on: the owner runs
-`frostline serve invite [--host HOST]` from their own direct shell (never as root, never from an agent, Code Mode, an
-extension, a forced ssh command or serve itself), which enables and starts the three for that account, waits until the
-serve shows the account's TLS key on its port, and mints one invite through the account's own core (`_enroll mint`, the
-same code a member gets from `team invite`: one use, 24 hours). The laptop runs the install line it prints (`curl ... /i/XXXX-XXXX | sh`), which installs the front and logs in. A team box
-refuses `serve invite`: its invites are the administrator's. `serve invite --revoke ID` withdraws an unused code; a
-login already made is ended with `frostline token revoke NAME`. An upgrade restarts the units that are on.
+**A personal box's laptop** uses these units too. The installer writes them but switches none on: the laptop's
+`frostline connect` runs `frostline _connect grant` on the box over the owner's ssh login, which only a direct shell of the
+account may (never root, an agent, Code Mode, an extension, a forced ssh command or serve itself). It enables and starts the
+three for that account, waits until the serve shows the account's TLS key on its port (restarting a serve that does not
+answer where its settings say, once), and mints one invite through the account's own core (`_enroll mint`, the same code a
+member gets from `team invite`: one use, 24 hours), which the laptop redeems at once through `ssh -W` to that port. A team
+box refuses `_connect`: its invites are the administrator's. A login is ended with `frostline token revoke NAME`, or from
+the laptop with `frostline context rm NAME`. An upgrade restarts the units that are on.
 
 ## A 4.38 team box
 

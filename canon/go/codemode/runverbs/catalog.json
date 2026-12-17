@@ -126,6 +126,8 @@
   "version",
   "login",
   "context",
+  "connect",
+  "_connect",
   "compare",
   "agent-device",
   "record analyze",

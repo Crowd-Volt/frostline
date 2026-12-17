@@ -7,9 +7,9 @@
     {"title": "Wait and check", "verbs": ["wait", "expect", "record"]},
     {"title": "When things go wrong", "verbs": ["doctor", "logs", "autopsy", "report", "status", "gc"]},
     {"title": "Tests and agents", "verbs": ["test", "run", "mcp"]},
-    {"title": "Laptops and teams", "verbs": ["serve", "token", "team"]}
+    {"title": "Laptops and teams", "verbs": ["connect", "serve", "token", "team"]}
   ],
-  "laptop_group": {"title": "On this machine", "verbs": ["login", "context", "update", "net forward", "rn", "mcp", "compare", "version"]},
+  "laptop_group": {"title": "On this machine", "verbs": ["connect", "login", "context", "update", "net forward", "rn", "mcp", "compare", "version"]},
   "start": {"title": "Start here", "verbs": ["up", "look", "tap", "down", "mcp", "doctor"]},
   "try": [
     "frostline up settings  (a device with iOS Settings: no app needed)",
@@ -32,6 +32,7 @@
     "artifacts save": "copy a file to yours",
     "autopsy": "explain a failed run",
     "compare": "compare two builds or runs",
+    "connect": "connect a laptop over ssh",
     "context": "the boxes this machine uses",
     "device": "your devices and their settings",
     "device appearance": "switch light or dark",
@@ -94,7 +95,7 @@
     "run": "run a script, or show runs",
     "run list": "list your recent runs",
     "run show": "what one run did",
-    "serve": "let your laptop reach this box",
+    "serve": "run the box's laptop service",
     "scene": "stream the scene, for a drawn viewer",
     "setup": "set up the iOS runtime",
     "state": "kept app data and snapshots",

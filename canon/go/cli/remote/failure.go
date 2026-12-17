@@ -61,6 +61,10 @@ func unreachable(err error) (message, next string) {
 		address = u.Host
 	}
 	if errors.As(err, &op) {
+		if op.Op == "dial" && op.Net == "ssh" {
+			return fmt.Sprintf("cannot reach the box over ssh (%v), so nothing ran; check this machine's network and that the box is on", op.Err),
+				"run the command again"
+		}
 		if op.Op == "dial" {
 			return fmt.Sprintf("cannot reach the box at %s (%v), so nothing ran; check this machine's VPN or tailnet and that the box is on", address, op.Err),
 				"run the command again"

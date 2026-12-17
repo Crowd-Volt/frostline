@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -76,9 +77,16 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 	}
 	r := newRig(t, list+"\n"+execute("2", check)+"\n"+execute("3", check+".gone.ts")+"\n")
 	r.save(t, "box", "d1")
-	r.app.dial = dial
+	closed := 0
+	r.app.dial = func(rc remote.Resolved) (remoteCaller, error) {
+		c, err := dial(rc)
+		return &sshCaller{remoteCaller: c, closed: &closed}, err
+	}
 	if code := r.run(t, "mcp", "--keep", "--grace", "30"); code != 0 {
 		t.Fatalf("exit %d: %s %s", code, r.stdout, r.stderr)
+	}
+	if closed != 1 { // a connected box's ssh master (a shell there) ends with the agent's session
+		t.Fatalf("the ssh master was closed %d times", closed)
 	}
 	if got := r.stderr.String(); got != "--device=d1 mcp --client-files --keep --grace=30\n" {
 		t.Fatalf("the box ran %q", got)
@@ -106,6 +114,14 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 		}
 	}
 }
+
+// sshCaller is a connected box's caller: it has an ssh master to close.
+type sshCaller struct {
+	remoteCaller
+	closed *int
+}
+
+func (c *sshCaller) CloseSSH(context.Context) { *c.closed++ }
 
 // BUG-skill-copies-never-refresh: on a laptop, `frostline mcp` through a context brings this machine's skill copy to the text of
 // this front, which `frostline update` replaced; the box is sent nothing about it.

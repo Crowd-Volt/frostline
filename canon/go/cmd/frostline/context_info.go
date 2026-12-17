@@ -115,7 +115,7 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode, 
 	say := func(text string) int { return app.printResult(false, nil, strings.TrimRight(text, "\n")) }
 	if len(words) == 0 && jsonMode {
 		return app.printResult(true, map[string]any{"ok": true, "cmd": "help", "context": rc.Name, "box": frontdocs.ContextVerbs(&catalog),
-			"this_machine": []string{"login", "context", "update", "compare", "rn", "mcp", "version", "help"}}, "")
+			"this_machine": []string{"connect", "login", "context", "update", "compare", "rn", "mcp", "version", "help"}}, "")
 	}
 	if len(words) == 0 {
 		return say(frontdocs.Laptop(&catalog, rc.Name, rc.URL, host, all, opts))

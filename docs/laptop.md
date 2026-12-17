@@ -44,39 +44,71 @@ and the device cannot reach a Metro or a backend on the laptop.
 It is not faster: an empty agent call took 16 ms over `ssh` and 17 ms with the client (measured on one box, over the same
 network).
 
-**Setting the client up without a tailnet is clumsy today:** it takes an ssh tunnel that stays open in its own terminal. A
-one-line setup over ssh is planned. Until then, use one of the first two ways if you can, or put both machines on a tailnet.
-
-There is no separate server to install. The service is part of the same Frostline install, and making an invite switches it on.
+There is no separate server to install. The service is part of the same Frostline install, and connecting switches it on.
 If the box is a team's, read [one person or a team](team.md) too.
 
 ## What you need
 
 - A box with Frostline installed ([install](install.md)): your own, or a team's, with an account for you.
-- A macOS or Linux laptop (arm64 or x86_64) with `curl`.
-- **Both machines on one tailnet** ([Tailscale](https://tailscale.com)). This is the way to use today. Without one, see
-  [the other routes](#how-the-laptop-reaches-the-box) before you start: their steps are different.
+- A macOS or Linux laptop (arm64 or x86_64).
+- **Your own box:** `ssh you@BOX` works from the laptop. Nothing else: no tailnet, no port to open.
+- **A team box:** a tailnet, VPN or private network between the laptop and the box ([routes](#how-the-laptop-reaches-the-box)).
 
 ## Install it
 
-**1. Make an invite, on the box.**
+### Your own box: one line
 
-| Whose box | Run on the box |
-|---|---|
-| Your own | `frostline serve invite`, from your own shell, without `sudo` |
-| A team box, a new person | `sudo frostline team add NAME` (an admin; the account must exist) |
-| A team box, a new invite | `sudo frostline team invite NAME` (an admin) |
+On the laptop, as yourself, with `you@BOX` being what you already type to `ssh` into the box:
 
-Each prints one install line that starts with `curl` and ends with `| sh`. It works once, for 24 hours, and is shown only now.
-Making an invite also switches on the box's HTTPS service for that account, and it stays on. If the box has no tailnet, the
-command stops and says so: go to [the other routes](#how-the-laptop-reaches-the-box).
+```sh
+ssh you@BOX frostline connect you@BOX | sh
+```
+
+It installs `~/.local/bin/frostline` from the box and connects it to the box. The last lines say that it works and what to type
+next. If `~/.local/bin` is not on your `PATH`, it prints the exact line to add to your shell's startup file; it does not edit
+the file itself.
+
+A host from `~/.ssh/config` works as typed, with its port, jump host and key. Without one, put `-p PORT`, `-J JUMP` or `-i KEY`
+after `connect` too: `ssh -p 2222 you@BOX frostline connect -p 2222 you@BOX | sh`. Other ssh options go in `~/.ssh/config`.
+
+The client reaches the box through ssh from then on: there is no tunnel to keep open and no port on the laptop. It keeps one ssh
+connection for 5 minutes after the last command, and `frostline mcp` closes it when the agent's session ends. It opens the
+connection again by itself, for example after the laptop slept. If your key has a passphrase and no ssh agent holds it, ssh
+asks for it on the terminal.
+
+To connect another box later, the client is already there: `frostline connect you@OTHER`.
+
+#### What connect trusts
+
+**The live ssh connection.** While that connection is open, any program that runs as your user on the laptop can use it to
+run commands on the box as you. It needs no key or passphrase. This is the same as turning on ssh's own `ControlMaster`. The
+laptop account is the boundary: don't connect from an account that runs programs you don't trust.
+
+**Your box shell's output.** `| sh` runs everything the box sends on standard output, including anything your startup files
+on the box (`~/.bashrc`, `~/.profile`) print before the script. Keep those files quiet on standard output, and never let them
+print text that someone else controls.
+
+**The sha256 check.** The script checks the client it downloads against a sha256 in the script. That proves the download
+arrived whole, with no banner text mixed in. It does not prove the box is honest: the script and the client both come from the
+box, and running the line already trusts that box account. The line also replaces any `~/.local/bin/frostline` you have, and
+the client then takes its updates from that box. To connect more boxes without moving updates, run `frostline connect
+you@OTHER` instead.
+
+**Your known_hosts file.** ssh's own host-key check is what proves you reached your box. Running `frostline connect` again
+accepts whatever key the box's service now shows, because ssh vouched for the box. Keep `StrictHostKeyChecking` on, and don't
+answer yes to a changed host key you can't explain.
+
+### A team box: an invite
+
+**1. An admin makes an invite, on the box:** `sudo frostline team add NAME` for a new person, `sudo frostline team invite NAME`
+for a new invite. Each prints one install line that starts with `curl` and ends with `| sh`. It works once, for 24 hours, and
+is shown only now.
 
 **2. Paste the line on the laptop**, as yourself, not as root. Copy all of it. **Do not remove the pin** (`--pinnedpubkey ...`):
 without it, anyone on the network path can run code on your laptop.
 
-It installs `~/.local/bin/frostline`, checks the download against the box's key, and logs you in. There is no separate
-login step. If it notes that `~/.local/bin` is not on your `PATH`, add the line it shows. If it says `not installed`, nothing
-was installed, and the line above it says why:
+It installs `~/.local/bin/frostline`, checks the download against the box's key, and logs you in. If it says
+`not installed`, nothing was installed, and the line above it says why:
 
 | `curl` says | Why |
 |---|---|
@@ -85,8 +117,7 @@ was installed, and the line above it says why:
 | `login failed`, and `the invite is still unused` | the box was busy: paste the same line again |
 | a `pinned public key` error | the line is wrong, or this is not your box: ask for a new one |
 
-To withdraw an unused invite, run `frostline serve invite --revoke ID` (on a team box,
-`sudo frostline team invite --revoke ID NAME`). The box prints the ID with the invite.
+To withdraw an unused invite: `sudo frostline team invite --revoke ID NAME`. The box prints the ID with the invite.
 
 ## Give your agents the tools
 
@@ -136,7 +167,9 @@ The client can know several boxes. `frostline context ls` lists them, `frostline
 
 The client trusts only the box's own key, so a proxy that opens TLS in the middle cannot work.
 
-- **Tailnet.** Nothing to set up: the invite names the box's tailnet address.
+- **ssh (your own box).** `frostline connect` carries the client's connection inside ssh (`ssh -W`), so ssh's login is the only
+  thing the laptop needs. TLS with the box's key runs inside it as on any other route.
+- **Tailnet (a team box).** Nothing to set up: the invite names the box's tailnet address.
 - **VPN or private network (team boxes).** An admin names one address of the box, restarts each member's service and makes new
   invites. Open TCP 7401-7499 to your laptops only.
 
@@ -148,58 +181,15 @@ The client trusts only the box's own key, so a proxy that opens TLS in the middl
 
   If a member's service does not come back, fix or remove the file, then:
   `sudo systemctl --machine=NAME@.host --user reset-failed frostline-serve.service && sudo systemctl --machine=NAME@.host --user restart frostline-serve.service`.
-- **An ssh tunnel.** It needs no tailnet, but more steps: [below](#with-an-ssh-tunnel).
 - **The public internet is not supported.** Do not give the service a public address, forward a public port to it, or publish it
   through a public tunnel.
 
 How the service works, and its security rules: [SERVE.md](../canon/remote/SERVE.md).
 
-### With an ssh tunnel
-
-You need two terminals on the laptop. `you@BOX` below is what you already type to `ssh` into the box. The steps use port 7400,
-the usual one for your own box. If step 1 prints another port, use that one in step 2.
-
-1. **Terminal 1: make the invite on the box.**
-
-   ```sh
-   ssh you@BOX
-   frostline serve invite --host 127.0.0.1             # your own box
-   ```
-
-   On a team box, an admin runs `sudo frostline team invite NAME --host 127.0.0.1` and sends you the line.
-
-   You see `serve on port 7400`, a reminder to keep a tunnel running, and one long line that starts with `curl` and ends with
-   `| sh`. Copy the whole `curl` line. It works once, for 24 hours. Then type `exit`: terminal 1 is on the laptop again.
-
-2. **Terminal 2: open the tunnel, on the laptop.**
-
-   ```sh
-   ssh -N -L 7400:127.0.0.1:7400 you@BOX
-   ```
-
-   It prints nothing and does not come back to the prompt. That is right. **Leave this terminal open**, now and whenever you
-   use the client.
-
-3. **Terminal 1: paste the `curl` line, on the laptop.** You see `Logged in to 127.0.0.1`, then
-   where the client was installed.
-
-4. **Terminal 1: check it.**
-
-   ```sh
-   frostline up settings
-   ```
-
-   You see `Settings is on screen`; the first launch on a box can take two minutes. `frostline down` stops it.
-
-If the tunnel closes, for example when the laptop sleeps, `frostline` commands on the laptop stop with
-`Cannot reach the box at 127.0.0.1:7400`. Run the line from step 2 again. You do not need a new invite.
-
-If `ssh` says `Address already in use`, the port is taken on the laptop. Choose another, for example
-`ssh -N -L 7500:127.0.0.1:7400 you@BOX`, and change the port in the `curl` line's `https://127.0.0.1:7400` to match.
-
 ## Your login
 
-A login lasts 30 days. After that the box refuses it: ask for a new invite and run the new line. The login can drive your
+A login lasts 30 days. On your own box, run `frostline connect you@BOX` again: within 7 days of the end it makes a new login
+and ends the old one; before that it only says you are connected. On a team box, ask for a new invite. The login can drive your
 devices, add apps and carry forwards. It cannot administer the box.
 
 On the box, `frostline token ls` lists logins and `frostline token revoke NAME` ends one, with its open sessions. To switch the
@@ -211,7 +201,12 @@ systemctl --user disable --now frostline-serve.service frostline-forward-broker.
 
 That does not end logins: revoke them too.
 
-**A login for one device only**, for example for an agent. Make a token on the box (it is printed once; save it in a file on the
+**To undo a connect**, on the laptop: `frostline context rm BOX` ends that login on the box too, and closes the ssh connection.
+If it cannot reach the box, or your key needs a terminal, it says the box's token is still valid, until when, and prints the
+exact `ssh ... frostline token revoke NAME` line to run later. Then `rm ~/.local/bin/frostline` if no other box uses it.
+
+**A login for one device only**, for example for an agent, on a box the laptop reaches by tailnet, VPN or private network (not
+yet through `connect`). Make a token on the box (it is printed once; save it in a file on the
 laptop), then log in under another name, or it replaces your own login:
 
 ```sh

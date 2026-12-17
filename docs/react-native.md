@@ -54,8 +54,8 @@ The box is the arm64 Linux machine that Frostline is installed on. The rule for 
 | **Good for** | an agent that works on the Linux machine, over `ssh` or in the cloud | a project you already have open on your laptop |
 | **Set it up** | install Node and your project on the box | install the [Frostline laptop client](laptop.md) |
 
-For the second way, on the Mac or Linux machine that runs Metro, run the install line your admin gave you there once (on your
-own box, `frostline serve invite` prints it).
+For the second way, on the Mac or Linux machine that runs Metro, run once `ssh you@BOX frostline connect you@BOX | sh` (your own
+box) or the install line your admin gave you (a team box).
 
 The commands on this page are the same for both.
 
@@ -261,7 +261,7 @@ that `rn push` cannot know about, such as local native code outside `ios/`; the 
 - `rn up` needs a simulator development build. A release build has its JavaScript baked in and does not ask Metro: use
   [`rn push`](#release-builds-without-a-mac) for it.
 - One `rn up` session runs per device. An account can hold eight forwards at once, and Metro takes one of them.
-- From a laptop, the login needs the `forward` permission. The install line gives it; a token made for one device may not
+- From a laptop, the login needs the `forward` permission. `connect` and the install line give it; a token made for one device may not
   have it. Without it, `rn up` stops before it starts anything.
 - Keep user names, passwords, queries and fragments out of URLs in `--app-arg`: `rn up` refuses them.
 - Maps in a React Native app are untested. App kinds and known gaps: [what works](compatibility.md).

@@ -1094,6 +1094,12 @@
     }
    }
   },
+  "serve invite": {
+   "pr": 3324,
+   "ruling": "founder 12-17 (\"literally unuseable\"): a laptop reaches a one-person box one way, through the ssh login it already has; a team box's invites stay with `team invite`",
+   "use": null,
+   "note": "on your laptop run `ssh YOU@BOX frostline connect YOU@BOX | sh` (a team box: `sudo frostline team invite NAME`)"
+  },
   "serve token": {
    "pr": 1952,
    "ruling": "one path per operation: renamed or merged; nothing runs under the old name",

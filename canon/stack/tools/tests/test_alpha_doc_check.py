@@ -38,6 +38,14 @@ class AlphaDocCheck(unittest.TestCase):
         for words in (['start'], ['_rn-push', 'MyApp'], ['push', 'MyApp', '--stage-only'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
             self.assertIsNotNone(DC._rn(words), words)
 
+    def test_connect_words_and_the_removed_serve_invite(self) -> None:
+        good = [['you@BOX'], ['you@BOX', '-p', '2222', '-J', 'jump', '-i', '~/.ssh/id'], []]
+        self.assertEqual([DC._connect(words) for words in good], [None] * len(good))
+        for words in (['-p', '22', 'box'], ['box', '-o', 'ProxyCommand=x'], ['box', '-p']):
+            self.assertIsNotNone(DC._connect(words), words)
+        self.assertIsNotNone(DC._serve(['invite']))
+        self.assertIsNone(DC._serve([]))
+
     def test_the_kit_ships_one_named_copy_of_each_doc(self) -> None:
         self.assertEqual(DC.COMMAND_DOCS, ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md', 'DEV-OVERLAY.md'))
         self.assertEqual(DC.AGENT_NAMES, ('SKILL.md', 'AGENTS.md'))

@@ -73,7 +73,7 @@ func TestNetStatusListsTheForwardsTheAddressAndHowToAddOne(t *testing.T) {
 	}
 	var hint string
 	_ = json.Unmarshal(got.body["next"], &hint)
-	for _, want := range []string{"frostline login INVITE", "frostline --device u1-d net forward 8081", "Linux"} {
+	for _, want := range []string{"frostline connect YOU@BOX", "frostline --device u1-d net forward 8081", "Linux"} {
 		if !strings.Contains(hint, want) {
 			t.Errorf("the next step lacks %q: %s", want, hint)
 		}

@@ -17,8 +17,8 @@ Frostline has two modes. Choose by who uses the box, the arm64 Linux machine tha
 |---|---|---|
 | **Who uses the box** | one account | several accounts, each a person or an agent with its own Linux account |
 | **Install** | the [install](install.md#install-on-the-box-everyone) | the same, with `--team` |
-| **Connect a laptop** | `frostline serve invite`, as yourself | an admin runs `sudo frostline team add NAME`, also for themselves |
-| **Routes to the box** | a tailnet or an ssh tunnel | also a VPN or private network |
+| **Connect a laptop** | `ssh you@BOX frostline connect you@BOX \| sh`, on the laptop | an admin runs `sudo frostline team add NAME`, also for themselves |
+| **Routes to the box** | ssh | a tailnet, a VPN or private network |
 | **Devices at once** | what CPU and memory hold | also a count: 6 for each person and 24 for the box, unless you change it |
 | **A started device kept waiting**, for faster launches | one, on a box with 12 GiB of memory or more | off until an admin turns it on |
 

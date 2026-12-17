@@ -45,20 +45,28 @@ func SelfBuild() (https.Build, error) {
 // and artifact sink, with the inputs sent by content.
 type Caller struct {
 	client *https.Client
+	link   *Link // a connected box's ssh link; nil for a direct context
 }
 
 // Dial prepares a caller for a resolved context. tempDir holds unlinked artifact copies while they are published.
 func Dial(rc *Resolved, build https.Build, tempDir string) (*Caller, error) {
-	pin, err := https.ParsePin(rc.Pin)
+	client, link, err := rc.newClientLink(rc.dir, rc.Token, build, tempDir)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrContext, err)
+		return nil, err
 	}
-	client, err := https.NewClient(rc.URL, pin, rc.Token, build, tempDir)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrContext, err)
-	}
-	return &Caller{client: client}, nil
+	return &Caller{client: client, link: link}, nil
 }
+
+// CloseSSH ends a connected box's ssh master. A long caller (frostline mcp) runs it when it ends, so the box shell that master
+// holds does not outlive it; a later call opens a new one.
+func (c *Caller) CloseSSH(ctx context.Context) {
+	if c.link != nil {
+		c.link.Close(ctx)
+	}
+}
+
+// Check proves the box, the token and this build with one authenticated request.
+func (c *Caller) Check(ctx context.Context) error { return c.client.Check(ctx) } //nolint:wrapcheck // the client's own error
 
 // Call sends the transfer's inputs (a directory as a bundle, a file as a blob, at most https.MaxUploads at once), then
 // runs the call over one stream. In a terminal a large upload is shown on stderr (progress.go). A first interrupt cancels

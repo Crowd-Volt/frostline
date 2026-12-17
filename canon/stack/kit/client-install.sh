@@ -1,7 +1,7 @@
 #!/bin/sh
 # Frostline client installer. A box answers it at GET /i/CODE with that invite written into the `inv=` line below (serve
 # refuses to start with an installer that has no single place for it). The one command an admin hands a teammate, printed
-# whole by `frostline team add` / `team invite` / `serve invite`:
+# whole by `frostline team add` / `team invite`:
 #
 #   curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://BOX:PORT/i/XXXX-XXXX -w '...; exit 1' | sh
 #

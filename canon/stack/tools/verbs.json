@@ -17606,6 +17606,20 @@
    "impl": "front",
    "doc": "List, switch and remove the box logins of this machine: `frostline context ls | use NAME | rm NAME`."
   },
+  "connect": {
+   "cli_only": "credentials and account administration: they stay with the person, never in agent-written code",
+   "exposure": "cli-only",
+   "site": "caller",
+   "impl": "front",
+   "doc": "Connect this machine to a box over ssh: `ssh BOX frostline connect BOX | sh` the first time, then `frostline connect [USER@]HOST`."
+  },
+  "_connect": {
+   "cli_only": "the box's side of `frostline connect`, which the laptop's client runs over ssh",
+   "exposure": "cli-only",
+   "site": "box",
+   "impl": "front",
+   "doc": "The box's side of `frostline connect`: where its serve listens, a one-use invite redeemed through ssh, its client builds."
+  },
   "compare": {
    "cli_only": "builds and runs two app builds on the person's machine; a script drives one device",
    "exposure": "cli-only",
@@ -17639,7 +17653,7 @@
    "exposure": "cli-only",
    "site": "box",
    "impl": "front",
-   "doc": "Run the MCP and HTTP server of this box as your own account, and its invites and tokens."
+   "doc": "Run the MCP and HTTP server of this box as your own account, and its tokens."
   }
  }
 }

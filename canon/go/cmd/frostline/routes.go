@@ -50,7 +50,7 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 	if code, taken := waitfile.Run(ctx, tokens, jsonMode, app.stdout, app.stderr, nil, false); taken {
 		return code, true
 	}
-	if tokens[0] == "team" || team.OwnerInvite(tokens) {
+	if tokens[0] == "team" {
 		return app.routeTeam(ctx, tokens, jsonMode), true
 	}
 	if tokens[0] == "token" || tokens[0] == "serve" {

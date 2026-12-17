@@ -141,7 +141,7 @@ func TestHelpTeamNamesRealVerbs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local := []string{"login", "context", "team", "serve", "token", "mcp", "help", "version"} // answered by the front itself
+	local := []string{"connect", "login", "context", "team", "serve", "token", "mcp", "help", "version"} // answered by the front itself
 	for _, found := range regexp.MustCompile(`frostline ([a-z][a-z-]+)`).FindAllStringSubmatch(frontdocs.TeamGuide, -1) {
 		verb := found[1]
 		if _, ok := catalog.Verbs[verb]; !ok && !slices.Contains(local, verb) && verb != "help" {

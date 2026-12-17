@@ -2829,7 +2829,7 @@ WantedBy=default.target
   rm -f /etc/frostline/core-switch.lock
   user_ctl start frostline-core.socket frostline-gc.timer || { core_unit_left failed; return 1; }
   user_ctl restart frostline-core.service || { core_unit_left failed; return 1; }
-  # the account's serve (switched on by `frostline serve invite`, or by `team add`) and its brokers pick up the new kit; one that
+  # the account's serve (switched on by `frostline connect`, or by `team add`) and its brokers pick up the new kit; one that
   # is off stays off
   [ -z "$restart" ] || user_ctl try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service
 }
