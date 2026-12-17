@@ -192,6 +192,7 @@ func watchSession(ctx context.Context, obs ports.Observer) error {
 
 // sceneSession is one call's stream: the mirror its messages are checked against, the images already sent, the counts.
 type sceneSession struct {
+	asked  time.Time // when the tap was last asked for a dropped image
 	w      io.Writer
 	mirror *fls1.Mirror
 	// viewer names the mirror's nodes for the viewers and cuts each commit down to what changed
@@ -201,14 +202,15 @@ type sceneSession struct {
 	sent, dropped map[fls1.Hash]struct{}
 	// readBack is the decoder's limits a checkpoint must pass (fls1.DefaultLimits, a viewer's; tests lower them)
 	readBack *fls1.Limits
-	asked    time.Time     // when the tap was last asked for a dropped image
-	errs     []time.Time   // refusals within the window
-	askAgain time.Duration // sceneAskAgain (tests lower it)
+	// hold keeps a large image until the message that names it, and the images of a layer that keeps changing (scene_hold.go)
+	hold *imageHold
+	errs []time.Time // refusals within the window
 
 	checkpointMin, checkpointCommits        int // sceneCheckpointMin, sceneCheckpointCommits (tests lower them)
 	sinceBytes, sinceCommits, snapshotBytes int
 	messages, images, checkpoints, refused  int
 	resyncs                                 int
+	askAgain                                time.Duration // sceneAskAgain (tests lower it)
 
 	mu     sync.Mutex
 	seq    uint32 // the last SNAPSHOT/COMMIT seq written: this host's own count
@@ -222,7 +224,7 @@ type sceneSession struct {
 func newSceneSession(w io.Writer) *sceneSession {
 	return &sceneSession{w: w, mirror: fls1.NewMirror(), viewer: fls1.NewViewer(), sent: map[fls1.Hash]struct{}{}, dropped: map[fls1.Hash]struct{}{},
 		readBack: &fls1.DefaultLimits, askAgain: sceneAskAgain,
-		checkpointMin: sceneCheckpointMin, checkpointCommits: sceneCheckpointCommits}
+		checkpointMin: sceneCheckpointMin, checkpointCommits: sceneCheckpointCommits, hold: newImageHold()}
 }
 
 func (s *sceneSession) close() {
@@ -341,7 +343,12 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 		}
 		s.tapSeq = m.Seq
 		s.seq++
-		if err := s.message(s.viewer.Snapshot(s.mirror, s.seq), func(b []byte) { s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0 }); err != nil {
+		snap := s.viewer.Snapshot(s.mirror, s.seq)
+		s.hold.reset() // the hold counts changes by the viewer's ids, which a snapshot names anew
+		if err := s.writeImages(s.hold.place(snap.Ops)); err != nil {
+			return err
+		}
+		if err := s.message(snap, func(b []byte) { s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0 }); err != nil {
 			return err
 		}
 		s.prune()
@@ -359,7 +366,12 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 			return err
 		}
 		s.tapSeq = m.Seq
+		// The tap names a layer by its render object, which Core Animation replaces each time the layer changes: only the
+		// viewer's ids stay with a layer, so the hold looks at the viewer's ops.
 		ops := s.viewer.Commit(s.mirror)
+		if err := s.writeImages(s.hold.place(ops)); err != nil {
+			return err
+		}
 		if len(ops) == 0 { // the tap described the same scene again
 			return nil
 		}
@@ -368,8 +380,14 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 			return err
 		}
 		s.missing = s.missing || s.showsDropped(m)
+		if err := s.writeImages(s.hold.rested()); err != nil {
+			return err
+		}
 		return s.checkpoint()
 	case fls1.Hello, fls1.Clock:
+		if err := s.writeImages(s.hold.rested()); err != nil { // a CLOCK comes at least once a second, a still screen too
+			return err
+		}
 		return s.message(m, nil)
 	case fls1.Bye:
 		if err := s.message(m, nil); err != nil {
@@ -513,6 +531,26 @@ func (s *sceneSession) image(m fls1.RawImage) error {
 	if fls1.ImageHash(m.Format, uint32(m.W), uint32(m.H), m.Pixels) != m.Hash { //nolint:gosec // w, h <= ImageSide (decoded)
 		return refuse(fmt.Errorf("%w: image %s: its pixels hash otherwise", fls1.ErrShape, m.Hash))
 	}
+	if s.hold.take(m) {
+		return nil // written before the message that names it, or held while its layer moves
+	}
+	return s.writeImage(m)
+}
+
+func (s *sceneSession) writeImages(ms []fls1.RawImage) error {
+	for _, m := range ms {
+		if _, done := s.sent[m.Hash]; done {
+			continue
+		}
+		if err := s.writeImage(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeImage writes a checked image once as a PNG.
+func (s *sceneSession) writeImage(m fls1.RawImage) error {
 	body, err := scenePNG(m)
 	if err != nil {
 		return refuse(err)
