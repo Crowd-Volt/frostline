@@ -81,7 +81,10 @@ func (s *Server) logCall(ctx context.Context, verb *Verb, call *Request, out *Re
 		return nil
 	}
 	row := calllog.Row{Device: model.DeviceID(call.Device), Argv: strings.Fields(string(call.Verb)), Result: out.Row,
-		Began: began, Took: time.Since(began)}
+		Began: began, Took: time.Since(began), By: calllog.ByPerson}
+	if call.RunOwnerOnly {
+		row.By = calllog.ByAgent // the caller the hold refuses: an agent session's
+	}
 	if call.Args != nil && !out.RowBare {
 		row.Argv = append(row.Argv, call.Args.Argv()...)
 	}

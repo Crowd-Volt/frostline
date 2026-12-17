@@ -73,11 +73,16 @@ def _catalog() -> tuple[dict[str, str], dict[tuple[str, str], str], list[tuple[s
 
 
 def catalog_parser(group, path: str, help: str) -> argparse.ArgumentParser:
-    """A path verb the Go core serves, parsed from its verbs.json entry (the catalog is its grammar): positionals and value flags."""
+    """A path verb the Go core serves, parsed from its verbs.json entry (the catalog is its grammar): positionals, value flags and
+    switches (device release --note-stdin)."""
     operation = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))['operations'][path]
     sub = group.add_parser(path.split()[-1], help=help, epilog=operation['cli']['epilog'], formatter_class=argparse.RawDescriptionHelpFormatter)
-    for arg in (a for a in operation['args'] if a['action'] == 'store' and a['name'] != 'deadline'):
+    for arg in (a for a in operation['args'] if a['action'] in ('store', 'storetrue') and a['name'] != 'deadline'):
+        if arg['action'] == 'storetrue':
+            sub.add_argument(*arg['flags'], action='store_true', help=arg['help'])
+            continue
         keys = {key: arg[key] for key in ('choices', 'nargs', 'metavar') if arg[key] is not None}
+        keys |= {'required': True} if arg['required'] and arg['flags'] else {}   # a required flag (device ask --why)
         sub.add_argument(*(arg['flags'] or [arg['name']]), type={'int': int, 'float': float}.get(arg['type']), help=arg['help'], **keys)
     return sub
 

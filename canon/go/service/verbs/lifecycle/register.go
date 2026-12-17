@@ -181,6 +181,7 @@ func (d *Deps) Family() service.Family {
 		(&Status{Reads: reads}).Native(), wait.Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
 	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
+	verbs = append(verbs, (&Hold{Reads: reads}).Natives()...)
 	if device, ok := host.State.(ports.DeviceSettings); ok { // the runtime that reads a device also sets its appearance and orientation
 		verbs = append(verbs, (&Settings{Reads: reads, Device: device}).Natives()...)
 	}

@@ -43,6 +43,7 @@ const pauseCacheFor = 2 * time.Second
 func pausePasses() []string {
 	return []string{"down", "status", "logs", "device list", "device pause", "device resume", "autopsy", "report", "state list", "state rm",
 		"doctor", "gc", "device trust", "device untrust", // the box and the next launch's files: a call naming no device is judged against the solo one
+		"device hold", "device release", "device ask", // the core's book of who drives (Holds), never the device: a person gives back a stopped device too
 		"_cache-build", "_cache-kick", "_ls-prep", "_warm-wait", // the background devices' (never paused: device pause refuses them)
 		"_evidence", "_forward-agent", "_forward-ended", "_order-check", "_read-run", "_runtime", "_scrub", "_supervise", "_views-gc"}
 }

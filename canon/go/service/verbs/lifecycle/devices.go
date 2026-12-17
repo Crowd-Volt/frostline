@@ -57,6 +57,7 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		if role, ends, _ := c.Holds(s.device()); role != "" {
 			row["role"], row["ends"] = role, nilIfEmpty(ends)
 		}
+		peopleFields(c, s.device(), str(s.doc, "id"), row)
 		for k, v := range extras[s.key] {
 			row[k] = v
 		}
@@ -164,6 +165,24 @@ func (h *Devices) statusFields(c *service.Request, all []*stored, res map[string
 		return
 	}
 	(&Ps{Reads: h.Reads}).launchFailed(c, all, res)
+}
+
+// peopleFields adds who drives device to its row: held (a person has its controls: until when), needs (an agent's open ask: why
+// and since when, on the device's session) and client (the MCP client of the agent session that owns it).
+func peopleFields(c *service.Request, device, session string, row map[string]any) {
+	if c.People != nil {
+		if until, held := c.People.Held(device); held {
+			row["held"] = map[string]any{"until": unixSeconds(until)}
+		}
+		if ask := c.People.Needs(device, session); ask != nil {
+			row["needs"] = map[string]any{"why": ask.Why, "since": unixSeconds(ask.Since)}
+		}
+	}
+	if c.AgentClient != nil && device != "" {
+		if client := c.AgentClient(device); client != nil {
+			row["client"] = client
+		}
+	}
 }
 
 func nonNil(r []map[string]any) []map[string]any {

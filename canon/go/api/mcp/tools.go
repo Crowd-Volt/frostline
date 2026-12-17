@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"frostline/codemode"
+	agentsession "frostline/session"
 )
 
 // toolResult is frostline_mcp.tool_result: one text block with the record, the images, and isError. A result with no image also
@@ -216,7 +217,11 @@ func (s *Server) execute(ctx context.Context, args map[string]any) (toolResult, 
 		command = append(command, "--device", device)
 	}
 	if s.BeforeRun != nil {
-		if refused := s.BeforeRun(ctx); refused != nil {
+		named := ctx
+		if s.clientNamed {
+			named = agentsession.WithClient(ctx, s.client)
+		}
+		if refused := s.BeforeRun(named); refused != nil {
 			return toolError("session", clip(refused.Error(), 250)), nil
 		}
 	}

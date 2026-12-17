@@ -30,6 +30,8 @@ type AgentSessions interface {
 	Release(device string) error
 	// WithCurrent is the book that asks current which run a device runs now (session.Store.WithCurrent).
 	WithCurrent(current session.Current) *session.Store
+	// Client is the MCP client of the agent session that owns device, nil for none (session.Store.Client).
+	Client(device string) *session.Client
 }
 
 // ArgReach is one catalog argument of a verb that names something besides the call's own device: its name, its spelling and its

@@ -95,6 +95,12 @@ type Request struct {
 	// Calls returns the rows of a device's calls from now on, as the call log keeps them (`live` sends them beside its frames),
 	// and the function that stops them; nil in a call the server did not make.
 	Calls func(device model.DeviceID) (rows <-chan []byte, stop func())
+	// People is the core's book of who drives each device (hold.go): `device hold`, `release` and `ask` keep it, and `device
+	// list` shows it; nil in a call the server did not make.
+	People *Holds
+	// AgentClient is the MCP client of the agent session that owns a device (its row in `device list`); nil in a call the
+	// server did not make.
+	AgentClient func(device string) *session.Client
 	// Previous is what the device's last input did, taken for this call to carry; nil when there is none.
 	Previous  *Tail
 	InputKind wire.FDKind
@@ -198,6 +204,7 @@ type Server struct {
 	diagUID     map[uint32]int               // diagnostic calls (authz.Diagnostic)
 	shareQ      map[shareLane][]*shareWaiter // the calls waiting for their account's share, first come first served (sharewait.go)
 	shareCh     map[uint32]chan struct{}     // closed when uid's share may have room: a call ended, one left the line or an `up` started
+	people      Holds                        // who drives each device: a person's holds and the agents' asks, in memory
 	admitting   semaphore
 	box         *box
 	devices     *devices
@@ -785,6 +792,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, f)
 		return
 	}
+	if f := s.heldRefusal(&verb, w); f != nil { // a person drives the device: an agent's call that would change it fails fast
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, f)
+		s.heldRow(w) // the rail shows the agent tried and was held
+		return
+	}
 	if f := s.memoryKillRefusal(&verb, w); f != nil { // a device the kernel ended at its memory ceiling says so, not only that it ended
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, f)
@@ -914,10 +927,16 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		}
 		defer place.finish()
 		// A pause may have run while the call waited for its slot or its turn: the gate asked at admission is asked again (a
-		// pause and a resume forget the device, so this is the host's answer now, not the cache's).
+		// pause and a resume forget the device, so this is the host's answer now, not the cache's). So may a person's hold.
 		if f := s.pausedRefusal(&verb, w); f != nil {
 			step(CeRefused)
 			s.refuse(c, string(w.Verb), w.Output, f)
+			return
+		}
+		if f := s.heldRefusal(&verb, w); f != nil {
+			step(CeRefused)
+			s.refuse(c, string(w.Verb), w.Output, f)
+			s.heldRow(w)
 			return
 		}
 		if f := s.memoryKillRefusal(&verb, w); f != nil { // and the kernel may have ended it meanwhile
@@ -977,7 +996,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, AgentClient: s.agentClient, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY}
 	var tailEnd func()

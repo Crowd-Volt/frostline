@@ -449,7 +449,7 @@ ERROR_CLASSES = frozenset((
     'forward-start', 'removed', 'type',
     'stale-ref', 'rows-unavailable', 'capture', 'capture-start', 'no-frames', 'clock', 'tracking', 'action-failed',
     'apparmor', 'call-limit', 'disabled', 'missing', 'protocol-error', 'run-stopped', 'sandbox-unavailable',
-    'source', 'source-limit', 'untrusted-source', 'artifact', 'changed',
+    'source', 'source-limit', 'untrusted-source', 'artifact', 'changed', 'person-driving',
     'usage', 'timeout', 'permission', 'scope', 'busy', 'full', 'not-found', 'unsupported', 'no-first-frame', 'no-session', 'verify', 'gone', 'stage', 'publication',
     'expectation', 'occluded', 'launch-failed', 'ownership', 'no-effect', 'invalid-result', 'filtered', 'test-failed', 'cleanup', 'no-json',
     'cleanup-failed', 'mismatch', 'not-navigated', 'not-running', 'member-cli', 'stopped', 'budget', 'disk', 'ambiguous', 'selection-changed', 'not-drawn',

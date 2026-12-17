@@ -23,6 +23,7 @@ type Connection struct {
 	Start  StartOptions
 	left   sync.Once
 	ran    atomic.Bool // a run was asked for: the record is never ended at the leaving without a teardown
+	named  atomic.Bool // the record carries this connection's client (Record.Client)
 }
 
 // stopGrace is how long a stopped connection waits for its server to see the end of its input (serve closes it before its
@@ -92,10 +93,25 @@ func (c *Connection) BeforeRun(ctx context.Context) error {
 			c.noKeeper(keeperErr)
 		}
 		if again := c.Store.Read(id); again != nil && !again.Unused {
+			c.nameClient(ctx)
 			return nil
 		}
 	}
 	return fmt.Errorf("session %s could not be marked used: its record kept going", id)
+}
+
+// nameClient writes the connection's client (the one ctx carries, from its initialize) and project into the session's record,
+// once per connection: a person then sees the device as "Claude Code · project", not by its a-ID. A record it cannot write
+// keeps its old client; the run goes on.
+func (c *Connection) nameClient(ctx context.Context) {
+	client, ok := ClientOf(ctx)
+	if !ok || c.named.Swap(true) {
+		return
+	}
+	if dir, err := os.Getwd(); err == nil {
+		client.Project = ProjectOf(dir)
+	}
+	_, _ = c.Store.Update(c.Record.ID, func(r *Record) { r.Client = &client })
 }
 
 // Leave is the connection PID's end, once: a session it ran nothing in, still unused, is ended (LeaveUnused); any other is marked left,

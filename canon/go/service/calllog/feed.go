@@ -70,14 +70,14 @@ func (f *Feed) send(device model.DeviceID, row []byte) {
 }
 
 // publish sends the kept row to its device's watchers: the record's line less any picture, or its verb, outcome and time when
-// that line is too long.
+// that line is too long; either says who made the call (by) and whether a person's hold refused it (status).
 func (f *Feed) publish(kept *Row) {
 	if f == nil || !f.watched(kept.Device) {
 		return
 	}
 	seen := *kept
 	seen.hidden = append(append([]string(nil), kept.hidden...), "png_b64", "image_b64")
-	line := seen.line(1)
+	line := seen.encode(1, kept.By, kept.status)
 	if line == nil {
 		return
 	}
@@ -102,7 +102,9 @@ func (f *Feed) publish(kept *Row) {
 			Argv   []string        `json:"argv"`
 			Result any             `json:"result"`
 			Cut    bool            `json:"cut"`
-		}{head.T, seen.Argv, head.Result, true}) != nil {
+			By     string          `json:"by,omitempty"`
+			Status string          `json:"status,omitempty"`
+		}{head.T, seen.Argv, head.Result, true, kept.By, kept.status}) != nil {
 			return
 		}
 		line = bytes.TrimRight(short.Bytes(), "\n")

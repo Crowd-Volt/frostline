@@ -31,11 +31,22 @@ type Row struct {
 	Result json.RawMessage
 	// Argv is the verb, then its canonical arguments.
 	Argv []string
+	// By is who made the call, for the live feed only (the record's line keeps Python's keys): ByAgent for an agent session's
+	// call (wire.Call.RunOwnerOnly, the caller the hold refuses), ByPerson for the rest (a shell, a page's controls).
+	By string
+	// status is "held" on the live feed's row of an agent's call a person's hold refused (Log.Held): it never ran.
+	status string
 	// hidden is the result's members the log leaves out (a clipboard's text).
 	hidden []string
 	// Took is how long the call ran: the result's ms, when it carries none of its own.
 	Took time.Duration
 }
+
+// Who made a call (Row.By).
+const (
+	ByAgent  = "agent"
+	ByPerson = "person"
+)
 
 // Runs holds the runs' record files. RecordCall adds the line that line builds, without its newline, from the session's
 // time scale to the run of device's session; a device with no run has none. pin (nil: always) is asked once that run's folder
@@ -52,6 +63,22 @@ type Log struct {
 
 // New returns the call log kept in runs.
 func New(runs Runs) *Log { return &Log{runs: runs, feed: NewFeed()} }
+
+// Held sends device's watchers the row of an agent's call a person's hold refused (why: its error's name) before it ran: the
+// verb's words, never its arguments (a typed text), by agent, with status held, so the page shows that the agent tried and was
+// held. The run's record (agent-calls.jsonl) keeps the calls that ran, so it never gets this row.
+func (l *Log) Held(device model.DeviceID, verb, why string, at time.Time) {
+	//nolint:govet // the keys keep the order a failure's row has
+	result, err := json.Marshal(struct {
+		Cmd   string `json:"cmd"`
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}{verb, false, why})
+	if err != nil {
+		return
+	}
+	l.feed.publish(&Row{Device: device, Argv: strings.Fields(verb), Result: result, Began: at, By: ByAgent, status: "held"})
+}
 
 // Watch returns the rows of device's calls from now on, as the log keeps them (Feed.Watch).
 func (l *Log) Watch(device model.DeviceID) (rows <-chan []byte, stop func()) {
@@ -82,6 +109,14 @@ func (l *Log) Record(ctx context.Context, row *Row) error {
 	// the clipboard holds the user's data, both ways: neither the text put there nor the text read back is kept
 	if verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "clipboard" {
 		kept.Argv, kept.hidden = row.Argv[:2], []string{"text"}
+	}
+	// a person's give-back note is their free text (it may hold what they typed for the agent: a code, an address): neither the
+	// release's words nor the ask's answer keeps it, so no watcher (a watch-only link too) and no run record sees it
+	if verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "release" {
+		kept.Argv = row.Argv[:2]
+	}
+	if verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "ask" {
+		kept.hidden = []string{"note"}
 	}
 	// the live feed gets the row only once its run has taken it (the pin answered true), so a late row of a call that already let
 	// its device go never reaches the watchers of the device's next run. A device with no run keeps no row, and its watchers
@@ -123,7 +158,11 @@ func withoutSecret(argv []string) []string {
 }
 
 // line is the row's agent-calls.jsonl line, without its newline, or nil when its result is not one JSON object.
-func (r *Row) line(scale model.TimeScale) []byte {
+func (r *Row) line(scale model.TimeScale) []byte { return r.encode(scale, "", "") }
+
+// encode is the row's line, and by and status (when not empty) after its result: the live feed's row says who made the call,
+// and that it was held.
+func (r *Row) encode(scale model.TimeScale, by, status string) []byte {
 	result := r.result(scale)
 	if result == nil {
 		return nil
@@ -136,7 +175,9 @@ func (r *Row) line(scale model.TimeScale) []byte {
 		T      observe.PyFloat `json:"t"`
 		Argv   []string        `json:"argv"`
 		Result json.RawMessage `json:"result"`
-	}{observe.PyFloat(math.Round(float64(r.Began.UnixNano())/1e6) / 1e3), r.Argv, result}) != nil {
+		By     string          `json:"by,omitempty"`
+		Status string          `json:"status,omitempty"`
+	}{observe.PyFloat(math.Round(float64(r.Began.UnixNano())/1e6) / 1e3), r.Argv, result, by, status}) != nil {
 		return nil
 	}
 	return bytes.TrimRight(line.Bytes(), "\n")

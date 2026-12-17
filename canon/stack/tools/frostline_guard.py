@@ -25,7 +25,7 @@ STDIN_VERBS = {'_blob', '_runtime', 'mcp', 'run', 'setup', 'update', '_scrub', '
 
 
 def needs_stdin(argv):
-    """whether this command line reads stdin: `type --secret`, `--secrets -`, `--env-file -`, a `-` source (add, push-file,
+    """whether this command line reads stdin: `type --secret`, `device release --note-stdin`, `--secrets -`, `--env-file -`, a `-` source (add, push-file,
     photos add), or a verb in STDIN_VERBS. Tokens after `--` are text, never options."""
     words = [x for x in argv if not x.startswith('-')]
     if words[:1] == ['_forward-agent']:   # the box end of a laptop's forward: the laptop's frames are its stdin
@@ -37,7 +37,7 @@ def needs_stdin(argv):
             return False
         if x == '-':
             return True
-        if x == '--secret' and words[0] == 'type':
+        if x == '--secret' and words[0] == 'type' or x == '--note-stdin' and words[:2] == ['device', 'release']:
             return True
         if x in ('--secrets=-', '--env-file=-'):
             return True
@@ -64,7 +64,7 @@ def detach_stdin(argv):
 # these is the caller's (a test run, a flow, an install), and stopping them half-way would leave more behind than waiting.
 DEFAULT_S = {
     'watch': 90, 'artifacts': 20, 'status': 30, 'device list': 30, 'device types': 30, 'app list': 30, 'logs': 60, '_ocr': 120,
-    'device claim': 30, 'doctor': 300, 'autopsy': 30, 'report': 600, 'app remove': 120, 'state clear': 120,
+    'device claim': 30, 'device hold': 30, 'device release': 30, 'device ask': 600, 'doctor': 300, 'autopsy': 30, 'report': 600, 'app remove': 120, 'state clear': 120,
     'state list': 300, 'state save': 300, 'state restore': 300, 'state rm': 300, 'device trust': 120, 'device untrust': 120,
     'tap': 60, 'swipe': 60, 'gesture': 60, 'key': 60,
     'type': 120, 'device rotate': 60, 'device pause': 30, 'device resume': 30, 'state push': 600, '_prewarm': 300,

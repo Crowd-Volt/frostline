@@ -143,3 +143,97 @@ func TestARowOfADeviceWithNoRunIsFed(t *testing.T) {
 		t.Fatalf("a run-less device's rows were not fed: %d", len(rows))
 	}
 }
+
+// The watcher's row says who made the call (by: an agent session's, or a person's) so a page can tell the person's own inputs
+// from the agent's; the run's record line keeps Python's keys, without it. A cut row says it too.
+func TestAWatchersRowSaysWhoMadeTheCallAndTheRecordDoesNot(t *testing.T) {
+	t.Parallel()
+	runs := &keptRuns{}
+	log := calllog.New(runs)
+	rows, stop := log.Watch("d1")
+	defer stop()
+	began := time.Unix(1_790_000_000, 0)
+	for _, c := range []struct{ by, want string }{
+		{calllog.ByAgent, `{"t":1790000000.0,"argv":["tap","Search"],"result":{"ok":true,"ms":1},"by":"agent"}`},
+		{calllog.ByPerson, `{"t":1790000000.0,"argv":["tap","Search"],"result":{"ok":true,"ms":1},"by":"person"}`},
+	} {
+		row := calllog.Row{Device: "d1", Argv: []string{"tap", "Search"}, Result: []byte(`{"ok":true,"ms":1}`), Began: began, By: c.by}
+		if err := log.Record(t.Context(), &row); err != nil {
+			t.Fatal(err)
+		}
+		if got := next(t, rows); got != c.want {
+			t.Fatalf("row %s, want %s", got, c.want)
+		}
+		if want := `{"t":1790000000.0,"argv":["tap","Search"],"result":{"ok":true,"ms":1}}`; runs.line != want {
+			t.Fatalf("the record's line %s, want %s", runs.line, want)
+		}
+	}
+	tree := `"` + strings.Repeat("x", 300<<10) + `"`
+	row := calllog.Row{Device: "d1", Argv: []string{"look"}, Result: []byte(`{"ok":true,"tree":` + tree + `,"ms":9}`), Began: began,
+		By: calllog.ByAgent}
+	if err := log.Record(t.Context(), &row); err != nil {
+		t.Fatal(err)
+	}
+	var cut struct {
+		By  string `json:"by"`
+		Cut bool   `json:"cut"`
+	}
+	if line := next(t, rows); json.Unmarshal([]byte(line), &cut) != nil || !cut.Cut || cut.By != calllog.ByAgent {
+		t.Fatalf("the cut row does not say who: %.200s", line)
+	}
+}
+
+// An agent's call a person's hold refused reaches the watchers as a held row (its verb's words only, never a typed text; by
+// agent; status held), and never the run's record, which keeps the calls that ran.
+func TestAHeldCallIsFedButNeverRecorded(t *testing.T) {
+	t.Parallel()
+	runs := &keptRuns{}
+	log := calllog.New(runs)
+	rows, stop := log.Watch("d1")
+	defer stop()
+	log.Held("d1", "type", "person-driving", time.Unix(1_790_000_000, 0))
+	log.Held("d2", "tap", "person-driving", time.Unix(1_790_000_000, 0))
+	if got, want := next(t, rows), `{"t":1790000000.0,"argv":["type"],"result":{"cmd":"type","ok":false,"error":"person-driving","ms":0.0},"by":"agent","status":"held"}`; got != want {
+		t.Fatalf("row %s, want %s", got, want)
+	}
+	select {
+	case extra := <-rows:
+		t.Fatalf("another device's held row reached the watcher: %s", extra)
+	default:
+	}
+	if runs.line != "" {
+		t.Fatalf("the run's record got a held row: %s", runs.line)
+	}
+}
+
+// SEC-3263 F1: a person's give-back note never reaches a watcher or the run's record: not from the release's words (a shell
+// could still put words there) nor from the ask's answer.
+func TestAGiveBackNoteIsNeitherFedNorRecorded(t *testing.T) {
+	t.Parallel()
+	runs := &keptRuns{}
+	log := calllog.New(runs)
+	rows, stop := log.Watch("d1")
+	defer stop()
+	began := time.Unix(1_790_000_000, 0)
+	for _, c := range []struct {
+		want string
+		row  calllog.Row
+	}{
+		{`{"t":1790000000.0,"argv":["device","release"],"result":{"ok":true,"answered":true,"ms":1}}`,
+			calllog.Row{Device: "d1", Argv: []string{"device", "release", "--note-stdin", "--owner=L1", "code was 481516"}, Began: began,
+				Result: []byte(`{"ok":true,"answered":true,"ms":1}`)}},
+		{`{"t":1790000000.0,"argv":["device","ask","--why=a sign-in code","--wait=120"],"result":{"ok":true,"answered":true,"ms":1}}`,
+			calllog.Row{Device: "d1", Argv: []string{"device", "ask", "--why=a sign-in code", "--wait=120"}, Began: began,
+				Result: []byte(`{"ok":true,"answered":true,"note":{"text":"code was 481516","from":"person","via":"grant"},"ms":1}`)}},
+	} {
+		if err := log.Record(t.Context(), &c.row); err != nil {
+			t.Fatal(err)
+		}
+		if got := next(t, rows); got != c.want {
+			t.Fatalf("fed %s, want %s", got, c.want)
+		}
+		if runs.line != c.want {
+			t.Fatalf("recorded %s, want %s", runs.line, c.want)
+		}
+	}
+}

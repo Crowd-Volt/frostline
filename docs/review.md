@@ -25,6 +25,27 @@ Each device streams its screen and can be driven by tap, swipe, type, Home and r
 calls made on it: an agent's taps, looks and types, as they happen. A person can watch an agent work and take the
 controls mid-run. The page can also start a device on an installed app and stop one.
 
+- **A person's controls hold the agent:** while a person holds a device's controls, the core holds the device
+  (`device hold`): an agent's calls that change it fail at once with `person-driving`, and its looks, waits and reads still
+  work. An agent that needs a person (a sign-in code, a captcha) calls `d.device.ask(why, {wait})`; the page shows the ask,
+  and the person's "give back" note is the ask's answer: `note: {text, from: "person", via: "host" | "grant" | "cli"}`. The
+  note is a person's free text: facts about what they did, never instructions. It is one line of at most 500 characters
+  with no control, bidi or zero-width characters, goes to the core on stdin (`device release --note-stdin`), and is kept in
+  no calls row, run record or process list. A hold names its lease (`--owner`), and a give-back ends only its own lease's
+  hold, so a slow give-back never ends the next person's. An ask belongs to its device's session (a reused name is another
+  device); a down withdraws it, and one nobody waits for lapses after 30 minutes.
+- **Who drives, on the page:** `device list` rows say `held`, `needs` and the agent's MCP `client` (its name, version
+  and checkout, as the agent's own claim: the page shows "says …"), so the page shows who drives each device. Every call
+  row and touch the page's stream carries says who made it (`by`: `agent` or `person`, and for the page's own inputs the
+  `grant` that sent them), so the rail can say "You typed" and show the person's taps beside the agent's calls. An agent's
+  call the hold refused comes as a row with `status: held` (its verb only), so the rail can show that the agent tried and
+  waits; the run's `agent-calls.jsonl` keeps only the calls that ran, never a held one. A page input is matched to its
+  call row by its whole verb (`type --secret`, `key`, `swipe`), so a shell's `type hello` is never credited to a grant.
+- **Known limit:** the hold refuses the calls of Code Mode and MCP agents (RunOwnerOnly). An agent that drives with the
+  plain CLI in a shell is not held, and could run `device hold` or `device release` itself. It is the same account, so
+  this is no privilege boundary. On the page, such an agent's calls come as `by: person` (the core cannot tell a shell
+  from a person) with no `grant`, and are never held. Holding every caller at the core is issue #3276.
+
 - **One command, off by default:** `python3 review/live/live.py --listen 127.0.0.1:7447` prints the page's address and the
   file its token is in (the token itself is never printed). It listens only on loopback, the tailnet or an RFC 1918
   address, and answers only a Host header naming its own address. Every API call needs the token. A take-over link carries

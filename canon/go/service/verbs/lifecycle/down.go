@@ -884,9 +884,17 @@ func downLines(m status.Marks, o map[string]any) []string {
 	return append(lines, newer...)
 }
 
-// Native is down, ready to register: a stop that repeats finds the device stopped, and answers so.
+// Native is down, ready to register: a stop that repeats finds the device stopped, and answers so. A device that stopped takes
+// its agent's open ask with it (service.Holds.Withdraw): nobody waits on that device any more, and a later device of its name is
+// another one.
 func (h *Down) Native() service.Native {
-	return service.Native{Name: "down", Handle: h.Handle, Repeat: service.Converges}
+	return service.Native{Name: "down", Handle: func(ctx context.Context, c *service.Request) (service.Reply, error) {
+		r, err := h.Handle(ctx, c)
+		if err == nil && r.Code == 0 && c.People != nil {
+			c.People.Withdraw(string(c.Device))
+		}
+		return r, err
+	}, Repeat: service.Converges}
 }
 
 // noSession is the refusal of a stop with nothing to stop, with the shutdown block of a teardown that was not done.

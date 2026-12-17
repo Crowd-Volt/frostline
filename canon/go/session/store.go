@@ -113,6 +113,8 @@ var ErrInvalidEnv = refuse("FROSTLINE_SESSION is a session id: letters, digits a
 
 // Record is one session's file.
 type Record struct {
+	// Client is the agent's MCP client and project, from its first run (Connection.BeforeRun): what a person sees the device as.
+	Client   *Client  `json:"client,omitempty"`
 	GraceS   *int     `json:"grace_s,omitempty"`
 	PIDStart *int64   `json:"pid_start,omitempty"`
 	GoneAt   *float64 `json:"gone_at,omitempty"`
@@ -992,6 +994,20 @@ func (s *Store) write(record *Record) (*Record, error) {
 		return nil, fmt.Errorf("write session %s: %w", record.ID, err)
 	}
 	return record, nil
+}
+
+// Client is the MCP client of the agent session that owns device (its first owner, as custody reads them), nil for none.
+func (s *Store) Client(device string) *Client {
+	for _, o := range s.owners(device) {
+		dir := o.dir
+		if dir == "" {
+			dir = s.root
+		}
+		if record := s.readIn(dir, o.id); record != nil && record.Client != nil {
+			return record.Client
+		}
+	}
+	return nil
 }
 
 // Update changes a record under its lock; nil when there is no such session.

@@ -130,7 +130,7 @@ func TestThePauseGateOverTheCatalogRefusesByDefault(t *testing.T) {
 	// lands outside this list, so the gate refuses it until someone decides otherwise and writes it here
 	want := []string{"_admit", "_blob", "_cache-build", "_cache-kick", "_enroll", "_evidence", "_forward-agent", "_forward-ended", "_ls-prep", "_order-check",
 		"_ps", "_read-run", "_runtime", "_scrub", "_session", "_supervise", "_views-gc", "_warm-wait", "app add", "app list", "app remove", "artifacts",
-		"autopsy", "device claim", "device list", "device pause", "device resume", "device trust", "device types", "device untrust", "doctor", "down",
+		"autopsy", "device ask", "device claim", "device hold", "device list", "device pause", "device release", "device resume", "device trust", "device types", "device untrust", "doctor", "down",
 		"gc", "help", "logs", "mcp", "report", "run", "setup", "state list", "state rm", "status", "token", "update", "version"}
 	if !slices.Equal(passing, want) {
 		t.Fatalf("device calls a paused device answers: %v, want %v (a change here is a decision: say it in the PR)", passing, want)

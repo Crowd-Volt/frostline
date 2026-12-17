@@ -48,6 +48,9 @@
   "device foreground",
   "device lock",
   "device unlock",
+  "device hold",
+  "device release",
+  "device ask",
   "device list",
   "test xctest",
   "test flow",
@@ -335,6 +338,7 @@
   "app-list": "app list",
   "app-remove": "app remove",
   "device-appearance": "device appearance",
+  "device-ask": "device ask",
   "device-clipboard": "device clipboard",
   "device-foreground": "device foreground",
   "device-home": "device home",
@@ -452,6 +456,21 @@
    "min_pos": 1,
    "pos": [
     "W"
+   ],
+   "scope": "drive"
+  },
+  "device-ask": {
+   "cli": [
+    "device",
+    "ask"
+   ],
+   "flags": {
+    "--wait": "N:540",
+    "--why": "T"
+   },
+   "pos": [],
+   "required_flags": [
+    "--why"
    ],
    "scope": "drive"
   },
