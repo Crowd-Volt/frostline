@@ -101,9 +101,19 @@ func TestAWordAfterTheDoubleDashIsNotKept(t *testing.T) {
 	}
 }
 
-type keptRuns struct{ line string }
+type keptRuns struct {
+	line  string
+	norun bool // the device's session has no run: no row is kept and the pin is never asked
+}
 
-func (r *keptRuns) RecordCall(_ context.Context, _ model.DeviceID, line func(model.TimeScale) []byte, _ func() bool) error {
-	r.line = string(line(1))
+func (r *keptRuns) RecordCall(_ context.Context, _ model.DeviceID, line func(model.TimeScale) []byte, pin func() bool) error {
+	if r.norun {
+		return nil
+	}
+	built := string(line(1))
+	if pin != nil && !pin() {
+		return nil
+	}
+	r.line = built
 	return nil
 }

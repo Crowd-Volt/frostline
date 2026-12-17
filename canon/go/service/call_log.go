@@ -115,6 +115,14 @@ func (s *Server) logCall(ctx context.Context, verb *Verb, call *Request, out *Re
 	return pending
 }
 
+// watchCalls is Request.Calls: the call log's rows of device; none when the server keeps no call log.
+func (s *Server) watchCalls(device model.DeviceID) (rows <-chan []byte, stop func()) {
+	if s.cfg.CallLog == nil {
+		return nil, func() {}
+	}
+	return s.cfg.CallLog.Watch(device)
+}
+
 // pendingRow is a call-log row being written. done is closed once it is written or dropped. The writer pins the row's run (opens
 // its folder) and then asks pin: a call that has let its device go (release) answers false and the row is dropped, so a row
 // that comes late never lands in a run a later call on that device made.

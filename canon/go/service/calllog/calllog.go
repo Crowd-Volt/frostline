@@ -44,11 +44,19 @@ type Runs interface {
 	RecordCall(ctx context.Context, device model.DeviceID, line func(model.TimeScale) []byte, pin func() bool) error
 }
 
-// Log writes the call records into Runs.
-type Log struct{ runs Runs }
+// Log writes the call records into Runs, and hands each to the watchers of its device.
+type Log struct {
+	runs Runs
+	feed *Feed
+}
 
 // New returns the call log kept in runs.
-func New(runs Runs) *Log { return &Log{runs: runs} }
+func New(runs Runs) *Log { return &Log{runs: runs, feed: NewFeed()} }
+
+// Watch returns the rows of device's calls from now on, as the log keeps them (Feed.Watch).
+func (l *Log) Watch(device model.DeviceID) (rows <-chan []byte, stop func()) {
+	return l.feed.Watch(device)
+}
 
 // Record adds row to the run of its device's session. As in Python, status is not kept; neither are the core's own verbs
 // (_blob, _owner). The command lines of flow, open-url, push and clipboard are never kept (a flow's carries environment values, and a URL
@@ -75,8 +83,23 @@ func (l *Log) Record(ctx context.Context, row *Row) error {
 	if verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "clipboard" {
 		kept.Argv, kept.hidden = row.Argv[:2], []string{"text"}
 	}
-	if err := l.runs.RecordCall(ctx, kept.Device, kept.line, row.Pin); err != nil {
+	// the live feed gets the row only once its run has taken it (the pin answered true), so a late row of a call that already let
+	// its device go never reaches the watchers of the device's next run. A device with no run keeps no row, and its watchers
+	// still get it, under the same test (Row.Pin) when the call ends.
+	asked := false
+	pin := func() bool {
+		asked = true
+		if row.Pin != nil && !row.Pin() {
+			return false
+		}
+		l.feed.publish(&kept)
+		return true
+	}
+	if err := l.runs.RecordCall(ctx, kept.Device, kept.line, pin); err != nil {
 		return fmt.Errorf("record %s call: %w", verb, err)
+	}
+	if !asked && (row.Pin == nil || row.Pin()) {
+		l.feed.publish(&kept)
 	}
 	return nil
 }

@@ -31,12 +31,17 @@ import (
 //	{"live":1,"w":402,"h":874,"device":"a"}                                  first, once
 //	{"frame":SEQ,"presented_unix_ms":T,"w":402,"h":874,"type":"image/jpeg","bytes":N}   then N bytes of JPEG
 //	{"input":K,"kind":"tap","ok":true,"sent_ms":12.3}                       one per stdin line, when it was sent (or why not)
+//	{"call":C,"row":{"t":T,"argv":[...],"result":{...}}}                    each call made on the device by anyone else
 //
 // SEQ is the display's presentation count (the `look --now` frame seq): a frame is sent when it moves, and a frame whose
 // pixels equal the last one sent is skipped. presented_unix_ms is when the screen last changed, on the host's clock (absent when
 // it cannot be told). stdin is one JSON object a line: {"kind":"tap","x":X,"y":Y[,"hold_ms":40]},
 // {"kind":"swipe","x1":..,"y1":..,"x2":..,"y2":..[,"ms":300]} or {"kind":"touch","fingers":[[[t_ms,x,y],...],...]}, in interface
 // points. The session ends when stdin ends, the caller goes, or the device's session does.
+//
+// A call record is a row of the device's call log as it is written (an agent's tap, look or type, a person's `frostline key`),
+// with the words and pictures the log leaves out left out; a row too long to send whole says the call's verb, outcome and time
+// with "cut": true. A viewer that reads slowly misses call rows, never frames.
 type Live struct{ verbs *Verbs }
 
 // Live returns the live session handler.
@@ -56,19 +61,21 @@ var errLiveClosed = errors.New("the live session ended")
 
 // liveRecord is one record header.
 type liveRecord struct { //nolint:govet // wire key order
-	Live      *int     `json:"live,omitempty"`
-	Frame     *uint64  `json:"frame,omitempty"`
-	Presented *float64 `json:"presented_unix_ms,omitempty"`
-	Input     *int     `json:"input,omitempty"`
-	Kind      string   `json:"kind,omitempty"`
-	OK        *bool    `json:"ok,omitempty"`
-	SentMS    *float64 `json:"sent_ms,omitempty"`
-	Error     string   `json:"error,omitempty"`
-	Device    string   `json:"device,omitempty"`
-	Type      string   `json:"type,omitempty"`
-	W         int      `json:"w,omitempty"`
-	H         int      `json:"h,omitempty"`
-	Bytes     int      `json:"bytes,omitempty"`
+	Live      *int            `json:"live,omitempty"`
+	Frame     *uint64         `json:"frame,omitempty"`
+	Presented *float64        `json:"presented_unix_ms,omitempty"`
+	Input     *int            `json:"input,omitempty"`
+	Call      *int            `json:"call,omitempty"`
+	Row       json.RawMessage `json:"row,omitempty"`
+	Kind      string          `json:"kind,omitempty"`
+	OK        *bool           `json:"ok,omitempty"`
+	SentMS    *float64        `json:"sent_ms,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	Device    string          `json:"device,omitempty"`
+	Type      string          `json:"type,omitempty"`
+	W         int             `json:"w,omitempty"`
+	H         int             `json:"h,omitempty"`
+	Bytes     int             `json:"bytes,omitempty"`
 }
 
 // liveOut writes whole records: the frame pump and the input loop share it.
@@ -149,6 +156,13 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 		n, err := h.inputs(session, request, out)
 		read <- result{n: n, err: err}
 	}()
+	if request.Call.Calls != nil {
+		rows, unwatch := request.Call.Calls(device)
+		defer unwatch()
+		if rows != nil {
+			go relayCalls(session, rows, out)
+		}
+	}
 	var frames, inputs result
 	select {
 	case frames = <-pumped: // the screen is gone: the input loop's read of stdin ends when the call does
@@ -225,6 +239,23 @@ func pump(ctx context.Context, obs ports.Observer, out *liveOut) (int, error) {
 		sent++
 	}
 	return sent, nil
+}
+
+// relayCalls sends each call row as a record until ctx ends or the output fails.
+func relayCalls(ctx context.Context, rows <-chan []byte, out *liveOut) {
+	n := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case row := <-rows:
+			n++
+			k := n
+			if out.write(&liveRecord{Call: &k, Row: row}, nil) != nil {
+				return
+			}
+		}
+	}
 }
 
 // unlessEnded is err, or nil when the session ended under it: a read cut by the end is not a failure.

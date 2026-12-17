@@ -166,3 +166,32 @@ func TestAClosedLiveStreamTakesNoMoreRecords(t *testing.T) {
 		t.Fatalf("stream = %q", buf.String())
 	}
 }
+
+// Each call row of the device is one record, in the order it was written, until the session ends.
+func TestTheLiveSessionRelaysTheDevicesCalls(t *testing.T) {
+	var buf bytes.Buffer
+	out := &liveOut{w: &buf}
+	rows := make(chan []byte, 4)
+	rows <- []byte(`{"t":1,"argv":["look"],"result":{"ok":true}}`)
+	rows <- []byte(`{"t":2,"argv":["tap","Save"],"result":{"ok":true}}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { relayCalls(ctx, rows, out); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out.mu.Lock()
+		n := bytes.Count(buf.Bytes(), []byte("\n"))
+		out.mu.Unlock()
+		if n == 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	want := `{"call":1,"row":{"t":1,"argv":["look"],"result":{"ok":true}}}` + "\n" +
+		`{"call":2,"row":{"t":2,"argv":["tap","Save"],"result":{"ok":true}}}` + "\n"
+	if buf.String() != want {
+		t.Fatalf("records %q, want %q", buf.String(), want)
+	}
+}

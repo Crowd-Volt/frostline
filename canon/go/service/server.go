@@ -92,6 +92,9 @@ type Request struct {
 	// device's turn. What it returns is carried by the next call on the device that looks at the screen (tails.go). Nil in a
 	// call the server did not make (tests): the settle then ends inside the call.
 	Track func(run func(ctx context.Context) *Tail)
+	// Calls returns the rows of a device's calls from now on, as the call log keeps them (`live` sends them beside its frames),
+	// and the function that stops them; nil in a call the server did not make.
+	Calls func(device model.DeviceID) (rows <-chan []byte, stop func())
 	// Previous is what the device's last input did, taken for this call to carry; nil when there is none.
 	Previous  *Tail
 	InputKind wire.FDKind
@@ -974,7 +977,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY}
 	var tailEnd func()

@@ -868,6 +868,17 @@ func TestASecureFieldWithTextIsNeverErased(t *testing.T) {
 	holds(t, f, "pawordss", 0)
 }
 
+// A secret on stdin with no line ending (the live canvas sends its typed text so) is typed whole, as one with "\n" is; text after
+// the first line is not typed.
+func TestASecretWithNoNewlineIsTypedWhole(t *testing.T) {
+	for _, stdin := range []string{"word", "word\n", "word\r\n", "word\nmore"} {
+		f := field("")
+		f.secure, f.stdin = true, stdin
+		has(t, typeBox(t, f).run("one", "type", "--secret"), `"text":"<secret: 4 chars>"`)
+		holds(t, f, "word", 0)
+	}
+}
+
 func TestASecretIsNeverSaidQueriedOrJournaledInTheClear(t *testing.T) {
 	f := field("")
 	f.secure, f.stdin = true, "hunter2-Secret\r\n"
