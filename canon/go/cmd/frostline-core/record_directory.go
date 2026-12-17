@@ -141,7 +141,7 @@ func (b *archiveBudget) reserveTar(ctx context.Context, state string, p principa
 	if err != nil {
 		return 0, err
 	}
-	_, out, err := installedUsage(ctx, filepath.Join(d.path, "output"), "", block, archiveBoxBytes)
+	_, out, err := installedUsage(ctx, nil, filepath.Join(d.path, "output"), "", block, archiveBoxBytes)
 	if err != nil {
 		return 0, err
 	}
@@ -207,7 +207,7 @@ func recordingUsage(ctx context.Context, state string, uid uint32, block uint64)
 				return charges, finishErr
 			}
 			if finished {
-				_, actual, usageErr := installedUsage(ctx, take, "", block, archiveBoxBytes)
+				_, actual, usageErr := installedUsage(ctx, nil, take, "", block, archiveBoxBytes)
 				if usageErr != nil {
 					return charges, usageErr
 				}

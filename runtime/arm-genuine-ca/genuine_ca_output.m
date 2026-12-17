@@ -130,6 +130,9 @@ static struct {
      * render keeps the union of that shape and our box (keep). Damage consumed by a query whose result is not rendered
      * (a held no-op box) is carried into the next frame (carry). */
     int32_t keepReq[4],keep[4],carry[4],tw,th; int preValid,preAnim; uint64_t preWidened,carried,snapAnim;
+    /* density-budget: damage of unobserved ticks (prepared, not rasterized) kept for the next drawn frame (undrawn), with the
+     * snapshot update's own consumed shape of each (prePB, read in cvdmg_union); undrawnOff = FROSTLINE_DAMAGE_UNDRAWN=refresh */
+    int32_t undrawn[4],prePB[4]; int undrawnOff; uint64_t undrawnTicks,undrawnRefresh,undrawnClipped;
     /* L4-0085 no-op box memo (replaces L4-0071's global hold in damage mode): a damage box whose clipped render reproduced the
      * presented pixels MEMO_STREAK times in a row is not rendered again for MEMO_PERIODS frame periods; its damage is carried,
      * any other damage renders at once, and a due carry makes the pacing clock render it */
@@ -173,6 +176,7 @@ static void cvdmg_union(void *slot,const void *fullShape) {
     /* a server-side animation this update runs (e.g. one a commit added after our query) changes pixels outside every shape:
      * the whole frame is this render's damage, and the frames after it are whole-frame too (the query's animation tail) */
     double nt=cvdmg.nextTime((char *)slot-0x10);cvdmg.preAnim=nt==nt && nt<1e300;
+    memcpy(cvdmg.prePB,pb,16);   /* density-budget: an unobserved tick keeps it (undrawn) */
     if(cvdmg.preAnim)cvdmg.animTail=2;
     if(atomic_load(&cvdmg.force)){cvdmg.unite(slot,fullShape);return;}
     if(cvdmg.preAnim && cvdmg.animShape){cvdmg.snapAnim++;cvdmg.animClipped++;cvdmg.postWanted=1;}   /* kept: CA's final shape */
@@ -454,6 +458,8 @@ static int cvdmg_install(const void *base,void *image) {
     e=getenv("FROSTLINE_DAMAGE_SETTLE_MS");cvdmg.settleMs=e?(int)strtol(e,NULL,10):0;if(cvdmg.settleMs<0)cvdmg.settleMs=0;
     e=getenv("FROSTLINE_DAMAGE_TOP");cvdmg.boxTop=e && !strcmp(e,"box");
     e=getenv("FROSTLINE_DAMAGE_ANIM");cvdmg.animShape=!(e && !strcmp(e,"full"));   /* L4-0089: shape by default */
+    e=getenv("FROSTLINE_DAMAGE_UNDRAWN");if(!e)e=getenv("FROSTLINE_CHILD_ENV_FROSTLINE_DAMAGE_UNDRAWN");
+    cvdmg.undrawnOff=e && !strcmp(e,"refresh");   /* density-budget: refresh = every drawn frame after unobserved ticks is full */
     int h=cvdmg_hook(base);if(h)return h;
     if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)cvdmg.animShape=0;}
     cvdmg.mode=1;fprintf(stderr,"frostline-damage installed pad=%d flip=%d prev=%d anim=%s\n",cvdmg.pad,cvdmg.flip,cvdmg.prevMode,
@@ -2123,7 +2129,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     int demandQuiet=cvDemandSuppressed();   /* every tick, the first included: it opens the page and reads the requests this frame will answer */
     BOOL suppress=_previous && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && demandQuiet;
     int noSignal=cvActNoSignal;cvActNoSignal=0;   /* r7: this tick only the heartbeat or a pixel request drove (pacingWantsFrame) */
-    if(cvDemand.installed && !suppress && cvDemand.suppressed)cvDemand.refresh=1;
+    if(cvDemand.installed && !suppress && cvDemand.suppressed && (cvdmg.undrawnOff || !cvdmg.mode))cvDemand.refresh=1;   /* density-budget: else undrawn holds what changed */
     cvDemand.suppressed=suppress;
     int32_t dmgBox[4]={0};uint32_t dmgSeed=0;int dmgOk=0;
     if(cvdmg.mode && _pcReady){void *c=_pcById(_context.contextId);dmgOk=cvdmg_collect(c,_width,_height,dmgBox,&dmgSeed);if(c)_pcRelease(c);}
@@ -2132,6 +2138,10 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     /* L4-0085: damage an earlier query consumed without rendering it (a held no-op box) belongs to this frame */
     if(dmgOk && cvdmg.carry[2]>0){cvdmg_rect_union(dmgBox,cvdmg.carry);cvdmg_rect_clamp(dmgBox,0,(int32_t)_width,(int32_t)_height);cvdmg.carried++;}
     if(dmgOk)memset(cvdmg.carry,0,sizeof(cvdmg.carry));
+    /* density-budget: the first drawn frame after unobserved ticks renders what they changed (a full frame when refresh) */
+    if(!suppress && cvdmg.undrawn[2]>0){if(dmgOk && !cvDemand.refresh){cvdmg_rect_union(dmgBox,cvdmg.undrawn);
+            cvdmg_rect_clamp(dmgBox,0,(int32_t)_width,(int32_t)_height);cvdmg.undrawnClipped++;}
+        memset(cvdmg.undrawn,0,sizeof(cvdmg.undrawn));}
     int32_t glass[64*5];int nglass=0;
     if(cvdmg.mode){static int looked;if(!looked){looked=1;*(void **)&cvdmg.glassRects=dlsym(RTLD_DEFAULT,"frostline_glass_rects");
             *(void **)&cvdmg.glassBegin=dlsym(RTLD_DEFAULT,"frostline_glass_render_begin");
@@ -2223,8 +2233,18 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     cvDemand.armed=0;
     if(cvDemand.skipped) {
         dmgSettled=1;
-        cvDemand.refresh=1;
-        if(dmgOk)cvdmg.prev=dmgSeed;   /* r7: per-tick damage for the activity record; the next drawn frame is full (refresh) */
+        /* density-budget: the next drawn frame was full after any unobserved tick (refresh), so every pixel request in a flow's
+         * settle, which follows a tick nobody watched, rasterized the whole screen (MEASURED lab 7, 4.38.39: 99 of 99 requests
+         * rastered, ~33 a ParityLab flow). Such a tick's damage is the query's box plus what its own update consumed (prePB),
+         * kept in undrawn; the next drawn frame clips to it, or draws nothing when it is empty. A tick that cannot say what it
+         * changed (no damage history, an animation running or ending, glass easing, a pending glass redraw or a settle-full tick)
+         * still makes the next drawn frame full. Unlike #1261's withdrawn dirty flag (REVIEW-1261-final 2a/2b), every box a
+         * skipped tick consumed is kept, so a commit a heartbeat tick swallowed is still drawn. */
+        if(cvdmg.undrawnOff || !dmgOk || !cvdmg.preValid || cvdmg.preAnim || cvdmg.lastAnim || cvdmg.glassAnim || cvGlassRedraw.pending || settle) {
+            cvDemand.refresh=1;memset(cvdmg.undrawn,0,sizeof(cvdmg.undrawn));cvdmg.undrawnRefresh++;
+        } else {cvdmg_rect_union(cvdmg.undrawn,dmgBox);cvdmg_rect_union(cvdmg.undrawn,cvdmg.prePB);
+            cvdmg_rect_clamp(cvdmg.undrawn,0,(int32_t)_width,(int32_t)_height);cvdmg.undrawnTicks++;}
+        if(dmgOk)cvdmg.prev=dmgSeed;   /* r7: per-tick damage for the activity record */
         if(noSignal && dmgOk && !cvdmg.lastAnim)_pcRestEqual=YES;   /* r7: the heartbeat's no-op box; the rest beat stretches as when drawn */
         /* r7 lab (parity2, Bark: glass_redraws 9/62, one prepared update a second for good): a pending glass redraw ends only
          * with a full render, and an undrawn tick never is one, so it came back every second as activity. The next drawn frame
@@ -2259,10 +2279,11 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         cvdmg.clipped++;
     } else if(cvdmg.mode)cvdmg.full++;
     if(cvdmg.mode){static uint64_t lastStat;uint64_t t=nowNS();if(t-lastStat>=1000000000ull){lastStat=t;
-        fprintf(stderr,"frostline-damage-stats frames=%llu clipped=%llu full=%llu skipped=%llu widened=%llu carried=%llu memo=%llu glassgrown=%llu glassgrownpre=%llu animclipped=%llu postgrown=%llu settles=%llu\n",
+        fprintf(stderr,"frostline-damage-stats frames=%llu clipped=%llu full=%llu skipped=%llu widened=%llu carried=%llu memo=%llu glassgrown=%llu glassgrownpre=%llu animclipped=%llu postgrown=%llu settles=%llu undrawn=%llu/%llu/%llu\n",
             (unsigned long long)cvdmg.frames,(unsigned long long)cvdmg.clipped,(unsigned long long)cvdmg.full,(unsigned long long)cvdmg.skipped,
             (unsigned long long)cvdmg.preWidened,(unsigned long long)cvdmg.carried,(unsigned long long)cvdmg.memoSkips,(unsigned long long)cvdmg.glassGrown,(unsigned long long)cvdmg.glassGrownPre,
-            (unsigned long long)cvdmg.animClipped,(unsigned long long)cvdmg.postGrown,(unsigned long long)cvdmg.settles);
+            (unsigned long long)cvdmg.animClipped,(unsigned long long)cvdmg.postGrown,(unsigned long long)cvdmg.settles,
+            (unsigned long long)cvdmg.undrawnTicks,(unsigned long long)cvdmg.undrawnRefresh,(unsigned long long)cvdmg.undrawnClipped);
         if(cvdmg.snapAnim)fprintf(stderr,"frostline-damage-snapanim n=%llu\n",(unsigned long long)cvdmg.snapAnim);}}
     if(cvdmg.mode && dmgOk){cvdmg.prev=dmgSeed;cvdmg.frames++;}
     const unsigned char *p=actual.bytes;BOOL nonzero=NO;

@@ -253,6 +253,9 @@ def resolve_registry_app(cfg, name):
             return str(layer / 'RuntimeRoot' / system_app)
         return None
     want = norm(name.removesuffix('.app'))
+    named = apps_dir(cfg) / (name.removesuffix('.app') + '.app')
+    if '/' not in name and named.suffix == '.app' and named.is_dir() and read_app_plist(named) is not None:
+        return str(named)   # the exact shared name wins below too; the other apps' files are not read for it
     apps = list_apps(cfg)
     if '/' in name:
         # OWNER/NAME names one app exactly

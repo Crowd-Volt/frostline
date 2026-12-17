@@ -44,6 +44,7 @@ type archiveBudget struct {
 	probe    func(string) (archiveUsage, uint64, error)
 	clock    func() time.Time      // tests age partial blobs
 	sessions hostfacts.SessionBook // the session store the recording sweep asks whether a take's session is live
+	apps     hostfacts.UsageCache  // the app registry's last walk
 	blobs    blobLedgerCache       // member blob stores' last scans
 	held     archiveUsage
 	uidLimit uint64 // tests lower it so their sparse files stay small; zero is archiveUIDBytes
@@ -167,7 +168,7 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	limits := &room.Limits{Floor: room.Usage{Bytes: archiveDiskFloor, Inodes: archiveInodeFloor},
 		UID: room.Usage{Bytes: uidBytes, Inodes: archiveUIDInodes}, Box: room.Usage{Bytes: boxBytes, Inodes: archiveBoxInodes}}
 	saved := func() []room.SavedStore { return hostfacts.SavedStores(filepath.Join(state, "appdata"), account) }
-	apps, total, err := installedUsage(ctx, filepath.Join(state, "apps"), account, block, boxBytes)
+	apps, total, err := installedUsage(ctx, &b.apps, filepath.Join(state, "apps"), account, block, boxBytes)
 	if errors.Is(err, errArchiveSpace) {
 		return room.AppsOver(limits, err)
 	}
@@ -238,7 +239,7 @@ func usageOf(u hostfacts.TreeUsage) archiveUsage {
 	return archiveUsage{bytes: u.Bytes, inodes: u.Inodes}
 }
 
-func installedUsage(ctx context.Context, root, account string, block, boxBytes uint64) (owner, total archiveUsage, err error) {
-	o, t, err := hostfacts.WalkUsage(ctx, root, account, block, hostfacts.TreeUsage{Bytes: boxBytes, Inodes: archiveBoxInodes}, errArchiveSpace, filepath.WalkDir)
+func installedUsage(ctx context.Context, cache *hostfacts.UsageCache, root, account string, block, boxBytes uint64) (owner, total archiveUsage, err error) {
+	o, t, err := cache.Walk(ctx, root, account, block, hostfacts.TreeUsage{Bytes: boxBytes, Inodes: archiveBoxInodes}, errArchiveSpace, filepath.WalkDir)
 	return usageOf(o), usageOf(t), err
 }

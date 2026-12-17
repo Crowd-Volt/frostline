@@ -4294,6 +4294,146 @@ static void as_install(void) {
         }];
 }
 
+#if !FROSTLINE_HOSTED_TREE
+/* density-budget: the display-link governor. An app whose display links keep ticking at 60 Hz while nothing on screen changes
+ * (MEASURED cv-density, 4.38.43: an idle RN app with Reanimated withRepeat loops under ReduceMotion, 0.257 core live and
+ * 0.074 frozen, 60 % of its main thread the link -> onAnimationFrame -> commit chain with empty damage) pays for frames no
+ * one sees. With FROSTLINE_LINK_GOVERNOR=1 (app env; FROSTLINE_CHILD_ENV_FROSTLINE_LINK_GOVERNOR from the CLI) the app's
+ * CADisplayLinks run at LG_FPS once, for LG_QUIET_S, DisplayHost has published no screen change (FRAMES/display.present
+ * + 192, the activity record's count), no pixel reader has asked for a frame or held a lease (FRAMES/display.demand want and
+ * beat), and UIKit has delivered no event. Any of those puts every link back at the rate the app asked for: an event at
+ * once (before UIKit handles it), a screen change or a request at the next main run-loop wake (at most 1 / LG_FPS s).
+ * Only the files' changes are read, never their values as permission: a guest that forges them only changes its own frame
+ * rate. A frame-step take (DisplayHost writes its acks to FRAMES/display.step only while one runs) needs the live vsync
+ * grid: the first change of that file puts the links back and ends the governor for this app's life. The app reading a
+ * link's preferredFrameRateRange while it is held sees LG_FPS. */
+#define LG_FPS 10
+#define LG_QUIET_S 1.0
+#define LG_CHECK_S 0.05
+static struct {
+    int on, throttled;
+    pthread_mutex_t mu;
+    NSHashTable *links;
+    uint64_t count, want, beat;
+    unsigned char step[36];   /* struct cvack ack..composed as first published: a change is a take */
+    int step_known;
+    double quiet_since, checked;
+    void (*set_range)(id, SEL, CAFrameRateRange);
+    void (*set_fps)(id, SEL, NSInteger);
+    void (*send_event)(id, SEL, UIEvent *);
+    id (*make)(id, SEL, id, SEL);
+    unsigned long holds, releases, logged;
+} lg = {.mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER};   /* recursive: QuartzCore may route one setter through the other */
+static const void *const lg_wish_key = &lg_wish_key;
+static double lg_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
+static int lg_pread(const char *path, off_t off, void *buf, size_t n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return 0;
+    ssize_t got = pread(fd, buf, n, off);
+    close(fd);
+    return got == (ssize_t)n;
+}
+/* 1 when DisplayHost's record and the demand page both read; the values are only compared with the last read */
+static int lg_read(uint64_t *count, uint64_t *want, uint64_t *beat) {
+    struct { uint32_t magic, version; uint64_t seq, count; } act;
+    struct { uint32_t magic, version; uint64_t want, beat, check; } dem;
+    if (!lg_pread("/frames/display.present", 192, &act, sizeof(act)) || act.magic != 0x43414c46u || (act.seq & 1)) return 0;
+    if (!lg_pread("/frames/display.demand", 0, &dem, sizeof(dem)) || dem.magic != 0x4d444c46u) return 0;
+    *count = act.count; *want = dem.want; *beat = dem.beat;
+    return 1;
+}
+static void lg_apply_one(id link, int hold) {
+    if (hold) { lg.set_range(link, @selector(setPreferredFrameRateRange:), (CAFrameRateRange){LG_FPS, LG_FPS, LG_FPS}); return; }
+    NSArray *wish = objc_getAssociatedObject(link, lg_wish_key);
+    if (wish.count == 2) lg.set_fps(link, @selector(setPreferredFramesPerSecond:), [wish[1] integerValue]);
+    else if (wish.count == 4) lg.set_range(link, @selector(setPreferredFrameRateRange:),
+                                            (CAFrameRateRange){[wish[1] floatValue], [wish[2] floatValue], [wish[3] floatValue]});
+    else lg.set_range(link, @selector(setPreferredFrameRateRange:), (CAFrameRateRange){0, 0, 0});   /* CAFrameRateRangeDefault */
+}
+static void lg_apply(int hold) {
+    pthread_mutex_lock(&lg.mu);
+    lg.throttled = hold;
+    NSArray *links = lg.links.allObjects;
+    for (id link in links) lg_apply_one(link, hold);
+    pthread_mutex_unlock(&lg.mu);
+    if (hold) lg.holds++; else lg.releases++;
+    if (lg.logged < 20) { lg.logged++; fprintf(stderr, "frostline-link-governor %s links=%lu holds=%lu releases=%lu\n",
+                                             hold ? "hold" : "release", (unsigned long)links.count, lg.holds, lg.releases); }
+}
+static void lg_stop(void) {   /* a frame-step take: the app's own rates for good */
+    lg.on = 0;
+    if (lg.throttled) lg_apply(0);
+    fprintf(stderr, "frostline-link-governor off: a frame-step take started\n");
+}
+static int lg_stepping(void) {
+    /* genuine_ca_output.m struct cvack: magic, version, seq, then ack, outcome, parks, gateWait, syncBounded, count, composed.
+     * DisplayHost writes it once when its first frame sets stepping up, then only in a take. */
+    struct { uint32_t magic, version, seq; unsigned char rest[sizeof(lg.step)]; } rec;
+    if (!lg_pread("/frames/display.step", 0, &rec, sizeof(rec)) || rec.magic != 0x54534c46u || (rec.seq & 1)) return 0;
+    if (!lg.step_known) { memcpy(lg.step, rec.rest, sizeof(lg.step)); lg.step_known = 1; return 0; }
+    return memcmp(lg.step, rec.rest, sizeof(lg.step)) != 0;
+}
+static void lg_check(void) {   /* main thread */
+    double now = lg_now();
+    if (!lg.on || now - lg.checked < LG_CHECK_S) return;
+    lg.checked = now;
+    if (lg_stepping()) { lg_stop(); return; }
+    uint64_t count = 0, want = 0, beat = 0;
+    int ok = lg_read(&count, &want, &beat);
+    int changed = !ok || count != lg.count || want != lg.want || beat != lg.beat;
+    lg.count = count; lg.want = want; lg.beat = beat;
+    if (changed) { lg.quiet_since = now; if (lg.throttled) lg_apply(0); }
+    else if (!lg.throttled && now - lg.quiet_since >= LG_QUIET_S) lg_apply(1);
+}
+static void lg_send_event(id app, SEL sel, UIEvent *event) {
+    if (lg.on) { lg.quiet_since = lg_now(); if (lg.throttled) lg_apply(0); }
+    lg.send_event(app, sel, event);
+}
+static void lg_set_range(id link, SEL sel, CAFrameRateRange r) {
+    pthread_mutex_lock(&lg.mu);
+    objc_setAssociatedObject(link, lg_wish_key, @[@0, @(r.minimum), @(r.maximum), @(r.preferred)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!lg.throttled) lg.set_range(link, sel, r);
+    pthread_mutex_unlock(&lg.mu);
+}
+static void lg_set_fps(id link, SEL sel, NSInteger fps) {
+    pthread_mutex_lock(&lg.mu);
+    objc_setAssociatedObject(link, lg_wish_key, @[@1, @(fps)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!lg.throttled) lg.set_fps(link, sel, fps);
+    pthread_mutex_unlock(&lg.mu);
+}
+static id lg_make(id cls, SEL sel, id target, SEL action) {
+    id link = lg.make(cls, sel, target, action);
+    if (!link) return link;
+    pthread_mutex_lock(&lg.mu);
+    [lg.links addObject:link];
+    if (lg.throttled) lg_apply_one(link, 1);
+    pthread_mutex_unlock(&lg.mu);
+    return link;
+}
+static void lg_install(void) {
+    const char *e = getenv("FROSTLINE_LINK_GOVERNOR");
+    if (!(e && !strcmp(e, "1"))) return;
+    Class L = NSClassFromString(@"CADisplayLink");
+    Method make = L ? class_getClassMethod(L, @selector(displayLinkWithTarget:selector:)) : NULL;
+    Method range = L ? class_getInstanceMethod(L, @selector(setPreferredFrameRateRange:)) : NULL;
+    Method fps = L ? class_getInstanceMethod(L, @selector(setPreferredFramesPerSecond:)) : NULL;
+    Method send = class_getInstanceMethod(UIApplication.class, @selector(sendEvent:));
+    if (!make || !range || !fps || !send) { fprintf(stderr, "frostline-link-governor unavailable\n"); return; }
+    lg.links = [NSHashTable weakObjectsHashTable];
+    lg.set_range = (void (*)(id, SEL, CAFrameRateRange))method_setImplementation(range, (IMP)lg_set_range);
+    lg.set_fps = (void (*)(id, SEL, NSInteger))method_setImplementation(fps, (IMP)lg_set_fps);
+    lg.make = (id (*)(id, SEL, id, SEL))method_setImplementation(make, (IMP)lg_make);
+    lg.send_event = (void (*)(id, SEL, UIEvent *))method_setImplementation(send, (IMP)lg_send_event);
+    lg.quiet_since = lg_now();
+    CFRunLoopObserverRef ob = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopBeforeWaiting, true, 3000000,
+                                                                 ^(CFRunLoopObserverRef o, CFRunLoopActivity a) { (void)o; (void)a; lg_check(); });
+    CFRunLoopAddObserver(CFRunLoopGetMain(), ob, kCFRunLoopCommonModes);
+    lg.on = 1;
+    (void)lg_stepping();   /* the file as it is before any take */
+    fprintf(stderr, "frostline-link-governor on fps=%d quiet_s=%.1f\n", LG_FPS, LG_QUIET_S);
+}
+#endif
+
 __attribute__((constructor)) static void frostline_text_input_install(void) {
     km_install();   /* lab 2 t121: every app, both routes (the UI-test build returns early below) */
     as_install();
@@ -4322,6 +4462,9 @@ __attribute__((constructor)) static void frostline_text_input_install(void) {
     ax_host_ask_install();   /* np1 tab ids */
     fsc_start();   /* lab 2 t152: the hosted scene's client process (FROSTLINE_SCENE_CLIENT=0 = off) */
     kf_install();   /* lab 2 t114 */
+#if !FROSTLINE_HOSTED_TREE
+    lg_install();   /* density-budget: the display-link governor (FROSTLINE_LINK_GOVERNOR=1) */
+#endif
     const char *config = getenv("LINUX_UI_OBSERVER_HW_KEYBOARD");
     hardware_keyboard_configured = config && config[0] == '1';
     if (hardware_keyboard_configured) {

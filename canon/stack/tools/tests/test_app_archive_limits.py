@@ -36,3 +36,23 @@ class PlistIngestionLimits(unittest.TestCase):
             self.assertGreater(plist.stat().st_size, H.APP_PLIST_BYTES)
             with patch.object(plistlib, "loads", side_effect=AssertionError("parser reached for oversize plist")):
                 self.assertIsNone(H.app_info(bundle))
+
+
+class RegistryNames(unittest.TestCase):
+    def test_an_exact_name_is_answered_without_reading_the_other_apps(self) -> None:
+        import plistlib
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            apps = Path(tmp) / "apps"
+            for at in ("Demo.app", "Other.app", "bob/Demo.app"):
+                (apps / at).mkdir(parents=True)
+                (apps / at / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "t." + at}))
+            (apps / "Broken.app").mkdir()
+            cfg = SimpleNamespace(state=Path(tmp))
+            with patch.object(H, "list_apps", side_effect=AssertionError("every app was read")):
+                self.assertEqual(H.resolve_registry_app(cfg, "Demo"), str(apps / "Demo.app"))
+                self.assertEqual(H.resolve_registry_app(cfg, "Demo.app"), str(apps / "Demo.app"))
+                for name in ("demo", "bob/Demo", "../apps/Demo", "Broken", ""):
+                    with self.subTest(name=name), self.assertRaises(AssertionError):
+                        H.resolve_registry_app(cfg, name)

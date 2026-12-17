@@ -290,11 +290,37 @@ class MemoHoldNeverAnswers(unittest.TestCase):
             self.assertNotIn(gone, text)
         body = text[text.index("- (NSDictionary *)renderReservedRoot:") :]
         skipped = body[body.index("if(cvDemand.skipped) {") :]
+        skipped = skipped[: skipped.index("fail(error")]
+        # density-budget: a skipped tick keeps what it consumed (undrawn) instead of the r10 rule's forced full frame, and
+        # still forces one whenever it cannot say what changed. Every kept box is drawn: no dirty flag, no served-unchanged
+        # for a tick that saw damage.
+        rule = skipped[skipped.index("if(cvdmg.undrawnOff") :]
+        cond, _, rest = rule.partition("{")
+        for why in (
+            "cvdmg.undrawnOff",
+            "!dmgOk",
+            "!cvdmg.preValid",
+            "cvdmg.preAnim",
+            "cvdmg.lastAnim",
+            "cvdmg.glassAnim",
+            "cvGlassRedraw.pending",
+            "settle",
+        ):
+            self.assertIn(why, cond)
+        full, _, keep = rest.partition("} else {")
+        self.assertIn("cvDemand.refresh=1;", full)
+        self.assertIn("cvdmg_rect_union(cvdmg.undrawn,dmgBox);", keep)
+        self.assertIn("cvdmg_rect_union(cvdmg.undrawn,cvdmg.prePB);", keep)
+        self.assertLess(
+            skipped.index("cvGlassRedraw.pending"), skipped.index("cvGlassRedrawDone(")
+        )  # read before it is cleared
+        self.assertIn("if(dmgOk)cvdmg.prev=dmgSeed;", skipped)
+        # the first drawn tick adds undrawn to its damage before the clip is decided, and the transition forces a full
+        # frame only without damage history
+        merge = body.index("if(!suppress && cvdmg.undrawn[2]>0)")
+        self.assertLess(merge, body.index("int clip=cvdmg.mode && dmgOk"))
         self.assertIn(
-            "cvDemand.refresh=1;", skipped[: skipped.index("fail(error")]
-        )  # the r10 rule: a skipped tick forces a full frame
-        self.assertIn(
-            "if(cvDemand.installed && !suppress && cvDemand.suppressed)cvDemand.refresh=1;",
+            "if(cvDemand.installed && !suppress && cvDemand.suppressed && (cvdmg.undrawnOff || !cvdmg.mode))cvDemand.refresh=1;",
             body,
         )
 
