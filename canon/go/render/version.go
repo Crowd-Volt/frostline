@@ -28,6 +28,20 @@ type kitVersion struct {
 
 var errInvalidKitVersion = errors.New("invalid installed kit metadata")
 
+// SealClaim is the release claim a public core's seal writes (seal.py RELEASE_CLAIM, make_kit412.py).
+const SealClaim = "release claim, not verified against a published digest"
+
+// ClaimShown is how a person reads a release claim (--version, doctor). The seal's words read as a warning on a fresh install that
+// get.sh had checked: an agent flagged them (onboarding-3, 12-16). These keep the negative (SEC-3256: the line shows beside every kit
+// sealed --release, whatever route installed it, so it never reads as this kit's provenance) and say where a check happens. The JSON
+// field keeps the seal's words.
+func ClaimShown(claim string) string {
+	if claim == SealClaim {
+		return "the kit's own release label, not checked by this command; get.sh checks a release download's signature before it installs"
+	}
+	return claim
+}
+
 type versionInfo struct {
 	Command      string           `json:"cmd"`
 	Release      *string          `json:"release"`
@@ -94,7 +108,7 @@ func Version(ctx context.Context, out io.Writer, kit KitFiles, view VersionView)
 	if info.NotARelease != nil {
 		said = " NOT A RELEASE: " + *info.NotARelease
 	} else if info.ReleaseClaim != nil {
-		said = " (" + *info.ReleaseClaim + ")"
+		said = " (" + ClaimShown(*info.ReleaseClaim) + ")"
 	}
 	_, err = fmt.Fprintf(out, "frostline %s (kit %s)%s%s\n", release(&info), pin(info.KitContent, "-"), said, LicencePointer)
 	return err

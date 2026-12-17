@@ -271,7 +271,7 @@ func TestDoctorSaysAContributorKitIsNotARelease(t *testing.T) {
 }
 
 // a kit whose metadata cannot be read is not known to be a release: doctor says so (a warning row), never nothing; a public
-// core's release seal is named a release claim, not verified against a published digest.
+// core's release seal gets an ok row naming the release and its claim as a person reads it (render.ClaimShown).
 func TestDoctorNamesAnUnreadableKitAndAReleaseClaim(t *testing.T) {
 	t.Parallel()
 	const claim = "release claim, not verified against a published digest"
@@ -284,7 +284,7 @@ func TestDoctorNamesAnUnreadableKitAndAReleaseClaim(t *testing.T) {
 		{doctorKit{}, "warn", "kit metadata unreadable, so not known to be a release"},
 		{doctorKit{"stack/KIT-VERSION.json": `{not json`}, "warn", "kit metadata unreadable, so not known to be a release"},
 		{doctorKit{"stack/KIT-VERSION.json": `{"format":"4.12.0","release":"canon4.38.37",` + digest + `,"not_a_release":""}`}, "warn", "NOT A RELEASE: "},
-		{doctorKit{"stack/KIT-VERSION.json": released, "stack/KIT-RELEASE.json": `{"release":"canon4.38.37","release_claim":"` + claim + `"}`}, "ok", "canon4.38.37: " + claim},
+		{doctorKit{"stack/KIT-VERSION.json": released, "stack/KIT-RELEASE.json": `{"release":"canon4.38.37","release_claim":"` + claim + `"}`}, "ok", "canon4.38.37: the kit's own release label, not checked by this command; get.sh checks a release download's signature before it installs"},
 		// the mark inside the content wins over KIT-VERSION.json, and the key's presence is the mark (null included)
 		{doctorKit{"stack/KIT-VERSION.json": released, "stack/KIT-RELEASE.json": `{"release":null,"not_a_release":null}`}, "warn", "NOT A RELEASE: "},
 		{doctorKit{"stack/KIT-VERSION.json": released, "stack/KIT-RELEASE.json": `{"release":"canon4.38.36"}`}, "warn", "NOT A RELEASE: "},

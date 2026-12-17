@@ -166,8 +166,8 @@ func (h *Doctor) addPool(res map[string]any, env map[string]string) {
 
 // addRelease says what the installed kit is, as `frostline version` does: a contributor's kit (seal.py seal --not-a-release)
 // gets a warning row "NOT A RELEASE: ..." and the mark as `not_a_release`; a kit whose metadata cannot be read gets a warning
-// row (nothing says it is a release); a public core's release seal gets a row naming it a release claim, not verified against
-// a published digest. A lab release kit gets no row.
+// row (nothing says it is a release); a public core's release seal gets an ok row naming the release and its claim as a person
+// reads it (render.ClaimShown), and `release_claim` with the seal's words. A lab release kit gets no row.
 func (h *Doctor) addRelease(ctx context.Context, res map[string]any) {
 	if h.Kit == nil {
 		return
@@ -187,7 +187,7 @@ func (h *Doctor) addRelease(ctx context.Context, res map[string]any) {
 			"made before it, so its release rests on KIT-VERSION.json alone", "fix": "update to a newer kit (frostline update)"}
 	case mark.ReleaseClaim != "":
 		res["release_claim"] = mark.ReleaseClaim
-		row = map[string]any{"name": "release", "status": "ok", "saw": mark.Release + ": " + mark.ReleaseClaim, "fix": nil}
+		row = map[string]any{"name": "release", "status": "ok", "saw": mark.Release + ": " + render.ClaimShown(mark.ReleaseClaim), "fix": nil}
 	default:
 		return
 	}

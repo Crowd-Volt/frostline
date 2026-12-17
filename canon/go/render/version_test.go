@@ -209,8 +209,22 @@ func TestVersionNamesAReleaseClaim(t *testing.T) {
 	if err := render.Version(t.Context(), &out, kit, render.VersionView{}); err != nil {
 		t.Fatal(err)
 	}
-	if line := strings.SplitN(out.String(), "\n", 2)[0]; !strings.Contains(line, "4.38.37") || !strings.Contains(line, claim) {
-		t.Fatalf("the terminal line does not name the claim: %q", line)
+	// a person reads what the label is, that this command did not check it, and where a check happens
+	if line := strings.SplitN(out.String(), "\n", 2)[0]; !strings.Contains(line, "4.38.37") ||
+		!strings.Contains(line, "(the kit's own release label, not checked by this command; get.sh checks a release download's signature before it installs)") ||
+		!strings.Contains(line, "not checked by this command") {
+		t.Fatalf("the terminal line does not name the claim as a person reads it: %q", line)
+	}
+	var js bytes.Buffer
+	if err := render.Version(t.Context(), &js, kit, render.VersionView{JSON: true}); err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(js.Bytes(), &doc); err != nil || doc["release_claim"] != claim {
+		t.Fatalf("the JSON field does not keep the seal's words: %s (%v)", js.String(), err)
+	}
+	if got := render.ClaimShown("another claim"); got != "another claim" {
+		t.Fatalf("a claim that is not the seal's is shown as %q", got)
 	}
 }
 
