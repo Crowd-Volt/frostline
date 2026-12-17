@@ -83,7 +83,14 @@ guard in its own `if`.
    A device whose flows end that way within a minute on their first try, twice in a row, takes no more flows while
    another device is healthy. The exit code is one flow's: 0 all passed, 11 a flow failed at a step, 2 a flow the engine
    refused, else the infra failure's code. Every device whose up was tried goes down at the end, also after a failed up,
-   Ctrl-C, SIGTERM (a cancelled job, `docker stop`) or SIGHUP.
+   Ctrl-C, SIGTERM (a cancelled job, `docker stop`) or SIGHUP. The devices start one after another, by the box's own
+   measure of room rather than a count: each next one starts once the box's CPU pressure (doctor's `psi cpu some`) reads
+   under 70% twice in a row, 5 s apart (or under 35% once), and waits otherwise, saying the pressure and when the flows
+   left should be done. Once no flow waits for a device, one still waiting is not started (`held` in `summary.json`), so
+   `--devices 8` on a 4 vCPU box runs on about 4. A device the box refuses (full, busy) does not fail the suite: the
+   others run its flows. One refused for want of room is asked again for up to 5 minutes while flows wait, and joins when
+   there is room (`waited_s` in `summary.json`). `summary.json` says how many devices were `asked` for, how many `ran` a flow and which
+   were `refused` and why, and the run ends with a warning when fewer ran. Compare times only between runs with the same `ran`.
 4. Upload `OUT/junit.xml`, `OUT/summary.json`, `OUT/summary.txt`, `OUT/flows/` (each flow's report and pictures) and
    `OUT/up-suite-N.log` (each device's up progress).
 

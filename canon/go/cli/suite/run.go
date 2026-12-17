@@ -26,8 +26,13 @@ type Env struct {
 	Call Caller
 	Say  func(string)
 	Now  func() time.Time
-	// UpPause is the pause before an up refused as busy is tried again (default 15 s).
+	// UpPause is the pause before an up refused as busy or full is tried again (default 15 s).
 	UpPause time.Duration
+	// RoomWait is how long an up refused because the box is full is asked again (default 5 min).
+	RoomWait time.Duration
+	// RoomPoll is how often a device waiting for CPU room reads the box's pressure (default 5 s), and RoomAdmitted how long an up
+	// goes on before the next device may ask (default 2 s): see gate.
+	RoomPoll, RoomAdmitted time.Duration
 }
 
 // Exit codes of a suite, as one flow's: 0 every flow passed, 11 a flow failed at a step, 2 a flow the engine refused (usage). A flow
@@ -38,6 +43,7 @@ const (
 	exitStepFailed  = 11
 	exitUsage       = 2
 	exitInterrupted = 130
+	exitNoRoom      = 4    // a device the suite never started for want of room: as an up the box refused as full
 	upMinutes       = "60" // a flow given --app launches the app again if the session ended, so a long suite outlives this
 	upAttempts      = 13   // about 3 minutes of 15 s pauses: a first up after an install builds the shared cache
 )
@@ -52,9 +58,13 @@ type Up struct {
 	Code    int     `json:"exit"`
 	Seconds float64 `json:"seconds"`
 	Tries   int     `json:"tries"`
+	// Waited is how long the up waited for room after the box first refused it as full, in seconds.
+	Waited float64 `json:"waited_s,omitempty"`
 	// Relaunched: the device was already up and ready (a CI job may start the suite's devices during its build) and was moved
 	// to the app's build added since, with `relaunch --app`, instead of a new device.
 	Relaunched bool `json:"relaunched,omitempty"`
+	// Held: the suite never started the device; the box had no CPU room for it while flows waited for one (see gate).
+	Held bool `json:"held,omitempty"`
 }
 
 // Attempt is one call of a flow.
@@ -80,6 +90,14 @@ type Row struct {
 	Seconds  float64   `json:"seconds"`
 }
 
+// Refusal is one device that was asked for and did not come up.
+type Refusal struct {
+	Device string  `json:"device"`
+	Reason string  `json:"reason"`
+	Waited float64 `json:"waited_s,omitempty"` // how long it was asked again for room
+	Code   int     `json:"exit"`
+}
+
 // Summary is summary.json, and the answer of the call with --json.
 type Summary struct {
 	Totals  map[string]int `json:"totals"`
@@ -91,8 +109,10 @@ type Summary struct {
 	JUnit   string         `json:"junit,omitempty"`
 	Ups     []Up           `json:"ups,omitempty"`
 	Flows   []Row          `json:"flows"`
+	Refused []Refusal      `json:"refused,omitempty"` // the devices whose up did not end well, in device order
 	Live    []string       `json:"live"`
-	Devices int            `json:"devices"`
+	Asked   int            `json:"asked"` // the devices asked for (--devices)
+	Ran     int            `json:"ran"`   // the devices that ran at least one flow, counted from the flows' own tries
 	UpS     float64        `json:"up_s"`
 	FlowsS  float64        `json:"flows_s"` // from the first device up: it overlaps UpS, so UpS + FlowsS can exceed WallS
 	WallS   float64        `json:"wall_s"`
@@ -110,7 +130,7 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 	if err := os.MkdirAll(filepath.Join(o.Output, "flows"), 0o755); err != nil { //nolint:gosec // the caller's own results folder
 		return 0, nil, fmt.Errorf("make the output folder: %w", err)
 	}
-	s := &Summary{Cmd: "test flow", Suite: o.Dir, App: o.App, Config: o.Config, Output: o.Output, DryRun: o.DryRun, Devices: o.Devices,
+	s := &Summary{Cmd: "test flow", Suite: o.Dir, App: o.App, Config: o.Config, Output: o.Output, DryRun: o.DryRun, Asked: o.Devices,
 		Live: []string{}, Totals: map[string]int{}}
 	start := env.Now()
 	rows := make([]Row, len(flows))
@@ -151,7 +171,10 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 			// The flows are over by now: Run waits for every device before it returns.
 			downCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 			defer cancel()
-			for _, d := range started {
+			for i, d := range started {
+				if i < len(s.Ups) && s.Ups[i].Held { // never started: there is nothing to take down
+					continue
+				}
 				if code, last := env.Call(downCtx, d, []string{"down"}, nil); code != 0 && slices.Contains(devices, d) {
 					env.Say(fmt.Sprintf("down %s: exit %d %s", d, code, message(last)))
 				}
@@ -167,13 +190,18 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 		if ctx.Err() != nil { // interrupted before the first up: no device to start or to take down
 			n = 0
 		}
+		p.expect(n)
+		g := newGate(n, env)
+		if n > 1 {
+			go g.learn(ctx, env)
+		}
 		ups := make(chan upDone, n)
 		s.Ups = make([]Up, n)
 		for i := range n {
 			name := DevicePrefix + fmt.Sprint(i+1)
 			started = append(started, name)
 			go func() {
-				ups <- upDone{bringUp(ctx, env, name, o.App, o.AdoptUp, filepath.Join(o.Output, "up-"+name+".log")), i}
+				ups <- upDone{bringUp(ctx, env, p, g, i, name, o.App, o.AdoptUp, filepath.Join(o.Output, "up-"+name+".log")), i}
 			}()
 		}
 		for range n {
@@ -241,15 +269,31 @@ func runDevice(ctx context.Context, env Env, o *Options, flows []Flow, rows []Ro
 // build it added last time; `up` refuses it as busy with the device's own session) is moved to the build the app's name has now with
 // `relaunch --app`, which keeps its device host; a relaunch it refuses (no device host, or a build that needs a new session) means a
 // `down` and a new up. Without it, such a device is busy like any other: tried again, then failed.
-func bringUp(ctx context.Context, env Env, device, app string, adopt bool, log string) Up {
+//
+// An up the box refuses as full is asked again while flows wait for a device, for at most RoomWait: the others run flows meanwhile.
+// Admission counts a starting device at all it may take, and one that is up at what it holds. MEASURED 4.38.45, 4 vCPU / 16 GB, an
+// app priced at 1.5 GiB: of 8 ups at once 3 were refused; 8 one after another all came up, with 6.0 GiB still available.
+func bringUp(ctx context.Context, env Env, p *pool, g *gate, i int, device, app string, adopt bool, log string) Up {
 	up := Up{Device: device}
+	t0 := env.Now() // its seconds count the wait for its turn and for room
+	first := sync.OnceFunc(p.answered)
+	defer first()
+	defer g.done(i)
+	if err := g.wait(ctx, env, p, i, &up, first); err != nil {
+		up.Code, up.Error, up.Held = exitNoRoom, err.Error(), true
+		if ctx.Err() != nil {
+			up.Code, up.Held = exitInterrupted, false
+		}
+		up.Seconds = seconds(env.Now().Sub(t0))
+		env.Say(fmt.Sprintf("up %s: %s", device, up.Error))
+		return up
+	}
 	progress := io.Discard
 	file, err := os.Create(log) // #nosec G304 -- a file in the caller's own results folder
 	if err == nil {
 		defer func() { _ = file.Close() }()
 		progress = file
 	}
-	t0 := env.Now()
 	var last []byte
 	pause := env.UpPause
 	if pause == 0 {
@@ -257,8 +301,22 @@ func bringUp(ctx context.Context, env Env, device, app string, adopt bool, log s
 	}
 	retry := sampler.Steps(sampler.Retry, pause)
 	downed := false
+	room := roomWait{limit: env.RoomWait}
+	args := []string{"up", app, "--minutes", upMinutes}
+	if i > 0 && !g.blind { // the box answers at once instead of holding it in its own line, silent, up to 600 s: the suite waits, and says why
+		args = append(args, "--queue", roomQueue)
+	}
+	callUp := func(ctx context.Context) (int, []byte) {
+		admitted := time.AfterFunc(g.admitted, func() { g.done(i) }) // an up still going after that was let in: the next device may ask
+		defer admitted.Stop()
+		return env.Call(ctx, device, args, progress)
+	}
 	for up.Tries = 1; ; up.Tries++ {
-		up.Code, last = env.Call(ctx, device, []string{"up", app, "--minutes", upMinutes}, progress)
+		up.Code, last = callUp(ctx)
+		if full(last) && up.Code != 0 {
+			first()
+			up.Code, last = room.ask(ctx, env, p, retry, &up, last, callUp)
+		}
 		if adopt && up.Code != 0 && liveOn(last, device) {
 			if downed { // a down that answered done, and the device still up: never run flows on the build it started with
 				up.Code, last = 1, []byte(`{"ok":false,"message":"the device was still up with an earlier build after its down"}`)
@@ -289,10 +347,64 @@ func bringUp(ctx context.Context, env Env, device, app string, adopt bool, log s
 		env.Say(fmt.Sprintf("up %s: exit %d %s", device, up.Code, up.Error))
 	case up.Relaunched:
 		env.Say(fmt.Sprintf("up %s: %.1f s (it was already up: relaunched on the app's new build)", device, up.Seconds))
+	case up.Waited > 0:
+		env.Say(fmt.Sprintf("up %s: %.1f s (%.1f s of it waiting for room)", device, up.Seconds, up.Waited))
 	default:
 		env.Say(fmt.Sprintf("up %s: %.1f s", device, up.Seconds))
 	}
 	return up
+}
+
+// roomWait asks an up the box refused as full again, until it is answered another way, no flow waits for a device, or limit is over.
+type roomWait struct{ limit time.Duration }
+
+func (r roomWait) ask(ctx context.Context, env Env, p *pool, retry *sampler.Backoff, up *Up, refusal []byte,
+	call func(context.Context) (int, []byte)) (int, []byte) {
+	limit := r.limit
+	if limit == 0 {
+		limit = 5 * time.Minute
+	}
+	code, t0 := up.Code, env.Now()
+	flowsWait, stop := p.whileFlowsWait(ctx)
+	defer stop()
+	// The limit holds inside a try too: on a box short of CPU one up can take minutes to answer (12-17, 4 vCPU: one try
+	// answered "full" 520 s later, when no flow was left), so the try's context ends with the limit.
+	wanted, cancel := context.WithTimeout(flowsWait, limit)
+	defer cancel()
+	for tries := 0; wanted.Err() == nil && p.somePeer() && env.Now().Sub(t0) < limit; tries++ {
+		if tries == 0 {
+			env.Say(fmt.Sprintf("up %s: %s; the other devices run flows, and it joins them when there is room; %s", up.Device,
+				clip(message(refusal), 200), p.eta()))
+		}
+		if retry.Wait(wanted) != nil {
+			break
+		}
+		c, last := call(wanted)
+		up.Tries++
+		if wanted.Err() != nil && c != 0 { // no flow is left for it, the limit is over, or the run was interrupted: the refusal is why it never ran
+			break
+		}
+		if code, refusal = c, last; c == 0 || !full(last) {
+			break
+		}
+	}
+	up.Waited += seconds(env.Now().Sub(t0))
+	if ctx.Err() != nil {
+		code = exitInterrupted
+	}
+	return code, refusal
+}
+
+// full is whether the box refused an up for want of room that other devices' starts may hold; the administrator's own limit on the
+// count of devices is not that.
+func full(last []byte) bool {
+	var answer struct {
+		Error string `json:"error"`
+		Limit struct {
+			Name string `json:"name"`
+		} `json:"limit"`
+	}
+	return json.Unmarshal(last, &answer) == nil && answer.Error == "full" && answer.Limit.Name != "devices"
 }
 
 // liveOn says an up was refused as busy because device itself is up and ready: its own session holds it.
@@ -444,13 +556,42 @@ func exitCode(ctx context.Context, rows []Row) int {
 }
 
 func count(s *Summary) {
+	ran := map[string]bool{}
 	for i := range s.Flows {
 		r := &s.Flows[i]
 		s.Totals[r.Status]++
 		if len(r.Attempts) > 1 {
 			s.Retried++
 		}
+		for _, a := range r.Attempts {
+			if a.Device != "" { // a dry run's checks have no device
+				ran[a.Device] = true
+			}
+		}
 	}
+	s.Ran = len(ran)
+	for _, up := range s.Ups {
+		if up.Code != 0 {
+			s.Refused = append(s.Refused, Refusal{Device: up.Device, Reason: up.Error, Waited: up.Waited, Code: up.Code})
+		}
+	}
+}
+
+// Warning says that fewer devices ran flows than were asked for, and why ("" when all did). Flows that pass on fewer devices
+// leave the suite green, so nothing else tells a reader who compares device counts.
+func (s *Summary) Warning() string {
+	if s.DryRun || s.Ran >= s.Asked {
+		return ""
+	}
+	head := fmt.Sprintf("warning: %d of %d devices ran flows", s.Ran, s.Asked)
+	if len(s.Refused) == 0 {
+		return head + "; the flows were all taken before the others could run one"
+	}
+	names := make([]string, len(s.Refused))
+	for i, r := range s.Refused {
+		names[i] = r.Device
+	}
+	return fmt.Sprintf("%s; %s did not come up: %s", head, strings.Join(names, ", "), clip(s.Refused[0].Reason, 300))
 }
 
 // busy is whether the box refused an up as busy: a launch it cannot run beside the others (a solo session, a stale launch).

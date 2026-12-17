@@ -64,10 +64,13 @@ func Route(ctx context.Context, tokens []string, f Front) (int, bool) {
 	defer stop()
 	var sayMu sync.Mutex // devices tell their flows at once
 	say := func(line string) { sayMu.Lock(); defer sayMu.Unlock(); _, _ = fmt.Fprintln(f.Stderr, line) }
-	say(fmt.Sprintf("suite %s: %d flows on %d device(s), output %s", options.Dir, len(flows), options.Devices, options.Output))
+	say(fmt.Sprintf("suite %s: %d flows, %d device(s) asked for, output %s", options.Dir, len(flows), options.Devices, options.Output))
 	code, summary, err := Run(ctx, &options, flows, Env{Call: f.Call, Say: say, Now: time.Now})
 	if err != nil {
 		return f.Failure(err), true
+	}
+	if w := summary.Warning(); w != "" {
+		say(w)
 	}
 	if !f.JSON {
 		_, _ = io.WriteString(f.Stdout, strings.Join(Lines(summary), "\n")+"\n")

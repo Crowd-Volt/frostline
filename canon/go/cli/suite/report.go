@@ -91,7 +91,7 @@ func Lines(s *Summary) []string {
 	}
 	head := fmt.Sprintf("%s %d flows of %s", verb, len(s.Flows), s.Suite)
 	if !s.DryRun {
-		head += fmt.Sprintf(" on %d of %d devices", len(s.Live), s.Devices)
+		head += fmt.Sprintf(" on %d of %d devices", s.Ran, s.Asked)
 	}
 	totals := []string{}
 	for _, k := range []string{"passed", "failed", "invalid", "infra", "not-run"} {
@@ -103,8 +103,13 @@ func Lines(s *Summary) []string {
 		fmt.Sprintf("wall %.1f s (devices up %.1f s; flows %.1f s from the first device up, so the two overlap); %d retried",
 			s.WallS, s.UpS, s.FlowsS, s.Retried)}
 	for _, up := range s.Ups {
-		if up.Code != 0 {
+		switch {
+		case up.Held:
+			lines = append(lines, fmt.Sprintf("  device %s was %s (it waited %.1f s)", up.Device, up.Error, up.Waited))
+		case up.Code != 0:
 			lines = append(lines, fmt.Sprintf("  device %s did not come up (exit %d): %s", up.Device, up.Code, up.Error))
+		case up.Waited > 0:
+			lines = append(lines, fmt.Sprintf("  device %s joined after waiting %.1f s for room", up.Device, up.Waited))
 		}
 	}
 	for i := range s.Flows {

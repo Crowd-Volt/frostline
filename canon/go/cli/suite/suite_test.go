@@ -1,6 +1,7 @@
 package suite_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -129,6 +130,9 @@ type fakeBox struct {
 	live     map[string]bool
 	relaunch map[string]int // device -> the exit code of its relaunch --app
 	starting map[string]int // device -> how many of its ups are refused because its own session is still starting
+	full     map[string]int // device -> how many of its ups are refused because the box is full (-1: every one)
+	fullFor  string         // the limit a full answer names (default memory)
+	psi      func() float64 // the box's CPU pressure doctor gives (nil: doctor has no load readout)
 	calls    [][]string
 	mu       sync.Mutex
 	busyUps  int
@@ -146,6 +150,12 @@ func (b *fakeBox) call(_ context.Context, device string, args []string, _ io.Wri
 	b.mu.Unlock()
 	defer func() { b.mu.Lock(); b.running[device] = false; b.mu.Unlock() }()
 	switch args[0] {
+	case "doctor":
+		if b.psi == nil {
+			return 0, []byte(`{"ok":true,"cmd":"doctor"}`)
+		}
+		return 0, []byte(fmt.Sprintf(`{"ok":true,"cmd":"doctor","load":{"host":{"vcpus":4,"psi_cpu_some_avg10":%.2f,`+
+			`"mem_available_bytes":11732836352},"mem_headroom_bytes":6242492416}}`, b.psi()))
 	case "up":
 		time.Sleep(b.upDelay[device])
 		b.mu.Lock()
@@ -156,6 +166,10 @@ func (b *fakeBox) call(_ context.Context, device string, args []string, _ io.Wri
 		}
 		if b.onUp != nil {
 			b.onUp(device)
+		}
+		if n := b.full[device]; n != 0 { // the box's answer (4.38.45, captured on a lab)
+			b.full[device] = max(n-1, -1)
+			return 4, []byte(`{"cmd":"up","error":"full","limit":{"name":"` + cmp.Or(b.fullFor, "memory") + `","scope":"box"},"message":"the box is full"}`)
 		}
 		if code := b.upCodes[device]; code != 0 {
 			return code, []byte(`{"ok":false,"message":"up failed"}`)
@@ -464,7 +478,7 @@ func TestSIGTERMStopsTheFlowsAndTakesTheDevicesDown(t *testing.T) {
 	}
 	var stdout, stderr strings.Builder
 	code, handled := suite.Route(t.Context(), []string{"test", "flow", dir, "--app", "X", "--devices", "2", "--output", filepath.Join(t.TempDir(), "o")},
-		suite.Front{Stdout: &stdout, Stderr: &stderr, Call: call, Refuse: func(_, m, _ string, c int) int { t.Error(m); return c },
+		suite.Front{Stdout: &stdout, Stderr: &stderr, Call: noLoad(call), Refuse: func(_, m, _ string, c int) int { t.Error(m); return c },
 			Failure: func(err error) int { t.Error(err); return 1 }})
 	slices.Sort(downs)
 	if !handled || code != 130 || !slices.Equal(downs, []string{"suite-1", "suite-2"}) {
@@ -472,8 +486,24 @@ func TestSIGTERMStopsTheFlowsAndTakesTheDevicesDown(t *testing.T) {
 	}
 }
 
-// runCall runs the suite with a scripted call, and fails when it does not end within 10 s.
+// runCall runs the suite with a scripted call, and fails when it does not end within 10 s. The box has no load readout, so the
+// devices start at once.
 func runCall(ctx context.Context, t *testing.T, o *suite.Options, call suite.Caller) (int, *suite.Summary) {
+	t.Helper()
+	return runEnv(ctx, t, o, suite.Env{Call: noLoad(call), Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond})
+}
+
+// noLoad answers doctor as a box with no load readout (a core without a load reader), and passes every other call to call.
+func noLoad(call suite.Caller) suite.Caller {
+	return func(ctx context.Context, device string, args []string, progress io.Writer) (int, []byte) {
+		if args[0] == "doctor" {
+			return 0, []byte(`{"ok":true,"cmd":"doctor"}`)
+		}
+		return call(ctx, device, args, progress)
+	}
+}
+
+func runEnv(ctx context.Context, t *testing.T, o *suite.Options, env suite.Env) (int, *suite.Summary) {
 	t.Helper()
 	flows, err := suite.Select(o)
 	if err != nil {
@@ -486,7 +516,7 @@ func runCall(ctx context.Context, t *testing.T, o *suite.Options, call suite.Cal
 	}
 	done := make(chan result, 1)
 	go func() {
-		code, s, err := suite.Run(ctx, o, flows, suite.Env{Call: call, Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond})
+		code, s, err := suite.Run(ctx, o, flows, env)
 		done <- result{s, err, code}
 	}()
 	select {
@@ -937,5 +967,309 @@ func TestARefusedDownFailsTheDevice(t *testing.T) {
 	}
 	if ups != 1 {
 		t.Errorf("%d ups, want 1: calls %v", ups, calls)
+	}
+}
+
+// A suite goes on with the devices that came up, and its answer says so: asked, ran (from the flows' own tries) and refused with
+// the box's reason. MEASURED 12-17, 4.38.45 on 16 GB: 8 asked, 5 ran, and the summary said "devices": 8.
+func TestTheSummarySaysHowManyDevicesRan(t *testing.T) {
+	b := &fakeBox{upCodes: map[string]int{"suite-2": 4}}
+	o := &suite.Options{Dir: flatTree(t, 8), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	code, s := runSuite(t, b, o)
+	want := []suite.Refusal{{Device: "suite-2", Reason: "up failed", Code: 4}}
+	if code != 0 || s.Asked != 3 || s.Ran != 2 || !slices.Equal(s.Refused, want) {
+		t.Fatalf("exit %d asked %d ran %d refused %v", code, s.Asked, s.Ran, s.Refused)
+	}
+	if w := s.Warning(); w != "warning: 2 of 3 devices ran flows; suite-2 did not come up: up failed" {
+		t.Errorf("warning %q", w)
+	}
+	raw, err := os.ReadFile(filepath.Join(o.Output, "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil || got["asked"] != 3.0 || got["ran"] != 2.0 || got["devices"] != nil {
+		t.Errorf("summary.json asked %v ran %v devices %v (%v)", got["asked"], got["ran"], got["devices"], err)
+	}
+	if head := suite.Lines(s)[0]; !strings.Contains(head, "on 2 of 3 devices") {
+		t.Errorf("summary.txt %q", head)
+	}
+}
+
+func TestADeviceThatCameUpAndRanNothingIsNotCounted(t *testing.T) {
+	_, s := runSuite(t, &fakeBox{}, &suite.Options{Dir: flatTree(t, 1), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2})
+	if s.Ran != 1 || len(s.Live) != 2 || !strings.Contains(s.Warning(), "1 of 2 devices ran flows; the flows were all taken") {
+		t.Errorf("ran %d live %v warning %q", s.Ran, s.Live, s.Warning())
+	}
+	if _, s = runSuite(t, &fakeBox{}, &suite.Options{Dir: flatTree(t, 8), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}); s.Warning() != "" {
+		t.Errorf("every device ran, and it warned: %q", s.Warning())
+	}
+}
+
+// A box that is full while the first devices start has room once they are up: the refused up is asked again while the others run
+// flows, and its device joins them.
+func TestADeviceRefusedAsFullJoinsWhenThereIsRoom(t *testing.T) {
+	b := &fakeBox{full: map[string]int{"suite-3": 2}}
+	code, s := runSuite(t, b, &suite.Options{Dir: flatTree(t, 60), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3})
+	if code != 0 || s.Ran != 3 || len(s.Refused) != 0 || s.Ups[2].Tries != 3 || s.Warning() != "" {
+		t.Fatalf("exit %d ran %d refused %v up %+v warning %q", code, s.Ran, s.Refused, s.Ups[2], s.Warning())
+	}
+	if b.flowCalls()["suite-3"] == 0 || b.flowCalls()["suite-1"] == 0 {
+		t.Errorf("flow calls %v", b.flowCalls())
+	}
+}
+
+// The wait for room ends with the last waiting flow, and the suite does not wait for a device it has no flow for.
+func TestTheWaitForRoomEndsWithTheFlows(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}, full: map[string]int{"suite-2": -1}}
+	env := suite.Env{Call: b.call, Say: func(string) {}, Now: time.Now, UpPause: time.Hour}
+	o := &suite.Options{Dir: flatTree(t, 6), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}
+	code, s := runEnv(t.Context(), t, o, env)
+	if code != 0 || s.Ran != 1 || s.WallS > 20 || len(s.Refused) != 1 || s.Refused[0].Code != 4 || s.Refused[0].Reason != "the box is full" {
+		t.Fatalf("exit %d ran %d wall %.1f refused %+v", code, s.Ran, s.WallS, s.Refused)
+	}
+}
+
+// Nothing of the suite's own can make room when none of its devices came up, and the administrator's count of devices is no room
+// to wait for: both are told at once.
+func TestARefusalNoWaitCanEndIsToldAtOnce(t *testing.T) {
+	for name, b := range map[string]*fakeBox{
+		"every device refused":      {full: map[string]int{"suite-1": -1, "suite-2": -1}},
+		"the administrator's limit": {full: map[string]int{"suite-2": -1}, fullFor: "devices"},
+	} {
+		b.running = map[string]bool{}
+		env := suite.Env{Call: b.call, Say: func(string) {}, Now: time.Now, UpPause: 20 * time.Millisecond}
+		o := &suite.Options{Dir: flatTree(t, 40), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}
+		_, s := runEnv(t.Context(), t, o, env)
+		if up := s.Ups[1]; up.Code != 4 || up.Waited > 1 || (b.fullFor != "" && up.Tries != 1) {
+			t.Errorf("%s: %+v", name, up)
+		}
+	}
+}
+
+// The wait is bounded: a box that stays full is told so after RoomWait, and the other devices run the flows.
+// An up that answers late (a box short of CPU) is cut at the limit too: the bound holds inside a try, not only between tries.
+func TestTheWaitForRoomCutsAnUpThatHangs(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}, full: map[string]int{"suite-2": 1}}
+	var mu sync.Mutex
+	ups := 0
+	call := func(ctx context.Context, device string, args []string, w io.Writer) (int, []byte) {
+		if device == "suite-2" && args[0] == "up" {
+			mu.Lock()
+			ups++
+			n := ups
+			mu.Unlock()
+			if n > 1 { // the retry hangs until its context ends
+				<-ctx.Done()
+				return 1, []byte(`{"ok":false,"message":"interrupted"}`)
+			}
+		}
+		return b.call(ctx, device, args, w)
+	}
+	env := suite.Env{Call: call, Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond, RoomWait: 50 * time.Millisecond}
+	o := &suite.Options{Dir: flatTree(t, 200), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}
+	code, s := runEnv(t.Context(), t, o, env)
+	if code != 0 || s.Ran != 1 || s.Ups[1].Waited > 0.5 || s.Totals["passed"] != 200 || !strings.Contains(s.Ups[1].Error, "full") {
+		t.Fatalf("exit %d ran %d up %+v", code, s.Ran, s.Ups[1])
+	}
+}
+
+func TestTheWaitForRoomIsBounded(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}, full: map[string]int{"suite-2": -1}}
+	env := suite.Env{Call: b.call, Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond, RoomWait: 20 * time.Millisecond}
+	o := &suite.Options{Dir: flatTree(t, 60), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}
+	code, s := runEnv(t.Context(), t, o, env)
+	if code != 0 || s.Ran != 1 || s.Ups[1].Waited > 0.2 || s.Totals["passed"] != 60 {
+		t.Fatalf("exit %d ran %d up %+v", code, s.Ran, s.Ups[1])
+	}
+}
+
+// roomEnv is an Env whose waits for CPU room are short.
+func roomEnv(call suite.Caller, say func(string)) suite.Env {
+	return suite.Env{Call: call, Say: say, Now: time.Now, UpPause: time.Millisecond, RoomPoll: time.Millisecond}
+}
+
+func TestTheNextDeviceStartsWhenTheCPUHasRoom(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	b := &fakeBox{running: map[string]bool{}, psi: func() float64 { // over the line for the first 3 reads, then under
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		if reads <= 3 {
+			return 91
+		}
+		return 12
+	}}
+	var said []string
+	say := func(l string) { mu.Lock(); said = append(said, l); mu.Unlock() }
+	o := &suite.Options{Dir: flatTree(t, 400), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	env := roomEnv(b.call, say)
+	env.RoomPoll = 60 * time.Millisecond // 3 reads over the line: about 0.2 s of waiting, which the summary's tenths show
+	code, s := runEnv(t.Context(), t, o, env)
+	if code != 0 || len(s.Live) != 3 || s.Totals["passed"] != 400 {
+		t.Fatalf("exit %d live %v totals %v", code, s.Live, s.Totals)
+	}
+	var ups []string // the devices start in order, one after another
+	for _, c := range b.calls {
+		if c[1] == "up" {
+			ups = append(ups, c[0])
+		}
+	}
+	if !slices.Equal(ups, []string{"suite-1", "suite-2", "suite-3"}) {
+		t.Errorf("ups %v", ups)
+	}
+	all := strings.Join(said, "\n")
+	if !strings.Contains(all, "up suite-2: waits for room: the box's CPU is busy: psi cpu some 91% over the last 10 s, and a device starts under 70% read 2 times in a row") ||
+		!strings.Contains(all, "flows wait for a device") || !strings.Contains(all, "GiB of memory available") {
+		t.Errorf("said:\n%s", all)
+	}
+	if s.Ups[1].Waited <= 0 || s.Ups[0].Waited != 0 {
+		t.Errorf("ups %+v", s.Ups)
+	}
+}
+
+func TestADeviceWithNoCPURoomIsNotStartedOnceTheFlowsAreTaken(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}, psi: func() float64 { return 97 }}
+	o := &suite.Options{Dir: flatTree(t, 30), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	code, s := runEnv(t.Context(), t, o, roomEnv(b.call, func(string) {}))
+	if code != 0 || s.Ran != 1 || s.Totals["passed"] != 30 || !slices.Equal(s.Live, []string{"suite-1"}) {
+		t.Fatalf("exit %d ran %d live %v totals %v", code, s.Ran, s.Live, s.Totals)
+	}
+	for _, up := range s.Ups[1:] {
+		if !up.Held || up.Code != 4 || !strings.Contains(up.Error, "psi cpu some 97%") && !strings.Contains(up.Error, "no flow was left") {
+			t.Errorf("up %+v", up)
+		}
+	}
+	if !strings.Contains(s.Ups[1].Error, "not started: the box's CPU is busy: psi cpu some 97%") {
+		t.Errorf("up %+v", s.Ups[1])
+	}
+	for _, c := range b.calls {
+		if (c[1] == "up" || c[1] == "down") && c[0] != "suite-1" {
+			t.Errorf("a held device was started or taken down: %v", c)
+		}
+	}
+	if l := strings.Join(suite.Lines(s), "\n"); !strings.Contains(l, "device suite-2 was not started: the box's CPU is busy") {
+		t.Errorf("lines:\n%s", l)
+	}
+}
+
+func TestABoxWithNoLoadReadoutStartsEveryDeviceAtOnce(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}, upDelay: map[string]time.Duration{"suite-1": 300 * time.Millisecond}}
+	env := suite.Env{Call: b.call, Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond} // the default 10 s poll
+	o := &suite.Options{Dir: flatTree(t, 20), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 4}
+	t0 := time.Now()
+	code, s := runEnv(t.Context(), t, o, env)
+	if code != 0 || len(s.Live) != 4 || time.Since(t0) > 5*time.Second {
+		t.Fatalf("exit %d live %v in %s", code, s.Live, time.Since(t0))
+	}
+	doctors := 0
+	for _, c := range b.calls {
+		if c[1] == "doctor" {
+			doctors++
+		}
+		if c[1] == "up" && slices.Contains(c, "--queue") { // the box's own line, as before
+			t.Errorf("up %v", c)
+		}
+	}
+	if doctors != 1 { // asked once; the box has no readout, so the rest start without asking
+		t.Errorf("doctor asked %d times", doctors)
+	}
+}
+
+func TestOneLullUnderTheLineDoesNotStartADevice(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	b := &fakeBox{running: map[string]bool{}, psi: func() float64 { // a busy box with a lull between flows every other read
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		return []float64{88, 41}[reads%2]
+	}}
+	o := &suite.Options{Dir: flatTree(t, 60), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}
+	code, s := runEnv(t.Context(), t, o, roomEnv(b.call, func(string) {}))
+	if code != 0 || s.Ran != 1 || !s.Ups[1].Held || reads < 2 {
+		t.Fatalf("exit %d ran %d reads %d up %+v", code, s.Ran, reads, s.Ups[1])
+	}
+}
+
+// 12-17, lab 7 (4 vCPU): a device the core held in its own line ("the box is full: the running devices ask 5.90 cores") had
+// already handed its turn on, and three more devices started behind it in a lull; the suite took 770 s against 554 s.
+func TestADeviceTheBoxHoldsHoldsTheNextOnesToo(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}, full: map[string]int{"suite-2": 3}, fullFor: "cpu", psi: func() float64 { return 10 }}
+	o := &suite.Options{Dir: flatTree(t, 400), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	code, s := runEnv(t.Context(), t, o, roomEnv(b.call, func(string) {}))
+	if code != 0 || len(s.Live) != 3 {
+		t.Fatalf("exit %d live %v ups %+v", code, s.Live, s.Ups)
+	}
+	last2, first3 := -1, -1
+	for k, c := range b.calls {
+		switch {
+		case c[0] == "suite-2" && c[1] == "up":
+			last2 = k
+		case c[0] == "suite-3" && c[1] == "up" && first3 < 0:
+			first3 = k
+		}
+	}
+	if first3 < last2 {
+		t.Errorf("suite-3 was started (call %d) while suite-2 was still refused (its last up: call %d)", first3, last2)
+	}
+}
+
+// An up the box let in takes a while to boot: the next device asks for room meanwhile, and only the gated ups ask the box to answer
+// within 30 s (--queue 30).
+func TestTheNextDeviceAsksWhileTheUpBeforeItBoots(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}, psi: func() float64 { return 10 }, upDelay: map[string]time.Duration{"suite-2": 500 * time.Millisecond}}
+	var mu sync.Mutex
+	var order []string
+	call := func(ctx context.Context, device string, args []string, w io.Writer) (int, []byte) {
+		code, last := b.call(ctx, device, args, w)
+		if args[0] == "up" {
+			mu.Lock()
+			order = append(order, device+" "+strings.Join(args[4:], " "))
+			mu.Unlock()
+		}
+		return code, last
+	}
+	env := roomEnv(call, func(string) {})
+	env.RoomAdmitted = 50 * time.Millisecond
+	o := &suite.Options{Dir: flatTree(t, 400), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	code, s := runEnv(t.Context(), t, o, env)
+	if code != 0 || len(s.Live) != 3 {
+		t.Fatalf("exit %d live %v", code, s.Live)
+	}
+	if want := []string{"suite-1 ", "suite-3 --queue 30", "suite-2 --queue 30"}; !slices.Equal(order, want) { // ups in the order they ended
+		t.Errorf("ups ended %q, want %q", order, want)
+	}
+}
+
+func TestABoxWithRoomToSpareStartsTheNextDeviceOnOneRead(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	b := &fakeBox{running: map[string]bool{}, psi: func() float64 { mu.Lock(); defer mu.Unlock(); reads++; return 20 }}
+	env := roomEnv(b.call, func(string) {})
+	env.RoomPoll = time.Hour // a second read would never come
+	o := &suite.Options{Dir: flatTree(t, 200), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	if code, s := runEnv(t.Context(), t, o, env); code != 0 || len(s.Live) != 3 || reads != 3 { // one to learn, one per device after the first
+		t.Fatalf("exit %d live %v reads %d", code, s.Live, reads)
+	}
+}
+
+// Each read is a doctor, about a second of the core's CPU: a device the box keeps busy reads less and less often, down to one read
+// every 6 polls, not one a poll through the whole suite.
+func TestADeviceHeldLongReadsLessOften(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	b := &fakeBox{running: map[string]bool{}, psi: func() float64 { mu.Lock(); defer mu.Unlock(); reads++; return 97 }}
+	env := roomEnv(b.call, func(string) {})
+	env.RoomPoll = 10 * time.Millisecond
+	o := &suite.Options{Dir: flatTree(t, 80), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}
+	t0 := time.Now()
+	code, s := runEnv(t.Context(), t, o, env)
+	took := time.Since(t0)
+	mu.Lock()
+	defer mu.Unlock()
+	if most := 5 + int(took/(60*time.Millisecond)); code != 0 || !s.Ups[1].Held || reads > most {
+		t.Fatalf("exit %d up %+v: %d reads in %s, at most %d", code, s.Ups[1], reads, took, most)
 	}
 }
