@@ -187,7 +187,7 @@ class LowPort(unittest.TestCase):
     def test_only_device_addresses(self):
         for ok in ('127.128.155.199', '127.100.0.1', '127.199.255.254'):
             self.assertTrue(FL.ADDR_RE.fullmatch(ok), ok)
-        for bad in ('127.0.0.1', '127.200.1.1', '127.150.1.255', '127.150.1.0', '127.150.01.5', '192.0.2.4', '0.0.0.0', '127.150.1.5 '):
+        for bad in ('127.0.0.1', '127.200.1.1', '127.150.1.255', '127.150.1.0', '127.150.01.5', '10.1.2.4', '0.0.0.0', '127.150.1.5 '):
             self.assertFalse(FL.ADDR_RE.fullmatch(bad), bad)
 
 

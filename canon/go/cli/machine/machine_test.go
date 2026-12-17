@@ -57,7 +57,7 @@ func TestArgvRefusesWhatOnlyThePersonMayDo(t *testing.T) {
 		args   map[string]any
 		reason string
 	}{
-		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "192.0.2.5:5432"}, "not on this machine's own loopback"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "10.1.2.5:5432"}, "not on this machine's own loopback"},
 		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "internal.example.com:443"}, "not on this machine's own loopback"},
 		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "localhost:0"}, "localhost:PORT"},
 		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "localhost"}, "localhost:PORT"},

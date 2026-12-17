@@ -63,7 +63,7 @@ func TestResolveListen(t *testing.T) {
 // tailnet. A tailnet range on another interface than tailscale's is not the tailnet: 100.64.0.0/10 is carrier-grade NAT or a
 // cloud's network, so it is exposed; fd7a:115c:a1e0::/48 is unique local.
 func TestListenWarning(t *testing.T) {
-	tail := ifaces(map[string][]string{"eth0": {"192.0.2.4", "100.64.9.9", "fd7a:115c:a1e0::9"}, "tailscale0": {"100.101.102.103", "fd7a:115c:a1e0::5"}})
+	tail := ifaces(map[string][]string{"eth0": {"10.1.2.4", "100.64.9.9", "fd7a:115c:a1e0::9"}, "tailscale0": {"100.101.102.103", "fd7a:115c:a1e0::5"}})
 	for spec, want := range map[string]string{
 		"127.0.0.1:7400":           "",
 		"[::1]:7400":               "",
@@ -72,13 +72,13 @@ func TestListenWarning(t *testing.T) {
 		"100.64.9.9:7400":          "answers anyone",
 		"100.101.102.104:7400":     "answers anyone",
 		"[fd7a:115c:a1e0::9]:7400": "1:1 NAT",
-		"192.0.2.4:7400":            "1:1 NAT",
+		"10.1.2.4:7400":            "1:1 NAT",
 		"172.16.5.5:7400":          "1:1 NAT",
 		"192.168.1.10:7400":        "1:1 NAT",
 		"[fd00::1]:7400":           "1:1 NAT",
 		"169.254.1.1:7400":         "1:1 NAT",
 		"[fe80::1]:7400":           "1:1 NAT",
-		"[::ffff:192.0.2.4]:7400":   "1:1 NAT",
+		"[::ffff:10.1.2.4]:7400":   "1:1 NAT",
 		"203.0.113.7:7400":         "answers anyone",
 		"[2001:db8::7]:7400":       "answers anyone",
 	} {

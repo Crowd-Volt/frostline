@@ -59,7 +59,7 @@ func ReadListen(path string, owner uint32) (string, error) {
 	}
 	addr, err := netip.ParseAddr(strings.TrimSpace(string(data)))
 	if err != nil || addr.IsUnspecified() || addr.Zone() != "" {
-		return "", fmt.Errorf("%w: %s must hold one IP address of this box, without a port (192.0.2.4)", ErrListenFile, path)
+		return "", fmt.Errorf("%w: %s must hold one IP address of this box, without a port (10.1.2.4)", ErrListenFile, path)
 	}
 	return addr.Unmap().String(), nil
 }

@@ -4,6 +4,7 @@ package https
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"log/slog"
 	"net"
@@ -113,11 +114,21 @@ func TestRVBEnrollmentOutlivesThePreAuthDeadline(t *testing.T) {
 	}
 }
 
-// Finding A1: every Tailscale node's IPv6 address is fd7a:115c:a1e0::XXXX:XXXX, so the whole tailnet shares one /64. The
-// per-source caps (64 connections, 5 refused invites) then count every IPv6 peer as one source: one peer fills it for all.
+// Finding A1: every Tailscale node's IPv6 address sits in tailnet6 (one /64 for the whole tailnet). The per-source caps
+// (64 connections, 5 refused invites) then counted every IPv6 peer as one source: one peer filled it for all. The node
+// addresses are made from tailnet6 here so that no real node address is written down; other IPv6 peers still fold to /64.
 func TestRVBTailnetIPv6PeersAreSeparateSources(t *testing.T) {
-	a, b := sourceKey("[2001:db8::a:1]:50000"), sourceKey("[2001:db8::a:1]:50000")
-	if a == b {
-		t.Fatalf("two tailnet nodes share one source key %v", a)
+	node := func(host uint32) string {
+		b := tailnet6.Addr().As16()
+		binary.BigEndian.PutUint32(b[12:], host)
+		return netip.AddrPortFrom(netip.AddrFrom16(b), 50000).String()
+	}
+	a, b := sourceKey(node(0x000a0001)), sourceKey(node(0x000b0002))
+	if a == b || !tailnet6.Contains(a) || !tailnet6.Contains(b) {
+		t.Fatalf("two tailnet nodes share one source key %v / %v", a, b)
+	}
+	c, d := sourceKey("[2001:db8:1:2::a:1]:50000"), sourceKey("[2001:db8:1:2::b:2]:50000")
+	if c != d || c != netip.MustParseAddr("2001:db8:1:2::") {
+		t.Fatalf("two peers in one public /64 must share a source key: %v / %v", c, d)
 	}
 }

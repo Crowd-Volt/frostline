@@ -13,7 +13,7 @@ var (
 func TestInviteRoundTrip(t *testing.T) {
 	pin := strings.Repeat("ab", 32)
 	code := "K7Q29XPM"
-	for host, url := range map[string]string{"box.example": "https://box.example:7401", "192.0.2.7": "https://192.0.2.7:7401", "fd7a::1": "https://[fd7a::1]:7401"} {
+	for host, url := range map[string]string{"box.example": "https://box.example:7401", "10.1.2.7": "https://10.1.2.7:7401", "fd7a::1": "https://[fd7a::1]:7401"} {
 		inv, err := ParseInvite("flinv4:" + host + ":7401:" + pin + ":" + testCore + ":" + testPinSet + ":3:" + code)
 		if err != nil || inv.Host != host || inv.Port != 7401 || inv.Code != code || inv.Core != testCore || inv.PinSet != testPinSet || inv.Seq != 3 || inv.URL() != url {
 			t.Fatalf("%s: %+v %v", host, inv, err)
