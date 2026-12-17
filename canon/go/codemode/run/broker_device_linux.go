@@ -262,7 +262,30 @@ func (b *Broker) rowsDiff(res map[string]any, diff bool) {
 	b.lastRows = rows
 }
 
+// probeNotReachable is the one refusal a script reads for an origin it may not probe: whether the address is the box's own, an
+// origin the administrator listed, or neither, must not be told apart, or a script maps the box's addresses and its allow-list
+// with guessed URLs.
+const probeNotReachable = "Probes reach only an origin observed on this device, or one the box administrator listed."
+
+// probeReasons are the net probe refusals a script may read, by the verb's exact message (anything else keeps the broker's words).
+var probeReasons = map[string]string{ //nolint:gochecknoglobals // a constant table
+	"Probes require an origin observed on this device.":                      probeNotReachable,
+	"A probe never reaches this box's own tailnet address.":                  probeNotReachable,
+	"The box administrator must authorize probes to this restricted origin.": probeNotReachable,
+	"Cloud metadata and special-use addresses are blocked.":                  "Cloud metadata and special-use addresses are blocked.",
+	"The probe needs an HTTP(S) URL without credentials or spaces.":          "The probe needs an HTTP(S) URL without credentials or spaces.",
+	"--contains needs a GET and 1 to 256 UTF-8 bytes.":                       "--contains needs a GET and 1 to 256 UTF-8 bytes.",
+	"A probe is already running in this app.":                                "A probe is already running in this app.",
+	"The device could not use this probe request.":                           "The device could not use this probe request.",
+	"Device request or response check failed.":                               "Device request or response check failed.",
+}
+
+// probeNexts are the ways on a script may read after a kept probe reason (the collapsed refusals keep none: each one's next differs).
+var probeNexts = map[string]bool{"Check the URL, --method and --contains.": true} //nolint:gochecknoglobals // a constant set
+
 // privateFailure rewords a session op's failure in the broker's words (the PRIVATE_FAILURE_OPS branch of Broker._handle).
+// A busy up keeps the verb's own message and next when it names no path or URL; a net probe keeps only a reason of probeReasons
+// (#3333, SEC-3339).
 func privateFailure(op string, args, res map[string]any) map[string]any {
 	raw := res
 	kind, _ := res["error"].(string)
@@ -293,6 +316,13 @@ func privateFailure(op string, args, res map[string]any) map[string]any {
 	switch {
 	case op == "up" && kind == "busy" && runningAppRE.MatchString(running):
 		out["running_app"], out["message"] = running, running+" is already running on this device."
+	case op == "net_probe":
+		if msg, ok := raw["message"].(string); ok && probeReasons[msg] != "" {
+			out["message"] = probeReasons[msg]
+			if next, ok := raw["next"].(string); ok && probeReasons[msg] == msg && probeNexts[next] {
+				out["next"] = next
+			}
+		}
 	case op == "up" && kind == "busy":
 		for _, key := range []string{"message", "next"} {
 			if v, ok := raw[key].(string); ok && v != "" && utf8.RuneCountInString(v) <= 400 && printable(v) && !strings.Contains(v, "/") {
