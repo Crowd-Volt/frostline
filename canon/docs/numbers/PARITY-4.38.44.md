@@ -59,7 +59,7 @@ Kit 4.38.44, measured 2026-12-16 and 2026-12-17 on one arm64 Linux cloud VM. MEA
 | F7-Finamp | step board | match: fails in every run | the picture differs while the accessibility tree matches (not yet classified) (step 02-tab-2) |
 | F9-Immich | step board | match: fails in some runs | matched in 2 of 3 runs (step 06-settings) |
 | G10-Bevy | step board | match: fails in every run | Bevy shader output differs (step 06-test-button), INFERRED: the cause found on an earlier kit |
-| G2-ShapeScript | step board | match: fails in every run | the system document browser is drawn differently (step 00-first), INFERRED: the cause found on an earlier kit |
+| G2-ShapeScript | step board | match: fails in every run | the system document browser is not shown (step 00-first), INFERRED: the cause found on an earlier kit |
 | G3-VRMKit | step board | match: fails in every run | 3D model missing (RealityKit) (step 00-first), INFERRED: the cause found on an earlier kit |
 | G4-Swifty360 | step board | match: fails in every run | the picture differs while the accessibility tree matches (not yet classified) (step 00-first) |
 | G8-PPSSPP | step board | match: fails in every run | an animation caught at another moment than on the Mac (step 06-homebrew-tab), INFERRED: the cause found on an earlier kit |
