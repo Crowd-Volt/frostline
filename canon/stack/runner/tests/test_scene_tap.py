@@ -233,10 +233,43 @@ def group(r, bit):
         return tuple((r.u8(), r.color()) for _ in range(r.u8()))
     if bit == 24:
         return tuple(r.str() for _ in range(r.u8()))
+    if bit == 10:
+        return (r.f32(), r.color())
     if bit in (15, 16, 17):
-        assert r.u8() == 0, 'drivers send only default filters'
-        return 0
+        return filters(r)
+    if bit == 19:
+        kind, n = r.u8(), r.u8()
+        return {'type': kind, 'stops': tuple((r.color(), r.f32()) for _ in range(n)), 'points': tuple(r.f32() for _ in range(4))}
     raise AssertionError('group %d not used by the driver' % bit)
+
+
+def fvalue(r):
+    """FLS1 5.3 `value`"""
+    t = r.u8()
+    if t == 0:
+        return r.f32()
+    if t == 1:
+        return tuple(r.f32() for _ in range(r.u8()))
+    if t == 2:
+        return r.color()
+    if t == 3:
+        return r.take(16).hex()
+    if t == 4:
+        return r.str()
+    if t == 5:
+        return tuple(r.f32() for _ in range(r.u8()))
+    if t == 6:
+        return r.vu()
+    raise AssertionError('filter value type %d' % t)
+
+
+def filters(r):
+    """FLS1 5.3 `filters`: ((type, {param: value}), ...)"""
+    out = []
+    for _ in range(r.u8()):
+        ty = r.str()
+        out.append((ty, {r.str(): fvalue(r) for _ in range(r.u8())}))
+    return tuple(out)
 
 
 def aval(r):

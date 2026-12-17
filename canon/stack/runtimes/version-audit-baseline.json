@@ -621,8 +621,8 @@
   },
   "runtime/arm-genuine-ca/scene_tap_qc.h": {
    "offset": {
-    "count": 8,
-    "digest": "4d0a04efd0921a3c1fcb44b8ffd49182ace8522e0eda78b817fa19551da2a538"
+    "count": 12,
+    "digest": "637b7c634e9e99d26558879ca59cffa08be4b0700871249f6b8820944500c164"
    },
    "version": {
     "count": 2,

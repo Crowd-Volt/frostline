@@ -201,6 +201,92 @@ int main(int argc, char **argv) {
         par[0x2d] = 0; C[0].seed = 2; commit(ids, 1, 1.1);   /* shown again: its subtree comes back */
         return 0;
     }
+    if (!strcmp(argv[2], "gradheavy")) {   /* 1000 64-stop gradients: more than one commit's gradient budget */
+        enum { NG = 1000 };
+        uint8_t **ks = (uint8_t **)obj(sizeof(uint8_t *) * NG);
+        held[149] = (uintptr_t)ks;   /* reachable at exit */
+        for (int i = 0; i < NG; i++) {
+            ks[i] = layer(1, 1, 4, 4);
+            uint8_t *g = obj(0x90); P(g, 0, vt(0x15698));
+            float *vals = (float *)obj(20 * 64);
+            for (int s = 0; s < 64; s++) { vals[5 * s] = (float)i / NG; vals[5 * s + 3] = 1; }
+            g[0x1d] = 0; P(g, 0x20, 64); U(g, 0x28, 5); P(g, 0x30, (uintptr_t)vals);
+            D(g, 0x58, 1); D(g, 0x60, 1); U(g, 0x68, 0x3a); F(g, 0x6c, 1);
+            P(ext(ks[i]), 0, (uintptr_t)g);
+        }
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, NG);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0); commit(ids, 1, 1.016);
+        return 0;
+    }
+    if (!strcmp(argv[2], "fills")) {   /* compositing filters, contentsRect/Center, borders, gradients, named subclasses */
+        enum { NL = 36 };
+        uint8_t *ks[NL]; uint8_t px[16]; memset(px, 128, sizeof px);
+        for (int i = 0; i < NL; i++) ks[i] = layer(10 + i, 10, 40, 20);
+        /* 0-6: compositing filters (Filter: +0xc 0x11 | flags << 8, +0x18 type atom, +0x28 parameters) */
+        uint32_t cf_kind[7] = {0x10111, 0x10111, 0x111, 0x111, 0x10111, 0x10511, 0x10111};
+        uint32_t cf_atom[7] = {0xbc, 0x215, 0x298, 0x298, 0x133, 0xbc, 0x20d};
+        for (int i = 0; i < 7; i++) {
+            uint8_t *f = obj(0x30); P(f, 0, vt(0x3c8)); U(f, 0xc, cf_kind[i]); U(f, 0x18, cf_atom[i]);
+            if (i == 3) P(f, 0x28, (uintptr_t)obj(0x20));   /* a named filter with parameters */
+            P(ext(ks[i]), 0x58, (uintptr_t)f);
+        }
+        /* 7-12: contents with contentsRect / contentsCenter (Vectors of corners x0 y0 x1 y1) */
+        double rc[6][4] = {{0.5, 0, 1, 0.5}, {0.35, 0.35, 0.65, 0.65}, {0.2, 0.2, 1.2, 0.8}, {0.6, 0.2, 0.4, 0.8}, {NAN, 0, 1, 1}, {-2, -1, 3, 2}};
+        for (int i = 0; i < 6; i++) {
+            uint8_t *l = ks[7 + i], *e = ext(l); F(e, 0x130, 1);
+            P(l, 0x68, (uintptr_t)image(11, 2, 2, 8, px));
+            P(e, i == 0 || i == 5 ? 0x28 : 0x30, (uintptr_t)vec(4, rc[i]));
+        }
+        { uint8_t *e = ext(ks[13]); F(e, 0x130, 1); P(ks[13], 0x68, (uintptr_t)image(11, 2, 2, 8, px)); P(e, 0x30, (uintptr_t)vec(3, rc[1])); }   /* 3 values */
+        /* 14-16: borders: width f32 +0xf0, colour premultiplied +0xf4 */
+        { uint8_t *e = ext(ks[14]); F(e, 0xf0, 4); F(e, 0xf4, 0.05f); F(e, 0xf8, 0.25f); F(e, 0xfc, 0.45f); F(e, 0x100, 0.5f); }
+        { uint8_t *e = ext(ks[15]); F(e, 0xf0, NAN); F(e, 0x100, 1); }
+        { uint8_t *e = ext(ks[16]); F(e, 0xf0, 0); F(e, 0xf4, 1); F(e, 0x100, 1); }   /* colour without width: no border */
+        /* 17-24: gradient layers (subclass object, Gradient embedded at +0x10) */
+        for (int i = 0; i < 8; i++) {
+            uint8_t *g = obj(0x90); P(g, 0, vt(0x15698));
+            unsigned n = i == 3 ? 65 : 2;
+            float *vals = (float *)obj(20 * n), *locs = (float *)obj(4 * n);
+            for (unsigned k = 0; k < n; k++) { float c[5] = {k ? 0.f : 1.f, 0, k ? 1.f : 0.f, k ? 0.5f : 1.f, 0}; memcpy(vals + 5 * k, c, 20); locs[k] = 0.2f + 0.6f * (float)k / (float)(n - 1); }
+            if (i == 4) locs[1] = 0.1f;                       /* locations going back */
+            g[0x1d] = 2 | (i == 5 ? 4 : 0);                    /* locations; 5: interpolation functions */
+            if (i == 6) g[0xd] = 8;                            /* 6: a colour map the app gave */
+            P(g, 0x20, n); U(g, 0x28, 5); P(g, 0x30, (uintptr_t)vals); P(g, 0x38, (uintptr_t)locs);
+            D(g, 0x48, 0); D(g, 0x50, 0); D(g, 0x58, i == 7 ? INFINITY : 1); D(g, 0x60, 1);
+            U(g, 0x68, i == 1 ? 0x24b : i == 2 ? 0x80 : 0x3a); F(g, 0x6c, 1);
+            P(g, 0x78, (uintptr_t)obj(0x20));                  /* a cached colour map: not an input */
+            P(ext(ks[17 + i]), 0, (uintptr_t)g);
+        }
+        /* 25-27: subclasses not shipped, one unknown; 28: IOSurface contents */
+        int64_t sv[3] = {0x5608, 0xc920, 0x777};
+        for (int i = 0; i < 3; i++) { uint8_t *o = obj(0x40); P(o, 0, vt(sv[i])); P(ext(ks[25 + i]), 0, (uintptr_t)o); }
+        { uint8_t *o = obj(0x90); P(o, 0, vt(0x10dd8)); U(o, 0x10, 30); U(o, 0x14, 30); P(ks[28], 0x68, (uintptr_t)o); }
+        /* 29: a layer whose mask holds a destOut hole: the mask ships, the hole is drawn natively */
+        { uint8_t *m = layer(20, 10, 40, 20), *hole = layer(5, 5, 4, 4), *f = obj(0x30); P(f, 0, vt(0x3c8)); U(f, 0xc, 0x10111); U(f, 0x18, 0xbc);
+          P(ext(hole), 0x58, (uintptr_t)f); uint8_t *hk[] = {hole}; kids(m, hk, 1); P(ks[29], 0x78, (uintptr_t)m); }
+        { uint8_t *e = ext(ks[30]); P(e, 0x68, (uintptr_t)arr(0x14220, 0, NULL)); }   /* 30: backgroundFilters (extension +0x68) */
+        /* 31, 32: stop arrays allocated at their exact size (ASan sees a 1-byte over-read, SEC-3264 N1): 64 stops of
+         * 1 component in 256 bytes; 64 stops of 5 with the locations flag clear and a 4-byte stale locations array */
+        for (int i = 0; i < 2; i++) {
+            uint8_t *g = obj(0x90); P(g, 0, vt(0x15698));
+            uint8_t *vals = (uint8_t *)malloc(i ? 1280 : 256), *locs = (uint8_t *)malloc(4);
+            memset(vals, 0, i ? 1280 : 256); memset(locs, 0, 4); held[150 + i] = (uintptr_t)vals; held[152 + i] = (uintptr_t)locs;
+            g[0x1d] = 0; P(g, 0x20, 64); U(g, 0x28, i ? 5 : 1); P(g, 0x30, (uintptr_t)vals); P(g, 0x38, (uintptr_t)locs);
+            D(g, 0x58, 1); D(g, 0x60, 1); U(g, 0x68, 0x3a); F(g, 0x6c, 1);
+            P(ext(ks[31 + i]), 0, (uintptr_t)g);
+        }
+        /* 33, 34: zero-size contentsRect and contentsCenter; 35: a denormal border width (SEC-3264 N2) */
+        { double z[2][4] = {{0.5, 0.5, 0.5, 0.5}, {0.5, 0.2, 0.5, 0.8}};
+          for (int i = 0; i < 2; i++) { uint8_t *e = ext(ks[33 + i]); F(e, 0x130, 1); P(ks[33 + i], 0x68, (uintptr_t)image(11, 2, 2, 8, px)); P(e, i ? 0x30 : 0x28, (uintptr_t)vec(4, z[i])); } }
+        { uint8_t *e = ext(ks[35]); F(e, 0xf0, 1e-45f); F(e, 0x100, 1); }
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, NL);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0);
+        return 0;
+    }
     if (!strcmp(argv[2], "colors")) {   /* every colour path sends straight sRGB (values from the AnimProbe Colors panel) */
         uint8_t px4[16]; memset(px4, 0x80, sizeof px4); uint8_t a8[4] = {255, 128, 64, 0};
         uint8_t *root = layer(201, 437, 402, 874), *L[6];
@@ -476,6 +562,96 @@ class SceneTapReader(unittest.TestCase):
                 for i in live:   # every layer goes out at least once in every ceil(n / 3) + 1 commits
                     gaps = [k for k in range(len(named)) if i in named[k]]
                     self.assertLessEqual(max(b - a for a, b in zip([-1] + gaps, gaps + [len(named)])), -(-n // 3) + 1, (i, gaps))
+
+    def fills(self):
+        m, out = self.run_driver('fills')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
+        a = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')][0]
+        props = {op[1]: op[2] for op in a[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in a[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in a[4] if op[0] == 'CTX'}
+        return props, kids[ctx[5]]
+
+    def test_compositing_filters_ship_when_plain(self):
+        props, k = self.fills()
+        self.assertEqual(props[k[0]][17], (('destOut', {}),))       # a shared filter: its type alone
+        self.assertNotIn(17, props[k[1]]); self.assertNotIn(24, props[k[1]])   # normalBlendMode: source-over, the default
+        self.assertEqual(props[k[2]][17], (('sourceIn', {}),))      # named, no parameters
+        self.assertEqual(props[k[6]][17], (('multiplyBlendMode', {}),))
+        for i in (3, 4, 5):   # parameters, a type the viewer is not sent (hue), flags never seen
+            self.assertEqual(props[k[i]][24], ('compositingFilter',), i)
+            self.assertNotIn(17, props[k[i]])
+        mask = props[k[29]][12]                                      # the mask's hole is drawn, not tiled
+        self.assertNotIn(24, props[mask])
+        hole = [n for n, p in props.items() if p.get(17) == (('destOut', {}),) and n != k[0]]
+        self.assertEqual(len(hole), 1)
+
+    def test_contents_rect_and_center_read_as_corners(self):
+        props, k = self.fills()
+        c = {i: props[k[i]][13] for i in range(7, 14)}
+        self.assertEqual(c[7]['rect'], (0.5, 0.0, 0.5, 0.5))         # corners 0.5 0 1 0.5 -> x y w h
+        self.assertEqual(c[7]['center'], (0.0, 0.0, 1.0, 1.0))
+        self.assertEqual([round(v, 4) for v in c[8]['center']], [0.35, 0.35, 0.3, 0.3])
+        self.assertNotIn(24, props[k[7]]); self.assertNotIn(24, props[k[8]])
+        self.assertEqual(c[12]['rect'], (-2.0, -1.0, 5.0, 3.0))      # contentsRect may leave the unit square
+        self.assertNotIn(24, props[k[12]])
+        for i in (9, 10, 11, 13):   # a centre outside [0, 1], inverted, NaN, three values: tiled
+            self.assertEqual(props[k[i]][24], ('contentsCenter',), i)
+
+    def test_borders_ship_straight(self):
+        props, k = self.fills()
+        w, col = props[k[14]][10]
+        self.assertEqual(w, 4.0)
+        self.assertEqual([round(v, 4) for v in col[1:]], [0.1, 0.5, 0.9, 0.5])   # un-premultiplied
+        self.assertEqual(props[k[15]][24], ('border',))                         # a NaN width
+        self.assertNotIn(10, props[k[16]]); self.assertNotIn(24, props[k[16]])   # a colour without width
+
+    def test_axial_gradients_ship(self):
+        props, k = self.fills()
+        g = props[k[17]][19]
+        self.assertEqual(g['type'], 0)
+        self.assertEqual([(tuple(round(v, 4) for v in c[1:]), round(loc, 4)) for c, loc in g['stops']],
+                         [((1.0, 0.0, 0.0, 1.0), 0.2), ((0.0, 0.0, 1.0, 0.5), 0.8)])   # straight, as stored
+        self.assertEqual(g['points'], (0.0, 0.0, 1.0, 1.0))
+        self.assertNotIn(24, props[k[17]])
+        self.assertEqual(props[k[18]][24], ('gradient-radial',))
+        self.assertEqual(props[k[19]][24], ('gradient-conic',))
+        for i in (20, 21, 22, 23, 24):   # 65 stops, locations going back, functions, an app colour map, an infinite point
+            self.assertEqual(props[k[i]][24], ('gradient',), i)
+            self.assertEqual(props[k[i]][19]['stops'], (), i)
+
+    def test_gradient_arrays_are_checked_before_any_read(self):
+        props, k = self.fills()   # the driver runs under ASan: an over-read in the signature fails every fills test
+        self.assertEqual(props[k[31]][24], ('gradient',))                   # 1 component a stop
+        g = props[k[32]][19]                                                 # locations flag clear: evenly spaced, stale array unread
+        self.assertNotIn(24, props[k[32]])
+        self.assertEqual(len(g['stops']), 64)
+        self.assertEqual([round(loc, 4) for _c, loc in g['stops'][:2]], [0.0, round(1 / 63, 4)])
+
+    def test_degenerate_rects_and_borders_are_tiled(self):
+        props, k = self.fills()
+        self.assertEqual(props[k[33]][24], ('contentsRect',))
+        self.assertEqual(props[k[34]][24], ('contentsCenter',))
+        self.assertEqual(props[k[35]][24], ('border',))
+
+    def test_gradient_budget_tiles_only_the_extra_nodes(self):
+        m, out = self.run_driver('gradheavy')
+        self.assertEqual(out[:3], ['check 1', 'commit 1 skipped=0', 'commit 1 skipped=0'])
+        commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        props = [{op[1]: op[2] for op in c[4] if op[0] == 'PROPS'} for c in commits]
+        shipped = [n for n, p in props[0].items() if p.get(19) and p[19]['stops']]
+        tiled = [n for n, p in props[0].items() if p.get(24) == ('gradient',)]
+        self.assertEqual(len(shipped) + len(tiled), 1000)
+        self.assertGreater(len(tiled), 0)
+        self.assertLessEqual(len(shipped) * 1362, 1 << 20)                  # 1,362 bytes a 64-stop gradient
+        # next commit: the tiled ones ship, the shipped ones are not sent again
+        self.assertEqual(sorted(n for n, p in props[1].items() if p.get(19) and p[19]['stops']), sorted(tiled))
+        self.assertFalse(any(p.get(24) for p in props[1].values()))
+
+    def test_unshipped_subclasses_are_named(self):
+        props, k = self.fills()
+        self.assertEqual([props[k[i]][24] for i in (25, 26, 27, 28, 30)],
+                         [('backdrop',), ('sdf',), ('subclass',), ('contentsSurface',), ('backgroundFilters',)])
 
     def test_colours_are_sent_straight(self):
         m, out = self.run_driver('colors')

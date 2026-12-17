@@ -14,14 +14,17 @@
  *   +0x31.2 shadow, +0x32.6 anchor (0, 0) when there is no extension (else (0.5, 0.5)), +0x38 position f64 x2, +0x48 bounds
  *   f64 x4, +0x68 contents, +0x70 sublayers (+0xd.5: a single layer, else an array: count u32 +0x10, items +0x18), +0x78 mask,
  *   +0x80 name, +0x88 extension, +0x90 animations (an array: count u32 +0x10, items +0x18).
- *   extension +0x0 subclass object, +0x10 transform object (f64 4x4 at +0x18), +0x30 contentsCenter, +0x48 cornerRadii object
- *   (4 x f64 rx, ry at +0x18),
- *   +0x58 compositingFilter, +0x60 filters, +0xa8 anchor f64 x2, +0xc0 zPosition f64, +0xe8 cornerRadius f32, +0x11c
+ *   extension +0x0 subclass object, +0x10 transform object (f64 4x4 at +0x18), +0x28 contentsRect, +0x30 contentsCenter (both
+ *   Vectors of corners, stq_corners), +0x48 cornerRadii object (4 x f64 rx, ry at +0x18),
+ *   +0x58 compositingFilter (stq_compositing), +0x60 filters, +0x68 backgroundFilters, +0xa8 anchor f64 x2, +0xc0 zPosition f64, +0xe8 cornerRadius
+ *   f32, +0xf0 borderWidth f32, +0xf4 borderColor f32 RGBA premultiplied (MEASURED: the AnimProbe 4 pt border; the high byte
+ *   of the width is what an older reader took for a border flag), +0x11c
  *   contentsMultiplyColor f32 RGBA premultiplied (MEASURED: SF Symbol tints and status bar glyphs live here), +0x130
  *   contentsScale f32, +0x15c contentsSwizzle u8 (1 = AAAA; 72/72 against 0/442).
  *   image +0x10 w u32, +0x14 h u32, +0x48 tint f32 RGBA premultiplied (A8; INFERRED from the rest, every one measured has
  *   alpha 1: a translucent label or button colour is in the coverage), +0x70 pixels, +0xa8 format (low byte), +0xb0 rowbytes.
- *   layer-host subclass +0x1c hosted context id.
+ *   layer-host subclass +0x1c hosted context id. Gradient subclass: stq_gradient. Contents may be a CA::Render::Surface
+ *   (IOSurface-backed, decoded photos: +0x10 w, +0x14 h, +0x7c format, +0x80 the IOSurface): not read yet, tiled.
  *   shape-layer subclass +0x10 path object (null: no path), +0x18 fillColor f32 RGBA, +0x38 strokeColor f32 RGBA, +0x60 strokeEnd
  *   f64, +0x68 lineWidth f64, +0x70 miterLimit f64; +0x50..0x60 and +0x78..0xa0 zero in every shape seen (76: no dashes, caps,
  *   joins, fill rule or strokeStart), so anything there is a property this reader does not ship. Path object +0x14 element count
@@ -57,15 +60,33 @@ static const stq_atom stq_atoms_23F77[] = {
     {0x283, "shadowOffset"}, {0x284, "shadowOpacity"}, {0x287, "shadowRadius"}, {0x28e, "size"}, {0x2b1, "strokeColor"},
     {0x2b2, "strokeEnd"}, {0x2b3, "strokeStart"}, {0x2b5, "sublayerTransform"}, {0x2cc, "transform"}, {0x2d0, "translation"},
     {0x2f1, "width"}, {0x2f4, "x"}, {0x2f8, "y"}, {0x2fa, "z"}, {0x2fc, "zPosition"}};
+/* compositing filters the reader ships (FLS1 5.3 type names = Core Animation's): Porter-Duff operators and the separable
+ * blend modes. normalBlendMode is source-over, the default: it ships as no filter. Atoms from the same table. */
+static const stq_atom stq_blends_23F77[] = {
+    {0x215, "normalBlendMode"}, {0x29d, "sourceOver"}, {0x298, "sourceIn"}, {0x29c, "sourceOut"}, {0x296, "sourceAtop"},
+    {0xbe, "destOver"}, {0xba, "destIn"}, {0xbc, "destOut"}, {0xb9, "destAtop"}, {0x2f6, "xor"}, {0x9e, "copy"}, {0x63, "clear"},
+    {0x232, "plusD"}, {0x234, "plusL"}, {0x20d, "multiplyBlendMode"}, {0x271, "screenBlendMode"}, {0x225, "overlayBlendMode"},
+    {0xb3, "darkenBlendMode"}, {0x1db, "lightenBlendMode"}, {0x6b, "colorDodgeBlendMode"}, {0x69, "colorBurnBlendMode"},
+    {0x293, "softLightBlendMode"}, {0x125, "hardLightBlendMode"}, {0xbf, "differenceBlendMode"}, {0xf0, "exclusionBlendMode"}};
+/* layer subclasses the reader does not ship, by name (the viewer tiles them; the name says which feature is missing) */
+typedef struct { int64_t vt; const char *why; } stq_sub;
+static const stq_sub stq_subs_23F77[] = {
+    {0x5608, "backdrop"}, {0xc920, "sdf"}, {0xca28, "sdfElement"}, {0x15058, "portal"}, {-0x528, "replicator"},
+    {0xc160, "emitter"}, {0x1a90, "media"}, {0x11c18, "gainMap"}, {0x122e8, "distanceField"}, {0xeb78, "cloningTerminator"}};
 typedef struct {
     const char *build;
     /* vtable deltas from the layer vtable (stable within one runtime build) */
     int64_t image_vt, layer_host_vt, radii_vt, shape_vt, path_vt;
     int64_t basic_vt, spring_vt, keyframe_vt, timing_vt, array_vt;   /* animations; radii_vt is CA::Render::Vector */
     const stq_atom *atoms; unsigned natoms;
+    int64_t gradient_vt, filter_vt, surface_vt;   /* surface: IOSurface-backed contents (decoded photos), not read yet */
+    const stq_atom *blends; unsigned nblends;
+    const stq_sub *subs; unsigned nsubs;
 } stq_pins;
+#define STQ_N(a) (unsigned)(sizeof a / sizeof a[0])
 static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
-                                        stq_atoms_23F77, sizeof stq_atoms_23F77 / sizeof stq_atoms_23F77[0]};
+                                        stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8,
+                                        stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77)};
 
 /* CA's contentsGravity order -> FLS1 5.2's */
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
@@ -80,7 +101,7 @@ typedef struct {
     stq_img *imgs; uint32_t icap, icount; uint32_t epoch;
     /* each RAWIMAGE goes out at once, before the commit that names it: emit returns 0 when it is in the ring */
     int (*emit)(void *, const uint8_t *, size_t); void *emit_ctx;
-    size_t img_out, path_out, anim_out;   /* bytes this commit (budgets ST_IMAGE_BUDGET, ST_PATH_BUDGET, ST_ANIM_BUDGET) */
+    size_t img_out, path_out, anim_out, grad_out;   /* bytes this commit (ST_IMAGE_BUDGET, ST_PATH_BUDGET, ST_ANIM_BUDGET, ST_GRADIENT_BUDGET) */
     int retry;                  /* the node being described could not ship something now: describe it again next commit */
     uint32_t nretry;            /* nodes left for the next commit (their context is walked again even if it did not move) */
     /* images left over, by how many commits in a row their node waited (1..7): the older ones get the budget first. The wait
@@ -208,8 +229,8 @@ static inline stq_img *stq_img_slot(stq *q, uintptr_t obj) {
 
 /* one image: from the cache when the object and its change words are the same, else read, converted, hashed and queued.
  * Returns 1 with the CONTENTS bytes written to b, 0 when the image is not read (the caller marks the node unsupported). */
-static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, unsigned gravity, int alpha_only, st_buf *b,
-                            float tint[4], int *a8) {
+static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, unsigned gravity, int alpha_only,
+                            const float rect[4], const float center[4], st_buf *b, float tint[4], int *a8) {
     /* the node's wait from the last commit: its reserved room is paid back now, whatever its contents are this time */
     unsigned lv = nd && nd->iwgen && nd->iwgen == q->cgen - 1 ? nd->iwait : 0;
     if (lv) q->wseen[lv] += nd->iwn;
@@ -248,7 +269,7 @@ static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, 
         memcpy(s->hash, hash, 16); s->key = key; s->w = w; s->h = h; s->format = (uint8_t)of; s->epoch = q->epoch;
     }
     st_u8(b, 1); st_raw(b, s->hash, 16); st_vu(b, s->w); st_vu(b, s->h); st_u8(b, s->format);
-    st_f32(b, scale); st_rect(b, 0, 0, 1, 1); st_rect(b, 0, 0, 1, 1);
+    st_f32(b, scale); st_rect(b, rect[0], rect[1], rect[2], rect[3]); st_rect(b, center[0], center[1], center[2], center[3]);
     st_u8(b, gravity < 12 ? stq_gravity[gravity] : 0); st_u8(b, 0); st_u8(b, 0); st_u8(b, 0);
     *a8 = s->format == 1;
     if (f == 9) for (int k = 0; k < 4; k++) tint[k] = stq_f32(img, 0x48 + 4 * (size_t)k);   /* A8: its tint lives on the image */
@@ -440,6 +461,81 @@ static inline int stq_anims(stq *q, st_tap *t, uintptr_t list, const char **why)
     return ok;
 }
 
+/* contentsRect (extension +0x28) and contentsCenter (+0x30): a Vector of 4 f64 corners x0, y0, x1, y1 (MEASURED: a
+ * resizable image with insets 10 of 30 px reads 0.35 0.35 0.65 0.65), sent as FLS1's x, y, w, h. unit: every corner in
+ * [0, 1] (contentsCenter). Returns 0 with [0 0 1 1] when there is none, 1 when read, -1 when not read (the node is tiled). */
+static inline int stq_corners(const stq *q, uintptr_t v, int unit, float out[4]) {
+    out[0] = out[1] = 0; out[2] = out[3] = 1;
+    if (!v) return 0;
+    if (!stq_is(q, v, q->pins->radii_vt) || stq_u32((const void *)v, 0x10) != 4) return -1;
+    double c[4];
+    for (int k = 0; k < 4; k++) {
+        c[k] = stq_f64((const void *)v, 0x18 + 8 * (size_t)k);
+        if (!(c[k] >= (unit ? 0 : -1e4) && c[k] <= (unit ? 1 : 1e4))) return -1;   /* NaN fails too */
+    }
+    if (!(c[2] - c[0] >= 1e-6) || !(c[3] - c[1] >= 1e-6)) return -1;   /* inverted or (near) zero-size: tiled */
+    out[0] = (float)c[0]; out[1] = (float)c[1]; out[2] = (float)(c[2] - c[0]); out[3] = (float)(c[3] - c[1]);
+    return 1;
+}
+
+/* compositingFilter (extension +0x58), a CA::Render::Filter: +0xc u8 0x11 | flags << 8 (+0xe bit 0: a shared filter, made
+ * from its type alone; QuartzCore's Filter::encode then writes the type and nothing else), +0x18 type atom, +0x20 name,
+ * +0x28 parameters. Ships when it has no parameters and its type is in pins->blends; *name is NULL for source-over (sent as
+ * no filter, the default). Returns 0 when not shipped (the node is tiled). */
+static inline int stq_compositing(const stq *q, uintptr_t f, const char **name) {
+    *name = NULL;
+    if (!stq_is(q, f, q->pins->filter_vt)) return 0;
+    uint32_t kf = stq_u32((const void *)f, 0xc);
+    if ((kf & 0xff) != 0x11 || (kf >> 8 & 0xff) != 1 || kf >> 17) return 0;   /* every one seen: 0x10111 or 0x111 */
+    if (!(kf >> 16 & 1) && stq_ptr((const void *)f, 0x28)) return 0;          /* it has parameters */
+    uint32_t a = stq_u32((const void *)f, 0x18);
+    for (unsigned i = 0; i < q->pins->nblends; i++)
+        if (q->pins->blends[i].atom == a) { if (i > 1) *name = q->pins->blends[i].name; return 1; }   /* 0, 1: source-over */
+    return 0;
+}
+
+/* a gradient layer: its subclass object holds a CA::Render::Gradient at +0x10, so (from the object) +0x1d flags (bit 1:
+ * locations, bit 2: interpolation functions, bit 3: every stop opaque), +0x20 stops (u64), +0x28 components per stop (5:
+ * r g b a, straight, and a fifth that Gradient::set_colors takes from the CGColor apart from its components; 0 on every
+ * stop seen), +0x30 values (f32), +0x38 locations (f32); +0x48 startPoint, +0x58 endPoint (f64 x, y, unit space of the
+ * bounds), +0x68 type atom (axial 0x3a, radial 0x24b, conic 0x80), +0x6c f32 (1 on every gradient seen; anything else is
+ * not shipped), +0x70 / +0x78 colour maps QuartzCore caches from the stops, unless +0xd bit 3 is set: then +0x70 is a colour
+ * map the app gave (not shipped). Read from GradientLayer's decoder, is_valid and color_map; MEASURED on the AnimProbe
+ * fixture's axial, radial and conic gradients. Writes FLS1 group 19; returns 0 when not read (the node is tiled). */
+/* the gradient's stop arrays, checked before anything reads them (the signature and stq_gradient both come here):
+ * n <= ST_MAX_STOPS, 5 components a stop, a plausible values array when there are stops, and the locations only when the
+ * locations flag says they are there (*locs 0 otherwise: evenly spaced). Returns 0 when they cannot be read. */
+static inline int stq_gradient_arrays(const void *g, uint64_t *n, uintptr_t *vals, uintptr_t *locs) {
+    *n = stq_ptr(g, 0x20); *vals = stq_ptr(g, 0x30); *locs = stq_u8(g, 0x1d) & 2 ? stq_ptr(g, 0x38) : 0;
+    if (*n > ST_MAX_STOPS || stq_u32(g, 0x28) != 5) return 0;
+    if (*n && (!stq_plausible(*vals) || ((stq_u8(g, 0x1d) & 2) && !stq_plausible(*locs)))) return 0;
+    return 1;
+}
+static inline int stq_gradient(const void *g, st_buf *b, const char **why) {
+    uint64_t n; uintptr_t vals, locs; uint8_t fl = stq_u8(g, 0x1d);
+    int arrays = stq_gradient_arrays(g, &n, &vals, &locs);
+    uint32_t ty = stq_u32(g, 0x68);
+    unsigned type = ty == 0x3a ? 0 : ty == 0x24b ? 1 : ty == 0x80 ? 2 : 9;
+    /* radial and conic: the device's frame and the expected iOS drawing disagree (the fixture's centred radial shows two
+     * blobs, not an ellipse); which is right is open until a Mac twin is run (#3266): tiled, so the picture matches the frame */
+    *why = type == 1 ? "gradient-radial" : type == 2 ? "gradient-conic" : "gradient";
+    if (type != 0 || !arrays || (fl & 4) || (stq_u8(g, 0xd) & 8) || stq_f32(g, 0x6c) != 1) return 0;
+    double pt[4];
+    for (int k = 0; k < 4; k++) { pt[k] = stq_f64(g, 0x48 + 8 * (size_t)k); if (!(pt[k] >= -1e4 && pt[k] <= 1e4)) return 0; }
+    st_u8(b, type); st_u8(b, (uint8_t)n);
+    float prev = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        const void *c = (const void *)(vals + 20 * (size_t)i);
+        float loc = locs ? stq_f32((const void *)locs, 4 * (size_t)i) : n > 1 ? (float)i / (float)(n - 1) : 0;
+        if (!(loc >= prev && loc <= 1)) return 0;   /* in [0, 1] and non-decreasing (NaN fails) */
+        prev = loc;
+        /* straight (MEASURED: a stop of blue at alpha 0.5 reads 0 0 1 0.5), unlike the layer's premultiplied colours */
+        st_color(b, 0, stq_unit(stq_f32(c, 0)), stq_unit(stq_f32(c, 4)), stq_unit(stq_f32(c, 8)), stq_unit(stq_f32(c, 12))); st_f32(b, loc);
+    }
+    for (int k = 0; k < 4; k++) st_f32(b, (float)pt[k]);
+    return 1;
+}
+
 static inline void stq_unsup(st_buf *u, unsigned *n, const char *why) {
     if (*n >= 16) return;
     (*n)++; st_str(u, why, strlen(why));
@@ -483,6 +579,8 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         if (host_ctx && q->nhosted < ST_MAX_CTX) q->hosted[q->nhosted++] = host_ctx;   /* walked even when this node is unchanged */
     } else if (sub && stq_plausible(sub) && stq_ptr((const void *)sub, 0) == (uintptr_t)((intptr_t)q->layer_vt + q->pins->shape_vt)) {
         kind = ST_K_SHAPE;
+    } else if (stq_is(q, sub, q->pins->gradient_vt)) {
+        kind = ST_K_GRADIENT;
     }
     /* the signature: the layer's own words, its extension's words and its contents' change words */
     uint64_t sig = st_fnv(ST_FNV0, (const char *)l + 0x8, 0x98) ^ kind;
@@ -497,6 +595,14 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         uint32_t np = pa && stq_plausible(pa) ? stq_u32((const void *)pa, 0x18) : 0;
         if (pa && stq_plausible(pa)) sig = st_fnv(sig, (const char *)pa + 0x10, 0x20);
         if (pp && stq_plausible(pp) && np <= 4096) sig = st_fnv(sig, (const void *)pp, 16 * (size_t)np);
+    }
+    if (kind == ST_K_GRADIENT) {   /* the gradient's words and its stops (edited in place by set_colors: MEASURED in its code) */
+        uint64_t gn; uintptr_t gv, gl;
+        sig = st_fnv(sig, (const char *)sub + 0xc, 0x64);   /* +0xc..+0x70: not the refcount, not the colour-map caches */
+        if (stq_gradient_arrays((const void *)sub, &gn, &gv, &gl)) {   /* only what the reader would read */
+            if (gn) sig = st_fnv(sig, (const void *)gv, 20 * (size_t)gn);
+            if (gn && gl) sig = st_fnv(sig, (const void *)gl, 4 * (size_t)gn);
+        }
     }
     uintptr_t al = stq_ptr(l, 0x90);   /* the animation list: its items (objects are not edited in place: INFERRED) */
     if (stq_is(q, al, q->pins->array_vt)) { uint32_t na = stq_u32((const void *)al, 0x10);
@@ -543,7 +649,19 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         if (an && !stq_anims(q, t, an, &why)) stq_unsup(&u, &nu, why);
         described = 1;
         if (ext) {
-            if (sub && kind == ST_K_LAYER) stq_unsup(&u, &nu, "subclass");
+            if (sub && kind == ST_K_LAYER) {   /* a subclass not shipped: named when this build knows it */
+                const char *sw = "subclass";
+                for (unsigned i = 0; i < q->pins->nsubs; i++) if (stq_is(q, sub, q->pins->subs[i].vt)) sw = q->pins->subs[i].why;
+                stq_unsup(&u, &nu, sw);
+            }
+            if (kind == ST_K_GRADIENT) {
+                b = st_group(t, ST_G_GRADIENT);
+                const char *gw = "gradient";
+                int ok = stq_gradient((const void *)sub, b, &gw);
+                if (ok && q->grad_out + b->n > ST_GRADIENT_BUDGET) { ok = 0; gw = "gradient"; q->retry = 1; }   /* spent: tiled now, next commit */
+                else if (ok) q->grad_out += b->n;
+                if (!ok) { b->n = 0; st_u8(b, 0); st_u8(b, 0); for (int k = 0; k < 4; k++) st_f32(b, 0); stq_unsup(&u, &nu, gw); }
+            }
             if (kind == ST_K_SHAPE) {
                 const void *sp = (const void *)sub; uintptr_t pa = stq_ptr(sp, 0x10); uint8_t ph[16] = {0};
                 int extra = 0;
@@ -562,19 +680,29 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
                 if (stq_plausible(tr)) { double m[16]; for (int i = 0; i < 16; i++) m[i] = stq_f64((const void *)tr, 0x18 + 8 * (size_t)i);
                     b = st_group(t, ST_G_TRANSFORM); st_mat(b, m); }
             }
-            if (stq_ptr((const void *)ext, 0x30)) stq_unsup(&u, &nu, "contentsCenter");
             if (!radii_ok) stq_unsup(&u, &nu, "cornerRadii");
-            if (stq_ptr((const void *)ext, 0x58)) stq_unsup(&u, &nu, "compositingFilter");
+            uintptr_t cf = stq_ptr((const void *)ext, 0x58); const char *cfn = NULL;
+            if (cf && !stq_compositing(q, cf, &cfn)) stq_unsup(&u, &nu, "compositingFilter");
+            else if (cfn) { b = st_group(t, ST_G_COMPOSITING_FILTER); st_u8(b, 1); st_str(b, cfn, strlen(cfn)); st_u8(b, 0); }
             if (stq_ptr((const void *)ext, 0x60)) stq_unsup(&u, &nu, "filters");
-            if (stq_u8((const void *)ext, 0xf3)) stq_unsup(&u, &nu, "border");
+            if (stq_ptr((const void *)ext, 0x68)) stq_unsup(&u, &nu, "backgroundFilters");   /* MEASURED: Layer::show reads it here */
+            /* border: width f32 at +0xf0, colour f32 RGBA premultiplied at +0xf4 (MEASURED on the fixture's 4 pt border) */
+            float bw = stq_f32((const void *)ext, 0xf0);
+            if (!(bw >= 0 && bw <= 1e4) || (bw > 0 && bw < 1e-6)) stq_unsup(&u, &nu, "border");   /* NaN, huge, denormal */
+            else if (bw > 0) { b = st_group(t, ST_G_BORDER); st_f32(b, bw);
+                stq_color(b, stq_f32((const void *)ext, 0xf4), stq_f32((const void *)ext, 0xf8), stq_f32((const void *)ext, 0xfc), stq_f32((const void *)ext, 0x100)); }
         }
         if (con && visible) {
             double scale = ext ? stq_f32((const void *)ext, 0x130) : stq_u8(l, 0x26);
             st_buf *cb = st_group(t, ST_G_CONTENTS); float ti[4] = {1, 1, 1, 1}; int a8 = 0;
             unsigned swz = ext ? stq_u8((const void *)ext, 0x15c) : 0;   /* contentsSwizzle: 0 RGBA, 1 AAAA, others not shipped */
             if (swz > 1) stq_unsup(&u, &nu, "contentsSwizzle");
-            if (!stq_plausible(con) || !stq_image(q, t->cur ? &t->nodes[t->cur - 1] : NULL, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, cb, ti, &a8)) {
-                cb->n = 0; st_u8(cb, 0); stq_unsup(&u, &nu, "contents");
+            float crc[4], ccn[4];
+            int rr = stq_corners(q, ext ? stq_ptr((const void *)ext, 0x28) : 0, 0, crc), cr2 = stq_corners(q, ext ? stq_ptr((const void *)ext, 0x30) : 0, 1, ccn);
+            if (rr < 0) stq_unsup(&u, &nu, "contentsRect");
+            if (cr2 < 0) stq_unsup(&u, &nu, "contentsCenter");
+            if (!stq_plausible(con) || !stq_image(q, t->cur ? &t->nodes[t->cur - 1] : NULL, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, crc, ccn, cb, ti, &a8)) {
+                cb->n = 0; st_u8(cb, 0); stq_unsup(&u, &nu, stq_is(q, con, q->pins->surface_vt) ? "contentsSurface" : "contents");
             } else {   /* contentsMultiplyColor (extension +0x11c): A8 coverage takes it with the image's tint, RGBA as role 1 */
                 float mc[4] = {1, 1, 1, 1};
                 if (ext) for (int k = 0; k < 4; k++) mc[k] = stq_f32((const void *)ext, 0x11c + 4 * (size_t)k);
@@ -602,7 +730,7 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
     if (t->snapshot) { q->epoch++; q->nseen = 0; }   /* a new stream: every context walked, every image sent again */
     if (!++q->cgen) q->cgen = 1;
     memcpy(q->wbytes, q->wnext, sizeof q->wbytes); memset(q->wnext, 0, sizeof q->wnext); memset(q->wseen, 0, sizeof q->wseen);
-    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
+    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
     if (!++q->gen) { memset(q->vis_gen, 0, q->vis_cap * sizeof(uint32_t)); q->gen = 1; }
     st_commit_begin(t, media);
     uint32_t done[ST_MAX_CTX]; unsigned nd = 0;
