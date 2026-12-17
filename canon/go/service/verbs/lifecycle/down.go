@@ -285,9 +285,12 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	opts.noRefill = opts.noRefill || c.RunOwnerOnly || c.AgentOwned(string(c.Device))
 	res, err := h.one(ctx, c, string(c.Device), ask, opts, started)
 	// also after a refusal: a device already over may have left some. What --timeout has left bounds the wait
-	h.Prepared.Retire(ctx, c, string(c.Device), time.Duration(opts.timeout*float64(time.Second))-h.now().Sub(started))
+	left := h.Prepared.Retire(ctx, c, string(c.Device), time.Duration(opts.timeout*float64(time.Second))-h.now().Sub(started))
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
+	}
+	if len(left) > 0 {
+		res["prepared_left"] = left
 	}
 	return h.answer(c, started, res)
 }
@@ -839,8 +842,19 @@ func (h *Down) refuse(c *service.Request, started time.Time, f *service.Failure)
 	return f.Reply(c, h.marks(c))
 }
 
-// downLines is frostline_human.r_down (no colour).
+// downLines is what a person reads of one down: its session, then the prepared devices of it that are still up.
 func downLines(m status.Marks, o map[string]any) []string {
+	lines := downSessionLines(m, o)
+	left, _ := o["prepared_left"].([]string)
+	for _, name := range left {
+		lines = append(lines, "  Still up: "+name+", a prepared copy of this device. A launch that needs the whole box waits for it.",
+			"  Next:  frostline --device "+name+" down")
+	}
+	return lines
+}
+
+// downSessionLines is frostline_human.r_down (no colour).
+func downSessionLines(m status.Marks, o map[string]any) []string {
 	ok := func(text string) string { return m.OK + " " + text }
 	if o["not_current"] == true {
 		message, _ := o["message"].(string)

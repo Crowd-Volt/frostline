@@ -365,15 +365,21 @@ func (p *Prepared) Take(ctx context.Context, c *service.Request, device string, 
 			why = key + " is being stopped"
 			continue
 		}
-		took := p.takeOne(ctx, c, device, key, cur, rec, started)
-		release()
-		return took
+		return p.takeOne(ctx, c, device, key, cur, rec, started, release)
 	}
 	return preparedTake{Why: why}
 }
 
-// takeOne checks the app data, thaws the prepared device key and swaps it in for device's session cur.
-func (p *Prepared) takeOne(ctx context.Context, c *service.Request, device, key string, cur, rec *preparedRecord, started time.Time) preparedTake {
+// takeOne checks the app data, thaws the prepared device key and swaps it in for device's session cur. It lets the prepared
+// session go (release) when it returns, a panic included, or, when it is stale, once its stop has ended: a `down` waits for that.
+func (p *Prepared) takeOne(ctx context.Context, c *service.Request, device, key string, cur, rec *preparedRecord, started time.Time,
+	release func()) preparedTake {
+	stopping := false
+	defer func() {
+		if !stopping {
+			release()
+		}
+	}()
 	live, err := p.Host.LiveHome(ctx, model.DeviceID(device))
 	if err != nil {
 		return preparedTake{Why: "the live app data could not be read (" + err.Error() + ")"}
@@ -385,12 +391,16 @@ func (p *Prepared) takeOne(ctx context.Context, c *service.Request, device, key 
 			diff = fmt.Sprintf("%d entries: %s", len(diffs), strings.Join(diffs[:min(len(diffs), preparedDiffNames)], ", "))
 		}
 		id := rec.ID
+		stopping = true
 		p.work.Go(func() { // the stale one goes, then the next is prepared from the data as it is now
 			bg := context.WithoutCancel(ctx)
-			if _, rerr := p.Pauser.Resume(bg, model.DeviceID(key)); rerr == nil {
-				p.forget(key)
-			}
-			p.down(bg, c, key, id)
+			func() {
+				defer release()
+				if _, rerr := p.Pauser.Resume(bg, model.DeviceID(key)); rerr == nil {
+					p.forget(key)
+				}
+				p.down(bg, c, key, id)
+			}()
 			p.Refill(bg, c, device)
 		})
 		return preparedTake{Why: "the app data changed since " + key + " was prepared (" + diff + ")", Stale: key}
@@ -723,6 +733,7 @@ func (p *Prepared) watch(ctx context.Context, c *service.Request, device, name, 
 				return
 			}
 		default:
+			retires = 0 // the device is up: its next end gets its own tries
 			select {
 			case <-deviceChanged:
 				continue
@@ -794,10 +805,11 @@ func (p *Prepared) heldOf(device string) []chan struct{} {
 // Retire stops device's prepared devices when device itself is over, and returns once they are stopped, at most within later; a
 // device that is up keeps them. `down` calls it: a frozen NAME-p1 left behind its device served no one, held its memory until its
 // own time limit and made every solo launch on the box refuse. MEASURED on CI runners, 12-16/17: 4 of them from the job before
-// made `app add` skip its warm launch, so every launch of the new build took about 2 s longer.
-func (p *Prepared) Retire(ctx context.Context, c *service.Request, device string, within time.Duration) {
+// made `app add` skip its warm launch, so every launch of the new build took about 2 s longer. It answers the names of those that
+// are still up: a stop that failed, or one that did not end in time and goes on.
+func (p *Prepared) Retire(ctx context.Context, c *service.Request, device string, within time.Duration) []string {
 	if p == nil || preparedOff(device) {
-		return
+		return nil
 	}
 	within = min(within, preparedRetireWait)
 	if end, bounded := ctx.Deadline(); bounded {
@@ -806,6 +818,27 @@ func (p *Prepared) Retire(ctx context.Context, c *service.Request, device string
 	ctx, cancel := context.WithTimeout(ctx, max(within, 0))
 	defer cancel()
 	p.retire(ctx, c, device)
+	return p.left(context.WithoutCancel(ctx), device)
+}
+
+// left are the names of device's prepared devices that are not down, while device itself is over; one whose stop has not ended
+// is among them.
+func (p *Prepared) left(ctx context.Context, device string) []string {
+	all, err := p.records(ctx)
+	if err != nil {
+		return nil // retire has logged it
+	}
+	if cur, ok := all[device]; ok && !recordOver(cur.Phase) {
+		return nil
+	}
+	var names []string
+	for _, key := range preparedNamesOf(device) {
+		rec, ok := all[key]
+		if ok && rec.folder(key) == key && rec.preparedFor(device) != nil && (rec.Phase == "stopping" || !recordOver(rec.Phase)) {
+			names = append(names, key)
+		}
+	}
+	return names
 }
 
 // retire stops each of device's prepared devices by its session, at once, while device is over, and waits for those stops until
