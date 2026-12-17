@@ -144,7 +144,7 @@ func TestAMemberDrivesNetProbeAutopsyAndStateListOnTheirOwnDevice(t *testing.T) 
 	}
 }
 
-// flow without drive and with an absolute path says the scope, not that flow takes a staged Maestro YAML file.
+// flow without drive and with an absolute path says the scope, not that the path is outside the script folder.
 func TestAScopeRefusalComesBeforeABadArgument(t *testing.T) {
 	x := newTypedBox(t)
 	denied := x.call(x.as("install"), "test.flow", runjson.Object{"file": "/tmp/x.yaml"})
@@ -175,6 +175,7 @@ func TestDownReportsPartialCleanupThroughTheBroker(t *testing.T) {
 func TestEveryNamespaceMethodHasABoundedRoute(t *testing.T) {
 	x := newTypedBox(t)
 	area := x.area()
+	stageFile(t, filepath.Join(area, "input", "check.yaml"))
 	for _, c := range []struct {
 		path, scope string
 		options     runjson.Object

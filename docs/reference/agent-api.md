@@ -553,7 +553,7 @@ Example: d.test.xctest({project: "build/Products", junit: "results.xml"})
 d.test.flow(options: { file: string; output?: string; strict?: boolean; dryRun?: boolean; app?: string; appId?: string; statusBarTime?: string; until?: string }): FrostlineTest
 ```
 
-Run a staged Maestro YAML flow and retain its results. The reply's flow_run names the run and the states its flow declares: d.up(app, {state: RUN + ":" + STATE}) starts a device at one of them. until: STATE or a step number runs only the steps up to it.
+Run a Maestro YAML flow and retain its results. file is a path in the folder a script reads files from, ~/.local/state/frostline/code-mode-files for your own runs; a refusal names the folder. The reply's flow_run names the run and the states its flow declares: d.up(app, {state: RUN + ":" + STATE}) starts a device at one of them. until: STATE or a step number runs only the steps up to it.
 Example: d.test.flow({file: "flows/login.yaml", app: "MyApp"})
 
 ## d.artifacts

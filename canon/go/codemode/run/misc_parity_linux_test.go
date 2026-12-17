@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -180,6 +181,17 @@ func parityBroker(t *testing.T, caller Caller, runID string, token runjson.Objec
 	return b
 }
 
+// stageFile writes a small flow at path, as a caller stages one in its script folder before test.flow runs it.
+func stageFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("appId: demo\n---\n- launchApp\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func parityEnvelope(t *testing.T, door map[string]any) string {
 	t.Helper()
 	text, err := json.Marshal(door)
@@ -344,6 +356,9 @@ func TestParityEveryOptionIsOnTheCommandLine(t *testing.T) {
 			}
 			before := len(caller.made())
 			b := parityBroker(t, caller, "parity", nil)
+			if file, ok := options["file"].(string); ok && path == "test flow" {
+				stageFile(t, filepath.Join(b.opts.State, "code-mode-files", file))
+			}
 			reply := mcpHandle(t, b, parityEnvelope(t, map[string]any{"op": "device", "args": map[string]any{"path": agent.Path, "options": options}}))
 			made := caller.made()
 			if len(made) == before {

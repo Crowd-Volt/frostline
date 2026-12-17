@@ -5,6 +5,7 @@ package run
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -374,6 +375,11 @@ func (b *Broker) typedCall(ctx context.Context, s *step, path string, spec *runv
 		if _, err := runverbs.CheckedRoute(route, b.opts.Token, devicePtr(b.deviceOf(s.c))); err != nil {
 			return nil, err // the scope first: a refusal is not a bad argument
 		}
+		if path == "test.flow" {
+			if err := b.flowInArea(args); err != nil {
+				return nil, err
+			}
+		}
 		options := runverbs.RouteArgs(runverbs.SpecOf(spec), args)
 		flags, _ := options["flags"].(map[string]any)
 		if flags == nil {
@@ -384,16 +390,12 @@ func (b *Broker) typedCall(ctx context.Context, s *step, path string, spec *runv
 			return nil, refuse("push needs an added app name or bundle ID")
 		}
 		if path == "test.flow" {
-			file := runjson.Text(args["file"])
-			if filepath.IsAbs(file) || !strings.HasSuffix(file, ".yaml") && !strings.HasSuffix(file, ".yml") {
-				return nil, refuse("flow takes a staged Maestro YAML file")
-			}
 			if b.piped() {
 				root, err := runverbs.ArtifactRoot(b.opts.Token, b.opts.State)
 				if err != nil {
 					return nil, err
 				}
-				source, err := runverbs.ArtifactPath(b.area(root), file, false)
+				source, err := runverbs.ArtifactPath(b.area(root), runjson.Text(args["file"]), false)
 				if err != nil {
 					return nil, err
 				}
@@ -599,4 +601,33 @@ func (b *Broker) deviceNames(ctx context.Context) []string {
 		}
 	}
 	return names
+}
+
+// flowInArea checks d.test.flow's file before the call: a script reads files only from its own folder (the caller area,
+// $STATE/code-mode-files for the account's own runs), so the file is a .yaml path in that folder, or an absolute path inside
+// it (taken as the same relative path). A refusal names the folder, so the caller knows where to put the flow (#3332).
+func (b *Broker) flowInArea(args map[string]any) error {
+	root, err := runverbs.ArtifactRoot(b.opts.Token, b.opts.State)
+	if err != nil {
+		return err
+	}
+	file := runjson.Text(args["file"])
+	if inside, ok := strings.CutPrefix(file, root+string(filepath.Separator)); ok && filepath.IsAbs(file) {
+		file = inside
+		args["file"] = inside
+	}
+	switch {
+	case !strings.HasSuffix(file, ".yaml") && !strings.HasSuffix(file, ".yml"):
+		return refuse("flow takes a Maestro .yaml or .yml file, not %s", file)
+	case filepath.IsAbs(file):
+		return refuse("%s is outside the folder a script reads: copy the flow there, or run frostline test flow PATH. The folder: %s", file, root)
+	}
+	source, err := runverbs.ArtifactPath(b.area(root), file, false)
+	if err != nil {
+		return err
+	}
+	if _, statErr := os.Stat(source); errors.Is(statErr, os.ErrNotExist) {
+		return refuse("no flow %s in the folder a script reads: copy it there, or run frostline test flow PATH. The folder: %s", file, root)
+	}
+	return nil
 }
