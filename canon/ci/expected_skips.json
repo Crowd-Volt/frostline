@@ -74,7 +74,7 @@
   {
    "reason": "needs Chrome and the kit CanvasKit: FROSTLINE_TEST_CANVASKIT=DIR",
    "why": "loads the real CanvasKit under live.py's CSP in headless Chrome: the check runners are linux-arm64 with no Chrome; it runs where Chrome is (dev-box), with the kit's or fetch_canvaskit.py's folder",
-   "max": 1
+   "max": 2
   }
  ]
 }
