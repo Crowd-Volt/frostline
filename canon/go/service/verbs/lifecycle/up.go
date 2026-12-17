@@ -42,6 +42,8 @@ type Up struct {
 	Stopper ports.Stopper
 	// After is what follows a launch's answer: the records' retention pass when one is due (nil: nothing, the lab route).
 	After ports.AfterLaunch
+	// State serves --state RUN:STATE (nil: a core that keeps no flow runs refuses it).
+	State *UpState
 	Reads
 }
 
@@ -304,6 +306,12 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	args, ok := typedArgs[schema.UpArgs](c.Args)
 	if !ok {
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
+	}
+	if args.State != nil {
+		return h.handleState(ctx, c, args, started)
+	}
+	if args.Paused != nil && *args.Paused {
+		return h.refuseUnstarted(c, "up", started, stateUsage("--paused leaves a device paused at a state: it goes with --state RUN:STATE", "")), nil
 	}
 	if args.Requires != nil { // before anything starts: a launch that lacks what its test needs never boots
 		if f := h.requiresRefusal(args); f != nil {

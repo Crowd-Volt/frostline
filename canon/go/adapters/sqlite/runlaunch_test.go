@@ -21,6 +21,7 @@ const (
 	dropRunDocs      = `DROP TABLE run_docs`
 	dropAppRecords   = `DROP TABLE app_records`
 	dropAppCost      = `DROP TABLE app_cost`
+	dropFlowRuns     = `DROP TABLE flow_runs`
 	dropEnrollIDs    = `DROP INDEX enroll_codes_id`
 	dropEnrollID     = `ALTER TABLE enroll_codes DROP COLUMN id`
 )

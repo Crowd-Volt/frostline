@@ -942,7 +942,7 @@ func (s *supervisor) repinCheck() {
 		return
 	}
 	s.repinNext = wall() + 2 // _repin_follow's cadence (#1184 review 4), also while the frame logs are idle
-	doc, rev, found, err := readStoredSession(s.coreSocket, s.session)
+	doc, rev, found, err := readStoredSession(s.coreSocket, s.session, s.sid)
 	if err != nil || !found || (rev == s.sessRev && !s.repinOn) {
 		return
 	}

@@ -40,10 +40,12 @@ type heldRecord struct {
 	rev int64
 }
 
-// readStoredSession returns the session document of key and its revision: the stored one, or the last one read while the
-// core does not answer. found is false when there is none; err means the core did not answer and nothing was read before.
-func readStoredSession(socket, key string) (map[string]any, int64, bool, error) {
-	doc, rev, found, err := fetchSession(socket, key)
+// readStoredSession returns the record of session sid, started under key, and its revision: the stored one, or the last one
+// read while the core does not answer. found is false when there is none; err means the core did not answer and nothing was
+// read before. A swap (bet2 prepared devices, up --state) moves a running session's record to another key: the core's
+// `_session get` with the session's id answers that record wherever it is, so the moved session's own reads still find it.
+func readStoredSession(socket, key, sid string) (map[string]any, int64, bool, error) {
+	doc, rev, found, err := fetchSession(socket, key, sid)
 	switch id := socket + "\x00" + key; {
 	case err != nil:
 		if v, ok := lastRecords.Load(id); ok {
@@ -66,7 +68,7 @@ func lastSession(socket, key string) map[string]any {
 	return nil
 }
 
-func fetchSession(socket, key string) (doc map[string]any, rev int64, found bool, err error) {
+func fetchSession(socket, key, sid string) (doc map[string]any, rev int64, found bool, err error) {
 	if socket == "" {
 		socket = defaultCoreSocket()
 	}
@@ -74,8 +76,12 @@ func fetchSession(socket, key string) (doc map[string]any, rev int64, found bool
 	if _, err = rand.Read(id); err != nil {
 		return nil, 0, false, err
 	}
+	args := map[string]any{"action": "get", "device": key}
+	if expect, merr := json.Marshal(map[string]string{"id": sid}); sid != "" && merr == nil {
+		args["expect"] = string(expect)
+	}
 	call, err := json.Marshal(map[string]any{"t": "call", "v": 1, "id": hex.EncodeToString(id), "verb": "_session",
-		"args": map[string]any{"action": "get", "device": key}, "reply": "typed", "output": "json",
+		"args": args, "reply": "typed", "output": "json",
 		"tty": map[string]any{"stdout": false, "stderr": false, "cols": 0}, "env": map[string]any{}, "cwd": "/", "fds": []any{}})
 	if err != nil {
 		return nil, 0, false, err

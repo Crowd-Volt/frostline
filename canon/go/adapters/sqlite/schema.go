@@ -229,6 +229,21 @@ func migrations() []migration {
 				) WITHOUT ROWID`,
 			},
 		},
+		{
+			// The flow runs `up --state RUN:STATE` starts from (flowruns.go): each `test flow` keeps its flow's folder (a tar) and
+			// what it declares, the newest MaxFlowRuns of them. A core on schema 14 never reads it, so the floor stays 3.
+			version:     15,
+			compatFloor: 3,
+			statements: []string{
+				`CREATE TABLE flow_runs (
+					id TEXT NOT NULL PRIMARY KEY CHECK (id <> ''),
+					doc TEXT NOT NULL,
+					tree BLOB NOT NULL,
+					created INTEGER NOT NULL
+				) WITHOUT ROWID`,
+				`CREATE INDEX flow_runs_created ON flow_runs (created)`,
+			},
+		},
 	}
 }
 

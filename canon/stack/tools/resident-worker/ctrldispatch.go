@@ -112,7 +112,7 @@ func unavailable(why string) *ctrlError { return cfail("unavailable", why, nil) 
 
 // readSession is the session record (empty: none). It is unavailable only when the core never answered for it.
 func (d *ctrlDevice) readSession() (map[string]any, error) {
-	s, _, found, err := readStoredSession(d.coreSocket, d.sessionKey)
+	s, _, found, err := readStoredSession(d.coreSocket, d.sessionKey, d.sid)
 	if err != nil {
 		return nil, unavailable("the session store is not answering (" + err.Error() + ")")
 	}

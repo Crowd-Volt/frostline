@@ -264,18 +264,22 @@ func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields
 	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		var text string
+		cur := map[string]json.RawMessage{}
 		switch e := tx.QueryRowContext(ctx, `SELECT doc, doc_rev FROM session_docs WHERE device = ?`, key).Scan(&text, &rev); {
-		case errors.Is(e, sql.ErrNoRows):
-			return nil
+		case errors.Is(e, sql.ErrNoRows): // the key is empty: its session may have moved (MoveSession)
+			if sessionID(in) == "" {
+				return nil
+			}
 		case e != nil:
 			return fmt.Errorf("sqlite: session %s: %w", key, e)
-		}
-		cur, e := objectDoc([]byte(text))
-		if e != nil {
-			return corrupt("session %s: %v", key, e)
+		default:
+			if cur, e = objectDoc([]byte(text)); e != nil {
+				return corrupt("session %s: %v", key, e)
+			}
 		}
 		if !jsonEqual(cur["id"], in["id"]) {
-			// bet2: a session SwapSessions moved to another key is merged there: its supervisor still names the key it started under
+			// bet2: a session SwapSessions or MoveSession moved to another key is merged there: its supervisor still names the key
+			// it started under
 			moved, found, moveErr := movedSession(ctx, tx, key, sessionID(in))
 			if moveErr != nil || !found {
 				return moveErr
@@ -324,6 +328,23 @@ func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields
 	return wrote, rev, err
 }
 
+// MovedSession is the record of session id under a key other than from, if a swap or a move put it there: one SQL
+// scan of the session_id column, no document parsed but the one found (a moved session's readers ask every 2 s).
+func (s *Store) MovedSession(ctx context.Context, from, id string) (key string, doc []byte, rev int64, found bool, err error) {
+	if id == "" {
+		return "", nil, 0, false, nil
+	}
+	var text string
+	switch e := s.reads().QueryRowContext(ctx, `SELECT device, doc, doc_rev FROM session_docs WHERE session_id = ? AND device <> ?`,
+		id, from).Scan(&key, &text, &rev); {
+	case errors.Is(e, sql.ErrNoRows):
+		return "", nil, 0, false, nil
+	case e != nil:
+		return "", nil, 0, false, fmt.Errorf("sqlite: session %s: %w", id, e)
+	}
+	return key, []byte(text), rev, true, nil
+}
+
 // storedSession is one session_docs row.
 type storedSession struct {
 	doc map[string]json.RawMessage
@@ -365,21 +386,44 @@ const (
 // document and revision; only the key it is stored under changes. Writers that still name the old key follow the session
 // id (MergeSession).
 func (s *Store) SwapSessions(ctx context.Context, a, b, idA, idB string) error {
+	if a == b || idA == "" || idB == "" || idA == idB {
+		return fmt.Errorf("%w: a swap names two devices and two sessions", ErrSessionRecord)
+	}
+	return s.exchange(ctx, a, b, map[string]string{a: idA, b: idB})
+}
+
+// MoveSession puts session id, live at key from, under key to, with its input rows, in one transaction (up --state: a paused
+// copy taken over under the caller's device name). Key to must hold no session or a finished one, which goes to from in its
+// place; else ports.ErrSwapChanged and nothing is written. Writers that still name from follow the session id (MergeSession).
+func (s *Store) MoveSession(ctx context.Context, to, from, id string) error {
+	if to == from || id == "" {
+		return fmt.Errorf("%w: a move names two devices and a session", ErrSessionRecord)
+	}
+	return s.exchange(ctx, to, from, map[string]string{from: id})
+}
+
+// exchange swaps the records of keys a and b. Each key in ids must hold that session, not finished; a key not in ids may hold
+// nothing or a finished session.
+func (s *Store) exchange(ctx context.Context, a, b string, ids map[string]string) error {
 	for _, key := range []string{a, b} {
 		if err := ValidSessionKey(key); err != nil {
 			return err
 		}
 	}
-	if a == b || idA == "" || idB == "" || idA == idB {
-		return fmt.Errorf("%w: a swap names two devices and two sessions", ErrSessionRecord)
-	}
 	const parked = "~swap" // never a valid key: the row's place while the other moves
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		docs, revs := map[string]map[string]json.RawMessage{}, map[string]int64{}
-		for key, id := range map[string]string{a: idA, b: idB} {
+		for _, key := range []string{a, b} {
+			id, named := ids[key]
 			var text string
 			var rev int64
-			switch e := tx.QueryRowContext(ctx, `SELECT doc, doc_rev FROM session_docs WHERE device = ? AND session_id = ?`, key, id).Scan(&text, &rev); {
+			query, args := `SELECT doc, doc_rev FROM session_docs WHERE device = ? AND session_id = ?`, []any{key, id}
+			if !named {
+				query, args = `SELECT doc, doc_rev FROM session_docs WHERE device = ?`, []any{key}
+			}
+			switch e := tx.QueryRowContext(ctx, query, args...).Scan(&text, &rev); {
+			case errors.Is(e, sql.ErrNoRows) && !named:
+				continue
 			case errors.Is(e, sql.ErrNoRows):
 				return ports.ErrSwapChanged
 			case e != nil:
@@ -389,7 +433,7 @@ func (s *Store) SwapSessions(ctx context.Context, a, b, idA, idB string) error {
 			if e != nil {
 				return corrupt("session %s: %v", key, e)
 			}
-			if over(doc) {
+			if over(doc) == named { // a named session must be live, the other one over
 				return ports.ErrSwapChanged
 			}
 			docs[key], revs[key] = doc, rev
@@ -405,7 +449,7 @@ func (s *Store) SwapSessions(ctx context.Context, a, b, idA, idB string) error {
 		// the one it was started in (stop_dir)
 		for from, to := range map[string]string{a: b, b: a} {
 			var named string
-			if json.Unmarshal(docs[from]["device"], &named) != nil {
+			if docs[from] == nil || json.Unmarshal(docs[from]["device"], &named) != nil {
 				continue
 			}
 			name, e := json.Marshal(to)

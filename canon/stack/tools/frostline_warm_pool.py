@@ -836,6 +836,8 @@ WARM_PLAIN_ONLY = (
     "deadline",
     "dev_overlay",
     "fixture_route",
+    "state",  # up --state: the core takes a paused copy or replays the flow, never a pool claim
+    "paused",
 )
 WARM_DEFAULT_ONLY = (
     "variant",

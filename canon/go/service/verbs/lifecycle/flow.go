@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/flowplan"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -35,6 +36,10 @@ const (
 type Flow struct {
 	Runs   ports.FlowRuns
 	Budget Budget
+	// Kept keeps each run's flow for `up --state RUN:STATE` (nil: no run is kept).
+	Kept ports.FlowRunStore
+	// Now is the clock (nil: time.Now).
+	Now func() time.Time
 }
 
 // A flow acts on the caller's own device (the engine takes its default as the CLI always did) and checks the device itself, as the
@@ -71,9 +76,23 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "there is no room to hold the flow's folder: try again when your other transfers end")
 	}
 	defer h.Budget.Release(hold)
-	step := &ports.FlowStep{Env: c.Env, Stdout: c.Stdout, Stderr: c.Stderr, Commit: c.Commit, Output: string(c.Output), Device: string(c.Device),
-		Args: c.Args.Argv(), RunOwnerOnly: c.RunOwnerOnly, WantOutput: args.Output != nil, WantPicture: args.FailureAs != nil,
-		Tree: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }}
+	tree, plan, held, refusal := h.folder(c, args, st.Size())
+	if refusal != "" {
+		return service.Reply{}, flowUsage(refusal)
+	}
+	var run *flowRun
+	if h.Kept != nil && plan != nil && held != nil {
+		run = flowRunOf(args, runBy(c), plan, h.now())
+	}
+	stdout := c.Stdout
+	var tail *jsonTail
+	if run != nil && c.Output == wire.OutputJSON {
+		tail = &jsonTail{dst: c.Stdout}
+		stdout = tail
+	}
+	step := &ports.FlowStep{Env: c.Env, Stdout: stdout, Stderr: c.Stderr, Commit: c.Commit, Output: string(c.Output), Device: string(c.Device),
+		Args: withoutUntil(c.Args.Argv()), RunOwnerOnly: c.RunOwnerOnly, WantOutput: args.Output != nil, WantPicture: args.FailureAs != nil,
+		Tree: tree}
 	if c.TTY.Stdout {
 		step.Cols = c.TTY.Cols
 	}
@@ -86,6 +105,20 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	runCtx, stop := context.WithTimeout(ctx, flowWallTime)
 	defer stop()
 	ran, err := h.Runs.Run(runCtx, step)
+	if run != nil && (!ran.Started || held == nil || !keepFlowRun(ctx, h.Kept, run, held.tar)) {
+		run = nil
+	}
+	if tail != nil {
+		var named map[string]any
+		if run != nil {
+			named = run.answer()
+		}
+		if flushErr := tail.flush(named); flushErr != nil && err == nil {
+			err = flushErr
+		}
+	} else if run != nil && ctx.Err() == nil {
+		_, _ = io.WriteString(c.Stdout, flowRunLine(run))
+	}
 	defer func() {
 		for _, file := range []*os.File{ran.Output, ran.Picture} {
 			if file != nil {
@@ -114,6 +147,68 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		}
 	}
 	return service.Reply{Code: ran.Code, Started: ran.Started}, nil
+}
+
+// folder is how the engine gets the caller's folder: read once into memory when the run is kept or cut (at most flowKeepMax),
+// else straight from the caller's descriptor. A refusal is the caller's to fix: --until with no such state, a flow it cannot cut.
+func (h *Flow) folder(c *service.Request, args *schema.TestFlowArgs, size int64) (tree func(io.Writer, int64) (int64, error),
+	plan *flowplan.Plan, held *flowTree, refusal string) {
+	tree = func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }
+	until := deref0(args.Until)
+	dry := args.DryRun != nil && *args.DryRun
+	switch {
+	case until != "" && dry:
+		return nil, nil, nil, "--until runs the flow's first steps; --dry-run runs none"
+	case until != "" && size > flowKeepMax:
+		return nil, nil, nil, fmt.Sprintf("--until takes a flow sent with a folder of at most %d MiB", flowKeepMax>>20)
+	case dry || size > flowKeepMax || (until == "" && h.Kept == nil):
+		return tree, nil, nil, ""
+	}
+	held, err := readFlowTree(tree, deref0(args.File), deref0(args.FlowRoot))
+	if err != nil {
+		return nil, nil, nil, "the flow's folder could not be read: " + err.Error()
+	}
+	text, err := held.text()
+	if err == nil {
+		plan, err = flowplan.Read(text)
+	}
+	tree = copier(held.tar)
+	if err == nil && plan == nil {
+		err = flowplan.ErrShape
+	}
+	if until == "" {
+		if err != nil { // a flow this reader does not read runs all the same; its run is not kept
+			return tree, nil, nil, ""
+		}
+		return tree, plan, held, ""
+	}
+	if err != nil || plan == nil {
+		return nil, nil, nil, "--until: " + fmt.Sprint(err)
+	}
+	state, why := untilStep(plan, until)
+	if why != "" {
+		return nil, nil, nil, why
+	}
+	cut, _, err := held.cut(plan, state.Step, false)
+	if err != nil {
+		return nil, nil, nil, "--until: " + err.Error()
+	}
+	return copier(cut), plan, held, ""
+}
+
+func (h *Flow) now() time.Time {
+	if h.Now != nil {
+		return h.Now()
+	}
+	return time.Now()
+}
+
+// runBy is the agent session a call acts for, "" for a call made outside one.
+func runBy(c *service.Request) string {
+	if c.RunOwnerOnly {
+		return c.Session
+	}
+	return ""
 }
 
 // flowCause is what failed in a flow call, in words that name no private folder (service.Cause).

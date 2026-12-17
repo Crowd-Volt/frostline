@@ -240,6 +240,7 @@ REACHES = {
         "output": "none",
         "secrets": "none",
         "status_bar_time": "none",
+        "until": "none",
         "variant": "none",
     },
     "test xctest": {
@@ -300,6 +301,7 @@ REACHES = {
         "secret_env": "none",
         "secrets": "none",
         "standby_idle": "none",
+        "state": "none",
         "status_bar_time": "none",
         "take_over_data": "run",
         "target": "none",

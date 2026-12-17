@@ -1,0 +1,532 @@
+package lifecycleverbs
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/lifecycle"
+	"frostline/domain/model"
+	"frostline/domain/observe"
+	"frostline/domain/principal"
+	"frostline/ports"
+	"frostline/ports/fake"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// stateWorld is prepWorld with the store's compare (a merge's expect) and its move, a screen per device and a flow run kept.
+type stateWorld struct {
+	*prepWorld
+	screens map[string]*fakeScreen
+	runs    *memRuns
+	engine  *engineAnswers
+	downs   chan string
+}
+
+func newStateWorld(t *testing.T) *stateWorld {
+	t.Helper()
+	w := &stateWorld{prepWorld: newPrepWorld(), screens: map[string]*fakeScreen{}, runs: &memRuns{}, downs: make(chan string, 8),
+		engine: &engineAnswers{fakeFlows: fakeFlows{ran: ports.FlowRan{Started: true}}, answer: `{"ok": true}` + "\n"}}
+	run := map[string]any{"id": "0123456789ab", "file": "/home/mia/f/states.yaml", "root": "/home/mia/f", "app": "Parity",
+		"app_id": "dev.frostline.parity.lab", "by": "", "steps": 7}
+	doc, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.runs.PutFlowRun(t.Context(), "0123456789ab", doc, flowTar(t, parityFlow)); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func (w *stateWorld) MergeSession(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage,
+	box ...lifecycle.BoxState) (bool, int64, error) {
+	w.mu.Lock()
+	cur := w.docs[key]
+	for field, want := range expect {
+		var a, b any
+		raw, _ := json.Marshal(cur[field])
+		_ = json.Unmarshal(raw, &a)
+		_ = json.Unmarshal(want, &b)
+		if !reflect.DeepEqual(a, b) {
+			w.mu.Unlock()
+			return false, 1, nil
+		}
+	}
+	w.mu.Unlock()
+	return w.prepWorld.MergeSession(ctx, key, doc, fields, expect, box...)
+}
+
+func (w *stateWorld) MoveSession(_ context.Context, to, from, id string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if cur := w.docs[to]; cur != nil && !recordOver(str(cur, "state")) || w.docs[from] == nil || w.docs[from]["id"] != id {
+		return ports.ErrSwapChanged
+	}
+	w.docs[to] = w.docs[from]
+	delete(w.docs, from)
+	w.log = append(w.log, "move "+from+" "+to)
+	return nil
+}
+
+func (w *stateWorld) observe(_ context.Context, d model.DeviceID) (ports.Observer, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s, ok := w.screens[string(d)]
+	if !ok {
+		return nil, errors.New("no device " + string(d))
+	}
+	return s, nil
+}
+
+// fakeScreen is one device's screen: its words, and a picture that is a falling (or rising) grey ramp.
+type fakeScreen struct {
+	ports.Observer
+	labels []string
+	// later are the words after the first read (a thawed app that draws its labels a moment late)
+	later  []string
+	rising bool
+	reads  int
+}
+
+func (s *fakeScreen) Read(context.Context, bool) (ports.Screen, error) {
+	s.reads++
+	words := s.labels
+	if s.reads > 1 && s.later != nil {
+		words = s.later
+	}
+	var nodes []observe.Node
+	for _, l := range words {
+		nodes = append(nodes, observe.Node{Label: l})
+	}
+	return ports.Screen{Nodes: nodes}, nil
+}
+
+func (s *fakeScreen) Frame(context.Context) (ports.Pixels, error) { return ramp(s.rising), nil }
+
+func ramp(rising bool) ports.Pixels {
+	const w, h = 90, 80
+	p := ports.Pixels{RGBA: make([]byte, w*h*4), Width: w, Height: h}
+	for y := range h {
+		for x := range w {
+			v := byte(250 - x*2)
+			if rising {
+				v = byte(x * 2)
+			}
+			o := (y*w + x) * 4
+			p.RGBA[o], p.RGBA[o+1], p.RGBA[o+2], p.RGBA[o+3] = v, v, v, 255
+		}
+	}
+	return p
+}
+
+func rampHash(rising bool) string {
+	sum := dhash(ramp(rising))
+	return hex.EncodeToString(sum[:])
+}
+
+func (w *stateWorld) stateDown(_ context.Context, c *service.Request) (service.Reply, error) {
+	args, _ := typedArgs[schema.DownArgs](c.Args)
+	w.downs <- string(c.Device) + " " + deref(args.Session)
+	return service.Reply{}, nil
+}
+
+func (w *stateWorld) up() *Up {
+	sess := &Session{Store: w}
+	u := &UpState{Runs: w.runs, Flows: w.engine, Pauser: w, Observe: w.observe, Sessions: sess, Down: w.stateDown,
+		Forget: func(d string) { w.say("forget " + d) }, Recheck: time.Millisecond,
+		Now: func() time.Time { return time.Unix(1_800_000_000, 0) }}
+	cat, err := schema.Commands()
+	if err != nil {
+		panic(err)
+	}
+	u.DecodeDown, u.DecodeTest, u.DecodeUp = service.SchemaDecoder(&cat, "down"), service.SchemaDecoder(&cat, "test"), service.SchemaDecoder(&cat, "up")
+	h := &Up{Sessions: sess, State: u}
+	h.Judge = func() service.Judge { return service.Judge{} }
+	return h
+}
+
+// copyAt puts a paused copy of the run's state at key, made by session by.
+func (w *stateWorld) copyAt(key, id, state string, step int, by string, picture string) {
+	w.put(key, rec(id, map[string]any{"device": key, "at_state": map[string]any{"run": "0123456789ab", "state": state, "step": step,
+		"labels": []string{"Trail running shoes"}, "dhash": picture, "frozen_at": 1.0, "copy": true, "by": by}}))
+	w.screens[key] = &fakeScreen{labels: []string{"Trail running shoes", "Back"}}
+}
+
+func stateCall(t *testing.T, h *Up, device, raw string, edit func(*service.Request)) (map[string]any, service.Reply) {
+	t.Helper()
+	var out bytes.Buffer
+	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: "mia", UID: 1001}}, Args: addArgs0(t, "up", raw),
+		Stdout: &out, Stderr: io.Discard, Output: wire.OutputJSON, Device: wire.DeviceID(device)}
+	if edit != nil {
+		edit(c)
+	}
+	reply, err := h.Handle(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer map[string]any
+	if reply.Err == nil {
+		if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+			t.Fatalf("answer %q: %v", out.String(), err)
+		}
+	}
+	return answer, reply
+}
+
+// stateBoot is a launch that makes the device's record.
+type stateBoot struct {
+	*fake.Runtime
+	boot func(*ports.BootSpec)
+}
+
+func (b *stateBoot) Boot(_ context.Context, _ ports.RunAs, spec *ports.BootSpec) (ports.Launch, error) {
+	b.boot(spec)
+	return ports.Launch{Token: json.RawMessage(`{}`), Device: "mia-3", Session: "fresh"}, nil
+}
+
+func (b *stateBoot) Settle(context.Context, ports.RunAs, *ports.BootSpec, *ports.Launch, ports.Observed) (ports.Report, error) {
+	return ports.Report{"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`), "session": json.RawMessage(`"fresh"`)}, nil
+}
+
+func reachedOf(t *testing.T, answer map[string]any) map[string]any {
+	t.Helper()
+	r, ok := answer["reached"].(map[string]any)
+	if !ok {
+		t.Fatalf("no reached: %v", answer)
+	}
+	return r
+}
+
+func (w *stateWorld) nextDown(t *testing.T) string {
+	t.Helper()
+	select {
+	case d := <-w.downs:
+		return d
+	case <-time.After(5 * time.Second):
+		t.Fatal("no down")
+		return ""
+	}
+}
+
+// A paused copy of the state is resumed, checked against the picture it was paused on and swapped in under the caller's device:
+// the handle is the caller's own, and the session it ran goes down.
+func TestUpStateSwapsAPausedCopyIntoTheCallersDevice(t *testing.T) {
+	w := newStateWorld(t)
+	w.put("mia-1", rec("live", map[string]any{"device": "mia-1"}))
+	w.copyAt("mia-1-c1", "copy1", "success", 6, "", rampHash(false))
+	answer, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success"}`, nil)
+	if reply.Err != nil {
+		t.Fatalf("refused: %+v", reply.Err)
+	}
+	r := reachedOf(t, answer)
+	if answer["device"] != "mia-1" || answer["session"] != "copy1" || r["via"] != "copy" || r["copy"] != "mia-1-c1" || r["bits"] != 0.0 ||
+		r["state"] != "success" || r["step"] != 6.0 || r["fallback"] != nil {
+		t.Fatalf("answer: %v", answer)
+	}
+	if w.id("mia-1") != "copy1" || w.id("mia-1-c1") != "live" {
+		t.Fatalf("records: mia-1 %s, mia-1-c1 %s", w.id("mia-1"), w.id("mia-1-c1"))
+	}
+	if d := w.nextDown(t); d != "mia-1-c1 live" {
+		t.Fatalf("down: %s", d)
+	}
+	if log := w.said(); !slices.Contains(log, "resume mia-1-c1") || !slices.Contains(log, "swap mia-1 mia-1-c1") {
+		t.Fatalf("log: %q", log)
+	}
+	w.mu.Lock()
+	note, _ := w.docs["mia-1"]["at_state"].(map[string]any)
+	w.mu.Unlock()
+	if note["copy"] != nil || note["taken"] != nil || note["state"] != "success" {
+		t.Fatalf("the taken copy's note: %v", note)
+	}
+	if w.engine.got != nil {
+		t.Fatal("a copy taken ran the flow")
+	}
+}
+
+// A device that runs nothing takes the copy's session itself: nothing is left to stop.
+func TestUpStateMovesACopyIntoADeviceThatRunsNothing(t *testing.T) {
+	w := newStateWorld(t)
+	w.copyAt("mia-1-c1", "copy1", "success", 6, "", rampHash(false))
+	answer, reply := stateCall(t, w.up(), "mia-2", `{"state":"0123456789ab:6"}`, nil)
+	if reply.Err != nil || reachedOf(t, answer)["via"] != "copy" {
+		t.Fatalf("reply %+v answer %v", reply.Err, answer)
+	}
+	if w.id("mia-2") != "copy1" || w.id("mia-1-c1") != "" || !slices.Contains(w.said(), "move mia-1-c1 mia-2") {
+		t.Fatalf("records: %v log %q", w.docs, w.said())
+	}
+	select {
+	case d := <-w.downs:
+		t.Fatalf("a move downed %s", d)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A copy whose labels are drawn a moment after its thaw passes the one read more.
+func TestUpStateRereadsAThawedCopyOnce(t *testing.T) {
+	w := newStateWorld(t)
+	w.copyAt("mia-1-c1", "copy1", "success", 6, "", rampHash(false))
+	screen := w.screens["mia-1-c1"]
+	if screen == nil {
+		t.Fatal("no screen")
+	}
+	screen.later, screen.labels = screen.labels, []string{"Back"}
+	answer, reply := stateCall(t, w.up(), "mia-2", `{"state":"0123456789ab:success"}`, nil)
+	if reply.Err != nil || reachedOf(t, answer)["via"] != "copy" || screen.reads != 2 {
+		t.Fatalf("reply %+v answer %v reads %d", reply.Err, answer, screen.reads)
+	}
+}
+
+// A copy that is not at its state (another picture) goes down, and the flow replays to it on the caller's device, saying why.
+func TestUpStateReplaysWhenTheCopyIsNotAtItsState(t *testing.T) {
+	w := newStateWorld(t)
+	w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "app": map[string]any{"source": "/home/mia/Parity.app", "bundle_id": "dev.x"}}))
+	w.screens["mia-1"] = &fakeScreen{labels: []string{"trail RUNNING shoes"}}
+	w.copyAt("mia-1-c1", "copy1", "success", 6, "", rampHash(true))
+	answer, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success"}`, nil)
+	if reply.Err != nil {
+		t.Fatalf("refused: %+v", reply.Err)
+	}
+	r := reachedOf(t, answer)
+	if r["via"] != "replay" || !strings.Contains(str(r, "fallback"), "the picture differs (64 of 64 bits)") || answer["session"] != "live" {
+		t.Fatalf("answer: %v", answer)
+	}
+	if d := w.nextDown(t); d != "mia-1-c1 copy1" {
+		t.Fatalf("down: %s", d)
+	}
+	// the device runs the app already: the flow keeps its launchApp, and stops after step 6
+	cut := tarFile(t, []byte(w.engine.tree), "states.yaml")
+	if !strings.Contains(cut, "- launchApp") || !strings.HasSuffix(strings.TrimSpace(cut), "- takeScreenshot: success") {
+		t.Fatalf("the replayed flow:\n%s", cut)
+	}
+	if w.engine.got.Device != "mia-1" || !slices.Contains(w.engine.got.Args, "--app-id=dev.frostline.parity.lab") {
+		t.Fatalf("flow step: %+v", w.engine.got)
+	}
+}
+
+// A replay that ends on a screen without the state's labels is refused, naming them.
+func TestUpStateRefusesAReplayThatMissesTheStatesLabels(t *testing.T) {
+	w := newStateWorld(t)
+	w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "app": map[string]any{"source": "/home/mia/Parity.app"}}))
+	w.screens["mia-1"] = &fakeScreen{labels: []string{"Choose a fixture to load."}}
+	_, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success"}`, nil)
+	if reply.Err == nil || !strings.Contains(reply.Err.Message, "reached another screen than success: missing “Trail running shoes”") {
+		t.Fatalf("reply: %+v", reply.Err)
+	}
+}
+
+// --paused replays and pauses the device there: a copy whose note holds the picture it was paused on.
+func TestUpStatePausedLeavesACopy(t *testing.T) {
+	w := newStateWorld(t)
+	w.put("mia-1-c1", rec("c1", map[string]any{"device": "mia-1-c1", "app": map[string]any{"source": "/x/Parity.app"}}))
+	w.screens["mia-1-c1"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+	answer, reply := stateCall(t, w.up(), "mia-1-c1", `{"state":"0123456789ab:success","paused":true}`, nil)
+	if reply.Err != nil || reachedOf(t, answer)["paused"] != true {
+		t.Fatalf("reply %+v answer %v", reply.Err, answer)
+	}
+	w.mu.Lock()
+	note, _ := w.docs["mia-1-c1"]["at_state"].(map[string]any)
+	w.mu.Unlock()
+	if note["copy"] != true || note["frozen_at"] != 1.8e9 || note["dhash"] != rampHash(false) || note["step"] != 6.0 {
+		t.Fatalf("note: %v", note)
+	}
+	if !slices.Contains(w.said(), "pause mia-1-c1") {
+		t.Fatalf("log: %q", w.said())
+	}
+	// and the next up --state takes it
+	answer, reply = stateCall(t, w.up(), "mia-2", `{"state":"0123456789ab:success"}`, nil)
+	if reply.Err != nil || reachedOf(t, answer)["copy"] != "mia-1-c1" {
+		t.Fatalf("take: %+v %v", reply.Err, answer)
+	}
+}
+
+// A device that runs nothing is started with the run's app, and the flow replays without its own launch.
+func TestUpStateStartsTheRunsAppAndDropsTheFlowsLaunch(t *testing.T) {
+	w := newStateWorld(t)
+	h := w.up()
+	w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+	var upped []string
+	h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(spec *ports.BootSpec) {
+		upped = append(upped, deref(spec.Target))
+		w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3"}))
+	}}
+	answer, reply := stateCall(t, h, "mia-3", `{"state":"0123456789ab:success"}`, nil)
+	if reply.Err != nil {
+		t.Fatalf("refused: %+v", reply.Err)
+	}
+	if !slices.Equal(upped, []string{"Parity"}) || reachedOf(t, answer)["via"] != "replay" {
+		t.Fatalf("ups %q answer %v", upped, answer)
+	}
+	if cut := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(cut, "launchApp") {
+		t.Fatalf("the launch was replayed:\n%s", cut)
+	}
+}
+
+// A device a take moved a copy's session into does not replay by relaunching it (the relaunched app no longer answered its
+// control server: MEASURED lab 4, 30 of 30): that session goes down and the replay starts from a fresh launch.
+func TestUpStateReplaysOntoATakenDeviceFromAFreshLaunch(t *testing.T) {
+	w := newStateWorld(t)
+	h := w.up()
+	// what a swap leaves: the record names the device it is now, and the folder of the name it started under
+	w.put("mia-3", rec("taken", map[string]any{"device": "mia-3", "stop_dir": "/state/devices/mia-3-c2", "app": map[string]any{"source": "/x/Parity.app"}}))
+	w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+	h.State.Down = func(ctx context.Context, c *service.Request) (service.Reply, error) {
+		reply, err := w.stateDown(ctx, c)
+		w.put(string(c.Device), rec("taken", map[string]any{"state": "ended"}))
+		return reply, err
+	}
+	var upped []string
+	h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(spec *ports.BootSpec) {
+		upped = append(upped, deref(spec.Target))
+		w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3"}))
+	}}
+	answer, reply := stateCall(t, h, "mia-3", `{"state":"0123456789ab:success"}`, nil)
+	if reply.Err != nil {
+		t.Fatalf("refused: %+v", reply.Err)
+	}
+	if d := w.nextDown(t); d != "mia-3 taken" {
+		t.Fatalf("down: %s", d)
+	}
+	if !slices.Equal(upped, []string{"Parity"}) || reachedOf(t, answer)["via"] != "replay" || answer["session"] != "fresh" {
+		t.Fatalf("ups %q answer %v", upped, answer)
+	}
+	if cut := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(cut, "launchApp") {
+		t.Fatalf("the launch was replayed:\n%s", cut)
+	}
+}
+
+// A warm-pool standby under the caller's name runs no app for it: the up claims it, and the replay starts after that launch.
+func TestUpStateClaimsAStandbyBeforeItReplays(t *testing.T) {
+	w := newStateWorld(t)
+	h := w.up()
+	w.put("mia-4", rec("sb", map[string]any{"device": "mia-4", "state": "standby", "standby": map[string]any{"claimed_at": 0},
+		"app": map[string]any{"source": "/x/Parity.app"}}))
+	w.screens["mia-4"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+	var upped []string
+	h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(spec *ports.BootSpec) {
+		upped = append(upped, deref(spec.Target))
+		w.put("mia-4", rec("fresh", map[string]any{"device": "mia-4"}))
+	}}
+	answer, reply := stateCall(t, h, "mia-4", `{"state":"0123456789ab:success"}`, nil)
+	if reply.Err != nil {
+		t.Fatalf("refused: %+v", reply.Err)
+	}
+	if !slices.Equal(upped, []string{"Parity"}) || reachedOf(t, answer)["via"] != "replay" {
+		t.Fatalf("ups %q answer %v", upped, answer)
+	}
+}
+
+// An agent's call takes only copies its own session made; a person's, only those no agent session made. A copy claimed by
+// another take meanwhile is left to it.
+func TestUpStatePicksOnlyTheCallersCopiesAndClaimsOnce(t *testing.T) {
+	w := newStateWorld(t)
+	w.copyAt("c-person", "p", "success", 6, "", rampHash(false))
+	w.copyAt("c-s1", "a", "success", 6, "s-1", rampHash(false))
+	w.copyAt("c-s2", "b", "success", 6, "s-2", rampHash(false))
+	w.copyAt("c-other", "o", "start", 4, "", rampHash(false))
+	u := w.up().State
+	agent := &service.Request{Caller: service.Caller{RunOwnerOnly: true, Session: "s-1"}}
+	for _, tc := range []struct {
+		c    *service.Request
+		want string
+	}{{&service.Request{}, "c-person"}, {agent, "c-s1"}} {
+		key, rec, raw := u.pick(t.Context(), tc.c, "0123456789ab", 6, "mia-1")
+		if key != tc.want || rec == nil {
+			t.Fatalf("pick: %q, want %q", key, tc.want)
+		}
+		if why := u.claim(t.Context(), key, rec, raw); why != "" {
+			t.Fatalf("claim: %s", why)
+		}
+		if why := u.claim(t.Context(), key, rec, raw); why != "copy "+key+" was taken by another up --state" {
+			t.Fatalf("second claim: %q", why)
+		}
+		if again, _, _ := u.pick(t.Context(), tc.c, "0123456789ab", 6, "mia-1"); again != "" {
+			t.Fatalf("a claimed copy was picked again: %s", again)
+		}
+	}
+}
+
+func TestUpStateRefusals(t *testing.T) {
+	w := newStateWorld(t)
+	doc, _ := json.Marshal(map[string]any{"id": "bbbbbbbbbbbb", "file": "/f/states.yaml", "root": "/f", "app": "Parity", "by": "s-1"})
+	if err := w.runs.PutFlowRun(t.Context(), "bbbbbbbbbbbb", doc, flowTar(t, parityFlow)); err != nil {
+		t.Fatal(err)
+	}
+	asAgent := func(c *service.Request) { c.RunOwnerOnly, c.Session = true, "s-2" }
+	for _, tc := range []struct {
+		edit   func(*service.Request)
+		device string
+		raw    string
+		want   string
+	}{
+		{nil, "mia-1", `{"state":"0123456789ab"}`, "--state takes RUN:STATE"},
+		{nil, "mia-1", `{"state":"ffffffffffff:success"}`, "no flow run ffffffffffff is kept here"},
+		{nil, "mia-1", `{"state":"0123456789ab:nope"}`, "states: start, success; steps: 1 to 7"},
+		{nil, "mia-1", `{"state":"0123456789ab:success","target":"Other"}`, "is a run of Parity, not Other"},
+		{nil, "", `{"state":"0123456789ab:success"}`, "up --state starts a named device"},
+		{asAgent, "mia-1", `{"state":"bbbbbbbbbbbb:success"}`, "flow run bbbbbbbbbbbb"},
+		{nil, "mia-1", `{"target":"Parity","paused":true}`, "--paused"},
+	} {
+		_, reply := stateCall(t, w.up(), tc.device, tc.raw, tc.edit)
+		if reply.Err == nil || !strings.Contains(reply.Err.Message, tc.want) {
+			t.Errorf("%s: %+v", tc.raw, reply.Err)
+		}
+	}
+	if w.engine.got != nil || len(w.said()) != 0 {
+		t.Fatalf("a refusal acted: %q", w.said())
+	}
+}
+
+// A device at a flow run's state keeps no prepared devices: a forked first screen is not its state.
+func TestADeviceAtAStateIsNotRefilled(t *testing.T) {
+	w := newPrepWorld()
+	w.put("dev", rec("live", map[string]any{"at_state": map[string]any{"run": "0123456789ab", "state": "success", "step": 6}}))
+	p := w.prepared()
+	p.Refill(t.Context(), &service.Request{}, "dev")
+	p.work.Wait()
+	if log := w.said(); len(log) != 0 {
+		t.Fatalf("refilled: %q", log)
+	}
+}
+
+func TestStateLabelsMatchAsTheFlowReadsThem(t *testing.T) {
+	seen := []string{"RNR 312 - Expo", "Tap to log in!", "can't be blank"}
+	for _, tc := range []struct {
+		want []string
+		lost []string
+	}{
+		{[]string{"RNR .*", "tap TO log in!"}, nil},
+		{[]string{"can't be blank", "Tap to log in"}, []string{"Tap to log in"}},
+		{[]string{"(unclosed", "RNR"}, []string{"(unclosed", "RNR"}},
+		{[]string{`Tap\ to\ log\ in!`, `RNR\ \d+\ \-\ Expo`, `can't\ be\ blank`}, nil}, // Python's re.escape, as Maestro reads it
+	} {
+		if got := missingLabels(tc.want, seen); !slices.Equal(got, tc.lost) {
+			t.Errorf("%q: %q, want %q", tc.want, got, tc.lost)
+		}
+	}
+	if lost := missingLabels([]string{`It's \$5\.00 \(a\+b\)`}, []string{"It's $5.00 (a+b)"}); lost != nil { // review's escapes
+		t.Errorf("review's pattern: %q", lost)
+	}
+	if missingLabels([]string{"(unclosed"}, []string{"(unclosed"}) != nil {
+		t.Error("an expression that is not valid does not match itself")
+	}
+}
+
+func TestDHashTellsPicturesApart(t *testing.T) {
+	if rampHash(false) != "ffffffffffffffff" || rampHash(true) != "0000000000000000" {
+		t.Fatalf("ramps: %s %s", rampHash(false), rampHash(true))
+	}
+	if sum := dhash(ports.Pixels{Width: 4, Height: 4, RGBA: make([]byte, 64)}); sum != [8]byte{} {
+		t.Fatal("a picture too small hashes")
+	}
+}

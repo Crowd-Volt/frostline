@@ -1,0 +1,15 @@
+# made by review/serve.py replay_flow (review/tests: a run's checkpoints as the flow's states)
+appId: 'dev.frostline.parity.lab'
+---
+- launchApp
+- assertVisible: 'Choose a fixture to load\.'
+- takeScreenshot: 'start'
+- tapOn:
+    text: 'Open sheet'
+    index: 0
+- swipe:
+    start: '50%,80%'
+    end: '50%,20%'
+- assertVisible: 'It''s \$5\.00 \(a\+b\)'
+- assertVisible: 'Sheet'
+- takeScreenshot: 'open-sheet'

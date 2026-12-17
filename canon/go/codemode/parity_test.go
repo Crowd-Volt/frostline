@@ -70,6 +70,10 @@ func TestPythonParity(t *testing.T) {
 			}
 			checked++
 		case "prelude":
+			if *updateCheckTypes { // the catalog's declarations are in it: a catalog change rewrites it (go test ./codemode -update)
+				updatePreludeGolden(t, line.Caps, surfaceFor(line.Caps).Prelude())
+				line.Prelude = surfaceFor(line.Caps).Prelude()
+			}
 			if got := surfaceFor(line.Caps).Prelude(); got != line.Prelude {
 				t.Errorf("caps %v: prelude differs:\n%s", line.Caps, firstDifference(got, line.Prelude))
 			}
@@ -88,6 +92,44 @@ func TestPythonParity(t *testing.T) {
 	if checked != 4 {
 		t.Fatalf("oracle covered %d surfaces and preludes", checked)
 	}
+}
+
+// updatePreludeGolden rewrites the golden's prelude line for caps.
+func updatePreludeGolden(t *testing.T, caps []Capability, prelude string) {
+	t.Helper()
+	const golden = "testdata/prelude_golden.jsonl"
+	data, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+	want, _ := json.Marshal(caps)
+	for i, raw := range lines {
+		var line oracleLine
+		if err = json.Unmarshal(raw, &line); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := json.Marshal(line.Caps); line.Kind == "prelude" && bytes.Equal(got, want) {
+			line.Prelude = prelude
+			if lines[i], err = marshalOracleLine(&line); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err = os.WriteFile(golden, append(bytes.Join(lines, []byte("\n")), '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// marshalOracleLine is a prelude line as the golden spells it (json.dumps: ", " and ": " separators, no HTML escapes).
+func marshalOracleLine(line *oracleLine) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(map[string]any{"kind": line.Kind, "caps": line.Caps, "prelude": line.Prelude}); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 func firstDifference(got, want string) string {

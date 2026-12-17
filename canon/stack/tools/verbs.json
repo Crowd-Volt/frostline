@@ -336,7 +336,7 @@
     "interface FrostlineTeardown extends FrostlineLifecycle { teardown: \"complete\" | \"already-stopped\"; remaining_resources: FrostlineTeardownResource[] }",
     "interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: \"run\" | \"session\"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: \"first-screen\" | \"url\"; matches_parent: boolean; missing?: string[]; error?: string } }[] }",
     "interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }",
-    "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true }",
+    "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: \"copy\" | \"replay\"; ms: number; copy?: string; fallback?: string; paused?: boolean; [key: string]: unknown } }",
     "interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }",
     "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: \"hidden\" | \"none\" | \"unknown\"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }",
     "interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }",
@@ -359,7 +359,7 @@
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
     "interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }",
     "interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: \"session\" | \"started\"; ends?: \"session\" | null; paused?: { why: string; until: string | null; next?: string }; /** d.device.lock() locked it: d.device.unlock() */ locked?: true; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true }[]; truncated: boolean }",
-    "interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }",
+    "interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[]; /** a flow's kept run: d.up(app, {state: flow_run.id + \":\" + STATE}) starts a device at one of its states */ flow_run?: { id: string; steps: number; states: { id: string; step: number; labels?: string[] }[] } }",
     "interface FrostlineApps extends FrostlineResult { apps: { name: string; up: string | null; display: string; bundle_id: string | null; version: string | null; owner: string | null; platforms: string[]; shared?: boolean; note?: string; unused?: { since: string; expires_at: string; days: number; next: string } }[] }",
     "interface FrostlineDeviceTypes extends FrostlineResult { default: string; types: { id: string; name: string; points: number[] | null; pixels: number[]; scale: number; default: boolean; covers: string[]; [key: string]: unknown }[] }",
     "interface FrostlineVersion extends FrostlineResult { release: string | null; version: string | null; format?: string | null; kit_content?: string | null; source_offer: { where: string; darling_base?: string; tarball?: string; bytes?: number; sha256?: string } | null }",
@@ -1286,6 +1286,34 @@
      "reach": "none"
     },
     {
+     "name": "state",
+     "flags": ["--state"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "start at one state of an earlier flow run, RUN:STATE (STATE: a state the flow declares, or a step number): a paused copy of it is resumed, else the run's flow replays to it; the answer's reached says which, and how long it took",
+     "metavar": "RUN:STATE",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "paused",
+     "flags": ["--paused"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "with --state: leave the device paused at the state, a copy a later up --state RUN:STATE resumes (in place of a replay)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -1360,7 +1388,9 @@
        44,
        45,
        46,
-       47
+       47,
+       48,
+       49
       ]
      }
     ],
@@ -1369,7 +1399,7 @@
    "agent": {
     "path": "up",
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, posture, profile, label, appArgs, and from (a snapshot; admin tokens). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby.",
+    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, posture, profile, label, appArgs, and from (a snapshot; admin tokens). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take.",
     "keywords": "launch start open app boot create new device device type language locale timezone time scale status bar posture",
     "args": {
      "app": "string",
@@ -1394,12 +1424,14 @@
      "park?": "boolean",
      "label?": "string",
      "from?": "string",
-     "appArgs?": "string[]"
+     "appArgs?": "string[]",
+     "state?": "string",
+     "paused?": "boolean"
     },
     "reply": "FrostlineLifecycle",
     "direct": "up",
     "overloads": [
-     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[] }"
+     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean }"
     ],
     "options": {
      "minutes": "minutes",
@@ -1423,7 +1455,9 @@
      "park": "!variant=nopark",
      "label": "label",
      "from": "from",
-     "appArgs": "app-arg"
+     "appArgs": "app-arg",
+     "state": "state",
+     "paused": "paused"
     },
     "cli_only_flags": {
      "--app": "takes a .app build path on the host: add the build with the app tool, then d.up(NAME)",
@@ -1444,6 +1478,8 @@
      "pos": ["APP"],
      "flags": {
       "--no-recipe": "F",
+      "--state": "W",
+      "--paused": "F",
       "--name": "W",
       "--minutes": "N",
       "--timeout": "N",
@@ -9614,6 +9650,20 @@
      "reach": "none"
     },
     {
+     "name": "until",
+     "flags": ["--until"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "run only the flow's top-level steps up to STATE (a takeScreenshot's name) or step N, then stop with the device there",
+     "metavar": "STATE",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -9641,21 +9691,21 @@
      {
       "title": "options",
       "description": null,
-      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
      }
     ],
     "mutex": []
    },
    "agent": {
     "path": "test.flow",
-    "doc": "Run a staged Maestro YAML flow and retain its results.",
+    "doc": "Run a staged Maestro YAML flow and retain its results. The reply's flow_run names the run and the states its flow declares: d.up(app, {state: RUN + \":\" + STATE}) starts a device at one of them. until: STATE or a step number runs only the steps up to it.",
     "keywords": "maestro yaml flow",
-    "args": {"file": "string", "output?": "string", "strict?": "boolean", "dryRun?": "boolean", "app?": "string", "appId?": "string", "statusBarTime?": "string"},
+    "args": {"file": "string", "output?": "string", "strict?": "boolean", "dryRun?": "boolean", "app?": "string", "appId?": "string", "statusBarTime?": "string", "until?": "string"},
     "reply": "FrostlineTest",
     "route": "test-flow",
     "positionals": ["file"],
-    "options": {"output": "output", "strict": "strict", "dryRun": "dry-run", "app": "app", "appId": "app-id", "statusBarTime": "status-bar-time"},
-    "overloads": ["file: string, options?: { output?: string; strict?: boolean; dryRun?: boolean; app?: string; appId?: string; statusBarTime?: string }"],
+    "options": {"output": "output", "strict": "strict", "dryRun": "dry-run", "app": "app", "appId": "app-id", "statusBarTime": "status-bar-time", "until": "until"},
+    "overloads": ["file: string, options?: { output?: string; strict?: boolean; dryRun?: boolean; app?: string; appId?: string; statusBarTime?: string; until?: string }"],
     "cli_only_flags": {
      "--secrets": "secret values must never pass through agent-written code or its run journal",
      "--env": "secret values must never pass through agent-written code or its run journal",
@@ -9674,7 +9724,7 @@
      "cli": ["test", "flow"],
      "scope": "drive",
      "pos": ["PI"],
-     "flags": {"--output": "PO", "--strict": "F", "--dry-run": "F", "--app": "APP", "--app-id": "W", "--status-bar-time": "W"},
+     "flags": {"--output": "PO", "--strict": "F", "--dry-run": "F", "--app": "APP", "--app-id": "W", "--status-bar-time": "W", "--until": "W"},
      "min_pos": 1,
      "writes": true
     }

@@ -260,8 +260,9 @@ func TestTheRuntimesSpecsCarryEveryArgumentOfTheCatalog(t *testing.T) {
 		catalogSkip   []string
 		specSkip      []string
 	}{
-		// launch and recipe_read_only: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go)
-		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires"}, []string{"app_path", "secrets", "launch", "recipe_read_only"}},
+		// launch and recipe_read_only: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go);
+		// state and paused: up --state is the core's (upstate.go), never the runtime's launch
+		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused"}, []string{"app_path", "secrets", "launch", "recipe_read_only"}},
 		{schema.RelaunchArgs{}, ports.RelaunchSpec{}, nil, []string{"app_path"}},
 	} {
 		want, got := tags(tc.catalog, tc.catalogSkip...), tags(tc.spec, tc.specSkip...)

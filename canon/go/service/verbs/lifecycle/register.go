@@ -123,6 +123,8 @@ type Deps struct {
 	stats    *Stats
 	// WaitScreen is the share of `wait` that reads the screen (the observe family's); see Wait.Screen.
 	WaitScreen service.Part
+	// Observe reads a device's screen: up --state checks the state it reached with it (nil: up --state is refused).
+	Observe ports.ObserverOpener
 }
 
 // Family is the verbs of the lifecycle family for the core's registry. ps, devices and apps answer from the stored session records
@@ -194,6 +196,9 @@ func (d *Deps) Family() service.Family {
 		verbs = append(verbs, pause.Natives()...)
 	}
 	start := func(ctx context.Context) { settleClaims(ctx, agentsession.AccountBook(), down.Sessions) }
+	if d.Flow != nil && d.Flow.Kept != nil && d.Pause != nil && d.Sessions != nil && d.Observe != nil {
+		up.State = newUpState(d, down)
+	}
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
 		relaunch.Owners = fork.Owners
@@ -246,4 +251,17 @@ func forgetOnDown(verbs []service.Native, forget func(device string)) {
 // Preparing is a fork source with the host's share of the prepared devices (hostfacts ForkSource).
 type Preparing interface {
 	Prepared() ports.PreparedHost
+}
+
+// newUpState is up's --state, from the family's own parts: the flow runs and the engine the flow verb has, pause, the session
+// store, the screen and down.
+func newUpState(d *Deps, down *Down) *UpState {
+	u := &UpState{Runs: d.Flow.Kept, Flows: d.Flow.Runs, Pauser: d.Pause, Observe: d.Observe, Sessions: d.Sessions, Down: down.Handle}
+	if d.PauseGate != nil {
+		u.Forget = d.PauseGate.Forget
+	}
+	if cat, err := schema.Commands(); err == nil {
+		u.DecodeDown, u.DecodeTest, u.DecodeUp = service.SchemaDecoder(&cat, "down"), service.SchemaDecoder(&cat, "test"), service.SchemaDecoder(&cat, "up")
+	}
+	return u
 }

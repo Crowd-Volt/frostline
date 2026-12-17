@@ -411,6 +411,7 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 		"--no-progress-retries": "1", "--keep-products": "/caller/products", "--test-hang": "60", "--stall": "60",
 		"--evidence-dir": "/caller/evidence", "--junit": "/caller/junit.xml", "--same-path": "/tmp/seam", "--path-alias": "/tmp/a=/tmp/b",
 		"--devices": "2", "--config": "/caller/config.yaml", "--pin": "e2e/*", "--timings": "/caller/summary.json",
+		"--state": "0123456789ab:start", "--until": "1",
 	}
 	lines := map[string][]string{"": base}
 	grammar := catalog().Parser(verb)
@@ -453,7 +454,7 @@ func TestEveryLaunchFlagReachesTheRealPythonGrammar(t *testing.T) {
 		for flag, line := range lines {
 			t.Run(verb+" "+flag, func(t *testing.T) {
 				code, out, _ := s.call(t, line, nil)
-				if rows := s.parses(t); len(rows) == 0 {
+				if rows := s.parses(t); len(rows) == 0 && coreAlone[verb+" "+flag] == "" {
 					t.Fatalf("%q: the core answers without the runtime, so this line proves nothing: %d %s", line, code, out)
 				} else {
 					refused(t, rows)
@@ -543,6 +544,8 @@ var coreAlone = map[string]string{
 	"test flow --pin":      "a suite runs in the front (cli/suite): the core refuses its flags",
 	"test flow --timings":  "a suite runs in the front (cli/suite): the core refuses its flags",
 	"test flow --adopt-up": "a suite runs in the front (cli/suite): the core refuses its flags",
+	"up --state":           "up --state is the core's (upstate.go): a copy taken or a replay, never the runtime's launch",
+	"up --paused":          "--paused is up --state's: the core refuses it alone",
 }
 
 // Every flag of `test flow`, typed with the flow's folder: the words reach the real parser as the core writes them.

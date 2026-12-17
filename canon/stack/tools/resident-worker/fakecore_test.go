@@ -14,6 +14,7 @@ import (
 type fakeCore struct {
 	mu    sync.Mutex
 	doc   map[string]any
+	moved map[string]any // the record a swap moved to another key: answered to a get whose expect names its id
 	rev   int64
 	close func() // the core goes down
 }
@@ -58,11 +59,28 @@ func startFakeCore(t *testing.T, sock string) *fakeCore {
 				if _, err := io.ReadFull(conn, head); err != nil {
 					return
 				}
-				if _, err := io.ReadFull(conn, make([]byte, binary.BigEndian.Uint32(head))); err != nil {
+				call := make([]byte, binary.BigEndian.Uint32(head))
+				if _, err := io.ReadFull(conn, call); err != nil {
 					return
 				}
+				var req struct {
+					Args struct {
+						Expect string `json:"expect"`
+					} `json:"args"`
+				}
+				_ = json.Unmarshal(call, &req)
+				var expect struct {
+					ID string `json:"id"`
+				}
+				_ = json.Unmarshal([]byte(req.Args.Expect), &expect)
 				c.mu.Lock()
 				result := map[string]any{"doc": c.doc, "rev": c.rev}
+				if expect.ID != "" && (c.doc == nil || c.doc["id"] != expect.ID) { // the core's Session.moved
+					result = map[string]any{"doc": nil}
+					if c.moved != nil && c.moved["id"] == expect.ID {
+						result = map[string]any{"doc": c.moved, "key": "moved-to", "rev": c.rev}
+					}
+				}
 				c.mu.Unlock()
 				body, _ := json.Marshal(map[string]any{"t": "exit", "code": 0, "result": result})
 				binary.BigEndian.PutUint32(head, uint32(len(body)))

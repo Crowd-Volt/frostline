@@ -34,8 +34,13 @@ type Store interface {
 		box ...lifecycle.BoxState) (bool, int64, error)
 	// SwapSessions exchanges the records of two keys, each still holding the session named (bet2 prepared devices).
 	SwapSessions(ctx context.Context, a, b, idA, idB string) error
+	// MoveSession puts the live session id at key from under key to, which holds none live (up --state takes a paused copy).
+	MoveSession(ctx context.Context, to, from, id string) error
 	// Sessions is every record, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
+	// MovedSession is the record of session id under a key other than from (a swap or a move put it there): that key, the
+	// document and its revision. A moved session's supervisor and control server read their record by id, every 2 s.
+	MovedSession(ctx context.Context, from, id string) (key string, doc []byte, rev int64, found bool, err error)
 	// SessionsChanged is closed at the next change to the session record at key.
 	SessionsChanged(key string) <-chan struct{}
 	// DeviceOwner and RunOwner are the ownership store's two questions.
@@ -278,6 +283,35 @@ func (h *Session) swap(ctx context.Context, a, b, idA, idB string) (bool, error)
 	return true, nil
 }
 
+// move puts session id, live at key from, under key to, which holds no live session (up --state takes a paused copy). A key that
+// has an owner takes only a session of the same account.
+func (h *Session) move(ctx context.Context, to, from, id string) error {
+	if to == soloKey || from == soloKey {
+		return fmt.Errorf("%w: a move names two devices", errSessionUsage)
+	}
+	mine, okTo, err := h.Store.DeviceOwner(ctx, to)
+	if err != nil {
+		return err
+	}
+	theirs, okFrom, err := h.Store.DeviceOwner(ctx, from)
+	if err != nil {
+		return err
+	}
+	if okTo && (!okFrom || mine != theirs) {
+		return fmt.Errorf("%w: devices %s and %s do not belong to the same account", errSessionUsage, to, from)
+	}
+	if err := h.Store.MoveSession(ctx, to, from, id); err != nil {
+		if errors.Is(err, ports.ErrSwapChanged) {
+			return errors.New("a session changed while it was moved")
+		}
+		return err
+	}
+	if merged, _, found, gerr := h.Store.Session(ctx, to); gerr == nil && found {
+		h.keepRunCopy(ctx, merged)
+	}
+	return nil
+}
+
 // sameID says whether the record doc is session id (a JSON string).
 func sameID(doc []byte, id json.RawMessage) bool {
 	var rec struct {
@@ -298,15 +332,14 @@ func jsonText(raw json.RawMessage) string {
 // moved is session id's record under a key other than from (bet2: a swap moved it there, and its supervisor follows it), with
 // that key; {"doc": null} when no other key holds it.
 func (h *Session) moved(ctx context.Context, from string, id json.RawMessage) (any, error) {
-	all, err := h.Store.Sessions(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if jsonText(id) != "" {
-		for key, doc := range all {
-			if key != from && sameID(doc, id) {
-				return map[string]any{"doc": doc, "key": key}, nil
-			}
+	if sid := jsonText(id); sid != "" {
+		// its rev too: the moved session's supervisor re-reads its record when it changes
+		key, doc, rev, found, err := h.Store.MovedSession(ctx, from, sid)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return map[string]any{"doc": json.RawMessage(doc), "key": key, "rev": rev}, nil
 		}
 	}
 	return map[string]any{"doc": nil}, nil

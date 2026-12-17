@@ -410,7 +410,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 			Kit:    hostfacts.KitFiles{Home: home},
 		},
 		Record: &lv.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
-		Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
+		Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state), Kept: store},
 	}
 	stopper := &hostfacts.Stopper{Jobs: runtime, Background: bridge.tasks.Go, State: state, Records: deps.Down,
 		Orphan:  orphaned(nil, service.HostBootID()),
@@ -419,6 +419,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	deps.Reads.TrustedRoots, deps.Reads.WebGL = hostfacts.TrustedRoots(state), hostfacts.WebGLApps{State: state, UID: uid}
 	deps.Fork, deps.Sessions = hostfacts.NewForkSource(state, uid, bridge.owners), sessionVerb(store, state, boost)
 	deps.Pause, deps.PauseGate = hostfacts.NewPauser(state, uid, bridge.owners), &bridge.pause
+	deps.Observe = hostfacts.OpenObserver(state, uid, bridge.owners)
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
 			internal("_session", deps.Sessions.Handle), internal("_enroll", enrollHandler(store, member, sign))}},

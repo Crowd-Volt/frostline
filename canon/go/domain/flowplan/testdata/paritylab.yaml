@@ -1,0 +1,25 @@
+# ParityLab review states (bet3): the states a reviewer flips through. Each takeScreenshot names one checkpoint.
+appId: dev.frostline.parity.lab
+name: ParityLab review states
+---
+- launchApp
+- openLink: paritylab://route/review-states
+- assertVisible: "Choose a fixture to load."
+- takeScreenshot: start
+- tapOn: "Success"
+- assertVisible: "Trail running shoes"
+- takeScreenshot: success
+- tapOn: "Trail running shoes"
+- assertVisible: "Order #1,042"
+- takeScreenshot: open-sheet
+- tapOn: "Done"
+- assertVisible: "Merino base layer"
+- tapOn: "Empty"
+- assertVisible: "No orders yet"
+- takeScreenshot: empty
+- tapOn: "Error"
+- assertVisible: "Try again"
+- takeScreenshot: error
+- tapOn: "Try again"
+- assertVisible: "Loaded after one retry"
+- takeScreenshot: retry

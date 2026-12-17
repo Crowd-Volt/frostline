@@ -195,6 +195,9 @@ RECORD = Command[RecordArgs, Host, Result](
 
 CAPTURE_COMMANDS = (RECORD,)
 QUEUE_HELP = "wait in line up to S seconds (default 600, at most 1800): while the box is at its CPU knee or start pace (an up without --queue waits 600 s there too), and on a team box whose device slots are full, for one, instead of being refused full or busy at once; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP"  # up --queue (ARBITER.md "The queue")
+STATE_HELP = "start at one state of an earlier flow run, RUN:STATE (STATE: a state the flow declares, or a step number): a paused copy of it is resumed, else the run's flow replays to it; the answer's reached says which, and how long it took"  # up --state: Go serves it (service/verbs/lifecycle/upstate.go); this is its grammar
+PAUSED_HELP = "with --state: leave the device paused at the state, a copy a later up --state RUN:STATE resumes (in place of a replay)"
+UNTIL_HELP = "run only the flow's top-level steps up to STATE (a takeScreenshot's name) or step N, then stop with the device there"  # test flow --until: the Go core cuts the flow (flowruns.go)
 
 
 # Conditions
@@ -591,6 +594,7 @@ class FlowArgs:
         action="store_true",
         help="a suite: a device of yours that is already up and ready (this job started it during its build) is moved to the app's new build with relaunch --app, or taken down and up again, instead of being refused as busy. Pass it only in the job that started those devices",
     )
+    until: str | None = flag(None, "--until", metavar="STATE", help=UNTIL_HELP)
     _member_app_snapshot: str | None = None
 
 
@@ -2153,6 +2157,8 @@ class UpArgs:
     queue: int | None = flag(
         None, "--queue", nargs="?", const=600, metavar="S", convert=int, help=QUEUE_HELP
     )
+    state: str | None = flag(None, "--state", metavar="RUN:STATE", help=STATE_HELP)
+    paused: bool = flag(False, "--paused", action="store_true", help=PAUSED_HELP)
     dev_overlay: str | None = None
     _member_app_snapshot: str | None = None
     _core_registry_app: str | None = None

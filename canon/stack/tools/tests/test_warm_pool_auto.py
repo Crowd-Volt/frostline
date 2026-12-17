@@ -386,6 +386,8 @@ GIVEN = {
     "slots": 2,
     "deadline": 5,
     "xct": "x",
+    "state": "0123456789ab:start",
+    "paused": True,
 }
 
 

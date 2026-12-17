@@ -26,6 +26,31 @@ func TestSessionReadsHoldTheLastRecordWhileTheCoreIsDown(t *testing.T) {
 	}
 }
 
+// up --state and bet2's prepared devices swap a running session's record to another key. The moved session's control server
+// still reads under the key it started with, which now holds another session (or none): every look on the device it was moved
+// to answered no-session (MEASURED lab 4, 12-16: a look right after an up --state take). The read names its session, and the
+// core answers that session's record wherever it is.
+func TestASessionReadFollowsItsRecordWhereASwapMovedIt(t *testing.T) {
+	sock := filepath.Join(shortDir(t), "core.sock")
+	core := startFakeCore(t, sock)
+	core.set(map[string]any{"id": "old-live", "state": "stopping"})
+	core.moved = map[string]any{"id": "s", "state": "ready", "generation": 3}
+	d := &ctrlDevice{coreSocket: sock, sessionKey: "copy-1", sid: "s"}
+	got, err := d.readSession()
+	if err != nil || got["id"] != "s" || got["generation"] != float64(3) {
+		t.Fatal("not the moved session's record:", got, err)
+	}
+	core.set(map[string]any{"id": "s", "state": "ready", "generation": 4}) // the key holds it again: read there
+	if got, err = d.readSession(); err != nil || got["generation"] != float64(4) {
+		t.Fatal("not the key's own record:", got, err)
+	}
+	core.set(map[string]any{"id": "old-live", "state": "ended"})
+	core.moved = nil
+	if got, err = d.readSession(); err != nil || len(got) != 0 {
+		t.Fatal("an ended session still read as a record:", got, err)
+	}
+}
+
 // A step that replies retry is asked again with its callback; the callback runs only on a real answer.
 func TestAStepThatCouldNotReachTheCoreIsAskedAgain(t *testing.T) {
 	calls := 0

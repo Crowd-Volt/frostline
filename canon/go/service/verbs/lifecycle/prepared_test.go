@@ -81,6 +81,18 @@ func (w *prepWorld) Session(_ context.Context, key string) ([]byte, int64, bool,
 	return raw, 1, true, err
 }
 
+func (w *prepWorld) MovedSession(_ context.Context, from, id string) (string, []byte, int64, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for key, doc := range w.docs {
+		if key != from && doc["id"] == id {
+			raw, err := json.Marshal(doc)
+			return key, raw, 1, true, err
+		}
+	}
+	return "", nil, 0, false, nil
+}
+
 func (w *prepWorld) Sessions(context.Context) (map[string]json.RawMessage, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -478,7 +490,8 @@ func TestATakeRefusesNoDocOfAnotherShape(t *testing.T) {
 }
 
 // A supervisor whose session a swap moved to another key reads it there: `_session get KEY --expect {"id": S}` answers the record
-// of S under the key that holds it now, with that key; a key that still holds S answers as a plain get.
+// of S under the key that holds it now, with that key and its rev (the supervisor's repin re-reads a record when its rev moves);
+// a key that still holds S answers as a plain get.
 func TestAGetForASessionFollowsItToTheKeyASwapMovedItTo(t *testing.T) {
 	w := newPrepWorld()
 	w.put("dev", rec("fresh", nil))
@@ -505,7 +518,7 @@ func TestAGetForASessionFollowsItToTheKeyASwapMovedItTo(t *testing.T) {
 		}
 		return got
 	}
-	if got := get("dev-p1", `{"id":"fresh"}`); got["key"] != "dev" || idOf(got) != "fresh" {
+	if got := get("dev-p1", `{"id":"fresh"}`); got["key"] != "dev" || idOf(got) != "fresh" || got["rev"] != float64(1) {
 		t.Fatalf("followed: %v", got)
 	}
 	if got := get("dev", `{"id":"fresh"}`); got["key"] != nil || idOf(got) != "fresh" {

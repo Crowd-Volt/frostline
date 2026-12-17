@@ -132,6 +132,9 @@ type preparedRecord struct {
 	Phase   string `json:"state"`
 	Variant string `json:"variant"`
 	StopDir string `json:"stop_dir"`
+	// AtState is up --state's note: a device brought to a flow run's state keeps no prepared devices (a copy of the state is a
+	// device of its own, and a forked first screen is not the state).
+	AtState json.RawMessage `json:"at_state"`
 }
 
 // folder is the device folder the session was started in (its supervisor's, which holds that name's locks): the key it was
@@ -487,7 +490,7 @@ func (p *Prepared) refill(ctx context.Context, c *service.Request, device string
 			return
 		}
 		cur, ready := p.awaitReady(ctx, device)
-		if !ready {
+		if !ready || len(cur.AtState) > 0 && string(cur.AtState) != "null" {
 			return
 		}
 		all, err := p.records(ctx)
@@ -651,6 +654,9 @@ func (p *Prepared) unwanted(ctx context.Context, device string) string {
 	var rec preparedRecord
 	if err != nil || !found || json.Unmarshal(raw, &rec) != nil || recordOver(rec.Phase) {
 		return "its device went down"
+	}
+	if len(rec.AtState) > 0 && string(rec.AtState) != "null" {
+		return "its device is at a flow run's state"
 	}
 	return ""
 }

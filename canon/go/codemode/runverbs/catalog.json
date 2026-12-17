@@ -287,6 +287,8 @@
     "--cpus",
     "--slots",
     "--queue",
+    "--state",
+    "--paused",
     "--deadline"
    ],
    "rule": {
@@ -1200,7 +1202,8 @@
     "--dry-run": "F",
     "--output": "PO",
     "--status-bar-time": "W",
-    "--strict": "F"
+    "--strict": "F",
+    "--until": "W"
    },
    "min_pos": 1,
    "pos": [
@@ -1303,6 +1306,7 @@
     "--name": "W",
     "--no-recipe": "F",
     "--no-wait": "F",
+    "--paused": "F",
     "--posture": "W",
     "--profile": "W",
     "--queue": "N:1800",
@@ -1312,6 +1316,7 @@
     "--secret-env": "T+",
     "--secrets": "PI",
     "--slots": "N:64",
+    "--state": "W",
     "--status-bar-941": "F",
     "--status-bar-time": "W",
     "--time-scale": "N",

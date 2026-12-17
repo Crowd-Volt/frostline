@@ -49,3 +49,14 @@ type FlowRan struct {
 type FlowRuns interface {
 	Run(ctx context.Context, step *FlowStep) (FlowRan, error)
 }
+
+// FlowRunID names one kept flow run: 12 lower-case hex digits.
+type FlowRunID string
+
+// FlowRunStore keeps the flow runs `up --state RUN:STATE` starts from: each one's document (ports.FlowRun's JSON) and its flow's
+// folder, a tar, within the store's bounds.
+type FlowRunStore interface {
+	PutFlowRun(ctx context.Context, id FlowRunID, doc, tree []byte) error
+	// FlowRun is a kept run; found is false when the store does not hold it (never kept, or dropped as one of the oldest).
+	FlowRun(ctx context.Context, id FlowRunID) (doc, tree []byte, found bool, err error)
+}
