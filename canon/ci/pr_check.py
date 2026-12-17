@@ -3358,6 +3358,8 @@ def wait_run(argv):
 # Runner set-up: a private note (a bare repo at ~/fl.git, python3, git, the HOST_TOOLS/HOST_MODULES below, a user manager).
 # Its data disk at /srv/scratch (by UUID, nofail) takes /tmp, ~/wt and the Go caches as bind mounts: canon/ci/runner_scratch.py --apply
 # (it holds the queue while it moves them; run it again on a rebuilt runner).
+# The pinned gitleaks and trufflehog for the lint's changed-files export scan: python3 canon/ci/export_changed_scan.py --install-scanners
+# (into ~/.cache/frostline-export-scanners/<pins>; a check fills it too, and on a runner a scan without them fails).
 
 RUNNER_ENV = 'FROSTLINE_PR_CHECK_RUNNER'
 RUNNER_REPO = '~/fl.git'
