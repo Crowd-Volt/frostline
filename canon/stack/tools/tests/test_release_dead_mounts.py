@@ -148,7 +148,7 @@ class OwnerRecordTests(unittest.TestCase):
         source = (TOOLS / "frostline_commands/up_effects.py").read_text()
         reserve = source[source.index("def reserve_launch(") :]
         busy = reserve.index("One app runs per device")
-        locked = reserve.index("host._launch_lock(lock_fd, fcntl.LOCK_EX)")
+        locked = reserve.index("host._launch_lock(lock_fd, fcntl.LOCK_EX,")
         released = reserve.index("host.clear_dead_session(host.read_session())")
         self.assertLess(busy, locked)
         self.assertLess(locked, released)

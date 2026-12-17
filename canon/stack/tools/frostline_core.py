@@ -4259,17 +4259,17 @@ def _run_up_preparation(argv, deadline, limit=None, **kwargs):
                    preparation=Path(argv[2]).name if len(argv) > 2 else Path(argv[0]).name)
 
 
-def _launch_lock(fd, mode, timeout=30):
-    """L4-0160: allow a finishing background build to release its lock, with a hard bound."""
+def _launch_lock(fd, mode, timeout=30, solo: bool = False):
+    """L4-0160: allow a finishing background build to release its lock, with a hard bound (SOLO: free pool standbys yield)"""
     deadline = time.monotonic() + timeout
     while True:
         try:
-            fcntl.flock(fd, mode | fcntl.LOCK_NB)
-            return
+            return fcntl.flock(fd, mode | fcntl.LOCK_NB)
         except BlockingIOError:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if (remaining := deadline - time.monotonic()) <= 0:
                 raise
+            if solo:   # a `down` starts a pool standby ~2 s after it returned: after the caller asked the free ones to yield
+                busy_if_devices(evict=True)
             time.sleep(min(.1, remaining))
 
 

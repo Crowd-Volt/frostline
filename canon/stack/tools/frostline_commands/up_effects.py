@@ -536,7 +536,7 @@ def reserve_launch(
             host.busy_if_devices(evict=True)
         lock_fd = os.open(host.LAUNCH_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
         try:
-            host._launch_lock(lock_fd, fcntl.LOCK_EX)
+            host._launch_lock(lock_fd, fcntl.LOCK_EX, solo=not host.DEVICE)
         except OSError:
             os.close(lock_fd)
             if host.DEVICE:  # L4-0247 (was: 'device dN is held by another launch')

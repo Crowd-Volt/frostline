@@ -209,6 +209,37 @@ class Rendering(_Box):
         self.assertTrue(busy)
 
 
+class ASoloLaunchAfterADown(_Box):
+    """`down NAME` starts a pool standby on NAME ~2 s after it returned. A solo launch started in between had asked the free
+    standbys to yield before this one existed, waited 30 s for the host lock it held, and was refused busy."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        lock = self.root / 'host.lock'
+        self.standby = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+        self.fd = os.open(lock, os.O_RDWR)
+        self.addCleanup(os.close, self.standby)
+        self.addCleanup(os.close, self.fd)
+        fcntl.flock(self.standby, fcntl.LOCK_SH)
+        self.asked: list[bool] = []
+        p = mock.patch.object(F, 'busy_if_devices', self.yields)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def yields(self, evict: bool = False) -> None:
+        self.asked.append(evict)
+        fcntl.flock(self.standby, fcntl.LOCK_UN)
+
+    def test_a_standby_that_started_after_it_looked_yields(self) -> None:
+        F._launch_lock(self.fd, fcntl.LOCK_EX, timeout=2, solo=True)
+        self.assertEqual(self.asked, [True])
+
+    def test_a_launch_on_a_device_asks_no_standby(self) -> None:
+        with self.assertRaises(BlockingIOError):
+            F._launch_lock(self.fd, fcntl.LOCK_EX, timeout=0.2)
+        self.assertEqual(self.asked, [])
+
+
 class ADeviceBesideASoloSession(_Box):
     """dogfood 12-14: a device `up` beside a live solo session waited 30 s with nothing said, then was refused busy. The solo
     session holds the host lock until its down, so the refusal comes at once; only a solo launch that is starting or stopping
