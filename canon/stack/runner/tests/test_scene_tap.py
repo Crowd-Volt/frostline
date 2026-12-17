@@ -269,6 +269,8 @@ def group(r, bit):
         return tuple(r.str() for _ in range(r.u8()))
     if bit == 10:
         return (r.f32(), r.color())
+    if bit == 11:
+        return {'color': r.color(), 'opacity': r.f32(), 'radius': r.f32(), 'offset': (r.f32(), r.f32()), 'path': r.take(16).hex()}
     if bit in (15, 16, 17):
         return filters(r)
     if bit == 26:

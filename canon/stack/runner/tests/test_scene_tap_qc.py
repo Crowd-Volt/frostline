@@ -616,6 +616,65 @@ int main(int argc, char **argv) {
         F(g3, 0x4c, 0); C[0].seed = 2; commit(ids, 1, 1.1);   /* the tint changes on the same image object: sent again */
         return 0;
     }
+    if (!strcmp(argv[2], "shadows")) {   /* layer +0x25 shadowOpacity; extension +0xc8 colour, +0xdc offset, +0xe4 radius, +0x78 path */
+        uint8_t *root = layer(201, 437, 402, 874), *L[8];
+        for (int i = 0; i < 8; i++) L[i] = layer(200, 40 + 100 * i, 370, 80);
+        uint8_t *pth = obj(0x40); P(pth, 0, vt(0x9960)); U(pth, 0x14, 5); U(pth, 0x18, 4);
+        double pp[8] = {0, 0, 370, 0, 370, 80, 0, 80}; uint8_t *ppm = obj(64); memcpy(ppm, pp, 64); P(pth, 0x20, (uintptr_t)ppm);
+        uint8_t *pc = obj(8); pc[0] = 1; pc[1] = 2; pc[2] = 2; pc[3] = 2; pc[4] = 0; P(pth, 0x28, (uintptr_t)pc);
+        #define SH(e, r, g, b_, a, dx, dy, rad) do { F(e, 0xc8, r); F(e, 0xcc, g); F(e, 0xd0, b_); F(e, 0xd4, a); \
+                                                    F(e, 0xdc, dx); F(e, 0xe0, dy); F(e, 0xe4, rad); } while (0)
+        /* 0: Wikipedia's card: opacity 0x21, #202122, (0, 2), radius 10, a path */
+        uint8_t *e0 = ext(L[0]); L[0][0x25] = 0x21; SH(e0, 0.125f, 0.129f, 0.133f, 1, 0, 2, 10); P(e0, 0x78, (uintptr_t)pth);
+        /* 1: opacity 1 and no extension: CALayer's defaults */
+        L[1][0x25] = 255;
+        /* 2: shadow values but opacity 0, with the +0x31.2 bit an older reader took for a shadow: nothing */
+        uint8_t *e2 = ext(L[2]); SH(e2, 0, 0, 0, 0.2f, 0, 0, 2); L[2][0x31] = 0x1d;
+        /* 3: a NaN radius; 4: an offset past 1e4; 5: a path pointer that is not a path object */
+        uint8_t *e3 = ext(L[3]); L[3][0x25] = 128; SH(e3, 0, 0, 0, 1, 0, -3, NAN);
+        uint8_t *e4 = ext(L[4]); L[4][0x25] = 128; SH(e4, 0, 0, 0, 1, 2e4f, -3, 3);
+        uint8_t *e5 = ext(L[5]); L[5][0x25] = 128; SH(e5, 0, 0, 0, 1, 0, -3, 3); P(e5, 0x78, (uintptr_t)radii(pp));
+        /* 6: a premultiplied colour (0.25, 0, 0, 0.5) goes out straight; 7: a radius past 1e4 */
+        uint8_t *e6 = ext(L[6]); L[6][0x25] = 64; SH(e6, 0.25f, 0, 0, 0.5f, 1, 1, 0);
+        uint8_t *e7 = ext(L[7]); L[7][0x25] = 64; SH(e7, 0, 0, 0, 1, 0, 0, 2e4f);
+        #undef SH
+        kids(root, L, 8);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        pp[5] = 90; pp[7] = 90; memcpy(ppm, pp, 64); C[0].seed = 2; commit(ids, 1, 1.1);   /* the path edited in place: sent again */
+        return 0;
+    }
+    if (!strcmp(argv[2], "shadowbad")) {   /* SEC-3365: hostile shadowPath pointers and out-of-range values: all tiled, no read */
+        uint8_t *root = layer(201, 437, 402, 874), *L[9];
+        for (int i = 0; i < 9; i++) L[i] = layer(200, 40 + 90 * i, 370, 80);
+        uint8_t *small = obj(0x18); P(small, 0, vt(0x13858));                           /* not a path, 0x20 bytes */
+        uint8_t *lying = obj(0x30); P(lying, 0, vt(0x13858)); U(lying, 0x18, 4096);     /* not a path: np 4096, 16-byte points */
+        P(lying, 0x20, (uintptr_t)obj(16));
+        /* a path whose np (5000) is past the signature's cap and whose points are 16 bytes: hashing them would over-read (F2) */
+        uint8_t *many = obj(0x40); P(many, 0, vt(0x9960)); U(many, 0x14, 0); U(many, 0x18, 5000); P(many, 0x20, (uintptr_t)obj(16));
+        /* a path whose counts ask a 1.6 MB body from a 16-byte code array (every code valid, so only the bounds stop a read):
+         * refused before the codes are read (F3) */
+        uint8_t *huge = obj(0x40); P(huge, 0, vt(0x9960)); U(huge, 0x14, 65536); U(huge, 0x18, 3 * 65536);
+        P(huge, 0x20, (uintptr_t)obj(16)); P(huge, 0x28, (uintptr_t)obj(16));
+        uint8_t *e[9]; for (int i = 0; i < 9; i++) { e[i] = ext(L[i]); L[i][0x25] = 128; F(e[i], 0xd4, 1); F(e[i], 0xe4, 3); F(e[i], 0xe0, -3); }
+        P(e[0], 0x78, (uintptr_t)0x10);           /* 0: a pointer no object lives at */
+        P(e[1], 0x78, (uintptr_t)small);          /* 1: a small object of another type */
+        P(e[2], 0x78, (uintptr_t)lying);          /* 2: another type whose words would ask 64 KB */
+        F(e[3], 0xe4, -1);                        /* 3: a negative radius */
+        F(e[4], 0xdc, -2e4f);                     /* 4: dx below -1e4 */
+        F(e[5], 0xe0, -2e4f);                     /* 5: dy below -1e4 */
+        F(e[6], 0xe0, 2e4f);                      /* 6: dy past 1e4 */
+        P(e[7], 0x78, (uintptr_t)many);           /* 7: np past the signature's cap, short points */
+        P(e[8], 0x78, (uintptr_t)huge);           /* 8: counts past the path budget, short codes */
+        kids(root, L, 9);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        return 0;
+    }
     if (!strcmp(argv[2], "animbad")) {   /* SEC-3257 N1: values checked as the f32s the viewer gets */
         uint8_t *root = layer(201, 437, 402, 874), *L[6];
         for (int i = 0; i < 6; i++) L[i] = layer(60, 100 + 60 * i, 80, 44);
@@ -809,7 +868,7 @@ int main(int argc, char **argv) {
     uint8_t *ur = layer(201, 437, 402, 874); P(ext(ur), 0x48, (uintptr_t)radii(u));
     uint8_t *nr = layer(10, 10, 20, 20); P(ext(nr), 0x48, (uintptr_t)radii(nu));
     uint8_t *mk = layer(100, 100, 50, 50), *mm = layer(25, 25, 50, 50); F(mm, 0x1c, 1); P(mk, 0x78, (uintptr_t)mm);
-    uint8_t *sh = layer(300, 300, 10, 10); sh[0x31] = 4; sh[0x32] = 0x40;   /* and anchor (0, 0) without an extension */
+    uint8_t *sh = layer(300, 300, 10, 10); sh[0x25] = 255; sh[0x32] = 0x40;   /* a shadow and anchor (0, 0), no extension */
     uint8_t bgra[2 * 8 + 8] = {0};   /* 2x2 BGRA, rowbytes 12 (padding) */
     for (int i = 0; i < 24; i++) bgra[i] = (uint8_t)(i * 9 + 1);
     uint8_t *im1o = image(1, 2, 2, 12, bgra), *im1 = layer(30, 30, 2, 2); P(im1, 0x68, (uintptr_t)im1o); im1[0x26] = 2; im1[0x29] = 2 << 4;
@@ -1322,6 +1381,54 @@ class SceneTapReader(unittest.TestCase):
         changed = {op[1]: op[2] for op in b[4] if op[0] == 'PROPS'}
         self.assertEqual(changed[both][14], ((0, (0, 0.0, 0.0, 1.0, 0.5)),))          # tint edited in place: sent again
 
+    def test_shadows_ship_with_their_path(self):
+        """a shadow goes out when layer +0x25 is above 0, with its colour (straight), radius, offset and path; values that
+        cannot be read tile the ring; the +0x31.2 bit alone is no shadow"""
+        m, out = self.run_driver('shadows')
+        self.assertEqual(out[0], 'check 1')
+        snap = [x for x in m if x[0] == 'SNAPSHOT'][0]
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        k = kids[ctx[5]]
+        paths = [op for op in snap[4] if op[0] == 'PATH']
+        self.assertEqual(len(paths), 1)
+        s0 = props[k[0]][11]
+        self.assertEqual([round(v, 3) for v in s0['color'][1:]], [0.125, 0.129, 0.133, 1.0])
+        self.assertEqual((round(s0['opacity'], 4), s0['radius'], s0['offset'], s0['path']), (round(0x21 / 255, 4), 10.0, (0.0, 2.0), paths[0][1]))
+        self.assertNotIn(24, props[k[0]])
+        s1 = props[k[1]][11]
+        self.assertEqual((s1['color'][1:], s1['opacity'], s1['radius'], s1['offset'], s1['path']), ((0.0, 0.0, 0.0, 1.0), 1.0, 3.0, (0.0, -3.0), '0' * 32))
+        self.assertNotIn(11, props[k[2]]); self.assertNotIn(24, props[k[2]])
+        for i in (3, 4, 5, 7):
+            self.assertNotIn(11, props[k[i]], i)
+            self.assertEqual(props[k[i]][24], ('shadow',), i)
+        self.assertEqual([round(v, 4) for v in props[k[6]][11]['color'][1:]], [0.5, 0.0, 0.0, 0.5])
+        # the path edited in place: the node and a new PATH go out again
+        nxt = [x for x in m if x[0] == 'COMMIT']
+        self.assertEqual(len(nxt), 1)
+        np_ = [op for op in nxt[0][4] if op[0] == 'PATH']
+        self.assertEqual(len(np_), 1)
+        self.assertEqual(np_[0][3], (0, 0, 370, 0, 370, 90, 0, 90))
+        self.assertEqual({op[1]: op[2] for op in nxt[0][4] if op[0] == 'PROPS'}[k[0]][11]['path'], np_[0][1])
+
+    def test_shadow_hostile_pointers_and_values_tiled(self):
+        """SEC-3365 F1-F3: a shadowPath that is no object, an object of another type, a path whose points or codes are shorter
+        than its counts, and radii and offsets out of range: every one is tiled as "shadow", and nothing reads past an object
+        (ASan in the driver)"""
+        m, out = self.run_driver('shadowbad')
+        self.assertEqual(out[0], 'check 1')
+        snap = [x for x in m if x[0] == 'SNAPSHOT'][0]
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        k = kids[ctx[5]]
+        self.assertEqual(len(k), 9)
+        for i in range(9):
+            self.assertNotIn(11, props[k[i]], i)
+            self.assertEqual(props[k[i]][24], ('shadow',), i)
+        self.assertEqual([op for op in snap[4] if op[0] == 'PATH'], [])
+
     def test_animation_values_checked_as_sent(self):
         m, out = self.run_driver('animbad')
         self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
@@ -1481,7 +1588,8 @@ class SceneTapReader(unittest.TestCase):
         self.assertTrue(mask and mask in nodes and mask not in kids[root])   # a mask node, not a child
         self.assertNotIn(24, props[mk])
         self.assertEqual(props[mask][9][4], 1.0)
-        self.assertEqual(props[sh][24], ('shadow',))
+        self.assertEqual(props[sh][11]['radius'], 3.0)                    # CALayer's defaults without an extension
+        self.assertNotIn(24, props[sh])
         self.assertEqual(props[sh][2], (0, 0))
         self.assertNotIn(2, props[nr])                                     # (0.5, 0.5) is the default: not sent
         # images: converted to canonical pixels, hashed, contents point at them

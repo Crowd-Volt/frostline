@@ -9,18 +9,24 @@
  * picture is never wrong, only not drawn natively.
  *
  * Layout notes (iOS 26.5 23F77, MEASURED on 1,561 layers of Bluesky, Wikipedia and Ice Cubes against QuartzCore's own printer):
- *   layer +0x10 background colour f32 RGBA, +0x23 colour flag, +0x24 opacity u8 (/255), +0x26 contentsScale u8, +0x29 hi nibble
- *   contentsGravity (CA order), +0x2c.0 continuous corners, +0x2d.0 masksToBounds, +0x2d.2 hidden, +0x30.2 allowsGroupOpacity,
- *   +0x31.2 shadow, +0x32.6 anchor (0, 0) when there is no extension (else (0.5, 0.5)), +0x38 position f64 x2, +0x48 bounds
- *   f64 x4, +0x68 contents, +0x70 sublayers (+0xd.5: a single layer, else an array: count u32 +0x10, items +0x18), +0x78 mask,
- *   +0x80 name, +0x88 extension, +0x90 animations (an array: count u32 +0x10, items +0x18).
+ *   layer +0x10 background colour f32 RGBA, +0x23 colour flag, +0x24 opacity u8 (/255), +0x25 shadowOpacity u8 (/255),
+ *   +0x26 contentsScale u8, +0x29 hi nibble contentsGravity (CA order), +0x2c.0 continuous corners, +0x2d.0 masksToBounds,
+ *   +0x2d.2 hidden, +0x30.2 allowsGroupOpacity, +0x32.6 anchor (0, 0) when there is no extension (else (0.5, 0.5)),
+ *   +0x38 position f64 x2, +0x48 bounds f64 x4, +0x68 contents, +0x70 sublayers (+0xd.5: a single layer, else an array:
+ *   count u32 +0x10, items +0x18), +0x78 mask, +0x80 name, +0x88 extension, +0x90 animations (an array: count u32 +0x10,
+ *   items +0x18).
  *   extension +0x0 subclass object, +0x10 transform object (f64 4x4 at +0x18), +0x28 contentsRect, +0x30 contentsCenter (both
  *   Vectors of corners, stq_corners), +0x48 cornerRadii object (4 x f64 rx, ry at +0x18),
  *   +0x58 compositingFilter (stq_compositing), +0x60 filters, +0x68 backgroundFilters, +0x70 meshTransform (MEASURED 12-17:
- *   Wikipedia's screen containers spring from and back to the object here, nil at rest), +0xa8 anchor f64 x2, +0xc0 zPosition
- *   f64, +0xe8 cornerRadius f32, +0xf0 borderWidth f32, +0xf4 borderColor f32 RGBA premultiplied (MEASURED: the AnimProbe
- *   4 pt border; the high byte of the width is what an older reader took for a border flag), +0x11c contentsMultiplyColor
- *   f32 RGBA premultiplied (MEASURED: SF Symbol tints and status bar glyphs live here), +0x130 contentsScale f32,
+ *   Wikipedia's screen containers spring from and back to the object here, nil at rest), +0x78 shadowPath (a path object,
+ *   stq_path), +0xa8 anchor f64 x2, +0xc0 zPosition f64, +0xc8 shadowColor f32 RGBA premultiplied (INFERRED, as the other
+ *   colours), +0xdc shadowOffset f32 x2, +0xe4 shadowRadius f32 (the shadow MEASURED 12-17 on 79 Wikipedia feed cards: the
+ *   36 whose app-side layers say shadowOpacity 0.13, radius 10 and a path hold 0x21 at layer +0x25, 10 at +0xe4 and a path
+ *   object at +0x78; the 43 without hold 0, the CALayer defaults (0, -3) and 3, and nil. Layer +0x31.2, which an older
+ *   reader took for a shadow, is set on 221 window layers whose app-side layers have none), +0xe8 cornerRadius f32,
+ *   +0xf0 borderWidth f32, +0xf4 borderColor f32 RGBA premultiplied (MEASURED: the AnimProbe 4 pt border; the high byte of
+ *   the width is what an older reader took for a border flag), +0x11c contentsMultiplyColor f32 RGBA premultiplied
+ *   (MEASURED: SF Symbol tints and status bar glyphs live here), +0x130 contentsScale f32,
  *   +0x15c contentsSwizzle u8 (1 = AAAA; 72/72 against 0/442).
  *   image +0xc flags (bit 0x4000: a padded backing store), +0x10 w u32, +0x14 h u32, +0x1c that store's padding (u16
  *   columns, u16 rows above them: MEASURED 12-17 on Wikipedia, 30 of 30 flagged images are their layer's bounds x scale once
@@ -485,6 +491,11 @@ static inline int stq_path(stq *q, st_tap *t, const void *path, uint8_t hash[16]
     uint32_t ne = stq_u32(path, 0x14), np = stq_u32(path, 0x18);
     uintptr_t pts = stq_ptr(path, 0x20), codes = stq_ptr(path, 0x28);
     if (ne > 65536 || np > 3 * 65536 || (ne && (!stq_plausible(codes & ~(uintptr_t)7) || !codes)) || (np && !stq_plausible(pts))) return 0;
+    /* the body's exact size, from the counts alone: refused against the limits before any code or point is read */
+    size_t need = (size_t)ne + 8 * (size_t)np;
+    for (uint64_t v = ne; ; v >>= 7) { need++; if (v < 0x80) break; }
+    for (uint64_t v = 2 * (uint64_t)np; ; v >>= 7) { need++; if (v < 0x80) break; }
+    if (need > (256u << 10) || q->path_out + need > ST_PATH_BUDGET) return 0;   /* tiled */
     uint32_t want = 0;
     for (uint32_t i = 0; i < ne; i++) { uint8_t c = ((const uint8_t *)codes)[i]; if (c > 4) return 0; want += takes[c]; }
     if (want != np) return 0;
@@ -956,6 +967,15 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         if (pa && stq_plausible(pa)) sig = st_fnv(sig, (const char *)pa + 0x10, 0x20);
         if (pp && stq_plausible(pp) && np <= 4096) sig = st_fnv(sig, (const void *)pp, 16 * (size_t)np);
     }
+    if (ext && stq_u8(l, 0x25)) {   /* a shadow's path: its points, as a shape's, once it is a path object (stq_path's test) */
+        uintptr_t pa = stq_ptr((const void *)ext, 0x78);
+        if (pa && stq_plausible(pa) && stq_ptr((const void *)pa, 0) == (uintptr_t)((intptr_t)q->layer_vt + q->pins->path_vt)) {
+            uintptr_t pp = stq_ptr((const void *)pa, 0x20);
+            uint32_t np = stq_u32((const void *)pa, 0x18);
+            sig = st_fnv(sig, (const char *)pa + 0x10, 0x20);
+            if (pp && stq_plausible(pp) && np <= 4096) sig = st_fnv(sig, (const void *)pp, 16 * (size_t)np);
+        }
+    }
     if (kind == ST_K_BACKDROP) sig = st_fnv(sig, (const char *)sub + 0xc, 0x7c);   /* flags .. backdropRect, not the refcount */
     if (kind == ST_K_GRADIENT) {   /* the gradient's words and its stops (edited in place by set_colors: MEASURED in its code) */
         uint64_t gn; uintptr_t gv, gl;
@@ -1009,7 +1029,6 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         if (kind == ST_K_HOST) { b = st_group(t, ST_G_HOST_CTX); st_vu(b, host_ctx); }
         /* what this reader does not ship yet: the viewer tiles the node */
         st_buf u = {0}; unsigned nu = 0;
-        if (stq_u8(l, 0x31) & 4) stq_unsup(&u, &nu, "shadow");
         if (stq_ptr(l, 0x78) && !mask_id) stq_unsup(&u, &nu, "mask");
         uintptr_t an = stq_ptr(l, 0x90); const char *why = NULL;
         if (bad_ext) stq_unsup(&u, &nu, "extension");
@@ -1079,6 +1098,26 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
             if (!(bw >= 0 && bw <= 1e4) || (bw > 0 && bw < 1e-6)) stq_unsup(&u, &nu, "border");   /* NaN, huge, denormal */
             else if (bw > 0) { b = st_group(t, ST_G_BORDER); st_f32(b, bw);
                 stq_color(b, stq_f32((const void *)ext, 0xf4), stq_f32((const void *)ext, 0xf8), stq_f32((const void *)ext, 0xfc), stq_f32((const void *)ext, 0x100)); }
+        }
+        /* shadow: shipped when its opacity is above 0, tiled ("shadow": the ring outside the bounds) when a value or the path
+         * cannot be read. Its values are only numbers and a path through stq_path's checks: no pixels */
+        unsigned sop = stq_u8(l, 0x25);
+        if (sop) {
+            float sc[4] = {0, 0, 0, 1}, sdx = 0, sdy = -3, srad = 3;   /* no extension: CALayer's defaults */
+            uint8_t sph[16] = {0}; int sok = 1;
+            if (ext) {
+                const void *e = (const void *)ext;
+                for (int k = 0; k < 4; k++) sc[k] = stq_f32(e, 0xc8 + 4 * (size_t)k);
+                sdx = stq_f32(e, 0xdc); sdy = stq_f32(e, 0xe0); srad = stq_f32(e, 0xe4);
+                sok = srad >= 0 && srad <= 1e4f && sdx >= -1e4f && sdx <= 1e4f && sdy >= -1e4f && sdy <= 1e4f;   /* NaN fails */
+                uintptr_t sp = stq_ptr(e, 0x78);
+                if (sok && sp) sok = stq_plausible(sp) && stq_path(q, t, (const void *)sp, sph);
+            }
+            if (!sok) stq_unsup(&u, &nu, "shadow");
+            else {
+                b = st_group(t, ST_G_SHADOW); stq_color(b, sc[0], sc[1], sc[2], sc[3]);
+                st_f32(b, sop / 255.0f); st_f32(b, srad); st_f32(b, sdx); st_f32(b, sdy); st_raw(b, sph, 16);
+            }
         }
         if (con && visible) {
             double scale = ext ? stq_f32((const void *)ext, 0x130) : stq_u8(l, 0x26);
