@@ -125,3 +125,16 @@ func (k KitFiles) ReadKitFile(ctx context.Context, rel string) ([]byte, error) {
 	}
 	return readBounded(filepath.Join(k.Home, filepath.Clean("/"+rel)), kitFileLimit)
 }
+
+// KitAssetPath names one file of the kit on disk when it is a regular file, not a final link (render.KitAssets).
+func (k KitFiles) KitAssetPath(ctx context.Context, rel string) (string, bool) {
+	path, err := filepath.Abs(filepath.Join(k.Home, filepath.Clean("/"+rel)))
+	if err != nil || ctx.Err() != nil {
+		return "", false
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", false
+	}
+	return path, info.Mode().IsRegular()
+}

@@ -15,7 +15,7 @@ besides the tree they run from.
     "derived":  "/abs/derived",              derive_inputs.py derive's output folder, never edited by hand
     "core":     "/abs/core",                 the core folder: core.json, fastloop-build-receipt.json, and for a tree build
                                              core-public.json (core_public.py build's record of the Darling source)
-    "cache":    "/abs/cache",                pinned upstream archives and rnskia/ (fetch_rnskia.py), checked on every use
+    "cache":    "/abs/cache",                pinned upstream archives, rnskia/ (fetch_rnskia.py) and canvaskit/ (fetch_canvaskit.py), checked on every use
     "work":     "/abs/work",                 the build's own folders (kit-native-home)
     "record":   "/abs/record",               optional: the recorded prebuilt store (the folder build.sh --record-prebuilt
                                              --record DIR wrote); every kit but a --bootstrap one needs it

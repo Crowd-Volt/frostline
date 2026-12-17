@@ -642,6 +642,13 @@ _rnskia = _seal.rnskia_tree(CACHE)   # made by kit/fetch_rnskia.py from its pinn
 for p in sorted(_rnskia.rglob('*')):
     if p.is_file():
         put('stack/rnskia/' + str(p.relative_to(_rnskia)), p)
+# the live canvas's CanvasKit: made by kit/fetch_canvaskit.py from its pinned npm archive, each file's sha256 checked again
+# here; its notices (everything canvaskit.wasm links) beside it
+import fetch_canvaskit as _fetch_canvaskit  # noqa: E402 (beside derive_inputs, on the kit folder's path)
+_canvaskit = _fetch_canvaskit.canvaskit_dir(CACHE)
+for _n in sorted(_fetch_canvaskit.FILES):
+    put('stack/canvaskit/' + _n, _canvaskit / _n)
+put('stack/canvaskit/NOTICES.txt', Path(__file__).resolve().parent / 'canvaskit-NOTICES.txt')
 put('bin/frostline', text='#!/bin/sh\n# frostline CLI (installed kit). FROSTLINE_HOME defaults to this kit.\n'
     'HERE=$(cd "$(dirname "$0")/.." && pwd)\nexport FROSTLINE_HOME="${FROSTLINE_HOME:-$HERE}"\n'
     'export FROSTLINE_STATE="${FROSTLINE_STATE:-$HOME/.local/state/frostline}"\n'

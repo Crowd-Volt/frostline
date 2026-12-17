@@ -124,6 +124,23 @@
    "note": "headers only, to compile React Native Skia apps' native code against"
   },
   {
+   "name": "CanvasKit (Skia compiled to WebAssembly)",
+   "version": "canvaskit-wasm 0.42.0 (npm), as published",
+   "url": "https://skia.org/docs/user/modules/canvaskit/",
+   "licence": "BSD-3-Clause; statically linked: FreeType (FTL), HarfBuzz (MIT), ICU (Unicode-3.0), libjpeg-turbo (IJG and BSD-3-Clause), libpng (libpng-2.0), Wuffs (Apache-2.0 or MIT), zlib (Zlib), expat (MIT), brotli (MIT)",
+   "paths": [
+    "./stack/canvaskit/canvaskit.js",
+    "./stack/canvaskit/canvaskit.wasm",
+    "./stack/canvaskit/NOTICES.txt"
+   ],
+   "copyright": "Copyright (c) Google Inc. and the Skia authors; the linked libraries' notices are in NOTICES.txt",
+   "text": "BSD-3-Clause",
+   "note": "Full licence texts and copyright notices: stack/canvaskit/NOTICES.txt. The live canvas page draws devices with it in the browser",
+   "source": [
+    "canon/stack/kit/canvaskit-NOTICES.txt"
+   ]
+  },
+  {
    "name": "mDNSResponder (mdnsd)",
    "version": "Apple open source, built with Frostline's patches (runtime/arm-dnssd)",
    "url": "https://github.com/apple-oss-distributions/mDNSResponder",

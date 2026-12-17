@@ -58,6 +58,7 @@ Every download is checked against its sha256 before use; a mismatch stops the bu
 | mDNSResponder | 2881.120.11 | Apache-2.0 | github.com/apple-oss-distributions/mDNSResponder | `ddcb421d57df2696…` | the DNS-SD daemon devices use |
 | TypeScript (native) | 7.0.2 | Apache-2.0 | registry.npmjs.org `@typescript/typescript-linux-arm64` | `c83d931ac9dd7549…` | Code Mode's type checks |
 | React Native Skia headers | 2.4.18 | MIT (Skia: BSD-3-Clause) | registry.npmjs.org `@shopify/react-native-skia` | `a7d8ddfa2aba749a…` | headers React Native apps compile against |
+| CanvasKit (`canvaskit-wasm`) | 0.42.0 | BSD-3-Clause (its linked libraries: `stack/canvaskit/NOTICES.txt`) | registry.npmjs.org `canvaskit-wasm` | `ba667f46830ac2a7…` | the live canvas draws device scenes in the browser |
 | Vulkan loader (Ubuntu `libvulkan1`) | 1.3.275.0-1build1 | Apache-2.0 | launchpad.net | `9459488a53ead304…` | the opt-in software Metal layer |
 | Mesa lavapipe (Ubuntu `mesa-vulkan-drivers`) | 25.2.8-0ubuntu0.24.04.4 | MIT | launchpad.net | `f79fedc658ca9c39…` | the opt-in software Metal layer |
 | ipsw | 3.1.742 | MIT | github.com/blacktop/ipsw releases | `18be07f5ffb3496a…` | the download kit's runtime setup only |
@@ -65,7 +66,7 @@ Every download is checked against its sha256 before use; a mismatch stops the bu
 
 The full sha256 of each is in the file the component's fetch step reads: `canon/stack/setup/tools.json` (ipsw, 7-Zip),
 `canon/stack/tools/frostline_stream.py` (LZFSE), `runtime/arm-dnssd/inputs.json` (mDNSResponder),
-`canon/go/tools/typescript.py` (TypeScript), `canon/stack/kit/fetch_rnskia.py` (Skia headers),
+`canon/go/tools/typescript.py` (TypeScript), `canon/stack/kit/fetch_rnskia.py` (Skia headers), `canon/stack/kit/fetch_canvaskit.py` (CanvasKit),
 `canon/stack/derive-spec/spec.json` (Vulkan loader, Mesa) and `runtime/arm-bootstrap/inputs.lock.json` (Darling, Swift,
 Boost). Their notices are in `THIRD-PARTY-NOTICES`, which every kit carries.
 
@@ -94,9 +95,10 @@ B=~/frostline-build                      # outside the clone
 mkdir -p "$B"/cache "$B"/work "$B"/ours
 
 # 1. The pinned upstream archives: the Ubuntu packages the input trees take two files from (Vulkan loader, Mesa lavapipe),
-#    and the React Native Skia headers
+#    the React Native Skia headers, and the live canvas's CanvasKit
 python3 canon/stack/kit/derive_inputs.py fetch --cache "$B"/cache
 python3 canon/stack/kit/fetch_rnskia.py "$B"/cache
+python3 canon/stack/kit/fetch_canvaskit.py "$B"/cache
 
 # 2. Our helper dylibs, built from this tree against your SDK; each must equal its pin
 python3 canon/stack/kit/build_ours.py toolchain --work "$B"/ours

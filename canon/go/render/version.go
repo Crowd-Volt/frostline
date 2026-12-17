@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -51,6 +52,7 @@ type versionInfo struct {
 	KitContent   *json.RawMessage `json:"kit_content,omitempty"`
 	NotARelease  *string          `json:"not_a_release,omitempty"`
 	ReleaseClaim *string          `json:"release_claim,omitempty"`
+	Assets       *versionAssets   `json:"assets,omitempty"`
 	SourceOffer  json.RawMessage  `json:"source_offer"`
 	OK           bool             `json:"ok"`
 }
@@ -58,6 +60,35 @@ type versionInfo struct {
 // KitFiles reads version metadata supplied by the installed kit.
 type KitFiles interface {
 	ReadKitFile(context.Context, string) ([]byte, error)
+}
+
+// KitAssets is a kit reader that can also name where one of the kit's files is on disk: a regular file, not reached through a
+// final link. Version names the kit's browser assets (assets.canvaskit) only through one.
+type KitAssets interface {
+	KitAssetPath(ctx context.Context, rel string) (string, bool)
+}
+
+// versionAssets are the kit's files a local server hands to a browser, by folder: canvaskit is the folder of the CanvasKit
+// the live canvas draws with (make_kit412.py puts it there from fetch_canvaskit.py; live.py checks its pin before serving it).
+type versionAssets struct {
+	CanvasKit *string `json:"canvaskit,omitempty"`
+}
+
+// assets names the kit's browser assets present on disk, or nil when it has none (a kit made before them) or cannot say where.
+func assets(ctx context.Context, kit KitFiles) *versionAssets {
+	paths, ok := kit.(KitAssets)
+	if !ok {
+		return nil
+	}
+	folder := ""
+	for _, rel := range [...]string{"stack/canvaskit/canvaskit.js", "stack/canvaskit/canvaskit.wasm"} {
+		path, found := paths.KitAssetPath(ctx, rel)
+		if !found {
+			return nil
+		}
+		folder = filepath.Dir(path)
+	}
+	return &versionAssets{CanvasKit: &folder}
 }
 
 // VersionView is what a version call shows: the JSON object (every field, with or without Licence), or one short line, or with
@@ -96,6 +127,7 @@ func Version(ctx context.Context, out io.Writer, kit KitFiles, view VersionView)
 	info.Recipe = rawString(pinPrefix(record.Content, 12))
 	info.KitContent = info.Recipe
 	info.SourceOffer = sourceOffer(ctx, kit)
+	info.Assets = assets(ctx, kit)
 	if view.JSON {
 		encoder := json.NewEncoder(out)
 		encoder.SetEscapeHTML(false)

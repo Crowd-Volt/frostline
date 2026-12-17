@@ -152,6 +152,13 @@ Skia (C++ headers)  as bundled by @shopify/react-native-skia
   In the kit: ./stack/rnskia/cpp/skia/*
   Note: headers only, to compile React Native Skia apps' native code against
 
+CanvasKit (Skia compiled to WebAssembly)  canvaskit-wasm 0.42.0 (npm), as published
+  Licence: BSD-3-Clause; statically linked: FreeType (FTL), HarfBuzz (MIT), ICU (Unicode-3.0), libjpeg-turbo (IJG and BSD-3-Clause), libpng (libpng-2.0), Wuffs (Apache-2.0 or MIT), zlib (Zlib), expat (MIT), brotli (MIT)
+  Upstream: https://skia.org/docs/user/modules/canvaskit/
+  Copyright (c) Google Inc. and the Skia authors; the linked libraries' notices are in NOTICES.txt
+  In the kit: ./stack/canvaskit/canvaskit.js, ./stack/canvaskit/canvaskit.wasm, ./stack/canvaskit/NOTICES.txt
+  Note: Full licence texts and copyright notices: stack/canvaskit/NOTICES.txt. The live canvas page draws devices with it in the browser
+
 mDNSResponder (mdnsd)  Apple open source, built with Frostline's patches (runtime/arm-dnssd)
   Licence: Apache-2.0
   Upstream: https://github.com/apple-oss-distributions/mDNSResponder

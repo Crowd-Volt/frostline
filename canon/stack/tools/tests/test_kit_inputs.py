@@ -617,6 +617,7 @@ class NoLabFolder(unittest.TestCase):
         "kit_inputs.py",
         "derive_inputs.py",
         "fetch_rnskia.py",
+        "fetch_canvaskit.py",
         "kit_variant.py",
     )
     SHELL = ("build.sh", "go-pins.sh")

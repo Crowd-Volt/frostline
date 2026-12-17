@@ -274,3 +274,36 @@ func TestVersionTakesANullMarkAsNotARelease(t *testing.T) {
 		t.Fatalf("a null mark shows a release: %q", line)
 	}
 }
+
+// assetKit is a kit whose files are also on disk at home: the kit readers `version` names browser assets through.
+type assetKit struct {
+	kitFiles
+	on   map[string]bool
+	home string
+}
+
+func (kit assetKit) KitAssetPath(_ context.Context, rel string) (string, bool) {
+	return kit.home + "/" + rel, kit.on[rel]
+}
+
+func TestVersionNamesTheKitsCanvasKitFolder(t *testing.T) {
+	meta := kitFiles{"stack/KIT-VERSION.json": `{"release":"canon4.45","format":"4.12.0","content_sha256":"` + strings.Repeat("a", 64) + `"}`}
+	both := map[string]bool{"stack/canvaskit/canvaskit.js": true, "stack/canvaskit/canvaskit.wasm": true}
+	for _, tc := range []struct {
+		name string
+		kit  render.KitFiles
+		want string
+	}{
+		{"both files", assetKit{meta, both, "/opt/k"}, `"assets":{"canvaskit":"/opt/k/stack/canvaskit"}`},
+		{"one file", assetKit{meta, map[string]bool{"stack/canvaskit/canvaskit.js": true}, "/opt/k"}, ""},
+		{"a reader that cannot say where", meta, ""},
+	} {
+		var out bytes.Buffer
+		if err := render.Version(t.Context(), &out, tc.kit, render.VersionView{JSON: true}); err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" && strings.Contains(out.String(), `"assets"`) || tc.want != "" && !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("%s: %s", tc.name, out.String())
+		}
+	}
+}

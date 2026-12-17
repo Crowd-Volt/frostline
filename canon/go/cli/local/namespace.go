@@ -103,3 +103,16 @@ func (kit InstalledKit) ReadKitFile(ctx context.Context, path string) ([]byte, e
 	}
 	return os.ReadFile(filepath.Join(string(kit), path)) // #nosec G304 -- fixed installed metadata file names.
 }
+
+// KitAssetPath names one file of the kit on disk when it is a regular file, not a final link (render.KitAssets).
+func (kit InstalledKit) KitAssetPath(ctx context.Context, rel string) (string, bool) {
+	path, err := filepath.Abs(filepath.Join(string(kit), filepath.Clean("/"+rel)))
+	if err != nil || ctx.Err() != nil {
+		return "", false
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", false
+	}
+	return path, info.Mode().IsRegular()
+}
