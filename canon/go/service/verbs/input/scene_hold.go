@@ -36,13 +36,15 @@ type layerMotion struct {
 type imageHold struct {
 	waiting map[fls1.Hash]*heldImage
 	layers  map[uint64]*layerMotion
+	moving  map[uint64]*layerMotion // the layers whose held is set: rested looks only at these
 	now     func() time.Time
 	bytes   int
 	held    int // images never written because their layer moved on (for the reply and the tests)
 }
 
 func newImageHold() *imageHold {
-	return &imageHold{waiting: map[fls1.Hash]*heldImage{}, layers: map[uint64]*layerMotion{}, now: time.Now}
+	return &imageHold{waiting: map[fls1.Hash]*heldImage{}, layers: map[uint64]*layerMotion{}, moving: map[uint64]*layerMotion{},
+		now: time.Now}
 }
 
 // take says whether a checked image waits (true) or is written at once (false).
@@ -71,6 +73,9 @@ func (h *imageHold) place(ops []fls1.Op) (write []fls1.RawImage) {
 		l := h.layer(p.ID)
 		if l.last != p.Contents.Hash {
 			l.last = p.Contents.Hash
+			if len(l.changes) == holdChanges { // only the newest holdChanges times decide whether it moves
+				l.changes = append(l.changes[:0], l.changes[1:]...)
+			}
 			l.changes = append(l.changes, now)
 		}
 		for len(l.changes) > 0 && now.Sub(l.changes[0]) > holdWithin {
@@ -87,6 +92,7 @@ func (h *imageHold) place(ops []fls1.Op) (write []fls1.RawImage) {
 				h.held++
 			}
 			l.held = w
+			h.moving[p.ID] = l
 			continue
 		}
 		h.bytes -= len(w.img.Pixels)
@@ -105,7 +111,7 @@ func (h *imageHold) place(ops []fls1.Op) (write []fls1.RawImage) {
 // rested gives the newest image of each layer that stopped moving, to write now.
 func (h *imageHold) rested() (write []fls1.RawImage) {
 	now := h.now()
-	for id, l := range h.layers {
+	for id, l := range h.moving {
 		if l.held == nil || len(l.changes) > 0 && now.Sub(l.changes[len(l.changes)-1]) < holdRest {
 			continue
 		}
@@ -116,6 +122,7 @@ func (h *imageHold) rested() (write []fls1.RawImage) {
 			h.held++
 		}
 		l.held = nil
+		delete(h.moving, id)
 		delete(h.layers, id)
 	}
 	return write
@@ -137,12 +144,18 @@ func (h *imageHold) layer(id uint64) *layerMotion {
 	return l
 }
 
-// reset forgets the counts (a new SNAPSHOT from the tap renumbers its layers); what waits stays, by hash.
+// reset forgets the counts (a new SNAPSHOT from the tap renumbers its layers). A held image its layer still shows waits again,
+// by hash, once; one the layer moved past is dropped, as rested drops it.
 func (h *imageHold) reset() {
-	for _, l := range h.layers {
-		if l.held != nil {
-			h.waiting[l.held.img.Hash] = l.held
+	for _, l := range h.moving {
+		_, dup := h.waiting[l.held.img.Hash]
+		if dup || l.held.img.Hash != l.last {
+			h.bytes -= len(l.held.img.Pixels)
+			h.held++
+			continue
 		}
+		h.waiting[l.held.img.Hash] = l.held
 	}
 	h.layers = map[uint64]*layerMotion{}
+	h.moving = map[uint64]*layerMotion{}
 }

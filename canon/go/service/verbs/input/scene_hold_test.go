@@ -1,6 +1,8 @@
 package inputverbs
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io"
 	"testing"
@@ -24,12 +26,12 @@ func showOn(seq uint32, id uint64, h fls1.Hash) fls1.Commit {
 		Contents: fls1.Contents{Kind: fls1.ContentsImage, Hash: h, W: 160, H: 160, Format: fls1.FormatRGBA8}}}}
 }
 
-func nodes(seq uint32, ids ...uint64) fls1.Snapshot {
+func nodes(ids ...uint64) fls1.Snapshot {
 	ops := make([]fls1.Op, 0, len(ids))
 	for _, id := range ids {
 		ops = append(ops, fls1.NodeOp{ID: id, Ctx: 1})
 	}
-	return scene0(seq, ops...)
+	return scene0(1, ops...)
 }
 
 // sceneHoldRun plays frames on a clock it moves by step before each one, so the hold sees the device's pace.
@@ -60,7 +62,7 @@ func written(out sceneOut) map[string]int {
 // A layer whose image changes ten times a second is a moving picture: none of its frames is written while it moves, and the
 // one it rests on is written once it rests. Another layer's single image is written before the message that shows it.
 func TestAMovingLayersImagesAreHeldAndItsLastIsWrittenWhenItRests(t *testing.T) {
-	msgs := []fls1.Message{hello(), nodes(1, 1, 2)}
+	msgs := []fls1.Message{hello(), nodes(1, 2)}
 	seq := uint32(1)
 	var last fls1.Hash
 	for k := range 20 { // 100 ms apart: two steps of the clock per frame (image, commit)
@@ -97,7 +99,7 @@ func TestManyLayersEachWithOneNewImageAreAllWritten(t *testing.T) {
 	for i := range ids {
 		ids[i] = uint64(i) + 1 //nolint:gosec // small
 	}
-	msgs := []fls1.Message{hello(), nodes(1, ids...)}
+	msgs := []fls1.Message{hello(), nodes(ids...)}
 	want := []string{}
 	for i, id := range ids {
 		img := bigImage(i)
@@ -127,7 +129,7 @@ func TestManyLayersEachWithOneNewImageAreAllWritten(t *testing.T) {
 // An image nothing names is not kept for ever: it is written after holdUnnamed.
 func TestAnImageNothingNamesIsWrittenAfterAWhile(t *testing.T) {
 	img := bigImage(1)
-	msgs := []fls1.Message{hello(), nodes(1, 1), img}
+	msgs := []fls1.Message{hello(), nodes(1), img}
 	for i := range 30 {
 		msgs = append(msgs, fls1.Clock{Media: float64(i)}, showOn(uint32(i)+2, 1, fls1.Hash{byte(i), 1})) //nolint:gosec // small
 	}
@@ -188,5 +190,148 @@ func TestAMovingLayerIsHeldWhenTheTapRenamesItEachFrame(t *testing.T) {
 	}
 	if s.hold.bytes != 0 || len(s.hold.waiting) != 0 {
 		t.Fatalf("still held: %d bytes, %d waiting", s.hold.bytes, len(s.hold.waiting))
+	}
+}
+
+// contentsOn is a props op that shows image h on layer id.
+func contentsOn(id uint64, h fls1.Hash) fls1.Op {
+	return fls1.PropsOp{ID: id, Groups: 1 << fls1.GContents, Contents: fls1.Contents{Kind: fls1.ContentsImage, Hash: h, W: 160, H: 160,
+		Format: fls1.FormatRGBA8}}
+}
+
+// A tap that names a new layer in every commit keeps at most holdMostNodes counts, and each layer at most holdChanges times.
+func TestTheHoldCountsAtMostHoldMostNodesLayers(t *testing.T) {
+	h := newImageHold()
+	for id := range 3 * holdMostNodes {
+		h.place([]fls1.Op{contentsOn(uint64(id)+1, fls1.Hash{byte(id), byte(id >> 8)})}) //nolint:gosec // small
+		if len(h.layers) > holdMostNodes {
+			t.Fatalf("%d layers counted", len(h.layers))
+		}
+	}
+	for k := range 1000 {
+		h.place([]fls1.Op{contentsOn(1, fls1.Hash{byte(k), byte(k >> 8), 1})})
+	}
+	l := h.layers[1]
+	if l == nil {
+		t.Fatal("layer 1 not counted")
+	}
+	if n := len(l.changes); n > holdChanges {
+		t.Fatalf("one layer keeps %d change times", n)
+	}
+}
+
+// steppedFeed moves the hold's clock by step before each frame.
+type steppedFeed struct {
+	*tapFeed
+	now  *time.Time
+	step time.Duration
+}
+
+func (f steppedFeed) Next(ctx context.Context) ([]byte, error) {
+	*f.now = f.now.Add(f.step)
+	return f.tapFeed.Next(ctx)
+}
+
+// On a still screen only CLOCKs come: an image nothing names is written after holdUnnamed all the same, and not before.
+func TestAnUnnamedImageIsWrittenOnAStillScreenAfterHoldUnnamed(t *testing.T) {
+	img := bigImage(1)
+	msgs := []fls1.Message{hello(), nodes(1), img}
+	for i := range 30 {
+		msgs = append(msgs, fls1.Clock{Media: float64(i)})
+	}
+	now := time.Unix(1000, 0)
+	var buf bytes.Buffer
+	s := newSceneSession(&buf)
+	s.hold.now = func() time.Time { return now }
+	if err := s.run(context.Background(), steppedFeed{&tapFeed{frames: framed(t, msgs...)}, &now, 100 * time.Millisecond}); !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	out := readScene(t, buf.Bytes())
+	at, ok := written(out)[img.Hash.String()]
+	if !ok {
+		t.Fatalf("an unnamed image waited 3 s of CLOCKs (%d bytes held)", s.hold.bytes)
+	}
+	clocks := 0
+	for i := range at {
+		if out.heads[i].Tag == "clock" {
+			clocks++
+		}
+	}
+	if waited := time.Duration(clocks+1) * 100 * time.Millisecond; waited < holdUnnamed || waited > holdUnnamed+200*time.Millisecond {
+		t.Fatalf("written after %v, not at holdUnnamed (%v)", waited, holdUnnamed)
+	}
+}
+
+// A layer that rests on an image it never held: the frame it held before is not written, at rest or at a new SNAPSHOT.
+func TestAHeldFrameTheLayerMovedPastIsNeverWritten(t *testing.T) {
+	for _, snapshot := range []bool{false, true} {
+		msgs := []fls1.Message{hello(), nodes(1)}
+		seq := uint32(1)
+		var past fls1.Hash
+		for k := range 8 {
+			img := bigImage(k)
+			seq++
+			msgs = append(msgs, img, showOn(seq, 1, img.Hash))
+			past = img.Hash
+		}
+		for k := range 30 { // it goes on moving, through images below holdFrom, for 1.2 s
+			seq++
+			msgs = append(msgs, showOn(seq, 1, fls1.Hash{0xe0, byte(k)}))
+		}
+		if snapshot {
+			seq++
+			msgs = append(msgs, hello(), fls1.Snapshot{Seq: seq, Media: 1, DisplayCtx: 1, Ops: []fls1.Op{fls1.NodeOp{ID: 1, Ctx: 1},
+				contentsOn(1, fls1.Hash{0xe0, 29})}})
+		}
+		for range 20 {
+			msgs = append(msgs, fls1.Clock{Media: float64(seq)})
+		}
+		out, s := sceneHoldRun(t, 20*time.Millisecond, msgs...)
+		if _, ok := written(out)[past.String()]; ok {
+			t.Fatalf("snapshot %v: a frame the layer moved past was written", snapshot)
+		}
+		if s.hold.bytes != 0 || len(s.hold.waiting) != 0 || len(s.hold.moving) != 0 {
+			t.Fatalf("snapshot %v: still held: %d bytes, %d waiting, %d moving", snapshot, s.hold.bytes, len(s.hold.waiting), len(s.hold.moving))
+		}
+	}
+}
+
+// Two layers holding one image: a new SNAPSHOT keeps it waiting once, and counts its bytes once.
+func TestASnapshotCountsAnImageTwoLayersHeldOnce(t *testing.T) {
+	h := newImageHold()
+	now := time.Unix(1000, 0)
+	h.now = func() time.Time { return now }
+	img := bigImage(1)
+	for _, id := range []uint64{1, 2} {
+		for k := range holdChanges {
+			now = now.Add(10 * time.Millisecond)
+			h.place([]fls1.Op{contentsOn(id, fls1.Hash{byte(k), byte(id)})})
+		}
+		h.take(img)
+		h.place([]fls1.Op{contentsOn(id, img.Hash)})
+	}
+	h.reset()
+	if h.bytes != len(img.Pixels) || len(h.waiting) != 1 {
+		t.Fatalf("after a SNAPSHOT: %d bytes for %d waiting (one image is %d)", h.bytes, len(h.waiting), len(img.Pixels))
+	}
+}
+
+// Each scene call has its own hold: an image one call keeps is never written to another's viewer.
+func TestEachSceneCallHasItsOwnHold(t *testing.T) {
+	img := bigImage(1)
+	_, a := sceneHoldRun(t, 10*time.Millisecond, hello(), nodes(1), img) // the call ends with img waiting
+	if len(a.hold.waiting) != 1 {
+		t.Fatalf("call a holds %d images", len(a.hold.waiting))
+	}
+	msgs := []fls1.Message{hello(), nodes(1)}
+	for i := range 30 {
+		msgs = append(msgs, fls1.Clock{Media: float64(i)}, showOn(uint32(i)+2, 1, fls1.Hash{byte(i), 2})) //nolint:gosec // small
+	}
+	out, b := sceneHoldRun(t, 100*time.Millisecond, msgs...)
+	if b.hold == a.hold {
+		t.Fatal("two calls share one hold")
+	}
+	if _, ok := written(out)[img.Hash.String()]; ok {
+		t.Fatal("call b wrote an image only call a was sent")
 	}
 }

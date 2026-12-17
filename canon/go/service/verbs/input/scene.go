@@ -385,7 +385,8 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 		}
 		return s.checkpoint()
 	case fls1.Hello, fls1.Clock:
-		if err := s.writeImages(s.hold.rested()); err != nil { // a CLOCK comes at least once a second, a still screen too
+		// a CLOCK comes at least once a second, a still screen too: what rests, and what nothing named within holdUnnamed
+		if err := s.writeImages(append(s.hold.place(nil), s.hold.rested()...)); err != nil {
 			return err
 		}
 		return s.message(m, nil)
