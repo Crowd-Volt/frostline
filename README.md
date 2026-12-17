@@ -120,7 +120,7 @@ On an arm64 Ubuntu 24.04 machine (8 vCPUs and 16 GiB recommended, [requirements]
 as your own account:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | bash   # about 6 to 12 minutes, mostly the download from Apple; asks for sudo
+curl -fsSL https://frostline.sh | bash               # about 6 to 12 minutes, mostly the download from Apple; asks for sudo
 frostline up settings                                # a device with the built-in Settings app
 frostline tap "General" --expect-visible "About"     # tap, and check that it worked
 frostline mcp install                                # add Frostline to Claude Code, Codex and Cursor on this machine

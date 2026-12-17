@@ -35,7 +35,7 @@ requirements: [install.md](install.md#1-machine-requirements).
 As the account that will use Frostline (the install asks for sudo itself):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | bash
+curl -fsSL https://frostline.sh | bash
 ```
 
 It downloads the release (about 250 MB), then Apple's iOS 26.5 simulator runtime (8.5 GB) from Apple, with a progress

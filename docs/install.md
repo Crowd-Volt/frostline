@@ -25,7 +25,7 @@ for you, skip this page: use it over `ssh`, or with [the laptop client](laptop.m
 The box is the machine where Frostline is installed and your devices run. On an arm64 Ubuntu 24.04 machine, as the account that will use Frostline (not root):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh | bash
+curl -fsSL https://frostline.sh | bash
 ```
 
 What it does, step by step, with progress for each part (MEASURED 2026-12-16 on a fresh 8-vCPU Azure VM,
@@ -49,6 +49,8 @@ Apple's download speed moves the total most: the same steps with a 55 MB/s downl
 The download from Apple and the disk set most of the time: a Standard SSD made the same install take 11 to 12 minutes
 on a 4-vCPU VM. It needs 45 GB free; the installed kit and runtime use about 29 GB.
 
+- `https://frostline.sh` serves `get.sh` from the top of this repository. To read it before it runs:
+  `curl -fsSL https://frostline.sh -o get.sh`, then `bash get.sh`.
 - Options for the installer go after `bash -s --`: `... | bash -s -- --team` sets up a [team box](team.md).
 - `FROSTLINE_VERSION=TAG` installs a given release, `FROSTLINE_RELEASE_URL=URL` installs from a mirror folder that
   holds a release's files (`https://` or `file://`), and `FROSTLINE_DIR=DIR` keeps the files in a folder of your own

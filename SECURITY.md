@@ -4,8 +4,13 @@
 
 **Please do not open a public issue for a security vulnerability.**
 
-Report it privately on GitHub: [open a private report](https://github.com/crowd-volt/frostline/security/advisories/new)
-(**Security**, then **Report a vulnerability**). Only you and the maintainers can read it. You need a GitHub account. Include:
+Report it privately, either way:
+
+- by e-mail to **security@frostline.sh**, or
+- on GitHub with private vulnerability reporting: [open a private report](https://github.com/crowd-volt/frostline/security/advisories/new)
+  (**Security**, then **Report a vulnerability**). Only you and the maintainers can read it. You need a GitHub account.
+
+Include:
 
 - Your Frostline version (`frostline --version`) and host environment (`uname -a`, OS release).
 - Clear steps to reproduce and the impact you observed.
