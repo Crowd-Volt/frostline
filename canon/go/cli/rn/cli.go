@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"time"
@@ -34,6 +35,11 @@ var ErrNoResult = errors.New("rn: the front returned no result")
 // JSON runs `frostline ARGS --json` and returns the last line of stdout as an object. A failing exit status is not an error
 // here: the answer's own "ok" says how it went, as the callers need its message.
 func (c CLI) JSON(ctx context.Context, args []string, timeout time.Duration) (Answer, error) {
+	return c.stream(ctx, args, nil, timeout)
+}
+
+// stream is JSON for a long call: what the front says on stderr while it works goes to progress (nil drops it).
+func (c CLI) stream(ctx context.Context, args []string, progress io.Writer, timeout time.Duration) (Answer, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -42,7 +48,7 @@ func (c CLI) JSON(ctx context.Context, args []string, timeout time.Duration) (An
 	cmd := exec.CommandContext(ctx, c.Argv[0], append(append([]string{}, c.Argv[1:]...), append(append([]string{}, args...), "--json")...)...) // #nosec G204 -- this front, with fixed verbs
 	cmd.Env = c.Env
 	var out bytes.Buffer
-	cmd.Stdout = &out
+	cmd.Stdout, cmd.Stderr = &out, progress
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
@@ -84,3 +90,14 @@ func cutEnv(entry string) (key, value string, ok bool) {
 }
 
 var _ = os.Environ
+
+// ChildEnv is the environment of the front a context's rn calls: the device and JSON mode it answers for.
+func ChildEnv(environ []string, device string, jsonMode bool) []string {
+	if device != "" {
+		environ = append(environ, "FROSTLINE_DEVICE="+device)
+	}
+	if jsonMode {
+		environ = append(environ, "FROSTLINE_JSON=1")
+	}
+	return environ
+}

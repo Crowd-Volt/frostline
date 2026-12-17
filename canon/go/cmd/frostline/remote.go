@@ -482,7 +482,7 @@ func remoteRefusal(command, verb string) string {
 		return "" // a pipe to the box's MCP server (remoteMCP)
 	case "_forward-agent":
 		return "" // the box end of a tunnel
-	case "rn", rn.StepAdapter, rn.StepPush:
+	case "rn", rn.StepAdapter:
 		return "" // rn drives the box through its own tokened calls (rnCommand)
 	}
 	// Core and public verbs are registered with the core; the rest still run in Python on the box.

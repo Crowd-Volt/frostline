@@ -12,6 +12,7 @@ build. `frostline rn` connects the device to Metro and your backends, on the box
 - [Expo and bare React Native](#expo-and-bare-react-native)
 - [Project defaults](#project-defaults)
 - [When a launch fails](#when-a-launch-fails)
+- [Release builds without a Mac](#release-builds-without-a-mac)
 - [Limits](#limits)
 
 ## The loop
@@ -117,6 +118,8 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 | `frostline rn devmenu` | open the app's dev menu |
 | `frostline rn status` | the running session, or the last launch's run folder |
 | `frostline rn down` | stop the device and wait for its forwards to close |
+| `frostline rn push [APP]` | put the project's JavaScript into a release build and add it, or write it to `--out` (4.38.47) |
+| `frostline rn stamp APP.app` | record the project's native inputs in a build made from it (4.38.47) |
 
 | Option | What it does |
 |---|---|
@@ -201,14 +204,66 @@ Metro for, and `forward.log` what the box said.
 
 If the answer says `"device_started": true`, run `frostline down` before you try again.
 
+## Release builds without a Mac
+
+From 4.38.47. A development build needs Metro. A release build carries its JavaScript inside it. `rn push` replaces that
+JavaScript on Linux: a Mac builds the app once, and every JavaScript change after that runs with no Mac. A CI job can do the
+same with the action's `rn-shell` input ([CI](ci.md#react-native-the-mac-builds-once)).
+
+1. On a Mac, build the Release configuration for the arm64 simulator once, and copy the `.app` to the Linux machine:
+
+   ```sh
+   npx expo prebuild --platform ios                   # Expo; bare React Native: (cd ios && pod install)
+   xcodebuild build -workspace ios/MyApp.xcworkspace -scheme MyApp -configuration Release \
+     -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath build
+   # the build is build/Build/Products/Release-iphonesimulator/MyApp.app
+   ```
+
+2. On Linux, in the project with its dependencies installed (`npm ci`), push and run:
+
+   ```sh
+   frostline rn push MyRelease --shell MyApp.app      # export, compile, add the app as MyRelease
+   frostline up --app MyRelease
+   # edit JavaScript, then
+   frostline rn push MyRelease                        # reuses the build the last push used
+   ```
+
+   `rn push --shell MyApp.app --out dist/MyApp.app` writes the finished app and adds nothing; it needs no device, so a
+   CI job can run it and hand the app on.
+
+`rn push` runs the same exporter Xcode's build phase runs (`expo export:embed` when the project has Expo, else
+`react-native bundle`; `--exporter` picks one, `--entry-file` names the entry). It compiles Hermes bytecode with the
+project's own compiler and refuses bytecode the build's engine would not run. It refreshes Expo's app config in
+`EXConstants.bundle`. With React Native 0.89 or later the images go into `RNAssets.bundle` by name, beside the
+compiled catalog, which only Apple's tools write.
+
+**The Hermes compiler on arm64 Linux.** npm's React Native ships `hermesc` for x86-64 Linux only. On arm64 Linux
+`rn push` runs it under qemu-user; install it once with `sudo apt-get install -y qemu-user-static`. A 2.5 MB bundle
+compiles in about 26 s under qemu. To compile natively (about 9 s), build `hermesc` from the Hermes source at the tag
+your React Native uses and pass it with `--hermesc PATH`.
+
+**Native changes need a new Mac build.** A new native package, a package version with native code, a config plugin,
+`app.json` fields a native build reads, files under `ios/` and native patches all change what the Mac must build. The
+first push of a build records the project's native inputs in it (`frostline-native.json`); a later push whose inputs
+differ stops with `native-changed`, names what changed, and adds nothing:
+
+```json
+{"ok":false,"error":"native-changed","changes":["expo-image 58.0.19 → 58.1.0"],"message":"the project's native code changed since this shell was built (...): build a new shell on a Mac (Release, arm64 simulator) and pass it with --shell"}
+```
+
+`frostline rn stamp MyApp.app` records the project's inputs in a build you know was made from it; run it on the build
+right after the Mac makes it (any machine with the project works). `--native-input FILE` adds a file a native build reads
+that `rn push` cannot know about, such as local native code outside `ios/`; the build keeps the list.
+
 ## Limits
 
 - Only JavaScript reloads. A change to native code, a config plugin or a native package needs a new build from Xcode.
-- The app must be a simulator development build. A release build has its JavaScript baked in and does not ask Metro.
+- `rn up` needs a simulator development build. A release build has its JavaScript baked in and does not ask Metro: use
+  [`rn push`](#release-builds-without-a-mac) for it.
 - One `rn up` session runs per device. An account can hold eight forwards at once, and Metro takes one of them.
 - From a laptop, the login needs the `forward` permission. The install line gives it; a token made for one device may not
   have it. Without it, `rn up` stops before it starts anything.
 - Keep user names, passwords, queries and fragments out of URLs in `--app-arg`: `rn up` refuses them.
 - Maps in a React Native app are untested. App kinds and known gaps: [what works](compatibility.md).
 
-To run a release build in CI, see [CI](ci.md).
+To test a release build in CI, see [CI](ci.md#react-native-the-mac-builds-once).

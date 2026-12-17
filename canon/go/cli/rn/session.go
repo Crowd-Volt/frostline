@@ -66,7 +66,7 @@ type Env struct {
 	Context string
 	CLI     CLI
 	JSON    bool
-	Step    bool // the call is a hidden step (_rn-push, _rn-adapter): only a step may name push or adapter
+	Step    bool // the call is the hidden step _rn-adapter: only it may name the adapter
 }
 
 func (e *Env) getenv(name string) string {

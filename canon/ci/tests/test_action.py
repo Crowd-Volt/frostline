@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 INSTALL = 'canon/ci/action/install.sh'
 RUN = 'canon/ci/action/run.sh'
+RN_PUSH = 'canon/ci/action/rn-push.sh'
 N2 = 'Features\t: fp asimd atomics asimdrdm jscvt fcma lrcpc sha3 asimddp ilrcpc flagm sb\nCPU part\t: 0xd49\n'
 N1 = 'Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\nCPU part\t: 0xd0c\n'
 # the fake frostline: `test` writes the JUnit file FAKE_JUNIT names (or none) and exits FAKE_RC; record writes a video
@@ -23,6 +24,10 @@ case "$1 ${2:-}" in
     if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"; fi
     exit "${FAKE_RC:-0}" ;;
   "record --stop") mkdir -p "$3"; echo video > "$3/video.mp4" ;;
+  "rn push")
+    out=; prev=; for a in "$@"; do [[ $prev == --out ]] && out=$a; prev=$a; done
+    [[ -n ${FAKE_RN_ANSWER:-} ]] && { echo "$FAKE_RN_ANSWER"; exit 1; }
+    echo "{\"ok\":true,\"app\":\"$out\",\"native\":\"${FAKE_RN_NATIVE:-unchanged}\",\"files\":7,\"export_s\":4.1,\"compile_s\":25.8}" ;;
 esac
 exit 0
 '''
@@ -267,6 +272,65 @@ esac
                      dict(FL_XCT_PRODUCTS='p', FL_RECORD_SECONDS='ten'), dict(FL_XCT_PRODUCTS='p', FL_OUT='rel')):
             with self.subTest(case=case):
                 self.assertNotEqual(self.run_tests(**case).returncode, 0)
+
+
+    def rn_push(self, deps=True, **updates):
+        shell = self.root / 'build' / 'MyApp.app'
+        shell.mkdir(parents=True, exist_ok=True)
+        project = self.root / 'MyApp'
+        project.mkdir(exist_ok=True)
+        if deps:
+            (project / 'node_modules').mkdir(exist_ok=True)
+        (project / 'package.json').write_text('{}')
+        env = dict(FL_RN_SHELL=str(shell) + '/', FL_RN_PROJECT=str(project), FL_RN_OUT=str(self.root / 'rn'), GH_TOKEN='')
+        env.update(updates)
+        return subprocess.run(['bash', str(ROOT / RN_PUSH)], env=self.env(**env), text=True, capture_output=True)
+
+    def test_rn_shell_gets_the_project_javascript_and_becomes_the_app(self):
+        result = self.rn_push(FL_RN_ENTRY_FILE='index.js')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.root / 'log').read_text()
+        self.assertIn('rn push --shell %s --project %s --out %s --entry-file index.js --json' % (
+            self.root / 'build/MyApp.app', self.root / 'MyApp', self.root / 'rn/MyApp.app'), log)
+        self.assertEqual(self.outputs()['app'], str(self.root / 'rn/MyApp.app'))
+        self.assertIn('7 files replaced; export 4.1 s, Hermes 25.8 s', result.stdout)
+        # an arm64 runner without qemu gets it: npm's hermesc is x86-64 only
+        self.assertIn('install\n-y\n-qq\nqemu-user-static', (self.root / 'called').read_text())
+        self.assertNotIn('::notice::', result.stdout)
+
+    def test_rn_shell_with_a_compiler_or_on_x86_installs_nothing(self):
+        for case in (dict(FL_RN_HERMESC='/opt/hermesc'), dict(ARCH='x86_64')):
+            with self.subTest(case=case):
+                (self.root / 'called').unlink(missing_ok=True)
+                result = self.rn_push(**case)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.root / 'called').exists())
+        self.assertIn('--hermesc /opt/hermesc', (self.root / 'log').read_text())
+
+    def test_rn_shell_without_a_record_says_how_to_keep_one(self):
+        result = self.rn_push(FL_RN_HERMESC='/opt/hermesc', FAKE_RN_NATIVE='recorded')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('::notice::rn-shell had no record of the native code it was built from', result.stdout)
+
+    def test_a_native_change_stops_the_job_with_the_push_words(self):
+        answer = ('{"ok":false,"error":"native-changed","changes":["expo-image 1.0.0 → 2.0.0"],"message":"the project\'s native '
+                  'code changed since this shell was built (expo-image 1.0.0 → 2.0.0): build a new shell on a Mac"}')
+        result = self.rn_push(FL_RN_HERMESC='/opt/hermesc', FAKE_RN_ANSWER=answer)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error::rn push: the project's native code changed since this shell was built (expo-image 1.0.0 → 2.0.0): "
+                      'build a new shell on a Mac', result.stderr)
+        self.assertNotIn('app=', (self.root / 'output').read_text() if (self.root / 'output').exists() else '')
+
+    def test_rn_push_refuses_bad_inputs(self):
+        app = self.app()
+        for case, words in ((dict(FL_APP=app), 'not both'), (dict(FL_RN_SHELL=str(self.root)), 'must be a simulator .app'),
+                            (dict(FL_RN_PROJECT=str(self.root / 'none')), 'package.json'), (dict(FL_RN_OUT='rel'), 'absolute')):
+            with self.subTest(case=case):
+                result = self.rn_push(**case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(words, result.stderr)
+        (self.root / 'MyApp/node_modules').rmdir()
+        self.assertIn('npm ci', self.rn_push(deps=False).stderr)
 
 
 if __name__ == '__main__':

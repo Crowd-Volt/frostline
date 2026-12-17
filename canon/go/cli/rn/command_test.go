@@ -137,9 +137,9 @@ func TestAdapterRefusesAnAppOrMinutesTheCommandLineWouldNot(t *testing.T) {
 	}
 }
 
-// push and adapter are hidden steps: `frostline rn push` and `rn adapter` are unknown subcommands.
-func TestPushAndAdapterAreOnlyHiddenSteps(t *testing.T) {
-	for _, verb := range []string{"push", "adapter", StepPush, StepAdapter} {
+// The adapter is a hidden step: `frostline rn adapter` is an unknown subcommand, and so is the old hidden push.
+func TestAdapterIsOnlyAHiddenStep(t *testing.T) {
+	for _, verb := range []string{"adapter", "_rn-push", StepAdapter} {
 		if _, err := Run(t.Context(), &Env{}, []string{verb}); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "unknown rn subcommand") {
 			t.Errorf("%s: %v", verb, err)
 		}
@@ -177,7 +177,8 @@ func TestEverySubcommandTakesTheGlobalSwitches(t *testing.T) {
 		}{
 			{"--port takes a whole number", []string{"up", "MyApp", global, "--port", "x"}},
 			{"rn up takes one app name", []string{"up", global, "One", "Two"}},
-			{"rn push takes the registered app name", []string{StepPush, global, "--stage-only"}},
+			{"rn push takes one app name", []string{"push", global, "One", "Two"}},
+			{"unknown option --stage-only", []string{"push", "MyApp", global, "--stage-only"}},
 		} {
 			if _, err := Run(t.Context(), &Env{Step: true}, tc.args); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%v: %v", tc.args, err)

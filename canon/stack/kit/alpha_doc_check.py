@@ -77,12 +77,11 @@ def _words(*allowed):
 # `frostline rn` is Go: its verbs, the options each takes a value for, and its switches
 RN_VERBS = {
     'up': ({'--port', '--host', '--minutes', '--wait-for', '--app-arg', '--up-option', '--forward'}, {'--attach'}),
-    'push': ({'--project', '--shell', '--cache-dir', '--exporter', '--entry-file', '--hermesc', '--bundle-path', '--assets-path',
-              '--native-input'}, {'--stage-only', '--shared'}),
+    'push': ({'--project', '--shell', '--out', '--exporter', '--entry-file', '--hermesc', '--native-input'}, {'--no-warm'}),
+    'stamp': ({'--project', '--native-input'}, set()),
     'reload': ({'--expect', '--settle'}, set()),
     'down': (set(), set()), 'devmenu': (set(), set()), 'status': (set(), set()), '_rn-adapter': (set(), set()),
 }
-RN_VERBS['_rn-push'] = RN_VERBS.pop('push')
 # `frostline record analyze PATH` is Go too (go/cli/recordanalyze, a take read on the caller's machine): the same two sets
 RECORD_ANALYZE = ({'--element', '--channel', '--plot', '--fields', '--every', '--top'}, {'--stutter', '--timeline'})
 
@@ -116,8 +115,7 @@ FRONT_ONLY = {
     'context': _words('ls', 'use', 'rm'),
     'token': _words('ls', 'create', 'revoke'),
     'rn': _rn,
-    '_rn-push': lambda args: _rn(['_rn-push', *args]),   # the hidden steps of the rn front
-    '_rn-adapter': lambda args: _rn(['_rn-adapter', *args]),
+    '_rn-adapter': lambda args: _rn(['_rn-adapter', *args]),   # the hidden step of the rn front
 }
 
 GLOBAL_FLAGS = {'--json', '-q', '--quiet', '-v', '--verbose'}

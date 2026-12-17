@@ -216,3 +216,31 @@ func TestAddOfARegistryPathSaysItNeedsNoAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A folder of the app's name in this folder, holding no app (a React Native project beside its build), leaves the word a name:
+// the action's `frostline up MyApp` ran in a checkout with a MyApp project folder and sent that folder as the app.
+func TestABareNameBesideAFolderOfThatNameIsTheName(t *testing.T) {
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err = os.MkdirAll(filepath.Join(dir, "MyApp", "src"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := Prepare(t.Context(), cat.Parser("up"), addArgs(t, map[string]any{"target": "MyApp"}), "", false)
+	if err != nil || len(prepared.Files) != 0 {
+		t.Fatalf("a project folder named like the app was sent as the app: %+v %v", prepared, err)
+	}
+	prepared.Close()
+	if err = os.WriteFile(filepath.Join(dir, "MyApp", "Info.plist"), []byte("<plist/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if prepared, err = Prepare(t.Context(), cat.Parser("up"), addArgs(t, map[string]any{"target": "MyApp"}), "", false); err == nil && len(prepared.Files) == 0 {
+		t.Fatal("an app folder named by a bare word is still the app folder")
+	}
+	if prepared != nil {
+		prepared.Close()
+	}
+}

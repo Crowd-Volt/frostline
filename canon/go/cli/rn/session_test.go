@@ -49,6 +49,13 @@ func fakeFront(args []string) int {
 		return say(`{"ok":true,"session":"s-1"}`)
 	case "wait":
 		return say(`{"ok":true}`)
+	case "app": // rn push adds its app
+		_ = appendFile(filepath.Join(dir, "app.log"), strings.Join(args, " ")+"\n")
+		_, _ = os.Stderr.WriteString("frostline app add: first launch of this build\n")
+		if os.Getenv("RN_FAKE_APP_REFUSE") != "" {
+			return say(`{"ok":false,"error":"refused","message":"the app is running: stop it first"}`)
+		}
+		return say(`{"ok":true,"name":"pushed","js_loop":"rn up"}`)
 	case "down":
 		entries, _ := filepath.Glob(filepath.Join(dir, "agent-*.pid"))
 		for _, name := range entries {

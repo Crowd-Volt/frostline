@@ -32,9 +32,10 @@ class AlphaDocCheck(unittest.TestCase):
 
     def test_rn_words_and_options_are_checked_against_the_go_verbs(self) -> None:
         good = [['up', 'MyApp', '--port', '8081', '--forward', '3000,4000', '--wait-for', 'Home', '--attach'], ['down'], ['status'],
-                ['reload', '--expect=Home'], ['devmenu'], ['_rn-push', 'MyApp', '--stage-only', '--shared']]
+                ['reload', '--expect=Home'], ['devmenu'], ['push', 'MyApp', '--shell', 'MyApp.app', '--no-warm'],
+                ['push', '--shell=MyApp.app', '--out', 'dist/MyApp.app'], ['stamp', 'MyApp.app', '--native-input', 'x.h']]
         self.assertEqual([DC._rn(words) for words in good], [None] * len(good))
-        for words in (['start'], ['push', 'MyApp'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
+        for words in (['start'], ['_rn-push', 'MyApp'], ['push', 'MyApp', '--stage-only'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
             self.assertIsNotNone(DC._rn(words), words)
 
     def test_the_kit_ships_one_named_copy_of_each_doc(self) -> None:

@@ -119,8 +119,8 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/mcpbroker_linux.go":          568, // +38: the caller's origin wired into the unit host, so `_team-enroll` tells the core who asks
 	"cmd/frostline/mcpbroker_other.go":          143,
 	"cmd/frostline/refusals.go":                 845,
-	"cmd/frostline/remote.go":                   18294, // +317: logins and context changes need a direct shell; `context ls` stays readable (T-14)
-	"cmd/frostline/rn.go":                       3477,
+	"cmd/frostline/remote.go":                   18281, // +317: logins and context changes need a direct shell; `context ls` stays readable (T-14)
+	"cmd/frostline/rn.go":                       3298,
 	"cmd/frostline/rn_linux.go":                 637,
 	"cmd/frostline/rn_other.go":                 325,
 	"cmd/frostline/routes.go":                   8739,

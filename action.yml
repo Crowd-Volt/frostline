@@ -9,6 +9,22 @@ inputs:
     description: The simulator build (.app folder) your flows drive
     required: false
     default: ''
+  rn-shell:
+    description: Instead of app, a React Native release build for the arm64 simulator, made on a Mac once. The action puts rn-project's JavaScript into it (frostline rn push) and tests that app; a native change since the build stops the job
+    required: false
+    default: ''
+  rn-project:
+    description: With rn-shell, the React Native project folder, its dependencies installed
+    required: false
+    default: '.'
+  rn-entry-file:
+    description: With rn-shell, the JavaScript entry the build used (default the exporter's own)
+    required: false
+    default: ''
+  rn-hermesc:
+    description: With rn-shell, a Hermes compiler for this runner; on an arm64 runner the default runs React Native's x86-64 compiler under qemu-user
+    required: false
+    default: ''
   flows:
     description: A Maestro flow file, or a folder of flows run as a suite
     required: false
@@ -89,6 +105,9 @@ outputs:
   result:
     description: passed or failed
     value: ${{ steps.run.outputs.result }}
+  rn-app:
+    description: With rn-shell, the app the push made. It records the native code it fits, so as a later rn-shell it stops a native change
+    value: ${{ steps.rn.outputs.app }}
   recording-url:
     description: Link to the recording
     value: ${{ steps.recording.outputs.artifact-url }}
@@ -124,13 +143,25 @@ runs:
         FL_PLATFORM: ${{ inputs.xctest-platform }}
         FL_IMPORT_FROM: ${{ inputs.import-from }}
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" install
+    - name: Put the JavaScript into the React Native build
+      id: rn
+      if: inputs.rn-shell != ''
+      shell: bash
+      env:
+        FL_APP: ${{ inputs.app }}
+        FL_RN_SHELL: ${{ inputs.rn-shell }}
+        FL_RN_PROJECT: ${{ inputs.rn-project }}
+        FL_RN_ENTRY_FILE: ${{ inputs.rn-entry-file }}
+        FL_RN_HERMESC: ${{ inputs.rn-hermesc }}
+        FL_RN_OUT: ${{ runner.temp }}/frostline-rn
+      run: bash "$GITHUB_ACTION_PATH/canon/ci/action/rn-push.sh"
     - name: Run the tests
       id: run
       if: inputs.flows != '' || inputs.xctest-products != ''
       shell: bash
       env:
         FL_OUT: ${{ runner.temp }}/frostline-results
-        FL_APP: ${{ inputs.app }}
+        FL_APP: ${{ steps.rn.outputs.app || inputs.app }}
         FL_FLOWS: ${{ inputs.flows }}
         FL_RECORD_FLOW: ${{ inputs.record-flow }}
         FL_DEVICES: ${{ inputs.devices }}

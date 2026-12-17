@@ -343,8 +343,12 @@ func hostReadHelper(file, function string) bool {
 		"cli/rn/proxy_peer_linux.go:procRead",                            // host: /proc/net/tcp and /proc/PID/comm of the caller's machine
 		"cli/rn/proxy_peer_linux.go:procList",                            // host: /proc and /proc/PID/fd listings of the caller's machine
 		"cli/rn/proxy_peer_linux.go:procLink",                            // host: /proc/PID/fd links of the caller's machine
-		"cli/rn/push_fs.go:pushOpen",                                     // host: the caller's own project, shell, cache and lock files
-		"cli/rn/push_fs.go:pushReadlink",                                 // host: link targets in the caller's own shell copy and project
+		"cli/rn/push_host.go:hostOpen",                                   // host: the caller's own project, release build, export, cache and lock files
+		"cli/rn/push_host.go:hostReadFile",                               // host: as hostOpen
+		"cli/rn/push_host.go:hostReadDir",                                // host: as hostOpen
+		"cli/rn/push_host.go:hostReadlink",                               // host: link targets in the caller's own release build and its copy
+		"cli/rn/push_host.go:hostGlob",                                   // host: as hostOpen
+		"cli/rn/push_host.go:hostWalk",                                   // host: as hostOpen
 		"cli/rn/session.go:lockSession",                                  // host: the caller's own RN session lock, O_NOFOLLOW
 		"cli/rn/runs.go:runFolders",                                      // host: the caller's own RN state folder, its run-* folders
 		"cli/rn/session.go:launch",                                       // host: the caller's own RN forward log, O_NOFOLLOW

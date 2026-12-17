@@ -49,6 +49,20 @@ func installedAppPath(path string) bool {
 }
 
 // relativeApp reports whether value is written as a path from here: no app's name begins this way.
+// bareName is a word with no folder and no extension: MyApp, not MyApp.app, ./MyApp or build/MyApp.
+func bareName(value string) bool {
+	return !strings.ContainsRune(value, filepath.Separator) && !relativeApp(value) && filepath.Ext(value) == ""
+}
+
+// isAppFolder is a folder with an app's Info.plist at its top.
+func isAppFolder(path string) bool {
+	info, err := os.Stat(filepath.Join(path, "Info.plist"))
+	if err != nil {
+		return false
+	}
+	return info.Mode().IsRegular()
+}
+
 func relativeApp(value string) bool {
 	return strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/")
 }
@@ -273,6 +287,9 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 		}
 		if statErr != nil {
 			return "", statErr
+		}
+		if info.IsDir() && bareName(value) && !isAppFolder(path) {
+			return value, nil // a folder here that holds no app, such as the app's own source: the word is the app's name
 		}
 		kind = schema.InFile
 		if info.IsDir() {

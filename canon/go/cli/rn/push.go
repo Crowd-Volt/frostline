@@ -2,488 +2,254 @@ package rn
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
-// PushOptions are the `rn push` options of the Python extension, already parsed.
-type PushOptions struct {
-	Name         string
-	Project      string // default: the current directory
-	Shell        string
-	CacheDir     string // default: ~/.cache/frostline/rn-shells
-	Exporter     string // "expo" (default) or "react-native"
-	EntryFile    string
-	Hermesc      string
-	BundlePath   string // default: main.jsbundle
-	AssetsPath   string // default: assets
-	NativeInputs []string
-	StageOnly    bool
-	Shared       bool
+// errPush is a push that stopped for a reason of the caller's: its text says what to do.
+var errPush = errors.New("rn push")
+
+func pushError(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{errPush}, args...)...)
 }
 
-// pushPlan is PushOptions after validation: paths made absolute and slash-normalised, defaults applied.
-type pushPlan struct {
-	*PushOptions
-	project string
-	bundle  string
-	assets  string
+// nativeChangedError refuses a shell whose native inputs are not the project's any more.
+type nativeChangedError struct {
+	shell   string
+	changes []string
 }
 
-// Push exports the project's JavaScript locally and splices it into a simulator release shell built from the same native
-// inputs, then hands the result to the Frostline front (`push`, or `add` with StageOnly). It prints what the Python
-// `rn push` printed and returns the exit code `frostline rn` would: the front's own, or 1 with a JSON error line for the
-// refusals the Python reported (OSError, ValueError, SubprocessError).
-func Push(ctx context.Context, cli CLI, o *PushOptions, stdout, stderr io.Writer) int {
-	code, err := pushRunPush(ctx, cli, o, stdout, stderr)
-	if err != nil {
-		if ctx.Err() != nil {
-			return 130
-		}
-		pushLog(stdout, "{\"ok\": false, \"error\": \"rn\", \"message\": %s}\n", pushPyQuote(err.Error()))
-		return 1
-	}
-	return code
+func (e *nativeChangedError) Error() string {
+	return "the project's native code changed since this shell was built (" + strings.Join(firstFew(e.changes, 5), "; ") +
+		"): build a new shell on a Mac (Release, arm64 simulator) and pass it with --shell"
 }
 
-func newPushPlan(o *PushOptions) (*pushPlan, error) {
-	opts := *o
-	if opts.Exporter == "" {
-		opts.Exporter = "expo"
+func firstFew(list []string, n int) []string {
+	if len(list) <= n {
+		return list
 	}
-	if opts.Exporter != "expo" && opts.Exporter != "react-native" {
-		return nil, pushValueErr("invalid choice: %s (choose from 'expo', 'react-native')", pushPyRepr(opts.Exporter))
-	}
-	if opts.CacheDir == "" {
-		opts.CacheDir = "~/.cache/frostline/rn-shells"
-	}
-	if opts.BundlePath == "" {
-		opts.BundlePath = "main.jsbundle"
-	}
-	if opts.AssetsPath == "" {
-		opts.AssetsPath = "assets"
-	}
-	project := opts.Project
-	if project == "" {
-		project = "."
-	}
-	resolved, err := pushPyResolve(project)
-	if err != nil {
-		return nil, err
-	}
-	plan := &pushPlan{PushOptions: &opts, project: resolved}
-	if opts.Shared && !opts.StageOnly {
-		return nil, pushValueErr("--shared requires --stage-only")
-	}
-	if plan.bundle, err = pushRelativePath(opts.BundlePath); err != nil {
-		return nil, err
-	}
-	if plan.assets, err = pushRelativePath(opts.AssetsPath); err != nil {
-		return nil, err
-	}
-	return plan, nil
+	return append(append([]string{}, list[:n]...), fmt.Sprintf("and %d more", len(list)-n))
 }
 
-// pushRelativePath is `Path(p).as_posix()` for a path that must stay inside the shell: not absolute, no `..`, not empty.
-func pushRelativePath(p string) (string, error) {
-	var parts []string
-	if !strings.HasPrefix(p, "/") {
-		for _, part := range strings.Split(p, "/") {
-			if part == ".." {
-				parts = nil
-				break
-			}
-			if part != "" && part != "." {
-				parts = append(parts, part)
+// pushOptions is one `rn push`, its paths absolute.
+type pushOptions struct {
+	name     string // the app's registered name; with out, only the name its shell is kept under
+	project  string
+	shell    string // "" uses the one the last push kept
+	out      string // write the finished app here and register nothing
+	exporter string // expo, react-native, or "" for what the project installs
+	entry    string
+	hermesc  string
+	stamped  map[string]string // the native inputs this push leaves in the app
+	inputs   []string          // --native-input
+	noWarm   bool
+}
+
+// LocalOnly reports rn words that need neither a device nor a box: stamp, and push --out.
+func LocalOnly(args []string) bool {
+	for len(args) > 0 && globalFlag(args[0]) {
+		args = args[1:]
+	}
+	switch First(args) {
+	case "stamp":
+		return true
+	case "push":
+		for _, arg := range args[1:] {
+			if arg == "--out" || strings.HasPrefix(arg, "--out=") {
+				return true
 			}
 		}
 	}
-	if len(parts) == 0 {
-		return "", pushValueErr("bundle and asset paths must be relative to the shell")
-	}
-	return strings.Join(parts, "/"), nil
+	return false
 }
 
-func pushRunPush(ctx context.Context, cli CLI, o *PushOptions, stdout, stderr io.Writer) (int, error) {
-	plan, err := newPushPlan(o)
-	if err != nil {
-		return 0, err
+// absolute is path from the caller's folder, with a leading ~/ for the home folder.
+func (e *Env) absolute(path string) string {
+	if rest, found := strings.CutPrefix(path, "~/"); found {
+		return filepath.Join(e.Home, rest)
 	}
-	toolchain, err := plan.toolchain(ctx, stderr)
-	if err != nil {
-		return 0, err
+	if path == "" || filepath.IsAbs(path) {
+		return path
 	}
-	fingerprint, err := pushNativeFingerprint(plan.project, toolchain, o.NativeInputs)
-	if err != nil {
-		return 0, err
-	}
-	layout := map[string]any{"bundle": plan.bundle, "assets": plan.assets, "exporter": plan.Exporter, "entry": nil}
-	if plan.EntryFile != "" {
-		layout["entry"] = plan.EntryFile
-	}
-	keyText, err := pushPyJSON([]any{plan.project, plan.Name, fingerprint, layout}, false)
-	if err != nil {
-		return 0, err
-	}
-	keySum := sha256.Sum256([]byte(keyText))
-	key := hex.EncodeToString(keySum[:])
-	base, err := pushPyResolve(pushPyExpandUser(plan.CacheDir))
-	if err != nil {
-		return 0, err
-	}
-	cache := base + "/" + key
-	pushLog(stderr, "Native fingerprint %s\n", fingerprint)
-	if err = os.MkdirAll(base, 0o700); err != nil {
-		return 0, pushOsErr(err)
-	}
-	lock, err := pushOpen(cache+".lock", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return 0, pushOsErr(err)
-	}
-	defer pushCloseQuiet(lock)
-	if err := pushLock(lock); err != nil {
-		return 0, pushOsErr(err)
-	}
-	return plan.update(ctx, cli, cache, stdout, stderr)
+	return filepath.Join(e.Cwd, path)
 }
 
-// toolchain is the Xcode and simulator SDK the shell was built with: read from the supplied shell's Info.plist, or from
-// the machine on macOS.
-func (p *pushPlan) toolchain(ctx context.Context, stderr io.Writer) ([]any, error) {
+// runPush is `rn push`: export the JavaScript here, put it into a release shell a Mac built once, and register the app or
+// write it to --out.
+func (e *Env) runPush(ctx context.Context, args []string) (int, error) {
+	flags, err := parseWords(args, []string{"--project", "--shell", "--out", "--exporter", "--entry-file", "--hermesc", "--native-input"}, []string{"--no-warm"})
+	if err != nil {
+		return 0, err
+	}
+	path := func(name string) string {
+		value, _ := flags.one(name)
+		return e.absolute(value)
+	}
+	o := pushOptions{project: path("--project"), shell: path("--shell"), out: path("--out"), hermesc: path("--hermesc"),
+		inputs: flags.values["--native-input"], noWarm: flags.on["--no-warm"]}
+	if o.project == "" {
+		o.project = e.Cwd
+	}
+	o.exporter, _ = flags.one("--exporter")
+	o.entry, _ = flags.one("--entry-file")
 	switch {
-	case p.Shell != "":
-		return pushShellToolchain(pushPyExpandUser(p.Shell))
-	case runtime.GOOS == "darwin":
-		return pushXcodeToolchain(ctx, stderr)
-	default:
-		return nil, pushValueErr("pass --shell from the existing native build cache to read its Xcode and SDK versions")
+	case o.exporter != "" && o.exporter != exporterExpo && o.exporter != exporterRN:
+		return 0, fmt.Errorf("%w: --exporter is expo or react-native", ErrUsage)
+	case len(flags.words) > 1 || (len(flags.words) == 0 && o.out == ""):
+		return 0, fmt.Errorf("%w: rn push takes one app name: frostline rn push MyApp --shell MyApp.app", ErrUsage)
+	case len(flags.words) == 1:
+		o.name = flags.words[0]
+		if !configAppRx.MatchString(o.name) {
+			return 0, fmt.Errorf("%w: %.80q is not an app name", ErrUsage, o.name)
+		}
+	case o.shell == "":
+		return 0, fmt.Errorf("%w: rn push --out needs --shell, or the app name of an earlier push", ErrUsage)
 	}
+	if o.out != "" && filepath.Ext(o.out) != ".app" {
+		return 0, fmt.Errorf("%w: --out names the app to write: a path that ends in .app", ErrUsage)
+	}
+	answer, err := e.push(ctx, &o)
+	if err != nil {
+		return e.pushFailure(ctx, err), nil
+	}
+	printJSON(e.IO.Stdout, answer)
+	return exitFor(answer), nil
 }
 
-func pushShellToolchain(shell string) ([]any, error) {
-	data, err := pushReadFile(shell + "/Info.plist")
-	if err != nil {
-		return nil, pushOsErr(err)
+func (e *Env) pushFailure(ctx context.Context, err error) int {
+	if ctx.Err() != nil {
+		return 130
 	}
-	info, err := pushParsePlist(data)
+	answer := map[string]any{"ok": false, "error": "rn", "message": strings.TrimPrefix(err.Error(), errPush.Error()+": ")}
+	var changed *nativeChangedError
+	if errors.As(err, &changed) {
+		answer["error"], answer["changes"] = "native-changed", changed.changes
+		answer["next"] = "if you know the shell still fits, record that: frostline rn stamp " + changed.shell
+	}
+	printJSON(e.IO.Stdout, answer)
+	return 1
+}
+
+// push keeps one folder per project and app name: the shell of the last push, and the app being made. Its lock serializes
+// pushes of one app.
+func (e *Env) push(ctx context.Context, o *pushOptions) (map[string]any, error) {
+	store := e.shellStore(o.project, o.name, o.shell)
+	unlock, err := store.lock()
 	if err != nil {
 		return nil, err
 	}
-	if info == nil {
-		return nil, pushValueErr("the supplied shell's Info.plist is not a dictionary")
-	}
-	out := make([]any, 0, 4)
-	for _, key := range []string{"DTXcode", "DTXcodeBuild", "DTSDKName", "DTSDKBuild"} {
-		if !pushPyTruthy(info[key]) {
-			return nil, pushValueErr("the supplied shell must record its Xcode and simulator SDK versions in Info.plist")
+	defer unlock()
+	if o.out != "" { // before any work: nothing the caller made is replaced
+		err = replaceable(o.out)
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, info[key])
 	}
-	return out, nil
-}
-
-func pushXcodeToolchain(ctx context.Context, stderr io.Writer) ([]any, error) {
-	const limit = 30 * time.Second
-	text, err := pushOutput(ctx, []string{"xcodebuild", "-version"}, "", limit, stderr)
+	sh, native, err := store.open(ctx, o)
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(strings.ReplaceAll(strings.TrimRight(text, "\r\n"), "\r\n", "\n"), "\n")
-	if len(lines) < 2 {
-		return nil, pushValueErr("list index out of range")
-	}
-	version := strings.Split(strings.TrimPrefix(lines[0], "Xcode "), ".")
-	for len(version) < 3 {
-		version = append(version, "0")
-	}
-	var number [3]int
-	for i := range number {
-		if number[i], err = strconv.Atoi(strings.TrimSpace(version[i])); err != nil {
-			return nil, pushValueErr("invalid literal for int() with base 10: %s", pushPyRepr(version[i]))
-		}
-	}
-	probe := func(flag string) (string, error) {
-		out, probeErr := pushOutput(ctx, []string{"xcrun", "--sdk", "iphonesimulator", flag}, "", limit, stderr)
-		return strings.TrimSpace(out), probeErr
-	}
-	sdk, err := probe("--show-sdk-version")
+	b := &builder{env: e, o: o, shell: sh, work: store.work()}
+	err = clearFolder(b.work)
 	if err != nil {
 		return nil, err
 	}
-	build, err := probe("--show-sdk-build-version")
+	defer func() { _ = removeTree(b.work) }()
+	err = b.build(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return []any{
-		fmt.Sprintf("%02d%d%d", number[0], number[1], number[2]),
-		strings.TrimPrefix(lines[1], "Build version "),
-		"iphonesimulator" + sdk,
-		build,
-	}, nil
+	answer := map[string]any{"ok": true, "native": native, "files": b.files, "bytes": b.bytes, "export_s": round(b.exported.Seconds(), 1),
+		"compile_s": round(b.compiled.Seconds(), 1)}
+	if o.out != "" {
+		answer["app"] = o.out
+		err = replaceTree(b.app, o.out)
+	} else {
+		answer["name"] = o.name
+		var added bool
+		if added, err = e.addPushed(ctx, o, b.app, answer); err == nil && !added {
+			return answer, nil // the front's own refusal; the kept shell stays the one that worked
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := store.keep(b.app); err != nil {
+		return nil, err
+	}
+	e.say("rn push: %d files replaced in %s (native code %s)", b.files, filepath.Base(sh.path), native)
+	return answer, nil
 }
 
-// pushCachedShells is cache.glob('*.app'), sorted.
-func pushCachedShells(cache string) ([]string, error) {
-	entries, err := pushReadDir(cache)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, pushOsErr(err)
-	}
-	var shells []string
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".app") {
-			shells = append(shells, cache+"/"+e.Name())
-		}
-	}
-	return shells, nil
-}
-
-// update is the body of push once the cache entry is locked.
-func (p *pushPlan) update(ctx context.Context, cli CLI, cache string, stdout, stderr io.Writer) (int, error) {
-	shells, err := pushCachedShells(cache)
-	if err != nil {
-		return 0, err
-	}
-	shell, err := p.pickShell(shells)
-	if err != nil {
-		return 0, err
-	}
-	hermesc := ""
-	if p.Hermesc != "" {
-		if hermesc, err = pushPyResolve(pushPyExpandUser(p.Hermesc)); err != nil {
-			return 0, err
-		}
-	}
-	target := shell + "/" + p.bundle
-	resolvedTarget, err := pushPyResolve(target)
-	if err != nil {
-		return 0, err
-	}
-	if !pushIsFile(target) || pushIsSymlink(target) || !pushIsRelativeTo(resolvedTarget, shell) {
-		return 0, pushValueErr("cached shell has no embedded bundle at %s", p.bundle)
-	}
-	work, err := os.MkdirTemp("", "frostline-rn-")
-	if err != nil {
-		return 0, pushOsErr(err)
-	}
-	defer func() { _ = pushForceRemoveAll(work) }()
-	app, size, err := p.spliceApp(ctx, work, shell, target, hermesc, stdout, stderr)
-	if err != nil {
-		return 0, err
-	}
-	pushLog(stderr, "native unchanged → JS-only (%d files, %.1f KB)\n", size.files, float64(size.bytes)/1024)
-	args := []string{"app", "add", app, "--name", p.Name} // a second add of a name replaces the first
-	if p.StageOnly {
+// addPushed registers the finished app through the front and puts its answer into ours.
+func (e *Env) addPushed(ctx context.Context, o *pushOptions, app string, answer map[string]any) (bool, error) {
+	args := []string{"app", "add", app, "--name", o.name}
+	if o.noWarm {
 		args = append(args, "--no-warm")
 	}
-	if p.Shared {
-		args = append(args, "--shared")
-	}
-	code, err := pushRunFront(ctx, cli, args, stdout, stderr)
-	if err != nil || code != 0 {
-		return code, err
-	}
-	return 0, p.keep(app, cache)
-}
-
-func (p *pushPlan) pickShell(shells []string) (string, error) {
-	if p.Shell == "" {
-		if len(shells) != 1 {
-			return "", pushValueErr("native changed → full build needed; build and add the simulator .app, then pass --shell APP")
-		}
-		return shells[0], nil
-	}
-	shell, err := pushPyResolve(pushPyExpandUser(p.Shell))
+	added, err := e.CLI.stream(ctx, args, e.IO.Stderr, 30*time.Minute)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	if pushPySuffix(shell) != ".app" || !pushIsFile(shell+"/Info.plist") {
-		return "", pushValueErr("provide a locally built simulator .app as the shell")
+	delete(added, "js_loop") // its hint is for an app whose JavaScript nothing here can replace
+	answer["add"] = added
+	if !ok(added) {
+		answer["ok"], answer["error"], answer["message"] = false, added["error"], added["message"]
+		return false, nil
 	}
-	return shell, nil
+	return true, nil
 }
 
-// pushRunFront runs the Frostline front with the caller's output and returns its exit status.
-func pushRunFront(ctx context.Context, cli CLI, args []string, stdout, stderr io.Writer) (int, error) {
-	cmd := cli.Command(ctx, args...)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
+func (e *Env) say(format string, args ...any) {
+	if e.IO.Stderr != nil {
+		_, _ = fmt.Fprintf(e.IO.Stderr, format+"\n", args...)
+	}
+}
+
+// runStamp is `rn stamp APP`: record the project's native inputs in a build just made from it.
+func (e *Env) runStamp(ctx context.Context, args []string) (int, error) {
+	flags, err := parseWords(args, []string{"--project", "--native-input"}, nil)
+	if err != nil {
+		return 0, err
+	}
+	if len(flags.words) != 1 {
+		return 0, fmt.Errorf("%w: rn stamp takes the app it records: frostline rn stamp MyApp.app", ErrUsage)
+	}
+	project, _ := flags.one("--project")
+	if project = e.absolute(project); project == "" {
+		project = e.Cwd
+	}
+	sh, err := openShell(e.absolute(flags.words[0]))
+	if err != nil {
+		return e.pushFailure(ctx, err), nil
+	}
+	inputs, err := nativeInputs(ctx, project, flags.values["--native-input"])
 	if err == nil {
-		return 0, nil
+		err = writeStamp(sh.path, inputs, flags.values["--native-input"])
 	}
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
-		return 0, pushOsErr(err)
+	if err != nil {
+		return e.pushFailure(ctx, err), nil
 	}
-	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		return -int(status.Signal()) & 0xff, nil
-	}
-	return exit.ExitCode(), nil
+	printJSON(e.IO.Stdout, map[string]any{"ok": true, "app": sh.path, "inputs": len(inputs)})
+	return 0, nil
 }
 
-// pushSize is what the splice changed: how many files and how many bytes.
-type pushSize struct {
-	files int
-	bytes int64
-}
-
-// spliceApp exports the JavaScript, copies the shell into work and puts the new bundle and assets into the copy. It returns
-// the copy, which is checked to differ from the shell in nothing the signature covers.
-func (p *pushPlan) spliceApp(ctx context.Context, work, shell, target, hermesc string, stdout, stderr io.Writer) (string, pushSize, error) {
-	exported, bundle := work+"/export", work+"/bundle"
-	if err := os.Mkdir(exported, 0o700); err != nil {
-		return "", pushSize{}, pushOsErr(err)
+// replaceable refuses an --out that holds anything but an earlier push's app.
+func replaceable(out string) error {
+	_, err := os.Lstat(out)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	env := append(os.Environ(), "NODE_ENV=production")
-	command := []string{"npx", "--no-install", "expo", "export:embed"}
-	entry := p.EntryFile
-	if p.Exporter == "react-native" {
-		command = []string{"npx", "--no-install", "react-native", "bundle"}
-		if entry == "" {
-			entry = "index.js"
-		}
-	}
-	if entry != "" {
-		command = append(command, "--entry-file", entry)
-	}
-	command = append(command, "--platform", "ios", "--dev", "false", "--minify", "true", "--bundle-output", bundle, "--assets-dest", exported)
-	if err := pushRun(ctx, command, p.project, env, stdout, stderr); err != nil {
-		return "", pushSize{}, err
-	}
-	if info, err := os.Stat(bundle); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return "", pushSize{}, pushValueErr("the exporter produced no bundle")
-	}
-	assets, err := pushSpliceLayout(shell, exported, p.assets)
 	if err != nil {
-		return "", pushSize{}, err
+		return fmt.Errorf("rn push: %w", err)
 	}
-	app := work + "/" + filepath.Base(shell)
-	if err = pushCopyTree(shell, app); err != nil {
-		return "", pushSize{}, pushOsErr(err)
-	}
-	err = pushRestoreMachoModes(app)
-	if err != nil {
-		return "", pushSize{}, err
-	}
-	protected, err := pushProtectedShellFiles(app)
-	if err != nil {
-		return "", pushSize{}, err
-	}
-	compiled, err := pushEmbedBundle(ctx, bundle, target, hermesc, p.project, env, stdout, stderr)
-	if err != nil {
-		return "", pushSize{}, err
-	}
-	if err = pushReplaceFile(compiled, app+"/"+p.bundle); err != nil {
-		return "", pushSize{}, pushOsErr(err)
-	}
-	if len(assets) > 0 {
-		if err = os.RemoveAll(app + "/" + p.assets); err != nil {
-			return "", pushSize{}, pushOsErr(err)
-		}
-		if err = pushCopyTree(exported+"/"+p.assets, app+"/"+p.assets); err != nil {
-			return "", pushSize{}, pushOsErr(err)
-		}
-	}
-	if p.Exporter == "expo" && pushIsDir(app+"/EXConstants.bundle") {
-		err = pushUpdateExpoConstants(ctx, p.project, app+"/EXConstants.bundle", stdout, stderr)
-		if err != nil {
-			return "", pushSize{}, err
-		}
-	}
-	after, err := pushProtectedShellFiles(app)
-	if err != nil {
-		return "", pushSize{}, err
-	}
-	if !pushProtectedEqual(protected, after) {
-		return "", pushSize{}, pushValueErr("native files changed → build and add")
-	}
-	info, err := os.Stat(compiled)
-	if err != nil {
-		return "", pushSize{}, pushOsErr(err)
-	}
-	size := pushSize{files: 1 + len(assets), bytes: info.Size()}
-	for _, rel := range assets {
-		asset, err := os.Stat(exported + "/" + rel)
-		if err != nil {
-			return "", pushSize{}, pushOsErr(err)
-		}
-		size.bytes += asset.Size()
-	}
-	return app, size, nil
-}
-
-func pushProtectedEqual(a, b map[string]pushProtectedEntry) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if w, ok := b[k]; !ok || v != w {
-			return false
-		}
-	}
-	return true
-}
-
-// keep replaces the cached shell with the one just pushed, only after the front accepted it: the copy is staged beside the
-// cache, the old entry moved aside, and the old entry put back if the swap fails.
-func (p *pushPlan) keep(app, cache string) error {
-	work, err := os.MkdirTemp(filepath.Dir(cache), ".new-")
-	if err != nil {
-		return pushOsErr(err)
-	}
-	defer func() { _ = pushForceRemoveAll(work) }()
-	staged := work + "/entry"
-	if err = os.Mkdir(staged, 0o700); err != nil {
-		return pushOsErr(err)
-	}
-	if err = pushCopyTree(app, staged+"/"+filepath.Base(app)); err != nil {
-		return pushOsErr(err)
-	}
-	backup := work + "/previous"
-	if pushExists(cache) {
-		if err = os.Rename(cache, backup); err != nil {
-			return pushOsErr(err)
-		}
-	}
-	if err = os.Rename(staged, cache); err != nil {
-		if pushExists(backup) {
-			_ = os.Rename(backup, cache)
-		}
-		return pushOsErr(err)
+	if stamp, serr := readStamp(out); serr != nil || stamp == nil {
+		return pushError("%s exists and no push made it: name a new path, or remove it", out)
 	}
 	return nil
-}
-
-// pushUpdateExpoConstants regenerates the app config of the Expo constants bundle inside the copied shell, with the project's own
-// expo-constants script.
-func pushUpdateExpoConstants(ctx context.Context, project, destination string, stdout, stderr io.Writer) error {
-	if pushIsSymlink(destination) {
-		return pushValueErr("Expo constants bundle must be a physical directory")
-	}
-	const find = "require('path').join(require('path').dirname(require.resolve('expo-constants/package.json')), 'scripts/build/getAppConfig.js')"
-	text, err := pushOutput(ctx, []string{"node", "-p", find}, project, 0, stderr)
-	if err != nil {
-		return err
-	}
-	env := append(os.Environ(), "NODE_ENV=production")
-	return pushRun(ctx, []string{"node", strings.TrimSpace(text), project, destination}, project, env, stdout, stderr)
-}
-
-// pushLog writes a diagnostic line; a closed output is not worth failing the push for.
-func pushLog(w io.Writer, format string, args ...any) {
-	_, _ = fmt.Fprintf(w, format, args...)
 }

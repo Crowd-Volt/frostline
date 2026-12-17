@@ -109,11 +109,11 @@ func (v *verbFlags) number(name string, low, high int) (int, bool, error) {
 	return n, true, nil
 }
 
-// The hidden steps lanes and the project reload adapter run: `frostline _rn-push ...` and `frostline _rn-adapter`.
-const (
-	StepPush    = "_rn-push"
-	StepAdapter = "_rn-adapter"
-)
+// StepAdapter is the hidden step the project reload adapter runs: `frostline _rn-adapter`.
+const StepAdapter = "_rn-adapter"
+
+// Subcommands are the rn verbs a person may name.
+const Subcommands = "up, down, status, reload, devmenu, push, stamp"
 
 // Run answers `frostline rn ARGS` and returns the exit code. A usage mistake is returned as an error wrapping ErrUsage with
 // nothing printed: the front prints it in its own style.
@@ -122,17 +122,16 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return 0, fmt.Errorf("%w: frostline rn needs a subcommand: up, down, status or reload", ErrUsage)
+		return 0, fmt.Errorf("%w: frostline rn needs a subcommand: "+Subcommands, ErrUsage)
 	}
 	verb, rest := args[0], args[1:]
 	switch verb {
 	case "up":
 		return e.runUp(ctx, rest)
-	case StepPush:
-		if !e.Step {
-			break
-		}
+	case "push":
 		return e.runPush(ctx, rest)
+	case "stamp":
+		return e.runStamp(ctx, rest)
 	case "down":
 		if err := noArguments(verb, rest); err != nil {
 			return 0, err
@@ -159,7 +158,7 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		}
 		return e.runAdapter(ctx), nil
 	}
-	return 0, fmt.Errorf("%w: unknown rn subcommand %.40s (up, down, status, reload, devmenu)", ErrUsage, verb)
+	return 0, fmt.Errorf("%w: unknown rn subcommand %.40s (%s)", ErrUsage, verb, Subcommands)
 }
 
 func (e *Env) runControl(ctx context.Context, verb string) int {
@@ -682,32 +681,8 @@ func (e *Env) adapt(ctx context.Context, request *adapterRequest) (map[string]an
 	return result, nil
 }
 
-// runPush is `rn push`: export the JavaScript locally and update a simulator release shell.
-func (e *Env) runPush(ctx context.Context, args []string) (int, error) {
-	flags, err := parseWords(args, []string{"--project", "--shell", "--cache-dir", "--exporter", "--entry-file", "--hermesc", "--bundle-path", "--assets-path", "--native-input"}, []string{"--stage-only", "--shared"})
-	if err != nil {
-		return 0, err
-	}
-	if len(flags.words) != 1 {
-		return 0, fmt.Errorf("%w: rn push takes the registered app name", ErrUsage)
-	}
-	pick := func(name, fallback string) string {
-		if value, found := flags.one(name); found {
-			return value
-		}
-		return fallback
-	}
-	o := PushOptions{Name: flags.words[0], Project: pick("--project", e.Cwd), Shell: pick("--shell", ""), CacheDir: pick("--cache-dir", filepath.Join(e.Home, ".cache", "frostline", "rn-shells")),
-		Exporter: pick("--exporter", "expo"), EntryFile: pick("--entry-file", ""), Hermesc: pick("--hermesc", ""), BundlePath: pick("--bundle-path", "main.jsbundle"),
-		AssetsPath: pick("--assets-path", "assets"), StageOnly: flags.on["--stage-only"], Shared: flags.on["--shared"], NativeInputs: flags.values["--native-input"]}
-	if o.Exporter != "expo" && o.Exporter != "react-native" {
-		return 0, fmt.Errorf("%w: --exporter is expo or react-native", ErrUsage)
-	}
-	return Push(ctx, e.CLI, &o, e.IO.Stdout, e.IO.Stderr), nil
-}
-
-// IsStep is a hidden step of the rn front: the project reload adapter and the push the lanes run.
-func IsStep(command string) bool { return command == StepAdapter || command == StepPush }
+// IsStep is the hidden step of the rn front: the project reload adapter.
+func IsStep(command string) bool { return command == StepAdapter }
 
 // First is the first word, or "" for none.
 func First(words []string) string {

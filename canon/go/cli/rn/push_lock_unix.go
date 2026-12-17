@@ -7,9 +7,8 @@ import (
 	"syscall"
 )
 
-// pushLock takes the exclusive advisory lock on f and keeps it until f is closed. It waits as long as another push holds it,
-// as the Python's flock did.
-func pushLock(f *os.File) error {
+// lockFile takes the exclusive advisory lock on f and keeps it until f is closed. It waits as long as another push holds it.
+func lockFile(f *os.File) error {
 	conn, err := f.SyscallConn()
 	if err != nil {
 		return err

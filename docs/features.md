@@ -16,7 +16,7 @@ Features marked **(preview)** work, but their options may change.
 | [Save and fork app data](#save-and-fork-app-data) | snapshots, and a second device from the first |
 | [Test](#test) | Maestro flows, XCTest and XCUITest, a screen matrix |
 | [Review a change](#review-a-change) | compare two builds, keep a run as named states |
-| [Work on a React Native app](#work-on-a-react-native-app) | Metro, reload, your own backends |
+| [Work on a React Native app](#work-on-a-react-native-app) | Metro, reload, your own backends; release builds with no Mac |
 | [Let an agent do it](#let-an-agent-do-it) | MCP, typed scripts, the agent skill |
 | [Work from a laptop, or share a box](#work-from-a-laptop-or-share-a-box) | over `ssh`, with the laptop client, as a team |
 | [Run in CI](#run-in-ci) | the GitHub Action |
@@ -315,6 +315,13 @@ frostline rn down
 ```
 
 Limit: Frostline does not start Metro for you.
+
+**Release builds with no Mac in the loop** (from 4.38.47). A Mac builds the release app once; `rn push` puts each JavaScript
+change into it on Linux, and refuses a change to native code. [Release builds without a Mac](react-native.md#release-builds-without-a-mac)
+
+```sh
+frostline rn push MyRelease --shell MyApp.app
+```
 
 ## Let an agent do it
 

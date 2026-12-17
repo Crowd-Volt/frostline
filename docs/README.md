@@ -22,7 +22,7 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 | [Review a run](review.md) | keep a CI run as named states: pictures, accessibility trees and clips |
 | [Testing](../canon/docs/TESTING.md) | XCTest and XCUITest bundles, Maestro flows |
 | [Slow motion](../canon/docs/TIME-SCALE.md) | recording and tests under a slowed clock |
-| [React Native and Expo](react-native.md) | edit JavaScript and reload: your Metro and backends, carried to the device |
+| [React Native and Expo](react-native.md) | edit JavaScript and reload: your Metro and backends, carried to the device; release builds with no Mac (4.38.47) |
 | [The Frostline laptop client](laptop.md) | drive a box from your Mac or Linux laptop: install, routes, agents, login, updates |
 | [One person or a team](team.md) | which one you need; add people, set limits; what is shared and how far people are separated |
 | [The first hour](../canon/docs/ALPHA-QUICKSTART.md) | everyday commands |

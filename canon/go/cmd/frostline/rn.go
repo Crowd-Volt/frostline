@@ -27,7 +27,7 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 	}
 	args, step := rn.Args(words)
 	if len(args) == 0 && !step {
-		return fail(render.ClientUsage, "frostline rn needs a subcommand: up, down, status or reload", "frostline help rn")
+		return fail(render.ClientUsage, "frostline rn needs a subcommand: "+rn.Subcommands, "frostline help rn")
 	}
 	home, err := app.rnHome()
 	if err != nil {
@@ -38,7 +38,9 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 		return writeFailure(app.stderr, err)
 	}
 	env := rn.Env{IO: rn.IO{Stdin: app.stdin, Stdout: app.stdout, Stderr: app.stderr}, Cwd: cwd, Home: home, Device: string(device), JSON: jsonMode, Step: step}
-	if rc != nil {
+	switch {
+	case rn.LocalOnly(args): // needs no front
+	case rc != nil:
 		executable := app.executable
 		if executable == "" {
 			executable, _ = os.Executable()
@@ -55,15 +57,15 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 		env.Context = rc.Name
 		environ := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "FROSTLINE_") })
 		environ = append(environ, "FROSTLINE_CONTEXT="+rc.Name, "FROSTLINE_CONFIG="+confDir, "FROSTLINE_EXTENSION_CHILD=1")
-		env.CLI = rn.CLI{Argv: []string{executable}, Env: rnWithDevice(environ, device, jsonMode)}
-	} else {
+		env.CLI = rn.CLI{Argv: []string{executable}, Env: rn.ChildEnv(environ, string(device), jsonMode)}
+	default:
 		boxCLI, refusal := app.rnBoxCLI(device, jsonMode)
 		if refusal != "" {
 			return fail(render.ClientPermission, refusal, "run it as your own account")
 		}
 		env.CLI = boxCLI
 	}
-	if device != "" {
+	if device != "" && len(env.CLI.Argv) > 0 {
 		env.CLI.Argv = append(env.CLI.Argv, "--device", string(device))
 	}
 	// Ctrl-C and a plain kill reach the session, which closes its forwards.
@@ -79,16 +81,6 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 		return 130
 	}
 	return code
-}
-
-func rnWithDevice(environ []string, device wire.DeviceID, jsonMode bool) []string {
-	if device != "" {
-		environ = append(environ, "FROSTLINE_DEVICE="+string(device))
-	}
-	if jsonMode {
-		environ = append(environ, "FROSTLINE_JSON=1")
-	}
-	return environ
 }
 
 func (app *frontend) rnHome() (string, error) {

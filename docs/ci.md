@@ -5,6 +5,7 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 
 - [The smallest workflow](#the-smallest-workflow)
 - [Build on macOS, test on Linux](#build-on-macos-test-on-linux)
+- [React Native: the Mac builds once](#react-native-the-mac-builds-once)
 - [Inputs and outputs](#inputs-and-outputs)
 - [How long it takes, and caching](#how-long-it-takes-and-caching)
 - [A self-hosted runner: always warm](#a-self-hosted-runner-always-warm)
@@ -41,14 +42,38 @@ with `xcodebuild build-for-testing`, passes the build (encrypted in a public rep
 your Maestro flows, and a scripted agent drive on Linux. A sample app comes with it to try first.
 [Its README](../canon/ci/examples/ios-on-linux/README.md) walks through it.
 
-React Native and Expo: the action needs a build with its JavaScript embedded (a Release simulator build), because no Metro
-runs in the job. For live work against Metro, see [React Native](react-native.md).
+## React Native: the Mac builds once
+
+From 4.38.47. A React Native or Expo release build carries its JavaScript. Give the action that build as `rn-shell` and your
+project as `rn-project`, and it puts the pull request's JavaScript into the build on Linux
+([`frostline rn push`](react-native.md#release-builds-without-a-mac)) and tests that app. The
+Mac job runs only when native code changes.
+
+```yaml
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm ci
+      - uses: crowd-volt/frostline@alpha-4.38.46     # pin the commit SHA of the release you reviewed
+        with:
+          rn-shell: shell/MyApp.app           # Release, arm64 simulator, from a macOS job
+          rn-project: .
+          flows: flows/
+```
+
+A native change since the build (a native package, its version, a config plugin, `ios/`) stops the job with
+`rn push: the project's native code changed since this shell was built (...): build a new shell on a Mac`. The build
+records what it fits on its first push: keep the `rn-app` output and pass it as `rn-shell` in later runs. On an arm64
+runner the action installs `qemu-user-static` to run React Native's x86-64 Hermes compiler, unless you pass `rn-hermesc`.
+
+For live work against Metro, see [React Native](react-native.md).
 
 ## Inputs and outputs
 
 | Input | Default | What it does |
 | --- | --- | --- |
 | `app`, `flows` | | run the flows against the app; a folder of flows is a suite with JUnit results |
+| `rn-shell`, `rn-project` | , `.` | instead of `app`: put the project's JavaScript into this React Native release build and test that |
+| `rn-entry-file`, `rn-hermesc` | | the entry the build used; a Hermes compiler for the runner |
 | `xctest-products`, `xctest-platform` | | run `frostline test xctest` on the `build-for-testing` products |
 | `record-flow` | the folder's first | with a folder of flows, the one to record |
 | `devices` | `1` | devices a suite runs on at once |
@@ -61,7 +86,7 @@ runs in the job. For live work against Metro, see [React Native](react-native.md
 | `install` | `true` | `false` uses a Frostline already set up on a self-hosted runner |
 | `version` | the action's tag | the release to install |
 
-Outputs: `result` (`passed` or `failed`), `recording-url`, `results-url`. All of them: [action.yml](../action.yml).
+Outputs: `result` (`passed` or `failed`), `recording-url`, `results-url`, `rn-app`. All of them: [action.yml](../action.yml).
 
 ## How long it takes, and caching
 
