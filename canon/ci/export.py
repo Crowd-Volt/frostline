@@ -398,6 +398,91 @@ def with_gunzip(files):
     return out
 
 
+DECODE_MIN = 20   # an encoded run shorter than this is a word, a hash prefix or a flag, never a hidden sentence
+_B64_RUN = re.compile(rb'(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/]{%d,}={0,2}(?![A-Za-z0-9+/=_-])' % DECODE_MIN)
+_B64URL_RUN = re.compile(rb'(?<![A-Za-z0-9+/=_-])[A-Za-z0-9_-]{%d,}={0,2}(?![A-Za-z0-9+/=_-])' % DECODE_MIN)
+_HEX_RUN = re.compile(rb'(?<![0-9A-Za-z])(?:[0-9A-Fa-f]{2}){%d,}(?![0-9A-Za-z])' % (DECODE_MIN // 2))
+_ESC = rb'\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|%[0-9A-Fa-f]{2}'
+_TOKEN = re.compile(rb'[^\s"\'<>]{%d,}' % DECODE_MIN)
+_ESC_ONE = re.compile(_ESC)
+
+
+def b64_decode(run):
+    """the bytes a base64 (or base64url) run stands for, or None: only a run that decodes and encodes back to itself counts, so
+    a path or an identifier that merely looks like base64 is not read as one"""
+    url = b'-' in run or b'_' in run
+    body = run.rstrip(b'=')
+    pad = b'=' * (-len(body) % 4)
+    if len(body) % 4 == 1:
+        return None
+    try:
+        raw = (base64.urlsafe_b64decode if url else base64.b64decode)(body + pad)
+    except (binascii.Error, ValueError):
+        return None
+    again = (base64.urlsafe_b64encode if url else base64.b64encode)(raw)
+    return raw if again.rstrip(b'=') == body else None
+
+
+def _unescape(m):
+    e = m.group(0)
+    if e[:2] == b'\\u':
+        return chr(int(e[2:], 16)).encode('utf-8', 'surrogatepass')
+    return bytes([int(e[-2:], 16)])
+
+
+def decoded_runs(data):
+    """[(start, end, kind, decoded bytes)] for each base64, base64url, hex and \\u / \\x / %-escaped run of DECODE_MIN or more
+    characters in DATA, gzip inside one taken out"""
+    runs = []
+    for kind, rx in (('b64', _B64_RUN), ('b64url', _B64URL_RUN)):
+        for m in rx.finditer(data):
+            if kind == 'b64url' and not re.search(rb'[-_]', m.group(0)):
+                continue   # the same run as plain base64, read once
+            raw = b64_decode(m.group(0))
+            if raw is not None:
+                runs.append((m.start(), m.end(), kind, raw))
+    for m in _HEX_RUN.finditer(data):
+        runs.append((m.start(), m.end(), 'hex', bytes.fromhex(m.group(0).decode())))
+    if b'\\' in data or b'%' in data:
+        for m in _TOKEN.finditer(data):
+            if _ESC_ONE.search(m.group(0)):
+                runs.append((m.start(), m.end(), 'escape', _ESC_ONE.sub(_unescape, m.group(0).replace(b'\\\\', b'\\'))))
+    out = []
+    for s, e, kind, raw in runs:
+        if raw.startswith(b'\x1f\x8b'):
+            try:
+                with gzip.GzipFile(fileobj=io.BytesIO(raw)) as g:
+                    raw = g.read(GUNZIP_MAX + 1)[:GUNZIP_MAX]
+            except (OSError, EOFError):
+                pass   # bytes that only start like gzip: scanned as they are
+        out.append((s, e, kind, raw))
+    return out
+
+
+def with_decoded(files, depth=2):
+    """files plus, for each file with encoded runs (decoded_runs), their decoded bytes joined by newlines under PATH!decoded,
+    read again for runs inside them down to DEPTH levels: the word scan reads what a base64 field hides. Only the word scan
+    reads these: the secret scanners would meet every made-up token a redaction corpus keeps encoded on purpose."""
+    out = dict(files)
+    layer = files
+    for _ in range(depth):
+        nxt = {}
+        for p, data in sorted(layer.items()):
+            if data is None:
+                continue
+            runs = decoded_runs(data)
+            if runs:
+                nxt[p + '!decoded'] = b'\n'.join(raw for _, _, _, raw in runs)
+        out.update(nxt)
+        layer = nxt
+    return out
+
+
+def source_path(path):
+    """the file a scan entry (PATH!gunzip, PATH!decoded) was read from: the allows that cover that file cover what is inside it"""
+    return path.split('!', 1)[0]
+
+
 def walk(out):
     """{path: bytes} of every file in out (not .git)."""
     files = {}
@@ -443,6 +528,9 @@ class Spec:
     A rule that matches nothing is a finding (a stale rule hides a change), like an unused whitelist line."""
 
     def __init__(self, doc, gate_rx):
+        self.gate_rx = gate_rx
+        net = (doc.get('kinds') or {}).get('network')
+        self.net = re.compile(net.encode(), re.I) if net else None
         self.allow = sorted(((a['literal'].encode(), a.get('why', ''), a.get('paths'),
                              re.compile(re.escape(a['literal'].encode()) + b'(?=%s)' % a['edge'].encode()) if a.get('edge') else None)
                             for a in doc.get('allow', [])), key=lambda a: -len(a[0]))
@@ -495,7 +583,7 @@ class Spec:
         """data with every allow literal replaced by a NUL-delimited token (no rule and no scrub word matches a NUL); with PATH,
         only the literals with no `paths` and those whose paths cover it (what the gate lets through in that file)."""
         for i, (lit, _, paths, edge) in enumerate(self.allow):
-            if path is None or not paths or any(covers(g, path) for g in paths):
+            if path is None or not paths or any(covers(g, source_path(path)) for g in paths):
                 token = b'\0%d\0' % i
                 data = edge.sub(lambda _m: token, data) if edge else data.replace(lit, token)
         return data
@@ -743,7 +831,55 @@ def _rewrite_comments(spec: Spec, path: str, data: bytes, rx: re.Pattern, rep: b
 
 def _rewrite(spec: Spec, path: str, data: bytes, hits: collections.Counter, name: bool = False) -> bytes:
     """DATA (a file's bytes, or with NAME its path) after the rules in order. Allow literals are masked first, and one a rule
-    writes is final; a `scope: comments` rule never applies to a path."""
+    writes is final; a `scope: comments` rule never applies to a path. Then, in a file, each encoded run whose decoded text
+    still meets a scrub word gets the same rules inside it (_rewrite_encoded)."""
+    data = _rewrite_plain(spec, path, data, hits, name)
+    return data if name else _rewrite_encoded(spec, path, data, hits)
+
+
+def doc_value(word: bytes) -> tuple[str, bytes]:
+    """(kind, documentation value) for a network word: an IPv4 address keeps its last number in 192.0.2.0/24 (RFC 5737), a tailnet
+    IPv6 address becomes 2001:db8::a:1 (RFC 3849), a tailnet's `<label>.ts.net` becomes `tailnet.example`"""
+    if word.lower().endswith(b'.ts.net'):
+        return 'tailnet name', b'tailnet.example'
+    if b':' in word:
+        return 'tailnet ipv6', b'2001:db8::a:1'
+    return 'ipv4', b'192.0.2.' + word.rsplit(b'.', 1)[1]
+
+
+def _rewrite_encoded(spec: Spec, path: str, data: bytes, hits: collections.Counter) -> bytes:
+    """DATA with each base64, base64url or hex run (decoded_runs) whose decoded text meets a scrub word (the allows that cover
+    PATH apply) decoded, given the rewrite rules, its network words made documentation values (doc_value), and encoded back the
+    same way. A clean run, a binary one and a gzip one are left as
+    they are: the gate reads those decoded and refuses what is left. hits['encoded'] counts the runs changed."""
+    if spec.gate_rx is None or b'\0' in data:
+        return data
+    out, last = [], 0
+    for s, e, kind, _ in sorted(decoded_runs(data)):
+        if s < last or kind not in ('b64', 'b64url', 'hex'):
+            continue
+        run = data[s:e]
+        raw = bytes.fromhex(run.decode()) if kind == 'hex' else b64_decode(run)
+        if raw is None or b'\0' in raw or raw.startswith(b'\x1f\x8b') or not spec.gate_rx.search(spec.mask(raw, path)):
+            continue
+        new = _rewrite(spec, path, raw, hits)
+        if spec.net is not None:
+            new = spec.unmask(spec.net.sub(lambda m: doc_value(m.group(0))[1], spec.mask(new, path)))
+        if new == raw:
+            continue
+        if kind == 'hex':
+            enc = new.hex().encode()
+            enc = enc.upper() if run.isupper() else enc
+        else:
+            enc = (base64.urlsafe_b64encode if kind == 'b64url' else base64.b64encode)(new)
+            enc = enc if run.endswith(b'=') else enc.rstrip(b'=')
+        out += [data[last:s], enc]
+        last = e
+        hits['encoded'] += 1
+    return b''.join(out) + data[last:] if out else data
+
+
+def _rewrite_plain(spec: Spec, path: str, data: bytes, hits: collections.Counter, name: bool = False) -> bytes:
     data = spec.mask(data)
     if spec.any is None or not spec.any.search(data):
         return spec.unmask(data)
@@ -920,7 +1056,7 @@ def transform(out, selected, generated, spec, tracked=frozenset()):
     renamed = sum(1 for p in cur if p != srcpath[p])
     extra = {'dropped_by_category': {c: len(v) for c, v in sorted(dropped.items())}, 'dropped': {c: sorted(v) for c, v in dropped.items()},
              'rewrites_by_category': dict(sorted(by_cat.items())), 'rewrites_by_rule': {str(i): hits[i] + path_hits[i] for i in range(len(spec.rewrite))},
-             'files_rewritten': changed, 'paths_renamed': renamed, 'repin_files': len(pin_subs), 'repin_substitutions': sum(pin_subs.values()),
+             'files_rewritten': changed, 'encoded_runs_rewritten': hits['encoded'], 'paths_renamed': renamed, 'repin_files': len(pin_subs), 'repin_substitutions': sum(pin_subs.values()),
              'repin_passes': passes, 'renamed': {srcpath[p]: p for p in cur if p != srcpath[p]},
              'unpinned': {f: sorted(r) for f, r in sorted(unpinned.items())}}
     summary = 'kept=%d dropped=%d unpinned=%d rewritten=%d renamed=%d rewrite_hits=%d repinned_files=%d | %s' % (
@@ -1949,7 +2085,7 @@ def main(argv=None):
         results.append(transformed)
         results.append(check_paths(out, selected, refused, unused, files, generated, own_record(git, a.ref)))
         scan = with_gunzip(files)
-        results.append(check_scrub(scan, a.words, spec))
+        results.append(check_scrub(with_decoded(scan), a.words, spec))
         with tempfile.NamedTemporaryFile('w', suffix='.emails', delete=False) as tf:
             tf.write(emails_text)
         try:

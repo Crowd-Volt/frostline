@@ -791,6 +791,72 @@ class TestTransform(Fixture):
         self.assertEqual(r['scrub']['status'], 'FAIL')
         self.assertIn('pub/log.gz!gunzip', [f['path'] for f in r['scrub']['findings']])
 
+    def test_words_inside_an_encoded_field_are_found(self):
+        # SEC-history-h12 P2: base64, hex and escaped runs of 20 or more characters are read decoded, gzip inside them too;
+        # a word no rule rewrites is refused
+        import base64 as b64
+        import gzip as gz
+        for name, enc in (('b64', b64.b64encode(b'ssh zzprivate frostline mcp').decode()),
+                          ('url', b64.urlsafe_b64encode(b'\xfb\xff ssh zzprivate frostline mcp').decode().rstrip('=')),
+                          ('hex', b'ssh zzprivate frostline mcp'.hex()),
+                          ('esc', ''.join('\\u%04x' % ord(c) for c in 'ssh zzprivate')),
+                          ('pct', ''.join('%%%02X' % ord(c) for c in 'ssh zzprivate')),
+                          ('gzb64', b64.b64encode(gz.compress(b'crash on zzprivate\n', mtime=0)).decode())):
+            with self.subTest(name):
+                self.write('pub/case.json', json.dumps({'stdout': enc}) + '\n')
+                self.commit(name)
+                _, r = self.run_export('pub/\n', self.rules(kinds={'people': 'zzprivate'}), out='out-' + name)
+                self.assertEqual(r['scrub']['status'], 'FAIL')
+                self.assertIn('pub/case.json!decoded', [f['path'] for f in r['scrub']['findings']])
+
+    def test_an_encoded_field_gets_the_rewrites_inside_it_and_keeps_its_encoding(self):
+        # SEC-history-h12 P2: an old commit's fixture hid a word in base64 and hex; the export rewrites inside the field, so the
+        # export of that commit (and the public history built from it) is clean, and a clean or binary field is never touched
+        import base64 as b64
+        hidden = b'{"run": "/var/lib/acmeapp-launch/r/1", "host": "ssh dev@box-7"}'
+        clean = b'{"run": "/var/lib/demoapp-launch/r/1", "host": "ssh dev@lab-7"}'
+        png = b64.b64encode(b'\x89PNG\0' * 8).decode()
+        plain = b64.b64encode(b'nothing private in this field at all').decode()
+        self.write('pub/case.json', json.dumps({'a': b64.b64encode(hidden).decode(), 'b': hidden.hex().upper(),
+                                                'c': b64.urlsafe_b64encode(b'\xfb' + hidden).decode().rstrip('='), 'png': png,
+                                                'plain': plain}) + '\n')
+        self.commit('encoded')
+        _, r = self.run_export('pub/\n', self.rules())
+        self.assertEqual(r['scrub']['status'], 'PASS', r['scrub']['findings'])
+        self.assertEqual(r['transform']['extra']['encoded_runs_rewritten'], 3)
+        got = json.loads((self.root / 'out/pub/case.json').read_text())
+        self.assertEqual(b64.b64decode(got['a']), clean)
+        self.assertEqual(bytes.fromhex(got['b']), clean)
+        self.assertTrue(got['b'].isupper())
+        self.assertEqual(b64.urlsafe_b64decode(got['c'] + '=' * (-len(got['c']) % 4)), b'\xfb' + clean)
+        self.assertNotIn('=', got['c'])
+        self.assertEqual((got['png'], got['plain']), (png, plain))
+
+    def test_a_network_word_inside_an_encoded_field_becomes_a_documentation_value(self):
+        import base64 as b64
+        lab = '.'.join(['10', '0', '0', '5'])
+        self.write('pub/case.json', json.dumps({'in': b64.b64encode(('postgres://app:x@%s/app' % lab).encode()).decode()}) + '\n')
+        self.commit('net')
+        rules = self.rules(kinds={'app_name': 'acmeapp', 'lab_host': 'box-[0-9]+',
+                                  'network': r'(?<![0-9])10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?![0-9])'})
+        _, r = self.run_export('pub/\n', rules)
+        self.assertEqual(r['scrub']['status'], 'PASS', r['scrub']['findings'])
+        got = json.loads((self.root / 'out/pub/case.json').read_text())
+        self.assertEqual(b64.b64decode(got['in']), b'postgres://app:x@192.0.2.5/app')
+
+    def test_an_allow_for_a_file_covers_what_its_encoded_fields_hide(self):
+        import base64 as b64
+        self.write('pub/case.json', json.dumps({'stdout': b64.b64encode(b'fixture runs on box-1 only').decode()}) + '\n')
+        self.commit('allowed')
+        _, r = self.run_export('pub/\n', self.rules(allow=[{'literal': 'box-1', 'why': 't', 'paths': ['pub/case.json']}]))
+        self.assertEqual(r['scrub']['status'], 'PASS', r['scrub']['findings'])
+
+    def test_text_that_only_looks_encoded_is_not_read_as_a_finding(self):
+        self.write('pub/ids.txt', 'TestReviewCorpusLosesEverySecretAShapeCanName canon/go/domain/redact/testdata/review\n' + 'ab' * 40 + '\n')
+        self.commit('plain')
+        _, r = self.run_export('pub/\n', self.rules())
+        self.assertEqual(r['scrub']['status'], 'PASS', r['scrub']['findings'])
+
     def test_the_same_ref_and_rules_give_the_same_commit(self):
         rules = self.rules()
         self.run_export('pub/\n', rules, out='one')

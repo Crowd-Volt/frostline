@@ -166,7 +166,7 @@ gitleaks private-key b0552b760df64e640185749d003c90ac30baad269f9e9ef91ab9eb68e1a
 trufflehog GoogleGeminiAPIKey 10e9550af2ade92ee325d3667b77a4a1362aeccdafbeab4a9f42220febb0d0e0 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
 trufflehog Github 333d1694b15d732d1c87dfc24bc2c599494a4822b02f10536ea3b3b31cc3ca16 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
 trufflehog URI 1231625e7e70c4e56347672932d37a1c35eff89051483b37cbd09f7b9c58337e read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
-trufflehog Postgres afa9e3905b1322f6f4865e3f1f6a1716b4adbb6037a6ce56dd7c4f67f4b3ecbe read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog Postgres 8b1ebb7219d7eeb9b36ee45250532b1cd68b803ed3e54fe834c5ca7b87c2fc9d read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
 trufflehog SlackWebhook 1e3cad8a107181a3c0cdf1d1e3fc8b8b25b9a266ce9f770fd3183a76d228b827 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
 trufflehog URI a23582b5c34d9cdb560a2e631ce3e8a9edb3b26e79ec5753a26916e82445ff65 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
 trufflehog MongoDB 0da947a6f4dc6305a00343b1fa1658144410a18cbebd7ca5e058ebdea51d7d3c read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
