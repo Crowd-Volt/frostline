@@ -1,11 +1,13 @@
 package fls1
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 )
 
@@ -71,11 +73,18 @@ type mnode struct {
 // own ancestor, no chain of layers or host links is deeper than MaxDepth. A viewer may still guard its own walks; it never
 // has to.
 type Mirror struct {
-	nodes   map[uint64]*mnode
-	byCtx   map[uint64]map[uint64]struct{} // context -> its nodes, so a CTXDROP costs its own nodes, not the scene
-	ctxs    map[uint64]uint64              // context -> root
-	paths   map[Hash]PathOp
-	lists   map[uint64]struct{} // per message: nodes whose KIDS were set, or that parented a node dropped since
+	nodes map[uint64]*mnode
+	byCtx map[uint64]map[uint64]struct{} // context -> its nodes, so a CTXDROP costs its own nodes, not the scene
+	ctxs  map[uint64]uint64              // context -> root
+	paths map[Hash]PathOp
+	lists map[uint64]struct{} // per message: nodes whose KIDS were set, or that parented a node dropped since
+	// What the last message changed, for Viewer.Commit: the nodes it changed or dropped as they were before it, the ids it
+	// made, the roots of the contexts it declared (0: the context is new), the contexts it dropped, the paths it defined.
+	was     map[uint64]*mnode
+	made    map[uint64]struct{}
+	roots   map[uint64]uint64
+	ctxGone map[uint64]struct{}
+	drawn   []Hash
 	display uint64
 	media   float64
 	bytes   int  // the encoded size of every op a SNAPSHOT of the scene holds (nodes, paths, contexts)
@@ -89,7 +98,8 @@ type Mirror struct {
 // NewMirror returns an empty mirror; it is ready after the first SNAPSHOT.
 func NewMirror() *Mirror {
 	return &Mirror{nodes: map[uint64]*mnode{}, byCtx: map[uint64]map[uint64]struct{}{}, ctxs: map[uint64]uint64{},
-		paths: map[Hash]PathOp{}, lists: map[uint64]struct{}{}}
+		paths: map[Hash]PathOp{}, lists: map[uint64]struct{}{}, was: map[uint64]*mnode{}, made: map[uint64]struct{}{},
+		roots: map[uint64]uint64{}, ctxGone: map[uint64]struct{}{}}
 }
 
 // Ready reports whether a SNAPSHOT has been applied.
@@ -130,7 +140,8 @@ func (m *Mirror) Apply(ctx context.Context, msg Message) error {
 }
 
 func (m *Mirror) apply(ctx context.Context, ops []Op) error {
-	clear(m.lists)
+	m.lists, m.was, m.made = map[uint64]struct{}{}, map[uint64]*mnode{}, map[uint64]struct{}{} // new: one large message is not kept
+	m.roots, m.ctxGone, m.drawn = map[uint64]uint64{}, map[uint64]struct{}{}, nil
 	m.links = false
 	for i, op := range ops {
 		if i%applyCheckEvery == 0 {
@@ -160,6 +171,11 @@ func (m *Mirror) capped() error {
 	return nil
 }
 
+// sameFloats compares by bits: what the wire carries.
+func sameFloats(a, b []float32) bool {
+	return slices.EqualFunc(a, b, func(x, y float32) bool { return math.Float32bits(x) == math.Float32bits(y) })
+}
+
 // opBytes is op's encoded size in a SNAPSHOT, opcode included.
 func (m *Mirror) opBytes(op Op) int {
 	w := writer{}
@@ -182,6 +198,22 @@ func (m *Mirror) groupBytes(p *PropsOp, g int) int {
 	w.props(&one)
 	m.coded += len(w.b)
 	return len(w.b) - uvarintLen(p.ID) - uvarintLen(one.Groups)
+}
+
+// change returns the node to change, having kept it as it was before the message.
+func (m *Mirror) change(id uint64) (*mnode, error) {
+	n, err := m.node(id)
+	if err != nil {
+		return nil, err
+	}
+	_, kept := m.was[id]
+	_, made := m.made[id]
+	if !kept && !made {
+		old := *n
+		old.anims = slices.Clone(n.anims) // unanim edits the list in place; kids and the property slices are only replaced
+		m.was[id] = &old
+	}
+	return n, nil
 }
 
 func (m *Mirror) node(id uint64) (*mnode, error) {
@@ -223,6 +255,10 @@ func (m *Mirror) drop(id uint64) {
 	if n == nil {
 		return
 	}
+	_, kept := m.was[id]
+	if _, made := m.made[id]; !kept && !made {
+		m.was[id] = n
+	}
 	m.bytes -= n.size
 	m.ops -= n.ops
 	if set := m.byCtx[n.ctx]; set != nil {
@@ -254,6 +290,9 @@ func (m *Mirror) op(op Op) error {
 			m.bytes -= m.opBytes(CtxOp{Ctx: o.Ctx, Root: old})
 			m.ops--
 		}
+		if _, kept := m.roots[o.Ctx]; !kept {
+			m.roots[o.Ctx] = old
+		}
 		m.ctxs[o.Ctx] = o.Root
 		m.bytes += m.opBytes(o)
 		m.ops++
@@ -264,6 +303,7 @@ func (m *Mirror) op(op Op) error {
 			m.ops--
 		}
 		delete(m.ctxs, o.Ctx)
+		m.ctxGone[o.Ctx] = struct{}{}
 		for id := range m.byCtx[o.Ctx] {
 			m.drop(id)
 		}
@@ -276,9 +316,13 @@ func (m *Mirror) op(op Op) error {
 		if m.nodes[o.ID] != nil {
 			return sceneErr("node %d exists", o.ID)
 		}
+		if _, was := m.was[o.ID]; was { // an id names one node for the life of a stream
+			return sceneErr("node %d is made again in the message that dropped it", o.ID)
+		}
 		if len(m.nodes) >= MaxNodes {
 			return sceneErr("over %d nodes", MaxNodes)
 		}
+		m.made[o.ID] = struct{}{}
 		n := &mnode{kind: o.Kind, ctx: o.Ctx, props: PropsOp{ID: o.ID}, head: m.opBytes(o)}
 		m.nodes[o.ID] = n
 		set := m.byCtx[o.Ctx]
@@ -294,7 +338,7 @@ func (m *Mirror) op(op Op) error {
 		}
 		m.drop(o.ID)
 	case KidsOp:
-		n, err := m.node(o.ID)
+		n, err := m.change(o.ID)
 		if err != nil {
 			return err
 		}
@@ -311,7 +355,7 @@ func (m *Mirror) op(op Op) error {
 		m.lists[o.ID] = struct{}{} // its children are checked and parented at the end of the message
 		m.resize(n)
 	case PropsOp:
-		n, err := m.node(o.ID)
+		n, err := m.change(o.ID)
 		if err != nil {
 			return err
 		}
@@ -339,11 +383,14 @@ func (m *Mirror) op(op Op) error {
 			m.bytes -= m.opBytes(old)
 			m.ops--
 		}
+		if !ok || !bytes.Equal(old.Verbs, o.Verbs) || !sameFloats(old.Floats, o.Floats) {
+			m.drawn = append(m.drawn, o.Hash)
+		}
 		m.paths[o.Hash] = o
 		m.bytes += m.opBytes(o)
 		m.ops++
 	case AnimOp:
-		n, err := m.node(o.ID)
+		n, err := m.change(o.ID)
 		if err != nil {
 			return err
 		}
@@ -356,7 +403,7 @@ func (m *Mirror) op(op Op) error {
 		n.animsB += size
 		m.resize(n)
 	case UnanimOp:
-		n, err := m.node(o.ID)
+		n, err := m.change(o.ID)
 		if err != nil {
 			return err
 		}

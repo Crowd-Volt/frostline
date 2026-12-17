@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -117,29 +118,70 @@ func runScene(t *testing.T, feed *tapFeed, tune func(*sceneSession)) (sceneOut, 
 	return readScene(t, buf.Bytes()), s, sceneEnd{err}
 }
 
-// Every fixture passes through unchanged: each message is written again byte for byte, in order, tagged, with its seq.
-func TestEveryFixtureMessagePassesThroughAsItWas(t *testing.T) {
+// Every fixture message is passed on in order, tagged, with this host's own seq; what is not a scene message byte for byte.
+func TestEveryFixtureMessageIsPassedOnInOrder(t *testing.T) {
 	for _, route := range []string{"spring-curves", "drag-coast", "push-pop", "sheet-detent", "glass-overlap"} {
 		frames := fixtureFrames(t, route)
 		out, s, end := runScene(t, &tapFeed{frames: frames}, nil)
-		err := end.err
-		if !errors.Is(err, io.EOF) {
+		if err := end.err; !errors.Is(err, io.EOF) {
 			t.Fatalf("%s: %v", route, err)
 		}
 		if s.refused != 0 || len(out.heads) != len(frames) {
 			t.Fatalf("%s: %d records for %d frames, %d refused", route, len(out.heads), len(frames), s.refused)
 		}
+		seq := uint32(0)
 		for i, h := range out.heads {
-			if h.FLS1 == nil || *h.FLS1 != i+1 || !bytes.Equal(out.bodies[i], frames[i]) {
+			scene := h.Tag == "commit" || h.Tag == "snapshot"
+			if h.FLS1 == nil || *h.FLS1 != i+1 || !scene && !bytes.Equal(out.bodies[i], frames[i]) {
 				t.Fatalf("%s record %d: %+v differs from the fixture", route, i, h)
 			}
-			if (h.Tag == "commit" || h.Tag == "snapshot") != (h.Seq != nil) {
-				t.Fatalf("%s record %d: tag %s with seq %v", route, i, h.Tag, h.Seq)
+			if scene {
+				seq++
+			}
+			if scene != (h.Seq != nil) || scene && *h.Seq != seq {
+				t.Fatalf("%s record %d: tag %s with seq %v, want %d", route, i, h.Tag, h.Seq, seq)
 			}
 			if (h.Tag == "snapshot") != (h.Images != nil) {
 				t.Fatalf("%s record %d: tag %s names images %v", route, i, h.Tag, h.Images)
 			}
 		}
+	}
+}
+
+// A tap that describes the same layers again under new ids changes nothing for a viewer: no record, no gap in the seqs. A
+// commit lost on the way from the tap is a refusal, whatever the host's own seqs say.
+func TestACommitThatChangesNothingIsNotWrittenAndALostOneIsRefused(t *testing.T) {
+	layer := func(id uint64, x float32) []fls1.Op {
+		return []fls1.Op{fls1.NodeOp{ID: id, Ctx: 1}, fls1.PropsOp{ID: id, Groups: 1 << fls1.GPosition, Position: [2]float32{x, 0}},
+			fls1.CtxOp{Ctx: 1, Root: id}}
+	}
+	frames := framed(t, hello(), scene0(1, layer(1, 5)...),
+		fls1.Commit{Seq: 2, Media: 2, Ops: append(layer(2, 5), fls1.DropOp{ID: 1})},
+		fls1.Commit{Seq: 3, Media: 3, Ops: append(layer(3, 6), fls1.DropOp{ID: 2})},
+		fls1.Commit{Seq: 5, Media: 4, Ops: append(layer(4, 7), fls1.DropOp{ID: 3})},
+		hello(), scene0(1, layer(1, 8)...))
+	out, s, _ := runScene(t, &tapFeed{frames: frames}, nil)
+	var got []string
+	for _, h := range out.heads {
+		switch {
+		case h.Seq != nil:
+			got = append(got, fmt.Sprint(h.Tag, *h.Seq))
+		case h.Refused != "":
+			got = append(got, "refused")
+		}
+	}
+	if want := []string{"snapshot1", "commit2", "refused", "snapshot3"}; !slices.Equal(got, want) {
+		t.Fatalf("records %v, want %v", got, want)
+	}
+	if s.resyncs != 1 {
+		t.Fatalf("%d resyncs", s.resyncs)
+	}
+	m, err := fls1.Decode(out.bodies[2][4:], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := m.(fls1.Commit); !ok || len(c.Ops) != 1 {
+		t.Fatalf("the commit that moves a layer is %+v", m)
 	}
 }
 
@@ -199,7 +241,7 @@ func TestABrokenTapMessageIsRefusedAndTheTapResyncs(t *testing.T) {
 	frames := framed(t, hello(), scene0(1, fls1.NodeOp{ID: 1, Ctx: 1}),
 		fls1.Commit{Seq: 2, Media: 2, Ops: []fls1.Op{fls1.PropsOp{ID: 9, Groups: 1 << fls1.GOpacity, Opacity: 1}}}, // unknown node
 		fls1.Commit{Seq: 3, Media: 3}, // dropped by the reader until the next HELLO
-		hello(), scene0(4, fls1.NodeOp{ID: 1, Ctx: 1}), fls1.Commit{Seq: 5, Media: 5})
+		hello(), scene0(4, fls1.NodeOp{ID: 1, Ctx: 1}), fls1.Commit{Seq: 5, Media: 5, Ops: []fls1.Op{fls1.NodeOp{ID: 2, Ctx: 1}}})
 	frames = append(frames, []byte{0, 0, 0, 3, byte(fls1.TagCommit), 1, 2}, []byte{0, 0, 0, 1, 0x7e}) // truncated, unknown tag
 	frames = append(frames, framed(t, fls1.Touch{Phase: fls1.TouchBegan, X: 1, Y: 1}, hello(), scene0(6))...)
 	feed := &tapFeed{frames: frames}
@@ -317,7 +359,7 @@ func TestACheckpointAViewerCannotReadIsARefusalNotTheEnd(t *testing.T) {
 		for i := range n {
 			seq := from + uint32(i) //nolint:gosec // a few
 			out = append(out, fls1.Commit{Seq: seq, Media: float64(seq),
-				Ops: []fls1.Op{fls1.PropsOp{ID: 1, Groups: 1 << fls1.GOpacity, Opacity: 0.5}}})
+				Ops: []fls1.Op{fls1.PropsOp{ID: 1, Groups: 1 << fls1.GOpacity, Opacity: 1 / float32(i+2)}}})
 		}
 		return out
 	}

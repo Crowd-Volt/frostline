@@ -39,7 +39,8 @@ import (
 //	                                                                   new SNAPSHOT
 //
 // K counts the fls1 records. tag is hello, snapshot, commit, clock or bye; SNAPSHOT and COMMIT carry their seq, contiguous
-// from 1 for this call (a SNAPSHOT after a refusal starts the scene again). A SNAPSHOT record is also a checkpoint. The
+// from 1 for this call (a SNAPSHOT after a refusal starts the scene again). Node ids and seqs are this host's, and a COMMIT
+// carries only what changed (fls1.Viewer): a tap commit that changes nothing is not written. A SNAPSHOT record is also a checkpoint. The
 // session ends when the caller's stdin ends, the device's session does, the tap says BYE, or the tap keeps breaking the format.
 type Scene struct{ verbs *Verbs }
 
@@ -193,6 +194,8 @@ func watchSession(ctx context.Context, obs ports.Observer) error {
 type sceneSession struct {
 	w      io.Writer
 	mirror *fls1.Mirror
+	// viewer names the mirror's nodes for the viewers and cuts each commit down to what changed
+	viewer *fls1.Viewer
 	// sent is the images a late viewer still holds: live.py keeps only those the newest SNAPSHOT or checkpoint names, so an
 	// image it no longer names moves to dropped, and is written again when the tap sends it again
 	sent, dropped map[fls1.Hash]struct{}
@@ -208,7 +211,8 @@ type sceneSession struct {
 	resyncs                                 int
 
 	mu     sync.Mutex
-	seq    uint32 // the last SNAPSHOT/COMMIT seq written
+	seq    uint32 // the last SNAPSHOT/COMMIT seq written: this host's own count
+	tapSeq uint32 // the last one the tap sent
 	closed bool
 	bye    bool // the tap said BYE
 	// missing: the scene shows a dropped image: ask the tap, askAgain after the last time
@@ -216,7 +220,7 @@ type sceneSession struct {
 }
 
 func newSceneSession(w io.Writer) *sceneSession {
-	return &sceneSession{w: w, mirror: fls1.NewMirror(), sent: map[fls1.Hash]struct{}{}, dropped: map[fls1.Hash]struct{}{},
+	return &sceneSession{w: w, mirror: fls1.NewMirror(), viewer: fls1.NewViewer(), sent: map[fls1.Hash]struct{}{}, dropped: map[fls1.Hash]struct{}{},
 		readBack: &fls1.DefaultLimits, askAgain: sceneAskAgain,
 		checkpointMin: sceneCheckpointMin, checkpointCommits: sceneCheckpointCommits}
 }
@@ -335,8 +339,9 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 		if err := s.apply(ctx, m); err != nil {
 			return err
 		}
-		s.seq = m.Seq
-		if err := s.message(m, func(b []byte) { s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0 }); err != nil {
+		s.tapSeq = m.Seq
+		s.seq++
+		if err := s.message(s.viewer.Snapshot(s.mirror, s.seq), func(b []byte) { s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0 }); err != nil {
 			return err
 		}
 		s.prune()
@@ -346,11 +351,20 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 		}
 		return nil
 	case fls1.Commit:
+		if m.Seq != s.tapSeq+1 && s.mirror.Ready() {
+			return refuse(&fls1.DecodeError{Class: fls1.ErrScene, Offset: -1,
+				Detail: fmt.Sprintf("commit %d came after %d: one was lost", m.Seq, s.tapSeq)})
+		}
 		if err := s.apply(ctx, m); err != nil {
 			return err
 		}
-		s.seq = m.Seq
-		if err := s.message(m, func(b []byte) { s.sinceBytes += len(b); s.sinceCommits++ }); err != nil {
+		s.tapSeq = m.Seq
+		ops := s.viewer.Commit(s.mirror)
+		if len(ops) == 0 { // the tap described the same scene again
+			return nil
+		}
+		s.seq++
+		if err := s.message(fls1.Commit{Seq: s.seq, Media: m.Media, Ops: ops}, func(b []byte) { s.sinceBytes += len(b); s.sinceCommits++ }); err != nil {
 			return err
 		}
 		s.missing = s.missing || s.showsDropped(m)
@@ -420,7 +434,7 @@ func (s *sceneSession) checkpoint() error {
 	if !due {
 		return nil
 	}
-	snap := s.mirror.Snapshot(s.seq)
+	snap := s.viewer.Scene(s.mirror, s.seq)
 	b, err := fls1.AppendFrame(nil, snap)
 	if err == nil {
 		_, err = fls1.Decode(b[4:], s.readBack)
