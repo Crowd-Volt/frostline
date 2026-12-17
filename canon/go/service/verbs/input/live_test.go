@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"frostline/domain/model"
 	"frostline/ports"
+	"frostline/service"
+	tapservice "frostline/service/tap"
 )
 
 func ptr(v float64) *float64 { return &v }
@@ -31,10 +35,36 @@ func TestALiveTouchIsOneFingerPlanInInterfacePoints(t *testing.T) {
 	if paths, err = touch.paths(); err != nil || len(paths) != 2 || paths[1][1].X != 7 {
 		t.Fatalf("touch = %v, %v", paths, err)
 	}
-	for _, bad := range []liveInput{{Kind: "tap", X: ptr(1)}, {Kind: "swipe"}, {Kind: "touch"}, {Kind: "type"}} {
+	for _, bad := range []liveInput{{Kind: "tap", X: ptr(1)}, {Kind: "swipe"}, {Kind: "touch"}, {Kind: "type"}, {Kind: "key", Name: "return"}} {
 		if _, err := bad.paths(); err == nil {
 			t.Errorf("%+v was taken", bad)
 		}
+	}
+}
+
+func TestLiveTypingIsKeysAndItsErrorsNeverRepeatTheText(t *testing.T) {
+	in := liveInput{Kind: "type", Text: "Hi 5"}
+	steps, typed, err := in.keys()
+	if err != nil || !typed || len(steps) != 10 { // four keys down and up, and shift around the H
+		t.Fatalf("type = %d steps, %v, %v", len(steps), typed, err)
+	}
+	enter := liveInput{Kind: "key", Name: "return"}
+	if steps, typed, err = enter.keys(); err != nil || !typed || len(steps) != 2 {
+		t.Fatalf("key = %v, %v, %v", steps, typed, err)
+	}
+	tap := liveInput{Kind: "tap", X: ptr(1), Y: ptr(2)}
+	if _, typed, err = tap.keys(); err != nil || typed {
+		t.Fatalf("a tap is keys: %v, %v", typed, err)
+	}
+	for _, text := range []string{"", "pa\u00dfword", strings.Repeat("secret", 40)} {
+		bad := liveInput{Kind: "type", Text: text}
+		_, _, err := bad.keys()
+		if err == nil || text != "" && (strings.Contains(err.Error(), "\u00df") || strings.Contains(err.Error(), "secret")) {
+			t.Errorf("a text that cannot be typed: %v", err)
+		}
+	}
+	if none := (&liveInput{Kind: "key", Name: "nokey"}); func() bool { _, _, err := none.keys(); return err == nil }() {
+		t.Error("an unknown key was taken")
 	}
 }
 
@@ -193,5 +223,76 @@ func TestTheLiveSessionRelaysTheDevicesCalls(t *testing.T) {
 		`{"call":2,"row":{"t":2,"argv":["tap","Save"],"result":{"ok":true}}}` + "\n"
 	if buf.String() != want {
 		t.Fatalf("records %q, want %q", buf.String(), want)
+	}
+}
+
+// SEC-3290 F2: a line goes only while its owner holds the device, and only to the device session the live session began on.
+// A refused line opens nothing.
+func TestALiveLineGoesOnlyUnderItsOwnersHoldToItsFirstSession(t *testing.T) {
+	people := &service.Holds{}
+	opened, gen := 0, model.Generation(1)
+	target := func(context.Context, *service.Request) (Device, error) {
+		opened++
+		// Outdated stops the line after the checks, before anything is sent
+		return Device{Outdated: true, Call: tapservice.Call{Snapshot: model.Snapshot{Session: model.SessionKey{DeviceID: "b", Generation: gen}}}}, nil
+	}
+	h := &Live{verbs: New(nil, target, nil, nil)}
+	request := Request{Call: &service.Request{Device: "b", People: people}}
+	var pin model.SessionKey
+	send := func(owner string) error {
+		return h.send(context.Background(), request, &liveInput{Kind: "type", Text: "secret", Owner: owner}, 1, &pin)
+	}
+	people.Hold("b", "L2", time.Minute)
+	for _, owner := range []string{"L1", ""} {
+		if err := send(owner); !errors.Is(err, errNotDriving) || opened != 0 {
+			t.Fatalf("a line of %q under L2's hold: %v (opened %d)", owner, err, opened)
+		}
+	}
+	people.Hold("b", "L1", time.Minute)
+	if err := send("L1"); errors.Is(err, errNotDriving) || errors.Is(err, errSessionMoved) || opened != 1 {
+		t.Fatalf("the holder's line: %v", err)
+	}
+	gen = 2 // the name's next device
+	if err := send("L1"); !errors.Is(err, errSessionMoved) {
+		t.Fatalf("a line after the session changed: %v", err)
+	}
+	people.Release("b", "L1")
+	if err := send("L1"); !errors.Is(err, errNotDriving) {
+		t.Fatalf("a line after the give-back: %v", err)
+	}
+	if !people.Landed(context.Background(), "b", "") {
+		t.Fatal("a line that ended is still in flight")
+	}
+	if strings.Contains(errNotDriving.Error()+errSessionMoved.Error(), "secret") {
+		t.Fatal("an error repeats the text")
+	}
+}
+
+// forgetTypist records the plan whose files it was asked to remove.
+type forgetTypist struct {
+	ports.Typist
+	forgot []model.PlanID
+}
+
+func (f *forgetTypist) ForgetPlan(_ context.Context, plan model.PlanID) {
+	f.forgot = append(f.forgot, plan)
+}
+func (f *forgetTypist) Close() {}
+
+// SEC-3290 F3: a typed plan's files leave the guest's folder when the line's call was cancelled or timed out too.
+func TestATypedPlanIsForgottenWhenItsCallWasCancelled(t *testing.T) {
+	typist := &forgetTypist{}
+	open := func(ctx context.Context, _ model.DeviceID) (ports.Typist, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err // as the control session's opener does
+		}
+		return typist, nil
+	}
+	h := &Live{verbs: New(nil, nil, nil, nil).WithTyping(Typing{Open: open})}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h.forget(ctx, "b", 7)
+	if len(typist.forgot) != 1 || typist.forgot[0] != 7 {
+		t.Fatalf("forgot %v, want plan 7", typist.forgot)
 	}
 }

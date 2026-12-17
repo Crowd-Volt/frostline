@@ -42,7 +42,7 @@ func TestAPersonsHoldRefusesTheAgentsCallsThatChangeTheDevice(t *testing.T) {
 	if f := call("tap", "c", true); f != nil {
 		t.Fatalf("another device was refused: %+v", f)
 	}
-	s.people.Release("b", "L1", "", nil)
+	s.people.Release("b", "L1")
 	if f := call("tap", "b", true); f != nil {
 		t.Fatalf("a released device still refuses: %+v", f)
 	}

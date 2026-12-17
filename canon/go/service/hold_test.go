@@ -10,6 +10,15 @@ import (
 
 func note(text string) *service.Note { return &service.Note{Text: text, From: "person", Via: "host"} }
 
+// giveBack is `device release` on the book: the hold ends, then the ask gets the note (no live line is in flight here).
+func giveBack(h *service.Holds, device, owner, session string, n *service.Note) service.Released {
+	r := h.Release(device, owner)
+	if !r.Other && n != nil {
+		r.Answered, r.Other = h.Answer(device, session, *n)
+	}
+	return r
+}
+
 func TestAHoldLapsesOnItsOwnAndAReleaseEndsIt(t *testing.T) {
 	now := time.Unix(1_790_000_000, 0)
 	h := &service.Holds{Now: func() time.Time { return now }}
@@ -27,7 +36,7 @@ func TestAHoldLapsesOnItsOwnAndAReleaseEndsIt(t *testing.T) {
 	if until := h.Hold("b", "L1", 24*time.Hour); until.Sub(now) != service.HoldMax {
 		t.Fatalf("a hold of a day lasts %s, want at most %s", until.Sub(now), service.HoldMax)
 	}
-	if r := h.Release("b", "L1", "", nil); !r.WasHeld || r.Answered || r.Other {
+	if r := giveBack(h, "b", "L1", "", nil); !r.WasHeld || r.Answered || r.Other {
 		t.Fatalf("release = %+v; want held, no ask answered", r)
 	}
 	if _, held := h.Held("b"); held {
@@ -42,7 +51,7 @@ func TestALateGiveBackLeavesTheNextPersonsHold(t *testing.T) {
 	h.AskFor(context.Background(), "b", "s1", "a code", 0)
 	h.Hold("b", "L1", time.Minute)
 	h.Hold("b", "L2", time.Minute) // the next person took the controls while L1's release was on its way
-	if r := h.Release("b", "L1", "s1", note("done")); !r.Other || r.WasHeld || r.Answered {
+	if r := giveBack(h, "b", "L1", "s1", note("done")); !r.Other || r.WasHeld || r.Answered {
 		t.Fatalf("L1's late release = %+v; want it to leave L2's hold", r)
 	}
 	if _, held := h.Held("b"); !held {
@@ -51,11 +60,11 @@ func TestALateGiveBackLeavesTheNextPersonsHold(t *testing.T) {
 	if h.Needs("b", "s1") == nil {
 		t.Fatal("a late give-back answered the ask while another person drives")
 	}
-	if r := h.Release("b", "L2", "s1", note("done")); !r.WasHeld || !r.Answered {
+	if r := giveBack(h, "b", "L2", "s1", note("done")); !r.WasHeld || !r.Answered {
 		t.Fatalf("the holder's own release = %+v", r)
 	}
 	h.Hold("b", "L3", time.Minute)
-	if r := h.Release("b", "", "s1", nil); !r.WasHeld || r.Other {
+	if r := giveBack(h, "b", "", "s1", nil); !r.WasHeld || r.Other {
 		t.Fatalf("a shell's release = %+v; want it to end the hold", r)
 	}
 }
@@ -76,10 +85,10 @@ func TestAnAskThatWaitsGetsTheNoteItsDeviceIsGivenBackWith(t *testing.T) {
 		t.Fatalf("needs = %+v", needs)
 	}
 	h.Hold("a-f00d", "L1", time.Minute)
-	if r := h.Release("other", "L1", "s1", note("not this one")); r.Answered {
+	if r := giveBack(h, "other", "L1", "s1", note("not this one")); r.Answered {
 		t.Fatal("another device's release answered the ask")
 	}
-	if r := h.Release("a-f00d", "L1", "s1", &service.Note{Text: "typed 4411", From: "person", Via: "grant"}); !r.Answered {
+	if r := giveBack(h, "a-f00d", "L1", "s1", &service.Note{Text: "typed 4411", From: "person", Via: "grant"}); !r.Answered {
 		t.Fatal("the release did not answer the open ask")
 	}
 	if a := <-got; a != (answer{service.Note{Text: "typed 4411", From: "person", Via: "grant"}, true}) {
@@ -99,7 +108,7 @@ func TestAnAskIsItsSessionsAndLapses(t *testing.T) {
 	if h.Needs("named", "s2") != nil {
 		t.Fatal("the name's next session shows the earlier agent's ask")
 	}
-	if r := h.Release("named", "", "s2", note("done")); r.Answered {
+	if r := giveBack(h, "named", "", "s2", note("done")); r.Answered {
 		t.Fatal("a person on the name's next session answered the earlier agent's ask")
 	}
 	if h.Needs("named", "s1") == nil {
@@ -133,11 +142,11 @@ func TestAnAskEndsUnansweredWhenItsWaitOrItsCallerEnds(t *testing.T) {
 	}
 	// an ask that waits nothing stays open for a person, and a release without a note leaves it open
 	h.AskFor(context.Background(), "d", "", "look at this", 0)
-	h.Release("d", "", "", nil)
+	giveBack(h, "d", "", "", nil)
 	if h.Needs("d", "") == nil {
 		t.Fatal("a release with no note ended the ask")
 	}
-	if r := h.Release("d", "", "", note("done")); !r.Answered || h.Needs("d", "") != nil {
+	if r := giveBack(h, "d", "", "", note("done")); !r.Answered || h.Needs("d", "") != nil {
 		t.Fatal("a note did not answer the open ask")
 	}
 }
@@ -175,5 +184,55 @@ func waitFor(t *testing.T, ok func() bool) {
 			t.Fatal("timed out")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// SEC-3290 F2: a live line goes only while its owner holds the device (a line with no owner: while nobody does); a lapsed hold
+// is no one's. A take or give-back waits for the line being sent, never for a line the new holder sends.
+func TestALiveLineGoesOnlyWhileItsOwnerHoldsAndATakeWaitsForIt(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	h := &service.Holds{Now: func() time.Time { return now }}
+	if _, ok := h.Drive("b", "L1"); ok {
+		t.Fatal("a line of a lease went to a device nobody holds")
+	}
+	end, ok := h.Drive("b", "")
+	if !ok {
+		t.Fatal("a line with no owner did not go to a device nobody holds")
+	}
+	end()
+	h.Hold("b", "L1", time.Minute)
+	for _, owner := range []string{"", "L2"} {
+		if _, went := h.Drive("b", owner); went {
+			t.Fatalf("a line of %q went to a device L1 holds", owner)
+		}
+	}
+	end, ok = h.Drive("b", "L1")
+	if !ok {
+		t.Fatal("the holder's line did not go")
+	}
+	h.Hold("b", "L2", time.Minute) // the next person takes the device while L1's line is being sent
+	if _, went := h.Drive("b", "L1"); went {
+		t.Fatal("L1's next line went after L2 took the device")
+	}
+	mine, _ := h.Drive("b", "L2")
+	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if h.Landed(short, "b", "L2") {
+		t.Fatal("L2's take did not wait for L1's line being sent")
+	}
+	landed := make(chan bool, 1)
+	go func() { landed <- h.Landed(context.Background(), "b", "L2") }()
+	end()
+	end() // twice is once
+	if !<-landed {
+		t.Fatal("L1's line ended and the take still waits")
+	}
+	if h.Landed(short, "b", "") {
+		t.Fatal("a give-back did not wait for L2's line")
+	}
+	mine()
+	now = now.Add(2 * time.Minute)
+	if _, went := h.Drive("b", "L2"); went {
+		t.Fatal("a line went under a hold that lapsed")
 	}
 }

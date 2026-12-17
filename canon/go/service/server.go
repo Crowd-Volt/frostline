@@ -98,6 +98,9 @@ type Request struct {
 	// People is the core's book of who drives each device (hold.go): `device hold`, `release` and `ask` keep it, and `device
 	// list` shows it; nil in a call the server did not make.
 	People *Holds
+	// StopAgents ends the inputs an agent's calls are still sending to device (hold.go, stopAgents); nil in a call the server did
+	// not make.
+	StopAgents func(device string)
 	// AgentClient is the MCP client of the agent session that owns a device (its row in `device list`); nil in a call the
 	// server did not make.
 	AgentClient func(device string) *session.Client
@@ -996,7 +999,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, AgentClient: s.agentClient, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, AgentClient: s.agentClient, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY}
 	var tailEnd func()
@@ -1017,6 +1020,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		delete(s.inflight, id)
 		s.mu.Unlock()
 	}()
+	// A hold taken between the gate above and the line that made this call visible to stopAgents is seen here.
+	if f := s.heldRefusal(&verb, w); f != nil {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, f)
+		s.heldRow(w)
+		return
+	}
 	// Admission is re-validated at dispatch: the sender may have sandboxed itself, exec'd or exited while queued, or the
 	// policy or its groups changed.
 	if err := s.admitSender(wc, p); err != nil {
@@ -1198,6 +1208,8 @@ func (s *Server) settle(ctx context.Context, out Reply, mut bool) Reply { //noli
 		return unknownOutcome("the device's event loop restarted while the call ran; it may have taken effect: look up its receipt")
 	case errors.Is(cause, errDeviceRestarted):
 		return Fail(ClassServiceRestarting, "the device's event loop restarted while the call ran; run it again").Outcome()
+	case errors.Is(cause, errPersonTook):
+		return tookOver(out)
 	case errors.Is(cause, errRestarting) && mut && out.Started:
 		return unknownOutcome("the service restarted while the call ran; it may have taken effect: look up its receipt")
 	case errors.Is(cause, errRestarting):

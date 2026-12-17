@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -24,10 +25,12 @@ import (
 // device name is another device, which neither shows nor answers it.
 type Holds struct {
 	// Now is the book's clock (a test's); nil is time.Now.
-	Now  func() time.Time
-	held map[string]heldBy // device ("" is the solo one) -> its hold
-	asks map[string]*Ask   // device -> its agent's open ask
-	mu   sync.Mutex
+	Now    func() time.Time
+	held   map[string]heldBy         // device ("" is the solo one) -> its hold
+	asks   map[string]*Ask           // device -> its agent's open ask
+	flying map[string]map[string]int // device -> owner -> its live lines being sent now (Drive)
+	landed map[string]chan struct{}  // device -> closed when one of its live lines ends (Landed waits on it)
+	mu     sync.Mutex
 }
 
 // heldBy is one device's hold: until when, and whose (a canvas lease's id; "" for a shell's).
@@ -90,10 +93,10 @@ func (h *Holds) Hold(device, owner string, d time.Duration) time.Time {
 	return until
 }
 
-// Release ends device's hold for owner and answers its open ask on session with note (nil: none). A hold another owner took
-// since is left alone, and its ask is not answered: that person still drives. An empty owner (a shell's give-back) ends any
-// hold. A release with no note ends the hold only; the ask stays open for the next person.
-func (h *Holds) Release(device, owner, session string, note *Note) Released {
+// Release ends device's hold for owner. A hold another owner took since is left alone (Other): that person still drives. An
+// empty owner (a shell's give-back) ends any hold. The agent's ask stays open: Answer gives it the note once the person's last
+// live line has landed.
+func (h *Holds) Release(device, owner string) Released {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	cur, ok := h.held[device]
@@ -102,13 +105,100 @@ func (h *Holds) Release(device, owner, session string, note *Note) Released {
 		return Released{Other: true}
 	}
 	delete(h.held, device)
-	r := Released{WasHeld: live}
-	if ask := h.open(device, session); ask != nil && note != nil {
-		ask.answer <- *note // buffered 1, sent once: the ask leaves the book here
-		delete(h.asks, device)
-		r.Answered = true
+	return Released{WasHeld: live}
+}
+
+// LandMax bounds how long a take or a give-back waits for the earlier owner's live line being sent to end (Landed): one
+// line is at most 200 characters, about 8 s of keys at time scale 1.
+const LandMax = 30 * time.Second
+
+// Drive says whether a live session's line of owner's (`frostline live`, a canvas lease's hold id; "" for none) may go to
+// device now: only while owner holds it, or, for "", while nobody does. A line is checked as it is sent, never as it is read:
+// text a person sent before they gave the device back, or before their link was revoked, never lands after.
+// When ok, the line is in flight until end is called; a take or give-back waits for it (Landed).
+func (h *Holds) Drive(device, owner string) (end func(), ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cur, held := h.held[device]
+	if held && !h.now().Before(cur.until) {
+		delete(h.held, device)
+		held = false
 	}
-	return r
+	if held && cur.owner != owner || !held && owner != "" {
+		return nil, false
+	}
+	if h.flying == nil {
+		h.flying = map[string]map[string]int{}
+	}
+	if h.flying[device] == nil {
+		h.flying[device] = map[string]int{}
+	}
+	h.flying[device][owner]++
+	var once sync.Once
+	return func() { once.Do(func() { h.ended(device, owner) }) }, true
+}
+
+// ended takes one of owner's lines off device's flights and wakes Landed.
+func (h *Holds) ended(device, owner string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.flying[device][owner]--; h.flying[device][owner] <= 0 {
+		delete(h.flying[device], owner)
+	}
+	if ch := h.landed[device]; ch != nil {
+		close(ch)
+		delete(h.landed, device)
+	}
+}
+
+// Landed waits until no live line of any owner but keep is being sent to device, up to ctx and LandMax; false when one still
+// is. A take (keep: its own owner) and a give-back (keep: "") answer only once the earlier person's last line has landed, so
+// the agent or the next person never gets a screen that still takes the earlier one's keys.
+func (h *Holds) Landed(ctx context.Context, device, keep string) bool {
+	ctx, cancel := context.WithTimeout(ctx, LandMax)
+	defer cancel()
+	for {
+		h.mu.Lock()
+		busy := false
+		for owner, n := range h.flying[device] {
+			busy = busy || owner != keep && n > 0
+		}
+		if !busy {
+			h.mu.Unlock()
+			return true
+		}
+		if h.landed == nil {
+			h.landed = map[string]chan struct{}{}
+		}
+		ch := h.landed[device]
+		if ch == nil {
+			ch = make(chan struct{})
+			h.landed[device] = ch
+		}
+		h.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// Answer gives device's open ask on session note, once the device is no one's: a give-back answers only after its hold ended
+// and its last live line landed (Release with no note, then Landed). other is true when a person took the device meanwhile:
+// they drive now, and the ask stays open for them.
+func (h *Holds) Answer(device, session string, note Note) (answered, other bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cur, ok := h.held[device]; ok && h.now().Before(cur.until) {
+		return false, true
+	}
+	if ask := h.open(device, session); ask != nil {
+		ask.answer <- note // buffered 1, sent once: the ask leaves the book here
+		delete(h.asks, device)
+		return true, false
+	}
+	return false, false
 }
 
 // Held says until when device is held; ok false when it is not (or its hold lapsed).
@@ -239,6 +329,38 @@ func (s *Server) heldRefusal(verb *Verb, w *wire.Call) *Failure {
 	f.Name = PersonDriving
 	f.Next = "d.device.ask(why, {wait: 120}) waits for them to give it back and answers with their note; d.look() still works"
 	return f.WithText("reason", PersonDriving)
+}
+
+// errPersonTook ends an agent's input that was still being sent when a person took the device (stopAgents).
+var errPersonTook = errors.New("a person took the device")
+
+// stopped are the verbs a take stops partway: inputs alone, which send keys or fingers and nothing else (an agent's own `live`
+// session too: its stdin is input, SEC-3290 N3). An up, a relaunch or a
+// restore is left to finish: half of one would leave a broken device.
+func stopped() []string { return []string{"tap", "type", "swipe", "key", "gesture", "live"} }
+
+// stopAgents ends the inputs agents' calls are still sending to device, so a person who just took it does not type into the
+// middle of an agent's text. It runs after the hold is in the book: a call that registers later meets the hold itself.
+func (s *Server) stopAgents(device string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.inflight {
+		if r.call.RunOwnerOnly && string(r.call.Device) == device && slices.Contains(stopped(), string(r.call.Verb)) {
+			r.cancel(errPersonTook)
+		}
+	}
+}
+
+// tookOver is the answer of an agent's input a take stopped. One that had finished anyway keeps its own answer.
+func tookOver(out Reply) Reply { //nolint:gocritic // a reply is a value
+	if out.Err == nil && out.Code == 0 {
+		return out
+	}
+	f := Fail(ClassBusy, "a person took the device's controls while this input was being sent: it stopped, and part of it may have reached the app")
+	f.Name = PersonDriving
+	f.Next = "d.device.ask(why, {wait: 120}) waits for them to give it back; then d.look() before you send it again"
+	f.Effect = wire.EffectUnknown
+	return f.WithText("reason", PersonDriving).Outcome()
 }
 
 // heldRow tells the device's watchers (`frostline live`, the canvas rail) that an agent's call was held: a live feed row only

@@ -110,3 +110,51 @@ func TestAskHoldAndReleaseRefusals(t *testing.T) {
 		t.Fatalf("a wait past 540 s: %v", out)
 	}
 }
+
+// SEC-3290 F2: a give-back ends the hold at once, so no later line of the person's is sent, and answers the agent only once
+// the line being sent has landed: the agent never acts on a screen that still takes their keys.
+func TestAGiveBackAnswersTheAgentOnlyOnceThePersonsLastLineLanded(t *testing.T) {
+	people := &service.Holds{}
+	holdCall(t, people, "device hold", `{"seconds": 30, "owner": "L1"}`, false)
+	asked := make(chan map[string]any, 1)
+	go func() { asked <- holdCall(t, people, "device ask", `{"why": "a code", "wait": 60}`, true) }()
+	for end := time.Now().Add(5 * time.Second); people.Needs("b", "") == nil; {
+		if time.Now().After(end) {
+			t.Fatal("the ask never opened")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	end, ok := people.Drive("b", "L1") // the person's last line, still being typed
+	if !ok {
+		t.Fatal("the holder's line did not go")
+	}
+	released := make(chan map[string]any, 1)
+	go func() {
+		released <- holdCallIn(t, people, "device release", `{"note_stdin": true, "owner": "L1"}`, false, "done\n")
+	}()
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, held := people.Held("b"); !held {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("the give-back did not end the hold while a line was being sent")
+		}
+	}
+	if _, ok := people.Drive("b", "L1"); ok {
+		t.Fatal("a line of the person's went after their give-back")
+	}
+	select {
+	case out := <-released:
+		t.Fatalf("the give-back answered while the person's line was still being sent: %v", out)
+	case got := <-asked:
+		t.Fatalf("the agent got the note while the person's line was still being sent: %v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	end()
+	if out := <-released; out["answered"] != true || out["landed"] != nil {
+		t.Fatalf("release: %v", out)
+	}
+	if got := <-asked; got["answered"] != true {
+		t.Fatalf("ask: %v", got)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
@@ -23,12 +24,12 @@ import (
 )
 
 // Live serves `live`: a held session for a viewer. stdout carries every frame the display presents, as it presents it, and
-// stdin carries touches, each sent at once. Nothing waits for a settle: a frame is the screen as it is, a touch is not checked
+// stdin carries a person's input, each line sent at once and in order. Nothing waits for a settle: a frame is the screen as it is, a touch is not checked
 // against the screen before or after, and the device's other calls run beside the session.
 //
 // stdout is records. A record is one JSON line; a line with "bytes": N is followed by exactly N bytes:
 //
-//	{"live":1,"w":402,"h":874,"device":"a"}                                  first, once
+//	{"live":1,"w":402,"h":874,"device":"a","inputs":["tap",...]}             first, once: the kinds stdin takes
 //	{"frame":SEQ,"presented_unix_ms":T,"w":402,"h":874,"type":"image/jpeg","bytes":N}   then N bytes of JPEG
 //	{"input":K,"kind":"tap","ok":true,"sent_ms":12.3}                       one per stdin line, when it was sent (or why not)
 //	{"call":C,"row":{"t":T,"argv":[...],"result":{...}}}                    each call made on the device by anyone else
@@ -37,7 +38,15 @@ import (
 // pixels equal the last one sent is skipped. presented_unix_ms is when the screen last changed, on the host's clock (absent when
 // it cannot be told). stdin is one JSON object a line: {"kind":"tap","x":X,"y":Y[,"hold_ms":40]},
 // {"kind":"swipe","x1":..,"y1":..,"x2":..,"y2":..[,"ms":300]} or {"kind":"touch","fingers":[[[t_ms,x,y],...],...]}, in interface
-// points. The session ends when stdin ends, the caller goes, or the device's session does.
+// points; {"kind":"type","text":"..."} (1 to 200 characters a US keyboard has) or {"kind":"key","name":"return"}, as keys to
+// whatever has the focus. A line may name "owner": the hold id it was sent under (`device hold --owner`). Each line is checked as
+// it is sent, not as it is read: it goes only while its owner holds the device (a line with no owner: while nobody does), and
+// only to the device session the live session began on; else its record says ok false and nothing was sent. A give-back or a
+// take answers once the line being sent has landed. The session ends when stdin ends, the caller goes, or the device's session
+// does.
+//
+// Typed text may be a password. It is in no record, error or log: its plan is journaled under a random key and removed from the
+// guest's folder once played, as `type --secret` does. It is not read back: the viewer shows the field.
 //
 // A call record is a row of the device's call log as it is written (an agent's tap, look or type, a person's `frostline key`),
 // with the words and pictures the log leaves out left out; a row too long to send whole says the call's verb, outcome and time
@@ -55,9 +64,20 @@ const (
 	liveCheck     = 2 * time.Second
 	liveHoldMS    = 40
 	liveSwipeMS   = 300
+	liveMaxText   = 200
 )
 
 var errLiveClosed = errors.New("the live session ended")
+
+// errNotDriving answers a line whose owner does not hold the device now: it was sent before a give-back, a revoke or the next
+// person's take, and lands nowhere.
+var errNotDriving = errors.New("the controls were given back or taken: not sent")
+
+// errSessionMoved answers a line sent after the device's session changed: a reused name is another device.
+var errSessionMoved = errors.New("the device's session changed since the live session began: not sent")
+
+// liveForgetWait bounds the removal of a typed plan's files, which runs even when the line's call was cancelled.
+const liveForgetWait = 5 * time.Second
 
 // liveRecord is one record header.
 type liveRecord struct { //nolint:govet // wire key order
@@ -72,6 +92,7 @@ type liveRecord struct { //nolint:govet // wire key order
 	SentMS    *float64        `json:"sent_ms,omitempty"`
 	Error     string          `json:"error,omitempty"`
 	Device    string          `json:"device,omitempty"`
+	Inputs    []string        `json:"inputs,omitempty"`
 	Type      string          `json:"type,omitempty"`
 	W         int             `json:"w,omitempty"`
 	H         int             `json:"h,omitempty"`
@@ -138,7 +159,7 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	geometry := obs.Geometry()
 	out := &liveOut{w: request.Call.Stdout}
 	one := 1
-	if err := out.write(&liveRecord{Live: &one, Device: string(device), W: int(geometry.Width), H: int(geometry.Height)}, nil); err != nil {
+	if err := out.write(&liveRecord{Live: &one, Device: string(device), W: int(geometry.Width), H: int(geometry.Height), Inputs: liveKinds()}, nil); err != nil {
 		return Reply{}, err
 	}
 	session, stop := context.WithCancel(ctx)
@@ -292,7 +313,35 @@ type liveInput struct {
 	HoldMS  *float64       `json:"hold_ms"`
 	MS      *float64       `json:"ms"`
 	Kind    string         `json:"kind"`
+	Text    string         `json:"text"`
+	Name    string         `json:"name"`
+	Owner   string         `json:"owner"`
 	Fingers [][][3]float64 `json:"fingers"`
+}
+
+// liveKinds are the input kinds stdin takes.
+func liveKinds() []string { return []string{"tap", "swipe", "touch", "type", "key"} }
+
+// keys is the line's key steps; ok is false for a touch. An error never repeats the text.
+func (in *liveInput) keys() (steps []gesture.Step, ok bool, err error) {
+	switch in.Kind {
+	case "type":
+		if n := utf8.RuneCountInString(in.Text); n < 1 || n > liveMaxText {
+			return nil, true, fmt.Errorf("type needs 1 to %d characters", liveMaxText)
+		}
+		keys, _, typable := gesture.TextKeys(in.Text)
+		if !typable {
+			return nil, true, errors.New("the text has a character with no key on a US keyboard")
+		}
+		return gesture.PlanText(keys, gesture.DefaultGapMS), true, nil
+	case "key":
+		key, err := gesture.KeyNamed(in.Name)
+		if err != nil {
+			return nil, true, asRefusal(err)
+		}
+		return gesture.Taps([]uint32{key.Usage}, 0, gesture.DefaultGapMS), true, nil
+	}
+	return nil, false, nil
 }
 
 // paths is the line's fingers, in interface points.
@@ -336,14 +385,20 @@ func (in *liveInput) paths() ([][]gesture.Sample, error) {
 		}
 		return out, nil
 	}
-	return nil, errors.New(`kind is tap, swipe or touch`)
+	return nil, errors.New(`kind is tap, swipe, touch, type or key`)
 }
 
-// inputs reads stdin a line at a time and sends each touch before the next line is read; it returns at the end of stdin.
+// inputs reads stdin a line at a time and sends each input before the next line is read; it returns at the end of stdin.
 func (h *Live) inputs(ctx context.Context, request Request, out *liveOut) (int, error) {
 	lines := bufio.NewScanner(request.Call.Stdin)
 	lines.Buffer(make([]byte, 4096), liveMaxLine)
 	n := 0
+	var pin model.SessionKey // the device session the live session began on: every line goes to it or nowhere
+	if h.verbs.target != nil {
+		if device, err := h.verbs.target(ctx, request.Call); err == nil {
+			pin = device.Call.Snapshot.Session
+		}
+	}
 	for ctx.Err() == nil && lines.Scan() {
 		raw := bytes.TrimSpace(lines.Bytes())
 		if len(raw) == 0 {
@@ -356,7 +411,7 @@ func (h *Live) inputs(ctx context.Context, request Request, out *liveOut) (int, 
 		err := json.Unmarshal(raw, &in)
 		if err == nil {
 			head.Kind = in.Kind
-			err = h.send(ctx, request, &in, n)
+			err = h.send(ctx, request, &in, n, &pin)
 		}
 		ok := err == nil
 		head.OK = &ok
@@ -376,38 +431,98 @@ func (h *Live) inputs(ctx context.Context, request Request, out *liveOut) (int, 
 	return n, nil
 }
 
-// send injects one line's fingers as one plan, journaled under its own request id, and returns when the injector has played it.
-// It reads nothing of the screen before or after.
-func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int) error {
-	paths, err := in.paths()
+// send injects one line's fingers or keys as one plan, journaled under its own request id, and returns when the injector has
+// played it. It reads nothing of the screen before or after. It sends only while the line's owner holds the device, and only to
+// the session pin names (the first line's when the start could not read it).
+func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int, pin *model.SessionKey) error {
+	steps, typed, err := in.keys()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, liveInputWait)
+	var paths [][]gesture.Sample
+	if !typed {
+		if paths, err = in.paths(); err != nil {
+			return err
+		}
+	}
+	end, ok := drives(request.Call.People, string(request.Call.Device), in.Owner)
+	if !ok {
+		return errNotDriving
+	}
+	defer end()
+	opened, cancel := context.WithTimeout(ctx, liveInputWait)
 	defer cancel()
-	device, err := h.verbs.target(ctx, request.Call)
+	device, err := h.verbs.target(opened, request.Call)
 	if err != nil {
 		return fmt.Errorf("the device takes no input now: %w", err)
+	}
+	if session := device.Call.Snapshot.Session; *pin == (model.SessionKey{}) {
+		*pin = session
+	} else if session != *pin {
+		return errSessionMoved
 	}
 	if device.Held != nil || device.Outdated {
 		return errors.New("the device's clock is held or its supervisor is too old for a live session")
 	}
 	geometry := device.Call.Geometry
-	steps, _, err := gesture.FitFingers(onDisplay(geometry, paths), gesture.DefaultFrameMS, float64(geometry.Width), float64(geometry.Height))
-	if err != nil {
-		return asRefusal(err)
+	if !typed {
+		steps, _, err = gesture.FitFingers(onDisplay(geometry, paths), gesture.DefaultFrameMS, float64(geometry.Width), float64(geometry.Height))
+		if err != nil {
+			return asRefusal(err)
+		}
 	}
 	id := model.RequestID(string(request.Call.RequestID) + "/live-" + strconv.Itoa(n))
 	scale := max(1, int64(device.Call.Snapshot.TimeScale))
 	await := injectorMargin + time.Duration(gesture.Duration(steps)*scale)*time.Millisecond
-	backend, digest := device.Send(gesture.Encode(steps), await, []byte(id))
+	salt := []byte(id)
+	if typed {
+		salt = newSalt() // the request id is in the journal beside the digest: text salted by it could be guessed
+	}
+	backend, digest := device.Send(gesture.Encode(steps), await, salt)
 	call := &device.Call
 	call.Device, call.RequestID = backend, id
 	call.Args = model.TapArgs{Wait: model.WaitImmediate}
 	call.Planned = &model.InputPlan{Session: call.Snapshot.Session, AppEpoch: call.Snapshot.AppEpoch,
 		Point: model.Point{Space: model.SpaceDisplay}, Gesture: digest, Route: model.RouteControl, Wait: model.WaitImmediate}
-	if _, err := h.verbs.runner.Run(ctx, call); err != nil {
+	played, cancelPlay := context.WithTimeout(ctx, liveInputWait+await) // a long line on a slow device still has its time (F3)
+	defer cancelPlay()
+	result, err := h.verbs.runner.Run(played, call)
+	if typed {
+		var plan model.PlanID
+		if err == nil && result.Receipt != nil {
+			info, _ := model.ReceiptOf(result.Receipt)
+			plan = info.InjectorPlan
+		}
+		h.forget(ctx, model.DeviceID(request.Call.Device), plan)
+	}
+	if err != nil {
 		return fmt.Errorf("send the %s: %w", in.Kind, err)
 	}
 	return nil
+}
+
+// forget removes a typed plan's files from the guest's folder, whatever became of it. A plan whose number is not known (0: its
+// send failed) takes every plan's files with it, as `type --secret` does: text left behind is worse than another input lost then.
+// It runs when the line's call was cancelled or timed out too: the typist is opened apart from the call's end.
+func (h *Live) forget(ctx context.Context, device model.DeviceID, plan model.PlanID) {
+	if h.verbs.typing.Open == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), liveForgetWait)
+	defer cancel()
+	typist, err := h.verbs.typing.Open(ctx, device)
+	if err != nil {
+		return
+	}
+	defer typist.Close()
+	typist.ForgetPlan(ctx, plan)
+}
+
+// drives marks a line of owner's in flight while owner holds device (Holds.Drive). A call the server did not make has no book:
+// only a line with no owner goes then.
+func drives(people *service.Holds, device, owner string) (end func(), ok bool) {
+	if people == nil {
+		return func() {}, owner == ""
+	}
+	return people.Drive(device, owner)
 }

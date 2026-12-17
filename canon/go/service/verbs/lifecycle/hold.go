@@ -71,7 +71,7 @@ func (h *Hold) usage(c *service.Request, cmd string, started time.Time, message 
 	return f.Reply(c, h.marks(c))
 }
 
-func (h *Hold) hold(_ context.Context, c *service.Request) (service.Reply, error) {
+func (h *Hold) hold(ctx context.Context, c *service.Request) (service.Reply, error) {
 	const cmd = "device hold"
 	started := h.now()
 	if r, refused := h.personOnly(c, cmd, started); refused {
@@ -94,7 +94,13 @@ func (h *Hold) hold(_ context.Context, c *service.Request) (service.Reply, error
 	}
 	device := string(c.Device)
 	until := c.People.Hold(device, owner, d)
+	if c.StopAgents != nil {
+		c.StopAgents(device) // after the hold: the agent's next input is refused, the one it is sending stops
+	}
 	res := map[string]any{"ok": true, "device": nilIfEmpty(device), "held": true, "until": unixSeconds(until)}
+	if !c.People.Landed(ctx, device, owner) { // an earlier person's live line still being sent
+		res["landed"] = false
+	}
 	return h.reply(c, cmd, started, res, func(status.Marks) []string {
 		return []string{"held until " + until.Format(time.TimeOnly) + ": an agent's calls on it fail with person-driving"}
 	})
@@ -130,8 +136,20 @@ func (h *Hold) release(ctx context.Context, c *service.Request) (service.Reply, 
 		}
 	}
 	device := string(c.Device)
-	r := c.People.Release(device, owner, h.sessionOf(ctx, device), note)
-	res := map[string]any{"ok": true, "device": nilIfEmpty(device), "was_held": r.WasHeld, "answered": r.Answered}
+	session := h.sessionOf(ctx, device)
+	// The hold ends first, so no later line of theirs is sent; the agent hears the note only once the line being sent has
+	// landed: it never acts on a screen that still takes the person's keys.
+	r := c.People.Release(device, owner)
+	res := map[string]any{"ok": true, "device": nilIfEmpty(device), "was_held": r.WasHeld}
+	if !r.Other {
+		if !c.People.Landed(ctx, device, "") {
+			res["landed"] = false // a line of theirs is still being sent: the caller ends its live session
+		}
+		if note != nil {
+			r.Answered, r.Other = c.People.Answer(device, session, *note)
+		}
+	}
+	res["answered"] = r.Answered
 	if r.Other {
 		res["held_by_other"] = true // a later person's hold: this give-back left it, and the ask, alone
 	}
