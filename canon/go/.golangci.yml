@@ -118,12 +118,12 @@ linters:
         linters: [forbidigo]
       # The Go modules of their own beside this one (canon/go/tools/check.py LINT_MODULES): their paths are relative to this file.
       # Each is a command (package main), as cmd/ is here.
-      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune))/'
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune)|\.\./review/edge)/'
         text: 'fmt.Print is reserved for cmd'
         linters: [forbidigo]
       # Style the code was written without, reported here in their hundreds: struct field order for size, a shadowed err in an
       # inner scope, a struct passed or ranged by value. None changes behaviour, and canon/go keeps them.
-      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/'
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool)|\.\./review/edge)/'
         text: '^(fieldalignment|shadow): '
         linters: [govet]
       - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/'
@@ -137,9 +137,9 @@ linters:
       # Their tests: a failed type assertion panics and fails the test, and a helper may keep a parameter every caller sets
       # alike. They launch the binary under test and helpers, write fixtures with ordinary modes, dial and listen on local
       # sockets under the test's own deadline, and poke the kernel ABI.
-      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune))/.*_test\.go$'
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune)|\.\./review/edge)/.*_test\.go$'
         linters: [forcetypeassert, noctx, unparam]
-      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune))/.*_test\.go$'
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool|janitor/prune)|\.\./review/edge)/.*_test\.go$'
         text: '^G(103|115|204|301|304|306|404):'
         linters: [gosec]
       # The lab tools run on the operator's machine on paths and commands the operator names, and write the files of a kit

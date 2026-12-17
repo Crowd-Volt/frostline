@@ -170,9 +170,9 @@ class Plan(Tree):
 
     def test_the_modules_beside_canon_go_are_linted_only_when_their_own_inputs_changed(self):
         resident, goru, labctl, abtool = 'stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'
-        prune, review = 'valtools/janitor/prune', '../review/statediff'
-        labctl, abtool, prune, review, both = (listed(labctl), listed(abtool), listed(prune), listed(review),
-                                               listed(labctl, abtool, prune, review))
+        prune, review, edge = 'valtools/janitor/prune', '../review/statediff', '../review/edge'
+        labctl, abtool, prune, review, edge, both = (listed(labctl), listed(abtool), listed(prune), listed(review), listed(edge),
+                                                     listed(labctl, abtool, prune, review, edge))
         for paths, env, linted in (
                 (['canon/go/domain/x.go'], {}, ''),                    # canon/go alone: no network, none of the four
                 (['canon/ci/pr_check.py'], {}, ''),
@@ -184,6 +184,7 @@ class Plan(Tree):
                 (['canon/valtools/abtool/go.mod', 'canon/go/x.go'], {}, abtool),
                 (['canon/valtools/janitor/prune/run.go'], {}, prune),
                 (['review/statediff/diff.go'], {}, review),             # a module beside canon/
+                (['review/edge/main.go'], {}, edge),
                 (['canon/go/.golangci.yml'], {}, f'{resident} {both}'.strip()),
                 (['canon/go/tools/check.py'], {}, f'{resident} {both}'.strip()),
                 (['canon/go/tools/go.sum'], {}, f'{resident} {both}'.strip()),   # a new nilaway checks them again
