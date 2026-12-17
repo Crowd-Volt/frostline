@@ -390,8 +390,30 @@ def allow_rules(cfg):
     `edge` (optional, a regular expression) is what must follow it, so `owner/repo` never also allows `owner/repo-private`
     """
     rules = [(a['literal'].encode(), a.get('paths'), a.get('edge')) for a in cfg.get('allow', []) if a.get('literal')]
-    return [(re.escape(lit) + (b'(?=%s)' % edge.encode() if edge else b''), paths)
-            for lit, paths, edge in sorted(rules, key=lambda r: -len(r[0]))]
+    return [(allow_pattern(lit, edge), paths) for lit, paths, edge in sorted(rules, key=lambda r: -len(r[0]))]
+
+
+IPV6 = re.compile(rb'[0-9A-Fa-f]*:[0-9A-Fa-f:.]*')
+
+
+def allow_pattern(lit, edge=None):
+    """The pattern for one allow literal (bytes): it matches a whole value, never the start or end of a longer one
+    What may not touch it is what would make a longer value of its
+    kind, as the word list's own address rules read one: an IPv4-shaped end, a digit or a dot and a digit; an IPv6 literal's
+    end, a hex digit or a `:` and a hex digit; a name's end, a letter, a digit, a `-`, or (after it) a dot and a letter or
+    digit. A literal that starts or ends with other text (`"10.2.3.`) sets its own edge there; `edge` (optional, a regular
+    expression), where given, is what must follow it instead."""
+    pat = re.escape(lit)
+    if IPV6.fullmatch(lit):
+        before, after = rb'(?<![0-9A-Fa-f:])', rb'(?![0-9A-Fa-f]|:[0-9A-Fa-f])'
+    else:
+        before = rb'(?<![0-9])(?<![0-9]\.)' if lit[:1].isdigit() else rb'(?<![0-9A-Za-z-])'
+        after = rb'(?![0-9])(?!\.[0-9])' if lit[-1:].isdigit() else rb'(?![0-9A-Za-z-]|\.[0-9A-Za-z])'
+    if lit[:1].isalnum():
+        pat = before + pat
+    if lit[-1:].isalnum() and not edge:
+        pat += after
+    return pat + (b'(?=%s)' % edge.encode() if edge else b'')
 
 
 def allow_for(rules, path, cache):

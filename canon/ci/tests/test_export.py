@@ -478,6 +478,18 @@ class TestChecks(Fixture):
         self.export('pub/m.txt\n', ['--report', '--emails', str(rev)])
         self.assertEqual([f for f in self.result('secrets')['findings'] if f['tool'] == 'own'], [])
 
+    def test_an_old_commit_can_take_the_reviewed_lists_of_a_newer_one(self):
+        # the public history's release cut is exported with today's rules, so it takes today's reviews of what they make of it
+        self.write('pub/m.txt', 'mail %s\n' % fake_mail())
+        self.commit('s')
+        old = git(self.repo, 'rev-parse', 'HEAD').decode().strip()
+        self.write('canon/ci/export/EMAILS-REVIEWED', '%s\n' % fake_mail())
+        self.commit('reviewed')
+        self.export('pub/m.txt\n', ['--report', '--ref', old])
+        self.assertEqual([f['path'] for f in self.result('secrets')['findings'] if f['tool'] == 'own'], ['pub/m.txt'])
+        self.export('pub/m.txt\n', ['--report', '--ref', old, '--reviewed-ref', 'HEAD'])
+        self.assertEqual([f for f in self.result('secrets')['findings'] if f['tool'] == 'own'], [])
+
     def test_scanner_missing_is_not_run_and_never_a_pass(self):
         self.scanners = False
         with mock.patch.object(ex, 'find_scanner', return_value=(None, 'not here')):
@@ -892,6 +904,53 @@ class TestAllowScope(unittest.TestCase):
             ex.Spec({'allow': [{'literal': 'acme/repo', 'paths': ['../x']}]}, None)
 
 
+class TestAllowToken(unittest.TestCase):
+    """SEC-history-export F3: an allow literal masks a whole value, never the start of a longer one (an allowed address hid a
+    lab address it began); what may not touch it is what would extend a value of its kind. Addresses are joined at run time,
+    so this file holds none for the export's own scrub to read."""
+
+    def masked(self, lit, text):
+        spec = ex.Spec({'allow': [{'literal': lit}]}, None)
+        out = spec.mask(text.encode())
+        self.assertEqual(spec.unmask(out), text.encode())
+        return lit.encode() not in out
+
+    def test_an_address_literal_is_one_address(self) -> None:
+        lit = '.'.join(['10', '1', '2', '3'])
+        for text in ('at %s', '(%s)', '%s:7400', '%s/8', '"%s"', 'dial %s.', '\\n%s\\n', 'A-%s queued', 'x%sA'):
+            with self.subTest(text):
+                self.assertTrue(self.masked(lit, text % lit))
+        for text in ('dogfood@%s4', '%s.5', '1.%s', '1%s', '%s9:80'):
+            with self.subTest(text):
+                self.assertFalse(self.masked(lit, text % lit))
+
+    def test_an_ipv6_literal_is_one_address(self) -> None:
+        lit = ':'.join(['fd7a', '115c', 'a1e0', '', '5'])
+        for text in ('[%s]:7401', '%s/128', 'x %s.'):
+            with self.subTest(text):
+                self.assertTrue(self.masked(lit, text % lit))
+        for text in ('%s3', '%s:1a2b', '%sf', 'a%s'):
+            with self.subTest(text):
+                self.assertFalse(self.masked(lit, text % lit))
+
+    def test_a_host_literal_is_one_name(self) -> None:
+        self.assertTrue(self.masked('tail.example', 'box.tail.example:443'))
+        self.assertTrue(self.masked('tail.example', 'vm-1.tail.example'))
+        for text in ('tail.example.attacker', 'tail.examples', 'my-tail.example', 'mytail.example'):
+            with self.subTest(text):
+                self.assertFalse(self.masked('tail.example', text))
+
+    def test_a_literal_ending_in_punctuation_keeps_that_end_open(self) -> None:
+        self.assertTrue(self.masked('AF_INET, "10.2.', 'AF_INET, "10.2.3.4"'))
+
+    def test_the_gate_reads_the_same_values(self) -> None:
+        sc = ex.load_scrub()
+        lit = '.'.join(['10', '1', '2', '3'])
+        rx = sc.allow_for(sc.allow_rules({'allow': [{'literal': lit}]}), 'a.py', {})
+        self.assertIsNone(rx.search(('dogfood@%s4' % lit).encode()))
+        self.assertTrue(rx.search(('dogfood@%s ' % lit).encode()))
+
+
 class TestAllowEdge(unittest.TestCase):
     """SEC-3165 fold 1: the public repository's path is allowed, and the private one rewritten to it, only where a boundary
     follows: never `owner/repo-private`, `owner/repox` or `owner/repo/../x`."""
@@ -1053,6 +1112,31 @@ class TestCommentScope(unittest.TestCase):
             self.assertGreater(n, 0)
             self.assertEqual(ex._code(path, out.encode()), ex._code(path, src.encode()))
             self.assertIn('"/* (SEC-3) */"', out)
+
+
+class TestInlineMarkersIgnored(unittest.TestCase):
+    """SEC-history-export F6: a `gitleaks:allow` or `trufflehog:ignore` comment in an exported file hides nothing from the
+    export's own scans (both scanners are run with their flag that reports such lines too)."""
+
+    def argv(self, fn):
+        seen = []
+        def fake(argv, **kw):
+            seen.append((argv, kw.get('env') or {}))
+            return subprocess.CompletedProcess(argv, 0, b'', b'')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ex, 'run', fake), \
+                mock.patch.dict(os.environ, {'GITLEAKS_CONFIG': '/x.toml', 'GITLEAKS_CONFIG_TOML': 'x'}):
+            fn(Path('/bin/true'), d, d)
+        return seen[0]
+
+    def test_gitleaks_reports_allow_marked_lines_with_its_default_rules(self) -> None:
+        argv, env = self.argv(ex.run_gitleaks)
+        self.assertIn('--ignore-gitleaks-allow', argv)
+        self.assertIn('--config', argv)
+        self.assertFalse([k for k in env if k.startswith('GITLEAKS_CONFIG')])
+
+    def test_trufflehog_reports_ignore_tagged_lines(self) -> None:
+        argv, _ = self.argv(ex.run_trufflehog)
+        self.assertIn('--no-ignore-tag', argv)
 
 
 class TestFolderKeptOnlyOnACleanScan(Fixture):

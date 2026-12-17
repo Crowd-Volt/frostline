@@ -101,7 +101,8 @@ SHOW = 25     # paths listed per check in the printed report (the JSON report ha
 
 
 class Refuse(Exception):
-    """The tool cannot run as asked (exit 2)."""
+    """The tool cannot run as asked (exit 2). `path`: the exported file it is about, when it is about one (transform_files)."""
+    path = None
 
 
 def say(msg=''):
@@ -135,6 +136,27 @@ def ls_tree(git, ref):
 def cat_file(git, ref, path):
     r = run(git + ['show', '%s:%s' % (ref, path)])
     return r.stdout if r.returncode == 0 else None
+
+
+def reviewed_lists_ref(git, ref, reviewed_ref):
+    """the commit the reviewed lists (FINDINGS-REVIEWED, EMAILS-REVIEWED, FORMATS-ALLOWED) are read from, as a full id: REF, or
+    --reviewed-ref when it is a commit that holds REF and that the main line holds (origin/main where the clone has one, else
+    main): a later review of the same history, never a side branch's lists nor a missing ref's empty ones"""
+    def commit(name):
+        r = run(git + ['rev-parse', '--verify', '-q', name + '^{commit}'])
+        return r.stdout.decode().strip() if r.returncode == 0 else ''
+    sha = commit(reviewed_ref or ref)
+    if not sha:
+        raise Refuse('%s is not a commit' % (reviewed_ref or ref))
+    if reviewed_ref:
+        main = commit('refs/remotes/origin/main') or commit('refs/heads/main')
+        if not main:
+            raise Refuse('--reviewed-ref needs origin/main or main to check it against')
+        if run(git + ['merge-base', '--is-ancestor', ref, sha]).returncode:
+            raise Refuse('--reviewed-ref %s does not hold REF %s' % (reviewed_ref, ref))
+        if run(git + ['merge-base', '--is-ancestor', sha, main]).returncode:
+            raise Refuse('--reviewed-ref %s is not on the main line (%s): its lists are not reviewed' % (reviewed_ref, main[:12]))
+    return sha
 
 
 def blob_sha1(data):
@@ -503,7 +525,7 @@ def walk(out):
 class Spec:
     """The transform's rules, from the same reviewed private file as the scrub words (canon/valtools/common/scrub-words.json):
       allow    [{literal, why, paths?, edge?}]  exact text that stays as it is: masked before the rewrites and before the gate,
-                                                only where `edge` (a regular expression, optional) follows it,
+                                                only as a whole token and where `edge` (a regular expression, optional) follows it,
                                                 longest first; `paths` (the whitelist's path rules, optional) limits what the gate
                                                 lets through to those files (SEC-3163 fold 4: the public repository's path, a
                                                 licence line that names the handle). The transform masks every literal everywhere.
@@ -531,9 +553,10 @@ class Spec:
         self.gate_rx = gate_rx
         net = (doc.get('kinds') or {}).get('network')
         self.net = re.compile(net.encode(), re.I) if net else None
+        pattern = load_scrub().allow_pattern   # the scrub check's own token edges: one way to read an allow literal
         self.allow = sorted(((a['literal'].encode(), a.get('why', ''), a.get('paths'),
-                             re.compile(re.escape(a['literal'].encode()) + b'(?=%s)' % a['edge'].encode()) if a.get('edge') else None)
-                            for a in doc.get('allow', [])), key=lambda a: -len(a[0]))
+                              re.compile(pattern(a['literal'].encode(), a.get('edge'))))
+                             for a in doc.get('allow', [])), key=lambda a: -len(a[0]))
         self.drop = [(d['glob'], d['category']) for d in doc.get('drop', [])]
         self.unpin = []
         for i, u in enumerate(doc.get('unpin', [])):
@@ -582,10 +605,10 @@ class Spec:
     def mask(self, data, path=None):
         """data with every allow literal replaced by a NUL-delimited token (no rule and no scrub word matches a NUL); with PATH,
         only the literals with no `paths` and those whose paths cover it (what the gate lets through in that file)."""
-        for i, (lit, _, paths, edge) in enumerate(self.allow):
+        for i, (lit, _, paths, rx) in enumerate(self.allow):
             if path is None or not paths or any(covers(g, source_path(path)) for g in paths):
                 token = b'\0%d\0' % i
-                data = edge.sub(lambda _m: token, data) if edge else data.replace(lit, token)
+                data = rx.sub(lambda _m: token, data)
         return data
 
     def unmask(self, data):
@@ -809,7 +832,7 @@ def _rewrite_comments(spec: Spec, path: str, data: bytes, rx: re.Pattern, rep: b
     spans = comment_spans(path, text)
     if not spans:
         return data, 0
-    kept = [(m.start(), m.end()) for lit, _, _, _ in spec.allow for m in re.finditer(re.escape(lit), text)]
+    kept = [(m.start(), m.end()) for _, _, _, rx in spec.allow for m in rx.finditer(text)]
     out, at, n = [], 0, 0
     for s, e in spans:
         for a, b in kept:
@@ -967,54 +990,139 @@ def unpin_recipe(path, data, roots, tracked, kept):
 def transform(out, selected, generated, spec, tracked=frozenset()):
     """Apply the drops, the unpins, the path and text rewrites and the re-pin to the export folder, in place, deterministically.
     -> (rows as `selected` but for the transformed files, the transformed generated files, the result of the check).
+    TRACKED: every path REF tracks (an unpin removes the pins of those the export leaves out). The rules are transform_files'."""
+    files = {path: (mode, (out / path).read_bytes()) for mode, _, _, path in selected}
+    cur, srcpath, gen_out, res = transform_files(files, generated, spec, tracked)
+    # write the result: dropped files go, unchanged files stay, renamed ones move, changed ones are rewritten
+    for src in set(files) - set(srcpath.values()):
+        (out / src).unlink()
+    for p in sorted(cur):
+        src = srcpath[p]
+        if p != src:
+            (out / src).unlink()
+        dest = out / p
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        mode, data = cur[p]
+        if p != src or data != files[src][1]:
+            dest.write_bytes(data)
+            os.chmod(dest, 0o755 if mode == '100755' else 0o644)
+    for root, _, _ in os.walk(out, topdown=False):
+        if Path(root) != out and not os.listdir(root):
+            os.rmdir(root)
+    return [(cur[p][0], 'blob', blob_sha1(cur[p][1]), p) for p in sorted(cur)], gen_out, res
+
+
+class TransformCache:
+    """What transform_files may reuse between the trees of one history (export_history.py): a file's rewrite by (path, bytes),
+    and the 64-hex windows of a text (the re-pin's candidates). Results are the same with or without it."""
+
+    def __init__(self):
+        self.rewrites, self.hexes, self.ids, self.drops = {}, {}, {}, {}
+
+    def digest(self, data):
+        """sha1 of DATA, remembered by object (the object is kept, so its id is never reused while remembered)"""
+        got = self.ids.get(id(data))
+        if got is None or got[0] is not data:
+            got = self.ids[id(data)] = (data, hashlib.sha1(data).digest())
+        return got[1]
+
+    def rewrite(self, spec, path, data, hits, name=False):
+        key = (path, name, self.digest(data))
+        got = self.rewrites.get(key)
+        if got is None:
+            h = collections.Counter()
+            new = _rewrite(spec, path, data, h, name)
+            got = self.rewrites[key] = (None if new == data else new, h)   # None: unchanged (kept small, and saved as is)
+        if got[1]:
+            hits.update(got[1])
+        return data if got[0] is None else got[0]
+
+    def drop_rule(self, spec, path):
+        got = self.drops.get(path, ())
+        if got == ():
+            got = self.drops[path] = next(((g, c) for g, c in spec.drop if covers(g, path)), None)
+        return got
+
+    def hex64(self, data):
+        key = self.digest(data)
+        got = self.hexes.get(key)
+        if got is None:
+            got = set()
+            for m in re.finditer(rb'[0-9a-f]{64,}', data):
+                run_ = m.group()
+                got.update(run_[i:i + 64] for i in range(len(run_) - 63))
+            got = self.hexes[key] = frozenset(got)
+        return got
+
+
+def transform_files(files, generated, spec, tracked=frozenset(), cache=None):
+    """The transform in memory: FILES {path: (mode, bytes)} of the selected files -> ({new path: (mode, bytes)}, {new path: source
+    path}, the transformed generated files, the result of the check). Drops, unpins, path and text rewrites, then the re-pin.
     TRACKED: every path REF tracks (an unpin removes the pins of those the export leaves out).
     Re-pin: a file whose bytes changed has a new sha256; every 64-hex occurrence of its old sha256 in an exported text file is
-    replaced by the new one, repeated until no pin changes, so a recipe or manifest that pins a rewritten file still verifies."""
+    replaced by the new one, repeated until no pin changes, so a recipe or manifest that pins a rewritten file still verifies.
+    CACHE (a TransformCache) only saves work across calls."""
+    def rewrite(path, data, counter, name=False):
+        return cache.rewrite(spec, path, data, counter, name) if cache else _rewrite(spec, path, data, counter, name)
+
     hits = collections.Counter()
     path_hits = collections.Counter()
     drops = collections.Counter()
     dropped = collections.defaultdict(list)
     orig, cur, modes, srcpath = {}, {}, {}, {}
-    rows = sorted(selected, key=lambda r: r[3])
-    kept = {r[3] for r in rows if not any(covers(g, r[3]) for g, _ in spec.drop)}
+    def drop_rule(path):
+        return cache.drop_rule(spec, path) if cache else next(((g, c) for g, c in spec.drop if covers(g, path)), None)
+
+    kept = {p for p in files if not drop_rule(p)}
     unpins = {f: roots for f, roots in spec.unpin}
     unpinned = {f: [] for f in unpins}   # a recipe the export leaves out is a stale rule, like a drop that matches nothing
-    for mode, kind, sha, path in rows:
-        rule = next(((g, c) for g, c in spec.drop if covers(g, path)), None)
+    for path in sorted(files):
+        mode, data = files[path]
+        rule = drop_rule(path)
         if rule:
             drops[rule] += 1
             dropped[rule[1]].append(path)
-            (out / path).unlink()
             continue
-        data = (out / path).read_bytes()
-        if path in unpins:
-            pruned, unpinned[path] = unpin_recipe(path, data, unpins[path], tracked, kept)
-            data_in = pruned
-        else:
-            data_in = data
-        ph = collections.Counter()
-        new_path = _rewrite(spec, path, path.encode(), ph, name=True).decode()
-        path_hits.update(ph)
-        if new_path in cur:
-            raise Refuse('two exported files become one path after the rewrites: %s' % new_path)
-        orig[new_path], modes[new_path], srcpath[new_path] = data, mode, path
-        cur[new_path] = data_in if b'\0' in data_in else _rewrite(spec, path, data_in, hits)
+        try:
+            if path in unpins:
+                pruned, unpinned[path] = unpin_recipe(path, data, unpins[path], tracked, kept)
+                data_in = pruned
+            else:
+                data_in = data
+            ph = collections.Counter()
+            new_path = rewrite(path, path.encode(), ph, name=True).decode()
+            path_hits.update(ph)
+            if new_path in cur:
+                raise Refuse('two exported files become one path after the rewrites: %s' % new_path)
+            orig[new_path], modes[new_path], srcpath[new_path] = data, mode, path
+            cur[new_path] = data_in if b'\0' in data_in else rewrite(path, data_in, hits)
+        except Refuse as e:
+            e.path = e.path or path
+            raise
     gen_out = {}
     for path, data in sorted(generated.items()):
         gen_out[path] = _rewrite(spec, path, data, hits)
     rewritten = dict(cur)
+    sha = {}
+
+    def sha256(data):
+        key = id(data)
+        if key not in sha or sha[key][0] is not data:
+            sha[key] = (data, hashlib.sha256(data).hexdigest().encode())
+        return sha[key][1]
+
     pins, passes, pin_subs = {}, 0, collections.Counter()
     while passes < 8:
         passes += 1
-        want = {hashlib.sha256(orig[p]).hexdigest().encode(): hashlib.sha256(cur[p]).hexdigest().encode()
-                for p in cur if cur[p] != orig[p]}
+        want = {sha256(orig[p]): sha256(cur[p]) for p in cur if cur[p] is not orig[p] and cur[p] != orig[p]}
         if want == pins:
             break
         pins = want
         prx = re.compile(b'|'.join(re.escape(k) for k in sorted(pins))) if pins else None
+        keys = frozenset(pins)
         pin_subs = collections.Counter()
         for p, data in rewritten.items():
-            if prx is None or b'\0' in data:
+            if prx is None or b'\0' in data or (cache is not None and not cache.hex64(data) & keys):
                 cur[p] = data
                 continue
             new, n = prx.subn(lambda m: pins[m.group()], data)
@@ -1024,22 +1132,12 @@ def transform(out, selected, generated, spec, tracked=frozenset()):
     else:
         raise Refuse('the re-pin did not settle in 8 passes')
     for p in sorted(cur):
-        patch_body_kept(srcpath[p], orig[p], cur[p])
-        legal_lines_kept(srcpath[p], orig[p], cur[p])
-    # write the result: unchanged files stay, renamed ones move, changed ones are rewritten
-    for p in sorted(cur):
-        src = srcpath[p]
-        if p != src:
-            (out / src).unlink()
-        dest = out / p
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if p != src or cur[p] != orig[p]:
-            dest.write_bytes(cur[p])
-            os.chmod(dest, 0o755 if modes[p] == '100755' else 0o644)
-    for root, _, _ in os.walk(out, topdown=False):
-        if Path(root) != out and not os.listdir(root):
-            os.rmdir(root)
-    new_rows = [(modes[p], 'blob', blob_sha1(cur[p]), p) for p in sorted(cur)]
+        try:
+            patch_body_kept(srcpath[p], orig[p], cur[p])
+            legal_lines_kept(srcpath[p], orig[p], cur[p])
+        except Refuse as e:
+            e.path = srcpath[p]
+            raise
     findings = []
     by_cat = collections.Counter()
     for i, (_, _, cat, _, _) in enumerate(spec.rewrite):
@@ -1062,7 +1160,8 @@ def transform(out, selected, generated, spec, tracked=frozenset()):
     summary = 'kept=%d dropped=%d unpinned=%d rewritten=%d renamed=%d rewrite_hits=%d repinned_files=%d | %s' % (
         len(cur), sum(drops.values()), sum(len(r) for r in unpinned.values()), changed, renamed, sum(by_cat.values()), len(pin_subs),
         ' '.join('%s=%d' % kv for kv in sorted(by_cat.items())))
-    return new_rows, gen_out, result('transform', 'FAIL' if findings else 'PASS', summary, findings, extra)
+    out = {p: (modes[p], cur[p]) for p in cur}
+    return out, srcpath, gen_out, result('transform', 'FAIL' if findings else 'PASS', summary, findings, extra)
 
 
 def git_init(out, message, env_extra=None):
@@ -1310,9 +1409,14 @@ FILE_TLDS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'pdf', 'dylib', 'so', 'a', 'h'
 
 def load_emails(path):
     """Reviewed e-mail addresses: one per line, lower case, or *@domain. # comments."""
+    return parse_emails(Path(path).read_text() if path and Path(path).is_file() else '')
+
+
+def parse_emails(text):
+    """load_emails of the file's text"""
     exact, domains = set(), set()
-    if path and Path(path).is_file():
-        for line in Path(path).read_text().splitlines():
+    if text:
+        for line in text.splitlines():
             line = line.split('#', 1)[0].strip().lower()
             if line.startswith('*@'):
                 domains.add(line[2:])
@@ -1435,13 +1539,28 @@ def find_scanner(name, scanners_dir):
     return None, '%s is not installed (python3 canon/ci/export.py --install-scanners DIR gets the pinned build, no sudo)' % name
 
 
+# inline markers in a scanned file (`gitleaks:allow`, `trufflehog:ignore`) are text the exported tree itself carries: they must
+# not hide a finding from the export's own gate. The public repository's CI may honour them; the gate does not.
+GITLEAKS_STRICT = ('--ignore-gitleaks-allow',)
+TRUFFLEHOG_STRICT = ('--no-ignore-tag',)
+
+
+def gitleaks_env():
+    """the environment without a GITLEAKS_CONFIG* that would replace the pinned default rules"""
+    return {k: v for k, v in os.environ.items() if not k.startswith('GITLEAKS_CONFIG')}
+
+
 def run_gitleaks(binary, out, scratch):
     rep = Path(scratch) / 'gitleaks.json'
+    # gitleaks' own rules, always: without --config it would read a .gitleaks.toml in the scanned folder (the public repository's
+    # own allowlists), and the export's gate must not be loosened by a file it exports
+    conf = Path(scratch) / 'gitleaks-default.toml'
+    conf.write_text('[extend]\nuseDefault = true\n')
     # not --redact: the matched text is needed once, to take its sha256 (FINDINGS-REVIEWED); the report file lives in the scan's
     # scratch folder, which is removed when the scan ends, and no value is kept or printed
     argv = [str(binary), 'dir', str(out), '--no-banner', '--exit-code', '0', '--report-format', 'json',
-            '--report-path', str(rep), '--log-level', 'error']
-    r = run(argv, env=dict(os.environ, HOME=scratch))
+            '--report-path', str(rep), '--log-level', 'error', '--config', str(conf), *GITLEAKS_STRICT]
+    r = run(argv, env=dict(gitleaks_env(), HOME=scratch))
     if r.returncode or not rep.exists():
         return None, 'gitleaks exit %s: %s' % (r.returncode, r.stderr.decode(errors='replace')[:200])
     rows = json.loads(rep.read_text() or '[]') or []
@@ -1450,7 +1569,7 @@ def run_gitleaks(binary, out, scratch):
 
 
 def run_trufflehog(binary, out, scratch):
-    argv = [str(binary), 'filesystem', str(out), '--no-verification', '--no-update', '--json', '--no-color']
+    argv = [str(binary), 'filesystem', str(out), '--no-verification', '--no-update', '--json', '--no-color', *TRUFFLEHOG_STRICT]
     r = run(argv, env=dict(os.environ, HOME=scratch))
     if r.returncode not in (0,):
         return None, 'trufflehog exit %s: %s' % (r.returncode, r.stderr.decode(errors='replace')[-200:])
@@ -2008,6 +2127,9 @@ def main(argv=None):
     ap.add_argument('--git-dir')
     ap.add_argument('--whitelist', help='a whitelist file instead of canon/ci/export/WHITELIST read from REF')
     ap.add_argument('--words', default=str(REPO / 'canon/valtools/common/scrub-words.json'))
+    ap.add_argument('--reviewed-ref', help='the commit the reviewed lists (FINDINGS-REVIEWED, EMAILS-REVIEWED, FORMATS-ALLOWED) are '
+                    'read from (default: REF). An old commit exported with today\'s rules (the public history\'s release cut) takes '
+                    'today\'s reviews of what those rules make of it')
     ap.add_argument('--emails', help='reviewed e-mail addresses (default: canon/ci/export/EMAILS-REVIEWED read from REF)')
     ap.add_argument('--scanners', help='folder holding the pinned gitleaks and trufflehog (default: PATH)')
     ap.add_argument('--private-log', action='append', default=[], help='a private pr_check run to compare test counts with (repeatable)')
@@ -2060,9 +2182,10 @@ def main(argv=None):
                 raise Refuse('--author must be "Name <email>"')
             author = dict(NEUTRAL, GIT_AUTHOR_NAME=m.group(1), GIT_COMMITTER_NAME=m.group(1), GIT_AUTHOR_EMAIL=m.group(2),
                           GIT_COMMITTER_EMAIL=m.group(2))
-        allowed = load_allowed((cat_file(git, a.ref, 'canon/ci/export/FORMATS-ALLOWED') or b'').decode())
-        emails_text = Path(a.emails).read_text() if a.emails else (cat_file(git, a.ref, 'canon/ci/export/EMAILS-REVIEWED') or b'').decode()
-        reviewed = load_reviewed((cat_file(git, a.ref, FINDINGS_PATH) or b'').decode())
+        lists = reviewed_lists_ref(git, a.ref, a.reviewed_ref)
+        allowed = load_allowed((cat_file(git, lists, 'canon/ci/export/FORMATS-ALLOWED') or b'').decode())
+        emails_text = Path(a.emails).read_text() if a.emails else (cat_file(git, lists, 'canon/ci/export/EMAILS-REVIEWED') or b'').decode()
+        reviewed = load_reviewed((cat_file(git, lists, FINDINGS_PATH) or b'').decode())
         waiting = load_waiting((cat_file(git, a.ref, WAITING_PATH) or b'').decode())
         private = None
         for lf in a.private_log:
@@ -2129,7 +2252,7 @@ def main(argv=None):
     ok = all(r['status'] == 'PASS' for r in five)
     by_owner, actionable, unused_waiting = annotate_waiting(results, waiting)
     report = {'format': FORMAT, 'source': label, 'mode': 'report' if a.report else 'strict', 'files': len(files),
-              'whitelist_rules': len(rules), 'passed': ok, 'checks': results,
+              'whitelist_rules': len(rules), 'reviewed_lists': lists, 'passed': ok, 'checks': results,
               'waiting': {'%s:%s' % k: v for k, v in sorted(by_owner.items())}, 'actionable_now': dict(actionable),
               'waiting_entries_matching_nothing': [list(w) for w in unused_waiting]}
     report_file.write_text(json.dumps(report, indent=1, sort_keys=True) + '\n')
