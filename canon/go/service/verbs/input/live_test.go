@@ -296,3 +296,22 @@ func TestATypedPlanIsForgottenWhenItsCallWasCancelled(t *testing.T) {
 		t.Fatalf("forgot %v, want plan 7", typist.forgot)
 	}
 }
+
+// SEC-3290 L1/L2: a line that would play longer than livePlayMax at its device's time scale is refused before anything is
+// sent, so the line a take or give-back waits for always ends inside service.LandMax.
+func TestALiveLineThatWouldOutlastTheWaitIsRefused(t *testing.T) {
+	if livePlayMax >= service.LandMax/2 {
+		t.Fatalf("a line may play %s: a take waits only %s for it, after its device is opened", livePlayMax, service.LandMax)
+	}
+	target := func(context.Context, *service.Request) (Device, error) {
+		// no Send: a line that got past the check would panic here
+		return Device{Call: tapservice.Call{Snapshot: model.Snapshot{Session: model.SessionKey{DeviceID: "b", Generation: 1}, TimeScale: 4}}}, nil
+	}
+	h := &Live{verbs: New(nil, target, nil, nil)}
+	var pin model.SessionKey
+	err := h.send(context.Background(), Request{Call: &service.Request{Device: "b"}},
+		&liveInput{Kind: "type", Text: strings.Repeat("a", liveMaxText)}, 1, &pin)
+	if err == nil || !strings.Contains(err.Error(), "time scale (4)") || strings.Contains(err.Error(), "aaa") {
+		t.Fatalf("200 characters at time scale 4: %v", err)
+	}
+}

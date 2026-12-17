@@ -38,7 +38,7 @@ import (
 // pixels equal the last one sent is skipped. presented_unix_ms is when the screen last changed, on the host's clock (absent when
 // it cannot be told). stdin is one JSON object a line: {"kind":"tap","x":X,"y":Y[,"hold_ms":40]},
 // {"kind":"swipe","x1":..,"y1":..,"x2":..,"y2":..[,"ms":300]} or {"kind":"touch","fingers":[[[t_ms,x,y],...],...]}, in interface
-// points; {"kind":"type","text":"..."} (1 to 200 characters a US keyboard has) or {"kind":"key","name":"return"}, as keys to
+// points; {"kind":"type","text":"..."} (1 to 200 characters a US keyboard has, playing at most 20 s at the device's time scale) or {"kind":"key","name":"return"}, as keys to
 // whatever has the focus. A line may name "owner": the hold id it was sent under (`device hold --owner`). Each line is checked as
 // it is sent, not as it is read: it goes only while its owner holds the device (a line with no owner: while nobody does), and
 // only to the device session the live session began on; else its record says ok false and nothing was sent. A give-back or a
@@ -65,6 +65,10 @@ const (
 	liveHoldMS    = 40
 	liveSwipeMS   = 300
 	liveMaxText   = 200
+	// livePlayMax bounds how long one line plays, at the device's time scale: a take or give-back waits for the line being
+	// sent (service.LandMax), so it must end well inside that wait. 200 characters play for about 8 s at
+	// scale 1; a slowed device takes shorter lines.
+	livePlayMax = 20 * time.Second
 )
 
 var errLiveClosed = errors.New("the live session ended")
@@ -473,7 +477,12 @@ func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int, 
 	}
 	id := model.RequestID(string(request.Call.RequestID) + "/live-" + strconv.Itoa(n))
 	scale := max(1, int64(device.Call.Snapshot.TimeScale))
-	await := injectorMargin + time.Duration(gesture.Duration(steps)*scale)*time.Millisecond
+	play := time.Duration(gesture.Duration(steps)*scale) * time.Millisecond
+	if play > livePlayMax {
+		return fmt.Errorf("the %s would take %s at this device's time scale (%d): send at most %s of it at once", in.Kind,
+			play.Round(time.Second), scale, livePlayMax)
+	}
+	await := injectorMargin + play
 	salt := []byte(id)
 	if typed {
 		salt = newSalt() // the request id is in the journal beside the digest: text salted by it could be guessed

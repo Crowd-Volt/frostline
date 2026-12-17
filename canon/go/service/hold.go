@@ -108,9 +108,9 @@ func (h *Holds) Release(device, owner string) Released {
 	return Released{WasHeld: live}
 }
 
-// LandMax bounds how long a take or a give-back waits for the earlier owner's live line being sent to end (Landed): one
-// line is at most 200 characters, about 8 s of keys at time scale 1.
-const LandMax = 30 * time.Second
+// LandMax bounds how long a take or a give-back waits for the earlier owner's live line being sent to end (Landed): a line
+// plays for at most 20 s at its device's time scale (`live` refuses a longer one), after its device is opened.
+const LandMax = 60 * time.Second
 
 // Drive says whether a live session's line of owner's (`frostline live`, a canvas lease's hold id; "" for none) may go to
 // device now: only while owner holds it, or, for "", while nobody does. A line is checked as it is sent, never as it is read:
