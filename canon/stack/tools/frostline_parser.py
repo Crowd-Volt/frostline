@@ -410,7 +410,7 @@ def build_parser(
         CU.catalog_parser(
             group,
             "device ask",
-            "ask a person for help on the device (the live canvas shows the need)",
+            "ask a person for help on the device (device list shows the need)",
         )
         import frostline_exec as EXEC
 

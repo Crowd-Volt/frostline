@@ -363,7 +363,7 @@ Usage
   frostline device ask [flags]
 
 Examples
-  # the person's live canvas shows the need; the reply carries their note
+  # frostline device list shows the need; the reply carries the person's note
   frostline device ask --why 'enter the sign-in code' --wait 300
 
 Flags
