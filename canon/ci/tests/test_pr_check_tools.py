@@ -1,9 +1,11 @@
 """Nothing is skipped quietly: the tools the tests need come with the check or the check cannot run, and a skip whose reason
 canon/ci/expected_skips.json does not list fails the check on a runner."""
 import importlib.util
+import hashlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -111,7 +113,9 @@ class Tools(unittest.TestCase):
                 mock.patch.object(TOOLS.shutil, 'which', return_value='/usr/bin/bwrap'), \
                 mock.patch.object(TOOLS.platform, 'system', return_value='Linux'), \
                 mock.patch.object(TOOLS, 'msl', side_effect=lambda cache, env: built.append(cache) or Path('/msl')), \
-                mock.patch.object(TOOLS, 'indium_source', side_effect=lambda cache, env: built.append(('indium', cache)) or cache / 'indium.git'):
+                mock.patch.object(TOOLS, 'indium_source', side_effect=lambda cache, env: built.append(('indium', cache)) or cache / 'indium.git'), \
+                mock.patch.object(TOOLS, 'chrome_shell', side_effect=lambda cache, host: built.append(('chrome', cache, host)) or cache / 'chrome'), \
+                mock.patch.object(TOOLS, 'canvaskit', side_effect=lambda gate, cache: built.append(('canvaskit', cache)) or cache / 'ck/bin'):
             return TOOLS.provide({'PATH': '/bin'}, suites), built
 
     def test_the_msl_tools_come_with_a_run_of_the_msl_suite_only(self):
@@ -140,6 +144,56 @@ class Tools(unittest.TestCase):
         env, built = self.provided([TOOLS.STACK_SUITE])
         self.assertEqual(env['FROSTLINE_TEST_INDIUM_GIT'], '/cache/indium.git')
         self.assertEqual(built, [('indium', Path('/cache'))])
+
+    def test_chrome_and_the_pinned_canvaskit_come_with_a_run_of_the_review_suite_only(self):
+        """review/tests/test_live.py's CanvasKit-under-the-CSP tests run on the runners, never skip there"""
+        env, built = self.provided([TOOLS.CI_SUITE])
+        self.assertNotIn('FROSTLINE_CHROME', env)
+        self.assertNotIn('FROSTLINE_TEST_CANVASKIT', env)
+        self.assertFalse([b for b in built if isinstance(b, tuple) and b[0] in ('chrome', 'canvaskit')])
+        env, built = self.provided([TOOLS.REVIEW_SUITE])
+        self.assertEqual((env['FROSTLINE_CHROME'], env['FROSTLINE_TEST_CANVASKIT']), ('/cache/chrome', '/cache/ck/bin'))
+        self.assertIn(('chrome', Path('/cache'), 'linux-arm64'), built)
+
+    def test_the_review_suite_is_in_the_check_and_its_chrome_skip_is_not_allowed(self):
+        self.assertIn(TOOLS.REVIEW_SUITE, PC.SUITES)
+        reasons = [e['reason'] for e in json.loads(PC.EXPECTED_SKIPS.read_text())['skips']]
+        self.assertFalse([r for r in reasons if 'Chrome' in r], 'a Chrome skip on a runner would let the CSP tests go unrun')
+
+    def test_the_chrome_shell_is_checked_unpacked_whole_and_runnable(self):
+        import zipfile
+        for host in TOOLS.CHROME_SHELL_SUMS:
+            self.assertIn(host, TOOLS.CHROME_SHELL_DIRS)
+        root = 'chrome-headless-shell-' + TOOLS.CHROME_SHELL_DIRS['linux-arm64']
+
+        def archive(link=False):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w') as z:
+                exe = zipfile.ZipInfo(root + '/chrome-headless-shell')
+                exe.external_attr = (0o100755 if not link else 0o120777) << 16
+                z.writestr(exe, '#!/bin/sh\necho shell\n' if not link else '/etc/passwd')
+                z.writestr(root + '/resources.pak', 'data')
+            return buf.getvalue()
+
+        def serve(body):
+            return mock.patch.object(TOOLS.urllib.request, 'urlopen', return_value=io.BytesIO(body))
+        good = archive()
+        with tempfile.TemporaryDirectory() as cache, serve(good), \
+                mock.patch.dict(TOOLS.CHROME_SHELL_SUMS, {'linux-arm64': hashlib.sha256(good).hexdigest()}):
+            binary = TOOLS.chrome_shell(Path(cache), 'linux-arm64')
+            self.assertEqual(subprocess.run([str(binary)], capture_output=True, text=True).stdout, 'shell\n')
+            self.assertEqual(oct((binary.parent / 'resources.pak').stat().st_mode & 0o777), '0o644')
+            with mock.patch.object(TOOLS.urllib.request, 'urlopen', side_effect=AssertionError('fetched again')):
+                self.assertEqual(TOOLS.chrome_shell(Path(cache), 'linux-arm64'), binary)
+        with tempfile.TemporaryDirectory() as cache, serve(good):
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                TOOLS.chrome_shell(Path(cache), 'linux-arm64')
+            self.assertEqual(os.listdir(cache), [])
+        bad = archive(link=True)
+        with tempfile.TemporaryDirectory() as cache, serve(bad), \
+                mock.patch.dict(TOOLS.CHROME_SHELL_SUMS, {'linux-arm64': hashlib.sha256(bad).hexdigest()}):
+            with self.assertRaisesRegex(ValueError, 'a link in the archive'):
+                TOOLS.chrome_shell(Path(cache), 'linux-arm64')
 
     def test_a_box_without_llvm_19_cannot_run_the_msl_suite_and_is_told_what_to_install(self):
         with tempfile.TemporaryDirectory() as cache, mock.patch.object(TOOLS.shutil, 'which', return_value=None), \

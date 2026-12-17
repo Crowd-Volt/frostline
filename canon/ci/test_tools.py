@@ -1,5 +1,5 @@
 """The tools the test suites need that a bare Linux runner does not have: Go, node, the Code Mode worker, for the canon/ci
-suite the Go gate's nilaway, and, for the msl
+suite the Go gate's nilaway, for the review suite headless Chrome and the pinned CanvasKit, and, for the msl
 suite, the Metal shader compiler's tools built from this tree (its LLVM pass plugin, its diagnostics merger, and irtime and
 mslrun on a host build of Indium with this tree's patch series).
 
@@ -12,8 +12,11 @@ import importlib.util
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import tempfile
+import urllib.request
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -26,6 +29,18 @@ NODE_SUMS = {
     'linux-arm64': '33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3',
     'linux-x64': 'eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c',
 }
+# Chrome for Testing's headless shell, as Playwright's CDN mirrors it (the runners are linux-arm64, where Google ships no
+# Chrome): the review suite's tests load the real CanvasKit under live.py's CSP in it. The .zip digests, taken at the pin.
+CHROME_SHELL = '160.0.8195.19'
+CHROME_SHELL_SUMS = {
+    'linux-arm64': 'ed459b696ed0f854e19facbd7f231b2282f1d707fe0c48d153e8ba4e872c846b',
+    'linux-amd64': '0809928b7d89fff5fbb0f135afd93b950be8d4260631eda83f9ab7bda23e5e2b',
+}
+CHROME_SHELL_DIRS = {'linux-arm64': 'linux-arm64', 'linux-amd64': 'linux64'}
+# the CanvasKit live.py pins (review/live/live.py CANVASKIT_SHA256): canvaskit-wasm's npm tarball, whose bin/ holds the two
+CANVASKIT_NPM = '0.42.0'
+CANVASKIT_NPM_SUM = 'ba667f46830ac2a70c6d76ab2c1ac790b0d15a2bf6ed2c842ce97231478b1f80'
+REVIEW_SUITE = 'review'
 PROVIDED = 'FROSTLINE_PR_CHECK_TOOLS'   # set once provided: a check that a test starts inherits the tools and fetches nothing
 
 METAL = REPO / 'runtime/indium-metal'
@@ -72,6 +87,55 @@ def node_bin(gate, cache):
     host = f'{platform.system().lower()}-{arch}'
     name = f'node-v{NODE}-{host}'
     return gate.install(cache, name, f'https://nodejs.org/dist/v{NODE}/{name}.tar.gz', NODE_SUMS[host], name) / 'bin'
+
+
+def chrome_shell(cache, host):
+    """-> the pinned headless Chrome's binary, unpacked once into the cache (a .zip, so not the gate's tar install)"""
+    name = f'chrome-headless-shell-{CHROME_SHELL}-{host}'
+    target = cache / name
+    binary = target / 'chrome-headless-shell'
+    if binary.is_file():
+        mark_used(target)
+        return binary
+    print(f'PR-CHECK tools: fetch {name}', flush=True)
+    url = (f'https://cdn.playwright.dev/builds/cft/{CHROME_SHELL}/{CHROME_SHELL_DIRS[host]}/'
+           f'chrome-headless-shell-{CHROME_SHELL_DIRS[host]}.zip')
+    with tempfile.TemporaryDirectory(prefix='.chrome-', dir=cache) as tmp:
+        download = Path(tmp) / 'download.zip'
+        with urllib.request.urlopen(url, timeout=60) as source, download.open('wb') as output:
+            shutil.copyfileobj(source, output)
+        with download.open('rb') as archive:
+            if hashlib.file_digest(archive, 'sha256').hexdigest() != CHROME_SHELL_SUMS[host]:
+                raise ValueError(f'checksum mismatch for {name}')
+        out = Path(tmp) / 'out'
+        with zipfile.ZipFile(download) as archive:
+            for entry in archive.infolist():
+                mode = entry.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    raise ValueError(f'{name}: a link in the archive ({entry.filename})')
+                path = Path(archive.extract(entry, out))   # extract() keeps every entry inside out
+                if not entry.is_dir():
+                    path.chmod(0o755 if mode & 0o111 else 0o644)
+        root = out / f'chrome-headless-shell-{CHROME_SHELL_DIRS[host]}'
+        try:
+            root.rename(target)   # whole or not at all: a check running beside this one never sees half of it
+        except OSError:
+            if not binary.is_file():
+                raise
+    mark_used(target)
+    return binary
+
+
+def canvaskit(gate, cache):
+    """-> the folder holding the pinned canvaskit.js and canvaskit.wasm (the npm package's bin/)"""
+    name = f'canvaskit-wasm-{CANVASKIT_NPM}'
+    folder = gate.install(cache, name, f'https://registry.npmjs.org/canvaskit-wasm/-/{name}.tgz', CANVASKIT_NPM_SUM, 'package')
+    # live.py takes CanvasKit only from a folder nobody else may write (the tar's folders come with this process's umask)
+    for path in (folder, folder / 'bin'):
+        path.chmod(0o755)
+    for name in ('canvaskit.js', 'canvaskit.wasm'):
+        (folder / 'bin' / name).chmod(0o644)
+    return folder / 'bin'
 
 
 def worker(cache, go, env):
@@ -216,6 +280,11 @@ def provide(env, suites=()):
             what = 'the Code Mode worker'
             built = worker(cache, go, env)
             out.update(FROSTLINE_TEST_GORU=str(built / 'frostline-goru'), FROSTLINE_TEST_GORU_PROBE=str(built / 'goru.test'))
+            if REVIEW_SUITE in suites:   # review/tests/test_live.py loads the real CanvasKit under live.py's CSP in Chrome
+                what = 'headless Chrome'
+                out['FROSTLINE_CHROME'] = str(chrome_shell(cache, gate.host_name()))
+                what = 'the pinned CanvasKit'
+                out['FROSTLINE_TEST_CANVASKIT'] = str(canvaskit(gate, cache))
             if MSL_SUITE in suites:
                 what = 'the msl tools'
                 tools = msl(cache, env)

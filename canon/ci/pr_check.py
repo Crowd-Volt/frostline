@@ -81,8 +81,9 @@ One test file without the whole check: `pr_check.py --suite DIR --only test_name
 its last line says it is not the check of record). Use it instead of `python3 -m unittest`, which leaves its temporary
 folders in /tmp when it is interrupted.
 
-Nothing is skipped quietly (2026-12-03). Go, node and the Code Mode worker come with the check (canon/ci/test_tools.py:
-pinned, in the Go gate's cache), so no test lacks them; without one the check exits 2. So do the msl suite's shader tools
+Nothing is skipped quietly (2026-12-03). Go, node, the Code Mode worker, and for the review suite headless Chrome and the
+pinned CanvasKit come with the check (canon/ci/test_tools.py: pinned, in the Go gate's cache), so no test lacks them;
+without one the check exits 2. So do the msl suite's shader tools
 (the LLVM pass plugin, irtime and mslrun on a host Indium build with this tree's patches), built from this tree on the
 runner's LLVM 19 into the same cache when the run includes runtime/indium-metal/msl. Every test that skips is counted
 with its reason, and on a check runner a reason that canon/ci/expected_skips.json does not list fails the check.
