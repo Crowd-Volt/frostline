@@ -613,6 +613,22 @@
     "digest": "0f923e9a4c9bd771b55be22f8f10cedb7d7e3683b62428aef4edc2a6f427f62d"
    }
   },
+  "runtime/arm-genuine-ca/scene_tap.h": {
+   "offset": {
+    "count": 19,
+    "digest": "80376c2c15786ae7f82f02630e9a274845cb44cc72d79d5c6ca4c9e6bc035b97"
+   }
+  },
+  "runtime/arm-genuine-ca/scene_tap_qc.h": {
+   "offset": {
+    "count": 5,
+    "digest": "e5681868b3e20e46165e94e4f7c7d3fe14ceb98f2c52cd4534b1c9e0337f0b63"
+   },
+   "version": {
+    "count": 2,
+    "digest": "339fae2022058d373afeaa9e3e7b8527f66cb5444a7f57a6efe11587916a53a0"
+   }
+  },
   "runtime/arm-genuine-ca/sw_backdrop_luma.h": {
    "offset": {
     "count": 7,

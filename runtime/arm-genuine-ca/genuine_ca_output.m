@@ -2489,6 +2489,74 @@ static int cvPacingMode(void) {
             (unsigned long long)cvGlassRedraw.refreshes,(unsigned long long)cvGlassRedraw.redraws);
     _pcStatNS=now;_pcRestBeats=0;_pcTicks=_pcSkips=_pcRenders=_pcCopies=_pcCommits=_pcRenderNS=_pcMaxRenderNS=_pcNoopHolds=0;
 }
+/* scene tap (DESIGN-scene-stream phase A; scene_tap.h, scene_tap_qc.h): while a host reader holds the lease on
+ * /frames/scene.demand, each pacing tick walks the contexts whose changed seed moved and appends FLS1 messages to the ring
+ * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second). No lease, no page or a torn page:
+ * nothing runs. A pin self-check that fails turns it off for the device. */
+#include "scene_tap_qc.h"
+static struct { int init, active, refused_logged, wfail; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks; } cvst;
+/* a ring write that fails (ENOSPC, EIO): the viewer's state is no longer ours, so the next commit is a SNAPSHOT, and the
+ * tick counts as a strike (st_tick_end) so a full /frames is not re-walked every tick */
+static int cvst_put(const uint8_t *m, size_t n) {
+    if (st_ring_put(&cvst.r, m, n)) { cvst.t.snapshot = 1; cvst.wfail = 1; return -1; }
+    return 0;
+}
+static int cvst_emit(void *ctx, const uint8_t *m, size_t n) { (void)ctx; return cvst_put(m, n); }
+/* the lease ended (or the tap turned off): BYE, the ring back to its header, every buffer freed */
+static void cvst_end(const char *why) {
+    if (cvst.active) { st_buf m = {0}; st_msg_bye(&m, why); cvst_put(m.p, m.n); free(m.p); st_ring_end(&cvst.r); }   /* else no fd is open */
+    cvst.active = 0;
+    if (cvst.init > 0) { st_tap_free(&cvst.t); stq_free(&cvst.q); free(cvst.out.p); memset(&cvst.out, 0, sizeof cvst.out); cvst.init = 0; }
+}
+static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *), uint32_t (*changed)(void *), const uint32_t *ids,
+                      unsigned n, uint32_t owned, uint32_t w, uint32_t h, unsigned scale, uint64_t now) {
+    if (cvst.init < 0) return;
+    int dem = st_demand_poll(&cvst.d, "/frames/scene.demand", now);
+    int why = st_demand_refusal(&cvst.d);
+    if (why) fprintf(stderr, "frostline-scene-tap demand page refused: why=%d (1 not a file, 2 short, 4 links, 8 owner, 16 writable)\n", why);
+    if (!dem) { if (cvst.active || cvst.init) cvst_end("lease ended"); return; }
+    if (!cvst.init) {
+        void (*lk)(void *) = dlsym(image, "CARenderContextLock"), (*ulk)(void *) = dlsym(image, "CARenderContextUnlock");
+        void *(*root)(void *) = dlsym(image, "CARenderContextGetRootLayer");
+        if (st_tap_init(&cvst.t) || stq_init(&cvst.q, &stq_pins_23F77, byId, rel, lk, ulk, root)) {
+            cvst.init = -1; fprintf(stderr, "frostline-scene-tap off\n"); return; }
+        cvst.q.changed = changed; cvst.q.emit = cvst_emit; cvst.init = 1;
+    }
+    if (stq_check(&cvst.q, owned, w, h) != 1) {
+        if (cvst.q.ok < 0 && !cvst.refused_logged) { cvst.refused_logged = 1; fprintf(stderr, "frostline-scene-tap refused: pins do not match this runtime\n"); }
+        return;
+    }
+    if (st_held(&cvst.t, now)) return;   /* resting after a refused commit */
+    if (!cvst.active) {
+        if (st_ring_open(&cvst.r, "/frames/scene.fls1", "/frames/scene.tick", 32ull << 20, now)) return;
+        cvst.active = 1; dem = 2;
+    }
+    double media = CACurrentMediaTime();
+    cvst.wfail = 0;
+    if (dem == 2) {
+        cvst.t.snapshot = 1;
+        st_buf m = {0}; st_msg_hello(&m, w, h, scale, media, now, 0, NULL); cvst_put(m.p, m.n); free(m.p);
+    }
+    uint64_t t0 = nowNS();
+    int rc = stq_commit(&cvst.q, &cvst.t, ids, n, owned, media, &cvst.out);
+    if (rc == 1) cvst_put(cvst.out.p, cvst.out.n);
+    int rest = st_tick_end(&cvst.t, rc, cvst.wfail, now);
+    if (rest < 0) {   /* three strikes: off for this device */
+        fprintf(stderr, "frostline-scene-tap off: %s\n", rc < 0 ? "commits refused (caps)" : "ring writes failed"); cvst_end("refused"); cvst.init = -1; return; }
+    if (rest) fprintf(stderr, "frostline-scene-tap %s: resting %llu s\n", rc < 0 ? "refused a commit" : "ring write failed",
+                      (unsigned long long)(ST_BACKOFF_NS / 1000000000ull));
+    cvst.walkNS += nowNS() - t0; cvst.walks++;
+    if (now - cvst.clockNS >= 1000000000ull) {
+        cvst.clockNS = now; st_buf m = {0}; st_msg_clock(&m, media, now, scale, 0); cvst_put(m.p, m.n); free(m.p); }
+    if (now - cvst.statNS >= 5000000000ull) {
+        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu\n",
+            (unsigned long long)cvst.walks, cvst.walkNS / 1e6, (unsigned long long)cvst.q.layers, (unsigned long long)cvst.q.skipped_ctx,
+            (unsigned long long)cvst.q.img_new, (unsigned long long)(cvst.q.img_bytes >> 10), (unsigned long long)cvst.q.unsupported,
+            (unsigned long long)cvst.t.commits, (unsigned long long)cvst.t.bytes, (unsigned long long)cvst.t.refused);
+        cvst.statNS = now; cvst.walks = 0; cvst.walkNS = 0;
+    }
+}
+
 /* L4-0071 diagnostic (FROSTLINE_COMMIT_PROBE=1 only): a 1 ms poll of the same render-context seeds the pacing gate reads,
  * logging every changed-seed move with a monotonic timestamp (capped at 20000 lines). Measures the app's own frame cadence
  * independently of the display clock. Never enabled by default. */
@@ -2523,6 +2591,9 @@ static void *cvCommitProbe(void *unused){
     [CATransaction flush];
     uint64_t now=nowNS(),h=0,commits=0;
     [self pacingCollect:&h commits:&commits];
+    {uint32_t sids[CVGCAOwnedPortraitMaxLayers+1];unsigned sn=0;if(_context.contextId)sids[sn++]=_context.contextId;   /* scene tap */
+     for(NSUInteger si=0;si<_portraitCount && sn<CVGCAOwnedPortraitMaxLayers+1;si++)sids[sn++]=_portraitRecords[si].context_id;
+     cvst_tick(_image,_pcById,_pcRelease,_pcChanged,sids,sn,_context.contextId,_width,_height,_appScale?_appScale:1,now);}
     _pcTicks++;_pcCommits+=commits;
     BOOL damage=h!=_pcSeedHash;
     /* lab 3 v175 rest beat. MEASURED (v174 profile, still Settings, kit J): the 1 s
