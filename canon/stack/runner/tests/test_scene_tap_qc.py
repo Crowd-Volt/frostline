@@ -367,6 +367,22 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (!strcmp(argv[2], "padded")) {   /* backing stores rounded up (image +0xc bit 0x4000, +0x1c columns | rows << 16) */
+        static uint8_t pa[32], pb[32], pc[32], pd[32];
+        for (int i = 0; i < 32; i++) { pa[i] = (uint8_t)(i + 1); pb[i] = (uint8_t)(i + 65); pc[i] = (uint8_t)(i + 129); pd[i] = (uint8_t)(i + 193); }
+        uint8_t *root = layer(201, 437, 402, 874), *a = layer(10, 10, 5, 3), *b = layer(30, 30, 8, 4), *c = layer(50, 50, 8, 4), *d = layer(70, 70, 8, 4);
+        uint8_t *ia = image(9, 8, 4, 8, pa); U(ia, 0xc, 0x4000); U(ia, 0x1c, 3 | 1u << 16);   /* 5 x 3 valid */
+        uint8_t *ib = image(9, 8, 4, 8, pb); U(ib, 0xc, 0x4000); U(ib, 0x1c, 8 | 1u << 16);   /* padding as wide as the image */
+        uint8_t *ic = image(9, 8, 4, 8, pc); U(ic, 0x1c, 3 | 1u << 16);                       /* no flag */
+        uint8_t *id = image(9, 8, 4, 8, pd); U(id, 0xc, 0x4000); U(id, 0x1c, 3 | 5u << 16);   /* rows taller than the image (SEC-3360 F1) */
+        P(a, 0x68, (uintptr_t)ia); P(b, 0x68, (uintptr_t)ib); P(c, 0x68, (uintptr_t)ic); P(d, 0x68, (uintptr_t)id);
+        uint8_t *ks[] = {d, a, b, c}; kids(root, ks, 4);   /* the bogus one first: its digest is not put off by the budget */
+        C[0] = (ctx){5, 1, root};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        return 0;
+    }
     if (!strcmp(argv[2], "prune")) {   /* a hidden parent: nothing below it is walked, no pixels, no hosted context */
         uint8_t px[16]; memset(px, 3, sizeof px);
         uint8_t *root = layer(201, 437, 402, 874), *par = layer(50, 50, 10, 10), *im = layer(1, 1, 2, 2), *hl = layer(2, 2, 2, 2);
@@ -856,6 +872,18 @@ class SceneTapReader(unittest.TestCase):
                 self.assertEqual(len(body), n, 'a frame cut short')
                 m += [x[:5] + (len(x[5]),) if x[0] == 'RAWIMAGE' and not pixels else x for x in messages([head + body])]
         return m, p.stdout.split('\n')
+
+    def test_a_padded_backing_store_sends_only_its_valid_part(self):
+        """a backing store rounded up past its layer sends the part Core Animation draws (the padding was drawn black on an opaque
+        label); padding as wide as the image, or one without the flag, leaves the image whole"""
+        m, out = self.run_driver('padded')
+        self.assertEqual(out[0], 'check 1')
+        imgs = {x[5][0]: (x[3], x[4], x[5]) for x in m if x[0] == 'RAWIMAGE'}
+        self.assertEqual(imgs[1], (5, 3, bytes(r * 8 + k + 1 for r in range(3) for k in range(5))))
+        self.assertEqual(imgs[65][:2], (8, 4))
+        self.assertEqual(imgs[129][:2], (8, 4))
+        self.assertEqual(imgs[193][:2], (8, 4))
+        self.assertEqual(len(imgs), 4)
 
     def test_refuses_a_root_that_is_not_the_display(self):
         _m, out = self.run_driver('refuse')

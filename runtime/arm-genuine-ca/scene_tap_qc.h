@@ -22,7 +22,9 @@
  *   4 pt border; the high byte of the width is what an older reader took for a border flag), +0x11c contentsMultiplyColor
  *   f32 RGBA premultiplied (MEASURED: SF Symbol tints and status bar glyphs live here), +0x130 contentsScale f32,
  *   +0x15c contentsSwizzle u8 (1 = AAAA; 72/72 against 0/442).
- *   image +0x10 w u32, +0x14 h u32, +0x48 tint f32 RGBA premultiplied (A8; INFERRED from the rest, every one measured has
+ *   image +0xc flags (bit 0x4000: a padded backing store), +0x10 w u32, +0x14 h u32, +0x1c that store's padding (u16
+ *   columns, u16 rows above them: MEASURED 12-17 on Wikipedia, 30 of 30 flagged images are their layer's bounds x scale once
+ *   it is taken off, and 162 unflagged ones hold 0), +0x48 tint f32 RGBA premultiplied (A8; INFERRED from the rest, every one measured has
  *   alpha 1: a translucent label or button colour is in the coverage), +0x70 pixels, +0xa8 format (low byte), +0xb0 rowbytes.
  *   layer-host subclass +0x1c hosted context id. Gradient subclass: stq_gradient. Contents may be a CA::Render::Surface
  *   (IOSurface-backed, decoded photos: +0x10 w, +0x14 h, +0x7c format, +0x80 the IOSurface): not read yet, tiled.
@@ -368,6 +370,13 @@ static inline int stq_pixels(const stq *q, const void *img, stq_pix *p) {
     uintptr_t px = stq_ptr(img, 0x70); uint64_t rb = stq_ptr(img, 0xb0);
     if (!bpp || !w || !h || w > ST_MAX_IMAGE_SIDE || h > ST_MAX_IMAGE_SIDE || !px || rb < (uint64_t)w * bpp || rb > (uint64_t)w * bpp + 256 ||
         (size_t)w * bpp * h > STQ_DIGEST_BUDGET) return 0;
+    /* a backing store is allocated rounded up (to 32 px columns, MEASURED) and Core Animation draws only its valid part: the
+     * rest was never drawn (an opaque label showed it black). Only that part is sent; rows keep their stride, so the reads
+     * only shrink. Padding as large as the image is not believed: the image is sent whole. */
+    if (stq_u32(img, 0xc) & 0x4000) {
+        uint32_t pad = stq_u32(img, 0x1c), pw = pad & 0xffffu, ph = pad >> 16;
+        if (pw < w && ph < h) { w -= pw; h -= ph; }
+    }
     *p = (stq_pix){w, h, f, bpp, (const uint8_t *)px, (size_t)rb,
         /* the object's header word and +0x28 (a QuartzCore generation; INFERRED), the pixel pointer and the size */
         stq_ptr(img, 0x8) ^ (stq_ptr(img, 0x28) * 0x9e3779b97f4a7c15ull) ^ px ^ ((uint64_t)w << 32 | h)};

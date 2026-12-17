@@ -2090,6 +2090,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
 - (NSDictionary *)renderReservedRoot:(CALayer *)root expected:(const struct cv_provider_resource *)r
     child:(audit_token_t)child withLease:(CVGCAWithLease)withLease requireChanged:(BOOL)requireChanged
     deadlineNS:(uint64_t)deadline error:(NSError **)error {
+    int tapArm=cvst.armed;cvst.armed=0;   /* taken at the start: an early return leaves no arm for a later render */
     if(!_busy || (_currentMode && (!_currentCalling || _currentRetired || root!=_currentRoot))) {
         fail(error,EBUSY,@"Private renderer requires its bound reserved lane.");return nil;}
     uint64_t frameStartNS=nowNS(),flushNS=0,syncNS=0,renderStartNS=0,renderEndNS=0,packedNS=0;
@@ -2206,6 +2207,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         memcpy(cvdmg.box,rb,sizeof(rb));atomic_store(&cvdmg.force,0);} else {cvdmg.preValid=0;atomic_store(&cvdmg.force,1);}
     dmgRendered=cvdmg.mode;
     if(cvdmg.glassBegin && !suppress){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(clip?cvdmg.box:full,(int32_t)_width,(int32_t)_height);}
+    if(tapArm && _pcReady)[self sceneTapTick:nowNS()];   /* the walk next to the render (sceneTapTick) */
     NSString *displayName=_display.name;
     /* lab 3 L3-0315 test hook (default off): FROSTLINE_TEST_FAIL_FIRST_RENDERS=N reports the first N renders before the first
      * copy as failed, the v57 stall's first-frame-attempt errno 5, to exercise the retry (and the kill switch) on demand. */
@@ -2515,7 +2517,7 @@ static int cvPacingMode(void) {
  * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second). No lease, no page or a torn page:
  * nothing runs. A pin self-check that fails turns it off for the device. */
 #include "scene_tap_qc.h"
-static struct { int init, active, refused_logged, wfail; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks; } cvst;
+static struct { int init, active, refused_logged, wfail, armed; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks; } cvst;
 /* a ring write that fails (ENOSPC, EIO): the viewer's state is no longer ours, so the next commit is a SNAPSHOT, and the
  * tick counts as a strike (st_tick_end) so a full /frames is not re-walked every tick */
 static int cvst_put(const uint8_t *m, size_t n) {
@@ -2636,6 +2638,16 @@ static void *cvCommitProbe(void *unused){
     }
     return NULL;
 }
+/* one scene tap tick over the display context and the portrait contexts. pacingWantsFrame runs one, and arms a second that
+ * renderReservedRoot runs just before the render: the bridge reaches the render several steps later (lease checks, capture,
+ * flush and synchronize), and an app commit landing in that gap was drawn in the frame but missing from the stream until
+ * the next tick (MEASURED, Wikipedia article swipes: 67 of 342 motion frames showed a state no COMMIT carried). The second
+ * walk skips every context whose changed seed did not move, so with nothing new it costs only the seed reads. */
+- (void)sceneTapTick:(uint64_t)now {
+    uint32_t sids[CVGCAOwnedPortraitMaxLayers+1];unsigned sn=0;if(_context.contextId)sids[sn++]=_context.contextId;
+    for(NSUInteger si=0;si<_portraitCount && sn<CVGCAOwnedPortraitMaxLayers+1;si++)sids[sn++]=_portraitRecords[si].context_id;
+    cvst_tick(_image,_pcById,_pcRelease,_pcChanged,sids,sn,_context.contextId,_width,_height,_appScale?_appScale:1,now);
+}
 - (BOOL)pacingWantsFrame {
     static int probe=-1;
     if(probe<0){probe=getenv("FROSTLINE_COMMIT_PROBE") && !strcmp(getenv("FROSTLINE_COMMIT_PROBE"),"1") && _pcReady;
@@ -2649,9 +2661,7 @@ static void *cvCommitProbe(void *unused){
     [CATransaction flush];
     uint64_t now=nowNS(),h=0,commits=0;
     [self pacingCollect:&h commits:&commits];
-    {uint32_t sids[CVGCAOwnedPortraitMaxLayers+1];unsigned sn=0;if(_context.contextId)sids[sn++]=_context.contextId;   /* scene tap */
-     for(NSUInteger si=0;si<_portraitCount && sn<CVGCAOwnedPortraitMaxLayers+1;si++)sids[sn++]=_portraitRecords[si].context_id;
-     cvst_tick(_image,_pcById,_pcRelease,_pcChanged,sids,sn,_context.contextId,_width,_height,_appScale?_appScale:1,now);}
+    [self sceneTapTick:now];cvst.armed=1;   /* scene tap; renderReservedRoot walks again just before the render (sceneTapTick) */
     _pcTicks++;_pcCommits+=commits;
     BOOL damage=h!=_pcSeedHash;
     /* lab 3 v175 rest beat. MEASURED (v174 profile, still Settings, kit J): the 1 s
