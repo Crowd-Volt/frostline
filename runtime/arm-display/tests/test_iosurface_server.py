@@ -43,10 +43,11 @@ PRELUDE = r'''
 #include "iosurface_ledger.h"
 
 /* ---- host fakes: one tagged object type for CF and XPC values ---- */
-enum { T_DICT = 1, T_STR, T_BOOL, T_XDICT, T_SHMEM };
+enum { T_DICT = 1, T_STR, T_BOOL, T_XDICT, T_SHMEM, T_NUM, T_ARR };
 struct fo { int type; int rc; };
 typedef const void *CFTypeRef; typedef long CFIndex; typedef unsigned long CFTypeID;
 typedef struct fdict *CFMutableDictionaryRef; typedef const struct fdict *CFDictionaryRef; typedef const struct fstr *CFStringRef;
+typedef const void *CFAllocatorRef; typedef unsigned long CFOptionFlags;   /* IOCFUnserializeBinary signature */
 struct fstr { struct fo h; const char *s; };
 struct fdict { struct fo h; int n; const void *k[256]; const void *v[256]; };
 static struct fo bool_true = {T_BOOL, 1 << 30}, bool_false = {T_BOOL, 1 << 30};
@@ -55,7 +56,7 @@ static struct fo bool_true = {T_BOOL, 1 << 30}, bool_false = {T_BOOL, 1 << 30};
 static CFTypeID CFGetTypeID(CFTypeRef o) { return o ? (CFTypeID)((const struct fo *)o)->type : 0; }
 static CFTypeID CFDictionaryGetTypeID(void) { return T_DICT; }
 static CFTypeID CFStringGetTypeID(void) { return T_STR; }
-static struct fstr strs[16]; static int nstrs;
+static struct fstr strs[128]; static int nstrs;
 static CFStringRef CFSTR_(const char *s) {
     for (int i = 0; i < nstrs; i++) if (!strcmp(strs[i].s, s)) return &strs[i];
     strs[nstrs] = (struct fstr){{T_STR, 1 << 30}, s}; return &strs[nstrs++];
@@ -80,6 +81,21 @@ static void CFDictionaryGetKeysAndValues(CFDictionaryRef d, const void **ks, con
 static void CFRelease(CFTypeRef o) {
     struct fo *f = (struct fo *)o; if (f && f->rc < (1 << 30) && --f->rc == 0) free(f);
 }
+/* CFNumber / CFArray values a create dictionary carries, for guest_create_check */
+typedef const struct fnum *CFNumberRef; typedef const struct farr *CFArrayRef;
+struct fnum { struct fo h; long long v; };
+struct farr { struct fo h; int n; const void *v[32]; };   /* more than the 21 planes the test passes */
+static struct fnum numpool[1024]; static int nnum;
+static struct farr arrpool[128]; static int narr;
+static CFTypeRef mknum(long long v) { numpool[nnum] = (struct fnum){{T_NUM, 1 << 30}, v}; return &numpool[nnum++]; }
+static CFTypeRef mkarr(const void **vs, int n) { struct farr *a = &arrpool[narr++]; a->h = (struct fo){T_ARR, 1 << 30}; a->n = n; for (int i = 0; i < n; i++) a->v[i] = vs[i]; return a; }
+static CFTypeID CFNumberGetTypeID(void) { return T_NUM; }
+static CFTypeID CFBooleanGetTypeID(void) { return T_BOOL; }
+static CFTypeID CFArrayGetTypeID(void) { return T_ARR; }
+#define kCFNumberSInt64Type 4
+static int CFNumberGetValue(CFNumberRef x, int t, void *out) { (void)t; *(long long *)out = ((const struct fnum *)x)->v; return 1; }
+static CFIndex CFArrayGetCount(CFArrayRef a) { return ((const struct farr *)a)->n; }
+static const void *CFArrayGetValueAtIndex(CFArrayRef a, CFIndex i) { return ((const struct farr *)a)->v[i]; }
 
 typedef unsigned mach_port_t;
 #define MACH_PORT_NULL 0u
@@ -138,6 +154,9 @@ static void xpc_dictionary_set_mach_send(xpc_object_t o, const char *k, mach_por
 static void xpc_dictionary_set_data(xpc_object_t o, const char *k, const void *p, size_t n) {
     struct xent *e = xput(o, k, V_DATA); void *c = malloc(n); memcpy(c, p, n); e->obj = c; e->len = n;
 }
+static const void *xpc_dictionary_get_data(xpc_object_t o, const char *k, size_t *n) {
+    struct xent *e = xget(o, k); if (!e || e->kind != V_DATA) { if (n) *n = 0; return NULL; } if (n) *n = e->len; return e->obj;
+}
 static void xpc_dictionary_set_value(xpc_object_t o, const char *k, xpc_object_t v) { xput(o, k, V_OBJ)->obj = xpc_retain(v); }
 static xpc_object_t xpc_shmem_create(void *base, size_t size) { (void)base; (void)size; struct fo *s = calloc(1, sizeof *s); *s = (struct fo){T_SHMEM, 1}; return s; }
 static char *xpc_copy_description(xpc_object_t o) { (void)o; return strdup("msg"); }
@@ -170,8 +189,14 @@ static void fake_use(IOSClient c) { (void)c; }
 static int fake_in_use(IOSClient c) { (void)c; return 0; }
 static void fake_cat(IOSClient c, uint32_t k) { (void)c; (void)k; }
 static int fake_cat_in_use(IOSClient c, uint32_t k) { (void)c; (void)k; return 0; }
-static CFTypeRef fake_de_props(xpc_object_t m, const char *k) {
-    struct xent *e = xget(m, k); if (!e || e->kind != V_OBJ) return NULL; ((struct fo *)e->obj)->rc++; return e->obj;
+/* the server takes the serialized blob itself (xpc_dictionary_get_data), checks its words (gc_blob_ok) and
+ * unserializes it with IOCFUnserializeBinary. The test carries the CF dictionary as a pointer inside a well-formed blob (one
+ * 8-byte data object); this fake reads it back, and returns NULL for anything else. */
+struct __attribute__((packed)) blob { uint32_t sig, word; const void *p; };
+static CFTypeRef fake_ucb_unserialize(const void *buf, size_t len, CFAllocatorRef alloc, CFOptionFlags opts, CFStringRef *err) {
+    (void)alloc; (void)opts; (void)err;
+    const struct blob *b = buf; if (!buf || len != sizeof *b || b->word != 0x8a000008) return NULL;
+    struct fo *o = (struct fo *)b->p; if (!o) return NULL; o->rc++; return o;
 }
 static void fake_se_props(xpc_object_t r, const char *k, CFTypeRef v) { (void)r; (void)k; (void)v; }
 static int lc_drops;
@@ -199,7 +224,7 @@ static uint64_t req(struct fconn *c, uint64_t method, uint32_t id, uint64_t look
     if (id) xpc_dictionary_set_uint64(m, K_SurfaceID, id);
     if (lookup) xpc_dictionary_set_uint64(m, K_LookupID, lookup);
     if (port) xpc_dictionary_set_mach_send(m, K_MachPort, port);
-    if (props) xpc_dictionary_set_value(m, K_PropertiesDictionary, (xpc_object_t)props);
+    if (props) { struct blob b = {0xd3, 0x8a000008, props}; xpc_dictionary_set_data(m, K_PropertiesDictionary, &b, sizeof b); }   /* carried as a serialized blob */
     handle(c, m);
     xpc_release(m);
     if (mem) *mem = xget(last_reply, K_MemoryObject) != NULL;
@@ -208,6 +233,9 @@ static uint64_t req(struct fconn *c, uint64_t method, uint32_t id, uint64_t look
 }
 static uint32_t create(struct fconn *c, int global) {
     struct fdict *p = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    CFDictionarySetValue(p, CFSTR("IOSurfaceWidth"), mknum(64));         /* a real create names its geometry */
+    CFDictionarySetValue(p, CFSTR("IOSurfaceHeight"), mknum(64));
+    CFDictionarySetValue(p, CFSTR("IOSurfaceBytesPerElement"), mknum(4));
     if (global >= 0) CFDictionarySetValue(p, CFSTR("IOSurfaceIsGlobal"), global ? kCFBooleanTrue : (CFTypeRef)&bool_false);
     int mem = 0; uint64_t err = req(c, 2, 0, 0, 0, p, &mem, NULL);
     CFRelease(p);
@@ -219,6 +247,19 @@ static long refs_of(uint32_t id) { struct surf *s = by_id(id); return s ? (long)
 static long reply_id(void) { struct xent *e = last_reply ? xget(last_reply, K_SurfaceState) : NULL; return e ? (long)*(const uint32_t *)((const char *)e->obj + 4) : -1; }
 static int found(struct fconn *c, uint32_t id) { int mem = 0; return req(c, 2, 0, id, 0, NULL, &mem, NULL) == 0 && mem; }
 static int found_port(struct fconn *c, mach_port_t p) { int mem = 0; return req(c, 2, 0, 0, p, NULL, &mem, NULL) == 0 && mem; }
+/* build a create dictionary, send it as method 2, and report the error (0 = created) */
+static struct fdict *props_good(void) {
+    struct fdict *d = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    CFDictionarySetValue(d, CFSTR("IOSurfaceWidth"), mknum(64));
+    CFDictionarySetValue(d, CFSTR("IOSurfaceHeight"), mknum(64));
+    CFDictionarySetValue(d, CFSTR("IOSurfaceBytesPerElement"), mknum(4));
+    return d;   /* row 256, BytesPerRow 256, requiredSize 16384, auto AllocSize 16384 */
+}
+static void setn(struct fdict *d, const char *k, long long v) { CFDictionarySetValue(d, CFSTR(k), mknum(v)); }
+static void setv(struct fdict *d, const char *k, CFTypeRef v) { CFDictionarySetValue(d, CFSTR(k), v); }
+static uint64_t cerr(struct fconn *c, struct fdict *d) { int mem = 0; uint64_t e = req(c, 2, 0, 0, 0, d, &mem, NULL); CFRelease(d); return e; }
+static int cok(struct fconn *c, struct fdict *d) { int mem = 0; uint64_t e = req(c, 2, 0, 0, 0, d, &mem, NULL); CFRelease(d); return e == 0 && mem; }
+#define BAD 0xe00002c2ULL
 static void setup(void) {
     setvbuf(stdout, NULL, _IONBF, 0);   /* a sanitizer stop exits without flushing: keep every expectation line */
     K_Method = "Method"; K_SurfaceID = "SurfaceID"; K_LookupID = "LookupID"; K_MachPort = "MachPort"; K_MemoryObject = "MemoryObject";
@@ -227,7 +268,7 @@ static void setup(void) {
     K_PropertyKey = "PropertyKey"; K_OldState = "OldState"; K_IsInUse = "IsInUse"; K_Category = "Category"; K_YCbCrMatrixIndex = "YCbCr";
     em_create = fake_create; em_release = fake_release; em_lock = em_unlock = fake_lock; em_set_value = fake_set_value;
     em_copy_all = fake_copy_all; em_remove_value = fake_remove_value; em_use_inc = em_use_dec = fake_use; em_in_use = fake_in_use;
-    em_cat_inc = em_cat_dec = fake_cat; em_cat_in_use = em_cat_other = fake_cat_in_use; de_props = fake_de_props; se_props = fake_se_props;
+    em_cat_inc = em_cat_dec = fake_cat; em_cat_in_use = em_cat_other = fake_cat_in_use; ucb_unserialize = fake_ucb_unserialize; se_props = fake_se_props;
 }
 '''
 
@@ -423,6 +464,170 @@ int main(void) {
 '''
 
 
+CREATE_MAIN = r"""
+int main(void) {
+    setup();
+    struct fconn *g = peer(100, 1), *dh = peer(1, 1);   /* a guest and DisplayHost itself (pid == getpid()) */
+
+    EXPECT(cok(g, props_good()), 1);                                   /* a well-formed guest surface is created */
+
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceAllocSize", 16384); EXPECT(cok(g, d), 1); }     /* the exact size */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceAllocSize", 16383); EXPECT(cerr(g, d), BAD); }  /* one byte short: refused, not aborted */
+
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceWidth", 0);  EXPECT(cerr(g, d), BAD); }   /* zero geometry -> a zero allocation, which aborts */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceHeight", 0); EXPECT(cerr(g, d), BAD); }
+
+    { struct fdict *d = props_good(); setv(d, "IOSurfacePixelFormat", CFSTR("nope")); EXPECT(cerr(g, d), BAD); }  /* a non-number where the framework calls unsignedIntValue */
+
+    /* IOSurfaceAddress: a guest cannot name the buffer base (that would hand it DisplayHost memory); DisplayHost itself can */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceAddress", 0x4000); EXPECT(cerr(g, d), BAD); }
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceAddressRanges", 1); EXPECT(cerr(g, d), BAD); }
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceAddress", 0x4000); EXPECT(cok(dh, d), 1); }
+
+    /* component arrays: at most four, equal lengths, numbers only */
+    { const void *v4[] = { mknum(8), mknum(8), mknum(8), mknum(8) };
+      struct fdict *d = props_good(); setv(d, "IOSurfacePlaneComponentBitDepths", mkarr(v4, 4)); EXPECT(cok(g, d), 1); }
+    { const void *v5[] = { mknum(8), mknum(8), mknum(8), mknum(8), mknum(8) };
+      struct fdict *d = props_good(); setv(d, "IOSurfacePlaneComponentBitDepths", mkarr(v5, 5)); EXPECT(cerr(g, d), BAD); }
+    { const void *a2[] = { mknum(8), mknum(8) }, *a3[] = { mknum(8), mknum(8), mknum(8) };
+      struct fdict *d = props_good(); setv(d, "IOSurfacePlaneComponentBitDepths", mkarr(a2, 2)); setv(d, "IOSurfacePlaneComponentNames", mkarr(a3, 3)); EXPECT(cerr(g, d), BAD); }
+    { const void *bad[] = { CFSTR("x") };
+      struct fdict *d = props_good(); setv(d, "IOSurfacePlaneComponentBitDepths", mkarr(bad, 1)); EXPECT(cerr(g, d), BAD); }
+
+    /* PlaneInfo: an array of 1..PL_MAX dictionaries */
+    { struct fdict *pd = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+      setn(pd, "IOSurfacePlaneWidth", 64); setn(pd, "IOSurfacePlaneHeight", 64); setn(pd, "IOSurfacePlaneBytesPerRow", 256); setn(pd, "IOSurfacePlaneSize", 16384);
+      const void *one[] = { pd }; struct fdict *d = props_good(); setn(d, "IOSurfaceAllocSize", 16384); setv(d, "IOSurfacePlaneInfo", mkarr(one, 1)); EXPECT(cok(g, d), 1); CFRelease(pd); }
+    { struct fdict *d = props_good(); setn(d, "IOSurfacePlaneInfo", 7); EXPECT(cerr(g, d), BAD); }         /* not an array */
+    { const void *num = mknum(1); struct fdict *d = props_good(); setv(d, "IOSurfacePlaneInfo", mkarr(&num, 1)); EXPECT(cerr(g, d), BAD); }   /* an entry that is not a dict */
+    { const void *many[21]; struct fdict *pds[21]; for (int i = 0; i < 21; i++) { pds[i] = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); setn(pds[i], "IOSurfacePlaneWidth", 1); setn(pds[i], "IOSurfacePlaneHeight", 1); many[i] = pds[i]; }
+      struct fdict *d = props_good(); setn(d, "IOSurfaceAllocSize", 1 << 20); setv(d, "IOSurfacePlaneInfo", mkarr(many, 21)); EXPECT(cerr(g, d), BAD); for (int i = 0; i < 21; i++) CFRelease(pds[i]); }   /* more than the client struct holds */
+
+    /* what the framework still asserted on, or what its accessors would place outside the allocation */
+#define PLANES(...) { struct fdict *d = props_good(), *p0 = CFDictionaryCreateMutable(NULL, 0, NULL, NULL), *p1 = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); const void *pa[2] = { p0, p1 }; \
+      setn(p0, "IOSurfacePlaneWidth", 64); setn(p0, "IOSurfacePlaneHeight", 64); setn(p0, "IOSurfacePlaneBytesPerRow", 64); \
+      setn(p1, "IOSurfacePlaneWidth", 32); setn(p1, "IOSurfacePlaneHeight", 32); setn(p1, "IOSurfacePlaneBytesPerElement", 2); setn(p1, "IOSurfacePlaneBytesPerRow", 64); \
+      setn(d, "IOSurfaceBytesPerElement", 1); setn(d, "IOSurfacePixelFormat", 0x34323076); setv(d, "IOSurfacePlaneInfo", mkarr(pa, 2)); __VA_ARGS__; CFRelease(p0); CFRelease(p1); }
+    { struct fdict *d = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); setn(d, "IOSurfaceAllocSize", 4096); EXPECT(cok(g, d), 1); }   /* an allocation with no geometry */
+    PLANES(EXPECT(cok(g, d), 1))                                                                        /* a plain 420v surface */
+    PLANES(setn(d, "IOSurfaceAllocSize", 64 * 96); EXPECT(cok(g, d), 1))                               /* its exact size */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceBytesPerRow", 64); EXPECT(cerr(g, d), BAD); }   /* rows overlap, no AllocSize: the framework's own size is short of its requiredSize */
+    { struct fdict *d = props_good(); setv(d, "IOSurfacePlaneWidth", CFSTR("x")); EXPECT(cerr(g, d), BAD); }   /* plane keys are parsed with no plane list too */
+    PLANES(setn(p0, "IOSurfacePlaneElementWidth", 257); EXPECT(cerr(g, d), BAD))                       /* cut to 8 bits */
+    PLANES(setn(p0, "IOSurfacePlaneElementWidth", 200); EXPECT(cerr(g, d), BAD))                       /* 128..255 a float clamps to 127: refused so the check and the framework read the same */
+    PLANES(setn(p0, "IOSurfacePlaneBytesPerElement", 65537); EXPECT(cerr(g, d), BAD))                  /* cut to 16 bits */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceHeight", 65537); setn(d, "IOSurfaceBytesPerRow", 65536); setn(d, "IOSurfaceAllocSize", 16384); EXPECT(cerr(g, d), BAD); }   /* 2^32 bytes of rows */
+    PLANES(setn(p1, "IOSurfacePlaneSize", 1); EXPECT(cerr(g, d), BAD))                                 /* a plane size short of its rows */
+    PLANES(setn(p0, "IOSurfacePlaneOffset", 0x100000); setn(p1, "IOSurfacePlaneOffset", 4096); EXPECT(cerr(g, d), BAD))   /* a plane before the last one */
+    PLANES(setn(p1, "IOSurfacePlaneOffset", 0x100000); setn(p1, "IOSurfacePlaneBase", 4096); EXPECT(cerr(g, d), BAD))     /* the base sizes it, the offset places it */
+    PLANES(setn(d, "IOSurfacePixelFormat", 0x78343230); setn(p0, "IOSurfacePlaneOffset", 0x100000); setn(p1, "IOSurfacePlaneOffset", 4096); EXPECT(cerr(g, d), BAD))   /* the same, not a format the render server reads by plane */
+    PLANES(setn(d, "IOSurfaceHeight", 20000); EXPECT(cerr(g, d), BAD))                                  /* the surface's own height over its planes */
+    PLANES(setn(d, "IOSurfaceOffset", 0x100000); EXPECT(cerr(g, d), BAD))
+    { struct fdict *d = props_good(); setn(d, "IOSurfacePixelFormat", 0x42475241); setn(d, "IOSurfaceBytesPerElement", 1); setn(d, "IOSurfaceHeight", 1); setn(d, "IOSurfaceBytesPerRow", 64); setn(d, "IOSurfaceAllocSize", 64); EXPECT(cerr(g, d), BAD); }   /* BGRA said to be one byte */
+
+    /* three factors (height x width x element bytes) pass 2^64: BGRA, stride 4096 in the framework, 277 MB allocated, 284 GB of rows */
+    { struct fdict *d = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); setn(d, "IOSurfaceWidth", 256); setn(d, "IOSurfaceHeight", 69273665); setn(d, "IOSurfaceBytesPerElement", 1040187408); setn(d, "IOSurfacePixelFormat", 0x42475241); EXPECT(cerr(g, d), BAD); }
+
+    /* width + extended pixels + element width pass 2^32: the framework makes a 4096-byte surface of 1024 rows of 4096 bytes */
+    { struct fdict *d = CFDictionaryCreateMutable(NULL, 0, NULL, NULL), *p = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+      setn(d, "IOSurfaceWidth", 1024); setn(d, "IOSurfaceHeight", 1024); setn(d, "IOSurfaceBytesPerElement", 4);
+      setn(p, "IOSurfacePlaneWidth", 0x7fffffff); setn(p, "IOSurfacePlaneExtendedPixelsOnRight", 0x7fffffff); setn(p, "IOSurfacePlaneElementWidth", 255); setn(p, "IOSurfacePlaneHeight", 1); setn(p, "IOSurfacePlaneOffset", 4096);
+      const void *v[1] = {p}; CFDictionarySetValue(d, CFSTR("IOSurfacePlaneInfo"), mkarr(v, 1)); EXPECT(cerr(g, d), BAD); }
+
+    /* refuse a dimension over GC_DIM_MAX (2^28), and a guest size/offset over GC_ALLOC_MAX (1 GiB), before any sum.
+       group 1, dimensions: before this, a width of 2^29 with an equal element width made a tiny row and was accepted, then the
+       framework used the raw width. */
+    { struct fdict *d = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); setn(d, "IOSurfaceWidth", 0x10000001); setn(d, "IOSurfaceElementWidth", 0x10000001); setn(d, "IOSurfaceHeight", 1); setn(d, "IOSurfaceBytesPerElement", 4); EXPECT(cerr(g, d), BAD); }   /* top-level width > 2^28 */
+    { struct fdict *pd = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); setn(pd, "IOSurfacePlaneWidth", 0x10000001); setn(pd, "IOSurfacePlaneElementWidth", 127); setn(pd, "IOSurfacePlaneBytesPerElement", 1); setn(pd, "IOSurfacePlaneHeight", 1);
+      const void *v[1] = {pd}; struct fdict *d = props_good(); setn(d, "IOSurfaceHeight", 0); setv(d, "IOSurfacePlaneInfo", mkarr(v, 1)); EXPECT(cerr(g, d), BAD); CFRelease(pd); }   /* plane width > 2^28 */
+    /* group 2, guest sizes/offsets: a plane list with a zero top-level height makes gc_fits ignore the surface offset, so only the
+       offset cap refuses it. */
+    { struct fdict *pd = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); setn(pd, "IOSurfacePlaneWidth", 64); setn(pd, "IOSurfacePlaneHeight", 64); setn(pd, "IOSurfacePlaneBytesPerRow", 256); setn(pd, "IOSurfacePlaneSize", 16384);
+      const void *v[1] = {pd}; struct fdict *d = props_good(); setn(d, "IOSurfaceHeight", 0); setn(d, "IOSurfaceAllocSize", 16384); setv(d, "IOSurfacePlaneInfo", mkarr(v, 1)); setn(d, "IOSurfaceOffset", 0x40000001); EXPECT(cerr(g, d), BAD); CFRelease(pd); }   /* surface offset > 1 GiB */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceAllocSize", 0x40000001); EXPECT(cerr(g, d), BAD); }   /* guest alloc size > 1 GiB */
+    { struct fdict *pd = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); setn(pd, "IOSurfacePlaneWidth", 64); setn(pd, "IOSurfacePlaneHeight", 64); setn(pd, "IOSurfacePlaneBytesPerRow", 256); setn(pd, "IOSurfacePlaneSize", 16384);
+      const void *v[1] = {pd}; struct fdict *d = props_good(); setn(d, "IOSurfaceHeight", 0); setn(d, "IOSurfaceAllocSize", 16384); setv(d, "IOSurfacePlaneInfo", mkarr(v, 1)); setn(d, "IOSurfaceBytesPerRow", 0x40000001); EXPECT(cerr(g, d), BAD); CFRelease(pd); }   /* bytes per row > 1 GiB: with a plane list and a zero surface height the row cap is the only check that sees it */
+
+    /* the render server samples a surface without a plane list, or with one plane, in the texel format its client names: up to 16 bytes, as long as the stride (the plane's, for
+       one plane) holds a row of them. Only the last row can then leave the allocation, so it needs a whole stride too. */
+    for (int long_last_row = 0; long_last_row < 2; long_last_row++) {
+      struct fdict *d = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); setn(d, "IOSurfaceWidth", 16384); setn(d, "IOSurfaceHeight", 2); setn(d, "IOSurfaceBytesPerElement", 1); setn(d, "IOSurfacePixelFormat", 0x52476641);
+      setn(d, "IOSurfaceBytesPerRow", 262144); setn(d, "IOSurfaceAllocSize", 262144 + (long_last_row ? 262144 : 16384)); if (long_last_row) EXPECT(cok(g, d), 1); else EXPECT(cerr(g, d), BAD); }
+#define ONE_PLANE(...) { struct fdict *d = props_good(), *p = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); const void *v[1] = { p }; setn(d, "IOSurfaceAllocSize", 16384); \
+      setn(p, "IOSurfacePlaneWidth", 64); setn(p, "IOSurfacePlaneHeight", 64); setn(p, "IOSurfacePlaneBytesPerRow", 256); setv(d, "IOSurfacePlaneInfo", mkarr(v, 1)); __VA_ARGS__; CFRelease(p); }
+    ONE_PLANE(EXPECT(cok(g, d), 1))
+    ONE_PLANE(setn(p, "IOSurfacePlaneWidth", 63); EXPECT(cerr(g, d), BAD))                               /* a plane narrower than the surface */
+    ONE_PLANE(setn(d, "IOSurfaceHeight", 1); setn(d, "IOSurfaceOffset", 15360); setn(p, "IOSurfacePlaneHeight", 1); setn(p, "IOSurfacePlaneBytesPerRow", 2048); EXPECT(cerr(g, d), BAD))   /* a plane stride the surface's last row does not hold */
+    ONE_PLANE(setn(p, "IOSurfacePlaneHeight", 1); setn(p, "IOSurfacePlaneOffset", 4096); EXPECT(cerr(g, d), BAD))   /* the surface's rows from the plane's own offset */
+
+    /* 'b3a8': the alpha of a pixel is read from the second plane by the surface's own width and height */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceBytesPerElement", 8); setn(d, "IOSurfacePixelFormat", 0x62336138); EXPECT(cerr(g, d), BAD); }   /* no second plane */
+    /* with two or more planes a client can name that format for a surface of any other: both planes are then read by the surface's own size, if the strides allow it */
+#define COLOR_ALPHA(...) { struct fdict *d = props_good(), *p0 = CFDictionaryCreateMutable(NULL, 0, NULL, NULL), *p1 = CFDictionaryCreateMutable(NULL, 0, NULL, NULL); const void *pa[2] = { p0, p1 }; \
+      setn(d, "IOSurfaceWidth", 16); setn(d, "IOSurfaceBytesPerRow", 64); setn(d, "IOSurfaceAllocSize", 8192); setn(p0, "IOSurfacePlaneWidth", 16); setn(p0, "IOSurfacePlaneHeight", 64); setn(p0, "IOSurfacePlaneBytesPerElement", 4); \
+      setn(p1, "IOSurfacePlaneWidth", 16); setn(p1, "IOSurfacePlaneHeight", 64); setn(p1, "IOSurfacePlaneBytesPerRow", 16); setv(d, "IOSurfacePlaneInfo", mkarr(pa, 2)); __VA_ARGS__; CFRelease(p0); CFRelease(p1); }
+    static const uint32_t named[] = { 0x62336138, 0x42475241, 0x78343230, 0x52476641, 0 };   /* b3a8, BGRA, x420, RGfA, none */
+    for (unsigned i = 0; i < 5; i++) {
+      COLOR_ALPHA(setn(d, "IOSurfacePixelFormat", named[i]); EXPECT(cok(g, d), 1))
+      COLOR_ALPHA(setn(d, "IOSurfacePixelFormat", named[i]); setn(p1, "IOSurfacePlaneHeight", 1); setn(p1, "IOSurfacePlaneBytesPerRow", 1024); EXPECT(cerr(g, d), BAD))    /* an alpha plane of one row */
+      COLOR_ALPHA(setn(d, "IOSurfacePixelFormat", named[i]); setn(p0, "IOSurfacePlaneHeight", 1); setn(p0, "IOSurfacePlaneBytesPerRow", 1024); EXPECT(cerr(g, d), BAD)) }  /* a color plane of one row */
+    COLOR_ALPHA(setn(d, "IOSurfaceWidth", 1024); setn(d, "IOSurfaceHeight", 1); setn(d, "IOSurfaceBytesPerRow", 4096); setn(d, "IOSurfaceAllocSize", 4096); setn(p0, "IOSurfacePlaneWidth", 1024); setn(p0, "IOSurfacePlaneHeight", 1);
+      setn(p1, "IOSurfacePlaneHeight", 1); setn(p1, "IOSurfacePlaneOffset", 0); EXPECT(cerr(g, d), BAD))   /* five bytes a pixel, not four */
+    PLANES(setn(d, "IOSurfaceHeight", 256); setn(p0, "IOSurfacePlaneHeight", 256); setn(p1, "IOSurfacePlaneHeight", 128); EXPECT(cok(g, d), 1))   /* 420v strides are too short for it: not read so */
+    PLANES(setn(d, "IOSurfaceWidth", 2); setn(d, "IOSurfaceHeight", 2); setn(p0, "IOSurfacePlaneWidth", 2); setn(p0, "IOSurfacePlaneHeight", 2); setn(p1, "IOSurfacePlaneWidth", 1); setn(p1, "IOSurfacePlaneHeight", 1); EXPECT(cok(g, d), 1))   /* 2x2: past its planes, inside its page */
+
+    /* a surface drawn into: the formats it takes have their own sizes too */
+    { static const struct { uint32_t f; int bpe, w; } t[] = { { 0x4c353535, 1, 64 }, { 0x4c353635, 1, 64 }, { 0x4c303038, 0, 128 } };   /* L555, L565, L008 */
+      for (unsigned i = 0; i < 3; i++) { struct fdict *d = props_good(); setn(d, "IOSurfacePixelFormat", t[i].f); setn(d, "IOSurfaceBytesPerElement", t[i].bpe); setn(d, "IOSurfaceWidth", t[i].w); setn(d, "IOSurfaceHeight", 1);
+        setn(d, "IOSurfaceBytesPerRow", 64); setn(d, "IOSurfaceAllocSize", 64); EXPECT(cerr(g, d), BAD); } }
+
+    /* what a serialized blob may hold (0x80000000 = end of a collection, 0c = a reference to an earlier object) */
+    { static uint32_t w[4096];
+#define BLOB(want, ...) { uint32_t b[] = { 0xd3, __VA_ARGS__ }; EXPECT(gc_blob_ok(b, sizeof b / 4), want); }
+      BLOB(1, 0x81000001, 0x08000002, 'k', 0x8b000001)                                                     /* {k: true} */
+      BLOB(1, 0x81000002, 0x08000002, 'k', 0x02000001, 0x8b000001, 0x08000002, 'l', 0x8c000002)            /* {k: [true], l: the same array} */
+      BLOB(0, 0x01000001, 0x08000002, 'k', 0x8b000001, 0x8b000001)                                                     /* the top collection has no end bit */
+      BLOB(0, 0x81000001, 0x08000002, 'k', 0x82000001, 0x8c000002)                                         /* an array that holds itself */
+      BLOB(0, 0x81000001, 0x08000002, 'k', 0x83000001, 0x8b000001)                                         /* a set */
+      BLOB(0, 0x81000001, 0x08000002, 'k', 0x8a000008, 0)                                                  /* data past the end */
+      BLOB(0, 0x81000001, 0x08000002, 'k', 0x8c000007)                                                     /* a reference to nothing */
+      for (int n = 30; n <= 4000; n = n == 30 ? 31 : n == 31 ? 32 : 4000) {   /* {k: [[...true]]}, n arrays */
+          size_t l = 0; w[l++] = 0xd3; w[l++] = 0x81000001; w[l++] = 0x08000002; w[l++] = 'k'; for (int i = 0; i < n; i++) w[l++] = 0x82000001; w[l++] = 0x8b000001;
+          EXPECT(gc_blob_ok(w, l), n < 32); if (n == 4000) break; }
+      { size_t l = 0; w[l++] = 0xd3; w[l++] = 0x82000028; w[l++] = 0x02000001; w[l++] = 0x0b000001 | 0x80000000;   /* [[true], [ref 1], [ref 3] ...]: each holds the one before */
+        for (int i = 1; i < 40; i++) { w[l++] = 0x02000001 | (i == 39 ? 0x80000000 : 0); w[l++] = 0x8c000000 | (i == 1 ? 1 : i + 1); } EXPECT(gc_blob_ok(w, l), 0); } }
+
+    { static uint32_t w[256];   /* {k: [[true], [ref, ref] ...]}: n doublings */
+      for (int n = 12; n <= 29; n += 17) { size_t l = 0; w[l++] = 0xd3; w[l++] = 0x81000001; w[l++] = 0x08000002; w[l++] = 'k'; w[l++] = 0x82000000 | (n + 1); w[l++] = 0x02000001; w[l++] = 0x8b000001;
+          for (int i = 0; i < n; i++) { uint32_t to = i ? 4 + i : 3; w[l++] = 0x02000002 | (i == n - 1 ? 0x80000000 : 0); w[l++] = 0x0c000000 | to; w[l++] = 0x8c000000 | to; }
+          EXPECT(gc_blob_ok(w, l), n == 12); } }
+    { BLOB(0, 0x81000001, 0x08000002, 'k', 0x82ffffff, 0x8b000001)                                         /* an array of 16M entries with one */
+      BLOB(0, 0x81000001, 0x08000002, 'k', 0x0b000001, 0x08000002, 'l', 0x8b000001)                        /* two entries in a dictionary of one */
+      BLOB(0, 0x81000002, 0x08000002, 'k', 0x8b000001) }                                                   /* one in a dictionary of two */
+
+    /* resource ceiling: one surface over 1 GiB is refused */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceWidth", 0x4000); setn(d, "IOSurfaceHeight", 0x4000); EXPECT(cok(g, d), 1); }   /* exactly 1 GiB */
+    { struct fdict *d = props_good(); setn(d, "IOSurfaceWidth", 0x4000); setn(d, "IOSurfaceHeight", 0x8000); EXPECT(cerr(g, d), BAD); } /* 2 GiB */
+
+    /* a malformed serialized properties blob is refused cleanly (de_props_safe returns NULL), never handed to
+     * the framework wrapper that aborts DisplayHost. Over the length cap, and a short/garbage blob, both answer unknown-id. */
+    { struct xdict *m = xnew(0); xpc_dictionary_set_uint64(m, K_Method, 2);
+      static char big[300 * 1024]; xpc_dictionary_set_data(m, K_PropertiesDictionary, big, sizeof big);   /* over GC_PROPS_MAX */
+      handle(g, m); EXPECT(xpc_dictionary_get_uint64(last_reply, K_ErrorCode), NOT_FOUND); xpc_release(m); }
+    { struct xdict *m = xnew(0); xpc_dictionary_set_uint64(m, K_Method, 2);
+      char junk[3] = {1, 2, 3}; xpc_dictionary_set_data(m, K_PropertiesDictionary, junk, sizeof junk);   /* not a valid serialization */
+      handle(g, m); EXPECT(xpc_dictionary_get_uint64(last_reply, K_ErrorCode), NOT_FOUND); xpc_release(m); }
+
+    conn_gone(g); conn_gone(dh);
+    if (last_reply) xpc_release(last_reply);
+    free(g->ctx); free(g); free(dh->ctx); free(dh);
+    if (clients_live != 0) { printf("line %d: clients_live = %d, want 0\n", __LINE__, clients_live); failed = 1; }
+    if (!failed) printf("create ok\n");
+    return failed;
+}
+"""
+
+
 def cut(pattern, text, what):
     m = re.search(pattern, text, re.S)
     if not m:
@@ -468,14 +673,14 @@ def cc():
     return None
 
 
-def build_run(server_src, header_text, cache=False):
+def build_run(server_src, header_text, cache=False, main_src=None):
     compiler = cc()
     if not compiler:
         raise unittest.SkipTest('no host C compiler')
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / 'iosurface_ledger.h').write_text(header_text)
-        prelude, main = PRELUDE, HELPERS + MAIN
+        prelude, main = PRELUDE, HELPERS + (main_src or MAIN)
         if cache:   # the real lc_drop_if_unshared instead of the stub
             stub = 'static int lc_drops;\nstatic void lc_drop_if_unshared(uint32_t id) { (void)id; lc_drops++; }\n'
             prelude, main = PRELUDE.replace(stub, ''), lookup_cache(server_src) + HELPERS + CACHE_MAIN
@@ -529,6 +734,81 @@ class ServerTest(unittest.TestCase):
                 self.assertNotEqual(rc, 'build', 'mutation did not build: %s\n%s' % (name, out))
                 self.assertRegex(out, r'(?m)^line \d+: ', 'mutation not caught by an expectation: %s\n%s' % (name, out))
 
+
+
+class CreateCheckTest(unittest.TestCase):
+    """guest_create_check validates the create properties a guest controls before IOSurfaceClientCreate_Emulated
+    sees them, so a malformed dictionary is refused with kIOReturnBadArgument instead of overrunning the client struct,
+    handing back DisplayHost memory, or aborting DisplayHost."""
+
+    def test_create_checks(self):
+        rc, out = build_run(SERVER.read_text(), HEADER.read_text(), main_src=CREATE_MAIN)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('create ok', out)
+
+    def test_fuzz_against_model(self):
+        """run guest_create_check against a reference model of the framework's create/plane parse over a short,
+        fixed-seed stream of dictionaries. The model (iosurface_fuzz_model.c) returns non-zero if the checker ever accepts a
+        dictionary the framework would abort on, overrun the client struct with, or whose rows/planes fall outside the
+        allocation; ASan/UBSan (99/98) catch a fault in the checker itself. 0/0/0 on all 'ACCEPTED but ...' lines."""
+        model = (HERE / 'iosurface_fuzz_model.c').read_text()
+        rc, out = build_run(SERVER.read_text(), HEADER.read_text(), main_src=model)
+        self.assertNotEqual(rc, 'build', out)
+        self.assertEqual(rc, 0, 'checker accepted a dictionary the framework aborts on or reads out of bounds:\n' + out)
+        for bad in ('ACCEPTED but framework aborts', 'ACCEPTED but struct overrun', 'ACCEPTED, created, OOB'):
+            for line in out.splitlines():
+                if line.strip().endswith(bad) or (bad in line and line.strip()[0].isdigit()):
+                    self.assertEqual(line.split()[0], '0', line)
+
+    def test_create_mutations_fail(self):
+        src, header = SERVER.read_text(), HEADER.read_text()
+        mutations = {
+            'no address guard': src.replace('    if (!from_self) {   /* a guest-set', '    if (0) {   /* a guest-set'),
+            'no short-alloc check': src.replace(' || have < required ||', ' || 0 ||').replace('if (!gc_fits(off, H, BPR,', 'if (0 && !gc_fits(off, H, BPR,'),
+            'no zero-alloc check': src.replace('if (!have || have < required', 'if (have < required'),
+            'no component cap': src.replace('if (n > GC_COMP_MAX) return 0;', 'if (0) return 0;'),
+            'no equal-count check': src.replace('        if (count < 0) count = n; else if (n != count) return 0;', '        if (count < 0) count = n;'),
+            'no component type check': src.replace('if (gc_num(CFArrayGetValueAtIndex((CFArrayRef)v, j), &x) <= 0) return 0;', 'if (gc_num(CFArrayGetValueAtIndex((CFArrayRef)v, j), &x) <= -9) return 0;'),
+            'no plane-count cap': src.replace('        if (n < 1 || n > PL_MAX) return IOS_BAD_ARG;', '        if (n < 1) return IOS_BAD_ARG;').replace('struct gc_pl pl[PL_MAX];', 'struct gc_pl pl[64];'),
+            'no numeric type check': src.replace('for (unsigned i = 0; i < sizeof nums / sizeof *nums; i++) { int p; uint32_t t = 0; if (gc_u32(props, nums[i].k, &t, &p) < 0) return IOS_BAD_ARG;',
+                                                 'for (unsigned i = 0; i < sizeof nums / sizeof *nums; i++) { int p; uint32_t t = 0; if (gc_u32(props, nums[i].k, &t, &p) < -9) return IOS_BAD_ARG;'),
+            'no resource cap': src.replace(' || have > GC_ALLOC_MAX) return', ') return'),
+            'no plane keys check without a plane list': src.replace('} else if (gc_plane(props, NULL, &pl[0])) return IOS_BAD_ARG;', '} else if (!gc_components_ok(props)) return IOS_BAD_ARG;'),
+            'no narrow element sizes': src.replace('    if (ew < 1 || ew > 127 || eh < 1 || eh > 127 || bpe > 0xffff || bits > 0xffff) return -1;', '    if (ew < 1) return -1;'),
+            'element width over 127': src.replace('ew < 1 || ew > 127', 'ew < 1 || ew > 0xff'),
+            'no row bounds': src.replace('    if (!gc_fits(off, H, BPR,', '    if (0 && !gc_fits(off, H, BPR,'),
+            'no plane bounds': src.replace('for (long i = 0; i < n; i++) if (pl[i].base + pl[i].size > have ||', 'for (long i = 0; i < 0; i++) if (pl[i].base + pl[i].size > have ||'),
+            'no row cap before the height': src.replace('    if (row > GC_ALLOC_MAX || BPR > GC_ALLOC_MAX) return IOS_BAD_ARG;\n', ''),
+            'no top dimension cap': src.replace('W > GC_DIM_MAX || H > GC_DIM_MAX || EW > GC_DIM_MAX || EH > GC_DIM_MAX || BPE > GC_DIM_MAX', '0'),
+            'no plane dimension cap': src.replace('w > GC_DIM_MAX || h > GC_DIM_MAX || eR > GC_DIM_MAX || eB > GC_DIM_MAX || eL > GC_DIM_MAX || eT > GC_DIM_MAX', '0'),
+            'no guest offset cap': src.replace('off > GC_ALLOC_MAX || (hasAlloc && alloc > GC_ALLOC_MAX)', '0'),
+            'no whole last row': src.replace('if (n < 2 && H && (', 'if (0 && ('),
+            'one plane narrower than the surface': src.replace('W > pl[0].w || ', ''),
+            'one plane with a longer stride': src.replace('n ? pl[0].bpr : BPR, have)', 'BPR, have)'),
+            'one plane at its own offset': src.replace('W > pl[0].w || !gc_fits(pl[0].off, H, pl[0].bpr, pl[0].bpr, have)', 'W > pl[0].w'),
+            'b3a8 with no second plane': src.replace("if (fmt == 'b3a8' && H && n < 2) return IOS_BAD_ARG;", ''),
+            'color plane not checked': src.replace('!gc_fits(pl[0].off, H, pl[0].bpr, 5 * (uint64_t)W, mapped) || ', ''),
+            'color plane at four bytes a pixel': src.replace('5 * (uint64_t)W, mapped', '4 * (uint64_t)W, mapped'),
+            'alpha plane not checked': src.replace(' || !gc_fits(pl[1].off, H, pl[1].bpr, W, mapped)', ''),
+            'every plane list read as b3a8': src.replace('n >= 2 && H && pl[0].bpr >= 4 * pl[0].w && pl[1].bpr >= pl[1].w &&', 'n >= 2 && H &&'),
+            'no page rounding': src.replace('(have + 4095) & ~4095ull', 'have'),
+            'L555 and L565 unsized': src.replace("fmt == 'L555' || fmt == 'L565' ? 2 : ", ''),
+            'L008 unsized': src.replace("2 : fmt == 'L008'", '2 : 0'),
+            'blob: open top allowed': src.replace('if (!end) { if (!cur) return 0; stack', 'if (!end) { stack'),
+            'blob: cycles allowed': src.replace('GC_OPEN = 0xff }', 'GC_OPEN = 0 }'),
+            'blob: sets allowed': src.replace('case 1: case 2: coll = 1;', 'case 1: case 2: case 3: coll = 1;'),
+            'blob: no depth cap': src.replace('if (i > n || cur + (int)h > GC_PROPS_DEPTH) return 0;', 'if (i > n) return 0;').replace('GC_PROPS_DEPTH = 32', 'GC_PROPS_DEPTH = 8000'),
+            'blob: sharing has no cap': src.replace('if (seen > GC_PROPS_MAX / 4) return 0;', ''),
+            'blob: more entries than declared': src.replace('if (cur && !left[cur]--) return 0;', 'if (cur && left[cur]) left[cur]--;'),
+            'blob: fewer entries than declared': src.replace('if (left[cur]) return 0;', ''),
+            'no format row bytes': src.replace('row > px * W ? row : px * W', 'row'),
+        }
+        for name, m in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(m, src, 'mutation did not apply: ' + name)
+                rc, out = build_run(m, header, main_src=CREATE_MAIN)
+                self.assertNotEqual(rc, 'build', 'mutation did not build: %s\n%s' % (name, out))
+                self.assertRegex(out, r'(?m)^line \d+: ', 'mutation not caught: %s\n%s' % (name, out))
 
 
 class LookupCacheTest(unittest.TestCase):

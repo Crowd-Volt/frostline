@@ -662,7 +662,9 @@ class LedgerTest(unittest.TestCase):
         # its own shared mapping (Darling D105 exports a read-only entry live only for a whole mapping or shared memory)
         self.assertIn('MAP_SHARED | MAP_ANON', page_for)
         self.assertIn('iosl_page_refusal(oneway_on, row, conn_pid(conn), s->creator, iosl_pages(&s->holders))', page_for)
-        self.assertIn('s = surf_new(props);\n                if (s) s->creator = conn_pid(conn);\n', handle)
+        # a guest's create properties are validated before em_create, then the creator is recorded
+        self.assertIn('uint64_t cerr = guest_create_check((CFDictionaryRef)props, peer_pid(conn) == getpid());', handle)
+        self.assertIn('s = surf_new(props);\n                    if (s) s->creator = conn_pid(conn);\n', handle)
         self.assertNotIn('xpc_shmem_create(', page_for)
         self.assertIn('err = !oneway_on ? IOS_UNSUPPORTED : !strcmp(why, "not the creator") ? IOSL_ERR_NOT_CREATOR : IOS_NOT_FOUND;', handle)
         self.assertIn('getenv("LINUX_DISPLAY_IOSURFACE_ONEWAY")', src)

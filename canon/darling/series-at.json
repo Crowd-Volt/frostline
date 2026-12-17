@@ -1,0 +1,1418 @@
+{
+ "files": [
+  {
+   "path": "canon/darling/base-o2-overrides.diff",
+   "sha256": "9a81eee14231f7d984e774c2e239868c0061d6ed4c1bc7a5788963abf0687c46"
+  },
+  {
+   "path": "canon/darling/base.json",
+   "sha256": "ba441b39651834ea97c805990b28535d63d8cca92c1df7124dcce0aa9e74f25f"
+  },
+  {
+   "path": "canon/darling/base_replay.py",
+   "sha256": "e52b4aaa51f1476f5f2ea376e03658e532d4cffd44f51501da42cd286c743a96"
+  },
+  {
+   "path": "canon/darling/core_public.py",
+   "sha256": "ff883d5b3d93cd0ffe71cc96957b4841204f4f754b2377c9159c04db8bc2e21e"
+  },
+  {
+   "path": "canon/darling/series/0001-D01-xnu-emulation-work-interval-client.patch",
+   "sha256": "e8d32e6a1840c8d22ea2d00ef47e9750abd050fcabd64c150843ac5b32a10e0b"
+  },
+  {
+   "path": "canon/darling/series/0002-D02-xnu-emulation-mac-syscall-sandbox-check.patch",
+   "sha256": "8231a46745d27406759561ff8618b4842624d176d3f13232e4c6991f072b6754"
+  },
+  {
+   "path": "canon/darling/series/0003-D03-xnu-emulation-implement-renameatx_np.patch",
+   "sha256": "2cfacabbafa83bd622803c6e5bd8ca90dedce3c54e75f382dbba34bd372ac379"
+  },
+  {
+   "path": "canon/darling/series/0004-D04-xnu-emulation-propagate-lstat-errors-on-arm64.patch",
+   "sha256": "c7cdad66f9b341b1d391bd7afa49c851be679d95be008c7772b107b031e45896"
+  },
+  {
+   "path": "canon/darling/series/0005-D05-machfix-msg2-noimportance-and-mq-call-fallback.patch",
+   "sha256": "83820ac16312a5ab910b161598335b92cb045fb45d0b21459ac60e627041c008"
+  },
+  {
+   "path": "canon/darling/series/0006-D06-xnu-emulation-mach-trap-11-mach_vm_purgable_cont.patch",
+   "sha256": "77e3941e1ab3ce3f82b4cbe4a1377c993a85803440d208fcceb80023ed1153e4"
+  },
+  {
+   "path": "canon/darling/series/0007-D07-xnu-emulation-statfs-family-host-mount-table.patch",
+   "sha256": "3c3f8965473f6b967b579e8160ee0fb985a35121cf003a47cf5b6b104816d446"
+  },
+  {
+   "path": "canon/darling/series/0008-D08-xnu-emulation-implement-clonefileat-fclonefileat.patch",
+   "sha256": "26ffd1649b8b4ffdc31cb76d1028c82bfaea095949e9f63bf53fd5f1d6155078"
+  },
+  {
+   "path": "canon/darling/series/0009-D09-xnu-emulation-ffsctl-returns-enotty.patch",
+   "sha256": "2eba99c860e731b795b8840bc7954df5fbb8e62107f0d6634d3e0246e16400a3"
+  },
+  {
+   "path": "canon/darling/series/0010-D10-xnu-emulation-so_nosigpipe.patch",
+   "sha256": "68123e1125635a8e3db2ff5c02dfa5284945f34b75a075e22574e2d87e547ea2"
+  },
+  {
+   "path": "canon/darling/series/0011-D11-xnu-emulation-close-preserves-errno.patch",
+   "sha256": "1171f0825c7e997996837ea2e7a6bf0a2594ccc82a9df0ff995a2f819cc61db7"
+  },
+  {
+   "path": "canon/darling/series/0012-D12-darlingserver-cancel-stale-wait-timer.patch",
+   "sha256": "461ef3b802999a949bd227df92e9d1c388ce3dd5f876aa29a9bffaa4aef691ff"
+  },
+  {
+   "path": "canon/darling/series/0013-D13-darlingserver-reap-memory-entry-records.patch",
+   "sha256": "60044b769bc702d4305ba1229ac9530a19dddb887fcd89b51abb0a2c8b048078"
+  },
+  {
+   "path": "canon/darling/series/0014-D14-darlingserver-procmap-query-region-lookups.patch",
+   "sha256": "1e60786d8d1dcebbdfcacfa3911b9a7b0eacd99174552382c0a1525ad1b44d41"
+  },
+  {
+   "path": "canon/darling/series/0015-D15-xnu-emulation-bsdthread-terminate-releases-threa.patch",
+   "sha256": "bc2c9e0c4ecd0c24eabfe87a41981f84dac89d5ad1fb9eaa402320c27f9f61b2"
+  },
+  {
+   "path": "canon/darling/series/0016-D16-darlingserver-kqchan-wake-routing.patch",
+   "sha256": "db350a8f79cf71687233031f1cc8ca3c165593a5d1001f059df21b77834843e2"
+  },
+  {
+   "path": "canon/darling/series/0017-D17-darlingserver-reap-dead-threads.patch",
+   "sha256": "9b35abfdd11cb272b9da462fca39aaeadb4e41e1bbfef5cbe81d741e98cdfe81"
+  },
+  {
+   "path": "canon/darling/series/0018-D18-xnu-emulation-so-nosigpipe-per-socket.patch",
+   "sha256": "a55249a2850df5a0d0e27223f61b891e32987de1deb4ce43daad716f93ebc9fa"
+  },
+  {
+   "path": "canon/darling/series/0019-D19-xnu-emulation-accept-null-address.patch",
+   "sha256": "2962702d1a1b0ef69170dffd642b36a083a3adcb6a53c0f7b2fb4f56ca814564"
+  },
+  {
+   "path": "canon/darling/series/0020-D20-xnu-emulation-signals-act-on-the-faulting-proces.patch",
+   "sha256": "347839609aca5272927f61ff34ad69b550213521c355ae57f1259aa3e55d52de"
+  },
+  {
+   "path": "canon/darling/series/0021-D21-xnu-emulation-release-sigaltstack-at-thread-exit.patch",
+   "sha256": "40619b5e0e8713ae7a3341212b6fccf359686097f9a62d226f9dfef150b64cee"
+  },
+  {
+   "path": "canon/darling/series/0022-D22-xnu-emulation-workloop-native-notes-256.patch",
+   "sha256": "5bd4a8d927b8ff3aa0c16767165a15f0fa80d44e6c7cfc8b7208b9f130c7a7d9"
+  },
+  {
+   "path": "canon/darling/series/0023-D23-xnu-emulation-retry-thread-create-eagain.patch",
+   "sha256": "d92fe686b04cbac1bbe78f3404a1576ebac09960865af7c8d8baf9d9867b7e76"
+  },
+  {
+   "path": "canon/darling/series/0024-D24-xnu-emulation-workloop-drop-note-after-enoent-de.patch",
+   "sha256": "acf55fabd68987b84ac97886a4998ff989fba40efc06f1d2935f9bf71fc86426"
+  },
+  {
+   "path": "canon/darling/series/0025-D25-libkqueue-copyout-no-abort.patch",
+   "sha256": "e9aff7f37f181d8adc3bc578b5f2fc344a6e81d5cb8fdfa3e05dc0ccd34ea020"
+  },
+  {
+   "path": "canon/darling/series/0026-D26-darlingserver-procmap-query-0121-rebased-on-d14.patch",
+   "sha256": "2841f3b75c1d95ac5cbe8db0bfd499312798e194c6a4f65f1de6431d55fc9b8f"
+  },
+  {
+   "path": "canon/darling/series/0027-D27-darlingserver-thread-policy-get.patch",
+   "sha256": "3b4536db4c9e517e11e7ec0078fe9b04c693df04b132c221fed8363486af89ab"
+  },
+  {
+   "path": "canon/darling/series/0028-D28-darlingserver-cache-own-credentials.patch",
+   "sha256": "10653163c7635ed607da8d9b7f0a29ebf3a146c889978ef09cf5c95cb76a7daf"
+  },
+  {
+   "path": "canon/darling/series/0029-D29-xnu-emulation-native-workloop-pump-deferred-unde.patch",
+   "sha256": "97801e12b161d11ac68656944773e946ea5dda213148dfe30f8da96281960c27"
+  },
+  {
+   "path": "canon/darling/series/0030-D30-xnu-emulation-stable-kern-boottime.patch",
+   "sha256": "7b8b9bc4d731c664cbeff4cac04ab7c9283a996da46b99d81fa24bfad3ae7bd4"
+  },
+  {
+   "path": "canon/darling/series/0031-D31-xnu-libsyscall-vm-remap-overwrite-alias.patch",
+   "sha256": "26c80adc05e1a352a60d5c619b3cfa2905387958a5e5d7202994820d3eba0398"
+  },
+  {
+   "path": "canon/darling/series/0032-D32-xnu-emulation-clock-gettime-vdso.patch",
+   "sha256": "0079fc7280e1d211a1fe286aa75f0ab70fa10deb20f0e28a7f5c3488a1e44f63"
+  },
+  {
+   "path": "canon/darling/series/0033-D33-darlingserver-lost-microthread-wakeup.patch",
+   "sha256": "54f84165affabc1c4312a7d03a7b40fd7db3219a8939697fa2ece74c617c7e88"
+  },
+  {
+   "path": "canon/darling/series/0034-D34-darlingserver-release-checked-out-client-threads.patch",
+   "sha256": "3aabfee316a6d4f0bdfa974d61d2533c6b30443d9b4fa21165b4d1f3e6261e8a"
+  },
+  {
+   "path": "canon/darling/series/0035-D35-darlingserver-return-freed-heap-every-30s.patch",
+   "sha256": "964661da6b7302690b419851160a0d533cba1bfb124dd67599679e8098020886"
+  },
+  {
+   "path": "canon/darling/series/0036-D36-retire-idle-native-backed-dynamic-workloops.patch",
+   "sha256": "ff503670d261a02fe4dffe3a460cea35e718ad0b3de43872080a7f5c03f6cb4a"
+  },
+  {
+   "path": "canon/darling/series/0037-D37-workloop-return-applied-before-worker-leaves.patch",
+   "sha256": "53af5ffd3c0bc2b560cbc1ae18971d848a9f761b8bde6a155bfe64c9fee04976"
+  },
+  {
+   "path": "canon/darling/series/0038-D38-libsystem-kernel-doctor-hooks.patch",
+   "sha256": "bd4181e5792072804f807133d6dd309b0f572ef96198acfe5f54219f34aec11a"
+  },
+  {
+   "path": "canon/darling/series/0039-D39-darlingserver-doctor-hooks.patch",
+   "sha256": "72de1bf98f956cd2fc5261926d665c6e9f1749f4724f513107167de5ea34e0d6"
+  },
+  {
+   "path": "canon/darling/series/0040-D40-close-removes-knotes-before-fd-release.patch",
+   "sha256": "b2982a6a51dcb338cdea808d2a21b0557a69566a53c94cc77f28429f3f8b0c7d"
+  },
+  {
+   "path": "canon/darling/series/0041-D41-darlingserver-ipc-kmsg-release-ool-slot-tail.patch",
+   "sha256": "415b3594c240341ca468b6133c0bf341c6205036c1e3724fda4629c12a442b3c"
+  },
+  {
+   "path": "canon/darling/series/0042-D42-libkqueue-park-read-knotes-of-never-connected-tc.patch",
+   "sha256": "d89ff10dc73501e9eb375c46b2d4c384c56e70f423bd8748d1e8d10348746131"
+  },
+  {
+   "path": "canon/darling/series/0043-D43-libsyscall-local-anonymous-mach-vm-map-below-vm-.patch",
+   "sha256": "b1ff190d00b2d21cf6f465e2ba2c4d05a27ad71bd1d0bfa8e03fb1f6988a3284"
+  },
+  {
+   "path": "canon/darling/series/0044-D44-emulation-kqueue-workloop-ctl.patch",
+   "sha256": "2c9e0048fde2a680274607a678d3ade6df8ad7ae897822329a0ad5db29c351b4"
+  },
+  {
+   "path": "canon/darling/series/0045-D45-darlingserver-memory-entries-accept-vm-prot-is-m.patch",
+   "sha256": "b9af33d36e2d9bbc44a1321cf8302b4b051192240002849d79df83c2e7657bec"
+  },
+  {
+   "path": "canon/darling/series/0046-D46-darlingserver-read-only-masked-memory-entries.patch",
+   "sha256": "e651ccdcc47ed471a18c79b6a834a5adc50c98e5c8725ffa8ec91f1b314f136a"
+  },
+  {
+   "path": "canon/darling/series/0047-D47-darlingserver-task-info-unknown-flavors.patch",
+   "sha256": "922e7f20d0580560d42db6a74dcc69f38de6a39ec2cb43f6074fbf727ced3182"
+  },
+  {
+   "path": "canon/darling/series/0048-D48-emulation-getattrlist-subset-and-at-symlink-nofo.patch",
+   "sha256": "ada2c91b3ddf90928c36ac8f79f804c1fb54ae74b82cd5984aaa908d2ea0a7fe"
+  },
+  {
+   "path": "canon/darling/series/0049-D49-darlingserver-proc-identity-uuid-universal-execu.patch",
+   "sha256": "485104a4e2889e9b4afe8140986cc641a1de53b59da9efdfedf50150269bb8c7"
+  },
+  {
+   "path": "canon/darling/series/0050-D50-libpthread-pthread-c-imported-as-built-by-o2.patch",
+   "sha256": "7c70cf42543d87221edfd3db99fa29bbcecce71183721b589391399a8a6568d7"
+  },
+  {
+   "path": "canon/darling/series/0051-D51-cooperative-workqueue-threads-swift-concurrency.patch",
+   "sha256": "c21f681d52fd6b0347130e5339c5835fa727b76cc0500c86e8f6b8038b516b38"
+  },
+  {
+   "path": "canon/darling/series/0052-D52-emulation-getattrlist-xnu-shaped-packing.patch",
+   "sha256": "67d23da637a0c1e75a67199f39591edd7d83e344dbb2876b0601c26665813f5f"
+  },
+  {
+   "path": "canon/darling/series/0053-D53-emulation-statfs-flags-converted-from-linux-st-t.patch",
+   "sha256": "97d882683a020e45e6440ff4accc52019c43b563cd93e42f6acfd72ca5dc6fea"
+  },
+  {
+   "path": "canon/darling/series/0054-D54-emulation-ulock-waiter-table-reset-claimed-by-on.patch",
+   "sha256": "d5e849bbae13f885d613eb3c377d51314acf910ad31957f028ecff71740de959"
+  },
+  {
+   "path": "canon/darling/series/0055-D55-emulation-fcntl-darwin-ofd-record-locks.patch",
+   "sha256": "f63b2e865ba6361ae238ca17459655b9caa4b79747684d00bb498ffd97d8bb7a"
+  },
+  {
+   "path": "canon/darling/series/0056-D56-mach-msg2-and-send-aux-admit-mach-send-notify.patch",
+   "sha256": "58b83ece6b6d42e23da63aa8d4d0b8a67f6f418bc4054e41351c159cb4799978"
+  },
+  {
+   "path": "canon/darling/series/0057-D57-arm64-linux-signal-frame-layout-stops-truncating.patch",
+   "sha256": "3d9a2ae632a839dc0a59e7dbeacf17b8daf63984aab750c0ab33be5bcbf0546a"
+  },
+  {
+   "path": "canon/darling/series/0058-D58-copy-false-anywhere-remaps-in-the-own-task-are-a.patch",
+   "sha256": "9afdda3bcc73a0fd322ce5d30b547947cb60103190f0756a0bef12a881adca4a"
+  },
+  {
+   "path": "canon/darling/series/0059-D59-import-the-h84-mldr-sources-unchanged.patch",
+   "sha256": "b976089b351e2097e5842f9d39ceb408314e3f5856bcf16a93af92c99fa8f7c7"
+  },
+  {
+   "path": "canon/darling/series/0060-D60-rpc-atomic-sections-save-the-raw-linux-signal-ma.patch",
+   "sha256": "ff079db4cbcbd5bebaae67b3641fee07092737c6bccb9bab38454028b9efcb41"
+  },
+  {
+   "path": "canon/darling/series/0061-D61-mldr-tpidrro-accepts-a-same-file-same-offset-rx-.patch",
+   "sha256": "639741163b1bd8d011755bf204b95194b0a0d207acc1bc45967e14b229e856e0"
+  },
+  {
+   "path": "canon/darling/series/0062-D62-mldr-rpc-socket-bitmap-never-hands-out-a-live-sl.patch",
+   "sha256": "ef659f8aa9811ce3e0032ef3240052c1b82cea61bc90821dd98ad5ced3f2141c"
+  },
+  {
+   "path": "canon/darling/series/0063-D63-mldr-tpidrro-waits-while-the-bound-text-page-is-.patch",
+   "sha256": "db1fdf0376522c963a58bc773875b9eaa20be6627decf8579a55b6bb0822efa8"
+  },
+  {
+   "path": "canon/darling/series/0064-D64-darlingserver-thread-info-implements-the-xnu-fla.patch",
+   "sha256": "593462fdbc68face83d56ccd0d68c213819ad20d9aa573496adc614063786f2c"
+  },
+  {
+   "path": "canon/darling/series/0065-D65-tpidrro-emulates-the-libpthread-stack-probe.patch",
+   "sha256": "836ca54c7a402a3da30454e38b090b4896fc9ea91a485ddb8db13fc5a97e1c98"
+  },
+  {
+   "path": "canon/darling/series/0066-D66-mldr-host-dyld-above-the-simulator-cache.patch",
+   "sha256": "4faf592acae48126ce6834e273d107f74c086e2e31f8044b18a98c18844aacf7"
+  },
+  {
+   "path": "canon/darling/series/0067-D67-mldr-tpidrro-binds-sites-inside-the-mapped-share.patch",
+   "sha256": "8125264b699d596e636ed713abb8b23d251268f17d7bea41e86d649afdb98ad6"
+  },
+  {
+   "path": "canon/darling/series/0068-D68-vchroot-host-path-symlinks-after-the-exit-path.patch",
+   "sha256": "9ed0832b2e9f30c7e045d2a08c0103f10add7a8b3f46ee4def917380f7747a33"
+  },
+  {
+   "path": "canon/darling/series/0069-D69-csops-identity-and-entitlements-proc-info-extend.patch",
+   "sha256": "56cfd8e767dfc75d56ffcad5a308023636e7f9e936987c5bc9a69f30132712ea"
+  },
+  {
+   "path": "canon/darling/series/0070-D70-string-sysctls-report-the-terminating-nul-hw-mac.patch",
+   "sha256": "4d025adfc9dec3fb0cd3216da85c1cb5a115e4d4a4a4a334de2ce12abcca436a"
+  },
+  {
+   "path": "canon/darling/series/0071-D71-darlingserver-unimplemented-mach-routines-answer.patch",
+   "sha256": "bee2f3346492419164aa6bd78d8d80c0ed779d7d36a75a6c2211ce001dca72ba"
+  },
+  {
+   "path": "canon/darling/series/0072-D72-workloop-native-gate-handoff-to-parked-kevent-id.patch",
+   "sha256": "d2ae2539ee041206e4ce90a904eaa4e8cc7cb93ee4d8d5b93c640f5f7e64876d"
+  },
+  {
+   "path": "canon/darling/series/0073-D73-protection-class-fcntl-platforminfo-cs-status-cd.patch",
+   "sha256": "4a32ac6be8e7a5de5fb499a17f4fb2bbaefcc9c01b26af40fe4b01bebd7b2ca2"
+  },
+  {
+   "path": "canon/darling/series/0074-D74-fileports-through-darlingserver.patch",
+   "sha256": "bf7e6a2a6d2edba4497a836e1b8da47338961582e1b31a2d98083416a92b8f0b"
+  },
+  {
+   "path": "canon/darling/series/0075-D75-iopolicysys-get-set-xnu-semantics.patch",
+   "sha256": "da9f6ff60010dd2490c9e7ebd55c2bf872c45b02d04d19e51f03cb0a8967a669"
+  },
+  {
+   "path": "canon/darling/series/0076-D76-statfs-family-guest-mount-names-and-fsid.patch",
+   "sha256": "34a004930ba288167c4c9016d21c4c17e4b5ef2c32558171d5f2d0f77b4b4407"
+  },
+  {
+   "path": "canon/darling/series/0077-D77-getattrlist-volume-group-and-dir-mountstatus.patch",
+   "sha256": "38272fdf2b6aa2e904af77d2382d25e658ab7b23fc3fe27f640bbd5a0b2c8c8e"
+  },
+  {
+   "path": "canon/darling/series/0078-D78-sandbox-extension-calls-stopgap.patch",
+   "sha256": "82f31c10f05e0920b7c08bd748eebf346e1fc51f00a23a9a19c00f0cdcb19db4"
+  },
+  {
+   "path": "canon/darling/series/0079-D79-darlingserver-mach-port-kqchan-notifications-out.patch",
+   "sha256": "b097faab6a058b019b9c1a66525dfebabb5ef2e837b9f5bd2804b44e8d6e1954"
+  },
+  {
+   "path": "canon/darling/series/0080-D80-csops-simulator-default-entitlements-for-apps-th.patch",
+   "sha256": "e7be74963975aea6353114bfd92b324b411494db5c0f7d997048e89f1b0b8253"
+  },
+  {
+   "path": "canon/darling/series/0081-D81-darwin-interface-names.patch",
+   "sha256": "f1d17ed695b04883a76bb02f2a179fd62516d4ca98f1cf480876bc51b86f8a94"
+  },
+  {
+   "path": "canon/darling/series/0082-D82-xattr-calls-map-darwin-names.patch",
+   "sha256": "0715ac750a6f4056ebb30651d2199e5503008b9519a4979143af9851604673a5"
+  },
+  {
+   "path": "canon/darling/series/0083-D83-mldr-passes-executable-boothash-in-apple.patch",
+   "sha256": "76e4009298b5ba10a9bf0f4e1b80f9312320e5e7fb6f77af138f0b2688d4cdb3"
+  },
+  {
+   "path": "canon/darling/series/0084-D84-memory-entries-starting-inside-a-page-export-as-.patch",
+   "sha256": "13e5a9f2de9a934e1f90079c84354289d1977337cfc0d10e1cf4d44c3aea71d4"
+  },
+  {
+   "path": "canon/darling/series/0085-D85-posix-shm-in-the-prefix.patch",
+   "sha256": "031a8c94e794d239cd89baae1b02a92d6f831ee64e46e3669a287bfa4f79ab6c"
+  },
+  {
+   "path": "canon/darling/series/0086-D86-accessx-np.patch",
+   "sha256": "f51b0775010cdfd536d62936caa63d5d8c4842d44000fc439ff944b404b82d64"
+  },
+  {
+   "path": "canon/darling/series/0087-D87-host-procfs-reads-and-proc-info-sizes.patch",
+   "sha256": "c7a78f74ef6196c68fdfa620821d15edbe7547603fdc9b9c7002c84be404d418"
+  },
+  {
+   "path": "canon/darling/series/0088-D88-pthread-canceled-cache-and-direct-reply-send.patch",
+   "sha256": "a3db76c6d7f93d70c1be892a7a9f24fc2fc5c5f2a9c4a448a069400acfea0647"
+  },
+  {
+   "path": "canon/darling/series/0089-D89-darlingserver-per-call-counters-diagnostic.patch",
+   "sha256": "4f714f134e2fc2fc48ca7cbb0c9d1a5f10f85c4df389e09cc5084cf11ad3043b"
+  },
+  {
+   "path": "canon/darling/series/0090-D93-workloop-pump-kick-and-thread-start-futex.patch",
+   "sha256": "cb37178c18d3ada64371dd10dfca646470a12949f18023941a080f2578acf638"
+  },
+  {
+   "path": "canon/darling/series/0091-D94-proc-info-host-procfs-opens.patch",
+   "sha256": "2f7e8868b81b8d0bce6ceb0cee224a4fd075a5306656bd11714363a9e4397353"
+  },
+  {
+   "path": "canon/darling/series/0092-D95-volume-rename-swap-excl-capabilities.patch",
+   "sha256": "16a674e9c8a897ebf4f67a7ed62c7d0c8bd690a3199db265de116112a48e850f"
+  },
+  {
+   "path": "canon/darling/series/0093-D96-fsgetpath-file-id-table.patch",
+   "sha256": "dfd2975237a8b68646373d661c938dda4929bf9574725fc6606d6a434f4499c3"
+  },
+  {
+   "path": "canon/darling/series/0094-D97-getattrlist-cmnext-file-ids-path-from-id.patch",
+   "sha256": "95a464c232fd20d0c332ca4be7212602c0302afca2a2a996ef07398c8b96548a"
+  },
+  {
+   "path": "canon/darling/series/0095-D98-darlingserver-syscall-free-context-switch-and-wa.patch",
+   "sha256": "f3bfb9f12b2533e42a818f8c3081c8543e5bf2ec529be411d6f06ab8f725ec6d"
+  },
+  {
+   "path": "canon/darling/series/0096-D99-darlingserver-zero-copy-out-of-line-transport-op.patch",
+   "sha256": "7f4b8b6e98016e65bf140667e8907cc09b139c7de8dd0cf4755a46af58897462"
+  },
+  {
+   "path": "canon/darling/series/0097-D100-STOPGAP-workloop-machport-knote-reacknowledge.patch",
+   "sha256": "badb7979b2706637eb2060e95d77870784c261c5ddde2441ea07c6bd0c8ba70c"
+  },
+  {
+   "path": "canon/darling/series/0098-D101-setattrlist-xnu-settable-common-attributes.patch",
+   "sha256": "07293d3710cbb13e469a4699e089d408fed2db464b2c134a95bd245c4ee48c6f"
+  },
+  {
+   "path": "canon/darling/series/0099-D102-generic-sandbox-extension-without-subject.patch",
+   "sha256": "4b6f183db16d151d22eb11382621a76aafeb022bd77cae2cecd16a0b9c1dcbba"
+  },
+  {
+   "path": "canon/darling/series/0100-D103-retire-c39-stopgap.patch",
+   "sha256": "a4a81024abeb4205824add7047acadcd35d938a549642657e7d32d35b9109214"
+  },
+  {
+   "path": "canon/darling/series/0101-D104-ulock-leave-never-negative.patch",
+   "sha256": "31e8e0c6350fc4dd1dd4b897cc9ee5f64865f0ae9c53d1cf3e719391661eaa84"
+  },
+  {
+   "path": "canon/darling/series/0102-D105-readonly-memory-entry-whole-mapping-live.patch",
+   "sha256": "0b687d81c6e457d1111ffb4d5f215dcfed85bfad52f8d01fd1f89cb2a386dad9"
+  },
+  {
+   "path": "canon/darling/series/0103-D106-darlingserver-kqchan-in-order-reply-push-recove.patch",
+   "sha256": "677c7f6a1cc6e62828d970d3d0a269e4f9b037a598e659cb378f3e39f1ac966b"
+  },
+  {
+   "path": "canon/darling/series/0104-D107-kqueue-udata-registration-survives-recreate.patch",
+   "sha256": "d4cddd72c0e79afcd1bb0e291906789dcafe78dd346038069f2beb9f0cb80487"
+  },
+  {
+   "path": "canon/darling/series/0105-D108-workloop-changelist-retry-without-round-limit.patch",
+   "sha256": "26f3000ed97c46c223b099fa11f917294297754ce3fd290520c77b5f5cf973e8"
+  },
+  {
+   "path": "canon/darling/series/0106-D109-s2c-signal-block-and-abandoned-reply-discard.patch",
+   "sha256": "38c6a5393a3bb01134dfe80be9637ae52532f5ddc92d07c2e0f8c1da1b15572c"
+  },
+  {
+   "path": "canon/darling/series/0107-D110-per-device-active-cpu-counts.patch",
+   "sha256": "168e0f15f7b581bf3d572e9f61e07e0e9184d2e1b2913dbaf5ed1dc4be552af5"
+  },
+  {
+   "path": "canon/darling/series/0108-D111-mincore-page-align.patch",
+   "sha256": "40ca76b2de69f82286b4126f9dd58cca9ebdf86f2faae7203c15cf73bf378980"
+  },
+  {
+   "path": "canon/darling/series/0109-D112-signal-cannot-fail-or-lose-an-rpc.patch",
+   "sha256": "afd5a109b949cea8cd78c60366a96b148e680f3e773b4c369bae01da661e29a1"
+  },
+  {
+   "path": "canon/darling/series/0110-D113-dtape-waits-survive-spurious-resume.patch",
+   "sha256": "b97a43a7ee9322e609f5ed3cd3b65ff55b9cb81cd77fb9ac533ee333a60d7368"
+  },
+  {
+   "path": "canon/darling/series/0111-D114-vm-map-lp64-is-mach-vm-map.patch",
+   "sha256": "a66063302561e779cd1d3a0731563370530427d96888056fd57828c150b41d0b"
+  },
+  {
+   "path": "canon/darling/series/0112-D115-thread-selfusage.patch",
+   "sha256": "74001688d2550bd1d67d3019f8cd88e653b9296f6cc0e12552ad7f36e8d2c228"
+  },
+  {
+   "path": "canon/darling/series/0113-D116-csops-der-entitlements.patch",
+   "sha256": "f73ba3a6837b3d47a3b86e58df09e8ec1a675998a05355c39f853afe8eec1b13"
+  },
+  {
+   "path": "canon/darling/series/0114-D117-psynch-errors-are-errno.patch",
+   "sha256": "8e5d18498bd3124a679afe229dcfad34fcef90d41e4d789cab66bd3c1095ff01"
+  },
+  {
+   "path": "canon/darling/series/0115-D118-darlingserver-receive-slots.patch",
+   "sha256": "ed9bd4d43216f5090c7928cedb79fe5ce7495e56fc9bd3d6d88e4303c668753c"
+  },
+  {
+   "path": "canon/darling/series/0116-D119-run-loop-rpc-elision-and-rseq-getcpu.patch",
+   "sha256": "d36d3e2435b339bd9feab50c20176e6b9971104379e29d0c489910c013518797"
+  },
+  {
+   "path": "canon/darling/series/0117-D120-fcntl-caching-and-read-ahead-hints-succeed.patch",
+   "sha256": "e861364b988dcc5dc951f3c0f56f4f46f7f2327e28da0676a815834fedd84d33"
+  },
+  {
+   "path": "canon/darling/series/0118-D121-hw-cachelinesize.patch",
+   "sha256": "925ac0acf14f88cc241521663d45ba9c974c7bdef02586ce579e5439244ca138"
+  },
+  {
+   "path": "canon/darling/series/0119-D122-thread-info-reports-duct-tape-threads-as-timesh.patch",
+   "sha256": "6d6d3c6e3ea47294f507fa15c557909bc52a32d2b9eb182fa737daf5c92a2d1e"
+  },
+  {
+   "path": "canon/darling/series/0120-D123-socket-service-class-options-are-accepted.patch",
+   "sha256": "3bea29ef3db8dda752293981e54664c50d79a985aef3faf099647816c20b15ff"
+  },
+  {
+   "path": "canon/darling/series/0121-D124-kqchan-copyout-never-waits-for-a-taken-notifica.patch",
+   "sha256": "63c886c7f20a14c7b94132f518150d7b1d6f455fcdd17ac3075ec49632348df7"
+  },
+  {
+   "path": "canon/darling/series/0122-D125-darlingserver-call-failure-fails-the-call.patch",
+   "sha256": "0d9a022a5e1d2af09a45715402d25d6ac963e6e425b335e6f41330dc102ce3a0"
+  },
+  {
+   "path": "canon/darling/series/0123-D126-kernel-async-runners-drain-and-recheck.patch",
+   "sha256": "27644dc2ea6d59ebd5646edd2dc37c7087d1fe09bb4acc5ab9e1e38eaa7393f8"
+  },
+  {
+   "path": "canon/darling/series/0124-D127-named-memory-entries-map-mem-named-create.patch",
+   "sha256": "9f39b0d99517949f873e5f21bc67c5ec39c9e81956c2d87d68f654123be51971"
+  },
+  {
+   "path": "canon/darling/series/0125-D128-Darling-diagnostics-move-to-DARLING_DIAG_FIL.patch",
+   "sha256": "0073967356ffa9a16948dfba933b906c65f45c0a522252961f0caf1ce66987b0"
+  },
+  {
+   "path": "canon/darling/series/0126-D129-mldr-s-own-diagnostics-move-to-DARLING_DIAG.patch",
+   "sha256": "967925cfc39741747a6947e29c29866b9da10c4f6d6bfd319bc262751efc56a3"
+  },
+  {
+   "path": "canon/darling/series/0127-D130-a-process-started-from-Linux-can-inherit-a-d.patch",
+   "sha256": "6a8d89c23e1aed0b054c9ee31beb641c9839af030af3796fe382a0da8a6862e9"
+  },
+  {
+   "path": "canon/darling/series/0128-D131-receiver-watchdog-recovers-lost-microthread.patch",
+   "sha256": "357d671db0261b8166f7d1a4d5a6da183ed0f401e9cdd4c04745eb0a2584ca93"
+  },
+  {
+   "path": "canon/darling/series/0129-D132-in-place-realloc-growth-maps-fresh-anonymous-pa.patch",
+   "sha256": "c21761eff7e65a38daba59a1a8c4add587cf2b85dd4bff09771ced41c4b6cd03"
+  },
+  {
+   "path": "canon/darling/series/0130-D133-DIAG-bootstrap-and-sync-request-ledger-DARLI.patch",
+   "sha256": "8d4568aa17f76d2c30f631cb6f09f7672efa05160dc8790fcd3d214d434992f2"
+  },
+  {
+   "path": "canon/darling/series/0131-D134-a-wake-routed-to-a-kernel-microthread-that-n.patch",
+   "sha256": "490eb7c7502e137272462e79ea45769005446ec538269d88da65894cd1929a40"
+  },
+  {
+   "path": "canon/darling/series/0132-D135-a-reply-handed-to-a-waiting-receiver-is-neve.patch",
+   "sha256": "be8f17bffbed4c90a845b47286138090184824cffce7bcbc285a558fc0aca58c"
+  },
+  {
+   "path": "canon/darling/series/0133-D136-a-signal-interrupts-only-a-wait-that-is-stil.patch",
+   "sha256": "470ab3310b120e367325060eb316bf5618f84585a2221899d45f9a2f4beb952f"
+  },
+  {
+   "path": "canon/darling/series/0134-D137-Darling-diagnostics-never-go-through-the-pro.patch",
+   "sha256": "b05f291a6aaa2f1c45ebd14f33a0e574ca4bda71b7743699495be1121a637e8c"
+  },
+  {
+   "path": "canon/darling/series/0135-D138-DIAG-a-refused-Darwin-socket-option-is-named.patch",
+   "sha256": "b525829106e2d2dbd7f6abf3b069efd44227b432db05c3c7a41bb0508624ef0d"
+  },
+  {
+   "path": "canon/darling/series/0136-D139-Network.framework-listeners-IP-V6-_BOUND_IF.patch",
+   "sha256": "497cebdc373153b4f256769be75f46389eb3362b68a9149a80178bc7b5b9ac79"
+  },
+  {
+   "path": "canon/darling/series/0137-D140-IP_RECVTOS-and-its-control-message-SO_NREAD.patch",
+   "sha256": "d70f8a17310dbc7abf9198fe98a46f10f8878e021dc48ec2b4402e2f9b1f25dc"
+  },
+  {
+   "path": "canon/darling/series/0138-D141-recvmsg-sets-the-peer-address-length-sa_len.patch",
+   "sha256": "d3ad503b8e8364728efff092795f93dbaeaaf01073d538ff37af4bfd530cbe8f"
+  },
+  {
+   "path": "canon/darling/series/0139-D142-DIAG-a-per-thread-ring-of-wait-result-writes.patch",
+   "sha256": "ed823abd98427d734d8c1ea98ed6d444981dc6da976903fdb903e0d977fb918f"
+  },
+  {
+   "path": "canon/darling/series/0140-D143-thread-suspend-does-not-wait-for-a-thread-deliv.patch",
+   "sha256": "608c5e2273c91f2d3424fe4e750ed43be4c9c3b08e3b383c5bc4b96739dde180"
+  },
+  {
+   "path": "canon/darling/series/0141-D144-the-receiver-watchdog-counts-a-thread-as-stuck-.patch",
+   "sha256": "9ea5ff78a2a4bb250e230ba0a06c6af1209f821d6ed930d9de05810265f41741"
+  },
+  {
+   "path": "canon/darling/series/0142-D145-sandbox-container-path-and-passthrough-queries-.patch",
+   "sha256": "20385cd95c465c54df5e668b8a1a039268f21ba59470b4627e1231c450c65cc5"
+  },
+  {
+   "path": "canon/darling/series/0143-D146-a-signal-keeps-a-wait-result-its-waiter-has-not.patch",
+   "sha256": "77ae47e2d2ba19b7d4a52784c536647672a6983ed49966724bc6c8c350847470"
+  },
+  {
+   "path": "canon/darling/series/0144-D147-a-retiring-workloop-deletes-its-kick-knote.patch",
+   "sha256": "83dbf1219f0baa87d174e6b7a56c1ae108c62c0bbfb26290acfa9c032590af3e"
+  },
+  {
+   "path": "canon/darling/series/0145-D148-darlingserver-trap-calls-are-not-leaked.patch",
+   "sha256": "5b5e2c9de070ffd3756c67269bc00417c38adce361d889cf077ba95ac047788a"
+  },
+  {
+   "path": "canon/darling/series/0146-D149-libobjc-cache-scan-answers-thread-state-locally.patch",
+   "sha256": "e07b13224c055058579d43c10ae325b682253baaea2f6508dbb199282c5d207d"
+  },
+  {
+   "path": "canon/darling/series/0147-D150-execv-of-a-darwin-program-outside-the-device-na.patch",
+   "sha256": "bf24d387856b40e4d831054d7383fc653f4773670126df9e6aa7984b6f9f87f9"
+  },
+  {
+   "path": "canon/darling/series/0148-D151-a-fork-child-grants-darlingserver-ptrace-access.patch",
+   "sha256": "caf60da06ed37dd70560eb4657463f6041fe006d5a21aef7351166969edbd05f"
+  },
+  {
+   "path": "canon/darling/series/0149-D152-the-dead-thread-reap-reads-proc-only-for-thread.patch",
+   "sha256": "d830f470d917750dfcb6a34ff535aa1fca21d7aafa9698d634ee190738ee22aa"
+  },
+  {
+   "path": "canon/darling/series/0150-D153-the-fork-childs-mach-init-uses-its-own-reply-po.patch",
+   "sha256": "bfa3de9e6baeb8b129868414c288d2de1d2de8b983d9d3fb2481d8b947eda3eb"
+  },
+  {
+   "path": "canon/darling/series/0151-D154-corefoundations-preferences-write-again-sandbox.patch",
+   "sha256": "0be603bf5e9f5bb16badcfd579a15ff311ccb3bbe0d64c04e48863109438f062"
+  },
+  {
+   "path": "canon/darling/series/0152-D155-hw-model-exists-hw-cpufrequency-answers-a-size.patch",
+   "sha256": "1a4da1214425a5378dd2d3d3c8000fdbf884e4e383137910132f1c311673c92e"
+  },
+  {
+   "path": "canon/darling/series/0153-D156-a-memory-entry-with-no-share-copy-create-flag-shar.patch",
+   "sha256": "57e6508364394e060bd14e1d5b8605d43f9417dedf180c2880bca29b93243c85"
+  },
+  {
+   "path": "canon/darling/series/0154-D157-workloop-timers-accept-the-timer-qos-hints.patch",
+   "sha256": "b633c4d96a5697fcc4b3d6e776facbfd65b6c464835c6cc6b9228a84d894ba3b"
+  },
+  {
+   "path": "canon/darling/series/0155-D158-thread-state-bits-change-atomically-wake-watchdog.patch",
+   "sha256": "55f9eb9a1e52695f094e6ffe5e4e3744ff84558451c43a1d3fa56df97be02a56"
+  },
+  {
+   "path": "canon/darling/series/0156-D159-device-time-scale-every-clock-the-device-r.patch",
+   "sha256": "b5584bab9a74186fe3f97d7ac11c0edde1fe49e7a36da8f7d152c0aa3e985441"
+  },
+  {
+   "path": "canon/darling/series/0157-D160-kern-hv-vmm-present-answers-0.patch",
+   "sha256": "8eb6cf8e4a7128a9ced7b6ff5e9896901e10732bb1b207abb39556f4b968d2fe"
+  },
+  {
+   "path": "canon/darling/series/0158-D161-default-memory-entry-shared-only-when-writable-anonymous.patch",
+   "sha256": "e78e431ae35b07fca0cba58d87153b2df0f98b7bdb58318764ea06a815185061"
+  },
+  {
+   "path": "canon/darling/series/0159-D162-share-exports-retire-stale-records-over-a-private-range.patch",
+   "sha256": "11762805bfeaf97fb01d683567b4217c4ff7c6df43dc4e97c82e6fd53ff7161b"
+  },
+  {
+   "path": "canon/darling/series/0160-D163-getattrlist-pack-only-the-vnode-attribute-group.patch",
+   "sha256": "f7c29584ba953a2b03d4fe5b7822aba51f2bcd103a10fbc10a40d8d444415a90"
+  },
+  {
+   "path": "canon/darling/series/0161-D164-log-every-shared-export-refusal.patch",
+   "sha256": "32cf6af7202c897e3de23d7391f96175e0835f8ae00ad1be6a9626a2bd6acb5d"
+  },
+  {
+   "path": "canon/darling/series/0162-D166-task-policy-get-foreground-role.patch",
+   "sha256": "a361e1f296d6d21ac0810429938eb7724d1ced15a008307798ed180df5fa84f7"
+  },
+  {
+   "path": "canon/darling/series/0163-D167-vm-remap-fixed-address.patch",
+   "sha256": "df3d0e501fe84fa3c02e2b3fc92d6a28ec1090b4960bc60759313a3bbed8a1b3"
+  },
+  {
+   "path": "canon/darling/series/0164-D168-panic-prints-backtrace.patch",
+   "sha256": "f8d4374f253ecad6fd1225854f72dc61cd1f0b5ba0b6b1d275a70c7530d566e8"
+  },
+  {
+   "path": "canon/darling/series/0165-D169-main-stack-top-page-aligned.patch",
+   "sha256": "a05f4ccc0701d333007e6a2722225d7a65d6415f61bce20adf18c6f82cb00365"
+  },
+  {
+   "path": "canon/darling/series/0166-D170-mutex-try-lock-takes-queue-lock.patch",
+   "sha256": "6ff56e1922a3783d29cbbfc69cf52f485184904b8dbafbda94525b0d1abe787b"
+  },
+  {
+   "path": "canon/darling/series/0167-D171-arm-unified-thread-state.patch",
+   "sha256": "0106704b7d5b5b8815802f396faba5c2b39b2bc936a2a57cd8af7431980bff69"
+  },
+  {
+   "path": "canon/darling/series/0168-D172-peer-reset-does-not-terminate-darlingserver.patch",
+   "sha256": "0ae7f1982dd0f4a670a1a4d54bf8fe487f40481e8c469e44e049e27932dac229"
+  },
+  {
+   "path": "canon/darling/series/0169-D174-read-only-file-backed-entry-is-a-snapshot.patch",
+   "sha256": "1e5d5a5f5044ea11f09721a312cc3c457db298ddecbcd1deebf0bcff84178cf3"
+  },
+  {
+   "path": "canon/darling/series/0170-D175-proc-name-from-executable-path.patch",
+   "sha256": "551781311ef5e49b0ea02986373a04ef3b6b3b77c3980dfdf366e71eb47e5b8f"
+  },
+  {
+   "path": "canon/darling/series/0171-D176-accept-protected-exception-behaviours.patch",
+   "sha256": "212ae8df3942a5893c4816d3469c59ee5de3fe01793900cf48946fb03bbdca0f"
+  },
+  {
+   "path": "canon/darling/series/0172-D177-guarded-write-syscalls.patch",
+   "sha256": "ac97d91cf669fe9c47541b1665d3cd8ed798855e3f98bf7937a7eecefc489be6"
+  },
+  {
+   "path": "canon/darling/series/0173-D179-unreadable-pushed-reply-is-dropped.patch",
+   "sha256": "bf871c0d9b81410e6a9a275a4e5a231bbabcb74afa120b27ea053ba036ece44f"
+  },
+  {
+   "path": "canon/darling/series/0174-D173-ipv6-bind-retry-beside-own-ipv4-listener.patch",
+   "sha256": "0e1fc02b4f08ad4115693610314084091764aef0d8c99cb24a8efabe2082e2ac"
+  },
+  {
+   "path": "canon/darling/series/0175-D183-darlingserver-survives-a-failing-call.patch",
+   "sha256": "9fac316d58d159da033794c258016de08f5f187c7fd2c1c298e1548869c33b52"
+  },
+  {
+   "path": "canon/darling/series/0176-D180-mach-eventlinks.patch",
+   "sha256": "2b8b9891b5c1496cf4b59d1b0a752d3f1f71e103b751659c35629dcb5cc43188"
+  },
+  {
+   "path": "canon/darling/series/0177-D181-machport-registration-diagnostics.patch",
+   "sha256": "bfd78ee7bc1a9c4adb1ccc6cc12f169c2ade5ccf8332f94eeba3d899c92aec88"
+  },
+  {
+   "path": "canon/darling/series/0178-D184-duct-tape-thread-deallocate-null.patch",
+   "sha256": "29da9b25db403272e03565c4cffd45ebfae17a5f70e3b49e104e9272c01e6d8a"
+  },
+  {
+   "path": "canon/darling/series/0179-D185-export-shared-anonymous-mappings.patch",
+   "sha256": "1b47148c07321405903619c1f6517c5667280076081530199e604325f05a3280"
+  },
+  {
+   "path": "canon/darling/series/0180-D190-shared-anon-stale-retire-and-refusal-log.patch",
+   "sha256": "99e9b375b4674b0b22a53447d5f5a89205a4939bfa64464bbecbd4d1b1143902"
+  },
+  {
+   "path": "canon/darling/series/0181-D216-duct-tape-task-deallocate-null.patch",
+   "sha256": "b15d85f7ec53f072b0b390fd83725662400f762c42dfb0ff8a1a4a84754d4682"
+  },
+  {
+   "path": "canon/darling/series/0182-D186-guarded-write-np-guarded-pwrite-np-and-guarded-writev-np-as.patch",
+   "sha256": "7ebd37124ed7ca78bd1cc8b6a8e2162accadfd248f9a084819a9c2fa9c26953c"
+  },
+  {
+   "path": "canon/darling/series/0183-D187-darlingserver-survives-any-exception-from-a-call-logs-fatal.patch",
+   "sha256": "da91bff53cfa8686afda935aa70442992429d32b5e6032f583f351945da2315d"
+  },
+  {
+   "path": "canon/darling/series/0184-D188-per-task-cap-on-darlingserver-fds-held-by-shared-memory-desc.patch",
+   "sha256": "d222121b38e4036204d4ef246c6bf3fe8ee24afa365b6c1926c5bb55dec1feb4"
+  },
+  {
+   "path": "canon/darling/series/0185-D189-preadv-pwritev-and-their-nocancel-forms-syscalls-540-543-thr.patch",
+   "sha256": "a1db23ac32879f65e16bc9982aa42ba6395d7c3b0031da45113f4bbbbce736d7"
+  },
+  {
+   "path": "canon/darling/series/0186-D191-format-log-lines-only-at-or-above-the-log-level.patch",
+   "sha256": "45569e9f1535483480ce33238f87cc750ed7063e82473d7c0ae8337fcb90fe52"
+  },
+  {
+   "path": "canon/darling/series/0187-D193-a-read-only-entry-of-a-read-only-shared-file-mapping-is-a-sn.patch",
+   "sha256": "9c5fb947bfd917e9b9cb5ec27c153c6bb257a1e8723af05fb249179f7b360e70"
+  },
+  {
+   "path": "canon/darling/series/0188-D194-in-process-psynch-for-process-private-objects.patch",
+   "sha256": "0dbc6604c2586c4ac3c96722f0c9d87da68f3f1aa061dbdb5cec9672d3f1945b"
+  },
+  {
+   "path": "canon/darling/series/0189-D195-process-shared-psynch-objects-get-a-vm-identity-instead-of-a.patch",
+   "sha256": "39305c0c250cb52d85d0099cd3a54441d024cce6761bd5fecef333124746d56a"
+  },
+  {
+   "path": "canon/darling/series/0190-D196-stall-snapshot-names-the-port-a-receive-waits-on-and-the-las.patch",
+   "sha256": "eab2bab166d9cf7d03df8ff7513d681c28e3dfe229112e759eb2b5a9107d856c"
+  },
+  {
+   "path": "canon/darling/series/0191-D197-in-process-psynch-is-opt-in-darling-psynch-inproc-1-until-a.patch",
+   "sha256": "e3ccaf27778b6612779f428aed42ddb0ea17f35ac11a309f1e5f169e710d3c82"
+  },
+  {
+   "path": "canon/darling/series/0192-D198-reset-the-in-process-psynch-table-once-per-fork-child-not-tw.patch",
+   "sha256": "e3abaa6d49fd9d307275a50202901c72e5ff3cd9a4c2876ec24e2629c2fd934a"
+  },
+  {
+   "path": "canon/darling/series/0193-D199-a-freed-kqueue-deletes-its-knotes-and-a-knote-delete-always.patch",
+   "sha256": "175fd74f6f85585bd11c1d3ac16f7e440f9d50dbe00cebab647cf82e792f3301"
+  },
+  {
+   "path": "canon/darling/series/0194-D200-server-wide-fd-budget-before-every-memfd-charge-table-reclai.patch",
+   "sha256": "6dd0438c69295ba050a4bea0c420fda2bd83f0cadbd7c4a91e87d5fecc907f69"
+  },
+  {
+   "path": "canon/darling/series/0195-D201-a-record-insert-also-sweeps-a-map-not-swept-for-30-s-so-idle.patch",
+   "sha256": "70f687f2974edfdec6c39ac5b6a79d238b8e7ad9be377cf4f27d39ed406690f3"
+  },
+  {
+   "path": "canon/darling/series/0196-D202-async-signal-safe-fatal-record-send-errors-peer-reset-0-roll.patch",
+   "sha256": "ead0a87a5b0d50ae9952336bcc78014644f20a69184770aabc66fe39446421dd"
+  },
+  {
+   "path": "canon/darling/series/0197-D203-count-arm64-fds-and-fail-closed-on-census-errors.patch",
+   "sha256": "2b5cf6760c4e2bb549c83f6bb7bdc1a57fa332fd5fa6af6adb1750202a2a78a0"
+  },
+  {
+   "path": "canon/darling/series/0198-D215-preserve-pending-fd-reservations-across-census.patch",
+   "sha256": "47fa90980469730a4c908d3ad29505ffd395efbfcb6e76fdfd4b9c0e3928a447"
+  },
+  {
+   "path": "canon/darling/series/0199-D210-register-shared-anonymous-memfds-at-mmap.patch",
+   "sha256": "19a58c4f940d0f0713a1ea42e3abb9e6fb9aeb2cfef044c6eaabd9d85df7b797"
+  },
+  {
+   "path": "canon/darling/series/0200-D211-retain-shared-memfd-identity-across-remap-aliases.patch",
+   "sha256": "be014eb025f7053faab7206e8613f18fab9a331a399c18b6deacee55b66522a7"
+  },
+  {
+   "path": "canon/darling/series/0201-D212-pair-shared-fd-callers-with-reservation-tokens.patch",
+   "sha256": "4346e4cd8709b1184c2f7910694609df97e16c85d256ce569d4249d3ec889e1c"
+  },
+  {
+   "path": "canon/darling/series/0202-D213-refuse-unrecorded-shared-aliases-without-copying.patch",
+   "sha256": "5a35e9c3290f4d8779489f2ed92cc0862a3c00a4b1ca9544e37c2e01771fd519"
+  },
+  {
+   "path": "canon/darling/series/0203-D214-classify-devzero-mappings-by-access-flags.patch",
+   "sha256": "ff82deb2f123d4b5e515e66580ebdc0f6dc96a6947217305e3a6b68f174348fb"
+  },
+  {
+   "path": "canon/darling/series/0204-D217-writable-bind-of-a-directory-is-a-folder.patch",
+   "sha256": "08a23f5993bf50c23bfe626204e4131ce14eb319334ec17f37f2f0d91189014f"
+  },
+  {
+   "path": "canon/darling/series/0205-D218-in-process-psynch-on-by-default.patch",
+   "sha256": "20e7049f229d7dce4ab26ffda7cdfa40b08d2364c30862220a80941a89ca3fb5"
+  },
+  {
+   "path": "canon/darling/series/0206-D222-own-d31-alias-source-keeps-copy-over.patch",
+   "sha256": "d55605613217407aed9c9a852aac898f2f7072048e81d71ee8f8610b9b98eec3"
+  },
+  {
+   "path": "canon/darling/series/0207-D223-fixed-vm-remap-into-free-range-alias.patch",
+   "sha256": "15aba54db1cfa868a7996a220acb1c40aff2fde797cf4c04a3ef6f4633ccc27e"
+  },
+  {
+   "path": "canon/darling/series/0208-D228-kqchan-copyout-takes-its-own-read-reply.patch",
+   "sha256": "0a313970e0f773c6b1b7ca5c29ea5c1c73d3c2c1a0f855e08f90f82ad6869018"
+  },
+  {
+   "path": "canon/darling/series/0209-D229-stale-run-never-resumes-an-unsatisfied-wait.patch",
+   "sha256": "a70d7046bf074ef2d9299b436c922d9accf7d5d0c9c911cab5e7a00b3fcfc3f2"
+  },
+  {
+   "path": "canon/darling/series/0210-D224-kqchan-eof-exits.patch",
+   "sha256": "3a53a52b5efb41f6dff336fb3b48a72bba381ce29ab3d96746adce281dd5fde2"
+  },
+  {
+   "path": "canon/darling/series/0211-D225-kqchan-loss-and-spin-paths.patch",
+   "sha256": "a8d401aa9b3670b6d9b17322a4f36827ef85138470cb555e7d71e86b2abe572d"
+  },
+  {
+   "path": "canon/darling/series/0212-D226-bsdthread-register-main-qos.patch",
+   "sha256": "88fda48028ea3a1a89a42b8965477e862764285cee24e87590b8bb27fde35ebd"
+  },
+  {
+   "path": "canon/darling/series/0213-D227-tpidrro-pins-per-build-table.patch",
+   "sha256": "18df59e622fab1ebc81dd96ee30ec3ddb8dca3cedde9a34151a527c1673f96d5"
+  },
+  {
+   "path": "canon/darling/series/0214-D228-kqchan-copyout-takes-its-own-read-reply-438.patch",
+   "sha256": "cacb74d721afad50c12cb4c1e19add21139e61ce92b6c47125a40780f3b13493"
+  },
+  {
+   "path": "canon/darling/series/0215-D230-task-fd-cap-follows-rlimit-and-reaches-the-run-log.patch",
+   "sha256": "d8ed21f448759bd9ce097674d57f1b06f0f8b59990b403b57995b6bb941d2c27"
+  },
+  {
+   "path": "canon/darling/series/0216-D234-tcp-keepalive-in-host-time-under-a-time-scale.patch",
+   "sha256": "dde117cea737504f659e309d7d474e0a42ff33d19138aad2accbaefa497f32e9"
+  },
+  {
+   "path": "canon/darling/series/0217-D233-idle-workloop-dispatcher-adopts-waiting-workloop.patch",
+   "sha256": "05dbf90aa25cf15b60e61d882cc4f7fed57c7501a4fa8f1d6b30302d7ab183a8"
+  },
+  {
+   "path": "canon/darling/series/0218-D233-workloop-table-8192-hwm-scans-full-logged.patch",
+   "sha256": "caefb46662616ce5c73acf333e663d60c1fa912b0771b80e07a8679b09670e50"
+  },
+  {
+   "path": "canon/darling/series/0219-D235-workqueue-request-never-blocks-caller.patch",
+   "sha256": "c56a195a26c89f400e552c6e58dcba0f3774fc20b69653100d517928f388660c"
+  },
+  {
+   "path": "canon/darling/series/0220-D235-workqueue-512-workers-like-xnu.patch",
+   "sha256": "d30d573e8711e941ce6dbb71bd257e24b78b83a02ead29246588d5ae9b861ca7"
+  },
+  {
+   "path": "canon/darling/series/0221-D231-machport-delete-waits-for-servicer-batch.patch",
+   "sha256": "7fb2bff68b64358dfeb461e5d32ce2b87e08a56733a75f2f878aa3fce75342ab"
+  },
+  {
+   "path": "canon/darling/series/0222-D236-objc-scan-snapshot-8192-hash-index.patch",
+   "sha256": "ff8e0cb24a16c4f4deb2c88ebf410e944e8d7d515b19123b79af286ae73149d6"
+  },
+  {
+   "path": "canon/darling/series/0223-D238-ulock-waiter-table-8192-hashed.patch",
+   "sha256": "ae7b098798e040a1f24d73c7033899b3ebf458d7a61b41a63a3be19aa603719e"
+  },
+  {
+   "path": "canon/darling/series/0224-D239-D240-limit-lines-and-growing-workloop-table.patch",
+   "sha256": "8996233896d2a083a34cbc437efc42f56771f5abead4cd56b1ed0eaf08532181"
+  },
+  {
+   "path": "canon/darling/series/0225-D231c-xnu-deferred-delete-replaces-the-hold.patch",
+   "sha256": "592bd2848368d6adb7a7e44b039692900d0c675d6c21d1df386ad13ab713f8e0"
+  },
+  {
+   "path": "canon/darling/series/0226-D241-D244-fixed-limit-rows-7-8-16-17.patch",
+   "sha256": "b269ea83e8c9b26698dfbb846118eaa69571338f52430d46c89c1611a73ef94b"
+  },
+  {
+   "path": "canon/darling/series/0227-D246-darlingserver-epollout-only-while-blocked.patch",
+   "sha256": "f7a36ee67bafc301276eec08a17c69fde6320f7e5c6b957452db3dfaa8ff7801"
+  },
+  {
+   "path": "canon/darling/series/0228-D247-vm-remap-alias-keeps-source-exec.patch",
+   "sha256": "3389b74bd8313792e95e823718f1b69ea20e12c97755e2e84e4ec6f15b4a4574"
+  },
+  {
+   "path": "canon/darling/series/0229-D248-host-vm-statistics-from-linux.patch",
+   "sha256": "d5a17deb373cb9b552e5306af7f195880fb4904e347f4382b9b0f75a2ae4cf21"
+  },
+  {
+   "path": "canon/darling/series/0230-D249-memorystatus-memlimit-properties-no-limit.patch",
+   "sha256": "c0421b9b0496ea26efb76dda251980728b3bc2c90e87be3821d835eb1e329104"
+  },
+  {
+   "path": "canon/darling/series/0231-D250-persona-pidinfo-esrch-quiet.patch",
+   "sha256": "d7f6b267c40debbc59ffe49d2ee6d8c86e1b1047392888d16e916a3844048fa1"
+  },
+  {
+   "path": "canon/darling/series/0232-D251-live-time-scale.patch",
+   "sha256": "caf2f62618868ed27301ce87bd2b8e2433727b11f448a3851c1f9efd6405cf25"
+  },
+  {
+   "path": "canon/darling/series/0233-D255-live-loopback-functional-type.patch",
+   "sha256": "0889f61a866bb506767f7c8650433cff058c2ba25efe747e04bbdaa4b8856d81"
+  },
+  {
+   "path": "canon/darling/series/0234-D253-mldr-grants-ptrace-only-to-the-checked-darlingserver.patch",
+   "sha256": "4c4f924576fd4d2095531345a759794ac4d4c1b8bdc6b58727a43e1f046e6e2c"
+  },
+  {
+   "path": "canon/darling/series/0235-D254-timer-cancel-never-rearms.patch",
+   "sha256": "69e445c8fe652993928397104aca97796c5b8732dd037783d0de886d8f4d57e1"
+  },
+  {
+   "path": "canon/darling/series/0236-D256-call-acts-only-as-the-senders-own-process.patch",
+   "sha256": "13b4b9ff0d79f6eb5f2369d379b061d7bc19c1dc4061376e739f212c6ef64887"
+  },
+  {
+   "path": "canon/darling/series/0237-D257-reused-pid-never-inherits-a-dead-entry.patch",
+   "sha256": "dafbf2bff795a4c6615a965ca2f69393b7be9afae5bef6579caf76ac79f69397"
+  },
+  {
+   "path": "canon/darling/series/0238-D258-call-runs-only-on-its-own-thread.patch",
+   "sha256": "830205103dd84dd9d1d469abab37241dc34dcd6db57584300e66c9d609a7ff00"
+  },
+  {
+   "path": "canon/darling/series/0239-D259-task-for-pid-only-self-or-live-ancestor.patch",
+   "sha256": "03fcce0ce7e71073f96bb94efca510d68498ca3bdf2482162d747ec2897b488e"
+  },
+  {
+   "path": "canon/darling/series/0240-D260-task-identity-for-pidfd.patch",
+   "sha256": "95d161be9650934ab9ef031dd5a3ab7785aa2b34ebeee779878c6378e31f3fa9"
+  },
+  {
+   "path": "canon/darling/series/0241-D261-debug-list-calls-only-in-extended-debug-builds.patch",
+   "sha256": "b2152232c2f39a53e4a2aa73bfefeea6c54f7e7963221c01e659b17ab17b6290"
+  },
+  {
+   "path": "canon/darling/series/0242-D262-tracing-calls-need-self-tracee-or-control.patch",
+   "sha256": "a150ec1b6b906a21d22e6946ef3cd4cc1e42915bd11917e230ada318bf7ee0af"
+  },
+  {
+   "path": "canon/darling/series/0243-D263-port-donor-must-be-a-live-device-root.patch",
+   "sha256": "d4f5b199c6e4947c95306588138cbea80e529057e8cb57d6e82b5b5a0aa609d3"
+  },
+  {
+   "path": "canon/darling/series/0244-D264-tree-process-hpp-declares-the-s2c-helper.patch",
+   "sha256": "ffdcc8515d58622bb6863cd7da67b0ab41d849aee0d7f36344f61a8134394242"
+  },
+  {
+   "path": "canon/darling/series/0245-D265-round-self-vm-deallocate-to-host-pages.patch",
+   "sha256": "2bb51dcb2cc08ae1edc21675bc3099b1fb8db58347d1b77d44be3a34c0d3d0f2"
+  },
+  {
+   "path": "canon/darling/series/0246-D266-round-server-vm-deallocate-to-host-pages.patch",
+   "sha256": "605a9a35a53df00a92b6c69b6301220772fb2136e6b08ac5263c26933418dfce"
+  },
+  {
+   "path": "canon/darling/series/0247-D267-preserve-64-bit-cvsignal-generations.patch",
+   "sha256": "819b1c90c7c0b27b93fca3efcc12782fe1c8b9fcf845ff4a04d0797ddf42051b"
+  },
+  {
+   "path": "canon/darling/series/0248-D268-honour-thread-switch-options.patch",
+   "sha256": "ad991b9fed91e2d22a69cca0ee39502e5a95e28fbfecf7ad97e3270e5ffceacd"
+  },
+  {
+   "path": "canon/darling/series/0249-D269-bound-libkqueue-map-walks.patch",
+   "sha256": "769e7e2507c4f9759a35ed293ee608143ef43443c6262e3442f409f085fc382b"
+  },
+  {
+   "path": "canon/darling/series/0250-D270-return-zero-for-proc-pidpathinfo.patch",
+   "sha256": "a31f80bafd8e6e27f28a69592a31f4dc858371ff7fc20da1576a3f514c6e1ecf"
+  },
+  {
+   "path": "canon/darling/series/0251-D271-connectx-disconnectx-and-socket-delegate.patch",
+   "sha256": "2589bd9bab9a503f15a341bc0ee2a8eb31c48959bbf5bb2d4ee16c16e9f0d0bb"
+  },
+  {
+   "path": "canon/darling/series/0252-D272-batched-datagram-syscalls.patch",
+   "sha256": "8cfe566fcd1929bec172b8b00bbeea67f209642ee9474a525e91650c9528bff0"
+  },
+  {
+   "path": "canon/darling/series/0253-D273-resolve-nofollow-path-prefix.patch",
+   "sha256": "489291a2aef77538959353c012eddfbb8a0e340f759c2b6fb015bfae9e1ec250"
+  },
+  {
+   "path": "canon/darling/series/0254-D274-enforce-at-resolve-beneath.patch",
+   "sha256": "735700e8bc17cdcbfc973d7ad27086ff43d58f8f412c4b86896250fe9821c380"
+  },
+  {
+   "path": "canon/darling/series/0255-D275-ulock-wait2-wide-shared.patch",
+   "sha256": "f5706883315802e87bfdaa36e7337bb0884249784a7926d6a1d98004f86bed81"
+  },
+  {
+   "path": "canon/darling/series/0256-D276-mach-msg2-aux-receive.patch",
+   "sha256": "ddeb8c178eb82ff875c4ad1a5af9f4f9ddade5b3e187f6839811855fc6265be4"
+  },
+  {
+   "path": "canon/darling/series/0257-D277-simulator-host-identity.patch",
+   "sha256": "81effe7ca932a68a2c24a72f7f661ff7763cf40d824a30cf78fd0a1ae60d146d"
+  },
+  {
+   "path": "canon/darling/series/0258-D278-thread-switch-scaled-raw-nanosleep.patch",
+   "sha256": "49594877a33313ba4a3f105df4352341439789f568ea6e3f605ae913c5f486e7"
+  },
+  {
+   "path": "canon/darling/series/0259-D279-proc-pidpathinfo-enospc.patch",
+   "sha256": "b772a17370c73b33c40d97173aba522bffb2491497783c83d33b85a34e29e5b6"
+  },
+  {
+   "path": "canon/darling/series/0260-D280-preserve-word-size-io-counts.patch",
+   "sha256": "9e7a5d76cc73cea2cac399ff1be4ebe87be14251ce66eda52c562a2d273a8882"
+  },
+  {
+   "path": "canon/darling/series/0261-D281-sysctl-kern-proc-without-proc.patch",
+   "sha256": "2655bdfe9745695b304ce7b9083825836ec972d2cf172bb88972e1dbf0d770c0"
+  },
+  {
+   "path": "canon/darling/series/0262-D282-sysctl-proc-errno-and-comm.patch",
+   "sha256": "f4724c9ac0ad0f28c005849ae2d56124287aef404417be25f8fb81716f50942e"
+  },
+  {
+   "path": "canon/darling/series/0263-D283-host-root-without-trailing-slash.patch",
+   "sha256": "c2c8afe055ac1a580098742437bb9119ddbfecd7c0137cf9090069e358afbf0c"
+  },
+  {
+   "path": "canon/darling/series/0264-D284-bsd-ip-option-numbering.patch",
+   "sha256": "5f73b6660d9d005363bde0753e09ca43c728f84a2a880f3dfa8995344c43879b"
+  },
+  {
+   "path": "canon/darling/series/0265-D285-proc-flag-lp64-for-64-bit-processes.patch",
+   "sha256": "a2b04fec6905157a4417759820831464f2e357c1d6cc6a6fa9d95f566c1be242"
+  },
+  {
+   "path": "canon/darling/series/0266-D286-madvise-zero-refuses-instead-of-pretending.patch",
+   "sha256": "21cc9552a24928ad17165ed9dc6996d505e2431dc615bb25bee566fae41f5efb"
+  },
+  {
+   "path": "canon/darling/series/0267-D287-getdirentries-seeks-back-past-unreturned-records.patch",
+   "sha256": "bef7714ac35e7cf2f93eb37da13802ecb9034af3741ae5caf154068102b3823b"
+  },
+  {
+   "path": "canon/darling/series/0268-D288-libkqueue-directory-note-write-on-entries.patch",
+   "sha256": "9a2ebd3e8530bbd0ceb849d5a6734a3c379c2608a90a7a8360bb0c9ffef9aaf3"
+  },
+  {
+   "path": "canon/darling/series/0269-D289-sigexc-exit-never-frees-the-embedded-state.patch",
+   "sha256": "a5facca448cb74b7e992cd64934aee1a901f5255df5c8ff9f1416228d70100ac"
+  },
+  {
+   "path": "canon/darling/series/0270-D290-interrupt-exit-with-no-interrupt-context.patch",
+   "sha256": "4cddde7b1d075113ae56c32f33e914fad589ea04f4f43a7ed17cb2cb047cc5ec"
+  },
+  {
+   "path": "canon/darling/series/0271-D291-pending-signal-with-no-interrupt-context.patch",
+   "sha256": "4c7741cb3103dcd67050985346043294c3d96959079ee78d1b7dfb18593333d6"
+  },
+  {
+   "path": "canon/darling/series/0272-D292-bsd-return-value-zero-per-call.patch",
+   "sha256": "e631e916d1fc7496deb31698f13e62bacd246a414717dcf208d206b1bc1c1669"
+  },
+  {
+   "path": "canon/darling/series/0273-D293-rpc-retry-receive-restores-control-length.patch",
+   "sha256": "7bd192a1511fd6ad6849f2a6012e20cfaee4b11ff9b481874de5a48ca852cdd7"
+  },
+  {
+   "path": "canon/darling/series/0274-D294-task-name-token-and-pager-stubs.patch",
+   "sha256": "d87f7d268b90065209daaee9e6aa9c13404ba04125de3e94bf3ebc50c0cd9504"
+  },
+  {
+   "path": "canon/darling/series/0275-D295-exec-recorded-at-checkout-main-thread-checkin.patch",
+   "sha256": "8efc2f813a5d5b40feb5e66afb36987b9cbffe48aae5e522703db5a58fa45dee"
+  },
+  {
+   "path": "canon/darling/series/0276-D296-libkqueue-deferred-delete-of-delivered-dispatch-notes.patch",
+   "sha256": "4a0531c4e9683e5c365497ff28f56842aa9466e702558ba5ae05c4e564cd512f"
+  },
+  {
+   "path": "canon/darling/series/0277-D297-a-thread-suspend-leaves-a-semaphore-wait-waiting.patch",
+   "sha256": "4dc739228a4087cc1efd853fef82c710da693901f588badfa72fd3765eba9454"
+  },
+  {
+   "path": "canon/darling/series/0278-D298-a-live-time-page-may-ask-for-1-s-wait-slices.patch",
+   "sha256": "4b46f6b3f12d23daaba66eef365f8f68cd99509ad71d544ca4d3ff7819bd81b6"
+  },
+  {
+   "path": "canon/darling/series/0279-D299-a-workloop-pump-with-a-live-note-waits-without-a-timeout.patch",
+   "sha256": "e7a6aa2bb415e0eb40f4be8a05bbeb22790a142ae0ebf21df7ff645efd4b34fc"
+  },
+  {
+   "path": "canon/darling/series/0280-D300-a-late-fd-delete-leaves-the-next-registration-on-a-reused-number.patch",
+   "sha256": "f7604d682f18cc0db93ba882bcc7a14408e4a6736383cdf691cedd15aa4d50af"
+  },
+  {
+   "path": "canon/darling/series/0281-D301-close-ends-a-note-re-armed-while-it-ran.patch",
+   "sha256": "838f40f5f6d0ffc691664fa237193d56dc1dd2acc7e8fba3c05bc8e8c938e585"
+  },
+  {
+   "path": "canon/darling/series/0282-D302-an-rpc-socket-takes-datagrams-from-darlingserver-alone.patch",
+   "sha256": "1d6015185b5eb308f1ef7c2218d7fc4f9c283701495e7a443ee3630c43988a55"
+  },
+  {
+   "path": "canon/darling/series/0283-D303-a-port-donor-may-be-a-displayhost-stage-below-a-device-root.patch",
+   "sha256": "e73ffb973bb833a5202b2512464904536073b6a12c323efca5b8968edcee886a"
+  },
+  {
+   "path": "canon/darling/series/0284-D304-a-script-argv-is-built-inside-its-array.patch",
+   "sha256": "bf5c91dfe546437aaf05255d6b736d285a8b4e1a67e0c51917d9c21564d883ff"
+  },
+  {
+   "path": "canon/darling/series/0285-D305-a-call-from-a-thread-not-waiting-for-one-is-refused.patch",
+   "sha256": "b8774bffe3a21ce054cd9546f9d391c9445faba9792c4c7f712dcd190fe701e8"
+  },
+  {
+   "path": "canon/darling/series/0286-D306-copyout-drops-an-event-another-waiter-took.patch",
+   "sha256": "8da9ab51714fde90ea8be7c3bfa885f4159d634700daf7aea33324430d31338c"
+  },
+  {
+   "path": "canon/darling/series/0287-D307-a-new-duct-tape-thread-starts-with-every-field-zero.patch",
+   "sha256": "cf0c71f250f2132c14eb003ce791395c8ea2d190ee77fb703134f89e4928adab"
+  },
+  {
+   "path": "canon/darling/series/0288-D308-the-stack-cache-keeps-at-most-its-capacity.patch",
+   "sha256": "b38a883db0427540ae0f8005ca748beefd8d75a4d43267d990385e683fd89216"
+  },
+  {
+   "path": "canon/darling/series/0289-D309-a-signal-on-a-thread-without-a-server-connection-is-passed-on.patch",
+   "sha256": "1eb8335a4187275e5cdb5ab50c3c48e5e03d90f836d123acbd7381afa12ca128"
+  },
+  {
+   "path": "canon/darling/series/0291-D311-struct-linux-ucontext-has-the-linux-arm64-layout.patch",
+   "sha256": "f78c8fe33388dcabfbc462e884bcb93fc8a8a0ef5976df8fce88a5d81bfd01e1"
+  },
+  {
+   "path": "canon/darling/series/0292-D312-the-commpage-reports-the-cache-line-size.patch",
+   "sha256": "72ac81b23ec22cfb5300d54595cd54b4b4f13f94c2e936efe08954897b95a041"
+  },
+  {
+   "path": "canon/darling/series/0293-D313-the-commpage-reports-the-cpu-count-and-the-cache-line-size-field.patch",
+   "sha256": "f23c695929a662b40688dc9b1b84436469418ac33db6caf937eaf5cfbcdacf94"
+  },
+  {
+   "path": "canon/darling/series/0294-D314-mldr-names-the-checked-darlingserver-by-its-pidfs-inode.patch",
+   "sha256": "775d61c50291a41e7ce8856817c88e80a2787b096965256ecda15a366abef0c7"
+  },
+  {
+   "path": "canon/darling/series/0295-D315-a-tasks-range-rounds-to-the-tasks-page-and-a-remap-drops-dead-records.patch",
+   "sha256": "08028e6c660425fbe12cd93694ef02c7e440c3a96e5361836cd75addec68252e"
+  },
+  {
+   "path": "canon/darling/series/0296-D316-a-thread-that-ends-inside-an-rpc-receive-clears-its-slot.patch",
+   "sha256": "bd5d9a54a58555ef255ba4cd3d00ebc8149cda5e1b41d1de85a3311221b7ca72"
+  },
+  {
+   "path": "canon/darling/series/0297-D317-a-second-thread-in-sys-exit-waits-for-the-first.patch",
+   "sha256": "4ec484a69d98920c5128e4d57a06c08ee06bf4d5b60fe2be3f24741c0a89f493"
+  },
+  {
+   "path": "canon/darling/series/0299-D319-an-evfilt-user-knote-added-with-note-trigger-fires-at-once.patch",
+   "sha256": "ec85db7aef20fae0d9a435bd4aaf6bf0b43cccf1325153fc0d3226e18ee8b860"
+  },
+  {
+   "path": "canon/darling/series/0300-D320-mldr-keeps-secret-launch-arguments-out-of-the-linux-arg-region.patch",
+   "sha256": "db0c8de8ce217d2b8a8fe32692cb33c786e85c836f302b3aa87952fa06184593"
+  },
+  {
+   "path": "canon/darling/series/0301-D321-kevent-returns-a-changelist-error-at-once.patch",
+   "sha256": "3bf1f5dcd02e52656cce6a398262ba219cb218bff1498c17d288c5e75b5c5716"
+  },
+  {
+   "path": "canon/darling/series/0302-D322-dup2-drops-the-replaced-descriptors-kqueue-registrations.patch",
+   "sha256": "4faa9683de72444d025553d0f4dc1dc63c8c8bdbbe2293f1f707bf6bbe6c134b"
+  },
+  {
+   "path": "canon/darling/series/0303-D323-getentropy-returns-getrandoms-error.patch",
+   "sha256": "34f6bb347ba04a025a92ed692efa9feb9b890c141904fa9d6da6b8b0394a2b52"
+  },
+  {
+   "path": "canon/darling/series/0304-D324-a-signal-handler-gets-the-siginfo-fields-of-each-layout.patch",
+   "sha256": "421278e81dee2864ab83eea640d497ce1eef158823ccf4925cbe56cb3c0aa861"
+  },
+  {
+   "path": "canon/darling/series/0305-D325-a-reply-refused-for-lack-of-memory-stays-queued-and-is-retried.patch",
+   "sha256": "48d9ccee1f2f7bd2ffe3c83c589d269ba85144bb644cefe6a2f2a97508abaf88"
+  },
+  {
+   "path": "canon/darling/series/0306-D326-s2c-calls-on-a-dying-thread-fail-instead-of-panicking-the-server.patch",
+   "sha256": "b28e96f62a2c6337d94ef3d9b2c4444f25ed02faaae48950ddc9035974ffc4da"
+  },
+  {
+   "path": "canon/darling/series/0307-D327-an-evfilt-user-knote-still-triggered-fires-once-enabled.patch",
+   "sha256": "f993161c4c16146e8af995d215996fca8ced99427e2c5b934c9ea433807343a4"
+  },
+  {
+   "path": "canon/darling/series/0308-D328-a-deleted-knote-stays-allocated-while-a-waiter-may-copy-it-out.patch",
+   "sha256": "f450500b6251c219217cc10087febbf7d0506799338ef8ecbf6bb1e4ac4d5af5"
+  },
+  {
+   "path": "canon/darling/series/0309-D329-a-reply-refused-by-a-full-receiver-is-retried-on-the-timer.patch",
+   "sha256": "5e0c9161bfd0269861288bc3587d7a07d6f09edb56d2f4661422402ac6379c7b"
+  },
+  {
+   "path": "canon/darling/series/0310-D330-an-ev-enable-on-an-enabled-evfilt-signal-knote-keeps-its-signalfd.patch",
+   "sha256": "066dde26f861ba94ab9a01a5a486d5678ca7de0d1827a85f0cea31ac345707b8"
+  },
+  {
+   "path": "canon/darling/series/0311-D331-darlingserver-opens-its-log-once-below-the-prefix-by-descriptor.patch",
+   "sha256": "16bfc7c6e738028f2fd85579ca68f67da9526d2891d5a7dc0c0718b199756862"
+  },
+  {
+   "path": "canon/darling/series/0312-D332-vm-map-copyin-checks-the-size-before-building-the-copy-header.patch",
+   "sha256": "7b51b6ea5d2a00c2a83d65dc7a4c230560b1d0ad4cfb3d816483b0e04c7b2715"
+  },
+  {
+   "path": "canon/darling/series/0313-D333-reading-or-writing-a-tasks-memory-moves-the-whole-range-or-fails.patch",
+   "sha256": "b11e48dda792045ee5840fed4e1ead45ba3b0e67e3fd2aabc2e80241ff605e95"
+  },
+  {
+   "path": "canon/darling/series/0314-D334-thread-teardown-waits-for-a-wait-timer-expiration-with-the-lock-dropped.patch",
+   "sha256": "87e3584d4e94b943048fc58f6334ce9f4ddb26aa6c4461f16f3dfb644d77ebc7"
+  },
+  {
+   "path": "canon/darling/series/0315-D335-thread-suspend-of-a-dying-thread-returns-as-xnus-does.patch",
+   "sha256": "7ab33353119e733c0be585801fd4af4429758d20e8a4d5d7ee5fe6fd1bffc239"
+  },
+  {
+   "path": "canon/darling/series/0316-D336-a-port-sets-kqchan-teardown-neither-strands-panics-nor-frees-its-waiter.patch",
+   "sha256": "db563bd08b2cfef0f370f423f8d5e709e4f41441811212d42432731f0977e893"
+  },
+  {
+   "path": "canon/darling/series/0317-D337-every-linux-errno-maps-to-a-darwin-errno-and-none-is-translated-twice.patch",
+   "sha256": "90d432e0393f05fd52dccc52bfec92fd8ffcd5617f630f857286fa6daab8cba9"
+  },
+  {
+   "path": "canon/darling/series/0318-D338-lseek-swaps-seek-hole-and-seek-data-for-linux.patch",
+   "sha256": "95aee0d08b5007ab70e74ed36b420b679274c7c5e64a49a424b9906f902dac9c"
+  },
+  {
+   "path": "canon/darling/series/0319-D340-statfs-reports-f-bsize-in-the-unit-of-the-block-counts.patch",
+   "sha256": "ee678b233b1b7a94aba2d350ef7788bf11414802717776c4c7de15b97a702e39"
+  },
+  {
+   "path": "canon/darling/series/0320-D341-an-af-unix-path-that-does-not-fit-after-the-prefix-is-refused-never-cut.patch",
+   "sha256": "8900a90147618a054f48aed89751d396882db6aa1ec94246089a97f9825c4d61"
+  },
+  {
+   "path": "canon/darling/series/0321-D342-sendmsg-converts-msg-name-the-way-sendto-does.patch",
+   "sha256": "04ff49017127c64c8a92f5446653e8b710c1eb7647f5bd682b92b47ef1ccd8fb"
+  },
+  {
+   "path": "canon/darling/series/0322-D343-posix-spawn-honours-setsid-and-setsigdef-and-closes-an-open-actions-descriptor.patch",
+   "sha256": "a8aa237addfc874ff2eadb562558174a855d8bbd45541a146a2d0b177cd7cc00"
+  },
+  {
+   "path": "canon/darling/series/0323-D344-getattrlist-volume-sizes-count-in-the-block-unit.patch",
+   "sha256": "1f8c458b0c17ddac3d905affbea614b0c0d79a669f5bbe3c3880732c43b1d49e"
+  },
+  {
+   "path": "canon/darling/series/0324-D345-the-emulation-cmake-build-compiles-psynch-inproc.patch",
+   "sha256": "ce508d47759220a9d4f4071e9587fcf7633db7c007ff3e00880de8b9998a3511"
+  },
+  {
+   "path": "canon/darling/series/0325-D346-a-receive-copyout-never-writes-past-the-callers-buffer.patch",
+   "sha256": "4397351609b7bdfd4caa89fd7dc842a362edb7d9750e686d415f66379d940b1d"
+  },
+  {
+   "path": "canon/darling/series/0326-D347-a-fired-timer-leaves-nothing-armed.patch",
+   "sha256": "f7366b08ed5cc7e3c8fe5c21c2c6a20cb2d085c7a0b12aef1f6e442e2fa7a525"
+  },
+  {
+   "path": "canon/darling/series/0327-D348-the-listen-registry-allocates-ints-not-bytes.patch",
+   "sha256": "961e464484efbb494f8106aad7d14b470e2b8b8acea518db8fd50d4d0c5d5b82"
+  },
+  {
+   "path": "canon/darling/series/0328-D349-vchroot-lets-the-kernel-resolve-a-paths-directories.patch",
+   "sha256": "ab3753a073356a4f49d0c075ecabc35807db8adefa40add5c78cc46849f2df48"
+  },
+  {
+   "path": "canon/darling/series/0330-D351-proc-pidinfo-answers-another-process-of-the-device-through-darlingserver.patch",
+   "sha256": "af50043b6c14295377ecae0e018fc978b51f7824ecd5f108c7e9bb5f5ca98d52"
+  },
+  {
+   "path": "canon/darling/series/0331-D352-darlingserver-checks-task-thread-and-map-arguments-as-xnu-does.patch",
+   "sha256": "d95b15b6e86c54a91c619ab3db0b6a7c03241d34486c4811df350b25faae50f7"
+  },
+  {
+   "path": "canon/darling/series/0332-D353-a-kqchan-request-acts-only-as-its-own-process.patch",
+   "sha256": "f9608aa591c82a7fb1cd257fabe11485b76780116f546fcfd519749c1060be43"
+  },
+  {
+   "path": "canon/darling/series/0333-D354-darlingserver-bounds-and-scopes-server-call-inputs.patch",
+   "sha256": "393997be7401f1298c9d0deb7d633532c63b7f7ac794d16410455c73e2fa4e32"
+  },
+  {
+   "path": "canon/darling/series/0335-D356-darlingserver-loop-callbacks-log-what-they-cannot-handle.patch",
+   "sha256": "8821a9a0416848c3d95bdfcead10050f403d839cd0edc0a382126877af381936"
+  },
+  {
+   "path": "canon/darling/series/0336-D357-a-forked-child-takes-its-parents-dyld-info.patch",
+   "sha256": "be8345839abba5495785fa96042fb54905589e47b327e3ee5c4b1449631ecb91"
+  },
+  {
+   "path": "canon/darling/series/0337-D358-a-process-keeps-one-pending-exec-listener.patch",
+   "sha256": "13067981cc51c003e25c0909838cb55290bd037c24e0ee4fc1c733ac34c63261"
+  },
+  {
+   "path": "canon/darling/series/0339-D360-a-miss-in-the-devices-frames-folder-is-not-casefolded.patch",
+   "sha256": "12618c38bfbf64aef009689956c4852e0ec9f69933bd897d3ed2e392b132569f"
+  },
+  {
+   "path": "canon/darling/series/0340-D361-a-failed-root-readback-leaves-the-root-unset.patch",
+   "sha256": "bd7afa77b40fea25a81c65e0e53cbaa8509be9d7550353fafede5cb013c7a0fb"
+  },
+  {
+   "path": "canon/darling/series/0341-D363-the-cooperative-workqueue-pool-is-as-wide-as-the-cpus.patch",
+   "sha256": "92708d8e5262b4a9346046eb7431419b6aca99213304bc20727f1754d93012fd"
+  },
+  {
+   "path": "canon/darling/series/0342-D364-a-finished-checkout-call-is-retired-on-a-live-thread.patch",
+   "sha256": "901791ef275622ce77d6e13c66587f1d5c5ebf8bf4c0398917edc90ba463294e"
+  },
+  {
+   "path": "canon/darling/series/0343-D362-a-fault-at-a-cached-tpidrro-site-waits-while-its-page-is-reprotected.patch",
+   "sha256": "fe006de97320c84c50c963d4271a6c36870b705e4f4e147e3b944da95e6980dd"
+  },
+  {
+   "path": "canon/darling/series/0344-D365-darlingserver-self-thread-terminate-waits.patch",
+   "sha256": "da8d91bffb43180f460adb614173ac085bb9d163a24537fab3b1d8949879423b"
+  },
+  {
+   "path": "canon/darling/series/0345-D355-darlingserver-guest-processes-run-as-the-simulator-user.patch",
+   "sha256": "cb1769f0598704c91fe86e8a419b4f82646715673165650ce984ea341256f58c"
+  },
+  {
+   "path": "canon/darling/series/0346-D366-a-kqchan-request-keeps-the-thread-it-acts-for.patch",
+   "sha256": "881f40930efb2c1dcec6ec4a9307a8b467b78a2bac638efb2ba9f574bb8d5d87"
+  },
+  {
+   "path": "canon/darling/series/0347-D367-a-fatal-signal-on-a-darlingserver-worker-is-logged-and-names-its-thread.patch",
+   "sha256": "aa239cf2be6da0c0b70edf16f0503fa869efb46cc71701a7df9b6b693b6a562e"
+  },
+  {
+   "path": "canon/darling/series/0348-D368-a-check-in-handled-after-its-process-or-parent-died-leaves-the-server-up.patch",
+   "sha256": "0458c42727dbbd31ba909db00037c5d15d00161fde01bacc7aaa1d5b84f92312"
+  },
+  {
+   "path": "canon/darling/superseded.json",
+   "sha256": "613068de7cb30a3ed7548e3e97c25a4f939c0983a017ccdbbbaad31e47390c2a"
+  },
+  {
+   "path": "canon/darling/tpidrro_rows.py",
+   "sha256": "bb0ef203f101250eadd2ee5005110f1a29f548e0eed33dadbfe0620b419445d4"
+  },
+  {
+   "path": "canon/stack/core.json",
+   "sha256": "5f837f74a393c3623c7e59df2aaf8fd8bb5107e50851386412a10fbd67df03a9"
+  },
+  {
+   "path": "runtime/arm-bootstrap/inputs.lock.json",
+   "sha256": "7c9d5351d016126deccc8bc4b675e36852bd071f4c6c931394dcd77a07951e3a"
+  },
+  {
+   "path": "runtime/arm-hello/hello.lock.json",
+   "sha256": "87d1977416c53a40ee0d6b205caa3c65778c29e195fbd8e2484949c7304abdd0"
+  },
+  {
+   "path": "runtime/arm-workqueue/inputs.json",
+   "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
+  }
+ ],
+ "private_commit": "1e0be656e3280338953f5db5c39a916913f8e512",
+ "release": "4.38.46"
+}

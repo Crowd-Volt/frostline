@@ -413,8 +413,8 @@
   },
   "runtime/arm-display/iosurface_remote.c": {
    "offset": {
-    "count": 6,
-    "digest": "20387d872a703f620130320586b9d49a3a3e6e645fed040eaf7e43df1d9298bf"
+    "count": 9,
+    "digest": "d1283c96508688a9e174d27cd49feb941349d71920e2f1c4a90962ced2812f47"
    },
    "version": {
     "count": 2,

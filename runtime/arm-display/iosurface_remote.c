@@ -59,7 +59,7 @@ static int (*em_in_use)(IOSClient);
 static void (*em_cat_inc)(IOSClient, uint32_t), (*em_cat_dec)(IOSClient, uint32_t);
 static int (*em_cat_in_use)(IOSClient, uint32_t), (*em_cat_other)(IOSClient, uint32_t);
 static void (*em_connect)(void);
-static CFTypeRef (*de_props)(xpc_object_t, const char *);
+static CFTypeRef (*ucb_unserialize)(const void *buf, size_t len, CFAllocatorRef alloc, CFOptionFlags opts, CFStringRef *errstr);   /* IOCFUnserializeBinary */
 static void (*se_props)(xpc_object_t, const char *, CFTypeRef);
 
 /* the framework's own key strings (exported IOSurfaceRemoteKey* globals), resolved at start */
@@ -343,6 +343,150 @@ static struct surf *surf_new(CFDictionaryRef props) {
     return s;
 }
 
+/* The emulated IOSurface create trusts the properties a guest sends and will abort DisplayHost, overrun its
+ * client struct, or place a surface's rows/planes outside the allocation (which the render server then reads in this
+ * process). One DisplayHost serves one device, so we validate the dictionary before em_create and refuse a bad one with
+ * IOS_BAD_ARG. Sizes are summed in 64 bits and bounded by the allocation; the unit cases and a reference-model fuzz are in
+ * tests/test_iosurface_server.py, and a lab probe pins the result against the real framework. */
+enum { GC_COMP_MAX = 4, GC_ALLOC_MAX = 1u << 30, GC_DIM_MAX = 1u << 28 };   /* 4 components an array; 1 GiB a surface; 2^28 a single dimension. a product of guest inputs can wrap the framework's 32-bit arithmetic, and the cause is always a huge input: every dimension is refused over GC_DIM_MAX (a one-row buffer surface can still be many-million wide) before the framework sums or multiplies it, so no 32-bit sum of dimensions reaches 2^32. The products the framework then forms -- a stride, a plane size, an offset -- can still reach about 2^56 under these caps, and each is recomputed and refused over GC_ALLOC_MAX in 64 bits after it is formed, so none wraps. A guest-given size or offset is refused over GC_ALLOC_MAX as read. The pixel format is a four-character code and stays exempt. */
+
+static int gc_num(CFTypeRef v, long long *out) {   /* a value the way the framework reads it (uns*Value on an NSNumber/boolean): 1 ok, 0 absent, -1 not a number */
+    if (!v) return 0;
+    CFTypeID t = CFGetTypeID(v);
+    if (t == CFBooleanGetTypeID()) { *out = (v == kCFBooleanTrue); return 1; }
+    if (t == CFNumberGetTypeID()) { long long n = 0; if (!CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, &n)) return -1; *out = n; return 1; }
+    return -1;
+}
+/* a uint32 property: 0 absent, 1 present (*out set, in 0..INT32_MAX, the framework's advertised per-field maximum), -1 present but not a number in range */
+static int gc_u32(CFDictionaryRef d, const char *key, uint32_t *out, int *present) {
+    CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+    CFTypeRef v = k ? CFDictionaryGetValue(d, k) : NULL; if (k) CFRelease(k);
+    if (present) *present = v != NULL;
+    long long n = 0; int r = gc_num(v, &n);
+    if (r <= 0) return r;
+    if (n < 0 || n > 0x7fffffff) return -1;
+    if (out) *out = (uint32_t)n;
+    return 1;
+}
+/* sizes in 64 bits: every input is at most INT32_MAX, so a product of two cannot wrap; a row is already one (width by element bytes),
+ * so a row or a stride over GC_ALLOC_MAX is refused before it is multiplied by the height. The framework computes in 32 bits; a
+ * dictionary whose true size does not fit there is far over GC_ALLOC_MAX and refused, so the two never disagree on a created one. */
+static uint64_t gc_round64(uint64_t x) { return (x + 63u) & ~63ull; }
+static uint64_t gc_cdiv(uint64_t a, uint64_t b) { return (a + b - 1) / b; }   /* b >= 1: an element size of 0 is refused before */
+
+/* the five per-component arrays of a dict: each, if present, a CFArray of at most GC_COMP_MAX numbers, all the same length
+ * (the framework writes one byte per element into a 4-byte field and asserts the counts are equal) */
+static int gc_components_ok(CFDictionaryRef d) {
+    static const char *keys[] = { "IOSurfacePlaneComponentBitDepths", "IOSurfacePlaneComponentBitOffsets",
+        "IOSurfacePlaneComponentNames", "IOSurfacePlaneComponentTypes", "IOSurfacePlaneComponentRanges" };
+    long count = -1;
+    for (unsigned i = 0; i < 5; i++) {
+        CFStringRef k = CFStringCreateWithCString(NULL, keys[i], kCFStringEncodingUTF8);
+        CFTypeRef v = k ? CFDictionaryGetValue(d, k) : NULL; if (k) CFRelease(k);
+        if (!v) continue;
+        if (CFGetTypeID(v) != CFArrayGetTypeID()) return 0;
+        long n = CFArrayGetCount((CFArrayRef)v);
+        if (n > GC_COMP_MAX) return 0;
+        if (count < 0) count = n; else if (n != count) return 0;
+        for (long j = 0; j < n; j++) { long long x; if (gc_num(CFArrayGetValueAtIndex((CFArrayRef)v, j), &x) <= 0) return 0; }
+    }
+    return 1;
+}
+
+/* one plane as the framework will hold it, and its state's address offset (off) apart from the base its size sum uses */
+struct gc_pl { uint64_t w, h, bpe, ew, bpr, size, off, base; };
+static int gc_fits(uint64_t off, uint64_t rows, uint64_t bpr, uint64_t row, uint64_t alloc) {   /* rows*bpr from off, the last row `row` bytes */
+    return !rows || off + (rows - 1) * bpr + row <= alloc;
+}
+/* one plane dictionary (or, with no plane list, the surface's own dictionary: the framework reads the same keys from it).
+ * prev: the plane before it, NULL for the first. 0 ok, -1 refuse. */
+static int gc_plane(CFDictionaryRef d, const struct gc_pl *prev, struct gc_pl *o) {
+    if (!gc_components_ok(d)) return -1;
+    uint32_t w = 0, h = 0, eR = 0, eB = 0, eL = 0, eT = 0, ew = 1, eh = 1, bpr = 0, size = 0, off = 0, base = 0, bpe = 1, bits = 0;
+    int hasBPR = 0, hasSize = 0, hasOff = 0, hasBase = 0, hasBPE = 0, hasBits = 0;
+    struct { const char *k; uint32_t *v; int *p; } f[] = {
+        {"IOSurfacePlaneWidth", &w, 0}, {"IOSurfacePlaneHeight", &h, 0},
+        {"IOSurfacePlaneExtendedPixelsOnRight", &eR, 0}, {"IOSurfacePlaneExtendedPixelsOnBottom", &eB, 0},
+        {"IOSurfacePlaneExtendedPixelsOnLeft", &eL, 0}, {"IOSurfacePlaneExtendedPixelsOnTop", &eT, 0},
+        {"IOSurfacePlaneElementWidth", &ew, 0}, {"IOSurfacePlaneElementHeight", &eh, 0},
+        {"IOSurfacePlaneBytesPerRow", &bpr, &hasBPR}, {"IOSurfacePlaneSize", &size, &hasSize},
+        {"IOSurfacePlaneOffset", &off, &hasOff}, {"IOSurfacePlaneBase", &base, &hasBase},
+        {"IOSurfacePlaneBytesPerElement", &bpe, &hasBPE}, {"IOSurfacePlaneBitsPerElement", &bits, &hasBits} };
+    for (unsigned i = 0; i < sizeof f / sizeof *f; i++) { int p; if (gc_u32(d, f[i].k, f[i].v, &p) < 0) return -1; if (f[i].p) *f[i].p = p; }
+    /* the framework keeps element sizes in 8 bits and bytes (or bits) an element in 16: a value that would be cut is refused.
+     * An element size of 128 to 255 sent as a floating-point number is clamped to 127 when CoreFoundation narrows it to 8 bits,
+     * so the framework would read 127 where this check read the raw value; capping ew and eh at 127 keeps the two in step. */
+    if (ew < 1 || ew > 127 || eh < 1 || eh > 127 || bpe > 0xffff || bits > 0xffff) return -1;
+    if (w > GC_DIM_MAX || h > GC_DIM_MAX || eR > GC_DIM_MAX || eB > GC_DIM_MAX || eL > GC_DIM_MAX || eT > GC_DIM_MAX) return -1;   /* refuse a huge dimension before any sum */
+    if (!hasBPE && hasBits) bpe = bits >> 3;
+    *o = (struct gc_pl){ .w = w, .h = h, .bpe = bpe, .ew = ew };
+    o->bpr = hasBPR ? bpr : gc_round64((gc_cdiv((uint64_t)w + eR, ew) + gc_cdiv(eL, ew)) * bpe);
+    o->size = hasSize ? size : o->bpr * ((uint64_t)h + eB);
+    o->off = hasOff ? off : prev ? gc_round64(prev->base + prev->size) : 0;
+    o->base = hasBase ? base : o->off;
+    return o->bpr > GC_ALLOC_MAX || o->size > GC_ALLOC_MAX || o->off > GC_ALLOC_MAX || o->base > GC_ALLOC_MAX ? -1 : 0;
+}
+
+static uint64_t guest_create_check(CFDictionaryRef props, int from_self) {
+    if (!from_self) {   /* a guest-set base / address range makes the framework share DisplayHost memory it names, not a fresh allocation */
+        static const char *addr[] = { "IOSurfaceAddress", "IOSurfaceAddressRanges", "IOSurfaceAddressOffset", "IOSurfaceDirection" };
+        for (unsigned i = 0; i < 4; i++) { CFStringRef k = CFStringCreateWithCString(NULL, addr[i], kCFStringEncodingUTF8);
+            int has = k && CFDictionaryGetValue(props, k); if (k) CFRelease(k); if (has) return IOS_BAD_ARG; }
+    }
+    uint32_t W = 0, H = 0, BPE = 1, EW = 1, EH = 1, off = 0, fmt = 0, givenBPR = 0, alloc = 0;
+    struct { const char *k; uint32_t *v; } nums[] = {
+        {"IOSurfaceWidth", &W}, {"IOSurfaceHeight", &H}, {"IOSurfaceBytesPerElement", &BPE}, {"IOSurfaceElementWidth", &EW},
+        {"IOSurfaceElementHeight", &EH}, {"IOSurfaceOffset", &off}, {"IOSurfacePixelFormat", &fmt}, {"IOSurfaceCacheMode", 0},
+        {"IOSurfaceSubsampling", 0}, {"IOSurfaceYCbCrMatrix", 0}, {"IOSurfacePixelSizeCastingAllowed", 0},
+        {"IsDisplayable", 0}, {"IOSurfaceIsGlobal", 0} };
+    for (unsigned i = 0; i < sizeof nums / sizeof *nums; i++) { int p; uint32_t t = 0; if (gc_u32(props, nums[i].k, &t, &p) < 0) return IOS_BAD_ARG; if (p && nums[i].v) *nums[i].v = t; }
+    int hasBPR = 0, hasAlloc = 0;
+    if (gc_u32(props, "IOSurfaceBytesPerRow", &givenBPR, &hasBPR) < 0) return IOS_BAD_ARG;
+    if (gc_u32(props, "IOSurfaceAllocSize", &alloc, &hasAlloc) < 0) return IOS_BAD_ARG;
+    if (EW < 1) return IOS_BAD_ARG;
+    if (W > GC_DIM_MAX || H > GC_DIM_MAX || EW > GC_DIM_MAX || EH > GC_DIM_MAX || BPE > GC_DIM_MAX) return IOS_BAD_ARG;   /* dimensions before any sum */
+    if (off > GC_ALLOC_MAX || (hasAlloc && alloc > GC_ALLOC_MAX)) return IOS_BAD_ARG;                                     /* guest offset / alloc size */
+    uint64_t row = BPE * gc_cdiv(W, EW), BPR = hasBPR ? givenBPR : gc_round64(row);
+    if (row > GC_ALLOC_MAX || BPR > GC_ALLOC_MAX) return IOS_BAD_ARG;
+
+    struct gc_pl pl[PL_MAX]; long n = 0;
+    CFStringRef pik = CFStringCreateWithCString(NULL, "IOSurfacePlaneInfo", kCFStringEncodingUTF8);
+    CFTypeRef pi = pik ? CFDictionaryGetValue(props, pik) : NULL; if (pik) CFRelease(pik);
+    if (pi) {
+        if (CFGetTypeID(pi) != CFArrayGetTypeID()) return IOS_BAD_ARG;
+        n = CFArrayGetCount((CFArrayRef)pi);
+        if (n < 1 || n > PL_MAX) return IOS_BAD_ARG;   /* 32 or more aborts; more than the struct holds (PL_MAX) overruns it */
+        for (long i = 0; i < n; i++) {
+            CFTypeRef pd = CFArrayGetValueAtIndex((CFArrayRef)pi, i);
+            if (!pd || CFGetTypeID(pd) != CFDictionaryGetTypeID()) return IOS_BAD_ARG;
+            if (gc_plane((CFDictionaryRef)pd, i ? &pl[i - 1] : NULL, &pl[i])) return IOS_BAD_ARG;
+        }
+    } else if (gc_plane(props, NULL, &pl[0])) return IOS_BAD_ARG;   /* the framework parses the plane keys here too */
+
+    /* what the framework asserts: an allocation, and one that holds requiredSize, whether the guest gave the size or not */
+    uint64_t required = n ? pl[n - 1].base + pl[n - 1].size : H ? (H - 1) * BPR + off + row : off + row;
+    uint64_t have = hasAlloc ? alloc : gc_round64(n ? required : H * BPR + off);
+    if (!n && !H && BPR) return IOS_BAD_ARG;   /* the framework's (H - 1) * BPR wraps */
+    if (!have || have < required || have > GC_ALLOC_MAX) return IOS_BAD_ARG;
+    /* what it does not check: that the rows its accessors name lie inside the allocation. The render server reads them in this
+     * process by top-level width/height and by plane offset/bytes per row, without looking at the allocation size. */
+    uint64_t px = fmt == 'BGRA' || fmt == 'RGBA' || fmt == 'l10r' || fmt == 'w30r' ? 4 : fmt == 'RGhA' ? 8 : fmt == 'L555' || fmt == 'L565' ? 2 : fmt == 'L008';   /* it reads or draws these by the format, whatever BytesPerElement says */
+    if (!gc_fits(off, H, BPR, row > px * W ? row : px * W, have)) return IOS_BAD_ARG;
+    /* with no plane list, or one plane, it samples a row in the texel format its client names (up to 16 bytes), checked only against
+     * the stride (the plane's, for one plane): so the last row must hold a whole stride too, and one plane must be as wide as the surface. */
+    if (n < 2 && H && (!gc_fits(off, H, BPR, n ? pl[0].bpr : BPR, have) || (n && (W > pl[0].w || !gc_fits(pl[0].off, H, pl[0].bpr, pl[0].bpr, have))))) return IOS_BAD_ARG;
+    for (long i = 0; i < n; i++) if (pl[i].base + pl[i].size > have || !gc_fits(pl[i].off, pl[i].h, pl[i].bpr, pl[i].bpe * gc_cdiv(pl[i].w, pl[i].ew), have)) return IOS_BAD_ARG;
+    if ((fmt | 0x10) == 0x34323076 && n >= 2 &&   /* 420v / 420f: both planes are read by the surface's own width and height */
+        (!gc_fits(pl[0].off, H, pl[0].bpr, W, have) || !gc_fits(pl[1].off, gc_cdiv(H, 2), pl[1].bpr, 2 * gc_cdiv(W, 2), have))) return IOS_BAD_ARG;
+    /* with two or more it takes one format a client can name for any surface: 'b3a8', color then alpha, if the strides hold 4 and 1 bytes a
+     * pixel. A hit test reads 5 bytes a pixel of the first plane and 1 of the second, by the surface's own size. The memory is whole pages. */
+    uint64_t mapped = (have + 4095) & ~4095ull;
+    if (n >= 2 && H && pl[0].bpr >= 4 * pl[0].w && pl[1].bpr >= pl[1].w &&
+        (!gc_fits(pl[0].off, H, pl[0].bpr, 5 * (uint64_t)W, mapped) || !gc_fits(pl[1].off, H, pl[1].bpr, W, mapped))) return IOS_BAD_ARG;
+    if (fmt == 'b3a8' && H && n < 2) return IOS_BAD_ARG;   /* its alpha plane is missing */
+    return 0;
+}
+
 /* metal-batch-15: the holder's read-only page of s, made on the first ask; NULL (and why) when it cannot have one */
 static xpc_object_t page_for(xpc_connection_t conn, struct surf *s, const char **why) {
     struct iosl_holder *row = iosl_find(&s->holders, conn_pid(conn));
@@ -360,6 +504,67 @@ static xpc_object_t page_for(xpc_connection_t conn, struct surf *s, const char *
     if (!sh) { munmap(p, vm_page_size); *why = "shmem"; return NULL; }
     row->page = p; row->shmem = sh;
     return sh;
+}
+
+/* A guest's serialized properties. The framework's own wrapper aborts on a blob that does not parse, so the bytes go to
+ * IOCFUnserializeBinary here, with no error slot. That parser, and CFRelease, CFEqual and the serializer after it, recurse by the
+ * nesting the guest chose and follow its back references, on a 512 KiB stack: gc_blob_ok walks the words first and refuses a
+ * top collection with no end bit (the parser would use a NULL parent), a set (filling one compares its members), a reference to a
+ * collection that is still open (a cycle: endless to compare, never freed), more than GC_PROPS_DEPTH levels, references included,
+ * a collection whose entries are not as many as it says (the parser takes that number as a capacity), and shared entries that
+ * written out in full are more than a message can hold (30 arrays, each the one before twice, are 2^30 entries to compare or print). */
+enum { GC_PROPS_MAX = 256u * 1024, GC_PROPS_DEPTH = 32, GC_OPEN = 0xff };   /* a real create dictionary is a few hundred bytes, three levels */
+static int gc_blob_ok(const uint32_t *w, size_t n) {
+    static uint8_t height[GC_PROPS_MAX / 4];   /* per object, levels below and with it; server queue only */
+    static uint32_t size[GC_PROPS_MAX / 4];    /* per object, its entries with every reference written out; while it is open, `seen` at its start */
+    uint32_t open[GC_PROPS_DEPTH + 1], left[GC_PROPS_DEPTH + 1] = {0}; int below[GC_PROPS_DEPTH + 1] = {0}, stack[GC_PROPS_DEPTH + 1], cur = 0, sp = 0;
+    uint32_t objs = 0, seen = 0;
+    if (n < 2 || n > GC_PROPS_MAX / 4 || w[0] != 0xd3) return 0;   /* the plain binary signature, the only one this framework writes */
+    for (size_t i = 1; i < n; ) {
+        uint32_t k = w[i++], len = k & 0xffffff, coll = 0, h = 0; int end = k >> 31;
+        switch ((k >> 24) & 0x7f) {
+        case 1: case 2: coll = 1; h = 1; break;                  /* dictionary, array */
+        case 4: i += 2; break;                                   /* number */
+        case 8: case 9: case 10: i += (len + 3) / 4; break;      /* symbol, string, data */
+        case 11: break;                                          /* boolean */
+        case 12: if (len >= objs) return 0; h = height[len]; break;   /* reference; an open collection (GC_OPEN) fails the cap below */
+        default: return 0;                                       /* a set, or unknown */
+        }
+        if (i > n || cur + (int)h > GC_PROPS_DEPTH) return 0;
+        if (cur && !left[cur]--) return 0;                       /* more entries than the collection declares */
+        if (((k >> 24) & 0x7f) == 12) seen += size[len];
+        else { size[objs] = coll && len ? seen : 1; seen++; height[objs++] = coll && len ? GC_OPEN : (uint8_t)h; }
+        if (seen > GC_PROPS_MAX / 4) return 0;                   /* shared entries that double at each level */
+        if ((int)h > below[cur]) below[cur] = (int)h;
+        if (coll && len) {
+            if (!end) { if (!cur) return 0; stack[sp++] = cur; }
+            open[++cur] = objs - 1; below[cur] = 0; left[cur] = ((k >> 24) & 0x7f) == 1 ? 2 * len : len;
+        } else if (end) {
+            for (int to = sp ? stack[--sp] : 0; cur > to; cur--) {
+                if (left[cur]) return 0;                         /* fewer entries than declared */
+                int up = below[cur] + 1; height[open[cur]] = (uint8_t)up; size[open[cur]] = seen - size[open[cur]];
+                if (up > below[cur - 1]) below[cur - 1] = up;
+            }
+            if (!cur) return 1;   /* the parser stops here too */
+        } else if (!cur) return 0;
+    }
+    return 0;
+}
+static CFTypeRef de_props_safe(xpc_object_t m, const char *key) {
+    size_t len = 0;
+    const void *data = xpc_dictionary_get_data(m, key, &len);
+    if (!data || len == 0) return NULL;   /* absent or empty: a method-alone lookup (null port), not a create; the caller answers it, as it did before this check */
+    if (len > GC_PROPS_MAX || !ucb_unserialize) {   /* present but over the cap, or no validator: one rate-limited line */
+        LOG("properties blob refused len=%zu cap=%u\n", len, (unsigned)GC_PROPS_MAX);
+        return NULL;
+    }
+    uint32_t *own = malloc(len + 3);   /* aligned, and the bytes checked are the bytes parsed */
+    if (!own) return NULL;
+    memcpy(own, data, len);
+    CFTypeRef o = gc_blob_ok(own, len / 4) ? ucb_unserialize(own, len, NULL, 0, NULL) : NULL;
+    free(own);
+    if (!o) { LOG("properties blob unparsed len=%zu\n", len); return NULL; }
+    return o;
 }
 
 static uint64_t method_of(xpc_object_t m) {
@@ -423,11 +628,15 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
                 (unsigned long long)own, (unsigned long long)other, (unsigned long long)refused_lookups, (unsigned long long)refused_calls, (unsigned long long)globals); } }
         else if (MACH_PORT_VALID(mp)) s = by_port(mp);
         else {
-            CFTypeRef props = de_props(m, K_PropertiesDictionary);
+            CFTypeRef props = de_props_safe(m, K_PropertiesDictionary);
             if (props && CFGetTypeID(props) == CFDictionaryGetTypeID()) {
-                s = surf_new(props);
-                if (s) s->creator = conn_pid(conn);
-                if (s && CFDictionaryGetValue(props, CFSTR("IOSurfaceIsGlobal")) == kCFBooleanTrue) { s->global = 1; globals++; }
+                uint64_t cerr = guest_create_check((CFDictionaryRef)props, peer_pid(conn) == getpid());
+                if (cerr) { err = cerr; refused_calls++; LOG_REFUSAL(refused_calls, conn_pid(conn), "create refused pid=%d n=%llu (bad properties)\n", conn_pid(conn), refused_calls); }
+                else {
+                    s = surf_new(props);
+                    if (s) s->creator = conn_pid(conn);
+                    if (s && CFDictionaryGetValue(props, CFSTR("IOSurfaceIsGlobal")) == kCFBooleanTrue) { s->global = 1; globals++; }
+                }
             }
             else {
                 err = IOS_NOT_FOUND;   /* LookupFromMachPort with a null port: the client sends Method alone */
@@ -462,7 +671,7 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
     case 7: err = IOS_UNSUPPORTED; break;
     case 8: xpc_dictionary_set_bool(r, K_NeedsBindAccelerator, false); break;
     case 9: {
-        CFTypeRef d = de_props(m, K_PropertiesDictionary);
+        CFTypeRef d = de_props_safe(m, K_PropertiesDictionary);
         if (d && CFGetTypeID(d) == CFDictionaryGetTypeID()) {
             CFIndex n = CFDictionaryGetCount(d); const void **ks = calloc((size_t)n + 1, sizeof(void *)), **vs = calloc((size_t)n + 1, sizeof(void *));
             if (ks && vs) { CFDictionaryGetKeysAndValues(d, ks, vs); for (CFIndex i = 0; i < n; i++) if (CFGetTypeID(ks[i]) == CFStringGetTypeID()) em_set_value(s->c, ks[i], vs[i]); }
@@ -523,8 +732,12 @@ static int resolve(void) {
     R(em_in_use, "IOSurfaceClientIsInUse_Emulated") R(em_cat_inc, "IOSurfaceClientIncrementUseCountForCategory_Emulated")
     R(em_cat_dec, "IOSurfaceClientDecrementUseCountForCategory_Emulated") R(em_cat_in_use, "IOSurfaceClientIsInUseForCategory_Emulated")
     R(em_cat_other, "IOSurfaceClientIsInUseForAnyOtherCategory_Emulated") R(em_connect, "_IOSurfaceConnect_Emulated")
-    R(de_props, "_ioSurfaceDeserializedFromXPCDictionaryWithKey") R(se_props, "_ioSurfaceSerializeToXPCDictionaryWithKey")
+    R(se_props, "_ioSurfaceSerializeToXPCDictionaryWithKey")
 #undef R
+    /* IOCFUnserializeBinary is an IOKit symbol (IOSurface already depends on it for the framework's own
+     * deserialize); resolve it from the global scope so de_props_safe can unserialize hostile bytes without the aborting
+     * framework wrapper. */
+    if (!(*(void **)&ucb_unserialize = dlsym(RTLD_DEFAULT, "IOCFUnserializeBinary"))) { fprintf(stderr, "linux-display iosurface-remote missing IOCFUnserializeBinary\n"); return -2; }
     { const char **v = dlsym(h, "IOSurfaceRemoteKeyCategory"); if (!v || !*v) { fprintf(stderr, "linux-display iosurface-remote missing key Category\n"); return -3; } K_Category = *v; }
     { const char **v = dlsym(h, "IOSurfaceRemoteKeyErrorCode"); if (!v || !*v) { fprintf(stderr, "linux-display iosurface-remote missing key ErrorCode\n"); return -3; } K_ErrorCode = *v; }
     { const char **v = dlsym(h, "IOSurfaceRemoteKeyIsInUse"); if (!v || !*v) { fprintf(stderr, "linux-display iosurface-remote missing key IsInUse\n"); return -3; } K_IsInUse = *v; }
