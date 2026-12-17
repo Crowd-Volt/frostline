@@ -16,6 +16,8 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 |---|---|
 | [What you can do](features.md) | what Frostline does, by task, with an example and the limits |
 | [Agents](agents.md) | MCP for Claude Code, Codex and Cursor; Code Mode scripts; the skill |
+| [Command reference](reference/cli.md) | every command's `--help` page, generated from the CLI |
+| [Agent API reference](reference/agent-api.md) | every `d.*` call a script can make, with its type |
 | [CI](ci.md) | the GitHub Action, building on macOS, caching, a self-hosted runner |
 | [Review a run](review.md) | keep a CI run as named states: pictures, accessibility trees and clips |
 | [Testing](../canon/docs/TESTING.md) | XCTest and XCUITest bundles, Maestro flows |

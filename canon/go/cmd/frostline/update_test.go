@@ -419,3 +419,12 @@ func TestLoginSetsTheOrigin(t *testing.T) {
 		t.Fatalf("origin %+v %v %v", o, ok, oerr)
 	}
 }
+
+// `update --help` on a laptop prints the front's page and changes nothing; it was a usage error before (no kit updater there).
+func TestUpdateHelpOnALaptop(t *testing.T) {
+	r, exe := laptop(t, nil)
+	if code := r.run(t, "update", "--help"); code != 0 || !strings.Contains(r.stdout.String(), "Update this laptop's frostline") ||
+		readFile(exe) != string(laptopFront) {
+		t.Fatalf("code %d front %q out %s err %s", code, readFile(exe), r.stdout, r.stderr)
+	}
+}

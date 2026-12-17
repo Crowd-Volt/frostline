@@ -130,7 +130,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/tty.go":                      2110,
 	"cmd/frostline/tty_darwin.go":               104,
 	"cmd/frostline/tty_linux.go":                100,
-	"cmd/frostline/update.go":                   9530, // +182: a self-update, and a box's own update, need a direct shell (T-14)
+	"cmd/frostline/update.go":                   9523, // +182: a self-update, and a box's own update, need a direct shell (T-14)
 	"cmd/schemagen/main.go":                     3492,
 	"cmd/schemagen/types.go":                    4427,
 	"cmd/treecensus/main.go":                    4720,

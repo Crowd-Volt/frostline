@@ -10517,7 +10517,7 @@ COMMAND_KEYS = {
 }
 NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText'}
 FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
-    dict.fromkeys(('setLocation', 'travel'), 'use frostline up --location LAT,LON') | {'addMedia': 'use frostline push-file'} | \
+    dict.fromkeys(('setLocation', 'travel'), 'use frostline device location') | {'addMedia': 'use frostline device media add'} | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
     dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
 FLOW_CORE_TREE: Path | None = None   # the folder the core extracted a flow's files into (a call through the core)

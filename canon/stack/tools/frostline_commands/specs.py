@@ -1599,7 +1599,7 @@ class TestArgs:
         "--same-path",
         action="append",
         metavar="HOST[=GUEST]",
-        help="lab 3 v58: also show this host directory at its own path inside the device (e.g. the project source a test reads)",
+        help="also show this host directory at its own path inside the device (e.g. the project source a test reads)",
     )
     same_path_rw: bool = flag(
         False,
@@ -1609,13 +1609,13 @@ class TestArgs:
         "(test_dir) under same-path/N/, N counting --same-path from 0. Your folders are not changed",
     )
     no_same_path: bool = flag(
-        False, "--no-same-path", action="store_true", help="lab 3 v58: no identity maps"
+        False, "--no-same-path", action="store_true", help="products at their map only"
     )
     list: bool = flag(
         False,
         "--list",
         action="store_true",
-        help="lab 2 C155: print the bundle's test identifiers (Class/method) and the ones "
+        help="print the bundle's test identifiers (Class/method) and the ones "
         "the .xctestrun selects, without running anything (unit and UI bundles)",
     )
     path_alias: tuple[str, ...] = flag(

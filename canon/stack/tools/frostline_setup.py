@@ -2662,9 +2662,9 @@ def main(argv=None):
     ap.add_argument('--cache-dir', help='where the runtime lives (default $FROSTLINE_STATE/cache on an installed box)')
     ap.add_argument('--tools-dir', help=argparse.SUPPRESS)
     ap.add_argument('--import-from', help='an existing runtime: .simruntime, RuntimeRoot or an Xcode .dmg (no download)')
-    ap.add_argument('--export', dest='export_state', metavar='FILE', help='canon4.24: write this machine\'s prepared runtime '
+    ap.add_argument('--export', dest='export_state', metavar='FILE', help='write this machine\'s prepared runtime '
                     'to FILE (zstd; - for stdout) for --import on another machine')
-    ap.add_argument('--import', dest='import_state', metavar='FILE', help='canon4.24: set up from a --export FILE (- for '
+    ap.add_argument('--import', dest='import_state', metavar='FILE', help='set up from a --export FILE (- for '
                     'stdin) instead of downloading; every file is checked against the pinned manifest again')
     ap.add_argument('--keep-archive', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--keep-work', action='store_true', help=argparse.SUPPRESS)

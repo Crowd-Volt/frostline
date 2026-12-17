@@ -15,7 +15,7 @@ var MCPPage = argparse.Page{
 	Summary: "The MCP server for agents",
 	Body: "Serves two tools over stdio: execute runs a JavaScript or TypeScript script against your device, and search " +
 		"finds its operations and types (also the frostline://run/fl.d.ts resource). A server started on a laptop " +
-		"login adds rn and net, which run on the laptop.",
+		"login adds app, rn and net, which run on the laptop.",
 	Usage: []string{
 		"frostline mcp [flags]",
 		"frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--folder DIR]... [--dry-run] [--diff]",

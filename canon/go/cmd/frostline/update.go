@@ -26,11 +26,10 @@ func (app *frontend) exePath() (string, error) {
 	return exe, nil
 }
 
-// routeUpdate is `frostline update` on a laptop: it replaces this front with the build the context's box pins, verified
-// against the box's pinned key and the digests in its manifest. A box (where the kit's updater exists) keeps its own verb,
-// unless the call names a context (--context, FROSTLINE_CONTEXT) or the box has one saved and current: then the user is
-// asking this front to follow that box, as every other verb does through a context, and it does (an unwritable front fails
-// with the ordinary permission message).
+// routeUpdate is `frostline update` on a laptop: it replaces this front with the build the context's box pins, checked
+// against the box's pinned key and its manifest's digests. A box (with the kit's updater) keeps its own verb unless the call
+// names a context (--context, FROSTLINE_CONTEXT) or one is saved and current: then it follows that box, as every verb does
+// through a context.
 func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextName string, jsonMode bool) (int, bool) {
 	if len(tokens) == 0 || tokens[0] != "update" {
 		return 0, false
@@ -45,6 +44,10 @@ func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextNa
 		if _, err := os.Stat(app.updater); err == nil && !app.contextChosen(contextName) {
 			return 0, false
 		}
+	}
+	if frontdocs.HelpRequested(tokens[1:]) {
+		_, _ = fmt.Fprint(app.stdout, frontdocs.UpdatePage.Render(0, false))
+		return 0, true
 	}
 	if !app.contextsAllowed() {
 		return fail(render.ClientPermission, contextsRefused, "run frostline from your own account")

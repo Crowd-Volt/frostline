@@ -1233,12 +1233,12 @@ def test_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument('--up', nargs='?', const='settings', metavar='APP', help='start a device with APP first (default settings)')
     ap.add_argument('--json', action='store_true', help='the summary JSON (exec + results) as the last stderr line')
     ap.add_argument('--same-path', action='append', default=[], metavar='HOST[=GUEST]',
-                    help='lab 3 v58: also show this host directory at its own path (e.g. the project source directory a test reads)')
-    ap.add_argument('--no-same-path', action='store_true', help='lab 3 v58: no identity maps (the products are seen only at their map)')
+                    help='also show this host directory at its own path (e.g. the project source directory a test reads)')
+    ap.add_argument('--no-same-path', action='store_true', help='products at their map only')
     ap.add_argument('--path-alias', action='append', default=[], help=argparse.SUPPRESS)   # ORIG=STAGED (the installed client)
-    ap.add_argument('--test-hang', type=int, default=150, help='lab 3 v58: a test with no result line after this many seconds is '
+    ap.add_argument('--test-hang', type=int, default=150, help='a test with no result line after this many seconds is '
                     'stopped and counts as crashed; the run relaunches with the tests not yet run (0 = off)')
-    ap.add_argument('--max-iterations', type=int, default=6, help='lab 3 v58: relaunches after a crash or hang')
+    ap.add_argument('--max-iterations', type=int, default=6, help='relaunches after a crash or hang')
     ap.add_argument('--no-progress-retries', type=int, default=2, metavar='N',
                     help='relaunch up to N times in a row when an iteration started no new test')
     ap.add_argument('--keep-products', action='store_true', help=argparse.SUPPRESS)   # hosted runs only (no copy here)

@@ -48,7 +48,8 @@ var (
 	}
 )
 
-// Front is the page the front writes by hand for login, context, compare, agent-device, rn and mcp; nil for any other name.
+// Front is the page the front writes by hand for login, context, compare, agent-device, rn, mcp, serve, token and team; nil for
+// any other name.
 func Front(name string) *argparse.Page {
 	switch name {
 	case "login":
@@ -63,6 +64,12 @@ func Front(name string) *argparse.Page {
 		return &rn.UsagePage
 	case "mcp":
 		return &MCPPage
+	case "serve":
+		return &ServePage
+	case "token":
+		return &TokenPage
+	case "team":
+		return &TeamPage
 	}
 	return nil
 }
@@ -116,7 +123,7 @@ func help(catalog *schema.Catalog, tokens []string, device string, jsonAsked boo
 	asked := tokens[0] == "help" && len(words) > 0 ||
 		name == "rn" && slices.Contains(tokens[1:2], "help") ||
 		HelpRequested(tokens[1:]) && !slices.Equal(tokens[:min(2, len(tokens))], []string{"mcp", "skill"})
-	if page := Front(name); page != nil && asked {
+	if page := Front(name); page != nil && asked && (name != "team" || tokens[0] != "help") { // `help team` is the guide
 		return page.Render(columns, color)
 	}
 	all := slices.Contains(tokens[1:], "--all") || slices.Contains(tokens[1:], "--help-all")

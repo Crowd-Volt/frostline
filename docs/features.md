@@ -1,7 +1,8 @@
 # What you can do with Frostline
 
 What Frostline does, grouped by what you want to get done, with one example each. Commands run on the box, the arm64 Linux
-machine that Frostline is installed on. `frostline help --all` lists every command, and `frostline help COMMAND` every option.
+machine that Frostline is installed on. The [command reference](reference/cli.md) has every command with all its options, and
+the [agent API reference](reference/agent-api.md) every call a script can make.
 
 Features marked **(preview)** work, but their options may change.
 
@@ -340,7 +341,7 @@ frostline run check.ts
 ```
 
 Almost every command on this page is also a script call: `frostline device appearance dark` is
-`d.device.appearance("dark")`.
+`d.device.appearance("dark")`. [Every call, with its type](reference/agent-api.md)
 
 Limits: a script runs for 300 seconds unless you pass `--timeout`, up to 600. There are no timers: wait with `d.wait`.
 
