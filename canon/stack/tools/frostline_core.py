@@ -123,7 +123,7 @@ CORE_STEP = False   # set by main(): this process is a step the core runs itself
 DEVICE_MAX = 16
 # canon4.15: the reserved device that builds the simulator shared cache in the background (never holds the host LAUNCH.lock)
 BG_DEVICE = 'bgcache'
-SUPERVISED = [None]   # bet2: the session id this process supervises (cmd_supervise); a swap may move its record to another key
+SUPERVISED: list[str | None] = [None, None]   # bet2: the session id this process supervises (cmd_supervise) and the key it started under; a swap may move its record to another key
 
 
 def set_device(name):
@@ -548,8 +548,8 @@ def write_session(s, fields=None, expect=None):
     """Publish a new record, or merge only the caller's explicitly owned fields. EXPECT (lab 3 v196): {field:
     value} the stored record must still hold, else nothing is written (one compare-and-set in the store); returns whether it wrote."""
     try:
-        if fields is not None:
-            return SS.merge(SS.key(DEVICE), s, fields, expect)
+        if fields is not None:   # a supervisor names its session's start key: the core follows the session from there only (SEC-3252)
+            return SS.merge((SUPERVISED[0] and s.get('id') == SUPERVISED[0] and SUPERVISED[1]) or SS.key(DEVICE), s, fields, expect)
         SS.write(SS.key(DEVICE), dict(s, boot_id=s.get('boot_id') or _boot_id()))
     except SS.TransitionRefused as e:
         raise Fail('session', e.strerror, next='frostline status') from e
@@ -566,9 +566,10 @@ def supervisor_alive(s):
 
 def read_session_raw():
     """L4-0250: the stored record as written, without read_session()'s orphan view (for writers that merge into it). In a supervisor,
-    its own session's wherever a swap moved it (bet2, the core's `_session get --expect`): the process follows it to that device"""
+    its own session's wherever a swap moved it (bet2, the core's `_session get --expect` from the key it started under, the only one
+    the core follows it from): the process follows it to that device"""
     s, sid = SS.read(SS.key(DEVICE)), SUPERVISED[0]
-    if sid and (s or {}).get('id') != sid and (got := SS._call('get', SS.key(DEVICE), expect={'id': sid})).get('key'):
+    if sid and (s or {}).get('id') != sid and (got := SS._call('get', SUPERVISED[1], expect={'id': sid})).get('key'):
         set_device(None if got['key'] == SS.SOLO else got['key'])
         s = got['doc']
     return s
@@ -4852,7 +4853,7 @@ def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, updat
 
 
 def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_source=None):
-    SUPERVISED[0] = sid
+    SUPERVISED[:] = [sid, SS.key(DEVICE)]
     if step:
         return _supervise_step(sid, step)
     if resume_fd is not None:

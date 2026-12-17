@@ -51,8 +51,9 @@ func (m *memRuns) FlowRun(_ context.Context, id ports.FlowRunID) (doc, tree []by
 	return doc, m.trees[id], found, nil
 }
 
-// flowTar is a flow folder as the front sends it: states.yaml and a file beside it.
-func flowTar(t *testing.T, text string) []byte {
+// flowTar is a flow folder as the front sends it: states.yaml (parityFlow) and a file beside it.
+func flowTar(t *testing.T) []byte {
+	text := parityFlow
 	t.Helper()
 	var buf bytes.Buffer
 	w := tar.NewWriter(&buf)
@@ -104,7 +105,7 @@ func keptFlowCall(t *testing.T, kept ports.FlowRunStore, engine *engineAnswers, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = input.Write(flowTar(t, parityFlow)); err != nil {
+	if _, err = input.Write(flowTar(t)); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer

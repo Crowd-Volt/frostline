@@ -82,7 +82,7 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	var run *flowRun
 	if h.Kept != nil && plan != nil && held != nil {
-		run = flowRunOf(args, runBy(c), plan, h.now())
+		run = flowRunOf(args, runBy(c), string(c.Device), plan, h.now())
 	}
 	stdout := c.Stdout
 	var tail *jsonTail

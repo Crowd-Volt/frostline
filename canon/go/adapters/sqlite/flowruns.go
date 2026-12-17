@@ -16,12 +16,17 @@ const MaxFlowRuns = 50
 // MaxFlowRunTree bounds one run's flow folder, as a tar.
 const MaxFlowRunTree = 16 << 20
 
+// MaxFlowRunBytes bounds the kept runs' folders together: past it the oldest go, the newest always stays (SEC-3252: 50 full
+// folders were 800 MiB at rest).
+const MaxFlowRunBytes = 128 << 20
+
 // ErrFlowRun is a flow run id the table never holds, or a document that is not one JSON object, or a folder over its bound.
 var ErrFlowRun = errors.New("sqlite: invalid flow run")
 
 var flowRunID = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
-// PutFlowRun keeps a flow run: its document and its flow's folder; the oldest past MaxFlowRuns are dropped.
+// PutFlowRun keeps a flow run: its document and its flow's folder; the oldest past MaxFlowRuns, or past MaxFlowRunBytes of
+// folders, are dropped.
 func (s *Store) PutFlowRun(ctx context.Context, id ports.FlowRunID, doc, tree []byte) error {
 	if !flowRunID.MatchString(string(id)) || len(tree) == 0 || len(tree) > MaxFlowRunTree {
 		return fmt.Errorf("%w: id %q, %d bytes", ErrFlowRun, id, len(tree))
@@ -37,6 +42,11 @@ func (s *Store) PutFlowRun(ctx context.Context, id ports.FlowRunID, doc, tree []
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM flow_runs WHERE id NOT IN (SELECT id FROM flow_runs ORDER BY created DESC, id LIMIT ?)`,
 			MaxFlowRuns); err != nil {
+			return fmt.Errorf("sqlite: trim flow runs: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM flow_runs WHERE id IN (SELECT id FROM (SELECT id, SUM(length(tree)) OVER
+			(ORDER BY created DESC, id ROWS UNBOUNDED PRECEDING) AS kept FROM flow_runs) WHERE kept > ? AND id <> ?)`,
+			MaxFlowRunBytes, string(id)); err != nil {
 			return fmt.Errorf("sqlite: trim flow runs: %w", err)
 		}
 		return nil

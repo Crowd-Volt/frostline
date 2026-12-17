@@ -18,7 +18,7 @@ func TestSwapSessionsExchangesKeysAndMergesFollowTheID(t *testing.T) {
 	for key, id := range map[string]string{"dev": "used", "prep-1": "fresh"} {
 		unit := map[string]string{"dev": "u1", "prep-1": "u2"}[key]
 		named := map[string]string{"dev": `"device":"dev",`}[key] // the record names its device; the swap renames it
-		_, err := store.PutSession(ctx, key, []byte(`{`+named+`"id":"`+id+`","state":"launching","unit":"`+unit+`","supervisor_pid":7}`), nil)
+		_, err := store.PutSession(ctx, key, []byte(`{`+named+`"id":"`+id+`","state":"launching","stop_dir":"/s/devices/`+key+`","unit":"`+unit+`","supervisor_pid":7}`), nil)
 		must(t, err)
 		_, _, err = store.MergeSession(ctx, key, []byte(`{"id":"`+id+`","state":"ready"}`), []string{"state"}, nil)
 		must(t, err)
@@ -30,7 +30,7 @@ func TestSwapSessionsExchangesKeysAndMergesFollowTheID(t *testing.T) {
 	must(t, store.SwapSessions(ctx, "dev", "prep-1", "used", "fresh"))
 	doc, _, _, err := store.Session(ctx, "dev")
 	must(t, err)
-	if string(doc) != `{"id":"fresh","state":"ready","supervisor_pid":7,"unit":"u2"}` {
+	if string(doc) != `{"id":"fresh","state":"ready","stop_dir":"/s/devices/prep-1","supervisor_pid":7,"unit":"u2"}` {
 		t.Fatalf("dev after swap: %s", doc)
 	}
 	// the prepared session's supervisor still names prep-1: its write lands on dev, where its session now is
@@ -38,7 +38,7 @@ func TestSwapSessionsExchangesKeysAndMergesFollowTheID(t *testing.T) {
 	must(t, err)
 	doc, _, _, err = store.Session(ctx, "dev")
 	must(t, err)
-	if !wrote || string(doc) != `{"id":"fresh","note":"x","state":"ready","supervisor_pid":7,"unit":"u2"}` {
+	if !wrote || string(doc) != `{"id":"fresh","note":"x","state":"ready","stop_dir":"/s/devices/prep-1","supervisor_pid":7,"unit":"u2"}` {
 		t.Fatalf("followed merge: wrote %v %s", wrote, doc)
 	}
 	// a read by id from the key the session started under finds it where it is, with its revision; at its own key it is not
@@ -56,12 +56,33 @@ func TestSwapSessionsExchangesKeysAndMergesFollowTheID(t *testing.T) {
 	if _, _, _, found, err = store.MovedSession(ctx, "prep-1", "nobody"); err != nil || found {
 		t.Fatalf("an unknown id: %v %v", found, err)
 	}
+	// SEC-3252: only the key a session started under follows it; any other, empty or not, reaches no session by its id
+	for _, other := range []string{"never-used", "dev-2"} {
+		if _, _, _, found, err = store.MovedSession(ctx, other, "fresh"); err != nil || found {
+			t.Fatalf("a read by id from %s: %v %v", other, found, err)
+		}
+		if wrote, _, err = store.MergeSession(ctx, other, []byte(`{"id":"fresh","note":"forged"}`), []string{"note"}, nil); err != nil || wrote {
+			t.Fatalf("a merge by id from %s: wrote %v %v", other, wrote, err)
+		}
+	}
+	// SEC-3258: a record that reuses a session's id under another key is refused, so no decoy can stand where a follow looks
+	if _, err = store.PutSession(ctx, "aaa", []byte(`{"id":"fresh","state":"launching","stop_dir":"/s/devices/prep-1"}`), nil); !errors.Is(err, sqlite.ErrSessionRecord) {
+		t.Fatalf("a decoy of a moved session's id: %v", err)
+	}
+	if key, _, _, found, err = store.MovedSession(ctx, "prep-1", "fresh"); err != nil || !found || key != "dev" {
+		t.Fatalf("the follow after a refused decoy: %s %v %v", key, found, err)
+	}
+	_, err = store.PutSession(ctx, "dev-2", []byte(`{"id":"other","state":"launching"}`), nil)
+	must(t, err)
+	if wrote, _, err = store.MergeSession(ctx, "dev-2", []byte(`{"id":"fresh","note":"forged"}`), []string{"note"}, nil); err != nil || wrote {
+		t.Fatalf("a merge by id from a key that holds another session: wrote %v %v", wrote, err)
+	}
 	// the used session's down, named under dev, lands on prep-1
 	wrote, _, err = store.MergeSession(ctx, "dev", []byte(`{"id":"used","state":"stopping"}`), []string{"state"}, nil)
 	must(t, err)
 	doc, _, _, err = store.Session(ctx, "prep-1")
 	must(t, err)
-	if !wrote || string(doc) != `{"device":"prep-1","id":"used","state":"stopping","supervisor_pid":7,"unit":"u1"}` {
+	if !wrote || string(doc) != `{"device":"prep-1","id":"used","state":"stopping","stop_dir":"/s/devices/dev","supervisor_pid":7,"unit":"u1"}` {
 		t.Fatalf("used session's merge: wrote %v %s", wrote, doc)
 	}
 	// a session that is over is never swapped
@@ -91,7 +112,7 @@ func TestMoveSessionTakesAKeyWithNoLiveSession(t *testing.T) {
 	ctx := t.Context()
 	put := func(key, id, state string) {
 		t.Helper()
-		_, err := store.PutSession(ctx, key, []byte(`{"device":"`+key+`","id":"`+id+`","state":"launching","supervisor_pid":7}`), nil)
+		_, err := store.PutSession(ctx, key, []byte(`{"device":"`+key+`","id":"`+id+`","state":"launching","stop_dir":"/s/devices/`+key+`","supervisor_pid":7}`), nil)
 		must(t, err)
 		_, _, err = store.MergeSession(ctx, key, []byte(`{"id":"`+id+`","state":"ready"}`), []string{"state"}, nil)
 		must(t, err)
@@ -104,7 +125,7 @@ func TestMoveSessionTakesAKeyWithNoLiveSession(t *testing.T) {
 	must(t, store.MoveSession(ctx, "rvlive", "copy-1", "frozen")) // no record at rvlive at all
 	doc, _, found, err := store.Session(ctx, "rvlive")
 	must(t, err)
-	if !found || string(doc) != `{"device":"rvlive","id":"frozen","state":"ready","supervisor_pid":7}` {
+	if !found || string(doc) != `{"device":"rvlive","id":"frozen","state":"ready","stop_dir":"/s/devices/copy-1","supervisor_pid":7}` {
 		t.Fatalf("rvlive after the move: %v %s", found, doc)
 	}
 	if _, _, found, _ = store.Session(ctx, "copy-1"); found {
@@ -124,7 +145,7 @@ func TestMoveSessionTakesAKeyWithNoLiveSession(t *testing.T) {
 	must(t, store.MoveSession(ctx, "rvlive", "copy-2", "second")) // the finished one goes to copy-2
 	doc, _, _, err = store.Session(ctx, "copy-2")
 	must(t, err)
-	if string(doc) != `{"device":"copy-2","id":"frozen","note":"x","state":"ended","supervisor_pid":7}` {
+	if string(doc) != `{"device":"copy-2","id":"frozen","note":"x","state":"ended","stop_dir":"/s/devices/copy-1","supervisor_pid":7}` {
 		t.Fatalf("copy-2 after the move: %s", doc)
 	}
 	if moveErr := store.MoveSession(ctx, "copy-2", "rvlive", "frozen"); !errors.Is(moveErr, ports.ErrSwapChanged) {

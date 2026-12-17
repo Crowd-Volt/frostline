@@ -35,7 +35,9 @@ type flowRun struct {
 	App   string `json:"app,omitempty"`
 	AppID string `json:"app_id,omitempty"`
 	// By is the agent session that ran it ("" for a call made outside one): another agent session's call never reaches it.
-	By      string           `json:"by,omitempty"`
+	By string `json:"by,omitempty"`
+	// Device is the device it ran on: a call through a token pinned to a device replays only that device's runs.
+	Device  string           `json:"device,omitempty"`
 	States  []flowplan.State `json:"states"`
 	Steps   int              `json:"steps"`
 	Created float64          `json:"created"`
@@ -252,7 +254,7 @@ func flowRunLine(run *flowRun) string {
 }
 
 // flowRunOf is a kept run's record for the call's arguments.
-func flowRunOf(args *schema.TestFlowArgs, by string, plan *flowplan.Plan, now time.Time) *flowRun {
+func flowRunOf(args *schema.TestFlowArgs, by, device string, plan *flowplan.Plan, now time.Time) *flowRun {
 	return &flowRun{ID: newFlowRunID(), File: deref0(args.File), Root: deref0(args.FlowRoot), App: deref0(args.App), AppID: deref0(args.AppId),
-		By: by, States: slices.Clip(plan.States()), Steps: len(plan.Steps), Created: unixSeconds(now)}
+		By: by, Device: device, States: slices.Clip(plan.States()), Steps: len(plan.Steps), Created: unixSeconds(now)}
 }

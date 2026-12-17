@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -219,6 +220,9 @@ func (s *Store) PutSession(ctx context.Context, key string, doc []byte, gone fun
 				return e
 			}
 		} else {
+			if e := heldElsewhere(ctx, tx, key, sessionID(m)); e != nil {
+				return e
+			}
 			var old *lifecycle.LegacyFacts
 			if cur != nil {
 				old = docFacts(key, cur, was)
@@ -328,8 +332,8 @@ func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields
 	return wrote, rev, err
 }
 
-// MovedSession is the record of session id under a key other than from, if a swap or a move put it there: one SQL
-// scan of the session_id column, no document parsed but the one found (a moved session's readers ask every 2 s).
+// MovedSession is the record of session id under a key other than from, if a swap or a move put it there and from is the key it
+// started under: one SQL scan of the session_id column, one document parsed (a moved session's readers ask every 2 s).
 func (s *Store) MovedSession(ctx context.Context, from, id string) (key string, doc []byte, rev int64, found bool, err error) {
 	if id == "" {
 		return "", nil, 0, false, nil
@@ -342,7 +346,39 @@ func (s *Store) MovedSession(ctx context.Context, from, id string) (key string, 
 	case e != nil:
 		return "", nil, 0, false, fmt.Errorf("sqlite: session %s: %w", id, e)
 	}
+	fields, e := objectDoc([]byte(text))
+	if e != nil {
+		return "", nil, 0, false, corrupt("session %s: %v", key, e)
+	}
+	if !startedAt(fields, from) {
+		return "", nil, 0, false, nil
+	}
 	return key, []byte(text), rev, true, nil
+}
+
+// startedAt says whether the session record doc was started under key: its supervisor records the folder it started in
+// (stop_dir), which a swap or a move does not change. Only that key follows the session where it moved: any other
+// name, empty or not, reaches no session by its id.
+func startedAt(doc map[string]json.RawMessage, key string) bool {
+	var dir string
+	return key != "" && json.Unmarshal(doc["stop_dir"], &dir) == nil && dir != "" && filepath.Base(dir) == key
+}
+
+// heldElsewhere refuses a put of session id under key while another key holds it: one session has one record, and only a swap or
+// a move puts it under another key.
+func heldElsewhere(ctx context.Context, tx *sql.Tx, key, id string) error {
+	if id == "" {
+		return nil
+	}
+	var other string
+	switch e := tx.QueryRowContext(ctx, `SELECT device FROM session_docs WHERE session_id = ? AND device <> ? LIMIT 1`, id, key).
+		Scan(&other); {
+	case errors.Is(e, sql.ErrNoRows):
+		return nil
+	case e != nil:
+		return fmt.Errorf("sqlite: session %s: %w", id, e)
+	}
+	return fmt.Errorf("%w: session %s is held under device %s: only a swap or a move puts it under another", ErrSessionRecord, id, other)
 }
 
 // storedSession is one session_docs row.
@@ -369,6 +405,9 @@ func movedSession(ctx context.Context, tx *sql.Tx, from, id string) (storedSessi
 	doc, e := objectDoc([]byte(text))
 	if e != nil {
 		return out, false, corrupt("session %s: %v", out.key, e)
+	}
+	if !startedAt(doc, from) {
+		return storedSession{}, false, nil
 	}
 	out.doc = doc
 	return out, true, nil

@@ -64,7 +64,7 @@ def box_ns(
         H=SimpleNamespace(launch_settings=lambda app: {}),
         DEVICE_RAM_GB=1.5,
         RAM_RESERVE_GB=1.0,
-        SUPERVISED=[None],
+        SUPERVISED=[None, None],
     )
     base.update(over)
     if _real_claim:  # the real _up_warm (other tests use the fake claim)

@@ -147,13 +147,31 @@ func (h *Up) handleState(ctx context.Context, c *service.Request, args *schema.U
 		return h.refuseUnstarted(c, "up", started, stateUsage("up --state starts a named device", "frostline --device NAME up --state "+deref(args.State))), nil
 	}
 	paused := args.Paused != nil && *args.Paused
+	if paused && launchShaped(args, c) { // a copy is taken by a plain up --state, which never names what the copy was launched with
+		return h.refuseUnstarted(c, "up", started, stateUsage("--paused makes a copy for a plain up --state to take: it takes no launch options",
+			"frostline --device NAME up --state "+deref(args.State)+" --paused")), nil
+	}
 	took := &reached{Run: run.ID, State: state.ID, Step: state.Step, Paused: paused}
-	if !paused && !c.Pinned { // a pinned token reaches only its own device: no copy is moved into it
+	switch {
+	case paused, c.Pinned: // a pinned token reaches only its own device: no copy is moved into it
+	case launchShaped(args, c):
+		took.Fallback = "the call names launch options a paused copy was not launched with"
+	default:
 		if reply, ok := h.takeCopy(ctx, c, run, state, took, started); ok {
 			return reply, nil
 		}
 	}
 	return h.replayState(ctx, c, args, run, plan, state, took, started)
+}
+
+// launchShaped says whether an up --state call names how its device is launched (--requires, secrets, an environment, a
+// locale, an uploaded app, ...): a paused copy was launched without them, so only a replay's fresh launch honours them. How long the
+// device lives and how long the call waits shape no launch.
+func launchShaped(args *schema.UpArgs, c *service.Request) bool {
+	sub := *args
+	sub.State, sub.Paused, sub.Target, sub.App, sub.Minutes, sub.Deadline, sub.Timeout, sub.Queue, sub.NoWait = nil, nil, nil, nil, nil, nil, nil, nil, nil
+	raw, err := json.Marshal(&sub)
+	return err != nil || string(raw) != "{}" || len(c.LaunchSecrets) > 0 || c.InputFile != nil // an uploaded app: not the copy's
 }
 
 // resolve reads RUN:STATE: the kept run, its flow's plan and the state.
@@ -174,6 +192,12 @@ func (u *UpState) resolve(ctx context.Context, c *service.Request, handle string
 	}
 	if c.Foreign(run.By) {
 		return nil, nil, flowplan.State{}, service.CustodyFailure(&c.Caller, "flow run "+id)
+	}
+	if c.Pinned && (run.Device == "" || run.Device != string(c.Device)) { // as a snapshot: only what ran on the pinned device
+		f := service.Fail(service.ClassPermission, "flow run "+id+" did not run on device "+string(c.Device)+
+			", the device this token is pinned to: a pinned token replays only that device's flow runs")
+		f.Next = "frostline test flow FILE   (a run on this device)"
+		return nil, nil, flowplan.State{}, f.WithText("refused_by", "pin")
 	}
 	held := &flowTree{tar: tree, file: strings.TrimPrefix(strings.TrimPrefix(run.File, strings.TrimSuffix(run.Root, "/")), "/")}
 	text, err := held.text()
@@ -222,6 +246,7 @@ func (u *UpState) pick(ctx context.Context, c *service.Request, run ports.FlowRu
 	if err != nil {
 		return "", nil, nil
 	}
+	now := unixSeconds(u.now())
 	var best string
 	var bestRec *atStateRecord
 	var bestRaw json.RawMessage
@@ -233,16 +258,33 @@ func (u *UpState) pick(ctx context.Context, c *service.Request, run ports.FlowRu
 		}
 		at := rec.AtState
 		// an agent's call takes only the copies its own session made; a person's, those no agent session made
-		if at == nil || !at.Copy || at.Run != run || at.Step != step || at.FrozenAt == 0 || at.Taken != 0 || rec.Phase != "ready" ||
+		if at == nil || !at.Copy || at.Run != run || at.Step != step || at.FrozenAt == 0 || !claimLapsed(at.Taken, now) || rec.Phase != "ready" ||
 			at.By != runBy(c) {
 			continue
 		}
-		if bestRec == nil || at.FrozenAt < bestRec.AtState.FrozenAt {
-			best, bestRec, bestRaw = key, &rec, fields["at_state"]
+		if bestRec != nil && at.FrozenAt >= bestRec.AtState.FrozenAt {
+			continue
 		}
+		var folder string
+		// a copy stays at the name it was paused under: a session a take moved off it is a device in use, whatever its note
+		// still says
+		if json.Unmarshal(fields["stop_dir"], &folder) != nil || folder == "" || filepath.Base(folder) != key {
+			continue
+		}
+		if same, err := u.Sessions.sameOwner(ctx, device, key); err != nil || !same { // another member's copy is theirs
+			continue
+		}
+		best, bestRec, bestRaw = key, &rec, fields["at_state"]
 	}
 	return best, bestRec, bestRaw
 }
+
+// staleClaim is how long a copy's claim holds: a take thaws, checks and moves its copy within seconds, so a claim older than this
+// is one whose up --state ended before it finished (the core stopped), and the copy may be taken again.
+const staleClaim = 60.0
+
+// claimLapsed says whether a copy claimed at taken (unix seconds; 0: never) is free to take at now.
+func claimLapsed(taken, now float64) bool { return taken == 0 || now-taken > staleClaim }
 
 // claim marks the copy taken, only if its note is still the one read (another take claims it at most once).
 func (u *UpState) claim(ctx context.Context, key string, rec *atStateRecord, raw json.RawMessage) string {
@@ -374,6 +416,9 @@ func (u *UpState) down(ctx context.Context, c *service.Request, device, id strin
 // check reads device's screen against a state's anchor: every label must be on screen, and, with picture, the screen within
 // anchorBits of the one recorded. It answers the bits off and why not ("" when it holds).
 func (u *UpState) check(ctx context.Context, device string, at *atState, picture bool) (int, string) {
+	if picture && len(at.Labels) == 0 && at.DHash == "" { // a copy is taken on what its note says it shows: a note of nothing is no copy
+		return 0, "the copy's note records neither labels nor a picture"
+	}
 	obs, err := u.Observe(ctx, model.DeviceID(device))
 	if err != nil {
 		return 0, "the screen could not be read (" + err.Error() + ")"

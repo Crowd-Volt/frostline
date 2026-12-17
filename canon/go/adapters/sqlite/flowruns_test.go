@@ -39,3 +39,29 @@ func TestFlowRunsKeepTheNewestAndRefuseWhatTheyNeverHold(t *testing.T) {
 		t.Fatalf("a bad id: %v %v", found, err)
 	}
 }
+
+// SEC-3252: the kept folders together stay under MaxFlowRunBytes: the oldest go first, and the newest always stays.
+func TestFlowRunsKeepTheirFoldersUnderAByteBound(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{Now: func() time.Time { now = now.Add(time.Millisecond); return now }})
+	ctx := t.Context()
+	full := make([]byte, sqlite.MaxFlowRunTree)
+	per := sqlite.MaxFlowRunBytes / sqlite.MaxFlowRunTree // full folders the bound holds
+	for i := range per + 2 {
+		must(t, store.PutFlowRun(ctx, ports.FlowRunID(fmt.Sprintf("%012x", i)), []byte(`{}`), full))
+	}
+	kept := 0
+	for i := range per + 2 {
+		_, _, found, err := store.FlowRun(ctx, ports.FlowRunID(fmt.Sprintf("%012x", i)))
+		must(t, err)
+		if found {
+			kept++
+			if i < 2 {
+				t.Errorf("run %d, among the oldest, was kept", i)
+			}
+		}
+	}
+	if kept != per {
+		t.Fatalf("%d full folders kept, want %d", kept, per)
+	}
+}

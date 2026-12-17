@@ -24,6 +24,7 @@ import (
 type prepWorld struct {
 	Store
 	docs    map[string]map[string]any
+	owners  map[string]string // device -> its owner record (none: unowned)
 	live    ports.HomeListing
 	seeds   map[string]ports.HomeListing // store key -> its home
 	marks   map[string]string
@@ -137,9 +138,15 @@ func (w *prepWorld) SwapSessions(_ context.Context, a, b, idA, idB string) error
 	return nil
 }
 
-func (w *prepWorld) DeviceOwner(context.Context, string) (string, bool, error) { return "", false, nil }
-func (w *prepWorld) SessionsChanged(string) <-chan struct{}                    { return make(chan struct{}) }
-func (w *prepWorld) IsRecordError(error) bool                                  { return false }
+func (w *prepWorld) DeviceOwner(_ context.Context, device string) (string, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	owner, ok := w.owners[device]
+	return owner, ok, nil
+}
+
+func (w *prepWorld) SessionsChanged(string) <-chan struct{} { return make(chan struct{}) }
+func (w *prepWorld) IsRecordError(error) bool               { return false }
 
 // the host
 

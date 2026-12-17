@@ -3,6 +3,7 @@
 package lifecycleverbs
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -199,6 +200,11 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		}
 		return map[string]any{"doc": rawOrNull(got, found), "rev": rev}, nil
 	case "put":
+		kept, noteErr := h.withCoreNote(ctx, key, doc)
+		if noteErr != nil {
+			return nil, noteErr
+		}
+		doc = kept
 		rev, err := store.PutSession(ctx, key, doc, h.Gone, own...)
 		if err != nil {
 			return nil, err
@@ -209,6 +215,9 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		var fields []string
 		if json.Unmarshal([]byte(deref(args.Fields)), &fields) != nil {
 			return nil, fmt.Errorf("%w: --fields is a JSON list of names", errSessionUsage)
+		}
+		if slices.Contains(fields, coreNote) {
+			return nil, fmt.Errorf("%w: %s is the core's own note of a record (up --state writes it)", errSessionUsage, coreNote)
 		}
 		claims := h.Boost != nil && h.claimPublished(ctx, key, doc, fields)
 		wrote, rev, err := h.merge(ctx, key, doc, fields, expect, own)
@@ -258,16 +267,11 @@ func (h *Session) swap(ctx context.Context, a, b, idA, idB string) (bool, error)
 	if a == soloKey || b == soloKey {
 		return false, fmt.Errorf("%w: a swap names two devices", errSessionUsage)
 	}
-	mine, okA, err := h.Store.DeviceOwner(ctx, a)
-	if err != nil {
+	if same, err := h.sameOwner(ctx, a, b); err != nil || !same {
+		if err == nil {
+			err = fmt.Errorf("%w: devices %s and %s do not belong to the same account", errSessionUsage, a, b)
+		}
 		return false, err
-	}
-	theirs, okB, err := h.Store.DeviceOwner(ctx, b)
-	if err != nil {
-		return false, err
-	}
-	if okA != okB || mine != theirs {
-		return false, fmt.Errorf("%w: devices %s and %s do not belong to the same account", errSessionUsage, a, b)
 	}
 	if err := h.Store.SwapSessions(ctx, a, b, idA, idB); err != nil {
 		if errors.Is(err, ports.ErrSwapChanged) {
@@ -283,22 +287,17 @@ func (h *Session) swap(ctx context.Context, a, b, idA, idB string) (bool, error)
 	return true, nil
 }
 
-// move puts session id, live at key from, under key to, which holds no live session (up --state takes a paused copy). A key that
-// has an owner takes only a session of the same account.
+// move puts session id, live at key from, under key to, which holds no live session (up --state takes a paused copy). The two
+// keys must belong to the same account, as a swap's do: an owned copy never moves into an unowned name.
 func (h *Session) move(ctx context.Context, to, from, id string) error {
 	if to == soloKey || from == soloKey {
 		return fmt.Errorf("%w: a move names two devices", errSessionUsage)
 	}
-	mine, okTo, err := h.Store.DeviceOwner(ctx, to)
-	if err != nil {
+	if same, err := h.sameOwner(ctx, to, from); err != nil || !same {
+		if err == nil {
+			err = fmt.Errorf("%w: devices %s and %s do not belong to the same account", errSessionUsage, to, from)
+		}
 		return err
-	}
-	theirs, okFrom, err := h.Store.DeviceOwner(ctx, from)
-	if err != nil {
-		return err
-	}
-	if okTo && (!okFrom || mine != theirs) {
-		return fmt.Errorf("%w: devices %s and %s do not belong to the same account", errSessionUsage, to, from)
 	}
 	if err := h.Store.MoveSession(ctx, to, from, id); err != nil {
 		if errors.Is(err, ports.ErrSwapChanged) {
@@ -310,6 +309,50 @@ func (h *Session) move(ctx context.Context, to, from, id string) error {
 		h.keepRunCopy(ctx, merged)
 	}
 	return nil
+}
+
+// coreNote is the field of a session record only the core writes: up --state's note of the state a device is at, and of a paused
+// copy.
+const coreNote = "at_state"
+
+// withCoreNote is a put's doc with the core's note of the record it replaces: the stored one while the record is the same
+// session's, none for a new session's. A put never writes the note itself (a writer that read the record carries it back as read).
+func (h *Session) withCoreNote(ctx context.Context, key string, doc []byte) ([]byte, error) {
+	var next map[string]json.RawMessage
+	if !jsonObject(doc, &next) || next == nil {
+		return doc, nil // the store refuses what is not one record
+	}
+	var stored map[string]json.RawMessage
+	got, _, found, err := h.Store.Session(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	keep, had := json.RawMessage(nil), false
+	if found && json.Unmarshal(got, &stored) == nil && jsonText(stored["id"]) != "" && jsonText(stored["id"]) == jsonText(next["id"]) {
+		keep, had = stored[coreNote]
+	}
+	if cur, named := next[coreNote]; named == had && (!had || bytes.Equal(cur, keep)) {
+		return doc, nil
+	}
+	if had {
+		next[coreNote] = keep
+	} else {
+		delete(next, coreNote)
+	}
+	return json.Marshal(next)
+}
+
+// sameOwner says whether devices a and b belong to the same account: both owned by one, or neither owned.
+func (h *Session) sameOwner(ctx context.Context, a, b string) (bool, error) {
+	mine, okA, err := h.Store.DeviceOwner(ctx, a)
+	if err != nil {
+		return false, err
+	}
+	theirs, okB, err := h.Store.DeviceOwner(ctx, b)
+	if err != nil {
+		return false, err
+	}
+	return okA == okB && mine == theirs, nil
 }
 
 // sameID says whether the record doc is session id (a JSON string).

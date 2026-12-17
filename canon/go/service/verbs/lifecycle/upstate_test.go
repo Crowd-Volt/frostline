@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -43,7 +44,7 @@ func newStateWorld(t *testing.T) *stateWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = w.runs.PutFlowRun(t.Context(), "0123456789ab", doc, flowTar(t, parityFlow)); err != nil {
+	if err = w.runs.PutFlowRun(t.Context(), "0123456789ab", doc, flowTar(t)); err != nil {
 		t.Fatal(err)
 	}
 	return w
@@ -158,7 +159,7 @@ func (w *stateWorld) up() *Up {
 
 // copyAt puts a paused copy of the run's state at key, made by session by.
 func (w *stateWorld) copyAt(key, id, state string, step int, by string, picture string) {
-	w.put(key, rec(id, map[string]any{"device": key, "at_state": map[string]any{"run": "0123456789ab", "state": state, "step": step,
+	w.put(key, rec(id, map[string]any{"device": key, "stop_dir": "/s/devices/" + key, "at_state": map[string]any{"run": "0123456789ab", "state": state, "step": step,
 		"labels": []string{"Trail running shoes"}, "dhash": picture, "frozen_at": 1.0, "copy": true, "by": by}}))
 	w.screens[key] = &fakeScreen{labels: []string{"Trail running shoes", "Back"}}
 }
@@ -328,7 +329,7 @@ func TestUpStateRefusesAReplayThatMissesTheStatesLabels(t *testing.T) {
 // --paused replays and pauses the device there: a copy whose note holds the picture it was paused on.
 func TestUpStatePausedLeavesACopy(t *testing.T) {
 	w := newStateWorld(t)
-	w.put("mia-1-c1", rec("c1", map[string]any{"device": "mia-1-c1", "app": map[string]any{"source": "/x/Parity.app"}}))
+	w.put("mia-1-c1", rec("c1", map[string]any{"device": "mia-1-c1", "stop_dir": "/s/devices/mia-1-c1", "app": map[string]any{"source": "/x/Parity.app"}}))
 	w.screens["mia-1-c1"] = &fakeScreen{labels: []string{"Trail running shoes"}}
 	answer, reply := stateCall(t, w.up(), "mia-1-c1", `{"state":"0123456789ab:success","paused":true}`, nil)
 	if reply.Err != nil || reachedOf(t, answer)["paused"] != true {
@@ -454,12 +455,79 @@ func TestUpStatePicksOnlyTheCallersCopiesAndClaimsOnce(t *testing.T) {
 			t.Fatalf("a claimed copy was picked again: %s", again)
 		}
 	}
+	// a session a take moved off its copy's name is in use, even if its note still says copy (its last write failed)
+	w.put("mia-9", rec("mv", map[string]any{"device": "mia-9", "stop_dir": "/s/devices/c-moved", "at_state": map[string]any{
+		"run": "0123456789ab", "state": "success", "step": 6, "labels": []string{"Trail running shoes"}, "frozen_at": 0.1, "copy": true}}))
+	if key, _, _ := u.pick(t.Context(), &service.Request{}, "0123456789ab", 6, "mia-1"); key != "" {
+		t.Fatalf("a moved session was picked as a copy: %q", key)
+	}
+	// a claim whose take never finished (the core stopped between claim and move) lapses: the copy is taken again
+	later := w.up().State
+	later.Now = func() time.Time { return time.Unix(1_800_000_000+61, 0) }
+	if key, _, _ := later.pick(t.Context(), &service.Request{}, "0123456789ab", 6, "mia-1"); key != "c-person" {
+		t.Fatalf("a lapsed claim's copy: %q", key)
+	}
+}
+
+// SEC-3252: a copy owned by another member, or by one when the caller's device has no owner, is not taken (as a swap refuses the
+// pair); the person's own copy is.
+func TestUpStateTakesOnlyACopyOfTheSameOwner(t *testing.T) {
+	w := newStateWorld(t)
+	w.copyAt("c-bob", "b", "success", 6, "", rampHash(false))
+	w.copyAt("c-mia", "m", "success", 6, "", rampHash(false))
+	bobs, ok := w.docs["c-bob"]["at_state"].(map[string]any)
+	if !ok {
+		t.Fatal("no note at c-bob")
+	}
+	bobs["frozen_at"] = 0.5 // bob's is the older: the one picked were owners not compared
+	w.owners = map[string]string{"c-bob": "bob", "c-mia": "mia", "mia-1": "mia"}
+	u := w.up().State
+	if key, _, _ := u.pick(t.Context(), &service.Request{}, "0123456789ab", 6, "mia-1"); key != "c-mia" {
+		t.Fatalf("picked %q, want mia's own copy", key)
+	}
+	if key, _, _ := u.pick(t.Context(), &service.Request{}, "0123456789ab", 6, "fresh"); key != "" {
+		t.Fatalf("an unowned device picked owned copy %q", key)
+	}
+	if err := u.Sessions.move(t.Context(), "fresh", "c-bob", "b"); err == nil || !strings.Contains(err.Error(), "do not belong to the same account") {
+		t.Fatalf("an owned copy moved into an unowned name: %v", err)
+	}
+	if err := u.Sessions.move(t.Context(), "mia-1", "c-mia", "m"); err != nil {
+		t.Fatalf("mia's copy into mia's device: %v", err)
+	}
+}
+
+// SEC-3252: a call through a token pinned to a device replays only the runs that ran on that device, as it restores only that
+// device's snapshots.
+func TestUpStatePinnedTokenReplaysOnlyItsDevicesRuns(t *testing.T) {
+	w := newStateWorld(t)
+	doc, _ := json.Marshal(map[string]any{"id": "cccccccccccc", "file": "/f/states.yaml", "root": "/f", "app": "Parity", "device": "mia-1"})
+	if err := w.runs.PutFlowRun(t.Context(), "cccccccccccc", doc, flowTar(t)); err != nil {
+		t.Fatal(err)
+	}
+	u := w.up().State
+	pinnedTo := func(device string) *service.Request {
+		return &service.Request{Caller: service.Caller{Pinned: true}, Device: wire.DeviceID(device)}
+	}
+	// a run no session made (the person's own, made on no recorded device) and another device's run are both refused
+	for _, tc := range []struct{ device, run string }{{"mia-1", "0123456789ab"}, {"mia-2", "cccccccccccc"}} {
+		_, _, _, f := u.resolve(t.Context(), pinnedTo(tc.device), tc.run+":success")
+		if f == nil || !strings.Contains(f.Message, "did not run on device "+tc.device) || string(f.Fields["refused_by"]) != `"pin"` {
+			t.Fatalf("%s on %s: %+v", tc.run, tc.device, f)
+		}
+	}
+	if _, _, _, f := u.resolve(t.Context(), pinnedTo("mia-1"), "cccccccccccc:success"); f != nil {
+		t.Fatalf("the pinned device's own run: %+v", f)
+	}
+	_, reply := stateCall(t, w.up(), "mia-2", `{"state":"cccccccccccc:success"}`, func(c *service.Request) { c.Pinned = true })
+	if reply.Err == nil || w.engine.got != nil || len(w.said()) != 0 {
+		t.Fatalf("a pinned refusal acted: %+v %q", reply.Err, w.said())
+	}
 }
 
 func TestUpStateRefusals(t *testing.T) {
 	w := newStateWorld(t)
 	doc, _ := json.Marshal(map[string]any{"id": "bbbbbbbbbbbb", "file": "/f/states.yaml", "root": "/f", "app": "Parity", "by": "s-1"})
-	if err := w.runs.PutFlowRun(t.Context(), "bbbbbbbbbbbb", doc, flowTar(t, parityFlow)); err != nil {
+	if err := w.runs.PutFlowRun(t.Context(), "bbbbbbbbbbbb", doc, flowTar(t)); err != nil {
 		t.Fatal(err)
 	}
 	asAgent := func(c *service.Request) { c.RunOwnerOnly, c.Session = true, "s-2" }
@@ -528,5 +596,78 @@ func TestDHashTellsPicturesApart(t *testing.T) {
 	}
 	if sum := dhash(ports.Pixels{Width: 4, Height: 4, RGBA: make([]byte, 64)}); sum != [8]byte{} {
 		t.Fatal("a picture too small hashes")
+	}
+}
+
+// SEC-3252: a copy is taken on what its note says, so only the core writes the note: a `_session merge` of it is refused, and a
+// put carries back the stored note of the same session whatever its doc says (a new session's record starts with none).
+func TestOnlyTheCoreWritesTheStateNote(t *testing.T) {
+	w := newPrepWorld()
+	note := map[string]any{"run": "0123456789ab", "step": 6, "copy": true, "frozen_at": 1.0}
+	w.put("dev", rec("s1", map[string]any{"at_state": note}))
+	h := &Session{Store: w}
+	action, fields, doc := "merge", `["at_state"]`, `{"id":"s1","at_state":{"copy":false}}`
+	if _, err := h.run(t.Context(), action, "dev", &schema.InternalSessionArgs{Action: &action, Fields: &fields, Doc: &doc}, nil); !errors.Is(err, errSessionUsage) {
+		t.Fatalf("a merge of the note: %v", err)
+	}
+	stored, err := json.Marshal(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ doc, want string }{
+		{`{"id":"s1","state":"ready","at_state":{"copy":false,"labels":[]}}`, string(stored)}, // a forged note: the stored one stays
+		{`{"id":"s1","state":"ready"}`, string(stored)},                                       // a put that left it out keeps it
+		{`{"id":"s2","state":"launching","at_state":{"copy":true}}`, ""},                      // a new session's record: none
+	} {
+		out, err := h.withCoreNote(t.Context(), "dev", []byte(tc.doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		if string(got["at_state"]) != tc.want {
+			t.Errorf("put %s: note %s, want %s", tc.doc, got["at_state"], tc.want)
+		}
+	}
+	// a copy whose note records neither labels nor a picture is no copy: its check fails before any screen is read
+	u := newStateWorld(t).up().State
+	if _, why := u.check(t.Context(), "none", &atState{Copy: true}, true); why == "" {
+		t.Fatal("an empty note passed the copy's check")
+	}
+}
+
+// A call that names how its device is launched is replayed onto a fresh launch, never given a copy launched without it.
+func TestUpStateLaunchOptionsNeedAReplay(t *testing.T) {
+	str := func(s string) *string { return &s }
+	n := int64(30)
+	for _, tc := range []struct {
+		secrets map[string]string
+		args    schema.UpArgs
+		want    bool
+	}{
+		{nil, schema.UpArgs{State: str("0123456789ab:success"), Minutes: &n}, false},
+		{nil, schema.UpArgs{State: str("0123456789ab:success"), Requires: str("camera")}, true},
+		{nil, schema.UpArgs{State: str("0123456789ab:success"), Locale: str("fr_FR")}, true},
+		{map[string]string{"TOKEN": "x"}, schema.UpArgs{State: str("0123456789ab:success")}, true},
+	} {
+		if got := launchShaped(&tc.args, &service.Request{LaunchSecrets: tc.secrets}); got != tc.want {
+			t.Errorf("%+v %v: %v, want %v", tc.args, tc.secrets, got, tc.want)
+		}
+	}
+	upload, err := os.CreateTemp(t.TempDir(), "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = upload.Close() }()
+	if !launchShaped(&schema.UpArgs{State: str("0123456789ab:success")}, &service.Request{InputFile: upload}) {
+		t.Error("an uploaded app took a copy of the run's")
+	}
+	// SEC-3258: a copy made with launch options would reach a later plain take that never named them: --paused refuses them
+	w := newStateWorld(t)
+	_, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success","paused":true,"locale":"fr_FR"}`, nil)
+	if reply.Err == nil || !strings.Contains(reply.Err.Message, "takes no launch options") || w.engine.got != nil || len(w.said()) != 0 {
+		t.Fatalf("--paused with a locale: %+v %q", reply.Err, w.said())
 	}
 }

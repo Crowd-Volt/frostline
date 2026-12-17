@@ -184,7 +184,7 @@ class SupervisionStart(_Box):
             with mock.patch.object(F, 'STATE', state), mock.patch.object(F.SS, 'hold'), \
                     mock.patch.object(F.SS, 'drain'), mock.patch('atexit.register'), \
                     mock.patch.object(F, 'read_session', return_value={'id': 's1', 'run': d}), \
-                    mock.patch.object(F, 'SUPERVISED', [None]):   # the process this test runs in supervises no session
+                    mock.patch.object(F, 'SUPERVISED', [None, None]):   # the process this test runs in supervises no session
                 with self.assertRaises(KeyError):   # the record of this test stops at the first launch field
                     F.cmd_supervise('s1')
             self.assertEqual(state.stat().st_mode & 0o777, 0o700)
