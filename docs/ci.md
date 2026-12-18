@@ -9,6 +9,7 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 - [Inputs and outputs](#inputs-and-outputs)
 - [How long it takes, and caching](#how-long-it-takes-and-caching)
 - [A self-hosted runner: always warm](#a-self-hosted-runner-always-warm)
+- [Your own image: ready at boot](#your-own-image-ready-at-boot)
 - [Agents in CI](#agents-in-ci)
 
 ## The smallest workflow
@@ -106,8 +107,8 @@ The install skips the setup's first launch on a runner (`--no-prewarm`). With it
 longer here, and the shared-cache build it starts cannot finish within the job. While that build runs, the job's first
 launch was refused because the box was full. So the first `frostline up` of the job does that one-time work instead
 (about 2 minutes here). With kit 4.38.42 the same two runs took 8 min 36 s and 9 min 37 s (Apple's download 3 min 01 s
-and 2 min 38 s; tests 2 min 08 s and 3 min 03 s): the actions cache saves the kit's download, and the runner sets the rest. Public repositories get 4-vCPU runners, which should be faster; that has not been measured
-yet. To skip the install on every run, use a self-hosted runner.
+and 2 min 38 s; tests 2 min 08 s and 3 min 03 s): the actions cache saves the kit's download, and the runner sets the rest. A public repository's runner has 4 vCPU and 16 GiB: there the first flow passed 7 min 18 s to 7 min 23 s
+after the runner started, with or without the kit cached ([numbers](numbers.md#install), MEASURED 2026-12-18, Frostline 0.1.0). To skip the install on every run, use a self-hosted runner.
 
 ## A self-hosted runner: always warm
 
@@ -127,6 +128,41 @@ runner for your repository, and set `install: false`:
 
 The job then starts at the tests. One 8-vCPU machine runs several jobs' devices at once
 ([numbers](numbers.md)). Only let trusted pull requests run on a machine you keep: Frostline is not a sandbox.
+
+## Your own image: ready at boot
+
+A hosted runner installs Frostline on every job, and most of that time is Apple's runtime arriving. A machine started from
+an image that already holds an installed Frostline skips all of it. Its first device is up within a minute of the VM.
+
+[`canon/ci/examples/image/azure-image.sh`](../canon/ci/examples/image/azure-image.sh) makes one in your own Azure
+subscription. Every step goes through `az vm run-command`, so no VM needs a public IP or an open port:
+
+```sh
+# once per release: a VM installs Frostline, builds the shared cache, and becomes an image version (about 20 minutes)
+./azure-image.sh bake --group my-rg --gallery myimages --subnet "$SUBNET_ID"      # prints the image version's ID
+# per job or per runner: a VM from that image
+./azure-image.sh vm --group my-rg --image "$IMAGE_VERSION_ID" --name ci-1 --subnet "$SUBNET_ID"
+./azure-image.sh run --group my-rg --name ci-1 -- frostline up ./MyApp.app
+```
+
+To put more in the image (your app, its toolchain, the GitHub runner), install Frostline on a VM yourself, add them, and
+bake from it: `bake --group my-rg --gallery myimages --from my-vm`.
+
+- **What is in the image.** The installed kit, the account that runs Frostline (`ci` by default), the sealed iOS runtime and
+  its shared cache. It is a *specialized* image: every VM from it has that account and that state, and the same host name, machine ID
+  and SSH host keys. That is fine for a VM that lives for one job; give a long-lived one its own
+  ([install](install.md#cloning-an-installed-machine-private-account-only)).
+- **Where iOS comes from.** The bake VM downloads Apple's iOS runtime from Apple, to that VM, as every install does
+  ([Where does iOS come from?](install.md#where-does-ios-come-from)). Apple's software comes to you under Apple's terms,
+  not ours, and Frostline never ships it. Keep the image in your own subscription.
+- **What it costs, and how long it takes.** A bake takes 14 to 20 minutes and is billed as that VM's time plus the image
+  version's storage (one replica of a 128 GB disk). A VM from the image showed its first device 82 to 105 s after it was
+  created, against 7 to 10 minutes for a hosted runner on the same release
+  ([numbers](numbers.md#ready-made-vm-image), MEASURED 2026-12-18, Frostline 0.1.0).
+- **A CI runner from it.** Bake with the GitHub runner in the image, register each VM as a
+  [just-in-time runner](../canon/ci/examples/README.md#trust-model) when it starts, and delete the VM after its job. Set
+  `install: false` on the action. The trust rules of a self-hosted runner apply: only trusted pull requests.
+- **Each new release** needs a new bake. The image keeps the kit it was made with.
 
 ## Agents in CI
 

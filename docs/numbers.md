@@ -58,9 +58,28 @@ hour at list price), kit 4.38.41 plus the change named in each row. N is the num
 | 8 vCPU, 32 GiB, 128 GB Premium SSD (Azure `Standard_D8ps_v6`), installer, packages beside the first launch | 6 min 45 s and 8 min 16 s (two fresh VMs; Apple's download 3 min 54 s and 5 min 01 s); after the runtime is ready 1 min 49 s and 2 min 17 s (the stock installer, same day: 5 min 57 s and 6 min 51 s); `wait --for cache-ready` 85 s after the installer, then `up settings` 9.2 s | MEASURED 2026-12-16, kit 4.38.42 |
 | 2 to 8 vCPU (Azure `Standard_D2ps_v6`, `D4pls_v6`, `D8pls_v6`, `D8ps_v6`), Premium SSD, `get.sh` | 7 min 26 s (2 vCPU, 7.7 GiB), 8 min 12 s (4 vCPU, 7.7 GiB), 6 min 26 s (8 vCPU, 16 GiB), 5 min 54 s (8 vCPU, 32 GiB); then `up settings` 35.9 s (2 vCPU) and 43.9 s (4 vCPU) while the shared cache builds | MEASURED 2026-12-16, kit 4.38.43 |
 | 4 vCPU, 16 GiB, 128 GB Standard SSD (Azure `Standard_D4ps_v6`) | 11 min 38 s, of which Apple's download 7 min 11 s | MEASURED 2026-12-11, kit 4.38.34.1 |
+| 8 vCPU, 32 GiB, 128 GB Premium SSD (Azure `Standard_D8ps_v6`), `get.sh` | 5 min 30 s, 6 min 09 s and 6 min 33 s (three fresh VMs), of which Apple's download and unpack 2 min 35 s to 3 min 36 s (55 and 40 MB/s: the disk's write cap, then Apple's server); `wait --for cache-ready` 92 to 115 s after the installer; then `up settings` 9.3 s, the sample app 11.9 s, a tap 1.1 s | MEASURED 2026-12-18, Frostline 0.1.0 |
 | GitHub-hosted `ubuntu-24.04-arm`, private repository (2 vCPU, 8 GiB), the action | 5 min 05 s (kit not cached), 4 min 51 s (cached), without the first launch; whole job with one flow 9 min 47 s and 7 min 47 s | MEASURED 2026-12-16, kit 4.38.41 |
+| GitHub-hosted `ubuntu-24.04-arm`, private repository (2 vCPU, 8 GiB), the action | whole job with one flow 10 min 04 s (kit not cached) and 9 min 12 s (cached): making room 60 s and 33 s, the install 4 min 50 s and 4 min 39 s (Apple's download 2 min 46 s at 53 MB/s), the job's first launch 2 min 32 s | MEASURED 2026-12-18, Frostline 0.1.0 |
+| GitHub-hosted `ubuntu-24.04-arm`, public repository (4 vCPU, 16 GiB, 106 GB free), the action | runner start to the flow passed 7 min 23 s and 7 min 18 s (kit not cached, then cached): making room 59 s and 57 s, the install 3 min 43 s and 3 min 40 s (Apple's download 2 min 10 s and 2 min 14 s, 63 to 66 MB/s), the first launch 1 min 42 s and 1 min 37 s, the flow 15 s; then `up` 12 s and a tap 2 s, the shared cache 3 min more, `up` 9 s and a tap 0.7 s | MEASURED 2026-12-18, Frostline 0.1.0 |
 
 Older kits, by disk: [Install on older kits](#install-on-older-kits).
+
+## Ready-made VM image
+
+An installed machine with its shared cache built, captured as an Azure Compute Gallery image
+([CI: your own image](ci.md#your-own-image-ready-at-boot)). MEASURED 2026-12-18, Frostline 0.1.0, Azure `Standard_D8ps_v6`, 128 GB Premium SSD:
+
+| Step | Time |
+|---|---|
+| Bake: VM, install, shared cache, snapshot, image version | 14 to 20 min; the image version alone 10 to 12 min |
+| A VM from the image, created | 33 to 37 s |
+| Its first `up` of the sample app | 32 to 74 s (the disk fills in from the image as it is read, about 47 MB/s) |
+| VM create to the first tap | 82 to 105 s over SSH; 159 s through `az vm run-command` (about 30 s a call) |
+| The same VM stopped and started again (disk filled in) | start 46 s, `up` 21 s |
+
+A hosted runner on the same release spends 7 to 10 minutes before its first flow passes (above): most of it Apple's
+download and the first launch, both of which the image already holds.
 
 ## Install on older kits
 

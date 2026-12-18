@@ -3,6 +3,8 @@
 - [`ios-on-linux/`](ios-on-linux/): build an iOS app on a hosted macOS runner, run its XCUITests and an agent drive on a
   hosted Linux arm64 runner. Start here.
 - Maestro flows on a self-hosted runner, below.
+- [`image/azure-image.sh`](image/azure-image.sh): Frostline installed and its shared cache built, as an image in your own
+  Azure subscription, so a VM from it runs devices about a minute after it starts ([CI](../../../docs/ci.md#your-own-image-ready-at-boot)).
 
 ## Maestro flows on Frostline CI
 
@@ -106,7 +108,8 @@ device. One runner runs one suite; there is no split over runners.
 
 ## Runner image
 
-Prepare once, capture, start ephemeral runners from it:
+Prepare once, capture, start ephemeral runners from it (on Azure, [`image/azure-image.sh`](image/azure-image.sh) `bake --from`
+captures a VM you prepared):
 - the Frostline kit installed with its installer, and `frostline wait --for cache-ready` done;
 - the runner account as the box's only user (its devices share the box's memory; extra team members each take a share);
 - the fixtures' stack (for example a docker compose project bound to localhost, with mock third-party services),
