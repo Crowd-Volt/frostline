@@ -1,7 +1,8 @@
 # frostline setup: the genuine iOS runtime on Linux
 
 `frostline setup` gets the real iOS 26.5 (23F77) simulator runtime onto a Linux machine and seals it as Frostline's
-runtime base layer. It has two routes:
+runtime base layer. Its MEASURED figures are from 2026-11-05, on canon 4.17 or older, unless a line says otherwise; today's
+install times are in [the numbers](../../docs/numbers.md#install). It has two routes:
 
 - **download** (the download kit): it downloads the runtime from Apple anonymously, decrypts and extracts it, and verifies
   every file against the pinned manifest. No Mac, no Apple ID and no root are needed. The route lives in
@@ -143,7 +144,7 @@ example `runtime: downloaded, extracted with 7-Zip, verified by fingerprint 52e9
 ## Using an existing runtime (`--import-from`)
 
 On an installed box the runtime is in the shared store, which the installer writes:
-`sudo bash install.sh --yes --import-from SOURCE` (MEASURED 12-02 from the runtime `.dmg`, Apple's domains unreachable:
+`sudo bash install.sh --yes --import-from SOURCE` (MEASURED 2026-12-02, on a kit before 4.38.11, from the runtime `.dmg`, Apple's domains unreachable:
 every file matched, the shared-cache builder was kept, 15m 41s on a 4-vCPU VM).
 
 The source can be a `RuntimeRoot`, an `iOS 26.5.simruntime` bundle, a directory containing one, or Apple's runtime
@@ -153,7 +154,7 @@ its own before using any. The file must be readable by every account (`chmod a+r
 other than root and you can change the file or a folder above it. On a Mac, `xcodebuild -downloadPlatform iOS
 -buildVersion 23F77 -architectureVariant arm64 -exportPath DIR` downloads it; with Xcode 26.4 and later it writes a
 `*.exportedBundle` folder; pass the folder or the large `.dmg` in its `Restore/` folder. Take the Apple silicon (`arm64`)
-variant: the universal one has other bytes (MEASURED on a hosted Mac: the same 727,770 paths, 22.8 GB instead of 16.9 GB),
+variant: the universal one has other bytes (MEASURED 2026-12-06, on a kit before 4.38.32, on a hosted Mac: the same 727,770 paths, 22.8 GB instead of 16.9 GB),
 so its fingerprint differs. A tree is copied (`cp -a --reflink=auto`); a copy made on a Mac must be made as root
 (`sudo tar`, docs/install.md "Bring your own runtime"): without root, a hosted Mac's tar held 81,173 of the 727,770 entries.
 
@@ -188,7 +189,7 @@ fingerprint check refuses such a copy, so make it as root.
 On an installed box the runtime is root's, in the shared store every account reads, so the installer takes the file:
 `sudo bash ./install-RELEASE.sh --yes --import FILE`. The account's own `frostline setup` refuses there and names
 that command, since it cannot write the store, and before the store has a runtime its copy would be one that nothing
-reads (MEASURED 12-14 on a hosted CI runner: the installer then downloaded the runtime again). Root's store build runs zstd
+reads (MEASURED 2026-12-14, on a kit before 4.38.43, on a hosted CI runner: the installer then downloaded the runtime again). Root's store build runs zstd
 over the file as the extractor account, as it runs 7-Zip over an imported `.dmg`. An installed runtime makes
 `--import` a no-op, as with `--import-from`, so an update can pass the same flag again.
 
@@ -202,7 +203,7 @@ verify (which records custody), and the Settings prewarm. Host-bound state is ne
 cache, verdicts, resource views, the shared cache, order records and machine.json. A flipped byte, a truncated file,
 trailing bytes or another build's header are refused before anything is published.
 
-MEASURED, fresh 4-vCPU VMs, StandardSSD: export 150 s, 8.56 GB. Import 547.9 s in total, of which 283 s is the unpack
+MEASURED by 2026-11-11, on a kit before 4.34, fresh 4-vCPU VMs, StandardSSD: export 150 s, 8.56 GB. Import 547.9 s in total, of which 283 s is the unpack
 (disk-bound). A tampered stream was refused in 8.8 s.
 
 ## A read-only runtime image (`--export-image`)
@@ -212,7 +213,7 @@ image with pinned `mksquashfs` flags (needs `squashfs-tools`). The image is repr
 the kit pins its sha256 and size in `canon/stack/setup/images.json` (a hash of a file built from Apple's files, not Apple
 data). On the CI host, the hidden `--import-image FILE|-` hands the bytes to the kit's root mount helper, which keeps the file
 only if it matches the pin and mounts it read-only (`loop,ro,nodev,nosuid`) as the runtime layer. Nothing is unpacked:
-8.65 GB on disk instead of about 19.4 GB, mounted in 0.05 s (MEASURED 2026-11-10, fresh 4-vCPU VMs).
+8.65 GB on disk instead of about 19.4 GB, mounted in 0.05 s (MEASURED 2026-11-10, on a kit before 4.34, fresh 4-vCPU VMs).
 
 What differs on an image host: the image carries no runtime tools, so the simulator shared cache is not built and launches
 run without it (the runtime descriptors' `dyld_cache` note); the launch disk floor drops from 10 GB to

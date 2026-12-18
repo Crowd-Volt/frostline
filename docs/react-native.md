@@ -119,8 +119,8 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 | `frostline rn devmenu` | open the app's dev menu |
 | `frostline rn status` | the running session, or the last launch's run folder |
 | `frostline rn down` | stop the device and wait for its forwards to close |
-| `frostline rn push [APP]` | put the project's JavaScript into a release build and add it, or write it to `--out` (4.38.47) |
-| `frostline rn stamp APP.app` | record the project's native inputs in a build made from it (4.38.47) |
+| `frostline rn push [APP]` | put the project's JavaScript into a release build and add it, or write it to `--out` (0.1.0) |
+| `frostline rn stamp APP.app` | record the project's native inputs in a build made from it (0.1.0) |
 
 | Option | What it does |
 |---|---|
@@ -207,7 +207,7 @@ If the answer says `"device_started": true`, run `frostline down` before you try
 
 ## Release builds without a Mac
 
-From 4.38.47. A development build needs Metro. A release build carries its JavaScript inside it. `rn push` replaces that
+From 0.1.0. A development build needs Metro. A release build carries its JavaScript inside it. `rn push` replaces that
 JavaScript on Linux: a Mac builds the app once, and every JavaScript change after that runs with no Mac. A CI job can do the
 same with the action's `rn-shell` input ([CI](ci.md#react-native-the-mac-builds-once)).
 

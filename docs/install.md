@@ -93,8 +93,8 @@ repository or its releases.
 | **OS** | **Ubuntu 24.04 LTS arm64** | Only tested distribution. Other Linux distributions are untested. |
 | **Kernel** | **Linux 6.8+ with `PROCMAP_QUERY` ioctl (Linux 6.11+)** | `install.sh` and `frostline doctor` probe `PROCMAP_QUERY` directly. Ubuntu 24.04's 6.8 GA and `-lts-24.04` kernels lack it and are refused before any change. Install Ubuntu 24.04 HWE (`sudo apt-get install -y linux-generic-hwe-24.04 && sudo reboot`) or your cloud's rolling kernel (`linux-azure`, `linux-aws`, `linux-gcp`, `linux-oracle`). |
 | **Page size** | **4 KiB** | `getconf PAGESIZE` must print `4096`. 16 KiB / 64 KiB kernels (Asahi Linux, stock Raspberry Pi 5 kernel) cannot run Darling arm64. |
-| **CPUs** | **2 vCPUs minimum**; **8 recommended** | Installer warns on 2–3 vCPUs (launches are faster with 4 or more). 4 and 8 vCPUs are tested. A box admits 1.5 devices per vCPU, up to what its memory holds (`FROSTLINE_MAX_DEVICES=2x` admits 2 per vCPU, `=1x` one, `=N` exactly N). On 8 vCPUs, 12 devices is the default, and 16 ran with the limit raised, each repeating a short UI flow with every step passing; past about 12 busy devices the 8 vCPUs saturate and steps slow down (step p95 1.5 s at 8 devices, 1.9 s at 16). MEASURED, kit 4.38.36, 2026-12-13, our sample app, one run per size: [the numbers](../canon/docs/numbers/HARDWARE-4.38.36.md), [the bench](../canon/ci/examples/bench/). |
-| **Memory (RAM)** | **8 GiB machine minimum** (`MemTotal >= 7400 MiB`); **16 GiB recommended** | Installer refuses below `7400 MiB` and warns below `11400 MiB` (12 GiB). A box admits a device only while its memory holds 1.5 GiB for each one after 2 GiB (2.5 GiB each while launches are uncached). With 8 vCPUs that is 12 devices on 32 GiB, 8 on 16 GiB (a 16 GiB cloud box reports about 15.3 GiB; MEASURED on AWS Graviton4 `c8g.2xlarge`, alpha-4.38.37, 2026-12-13: 8 up in 15.1 s, about 524 MiB each, a 9th refused as full) and 3 on 8 GiB. 8 busy devices used about 6.2 GiB of a 16 GiB box; a device took about 535–585 MiB idle and 690–720 MiB busy. A fresh install peaked at about 2.7 GiB and the shared-cache build at about 5 GiB. On 8 GiB with 3 devices up, a shared-cache rebuild was killed by the kernel, so stop devices before an update. 8 GiB was measured with 8 vCPUs; the 4-vCPU, 8 GiB shape was not. MEASURED, kit 4.38.36, 2026-12-13, our sample app; a large app needs more. |
+| **CPUs** | **2 vCPUs minimum**; **8 recommended** | Installer warns on 2–3 vCPUs (launches are faster with 4 or more). 4 and 8 vCPUs are tested. A box starts a new device while its CPU and memory have room for it, not up to a fixed count ([capacity](../canon/docs/ALPHA-KNOWN-ISSUES.md#devices-and-sessions)); an administrator can cap it at N devices with `FROSTLINE_MAX_DEVICES=N` on the core's unit. How many busy devices ran on which box: [numbers](numbers.md#the-headline-numbers); measure your own with [the bench](../canon/ci/examples/bench/). |
+| **Memory (RAM)** | **8 GiB machine minimum** (`MemTotal >= 7400 MiB`); **16 GiB recommended** | Installer refuses below `7400 MiB` and warns below `11400 MiB` (12 GiB). A box keeps 2 GiB plus 20 % of its memory free, and starts a device only while that device's expected memory fits in the rest. Stop devices before an update on an 8 GiB box: there a shared-cache rebuild beside 3 devices was killed by the kernel. Devices and memory measured on 8, 16 and 32 GiB boxes: [numbers](numbers.md#density-on-older-kits); a large app needs more. |
 | **Disk** | **45 GB free minimum** for a first install; **80 GB+ comfortable** | Installer refuses below 45 GB free for a first install (`FLOOR_DISK_GB=45`, `SETUP_KEEP_FREE_GB=15`), or, when the runtime is already cached, the launch floor (10 GB, `LAUNCH_FLOOR_GB`) plus what the kit adds (about 2 GB for a 0.25 GB kit). Installed kit + runtime uses ~29 GB (~35 GB peak during setup; Apple's runtime is ~17 GB). Fast SSD write throughput matters more than CPU count for install time. |
 | **Access & init** | `sudo`, **`systemd` as PID 1**, Python 3.10+ | Launches run as `systemd --user` units. Tested in privileged Docker; not in WSL. |
 | **Network** | Outbound HTTPS | Needed for Ubuntu `apt` packages and Apple's iOS 26.5 simulator runtime (~8.5 GB, downloaded anonymously from `gdmf.apple.com` and `updates.cdn-apple.com`; no Apple ID), unless you bring the runtime yourself (`--import-from`, §3). |
@@ -104,12 +104,12 @@ repository or its releases.
 
 | Environment | Status | Notes |
 |---|---|---|
-| Azure Arm VMs (`Standard_D4ps_v6`, `Standard_D8ps_v6` — Cobalt 100 / Neoverse N2), Ubuntu 24.04 arm64, 6.11+ kernel | **Tested (MEASURED)** | All fresh-VM install timings, floor tests (including 8 GiB / 41 GB free), and multi-app board runs were measured here. |
+| Azure Arm VMs (`Standard_D4ps_v6`, `Standard_D8ps_v6` — Cobalt 100 / Neoverse N2), Ubuntu 24.04 arm64, 6.11+ kernel | **Tested (MEASURED, latest 2026-12-16, kit 4.38.43)** | All fresh-VM install timings ([numbers](numbers.md#install)), floor tests (including 8 GiB / 41 GB free), and multi-app board runs were measured here. |
 | AWS Graviton4 (`c8g.2xlarge`, Neoverse V2), Ubuntu 24.04 arm64, `7.0.0-aws` kernel, 4 KiB pages | **Tested (MEASURED 12-13)** | alpha-4.38.37: installer 369 s on a 60 GB gp3 disk, `frostline doctor` clean, 8 devices ready at once in 15.1 s (about 524 MiB each), 48 of 48 flow steps passed, no `SIGILL`. Other Graviton4 shapes (`m8g`/`r8g`) have the same cores. |
 | AWS Graviton3 (`c7g`/`m7g`), Google Cloud Axion, NVIDIA Grace | **Untested (spec-compatible)** | Carry `ilrcpc` + `jscvt` by hardware spec; use Ubuntu 24.04 arm64 with a `PROCMAP_QUERY` (6.11+) kernel. |
 | Ubuntu 24.04 arm64 VM on Apple Silicon (OrbStack, UTM, Parallels) | **Untested (expected compatible)** | Must use 4 KiB kernel pages and a `PROCMAP_QUERY` (6.11+) kernel. |
-| GitHub-hosted `ubuntu-24.04-arm` (private repository: 2 vCPU, 8 GiB) | **Tested (MEASURED 12-02)** | Needs room made (about 34 GB free as shipped, 53 GB after removing unused SDKs) and `sudo chmod go-w /opt`; [the example workflow](../canon/ci/examples/ios-on-linux/) does both. |
-| Privileged Docker container on an Ubuntu 24.04 arm64 host | **Tested (MEASURED 12-02)** | [Container example](../canon/ci/examples/ios-on-linux/container/); a privileged container is root on its host. |
+| GitHub-hosted `ubuntu-24.04-arm` (private repository: 2 vCPU, 8 GiB) | **Tested (MEASURED 2026-12-02, alpha-4.38.10; 2026-12-16, kit 4.38.41: [CI](ci.md#how-long-it-takes-and-caching))** | Needs room made (about 34 GB free as shipped, 53 GB after removing unused SDKs) and `sudo chmod go-w /opt`; [the example workflow](../canon/ci/examples/ios-on-linux/) does both. |
+| Privileged Docker container on an Ubuntu 24.04 arm64 host | **Tested (MEASURED 2026-12-02, on a kit before 4.38.11)** | [Container example](../canon/ci/examples/ios-on-linux/container/); a privileged container is root on its host. |
 | x86_64 / Intel / AMD; AWS Graviton2 (`m6g`/`c6g`/`t4g`/`g5g`); Ampere Altra (Neoverse N1); Raspberry Pi / Cortex-A7x; 16K/64K page kernels; kernels without `PROCMAP_QUERY`; rootless Podman (its account cannot make the shared store's idmapped mounts); WSL | **Unsupported** | Graviton2 (`g5g`) was measured failing at launch with `SIGILL`; installer now blocks unsupported CPUs and kernels up front. |
 
 ## 2. Download Release Assets
@@ -161,22 +161,7 @@ frostline --version
 - **Whose box this is:** the installer sets Frostline up for the account that ran `sudo` (or `--user NAME`). The core, the apps and their data belong to that account: the state is `~/.local/state/frostline`, the core is a systemd user service with lingering, and its socket is private to you. No service user runs Frostline and no sudoers entry is created (the one system account added, `frostline-extract`, has no login and only unpacks a `.dmg` during setup). **A team box** (`sudo bash install.sh --team`, then `sudo frostline team add NAME` for each person) is several such accounts side by side: every member has their own core, state, apps, devices and `frostline serve` (for their laptop), and one root service, the arbiter, keeps what they share: who is a member (`/etc/frostline/team.json`), how many devices each member and the box may run at once, the forward leases, and the administrators' read-only list of everyone's devices (`frostline team ls --devices`). Details: `canon/docs/ARBITER.md`.
 - **Coming from a release with the `frostline` service user (4.38 and older, one person's box):** run the new installer or `frostline update --from KIT` as the person who uses the box, with every device down (`frostline down --all`). The apps and their saved data are copied into your own state (the runtime is downloaded and sealed again for you, as on a fresh box); the old `/var/lib/frostline` and the service user are left untouched for you to delete once you have checked the move. A box with a `frostline-users` group (a 4.38 team install) is refused, changing nothing: install alpha-4.38.33 first (it moves the team to per-member cores), then this release. Going back below this release across the move is not supported.
 - Full install logs are written to `/var/log/frostline-install.log`.
-- **Install time is disk-bound, not CPU-bound** (measured on an earlier preview release, fresh Azure VMs, single run each; 0.1 numbers are not in yet):
-
-  | Machine and disk | Installer | First app on screen (from bare VM) | First cached launch (from bare VM) |
-  |---|---|---|---|
-  | 8 vCPU, Standard SSD 128 GB | 674 s | 711 s | 1,206 s |
-  | 8 vCPU, Premium P20 (512 GB) | 322 s | 362 s | 839 s |
-  | 8 vCPU, Premium P30 (1 TB) | 275 s | 311 s | 785 s |
-  | 4 vCPU, Standard SSD 128 GB | 675 s | 716 s | 1,035 s |
-
-  MEASURED 12-02 (alpha-4.38.10, the installer only, including the first launch): 4-vCPU fresh VM with a 128 GB Standard
-  SSD 649 s (disk use 22 GB over the bare system at its peak); GitHub-hosted `ubuntu-24.04-arm` 425 to 460 s.
-  MEASURED 12-04 (alpha-4.38.15, fresh 4-vCPU VM, 128 GB Standard SSD): installer 728 s, of which Apple's download
-  was 430 s and the first launch 108 s; `frostline wait --for cache-ready` returned 4m 41s after the installer.
-  MEASURED 12-11 (alpha-4.38.34.1, fresh 4-vCPU, 16 GiB VM, 128 GB Standard SSD): installer 698 s, of which Apple's
-  download was 431 s and the first launch 107 s; `frostline wait --for cache-ready`, run after the first-run commands, took 185 s.
-
+- **Install time depends on the disk more than the CPU**: [install timings](numbers.md#install), and [on older kits, by disk](numbers.md#install-on-older-kits).
 - The optional packages (`clang-19`/`llvm-19`, `ffmpeg`, `build-essential`) install beside the first launch, and the installer waits for them before its self-test. `tesseract` is optional and not installed: without it `frostline doctor` warns `missing: tesseract (ocr, tap --text)`, and text reading from pixels (`ocr`, `tap --text`) is off; `sudo apt-get install -y tesseract-ocr` turns it on.
 - Without an app of your own, two built-in apps launch: `frostline up settings` and `frostline up safari`. Other iOS apps (Contacts, Photos and so on) are not in the runtime and answer not-found.
 - You can launch apps immediately after installation. Launches are faster once the background shared cache finishes building (`frostline wait --for cache-ready`).
@@ -236,7 +221,7 @@ kit pins (`stack/runtimes/ios-26.5-23F77.json`, `pins.base_layer.inventory_sha25
 The runtime is then sealed on this machine, and every later `up`, `update` and `doctor` checks it against that seal, as
 for a download.
 
-**What it costs** (MEASURED 12-06):
+**What it costs** (MEASURED 2026-12-06, on a kit before 4.38.32):
 - On the Mac: a hosted macOS 26 runner with Xcode 26.6 downloaded and exported the runtime in 179 s. The export is
   8.5 GB (`Restore/094-56039-099.dmg`, 8,494,282,293 bytes, plus three small plists). A `sudo tar` of the installed
   runtime took 108 s and is 16.9 GB. Both match the pinned fingerprint. Copying to the box takes as long as your network
@@ -291,7 +276,7 @@ frostline app add MyApp.app
 frostline up MyApp
 ```
 
-A device build also runs (alpha-4.38.35 and later): an `.ipa` or `.xcarchive` from an Xcode archive or export (development, ad hoc
+A device build also runs: an `.ipa` or `.xcarchive` from an Xcode archive or export (development, ad hoc
 or enterprise). `app add` converts it for the simulator ([INSTALL-CONTRACT.md §1f](../canon/docs/INSTALL-CONTRACT.md)). App Store
 downloads are encrypted (FairPlay) and are refused.
 

@@ -175,169 +175,17 @@ rename. A device build that would outgrow the box is refused as an archive that 
 | Setup prewarm marker | `setup` after Settings reaches its first screen | `STATE/prewarm-core.json` `{core_sha256}` | derivable | M `canon/stack/tools/frostline_setup.py:1628-1693` |
 | Deferred setup order **[main]** | `prewarm --order later` (setup): the order record of setup's apps is taken by the background job after the shared-cache build | `AGENT/setup-order.json` | derivable | M main `fl:_setup_order_defer`, `_bg_reorder_apps` |
 
-## 4. The edit loop: a changed executable on a running device
-
-The case: one app is installed and running, the build changes only the main executable (or one embedded framework), and the build stream wants the new code on screen without starting a new session. The baseline today is 9.0 s from save to a changed screen, of which `up` is 6.8 s (the build stream's measurement, not from code).
-
-### 4a. What a changed executable invalidates
-
-| item | key or check | after an executable-only (or one-framework) edit | code |
-|---|---|---|---|
-| Staged copy `STATE/frostline-apps/<bid>-<d12>/` | d12 = sha256 of the receipt, which lists every entry's sha256 and the source path | **a new directory and a full copy of the bundle on every edit**. Old directories are never deleted, so disk use grows by one bundle per edit. M (no deleting code). | M `fl:stage_app` (`fl:775-838`) |
-| `STATE/apps/<Name>.app` (only when going through `add`) | the stored tree sig (`app_records.source`: relpath, size, mtime_ns, mode, link) | changed, so `add` copies the build again. The old copy is removed (rename, then rmtree), so it does not grow. | M `flh:add_app`, `flh:added_unchanged` |
-| Content verdicts | (dev, inode, size, mtime_ns, ctime_ns) per file | only the changed files are hashed again | M `verdict_store.py:1-7` |
-| First-touch order record | key = sha256(resolved app path, `'none'`, variant). **No executable identity or hash.** | The same record is still **replayed**, not rejected. Its app entries name files in the previous staged directory. That directory still exists with the same identities, so the replay reads the **old** copy's pages, and the new copy gets no prefetch (its pages are freshly written, so it is mostly resident anyway: I). `freshness()` reports `files` only when under 75% of the record's bytes still match. The app is usually a small share next to the runtime and shared cache (I), so the record stays "current" and is not recorded again. | M `fl:readahead_order_key` (`fl:1106-1114`), `ra:replay_order`, `ra:freshness` |
-| Kept LaunchServices registration | key = (store key, **resolved staged path**, sha256(Info.plist), executable size/mtime_ns/**inode**) | **missed on every edit** (new staged path and new inode). The registration helper runs again, and the app waits for `lsregister.ready` (up to 30 s). The `run.py` comment measured 4.0-6.8 s per registration. A new `PROT/lsd-store/app-<key>/` copy of the store is written each time and never pruned. | M `run.py:530-543`, `run.py:2235-2248`, `run.py:2585-2587` |
-| LaunchServices system store | runtime-only key | unaffected | M `run.py:2190-2201` |
-| Simulator shared cache | runtime receipts, view key, host libraries, tools, generator | unaffected. App images are not in it; dyld_sim loads the executable and embedded frameworks from disk at each process start. | M `ui-runtime-inputs/dyld_cache.py:1-18` |
-| Per-app link cache | none exists. Compile and prebuilt steps take no app input. | nothing to invalidate | M `run.py:1219-1328` (no `command()` argv names the app) |
-| Resource view, base-layer custody, prebuilt store | app-independent | unaffected | M section 3 |
-| Signature status / cdhash / identity | csops opens the executable by its host path on **every call** (D69) | takes effect at the next process start. No code compares CodeDirectory page hashes with the file (no page-hash code in any Darling patch), so a stale ad-hoc signature from a Linux linker is not detected. A linker signature reports `CS_SIGNED` plus the CodeDirectory flags (`0x33f02` covers ADHOC 0x2 and LINKER_SIGNED 0x20000). | M D69, D73 (grep: no `nCodeSlots`/`hashOffset`) |
-| Entitlements | `__TEXT,__entitlements`, slots 5/7, default set: read per call | the new set applies to the next process. App groups are created again by the observer's constructor in each new app process. | M D69/D80/D116, `app_groups.m:125-130` |
-| Services and WebKit-bridge decisions | made by `launch.py` from the bundle **once per `up`** | **not re-decided on a relaunch**. A new WebKit link or a new File Provider appex needs `down` + `up`. | M `launch:181-196`, `launch:520-528` |
-| App data container | per session | kept across relaunches (as on a device) | M `run.py:3510-3550` |
-| Old executable's processes | the runner kills the app by exact PID, matching the executable **name** in its argv | a renamed `CFBundleExecutable` does not match. The generation is then killed as a whole 20 s after the request (`session_killed`). | M `run.py:relaunch_kill_app` (`run.py:425-445`), `run.py:3399-3417` |
-
-### 4b. What `frostline relaunch` does today
-
-| question | answer | code |
-|---|---|---|
-| Mechanism | The CLI writes `RUN/frostline-relaunch-<n>.req` (`{t, from_pid, generation, clear_state, reset, state_from, app}`). The runner takes it, kills the app, archives `frames/` as `frames.g<N>`, applies the reset rules to `Users/runner` and starts the next generation. The CLI waits for a new `client-pid.txt`, then ready (`ReadyWatch`, grace 30 s; `--timeout` default 120 s). | M `fl:_relaunch` (`fl:3480-3600`), `run.py:relaunch_take`, `run.py:3510-3550` |
-| Does it restage the bundle? | **No.** There is no `stage_app`, no new receipt and no `verify_app` for the new generation. `verify_app` runs only before generation 1 and after the last one. | M `run.py:1472`, `run.py:3600-3601` |
-| Default route (no `services`): what is reused | prefix, data home, DNS-SD daemon, Metro front, caches. **darlingserver is restarted** each generation unless the variant has `keepserver` or `device`. The same DisplayHost argv runs again, so **the same staged executable** runs again. A new build is not picked up. | M `launch:401-409` (c85d4a3), `run.py:3334-3350` |
-| `relaunch --app PATH` | The CLI refuses only when the variant **string** contains `nodevice`, `noservices` or `norelaunch`, and requires `PATH/Info.plist`. The runner honours `body['app']` **only when a device host runs**, and a device host runs only with the hosted services (the `device` token is added inside `services_on`). On a default-route session the request is accepted and the **original app is relaunched silently**. | M `fl:3490-3495`, `launch:232-236`, `run.py:3517-3520` |
-| `relaunch --app PATH` on a services session | darlingserver and the device host (lsd, container managers, securityd, ...) are kept. The new generation runs `PATH/<CFBundleExecutable>` **directly from PATH**: no copy, no receipt, no `verify_app`. It is registered with LaunchServices only if its resolved path was not registered earlier **in this session**. A same-path rebuild with a changed Info.plist (URL types, PlugIns) is **not registered again**, so the LaunchServices record is stale. | M `run.py:device_requests` (`run.py:605-631`), `run.py:3517-3520` |
-| Can the guest read an arbitrary PATH? | not established from the code read (Landlock rules for app reads were not traced). I: PATH must at least be readable by the service user (`sudo -u frostline`). | I |
-| Cost | No native-app measurement in the code. Docs, measured on the lab's React Native app: with `keepserver`, "the DisplayHost chain restarts in ~0.8 s; the app is up at +2.1-2.3 s"; the rest is the app's own startup. Refused when under 90 s of the session bound remain. | M `docs/AGENT-INTERFACE.md:385`, `fl:RELAUNCH_MIN_REMAINING_S` |
-| Editing the staged copy in place | Do not. The service user owns it (I), verdicts are identity-keyed, and `verify_app` asserts every byte. A tampered staged dir fails the run's final check. It also fails every later `up` of the same source bytes, because `stage_app` reuses a dir whose `receipt.json` matches **without re-checking its files**. | M `fl:822-823`, `run.py:136-153` |
-
-### 4c. The cheapest correct path today, and what a proper command needs
-
-Cheapest correct path today (default route, every check intact):
+## 4. The edit loop: a new build on a running device
 
 ```
-frostline down
-frostline up --app /path/to/build/Products/MyApp.app      # stable output path: stable order key
+frostline up --dev --app BUILD/MyApp.app                       # once: a device whose host stays up between builds
+frostline relaunch --app BUILD/MyApp.app --until first-ui      # after every build
 ```
 
-- Skip `add` in the loop. `add` copies the bundle into `STATE/apps` and `stage_app` copies it again. `add` without `--no-warm` also runs two extra launches. If `add` is used, use `frostline app add MyApp.app --name MyApp --no-warm` with a stable name. M `fl:cmd_add`
-- Each edit pays: one full bundle copy plus hashing of the changed files (stage), a LaunchServices registration (new staged path), and the normal cold `up`. Disk grows by one bundle plus one LaunchServices store copy per edit until someone deletes `STATE/frostline-apps/<bid>-*` and `PROT/lsd-store/app-*` that no live session uses. M section 4a
-- `relaunch --app` on a services session (`up --variant services`) is faster, but it skips the receipt and `verify_app` and can leave a stale LaunchServices record. Treat it as an experiment, not the contract. M section 4b
-
-PROPOSED: `frostline relaunch --app PATH` that works on every route (or a `replace-exec` alias). Needed pieces:
-
-| step | what | why | status |
-|---|---|---|---|
-| 1 | The CLI runs `stage_app(PATH)` and passes `{dir, receipt_sha256}` in the request body | the same receipt contract as `up` | PROPOSED |
-| 2 | The runner checks the receipt sha256 and runs `verify_app` on the new staged copy before starting the generation; refuse on mismatch | integrity parity with `up` | PROPOSED |
-| 3 | Without a device host, rewrite the DisplayHost argv app path and the bundle-id env keys (`LINUX_DISPLAY_APP_BUNDLE_ID`, `LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME`, `LINUX_UI_OBSERVER_BUNDLE`), as `device_requests` already does for the device host. Or refuse `--app` when no device host runs, instead of the current silent fallback. | fixes the silent relaunch of the old app | PROPOSED |
-| 4 | Register with LaunchServices again when the **kept-store key** (`lsd_app_store_key`: path, Info.plist sha256, executable identity) changes, not when the path changes. For an executable-only edit, keep the staged path stable (step 5), so only an Info.plist change triggers registration. | the registration record comes from Info.plist and PlugIns (I: the executable bytes are not part of it) | PROPOSED |
-| 5 | A stable live slot per source (for example `frostline-apps/<bid>-live/`, swapped atomically to the new content-addressed copy), or keep content addressing and pass the new path through. | stable path: no re-registration, stable order-record identities | PROPOSED (trade-off: a live slot is no longer content-addressed; step 2 keeps it verified) |
-| 6 | Delete the previous staged dir once no generation uses it; prune `frostline-apps/<bid>-*` and `lsd-store/app-*` not used by a live session, keeping the newest 2 | stops the disk growth; makes the old app entries in the order record skip (identity gone) | PROPOSED |
-| 7 | Order record: keep the key. Entries for deleted or changed app files are skipped by the per-file identity check. Do not add the executable hash to the key: that would drop the whole record (runtime and cache entries too) on every edit. | the cheapest correct choice | PROPOSED |
-| 8 | Compare the bundle's services need (`app_services_need`) and WebKit links (`app_links_webkit`) with the session's decision; if they differ, refuse with "needs down + up" | launch.py decides these once per `up` | PROPOSED |
-| 9 | Kill the old app by PID even when the executable name changes (use `client-pid.txt` and the stage-pid parent check only) | avoids the 20 s fallback kill | PROPOSED |
-
-### 4d. As built: `up --dev` and `relaunch --app` (lab 4 L4-0140, turn 41)
-
-The edit loop the build stream asked for (rung 2, `a private note`). M = MEASURED on lab 4
-(8 CPUs, canon4.21.1 `37ef28d4` + L4-0140), I = INFERRED.
-
-```
-frostline up --dev --app BUILD/MyApp.app          # once: the device host (one darlingserver, the device jobs) for any app
-# edit, build, then either
-frostline relaunch --app BUILD/MyApp.app --until first-ui --json
-# or the build stream's current shape
-frostline app add BUILD/MyApp.app --name MyApp --no-warm && frostline relaunch --app STATE/apps/MyApp.app --until first-ui --json
-frostline status --json                           # "app": {display, source, dir, bundle_id, receipt_sha256, executable}, "dev": true
-```
-
-| §4c step | as built | where |
-|---|---|---|
-| 1 restage | `stage_live`: the receipt as `stage_app` (every entry, sha256 through the verdict store), staged into the device's **live slot** `APPS/<bid>-live-<device>`. An entry whose path, sha256 and mode equal the slot's current one is **hard-linked** from it; the rest is copied. The new tree is built beside the slot and swapped in by two renames; the old tree is unlinked (a process still running from it keeps its files). M: 0.018-0.036 s per edit (hello, SpaceQuest 20 MB), against `add --no-warm` 0.12-0.14 s here. | `frostline.py stage_live` |
-| 2 verify | the runner checks the receipt sha256, the receipt kind and path, and `verify_app` (every byte) before the generation starts; a mismatch ends the launch with the reason. The end-of-run check verifies each path against the receipt it last ran with (a live slot changes content). | `run.py relaunch_app_verify` |
-| 3 route | **no argv rewrite on the default route** (the build stream's ask 1: there darlingserver and every device job restart each generation, app spawn 3.2 s vs 1.6-2.1 s). `relaunch --app` **refuses** a session without the device host, with the fix in the message; `up --dev` adds variant `device` (the device host and one darlingserver for any app; M: works without `services`). | `frostline.py _relaunch_stage`, `cmd_up` |
-| 3b same app | `relaunch --app` takes a new build of the session's own app: the device keeps that app's saved data, home and caches. A build with another bundle id is refused with `app-differs` (`needs`: down + up, `next`: `frostline down; frostline up PATH`) before anything is staged or shown to the device. | `frostline.py _relaunch_same_app` |
-| 4 registration | re-registered when the **(path, Info.plist + every PlugIns/*.appex/Info.plist)** key changes, computed when the generation starts; lsd keeps one record per path, so only a path's last registration counts. M: an executable-only edit skips it; an Info.plist change (renamed executable) registers once (+0.6 s app spawn); switching back registers again. | `run.py device_reg_key` |
-| 5 stable slot | the live slot (per bundle id and device). `up --dev` stages into it too, so even the first `relaunch --app` keeps the path. | as step 1 |
-| 6 prune | at every `up` and `relaunch --app`: content-addressed `APPS/<bid>-<d12>` keep the newest 2 per bundle id plus every live session's; `lsd-store/app-*` keep the newest 2 per app path and none for a path that is gone. M: 5 `up`s of new builds per app left 2 dirs per bundle id (+ the slot). | `frostline.py prune_staged` |
-| 7 order record | key unchanged (app source path); the slot's path is stable, so its app entries stay valid; changed files are skipped by identity. | unchanged |
-| 8 decisions | refused with "run frostline down, then up" when the new build needs what the session did not start with (a File Provider extension: services; a WebKit, SafariServices or AuthenticationServices link). A need that went away is allowed. | `frostline.py _relaunch_stage` |
-| 9 kill | the runner kills the exact PID from `client-pid.txt` when its parent is this generation's stage-two image, whatever the executable is called. M: renamed `CFBundleExecutable`, old app gone at 0.08 s (no 20 s fallback). | `run.py relaunch_kill_app` |
-| ask 2 | `--until first-ui` returns at the first UI frame (a first-UI-only poll every 50 ms; `poll()` could spend 1 s on ui-ready's next frame). `frostline wait --still` for the rest. | `ReadyWatch.poll_first` |
-| ask 3 | **`--app-only`: built in L4-0141, see §4e.** | §4e |
-
-**Timings (M, medians of 5, save = the build's file rename, first UI from the relaunch's own clock):**
-
-| app, edit | `relaunch --app BUILD --until first-ui` | `add --no-warm` + `relaunch --app STATE/apps/X.app --until first-ui` | `relaunch --app BUILD` (returns at ready) | `down` + `up --app BUILD` (returns) |
-|---|---|---|---|---|
-| SPMHello (SwiftUI, built on Linux), executable string | **2.62 s** (save → return 2.64) | **2.86 s** (2.88) | first UI 2.71, returns 3.99 | 7.92 s |
-| SpaceQuest (Xcode Debug), `Spacequest.debug.dylib` | **3.30 s** (3.32) | **3.56 s** (3.58) | | 7.43 s |
-| SpaceQuest, resource (`license.txt`) | **2.67 s** (2.70) | **2.93 s** (2.95) | | |
-
-- The changed screen was checked for hello: the new string was in the ui-tree after every relaunch and every `up` (20 of 20).
-- Inside a relaunch (SpaceQuest exe): request taken 0.08-0.14 s, frames archived 0.23-0.34, DisplayHost 0.73-0.85, app spawn 1.63-1.90, first UI 2.5-3.8. The executable edit costs about 0.7 s more than the resource edit at the app's own start (I: the new 9 MB debug dylib is mapped and bound fresh).
-- Build time is not included (the build stream's 0.58 s hello / 1.63 s SpaceQuest); lab 4 made the "build" by rewriting one file the way a linker does (temp file + rename).
-
-### 4e. As built: `relaunch --app-only` (lab 4 L4-0141, turn 42)
-
-```
-frostline up --dev --app BUILD/MyApp.app                                  # once (the device host)
-frostline relaunch --app BUILD/MyApp.app --app-only --until first-ui --json   # every edit
-frostline relaunch --app-only --until first-ui                            # the same build again (a clean app start)
-```
-
-The generation stays: darlingserver, the device host and its jobs, DisplayHost, the FrontBoard host, the genuine CA server and
-the generation's own jobs. Only the app process is replaced: a new scene client for the same bundle id. The app data container
-is kept, as when an app is relaunched on a device.
-
-| piece | as built | where |
-|---|---|---|
-| request | The CLI restages into the live slot (§4d step 1) and writes `RUN/frostline-relaunch-<gen>-ao<n>.req` with `app_only`. The runner verifies the receipt and every byte (`relaunch_app_verify`), writes `frames/app-only.req`, then kills the app by its exact PID. The generation does not end. | `frostline.py _relaunch_app_only`, `run.py app_only_start` |
-| child loop | A device generation's DisplayHost waits on its app child in a loop. When the child exits and `frames/app-only.req` can be renamed to `.taken`, it replaces the child (the same argv and environment) instead of ending the generation. An exit without a request ends the generation as before, so a crash still reaches the runner. `frames/app-only.ready` marks a capable DisplayHost; `frames/app-only.done` names each replacement. | `launcher.c app_child_wait_loop` |
-| scene teardown and recreate | The old child's audit, leases and admissions are retired. Every owner drops the old child's connection and reservation and accepts the next child after the same audit and lease checks: the FrontBoard bridge (old host scene invalidated), the UIS listener, HID delivery and observer, the keyboard service (registry rebinds), and the IOHID transport (a new service port; the touch injector keeps its transport). The resource generation moves on, so the new scene has a new identifier and no old lease can match. | `display.c linux_display_child_replaced`, the owners' `reopen` |
-| layer tree | The genuine CA output drops the old scene's roots, lanes, damage baseline and its generation and child binding; the server, display, owned context and buffer stay. The screen keeps the old frame until the new scene's first frame is composed (only the changed area is copied). Clearing it left the screen blank: MEASURED "Damage empty; framebuffer untouched". | `genuine_ca_output.m resetForNextChild` |
-| evidence and channels | The old child's `uis-initialization-*` rows, audit file, observer text channel and `frostline-ui-ready` move to `frames/app-only.<n>/`. The evidence bound counts the new child's rows (indexes stay unique: an early version reset the index and died on EEXIST under a late write, MEASURED). The CLI resets its text and context counters; the input-plan channel (DisplayHost's injector) continues. | `display.c app_only_archive` |
-| refusals | With the reason, `needs`, and the next command (a full relaunch): no device host; a DisplayHost without app-only; another bundle id; any change in the Info.plist set (the app's or an appex's: scene setup and registration); changed entitlements (`__TEXT,__entitlements`, signature slots 5 and 7); `--clear-state`, `--reset`, `--state-from`; DisplayHost past 3/4 of its fd limit. New services, WebKit or view-service needs are refused as for every `relaunch --app`. A runner refusal (the build is not in the slot this generation runs) becomes a full relaunch, and the CLI says so. | `_app_only_refusal`, `app_only_start` |
-| first UI | The new scene's first committed level-0 frame (a new context row) with a nonblank screen. | `ReadyWatch.poll_first` |
-| restage | `stage_live` keeps its own identity-keyed hash cache beside the slot (path → dev, inode, size, mtime_ns, ctime_ns, sha256). Loading the whole content-verdict store cost 0.35 s per relaunch (MEASURED: 32 marshal files, 6.8 MB); now 0.003-0.016 s. The runner still checks every byte. | `frostline.py _LiveIds` |
-
-**Timings (M, lab 4, 8 CPUs, canon4.21.1 + L4-0140 + L4-0141, medians of 5; save = the build file's rename; first UI and return
-from the relaunch's own clock):**
-
-| app, edit | `--app-only` first UI | `--app-only` save → return | full `relaunch --app` first UI (same build, same turn) |
-|---|---|---|---|
-| SPMHello (SwiftUI, built on Linux), visible string | **0.71 s** (new label in the ui-tree 5/5) | 0.86 s | 2.54 s |
-| SPMHello, executable relink (LC_UUID) | **0.60 s** | 0.75 s | |
-| SpaceQuest (Xcode Debug), main executable relink | **1.06 s** | 1.20 s | |
-| SpaceQuest, `Spacequest.debug.dylib` relink | **1.09 s** | 1.23 s | 2.76 s |
-
-**Re-measured on canon4.22.1 (M, `~/c4221` = the sealed kit `434d5932` + L4-0141, after its shared cache was admitted; medians of 5):**
-
-| app, edit | `--app-only` first UI / return | full `relaunch --app` first UI |
-|---|---|---|
-| SPMHello, visible string | **0.67 s** / 0.83 s | 2.70 s |
-| SPMHello, executable relink | **0.60 s** / 0.76 s | |
-| SpaceQuest, main executable relink | **1.99 s** / 2.16 s (1.63-2.12) | |
-| SpaceQuest, `Spacequest.debug.dylib` | **1.43 s** / 1.60 s | 2.72 s |
-| 50 cycles, hello | 50/50, median 0.60 s, p90 0.83, max 1.01; ui-tree and tap-label after | |
-
-- SpaceQuest's main-executable edit misses 1.5 s on canon4.22.1. The time is the app's own start after the spawn (about 1.8 s; a 0.46 s wait before its audio HAL open in the sampled cycle, against 0.19 s in a dylib cycle). It is not the replacement (spawn at 0.08-0.18 s) (I: app-side variance).
-- Measured before the shared cache was admitted (a fresh install's background build, 603 s), every launch ran uncached: hello app-only 1.24-1.37 s, full 2.87 s. Measure the edit loop only after `setup`'s cache build has finished.
-
-Inside an app-only relaunch (hello): restage 0.002-0.016 s, request taken 0.04-0.10 s, app exit +0.01-0.03 s, replacement
-spawned 0.01-0.06 s after the exit (DisplayHost's replace step 10-56 ms), first UI 0.45-0.6 s after the spawn.
-
-**50 consecutive cycles (M, hello, a new string each time):** 50/50, first UI median 0.62 s, p90 0.68 s, max 0.71 s. After them,
-`ui-tree` showed the 50th string and `tap-label` on it ran (injector `done`). Sampled every 10 cycles:
-- sockets of the session's processes: 120 → 118 (flat);
-- device tree after 50 cycles: 13 processes, one app process;
-- DisplayHost RSS 297 → 311 MB (+14 MB, flattening after cycle 20), threads 50 → 68-72 (flat after cycle 10);
-- DisplayHost fds 182 → 357 (about +3.5 pipes per cycle; limit 4096, so the CLI hands over to a full relaunch at 3/4, about
-  800 cycles);
-- darlingserver RSS 51 → 114 MB (about +1.2 MB per replaced app, linear; its fds are flat at about 200). A full relaunch on the
-  device host keeps darlingserver too, so this is not specific to app-only (I); canon4.6 measured ~45 MB per killed app on a kept
-  darlingserver before. Not bounded here: an edit loop of 500 app-only edits would add about 0.6 GB.
+`relaunch --app` restages the new build and verifies it as `up` does, then restarts only the app: the device's jobs and
+LaunchServices stay up, and the app keeps its saved data, home and caches. It needs a session started with `up --dev`.
+A build of another app (another bundle id) is refused with `app-differs` and the next command: `frostline down`, then
+`frostline up` with that build. All of its options: [the command reference](../../docs/reference/cli.md#frostline-relaunch).
 
 ## 5. Safe optional hints
 

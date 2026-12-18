@@ -55,7 +55,7 @@ present time on the app clock.
 
 ## Network and timers under a time scale
 
-MEASURED on a `--time-scale 16` device with a clock probe (comparing host and device clocks):
+MEASURED 2026-11-18, on a kit before 4.37.7, on a `--time-scale 16` device with a clock probe (comparing host and device clocks):
 
 - Every clock the app reads runs at 1/N: MONOTONIC, REALTIME, gettimeofday, mach_absolute_time, CACurrentMediaTime and
   CFAbsoluteTime advanced 7017 ms while the host advanced 112273 ms.
@@ -65,7 +65,7 @@ MEASURED on a `--time-scale 16` device with a clock probe (comparing host and de
 
 So a healthy network looks N times faster to the app, never slower, and no clock was found that is not scaled.
 
-One thing does go wrong, and it is the network path, not the clocks (MEASURED at scale 16 against a scale 1 control on
+One thing does go wrong, and it is the network path, not the clocks (MEASURED 2026-11-18, on a kit before 4.37.7, at scale 16 against a scale 1 control on
 the same box in the same hour):
 
 - At scale 1, 160 requests in 20 minutes: median 117 ms, slowest 2.3 s, none stalled.
@@ -85,7 +85,7 @@ and home routers on a longer fuse. The general rule: **every timeout on the host
 time the app thinks it has.** NAT and firewall idle timers, a server's keep-alive timeout, a token that expires by the
 wall clock.
 
-Frostline sets host-time TCP keepalive (45 s idle) on the app's sockets whenever `--time-scale` is set (MEASURED: 39
+Frostline sets host-time TCP keepalive (45 s idle) on the app's sockets whenever `--time-scale` is set (MEASURED 2026-11-18, on a kit before 4.37.7: 39
 requests in 22 minutes at scale 16, 0 stalled, slowest 5.1 host s).
 
 What to do today:

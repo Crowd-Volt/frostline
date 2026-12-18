@@ -6,7 +6,7 @@ container is root on its host**, so give it a disposable or dedicated machine.
 
 **Only privileged rootful Docker is supported** (a known limitation of 0.1). Frostline gives each account its view of the
 shared store through an idmapped mount, which the kernel lets only the host's root make: under rootless Podman the
-install stops with `failed to attach idmapping` (MEASURED). Rootless Docker and narrower capability sets are not
+install stops with `failed to attach idmapping` (MEASURED by 2026-12-03, on a kit before 4.38.13). Rootless Docker and narrower capability sets are not
 supported either.
 
 ```sh
@@ -19,6 +19,6 @@ To run XCUITests, copy the test products and your Xcode's `Developer` folder in 
 `docker exec frostline sh -c 'bash /opt/release/install-*.sh --yes --user ci --xctest-platform /path/Developer'`, then
 `frostline test xctest /path/Products`.
 
-MEASURED 12-02 on an 8-vCPU host: image build and install 13 min; `up settings` 17 s; the sample's XCUITest passed
+MEASURED 2026-12-02, on a kit before 4.38.11, on an 8-vCPU host: image build and install 13 min; `up settings` 17 s; the sample's XCUITest passed
 (146 s); the agent drive passed. The volume holds Apple's runtime: never push or share it, or an image committed from a
 running container.

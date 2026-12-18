@@ -1,6 +1,7 @@
 # Numbers
 
-Every number here was measured, and each says on what. Kits change fast: a number names the kit it was measured on.
+Every number here was measured, and each says on what. Kits change fast: a number names the kit (build) it was measured
+on. Release 0.1.0 is build 4.38.47.
 How close the screens come to a Mac is on [compatibility.md](compatibility.md).
 
 ## The headline numbers
@@ -16,7 +17,7 @@ hour at list price), kit 4.38.41 plus the change named in each row. N is the num
 | One idle device | 0.015 cores, 410 to 445 MB (the device's cgroup) | kit 4.38.41; 20 idle devices used 0.33 cores in all |
 | 16 busy devices on one VM, each doing 20 verified taps, 2 rounds | 0 of 320 steps failed; step p50 1.16 to 1.19 s | kit 4.38.41; at 20 devices, 72 to 79 of 400 steps failed |
 | Maestro flows against the iOS Simulator on an Apple M5 Mac (Xcode 27.2, Maestro 2.14) | 1.6x faster (single tap), 1.5x (four screens), 2.0x (Bluesky) | kit 4.38.41, same flows, warm device |
-| Take over a reviewed state live (from the browser's request to a live device) | p50 403 ms, p95 625 ms (N=24) | kit 4.38.41 with `frostline live`; a frozen copy of the state thawed |
+| Take over a reviewed state live (from the browser's request to a live device; a preview, [not in a release yet](review.md#preview-not-in-a-release-yet)) | p50 403 ms, p95 625 ms (N=24) | kit 4.38.41 with `frostline live`; a frozen copy of the state thawed |
 | Browser input to the first changed pixel | p50 88 ms, p95 131 ms (N=20) | Chrome over an ssh forward to the VM, same region |
 
 ## Install
@@ -29,7 +30,29 @@ hour at list price), kit 4.38.41 plus the change named in each row. N is the num
 | 4 vCPU, 16 GiB, 128 GB Standard SSD (Azure `Standard_D4ps_v6`) | 11 min 38 s, of which Apple's download 7 min 11 s | MEASURED 2026-12-11, kit 4.38.34.1 |
 | GitHub-hosted `ubuntu-24.04-arm`, private repository (2 vCPU, 8 GiB), the action | 5 min 05 s (kit not cached), 4 min 51 s (cached), without the first launch; whole job with one flow 9 min 47 s and 7 min 47 s | MEASURED 2026-12-16, kit 4.38.41 |
 
-More install timings, by disk: [install.md](install.md#3-install).
+Older kits, by disk: [Install on older kits](#install-on-older-kits).
+
+## Install on older kits
+
+Fresh Azure VMs, single run each, by disk. The installer then did less (no packages beside the first launch), so these
+are not comparable with the table above.
+
+| Machine and disk | Installer | First app on screen (from bare VM) | First cached launch (from bare VM) |
+|---|---|---|---|
+| 8 vCPU, Standard SSD 128 GB | 674 s | 711 s | 1,206 s |
+| 8 vCPU, Premium P20 (512 GB) | 322 s | 362 s | 839 s |
+| 8 vCPU, Premium P30 (1 TB) | 275 s | 311 s | 785 s |
+| 4 vCPU, Standard SSD 128 GB | 675 s | 716 s | 1,035 s |
+
+That table: MEASURED by 2026-11-22, on kit 4.37.15 or older (the date it was published).
+
+- MEASURED 2026-12-02 (alpha-4.38.10, the installer only, including the first launch): 4-vCPU fresh VM with a 128 GB
+  Standard SSD 649 s (disk use 22 GB over the bare system at its peak); GitHub-hosted `ubuntu-24.04-arm` 425 to 460 s.
+- MEASURED 2026-12-04 (alpha-4.38.15, fresh 4-vCPU VM, 128 GB Standard SSD): installer 728 s, of which Apple's download
+  was 430 s and the first launch 108 s; `frostline wait --for cache-ready` returned 4m 41s after the installer.
+- MEASURED 2026-12-11 (alpha-4.38.34.1, fresh 4-vCPU, 16 GiB VM, 128 GB Standard SSD): installer 698 s, of which Apple's
+  download was 431 s and the first launch 107 s; `frostline wait --for cache-ready`, run after the first-run commands,
+  took 185 s.
 
 ## React Native on the box
 
@@ -49,7 +72,7 @@ One 8-vCPU, 32 GiB arm64 VM, our sample app (ParityLab), [the bench](../canon/ci
 
 | Measure | Result | Source |
 |---|---|---|
-| Devices running a UI flow at once, every flow run passing | 8 on kit 4.38.35, which admitted one device per vCPU; kits after 4.38.36 admit 1.5 per vCPU (12 here), MEASURED on 4.38.36 in the next table | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):20 |
+| Devices running a UI flow at once, every flow run passing | 8 on kit 4.38.35, which admitted one device per vCPU; kits 4.38.37 to 4.38.42 admitted 1.5 per vCPU (12 here), MEASURED on 4.38.36 in the next table. Since 4.38.43 a box admits by CPU and memory instead ([capacity](../canon/docs/ALPHA-KNOWN-ISSUES.md#devices-and-sessions)) | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):20 |
 | Warm launch to first frame, median of 5 | 6.21 s and 6.16 s | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):21 |
 | First frame with 8 devices started at once | 14.0 s and 14.3 s | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):23 |
 | Memory per device, idle and running the flow | 574 and 551 MiB idle; 705 and 685 MiB running | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):24-25 |
@@ -57,13 +80,13 @@ One 8-vCPU, 32 GiB arm64 VM, our sample app (ParityLab), [the bench](../canon/ci
 | The same flow on 8 vCPUs with 16 GiB, then 8 GiB (kit 4.38.36, one run each) | 16 GiB: 8 devices by default using 6.2 GiB, 16 with the limit raised; 8 GiB: 3 by default, 6 raised | [HARDWARE-4.38.36.md](../canon/docs/numbers/HARDWARE-4.38.36.md) |
 | Flow step time, 95th percentile, at 8 devices | 1500 ms and 1493 ms | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):29 |
 
-Devices per vCPU, the same box, ParityLab's 9-step flow looping nonstop on every device (MEASURED, kit 4.38.36, [DENSITY-4.38.36.md](../canon/docs/numbers/DENSITY-4.38.36.md)):
+Devices per vCPU, the same box, ParityLab's 9-step flow looping nonstop on every device (MEASURED 2026-12-12, kit 4.38.36, [DENSITY-4.38.36.md](../canon/docs/numbers/DENSITY-4.38.36.md)):
 
 | Devices | Flow runs passed | Step p50, p95 | Steps a second | Cores busy |
 |---|---|---|---|---|
 | 8 | 181 of 181 | 69 ms, 1496 ms | 13.6 | 5.58 |
-| 12 (the default: 1.5 per vCPU), two runs | 226 of 226, 229 of 229 | 99-100 ms, 1683-1692 ms | 16.9-17.2 | 7.2 |
-| 16 (`FROSTLINE_MAX_DEVICES=2x`) | 236 of 236 | 134 ms, 1843 ms | 17.7 | 7.63 |
+| 12 (the default of kits 4.38.37 to 4.38.42: 1.5 per vCPU), two runs | 226 of 226, 229 of 229 | 99-100 ms, 1683-1692 ms | 16.9-17.2 | 7.2 |
+| 16 (the limit raised: `FROSTLINE_MAX_DEVICES=2x` on those kits) | 236 of 236 | 134 ms, 1843 ms | 17.7 | 7.63 |
 
 About 700 MiB of active memory per device. Throughput levels off past 12.
 

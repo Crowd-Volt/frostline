@@ -148,7 +148,7 @@ off. Logic bundles (the `xctest` agent) have no Metal device.
 ## Display rate: `pace30` (opt-in, never the default)
 
 Launches show the display at 60 Hz (`pace60`; `pace120` for 120 Hz). `--variant pace30` shows it at 30 Hz, a density
-setting for running more devices on one box. MEASURED (kit 4.38.36, 8 vCPU lab, 1 device looping a 9-step flow, 2+2
+setting for running more devices on one box. MEASURED (2026-12-13, kit 4.38.36, 8 vCPU box, 1 device looping a 9-step flow, 2+2
 runs): box CPU 0.747-0.750 -> 0.651-0.675 cores (-11 %), DisplayHost 0.30 -> 0.24 cores, darlingserver 0.08 -> 0.065,
 app unchanged, step times unchanged, 52/52 flows passed.
 
@@ -168,7 +168,7 @@ printed quoted) and parameterized tests (one result per test, not per case).
 
 ## UI tests (XCUITest)
 
-A UI-test target runs like any other. MEASURED 12-02: a SwiftUI app and its XCUITest built with `xcodebuild
+A UI-test target runs like any other. MEASURED 2026-12-02, on a kit before 4.38.11: a SwiftUI app and its XCUITest built with `xcodebuild
 build-for-testing` on a hosted `macos-26` runner (Xcode 26.6) passed 1 of 1 on a hosted `ubuntu-24.04-arm` runner
 (2 vCPU) and on a 4-vCPU VM; `frostline test xctest` took 186 to 193 s, of which the test method was 7 s. The first UI test of
 a run carries that setup. A complete CI workflow: `canon/ci/examples/ios-on-linux/`.

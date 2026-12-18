@@ -53,7 +53,7 @@ public repository their runs stop at that step.
 
 ## What it costs
 
-MEASURED 12-02 on a private repository's runners (2 vCPU, 8 GiB `ubuntu-24.04-arm`), with the sample:
+MEASURED 2026-12-02, alpha-4.38.10, on a private repository's runners (2 vCPU, 8 GiB `ubuntu-24.04-arm`), with the sample:
 
 | Step | Time |
 | --- | --- |
@@ -84,7 +84,7 @@ machine, so each device boots without the shared cache, and two such boots at on
 The import-only kit does not download the runtime: the Linux job needs Apple's runtime from your own copy
 (docs/install.md "Bring your own runtime"). The macOS runner's preinstalled iOS 26.5 is the universal variant, so it does not
 match. In the macOS job, run `xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64 -exportPath
-"$RUNNER_TEMP/rt"`: about 3 min, MEASURED 12-06. Put the export folder into the bundle (encrypted, as above: it is
+"$RUNNER_TEMP/rt"`: about 3 min, MEASURED 2026-12-06 on a kit before 4.38.32. Put the export folder into the bundle (encrypted, as above: it is
 Apple's), and add `--import-from "$RUNNER_TEMP/bundle/rt"` to the install step. That moves 8.5 GB between the jobs on
 every run. A self-hosted runner imports once and keeps it.
 

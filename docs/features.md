@@ -316,7 +316,7 @@ frostline rn down
 
 Limit: Frostline does not start Metro for you.
 
-**Release builds with no Mac in the loop** (from 4.38.47). A Mac builds the release app once; `rn push` puts each JavaScript
+**Release builds with no Mac in the loop** (from 0.1.0). A Mac builds the release app once; `rn push` puts each JavaScript
 change into it on Linux, and refuses a change to native code. [Release builds without a Mac](react-native.md#release-builds-without-a-mac)
 
 ```sh

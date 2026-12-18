@@ -44,7 +44,7 @@ your Maestro flows, and a scripted agent drive on Linux. A sample app comes with
 
 ## React Native: the Mac builds once
 
-From 4.38.47. A React Native or Expo release build carries its JavaScript. Give the action that build as `rn-shell` and your
+From 0.1.0. A React Native or Expo release build carries its JavaScript. Give the action that build as `rn-shell` and your
 project as `rn-project`, and it puts the pull request's JavaScript into the build on Linux
 ([`frostline rn push`](react-native.md#release-builds-without-a-mac)) and tests that app. The
 Mac job runs only when native code changes.
