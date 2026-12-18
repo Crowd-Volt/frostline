@@ -397,6 +397,14 @@ export class Images {
 
 // Draws one display list onto a CanvasKit canvas of size [w, h] pixels. Returns the counter:
 // {drawn, cut, missing} as shares of the screen (cut: from the frame; missing: cut with no frame yet), and quads.
+// Core Animation's plusD on premultiplied colours: what each side lacks of full coverage (its "darkness", a - c) adds up and
+// is taken from the result's coverage, which is plus-lighter's min(1, Sa + Da). On opaque colours this is the documented
+// max(0, 1 - ((1 - D) + (1 - S))); over nothing (Da = 0) it is the source; a clear source leaves the destination.
+export const PLUS_DARKER = `vec4 main(vec4 s, vec4 d) {
+  float a = min(1.0, s.a + d.a);
+  return vec4(max(vec3(0.0), vec3(a) - ((vec3(d.a) - d.rgb) + (vec3(s.a) - s.rgb))), a);
+}`;
+
 export class Drawer {
   constructor(CK) {
     this.CK = CK;
@@ -464,7 +472,8 @@ export class Drawer {
     this.clip(inst);
     const p = new CK.Paint();
     p.setAlphaf(inst[I.OPACITY]);
-    if (fx && fx.blend) p.setBlendMode(CK.BlendMode[fx.blend]);
+    if (fx && fx.blend === 'PlusDarker') p.setBlender(this.plusDarker());
+    else if (fx && fx.blend) p.setBlendMode(CK.BlendMode[fx.blend]);
     if (fx && fx.steps.length) p.setImageFilter(this.chain(fx.steps, CK.TileMode.Decal, made));
     const bounds = CK.LTRBRect(b[0], b[1], b[2], b[3]);
     let back = null;
@@ -809,5 +818,18 @@ export class Drawer {
     for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) { const k = j * this.cols + i; if (this.grid[k] !== 1) this.grid[k] = v; }
   }
 
-  delete() { this.paint.delete(); for (const img of this.masks.values()) img.delete(); this.masks.clear(); }
+  // plusD's blender, made once (compose BLENDS)
+  plusDarker() {
+    if (!this.plusD) {
+      const fx = this.CK.RuntimeEffect.MakeForBlender(PLUS_DARKER);
+      this.plusD = fx.makeBlender([]);
+      fx.delete();
+    }
+    return this.plusD;
+  }
+
+  delete() {
+    this.paint.delete(); for (const img of this.masks.values()) img.delete(); this.masks.clear();
+    if (this.plusD) { this.plusD.delete(); this.plusD = null; }
+  }
 }

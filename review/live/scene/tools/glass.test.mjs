@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { ANIM_KIND, KIND, LIMITS, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
 import { BACKDROP_SCALE_SIGMA, BLENDS, FILL, I, PORTAL, PORTAL_REPLAYS, compose, filterFx } from '../compose.js';
 import { Budget } from '../budget.js';
-import { Drawer } from '../draw.js';
+import { Drawer, PLUS_DARKER } from '../draw.js';
 import { MATCH_KEYS, Scene } from '../scene.js';
 
 const red = { space: 0, r: 1, g: 0, b: 0, a: 1 };
@@ -66,7 +66,7 @@ test('a blurred layer: sigma in device pixels, the group grows by three sigma, a
   assert.ok(b.stats.work > plain.stats.work);
 });
 
-test('destIn and sourceIn blend into their parent, which becomes a group; other blend modes are still cut', () => {
+test('destIn, sourceIn and plusD blend into their parent, which becomes a group; other blend modes are still cut', () => {
   const draw = type => compose(scene([node(2, [0, 0, 400, 200], { background: red }), node(3, [0, 0, 400, 200], { background: red }),
     node(4, [0, 0, 400, 100], { background: red, compositingFilter: [{ type, params: {} }] })], { 1: [2], 2: [3, 4] }), 0);
   for (const [type, mode] of Object.entries(BLENDS)) {
@@ -77,7 +77,8 @@ test('destIn and sourceIn blend into their parent, which becomes a group; other 
     assert.deepEqual(cuts(l), []);
   }
   assert.deepEqual(reasons(draw('multiplyBlendMode')), ['cut compositingFilter multiplyBlendMode']);
-  assert.deepEqual(reasons(draw('plusD')), ['cut compositingFilter plusD']);
+  assert.equal(BLENDS.plusD, 'PlusDarker');
+  assert.deepEqual(reasons(draw('plusL')), ['cut compositingFilter plusL']);
 });
 
 test('a backdrop: captureOnly draws nothing, scale blurs, its filters run on the sample, scale 0 and vibrant are cut', () => {
@@ -109,10 +110,11 @@ function recordingCK() {
     ClipOp: { Intersect: 'Intersect' }, FillType: { EvenOdd: 'EvenOdd' }, FilterMode: { Linear: 1 }, MipmapMode: { Linear: 1 },
     LTRBRect: (a, b, c, d) => [a, b, c, d], XYWHRect: (x, y, w, h) => [x, y, x + w, y + h], Color4f: (...c) => c,
     Paint: function () { const p = obj('paint', { alpha: 1, blend: 'SrcOver', filter: null }); p.setAlphaf = a => { p.alpha = a; };
-      p.setBlendMode = m => { p.blend = m; }; p.setImageFilter = f => { p.filter = f; }; p.setAntiAlias = () => {}; return p; },
+      p.setBlendMode = m => { p.blend = m; }; p.setBlender = b => { p.blend = b.what; }; p.setImageFilter = f => { p.filter = f; }; p.setAntiAlias = () => {}; return p; },
     PathBuilder: function () { const b = { addRect() {}, addRRect() {}, moveTo() {}, lineTo() {}, close() {}, detachAndDelete: () => obj('path') }; return b; },
     ImageFilter: { MakeBlur: (x, y, t, inner) => obj('blur', { x, t, inner }), MakeColorFilter: (cf, inner) => obj('cf', { cf, inner }) },
     ColorFilter: { MakeMatrix: m => obj('matrix', { m }) },
+    RuntimeEffect: { MakeForBlender: sksl => obj('effect', { sksl, makeBlender: () => obj('blender:' + sksl.length) }) },
   };
   const canvas = { save: () => log.push(['save']), restore: () => log.push(['restore']), concat() {}, clipRect() {}, clipPath() {},
     saveLayer: (p, b, back) => log.push(['saveLayer', p ? { alpha: p.alpha, blend: p.blend, filter: p.filter && p.filter.what } : null, b, back ? back.what : null]),
@@ -138,6 +140,21 @@ test('the drawer: vibrant starts from the matrix of what is below and keeps the 
   drawer(ck2, c2).group({ ...g, items: [], fx: { steps: [{ blur: 3 }], vibrant: null, blend: 'DstIn' } });
   assert.deepEqual(ck2.log.filter(e => e[0] === 'saveLayer').map(e => e[1]), [{ alpha: 1, blend: 'DstIn', filter: 'blur' }]);
   assert.equal(ck2.live.size, 0);
+});
+
+test('the drawer: plusD draws back through one plus-darker blender, made once and freed with the drawer', () => {
+  const s = scene([node(2, [100, 300, 200, 100], { background: red, compositingFilter: [{ type: 'plusD', params: {} }] })], { 1: [2] });
+  const g = flat(compose(s, 0).items).find(i => i.t === 'group' && i.fx && i.fx.blend);
+  assert.equal(g.fx.blend, 'PlusDarker');
+  const { CK, canvas } = recordingCK();
+  const d = drawer(CK, canvas);
+  d.group({ ...g, items: [] }); d.group({ ...g, items: [] });
+  const blends = CK.log.filter(e => e[0] === 'saveLayer').map(e => e[1].blend);
+  assert.deepEqual(blends, [`blender:${PLUS_DARKER.length}`, `blender:${PLUS_DARKER.length}`]);
+  assert.equal([...CK.live].filter(o => o.what.startsWith('blender')).length, 1, 'one blender, kept');
+  assert.equal([...CK.live].filter(o => o.what === 'effect').length, 0, 'the effect is freed once the blender is made');
+  d.delete();
+  assert.equal([...CK.live].filter(o => o.what !== 'paint').length, 0);
 });
 
 test('the drawer: a backdrop in a group samples the surface through snap, and without snap is cut from the frame', () => {

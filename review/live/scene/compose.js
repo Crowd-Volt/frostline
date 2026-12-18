@@ -475,7 +475,9 @@ export function filterFx(filters) {
 }
 
 // compositing filters drawn as a blend onto what the parent's group holds below the layer
-export const BLENDS = Object.freeze({ destIn: 'DstIn', sourceIn: 'SrcIn' });
+// plusD (Core Animation's plus-darker, kCGBlendModePlusDarker: R = max(0, 1 - ((1 - D) + (1 - S))) on opaque colours) has no
+// CanvasKit mode: the drawer runs it as a blender of its own (draw.js PLUS_DARKER)
+export const BLENDS = Object.freeze({ destIn: 'DstIn', sourceIn: 'SrcIn', plusD: 'PlusDarker' });
 function blendOf(node) {
   for (const f of node.compositingFilter || []) if (Object.hasOwn(BLENDS, f.type)) return f.type;
   return null;
