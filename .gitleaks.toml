@@ -42,18 +42,44 @@ secretGroup = 1
 # Known false positives
 # ---------------------------------------------------------------------------
 
-# Tests and fixtures are full of made-up keys that trip the catch-all
-# generic-api-key rule. Only that rule is relaxed here: provider rules (AWS,
-# Stripe, GitHub, Slack, private keys, JWTs and the rest) still fire in tests.
+# Tests and fixtures with made-up keys that trip the catch-all
+# generic-api-key rule. Each file is named; a new test file is scanned in full
+# until it gets an entry. Only that rule is relaxed: provider rules (AWS,
+# Stripe, GitHub, Slack, private keys, JWTs and the rest) still fire in them.
 [[allowlists]]
-description = "Made-up values in tests and fixtures (generic-api-key only)"
+description = "Made-up values in named tests and fixtures (generic-api-key only)"
 targetRules = ["generic-api-key"]
 paths = [
-  '''(?i)(?:^|/)(?:tests?|__tests__|__mocks__|spec|fixtures?|testdata)/''',
-  '''(?:^|/)test_[^/]*\.py$''',
-  '''(?:^|/)[^/]*fixtures?[^/]*\.json$''',
-  '''_test\.(?:go|py)$''',
-  '''\.(?:test|spec)\.[cm]?[jt]sx?$''',
+  '''^canon/go/adapters/autopsy/testdata/cases/fatal\-secret\-in\-line/state/run\-001/stderr\.log$''',
+  '''^canon/go/adapters/autopsy/testdata/cases/real\-quiet\-cold\-boot/state/run\-001/boot\-io\.log$''',
+  '''^canon/go/adapters/autopsy/testdata/cases/real\-quiet\-cold\-boot/state/run\-001/image\-prep\.log$''',
+  '''^canon/go/adapters/autopsy/testdata/cases/secret\-redaction\-tokens\-pem\-and\-known\-se\-01/state/secrets\-run/stderr\.log$''',
+  '''^canon/go/adapters/autopsy/testdata/cases/ui\-tree\-secret\-values/state/run\-001/ui\-tree\.json$''',
+  '''^canon/go/adapters/autopsy/testdata/gen/mkcases\.py$''',
+  '''^canon/go/adapters/hostfacts/prefsflush_linux_test\.go$''',
+  '''^canon/go/cli/agentdevice/testdata/lab/status\-none\.json$''',
+  '''^canon/go/cli/callerio/launch_secrets_test\.go$''',
+  '''^canon/go/cli/rn/proxy_front_test\.go$''',
+  '''^canon/go/codemode/run/core_verbs_linux_test\.go$''',
+  '''^canon/go/codemode/runverbs/testdata/verbs_oracle\.json$''',
+  '''^canon/go/domain/redact/corpus_test\.go$''',
+  '''^canon/go/domain/redact/testdata/review_corpus\.json$''',
+  '''^canon/go/domain/redact/testdata/scrub_oracle\.json$''',
+  '''^canon/go/domain/report/oracle_test\.go$''',
+  '''^canon/go/parity/testdata/redact_mixed_gen\.py$''',
+  '''^canon/go/service/verbs/input/typing_oracle_test\.go$''',
+  '''^canon/go/service/verbs/observe/logs_review_test\.go$''',
+  '''^canon/go/service/verbs/observe/testdata/logs_oracle\.json$''',
+  '''^canon/go/service/verbs/observe/testdata/logs_oracle_gen\.py$''',
+  '''^canon/stack/runtimes/tests/test_descriptor_matches_b8\.py$''',
+  '''^canon/stack/runtimes/tests/test_review_1255\.py$''',
+  '''^canon/stack/runtimes/tests/test_runtime_descriptor\.py$''',
+  '''^canon/stack/tools/tests/test_flow_launch_evidence\.py$''',
+  '''^canon/stack/tools/tests/test_metro_front_r18\.py$''',
+  '''^canon/stack/tools/tests/test_push_secrets\.py$''',
+  '''^canon/stack/tools/tests/test_root_helpers_review4\.py$''',
+  '''^canon/stack/tools/tests/test_root_helpers_review5\.py$''',
+  '''^canon/stack/tools/tests/test_runtime_protocol\.py$''',
 ]
 
 # Names that only look like keys: lowercase words joined by - _ . : /
@@ -82,15 +108,41 @@ regexTarget = "line"
 regexes = ['''(?i)(?:client|tenant|object|principal|subscription)_?id["']?\s*[:=]\s*["']?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}''']
 
 # The redaction engine is tested with fake keys of every provider shape,
-# including PEM blocks. These folders hold only those test inputs.
+# including PEM blocks. Each file below holds only those test inputs.
 [[allowlists]]
 description = "Redaction test corpora and generated oracles (all rules)"
 paths = [
-  '''^canon/go/domain/redact/''',
   '''^canon/go/parity/pem_keys_test\.go$''',
   '''^canon/go/domain/logs/review_test\.go$''',
   '''^canon/stack/tools/tests/test_scrub_pem_linear\.py$''',
 ]
+
+# The redaction engine's own corpora: each file is named, with only the rules
+# its made-up keys trip.
+[[allowlists]]
+description = "Redaction corpus: mixed_test.go"
+targetRules = ["private-key"]
+paths = ['''^canon/go/domain/redact/mixed_test\.go$''']
+
+[[allowlists]]
+description = "Redaction corpus: pem_test.go"
+targetRules = ["private-key"]
+paths = ['''^canon/go/domain/redact/pem_test\.go$''']
+
+[[allowlists]]
+description = "Redaction corpus: review_corpus.json"
+targetRules = ["aws-access-token", "gcp-api-key", "github-pat", "gitlab-pat", "jwt", "jwt-base64", "private-key", "slack-webhook-url", "stripe-access-token"]
+paths = ['''^canon/go/domain/redact/testdata/review_corpus\.json$''']
+
+[[allowlists]]
+description = "Redaction corpus: scrub_oracle.json"
+targetRules = ["aws-access-token", "private-key"]
+paths = ['''^canon/go/domain/redact/testdata/scrub_oracle\.json$''']
+
+[[allowlists]]
+description = "Redaction corpus: scrub_oracle_gen.py"
+targetRules = ["aws-access-token", "generic-api-key", "private-key"]
+paths = ['''^canon/go/domain/redact/testdata/scrub_oracle_gen\.py$''']
 
 # Tests of redaction elsewhere: each file below is named, and only the rules
 # its made-up keys trip are relaxed in it. A new testdata file is scanned in
@@ -99,7 +151,9 @@ paths = [
 description = "Crash-report redaction cases (made-up provider keys)"
 targetRules = ["aws-access-token", "github-pat", "jwt", "private-key"]
 paths = [
-  '''^canon/go/adapters/autopsy/testdata/cases/[^/]+/state/[^/]+/stderr\.log$''',
+  '''^canon/go/adapters/autopsy/testdata/cases/fatal-secret-in-line/state/run-001/stderr\.log$''',
+  '''^canon/go/adapters/autopsy/testdata/cases/redact-pem-inline/state/run-001/stderr\.log$''',
+  '''^canon/go/adapters/autopsy/testdata/cases/secret-redaction-tokens-pem-and-known-se-01/state/secrets-run/stderr\.log$''',
   '''^canon/go/adapters/autopsy/testdata/gen/mkcases\.py$''',
 ]
 
@@ -108,7 +162,8 @@ description = "Redaction oracles with made-up PEM blocks"
 targetRules = ["private-key"]
 paths = [
   '''^canon/go/parity/testdata/redact_mixed_gen\.py$''',
-  '''^canon/go/service/verbs/observe/testdata/logs_oracle(?:\.json|_gen\.py)$''',
+  '''^canon/go/service/verbs/observe/testdata/logs_oracle\.json$''',
+  '''^canon/go/service/verbs/observe/testdata/logs_oracle_gen\.py$''',
 ]
 
 # File manifests map paths (which may contain "secret" or "token") to hashes.
