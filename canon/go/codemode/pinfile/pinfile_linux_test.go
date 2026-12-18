@@ -3,6 +3,7 @@ package pinfile
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -223,5 +224,153 @@ func TestTheCacheKeepsEachProgramUpToItsBound(t *testing.T) {
 	}
 	if len(v.files) > maxVouched {
 		t.Fatalf("%d programs kept, want at most %d", len(v.files), maxVouched)
+	}
+}
+
+// folderInfo is a folder's stat as lstat would answer it.
+type folderInfo struct {
+	os.FileInfo
+	st syscall.Stat_t
+}
+
+func (f *folderInfo) IsDir() bool { return true }
+func (f *folderInfo) Sys() any    { return &f.st }
+
+// SEC-3432 FU-1: every folder above a program is root's alone, not only the one it is in: a root-owned folder under one its
+// owner's group or others can write is not sealed (the writer can rename it away and put another in its place).
+func TestEveryFolderAboveTheProgramIsSealed(t *testing.T) {
+	was := lstat
+	t.Cleanup(func() { lstat = was })
+	for _, tc := range []struct {
+		open   string // the folder that is not root's alone, "" for none
+		sealed bool
+	}{{"", true}, {"/opt/kits", false}, {"/opt", false}, {"/", false}, {"/opt/kits/k1/stack", false}} {
+		lstat = func(dir string) (os.FileInfo, error) {
+			info := &folderInfo{st: syscall.Stat_t{Uid: 0, Mode: syscall.S_IFDIR | 0o755}}
+			if dir == tc.open {
+				info.st.Mode |= 0o002
+			}
+			return info, nil
+		}
+		if got := sealedFolders("/opt/kits/k1/stack"); got != tc.sealed {
+			t.Errorf("open %q: sealed %v, want %v", tc.open, got, tc.sealed)
+		}
+	}
+	lstat = func(dir string) (os.FileInfo, error) {
+		info := &folderInfo{st: syscall.Stat_t{Uid: 0, Mode: syscall.S_IFDIR | 0o755}}
+		if dir == "/opt" {
+			info.st.Uid = 1000
+		}
+		return info, nil
+	}
+	if sealedFolders("/opt/kits/k1") {
+		t.Error("a folder another user owns above the program counts as sealed")
+	}
+}
+
+// SEC-3432 FU-2: a program that changes while it is hashed is refused, even when its bytes end as the pin says: the identity
+// kept would be that of the file before the change.
+func TestAProgramRewrittenDuringItsHashIsRefused(t *testing.T) {
+	vouchForTestFiles(t)
+	program := filepath.Join(t.TempDir(), "tsc")
+	body := []byte("#!/bin/sh\nexit 0\n")
+	writePinned(t, program, body)
+	was := hashed
+	t.Cleanup(func() { hashed = was })
+	hashed = func(path string) {
+		// The same bytes, rewritten in place, stamped a day back: the change shows whatever the filesystem's timestamp
+		// granularity, and the size alone would not show it.
+		rewritten := os.WriteFile(path, body, 0o700) // #nosec G306 -- the test's own program, the same bytes
+		if rewritten != nil {
+			t.Error(rewritten)
+		}
+		dayBack := time.Now().Add(-24 * time.Hour)
+		if err := os.Chtimes(path, dayBack, dayBack); err != nil {
+			t.Error(err)
+		}
+	}
+	if file, err := Open(program, program+".sha256"); !errors.Is(err, ErrMismatch) {
+		if file != nil {
+			_ = file.Close()
+		}
+		t.Fatalf("a program rewritten during its hash: %v", err)
+	}
+	hashed = was
+	file, err := Open(program, program+".sha256")
+	if err != nil {
+		t.Fatalf("the same program, unchanged: %v", err)
+	}
+	_ = file.Close()
+}
+
+// SEC-3432 FU-3: a program that is a link is refused, never followed, and so is one that is not executable.
+func TestALinkedOrPlainProgramIsRefused(t *testing.T) {
+	folder := t.TempDir()
+	target := filepath.Join(folder, "target")
+	writePinned(t, target, []byte("#!/bin/sh\n"))
+	link := filepath.Join(folder, "tsc")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := Open(link, target+".sha256"); !errors.Is(err, syscall.ELOOP) {
+		if file != nil {
+			_ = file.Close()
+		}
+		t.Errorf("a linked program: %v", err)
+	}
+	plain := filepath.Join(folder, "plain")
+	writePinned(t, plain, []byte("#!/bin/sh\n"))
+	if err := os.Chmod(plain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := Open(plain, plain+".sha256"); !errors.Is(err, ErrNotExecutable) {
+		if file != nil {
+			_ = file.Close()
+		}
+		t.Errorf("a program that is not executable: %v", err)
+	}
+}
+
+// SEC-3432 FU-3: a sealed program changed within settledFor is hashed on every open and never kept: a write in the same
+// timestamp tick as the hash could otherwise hide behind the kept identity.
+func TestAnUnsettledSealedProgramIsNeverKept(t *testing.T) {
+	settled, sealed := settledFor, sealedProgram
+	settledFor, sealedProgram = time.Hour, func(string, os.FileInfo) bool { return true }
+	t.Cleanup(func() { settledFor, sealedProgram = settled, sealed })
+	program := filepath.Join(t.TempDir(), "tsc")
+	writePinned(t, program, []byte("#!/bin/sh\n"))
+	before := Hashes()
+	for range 2 {
+		file, err := Open(program, program+".sha256")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+	}
+	if got := Hashes() - before; got != 2 {
+		t.Errorf("%d hashes of an unsettled program in two opens, want 2", got)
+	}
+	vouched.mu.Lock()
+	_, kept := vouched.files[program]
+	vouched.mu.Unlock()
+	if kept {
+		t.Error("an unsettled program was kept")
+	}
+}
+
+// SEC-3432: the identity a kept hash is tied to includes the inode: another file with the same device, size and times is not
+// the one vouched for.
+func TestTheIdentityIncludesTheInode(t *testing.T) {
+	stat := syscall.Stat_t{Dev: 1, Ino: 10, Size: 5, Mtim: syscall.Timespec{Sec: 1}, Ctim: syscall.Timespec{Sec: 1}}
+	one, _ := identityOf(&folderInfo{st: stat})
+	stat.Ino = 11
+	other, _ := identityOf(&folderInfo{st: stat})
+	if one == other {
+		t.Fatal("two inodes have one identity")
+	}
+	files := &vouchedFiles{files: map[string]vouchedFile{}}
+	files.set("/k/tsc", one, "pin")
+	if files.has("/k/tsc", other, "pin") || !files.has("/k/tsc", one, "pin") {
+		t.Error("the kept hash answers for another inode")
 	}
 }

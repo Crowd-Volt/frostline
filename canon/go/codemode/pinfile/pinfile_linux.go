@@ -73,6 +73,7 @@ func Open(path, pinPath string) (file *os.File, err error) {
 	if _, err = io.Copy(sum, file); err != nil {
 		return file, err
 	}
+	hashed(path)
 	after, err := file.Stat()
 	if err != nil {
 		return file, err
@@ -95,6 +96,9 @@ type fileIdentity struct {
 	modified      syscall.Timespec
 	changed       syscall.Timespec
 }
+
+// hashed runs after a program's hash, before its second stat: a test changes the file there.
+var hashed = func(string) {} //nolint:gochecknoglobals // a test's seam
 
 // settledFor is how long a file must be unchanged before its hash is kept.
 var settledFor = time.Second //nolint:gochecknoglobals // a test shortens it
@@ -136,7 +140,7 @@ var sealedProgram = func(path string, info os.FileInfo) bool { //nolint:gocheckn
 // sealedFolders reports a real path (no symlink in it) whose folders, dir and every one above it, are root's alone.
 func sealedFolders(dir string) bool {
 	for ; ; dir = filepath.Dir(dir) {
-		folder, err := os.Lstat(dir)
+		folder, err := lstat(dir)
 		if err != nil || !folder.IsDir() {
 			return false
 		}
@@ -148,6 +152,9 @@ func sealedFolders(dir string) bool {
 		}
 	}
 }
+
+// lstat is os.Lstat; a test stands in folders root owns.
+var lstat = os.Lstat //nolint:gochecknoglobals // a test's seam
 
 func rootOnly(st *syscall.Stat_t) bool { return st.Uid == sealedOwner && st.Mode&0o022 == 0 }
 
