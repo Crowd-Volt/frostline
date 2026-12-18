@@ -335,6 +335,11 @@ def ruff_cmd():
     return None
 
 
+# export_changed_scan.py's exit for "no finding, but a part did not run", and what the verdict line adds for it
+EXPORT_SCAN_PARTIAL = 3
+VERDICT_NOTES = []
+
+
 def lint(env):
     cmd = ruff_cmd()
     if cmd is None:
@@ -379,7 +384,9 @@ def lint(env):
         exported = REPO / 'canon/ci/export_changed_scan.py'
         if exported.is_file():
             rc = subprocess.run([sys.executable, '-B', str(exported)], cwd=REPO, env=env).returncode
-            if rc:
+            if rc == EXPORT_SCAN_PARTIAL:   # no finding, but a part did not run: said in the verdict line, never a plain PASS
+                VERDICT_NOTES.append('export scan PARTIAL: see its EXPORT SCAN PARTIAL line')
+            elif rc:
                 return rc
         quality = REPO / 'canon/ci/cli_quality.py'
         if quality.is_file():
@@ -4537,6 +4544,8 @@ def main(argv=None):
     if only:
         tail += ' (--affected: ' if a.affected else ' (--changed: ' if picked is not None else ' (--only: '
         tail += 'not the check of record)'
+    if VERDICT_NOTES:
+        tail += ''.join(f' ({n})' for n in VERDICT_NOTES)
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s{tail}' + (f' (+{t0 - t_all:.0f}s in the queue)' if t0 - t_all >= 1 else ''))
     if os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') == '1' and not only:
         head = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', 'HEAD'], capture_output=True, text=True).stdout.strip()
