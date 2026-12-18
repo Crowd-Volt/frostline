@@ -66,12 +66,13 @@ static uint8_t *filt(uint32_t type, unsigned on, unsigned flags, unsigned np, ..
     if (np) P(f, 0x28, (uintptr_t)arr(0x14220, np, items));
     return f;
 }
-typedef struct { uint32_t id, seed; uint8_t *root; } ctx;
+typedef struct { uint32_t id, seed; uint8_t *root; uint32_t cs; } ctx;   /* cs: the commit seed */
 static ctx C[2];
 static void *by_id(uint32_t id) { for (int i = 0; i < 2; i++) if (C[i].id == id) return &C[i]; return NULL; }
 static void nop(void *c) { (void)c; }
 static void *root_of(void *c) { return ((ctx *)c)->root; }
 static uint32_t seed_of(void *c) { return ((ctx *)c)->seed; }
+static uint32_t cseed_of(void *c) { return ((ctx *)c)->cs; }
 static st_tap T; static stq Q; static FILE *out; static size_t emit_cap = (size_t)-1; static int fail_snaps;
 static int emit(void *c, const uint8_t *m, size_t n) {
     (void)c;
@@ -85,6 +86,9 @@ static void commit(uint32_t *ids, unsigned n, double media) {
     printf("commit %d skipped=%llu\n", r, (unsigned long long)Q.skipped_ctx);
     free(m.p);
 }
+/* the walk stq_settle makes: a commit of walk_ids; walk_bump: a context whose commit seed moves on every walk */
+static uint32_t walk_ids[2]; static unsigned walk_n, walk_bump, walks; static double walk_media = 2.0;
+static void settle_walk(void *a) { (void)a; walks++; commit(walk_ids, walk_n, walk_media += 0.001); if (walk_bump) C[0].cs++; }
 /* a fake IOSurface: the host's surf_* callbacks over it count locks and unlocks; a call on a ref that is not one counts in bad_ref */
 /* seen: the seed as DisplayHost's IOSurface client knows it, brought up to date by a lock only (MEASURED: lab 11, 23F77) */
 typedef struct { uint32_t seed, seen, fourcc, w, h, planes; size_t rb, alloc; uint8_t *px; int fail, locks, unlocks; } fsurf;
@@ -104,6 +108,10 @@ static fsurf *fsurface(uint32_t fourcc, uint32_t w, uint32_t h, uint8_t fill) {
 static uint8_t *surface(fsurf *f, uint32_t w, uint32_t h) {   /* a CA::Render::Surface: +0x10/+0x14 size, +0x80 its IOSurface */
     uint8_t *o = obj(0x90); P(o, 0, vt(0x10dd8)); U(o, 0x10, w); U(o, 0x14, h); P(o, 0x80, (uintptr_t)f); return o;
 }
+static int refs, bump_on_lock;   /* SEC-3376: refs taken by byId and not released; a commit landing as the walk takes the lock */
+static void *by_id_n(uint32_t id) { void *c = by_id(id); if (c) refs++; return c; }
+static void rel_n(void *c) { if (c) refs--; }
+static void lock_bump(void *c) { if (bump_on_lock) { bump_on_lock = 0; ((ctx *)c)->cs++; } }
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
     vts = obj(0x20000); out = fopen(argv[1], "wb");
@@ -113,6 +121,105 @@ int main(int argc, char **argv) {
         C[0] = (ctx){5, 1, layer(100, 100, 402, 874)};
         printf("check %d\n", stq_check(&Q, 5, 402, 874));
         uint32_t ids[] = {5}; st_buf m = {0}; printf("commit %d\n", stq_commit(&Q, &T, ids, 1, 5, 1.0, &m));
+        return 0;
+    }
+    if (!strcmp(argv[2], "cseed2")) {   /* SEC-3376: a commit lands while the walk waits for the lock; a reached context goes; refs balance */
+        Q.commit = cseed_of; Q.byId = by_id_n; Q.release = rel_n; Q.lock = lock_bump;
+        uint8_t *root = layer(201, 437, 402, 874);
+        C[0] = (ctx){5, 1, root, 1}; C[1] = (ctx){0, 0, NULL, 0};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        commit(ids, 1, 1.0);
+        D(root, 0x38, 300); C[0].seed = 2; bump_on_lock = 1;   /* a commit, and another landing as the walk takes the lock */
+        commit(ids, 1, 1.016);
+        printf("moved %u\n", stq_moved(&Q));                /* the walk read the tree under the commit seed it stored */
+        C[0].cs = 9; C[0].id = 0;                            /* the reached context is gone before the check */
+        printf("moved %u\n", stq_moved(&Q));
+        printf("refs %d\n", refs);
+        return 0;
+    }
+    if (!strcmp(argv[2], "reached")) {   /* SEC-3376 F4: a context the commit lists but cannot look up keeps its entry, not reached */
+        Q.commit = cseed_of;
+        C[0] = (ctx){5, 1, layer(201, 437, 402, 874), 1}; C[1] = (ctx){9, 1, layer(1, 1, 2, 2), 1};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5, 9};
+        commit(ids, 2, 1.0);
+        C[1].id = 0; commit(ids, 2, 1.016);                 /* listed, not found: kept in the scene, not reached */
+        C[1].id = 9; C[1].cs = 7;                            /* back, and moved */
+        printf("moved %u\n", stq_moved(&Q));
+        return 0;
+    }
+    if (!strcmp(argv[2], "rdigest")) {   /* SEC-3376 F3: a render's walks share one digest budget too */
+        Q.commit = cseed_of;
+        uint8_t *pa = obj((size_t)4096 * 1280), *pb = obj((size_t)6144 * 2048);
+        uint8_t *a = layer(10, 10, 100, 100), *b = layer(10, 200, 100, 100);
+        P(a, 0x68, (uintptr_t)image(1, 1024, 1280, 4096, pa));   /* 5 MiB of pixels */
+        P(b, 0x68, (uintptr_t)image(1, 1536, 2048, 6144, pb));   /* 12 MiB: with the 5 the render spent, past 16 MiB */
+        free(pa); free(pb);                                      /* image() keeps its own copy */
+        uint8_t *root = layer(201, 437, 402, 874), *one[1] = {a}, *two[2] = {a, b};
+        kids(root, one, 1);
+        C[0] = (ctx){5, 1, root, 1};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        walk_ids[0] = 5; walk_n = 1; walk_bump = 0;
+        stq_render_begin(&Q); commit(walk_ids, 1, walk_media);   /* the settle walk follows a moment later: a is not due again */
+        memcpy(&held[0], root + 0x70, 8);
+        kids(root, two, 2); C[0].cs++;                         /* a commit lands: the second picture appears */
+        uint64_t before = Q.dig_bytes;
+        unsigned k = stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS);
+        printf("settle %u digested %llu\n", k, (unsigned long long)(Q.dig_bytes - before));   /* without the carry: b, 12 MiB */
+        stq_render_end(&Q);
+        return 0;
+    }
+    if (!strcmp(argv[2], "rbudget")) {   /* SEC-3376 F3: a render's walks share one visit budget */
+        Q.commit = cseed_of;
+        uint8_t *leaf = layer(1, 1, 2, 2), *p[4], *lots[12500];
+        for (int i = 0; i < 12500; i++) lots[i] = leaf;      /* one layer listed 12,500 times: 12,500 visits, one node */
+        for (int i = 0; i < 4; i++) { p[i] = layer(10, 10, 4, 4); kids(p[i], lots, 12500); }
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, p, 4);
+        C[0] = (ctx){5, 1, root, 1};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        walk_ids[0] = 5; walk_n = 1; walk_bump = 1;
+        stq_render_begin(&Q); commit(walk_ids, 1, 1.0); C[0].cs++;   /* the walk next to the render: ~50k visits */
+        unsigned k = stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS);   /* one more fits in 120k, a second does not */
+        printf("settle %u spent %u moved %u\n", k, Q.rnd_vis, stq_moved(&Q));
+        stq_render_end(&Q);
+        stq_render_end(&Q);
+        uint8_t *root2 = layer(201, 437, 402, 874), *pp[8];
+        for (int i = 0; i < 8; i++) { pp[i] = layer(10, 10, 4, 4); kids(pp[i], lots, 12500); }
+        kids(root2, pp, 8); C[0].root = root2; C[0].cs++;    /* a tree of ~100k visits: no settle walk fits after it */
+        stq_render_begin(&Q); commit(walk_ids, 1, 3.0); C[0].cs++;
+        k = stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS);
+        printf("settle %u spent %u\n", k, Q.rnd_vis);
+        stq_render_end(&Q); Q.rnd_vis = 0;
+        k = stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS);   /* outside a render: the per-walk caps only, as before */
+        printf("settle %u\n", k);
+        return 0;
+    }
+    if (!strcmp(argv[2], "cseed")) {   /* #3372: a commit's layers are in, and its commit seed moved, before its changed seed */
+        Q.commit = cseed_of;
+        uint8_t *root = layer(201, 437, 402, 874);
+        C[0] = (ctx){5, 1, root, 1}; C[1] = (ctx){9, 1, layer(1, 1, 2, 2), 1};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5, 9};
+        commit(ids, 2, 1.0);
+        printf("moved %u\n", stq_moved(&Q));
+        commit(ids, 1, 1.016);                                  /* nothing moved: skipped (context 9 leaves the stream) */
+        D(root, 0x38, 300); C[0].cs = 2;                        /* a commit in, the changed seed not moved yet */
+        printf("moved %u\n", stq_moved(&Q));
+        commit(ids, 1, 1.032);                                  /* walked: the new position is sent */
+        C[0].seed = 2;                                          /* mark_changed, after the walk */
+        printf("moved %u\n", stq_moved(&Q));
+        commit(ids, 1, 1.048);                                  /* walked again: nothing new */
+        C[1].cs = 5;                                            /* not reached by the last commit: not counted */
+        printf("moved %u\n", stq_moved(&Q));
+        walk_ids[0] = 5; walk_n = 1;
+        printf("settle %u\n", stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS));   /* nothing moved: no walk */
+        C[0].cs = 3; D(root, 0x38, 310);
+        printf("settle %u\n", stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS));   /* one commit late: one walk */
+        walk_bump = 1; C[0].cs++; walks = 0;
+        unsigned k = stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS);   /* moves on every walk: STQ_SETTLE_WALKS, no more */
+        printf("settle %u walks %u moved %u\n", k, walks, stq_moved(&Q));
+        Q.ok = 0; printf("settle %u\n", stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS));   /* reader off: no walk */
         return 0;
     }
     if (!strcmp(argv[2], "limits")) {
@@ -943,6 +1050,54 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(imgs[129][:2], (8, 4))
         self.assertEqual(imgs[193][:2], (8, 4))
         self.assertEqual(len(imgs), 4)
+
+    def test_commit_seed_moves_before_the_changed_seed(self):
+        """#3372: did_commit writes the commit seed under the context's lock and the changed seed moves after the unlock, so a
+        context whose commit seed moved is walked though its changed seed did not; stq_moved counts only the contexts the last
+        commit reached, and stq_settle walks at most STQ_SETTLE_WALKS times, even for a context that moves on every walk"""
+        m, out = self.run_driver('cseed')
+        self.assertEqual(out[:9], ['check 1', 'commit 1 skipped=0', 'moved 0', 'commit 1 skipped=1', 'moved 1',
+                                   'commit 1 skipped=1', 'moved 1', 'commit 0 skipped=1', 'moved 0'])
+        commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        props = [{op[1]: op[2] for op in c[4] if op[0] == 'PROPS'} for c in commits]
+        self.assertIn((300, 437), [p[1] for p in props[2].values()])          # the position the commit seed brought
+        self.assertEqual(out[9:], ['settle 0', 'commit 1 skipped=1', 'settle 1', 'commit 0 skipped=1', 'commit 0 skipped=1',
+                                   'settle 2 walks 2 moved 1', 'settle 0', ''])
+
+    def test_commit_seed_lock_window_gone_context_and_refs(self):
+        """SEC-3376: the commit seed stored is the one read under the lock; a reached context that is gone is not read; every
+        byId ref is released"""
+        _m, out = self.run_driver('cseed2')
+        self.assertEqual(out, ['check 1', 'commit 1 skipped=0', 'commit 1 skipped=0', 'moved 0', 'moved 0', 'refs 0', ''])
+
+    def test_settle_counts_only_contexts_the_last_commit_reached(self):
+        """SEC-3376 F4: a context the commit lists but cannot look up stays in the scene and is not reached; its seeds moving
+        does not make the render walk again"""
+        _m, out = self.run_driver('reached')
+        self.assertEqual(out[0], 'check 1')
+        self.assertEqual(out[-2:], ['moved 0', ''])
+
+    def test_a_render_s_walks_share_one_budget(self):
+        """SEC-3376 F3: the walk next to the render and its settle walks share one visit budget: a context that moves on every
+        walk gets a settle walk only while what the last walk spent still fits, so the render's walks stay within one walk's
+        caps; outside a render the settle is as before"""
+        _m, out = self.run_driver('rbudget')
+        lines = [x for x in out if x.startswith('settle')]
+        k, spent, moved = (int(x) for x in lines[0].split()[1::2])
+        self.assertEqual((k, moved), (1, 1))                   # one settle walk, then the budget, not the seeds, stopped it
+        self.assertLessEqual(spent, 120000)
+        self.assertGreater(spent, 90000)
+        k, spent = (int(x) for x in lines[1].split()[1::2])
+        self.assertEqual(k, 0)                                  # ~100k spent by the render's first walk: no second fits
+        self.assertLessEqual(spent, 120000)
+        self.assertEqual(lines[2], 'settle 2')
+        self.assertTrue(all(not x.startswith('commit -') for x in out))
+
+    def test_a_render_s_walks_share_one_digest_budget(self):
+        """SEC-3376 F3: a settle walk starts from the pixels the render's walks already digested: a picture that would take the
+        render past STQ_DIGEST_BUDGET waits for a later walk"""
+        _m, out = self.run_driver('rdigest', pixels=False)
+        self.assertEqual([x for x in out if x.startswith('settle')], ['settle 1 digested 0'])
 
     def test_refuses_a_root_that_is_not_the_display(self):
         _m, out = self.run_driver('refuse')

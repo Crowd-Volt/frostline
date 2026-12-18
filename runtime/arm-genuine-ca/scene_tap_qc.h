@@ -153,13 +153,22 @@ typedef struct {
     uintptr_t *vis; uint32_t *vis_gen; uint32_t vis_cap, vis_n, gen; int overflow;
     /* contexts reached through host links during this walk */
     uint32_t hosted[ST_MAX_CTX]; unsigned nhosted;
-    /* per context: the changed seed of the last walk and the contexts its host links reached then */
-    struct { uint32_t ctx, seed; uint32_t hosted[32]; uint8_t nh, again, surf; double walked; } seen[ST_MAX_CTX]; unsigned nseen;
-    /* again: a node was left over; surf: the walk met Surface contents, whose pixels change in place without moving the
-     * context's seed (contents set again to the same IOSurface: MEASURED lab 11, SEC-3280 F3), so such a context is walked
-     * again once STQ_SURF_RECHECK has passed since `walked` (its media time), and the surface's seed in the node's signature
-     * (brought up to date by a lock) says whether it changed */
+    /* per context: the changed and commit seeds of the last walk and the contexts its host links reached then */
+    struct { uint32_t ctx, seed, cseed, reached; uint32_t hosted[32]; uint8_t nh, again, surf; double walked; } seen[ST_MAX_CTX]; unsigned nseen;
+    /* reached: the commit (cgen) that last reached the context, walked or skipped; again: a node was left over; surf: the
+     * walk met Surface contents, whose pixels change in place without moving the context's seed (contents set again to the
+     * same IOSurface: MEASURED lab 11, SEC-3280 F3), so such a context is walked again once STQ_SURF_RECHECK has passed since
+     * `walked` (its media time), and the surface's seed in the node's signature (brought up to date by a lock) says whether it
+     * changed */
     uint32_t (*changed)(void *);
+    /* the commit seed (CARenderContextGetCommitSeed: Context +0x28). A commit's layers are in under the context's lock, and
+     * CA::Render::Context::did_commit writes this seed before it unlocks; the changed seed (+0x2c) moves after the unlock, in
+     * mark_changed (MEASURED, 23F77 disassembly). A walk that tests the changed seed alone can find a new tree under an old
+     * seed and skip it (#3372: 18 of 18 frames whose stream was one commit behind the render, Wikipedia feed swipes). */
+    uint32_t (*commit)(void *);
+    /* one render's walks (the walk next to it and its settle walks, stq_render_begin .. stq_render_end) share one visit and
+     * one digest budget: each walk starts from what the render's earlier walks spent */
+    int rnd; uint32_t rnd_vis; size_t rnd_dig;
     /* stats */
     uint64_t skipped_ctx, layers, img_new, img_bytes, img_ns, walk_ns, unsupported;
     /* IOSurface contents (Surface objects): the host lends a surface read-only. surf_seed says whether it changed without a
@@ -1152,6 +1161,41 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     return id;
 }
 
+/* The contexts the last commit reached whose changed or commit seed moved since: a commit came after the walk, or the walk
+ * ran between its layers going in and its changed seed moving (see `commit`). Seeds only: no lock, no layer read. A context
+ * the last commit did not reach (a portrait gone, a host link dropped) is not counted: no walk would bring its seeds up to date. */
+static inline unsigned stq_moved(const stq *q) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < q->nseen; i++) {
+        if (q->seen[i].reached != q->cgen) continue;
+        void *c = q->byId(q->seen[i].ctx);
+        if (!c) continue;
+        if ((q->changed && q->changed(c) != q->seen[i].seed) || (q->commit && q->commit(c) != q->seen[i].cseed)) n++;
+        q->release(c);
+    }
+    return n;
+}
+/* A render's walks share one budget: stq_render_begin before the walk next to the render, stq_render_end after its settle. */
+static inline void stq_render_begin(stq *q) { q->rnd = 1; q->rnd_vis = 0; q->rnd_dig = 0; }
+static inline void stq_render_end(stq *q) { q->rnd = 0; }
+/* The walk next to the render, made current (#3372): while a context the stream knows moved, walk(arg) again, at most `most`
+ * times (each walk reads only the contexts that moved; the rest are skipped by their seeds). Returns the walks made. A
+ * commit that lands after the last check is drawn one walk before the stream has it, as before, in a window of microseconds
+ * instead of the walk's milliseconds. Inside a render (stq_render_begin) the walks share its budget: a walk
+ * is made only if what the last one spent still fits, so the render's walks together stay within one walk's caps (a walk
+ * that spends more than predicted is refused by those caps, as any walk is). */
+#define STQ_SETTLE_WALKS 2
+static inline unsigned stq_settle(stq *q, void (*walk)(void *), void *arg, unsigned most) {
+    unsigned k = 0; uint32_t lv = q->rnd_vis; size_t ld = q->rnd_dig;   /* the render's walk so far: the next costs as much */
+    while (k < most && q->ok == 1 && (!q->rnd || ((uint64_t)q->rnd_vis + lv <= ST_VISIT_BUDGET && q->rnd_dig + ld <= STQ_DIGEST_BUDGET))
+           && stq_moved(q)) {
+        uint32_t v0 = q->rnd_vis; size_t d0 = q->rnd_dig;
+        walk(arg); k++;
+        lv = q->rnd_vis - v0; ld = q->rnd_dig - d0;
+    }
+    return k;
+}
+
 /* one commit: every context in ids (and those their host links reach), walked under its own lock.
  * Images go to the ring before the commit message (out_imgs, then out). */
 static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n, uint32_t display_ctx, double media, st_buf *out) {
@@ -1161,7 +1205,7 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
     if (t->snapshot) { q->epoch++; q->nseen = 0; stq_random(q->salt, sizeof q->salt); }   /* a new stream: every context walked, every image sent again */
     if (!++q->cgen) q->cgen = 1;
     memcpy(q->wbytes, q->wnext, sizeof q->wbytes); memset(q->wnext, 0, sizeof q->wnext); memset(q->wseen, 0, sizeof q->wseen);
-    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->filt_out = 0; q->surf_out = 0; q->surf_locks = 0; q->dig_out = 0; q->retry = 0; q->vis_n = 0; q->overflow = 0;
+    q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->filt_out = 0; q->surf_out = 0; q->surf_locks = 0; q->dig_out = q->rnd ? q->rnd_dig : 0; q->retry = 0; q->vis_n = q->rnd ? q->rnd_vis : 0; q->overflow = 0;
     if (!++q->gen) { memset(q->vis_gen, 0, q->vis_cap * sizeof(uint32_t)); q->gen = 1; }
     st_commit_begin(t, media);
     uint32_t done[ST_MAX_CTX]; unsigned nd = 0;
@@ -1174,26 +1218,29 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
         done[nd++] = ctx;
         void *c = q->byId(ctx);
         if (!c) continue;
-        uint32_t seed = q->changed ? q->changed(c) : 0;
+        uint32_t seed = q->changed ? q->changed(c) : 0, cseed = q->commit ? q->commit(c) : 0;
         unsigned si = 0; while (si < q->nseen && q->seen[si].ctx != ctx) si++;
         if (si == q->nseen && q->nseen < ST_MAX_CTX) {
-            q->seen[si].ctx = ctx; q->seen[si].seed = seed; q->seen[si].nh = 0; q->seen[si].again = 1; q->seen[si].surf = 0; q->nseen++;
+            q->seen[si].ctx = ctx; q->seen[si].seed = seed; q->seen[si].nh = 0; q->seen[si].again = 1;   /* again: walked, seeds set after */
+            q->seen[si].surf = 0; q->nseen++;
         }
+        if (si < q->nseen) q->seen[si].reached = q->cgen;
         int known = si < q->nseen && st_ctx_find(t, ctx);
-        if (known && q->changed && q->seen[si].seed == seed && !q->seen[si].again &&
+        if (known && q->changed && q->seen[si].seed == seed && q->seen[si].cseed == cseed && !q->seen[si].again &&
             !(q->seen[si].surf && q->media - q->seen[si].walked >= STQ_SURF_RECHECK)) {   /* nothing in this context moved: its nodes stay */
             q->release(c); q->skipped_ctx++;
             for (unsigned k = 0; k < q->seen[si].nh && nt < ST_MAX_CTX; k++) todo[nt++] = q->seen[si].hosted[k];
             continue;
         }
         q->lock(c);
+        if (q->commit) cseed = q->commit(c);   /* under the lock: the commit whose layers this walk reads */
         const void *root = q->root(c);
         unsigned h0 = q->nhosted; uint32_t r0 = q->nretry; uint64_t sf0 = q->surf_seeds;
         uint32_t rid = root ? stq_layer(q, t, ctx, root, 0) : 0;
         q->unlock(c); q->release(c);
         st_ctx_root(t, ctx, rid);
         if (si < q->nseen) {
-            q->seen[si].seed = seed; q->seen[si].again = q->nretry != r0; q->seen[si].nh = 0;   /* a node left over: walk again */
+            q->seen[si].seed = seed; q->seen[si].cseed = cseed; q->seen[si].again = q->nretry != r0; q->seen[si].nh = 0;   /* a node left over: walk again */
             q->seen[si].surf = q->surf_seeds != sf0; q->seen[si].walked = q->media;
             for (unsigned k = h0; k < q->nhosted && q->seen[si].nh < 32; k++) q->seen[si].hosted[q->seen[si].nh++] = q->hosted[k];
         }
@@ -1208,6 +1255,7 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
         } else i++;
     }
     if (q->overflow) t->ops.bad = 1;   /* the visit budget was spent: the commit is refused (the caller backs off) */
+    if (q->rnd) { q->rnd_vis = q->vis_n > ST_VISIT_BUDGET ? ST_VISIT_BUDGET : q->vis_n; q->rnd_dig = q->dig_out; }
     if (q->scratch_cap > (4u << 20)) { free(q->scratch); q->scratch = NULL; q->scratch_cap = 0; }
     return st_commit_end(t, display_ctx, out);
 }

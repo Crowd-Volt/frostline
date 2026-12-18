@@ -2207,7 +2207,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         memcpy(cvdmg.box,rb,sizeof(rb));atomic_store(&cvdmg.force,0);} else {cvdmg.preValid=0;atomic_store(&cvdmg.force,1);}
     dmgRendered=cvdmg.mode;
     if(cvdmg.glassBegin && !suppress){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(clip?cvdmg.box:full,(int32_t)_width,(int32_t)_height);}
-    if(tapArm && _pcReady)[self sceneTapTick:nowNS()];   /* the walk next to the render (sceneTapTick) */
+    if(tapArm && _pcReady)[self sceneTapRender];   /* the walk next to the render, made current, within one budget (sceneTapRender) */
     NSString *displayName=_display.name;
     /* lab 3 L3-0315 test hook (default off): FROSTLINE_TEST_FAIL_FIRST_RENDERS=N reports the first N renders before the first
      * copy as failed, the v57 stall's first-frame-attempt errno 5, to exercise the retry (and the kill switch) on demand. */
@@ -2517,7 +2517,8 @@ static int cvPacingMode(void) {
  * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second). No lease, no page or a torn page:
  * nothing runs. A pin self-check that fails turns it off for the device. */
 #include "scene_tap_qc.h"
-static struct { int init, active, refused_logged, wfail, armed; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks; } cvst;
+static struct { int init, active, refused_logged, wfail, armed; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks;
+                 uint64_t settle[STQ_SETTLE_WALKS + 2]; } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
 /* a ring write that fails (ENOSPC, EIO): the viewer's state is no longer ours, so the next commit is a SNAPSHOT, and the
  * tick counts as a strike (st_tick_end) so a full /frames is not re-walked every tick */
 static int cvst_put(const uint8_t *m, size_t n) {
@@ -2565,7 +2566,7 @@ static void cvxs_wire(stq *q) {
     }
     if (cvxs.looked > 0) { q->surf_seed = cvxs_seed; q->surf_lock = cvxs_lock; q->surf_unlock = cvxs_unlock; }
 }
-static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *), uint32_t (*changed)(void *), const uint32_t *ids,
+static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *), uint32_t (*changed)(void *), uint32_t (*commit)(void *), const uint32_t *ids,
                       unsigned n, uint32_t owned, uint32_t w, uint32_t h, unsigned scale, uint64_t now) {
     if (cvst.init < 0) return;
     int dem = st_demand_poll(&cvst.d, "/frames/scene.demand", now);
@@ -2577,7 +2578,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         void *(*root)(void *) = dlsym(image, "CARenderContextGetRootLayer");
         if (st_tap_init(&cvst.t) || stq_init(&cvst.q, &stq_pins_23F77, byId, rel, lk, ulk, root)) {
             cvst.init = -1; fprintf(stderr, "frostline-scene-tap off\n"); return; }
-        cvst.q.changed = changed; cvst.q.emit = cvst_emit; cvxs_wire(&cvst.q); cvst.init = 1;
+        cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvxs_wire(&cvst.q); cvst.init = 1;
     }
     if (stq_check(&cvst.q, owned, w, h) != 1) {
         if (cvst.q.ok < 0 && !cvst.refused_logged) { cvst.refused_logged = 1; fprintf(stderr, "frostline-scene-tap refused: pins do not match this runtime\n"); }
@@ -2606,14 +2607,15 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
     if (now - cvst.clockNS >= 1000000000ull) {
         cvst.clockNS = now; st_buf m = {0}; st_msg_clock(&m, media, now, scale, 0); cvst_put(m.p, m.n); free(m.p); }
     if (now - cvst.statNS >= 5000000000ull) {
-        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu surf_reads=%llu surf_hits=%llu surf_cpu_ms=%.2f surf_kb=%llu surf_other=%llu surf_wait=%llu surf_spent=%llu surf_seeds=%llu surf_checks=%llu scratch_kb=%llu\n",
+        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu surf_reads=%llu surf_hits=%llu surf_cpu_ms=%.2f surf_kb=%llu surf_other=%llu surf_wait=%llu surf_spent=%llu surf_seeds=%llu surf_checks=%llu scratch_kb=%llu settle=%llu/%llu/%llu/%llu\n",
             (unsigned long long)cvst.walks, cvst.walkNS / 1e6, (unsigned long long)cvst.q.layers, (unsigned long long)cvst.q.skipped_ctx,
             (unsigned long long)cvst.q.img_new, (unsigned long long)(cvst.q.img_bytes >> 10), (unsigned long long)cvst.q.unsupported,
             (unsigned long long)cvst.t.commits, (unsigned long long)cvst.t.bytes, (unsigned long long)cvst.t.refused,
             (unsigned long long)cvst.q.surf_reads, (unsigned long long)cvst.q.surf_hits, cvst.q.surf_ns / 1e6,
             (unsigned long long)(cvst.q.surf_bytes >> 10), (unsigned long long)cvst.q.surf_other, (unsigned long long)cvst.q.surf_wait, (unsigned long long)cvst.q.surf_spent, (unsigned long long)cvst.q.surf_seeds, (unsigned long long)cvst.q.surf_checks,
-            (unsigned long long)(cvst.q.scratch_cap >> 10));
-        cvst.statNS = now; cvst.walks = 0; cvst.walkNS = 0;
+            (unsigned long long)(cvst.q.scratch_cap >> 10), (unsigned long long)cvst.settle[0], (unsigned long long)cvst.settle[1],
+            (unsigned long long)cvst.settle[2], (unsigned long long)cvst.settle[3]);
+        cvst.statNS = now; cvst.walks = 0; cvst.walkNS = 0; memset(cvst.settle, 0, sizeof cvst.settle);
     }
 }
 
@@ -2646,7 +2648,21 @@ static void *cvCommitProbe(void *unused){
 - (void)sceneTapTick:(uint64_t)now {
     uint32_t sids[CVGCAOwnedPortraitMaxLayers+1];unsigned sn=0;if(_context.contextId)sids[sn++]=_context.contextId;
     for(NSUInteger si=0;si<_portraitCount && sn<CVGCAOwnedPortraitMaxLayers+1;si++)sids[sn++]=_portraitRecords[si].context_id;
-    cvst_tick(_image,_pcById,_pcRelease,_pcChanged,sids,sn,_context.contextId,_width,_height,_appScale?_appScale:1,now);
+    cvst_tick(_image,_pcById,_pcRelease,_pcChanged,_pcCommit,sids,sn,_context.contextId,_width,_height,_appScale?_appScale:1,now);
+}
+/* #3372: a commit that reached a walked context after the walk next to the render (or whose layers were in before its changed
+ * seed moved) is drawn by the render but was not in the stream: the moved contexts are walked again, at most
+ * STQ_SETTLE_WALKS times (stq_settle). MEASURED, Wikipedia feed swipes: 18 of 18 frames whose stream was a commit behind. */
+static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapTick:nowNS()];}
+/* the walk next to the render and its settle walks share one visit and digest budget (stq_render_begin, SEC-3376 F3) */
+- (void)sceneTapRender {
+    stq_render_begin(&cvst.q);[self sceneTapTick:nowNS()];[self sceneTapSettle];stq_render_end(&cvst.q);
+}
+- (void)sceneTapSettle {
+    if(cvst.init!=1 || !cvst.active)return;
+    unsigned k=stq_settle(&cvst.q,cvst_settle_walk,(__bridge void *)self,STQ_SETTLE_WALKS);
+    if(k==STQ_SETTLE_WALKS && stq_moved(&cvst.q))k++;
+    cvst.settle[k]++;
 }
 - (BOOL)pacingWantsFrame {
     static int probe=-1;
