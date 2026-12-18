@@ -139,6 +139,13 @@ static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x194
 #define STQ_RES_CHAIN 64
 #define STQ_RES_PROBES 64
 #define STQ_RES_REQ 512
+/* a match-move source point's bound (points, either sign), checked as the f64 the core holds before it travels as an f32
+ * */
+#define STQ_POINT_MAX 1.0e6
+/* the portal refusals counted per reason (stq_portal_why): flag bits 2 matchesPosition, 4 allowsBackdropGroups, 5 crossDisplay,
+ * 6 (unnamed), 7 allowedInContextTransform, 8 hidesSourceLayerInOtherPortals, any bit from 9 up, and a sourceLayerOpacityScale
+ * other than 255 */
+#define STQ_FWHY 8
 /* CA's contentsGravity order -> FLS1 5.2's */
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
 
@@ -205,11 +212,13 @@ typedef struct {
     uint8_t *scratch; size_t scratch_cap;
     /* glass B: portal and match-animation sources, resolved to node ids. vis_ctx/vis_id: the context and
      * node of each layer visited this commit (C10); req: the sources met in the context being walked, resolved after its walk
-     * and before its unlock (C9); res 1 on, 0 off (the host), -1 off for the lease (a table header failed: C23). */
+     * and before its unlock (C9); res 1 on, 0 off (the host), -1 off for the lease (C23: res_off 1 a pin is missing, 2 a table
+     * header failed). res_fwhy: refused portal descriptions by reason, res_fsole: those refused for that reason alone. */
     uint32_t *vis_ctx, *vis_id, vis_at;
     struct stq_req { uint64_t key, rid; uint32_t holder, sctx, prov; } *req; uint32_t nreq;
-    int res; uint32_t res_lookups, res_nodes;   /* this commit's table lookups and chain nodes read (C21) */
+    int res, res_off; uint32_t res_lookups, res_nodes;   /* this commit's table lookups and chain nodes read (C21) */
     uint64_t res_hit, res_miss, res_xctx, res_cap, res_cycle, res_moved, res_bad, res_flags;
+    uint64_t res_fwhy[STQ_FWHY], res_fsole[STQ_FWHY];
     uint32_t hold[4096]; uint64_t nhold;   /* each walked context's lock hold, ns (the last 4096: C21) */
 } stq;
 
@@ -266,6 +275,7 @@ static inline int stq_init(stq *q, const stq_pins *pins, void *(*byId)(uint32_t)
     q->vis_ctx = (uint32_t *)calloc(q->vis_cap, sizeof(uint32_t)); q->vis_id = (uint32_t *)calloc(q->vis_cap, sizeof(uint32_t));
     q->req = (struct stq_req *)calloc(STQ_RES_REQ, sizeof(struct stq_req));
     q->res = pins && pins->handle_vt && pins->portal_vt && pins->match_move_vt && pins->match_prop_vt ? 1 : -1;   /* no pin: off (C23) */
+    if (q->res < 0) q->res_off = 1;
     return q->imgs && q->vis && q->vis_gen && q->vis_ctx && q->vis_id && q->req && byId && release && lock && unlock && root ? 0 : -1;
 }
 /* the lease ended: everything the reader holds goes (stq_init starts it again) */
@@ -658,7 +668,7 @@ static inline int stq_anim1(const stq *q, const void *o, uint32_t src, st_buf *b
         if ((np & 1) || np > 128) { *why = "anim-value"; return 0; }
         st_vu(b, np / 2);
         for (uint32_t i = 0; i < np; i++) { double v = stq_f64((const void *)pv, 0x18 + 8 * (size_t)i);
-            if (!stq_fin(v)) { *why = "anim-value"; return 0; } st_f32(b, v); }
+            if (!stq_fin(v) || v > STQ_POINT_MAX || v < -STQ_POINT_MAX) { *why = "anim-value"; return 0; } st_f32(b, v); }
         uint32_t w = stq_u32(o, 0xc);
         st_u8(b, (uint8_t)((w >> 25 & 1) | (w >> 26 & 1) << 1 | (w >> 27 & 1) << 2 | (w >> 28 & 1) << 3 | (w >> 30 & 1) << 4 | (w >> 29 & 1) << 5));
         return 1;
@@ -1046,7 +1056,7 @@ static inline void stq_resolve(stq *q, st_tap *t, const void *c, uint32_t ctx) {
         else {
             int bad = 0; q->res_lookups++;
             uintptr_t l = stq_res_lookup(q, c, r->rid, &bad);
-            if (bad) { q->res = -1; q->res_bad++; }
+            if (bad) { q->res = -1; q->res_off = 2; q->res_bad++; }
             else if ((f = stq_res_node(q, ctx, l)) && stq_res_cycle(t, r->holder, f)) { f = 0; q->res_cycle++; }
             if (f) q->res_hit++; else q->res_miss++;
         }
@@ -1061,11 +1071,18 @@ static inline void stq_resolve(stq *q, st_tap *t, const void *c, uint32_t ctx) {
     q->nreq = 0;
 }
 
-/* a portal FLS1 can carry: only the flags it names (hidesSourceLayer, matchesOpacity, matchesTransform) and full opacity */
-static inline int stq_portal_ok(const void *P) {
+/* why a portal cannot travel: a mask of STQ_FWHY reasons (0: FLS1 carries it, with only the flags it names, hidesSourceLayer,
+ * matchesOpacity and matchesTransform, at full opacity) */
+static inline unsigned stq_portal_why(const void *P) {
+    static const unsigned char bit[6] = {2, 4, 5, 6, 7, 8};
     uint32_t pf = stq_u32(P, 0xc) >> 8;
-    return !(pf & ~0xbu & 0x1ffu) && !(pf >> 9) && stq_u8(P, 0x2c) == 255;
+    unsigned w = 0;
+    for (unsigned i = 0; i < 6; i++) if (pf >> bit[i] & 1) w |= 1u << i;
+    if (pf >> 9) w |= 1u << 6;
+    if (stq_u8(P, 0x2c) != 255) w |= 1u << 7;
+    return w;
 }
+static inline int stq_portal_ok(const void *P) { return !stq_portal_why(P); }
 /* the sources this node names (its portal, its match animations that the core holds), queued for stq_resolve */
 static inline void stq_res_sources(stq *q, st_tap *t, uint32_t id, unsigned kind, uintptr_t sub, uintptr_t al) {
     const st_node *n = st_byid(t, id);
@@ -1244,7 +1261,11 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
             }
             if (kind == ST_K_PORTAL) {   /* its source node (as last resolved) and the flags FLS1 names; else 'portal' (C20) */
                 const void *P = (const void *)sub; uint32_t pf = stq_u32(P, 0xc) >> 8, src = t->nodes[t->cur - 1].src;
-                if (!stq_portal_ok(P)) { q->res_flags++; src = 0; }
+                unsigned why = stq_portal_why(P);
+                if (why) {   /* counted per reason, and per sole reason: which flag, once expressed, would let it through */
+                    q->res_flags++; src = 0;
+                    for (unsigned i = 0; i < STQ_FWHY; i++) if (why >> i & 1) { q->res_fwhy[i]++; if (why == 1u << i) q->res_fsole[i]++; }
+                }
                 b = st_group(t, ST_G_PORTAL); st_vu(b, src); st_u8(b, (pf & 1) | (pf >> 1 & 1) << 1 | (pf >> 3 & 1) << 2);
                 if (!src) stq_unsup(&u, &nu, "portal");
             }

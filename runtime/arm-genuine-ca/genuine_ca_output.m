@@ -2609,7 +2609,11 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
     if (rest) fprintf(stderr, "frostline-scene-tap %s: resting %llu s\n", rc < 0 ? "refused a commit" : "ring write failed",
                       (unsigned long long)(ST_BACKOFF_NS / 1000000000ull));
     cvst.walkNS += nowNS() - t0; cvst.walks++;
-    if (cvst.q.res < 0 && !cvst.res_logged) { cvst.res_logged = 1; fprintf(stderr, "frostline-scene-tap resolver off: a table check failed\n"); }
+    /* fixed strings, no values (C19, C23). res < 0 always comes with res_off 1 (a pin is missing) or 2 (a table check failed):
+     * stq_init sets both together; the second string is the fallback only if that ever changed */
+    if (cvst.q.res < 0 && !cvst.res_logged) {
+        cvst.res_logged = 1;
+        fprintf(stderr, "frostline-scene-tap resolver off: %s\n", cvst.q.res_off == 1 ? "a pin is missing" : "a table check failed"); }
     if (now - cvst.clockNS >= 1000000000ull) {
         cvst.clockNS = now; st_buf m = {0}; st_msg_clock(&m, media, now, scale, 0); cvst_put(m.p, m.n); free(m.p); }
     if (now - cvst.statNS >= 5000000000ull) {
@@ -2629,6 +2633,13 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
                 (unsigned long long)cvst.q.res_cap, (unsigned long long)cvst.q.res_cycle, (unsigned long long)cvst.q.res_moved,
                 (unsigned long long)cvst.q.res_bad, (unsigned long long)cvst.q.res_flags,
                 hn ? hs[hn / 2] / 1e3 : 0.0, hn ? hs[hn * 99 / 100] / 1e3 : 0.0);
+            /* the refused portal descriptions by reason (stq_portal_why: bits 2 4 5 6 7 8, 9 and up, opacity scale), and by sole reason */
+            const uint64_t *fw = cvst.q.res_fwhy, *fs = cvst.q.res_fsole;
+            fprintf(stderr, "frostline-scene-tap portal-refused why=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu sole=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu\n",
+                (unsigned long long)fw[0], (unsigned long long)fw[1], (unsigned long long)fw[2], (unsigned long long)fw[3],
+                (unsigned long long)fw[4], (unsigned long long)fw[5], (unsigned long long)fw[6], (unsigned long long)fw[7],
+                (unsigned long long)fs[0], (unsigned long long)fs[1], (unsigned long long)fs[2], (unsigned long long)fs[3],
+                (unsigned long long)fs[4], (unsigned long long)fs[5], (unsigned long long)fs[6], (unsigned long long)fs[7]);
         }
         cvst.statNS = now; cvst.walks = 0; cvst.walkNS = 0; memset(cvst.settle, 0, sizeof cvst.settle);
     }

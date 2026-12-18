@@ -129,8 +129,10 @@ static void lk_n(void *c) { (void)c; if (++held_locks > max_locks) max_locks = h
 static void ulk_n(void *c) { (void)c; held_locks--; }
 /* C9, C12 (SEC-3381 F1): outside its lock a context's table is poisoned, so a read after the unlock is an ASan error */
 #include <sanitizer/asan_interface.h>
+static uint8_t *pobj[8]; static int npobj;   /* SEC-3386: portal objects poisoned with the table (their flags, opacity scale) */
 static void tbl_poison(ctx *c, int on) {
     void *h = (uint8_t *)c + 0x88;
+    for (int i = 0; i < npobj; i++) { if (on) ASAN_POISON_MEMORY_REGION(pobj[i], 0x40); else ASAN_UNPOISON_MEMORY_REGION(pobj[i], 0x40); }
     if (!on) ASAN_UNPOISON_MEMORY_REGION(h, 0x18);
     uint8_t *b = (uint8_t *)c->bk; size_t n = 8 * (size_t)c->cnt;
     if (on) { if (b) ASAN_POISON_MEMORY_REGION(b, n); ASAN_POISON_MEMORY_REGION(h, 0x18); }
@@ -161,10 +163,12 @@ static uint8_t *match_prop(uint64_t rid, uint32_t sctx, uintptr_t kp, uint64_t k
     P(o, 0x68, rid); U(o, 0x70, sctx); P(o, 0x78, kp); return o;
 }
 static void res_stats(void) {
-    printf("res %d hit %llu miss %llu xctx %llu cap %llu cycle %llu moved %llu bad %llu flags %llu locks %d byid9 %u\n", Q.res,
+    printf("res %d hit %llu miss %llu xctx %llu cap %llu cycle %llu moved %llu bad %llu flags %llu locks %d byid9 %u", Q.res,
            (unsigned long long)Q.res_hit, (unsigned long long)Q.res_miss, (unsigned long long)Q.res_xctx, (unsigned long long)Q.res_cap,
            (unsigned long long)Q.res_cycle, (unsigned long long)Q.res_moved, (unsigned long long)Q.res_bad, (unsigned long long)Q.res_flags,
            max_locks, byid_calls[9]);
+    for (int i = 0; i < STQ_FWHY; i++) printf(" fw%d %llu fs%d %llu", i, (unsigned long long)Q.res_fwhy[i], i, (unsigned long long)Q.res_fsole[i]);
+    printf(" off %d\n", Q.res_off);
 }
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
@@ -205,7 +209,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strncmp(argv[2], "gb", 2)) {   /* glass B (SEC-glassB-prenote) */
-        if ((!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbmatch")) && argc > 3 && !strcmp(argv[3], "arena")) {   /* C19: the same scene at known addresses */
+        if ((!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbmatch") || !strcmp(argv[2], "gbflags")) && argc > 3 && !strcmp(argv[3], "arena")) {   /* C19: the same scene at known addresses */
             arena = (uint8_t *)mmap((void *)0x5a3c00000000ull, 1u << 26, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (arena == MAP_FAILED) return 3;
             arena += 0x13579b0;   /* every address's low 32 bits distinctive (a base's are 0, found anywhere) */
@@ -221,12 +225,19 @@ int main(int argc, char **argv) {
             uint8_t *h = handle(src), *nd = tput(&C[0], R, h);
             for (int i = 1; i <= 40 && strcmp(argv[2], "gbgone"); i++) tput(&C[0], R + 0x30 * (uint64_t)i, handle(layer(1, 1, 2, 2)));
             uint8_t *pp = portal(pl, R, 5, !strcmp(argv[2], "gbflags") ? 4 : 1 | 2 | 8);   /* gbflags: matchesPosition */
-            if (!strcmp(argv[2], "gbflags")) {   /* and a portal at sourceLayerOpacityScale 128 */
-                uint8_t *p2 = layer(0, 0, 9, 9), *three[3] = {pl, p2, src}; portal(p2, R, 5, 0)[0x2c] = 128; kids(root, three, 3); }
+            uint8_t *px[12] = {0}; if (!strcmp(argv[2], "gbflags")) pobj[npobj++] = pp;
+            if (!strcmp(argv[2], "gbflags")) {   /* and portals at sourceLayerOpacityScale 128, with bits 4 and 5, and with bit 9 */
+                uint8_t *p2 = layer(0, 0, 9, 9), *p3 = layer(0, 0, 9, 9), *p4 = layer(0, 0, 9, 9), *p5 = layer(0, 0, 9, 9), *p6 = layer(0, 0, 9, 9),
+                        *p7 = layer(0, 0, 9, 9), *eight[8] = {pl, p2, p3, p4, p5, p6, p7, src};
+                px[3] = portal(p2, R, 5, 0); px[3][0x2c] = 128; px[4] = portal(p3, R, 5, 1 << 4 | 1 << 5); px[5] = portal(p4, R, 5, 1 << 9);
+                px[9] = portal(p5, R, 5, 1 << 6); px[10] = portal(p6, R, 5, 1 << 7); px[11] = portal(p7, R, 5, 1 << 8); kids(root, eight, 8);
+                px[0] = p2; px[1] = p3; px[2] = p4; px[6] = p5; px[7] = p6; px[8] = p7;
+                for (int i = 3; i < 12; i++) if (i < 6 || i > 8) pobj[npobj++] = px[i]; }
             if (!strcmp(argv[2], "gboff")) {   /* off: a match animation is cut 'anim-kind' as before */
                 Q.res = 0; double pt[2] = {0, 0}; uint8_t *an[1] = {match_move(R, 5, 0, 2, pt, 0x1111)};
                 P(src, 0x90, (uintptr_t)arr(0x14220, 1, an)); }
             if (argc > 3 && !strcmp(argv[3], "poison")) { Q.lock = lk_p; Q.unlock = ulk_p; tbl_poison(&C[0], 1); }
+            if (argc > 3 && !strcmp(argv[3], "poisonall")) { tbl_poison(&C[0], 1); }   /* sanity: poisoned under the lock too: must fail */
             printf("check %d\n", stq_check(&Q, 5, 402, 874));
             commit(ids, 1, 1.0); commit(ids, 1, 1.016); commit(ids, 1, 1.032);
             if (!strcmp(argv[2], "gbportal")) {   /* the portal's flags change and nothing else: its node is described again */
@@ -240,6 +251,7 @@ int main(int argc, char **argv) {
             uintptr_t addrs[] = {(uintptr_t)root, (uintptr_t)pl, (uintptr_t)src, (uintptr_t)h, (uintptr_t)nd, C[0].bk, (uintptr_t)&C[0],
                                  (uintptr_t)pp, (uintptr_t)R, (uintptr_t)(R ^ (1ull << 63))};
             for (unsigned i = 0; i < sizeof addrs / sizeof addrs[0]; i++) printf("addr %llx\n", (unsigned long long)addrs[i]);
+            for (unsigned i = 0; i < 12; i++) if (px[i]) printf("addr %llx\n", (unsigned long long)(uintptr_t)px[i]);
             return 0;
         }
         if (!strcmp(argv[2], "gbbad")) {   /* C5, C23: each bad header turns the resolver off for the lease; the tap goes on */
@@ -266,18 +278,47 @@ int main(int argc, char **argv) {
                 commit(one, 1, 1.0);
                 C[0].seed++;
                 commit(one, 1, 1.016);   /* walked again: the portal is a plain layer, cut 'portal', and the commit goes out */
-                printf("bad %d res %d lookups %u bad %llu hit %llu\n", k, Q.res, Q.res_lookups, (unsigned long long)Q.res_bad, (unsigned long long)Q.res_hit);
+                printf("bad %d res %d lookups %u bad %llu hit %llu off %d\n", k, Q.res, Q.res_lookups, (unsigned long long)Q.res_bad, (unsigned long long)Q.res_hit, Q.res_off);
             }
+            stq_free(&Q);   /* a build missing a pin: off from the start, for that reason */
+            stq_pins np = stq_pins_23F77; np.handle_vt = 0;
+            if (stq_init(&Q, &np, by_id, nop, nop, nop, root_of)) return 2;
+            printf("nopin res %d off %d\n", Q.res, Q.res_off);
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbidcap")) {   /* SEC-3381 F3: a source visited but refused a node (the node cap) in a visited-map slot
+                                                 * whose last commit held another layer's node: a miss, never that stale node */
+            arena = (uint8_t *)mmap(NULL, 1u << 24, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (arena == MAP_FAILED) return 3;
+            uint8_t *r3 = layer(201, 437, 402, 874), *pq = layer(0, 0, 9, 9);
+            arena_n = (size_t)1 << 22; uint8_t *s1 = layer(0, 0, 9, 9);
+            arena_n = (size_t)2 << 22; uint8_t *s2 = layer(0, 0, 9, 9);   /* l >> 4 differs by 2^18: s1's slot */
+            uint8_t *k1[2] = {pq, s1}; kids(r3, k1, 2);
+            kept[nkept++] = (uintptr_t)C[0].root; C[0].root = r3;
+            uint8_t *h = handle(s1); tput(&C[0], R, h); portal(pq, R, 5, 0);
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 1, 1.0); commit(ids, 1, 1.016);   /* the portal's source: s1's node */
+            res_stats();
+            uint8_t *k2[2] = {pq, s2}; kids(r3, k2, 2); P(h, 0x10, (uintptr_t)s2);   /* s1 gone; the Handle now names s2 */
+            uint32_t had = T.count; T.count = ST_MAX_NODES; C[0].seed++;
+            commit(ids, 1, 1.032);   /* s2 is visited in s1's slot and refused a node */
+            T.count = had;
+            res_stats();
             return 0;
         }
         if (!strcmp(argv[2], "gbpoints")) {   /* C8, C20: match-move points that are odd in count, too many, not finite, or not a Vector */
-            double odd[3] = {1, 2, 3}, nan2[2] = {NAN, 1}, many[130];
+            /* and F5.3: finite points past STQ_POINT_MAX (2e6, -1e7, and the next double past 1e6: SEC-3386 FU3) are refused as
+             * f64s; +-1e6 itself travels (1e300 never reached the cast: stq_fin refuses 1e30 and up) */
+            double odd[3] = {1, 2, 3}, nan2[2] = {NAN, 1}, many[130], huge[2] = {2e6, 0}, far[2] = {0, -1e7}, edge[2] = {1e6, -1e6},
+                   past[2] = {0, nextafter(1e6, INFINITY)};
             for (int i = 0; i < 130; i++) many[i] = i;
             uint8_t *notv = match_move(R, 5, 0, 0, NULL, 0x4444); P(notv, 0x88, (uintptr_t)arr(0x14220, 0, NULL));
-            uint8_t *bad[4] = {match_move(R, 5, 0, 3, odd, 0x1111), match_move(R, 5, 0, 130, many, 0x2222), match_move(R, 5, 0, 2, nan2, 0x3333), notv};
-            uint8_t *ls[5];
-            for (int i = 0; i < 4; i++) { ls[i] = layer(0, 0, 9, 9); P(ls[i], 0x90, (uintptr_t)arr(0x14220, 1, &bad[i])); }
-            ls[4] = src; kids(root, ls, 5);
+            uint8_t *bad[8] = {match_move(R, 5, 0, 3, odd, 0x1111), match_move(R, 5, 0, 130, many, 0x2222), match_move(R, 5, 0, 2, nan2, 0x3333), notv,
+                               match_move(R, 5, 0, 2, huge, 0x5555), match_move(R, 5, 0, 2, far, 0x6666), match_move(R, 5, 0, 2, edge, 0x7777),
+                               match_move(R, 5, 0, 2, past, 0x8888)};
+            uint8_t *ls[9];
+            for (int i = 0; i < 8; i++) { ls[i] = layer(0, 0, 9, 9); P(ls[i], 0x90, (uintptr_t)arr(0x14220, 1, &bad[i])); }
+            ls[8] = src; kids(root, ls, 9);
             tput(&C[0], R, handle(src));
             printf("check %d\n", stq_check(&Q, 5, 402, 874));
             commit(ids, 1, 1.0);
@@ -1409,12 +1450,12 @@ class SceneTapReader(unittest.TestCase):
                 out.append(b | (0x80 if v else 0))
                 if not v:
                     return bytes(out)
-        for scen in ('gbportal', 'gbmatch'):   # SEC-3381 F2: the match animation's fields too, and varints (FLS1's vu)
+        for scen in ('gbportal', 'gbmatch', 'gbflags'):   # SEC-3386: refused portals too; SEC-3381 F2: the match animation's fields too, and varints (FLS1's vu)
             path = os.path.join(self.tmp, 'gb19.bin')
             p = subprocess.run([self.exe, path, scen, 'arena'], capture_output=True, text=True, check=True)
             data = Path(path).read_bytes(); os.unlink(path)
             addrs = [int(x.split()[1], 16) for x in p.stdout.split('\n') if x.startswith('addr ')]
-            self.assertEqual(len(addrs), 10)
+            self.assertEqual(len(addrs), 22 if scen == 'gbflags' else 10)
             self.assertGreater(len(data), 100)
             self.assertTrue(addrs[0] >> 32, 'the arena is above 4 GB')
             for a in addrs:
@@ -1435,6 +1476,21 @@ class SceneTapReader(unittest.TestCase):
         st = dict(zip(st[0::2], map(int, st[1::2])))
         self.assertEqual((st['hit'], st['miss'], st['locks']), (3, 0, 1))
 
+    def test_glassb_portal_flags_are_read_only_inside_the_walks_lock(self):
+        """SEC-3386: the portal objects (flags word, opacity scale) are poisoned with the table outside the lock; the refused
+        portals are still counted by reason. Poisoned under the lock too, the same run fails (the poison is real)"""
+        path = os.path.join(self.tmp, 'gbflock.bin')
+        p = subprocess.run([self.exe, path, 'gbflags', 'poison'], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        st = [x for x in p.stdout.split('\n') if x.startswith('res ')][-1].split()
+        st = dict(zip(st[0::2], map(int, st[1::2])))
+        self.assertEqual((st['flags'], st['locks']), (7, 1))
+        self.assertEqual([st['fw%d' % i] for i in range(8)], [1, 1, 1, 1, 1, 1, 1, 1])
+        q = subprocess.run([self.exe, path, 'gbflags', 'poisonall'], capture_output=True, text=True)
+        os.unlink(path)
+        self.assertNotEqual(q.returncode, 0)
+        self.assertIn('use-after-poison', q.stderr)
+
     def test_glassb_flags_fls1_cannot_carry_are_cut(self):
         """C20: a portal with matchesPosition is cut 'portal' with no source, and its table is not read"""
         m, out, st = self.gb('gbflags')
@@ -1443,7 +1499,10 @@ class SceneTapReader(unittest.TestCase):
         props = {op[1]: op[2] for op in c[0][4] if op[0] == 'PROPS'}
         self.assertEqual(props[portal][27]['source'], 0)
         self.assertIn('portal', props[portal][24])
-        self.assertEqual((st['flags'], st['hit'], st['miss']), (2, 0, 0))   # and one at sourceLayerOpacityScale 128
+        self.assertEqual((st['flags'], st['hit'], st['miss']), (7, 0, 0))   # and at opacity scale 128, with bits 4 and 5, with bit 9
+        # each refusal counted by reason (bit 2, bits 4 and 5, bit 9 and up, opacity scale) and by sole reason
+        self.assertEqual([st['fw%d' % i] for i in range(8)], [1, 1, 1, 1, 1, 1, 1, 1])   # SEC-3386: bits 6, 7, 8 alone too
+        self.assertEqual([st['fs%d' % i] for i in range(8)], [1, 0, 0, 1, 1, 1, 1, 1])
 
     def test_glassb_off_cuts_portals_and_match_animations_as_before(self):
         """the resolver off (FROSTLINE_SCENE_RESOLVER=0): a portal is a plain layer cut 'portal'; nothing is looked up"""
@@ -1471,7 +1530,8 @@ class SceneTapReader(unittest.TestCase):
         """C5, C23: count 0, count 3, count 1 << 21, mask not count - 1, log2 not the count's, buckets at 0x10, buckets 4-aligned:
         each is refused before any bucket is read (ASan), turns the resolver off for the lease, and the tap goes on committing"""
         m, out = self.run_driver('gbbad', pixels=False)
-        self.assertEqual([x for x in out if x.startswith('bad ')], ['bad %d res -1 lookups 0 bad 1 hit 0' % k for k in range(7)])
+        self.assertEqual([x for x in out if x.startswith('bad ')], ['bad %d res -1 lookups 0 bad 1 hit 0 off 2' % k for k in range(7)])
+        self.assertIn('nopin res -1 off 1', out)
         self.assertEqual([x for x in out if x.startswith('commit')], ['commit 1 skipped=0'] * 14)
 
     def test_glassb_chains_stop_at_64_nodes(self):
@@ -1523,12 +1583,31 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual((st['hit'], st['moved'], st['xctx']), (4, 2, 0))
 
     def test_glassb_match_move_points_are_checked(self):
-        """C8, C20: points odd in count, past 64 pairs, not finite, or not a Vector: the node is cut 'anim-value', nothing looked up"""
+        """C8, C20, SEC-3381 F5.3: points odd in count, past 64 pairs, not finite, not a Vector, or finite but past STQ_POINT_MAX
+        (2e6, -1e7, the next double past 1e6: checked as the f64s before the f32 cast): the node is cut 'anim-value', nothing
+        looked up. +-1e6 travels"""
         m, out, st = self.gb('gbpoints')
         c = self.gb_commits(m)
-        self.assertEqual([op[2][24] for op in c[0][4] if op[0] == 'PROPS' and 24 in op[2]], [('anim-value',)] * 4)
-        self.assertNotIn('ANIM', [op[0] for op in c[0][4]])
-        self.assertEqual((st['hit'], st['miss']), (0, 0))
+        self.assertEqual([op[2][24] for op in c[0][4] if op[0] == 'PROPS' and 24 in op[2]], [('anim-value',)] * 7)
+        an = [op[3] for op in c[0][4] if op[0] == 'ANIM']
+        self.assertEqual([a['points'] for a in an], [((1e6, -1e6),)])
+        self.assertEqual((st['hit'], st['miss']), (1, 0))
+
+    def test_glassb_a_source_refused_a_node_is_a_miss(self):
+        """SEC-3381 F3: the source is visited in the slot another layer's node held last commit, but refused a node (the cap):
+        a miss, and the portal's source goes back to 0, never the stale node"""
+        m, out, st = self.gb('gbidcap')
+        rs = [dict(zip(x.split()[0::2], map(int, x.split()[1::2]))) for x in out if x.startswith('res ')]
+        self.assertEqual((rs[0]['hit'], rs[0]['moved']), (2, 1))
+        self.assertEqual((rs[1]['hit'], rs[1]['miss'], rs[1]['moved']), (2, 1, 2))
+
+    def test_glassb_says_why_the_resolver_is_off(self):
+        """the resolver-off log line names its cause: 1 a pin is missing (stq_init), 2 a table header failed (C23)"""
+        _m, _out, st = self.gb('gbportal')
+        self.assertEqual((st['res'], st['off']), (1, 0))
+        out = self.run_driver('gbbad', pixels=False)[1]
+        self.assertTrue(all(x.endswith(' off 2') for x in out if x.startswith('bad ')))
+        self.assertIn('nopin res -1 off 1', out)
 
     def test_glassb_the_visited_map_is_probed_64_times_at_most(self):
         """C10: 70 visited layers in one probe chain: a source 70th in it is a miss, one first in it is a hit"""
