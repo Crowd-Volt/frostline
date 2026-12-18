@@ -1,7 +1,7 @@
 // The page's one connection to a Frostline host (CONTRACT v1): the device list, one multiplexed stream, leases and input.
 // Frames never pass through React: a phone subscribes to its device's pictures and draws them itself.
 import { Sessions } from './sessions'
-import { LocalScroll } from './localscroll'
+import { LocalScroll, waitFor } from './localscroll'
 import type { CallRow, DeviceRow, DevicesReply, InputBody, Kind, StreamRecord } from './contract'
 import { type Edge, type LinkWords, Tiles } from './tiles'
 
@@ -565,7 +565,8 @@ export class Host {
   local(name: string): LocalScroll {
     let l = this.scrolls.get(name)
     if (!l) this.scrolls.set(name, (l = new LocalScroll()))
-    if (probing) (globalThis as { frostlineLocal?: LocalScroll }).frostlineLocal = l // when the page moved, and when the device did
+    l.wait = waitFor(this.tiles?.trip) // as the link is now: each drag asks for it as it begins
+    if (probing) Object.assign(globalThis, { frostlineLocal: l, frostlineTrip: this.tiles?.trip }) // when the page and the device moved
     return l
   }
   lastFrame(name: string): Picture | null {

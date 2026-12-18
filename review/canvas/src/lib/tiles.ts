@@ -3,6 +3,8 @@
 // packet is late the last whole frame stays, or the next one takes its place. Sharper parts of the frame on the screen follow one
 // by one. This also carries the person's input, on a connection no picture uses.
 
+import { RoundTrip } from './localscroll'
+
 export interface Edge {
   source: 'edge'
   viewer: string
@@ -73,6 +75,8 @@ interface Said {
   run: number
   body: object
   at: number
+  first: number // when it first went out
+  again: boolean // it went more than once: its answer says nothing of the round trip
   done: (a: Answer) => void
 }
 
@@ -102,6 +106,8 @@ export class Tiles {
   private ids = 0
   private run = 0
   private waiting = new Map<number, Said>()
+  /** how long the edge takes to answer an input, measured on the inputs the page sends anyway: no probe of its own */
+  readonly trip = new RoundTrip()
   private resend = 0
   private beside = performance.now()
 
@@ -475,7 +481,8 @@ export class Tiles {
   /** hand one input to the host: it gets them in this order, each once */
   input(device: string, body: object): Promise<Answer> {
     return new Promise((done) => {
-      const s: Said = { id: ++this.ids, device, run: this.run, body, at: performance.now(), done }
+      const now = performance.now()
+      const s: Said = { id: ++this.ids, device, run: this.run, body, at: now, first: now, again: false, done }
       this.waiting.set(s.id, s)
       this.say(s)
     })
@@ -487,7 +494,9 @@ export class Tiles {
     const out = new Uint8Array(1 + text.length)
     out[0] = WORDS
     out.set(text, 1)
+    if (s.at !== s.first) s.again = true
     s.at = performance.now()
+    if (!s.again) s.first = s.at
     this.send(out, 4) // small, and what it starts is waited for: a lost packet on some does not hold it up
   }
 
@@ -500,6 +509,7 @@ export class Tiles {
       const s = this.waiting.get(a.id)
       if (!s) continue
       this.waiting.delete(a.id)
+      if (!s.again && a.status) this.trip.take(performance.now() - s.first)
       if (a.status >= 300 && s.run === this.run) this.run++ // what went out before this was known is not played either
       s.done(a)
     }

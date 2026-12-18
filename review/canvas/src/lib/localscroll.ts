@@ -20,6 +20,32 @@ const SETTLE = 160 // ms to ease the last difference away once the device rests
 const REST = 280 // ms without a moved picture, after the fling: the device rests
 const KEEP = 48 // frames whose offset is known
 const STILL = 60 // ms a finger stood still before it left: no fling
+const WAIT_MOST = 3000 // ms the page may wait, after a whole swipe is up, for the device's first move: then it was no scroll
+
+/** the round trip of the page's input, as its answers came back (lib/tiles.ts): how long one takes, and how much that varies.
+ *  As TCP keeps it (RFC 6298), of inputs that went out once only, so an answer is never matched to the wrong send */
+export class RoundTrip {
+  srtt = 0
+  rttvar = 0
+  take(ms: number) {
+    if (!(ms > 0 && ms < 20000)) return
+    if (!this.srtt) {
+      this.srtt = ms
+      this.rttvar = ms / 2
+      return
+    }
+    this.rttvar += (Math.abs(ms - this.srtt) - this.rttvar) / 4
+    this.srtt += (ms - this.srtt) / 8
+  }
+}
+
+/** ms a whole swipe waits, once the finger is up, for the device's first moved picture before the page gives up its lead. The
+ *  swipe goes out, the device scrolls, the picture comes back: a round trip and more, and on a lossy link each lost packet of the
+ *  picture costs another. 0 (no input answered yet): the page ends the drag as it always did */
+export function waitFor(t: { srtt: number; rttvar: number } | null | undefined): number {
+  if (!t?.srtt) return 0
+  return Math.min(WAIT_MOST, Math.round(2 * t.srtt + 4 * t.rttvar))
+}
 
 /** the drawn tile (review/live/scene/renderer.js): a drag moves the layer that scrolls under the finger, not the picture */
 export interface SceneScroll {
@@ -54,6 +80,7 @@ export class LocalScroll {
     up: { t: number; lead: number; v: number } | null // the finger left: the page flings from here
     restAt: number
     ease: { t: number; from: number } | null
+    wait: number // this.wait as the drag began
   } | null = null
   /** the drawn tile, while the device is drawn in the page */
   scene: SceneScroll | null = null
@@ -61,6 +88,8 @@ export class LocalScroll {
   private layer: { id: number; y: number; area: Area; sent: number } | null = null
   /** the phone that draws this device: told when a drag begins, so it draws every frame until the drag ends */
   wake: (() => void) | null = null
+  /** ms a whole swipe waits for the device's first move after the finger is up (waitFor): set from the link before each drag */
+  wait = 0
   /** for a probe: when the page first moved by itself, and when the device was where the page is */
   readonly stats = { localAt: 0, deviceAt: 0, caughtAt: 0, began: 0 }
 
@@ -100,7 +129,7 @@ export class LocalScroll {
   begin(x: number, y: number, scale: number, now: number, streamed = true) {
     this.drag = {
       from: this.offsets.get(this.shown) ?? 0, x0: x, y0: y, scale, began: now, streamed, lead: 0, way: [{ t: now, y }], sideways: null, up: null,
-      restAt: now + REST, ease: null,
+      restAt: now + REST, ease: null, wait: this.wait,
     }
     this.stats.began = now
     this.stats.localAt = 0
@@ -186,9 +215,18 @@ export class LocalScroll {
     const d = this.drag
     if (!d) return 0
     const area = this.layer?.area ?? this.area
+    const device = (this.layer ? this.layer.y : (this.offsets.get(this.shown) ?? 0)) - d.from
+    // a device that has not moved at all: either its picture is still on its way, or this was no scroll
+    // (a whole swipe reaches the device only after the finger is up)
+    const since = d.streamed ? d.began : d.up ? d.up.t : now
+    // a whole swipe on a slow link: its first moved picture may come after LEAD_ALONE, so the page waits as long as the link says,
+    // then eases back as it would have without the wait
+    const waited = !d.streamed && d.up ? d.wait : 0
+    const waiting = !!waited && !device && now - since <= waited
     if (d.sideways !== false || !area) {
-      // nothing to move on the page: a tap, a sideways drag, or a screen whose scrolling the page has not seen yet
-      if (d.up && now > d.restAt) this.drag = null
+      // nothing to move on the page: a tap, a sideways drag, or a screen whose scrolling the page has not seen yet (its first moved
+      // picture shows it, so a whole swipe waits for that too)
+      if (d.up && !waiting && now > d.restAt) this.drag = null
       return 0
     }
     let lead = d.lead
@@ -196,18 +234,14 @@ export class LocalScroll {
       const t = now - d.up.t
       lead = d.up.lead + (d.up.v * (1 - DECELERATION ** t)) / -Math.log(DECELERATION)
     }
-    const device = (this.layer ? this.layer.y : (this.offsets.get(this.shown) ?? 0)) - d.from
     let r = lead - device
-    // a device that has not moved at all: either its picture is still on its way, or this was no scroll
-    // (a whole swipe reaches the device only after the finger is up)
-    const since = d.streamed ? d.began : d.up ? d.up.t : now
-    if (!device && now - since > LEAD_ALONE) r = 0
+    if (!device && !waiting && now - since > LEAD_ALONE + waited) r = 0
     const most = area.h * 0.6
     r = Math.max(-most, Math.min(most, r))
     if (r && !this.stats.localAt) this.stats.localAt = now
     if (Math.abs(r) < 3 * d.scale && device && !this.stats.caughtAt) this.stats.caughtAt = now
     const flung = d.up && now - d.up.t > Math.min(2500, Math.abs(d.up.v) * 900)
-    if (d.up && (flung || now > d.restAt)) {
+    if (d.up && !waiting && (flung || now > d.restAt)) {
       d.ease ||= { t: now, from: r }
       const k = Math.min(1, (now - d.ease.t) / SETTLE)
       r = d.ease.from * (1 - k * (2 - k))
