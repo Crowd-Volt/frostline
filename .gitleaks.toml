@@ -266,7 +266,7 @@ description = "Runtime key line: canon/stack/core.json"
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
-regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9A-Z]+-arm64",?\s*$''']
+regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9]{2}[A-Z][0-9]{1,5}[a-z]?-arm64",?\s*$''']
 paths = ['''^canon/stack/core\.json$''']
 
 [[allowlists]]
@@ -274,7 +274,7 @@ description = "Runtime key line: canon/stack/runtimes/ios-26.5-23F77.json"
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
-regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9A-Z]+-arm64",?\s*$''']
+regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9]{2}[A-Z][0-9]{1,5}[a-z]?-arm64",?\s*$''']
 paths = ['''^canon/stack/runtimes/ios-26\.5-23F77\.json$''']
 
 [[allowlists]]
@@ -282,7 +282,7 @@ description = "Runtime key line: canon/stack/runtimes/ios-27.2-24B8117.json"
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
-regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9A-Z]+-arm64",?\s*$''']
+regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9]{2}[A-Z][0-9]{1,5}[a-z]?-arm64",?\s*$''']
 paths = ['''^canon/stack/runtimes/ios-27\.2-24B8117\.json$''']
 
 [[allowlists]]
@@ -290,7 +290,7 @@ description = "Path-to-hash pin line: runtime/arm-ca-fixture/adapter.py"
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
-regexes = ['''^\s*'[A-Za-z0-9_./-]+': '[0-9a-f]{64}'[,}]?\s*$''']
+regexes = ['''^\s*'[A-Za-z0-9_./-]+\.[a-z]+': '[0-9a-f]{64}'[,}]?\s*$''']
 paths = ['''^runtime/arm-ca-fixture/adapter\.py$''']
 
 [[allowlists]]
@@ -298,7 +298,7 @@ description = "Path-to-hash pin line: runtime/arm-genuine-ca/run.py"
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
-regexes = ['''^\s*'[A-Za-z0-9_./-]+': '[0-9a-f]{64}'[,}]?\s*$''']
+regexes = ['''^\s*'[A-Za-z0-9_./-]+\.[a-z]+': '[0-9a-f]{64}'[,}]?\s*$''']
 paths = ['''^runtime/arm-genuine-ca/run\.py$''']
 
 [[allowlists]]
