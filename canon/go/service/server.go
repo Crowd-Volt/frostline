@@ -104,6 +104,9 @@ type Request struct {
 	// AgentClient is the MCP client of the agent session that owns a device (its row in `device list`); nil in a call the
 	// server did not make.
 	AgentClient func(device string) *session.Client
+	// OwnerPass gives the device lookup and the agent client read from one read of the agent session book (Server.ownerPass), for
+	// OwnersOnce; nil in a call the server did not make.
+	OwnerPass func() (holding func(device, caller string) (role, ends string, mine bool), client func(device string) *session.Client)
 	// Previous is what the device's last input did, taken for this call to carry; nil when there is none.
 	Previous  *Tail
 	InputKind wire.FDKind
@@ -999,7 +1002,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, AgentClient: s.agentClient, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, AgentClient: s.agentClient, OwnerPass: s.ownerPass, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY}
 	var tailEnd func()

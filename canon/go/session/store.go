@@ -303,8 +303,9 @@ type Store struct {
 	current Current // which run each device runs now (WithCurrent); nil counts every claim as held
 	// launching is the launches of this core's view (WithCurrent): every store a WithCurrent made shares it with its folders' stores
 	launching *launches
-	root      string // this caller's records: base, or a scope's folder under it
-	base      string // every record of the account is here or in a scope folder under it (Owners)
+	readDir   func(string) ([]os.DirEntry, error) // reads a folder for records and folders; nil is os.ReadDir (a test counts reads)
+	root      string                              // this caller's records: base, or a scope's folder under it
+	base      string                              // every record of the account is here or in a scope folder under it (Owners)
 	uid       int
 }
 
@@ -430,7 +431,7 @@ func AccountBook() *Store {
 // folders are the account's record folders: the base and every scope's.
 func (s *Store) folders() []string {
 	folders := []string{s.base}
-	if scopes, err := os.ReadDir(filepath.Join(s.base, "scopes")); err == nil {
+	if scopes, err := s.list(filepath.Join(s.base, "scopes")); err == nil {
 		for _, scope := range scopes {
 			if scope.IsDir() && scopePattern.MatchString(scope.Name()) {
 				folders = append(folders, filepath.Join(s.base, "scopes", scope.Name()))
@@ -563,9 +564,20 @@ func (s *Store) owners(device string) []owner {
 	if s == nil {
 		return nil
 	}
-	var found, starters []owner
+	return s.ownersIn(s.records(), device)
+}
+
+// filed is a readable record of the account and the folder it is in.
+type filed struct {
+	record *Record
+	dir    string
+}
+
+// records are the account's readable records, folder by folder (folders) and in name order within one: one read of each folder.
+func (s *Store) records() []filed {
+	var all []filed
 	for _, dir := range s.folders() {
-		entries, err := os.ReadDir(dir)
+		entries, err := s.list(dir)
 		if err != nil {
 			continue
 		}
@@ -574,22 +586,40 @@ func (s *Store) owners(device string) []owner {
 			if !isRecord || !Valid(id) {
 				continue
 			}
-			record := s.readIn(dir, ID(id))
-			switch {
-			case record == nil:
-			case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.holds(record, &d) }):
-				starters = append(starters, owner{id: record.ID, dir: dir})
-			case record.DeviceName() == device:
-				found = append(found, owner{id: record.ID, dir: dir})
-			case record.Named == device:
-				found = append(found, owner{id: record.ID, dir: dir, named: true})
+			if record := s.readIn(dir, ID(id)); record != nil {
+				all = append(all, filed{record: record, dir: dir})
 			}
+		}
+	}
+	return all
+}
+
+// ownersIn is owners of a device no a-ID names, read from records.
+func (s *Store) ownersIn(records []filed, device string) []owner {
+	var found, starters []owner
+	for _, f := range records {
+		record := f.record
+		switch {
+		case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.holds(record, &d) }):
+			starters = append(starters, owner{id: record.ID, dir: f.dir})
+		case record.DeviceName() == device:
+			found = append(found, owner{id: record.ID, dir: f.dir})
+		case record.Named == device:
+			found = append(found, owner{id: record.ID, dir: f.dir, named: true})
 		}
 	}
 	if len(starters) > 0 {
 		return starters // a device a session's run started is that session's alone while its claim holds: naming it shares nothing (REVIEW-2008b L4)
 	}
 	return found
+}
+
+// list reads folder dir (os.ReadDir; a test's store counts the reads).
+func (s *Store) list(dir string) ([]os.DirEntry, error) {
+	if s.readDir != nil {
+		return s.readDir(dir)
+	}
+	return os.ReadDir(dir) //nolint:wrapcheck // the caller skips a folder it cannot read
 }
 
 // Holding says how session id holds device: role "session" for its own device (a-ID, its record's, or the one its connection
@@ -606,22 +636,25 @@ func (s *Store) Holding(id ID, device string) (role, ends string) {
 		return "", ""
 	}
 	for _, dir := range s.folders() {
-		record := s.readIn(dir, id)
-		if record == nil {
-			continue
+		if record := s.readIn(dir, id); record != nil {
+			return s.holdingOf(record, device)
 		}
-		switch {
-		case record.DeviceName() == device:
-			return "session", EndsSession
-		case record.Named == device:
-			return "session", ""
+	}
+	return "", ""
+}
+
+// holdingOf is Holding of a device no a-ID names, by the session's record.
+func (s *Store) holdingOf(record *Record, device string) (role, ends string) {
+	switch {
+	case record.DeviceName() == device:
+		return "session", EndsSession
+	case record.Named == device:
+		return "session", ""
+	}
+	for _, started := range record.Devices {
+		if started.Name == device && s.holds(record, &started) {
+			return "started", started.Ends
 		}
-		for _, started := range record.Devices {
-			if started.Name == device && s.holds(record, &started) {
-				return "started", started.Ends
-			}
-		}
-		return "", ""
 	}
 	return "", ""
 }
@@ -998,12 +1031,17 @@ func (s *Store) write(record *Record) (*Record, error) {
 
 // Client is the MCP client of the agent session that owns device (its first owner, as custody reads them), nil for none.
 func (s *Store) Client(device string) *Client {
-	for _, o := range s.owners(device) {
-		dir := o.dir
-		if dir == "" {
-			dir = s.root
+	return s.clientOf(s.owners(device), func(o owner) *Record { return s.readIn(o.dir, o.id) })
+}
+
+// clientOf is the MCP client of the first of owners whose record (read) has one. An a-ID's owner has no folder: its record is
+// the caller's own (root).
+func (s *Store) clientOf(owners []owner, read func(owner) *Record) *Client {
+	for _, o := range owners {
+		if o.dir == "" {
+			o.dir = s.root
 		}
-		if record := s.readIn(dir, o.id); record != nil && record.Client != nil {
+		if record := read(o); record != nil && record.Client != nil {
 			return record.Client
 		}
 	}

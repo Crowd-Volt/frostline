@@ -48,6 +48,8 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	}
 	// the account's runtime, also for an agent that lists only its own devices
 	background := h.background(ctx, all)
+	// every row asks who owns its device: one read of the agent session book for them all (#3410)
+	c.OwnersOnce()
 	all = slices.DeleteFunc(all, func(s *stored) bool { _, _, mine := c.Holds(s.device()); return !mine }) // an agent lists its own
 	profiles, _ := h.Profiles()
 	extras := h.processFields(ctx, all)

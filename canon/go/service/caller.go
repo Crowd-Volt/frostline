@@ -203,3 +203,19 @@ func CustodyFailure(c *Caller, what string) *Failure {
 	f.Next = "list what this run may use with its own list call"
 	return f.WithText("refused_by", custodyRule)
 }
+
+// OwnersOnce makes the rest of a call that asks who owns every row of a listing (`device list`) read the agent session book once
+// (Request.OwnerPass, session.Book), not once a row (#3410): the same answers, on the records as that one read found them. A
+// call that changes who owns a device never uses it. Without an OwnerPass, or a lookup the call does not have, nothing changes.
+func (r *Request) OwnersOnce() {
+	if r.OwnerPass == nil {
+		return
+	}
+	holding, client := r.OwnerPass()
+	if r.holding != nil {
+		r.holding = holding
+	}
+	if r.AgentClient != nil {
+		r.AgentClient = client
+	}
+}

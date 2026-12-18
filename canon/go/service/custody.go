@@ -228,23 +228,69 @@ func (s *Server) startedByAnother(device string) bool {
 
 // holding is how caller's session holds device (AgentSessions.Holding); a call of no session holds every device no session owns.
 func (s *Server) holding(device, caller string) (role, ends string, mine bool) {
-	device = bookName(device)
-	if caller == "" {
-		return "", "", s.ownerless(device)
-	}
-	if s.cfg.AgentSessions == nil {
-		return "", "", !s.foreign(device, caller)
-	}
-	role, ends = s.cfg.AgentSessions.Holding(session.ID(caller), device)
-	return role, ends, role != ""
+	return holdingIn(s.ownerBook(), device, caller)
 }
 
 // ownerless says whether no agent session owns device.
-func (s *Server) ownerless(device string) bool {
+func (s *Server) ownerless(device string) bool { return ownerlessIn(s.ownerBook(), device) }
+
+// OwnerBook is what custody reads of who owns a device: the agent session book (AgentSessions), or one read of it for one call
+// (session.Book).
+type OwnerBook interface {
+	Owners(device string) []session.ID
+	Holding(id session.ID, device string) (role, ends string)
+	Client(device string) *session.Client
+}
+
+// ownerBook is the server's agent session book, nil for none.
+func (s *Server) ownerBook() OwnerBook {
+	if s.cfg.AgentSessions == nil {
+		return nil
+	}
+	return s.cfg.AgentSessions
+}
+
+// OwnerLookups are custody's device lookup (Caller.SetCustody's holding) and agent client (Request.AgentClient) read from book: the
+// server's own, on its agent session book, or a test's.
+func OwnerLookups(book OwnerBook) (holding func(device, caller string) (role, ends string, mine bool), client func(device string) *session.Client) {
+	return func(device, caller string) (string, string, bool) { return holdingIn(book, device, caller) },
+		func(device string) *session.Client { return clientIn(book, device) }
+}
+
+// ownerPass is OwnerLookups on one read of the server's agent session book (session.Book), for a call that asks of every row
+// (Request.OwnersOnce); the book itself when it cannot be read once.
+func (s *Server) ownerPass() (holding func(device, caller string) (role, ends string, mine bool), client func(device string) *session.Client) {
+	book := s.ownerBook()
+	if once, ok := book.(interface{ Book() *session.Book }); ok {
+		book = once.Book()
+	}
+	return OwnerLookups(book)
+}
+
+func holdingIn(book OwnerBook, device, caller string) (role, ends string, mine bool) {
+	device = bookName(device)
+	if caller == "" {
+		return "", "", ownerlessIn(book, device)
+	}
+	if book == nil {
+		return "", "", !foreignIn(book, device, caller)
+	}
+	role, ends = book.Holding(session.ID(caller), device)
+	return role, ends, role != ""
+}
+
+func ownerlessIn(book OwnerBook, device string) bool {
 	if _, named := session.NamedOwner(device); named {
 		return false
 	}
-	return s.cfg.AgentSessions == nil || len(s.cfg.AgentSessions.Owners(device)) == 0
+	return book == nil || len(book.Owners(device)) == 0
+}
+
+func clientIn(book OwnerBook, device string) *session.Client {
+	if book == nil {
+		return nil
+	}
+	return book.Client(device)
 }
 
 // claim records a device as started by caller's session (AgentSessions.ClaimStarted); nil without a book or a session.
@@ -283,12 +329,14 @@ func (s *Server) release(device string) error {
 
 // foreign says whether an agent session other than caller owns device and caller does not own it too. An a-ID is its named
 // session's alone (session.Store.Owners).
-func (s *Server) foreign(device, caller string) bool {
+func (s *Server) foreign(device, caller string) bool { return foreignIn(s.ownerBook(), device, caller) }
+
+func foreignIn(book OwnerBook, device, caller string) bool {
 	owners := []session.ID{}
 	if named, ok := session.NamedOwner(device); ok {
 		owners = append(owners, named)
-	} else if s.cfg.AgentSessions != nil {
-		owners = s.cfg.AgentSessions.Owners(device)
+	} else if book != nil {
+		owners = book.Owners(device)
 	}
 	return len(owners) > 0 && (caller == "" || !slices.Contains(owners, session.ID(caller)))
 }

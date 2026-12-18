@@ -389,9 +389,4 @@ func (s *Server) heldRow(w *wire.Call) {
 }
 
 // agentClient is the MCP client of the agent session that owns device, nil for none (or a server with no agent book).
-func (s *Server) agentClient(device string) *session.Client {
-	if s.cfg.AgentSessions == nil {
-		return nil
-	}
-	return s.cfg.AgentSessions.Client(device)
-}
+func (s *Server) agentClient(device string) *session.Client { return clientIn(s.ownerBook(), device) }

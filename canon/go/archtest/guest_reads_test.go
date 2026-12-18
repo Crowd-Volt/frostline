@@ -280,8 +280,7 @@ func hostReadHelper(file, function string) bool {
 		"session/proc_linux.go:pidNamespace",                             // host: a numeric /proc path of the caller's own process
 		"session/store.go:readIn",                                        // host: the account's own session store
 		"session/store.go:lockFile",                                      // host: a lock in the account's own session store
-		"session/store.go:owners",                                        // host: lists the caller's own session store (names only; Read opens each)
-		"session/store.go:folders",                                       // host: the scope folders of the account's own session store
+		"session/store.go:list",                                          // host: lists the account's own session store and its scopes folder (names only; readIn opens each)
 		"session/store.go:AllStarted",                                    // host: lists the account's own session store (names only; readIn opens each)
 		"session/store.go:write",                                         // host: the caller's own session store
 		"session/store.go:List",                                          // host: the caller's own session store
