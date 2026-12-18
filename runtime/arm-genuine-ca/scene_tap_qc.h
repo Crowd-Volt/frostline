@@ -670,7 +670,11 @@ static inline int stq_anim1(const stq *q, const void *o, uint32_t src, st_buf *b
     double rc = tf & 8 ? 0 : rep, rd = tf & 8 ? rep : 0;
     if (rc > 1e30) rc = STQ_FOREVER;
     if (rd > 1e30) rd = STQ_FOREVER;
-    if (!stq_fin(speed) || !stq_fin(dur) || dur < 0 || !stq_fin(begin) || !stq_fin(off) || !(rc >= 0) || !(rd >= 0)) { *why = "anim-timing"; return 0; }
+    /* a duration past 1e30 (HUGE_VAL, an infinite one, among them; past FLT_MAX one would be inf as the wire's f32) never
+     * leaves its start: it travels as forever, as an endless repeat does. Every anim-timing refusal on Wikipedia and Ice Cubes
+     * was an infinite one (MEASURED 12-18, lab 5). Not a spring's: its settling is this */
+    if (dur > 1e30) dur = kind == 2 ? -1 : STQ_FOREVER;
+    if (!stq_fin(speed) || !(dur >= 0) || !stq_fin(begin) || !stq_fin(off) || !(rc >= 0) || !(rd >= 0)) { *why = "anim-timing"; return 0; }
     char kp[96]; size_t kpl;
     if (match) {   /* +0x60 is not a key path here: the matched key path is at +0x78 (a property's), none in the header */
         kpl = match == 5 ? stq_keypath(q, stq_ptr(o, 0x78), kp, sizeof kp) : 1;

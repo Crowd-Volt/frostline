@@ -1150,6 +1150,33 @@ int main(int argc, char **argv) {
         T.snapshot = 1; commit(ids, 1, 1.0);
         return 0;
     }
+    if (!strcmp(argv[2], "animforever")) {   /* an infinite duration (HUGE_VAL) travels as forever (1e38); a spring's does not */
+        enum { N = 8 };
+        uint8_t *root = layer(201, 437, 402, 874), *L[N], *as[N];
+        for (int i = 0; i < N; i++) L[i] = layer(60, 100 + 60 * i, 80, 44);
+        /* 0 basic +inf; 1 keyframe +inf; 2 spring +inf; 3 basic NaN; 4 basic -inf; 5 basic 1e35; 6 basic 0.25; 7 basic -1 */
+        const double durs[N] = {INFINITY, INFINITY, INFINITY, NAN, -INFINITY, 1e35, 0.25, -1};
+        for (int i = 0; i < N; i++) {
+            if (i == 1) {
+                uint8_t *vv[2] = {v1(0), v1(1)};
+                as[i] = anim(0x13c88, 0x1b, 0, timing(447.79, durs[i], 0, 0x16), kp2(0x21b, 0), 20 + i);
+                P(as[i], 0x70, (uintptr_t)arr(0x14220, 2, vv)); as[i][0x90] = 1;
+            } else if (i == 2) {
+                as[i] = anim(0x13bc0, 0x35, 0, timing(447.79, durs[i], 0, 0x16), kp2(0x21b, 0), 20 + i);
+                P(as[i], 0x70, (uintptr_t)v1(0)); P(as[i], 0x78, (uintptr_t)v1(1)); D(as[i], 0x98, 1); D(as[i], 0xa0, 100); D(as[i], 0xa8, 10);
+            } else {
+                as[i] = anim(0x13e68, 5, 0, timing(447.79, durs[i], 0, 0x16), kp2(0x21b, 0), 20 + i);
+                P(as[i], 0x70, (uintptr_t)v1(0.5));
+            }
+            P(L[i], 0x90, (uintptr_t)arr(0x14220, 1, &as[i]));
+        }
+        kids(root, L, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 450.0);
+        return 0;
+    }
     if (!strcmp(argv[2], "animheavy")) {   /* SEC-3257 N2: 50 worst-case nodes; the commit is sent, the nodes past the budget tile */
         enum { N = 50 };
         uint8_t *root = layer(201, 437, 402, 874), *L[N];
@@ -2256,6 +2283,27 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(props[n[4]][24], ('anim-timing',))   # a key time past 1
         self.assertNotIn(24, props[n[5]])
         self.assertEqual(anims[n[5]]['mass'], 1.0)
+
+    def test_an_infinite_duration_travels_as_forever(self):
+        # every anim-timing refusal on Wikipedia and Ice Cubes was a duration of HUGE_VAL (MEASURED 12-18, lab 5): any duration
+        # past 1e30 now goes out as FLS1's forever, 1e38, as an endless repeat does; a spring's (its settling), NaN, -inf and a
+        # finite negative stay refused
+        m, out = self.run_driver('animforever')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
+        snap, = [x for x in m if x[0] == 'SNAPSHOT']
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        anims = {op[1]: op[3] for op in snap[4] if op[0] == 'ANIM'}
+        n = kids[ctx[5]]
+        forever = struct.unpack('<f', struct.pack('<f', 1e38))[0]
+        for i in (0, 1, 5):
+            self.assertNotIn(24, props[n[i]])
+            self.assertEqual(anims[n[i]]['dur'], forever)
+        self.assertEqual(anims[n[6]]['dur'], 0.25)
+        for i in (2, 3, 4, 7):
+            self.assertEqual(props[n[i]][24], ('anim-timing',))
+            self.assertNotIn(n[i], anims)
 
     def test_animation_budget_tiles_only_the_heavy_nodes(self):
         m, out = self.run_driver('animheavy')
