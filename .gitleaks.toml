@@ -256,32 +256,49 @@ description = "Redaction corpus: canon/stack/tools/tests/test_scrub_pem_linear.p
 targetRules = ["private-key"]
 paths = ['''^canon/stack/tools/tests/test_scrub_pem_linear\.py$''']
 
-# Manifests that map a file path (which may contain "secret" or "token") to its
-# hash. Each file is named. EXPORT-MANIFEST.json is written at the root of the
-# public tree by the export.
+# Pinned lines: a file path (which may contain "secret" or "token") mapped to
+# its hash, or a runtime's key. Each file is named, and only lines of the pin's
+# own shape are relaxed (condition AND): a new key elsewhere in the file still
+# fails. EXPORT-MANIFEST.json is written at the root of the public tree by the
+# export; public_append.sh proves each value it flags there.
 [[allowlists]]
-description = "Path-to-hash manifest: canon/stack/core.json"
+description = "Runtime key line: canon/stack/core.json"
 targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9A-Z]+-arm64",?\s*$''']
 paths = ['''^canon/stack/core\.json$''']
 
 [[allowlists]]
-description = "Path-to-hash manifest: canon/stack/runtimes/ios-26.5-23F77.json"
+description = "Runtime key line: canon/stack/runtimes/ios-26.5-23F77.json"
 targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9A-Z]+-arm64",?\s*$''']
 paths = ['''^canon/stack/runtimes/ios-26\.5-23F77\.json$''']
 
 [[allowlists]]
-description = "Path-to-hash manifest: canon/stack/runtimes/ios-27.2-24B8117.json"
+description = "Runtime key line: canon/stack/runtimes/ios-27.2-24B8117.json"
 targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*"(?:cache_)?key": "ios-[0-9]+(?:\.[0-9]+)+-[0-9A-Z]+-arm64",?\s*$''']
 paths = ['''^canon/stack/runtimes/ios-27\.2-24B8117\.json$''']
 
 [[allowlists]]
-description = "Path-to-hash manifest: runtime/arm-ca-fixture/adapter.py"
+description = "Path-to-hash pin line: runtime/arm-ca-fixture/adapter.py"
 targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*'[A-Za-z0-9_./-]+': '[0-9a-f]{64}'[,}]?\s*$''']
 paths = ['''^runtime/arm-ca-fixture/adapter\.py$''']
 
 [[allowlists]]
-description = "Path-to-hash manifest: runtime/arm-genuine-ca/run.py"
+description = "Path-to-hash pin line: runtime/arm-genuine-ca/run.py"
 targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*'[A-Za-z0-9_./-]+': '[0-9a-f]{64}'[,}]?\s*$''']
 paths = ['''^runtime/arm-genuine-ca/run\.py$''']
 
 [[allowlists]]
