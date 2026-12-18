@@ -124,12 +124,13 @@ typedef struct {
     const stq_fdef *fdefs; unsigned nfdefs;
     uint32_t mesh_atom;   /* meshTransform's atom (stq_anim_spent) */
     int64_t handle_vt, portal_vt, match_move_vt, match_prop_vt;   /* glass B: Render::Handle, PortalLayer and the match animations */
+    int64_t surface_box_vt;   /* contents that hold a Surface at +0x10 (stq_surf_of); 0: none read */
 } stq_pins;
 #define STQ_N(a) (unsigned)(sizeof a / sizeof a[0])
 static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
                                         stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8, 0x5608, 0x141b0, 0xbe90,
                                         stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77),
-                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203, 0x98f0, 0x15058, 0x10590, 0x10648};
+                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203, 0x98f0, 0x15058, 0x10590, 0x10648, 0x14408};
 
 /* glass B's caps: per commit, at most STQ_RES_LOOKUPS table lookups and STQ_RES_NODES chain
  * nodes read; per lookup, STQ_RES_CHAIN chain nodes and STQ_RES_PROBES probes of the visited map; STQ_RES_REQ sources queued per
@@ -585,6 +586,16 @@ static inline int stq_is(const stq *q, uintptr_t o, int64_t vt) {
     return o && stq_plausible(o) && stq_ptr((const void *)o, 0) == (uintptr_t)((intptr_t)q->layer_vt + vt);
 }
 static inline int stq_fin(double v) { return v == v && v < 1.0e30 && v > -1.0e30; }
+/* a layer's contents -> the CA::Render::Surface it shows, 0 none: the Surface itself, or the one a surface box holds. The box
+ * (pins->surface_box_vt, no RTTI) holds a Surface at +0x10: every contents Wikipedia's tap refused as not an Image, 56 of 56
+ * (MEASURED 12-18, lab 5, read only through stq_is). Nothing past a box's first word is read until its vtable is the
+ * box's, and what it holds is then checked like any contents; the Surface goes through stq_surface's checks unchanged. */
+static inline uintptr_t stq_surf_of(const stq *q, uintptr_t con) {
+    if (stq_is(q, con, q->pins->surface_vt)) return con;
+    if (!q->pins->surface_box_vt || !stq_is(q, con, q->pins->surface_box_vt)) return 0;
+    uintptr_t sf = stq_ptr((const void *)con, 0x10);
+    return stq_is(q, sf, q->pins->surface_vt) ? sf : 0;
+}
 /* a key path -> its text ("transform.rotation.z"); 0 when an atom is not one this build names (or is an index) */
 static inline size_t stq_keypath(const stq *q, uintptr_t kp, char *out, size_t cap) {
     uint32_t a[4]; unsigned n = 0;
@@ -1169,11 +1180,11 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         sig ^= (uint64_t)con;
         /* a Surface's pixels change in place under the same objects (contents set again to the same IOSurface: MEASURED lab
          * 11, SEC-3280 F3): its seed is in the signature, so the node is described again (tiled while it moves, read once still) */
-        uintptr_t sref = q->surf_seed && stq_is(q, con, q->pins->surface_vt) &&
-                         !stq_surf_big((int32_t)stq_u32((const void *)con, 0x10), (int32_t)stq_u32((const void *)con, 0x14)) ?
-                         stq_ptr((const void *)con, 0x80) : 0;
+        uintptr_t sfo = q->surf_seed ? stq_surf_of(q, con) : 0;   /* a box's Surface as well (stq_surf_of) */
+        uintptr_t sref = sfo && !stq_surf_big((int32_t)stq_u32((const void *)sfo, 0x10), (int32_t)stq_u32((const void *)sfo, 0x14)) ?
+                         stq_ptr((const void *)sfo, 0x80) : 0;
         if (stq_plausible(sref)) {
-            stq_img *si = stq_img_slot(q, con);   /* a surface read before and due: lock and unlock it, its seed comes back */
+            stq_img *si = stq_img_slot(q, sfo);   /* a surface read before and due: lock and unlock it, its seed comes back */
             if (si && si->key && q->media - si->checked >= STQ_SURF_RECHECK && q->surf_locks < ST_SURFACE_LOCKS) {
                 stq_surf_px px = {0}; q->surf_locks++; q->surf_checks++; si->checked = q->media;
                 if (!q->surf_lock(sref, &px)) q->surf_unlock(sref);
@@ -1363,8 +1374,9 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
             if (rr < 0) stq_unsup(&u, &nu, "contentsRect");
             if (cr2 < 0) stq_unsup(&u, &nu, "contentsCenter");
             st_node *cn = t->cur ? &t->nodes[t->cur - 1] : NULL;
-            int surf = stq_is(q, con, q->pins->surface_vt);
-            if (!stq_plausible(con) || !(surf ? stq_surface(q, cn, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, crc, ccn, cb, &a8)
+            uintptr_t sfo = stq_surf_of(q, con);
+            int surf = sfo != 0;
+            if (!stq_plausible(con) || !(surf ? stq_surface(q, cn, (const void *)sfo, scale, stq_u8(l, 0x29) >> 4, swz == 1, crc, ccn, cb, &a8)
                                               : stq_image(q, cn, (const void *)con, scale, stq_u8(l, 0x29) >> 4, swz == 1, crc, ccn, cb, ti, &a8))) {
                 cb->n = 0; st_u8(cb, 0); stq_unsup(&u, &nu, surf ? "contentsSurface" : "contents");
             } else {   /* contentsMultiplyColor (extension +0x11c): A8 coverage takes it with the image's tint, RGBA as role 1 */

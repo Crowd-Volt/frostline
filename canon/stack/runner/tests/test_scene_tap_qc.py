@@ -119,6 +119,8 @@ static fsurf *fsurface(uint32_t fourcc, uint32_t w, uint32_t h, uint8_t fill) {
 static uint8_t *surface(fsurf *f, uint32_t w, uint32_t h) {   /* a CA::Render::Surface: +0x10/+0x14 size, +0x80 its IOSurface */
     uint8_t *o = obj(0x90); P(o, 0, vt(0x10dd8)); U(o, 0x10, w); U(o, 0x14, h); P(o, 0x80, (uintptr_t)f); return o;
 }
+/* a surface box: contents that hold a Surface (or whatever is given) at +0x10 (stq_surf_of); its vtable delta d */
+static uint8_t *sbox(int64_t d, uintptr_t in) { uint8_t *o = obj(0x18); P(o, 0, vt(d)); P(o, 0x10, in); return o; }
 static int refs, bump_on_lock;   /* SEC-3376: refs taken by byId and not released; a commit landing as the walk takes the lock */
 static void *by_id_n(uint32_t id) { void *c = by_id(id); if (c) refs++; return c; }
 static void rel_n(void *c) { if (c) refs--; }
@@ -695,10 +697,52 @@ int main(int argc, char **argv) {
         printf("bad_ref %d\n", bad_ref);
         return 0;
     }
-    if (!strcmp(argv[2], "surfinplace")) {   /* SEC-3280 F3: pixels rewritten in place; neither the layer nor the context moves */
+    if (!strcmp(argv[2], "surfbox") || !strcmp(argv[2], "surfboxnopin")) {
+        /* contents that are a surface box (pins->surface_box_vt): its Surface read like any other, through the same checks;
+         * nothing in a box read unless its vtable is the box's, and nothing it holds used unless it is a Surface.
+         * surfboxnopin: a build without the pin reads no box at all */
+        static stq_pins np; if (argv[2][7]) { stq_free(&Q); np = stq_pins_23F77; np.surface_box_vt = 0; if (stq_init(&Q, &np, by_id, nop, nop, nop, root_of)) return 2; }
+        enum { N = 7 };
+        fsurf *fs[N] = {fsurface(0x42475241u, 8, 8, 40),      /* 0 a box's still BGRA Surface: read once settled */
+                        fsurface(0x4c413038u, 8, 8, 50),      /* 1 a box's 'LA08' Surface: locked once, refused, tiled */
+                        fsurface(0x42475241u, 8, 8, 60),      /* 2 a box that holds an Image: not a Surface, never locked */
+                        fsurface(0x42475241u, 8, 8, 70),      /* 3 a box whose +0x10 fails the pointer check: not followed */
+                        fsurface(0x42475241u, 8, 8, 80),      /* 4 another class holding a Surface at +0x10: not a box, not read */
+                        fsurface(0x42475241u, 8, 8, 90),      /* 5 a box's Surface whose ref fails the pointer check (F5) */
+                        fsurface(0x42475241u, 8, 8, 100)};    /* 6 contents whose vtable is the layer's (delta 0), a Surface at
+                                                               * +0x10: never a box, with the pin or without (SEC-3397 FU1) */
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N], px[4] = {1, 2, 3, 4};
+        for (int i = 0; i < N; i++) ks[i] = layer(10.0 * i, 10, 4, 4);
+        P(ks[0], 0x68, (uintptr_t)sbox(0x14408, (uintptr_t)surface(fs[0], 8, 8)));
+        P(ks[1], 0x68, (uintptr_t)sbox(0x14408, (uintptr_t)surface(fs[1], 8, 8)));
+        P(ks[2], 0x68, (uintptr_t)sbox(0x14408, (uintptr_t)image(1, 1, 1, 4, px)));
+        P(ks[3], 0x68, (uintptr_t)sbox(0x14408, 0x1000));
+        P(ks[4], 0x68, (uintptr_t)sbox(0x14410, (uintptr_t)surface(fs[4], 8, 8)));
+        uint8_t *s5 = surface(fs[5], 8, 8); P(s5, 0x80, 0x1000); held[148] = (uintptr_t)fs[5];
+        P(ks[5], 0x68, (uintptr_t)sbox(0x14408, (uintptr_t)s5));
+        P(ks[6], 0x68, (uintptr_t)sbox(0, (uintptr_t)surface(fs[6], 8, 8)));
+        held[147] = (uintptr_t)fs[2]; held[146] = (uintptr_t)fs[3];
+        kids(root, ks, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 6; c++) {   /* a commit every 100 ms: settled (250 ms still) at the fourth */
+            C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.1);
+            printf("surf reads=%llu hits=%llu wait=%llu other=%llu\n", (unsigned long long)Q.surf_reads,
+                   (unsigned long long)Q.surf_hits, (unsigned long long)Q.surf_wait, (unsigned long long)Q.surf_other);
+        }
+        for (int i = 0; i < N; i++) printf("locks %d %d %d\n", i, fs[i]->locks, fs[i]->unlocks);
+        printf("bad_ref %d\n", bad_ref);
+        return 0;
+    }
+    if (!strcmp(argv[2], "surfinplace") || !strcmp(argv[2], "surfinplacebox")) {   /* SEC-3280 F3: pixels rewritten in place;
+                                                                                    * neither the layer nor the context moves */
         fsurf *f = fsurface(0x42475241u, 8, 8, 40); fs_stale = 1;
         uint8_t *root = layer(201, 437, 402, 874), *ks[2] = {layer(10, 10, 4, 4), layer(50, 10, 4, 4)};
-        P(ks[0], 0x68, (uintptr_t)surface(f, 8, 8));
+        uint8_t *sf = surface(f, 8, 8);
+        P(ks[0], 0x68, argv[2][11] ? (uintptr_t)sbox(0x14408, (uintptr_t)sf) : (uintptr_t)sf);   /* surfinplacebox: in a box */
         kids(root, ks, 2);
         C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
         printf("check %d\n", stq_check(&Q, 5, 402, 874));
@@ -2037,12 +2081,54 @@ class SceneTapReader(unittest.TestCase):
         # described again (the last three commits move every layer): read surfaces are hits, refused ones are not locked
         self.assertEqual(int(stats[-1]['hits']) - int(stats[4]['hits']), 9)
 
+    def test_a_surface_box_is_read_through_the_same_surface_checks(self):
+        # a surface box (pins->surface_box_vt: the contents Wikipedia's tap refused, MEASURED 12-18) is unwrapped to its Surface,
+        # which then passes stq_surface's checks unchanged: BGRA read once still; another format locked once and refused; a box
+        # holding no Surface, a box pointer that fails the check, another class, and a Surface whose ref fails the check never
+        # reach a lock (and the 0x1000s are never followed: the driver would fault)
+        m, out = self.run_driver('surfbox')
+        self.assertEqual(out[0], 'check 1')
+        sent = iter(x for x in m if x[0] in ('SNAPSHOT', 'COMMIT'))
+        commits = [next(sent) if line == 'commit 1 skipped=0' else None for line in out if line.startswith('commit ')]
+        locks = {int(line.split()[1]): tuple(map(int, line.split()[2:])) for line in out if line.startswith('locks ')}
+        stats = [dict(kv.split('=') for kv in line.split()[1:]) for line in out if line.startswith('surf ')]
+        props = {}
+        for x in commits:
+            for op in (x[4] if x else []):
+                if op[0] == 'PROPS':
+                    props.setdefault(op[1], {}).update(op[2])
+        ctx = {op[1]: op[2] for op in commits[0][4] if op[0] == 'CTX'}
+        k = {op[1]: op[2] for op in commits[0][4] if op[0] == 'KIDS'}[ctx[5]]
+        self.assertEqual(locks, {0: (1, 1), 1: (1, 1), 2: (0, 0), 3: (0, 0), 4: (0, 0), 5: (0, 0), 6: (0, 0)})
+        self.assertIn('bad_ref 0', out)
+        self.assertEqual([s['reads'] for s in stats], ['0', '0', '0', '2', '2', '2'])
+        self.assertIn(13, props[k[0]])
+        self.assertFalse(props[k[0]].get(24))
+        raws = [x for x in m if x[0] == 'RAWIMAGE']
+        self.assertTrue(any(r[3:5] == (8, 8) and r[5][:4] == bytes([40] * 4) for r in raws))
+        self.assertFalse(any(r[3:5] == (8, 8) and r[5][:4] in (bytes([50] * 4), bytes([80] * 4)) for r in raws))
+        self.assertEqual(props[k[1]][24], ('contentsSurface',))
+        self.assertEqual(props[k[5]][24], ('contentsSurface',))
+        for i in (2, 3, 4, 6):
+            self.assertEqual(props[k[i]][24], ('contents',))
+        # a build without the pin reads no box: every one is plain refused contents, nothing locked; not even contents whose
+        # vtable is the delta 0 a missing pin would name
+        _m, out = self.run_driver('surfboxnopin')
+        locks = {int(line.split()[1]): tuple(map(int, line.split()[2:])) for line in out if line.startswith('locks ')}
+        self.assertEqual(set(locks.values()), {(0, 0)})
+        self.assertIn('bad_ref 0', out)
+
     def test_a_surface_changed_in_place_is_read_again(self):
         # SEC-3280 F3 (MEASURED in QuartzCore: contents set again to the same IOSurface moves neither the layer's words nor
         # the context's seed, and DisplayHost's copy of the surface's seed moves only with a lock): a context with a read
         # surface is walked again once a second, the surface locked once to bring its seed up to date, and the seed in the
         # node's signature sends the node back to tiled while the pixels move; it is read again once they are still
-        m, out = self.run_driver('surfinplace')
+        for scenario in ('surfinplace', 'surfinplacebox'):   # the same through a surface box
+            with self.subTest(scenario):
+                self._surface_in_place(scenario)
+
+    def _surface_in_place(self, scenario):
+        m, out = self.run_driver(scenario)
         sent = iter(x for x in m if x[0] in ('SNAPSHOT', 'COMMIT'))
         commits = [next(sent) if line.startswith('commit 1 ') else None for line in out if line.startswith('commit ')]
         stats = [dict(kv.split('=') for kv in line.split()[1:]) for line in out if line.startswith('surf ')]
