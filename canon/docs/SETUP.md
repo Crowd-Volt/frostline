@@ -45,7 +45,7 @@ Total (MEASURED): 11.6–13.6 min across runs (including an interrupted download
 
 ## Requirements
 
-- Linux arm64 or x86_64, Python ≥ 3.10 (stdlib only), GNU `find`, outbound HTTPS to `gdmf.apple.com`,
+- Linux arm64 or x86_64, Python ≥ 3.12 (stdlib only), GNU `find`, outbound HTTPS to `gdmf.apple.com`,
   `updates.cdn-apple.com`, `github.com` and `www.7-zip.org` (the last two only when the tools are not vendored).
 - Disk: about 40 GB free during setup (peaks MEASURED: 27.4–38.5 GB), then 17 GB for the runtime. Each stage checks
   free space first and refuses to leave less than `--min-free-gb` (default 10).

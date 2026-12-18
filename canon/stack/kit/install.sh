@@ -54,7 +54,7 @@
 # this one in one step, with every device down: your apps and their data are copied to your own state, the old units, sudo rules
 # and caller policy are removed, and the old state is left where it is for you to delete, closed to every account but root.
 #
-# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8 with PROCMAP_QUERY (6.11+), 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
+# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.12 with Landlock ABI 6 and PROCMAP_QUERY, 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils), raises fs.inotify.max_user_watches and max_user_instances, turns lingering on for the account, unpacks the kit, adds the
 # `frostline` command, the core's user units and the account's daily cleanup timer, runs `frostline setup`, then installs in the
@@ -1602,19 +1602,40 @@ arch=$(uname -m); [ "$arch" = aarch64 ] && ok "arch" "$arch" || bad "arch" "$arc
 . /etc/os-release 2>/dev/null || true
 [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] && ok "os" "$PRETTY_NAME" || warn "os" "${PRETTY_NAME:-unknown} (tested: Ubuntu 24.04 LTS)"
 kv=$(uname -r); kmaj=${kv%%.*}; krest=${kv#*.}; kmin=${krest%%.*}
-{ [ "$kmaj" -gt 6 ] || { [ "$kmaj" -eq 6 ] && [ "$kmin" -ge 8 ]; }; } && ok "kernel" "$kv" || bad "kernel" "$kv (needs 6.8 or newer)"
+{ [ "$kmaj" -gt 6 ] || { [ "$kmaj" -eq 6 ] && [ "$kmin" -ge 12 ]; }; } && ok "kernel" "$kv" || bad "kernel" "$kv (needs 6.12 or newer)"
 # lab 3 v161 (MEASURED on Ubuntu 24.04 6.8.0-1073-azure): without the PROCMAP_QUERY ioctl (Linux 6.11+) no app ever draws:
-# mldr's VM guard and the TPIDRRO emulation fail closed. Ask the running kernel (a backport passes); frostline_hostcheck.py
-# procmap_query_check is the same probe for `frostline doctor`.
+# mldr's VM guard and the TPIDRRO emulation fail closed. Ask the running kernel; frostline_hostcheck.py
+# procmap_query_check is the same probe for `frostline doctor`. A probe that cannot answer only warns: the 6.12 floor above
+# already implies 6.11, so that is a probing problem, while Landlock's below refuses.
 pq=$(python3 -I -c 'import errno,fcntl,os,struct
 try:
     fd=os.open("/proc/self/maps",os.O_RDONLY)
     fcntl.ioctl(fd,0xC0686611,bytearray(struct.pack("<QQQ",104,0x10,0)+bytes(80)),True); print("ok")
 except OSError as e: print("missing" if e.errno in (errno.ENOTTY,errno.EINVAL,errno.EOPNOTSUPP) else "unknown:"+(e.strerror or "?"))' 2>/dev/null || echo "unknown:no python3")
+# kfix: how this distribution gets a Linux 6.13+ kernel (frostline_hostcheck.py kernel_upgrade is the same table for doctor;
+# test_procmap_query_check runs this block between its markers and compares the two). MEASURED 12-18 on fresh VMs: Ubuntu 22.04's
+# newest kernel (HWE and linux-aws) is 6.8, so no package fixes it; Debian 13's stock 6.12 has every refused need, its backports
+# kernel (7.3) adds PIDFD_GET_INFO; an Ubuntu package name on Debian helps no one. os-release values are printed: only
+# [A-Za-z0-9._-] of them is kept.
+# >>> kernel advice
 case "${kv##*-}" in azure) kpkg=linux-azure;; aws) kpkg=linux-aws;; gcp) kpkg=linux-gcp;; oracle) kpkg=linux-oracle;; *) kpkg=linux-generic-hwe-24.04;; esac
+osver=$(printf '%s' "${VERSION_ID:-}" | tr -cd 'A-Za-z0-9._-'); oscode=$(printf '%s' "${VERSION_CODENAME:-}" | tr -cd 'A-Za-z0-9._-')
+kver=${osver%%.*}; case "$kver" in ''|*[!0-9]*) kver=0;; esac
+case "${ID:-}" in
+  ubuntu) if [ "$kver" -ge 24 ]; then
+            [ "${kver}" -ge 26 ] && [ "$kpkg" = linux-generic-hwe-24.04 ] && kpkg=linux-generic
+            kfix="sudo apt-get install -y $kpkg && sudo reboot"
+          else kfix="upgrade to Ubuntu 24.04 or newer (no kernel for Ubuntu $osver is new enough)"; fi ;;
+  debian) if [ "$kver" -ge 13 ]; then
+            case "$kv" in *cloud*) dpkg_k=linux-image-cloud-arm64;; *) dpkg_k=linux-image-arm64;; esac
+            kfix="add ${oscode:-trixie}-backports to the apt sources, then sudo apt-get install -y -t ${oscode:-trixie}-backports $dpkg_k && sudo reboot"
+          else kfix="upgrade to Debian 13 or newer"; fi ;;
+  *) kfix="boot Linux 6.13 or newer from your distribution (untested here: docs/install.md)" ;;
+esac
+# <<< kernel advice
 case "$pq" in
   ok) ok "kernel PROCMAP_QUERY" "answered" ;;
-  missing) bad "kernel PROCMAP_QUERY" "$kv lacks it (Linux 6.11+; Ubuntu 24.04's 6.8 GA and -lts-24.04 kernels lack it): sudo apt-get install -y $kpkg && sudo reboot, then run this installer again" ;;
+  missing) bad "kernel PROCMAP_QUERY" "$kv lacks it (Linux 6.11+; Ubuntu 24.04's 6.8 GA and -lts-24.04 kernels lack it): $kfix, then run this installer again" ;;
   *) warn "kernel PROCMAP_QUERY" "could not probe (${pq#unknown:})" ;;
 esac
 # The headless listener knows its caller by PIDFD_GET_INFO (Linux 6.13; frostline_hostcheck.py pidfd_info_check is the same
@@ -1626,9 +1647,28 @@ try:
 except OSError as e: print("missing" if e.errno in (errno.ENOTTY,errno.EINVAL,errno.EOPNOTSUPP) else "unknown:"+(e.strerror or "?"))' 2>/dev/null || echo "unknown:no python3")
 case "$pi" in
   ok) ok "kernel PIDFD_GET_INFO" "answered" ;;
-  missing) warn "kernel PIDFD_GET_INFO" "$kv lacks it (Linux 6.13+): headless XCTest and device spawn will refuse, launches work; for them: sudo apt-get install -y $kpkg && sudo reboot" ;;
+  missing) warn "kernel PIDFD_GET_INFO" "$kv lacks it (Linux 6.13+): headless XCTest and device spawn will refuse, launches work; for them: $kfix" ;;
   *) warn "kernel PIDFD_GET_INFO" "could not probe (${pi#unknown:})" ;;
 esac
+# Every device runs in a Landlock domain that stops it from signalling, or connecting to the abstract unix sockets of, processes
+# outside it: Landlock ABI 6, Linux 6.12 (frostline_nsd.py prepare_tree refuses below it; frostline_hostcheck.py
+# launch_namespace_check is the same row for doctor). MEASURED 12-18 on 6.8.0-1073-aws with --force: the install ended, then every
+# launch refused "Landlock ABI 4 cannot scope signals and abstract sockets". Ask the kernel (landlock_create_ruleset's version
+# query, syscall 444). Anything but an ABI number is a refusal: a probe that could not ask proves nothing, and the
+# box would install and then refuse every device. test_procmap_query_check runs the probe and row between its markers.
+# >>> landlock row
+ll=$(python3 -I -c 'import ctypes,os
+l=ctypes.CDLL(None,use_errno=True); l.syscall.restype=ctypes.c_long
+r=l.syscall(444,None,ctypes.c_size_t(0),ctypes.c_uint(1))
+print(r if r>0 else "off:"+os.strerror(ctypes.get_errno()))' 2>&1) || ll="error:$(printf '%s\n' "$ll" | tail -n 1)"
+ll=$(printf '%s' "$ll" | tr -cd '[:print:]' | cut -c1-200)
+case "$ll" in
+  off:*) bad "kernel Landlock" "Landlock is off on $kv (${ll#off:}); devices need it: put landlock in the kernel's lsm= boot parameter, or $kfix" ;;
+  ''|*[!0-9]*) bad "kernel Landlock" "could not ask $kv for its Landlock ABI (${ll#error:}); devices need ABI 6 (Linux 6.12+): put that right, then run this installer again" ;;
+  *) if [ "$ll" -ge 6 ]; then ok "kernel Landlock" "ABI $ll"
+     else bad "kernel Landlock" "$kv has Landlock ABI $ll; devices need ABI 6 (Linux 6.12+), which stops a device from signalling, or reaching the abstract sockets of, processes outside it: $kfix, then run this installer again"; fi ;;
+esac
+# <<< landlock row
 # gpu trial (MEASURED on AWS g5g, Graviton2): Frostline's core and Apple's JavaScriptCore use instructions an ARMv8.2 CPU
 # lacks; every launch then dies with SIGILL. Stop here with the reason (frostline_hostcheck.py CPU_REQUIRED is the same list).
 if [ "$arch" = aarch64 ]; then
@@ -1745,7 +1785,7 @@ if grep -qs '^[[:space:]]*user_allow_other' /etc/fuse.conf; then warn "fuse" "/e
 PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils python3-pil python3-numpy)
 OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after setup, in the foreground (below)
 missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
-pyv=$(python3 -I -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -I -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
+pyv=$(python3 -I -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -I -c 'import sys;sys.exit(sys.version_info<(3,12))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.12+: the namespace service uses os.unshare and os.setns)"
 mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
 [ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline autopsy; frostline up --sigtrace)"
 

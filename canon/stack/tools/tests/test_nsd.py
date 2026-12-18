@@ -1780,6 +1780,27 @@ class TreeProc(unittest.TestCase):
         self.assertEqual(entries[-1], ("dir", ("dn-abcdefgh",), True))
         self.assertIn(("cover", ("protected", "time-pages")), entries)
 
+    def test_a_kernel_below_landlock_abi_6_refuses_every_tree(self) -> None:
+        # SEC-3442 F2: the gate that protects devices. ABI 6 (Linux 6.12) is the first that scopes signals and abstract sockets
+        self.assertEqual(N.LANDLOCK_SCOPES_ABI, 6)
+        for abi in (0, 4, 5):
+            ng = mock.Mock()
+            ng.landlock_abi.return_value = abi
+            with (
+                self.subTest(abi=abi),
+                mock.patch.object(N, "ng", ng),
+                mock.patch.object(N.os, "unshare") as unshare,
+            ):
+                with self.assertRaises(N.Refused) as refused:
+                    N.prepare_tree(1000, "/home/someone", [])
+                self.assertIn(
+                    f"Landlock ABI {abi} cannot scope signals and abstract sockets",
+                    str(refused.exception),
+                )
+                self.assertIn("Linux 6.12", str(refused.exception))
+                ng.isolate.assert_not_called()
+                unshare.assert_not_called()
+
 
 class TreeState(unittest.TestCase):
     """A tree's state folder shows the shared content and its own entries only: the grant its supervisor's supervise carried"""

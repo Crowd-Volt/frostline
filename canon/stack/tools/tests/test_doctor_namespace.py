@@ -45,11 +45,13 @@ class NamespaceDoctor(unittest.TestCase):
                 self.assertIn('cannot load the installed namespace helper', check['saw'])
                 self.assertEqual(check['fix'], 'reinstall the kit')
 
-    def test_older_abi_warns_what_the_kernel_can_protect(self) -> None:
+    def test_an_older_abi_fails_as_every_device_refuses_there(self) -> None:
+        # frostline_nsd.py prepare_tree refuses every device below Landlock ABI 6 (MEASURED 12-18 on 6.8), so doctor fails too
         self.write_helper(5)
         check = HC.launch_namespace_check(self.cfg)
-        self.assertEqual(check['status'], 'warn')
-        self.assertIn('signals to processes outside the device tree are not blocked', check['saw'])
+        self.assertEqual(check['status'], 'fail')
+        self.assertIn('Landlock ABI 5: every device refuses', check['saw'])
+        self.assertTrue(check['fix'])
 
     def test_plain_doctor_after_failed_launch_keeps_host_finding(self):
         # `doctor` is this machine's check whatever the last launch did (a run is explained by `autopsy`): the finding stays a row

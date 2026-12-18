@@ -13,6 +13,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -144,6 +145,17 @@ class UpPoll(unittest.TestCase):
             msg = F.launch_failed_reason(s, proc, '/tmp/run')
             self.assertTrue(msg and msg != 'launch failed', msg)
             self.assertIn(want, msg)
+
+    def test_an_orphaned_launch_says_its_units_refusal(self) -> None:
+        # MEASURED 12-18 on a Landlock ABI 4 kernel: `up` said only "supervisor exited before cleanup"; the unit's worker had said why
+        said = {'reason': 'the launch unit ended before its worker finished: frostline-launch: refused: Refused: Landlock ABI 4 '
+                          'cannot scope signals and abstract sockets: a device needs Linux 6.12 or newer'}
+        s = {'state': 'failed', 'orphaned': True, 'why': 'supervisor exited before cleanup', 'previous_state': 'booting', 'unit': 'u'}
+        with mock.patch('frostline_launch.launch_refused', return_value=said) as asked:
+            self.assertEqual(F.launch_failed_reason(s, None, '/tmp/run'), said['reason'])
+        self.assertEqual(asked.call_args.args[1], 'u')
+        with mock.patch('frostline_launch.launch_refused', return_value=None):
+            self.assertIn('supervisor exited before cleanup', F.launch_failed_reason(s, None, '/tmp/run'))
 
 
 class SupervisorWritesScoped(unittest.TestCase):

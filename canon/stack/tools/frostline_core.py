@@ -1944,7 +1944,6 @@ def prune_mailbox(fr, kind, n, ident):
 APPS = R / 'frostline-apps'
 
 
-
 def _verdict_helper():
     try:
         import importlib.util
@@ -4402,8 +4401,6 @@ def _timezone_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'tz.' + name.replace('/', '.')) if x)
 
 
-
-
 def _resolve_caller_app(a, name):
     if route := getattr(a, '_core_registry_app', None):
         if name == getattr(a, '_member_app_snapshot', None):
@@ -4535,7 +4532,10 @@ def launch_failed_reason(s, proc, run):
     if s.get('reason'):
         return s['reason']
     rc = proc.poll() if proc is not None else None
-    if s.get('orphaned'):
+    if s.get('orphaned'):   # MEASURED 12-18: a refused device read only "supervisor exited before cleanup"; its unit's refusal says why
+        import frostline_launch as FLA  # SEC-2632 F1: the unit this session named
+        if (refused := FLA.launch_refused(FLA.state_root(), s.get('unit'))) and refused.get('reason'):
+            return refused['reason']
         why = s.get('why') or 'supervisor not running'
         return '%s (session was %s%s); see %s' % (why, s.get('previous_state') or 'starting',
                                                  '' if rc is None else ', supervisor exit status %s' % rc, Path(run) / 'supervisor.log')

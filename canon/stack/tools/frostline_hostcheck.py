@@ -142,7 +142,8 @@ def cpu_check(cpuinfo='/proc/cpuinfo'):
 # lab 3 v161 (MEASURED on Ubuntu 24.04's 6.8.0-1073-azure, k4432): no app ever draws on a kernel without the PROCMAP_QUERY
 # ioctl. Every Darwin mprotect goes through mldr's VM guard and the TPIDRRO emulation binds its sites with it; both fail
 # closed without it. Linux added it in 6.11 (v6.11 include/uapi/linux/fs.h:402, fs/proc/task_mmu.c procfs_procmap_ioctl;
-# v6.10 has neither). The check asks the running kernel, so a backport passes and a version number never decides.
+# v6.10 has neither). This probe asks the running kernel and never decides by version; a probe that cannot answer is a
+# warning, since doctor's `kernel` row already fails below 6.12 (Landlock ABI 6), which implies 6.11.
 PROCMAP_QUERY = 0xC0686611   # _IOWR('f', 17, struct procmap_query), 104 bytes
 PROCMAP_QUERY_COVERING_OR_NEXT_VMA = 0x10
 # Ubuntu 24.04 (archive, 2026-11-20): GA linux-generic and the -lts-24.04 cloud kernels are 6.8; HWE and the rolling
@@ -150,14 +151,52 @@ PROCMAP_QUERY_COVERING_OR_NEXT_VMA = 0x10
 KERNEL_PACKAGES = {'azure': 'linux-azure', 'aws': 'linux-aws', 'gcp': 'linux-gcp', 'oracle': 'linux-oracle'}
 
 
-def kernel_package(release):
-    """the Ubuntu 24.04 package that brings a PROCMAP_QUERY kernel for this flavour (uname -r suffix)"""
-    return KERNEL_PACKAGES.get(release.rsplit('-', 1)[-1] if '-' in release else '', 'linux-generic-hwe-24.04')
+def kernel_package(release, ubuntu_major: int = 24):
+    """the Ubuntu package that brings a new enough kernel for this flavour (uname -r suffix)"""
+    generic = 'linux-generic-hwe-24.04' if ubuntu_major < 26 else 'linux-generic'
+    return KERNEL_PACKAGES.get(release.rsplit('-', 1)[-1] if '-' in release else '', generic)
 
 
-def kernel_fix(release):
-    return ('sudo apt-get install -y %s && sudo reboot   (this kernel lacks the PROCMAP_QUERY ioctl, Linux 6.11+; on Ubuntu '
-            '24.04 the 6.8 GA and -lts-24.04 kernels lack it, the HWE and current cloud kernels have it)' % kernel_package(release))
+def os_release(path: str = '/etc/os-release') -> dict[str, str]:
+    """/etc/os-release as a dict ({} when it cannot be read)"""
+    found = {}
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                key, eq, value = line.strip().partition('=')
+                if eq:
+                    found[key] = value.strip().strip('"\'')
+    except OSError:
+        pass
+    return found
+
+
+def kernel_upgrade(release: str, osr: dict[str, str] | None = None) -> str:
+    """How this distribution gets a Linux 6.13+ kernel; install.sh's kfix is the same table. MEASURED 12-18 on fresh VMs: Ubuntu
+    22.04's newest kernel (HWE and linux-aws) is 6.8, so no package fixes it; Debian 13's stock 6.12 has every refused need and its
+    backports kernel adds PIDFD_GET_INFO."""
+    osr = os_release() if osr is None else osr
+    def clean(key: str) -> str:   # printed: only [A-Za-z0-9._-] (SEC-3442 F5; install.sh keeps the same)
+        return re.sub(r'[^A-Za-z0-9._-]', '', osr.get(key, ''))
+    dist, version = osr.get('ID', ''), clean('VERSION_ID')
+    head = version.split('.')[0]
+    major = int(head) if head.isdigit() else 0
+    if dist == 'ubuntu':
+        if major >= 24:
+            return f'sudo apt-get install -y {kernel_package(release, major)} && sudo reboot'
+        return f'upgrade to Ubuntu 24.04 or newer (no kernel for Ubuntu {version} is new enough)'
+    if dist == 'debian':
+        if major >= 13:
+            suite = (clean('VERSION_CODENAME') or 'trixie') + '-backports'
+            image = 'linux-image-cloud-arm64' if 'cloud' in release else 'linux-image-arm64'
+            return f'add {suite} to the apt sources, then sudo apt-get install -y -t {suite} {image} && sudo reboot'
+        return 'upgrade to Debian 13 or newer'
+    return 'boot Linux 6.13 or newer from your distribution (untested here: docs/install.md)'
+
+
+def kernel_fix(release, osr: dict[str, str] | None = None):
+    return ('%s   (this kernel lacks the PROCMAP_QUERY ioctl, Linux 6.11+; on Ubuntu 24.04 the 6.8 GA and -lts-24.04 kernels '
+            'lack it, the HWE and current cloud kernels have it)' % kernel_upgrade(release, osr))
 
 
 def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl):
@@ -205,8 +244,8 @@ def pidfd_info_check(release=None, ioctl=fcntl.ioctl):
             return {'status': 'warn',
                     'saw': '%s has no PIDFD_GET_INFO ioctl (%s): headless XCTest (`frostline test ... --headless`) and '
                            '`device spawn` refuse; launches and the other verbs work' % (release, errno.errorcode.get(e.errno, e.errno)),
-                    'fix': 'sudo apt-get install -y %s && sudo reboot   (Linux 6.13+ has PIDFD_GET_INFO; the current Ubuntu 24.04 '
-                           'HWE and cloud kernels have it)' % kernel_package(release)}
+                    'fix': '%s   (Linux 6.13+ has PIDFD_GET_INFO; the current Ubuntu 24.04 HWE and cloud kernels have it)'
+                           % kernel_upgrade(release)}
         return {'status': 'warn', 'saw': 'PIDFD_GET_INFO probe failed: %s' % e.strerror,
                 'fix': 'ask the box admin to check PIDFD_GET_INFO access, then rerun frostline doctor'}
     finally:
@@ -232,9 +271,9 @@ def launch_namespace_check(cfg):
             return _check('launch namespace', 'fail', str(error), 'boot a Linux kernel with Landlock enabled')
     except Exception:   # noqa: BLE001 - reported
         return _check('launch namespace', 'fail', 'cannot load the installed namespace helper', 'reinstall the kit')
-    if abi < 6:
-        return _check('launch namespace', 'warn', f"the account's own namespace is up. Landlock ABI {abi}: signals to processes outside "
-                      'the device tree are not blocked', 'boot a Linux kernel with Landlock ABI 6 or later')
+    if abi < 6:   # frostline_nsd.py prepare_tree refuses every device below ABI 6 (MEASURED 12-18 on 6.8: "Landlock ABI 4 cannot scope ...")
+        return _check('launch namespace', 'fail', f"Landlock ABI {abi}: every device refuses, because ABI 6 (Linux 6.12) is what stops "
+                      "a device from signalling, or reaching the abstract sockets of, processes outside it", kernel_upgrade(platform.release()))
     return _check('launch namespace', 'ok', f"the account's own namespace (no capability in a device tree). Landlock ABI {abi} scopes signals.")
 
 
@@ -533,7 +572,8 @@ def run(cfg, read_session=None):
         kmaj, kmin = (int(x) for x in k.split('.')[:2])
     except ValueError:
         kmaj, kmin = 0, 0
-    out.append(_check('kernel', 'ok' if (kmaj, kmin) >= (6, 8) else 'fail', k, None if (kmaj, kmin) >= (6, 8) else kernel_fix(k)))
+    new_enough = (kmaj, kmin) >= (6, 12)   # install.sh's floor: devices need Landlock ABI 6 (SEC-3442 F4: the two agree)
+    out.append(_check('kernel', 'ok' if new_enough else 'fail', k, None if new_enough else f'needs Linux 6.12 or newer: {kernel_upgrade(k)}'))
     pq = procmap_query_check(k)
     out.append(_check('kernel PROCMAP_QUERY', pq['status'], pq['saw'], pq['fix']))
     pi = pidfd_info_check(k)

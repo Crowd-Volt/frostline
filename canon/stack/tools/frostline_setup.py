@@ -1759,7 +1759,7 @@ def prewarm(a, ui, layer):
         elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
             stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))
         else:
-            stg.warn('no first screen (%s); run frostline doctor: when every row is ok, your apps may still start' % (out['up']['message'] or 'launch failed')[:120])
+            stg.warn('no first screen (%s); run frostline doctor: when every row is ok, your apps may still start' % (out['up']['message'] or 'launch failed')[:450])   # 450: a unit's own last words fit (last_diagnostic_line's cap); 120 cut one to "refused: R"
     return out
 
 
