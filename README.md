@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">Run iOS simulator apps on arm64 Linux.<br>Give your coding agent an iPhone.</h3>
+<h3 align="center">Run iOS simulator apps on arm64 Linux.<br>Give your headless agent an iPhone.</h3>
 
 <p align="center">
   <a href="https://frostline.sh">frostline.sh</a> ·
