@@ -2,6 +2,7 @@
 private and not in the public tree), git repositories in a scratch folder, and a cleared environment for every process it runs,
 so nothing a caller sets changes what it asserts."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -18,11 +19,12 @@ REPO = HERE.parents[1]
 COPY = ('public_guard.py', 'export.py', 'scrub_check.py', 'export_changed_scan.py', 'export/SCANNERS.json', 'hooks/pre-push')
 HEADER = '-----BEGIN ' + 'PRIVATE KEY-----'   # split, so this file is never a finding of the scan it tests
 PUBLIC_URL = 'https://github.com/Example-Org/frostline.git'
+OPS_URL = 'https://github.com/Example-Org/frostline-ops.git'
 # the synthetic list: two kinds, one published identity, a drop and a rewrite the converge check sees
 WORDLIST = {
     'kinds': {'lab_host': r'\bzorb-box[0-9]*\b', 'app_name': r'quuxcorp'},
     'published': {'names': ['Pub Name', 'GitHub'], 'emails': ['1+pubname<NOREPLY>', 'noreply@github.com'],
-                  'repository': 'Example-Org/frostline'},
+                  'repository': 'Example-Org/frostline', 'ops_repository': 'Example-Org/frostline-ops'},
     'scope': [''],
     'allow': [],
     'drop': [{'glob': 'docs/dropped/', 'category': 'test', 'why': 'a drop rule'}],
@@ -77,6 +79,13 @@ class Fixture(unittest.TestCase):
         self.write('canon/ci/export/WHITELIST', WHITELIST)
         self.write('docs/a.md', 'clean text\n')
         self.base = self.commit('docs: start')
+        # the public repository: a bare copy whose main is the start (the guard's fresh fetch reads it, never the network)
+        self.pub = self.tmp / 'public.git'
+        self.git('init', '-q', '--bare', '-b', 'main', str(self.pub), cwd=self.tmp)
+        self.git('push', '-q', str(self.pub), 'main:refs/heads/main')
+        # the guard's own lists (the install's): a pushed commit never changes them
+        self.inst = self.tmp / 'inst'
+        self.write_inst('canon/ci/export/WHITELIST', WHITELIST)
         self.G = load('public_guard_under_test', HERE / 'public_guard.py')
 
     def git(self, *args, cwd=None, inp=None, author=PUB):
@@ -85,6 +94,34 @@ class Fixture(unittest.TestCase):
         r = subprocess.run(['git', *args], cwd=cwd or self.repo, env=env, capture_output=True, input=inp)
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         return r.stdout.decode().strip()
+
+    def write_inst(self, path, text):
+        f = self.inst / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(leak(text))
+
+    def to_public(self, sha, ref='refs/heads/main'):
+        self.git('push', '-q', '-f', str(self.pub), '%s:%s' % (sha, ref))
+
+    def install(self, words=True, mark=True):
+        """the guard's pinned install as install.py lays it out: a folder of its own, outside every git work tree"""
+        tree = self.tmp / 'install'
+        for p in COPY:
+            dest = tree / 'canon/ci' / p
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(HERE / p, dest)
+        (tree / 'canon/ci/export/WHITELIST').write_text(WHITELIST)
+        if words:
+            (tree / 'canon/valtools/common').mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.words, tree / 'canon/valtools/common/scrub-words.json')
+        if mark:
+            (tree / 'PUBLIC-GUARD-INSTALL.json').write_text(json.dumps({'public_url': str(self.pub)}))
+        return tree
+
+    def run_guard(self, tree, args, cwd=None, inp=b'', **env):
+        r = subprocess.run(['python3', '-I', str(tree / 'canon/ci/public_guard.py'), *args], cwd=cwd or self.repo,
+                           env=clean_env(**env), input=inp, capture_output=True)
+        return r.returncode, r.stdout.decode() + r.stderr.decode()
 
     def write(self, path, text, mode=None):
         f = self.repo / path
@@ -99,7 +136,8 @@ class Fixture(unittest.TestCase):
         return self.git('rev-parse', 'HEAD')
 
     def guard(self, **kw):
-        return self.G.Guard(str(self.words), self.repo, kw.pop('scanners', None), git_dir=str(self.repo / '.git'), **kw)
+        kw.setdefault('public_url', str(self.pub))
+        return self.G.Guard(str(self.words), self.inst, kw.pop('scanners', None), git_dir=str(self.repo / '.git'), **kw)
 
     def classes(self, found):
         return sorted(f.cls for f in found)
@@ -109,20 +147,46 @@ class CannotRun(Fixture):
     def test_no_word_list_is_cannot_run_never_a_pass(self):
         with self.assertRaises(self.G.CannotRun):
             self.G.Guard(str(self.tmp / 'absent.json'), self.repo, None, git_dir=str(self.repo / '.git'))
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch('sys.stdin', io.TextIOWrapper(io.BytesIO(b'clean\n'))):
-            rc = self.G.main(['--words', str(self.tmp / 'absent.json'), 'text'])
+        rc, out = self.run_guard(self.install(words=False), ['text'], inp=b'clean\n')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('PUBLIC GUARD CANNOT RUN', out)
+        self.assertNotIn('PASS', out)
+
+    def test_outside_its_install_the_guard_never_runs(self):
+        rc, out = self.run_guard(self.install(mark=False), ['text'], inp=b'clean\n')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('pinned install', out)
+        tree = self.install()
+        self.assertEqual(self.run_guard(tree, ['text'], inp=b'clean\n'), (0, 'PUBLIC GUARD PASS\n'))
+        self.git('init', '-q', str(self.tmp), cwd=self.tmp)   # the same files inside a work tree: never
+        rc, out = self.run_guard(tree, ['text'], inp=b'clean\n')
+        self.assertEqual(rc, 2, out)
+        # in the source tree, which is a work tree, main() refuses before it reads anything
+        with contextlib.redirect_stdout(io.StringIO()) as got:
+            self.assertEqual(self.G.main(['--words', str(self.words), 'branch', 'x']), 2)
+        self.assertIn('pinned install', got.getvalue())
+
+    def test_an_internal_error_is_cannot_run_and_prints_only_its_type(self):
+        with contextlib.redirect_stdout(io.StringIO()) as got, \
+                mock.patch.object(self.G, 'require_install', lambda tree: None), \
+                mock.patch.object(self.G.Guard, 'branch', side_effect=IndexError(leak('zorb-box2 <SEC>9'))):
+            rc = self.G.main(['--words', str(self.words), '--archive-git', str(self.repo / '.git'), 'branch', 'x'])
         self.assertEqual(rc, 2)
-        self.assertIn('PUBLIC GUARD CANNOT RUN', out.getvalue())
-        self.assertNotIn('PASS', out.getvalue())
+        self.assertEqual(got.getvalue(), 'PUBLIC GUARD CANNOT RUN: internal error IndexError\n')
 
     def test_a_list_without_published_identities_is_cannot_run(self):
         self.words.write_text(json.dumps({k: v for k, v in WORDLIST.items() if k != 'published'}))
         with self.assertRaises(self.G.CannotRun):
             self.guard()
-        for key, bad in (('names', []), ('emails', []), ('repository', ''), ('repository', 'no-owner')):
+        for key, bad in (('names', []), ('emails', []), ('repository', ''), ('repository', 'no-owner'), ('names', 'Pub Name'),
+                         ('emails', [1]), ('repository', ['a/b']), ('ops_repository', 'no-owner'), ('ops_repository', 3)):
             with self.subTest(key=key, value=bad):
                 self.words.write_text(leak(json.dumps(dict(WORDLIST, published=dict(WORDLIST['published'], **{key: bad})))))
+                with self.assertRaises(self.G.CannotRun):
+                    self.guard()
+        for bad in ([], 'x', None):
+            with self.subTest(published=bad):
+                self.words.write_text(json.dumps(dict(WORDLIST, published=bad)))
                 with self.assertRaises(self.G.CannotRun):
                     self.guard()
 
@@ -151,52 +215,68 @@ class Text(Fixture):
         self.assertEqual(self.classes(g.text('x\n\nCo-authored-by: Claude on zorbs <noreply@anthropic.com>\n', 'b')), ['trailer'])
 
     def test_the_output_never_holds_the_matched_text(self):
-        out = io.StringIO()
         secret_bits = (leak('<SEC>12'), 'zorb-box2', leak('<INBOX>'), 'lane4')
-        with contextlib.redirect_stdout(out), mock.patch('sys.stdin', io.TextIOWrapper(io.BytesIO(
-                leak('<SEC>12 zorb-box2 <INBOX>x\nCo-authored-by: lane4 <lane4@example.org>\n').encode()))):
-            rc = self.G.main(['--words', str(self.words), '--archive-git', str(self.repo / '.git'), 'text', '--what', 'PR body'])
-        self.assertEqual(rc, 1)
+        rc, out = self.run_guard(self.install(), ['--text', '--what', 'PR body'],
+                                 inp=leak('<SEC>12 zorb-box2 <INBOX>x\nCo-authored-by: lane4 <lane4@example.org>\n').encode())
+        self.assertEqual(rc, 1, out)
         for bit in secret_bits:
-            self.assertNotIn(bit, out.getvalue())
-        self.assertIn('PUBLIC GUARD FINDING word:lab_host PR body line 1', out.getvalue())
+            self.assertNotIn(bit, out)
+        self.assertIn('PUBLIC GUARD FINDING word:lab_host PR body line 1', out)
+
+    def test_the_text_verb_reads_a_title_and_files(self):
+        body = self.tmp / 'body.md'
+        body.write_text(leak('fine\nper <REV>2\n'))
+        rc, out = self.run_guard(self.install(), ['text', '--what', 'PR', '--title', 'fix zorb-box1', str(body), '-'],
+                                 inp=b'clean\n')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('PUBLIC GUARD FINDING word:lab_host PR title line 1', out)
+        self.assertIn('PUBLIC GUARD FINDING private-id:rev PR 1 line 2', out)
+        self.assertNotIn('PR 2', out)
+
+    def test_a_word_before_the_at_of_a_reserved_or_noreply_address_is_read(self):
+        g = self.guard()
+        for addr in ('zorb-box2@example.com', '7+zorb-box2<NOREPLY>', 'ops@zorb-box2.example.com'):
+            with self.subTest(addr=addr):
+                self.assertEqual(self.classes(g.text(leak('mail %s\n' % addr), 'b')), ['word:lab_host'])
+        self.assertEqual(g.text(leak('Co-authored-by: Pub Name <1+pubname<NOREPLY>>\n'), 'b'), [])
 
 
 class PrivateShas(Fixture):
     def setUp(self):
         super().setUp()
-        self.public = self.tmp / 'public'
-        self.git('init', '-q', '-b', 'main', str(self.public), cwd=self.tmp)
-        (self.public / 'p.md').write_text('public\n')
-        self.git('add', '-A', cwd=self.public)
-        self.git('commit', '-q', '-m', 'public', cwd=self.public)
-        self.pub_sha = self.git('rev-parse', 'HEAD', cwd=self.public)
+        self.private = self.commit('docs: private', empty=True)
 
-    def test_a_sha_of_the_archive_only_is_private_one_of_public_is_not(self):
-        g = self.guard(archive_git=str(self.repo / '.git'), public_git=str(self.public / '.git'))
-        found = g.text('fixed in %s, public %s, and deadbee1 is nothing\n' % (self.base[:9], self.pub_sha[:12]), 'body')
+    def test_a_sha_of_public_main_is_public_and_one_only_the_archive_holds_is_private(self):
+        g = self.guard()
+        found = g.text('fixed in %s, public %s, and deadbee1 is nothing\n' % (self.private[:9], self.base[:12]), 'body')
         self.assertEqual([(f.cls, f.where) for f in found], [('private-sha', 'body line 1')])
 
-    def test_a_public_commit_the_archive_also_holds_is_public(self):
-        self.git('fetch', '-q', str(self.public), 'main:refs/heads/copy-of-public')
-        g = self.guard(archive_git=str(self.repo / '.git'), public_git=str(self.public / '.git'))
-        self.assertEqual(g.text('at %s\n' % self.pub_sha[:10], 'b'), [])
+    def test_a_stale_tracking_ref_of_the_public_remote_never_makes_a_commit_public(self):
+        self.git('remote', 'add', 'origin', PUBLIC_URL)
+        self.git('update-ref', 'refs/remotes/origin/old-branch', self.private)
+        self.git('update-ref', 'refs/remotes/origin/main', self.private)
+        self.assertEqual(self.classes(self.guard().text('at %s\n' % self.private[:10], 'b')), ['private-sha'])
+        self.to_public(self.private)   # once public main holds it, it is public
+        self.assertEqual(self.guard().text('at %s\n' % self.private[:10], 'b'), [])
 
-    def test_a_commit_on_a_remote_that_is_not_the_public_repository_is_private(self):
-        self.git('remote', 'add', 'archive', 'https://github.com/Example-Org/frostline-archive.git')
-        self.git('update-ref', 'refs/remotes/archive/main', self.base)
-        self.assertEqual(self.classes(self.guard().text('at %s\n' % self.base[:10], 'b')), ['private-sha'])
+    def test_a_separate_public_store_is_read_for_presence(self):
+        public = self.tmp / 'mirror.git'
+        self.git('clone', '-q', '--mirror', str(self.pub), str(public), cwd=self.tmp)
+        g = self.guard(archive_git=str(self.repo / '.git'), public_git=str(public))
+        found = g.text('%s\n%s\n' % (self.private[:10], self.base[:10]), 'b')
+        self.assertEqual([(f.cls, f.where) for f in found], [('private-sha', 'b line 1')])
 
-    def test_one_store_holding_both_a_commit_on_a_public_remote_is_public(self):
-        self.git('fetch', '-q', str(self.public), 'main:refs/remotes/pub/main')
-        self.git('remote', 'add', 'pub', PUBLIC_URL)
-        g = self.guard()
-        self.assertEqual(g.text('at %s\n' % self.pub_sha[:10], 'b'), [])
-        self.assertEqual(self.classes(g.text('at %s\n' % self.base[:10], 'b')), ['private-sha'])
+    def test_a_fetch_that_fails_or_a_rewritten_url_is_cannot_run(self):
+        with self.assertRaises(self.G.CannotRun):
+            self.guard(public_url=str(self.tmp / 'absent.git')).text('at %s\n' % self.private[:10], 'b')
+        self.git('config', 'url.%s.insteadOf' % self.pub, 'https://example.invalid/public.git')
+        with self.assertRaises(self.G.CannotRun) as e:
+            self.guard(public_url='https://example.invalid/public.git').text('at %s\n' % self.private[:10], 'b')
+        self.assertIn('rewrites', str(e.exception))
 
-    def test_with_no_public_remote_every_object_of_the_store_is_private(self):
-        g = self.guard()
-        self.assertEqual(self.classes(g.text('at %s\n' % self.base, 'b')), ['private-sha'])
+    def test_a_blob_sha_is_private_even_when_the_store_holds_public_main(self):
+        blob = self.git('rev-parse', 'main:docs/a.md')
+        self.assertEqual(self.classes(self.guard().text('blob %s\n' % blob[:10], 'b')), ['private-sha'])
 
 
 class Branches(Fixture):
@@ -230,6 +310,73 @@ class Commits(Fixture):
         self.assertEqual([(f.cls, f.where) for f in self.guard().commit(c)], [('private-id:sec', 'commit %s message line 3' % c[:12])])
 
 
+
+class CoAuthors(Fixture):
+    """an outside contributor may be a co-author under a GitHub noreply with its account id, or under an address a public
+    commit already carries; every other `-by:` key keeps to the published and model identities"""
+    OUTSIDE = ('Out Side', leak('Outside<CORP>').replace('dev', 'Dev'))   # a real-looking domain, mixed case as git keeps it
+
+    def trailers(self, g, line):
+        return self.classes(g.text(leak('feat: b\n\n' + line + '\n'), 'b'))
+
+    def outside_commit(self):
+        """a commit by the outside contributor, in a clone of its own"""
+        fork = self.tmp / 'fork'
+        self.git('clone', '-q', str(self.pub), str(fork), cwd=self.tmp)
+        (fork / 'p.md').write_text('outside\n')
+        self.git('add', '-A', cwd=fork)
+        self.git('commit', '-q', '-m', 'docs: outside', cwd=fork, author=self.OUTSIDE)
+        self.git('fetch', '-q', str(fork), 'HEAD:refs/outside')
+        return self.git('rev-parse', 'refs/outside')
+
+    def test_a_noreply_with_an_account_id_passes_and_one_without_is_refused(self):
+        g = self.guard()
+        self.assertEqual(self.trailers(g, 'Co-authored-by: Out Side <4242+out-side<NOREPLY>>'), [])
+        self.assertEqual(self.trailers(g, 'co-authored-by : Out Side <4242+out-side<NOREPLY>>'), [])
+        self.assertEqual(self.trailers(g, 'Co-authored-by: Out Side <out-side<NOREPLY>>'), ['trailer'])
+        self.assertIn('trailer', self.trailers(g, 'Co-authored-by: Out Side <x4242+out-side<NOREPLY>>'))
+        self.assertEqual(self.trailers(g, 'Co-authored-by: Out Side <4242+out-side<NOREPLY>> (lane 4)'), ['trailer'])
+
+    def test_other_by_keys_never_take_an_outside_address(self):
+        g = self.guard()
+        for key in ('Signed-off-by', 'Reviewed-by', 'Helped-by'):
+            with self.subTest(key=key):
+                self.assertEqual(self.trailers(g, key + ': Out Side <4242+out-side<NOREPLY>>'), ['trailer'])
+
+    def test_an_address_unknown_to_the_public_repository_is_refused(self):
+        g = self.guard()
+        self.assertIn('trailer', self.trailers(g, 'Co-authored-by: Out Side <outside<CORP>>'))
+
+    def test_an_address_of_a_commit_of_a_public_pull_request_passes(self):
+        self.to_public(self.outside_commit(), 'refs/pull/7/head')
+        self.assertEqual(self.trailers(self.guard(), 'Co-authored-by: Out Side <outside<CORP>>'), [])
+
+    def test_an_address_only_the_lane_s_store_holds_is_refused(self):
+        c = self.outside_commit()
+        self.git('remote', 'add', 'origin', PUBLIC_URL)
+        self.git('update-ref', 'refs/remotes/origin/pr/7', c)   # stale or made up: not a fresh fetch of public
+        self.git('update-ref', 'refs/heads/outside', c)
+        self.assertIn('trailer', self.trailers(self.guard(), 'Co-authored-by: Out Side <outside<CORP>>'))
+
+    def test_an_address_of_a_commit_in_the_public_store_passes(self):
+        self.to_public(self.outside_commit(), 'refs/pull/7/head')
+        public = self.tmp / 'mirror.git'
+        self.git('clone', '-q', '--mirror', str(self.pub), str(public), cwd=self.tmp)
+        g = self.guard(archive_git=str(self.repo / '.git'), public_git=str(public))
+        self.assertEqual(self.trailers(g, 'Co-authored-by: Out Side <outside<CORP>>'), [])
+        self.assertEqual(self.trailers(g, 'Signed-off-by: Out Side <outside<CORP>>'), ['trailer'])
+        self.assertIn('trailer', self.trailers(g, 'Co-authored-by: Else <else@example.net>'))
+
+    def test_a_commit_trailer_from_a_reauthored_outside_pr(self):
+        self.to_public(self.outside_commit(), 'refs/pull/7/head')
+        ok = self.commit('feat: outside fix\n\nCo-authored-by: Out Side <outside<CORP>>\n'
+                         'Co-authored-by: Other <9+other<NOREPLY>>\n', empty=True)
+        bad = self.commit('feat: outside fix\n\nCo-authored-by: Else <else@example.net>\n', empty=True)
+        g = self.guard()
+        self.assertEqual(g.commit(ok), [])
+        self.assertIn('trailer', self.classes(g.commit(bad)))
+
+
 class Files(Fixture):
     def guard(self, **kw):
         g = super().guard(scanners=str(self.tmp / 'scanners'), **kw)
@@ -259,7 +406,7 @@ class Files(Fixture):
                                                             ('ops-path', 'tools/y.py')])
 
     def test_with_no_whitelist_ops_folders_stay_ops_and_the_rest_is_public(self):
-        (self.repo / 'canon/ci/export/WHITELIST').unlink()
+        (self.inst / 'canon/ci/export/WHITELIST').unlink()
         found = self.push(('canon/valtools/x.py', 'x = 1\n'), ('tools/y.py', 'y = 1\n'))
         self.assertEqual([(f.cls, f.where) for f in found], [('ops-path', 'canon/valtools/x.py')])
 
@@ -291,8 +438,8 @@ class Files(Fixture):
 
     def test_added_lines_with_private_ids_and_shas(self):
         self.write('docs/c.md', 'old <SEC>1 line kept\n')
-        self.commit('docs: c')
-        found = self.push(('docs/c.md', 'old <SEC>1 line kept\nnew <REV>9 line\nfixed in %s\n' % self.base[:9]))
+        private = self.commit('docs: c')
+        found = self.push(('docs/c.md', 'old <SEC>1 line kept\nnew <REV>9 line\nfixed in %s\n' % private[:9]))
         self.assertEqual([(f.cls, f.where) for f in found], [('private-id:rev', 'docs/c.md line 2'), ('private-sha', 'docs/c.md line 3')])
 
     def test_a_workflow_check_six_refuses(self):
@@ -319,6 +466,72 @@ class Files(Fixture):
         head = self.commit('docs: e')
         self.assertEqual([(f.cls, f.where) for f in g.files([head], head)], [('file:generic-api-key', 'docs/e.md line 1')])
 
+    def test_a_review_line_in_the_same_push_clears_nothing_and_one_in_the_install_does(self):
+        review = 'gitleaks generic-api-key %s a reviewed example\n' % ('0' * 64)
+        g = self.guard()
+        self.scanner_found.append({'path': 'docs/e.md', 'line': 1, 'rule': 'generic-api-key', 'sha256': '0' * 64})
+        self.write('docs/e.md', 'e\n')
+        self.write('canon/ci/export/FINDINGS-REVIEWED', review)
+        head = self.commit('docs: e')
+        self.assertEqual(self.classes(g.files([head], head)), ['file:generic-api-key', 'guard-input', 'ops-path'])
+        self.write_inst('canon/ci/export/FINDINGS-REVIEWED', review)
+        g = self.guard()
+        self.scanner_found.append({'path': 'docs/e.md', 'line': 1, 'rule': 'generic-api-key', 'sha256': '0' * 64})
+        self.assertEqual(self.classes(g.files([head], head)), ['guard-input', 'ops-path'])
+
+    def test_a_whitelist_line_in_the_same_push_makes_nothing_public(self):
+        found = self.push(('notes/x.md', 'x\n'), ('canon/ci/export/WHITELIST', WHITELIST + 'notes/\n'))
+        self.assertEqual([(f.cls, f.where) for f in found], [('guard-input', 'canon/ci/export/WHITELIST'), ('ops-path', 'notes/x.md')])
+
+    def test_a_change_to_what_the_guard_runs_on_waits_for_root_s_read(self):
+        self.write('canon/ci/export/WHITELIST', WHITELIST + 'more/\n')
+        head = self.commit('ci: whitelist')
+        self.assertEqual(self.classes(self.guard().files([head], head)), ['guard-input'])
+        blob = self.git('rev-parse', head + ':canon/ci/export/WHITELIST')
+        self.write_inst('GUARD-CHANGES-REVIEWED', '# path blob\ncanon/ci/export/WHITELIST %s\n' % blob)
+        self.assertEqual(self.guard().files([head], head), [])
+        for path in ('canon/ci/hooks/pre-push', 'canon/valtools/public-guard/gh', 'canon/ci/public_guard.py'):
+            with self.subTest(path=path):
+                self.assertIn('guard-input', self.classes(self.push((path, 'x\n'))))
+
+    def test_a_binary_needs_its_format_pinned_and_is_read_for_ids_and_shas(self):
+        png = b'\x89PNG\r\n\x1a\n' + b'\0' * 8 + b'image'
+        (self.repo / 'docs/p.png').write_bytes(png)
+        head = self.commit('docs: p')
+        self.assertEqual([(f.cls, f.where) for f in self.guard().files([head], head)], [('file:format:png', 'docs/p.png')])
+        self.write_inst('canon/ci/export/FORMATS-ALLOWED', 'docs/p.png %s\n' % hashlib.sha256(png).hexdigest())
+        self.assertEqual(self.guard().files([head], head), [])
+        (self.repo / 'docs/b.bin').write_bytes(b'\0\1 ' + leak('<SEC>4 ').encode() + head.encode() + b' \0')
+        head = self.commit('docs: b')
+        self.assertEqual(self.classes(self.guard().files([head], head)), ['file:format:binary-data', 'private-id:sec', 'private-sha'])
+
+    def test_a_utf16_file_is_read_for_words_ids_and_shas(self):
+        private = self.commit('docs: private', empty=True)
+        for enc in ('utf-16', 'utf-16-le'):
+            with self.subTest(enc=enc):
+                (self.repo / 'docs/u.txt').write_bytes(leak('host zorb-box2\nsee <SEC>5 at %s\n' % private).encode(enc))
+                head = self.commit('docs: u ' + enc)
+                self.assertEqual(self.classes(self.guard().files([head], head)),
+                                 ['file:format:binary-data', 'private-id:sec', 'private-sha', 'word:lab_host'])
+
+    def test_a_symlink_is_refused(self):
+        os.symlink('a.md', self.repo / 'docs/l.md')
+        head = self.commit('docs: l')
+        self.assertEqual([(f.cls, f.where) for f in self.guard().files([head], head)], [('file:link-or-submodule', 'docs/l.md')])
+
+    def test_a_rename_is_read_at_its_new_path(self):
+        (self.repo / 'tools').mkdir()
+        self.git('mv', 'docs/a.md', 'tools/a.md')
+        head = self.commit('docs: move')
+        self.assertEqual([(f.cls, f.where) for f in self.guard().files([head], head)], [('ops-path', 'tools/a.md')])
+
+    def test_a_path_holding_an_id_or_a_sha_is_not_printed(self):
+        for path in ('docs/<SEC>7-notes.md', 'docs/at-%s.md' % self.base[:10]):
+            with self.subTest(path=path):
+                found = self.push((path, 'per <REV>1\n'))
+                self.assertTrue(found)
+                self.assertTrue(all(leak('<SEC>7') not in f.where and self.base[:10] not in f.where for f in found), found)
+
 
 class Cli(Fixture):
     def test_files_and_commits_from_a_linked_worktree_read_that_tree_s_head(self):
@@ -328,31 +541,20 @@ class Cli(Fixture):
         (tree / 'docs/x.md').write_text(leak('per <REV>6\n'))
         self.git('add', '-A', cwd=tree)
         self.git('commit', '-q', '-m', leak('docs: x\n\n<REV>7'), cwd=tree)
+        inst = self.install()
         for cmd in (['commits', 'main..HEAD'], ['--scanners', str(self.tmp / 'none'), 'files', '--base', 'main']):
             with self.subTest(cmd=cmd[-3:]):
-                r = subprocess.run(['python3', str(HERE / 'public_guard.py'), '--words', str(self.words), *cmd], cwd=tree,
-                                   env=clean_env(GIT_DIR=str(self.repo / '.git')), capture_output=True, text=True)
-                self.assertNotEqual(r.returncode, 0, r.stdout)
-                self.assertIn('private-id:rev', r.stdout)
+                rc, out = self.run_guard(inst, cmd, cwd=tree, GIT_DIR=str(self.repo / '.git'))
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn('private-id:rev', out)
 
 
 class Hook(Fixture):
     """the pre-push hook as git runs it: a copy of the guard's files in a tree of their own, PATH holding git and python3 only,
     and the variables a caller might have set pointing elsewhere"""
 
-    def setUp(self):
-        super().setUp()
-        self.tree = self.tmp / 'tree'
-        for p in COPY:
-            dest = self.tree / 'canon/ci' / p
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(HERE / p, dest)
-
     def run_hook(self, url, lines, words=True):
-        target = self.tree / 'canon/valtools/common/scrub-words.json'
-        if words:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.words, target)
+        self.tree = self.install(words=words)
         hostile = dict(GIT_DIR=str(self.tmp / 'nowhere'), GIT_INDEX_FILE=str(self.tmp / 'nowhere'), PYTHONPATH=str(self.tmp),
                        FROSTLINE_EXPORT_SCANNERS=str(self.tmp / 'no-scanners'), XDG_CACHE_HOME=str(self.tmp / 'cache'))
         r = subprocess.run([str(self.tree / 'canon/ci/hooks/pre-push'), 'origin', url], cwd=self.repo, env=clean_env(**hostile),
@@ -368,12 +570,39 @@ class Hook(Fixture):
         self.assertIn('CANNOT RUN', out)
 
     def test_a_push_to_the_ops_repository_passes_untouched(self):
-        rc, out = self.run_hook('https://github.com/Example-Org/frostline-ops.git', [self.line(self.base)], words=False)
-        self.assertEqual((rc, out.strip()), (0, 'PUBLIC GUARD PASS (a push to the ops repository)'))
+        bad = self.commit('fix: x\n\nsee <SEC>41\n', empty=True)
+        ssh = 'git' + '@github.com'   # spelt apart: an ssh user reads as an address to the scan of this file
+        for url in (OPS_URL, ssh + ':Example-Org/frostline-ops.git', 'ssh://%s/example-org/frostline-ops' % ssh):
+            with self.subTest(url=url):
+                rc, out = self.run_hook(url, [self.line(bad)])
+                self.assertEqual((rc, out.strip()), (0, 'PUBLIC GUARD PASS (a push to the ops repository)'))
+
+    def test_only_the_exact_ops_repository_passes(self):
+        bad = self.commit('fix: x\n\nsee <SEC>41\n', empty=True)
+        folder = self.tmp / 'frostline-ops'
+        os.symlink(self.pub, folder)
+        for url in ('https://github.com/someone/frostline-ops.git', 'https://gitlab.com/Example-Org/frostline-ops.git',
+                    str(folder), 'file://%s' % folder, OPS_URL + '/../frostline'):
+            with self.subTest(url=url):
+                rc, out = self.run_hook(url, [self.line(bad)])
+                self.assertEqual(rc, 1, out)
+        self.words.write_text(leak(json.dumps(dict(WORDLIST, published={k: v for k, v in WORDLIST['published'].items()
+                                                                       if k != 'ops_repository'}))))
+        rc, out = self.run_hook(OPS_URL, [self.line(bad)])   # no ops repository named yet: every push is read
+        self.assertEqual(rc, 1, out)
+
+    def test_the_public_repository_is_named_exactly(self):
+        g = self.guard()
+        ssh = 'git' + '@github.com'
+        for url in (PUBLIC_URL, ssh + ':example-org/frostline.git', 'ssh://%s/Example-Org/frostline' % ssh):
+            with self.subTest(url=url):
+                self.assertTrue(g.is_public_url(url))
+        for url in (OPS_URL, 'Example-Org/frostline-ops', 'https://gitlab.com/Example-Org/frostline.git',
+                    'https://github.com/someone/Example-Org/frostline', 'my-Example-Org/frostline'):
+            with self.subTest(url=url):
+                self.assertFalse(g.is_public_url(url))
 
     def test_a_message_finding_refuses_and_never_prints_the_text(self):
-        self.git('update-ref', 'refs/remotes/origin/main', self.base)
-        self.git('remote', 'add', 'origin', PUBLIC_URL)
         bad = self.commit('fix: x\n\nsee <SEC>41 on zorb-box7\n', empty=True)
         rc, out = self.run_hook(PUBLIC_URL, [self.line(bad, 'sec/fix')])
         self.assertEqual(rc, 1, out)
@@ -382,13 +611,33 @@ class Hook(Fixture):
         self.assertIn('PUBLIC GUARD FINDING branch:security pushed ref 1 segment 1', out)
         self.assertIn('PUBLIC GUARD FINDING private-id:sec commit %s message line 3' % bad[:12], out)
 
-    def test_only_commits_the_remote_lacks_are_read(self):
+    def test_only_commits_public_main_lacks_are_read(self):
         old = self.commit('fix: x\n\nsee <SEC>41\n', empty=True)
-        self.git('update-ref', 'refs/remotes/origin/main', old)
-        self.git('remote', 'add', 'origin', PUBLIC_URL)
+        self.to_public(old)
         new = self.commit('fix: y', empty=True)
         rc, out = self.run_hook(PUBLIC_URL, [self.line(new)])
         self.assertEqual((rc, out.strip()), (0, 'PUBLIC GUARD PASS'))
+
+    def test_a_stale_ref_of_the_public_remote_is_not_public(self):
+        old = self.commit('fix: x\n\nsee <SEC>41\n', empty=True)
+        self.git('remote', 'add', 'origin', PUBLIC_URL)
+        self.git('update-ref', 'refs/remotes/origin/old-archive-branch', old)
+        self.git('update-ref', 'refs/remotes/origin/main', old)
+        new = self.commit('fix: y', empty=True)
+        line = 'refs/heads/feat/x %s refs/heads/feat/x %s' % (new, old)   # even what the remote says it holds under the name
+        rc, out = self.run_hook(PUBLIC_URL, [line])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('private-id:sec commit %s' % old[:12], out)
+
+    def test_a_malformed_line_or_a_missing_object_is_cannot_run(self):
+        for lines in (['refs/heads/x %s refs/heads/x' % self.base], ['refs/heads/x zz refs/heads/x %s' % ('0' * 40)],
+                      [self.line('1' * 40)], [],
+                      # four fields, but a sha field that is a name git would resolve: never read as one
+                      ['refs/heads/x HEAD refs/heads/x %s' % ('0' * 40)], ['refs/heads/x %s refs/heads/x main' % self.base]):
+            with self.subTest(lines=lines):
+                rc, out = self.run_hook(PUBLIC_URL, lines)
+                self.assertEqual(rc, 2, out)
+                self.assertIn('CANNOT RUN', out)
 
     def test_a_changed_file_without_the_pinned_scanners_refuses_and_still_names_what_it_found(self):
         self.write('docs/new.md', 'x\n')
@@ -398,6 +647,36 @@ class Hook(Fixture):
         self.assertIn('PUBLIC GUARD FINDING private-id:rev commit %s message line 3' % c[:12], out)
         self.assertIn('PUBLIC GUARD CANNOT RUN: gitleaks and trufflehog not run', out)
         self.assertNotIn('PASS', out)
+
+    def test_a_tag_s_message_and_tagger_are_read(self):
+        bad = self.commit('docs: y', empty=True)
+        self.to_public(bad)
+        self.git('tag', '-a', 'v9', '-m', leak('release notes: zorb-box2 <SEC>8'), bad,
+                 author=('Private Person', leak('private<CORP>')))
+        tag = self.git('rev-parse', 'refs/tags/v9')
+        rc, out = self.run_hook(PUBLIC_URL, ['refs/tags/v9 %s refs/tags/v9 %s' % (tag, '0' * 40)])
+        self.assertEqual(rc, 1, out)
+        for cls in ('identity:tagger-name', 'identity:tagger-email', 'word:lab_host', 'private-id:sec'):
+            self.assertIn('PUBLIC GUARD FINDING %s tag %s' % (cls, tag[:12]), out)
+        self.assertNotIn('zorb-box2', out)
+
+    def test_a_ref_to_a_blob_or_a_tree_is_refused(self):
+        blob = self.git('hash-object', '-w', '--stdin', inp=leak('zorb-box2 <SEC>8\n').encode())
+        tree = self.git('rev-parse', 'main^{tree}')
+        tag_of_blob = self.git('mktag', inp=('object %s\ntype blob\ntag b\ntagger Pub Name <%s> 0 +0000\n\nb\n' % (
+            blob, PUB[1])).encode())
+        for sha in (blob, tree, tag_of_blob):
+            with self.subTest(sha=sha):
+                rc, out = self.run_hook(PUBLIC_URL, ['refs/tags/x %s refs/tags/x %s' % (sha, '0' * 40)])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('PUBLIC GUARD FINDING ref:not-a-commit pushed ref 1', out)
+
+    def test_a_history_past_the_cap_is_cannot_run(self):
+        for i in range(3):
+            self.commit('docs: %d' % i, empty=True)
+        g = self.guard()
+        with mock.patch.object(self.G, 'MAX_COMMITS', 2), self.assertRaises(self.G.CannotRun):
+            g.push('origin', PUBLIC_URL, [self.line(self.git('rev-parse', 'HEAD'))])
 
     def test_a_delete_passes(self):
         rc, out = self.run_hook(PUBLIC_URL, ['(delete) %s refs/heads/sec/old %s' % ('0' * 40, self.base)])

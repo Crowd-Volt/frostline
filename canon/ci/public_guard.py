@@ -2,39 +2,58 @@
 """public_guard.py: what a lane may push or post to the public repository. One set of checks with four callers: the pre-push
 hook (canon/ci/hooks/pre-push), the gh shim and the sweeper of the ops tree, and anyone by hand.
 
+It runs only from its pinned install (canon/valtools/public-guard/install.py writes it from main's blobs, outside every work
+tree): the code, the word list, the WHITELIST and the reviewed lists it judges by are never the lane's own, so no edit and no
+pushed commit changes what that same push is judged by. A push that changes one of them is refused (`guard-input`) until root
+has read that version (a `<path> <blob>` line in the install's GUARD-CHANGES-REVIEWED).
+
   public_guard.py [OPTIONS] branch NAME...           branch or tag names
-  public_guard.py [OPTIONS] text [--what LABEL] [FILE|-]   PR or issue text, a comment (stdin when no FILE)
+  public_guard.py [OPTIONS] text [--what LABEL] [--title TITLE] [FILE|-]...   PR or issue text, a comment (stdin when no
+                                                     FILE); `--text` is the same verb. Run it on any text a tool posts
+                                                     without the gh shim.
   public_guard.py [OPTIONS] commits REV...           every commit `git rev-list REV...` gives: message, author and committer
   public_guard.py [OPTIONS] files [--base REF] [--head REF]   every file version the commits base..head bring (default
                                                      origin/main..HEAD)
-  public_guard.py [OPTIONS] pre-push REMOTE URL      git's pre-push protocol on stdin; a push to the ops repository passes
+  public_guard.py [OPTIONS] pre-push REMOTE URL      git's pre-push protocol on stdin; a push to the ops repository
+                                                     (`published.ops_repository`, its exact GitHub URL) passes
 
-OPTIONS: --words FILE (the private word list; default the ops tree's canon/valtools/common/scrub-words.json next to this
-tree), --scanners DIR (the pinned gitleaks and trufflehog), --archive-git DIR and --public-git DIR (the object stores the
-private-sha check reads), --ops-git DIR (the ops repository: every path it tracks is ops).
+OPTIONS: --words FILE (the private word list; default the install's canon/valtools/common/scrub-words.json), --scanners DIR
+(the pinned gitleaks and trufflehog), --archive-git DIR and --public-git DIR (the object stores the private-sha check reads),
+--ops-git DIR (the ops repository: every path it tracks is ops).
+
+What is public is what a fresh fetch of the public repository's main holds (into refs/public-guard/ of the store), never a
+remote-tracking ref the lane's store keeps: a push is read from public main up, whatever the remote holds under its name.
 
 What it refuses:
-  - a scrub word of the private list (allows applied as the export applies them), and the export's own secret rules;
+  - a scrub word of the private list (allows applied as the export applies them), also before `@` in an address, and the
+    export's own secret rules;
   - an address that is not a GitHub noreply, a model vendor's noreply or a reserved domain, in any text;
-  - author and committer: a name outside the list's `published` names, an address outside its `published` addresses and
-    the model vendors' noreply addresses;
+  - author, committer and tagger: a name outside the list's `published` names, an address outside its `published`
+    addresses and the model vendors' noreply addresses;
   - a `-by:` trailer other than a model's under its vendor's noreply or a published identity, and any text that still
-    reads as one;
+    reads as one; a `Co-authored-by:` may also name an outside contributor under a GitHub noreply address
+    (`<id>+<login>@...`) or under an address a commit of public main or of a public pull request already carries;
   - a private review or note id: SEC-<n>, REV-<n>, a path into the private notes folder (inbox);
-  - a 7 to 40 character hex token that names an object in the archive's store and not in the public one;
+  - a 7 to 40 character hex token that names an object in the archive's store and not in public main;
   - a branch or tag name the export's label rules refuse (with / allowed), with a word, or with a segment that names
-    security work;
+    security work; a pushed ref that is not a commit or an annotated tag of one (a blob, a tree);
+  - an annotated tag's message like a commit message;
   - a changed file that is ops (outside the WHITELIST, dropped by the transform, under an ops-only folder or tracked in the
     ops repository), that the export transform would change (public text must be written clean), that the export's changed
-    file scan refuses, or a workflow its check 6 refuses; and an added line with a private id or a private sha.
+    file scan refuses, a binary whose format FORMATS-ALLOWED does not pin, or a workflow its check 6 refuses; an added
+    line with a private id or a private sha; a binary or UTF-16 file read whole for ids and shas (UTF-16 for words too).
 
-It prints the class of each finding and where it is (line, commit, file), never the matched text.
-Exit 0 = nothing found, 1 = a finding, 2 = CANNOT RUN (no word list, no scanners, git cannot answer): never a pass."""
+It prints the class of each finding and where it is (line, commit, file), never the matched text, and names a path that
+holds a word, an id or a hex token by its place in the list.
+Exit 0 = nothing found, 1 = a finding, 2 = CANNOT RUN (no install, no word list, no scanners, git cannot answer or the
+fresh fetch fails, any internal error): never a pass."""
 
 import argparse
 import collections
 import difflib
+import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -50,11 +69,29 @@ WORDS = 'canon/valtools/common/scrub-words.json'
 EMAILS_PATH = 'canon/ci/export/EMAILS-REVIEWED'
 FINDINGS_PATH = 'canon/ci/export/FINDINGS-REVIEWED'
 WHITELIST_PATH = 'canon/ci/export/WHITELIST'
+FORMATS_PATH = 'canon/ci/export/FORMATS-ALLOWED'
+# The guard runs only from its pinned install (canon/valtools/public-guard/install.py writes it from main's blobs), never from a
+# lane's work tree: an edit there, committed or not, would change what the edit itself is judged by.
+INSTALL_MARK = 'PUBLIC-GUARD-INSTALL.json'
+REVIEWED_CHANGES = 'GUARD-CHANGES-REVIEWED'   # in the install: `<path> <blob>` lines root has read
+# what the guard runs and judges by: a push that changes one is refused unless root has read that version
+GUARD_INPUTS = ('canon/ci/public_guard.py', 'canon/ci/export.py', 'canon/ci/scrub_check.py', 'canon/ci/export_changed_scan.py',
+                'canon/ci/export/SCANNERS.json', WHITELIST_PATH, FINDINGS_PATH, EMAILS_PATH, FORMATS_PATH, WORDS)
+GUARD_FOLDERS = ('canon/ci/hooks/', 'canon/valtools/public-guard/')
+# What is public is what a fresh fetch of the public repository holds, never a remote-tracking ref of the lane's store (stale,
+# or another repository's under the same remote name). Main for commits and shas; pull request heads for co-author addresses.
+FRESH_MAIN = 'refs/public-guard/main'
+FRESH_PULLS = 'refs/public-guard/pull/'
+GIT_TIMEOUT = 300        # s: a git call that has not answered by then is CANNOT RUN, never a hang the lane gets round
+MAX_COMMITS = 5000       # commits one push may bring past public main: more is a history the hook does not walk
 MSG_PATH = 'COMMIT_MSG.md'   # what text is scanned as: a .md is comment text throughout
 ZERO = re.compile(r'0{40}|0{64}')
 
 # The addresses and trailers the export's history rules publish. export_history.py reads these same objects.
 NOREPLY = re.compile(r'(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com')
+# a contributor's GitHub noreply address in its current form, `<id>+<login>@users.noreply.github.com`: a co-author may be named
+# under it (the account id ties it to one account; the old form without an id does not)
+NOREPLY_ID = re.compile(r'\d+\+[A-Za-z0-9-]+@users\.noreply\.github\.com')
 KEEP_EMAILS = ('noreply@github.com', 'noreply@anthropic.com', 'noreply@openai.com')
 # every `<key>-by: Name <address>` line (Co-authored-by, Signed-off-by, Reviewed-by, ...): each names a person or a machine
 TRAILER = re.compile(r'(?im)^[ \t]*[a-z][a-z-]*-by[ \t]*:[ \t]*(.*?)[ \t]*<([^<>\n]*)>([^\n]*)\n?')
@@ -87,7 +124,10 @@ HEX = re.compile(r'(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])')
 SECURITY_SEGMENT = re.compile(r'(?i)t?sec|security|vulns?|vulnerabilit(?:y|ies)|cve\d*|exploits?|leaks?|leaky|poc|'
                               r'advisor(?:y|ies)|ghsa\w*')
 LABEL_SEGMENT = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')   # export.check_label's rule, for each part between slashes
-OPS_REPO = re.compile(r'(?i)(?:^|[/:])frostline-ops(?:\.git)?/?$')
+# a GitHub repository URL as git and gh write it: https (a user before the host allowed), ssh, scp form
+GITHUB_URL = re.compile(r'(?i)(?:https://(?:[^@/\s]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)'
+                        r'([\w.-]+/[\w.-]+?)(?:\.git)?/?')
+SHA = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 
 
 class CannotRun(Exception):
@@ -149,9 +189,12 @@ class Git:
     def __init__(self, git_dir):
         self.dir = str(git_dir)
 
-    def run(self, *args, inp=None, check=True):
-        r = subprocess.run(['git', '--git-dir', self.dir, '-c', 'core.quotepath=off', *args], input=inp, capture_output=True,
-                           env=git_env())
+    def run(self, *args, inp=None, check=True, timeout=GIT_TIMEOUT):
+        try:
+            r = subprocess.run(['git', '--git-dir', self.dir, '-c', 'core.quotepath=off', *args], input=inp, capture_output=True,
+                               env=git_env(), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise CannotRun('git %s: no answer in %d s' % (args[0], timeout)) from None
         if check and r.returncode:
             raise CannotRun('git %s: %s' % (args[0], r.stderr.decode('utf-8', 'replace').strip()[:200]))
         return r
@@ -192,23 +235,66 @@ class Git:
         return out
 
 
+def require_install(tree):
+    """CANNOT RUN unless TREE is the guard's pinned install: its mark file, and no git work tree around it"""
+    tree = Path(tree)
+    if not (tree / INSTALL_MARK).is_file():
+        raise CannotRun('the guard runs only from its pinned install, never from a work tree '
+                        '(canon/valtools/public-guard/install.py writes it)')
+    r = subprocess.run(['git', '-C', str(tree), 'rev-parse', '--is-inside-work-tree'], capture_output=True, env=git_env(),
+                       timeout=GIT_TIMEOUT)
+    if r.returncode == 0 and r.stdout.strip() == b'true':
+        raise CannotRun('the pinned install is inside a git work tree')
+
+
+def install_info(tree):
+    """the install's mark: {} when absent or unreadable"""
+    try:
+        got = json.loads((Path(tree) / INSTALL_MARK).read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def as_text(data):
+    """(DATA as text for the id and sha checks, how it was read): UTF-16 by its byte order mark or its NULs, else UTF-8, and
+    a binary as Latin-1 so every byte is a character"""
+    if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return data.decode('utf-16', 'replace'), 'utf-16'
+    sample = data[:4096]
+    if len(sample) >= 4 and sample.count(b'\0') * 2 >= len(sample) - 1:
+        odd_nul = sample[1::2].count(b'\0') >= len(sample[1::2]) * 0.9
+        even_nul = sample[0::2].count(b'\0') >= len(sample[0::2]) * 0.9
+        if odd_nul != even_nul:
+            return data.decode('utf-16-le' if odd_nul else 'utf-16-be', 'replace'), 'utf-16'
+    if b'\0' in data:
+        return data.decode('latin-1'), 'binary'
+    try:
+        return data.decode('utf-8'), 'utf-8'
+    except UnicodeDecodeError:
+        return data.decode('latin-1'), 'binary'
+
+
 def git_dir_of(path):
     """the git dir of the work tree or store at PATH: a linked worktree's own (its HEAD is that tree's, its objects and refs
     the clone's), never the clone's common dir, whose HEAD is another tree's"""
-    r = subprocess.run(['git', '-C', str(path), 'rev-parse', '--absolute-git-dir'], capture_output=True, env=git_env())
+    r = subprocess.run(['git', '-C', str(path), 'rev-parse', '--absolute-git-dir'], capture_output=True, env=git_env(),
+                       timeout=GIT_TIMEOUT)
     if r.returncode:
         raise CannotRun('%s is not in a git repository' % path)
     return r.stdout.decode().strip()
 
 
 class Guard:
-    def __init__(self, words=None, repo=REPO, scanners=False, archive_git=None, public_git=None, ops_git=None, git_dir=None):
+    def __init__(self, words=None, repo=REPO, scanners=False, archive_git=None, public_git=None, ops_git=None, git_dir=None,
+                 public_url=None):
         """WORDS: the private word list (CANNOT RUN without it). REPO: the work tree whose export inputs (EMAILS-REVIEWED,
         FINDINGS-REVIEWED, WHITELIST) are read when a commit does not carry them. SCANNERS: the folder of the pinned
         gitleaks and trufflehog, None for none, False for the user's cache (filled on first use). GIT_DIR: the store the
         commits and files come from (default REPO's). ARCHIVE_GIT, PUBLIC_GIT: the stores the private-sha check reads
         (default the commits' store for both; then a commit is public when a remote of the public repository holds it).
-        OPS_GIT: the ops repository's store, when there is one."""
+        OPS_GIT: the ops repository's store, when there is one. PUBLIC_URL: where the fresh fetch of the public repository reads
+        from (default its GitHub URL; a rehearsal install's mark may name a local copy)."""
         self.repo = Path(repo)
         self.X = _load('export_for_public_guard', HERE / 'export.py')
         self.sc = self.X.load_scrub()
@@ -218,13 +304,20 @@ class Guard:
         except self.sc.CannotRun as e:
             raise CannotRun(str(e)) from None
         self.words = words
-        pub = doc.get('published') or {}
-        self.names = frozenset(pub.get('names') or ())
-        self.emails = frozenset(e.lower() for e in pub.get('emails') or ())
-        self.public_repo = (pub.get('repository') or '').strip().lower()
-        if not self.names or not self.emails or not re.fullmatch(r'[\w.-]+/[\w.-]+', self.public_repo):
+        pub = doc.get('published')
+        lists = isinstance(pub, dict) and all(isinstance(pub.get(k), list) and pub.get(k)
+                                              and all(isinstance(x, str) for x in pub[k]) for k in ('names', 'emails'))
+        repos = isinstance(pub, dict) and all(isinstance(pub.get(k, ''), str) for k in ('repository', 'ops_repository'))
+        if not lists or not repos or not re.fullmatch(r'[\w.-]+/[\w.-]+', pub.get('repository', '').strip()):
             raise CannotRun('%s has no `published` names, emails and repository (the identities a public commit may carry, '
                             'and the public repository as OWNER/NAME)' % words)
+        self.names = frozenset(pub['names'])
+        self.emails = frozenset(e.lower() for e in pub['emails'])
+        self.public_repo = pub['repository'].strip().lower()
+        # the ops repository as OWNER/NAME: a push there is not judged. None until it is set: then every push is.
+        self.ops_repo = pub.get('ops_repository', '').strip().lower() or None
+        if self.ops_repo and not re.fullmatch(r'[\w.-]+/[\w.-]+', self.ops_repo):
+            raise CannotRun('%s: `published.ops_repository` is not OWNER/NAME' % words)
         try:
             self.spec = self.X.load_spec(str(words))
         except self.X.Refuse as e:
@@ -234,20 +327,35 @@ class Guard:
         self.public = Git(public_git) if public_git else None
         self.ops = Git(ops_git) if ops_git else None
         self.scanners = scanners
+        # the reviewed lists come from the guard's own tree (the install), never from the commit being pushed: a push that
+        # adds a finding and its review line together is judged by the lists as they were
         emails = self.repo / EMAILS_PATH
         self.reviewed_emails = self.X.parse_emails(emails.read_text()) if emails.is_file() else (frozenset(), frozenset())
-        self._public_refs = None
+        formats = self.repo / FORMATS_PATH
+        self.formats = self.X.load_allowed(formats.read_text()) if formats.is_file() else {}
+        changes = self.repo / REVIEWED_CHANGES
+        self.reviewed_changes = frozenset(tuple(ln.split()[:2]) for ln in (changes.read_text().splitlines()
+                                          if changes.is_file() else ()) if len(ln.split()) >= 2 and not ln.startswith('#'))
+        self.public_url = public_url or install_info(self.repo).get('public_url') or 'https://github.com/%s.git' % self.public_repo
+        self._fresh = {}
+        self._public_emails = None
 
     def is_public_url(self, url):
         """URL names the public repository (the word list's `published` repository, as https or ssh), never another"""
-        u = url.strip().rstrip('/')
-        return bool(re.search(r'(?i)github\.com[/:]%s(?:\.git)?$' % re.escape(self.public_repo), u))
+        m = GITHUB_URL.fullmatch(url.strip())
+        return bool(m) and m.group(1).lower() == self.public_repo
+
+    def is_ops_url(self, url):
+        """URL names the ops repository exactly: owner and name on GitHub, as https or ssh; never a folder or another host"""
+        m = GITHUB_URL.fullmatch(url.strip())
+        return bool(self.ops_repo) and bool(m) and m.group(1).lower() == self.ops_repo
 
     # ------------------------------------------------------------------------------------------------------------ text
 
     def ok_address(self, addr):
         a = addr.lower()
-        return bool(NOREPLY.fullmatch(a)) or a in KEEP_EMAILS or self.X.is_reserved(a.rsplit('@', 1)[-1])
+        return (bool(NOREPLY.fullmatch(a)) or a in KEEP_EMAILS or self.X.is_reserved(a.rsplit('@', 1)[-1])
+                or a in self.public_emails())   # an address a public commit carries is already published
 
     def kept_trailer(self, mo):
         """a trailer that may be published: a model under its vendor's noreply, or a published name under a published address,
@@ -255,26 +363,36 @@ class Guard:
         name, addr = mo.group(1).strip(), mo.group(2).strip().lower()
         if mo.group(3).strip():
             return False
-        return any(p.fullmatch(name.lower()) and addr == e for p, e in AGENTS) or (name in self.names and addr in self.emails)
+        if any(p.fullmatch(name.lower()) and addr == e for p, e in AGENTS) or (name in self.names and addr in self.emails):
+            return True
+        if not re.match(r'(?i)[ \t]*co-authored-by[ \t]*:', mo.group(0)):
+            return False   # Signed-off-by, Reviewed-by, ...: only the identities above
+        return bool(NOREPLY_ID.fullmatch(addr)) or addr in self.public_emails()
 
-    def masked(self, data):
-        """DATA as the word scan reads it: the allows applied as in a commit message, and each publishable address (a noreply,
-        a reserved domain) replaced by a reserved one"""
+    def masked(self, data, for_words=False):
+        """DATA with the allows applied as in a commit message. For the secret scan each publishable address (a noreply, a
+        reserved domain, one a public commit carries) is replaced by a reserved one. For the word scan only a published or model
+        address is: the word scan still reads a lab host before `@example.com` and a handle in a noreply address."""
         data = self.spec.mask(data, MSG_PATH)
-        return self.X.EMAIL.sub(lambda mo: b'kept@address.invalid' if self.ok_address(mo.group(0).decode('utf-8', 'replace'))
-                                else mo.group(0), data)
+
+        def keep(mo):
+            a = mo.group(0).decode('utf-8', 'replace').lower()
+            ok = (a in self.emails or a in KEEP_EMAILS) if for_words else self.ok_address(a)
+            return b'kept@address.invalid' if ok else mo.group(0)
+        return self.X.EMAIL.sub(keep, data)
 
     def words_in(self, data):
-        """[(kind, offset in the masked bytes)] of every word in DATA"""
-        return [(self.kinds[int(m.lastgroup[1:])], m.start()) for m in self.rx.finditer(self.masked(data))]
+        """[(kind, line)] of every word in DATA"""
+        masked = self.masked(data, for_words=True)
+        return [(self.kinds[int(m.lastgroup[1:])], masked.count(b'\n', 0, m.start()) + 1) for m in self.rx.finditer(masked)]
 
     def text(self, text, where, private_shas=True):
         """[Finding] in TEXT (a PR title or body, a comment, a commit message). WHERE names it in the output."""
         out = []
         data = text.encode('utf-8', 'surrogateescape')
         masked = self.masked(data)
-        for kind, at in self.words_in(data):
-            out.append(Finding('word:' + kind, '%s line %d' % (where, masked.count(b'\n', 0, at) + 1)))
+        for kind, n in self.words_in(data):
+            out.append(Finding('word:' + kind, '%s line %d' % (where, n)))
         for f in self.X.own_scan({MSG_PATH: masked}, self.reviewed_emails):
             out.append(Finding('secret:' + f['rule'], '%s line %s' % (where, f['line'])))
         for mo in TRAILER.finditer(text):
@@ -301,12 +419,40 @@ class Guard:
             out += [Finding('private-sha', at(pos)) for pos, t in tokens if t in private]
         return out
 
+    def fresh(self, pulls=False):
+        """fetch the public repository's main (with PULLS also its pull request heads) into refs/public-guard/ of the archive's
+        store, once per run; CANNOT RUN when the fetch fails or the store's config sends the URL elsewhere"""
+        key = 'pulls' if pulls else 'main'
+        if key not in self._fresh:
+            got = self.archive.run('ls-remote', '--get-url', self.public_url).stdout.decode('utf-8', 'replace').strip()
+            if got != self.public_url:
+                raise CannotRun('the store rewrites the public repository URL (url.*.insteadOf): what is public is unknown')
+            spec = ['+refs/heads/main:' + FRESH_MAIN] + (['+refs/pull/*/head:%s*' % FRESH_PULLS] if pulls else [])
+            self.archive.run('fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', self.public_url,
+                             *spec)
+            self._fresh[key] = True
+            if pulls:
+                self._fresh['main'] = True
+        return [FRESH_MAIN] + (['--glob=%s*' % FRESH_PULLS] if pulls else [])
+
     def public_refs(self):
-        """the remote-tracking refs of every remote of the commits' store that is the public repository"""
-        if self._public_refs is None:
-            names = [n for n, u in self.archive.remotes().items() if self.is_public_url(u)]
-            self._public_refs = ['refs/remotes/%s/' % n for n in names]
-        return self._public_refs
+        """the refs of the commits' store that hold the public repository's main, fresh: [refs/public-guard/main]"""
+        return self.fresh()
+
+    def public_emails(self):
+        """every author and committer address of a commit the public repository holds (the public store's refs, else the refs
+        of the public remotes): GitHub already shows each one, so naming it again publishes nothing new"""
+        if self._public_emails is None:
+            if self.public is not None:
+                store, refs = self.public, ['--all']
+            else:
+                store, refs = self.archive, self.fresh(pulls=True)
+            got = set()
+            if refs:
+                r = store.run('log', '--format=%ae%n%ce', *refs, '--', check=False)
+                got = {a.strip().lower() for a in r.stdout.decode('utf-8', 'replace').splitlines() if '@' in a}
+            self._public_emails = frozenset(got)
+        return self._public_emails
 
     def private_shas(self, tokens):
         """the TOKENS (lower-case hex) that name an object in the archive's store and none the public repository holds"""
@@ -319,7 +465,7 @@ class Guard:
             return {t for t in found if t not in there}
         refs = self.public_refs()
         for t, got in found.items():
-            if got == 'ambiguous' or got[1] not in ('commit', 'tag') or not refs:
+            if got == 'ambiguous' or got[1] not in ('commit', 'tag'):
                 private.add(t)   # a blob or tree in a store that holds both is not provably public: the stricter answer
                 continue
             r = self.archive.run('for-each-ref', '--count=1', '--contains', got[0], *refs, check=False)
@@ -355,17 +501,58 @@ class Guard:
         short = sha[:12]
         raw = self.git.out('log', '-1', '--format=%an%x00%ae%x00%cn%x00%ce%x00%B', sha)
         an, ae, cn, ce, msg = raw.split('\0', 4)
-        out = []
-        for role, name, addr in (('author', an, ae), ('committer', cn, ce)):
-            if name not in self.names:
-                out.append(Finding('identity:%s-name' % role, 'commit %s' % short))
-            if addr.lower() not in self.emails and addr.lower() not in KEEP_EMAILS:
-                out.append(Finding('identity:%s-email' % role, 'commit %s' % short))
+        out = self.identity('author', an, ae, 'commit %s' % short) + self.identity('committer', cn, ce, 'commit %s' % short)
         return out + self.text(msg.rstrip('\n'), 'commit %s message' % short)
+
+    def identity(self, role, name, addr, where):
+        out = []
+        if name not in self.names:
+            out.append(Finding('identity:%s-name' % role, where))
+        if addr.lower() not in self.emails and addr.lower() not in KEEP_EMAILS:
+            out.append(Finding('identity:%s-email' % role, where))
+        return out
+
+    def tag(self, sha):
+        """([Finding], the object it points at, that object's type) for an annotated tag: its tagger like a committer, its
+        message (a signature included) like a commit message"""
+        short = sha[:12]
+        raw = self.git.run('cat-file', 'tag', sha).stdout.decode('utf-8', 'surrogateescape')
+        head, _, msg = raw.partition('\n\n')
+        target = re.search(r'(?m)^object ([0-9a-f]+)$', head)
+        kind = re.search(r'(?m)^type (\w+)$', head)
+        if not target or not kind:
+            raise CannotRun('tag %s has no object or type line' % short)
+        tagger = re.search(r'(?m)^tagger (.*?) ?<([^<>\n]*)>', head)
+        out = (self.identity('tagger', tagger.group(1), tagger.group(2), 'tag %s' % short) if tagger
+               else [Finding('identity:tagger-missing', 'tag %s' % short)])
+        return out + self.text(msg.rstrip('\n'), 'tag %s message' % short), target.group(1), kind.group(1)
+
+    def peel(self, sha, where):
+        """([Finding], the commit SHA names): each annotated tag on the way is checked; a ref to a blob or a tree is a
+        finding (the commit is then None)"""
+        out = []
+        kind = self.git.out('cat-file', '-t', sha).strip()
+        for _ in range(16):
+            if kind != 'tag':
+                break
+            found, sha, kind = self.tag(sha)
+            out += found
+        if kind != 'commit':
+            return out + [Finding('ref:not-a-commit', where)], None
+        return out, sha
 
     def rev_list(self, *revs):
         r = self.git.out('rev-list', '--topo-order', '--reverse', *revs, '--')
         return [c for c in r.split() if c]
+
+    def new_commits(self, sha):
+        """the commits SHA brings that public main (fresh) lacks; CANNOT RUN past MAX_COMMITS"""
+        nots = ['--not', *self.public_refs()]
+        n = int(self.git.out('rev-list', '--count', sha, *nots, '--').strip() or 0)
+        if n > MAX_COMMITS:
+            raise CannotRun('%d commits not on public main: more than one push may bring (%d); push work based on public main'
+                            % (n, MAX_COMMITS))
+        return self.rev_list(sha, *nots)
 
     # ------------------------------------------------------------------------------------------------------------ files
 
@@ -393,13 +580,14 @@ class Guard:
                     out[path].append((nsha, nm, None if ZERO.fullmatch(osha) else osha))
         return out
 
-    def ops_rules(self, head):
-        """-> is_ops(path): a path the public tree never holds, by the rules at HEAD"""
-        whitelist = self.git.show(head, WHITELIST_PATH)
+    def ops_rules(self):
+        """-> is_ops(path): a path the public tree never holds, by the guard's own rules (the install's WHITELIST, never the
+        pushed one: a push that adds a path and its WHITELIST line together is judged by the list as it was)"""
+        f = self.repo / WHITELIST_PATH
         try:
-            rules = self.X.parse_whitelist(whitelist.decode()) if whitelist is not None else None
+            rules = self.X.parse_whitelist(f.read_text()) if f.is_file() else None
         except self.X.Refuse as e:
-            raise CannotRun('the WHITELIST at the pushed commit: %s' % e) from None
+            raise CannotRun('the WHITELIST: %s' % e) from None
         ops_paths = frozenset()
         if self.ops is not None:
             ops_paths = frozenset(p for p in self.ops.out('ls-tree', '-r', '-z', '--name-only', 'HEAD').split('\0') if p)
@@ -412,29 +600,41 @@ class Guard:
             return rules is not None and not any(self.X.covers(r, path) for r in rules)
         return is_ops
 
-    def reviewed_input(self, head, path):
-        got = self.git.show(head, path)
-        if got is None and (self.repo / path).is_file():
-            got = (self.repo / path).read_bytes()
-        return got or b''
+    def reviewed_input(self, path):
+        f = self.repo / path
+        return f.read_bytes() if f.is_file() else b''
 
-    def files(self, commits, head):
-        """[Finding] for every file version COMMITS bring, judged by the rules at HEAD"""
-        versions = self.versions(commits)
+    def tree_versions(self, head):
+        """{path: [(blob, mode, None)]} every file of HEAD's tree, as if each were new"""
+        out = {}
+        for entry in self.git.out('ls-tree', '-r', '-z', '--full-tree', head).split('\0'):
+            if entry:
+                meta, path = entry.split('\t', 1)
+                mode, _kind, blob = meta.split()
+                out[path] = [(blob, mode, None)]
+        return out
+
+    def files(self, commits, head, tree=False):
+        """[Finding] for every file version COMMITS bring (TREE: every file of HEAD's tree), judged by the guard's rules"""
+        versions = self.tree_versions(head) if tree else self.versions(commits)
         if not versions:
             return []
-        is_ops = self.ops_rules(head)
+        is_ops = self.ops_rules()
         tracked = frozenset(p for p in self.git.out('ls-tree', '-r', '-z', '--name-only', head).split('\0') if p)
         order = sorted(versions)
         out, scan = [], []
 
         def name(path):
-            """PATH as printed: a path that itself holds a word is named by its place in the list"""
-            return 'changed file %d (its path holds a word)' % (order.index(path) + 1) if self.rx.search(
-                self.spec.mask(path.encode('utf-8', 'surrogateescape'), path)) else path
+            """PATH as printed: a path that itself holds a word, a private id or a hex token is named by its place in the list"""
+            hidden = (self.rx.search(self.spec.mask(path.encode('utf-8', 'surrogateescape'), path))
+                      or any(rx.search(path) for _, rx in PRIVATE_IDS) or HEX.search(path.replace('/', ' ')))
+            return 'changed file %d (its path is not printed)' % (order.index(path) + 1) if hidden else path
         # what the export writes into the public tree itself (its record, and suites.json's public section): public, never ops
         generated = (self.X.MANIFEST, self.X.SERIES_AT_PATH, self.X.SUITES_PATH)
         for path in order:
+            if path in GUARD_INPUTS or path.startswith(GUARD_FOLDERS):
+                out += [Finding('guard-input', name(path)) for blob, _, _ in versions[path]
+                        if (path, blob) not in self.reviewed_changes]
             if path in generated:
                 scan += [(path, mode, self.git.blob(blob)) for blob, mode, _ in versions[path] if mode not in ('120000', '160000')]
                 continue
@@ -449,10 +649,21 @@ class Guard:
                 out += self.converged(path, mode, data, tracked, name(path))
                 out += [Finding('workflow:' + reason(f['what']), '%s line %s' % (name(path), f.get('line', '?')))
                         for f in self.X.check_workflows({path: data})['findings']]
-                old = self.git.blob(before) if before else b''
-                added, numbers = added_lines(old, data)
-                if b'\0' not in data:
+                fmt = self.X.file_format(data)
+                if fmt and self.formats.get(path) != hashlib.sha256(data).hexdigest():
+                    out.append(Finding('file:format:' + fmt, name(path)))
+                now, how = as_text(data)
+                if how == 'utf-8':
+                    old = self.git.blob(before) if before else b''
+                    added, numbers = added_lines(as_text(old)[0], now)
                     out += self.ids('\n'.join(added), name(path), lines=numbers)
+                else:
+                    # a binary or UTF-16 file is read whole: the id and sha checks, and for UTF-16 the words too, which the
+                    # byte scan cannot see between its NULs
+                    out += self.ids(now, name(path))
+                    if how == 'utf-16':
+                        out += [Finding('word:' + kind, '%s line %d' % (name(path), n))
+                                for kind, n in self.words_in(now.encode('utf-8', 'surrogatepass'))]
                 scan.append((path, mode, data))
         try:
             out += self.scan(scan, head, name)
@@ -507,7 +718,7 @@ class Guard:
                     lines.append(path)
                 for p in (FINDINGS_PATH, EMAILS_PATH):
                     (root / p).parent.mkdir(parents=True, exist_ok=True)
-                    (root / p).write_bytes(self.reviewed_input(head, p))
+                    (root / p).write_bytes(self.reviewed_input(p))
                 (root / WHITELIST_PATH).write_text(''.join(p + '\n' for p in lines))
                 (root / S.WORDS).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(self.words, root / S.WORDS)
@@ -525,27 +736,29 @@ class Guard:
     # --------------------------------------------------------------------------------------------------------- pre-push
 
     def push(self, remote, url, lines):
-        """[Finding] for git's pre-push lines (`<local ref> <local sha> <remote ref> <remote sha>`) to REMOTE at URL"""
-        known = self.git.remotes()
-        tracking = []
-        names = [remote] if remote in known else [n for n, u in known.items() if u == url]
-        for n in names:
-            tracking.append('--remotes=%s' % n)
+        """[Finding] for git's pre-push lines (`<local ref> <local sha> <remote ref> <remote sha>`) to REMOTE at URL. Every
+        commit public main (fetched fresh) lacks is read, whatever the remote already holds under the pushed name."""
         out, cannot = [], None
+        if not lines:
+            raise CannotRun('git gave the hook no pre-push line')
         for n, ln in enumerate(lines, 1):
             parts = ln.split()
-            if len(parts) != 4:
+            if len(parts) != 4 or not SHA.fullmatch(parts[1]) or not SHA.fullmatch(parts[3]):
                 raise CannotRun('pre-push line %d is not `<local ref> <local sha> <remote ref> <remote sha>`' % n)
-            _lref, lsha, rref, rsha = parts
+            _lref, lsha, rref, _rsha = parts
             if ZERO.fullmatch(lsha):
                 continue   # a delete
-            out += self.branch(rref, 'pushed ref %d' % n)
-            nots = ['--not', *tracking] + ([rsha] if not ZERO.fullmatch(rsha) and self.git.batch_check([rsha]) else [])
-            commits = self.rev_list(lsha, *nots) if len(nots) > 1 else self.rev_list(lsha)
+            where = 'pushed ref %d' % n
+            out += self.branch(rref, where)
+            found, commit = self.peel(lsha, where)
+            out += found
+            if commit is None:
+                continue
+            commits = self.new_commits(commit)
             for c in commits:
                 out += self.commit(c)
             try:
-                out += self.files(commits, lsha)
+                out += self.files(commits, commit)
             except CannotRun as e:
                 out += e.found
                 cannot = cannot or e
@@ -557,9 +770,9 @@ class Guard:
 
 
 def added_lines(old, new):
-    """(the lines NEW adds to OLD as text, their line numbers in NEW)"""
-    a = old.decode('utf-8', 'replace').split('\n')
-    b = new.decode('utf-8', 'replace').split('\n')
+    """(the lines NEW adds to OLD, both text, their line numbers in NEW)"""
+    a = old.split('\n')
+    b = new.split('\n')
     added, numbers = [], []
     for tag, _i1, _i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if tag in ('replace', 'insert'):
@@ -599,8 +812,9 @@ def main(argv=None):
     b = sub.add_parser('branch')
     b.add_argument('names', nargs='+')
     t = sub.add_parser('text')
-    t.add_argument('--what', default='text')
-    t.add_argument('file', nargs='?', default='-')
+    t.add_argument('--what', default='text', help='how the output names the text (default: text)')
+    t.add_argument('--title', help='a title, checked as its own text')
+    t.add_argument('files', nargs='*', default=['-'], help='files to check, `-` for stdin (default)')
     c = sub.add_parser('commits')
     c.add_argument('revs', nargs='+')
     f = sub.add_parser('files')
@@ -609,18 +823,30 @@ def main(argv=None):
     p = sub.add_parser('pre-push')
     p.add_argument('remote')
     p.add_argument('url')
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if '--text' in argv:   # `--text` is the text verb: the way to check a PR or issue text before a tool that skips the shim
+        argv[argv.index('--text')] = 'text'
     a = ap.parse_args(argv)
-    if a.cmd == 'pre-push' and OPS_REPO.search(a.url.strip()):
-        print('PUBLIC GUARD PASS (a push to the ops repository)')
-        return 0
     try:
+        require_install(REPO)
         g = Guard(a.words, REPO, a.scanners if a.scanners is not None else False, a.archive_git, a.public_git, a.ops_git,
-                  git_dir_of(Path.cwd()) if a.cmd in ('commits', 'files', 'pre-push') else None)
+                  git_dir_of(Path.cwd()) if a.cmd in ('commits', 'files', 'pre-push') else
+                  (a.archive_git or git_dir_of(Path.cwd())))
+        if a.cmd == 'pre-push' and g.is_ops_url(a.url):
+            print('PUBLIC GUARD PASS (a push to the ops repository)')
+            return 0
         if a.cmd == 'branch':
             found = [x for n in a.names for x in g.branch(n, 'name %d' % (a.names.index(n) + 1))]
         elif a.cmd == 'text':
-            raw = sys.stdin.buffer.read() if a.file == '-' else Path(a.file).read_bytes()
-            found = g.text(raw.decode('utf-8', 'surrogateescape'), a.what)
+            found = g.text(a.title, a.what + ' title') if a.title is not None else []
+            stdin = None
+            for i, f in enumerate(a.files, 1):
+                if f == '-':
+                    stdin = sys.stdin.buffer.read() if stdin is None else b''
+                    raw = stdin
+                else:
+                    raw = Path(f).read_bytes()
+                found += g.text(raw.decode('utf-8', 'surrogateescape'), a.what if len(a.files) == 1 else '%s %d' % (a.what, i))
         elif a.cmd == 'commits':
             found = [x for cm in g.rev_list(*a.revs) for x in g.commit(cm)]
         elif a.cmd == 'files':
@@ -632,6 +858,9 @@ def main(argv=None):
         for f in getattr(e, 'found', ()):
             print('PUBLIC GUARD FINDING %s %s' % (f.cls, f.where))
         print('PUBLIC GUARD CANNOT RUN: %s' % str(e)[:300])
+        return 2
+    except Exception as e:   # any other failure is never a pass; its message may hold data, so only its type is printed
+        print('PUBLIC GUARD CANNOT RUN: internal error %s' % type(e).__name__)
         return 2
     return report(found)
 
