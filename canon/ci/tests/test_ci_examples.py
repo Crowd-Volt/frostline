@@ -47,11 +47,11 @@ def action_refs():
 class ActionRef(unittest.TestCase):
     def test_every_copied_action_ref_is_one_real_release_tag(self):
         """One place to bump at a release (RELEASE-DRIVER.md, "The public action tag"): every example names the same tag,
-        and it is a release tag (alpha-X.Y.Z), never an invented version that no release carries."""
+        and it is a release tag (vX.Y.Z, or alpha-X.Y.Z before 0.1.0), never an invented version that no release carries."""
         refs = action_refs()
         self.assertTrue(refs, f'no {PUBLIC_REPO}@REF found in README, docs or examples')
         self.assertEqual(len({ref for _, ref in refs}), 1, [(str(f.relative_to(ROOT)), ref) for f, ref in refs])
-        self.assertRegex(refs[0][1], r'^alpha-\d+\.\d+\.\d+(\.\d+)?$')
+        self.assertRegex(refs[0][1], r'^(v\d+\.\d+\.\d+|alpha-\d+\.\d+\.\d+(\.\d+)?)$')
         pins = re.findall(r'FROSTLINE_VERSION=(\S+)', (ROOT / 'SKILL.md').read_text())
         self.assertEqual(set(pins), {refs[0][1]}, 'SKILL.md must install the release the action examples pin')
         for licence in (ROOT / 'LICENSE', ROOT / 'canon/stack/legal/LICENSE.head'):

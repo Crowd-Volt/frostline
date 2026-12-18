@@ -136,7 +136,7 @@ Install this: https://raw.githubusercontent.com/crowd-volt/frostline/main/SKILL.
 In CI, on GitHub's arm64 runners ([a complete workflow](docs/ci.md)):
 
 ```yaml
-      - uses: crowd-volt/frostline@alpha-4.38.46
+      - uses: crowd-volt/frostline@v0.1.0
         with:
           app: build/MyApp.app       # an arm64 simulator build
           flows: flows/              # Maestro flows

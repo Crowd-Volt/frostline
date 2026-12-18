@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@alpha-4.38.46     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@v0.1.0     # pin the commit SHA of the release you reviewed
         with:
           app: build/MyApp.app                # an arm64 simulator build
           flows: flows/                       # a Maestro flow file, or a folder run as a suite
@@ -53,7 +53,7 @@ Mac job runs only when native code changes.
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci
-      - uses: crowd-volt/frostline@alpha-4.38.46     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@v0.1.0     # pin the commit SHA of the release you reviewed
         with:
           rn-shell: shell/MyApp.app           # Release, arm64 simulator, from a macOS job
           rn-project: .
@@ -118,7 +118,7 @@ runner for your repository, and set `install: false`:
     runs-on: [self-hosted, linux, ARM64]
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@alpha-4.38.46
+      - uses: crowd-volt/frostline@v0.1.0
         with:
           install: false
           app: build/MyApp.app
