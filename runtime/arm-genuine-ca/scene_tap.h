@@ -149,8 +149,13 @@ static inline uint64_t st_fnv(uint64_t h, const void *p, size_t n) {
     return h;
 }
 #define ST_FNV0 0xcbf29ce484222325ull
-/* SHA-256 (FIPS 180-4), our own plain implementation for the wire hashes (images: FLS1 section 6; paths). DisplayHost may
- * route big images through the platform's hardware-backed SHA-256 instead (ST_SHA256_FN); both give the same digest. */
+/* SHA-256 (FIPS 180-4), our own implementation for the wire hashes (images: FLS1 section 6; paths). Where the target has the
+ * ARMv8 SHA-256 instructions (__ARM_FEATURE_SHA2: DisplayHost's arm64 simulator target has them) whole blocks go through
+ * st_sha_blocks_arm, one inline asm that keeps state, schedule and constants in registers (MEASURED, lab 5 Neoverse-N2,
+ * clang -O2 as DisplayHost is built: 0.48 ms a MiB against 3.68 for st_sha_block; the same rounds as intrinsics 0.79, and
+ * at -O0 the asm holds 0.48 where intrinsics fall to 8.4).
+ * Elsewhere, or with ST_SHA_SOFT, st_sha_block alone; both give the same digest (test_scene_tap_sha). The host CPU must have
+ * the sha2 instructions too: frostline_hostcheck.CPU_REQUIRED and the installer's CPU check refuse one without them. */
 typedef struct { uint32_t h[8]; uint64_t len; uint8_t buf[64]; size_t fill; } st_sha;
 static const uint32_t st_sha_k[64] = {
     0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,
@@ -175,6 +180,48 @@ static inline void st_sha_block(st_sha *s, const uint8_t *p) {
     }
     s->h[0] += a; s->h[1] += b; s->h[2] += c; s->h[3] += d; s->h[4] += e; s->h[5] += f; s->h[6] += g; s->h[7] += h;
 }
+#if defined(__aarch64__) && defined(__ARM_FEATURE_SHA2) && !defined(ST_SHA_SOFT)
+#define ST_SHA_ARM 1
+/* one quad-round: W + K for 4 rounds into v16, the next schedule word a (from a b c d), then 4 rounds of h0 = v0 abcd, h1 = v1 efgh */
+#define ST_SHA_QR(a, b, c, d) \
+    "ld1 {v16.4s}, [x9], #16\n\t" "add v16.4s, v16.4s, " a ".4s\n\t" "sha256su0 " a ".4s, " b ".4s\n\t" \
+    "mov v17.16b, v0.16b\n\t" "sha256h q0, q1, v16.4s\n\t" "sha256h2 q1, q17, v16.4s\n\t" "sha256su1 " a ".4s, " c ".4s, " d ".4s\n\t"
+#define ST_SHA_QL(a) \
+    "ld1 {v16.4s}, [x9], #16\n\t" "add v16.4s, v16.4s, " a ".4s\n\t" \
+    "mov v17.16b, v0.16b\n\t" "sha256h q0, q1, v16.4s\n\t" "sha256h2 q1, q17, v16.4s\n\t"
+/* nb whole blocks at p into h[8]. Reads exactly nb * 64 bytes at p and the 256 bytes of st_sha_k; writes only h. nb 0 reads
+ * and writes nothing (the cbz: without it the subs would wrap and read on past p). Uses v0-v7, v16, v17 and x9 (none
+ * callee-saved) */
+static inline void st_sha_blocks_arm(uint32_t h[8], const uint8_t *p, size_t nb) {
+    __asm__ volatile(
+        "cbz %[nb], 2f\n\t"
+        "ld1 {v0.4s, v1.4s}, [%[h]]\n\t"
+        "1:\n\t"
+        "ld1 {v4.16b, v5.16b, v6.16b, v7.16b}, [%[p]], #64\n\t"
+        "rev32 v4.16b, v4.16b\n\t" "rev32 v5.16b, v5.16b\n\t" "rev32 v6.16b, v6.16b\n\t" "rev32 v7.16b, v7.16b\n\t"
+        "mov v2.16b, v0.16b\n\t" "mov v3.16b, v1.16b\n\t" "mov x9, %[k]\n\t"
+        ST_SHA_QR("v4", "v5", "v6", "v7") ST_SHA_QR("v5", "v6", "v7", "v4") ST_SHA_QR("v6", "v7", "v4", "v5") ST_SHA_QR("v7", "v4", "v5", "v6")
+        ST_SHA_QR("v4", "v5", "v6", "v7") ST_SHA_QR("v5", "v6", "v7", "v4") ST_SHA_QR("v6", "v7", "v4", "v5") ST_SHA_QR("v7", "v4", "v5", "v6")
+        ST_SHA_QR("v4", "v5", "v6", "v7") ST_SHA_QR("v5", "v6", "v7", "v4") ST_SHA_QR("v6", "v7", "v4", "v5") ST_SHA_QR("v7", "v4", "v5", "v6")
+        ST_SHA_QL("v4") ST_SHA_QL("v5") ST_SHA_QL("v6") ST_SHA_QL("v7")
+        "add v0.4s, v0.4s, v2.4s\n\t" "add v1.4s, v1.4s, v3.4s\n\t"
+        "subs %[nb], %[nb], #1\n\t" "b.ne 1b\n\t"
+        "st1 {v0.4s, v1.4s}, [%[h]]\n\t"
+        "2:\n\t"
+        : [p] "+r"(p), [nb] "+r"(nb) : [h] "r"(h), [k] "r"(st_sha_k)
+        : "x9", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "memory", "cc");
+}
+#undef ST_SHA_QR
+#undef ST_SHA_QL
+#endif
+/* nb whole blocks at p */
+static inline void st_sha_blocks(st_sha *s, const uint8_t *p, size_t nb) {
+#ifdef ST_SHA_ARM
+    st_sha_blocks_arm(s->h, p, nb);
+#else
+    for (; nb; nb--, p += 64) st_sha_block(s, p);
+#endif
+}
 static inline void st_sha_init(st_sha *s) {
     static const uint32_t iv[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
     memcpy(s->h, iv, sizeof iv); s->len = 0; s->fill = 0;
@@ -182,8 +229,8 @@ static inline void st_sha_init(st_sha *s) {
 static inline void st_sha_add(st_sha *s, const void *v, size_t n) {
     const uint8_t *p = (const uint8_t *)v; s->len += n;
     if (s->fill) { size_t k = 64 - s->fill; if (k > n) k = n; memcpy(s->buf + s->fill, p, k); s->fill += k; p += k; n -= k;
-                   if (s->fill == 64) { st_sha_block(s, s->buf); s->fill = 0; } }
-    for (; n >= 64; p += 64, n -= 64) st_sha_block(s, p);
+                   if (s->fill == 64) { st_sha_blocks(s, s->buf, 1); s->fill = 0; } }
+    st_sha_blocks(s, p, n / 64); p += n / 64 * 64; n %= 64;
     if (n) { memcpy(s->buf, p, n); s->fill = n; }
 }
 static inline void st_sha_end(st_sha *s, uint8_t out[32]) {

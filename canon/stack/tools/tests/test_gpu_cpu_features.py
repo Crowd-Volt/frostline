@@ -37,6 +37,11 @@ class CpuFeatures(unittest.TestCase):
         c = check(N2)
         self.assertEqual((c['status'], c['missing_required'], c['missing_expected']), ('ok', [], []))
 
+    def test_no_sha2_fails_with_the_reason(self) -> None:   # DisplayHost hashes scene images with the sha2 instructions (scene_tap.h)
+        c = check(N2.replace(' sha2 ', ' '))
+        self.assertEqual((c['status'], c['missing_required']), ('fail', ['sha2']))
+        self.assertIn('SHA-256', c['fix'])
+
     def test_missing_expected_only_warns(self):
         c = check(V84)
         self.assertEqual(c['status'], 'warn')

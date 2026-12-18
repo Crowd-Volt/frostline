@@ -1633,7 +1633,7 @@ esac
 # lacks; every launch then dies with SIGILL. Stop here with the reason (frostline_hostcheck.py CPU_REQUIRED is the same list).
 if [ "$arch" = aarch64 ]; then
   feats=" $(awk -F: '/^Features/{print $2; exit}' /proc/cpuinfo 2>/dev/null) "; cpumiss=""
-  for f in ilrcpc jscvt atomics asimdrdm lrcpc; do case "$feats" in *" $f "*) ;; *) cpumiss="$cpumiss $f" ;; esac; done
+  for f in ilrcpc jscvt atomics asimdrdm lrcpc sha2; do case "$feats" in *" $f "*) ;; *) cpumiss="$cpumiss $f" ;; esac; done
   cpupart=$(awk -F: '/^CPU part/{gsub(/ /,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null)
   if [ "$feats" = "  " ]; then warn "cpu features" "no feature list in /proc/cpuinfo"
   elif [ -n "$cpumiss" ]; then bad "cpu features" "CPU part ${cpupart:-?} lacks:$cpumiss (needs ARMv8.4 at Apple M1 level: Neoverse N2/V2 or newer, e.g. Azure Dpsv6, AWS Graviton4; Graviton2, Ampere Altra and Cortex-A7x boards cannot run Frostline)"

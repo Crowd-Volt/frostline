@@ -62,7 +62,8 @@ def _check(name, status, saw, fix=None):
 # Names are the kernel's /proc/cpuinfo "Features" words.
 CPU_REQUIRED = (('ilrcpc', 'ARMv8.4 RCPC2 loads and stores (Frostline core, Xcode-built apps)'),
                 ('jscvt', 'ARMv8.3 JavaScript conversion (Apple JavaScriptCore, WebKit)'),
-                ('atomics', 'ARMv8.1 atomics'), ('asimdrdm', 'ARMv8.1 rounding multiply'), ('lrcpc', 'ARMv8.3 RCPC'))
+                ('atomics', 'ARMv8.1 atomics'), ('asimdrdm', 'ARMv8.1 rounding multiply'), ('lrcpc', 'ARMv8.3 RCPC'),
+                ('sha2', 'ARMv8 SHA-256 instructions (the scene stream\'s image hashes in DisplayHost)'))
 CPU_EXPECTED = ('flagm', 'fcma', 'asimddp', 'asimdfhm', 'sha3', 'sha512', 'flagm2', 'frint', 'sb')
 CPU_PARTS = {('0x41', '0xd08'): 'Cortex-A72 (Raspberry Pi 4)', ('0x41', '0xd0b'): 'Cortex-A76 (Raspberry Pi 5)',
              ('0x41', '0xd0c'): 'Neoverse N1 (AWS Graviton2, Ampere Altra)', ('0x41', '0xd40'): 'Neoverse V1 (AWS Graviton3)',
