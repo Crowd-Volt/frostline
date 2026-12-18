@@ -4,7 +4,37 @@ Every number here was measured, and each says on what. Kits change fast: a numbe
 on. Release 0.1.0 is build 4.38.47.
 How close the screens come to a Mac is on [compatibility.md](compatibility.md).
 
-## The headline numbers
+## Density on Frostline 0.1.0
+
+Measured 2026-12-18 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB, $0.281 an hour at list
+price in East US 2), Frostline 0.1.0 (build 4.38.47), one small sample app. Each busy device runs 20 verified taps
+(`frostline tap "Add ticket" --expect-visible "Tickets: 1"`, then the same for reset), every device at once, two rounds
+per count. Tap times are over both rounds' passing taps. Host CPU is the whole VM; memory is everything Frostline's user
+runs (the core and every device, page cache included).
+
+| Busy devices | Taps failed | Tap p50 | Tap p90 | Verified taps a second (VM) | Host CPU | Memory |
+|---|---|---|---|---|---|---|
+| 1 | 0 of 40 | 0.30 s | 0.31 s | 3.3 | 23% | 16.2 GB |
+| 4 | 0 of 160 | 0.36 s | 0.39 s | 10.7 | 63% | 16.3 GB |
+| 8 | 0 of 320 | 0.57 s | 0.65 s | 13.6 | 89% | 16.5 GB |
+| 12 | 0 of 480 | 0.90 s | 1.03 s | 13.0 | 97% | 16.6 GB |
+| 16 | 0 of 640 | 1.32 s | 1.53 s | 11.9 | 97% | 16.8 GB |
+| 20 | 0 of 800 | 1.65 s | 1.95 s | 11.8 | 98% | 16.9 GB |
+| 24 | 0 of 960 | 2.03 s | 2.36 s | 11.5 | 98% | 22.2 GB |
+| 28 | 0 of 1,120 | 2.31 s | 2.68 s | 11.9 | 98% | 22.5 GB |
+| 32 | 0 of 1,280 | 2.62 s | 3.09 s | 11.9 | 98% | 22.7 GB |
+
+1 to 20 ran with 20 devices up; 24 to 32 with 32 up (a repeat of 20 there: 0 of 800 failed, p50 1.77 s).
+
+- **No tap failed up to 32 busy devices**, the most tried. The CPU is full from about 12: past that, more devices
+  share the same throughput (about 12 verified taps a second) and each tap waits longer instead of failing. On kit
+  4.38.41 (below) 72 to 79 of 400 steps failed at 20.
+- **Cost per busy device-hour:** $0.0088 at 32, $0.0234 at 12 (list price / devices). Per 1,000 verified taps at
+  the VM's peak rate: about $0.006.
+- **One idle device:** 0.017 cores (20 idle devices used 0.34 cores in all; one device's own cgroups 0.019 cores).
+- **New device to the app's UI** (`up`, the host already warm): 8.6 s median of 3 (8.5 to 9.5 s).
+
+## The headline numbers on kit 4.38.41
 
 Measured 2026-12-15 and 12-16 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB, about $0.28 an
 hour at list price), kit 4.38.41 plus the change named in each row. N is the number of runs.
