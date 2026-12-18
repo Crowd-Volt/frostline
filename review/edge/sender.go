@@ -224,7 +224,7 @@ func (w *sender) turn(now time.Time) (time.Duration, error) {
 			lanes = append(lanes, k)
 		}
 	}
-	if now.Sub(w.pinged) > pingEvery {
+	if now.Sub(w.pinged) > w.t.server.pings() {
 		w.pinged = now
 		for _, k := range sockets {
 			if k.write(opPing, nil) != nil {

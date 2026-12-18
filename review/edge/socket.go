@@ -33,6 +33,7 @@ type socket struct {
 	conn net.Conn
 	from *bufio.Reader
 	link *link
+	said func() // told of each frame the page sends, a pong too: it is there
 	buf  []byte
 	mu   sync.Mutex
 }
@@ -91,6 +92,9 @@ func (s *socket) next() ([]byte, error) {
 		body := raw[4:]
 		for i := range body {
 			body[i] ^= raw[i&3]
+		}
+		if s.said != nil {
+			s.said()
 		}
 		switch op {
 		case opText, opBinary:

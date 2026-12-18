@@ -95,6 +95,7 @@ import os
 import queue
 import re
 import secrets
+import select
 import socket
 import stat
 import subprocess
@@ -1853,6 +1854,19 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                     hub.stream_done(who)
             return self._send(404, {'error': 'not-found'})
 
+        def _closed(self) -> bool:
+            """the other end closed this stream's connection: nothing more is read on one, so an end of input is that. Seen within
+            a second, not at the second write after it (PING_S each when nothing changes): a page that comes back, or the edge
+            that ended a page whose path went, finds the token's stream free (STREAMS_PER_GRANT)"""
+            try:
+                ready = select.poll()                    # poll: no limit on the descriptor's number
+                ready.register(self.connection, select.POLLIN)
+                if not ready.poll(0):
+                    return False
+                return self.connection.recv(1, socket.MSG_PEEK) == b''
+            except (OSError, ValueError):
+                return True
+
         def _stream(self, wants, who):
             self.send_response(200)
             self._cors()
@@ -1874,6 +1888,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                             hub.cond.wait(1.0)
                             rec = s.next()
                     if rec is None:
+                        if self._closed():
+                            return                       # its slot is free for the browser's next stream at once
                         if time.monotonic() - last < PING_S:
                             continue
                         rec = (b'{"ping":1}\n', b'')

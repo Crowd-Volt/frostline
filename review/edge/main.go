@@ -36,7 +36,12 @@ const (
 	idleWait       = 75 * time.Second
 	streamType     = "application/x-frostline-live"
 	maxPassBody    = 1 << 40
-	goneAfter      = 45 * time.Second // sent and not acknowledged for this long: the browser is gone
+	// sent and not acknowledged for this long: the browser is gone. On a 270 ms link losing 20 % each way, a connection that is
+	// alive goes 45 s with data unacknowledged often enough (MEASURED 12-18: 2 to 4 times in a 200 s visit) that the kernel ended
+	// the page's stream, the edge then every lane of the page, and the browser saw ERR_CONNECTION_RESET and started over. At
+	// 180 s: none in the same visits. A browser that is gone holds its connections this long, within maxConns and their eviction;
+	// its page's stream ends sooner when a newer page of its token asks for one (endSilent), so a share link is not locked out
+	goneAfter = 180 * time.Second
 )
 
 type server struct {
@@ -47,7 +52,8 @@ type server struct {
 	lanes    int
 	origin   string // the review page's, whose pages may open connections too
 	verbose  bool
-	squeeze  squeezer // the static files' gzip (squeeze.go)
+	squeeze  squeezer      // the static files' gzip (squeeze.go)
+	ping     time.Duration // how often a page's connections are pinged; 0: pingEvery (tests make it short)
 }
 
 func main() {
@@ -256,6 +262,9 @@ func (s *server) conn(ctx context.Context, c net.Conn) error {
 		if !known { // it would stand in front of every device's pictures
 			_, _ = io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 			return errors.New("a page asked for records the edge does not carry")
+		}
+		if tiles && strings.HasPrefix(request.first, "GET /v1/stream?") { // a page that went without a word gives its stream up
+			s.endSilent(request.fields.Get("Authorization"), time.Now())
 		}
 		if up != nil && gone(up, back) { // it idled past the server's patience: this request gets a new one
 			_ = up.Close()

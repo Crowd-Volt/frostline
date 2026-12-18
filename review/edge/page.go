@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,6 +38,7 @@ const (
 type tileLink struct {
 	server  *server
 	ctx     context.Context //nolint:containedctx // the stream's own life: everything here ends with it
+	end     context.CancelFunc
 	id      string
 	auth    string // the Authorization its stream was opened with: the canvas server judged it, and judges each input by it
 	host    string
@@ -50,6 +52,8 @@ type tileLink struct {
 	acted      time.Time // when the person last did something
 	answers    map[int64]answer
 	wake       chan struct{}
+	// when the page last said anything on a connection beside its stream (Unix ns), a pong too; 0 while it never opened one
+	spoke atomic.Int64
 }
 
 // input is one thing the person did. Run counts up each time the page learned that an input failed: what it sent before it knew
@@ -108,6 +112,8 @@ func (s *server) pictures(c net.Conn, from *bufio.Reader, request *head) error {
 	}
 	defer t.leave(k)
 	s.trust(c)
+	k.said = func() { t.spoke.Store(time.Now().UnixNano()) }
+	k.said()
 	stop := context.AfterFunc(t.ctx, func() { drop(c) })
 	defer stop()
 	for {
@@ -271,13 +277,44 @@ func (t *tileLink) post(ctx context.Context, client *http.Client, in *input) ans
 	}
 }
 
+// pings is how often the edge pings each connection of a page; a browser answers by itself, also in a tab nobody looks at.
+func (s *server) pings() time.Duration {
+	if s.ping > 0 {
+		return s.ping
+	}
+	return pingEvery
+}
+
+// endSilent ends the pages of a token that opened connections beside their stream and then answered none of three pings on any
+// of them. Their browser's path went without a word (a phone that moved from Wi-Fi to cellular): until the kernel gives up on it
+// (goneAfter) its stream holds one of the streams the canvas server allows the token, and a share link allows only a few. It is
+// called when a page asks for a new stream with the same token, so that one gets in. A page that never opened such a connection
+// is never ended here: its network may allow none, and then the edge cannot tell its silence from a path that went.
+func (s *server) endSilent(auth string, now time.Time) {
+	if auth == "" {
+		return
+	}
+	s.viewers.Range(func(_, v any) bool {
+		t, ok := v.(*tileLink)
+		if !ok || subtle.ConstantTimeCompare([]byte(t.auth), []byte(auth)) != 1 {
+			return true
+		}
+		if at := t.spoke.Load(); at != 0 && now.Sub(time.Unix(0, at)) > 3*s.pings() {
+			t.end()
+		}
+		return true
+	})
+}
+
 // page serves one page until its stream ends.
 func (s *server) page(ctx context.Context, v *viewer, l *link, out *chunks, request *head) error {
 	raw := make([]byte, 18)
 	if _, err := rand.Read(raw); err != nil {
 		return err
 	}
-	t := &tileLink{server: s, ctx: ctx, id: hex.EncodeToString(raw), auth: request.fields.Get("Authorization"), host: request.fields.Get("Host"),
+	ctx, end := context.WithCancel(ctx)
+	defer end()
+	t := &tileLink{server: s, ctx: ctx, end: end, id: hex.EncodeToString(raw), auth: request.fields.Get("Authorization"), host: request.fields.Get("Host"),
 		heard: make(chan []byte, 64), sceneHeard: make(chan []byte, 64), inputs: make(chan input, 16), answers: map[int64]answer{}, wake: v.wake}
 	s.viewers.Store(t.id, t)
 	defer s.viewers.Delete(t.id)

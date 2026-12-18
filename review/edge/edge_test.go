@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -35,6 +36,9 @@ type canvas struct {
 	heads    []http.Header
 	hosts    []string
 	refuse   string // an input that holds this is refused
+	most     int    // streams open at once, as live.py allows a token (STREAMS_PER_GRANT); 0: any number
+	streams  int    // under counted, not mu: a test holds mu to stall inputs
+	counted  sync.Mutex
 	mu       sync.Mutex
 }
 
@@ -59,6 +63,17 @@ func (c *canvas) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "{}")
 		return
 	}
+	c.counted.Lock()
+	if c.most > 0 && c.streams >= c.most {
+		c.counted.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":"streams","message":"Too many streams open with this link."}`)
+		return
+	}
+	c.streams++
+	c.counted.Unlock()
+	defer func() { c.counted.Lock(); c.streams--; c.counted.Unlock() }()
 	w.Header().Set("Content-Type", streamType)
 	flush, _ := w.(http.Flusher)
 	flush.Flush()
@@ -80,6 +95,12 @@ func (c *canvas) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func start(t *testing.T) (*canvas, *server, string) {
 	t.Helper()
+	return startWith(t, func(*canvas, *server) {})
+}
+
+// startWith is start, with the stand-in and the edge set up by with before either serves.
+func startWith(t *testing.T, with func(*canvas, *server)) (*canvas, *server, string) {
+	t.Helper()
 	c := &canvas{t: t, pictures: make(chan []byte, 64), lines: make(chan string), revoke: make(chan struct{})}
 	up, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -95,6 +116,7 @@ func start(t *testing.T) (*canvas, *server, string) {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", up.Addr().String())
 	}}
+	with(c, s)
 	ctx, stop := context.WithCancel(t.Context())
 	go s.serve(ctx, l)
 	t.Cleanup(func() { stop(); _ = l.Close(); _ = behind.Close() })
@@ -139,6 +161,16 @@ type edgeHello struct {
 
 func open(t *testing.T, at string) *page {
 	t.Helper()
+	p, status := try(t, at)
+	if p == nil {
+		t.Fatalf("the stream: %d", status)
+	}
+	return p
+}
+
+// try asks for a page's stream as open does; a page only when the canvas server let it in.
+func try(t *testing.T, at string) (*page, int) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+at+"/v1/stream?d=phone:frames&tiles=1", http.NoBody)
 	if err != nil {
 		t.Fatal(err)
@@ -149,12 +181,15 @@ func open(t *testing.T, at string) *page {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reply.Body.Close() })
+	if reply.StatusCode != http.StatusOK {
+		return nil, reply.StatusCode
+	}
 	p := &page{t: t, at: at, stream: reply, in: bufio.NewReader(reply.Body), words: make(chan map[string]any, 256), drawn: map[uint32]bool{}, frames: map[uint32]map[uint16][]byte{}}
 	line, err := p.in.ReadBytes('\n')
 	if err != nil || json.Unmarshal(line, &p.hello) != nil || p.hello.Viewer == "" {
 		t.Fatalf("no hello of the edge: %s %v", line, err)
 	}
-	return p
+	return p, reply.StatusCode
 }
 
 // dial opens one connection beside the stream, as a browser does; nil when the edge ends it.
@@ -993,6 +1028,85 @@ func TestAnIdleConnectionOutlivesTheCanvasServersPatience(t *testing.T) {
 		}
 		_ = reply.Body.Close()
 		time.Sleep(200 * time.Millisecond) // longer than the canvas server keeps an idle connection
+	}
+}
+
+// A browser on a long lossy link is not taken for one that went: its connections outlast what such a link leaves unacknowledged
+// (MEASURED 12-18 at 270 ms and 20 % each way: 45 s ended live pages two to four times a visit, 180 s none).
+func TestABrowserIsGoneOnlyAfterThreeMinutesUnanswered(t *testing.T) {
+	_, s, at := start(t)
+	conn, err := net.Dial("tcp", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	var held *net.TCPConn
+	eventually(t, "the connection to be admitted", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for k := range s.conns {
+			held, _ = k.(*net.TCPConn)
+		}
+		return held != nil
+	})
+	raw, err := held.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := -1
+	if err := raw.Control(func(fd uintptr) { got, _ = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpUserTimeout) }); err != nil {
+		t.Fatal(err)
+	}
+	if got != 180000 {
+		t.Errorf("TCP_USER_TIMEOUT %d ms, want 180000", got)
+	}
+}
+
+// A phone that moves from Wi-Fi to cellular leaves its page's stream on a path that went without a word: nothing more comes from
+// it, and no end either, and the kernel gives up on it only after goneAfter. Three such moves in a row must not lock a share link
+// out: once those pages answered none of three pings, a newer page of the token gets in, while a page that still answers keeps
+// its stream, and so does a page that never opened a connection beside it.
+func TestPagesWhosePathWentDoNotLockTheirLinkOut(t *testing.T) {
+	c, s, at := startWith(t, func(c *canvas, s *server) { c.most, s.ping = 4, 400*time.Millisecond })
+	admitted := func(what string) *page { // the page asks again on a 429, as review/canvas does: within a few pings, not goneAfter
+		began := time.Now()
+		for {
+			p, status := try(t, at)
+			if p != nil {
+				return p
+			}
+			if status != http.StatusTooManyRequests || time.Since(began) > 10*s.pings() {
+				t.Fatalf("%s: %d after %v", what, status, time.Since(began).Round(time.Millisecond))
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	here := open(t, at) // the person's other tab: it answers every ping, as a browser does by itself
+	here.run(false)
+	var went []string
+	for range 3 {
+		p := open(t, at)
+		p.dial(p.hello.Viewer, token, true) // and then the path goes: the test neither reads nor answers nor closes again
+		went = append(went, p.hello.Viewer)
+	}
+	if _, status := try(t, at); status != http.StatusTooManyRequests {
+		t.Fatalf("the canvas server let in %d streams of one token (%d)", c.most+1, status)
+	}
+	admitted("a page of the token after three paths went")
+	time.Sleep(4 * s.pings())          // every page that went is past three pings now
+	quiet := admitted("one more page") // its network allows no connection beside the stream: the edge cannot tell it went
+	for _, id := range went {
+		if _, ok := s.viewers.Load(id); ok {
+			t.Errorf("page %s that answers nothing still holds its stream", id)
+		}
+	}
+	if _, ok := s.viewers.Load(here.hello.Viewer); !ok {
+		t.Error("the page that answers lost its stream")
+	}
+	time.Sleep(4 * s.pings())
+	admitted("the fourth stream")
+	if _, ok := s.viewers.Load(quiet.hello.Viewer); !ok {
+		t.Error("a page with its stream only lost it")
 	}
 }
 
