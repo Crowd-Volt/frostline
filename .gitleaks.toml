@@ -42,46 +42,6 @@ secretGroup = 1
 # Known false positives
 # ---------------------------------------------------------------------------
 
-# Tests and fixtures with made-up keys that trip the catch-all
-# generic-api-key rule. Each file is named; a new test file is scanned in full
-# until it gets an entry. Only that rule is relaxed: provider rules (AWS,
-# Stripe, GitHub, Slack, private keys, JWTs and the rest) still fire in them.
-[[allowlists]]
-description = "Made-up values in named tests and fixtures (generic-api-key only)"
-targetRules = ["generic-api-key"]
-paths = [
-  '''^canon/go/adapters/autopsy/testdata/cases/fatal\-secret\-in\-line/state/run\-001/stderr\.log$''',
-  '''^canon/go/adapters/autopsy/testdata/cases/real\-quiet\-cold\-boot/state/run\-001/boot\-io\.log$''',
-  '''^canon/go/adapters/autopsy/testdata/cases/real\-quiet\-cold\-boot/state/run\-001/image\-prep\.log$''',
-  '''^canon/go/adapters/autopsy/testdata/cases/secret\-redaction\-tokens\-pem\-and\-known\-se\-01/state/secrets\-run/stderr\.log$''',
-  '''^canon/go/adapters/autopsy/testdata/cases/ui\-tree\-secret\-values/state/run\-001/ui\-tree\.json$''',
-  '''^canon/go/adapters/autopsy/testdata/gen/mkcases\.py$''',
-  '''^canon/go/adapters/hostfacts/prefsflush_linux_test\.go$''',
-  '''^canon/go/cli/agentdevice/testdata/lab/status\-none\.json$''',
-  '''^canon/go/cli/callerio/launch_secrets_test\.go$''',
-  '''^canon/go/cli/rn/proxy_front_test\.go$''',
-  '''^canon/go/codemode/run/core_verbs_linux_test\.go$''',
-  '''^canon/go/codemode/runverbs/testdata/verbs_oracle\.json$''',
-  '''^canon/go/domain/redact/corpus_test\.go$''',
-  '''^canon/go/domain/redact/testdata/review_corpus\.json$''',
-  '''^canon/go/domain/redact/testdata/scrub_oracle\.json$''',
-  '''^canon/go/domain/report/oracle_test\.go$''',
-  '''^canon/go/parity/testdata/redact_mixed_gen\.py$''',
-  '''^canon/go/service/verbs/input/typing_oracle_test\.go$''',
-  '''^canon/go/service/verbs/observe/logs_review_test\.go$''',
-  '''^canon/go/service/verbs/observe/testdata/logs_oracle\.json$''',
-  '''^canon/go/service/verbs/observe/testdata/logs_oracle_gen\.py$''',
-  '''^canon/stack/runtimes/tests/test_descriptor_matches_b8\.py$''',
-  '''^canon/stack/runtimes/tests/test_review_1255\.py$''',
-  '''^canon/stack/runtimes/tests/test_runtime_descriptor\.py$''',
-  '''^canon/stack/tools/tests/test_flow_launch_evidence\.py$''',
-  '''^canon/stack/tools/tests/test_metro_front_r18\.py$''',
-  '''^canon/stack/tools/tests/test_push_secrets\.py$''',
-  '''^canon/stack/tools/tests/test_root_helpers_review4\.py$''',
-  '''^canon/stack/tools/tests/test_root_helpers_review5\.py$''',
-  '''^canon/stack/tools/tests/test_runtime_protocol\.py$''',
-]
-
 # Names that only look like keys: lowercase words joined by - _ . : /
 # ("cache:seen:v1", "queue.name.v2", "pooler-secret-prefix"). Generated keys
 # mix case or run digits without separators, so they still match.
@@ -107,72 +67,224 @@ targetRules = ["generic-api-key"]
 regexTarget = "line"
 regexes = ['''(?i)(?:client|tenant|object|principal|subscription)_?id["']?\s*[:=]\s*["']?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}''']
 
-# The redaction engine is tested with fake keys of every provider shape,
-# including PEM blocks. Each file below holds only those test inputs.
+# Tests and fixtures with made-up values. Each file is named, with only the rules
+# its values trip; a new test file is scanned in full until it gets an entry.
 [[allowlists]]
-description = "Redaction test corpora and generated oracles (all rules)"
-paths = [
-  '''^canon/go/parity/pem_keys_test\.go$''',
-  '''^canon/go/domain/logs/review_test\.go$''',
-  '''^canon/stack/tools/tests/test_scrub_pem_linear\.py$''',
-]
+description = "Made-up test value: canon/go/adapters/autopsy/testdata/cases/real-quiet-cold-boot/state/run-001/boot-io.log"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/adapters/autopsy/testdata/cases/real-quiet-cold-boot/state/run-001/boot-io\.log$''']
 
-# The redaction engine's own corpora: each file is named, with only the rules
-# its made-up keys trip.
 [[allowlists]]
-description = "Redaction corpus: mixed_test.go"
+description = "Made-up test value: canon/go/adapters/autopsy/testdata/cases/real-quiet-cold-boot/state/run-001/image-prep.log"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/adapters/autopsy/testdata/cases/real-quiet-cold-boot/state/run-001/image-prep\.log$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/adapters/autopsy/testdata/cases/ui-tree-secret-values/state/run-001/ui-tree.json"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/adapters/autopsy/testdata/cases/ui-tree-secret-values/state/run-001/ui-tree\.json$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/adapters/hostfacts/prefsflush_linux_test.go"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/adapters/hostfacts/prefsflush_linux_test\.go$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/cli/agentdevice/testdata/lab/status-none.json"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/cli/agentdevice/testdata/lab/status-none\.json$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/cli/callerio/launch_secrets_test.go"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/cli/callerio/launch_secrets_test\.go$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/cli/rn/proxy_front_test.go"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/cli/rn/proxy_front_test\.go$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/codemode/run/core_verbs_linux_test.go"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/codemode/run/core_verbs_linux_test\.go$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/codemode/runverbs/testdata/verbs_oracle.json"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/codemode/runverbs/testdata/verbs_oracle\.json$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/domain/redact/corpus_test.go"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/domain/redact/corpus_test\.go$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/domain/report/oracle_test.go"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/domain/report/oracle_test\.go$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/service/verbs/input/typing_oracle_test.go"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/service/verbs/input/typing_oracle_test\.go$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/go/service/verbs/observe/logs_review_test.go"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/go/service/verbs/observe/logs_review_test\.go$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/runtimes/tests/test_descriptor_matches_b8.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/runtimes/tests/test_descriptor_matches_b8\.py$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/runtimes/tests/test_review_1255.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/runtimes/tests/test_review_1255\.py$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/runtimes/tests/test_runtime_descriptor.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/runtimes/tests/test_runtime_descriptor\.py$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/tools/tests/test_flow_launch_evidence.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/tools/tests/test_flow_launch_evidence\.py$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/tools/tests/test_metro_front_r18.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/tools/tests/test_metro_front_r18\.py$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/tools/tests/test_push_secrets.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/tools/tests/test_push_secrets\.py$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/tools/tests/test_root_helpers_review4.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/tools/tests/test_root_helpers_review4\.py$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/tools/tests/test_root_helpers_review5.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/tools/tests/test_root_helpers_review5\.py$''']
+
+[[allowlists]]
+description = "Made-up test value: canon/stack/tools/tests/test_runtime_protocol.py"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/tools/tests/test_runtime_protocol\.py$''']
+
+# The redaction engine and its callers are tested with fake keys of provider
+# shapes, PEM blocks among them. Each file is named, with only the rules it trips.
+[[allowlists]]
+description = "Redaction corpus: canon/go/adapters/autopsy/testdata/cases/fatal-secret-in-line/state/run-001/stderr.log"
+targetRules = ["aws-access-token", "generic-api-key"]
+paths = ['''^canon/go/adapters/autopsy/testdata/cases/fatal-secret-in-line/state/run-001/stderr\.log$''']
+
+[[allowlists]]
+description = "Redaction corpus: canon/go/adapters/autopsy/testdata/cases/redact-pem-inline/state/run-001/stderr.log"
+targetRules = ["private-key"]
+paths = ['''^canon/go/adapters/autopsy/testdata/cases/redact-pem-inline/state/run-001/stderr\.log$''']
+
+[[allowlists]]
+description = "Redaction corpus: canon/go/adapters/autopsy/testdata/cases/secret-redaction-tokens-pem-and-known-se-01/state/secrets-run/stderr.log"
+targetRules = ["generic-api-key", "github-pat", "jwt", "private-key"]
+paths = ['''^canon/go/adapters/autopsy/testdata/cases/secret-redaction-tokens-pem-and-known-se-01/state/secrets-run/stderr\.log$''']
+
+[[allowlists]]
+description = "Redaction corpus: canon/go/adapters/autopsy/testdata/gen/mkcases.py"
+targetRules = ["aws-access-token", "generic-api-key", "private-key"]
+paths = ['''^canon/go/adapters/autopsy/testdata/gen/mkcases\.py$''']
+
+[[allowlists]]
+description = "Redaction corpus: canon/go/domain/logs/review_test.go"
+targetRules = ["private-key"]
+paths = ['''^canon/go/domain/logs/review_test\.go$''']
+
+[[allowlists]]
+description = "Redaction corpus: canon/go/domain/redact/mixed_test.go"
 targetRules = ["private-key"]
 paths = ['''^canon/go/domain/redact/mixed_test\.go$''']
 
 [[allowlists]]
-description = "Redaction corpus: pem_test.go"
+description = "Redaction corpus: canon/go/domain/redact/pem_test.go"
 targetRules = ["private-key"]
 paths = ['''^canon/go/domain/redact/pem_test\.go$''']
 
 [[allowlists]]
-description = "Redaction corpus: review_corpus.json"
-targetRules = ["aws-access-token", "gcp-api-key", "github-pat", "gitlab-pat", "jwt", "jwt-base64", "private-key", "slack-webhook-url", "stripe-access-token"]
+description = "Redaction corpus: canon/go/domain/redact/testdata/review_corpus.json"
+targetRules = ["aws-access-token", "gcp-api-key", "generic-api-key", "github-pat", "gitlab-pat", "jwt", "jwt-base64", "private-key", "slack-webhook-url", "stripe-access-token"]
 paths = ['''^canon/go/domain/redact/testdata/review_corpus\.json$''']
 
 [[allowlists]]
-description = "Redaction corpus: scrub_oracle.json"
-targetRules = ["aws-access-token", "private-key"]
+description = "Redaction corpus: canon/go/domain/redact/testdata/scrub_oracle.json"
+targetRules = ["aws-access-token", "generic-api-key", "private-key"]
 paths = ['''^canon/go/domain/redact/testdata/scrub_oracle\.json$''']
 
 [[allowlists]]
-description = "Redaction corpus: scrub_oracle_gen.py"
+description = "Redaction corpus: canon/go/domain/redact/testdata/scrub_oracle_gen.py"
 targetRules = ["aws-access-token", "generic-api-key", "private-key"]
 paths = ['''^canon/go/domain/redact/testdata/scrub_oracle_gen\.py$''']
 
-# Tests of redaction elsewhere: each file below is named, and only the rules
-# its made-up keys trip are relaxed in it. A new testdata file is scanned in
-# full until it gets its own entry.
 [[allowlists]]
-description = "Crash-report redaction cases (made-up provider keys)"
-targetRules = ["aws-access-token", "github-pat", "jwt", "private-key"]
-paths = [
-  '''^canon/go/adapters/autopsy/testdata/cases/fatal-secret-in-line/state/run-001/stderr\.log$''',
-  '''^canon/go/adapters/autopsy/testdata/cases/redact-pem-inline/state/run-001/stderr\.log$''',
-  '''^canon/go/adapters/autopsy/testdata/cases/secret-redaction-tokens-pem-and-known-se-01/state/secrets-run/stderr\.log$''',
-  '''^canon/go/adapters/autopsy/testdata/gen/mkcases\.py$''',
-]
-
-[[allowlists]]
-description = "Redaction oracles with made-up PEM blocks"
+description = "Redaction corpus: canon/go/parity/pem_keys_test.go"
 targetRules = ["private-key"]
-paths = [
-  '''^canon/go/parity/testdata/redact_mixed_gen\.py$''',
-  '''^canon/go/service/verbs/observe/testdata/logs_oracle\.json$''',
-  '''^canon/go/service/verbs/observe/testdata/logs_oracle_gen\.py$''',
-]
+paths = ['''^canon/go/parity/pem_keys_test\.go$''']
 
-# File manifests map paths (which may contain "secret" or "token") to hashes.
 [[allowlists]]
-description = "Path-to-hash manifests"
+description = "Redaction corpus: canon/go/parity/testdata/redact_mixed_gen.py"
+targetRules = ["generic-api-key", "private-key"]
+paths = ['''^canon/go/parity/testdata/redact_mixed_gen\.py$''']
+
+[[allowlists]]
+description = "Redaction corpus: canon/go/service/verbs/observe/testdata/logs_oracle.json"
+targetRules = ["generic-api-key", "private-key"]
+paths = ['''^canon/go/service/verbs/observe/testdata/logs_oracle\.json$''']
+
+[[allowlists]]
+description = "Redaction corpus: canon/go/service/verbs/observe/testdata/logs_oracle_gen.py"
+targetRules = ["generic-api-key", "private-key"]
+paths = ['''^canon/go/service/verbs/observe/testdata/logs_oracle_gen\.py$''']
+
+[[allowlists]]
+description = "Redaction corpus: canon/stack/tools/tests/test_scrub_pem_linear.py"
+targetRules = ["private-key"]
+paths = ['''^canon/stack/tools/tests/test_scrub_pem_linear\.py$''']
+
+# Manifests that map a file path (which may contain "secret" or "token") to its
+# hash. Each file is named. EXPORT-MANIFEST.json is written at the root of the
+# public tree by the export.
+[[allowlists]]
+description = "Path-to-hash manifest: canon/stack/core.json"
 targetRules = ["generic-api-key"]
-paths = [
-  '''(?:^|/)EXPORT-MANIFEST\.json$''',
-  '''^canon/stack/core\.json$''',
-  '''^canon/stack/runtimes/[^/]+\.json$''',
-  '''^runtime/arm-(?:ca-fixture|genuine-ca)/''',
-]
+paths = ['''^canon/stack/core\.json$''']
+
+[[allowlists]]
+description = "Path-to-hash manifest: canon/stack/runtimes/ios-26.5-23F77.json"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/runtimes/ios-26\.5-23F77\.json$''']
+
+[[allowlists]]
+description = "Path-to-hash manifest: canon/stack/runtimes/ios-27.2-24B8117.json"
+targetRules = ["generic-api-key"]
+paths = ['''^canon/stack/runtimes/ios-27\.2-24B8117\.json$''']
+
+[[allowlists]]
+description = "Path-to-hash manifest: runtime/arm-ca-fixture/adapter.py"
+targetRules = ["generic-api-key"]
+paths = ['''^runtime/arm-ca-fixture/adapter\.py$''']
+
+[[allowlists]]
+description = "Path-to-hash manifest: runtime/arm-genuine-ca/run.py"
+targetRules = ["generic-api-key"]
+paths = ['''^runtime/arm-genuine-ca/run\.py$''']
+
+[[allowlists]]
+description = "Path-to-hash manifest: EXPORT-MANIFEST.json"
+targetRules = ["generic-api-key"]
+paths = ['''^EXPORT-MANIFEST\.json$''']

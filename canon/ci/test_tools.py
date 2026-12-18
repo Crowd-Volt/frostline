@@ -1,6 +1,6 @@
 """The tools the test suites need that a bare Linux runner does not have: Go, node, the Code Mode worker, for the canon/ci
-suite the Go gate's nilaway, for the review suite headless Chrome and the pinned CanvasKit, and, for the msl
-suite, the Metal shader compiler's tools built from this tree (its LLVM pass plugin, its diagnostics merger, and irtime and
+suite the Go gate's nilaway and the export's pinned gitleaks and trufflehog, for the review suite headless Chrome and the
+pinned CanvasKit, and, for the msl suite, the Metal shader compiler's tools built from this tree (its LLVM pass plugin, its diagnostics merger, and irtime and
 mslrun on a host build of Indium with this tree's patch series).
 
 pr_check puts them on every test process's PATH and environment, so a test never skips (or passes without running) for want of
@@ -252,6 +252,17 @@ def msl(cache, env):
     return target
 
 
+def export_scanners():
+    """the folder of the export's pinned gitleaks and trufflehog (export_changed_scan.py's cache, filled on first use)"""
+    spec = importlib.util.spec_from_file_location('export_changed_scan_for_tools', REPO / 'canon/ci/export_changed_scan.py')
+    scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan)
+    where = scan.scanners_dir(scan.export_module())
+    if not where:
+        raise Missing('python3 canon/ci/export_changed_scan.py --install-scanners')
+    return where
+
+
 def provide(env, suites=()):
     """-> the test environment with the tools in it (the msl tools when SUITES has the msl suite). Raises Missing, or Broken when
     this tree's own tool sources do not apply or build."""
@@ -273,6 +284,9 @@ def provide(env, suites=()):
             what = 'nilaway'
             out['FROSTLINE_TEST_NILAWAY'] = str(gate.install_nilaway(cache, gate.host_name(), dict(
                 env, PATH=str(go) + os.pathsep + env.get('PATH', os.defpath), GOTOOLCHAIN='local', GOENV='off', GOWORK='off')))
+        if CI_SUITE in suites:   # the export's pinned gitleaks: test_secret_scan_workflow runs it on each named file's allowlist
+            what = 'the pinned export scanners'
+            out['FROSTLINE_EXPORT_SCANNERS'] = export_scanners()
         if platform.system() == 'Linux':   # the worker's jail is Linux only
             what = 'bubblewrap (bwrap)'
             if not shutil.which('bwrap'):
