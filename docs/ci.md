@@ -83,7 +83,7 @@ For live work against Metro, see [React Native](react-native.md).
 | `review` | `false` | pack the recorded flow as a [review bundle](review.md) |
 | `cache` | `true` | keep the downloaded kit in the actions cache |
 | `import-from` | | your own copy of the iOS simulator runtime, instead of the download |
-| `make-room` | `true` | on a GitHub-hosted runner, delete preinstalled SDKs to free disk space |
+| `make-room` | `true` | on a GitHub-hosted runner, delete preinstalled SDKs until the install has the disk it asks for (36 GB); a runner that already has it deletes nothing. Its last resort is `docker system prune -af`, which also removes images an earlier step pulled |
 | `install` | `true` | `false` uses a Frostline already set up on a self-hosted runner |
 | `version` | the action's tag | the release to install |
 

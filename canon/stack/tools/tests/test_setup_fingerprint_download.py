@@ -626,6 +626,63 @@ GOOD = b"the pinned archive bytes"
 BAD = b"the pinned archive byteZ"  # the same length, another sha256
 
 
+class TheDiskImageRouteSpace(unittest.TestCase):
+    """SEC-3452 F4: the disk-image route (no layout here, or the streamed unpack fell back) checks its space once, before Apple
+    is asked for anything, and names the fix. The installer's 36 GB --no-prewarm floor relies on this refusal."""
+
+    def setUp(self) -> None:
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.fx = Fixture(self.top)
+        self.blp = self.enterContext(pinned_base_layer(self.top, self.fx.pin))
+        big = dict(
+            row(self.fx.pin), dmg_bytes=8_494_282_293, runtime_bytes=16_907_322_654
+        )  # iOS 26.5's sizes
+        for module in (F, S):
+            self.enterContext(
+                mock.patch.object(module, "select", return_value=("key", big))
+            )
+        self.enterContext(
+            mock.patch.object(
+                F,
+                "download_tools",
+                return_value={"7zip": self.fx.sevenz, "apple_root_ca": self.fx.dmg},
+            )
+        )
+        self.enterContext(
+            mock.patch.object(F, "stream_available", return_value=(STREAM, mock.Mock()))
+        )
+        self.apple = self.enterContext(
+            mock.patch.object(F, "apple_ctx", side_effect=RuntimeError("asked Apple"))
+        )
+
+    def setup_with_free(self, gib: int) -> None:
+        a = args(self.fx.cache, self.blp)
+        a.min_free_gb = 15.0  # the installer's SETUP_KEEP_FREE_GB
+        with mock.patch.object(S, "free_bytes", return_value=gib * 2**30):
+            F.run_setup_stream(a, S.Quiet())
+
+    def test_a_36_gib_machine_is_refused_before_the_download_with_the_fix_named(
+        self,
+    ) -> None:
+        with self.assertRaises(S.SetupError) as refused:
+            self.setup_with_free(36)
+        self.assertRegex(
+            str(refused.exception),
+            r"setup needs 26\.\d GB with 15\.0 GB kept free; 38\.\d GB free",
+        )
+        self.assertIn(
+            "free more space or use a machine with a larger disk",
+            str(refused.exception),
+        )
+        self.apple.assert_not_called()
+        self.assertEqual([p.name for p in self.fx.cache.rglob("*.part")], [])
+
+    def test_with_the_room_it_goes_on_to_ask_apple(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "asked Apple"):
+            self.setup_with_free(46)
+        self.apple.assert_called_once()
+
+
 def pinned(r: dict) -> dict:
     return dict(
         r,

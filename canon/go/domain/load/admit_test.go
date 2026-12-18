@@ -196,8 +196,9 @@ func TestAFirstUpOnASmallBoxPausesTheBuildInsteadOfBeingRefused(t *testing.T) {
 	}
 	// it does not fit even with the build stopped: memory, as before
 	s = smallBox(4 * gib)
-	if d = Admit(&s, w); d.Admit || d.Preempt != "" || d.Reason != ReasonMemory {
-		t.Fatalf("no room even stopped: want memory, got %+v", d)
+	if d = Admit(&s, w); d.Admit || d.Preempt != "" || d.Reason != ReasonMemory || strings.Contains(d.Why, "down --all") ||
+		!strings.HasSuffix(d.Why, "; the shared-cache build holds part of it: wait for it (frostline wait --for cache-ready)") {
+		t.Fatalf("no room even stopped: want memory naming the wait for the build, not the stop-your-devices fix, got %+v", d)
 	}
 	// MEASURED onboarding-3 fl-onb3-s2 (.43, 2 vCPU): 5.47 GiB available, the build's anon 1.49 GiB; a named device was refused
 	// "0.0 GiB is free over the reserve of 6.7 GiB and a device of this app takes about 2.6 GiB". Paused, the build's pages
@@ -209,12 +210,12 @@ func TestAFirstUpOnASmallBoxPausesTheBuildInsteadOfBeingRefused(t *testing.T) {
 		t.Fatalf("the measured first up: want admit that stops the build, got %+v", d)
 	}
 	w.Devices = 1
-	if d = Admit(&s, w); d.Admit || d.Reason != ReasonMemory {
-		t.Fatalf("a second device on that box: want memory, got %+v", d)
+	if d = Admit(&s, w); d.Admit || d.Reason != ReasonMemory || !strings.Contains(d.Why, "stop them (frostline down --all), or wait") {
+		t.Fatalf("a second device on that box: want memory naming the fix, got %+v", d)
 	}
 	// no background work: nothing to pause
 	s = Sample{Host: Host{VCPUs: 2, MemTotal: 77 * gib / 10, MemAvailable: 5 * gib}}
-	if d = Admit(&s, w); d.Admit || d.Preempt != "" {
-		t.Fatalf("no background work: want memory, got %+v", d)
+	if d = Admit(&s, w); d.Admit || d.Preempt != "" || strings.Contains(d.Why, "shared-cache build") {
+		t.Fatalf("no background work: want memory naming no build, got %+v", d)
 	}
 }

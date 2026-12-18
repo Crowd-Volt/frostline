@@ -47,7 +47,8 @@ class Action(unittest.TestCase):
         for name, script in {
             'uname': 'if [[ $1 == -s ]]; then echo Linux; else echo "${ARCH:-aarch64}"; fi',
             'gh': """echo called >> "$RUNNER_TEMP/gh-called"
-touch install-test.sh frostline-kit-test.tar
+touch frostline-kit-test.tar
+printf '%s\n' "${FAKE_INSTALLER:-}" > install-test.sh
 sha256sum install-test.sh frostline-kit-test.tar > SHA256SUMS
 signed=SHA256SUMS
 case "${BAD:-}" in
@@ -57,7 +58,13 @@ case "${BAD:-}" in
     unsigned) echo other > other.txt; signed=other.txt ;;
 esac
 [[ ${BAD:-} == nosig ]] || openssl dgst -sha256 -sign "$TEST_SIGNING_KEY" -out SHA256SUMS.sig -- ${signed}""",
-            'sudo': '[[ -z ${GH_TOKEN:-} ]] && printf "%s\\n" "$@" > "$RUNNER_TEMP/called"',
+            'sudo': 'echo "$*" >> "$RUNNER_TEMP/sudo-log"\n[[ -z ${GH_TOKEN:-} ]] && printf "%s\\n" "$@" > "$RUNNER_TEMP/called"',
+            # free GB on /: the next of FAKE_FREE's values at each call, the last one after that. Any other path is an error
+            # 
+            'df': """[[ ${*: -1} == / ]] || { echo "df: not /: $*" >&2; exit 1; }
+free=(${FAKE_FREE:-100}); n=$(cat "$RUNNER_TEMP/df-calls" 2>/dev/null || echo 0)
+echo "$((n + 1))" > "$RUNNER_TEMP/df-calls"
+echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             'frostline': FROSTLINE,
             'ffmpeg': 'exit 0',   # record --video needs it
         }.items():
@@ -120,6 +127,61 @@ esac
         (self.root / 'called').unlink()
         self.assertNotEqual(self.install().returncode, 0)   # a changed cached kit fails its checksum before sudo
         self.assertFalse((self.root / 'called').exists())
+
+    def make_room(self, free, installer='FLOOR_DISK_GB=45\nFLOOR_DISK_NO_PREWARM_GB=36 # CI', **updates):
+        # each call: a fresh count and log, and a fresh release download carrying this installer
+        (self.root / 'df-calls').unlink(missing_ok=True)
+        (self.root / 'sudo-log').unlink(missing_ok=True)
+        shutil.rmtree(self.root / 'kit', ignore_errors=True)
+        result = self.install(RUNNER_ENVIRONMENT='github-hosted', FL_MAKE_ROOM='true', FAKE_FREE=free, FAKE_INSTALLER=installer,
+                              **updates)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.root / 'sudo-log').read_text().splitlines()
+        self.assertEqual(log[-1].split()[:2], ['bash', 'install-test.sh'])   # the room is made before the installer runs
+        self.rm = [line.split()[3:] for line in log if line.startswith('rm -rf -- ')]
+        return [words[0] for words in self.rm], result.stdout
+
+    def test_make_room_deletes_only_until_the_installer_has_its_room(self):
+        gone, out = self.make_room('34 39')   # the installer's CI floor is 36 GB: the first tier is enough
+        self.assertEqual(gone, ['/usr/share/swift'])
+        self.assertIn('room: 39 GB free, the installer asks 36 GB; 1 of 5 tiers deleted', out)
+        gone, _ = self.make_room('106')       # a runner with room deletes nothing
+        self.assertEqual(gone, [])
+        self.assertIn('chmod go-w /opt', (self.root / 'sudo-log').read_text())
+
+    def test_make_room_for_an_installer_without_a_ci_floor(self):
+        gone, out = self.make_room('34 39 45 46', installer='FLOOR_DISK_GB=45')
+        self.assertEqual(gone, ['/usr/share/swift', '/usr/share/dotnet', '/opt/hostedtoolcache'])
+        self.assertIn('the installer asks 45 GB', out)
+        _, out = self.make_room('20', installer='')   # nothing to read: the old 45 GB, every tier, and the installer says why
+        self.assertIn('the installer asks 45 GB; 5 of 5 tiers deleted', out)
+
+    def test_make_room_deletes_only_its_own_fixed_list_whatever_the_environment(self):
+        # SEC-3452 F3: nothing a workflow sets reaches sudo rm. Every tier runs here (never enough room), with hostile variables.
+        hostile = {'FL_ROOM_PATHS': '/', 'FL_MAKE_ROOM_PATHS': '/home', 'IFS': '/', 'FL_TIERS': '/', 'INPUT_MAKE_ROOM': '/'}
+        self.make_room('0', **hostile)
+        words = [w for line in self.rm for w in line if not w.startswith('/usr/local/julia')]   # a glob: only what the host has
+        self.assertEqual(words, [
+            '/usr/share/swift', '/usr/lib/jvm', '/usr/local/aws-cli', '/usr/local/share/powershell', '/opt/microsoft',
+            '/usr/share/kotlinc', '/usr/local/lib/android', '/usr/local/.ghcup', '/opt/ghc', '/usr/share/miniconda',
+            '/usr/local/share/chromium', '/opt/google', '/usr/local/share/boost',
+            '/usr/share/dotnet', '/opt/hostedtoolcache', '/opt/az'])
+        tiers = re.search(r'(?ms)^  local tiers=\((.*?)\)$', (ROOT / INSTALL).read_text())
+        self.assertIsNotNone(tiers)
+        self.assertNotIn('$', tiers.group(1))   # a literal list: no variable, no command
+
+    def test_make_room_only_on_a_hosted_runner_and_when_asked(self):
+        for env in ({'RUNNER_ENVIRONMENT': 'self-hosted', 'FL_MAKE_ROOM': 'true'},
+                    {'RUNNER_ENVIRONMENT': 'github-hosted', 'FL_MAKE_ROOM': 'false'}):
+            with self.subTest(**env):
+                self.assertEqual(self.install(FAKE_FREE='10', **env).returncode, 0)
+                self.assertNotIn('rm ', (self.root / 'sudo-log').read_text())
+                self.assertNotIn('chmod', (self.root / 'sudo-log').read_text())
+
+    def test_the_installer_names_the_floor_make_room_reads(self):
+        installer = (ROOT / 'canon/stack/kit/install.sh').read_text()
+        self.assertRegex(installer, r'(?m)^FLOOR_DISK_NO_PREWARM_GB=\d+ ')
+        self.assertRegex((ROOT / INSTALL).read_text(), r"s/\^FLOOR_DISK_NO_PREWARM_GB=")
 
     def test_release_tag_can_select_the_matching_kit(self):
         for ref in ('v0.1.0', 'alpha-4.38.35', 'alpha-4.38.34.1'):
@@ -251,6 +313,29 @@ esac
         self.assertIn('### ❌ iOS tests failed', summary)
         self.assertIn('| Flows | failed | 1 / 2 |', summary)
         self.assertIn('- Flows: `login shows home` failed', summary)
+
+    def test_on_a_hosted_runner_the_suite_goes_down_before_the_recording(self):
+        # bg-idle 12-18: the suite's standbys made the recording's up a second device, refused beside the shared-cache build
+        flows = self.root / 'flows'
+        flows.mkdir()
+        (flows / 'a.yaml').touch()
+        app = self.app()
+        for runner, want in (('github-hosted', True), ('self-hosted', False)):
+            with self.subTest(runner=runner):
+                (self.root / 'log').unlink(missing_ok=True)
+                result = self.run_tests(FL_APP=app, FL_FLOWS=str(flows), FAKE_JUNIT=PASS2, RUNNER_ENVIRONMENT=runner)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                log = (self.root / 'log').read_text().splitlines()
+                calls = [line.split('] ', 1)[-1] for line in log]
+                if want:
+                    down = calls.index('down --all --wait')
+                    self.assertLess(calls.index(f'test flow {flows} --app My App --devices 1 --output {self.root}/results/flows'), down)
+                    self.assertLess(down, next(i for i, c in enumerate(calls) if c.startswith('up ')))
+                else:
+                    self.assertNotIn('down --all --wait', calls)
+        (self.root / 'log').unlink(missing_ok=True)
+        self.run_tests(FL_APP=app, FL_FLOWS=str(flows / 'a.yaml'), RUNNER_ENVIRONMENT='github-hosted')   # one flow: no suite
+        self.assertNotIn('down --all', (self.root / 'log').read_text())
 
     def test_a_refused_launch_names_its_reason(self):
         # the reason was in up's JSON, which went to /dev/null: the job said only "failed" (onboarding-2 12-16)

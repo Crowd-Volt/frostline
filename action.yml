@@ -86,7 +86,7 @@ inputs:
     required: false
     default: 'true'
   make-room:
-    description: On a GitHub-hosted runner, delete preinstalled SDKs the install does not use
+    description: On a GitHub-hosted runner, delete preinstalled SDKs the install does not use until it has the room it asks for
     required: false
     default: 'true'
   kit-repository:
@@ -124,7 +124,6 @@ runs:
         FL_ACTION_REF: ${{ github.action_ref }}
         FL_TAG: ${{ inputs.version }}
         FL_INSTALL: ${{ inputs.install }}
-        FL_MAKE_ROOM: ${{ inputs.install == 'true' && inputs.make-room || 'false' }}
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" preflight
     - name: Restore the kit
       if: inputs.install == 'true' && inputs.cache == 'true'
@@ -142,6 +141,7 @@ runs:
         FL_KIT_DIR: ${{ runner.temp }}/frostline-kit
         FL_PLATFORM: ${{ inputs.xctest-platform }}
         FL_IMPORT_FROM: ${{ inputs.import-from }}
+        FL_MAKE_ROOM: ${{ inputs.make-room }}
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" install
     - name: Put the JavaScript into the React Native build
       id: rn

@@ -103,6 +103,17 @@ class Floors(unittest.TestCase):
         self.assertIn('--min-free-gb "$SETUP_KEEP_FREE_GB"', INSTALL)
         self.assertNotIn('--min-free-gb 30', INSTALL)
 
+    def test_the_ci_floor_fits_setups_streamed_route_and_only_that(self) -> None:
+        # --no-prewarm (the GitHub Action): the floor covers setup's streamed route (frostline_fetch.py, need(... 1.05, "setup"))
+        # with the kept-free number; the DMG fallback asks for more and refuses with setup's own words. The Action's make-room
+        # reads this number, so a runner deletes no more than the installer will ask for.
+        import frostline_setup as S
+        row = S.BUILDS[next(k for k in S.BUILDS if k.startswith('ios-26.5-23F77'))]
+        ci = shell_number('FLOOR_DISK_NO_PREWARM_GB')
+        self.assertGreaterEqual((ci - 1) * 1024 ** 3 - row['runtime_bytes'] * 1.05, shell_number('SETUP_KEEP_FREE_GB') * 1e9)
+        self.assertLess(ci, shell_number('FLOOR_DISK_GB'))
+        self.assertIn('elif [ "$PREWARM" = 0 ]; then need_gb=$FLOOR_DISK_NO_PREWARM_GB;', INSTALL)
+
 
 
 class UpdateFloor(unittest.TestCase):

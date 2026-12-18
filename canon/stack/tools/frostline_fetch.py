@@ -843,12 +843,17 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                     if dmg.with_name(dmg.name + ".part").exists()
                     else 0
                 )
-                need(
-                    cache,
-                    row["dmg_bytes"] - have + row["runtime_bytes"] * 1.05,
-                    min_free,
-                    "setup",
-                )
+                try:  # SEC-3452: refused before the disk image's download, with the fix named
+                    need(
+                        cache,
+                        row["dmg_bytes"] - have + row["runtime_bytes"] * 1.05,
+                        min_free,
+                        "setup",
+                    )
+                except SetupError as e:
+                    raise SetupError(
+                        f"{e}. The disk-image route needs that much: free more space or use a machine with a larger disk"
+                    ) from None
                 ctx = apple_ctx(tl["apple_root_ca"])
                 box = {}
 

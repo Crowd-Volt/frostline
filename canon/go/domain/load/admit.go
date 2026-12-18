@@ -61,6 +61,20 @@ const (
 	PreemptStop  = "stop"
 )
 
+// memoryFix is what frees the memory when the runtime's own background work holds part of it. bg-idle 12-18: the action's
+// recording was refused "0.0 GiB is free over the reserve of 8.4 GiB" while the suite's device was still up beside the
+// shared-cache build; as the account's first device it would have stopped the build (Admit's PreemptStop).
+func memoryFix(r *Readout, first bool, free, need int64) string {
+	switch {
+	case !first && r.PausableAnon > 0 && free+r.Pausable+r.PausableAnon >= need:
+		return "; your other devices keep the shared-cache build running: stop them (frostline down --all), or wait for the " +
+			"build (frostline wait --for cache-ready)"
+	case r.BgReserve > 0:
+		return "; the shared-cache build holds part of it: wait for it (frostline wait --for cache-ready)"
+	}
+	return ""
+}
+
 // StartPace is how many devices may start at once on a box of vcpus: a burst of starts is what makes first frame slow
 // (MEASURED, lab, 8 vCPUs: `up` p50 18 s for 10 at once against 8-9 s for one). Root's ruling 2 of 2026-12-14.
 func StartPace(vcpus int) int { return max(2, vcpus/4) }
@@ -93,7 +107,7 @@ func Admit(s *Sample, w *Want) Decision {
 		d.Reason, d.Why = ReasonCount, fmt.Sprintf("the administrator's FROSTLINE_MAX_DEVICES=%d devices are up", w.Cap)
 	case free < w.Predicted.AnonBytes:
 		d.Reason, d.Why = ReasonMemory, fmt.Sprintf("%.1f GiB is free over the reserve of %.1f GiB and a device of this app takes about %.1f GiB",
-			gibs(max(0, free)), gibs(r.MemReserve+r.BgReserve), gibs(w.Predicted.AnonBytes))
+			gibs(max(0, free)), gibs(r.MemReserve+r.BgReserve), gibs(w.Predicted.AnonBytes))+memoryFix(&r, first, free, w.Predicted.AnonBytes)
 	case starting >= StartPace(s.Host.VCPUs):
 		d.Reason, d.Why = ReasonStarting, fmt.Sprintf("%d devices are starting (at most %d at once on %d vCPUs)", starting,
 			StartPace(s.Host.VCPUs), s.Host.VCPUs)

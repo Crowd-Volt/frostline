@@ -1709,6 +1709,11 @@ else bad "cpus" "$ncpu (needs 2 or more)"; fi
 FLOOR_MEM_MIB=7400    # an 8 GiB machine: below this the install is refused
 WARN_MEM_MIB=11400    # below a 12 GiB machine: a warning, not a refusal
 FLOOR_DISK_GB=45      # free space for a first install (no runtime on this machine yet)
+FLOOR_DISK_NO_PREWARM_GB=36 # the same with --no-prewarm (a CI runner: no first launch and no shared-cache build inside the install).
+                      # It covers setup's streamed route, the runtime plus 5 % with SETUP_KEEP_FREE_GB kept; the DMG fallback
+                      # asks 8.5 GB more and setup then refuses with its own message. MEASURED 12-18 on a hosted 2-vCPU arm64
+                      # runner: the install, a first launch and a flow used 23 GB in all, and the runner ships with about
+                      # 34 GB free, 39 GB after deleting its unused SDKs that go in seconds (canon/ci/action/install.sh)
 LAUNCH_FLOOR_GB=10    # an installed box refuses launches under this (frostline_config.min_free_gb); an update keeps the box above it
 SETUP_KEEP_FREE_GB=15 # what `frostline setup` must leave free on a first install. It was 30: with that, setup refused a machine
                       # this block had just accepted ("setup needs 17.8 GB with 30.0 GB kept free; 42.7 GB free"). The largest ask of
@@ -1762,6 +1767,7 @@ if runtime_here "$STATE"; then
   if [ -d "$KIT" ]; then kit_bytes=$(du -sb -- "$KIT" 2>/dev/null | cut -f1); elif [ -f "$KIT" ]; then kit_bytes=$(stat -c %s -- "$KIT" 2>/dev/null); fi
   kit_gb=$(( (2 * ${kit_bytes:-0} + 1073741823) / 1073741824 + 1 ))
   need_gb=$(( LAUNCH_FLOOR_GB + kit_gb )); why_gb="the launch floor $LAUNCH_FLOOR_GB GB, this kit unpacked beside the active one and 1 GB slack: $kit_gb GB"
+elif [ "$PREWARM" = 0 ]; then need_gb=$FLOOR_DISK_NO_PREWARM_GB; why_gb="17 GB runtime and what setting it up keeps free; --no-prewarm leaves the first launch for later"
 else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
 # alpha-4.38.5 team box: 21 GB free against the 20 GB floor. The prune that follows an install comes too late for an upgrade
 # that is short of space, so such an upgrade prunes first: never the active kit, the rollback target or the kit being installed.

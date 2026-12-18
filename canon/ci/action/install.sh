@@ -43,19 +43,41 @@ preflight() {
     echo "release: $FL_TAG"
     out tag "$FL_TAG"
   fi
-
-  # A hosted runner ships with about 34 GB free and the install needs about 23 GB: drop SDKs this job does not use.
-  # The installer also refuses a group- or world-writable /opt.
-  if [[ ${FL_MAKE_ROOM:-false} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
-    local t=$SECONDS
-    sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/lib/jvm /opt/hostedtoolcache /opt/az /usr/local/aws-cli \
-      /usr/local/lib/android /usr/local/.ghcup /opt/ghc /usr/share/miniconda /usr/local/share/powershell \
-      /usr/local/share/chromium /opt/microsoft /opt/google /usr/local/julia* /usr/share/kotlinc /usr/local/share/boost
-    ! command -v docker > /dev/null || sudo docker system prune -af > /dev/null
-    sudo chmod go-w /opt
-    echo "made room in $((SECONDS - t)) s: $(df -h --output=avail / | tail -1 | tr -d ' ') free"
-  fi
 }
+
+# make_room INSTALLER: on a GitHub-hosted runner, delete preinstalled SDKs this job does not use until / has the free space
+# the checked installer asks for (its CI floor when it has one, else its first-install floor), the most GB per second first.
+# MEASURED 12-18: a 2-vCPU private-repo runner starts with 34 GB free, a 4-vCPU public-repo runner with 106 GB. Deleting
+# everything took 59-60 s on both: .NET 25 s for 6 GB, the tool cache 44 s for 4 GB, Azure CLI 16 s for 1 GB, and a docker
+# prune 60 s that freed nothing; the first tier below frees about 5 GB in about 8 s. The installer also refuses a group- or
+# world-writable /opt.
+make_room() {
+  [[ ${FL_MAKE_ROOM:-false} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || return 0
+  sudo chmod go-w /opt
+  local need t=$SECONDS tier gone=()
+  need=$(sed -n 's/^FLOOR_DISK_NO_PREWARM_GB=\([0-9][0-9]*\).*/\1/p' "$1" | head -1)
+  [[ -n $need ]] || need=$(sed -n 's/^FLOOR_DISK_GB=\([0-9][0-9]*\).*/\1/p' "$1" | head -1)
+  need=$(( ${need:-45} + 1 ))   # df rounds down to whole GB
+  local tiers=(
+    '/usr/share/swift /usr/lib/jvm /usr/local/aws-cli /usr/local/share/powershell /opt/microsoft /usr/share/kotlinc
+     /usr/local/lib/android /usr/local/.ghcup /opt/ghc /usr/share/miniconda /usr/local/share/chromium /opt/google
+     /usr/local/julia* /usr/local/share/boost'
+    /usr/share/dotnet /opt/hostedtoolcache /opt/az docker)
+  for tier in "${tiers[@]}"; do
+    (( $(free_gb) < need )) || break
+    if [[ $tier == docker ]]; then
+      ! command -v docker > /dev/null || sudo docker system prune -af > /dev/null
+    else
+      # shellcheck disable=SC2086  # a tier is a list of paths, some of them globs
+      sudo rm -rf -- $tier
+    fi
+    gone+=("${tier%% *}")
+  done
+  echo "room: $(free_gb) GB free, the installer asks $((need - 1)) GB; ${#gone[@]} of ${#tiers[@]} tiers deleted in $((SECONDS - t)) s"
+}
+
+# / : the installer checks the file system that holds its state (/var/lib/frostline), which on a hosted runner is /
+free_gb() { df -BG --output=avail / | tail -1 | tr -dc 0-9; }
 
 install() {
   [[ ${FL_TAG:-} =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || fail "Set version to an exact release tag."
@@ -101,6 +123,7 @@ install() {
     hash=$(sha256sum -- "$asset")
     grep -Fqx -- "$hash" SHA256SUMS || fail "Missing or invalid SHA256 checksum for $asset."
   done
+  make_room "${installers[0]}"
   t=$SECONDS
   # the kit that was checked, by its path: the installer would otherwise pick the newest kit it finds itself
   sudo bash "${installers[0]}" --kit "$PWD/${kits[0]}" "${args[@]}"

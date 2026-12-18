@@ -81,6 +81,13 @@ if [[ -n $record_flow ]]; then
   single=$([[ $record_flow == "${FL_FLOWS:-}" ]] && echo 1 || echo 0)
   rec="$FL_OUT/recording"
   t=$SECONDS
+  # bg-idle 12-18 (root's ruling): after the suite, its devices stay as warm standbys, so the recording's up was not the
+  # account's first device and could not stop the shared-cache build ("the box is full: 0.0 GiB is free over the reserve of
+  # 8.4 GiB"). A hosted runner's box is this job's alone: take every device down first. A self-hosted box may hold other
+  # devices of this account (below), so there it is left to the refusal, which names the fix.
+  if [[ $single == 0 && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+    frostline down --all --wait > /dev/null || notes+=("- the suite's devices did not go down before the recording")
+  fi
   # a device of this runner's own: the box may hold other devices (a review take-over pool, another runner), which a
   # solo launch waits for and `down --all` would stop. One name per runner, not per run: `down` leaves the device a warm
   # standby (probe 12-16), which the runner's next job reuses instead of each run leaving one behind.
