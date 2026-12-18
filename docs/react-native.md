@@ -73,20 +73,22 @@ The commands on this page are the same for both.
 frostline app add MyApp.app --name MyApp
 ```
 
-Do this before you start Metro. Expo's Metro holds a network port (UDP 5353) that the last step of `app add` needs; if it is
-running, that step fails, but the app is still added.
+Expo's Metro advertises itself over Bonjour on UDP 5353 unless you start it with `EXPO_UNSTABLE_BONJOUR=0`, as below. Where
+devices run as your own user, a device cannot start beside it: `rn up` fails with "UDP/5353 still held by this user" and says
+how to fix it, and the last step of `app add` fails (the app is still added). MEASURED 2026-12-18, kit 4.38.47, a lab VM, Expo SDK 58.
 
 You need a new build only when native code changes: a new native package or config plugin, an SDK upgrade, or a new icon.
 
 **2. Start Metro on `127.0.0.1`.** Frostline never starts Metro or a backend. For an Expo development client:
 
 ```sh
-npx expo start --dev-client --host localhost --port 8081
+EXPO_UNSTABLE_BONJOUR=0 NODE_OPTIONS=--dns-result-order=ipv4first npx expo start --dev-client --host localhost --port 8081
 npx react-native start --host 127.0.0.1 --port 8081            # or this one, for a bare React Native app
 ```
 
-Metro's `--host localhost` can listen on `[::1]` (IPv6) only. `rn up` says so when it finds that. The fix is
-`--host 127.0.0.1`, or `NODE_OPTIONS=--dns-result-order=ipv4first`.
+Metro's `--host localhost` can listen on `[::1]` (IPv6) only. `rn up` says so when it finds that. For Expo the fix is
+`NODE_OPTIONS=--dns-result-order=ipv4first`: `expo start` takes only `localhost`, `lan` or `tunnel` for `--host`. A bare React
+Native Metro takes `--host 127.0.0.1`.
 
 ## A backend on your machine
 
@@ -102,7 +104,8 @@ you can read it first and give it to the app's configuration:
 
 ```sh
 ADDR=$(frostline --device my-device net status --json | sed -n 's/.*"address": *"\([^"]*\)".*/\1/p')
-EXPO_PUBLIC_BASE_URL=http://$ADDR:3000 npx expo start --dev-client --host 127.0.0.1 --port 8081
+EXPO_PUBLIC_BASE_URL=http://$ADDR:3000 EXPO_UNSTABLE_BONJOUR=0 NODE_OPTIONS=--dns-result-order=ipv4first \
+  npx expo start --dev-client --host localhost --port 8081
 # in another terminal:
 frostline --device my-device rn up MyApp --forward 3000 --wait-for "Home"
 ```

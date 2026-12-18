@@ -46,6 +46,11 @@ func fakeFront(args []string) int {
 		return fakeAgent(dir, args[1:])
 	case "up":
 		_ = appendFile(filepath.Join(dir, "up.log"), strings.Join(args, " ")+"\n")
+		if _, err := os.Stat(filepath.Join(dir, "up-5353")); err == nil { // the box's words, MEASURED 2026-12-18
+			return say(`{"ok":false,"error":"launch-failed","message":"run.sh exited before the launch prefix: run-sh.log: ` +
+				`UDP/5353 still held by this user: | UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:((\"node\",pid=142413,fd=59))",` +
+				`"next":"frostline report --run agent-1 --out ."}`)
+		}
 		return say(`{"ok":true,"session":"s-1"}`)
 	case "wait":
 		if _, err := os.Stat(filepath.Join(dir, "wait-miss")); err == nil {
@@ -529,6 +534,25 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 		t.Fatalf("another port: %v (%d)", other, code)
 	}
 	if down, code := box.run(t, "down"); code != 0 || down["rn_session"] != "ended" {
+		t.Fatalf("down %v", down)
+	}
+}
+
+// Expo's Metro holds UDP 5353 for Bonjour by default, and a device of the same user cannot start beside it: the answer says
+// how to start Metro without it, not only where the box's report is.
+func TestALaunchRefusedForUDP5353NamesExposBonjour(t *testing.T) {
+	box := newFakeBox(t, false)
+	if err := os.WriteFile(filepath.Join(box.dir, "up-5353"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))
+	if code == 0 || ok(result) || !strings.Contains(text(result, "message"), held5353) {
+		t.Fatalf("a launch the box refused: %v (%d)", result, code)
+	}
+	if next := text(result, "next"); !strings.Contains(next, "EXPO_UNSTABLE_BONJOUR=0") {
+		t.Fatalf("next: %q", next)
+	}
+	if down, code := box.run(t, "down"); code != 0 {
 		t.Fatalf("down %v", down)
 	}
 }

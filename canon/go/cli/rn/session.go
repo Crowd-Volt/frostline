@@ -268,14 +268,28 @@ func (s *session) metroHint(ctx context.Context, o *Options, why string) string 
 	text := fmt.Sprintf("%s; start your packager on %s first (Frostline never starts Metro)", why, s.front.UpstreamName())
 	if c, err := dialTimeout(ctx, "tcp", net.JoinHostPort("::1", strconv.Itoa(o.Port)), time.Second); err == nil {
 		_ = c.Close()
-		return fmt.Sprintf("%s. Something listens on [::1]:%d, so Metro is bound to IPv6 only: start it with --host 127.0.0.1 "+
-			"(or NODE_OPTIONS=--dns-result-order=ipv4first)", why, o.Port)
+		return fmt.Sprintf("%s. Something listens on [::1]:%d, so Metro is bound to IPv6 only: start it with "+
+			"NODE_OPTIONS=--dns-result-order=ipv4first (or, for a bare React Native app, --host 127.0.0.1; Expo takes only "+
+			"--host localhost)", why, o.Port)
 	}
 	if s.env.Context == "" {
 		text += ". This machine is the box that runs the device: to use a Metro on your laptop, run frostline rn up on the laptop " +
 			"(run the install line your admin gave you there once), where the packager runs"
 	}
 	return text
+}
+
+// held5353 is how a device launch refuses a UDP 5353 listener of the caller's own user (canon/stack/runner/run.sh).
+const held5353 = "UDP/5353 still held by this user"
+
+// bonjourNext turns that refusal into its fix. Expo's Metro advertises itself over Bonjour on UDP 5353 unless
+// EXPO_UNSTABLE_BONJOUR=0; where devices run as the caller's own user, a device cannot start beside it. MEASURED 2026-12-18
+// on a lab VM, Expo SDK 58: rn up failed with this message and the box's own next step (frostline report).
+func bonjourNext(result map[string]any) {
+	if msg, _ := result["message"].(string); !ok(result) && strings.Contains(msg, held5353) {
+		result["next"] = "your packager holds UDP 5353 for Bonjour (Expo's Metro does by default): stop it, start it again " +
+			"with EXPO_UNSTABLE_BONJOUR=0 set, then run frostline rn up again"
+	}
 }
 
 // lockSession takes the one-session-per-device lock. The keeper of a session that `down` just ended may need a moment.
@@ -372,6 +386,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 	inner := answer
 	answer = func(result map[string]any, ready bool) { // every launch leaves its answer beside its logs
 		result["run"] = run
+		bonjourNext(result)
 		writeResult(run, result)
 		inner(result, ready)
 	}
