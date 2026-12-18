@@ -1027,7 +1027,7 @@ class TestAllowEdge(unittest.TestCase):
                 self.assertIn(b'acme/repo', spec.mask(text.encode(), 'README.md'))
 
     @unittest.skipUnless((HERE.parents[2] / 'canon/valtools/common/scrub-words.json').is_file(),
-                         'the private word list is not in this tree (the public export)')
+                         'the public tree holds no private part: the private word list')
     def test_the_real_rewrite_and_allow_end_at_a_boundary(self) -> None:
         # both names come from the word list: this file is exported and scrubbed too, and holds neither
         words = json.loads((HERE.parents[2] / 'canon/valtools/common/scrub-words.json').read_text())

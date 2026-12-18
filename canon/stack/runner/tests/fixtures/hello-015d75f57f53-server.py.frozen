@@ -1,0 +1,34 @@
+class Server:
+    """darlingserver --unprivileged-prefix for one prefix, stopped when the execution is over."""
+
+    def __init__(self, exec_dir, build, prefix):
+        self.exec_dir, self.prefix = exec_dir, prefix
+        self.argv = limits() + [build["artifacts"][SERVER]["path"], "--unprivileged-prefix", prefix]
+
+    def __enter__(self):
+        self.log = open(os.path.join(self.exec_dir, "server.log"), "xb")
+        self.proc = subprocess.Popen(self.argv, stdin=subprocess.DEVNULL, stdout=self.log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+        deadline = time.monotonic() + 15
+        while not os.path.exists(os.path.join(self.prefix, SOCKET)):
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                self.stop()
+                raise Refused("darlingserver did not create its socket (exit %s)" % self.proc.returncode)
+            time.sleep(0.05)
+        return self
+
+    def stop(self):
+        if self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait()
+        self.log.close()
+        return self.proc.returncode
+
+    def __exit__(self, *exc):
+        self.record = {"argv": self.argv, "pid": self.proc.pid, "status_after_stop": self.stop(),
+                       "log": os.path.join(self.exec_dir, "server.log")}
+        return False

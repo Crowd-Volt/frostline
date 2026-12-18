@@ -5,9 +5,9 @@ frozen copy's Server start only while that start is the one it replaces, and say
 
 import ast
 import contextlib
+import hashlib
 import importlib.util
 import os
-import subprocess
 import sys
 import tempfile
 import threading
@@ -19,7 +19,10 @@ from typing import Any, Protocol
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
-FROZEN_COMMIT = "015d75f57"  # the harness copy kits run (tool/015d75f57f53)
+# class Server of runtime/arm-hello/hello.py at 015d75f57 (blob e5edb78d4f), the harness copy kits run (tool/015d75f57f53),
+# kept as a file: the public history has no commit 015d75f57, and a shallow clone none either
+FROZEN_SERVER = Path(__file__).resolve().parent / "fixtures" / "hello-015d75f57f53-server.py.frozen"
+FROZEN_SERVER_SHA256 = "8116374dbe6f316585813631fd6f8aee4e223da7278cf670173f7c81875f6ae1"
 
 
 def load(name: str, path: Path) -> ModuleType:
@@ -181,43 +184,31 @@ def server_class(source: str) -> str:
 
 
 class FrozenCopyShape(unittest.TestCase):
-    def frozen_source(self) -> str:
-        p = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(ROOT),
-                "show",
-                FROZEN_COMMIT + ":runtime/arm-hello/hello.py",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if p.returncode:  # a shallow clone: these tests tie the patch to the real frozen bytes, so they fail, never pass by skipping
-            self.fail(
-                f"the frozen harness commit {FROZEN_COMMIT} is not in this checkout (git fetch --unshallow)"
-            )
-        return p.stdout
+    def frozen_server(self) -> str:
+        text = FROZEN_SERVER.read_text()  # a missing file is an error: these tests tie the patch to the real frozen bytes, never skip
+        if hashlib.sha256(text.encode()).hexdigest() != FROZEN_SERVER_SHA256:
+            self.fail(f"{FROZEN_SERVER.name} is not the frozen copy's Server class (its sha256 changed)")
+        return text
 
-    def test_a_checkout_without_the_frozen_commit_fails_not_skips(self) -> None:
+    def test_a_changed_fixture_fails_not_skips(self) -> None:
         caught = "returned"
-        with mock.patch(__name__ + ".FROZEN_COMMIT", "0" * 40):
+        with mock.patch(__name__ + ".FROZEN_SERVER_SHA256", "0" * 64):
             try:
-                self.frozen_source()
+                self.frozen_server()
             except self.failureException as e:
                 caught = str(e)
             except unittest.SkipTest:
                 caught = "skipped"
-        self.assertIn("is not in this checkout", caught)
+        self.assertIn("is not the frozen copy's Server class", caught)
 
     def test_the_real_frozen_copy_is_patched(self) -> None:
-        h = harness_with(self, server_class(self.frozen_source()))
+        h = harness_with(self, self.frozen_server())
         original = h.Server.__enter__
         runner.guest_server_patch(h, Path("/nonexistent-anchor"), None)
         self.assertIsNot(h.Server.__enter__, original)
 
     def test_a_changed_frozen_copy_is_refused_loudly(self) -> None:
-        frozen = server_class(self.frozen_source())
+        frozen = self.frozen_server()
         changed = {
             "another start": harness_with(
                 self,
@@ -257,7 +248,7 @@ class FrozenCopyShape(unittest.TestCase):
         self.assertEqual(srv.argv[-1], "nofile=4096")
 
     def test_the_patched_start_uses_the_guarded_log(self) -> None:
-        h = harness_with(self, server_class(self.frozen_source()))
+        h = harness_with(self, self.frozen_server())
         runner.guest_server_patch(h, Path("/anchor"), None)
         seen = []
         with mock.patch.object(

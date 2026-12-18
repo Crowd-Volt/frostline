@@ -520,10 +520,13 @@ class StandbyStopArgv(unittest.TestCase):
                         flags,
                         f"{src.name}:{n}: --only-unclaimed without --session stops a real device",
                     )
+        # labctl is lab tooling: the public tree has the updater's and the installer's downs only
+        labctl = (canon / "valtools/labctl").is_dir()
         self.assertGreaterEqual(
             seen,
-            3,
-            "the updater's, the installer's and labctl's standby downs were not found",
+            2 + labctl,
+            "the updater's, the installer's%s standby downs were not found"
+            % (" and labctl's" if labctl else ""),
         )
 
 

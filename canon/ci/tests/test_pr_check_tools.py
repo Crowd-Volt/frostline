@@ -164,6 +164,7 @@ class Tools(unittest.TestCase):
         self.assertEqual((env['FROSTLINE_CHROME'], env['FROSTLINE_TEST_CANVASKIT']), ('/cache/chrome', '/cache/ck'))
         self.assertIn(('chrome', Path('/cache'), 'linux-arm64'), built)
 
+    @unittest.skipIf(PC.PUBLIC_ONLY, PC.PUBLIC_TREE_SKIP + ': the review suite')
     def test_the_review_suite_is_in_the_check_and_its_chrome_skip_is_not_allowed(self):
         self.assertIn(TOOLS.REVIEW_SUITE, PC.SUITES)
         reasons = [e['reason'] for e in json.loads(PC.EXPECTED_SKIPS.read_text())['skips']]
@@ -182,6 +183,7 @@ class Tools(unittest.TestCase):
         with mock.patch.object(TOOLS.subprocess, 'run', return_value=done):
             self.assertEqual(TOOLS.chrome_libs(Path('/x/c')), Path('/x/c'))
 
+    @unittest.skipIf(PC.PUBLIC_ONLY, PC.PUBLIC_TREE_SKIP + ': the review and msl suites')
     def test_every_suite_given_a_tool_of_its_own_is_in_the_check(self):
         # pr_check runs these whole when test_tools.py changes (check_scope)
         self.assertIn(TOOLS.REVIEW_SUITE, TOOLS.TOOLED_SUITES)
@@ -366,6 +368,7 @@ class Tools(unittest.TestCase):
                 TOOLS.left_behind(parent)   # this user's: only the one whose check is gone goes
             self.assertEqual(sorted(p.name for p in parent.iterdir()), sorted(trees[n].name for n in ('running', 'pid 1')))
 
+    @unittest.skipIf(PC.PUBLIC_ONLY, PC.PUBLIC_TREE_SKIP + ': the check runners\' disk set-up (runner_scratch.py)')
     def test_the_canvaskit_build_tree_goes_where_the_runners_bind_tmp(self):
         spec = importlib.util.spec_from_file_location('runner_scratch_under_tools_test', CI / 'runner_scratch.py')
         scratch = importlib.util.module_from_spec(spec)

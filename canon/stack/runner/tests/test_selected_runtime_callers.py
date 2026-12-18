@@ -40,8 +40,10 @@ class ProbesCallTheRuntimeSelectorAsItIsDefined(unittest.TestCase):
             for p in sorted((REPO / "runtime").glob("*/*.py"))
             if "ui-frame-probe/run.py" in p.read_text(errors="replace") and p != DEFINER
         ]
-        self.assertGreater(
-            len(callers), 5, "the probes that load ui-frame-probe were not found"
+        # the shipped caller and at least three more: 11 in the private tree, 4 in the public one (the others are lab probes)
+        self.assertIn(REPO / "runtime" / "app-runner" / "run.py", callers)
+        self.assertGreaterEqual(
+            len(callers), 4, "the probes that load ui-frame-probe were not found"
         )
         wrong = []
         for path in callers:

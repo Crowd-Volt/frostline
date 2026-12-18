@@ -191,6 +191,10 @@ def load_flat_suites(path=SUITES_FILE):
 
 # Folders that hold a `tests/` folder of test_*.py files (a flat suite holds them itself), and the roots ruff reads.
 SUITES, LINT_ROOTS = load_suites()
+# The public tree on its own (an export, or a public clone without its ops side) has no private section: its tests that read
+# private files, history or suites skip with a reason that starts PUBLIC_TREE_SKIP, listed in canon/ci/expected_skips.json
+PUBLIC_ONLY = 'private' not in suite_sections()
+PUBLIC_TREE_SKIP = 'the public tree holds no private part'
 FLAT_SUITES = load_flat_suites()
 
 

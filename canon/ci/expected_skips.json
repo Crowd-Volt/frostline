@@ -70,6 +70,11 @@
    "reason": "acquire.py export runs on the Mac",
    "why": "runtime/arm-inputs: the export side records its source volume with macOS /sbin/mount; the extraction cases run here",
    "max": 5
+  },
+  {
+   "reason": "the public tree holds no private part",
+   "why": "an export, or a public clone without its ops side, lacks the private files and suites these tests read (pr_check.PUBLIC_ONLY); they run in every private or overlay checkout. G1 2026-12-18: 4 tests (test_pr_check_tools 3, test_export 1)",
+   "max": 4
   }
  ]
 }
