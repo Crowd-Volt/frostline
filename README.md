@@ -1,15 +1,38 @@
-# Frostline
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="Frostline" width="400">
+  </picture>
+</p>
 
-**Run iOS simulator apps on Linux, built for coding agents.** Frostline takes your app's arm64 simulator build and runs it on
-an arm64 Linux machine, such as a cloud VM or GitHub's arm64 runners, with no GPU, against Apple's own iOS frameworks. Your
-agent taps, types, reads the screen and checks every step; you can do the same from a shell, a laptop or CI. It is built
-first for React Native and Expo apps, and for native Swift apps.
+<h3 align="center">Run iOS simulator builds on arm64 Linux.<br>Give your coding agent an iPhone.</h3>
 
-[![An agent freezes a spinning record in an iOS app on Linux, steps through the animation one frame at a time, then resumes playback.](docs/assets/frostline.webp)](docs/assets/frostline.mp4)
+<p align="center">
+  <a href="https://frostline.sh">frostline.sh</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#where-it-runs">Where it runs</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#what-works-and-what-does-not-yet">What works</a>
+</p>
 
-[Full demo with sound (MP4, 38 seconds)](docs/assets/frostline.mp4)
+<p align="center">
+  <img src="https://img.shields.io/badge/license-GPL--3.0-2d6bff?style=flat-square" alt="GPL-3.0">
+  <img src="https://img.shields.io/badge/status-alpha-f0a050?style=flat-square" alt="Alpha">
+  <img src="https://img.shields.io/badge/runs_on-arm64_Linux-5386d5?style=flat-square" alt="arm64 Linux">
+</p>
 
-[Quickstart](#quickstart) · [Features](#features) · [Where it runs](#where-it-runs) · [How it works](#how-it-works) · [What works](#what-works-and-what-does-not-yet)
+<p align="center">
+  <a href="docs/assets/frostline-loop.mp4"><img src="docs/assets/frostline-loop.webp" alt="App code becomes a box, drops into a Linux terminal and runs natively, then fans out to a grid of agent phones." width="360"></a>
+</p>
+
+```sh
+curl -fsSL https://frostline.sh | bash
+```
+
+Frostline takes your app's arm64 simulator build and runs it on an arm64 Linux machine, such as a cloud VM or GitHub's arm64
+runners, with no GPU, against Apple's own iOS frameworks. Your agent taps, types, reads the screen and checks every step; you
+can do the same from a shell, a laptop or CI. It is built first for React Native and Expo apps, and for native Swift apps.
 
 You build the app with Xcode, on a Mac or a macOS CI runner. Everything after that happens on Linux. Frostline is alpha
 software: [what works and what does not yet](#what-works-and-what-does-not-yet).

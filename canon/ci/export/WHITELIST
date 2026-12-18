@@ -8,8 +8,10 @@ COPYING
 docs/README.md
 docs/agents.md
 docs/assets/brand.json
-docs/assets/frostline.mp4
-docs/assets/frostline.webp
+docs/assets/frostline-loop.mp4
+docs/assets/frostline-loop.webp
+docs/assets/logo-dark.svg
+docs/assets/logo-light.svg
 docs/assets/review-takeover.gif
 docs/ci.md
 docs/compatibility.md
