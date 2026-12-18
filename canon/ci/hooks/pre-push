@@ -1,0 +1,8 @@
+#!/bin/sh
+# git pre-push hook: canon/ci/public_guard.py checks what this push publishes (every ref's name, every commit's message, author
+# and committer, every file version it brings) and refuses the push on a finding or when it cannot run. A push to the ops
+# repository passes. Set with `git config core.hooksPath <tree>/canon/ci/hooks`; git runs it in the work tree's top folder.
+# Nothing a caller exports for Python changes what it reads (-I: no PYTHONPATH, no user site, no script folder on sys.path).
+# Shell builtins only: the hook runs where PATH may hold no more than git and python3.
+case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
+exec python3 -I "$here/../public_guard.py" pre-push "$1" "$2"

@@ -61,12 +61,16 @@ canon/ci/cli_quality.py
 canon/ci/cli_quality_baseline.json
 canon/ci/expected_skips.json
 canon/ci/export.py
+# the public guard (what a lane pushes and posts) and its engine, the export's changed-file scan; the hook git runs before a push
+canon/ci/export_changed_scan.py
 canon/ci/export/FINDINGS-REVIEWED
 canon/ci/export/FORMATS-ALLOWED
 canon/ci/export/SCANNERS.json
 canon/ci/export/WHITELIST
+canon/ci/hooks/pre-push
 canon/ci/port_loc.py
 canon/ci/pr_check.py
+canon/ci/public_guard.py
 canon/ci/scrub_check.py
 canon/ci/test_tools.py
 # canon/ci/tests: one line per test file; a test of a private canon/ci module (canary, pr_proof, rename_gate, ...) stays private with it
@@ -91,6 +95,7 @@ canon/ci/tests/test_normalize_headers.py
 canon/ci/tests/test_port_loc.py
 canon/ci/tests/test_port_loc_ledgers.py
 canon/ci/tests/test_public_bootstrap.py
+canon/ci/tests/test_public_guard.py
 canon/ci/tests/test_pr_check.py
 canon/ci/tests/test_pr_check_budget.py
 canon/ci/tests/test_pr_check_go_gate.py
