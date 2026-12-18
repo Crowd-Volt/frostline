@@ -634,6 +634,26 @@ func TestBlobManifestThatMisstatesASize(t *testing.T) {
 	}
 }
 
+// The empty digest with a size above 0 never assembles bytes: the HTTPS guard skips that digest (an empty file has no blob to
+// hold), so the core must refuse it, whether or not the member's store holds an empty blob.
+func TestBlobManifestGivesTheEmptyDigestASize(t *testing.T) {
+	s, _ := testBlobStore(t, 1<<30)
+	md := putBlob(t, s, 1000, []byte(fmt.Sprintf(`{"v":1,"entries":[{"path":"a","mode":420,"size":5,"sha256":%q}]}`, emptyDigest)))
+	if missing, err := s.need(t.Context(), 1000, md); err != nil || !slices.Equal(missing, []int{0}) {
+		t.Fatalf("need with no empty blob stored: %v %v", missing, err)
+	}
+	if _, _, err := s.assemble(t.Context(), "alice", 1000, md); !errors.Is(err, errBlobMissing) {
+		t.Fatalf("assemble with no empty blob stored: %v", err)
+	}
+	putBlob(t, s, 1000, nil)
+	if _, err := s.need(t.Context(), 1000, md); !errors.Is(err, errBlobInput) {
+		t.Fatalf("need with an empty blob stored: %v", err)
+	}
+	if _, _, err := s.assemble(t.Context(), "alice", 1000, md); !errors.Is(err, errBlobInput) {
+		t.Fatalf("assemble with an empty blob stored: %v", err)
+	}
+}
+
 // A manifest blob whose bytes no longer match its name is refused and dropped.
 func TestBlobCorruptManifestIsRefused(t *testing.T) {
 	s, _ := testBlobStore(t, 1<<30)

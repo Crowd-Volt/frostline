@@ -280,3 +280,73 @@ func TestBundleVerbsOnlyUseBlobsTheTokenHolds(t *testing.T) {
 		t.Fatalf("a _blob action other than need and assemble: %v", err)
 	}
 }
+
+// An empty file has no blob: the client never sends one (callerio.Bundle) and the core never reads one, so the guard must
+// not ask for it. A real build has them (an unsigned bundle's _CodeSignature/CodeSignature is 0 bytes): before this, need
+// named the empty file and the client failed "the box asked for entry N, which is not a file of this bundle".
+func TestBundleVerbsNeedNoBlobForAnEmptyFile(t *testing.T) {
+	empty := Digest(sha256.Sum256(nil))
+	manifest := []byte(`{"v":1,"entries":[{"path":"a","dir":true},{"path":"a/Current","link":"_CodeSignature"},` +
+		`{"path":"a/_CodeSignature","dir":true},{"path":"a/_CodeSignature/CodeSignature","mode":420,"size":0,"sha256":"` + empty.String() + `"}]}`)
+	assembled := Digest(sha256.Sum256([]byte("the assembled tar")))
+	h := newHarness(t, &harnessOpts{auth: twoTokens(), script: func(t *testing.T, conn *wire.Conn, c *wire.Call, _ []*os.File) {
+		result := `{"missing":[]}`
+		if bytes.Contains(c.Args, []byte("assemble")) {
+			result = `{"sha":"` + assembled.String() + `","size":10}`
+		}
+		_ = conn.Send(wire.Exit{Code: 0, Result: []byte(result)})
+		_, _, _ = conn.Recv()
+	}})
+	agent := h.agentClient(t)
+	md, err := agent.Upload(context.Background(), tempFile(t, manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(action string) (wire.Exit, error) {
+		call := testCall("alice")
+		call.Verb, call.Args = "_blob", []byte(`{"action":"`+action+`","sha":"`+md.String()+`"}`)
+		return agent.Call(context.Background(), call, nil, Streams{}, nil, nil)
+	}
+	if exit, err := run("need"); err != nil || string(exit.Result) != `{"missing":[]}` {
+		t.Fatalf("need over a tree whose only file is empty: %s %v", exit.Result, err)
+	}
+	if _, err := run("assemble"); err != nil {
+		t.Fatalf("assemble over a tree whose only file is empty: %v", err)
+	}
+	if !h.srv.usable(Grant{Name: "agent", Key: 2}, assembled) {
+		t.Fatal("the assembled bundle is not the assembling token's")
+	}
+}
+
+// The guard decides an entry is empty by its digest, never by its declared size: a manifest that says size 0 for a digest
+// the token does not hold (another token's blob) is still asked for and refused, whatever the core would say of that size.
+func TestBundleVerbsAskForADigestDeclaredEmpty(t *testing.T) {
+	file := []byte("another token's file")
+	fd := Digest(sha256.Sum256(file))
+	manifest := []byte(`{"v":1,"entries":[{"path":"a","mode":420,"size":0,"sha256":"` + fd.String() + `"}]}`)
+	h := newHarness(t, &harnessOpts{auth: twoTokens(), script: func(t *testing.T, conn *wire.Conn, c *wire.Call, _ []*os.File) {
+		_ = conn.Send(wire.Exit{Code: 0, Result: []byte(`{"missing":[]}`)})
+		_, _, _ = conn.Recv()
+	}})
+	if _, err := h.client.Upload(context.Background(), tempFile(t, file)); err != nil { // the admin token holds the file
+		t.Fatal(err)
+	}
+	agent := h.agentClient(t)
+	md, err := agent.Upload(context.Background(), tempFile(t, manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(action string) (wire.Exit, error) {
+		call := testCall("alice")
+		call.Verb, call.Args = "_blob", []byte(`{"action":"`+action+`","sha":"`+md.String()+`"}`)
+		return agent.Call(context.Background(), call, nil, Streams{}, nil, nil)
+	}
+	exit, err := run("need")
+	if err != nil || string(exit.Result) != `{"missing":[0]}` {
+		t.Fatalf("need for a digest declared empty: %s %v", exit.Result, err)
+	}
+	var remote *RemoteError
+	if _, err = run("assemble"); !errors.As(err, &remote) || remote.Kind != KindBlobMissing {
+		t.Fatalf("assemble over a digest declared empty that the token does not hold: %v", err)
+	}
+}

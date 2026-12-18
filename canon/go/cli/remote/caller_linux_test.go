@@ -624,3 +624,53 @@ func TestPushTreeOpensOnlyAsManyFilesAsItUploads(t *testing.T) {
 		t.Fatalf("the box received %d bytes", got)
 	}
 }
+
+// An unpacked Expo/EAS simulator build goes up as a bundle: frameworks with version links, a resource bundle whose
+// _CodeSignature/CodeSignature is an empty file, and a link at the top. Before the fix every push of one failed "the box
+// asked for entry N, which is not a file of this bundle", because the box's guard asked for the empty file's blob.
+func TestCallerPushesAnExpoShapedBundleWithLinksAndEmptyFiles(t *testing.T) {
+	r := newRig(t, nil)
+	app := appTree(t)
+	fw := filepath.Join(app, "Frameworks", "ExpoFileSystem.framework")
+	sig := filepath.Join(fw, "expo-file-system_ExpoFileSystem.bundle", "_CodeSignature")
+	if err := os.MkdirAll(filepath.Join(fw, "Versions", "A"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sig, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string]string{
+		filepath.Join(fw, "Versions", "A", "ExpoFileSystem"): strings.Repeat("\xcf\xfa\xed\xfe", 2048),
+		filepath.Join(sig, "CodeResources"):                  "<plist/>",
+		filepath.Join(sig, "CodeSignature"):                  "",
+		filepath.Join(app, "assets", "empty.json"):           "",
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil { //nolint:gosec // G306: a bundle file is 0644
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		filepath.Join(fw, "Versions", "Current"): "A",
+		filepath.Join(fw, "ExpoFileSystem"):      "Versions/Current/ExpoFileSystem",
+		filepath.Join(app, "Current.jsbundle"):   "main.jsbundle",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listing, err := runApp(t, r, transferOf(t, app), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Frameworks/ExpoFileSystem.framework/expo-file-system_ExpoFileSystem.bundle/_CodeSignature/CodeSignature ",
+		"assets/empty.json ", "Frameworks/ExpoFileSystem.framework/Versions/Current ", "Current.jsbundle ",
+	} {
+		if !strings.Contains(listing, want) {
+			t.Errorf("the box assembled %q, missing %q", listing, want)
+		}
+	}
+	if r.core.appCalls() != 1 || r.core.needs.Load() != 1 || r.core.assembly.Load() != 1 {
+		t.Fatalf("calls: app-test %d, need %d, assemble %d", r.core.appCalls(), r.core.needs.Load(), r.core.assembly.Load())
+	}
+}

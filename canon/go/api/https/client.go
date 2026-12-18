@@ -1059,9 +1059,6 @@ func (c *Client) artifact(ctx context.Context, in *frameReader, a wire.Artifact,
 	return sink(ctx, a, f)
 }
 
-// emptyDigest is the digest of no bytes.
-var emptyDigest = Digest(sha256.Sum256(nil))
-
 // Check makes the cheapest authenticated request there is, a HEAD of the empty blob, so a login can prove the pinned key,
 // the token and this build before it saves anything. The box answers 200 with the blob's state, or the refusal.
 func (c *Client) Check(ctx context.Context) error {

@@ -15,6 +15,9 @@ import (
 // Digest is a SHA-256 value: a blob's content address or a client build's hash.
 type Digest [sha256.Size]byte
 
+// emptyDigest is the digest of no bytes: an empty file's, which has no blob to send or hold.
+var emptyDigest = Digest(sha256.Sum256(nil))
+
 // Pin is the SHA-256 of a server certificate's SubjectPublicKeyInfo.
 type Pin [sha256.Size]byte
 

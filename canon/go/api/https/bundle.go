@@ -58,8 +58,8 @@ func (s *Server) bundleGuard(ctx context.Context, grant Grant, call *wire.Call) 
 			continue // a directory or a link: the core's own parse decides whether the entry is valid
 		}
 		d, perr := ParseDigest(sum)
-		if perr != nil {
-			continue
+		if perr != nil || d == emptyDigest {
+			continue // an empty file has no blob to hold: the client never sends one and the core never reads one
 		}
 		files = append(files, file{d, i})
 	}
