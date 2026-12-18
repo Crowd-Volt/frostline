@@ -1759,9 +1759,12 @@ def print_profile(runs, top=30, dump=None):
         say(f'PR-CHECK profile written to {dump}')
 
 
+TEST_TOOLS = 'canon/ci/test_tools.py'
+
+
 def test_tools():
     """canon/ci/test_tools.py as a module, or None where this file stands alone (a fixture repository without the Go tree)."""
-    path = REPO / 'canon/ci/test_tools.py'
+    path = REPO / TEST_TOOLS
     if not (path.is_file() and (REPO / 'canon/go/tools/check.py').is_file()):
         return None
     spec = importlib.util.spec_from_file_location('frostline_test_tools', path)
@@ -2388,6 +2391,8 @@ def check_scope(paths: list[str] | None, suites: list[str]) -> tuple[str, dict[s
     if len(go) < len(heavy):
         return 'full', None, f'{len(heavy) - len(go)} changed paths can change what a box runs (first: {sorted(set(heavy) - set(go))[0]})'
     picked = {s: None for p in paths if light_path(p) for s in [suite_of(p, suites)] if s and not p.endswith('.md')}
+    if TEST_TOOLS in paths and (tools := test_tools()) is not None:   # a tool a suite is given may no longer come: run them
+        picked.update({s: None for s in tools.TOOLED_SUITES if s in suites})
     if go:
         picked.update({s: None for s in go_suites(suites)})
     rest = [s for s in suites if s not in picked]

@@ -1,34 +1,112 @@
 #!/usr/bin/env python3
-"""Make CACHE/canvaskit (the CanvasKit the live canvas draws device scenes with) from the public npm package.
+"""Make CACHE/canvaskit (the CanvasKit the live canvas draws device scenes with): our own Skia build, pinned by sha256.
 
-  fetch_canvaskit.py CACHE [--archive FILE]
+  fetch_canvaskit.py CACHE [--release-repo OWNER/NAME] [--build-in DIR]
+                                            keep CACHE/canvaskit when it holds the pinned files, else take them from a release of
+                                            OWNER/NAME (gh reads it), else (with --build-in) build them in a new folder in DIR,
+                                            removed after
+  fetch_canvaskit.py CACHE --from DIR       take them from DIR (a copy of a build, or of a release's assets)
+  fetch_canvaskit.py CACHE --build SKIA     build them: SKIA is a Skia checkout folder, cloned there when missing
 
 CACHE is the kit build's inputs `cache` folder; make_kit412.py puts canvaskit/ into the kit as stack/canvaskit/, beside
 canvaskit-NOTICES.txt (the licences of everything canvaskit.wasm links: stack/legal/THIRD-PARTY-NOTICES names them).
 
-The files are the package's bin/canvaskit.js and bin/canvaskit.wasm, byte for byte: canvaskit-wasm 0.42.0 (its licence is
-in stack/legal/components.json). The archive's sha256 and each file's sha256 are checked; on any difference nothing is written. --archive uses a
-copy already on disk instead of downloading it. The kit is the only place the browser's copy comes from: live.py serves
-it, checked against FILES again at its start, and nothing reaches out for it while serving.
+The files are canvaskit.js and canvaskit.wasm as Skia's modules/canvaskit/compile.sh makes them at SKIA_COMMIT (the
+canvaskit-wasm 0.42.0 release) with FLAGS: Ganesh on WebGL, paths, images (PNG, JPEG, WebP and GIF decode), gradients,
+shaders and image, colour and mask filters. No text, paragraph, Skottie, path ops, SKP or effect serialization, Canvas2D
+emulation, matrix helpers or image encoders: about half the npm build's bytes, which is most of a cold first visit's time
+on a slow link. The build is reproducible (clean builds in two checkouts on x86_64 and one on arm64 Linux give the pinned
+bytes): the wasm holds source paths relative to its build folder, so that folder is always SKIA/out/canvaskit-frostline.
+It takes about 6 min
+and up to 9 GB of build tree, so it runs once per pinned Skia commit, never per kit: the kit build reads CACHE/canvaskit, and
+when that is missing the files come from a release of the repository --release-repo names, where the canary attached them
+beside the kit (SHA256SUMS lists them; it is not signature-checked here, and needs not be: what protects the files is that
+each must have its pin in FILES), and when no release has them yet (the first canary after a new pin) the canary builds them
+once with --build-in. Whichever route, each file's sha256 is checked against FILES; on any difference nothing is written.
+
+What the build runs is pinned too: Skia by commit and its git dependencies by the commits its DEPS names; gn, ninja,
+emscripten and node (TOOLCHAIN) and the JRE by sha256, each fetched and checked here and put where Skia's scripts and emsdk
+look first, because they check none of them; emscripten's own npm packages by the integrity hashes of the
+package-lock.json in its checked archive. Every step runs in a process group of its own that ends with it, on BUILD_SECONDS
+and when this process dies (keep_group), so a stopped build leaves nothing running. The kit is the only place the browser's copy comes from: live.py serves it, checked against FILES
+again at its start, and nothing reaches out for it while serving.
 """
 import argparse
+import ctypes
 import hashlib
+import json
+import os
+import platform
 import shutil
+import signal
+import subprocess
 import sys
-import tarfile
 import tempfile
+import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
-VERSION = '0.42.0'
-URL = 'https://registry.npmjs.org/canvaskit-wasm/-/canvaskit-wasm-%s.tgz' % VERSION
-ARCHIVE_SHA256 = 'ba667f46830ac2a70c6d76ab2c1ac790b0d15a2bf6ed2c842ce97231478b1f80'
-# the files kept, from the package's bin/; review/live/live.py pins the same two (a test holds them equal)
+SKIA_URL = 'https://skia.googlesource.com/skia.git'
+SKIA_COMMIT = '66108990f8f6edbfe9650d7023b5cf1154d71910'   # "[canvaskit] Update metadata for 0.42.0", 2026-08-19
+EMSDK = '4.0.7'   # what Skia's bin/activate-emsdk installs at SKIA_COMMIT; installed here by name: that script skips arm64
+# emsdk 4.0.7 has no native Closure Compiler for arm64 Linux and runs its Java one there: a pinned JRE, for the build only
+# (never shipped), gives the same canvaskit.js (MEASURED on lab 12: the pinned pair, byte for byte)
+JRE_URL = ('https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/'
+           'OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz')
+JRE_SHA256 = '52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72'
+JRE_MAX = 128 << 20
+# compile.sh's switches; everything else is its release build (skia_canvaskit_enable_rt_shader is on in compile.sh itself)
+FLAGS = ('no_skottie', 'no_font', 'no_paragraph', 'no_pathops', 'no_canvas', 'no_matrix', 'no_skp_serialization',
+         'no_effects_deserialization', 'no_encode_png', 'no_encode_jpeg', 'no_encode_webp')
+# the build's two files; review/live/live.py pins the same two (a test holds them equal)
 FILES = {
-    'canvaskit.js': '443777592179808354031cf411d8d43cac9f6b98d1227123c5c22d401b0fbf7f',
-    'canvaskit.wasm': '25ebed8e60158c5854f8dc807b936daca21354f8bfb6a2231266b0a93812f301',
+    'canvaskit.js': 'eb852eb9fcd78bae40c78b73d0a91932abe6e1b89e486427ea99a120a60c0546',
+    'canvaskit.wasm': '160f316c8d870681d66c046d939e18acba5d4cc8a5891960435c45662a3d27d3',
 }
-MAX_FILE = 64 << 20   # a member larger than this is not the pinned file: refused before it is read
+# what the build downloads and runs besides Skia's git dependencies and the JRE, by machine: Skia's bin/fetch-gn and
+# bin/fetch-ninja and emsdk check none of them, so each is fetched here, checked, and put where they look first
+GN = 'git_revision:b2afae122eeb6ce09c52d63f67dc53fc517dbdc8'   # bin/fetch-gn at SKIA_COMMIT
+NINJA = 'version:2@1.12.1.chromium.4'   # DEPS ninja_version at SKIA_COMMIT
+EMSCRIPTEN = 'ef4e9cedeac3332e4738087567552063f4f250d3'   # EMSDK's release in emsdk's emscripten-releases-tags.json
+NODE = '20.18.0'   # the node emsdk's sdk for EMSDK uses (its sums are nodejs.org's own SHASUMS256)
+CIPD = 'https://chrome-infra-packages.appspot.com/dl/'
+BUILDS = 'https://storage.googleapis.com/webassembly/emscripten-releases-builds/'
+TOOLCHAIN = {
+    'x86_64': {
+        'gn': (CIPD + 'gn/gn/linux-amd64/+/' + GN, '6a3bfc53d825bccac5e5b4b7bdcc10ce9396a04a689ac684ec3308ca5c7f3d9c'),
+        'ninja': (CIPD + 'infra/3pp/tools/ninja/linux-amd64/+/' + NINJA,
+                  '3f1f1cc0f69a1bcfdf67fb6c2bc7419b1dd812bb8d0e79afa9bfa8a3553b5082'),
+        'emscripten': (BUILDS + 'linux/%s/wasm-binaries.tar.xz' % EMSCRIPTEN,
+                       '60079078b1ecc4e96ab01c4189aceeff9049a1bb2544123295e9841b91a9410d'),
+        'node': (BUILDS + 'deps/node-v%s-linux-x64.tar.xz' % NODE,
+                 '4543670b589593f8fa5f106111fd5139081da42bb165a9239f05195e405f240a'),
+    },
+    'aarch64': {
+        'gn': (CIPD + 'gn/gn/linux-arm64/+/' + GN, '376e1358ded109d955b8eb55ba2a7dec0e95ab1f8dfe0e18011e06eed78a011f'),
+        'ninja': (CIPD + 'infra/3pp/tools/ninja/linux-arm64/+/' + NINJA,
+                  '467bb097b2a0d343b13ec8bf158354b6cd54fbbd57d117967d1cb832da41e6c5'),
+        'emscripten': (BUILDS + 'linux/%s/wasm-binaries-arm64.tar.xz' % EMSCRIPTEN,
+                       'caa10ae2d2b01eb290957e96636f0a6861e7305c8d991c762379542208415793'),
+        'node': (BUILDS + 'deps/node-v%s-linux-arm64.tar.xz' % NODE,
+                 'a9ce85675ba33f00527f6234d90000946c0936fb4fca605f1891bb5f4fe6fb0a'),
+    },
+}
+TOOL_MAX = 512 << 20   # a download larger than this is not the pinned archive (the largest is ~300 MB)
+BUILD_SECONDS = 3000   # the whole build, every step together; past it the step's process group is stopped
+# bin/fetch-gn in the build's checkout: Skia's own downloads gn and checks nothing, and compile.sh and git-sync-deps run it
+FETCH_GN = '''#!/usr/bin/env python3
+# Put here by canon/stack/kit/fetch_canvaskit.py in place of Skia's own, which downloads gn and checks nothing: bin/gn is
+# the gn of a checked archive. Nothing is fetched; a gn that is not that one stops the build.
+import hashlib, os, sys
+os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+for path in ('bin/gn', 'third_party/gn/gn'):
+    with open(path, 'rb') as f:
+        if hashlib.sha256(f.read()).hexdigest() != %r:
+            sys.exit('fetch-gn: %%s is not the checked gn' %% path)
+'''
+MAX_FILE = 64 << 20   # a file larger than this is not the pinned file: refused before it is read
+RELEASES = 20   # the newest releases looked at for them
 
 
 def sha(path):
@@ -37,27 +115,6 @@ def sha(path):
         for block in iter(lambda: f.read(1 << 20), b''):
             h.update(block)
     return h.hexdigest()
-
-
-def extract(archive, out):
-    """Write package/bin/<name> of ARCHIVE for each name in FILES under OUT (mode 0644). Every other member is skipped;
-    a kept name that is not a regular file is refused."""
-    out.mkdir(parents=True, exist_ok=True)
-    found = set()
-    with tarfile.open(archive, 'r:gz') as tf:
-        for m in tf.getmembers():
-            name = m.name[len('package/bin/'):] if m.name.startswith('package/bin/') else None
-            if name not in FILES:
-                continue
-            if not m.isfile() or m.size > MAX_FILE:
-                raise SystemExit('fetch_canvaskit: package/bin/%s is not a regular file of the pinned size' % name)
-            with tf.extractfile(m) as src, open(out / name, 'wb') as dst:
-                shutil.copyfileobj(src, dst)
-            (out / name).chmod(0o644)
-            found.add(name)
-    missing = sorted(set(FILES) - found)
-    if missing:
-        raise SystemExit('fetch_canvaskit: the archive has no %s' % ', '.join(missing))
 
 
 def check(folder):
@@ -79,13 +136,19 @@ def canvaskit_dir(cache):
     return check(Path(cache) / 'canvaskit')
 
 
-def build(cache, archive, archive_sha256=ARCHIVE_SHA256):
-    if sha(archive) != archive_sha256:
-        raise SystemExit('fetch_canvaskit: %s is not the pinned archive (sha256 %s)' % (archive, archive_sha256))
-    target = Path(cache) / 'canvaskit'
+def take(cache, source):
+    """Copy the pinned files from SOURCE (a folder that may hold others too) to CACHE/canvaskit, each checked; a regular
+    file only. On any refusal CACHE/canvaskit is left as it was."""
+    source, target = Path(source), Path(cache) / 'canvaskit'
     with tempfile.TemporaryDirectory(prefix='canvaskit-', dir=str(Path(cache))) as scratch:
         made = Path(scratch) / 'canvaskit'
-        extract(archive, made)
+        made.mkdir()
+        for name in FILES:
+            src = source / name
+            if src.is_symlink() or not src.is_file() or src.stat().st_size > MAX_FILE:
+                raise SystemExit('fetch_canvaskit: %s is not a regular file of the pinned size' % src)
+            shutil.copyfile(src, made / name)
+            (made / name).chmod(0o644)
         check(made)
         # the checked files replace the old ones; not atomic: a crash between the two steps leaves no canvaskit/, and the
         # next run makes it again
@@ -95,23 +158,237 @@ def build(cache, archive, archive_sha256=ARCHIVE_SHA256):
     return target
 
 
+def run(argv, cwd=None, env=None, deadline=None, log=None):
+    """Run ARGV under a keeper (keep_group) that leads a process group of its own: the whole group is stopped past DEADLINE
+    (a time.monotonic()), on any exception here, and when this process dies. A step that fails stops the build."""
+    keeper = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '--keep-group', str(os.getpid()), '--',
+                               *map(str, argv)], cwd=cwd, env=env, start_new_session=True, stdout=log,
+                              stderr=subprocess.STDOUT if log else None)
+    try:
+        rc = keeper.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        end_group(keeper)
+        raise SystemExit('fetch_canvaskit: %s ran past the build\'s deadline: stopped, with its whole process group'
+                         % ' '.join(map(str, argv[:3]))) from None
+    except BaseException:
+        end_group(keeper)
+        raise
+    if rc:
+        raise SystemExit('fetch_canvaskit: %s exited %d' % (' '.join(map(str, argv[:3])), rc))
+
+
+def end_group(keeper):
+    """Stop KEEPER's process group: its pgid is its pid (it leads a new session), and it is not reaped yet, so the pid is
+    still that group's"""
+    try:
+        os.killpg(keeper.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    keeper.wait()
+
+
+def keep_group(parent, argv):
+    """--keep-group PARENT -- ARGV, as run() starts it: the leader of a new process group, it runs ARGV in that group and
+    stops the whole group (its own pgid, with SIGKILL) when PARENT dies (PR_SET_PDEATHSIG) or when it is told to stop."""
+    if os.getpgrp() != os.getpid():   # never signal a group it does not lead
+        raise SystemExit('fetch_canvaskit: --keep-group must lead a process group of its own')
+
+    def stop(*_):
+        os.killpg(os.getpid(), signal.SIGKILL)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, stop)
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)   # PR_SET_PDEATHSIG: SIGTERM when PARENT goes
+    if os.getppid() != parent:   # it went before that was set
+        stop()
+    return subprocess.Popen(argv).wait()
+
+
+def machine():
+    m = platform.machine().lower()
+    return {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(m, m)
+
+
+def fetch_checked(url, want, dest, most=TOOL_MAX):
+    """Download URL to DEST, refused (and removed) unless it is at most MOST bytes and its sha256 is WANT -> DEST"""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + '.part')
+    h, size = hashlib.sha256(), 0
+    try:
+        with urllib.request.urlopen(url, timeout=300) as r, open(part, 'wb') as f:
+            for block in iter(lambda: r.read(1 << 20), b''):
+                size += len(block)
+                if size > most:
+                    raise SystemExit('fetch_canvaskit: %s is larger than %d bytes, not the pinned one' % (url, most))
+                h.update(block)
+                f.write(block)
+        if h.hexdigest() != want:
+            raise SystemExit('fetch_canvaskit: %s is not the pinned one (sha256 %s, not %s)' % (url, h.hexdigest(), want))
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    part.rename(dest)
+    return dest
+
+
+def unzip_one(archive, name, dest):
+    """the member NAME of the zip ARCHIVE, written to DEST as an executable -> DEST"""
+    with zipfile.ZipFile(archive) as z:
+        try:
+            data = z.read(name)
+        except KeyError:
+            raise SystemExit('fetch_canvaskit: %s holds no %s' % (archive, name)) from None
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.unlink(missing_ok=True)
+    dest.write_bytes(data)
+    dest.chmod(0o755)
+    return dest
+
+
+def put_gn(skia, pins):
+    """bin/gn (and depot_tools' third_party/gn/gn) from the checked archive, and a bin/fetch-gn that fetches nothing and
+    stops the build unless they are that gn"""
+    archive = fetch_checked(*pins['gn'], skia / 'out' / 'toolchain' / 'gn.zip')
+    gn = unzip_one(archive, 'gn', skia / 'bin' / 'gn')
+    unzip_one(archive, 'gn', skia / 'third_party' / 'gn' / 'gn')
+    (skia / 'bin' / 'fetch-gn').write_text(FETCH_GN % sha(gn))
+
+
+def put_ninja_and_emsdk(skia, pins):
+    """third_party/ninja/ninja from the checked archive, recorded in bin/ninja.version as bin/fetch-ninja records what it
+    downloads (so it says "Already up to date"), and emsdk's two archives in its downloads/ folder by the names it gives them
+    (it reuses a file there when EMSDK_KEEP_DOWNLOADS is set)"""
+    ninja = unzip_one(fetch_checked(*pins['ninja'], skia / 'out' / 'toolchain' / 'ninja.zip'), 'ninja',
+                      skia / 'third_party' / 'ninja' / 'ninja')
+    (skia / 'bin' / 'ninja.version').write_text(json.dumps({'version': NINJA, 'sha256': sha(ninja)}, sort_keys=True,
+                                                           indent=2))
+    downloads = skia / 'third_party' / 'externals' / 'emsdk' / 'downloads'
+    for name, prefix in (('emscripten', EMSCRIPTEN + '-'), ('node', '')):
+        url, want = pins[name]
+        fetch_checked(url, want, downloads / (prefix + url.rsplit('/', 1)[1]))
+
+
+def build(skia, deadline=None):
+    """Build the files from Skia at SKIA_COMMIT in the checkout SKIA (cloned there when it is missing) -> the folder they are
+    in, SKIA/out/canvaskit-frostline. Needs git, python3 and network for Skia's pinned dependencies and TOOLCHAIN (and on
+    arm64, the pinned JRE); about 6 min on x86_64 Linux, the same bytes on arm64. Every step stops at DEADLINE (by default
+    BUILD_SECONDS from now)."""
+    deadline = time.monotonic() + BUILD_SECONDS if deadline is None else deadline
+    pins = TOOLCHAIN.get(machine())
+    if pins is None:
+        raise SystemExit('fetch_canvaskit: no pinned toolchain for %s (TOOLCHAIN)' % machine())
+    skia = Path(skia).resolve()
+    if not skia.exists():
+        run(['git', 'clone', '--filter=blob:none', '--no-checkout', SKIA_URL, str(skia)], deadline=deadline)
+    run(['git', '-C', str(skia), '-c', 'gc.auto=0', 'fetch', '--filter=blob:none', 'origin', SKIA_COMMIT], deadline=deadline)
+    run(['git', '-C', str(skia), '-c', 'advice.detachedHead=false', 'checkout', '--detach', SKIA_COMMIT], deadline=deadline)
+    try:
+        put_gn(skia, pins)   # before git-sync-deps, which runs bin/fetch-gn
+        run([sys.executable, 'tools/git-sync-deps'], cwd=skia, env=dict(os.environ, GIT_SYNC_DEPS_SKIP_EMSDK='1'),
+            deadline=deadline)
+        put_ninja_and_emsdk(skia, pins)
+        emsdk = skia / 'third_party' / 'externals' / 'emsdk' / 'emsdk.py'
+        for step in ('install', 'activate'):
+            run([sys.executable, str(emsdk), step, '--permanent', EMSDK], cwd=skia,
+                env=dict(os.environ, EMSDK_KEEP_DOWNLOADS='1'), deadline=deadline)
+        out = skia / 'out' / 'canvaskit-frostline'
+        env = dict(os.environ, BUILD_DIR=str(out))
+        if machine() == 'aarch64':
+            env['PATH'] = '%s%s%s' % (jre(skia / 'out' / 'jre', deadline), os.pathsep, env.get('PATH', ''))
+        run(['./compile.sh', *FLAGS], cwd=skia / 'modules' / 'canvaskit', env=env, deadline=deadline)
+    finally:   # the checkout's own fetch-gn back, so a later checkout of another commit is not refused
+        subprocess.run(['git', '-C', str(skia), 'checkout', '--', 'bin/fetch-gn'], capture_output=True)
+    return out
+
+
+def jre(folder, deadline=None):
+    """-> the bin folder of the pinned JRE in FOLDER, downloaded and checked first when it is not there yet"""
+    folder = Path(folder)
+    if not (folder / 'bin' / 'java').is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        archive = fetch_checked(JRE_URL, JRE_SHA256, folder.with_suffix('.tar.gz'), JRE_MAX)
+        run(['tar', '-xzf', str(archive), '-C', str(folder), '--strip-components=1', '--no-same-owner'], deadline=deadline)
+        archive.unlink()
+    return folder / 'bin'
+
+
+def from_release(scratch, repo, releases=RELEASES):
+    """-> a folder holding the pinned files from the newest of REPO's (OWNER/NAME) last RELEASES releases whose SHA256SUMS lists both with
+    their pinned sha256, or None. gh reads the repository; a release that lists other bytes is passed over."""
+    try:
+        listed = subprocess.run(['gh', 'release', 'list', '-R', repo, '-L', str(releases), '--json', 'tagName'],
+                                capture_output=True, text=True)
+    except OSError as e:   # no gh here
+        print('fetch_canvaskit: gh could not run: %s' % e)
+        return None
+    if listed.returncode:
+        print('fetch_canvaskit: gh could not list %s releases: %s' % (repo, listed.stderr.strip()[:200]))
+        return None
+    for tag in [row['tagName'] for row in json.loads(listed.stdout or '[]')]:
+        folder = Path(scratch) / tag.replace('/', '_')
+        got = subprocess.run(['gh', 'release', 'download', tag, '-R', repo, '-D', str(folder), '-p', 'SHA256SUMS'],
+                             capture_output=True, text=True)
+        if got.returncode:
+            continue
+        rows = {}
+        for line in (folder / 'SHA256SUMS').read_text().splitlines():
+            digest, _, name = line.partition('  ')
+            rows[name] = digest
+        if any(rows.get(name) != want for name, want in FILES.items()):
+            continue
+        run(['gh', 'release', 'download', tag, '-R', repo, '-D', str(folder), *[a for n in FILES for a in ('-p', n)]])
+        print('fetch_canvaskit: from release %s of %s' % (tag, repo))
+        return folder
+    print('fetch_canvaskit: none of the last %d releases of %s carries the pinned files' % (releases, repo))
+    return None
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ['--keep-group']:   # run() starts this; never by hand
+        if len(argv) < 4 or argv[2] != '--' or not argv[1].isdigit():
+            raise SystemExit('fetch_canvaskit: --keep-group PARENT -- ARGV')
+        return keep_group(int(argv[1]), argv[3:])
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('cache', type=Path, help="the inputs' cache folder to write canvaskit/ into")
-    ap.add_argument('--archive', type=Path, help='the pinned archive, already downloaded')
+    how = ap.add_mutually_exclusive_group()
+    how.add_argument('--from', dest='source', type=Path, help='a folder holding the pinned files')
+    how.add_argument('--build', type=Path, metavar='SKIA', help='build the files in this Skia checkout (cloned when missing)')
+    how.add_argument('--build-in', type=Path, metavar='DIR', help='when neither the cache nor a release holds the pinned files, '
+                     'build them in a new folder in DIR, removed after')
+    ap.add_argument('--release-repo', metavar='OWNER/NAME', help='the repository whose releases may carry the files (the canary '
+                    'passes the one canon/ci/release.py publishes to); without it no release is asked')
     args = ap.parse_args(argv)
     if not args.cache.is_dir():
         raise SystemExit('fetch_canvaskit: %s is not a folder' % args.cache)
-    with tempfile.TemporaryDirectory(prefix='canvaskit-dl-') as scratch:
-        archive = args.archive
-        if archive is None:
-            archive = Path(scratch) / 'canvaskit-wasm.tgz'
-            with urllib.request.urlopen(URL, timeout=120) as r, open(archive, 'wb') as f:
-                if f.write(r.read(MAX_FILE + 1)) > MAX_FILE:   # the pinned archive is far smaller: never fill the disk
-                    raise SystemExit('fetch_canvaskit: %s is larger than %d bytes, not the pinned archive' % (URL, MAX_FILE))
-        target = build(args.cache, archive)
-    print('canvaskit', VERSION, target, ' '.join('%s %s' % (n, h[:12]) for n, h in FILES.items()))
+    if args.source:
+        target = take(args.cache, args.source)
+    elif args.build:
+        target = take(args.cache, build(args.build))
+    else:
+        try:
+            target = canvaskit_dir(args.cache)
+            print('fetch_canvaskit: %s already holds the pinned files' % target)
+        except SystemExit:
+            target = fetch(args)
+    print('canvaskit', 'skia', SKIA_COMMIT[:12], target, ' '.join('%s %s' % (n, h[:12]) for n, h in FILES.items()))
     return 0
+
+
+def fetch(args):
+    """CACHE/canvaskit from a release, else built in a new folder in --build-in (gone after, with its tree)"""
+    with tempfile.TemporaryDirectory(prefix='canvaskit-dl-', dir=str(args.cache)) as scratch:
+        source = from_release(scratch, args.release_repo) if args.release_repo else None
+        if source is not None:
+            return take(args.cache, source)
+    if args.build_in is None:
+        raise SystemExit('fetch_canvaskit: no pinned CanvasKit in %s or in a release: build it once with --build SKIA, or '
+                         'copy it in with --from DIR' % args.cache)
+    args.build_in.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='canvaskit-skia-', dir=str(args.build_in)) as tree:
+        print('fetch_canvaskit: building Skia %s in %s (about 6 min, once per pin)' % (SKIA_COMMIT[:12], tree), flush=True)
+        return take(args.cache, build(Path(tree) / 'skia'))
 
 
 if __name__ == '__main__':

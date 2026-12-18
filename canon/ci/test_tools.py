@@ -7,6 +7,7 @@ pr_check puts them on every test process's PATH and environment, so a test never
 one. Each is pinned, checked against a digest and kept in the Go gate's cache (canon/go/tools/check.py): a runner needs no
 installation step and cannot drift from the build's toolchain. A tool that cannot be had stops the check (CANNOT RUN).
 """
+import fcntl
 import hashlib
 import importlib.util
 import os
@@ -14,7 +15,9 @@ import platform
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -37,9 +40,20 @@ CHROME_SHELL_SUMS = {
     'linux-amd64': '0809928b7d89fff5fbb0f135afd93b950be8d4260631eda83f9ab7bda23e5e2b',
 }
 CHROME_SHELL_DIRS = {'linux-arm64': 'linux-arm64', 'linux-amd64': 'linux64'}
-# the CanvasKit live.py pins (review/live/live.py CANVASKIT_SHA256): canvaskit-wasm's npm tarball, whose bin/ holds the two
-CANVASKIT_NPM = '0.42.0'
-CANVASKIT_NPM_SUM = 'ba667f46830ac2a70c6d76ab2c1ac790b0d15a2bf6ed2c842ce97231478b1f80'
+# the shell's shared libraries a bare Ubuntu runner may lack, and their packages (check-runner had neither of the last two, 12-17)
+CHROME_PACKAGES = {'libnss3.so': 'libnss3', 'libnspr4.so': 'libnspr4', 'libdbus-1.so.3': 'libdbus-1-3',
+                   'libxkbcommon.so.0': 'libxkbcommon0', 'libXcomposite.so.1': 'libxcomposite1', 'libXdamage.so.1': 'libxdamage1',
+                   'libXfixes.so.3': 'libxfixes3', 'libdrm.so.2': 'libdrm2', 'libXrandr.so.2': 'libxrandr2', 'libgbm.so.1': 'libgbm1'}
+# the CanvasKit live.py pins (review/live/live.py CANVASKIT_SHA256): our own Skia build, made as the kit build makes it
+# (canon/stack/kit/fetch_canvaskit.py --build: pinned Skia commit, emsdk and, on arm64, JRE) once per pin, and checked against
+# that file's FILES, which a test holds equal to live.py's pins and the page's review/live/scene/kitpins.js
+FETCH_CANVASKIT = REPO / 'canon/stack/kit/fetch_canvaskit.py'
+CANVASKIT_BUILD_SECONDS = 3600   # fetch_canvaskit's own BUILD_SECONDS stops it first, with its whole process group
+CANVASKIT_LOCK_SECONDS = CANVASKIT_BUILD_SECONDS + 600   # how long a check waits for another's build before it cannot run
+CANVASKIT_LOCK_SAY = 60   # a line every this many seconds while it waits
+# where its ~9 GB build tree (Skia, its dependencies, emsdk) goes: a check runner's scratch disk, the one canon/ci/runner_scratch.py
+# binds /tmp over (pr_check's own budgeted TMPDIR would refuse 9 GB); a box without that disk builds beside the cache
+BUILD_SCRATCH = Path('/srv/scratch/tmp')
 REVIEW_SUITE = 'review'
 PROVIDED = 'FROSTLINE_PR_CHECK_TOOLS'   # set once provided: a check that a test starts inherits the tools and fetches nothing
 
@@ -55,6 +69,8 @@ LLVM = '19'
 MSL_PACKAGES = (f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools cmake ninja-build libvulkan-dev '
                 'mesa-vulkan-drivers')
 LAVAPIPE = Path('/usr/share/vulkan/icd.d/lvp_icd.json')
+# the suites given a tool of their own: a change to this file runs them whole (pr_check.py check_scope)
+TOOLED_SUITES = (CI_SUITE, REVIEW_SUITE, MSL_SUITE)
 
 
 class Missing(Exception):
@@ -89,14 +105,25 @@ def node_bin(gate, cache):
     return gate.install(cache, name, f'https://nodejs.org/dist/v{NODE}/{name}.tar.gz', NODE_SUMS[host], name) / 'bin'
 
 
+def chrome_libs(binary):
+    """the shared libraries BINARY needs that this box does not have (ldd's "not found" lines); Missing names their packages"""
+    run = subprocess.run(['ldd', str(binary)], capture_output=True, text=True, errors='replace', timeout=60)
+    lost = sorted({line.split()[0] for line in run.stdout.splitlines() if '=> not found' in line})
+    if lost:
+        packages = ' '.join(sorted({CHROME_PACKAGES.get(lib, '') for lib in lost} - {''}))
+        raise Missing(f'headless Chrome needs {", ".join(lost)}' + (f' (get them: sudo apt-get install -y {packages})' if packages else ''))
+    return binary
+
+
 def chrome_shell(cache, host):
-    """-> the pinned headless Chrome's binary, unpacked once into the cache (a .zip, so not the gate's tar install)"""
+    """-> the pinned headless Chrome's binary, unpacked once into the cache (a .zip, so not the gate's tar install), once its
+    shared libraries are all on this box: a test that cannot start it would fail, never skip"""
     name = f'chrome-headless-shell-{CHROME_SHELL}-{host}'
     target = cache / name
     binary = target / 'chrome-headless-shell'
     if binary.is_file():
         mark_used(target)
-        return binary
+        return chrome_libs(binary)
     print(f'PR-CHECK tools: fetch {name}', flush=True)
     url = (f'https://cdn.playwright.dev/builds/cft/{CHROME_SHELL}/{CHROME_SHELL_DIRS[host]}/'
            f'chrome-headless-shell-{CHROME_SHELL_DIRS[host]}.zip')
@@ -123,19 +150,92 @@ def chrome_shell(cache, host):
             if not binary.is_file():
                 raise
     mark_used(target)
-    return binary
+    return chrome_libs(binary)
 
 
-def canvaskit(gate, cache):
-    """-> the folder holding the pinned canvaskit.js and canvaskit.wasm (the npm package's bin/)"""
-    name = f'canvaskit-wasm-{CANVASKIT_NPM}'
-    folder = gate.install(cache, name, f'https://registry.npmjs.org/canvaskit-wasm/-/{name}.tgz', CANVASKIT_NPM_SUM, 'package')
-    # live.py takes CanvasKit only from a folder nobody else may write (the tar's folders come with this process's umask)
-    for path in (folder, folder / 'bin'):
-        path.chmod(0o755)
-    for name in ('canvaskit.js', 'canvaskit.wasm'):
-        (folder / 'bin' / name).chmod(0o644)
-    return folder / 'bin'
+def fetch_canvaskit():
+    spec = importlib.util.spec_from_file_location('frostline_fetch_canvaskit', FETCH_CANVASKIT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def build_parent(cache):
+    return BUILD_SCRATCH if BUILD_SCRATCH.is_dir() and os.access(BUILD_SCRATCH, os.W_OK | os.X_OK) else cache
+
+
+def canvaskit(cache, env):
+    """-> the folder holding the pinned canvaskit.js and canvaskit.wasm, built once per pin. One build at a time on a box (a lock
+    in the cache, waited for CANVASKIT_LOCK_SECONDS at most): a check that waits for it finds the files made. The build tree
+    goes with its temporary folder on the scratch disk (build_parent); only the two checked files are copied into the cache.
+    The build runs in a process group of its own (fetch_canvaskit.run), stopped whole on its deadline, on an error here and
+    when this process dies, so a stopped check leaves no build running beside the next one."""
+    kit = fetch_canvaskit()
+    target = cache / ('canvaskit-' + '-'.join(kit.FILES[name][:12] for name in sorted(kit.FILES)))
+    fd = os.open(cache / '.canvaskit.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        hold(fd, cache / '.canvaskit.lock')
+        if target.is_dir():
+            kit.check(target)   # a cached folder holding other bytes is refused, never served
+            return mark_used(target)
+        print(f'PR-CHECK tools: build CanvasKit at Skia {kit.SKIA_COMMIT[:12]} (once per pin)', flush=True)
+        left_behind(build_parent(cache))
+        with tempfile.TemporaryDirectory(prefix=f'frostline-canvaskit-{os.getpid()}-', dir=build_parent(cache)) as tmp, \
+                tempfile.TemporaryDirectory(prefix='.canvaskit-', dir=cache) as stage:
+            tmp = Path(tmp)
+            with (tmp / 'build.log').open('w+b') as log:
+                try:
+                    kit.run([sys.executable, '-B', str(FETCH_CANVASKIT), str(tmp), '--build', str(tmp / 'skia')], env=env,
+                            log=log, deadline=time.monotonic() + CANVASKIT_BUILD_SECONDS)
+                except SystemExit as e:
+                    log.seek(max(0, log.seek(0, os.SEEK_END) - 600))
+                    raise Missing(f'the CanvasKit build failed ({e}): ' + log.read().decode(errors='replace').strip()) from None
+            built = kit.take(stage, tmp / 'canvaskit')   # copied and checked again, onto the cache's disk
+            built.chmod(0o755)   # live.py takes CanvasKit only from a folder nobody else may write
+            built.rename(target)
+        return target
+    finally:
+        os.close(fd)
+
+
+def left_behind(parent):
+    """Remove the build trees in PARENT that a killed check of this user left: each is named for the pid that made it, and
+    that process is gone (its build went with it: fetch_canvaskit.run)"""
+    for tree in parent.glob('frostline-canvaskit-*-*'):
+        pid = tree.name.split('-')[2]
+        if not pid.isdigit() or tree.is_symlink() or not tree.is_dir() or tree.stat().st_uid != os.getuid():
+            continue
+        try:
+            os.kill(int(pid), 0)
+            continue   # its maker still runs
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            continue
+        print(f'PR-CHECK tools: remove {tree}, a CanvasKit build tree whose check (pid {pid}) is gone', flush=True)
+        shutil.rmtree(tree, ignore_errors=True)
+
+
+def hold(fd, lock):
+    """Take the lock FD (the file LOCK) and write who holds it there; while another check holds it, say so every
+    CANVASKIT_LOCK_SAY seconds, and past CANVASKIT_LOCK_SECONDS that check cannot run."""
+    start, said = time.monotonic(), None
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            pass
+        waited = time.monotonic() - start
+        holder = os.pread(fd, 200, 0).decode(errors='replace').strip() or 'another check'
+        if waited >= CANVASKIT_LOCK_SECONDS:
+            raise Missing(f'{lock}: {holder} has held the CanvasKit build for {waited:.0f} s, past {CANVASKIT_LOCK_SECONDS} s')
+        if said is None or time.monotonic() - said >= CANVASKIT_LOCK_SAY:
+            print(f'PR-CHECK tools: waiting for the CanvasKit build that {holder} holds ({waited:.0f} s)', flush=True)
+            said = time.monotonic()
+        time.sleep(min(1.0, CANVASKIT_LOCK_SAY, CANVASKIT_LOCK_SECONDS))
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, f'pid {os.getpid()} (since {time.strftime("%H:%M:%S")})'.encode(), 0)
 
 
 def worker(cache, go, env):
@@ -298,13 +398,13 @@ def provide(env, suites=()):
                 what = 'headless Chrome'
                 out['FROSTLINE_CHROME'] = str(chrome_shell(cache, gate.host_name()))
                 what = 'the pinned CanvasKit'
-                out['FROSTLINE_TEST_CANVASKIT'] = str(canvaskit(gate, cache))
+                out['FROSTLINE_TEST_CANVASKIT'] = str(canvaskit(cache, env))
             if MSL_SUITE in suites:
                 what = 'the msl tools'
                 tools = msl(cache, env)
                 out.update(FLMSL_PLUGIN=str(tools / 'flmsl-plugin.so'), FLMSL_DIAG_MERGER=str(tools / 'merge-diagnostics'),
                            FL_METAL_IRTIME=str(tools / 'irtime'), FL_METAL_MSLRUN=str(tools / 'mslrun'),
                            VK_ICD_FILENAMES=str(LAVAPIPE))
-    except (Missing, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (Missing, OSError, ValueError, KeyError, subprocess.SubprocessError, SystemExit) as error:
         raise Missing(f'required test tool {what}: {error}') from error
     return out

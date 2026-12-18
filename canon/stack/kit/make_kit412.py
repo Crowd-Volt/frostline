@@ -642,7 +642,7 @@ _rnskia = _seal.rnskia_tree(CACHE)   # made by kit/fetch_rnskia.py from its pinn
 for p in sorted(_rnskia.rglob('*')):
     if p.is_file():
         put('stack/rnskia/' + str(p.relative_to(_rnskia)), p)
-# the live canvas's CanvasKit: made by kit/fetch_canvaskit.py from its pinned npm archive, each file's sha256 checked again
+# the live canvas's CanvasKit: made by kit/fetch_canvaskit.py (our pinned Skia build), each file's sha256 checked again
 # here; its notices (everything canvaskit.wasm links) beside it
 import fetch_canvaskit as _fetch_canvaskit  # noqa: E402 (beside derive_inputs, on the kit folder's path)
 _canvaskit = _fetch_canvaskit.canvaskit_dir(CACHE)

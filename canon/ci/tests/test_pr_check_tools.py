@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -23,6 +24,14 @@ def load(name):
 
 
 PC, TOOLS = load('pr_check'), load('test_tools')
+
+
+def alive(pid):
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            return f.read().rsplit(')', 1)[1].split()[0] != 'Z'
+    except FileNotFoundError:
+        return False
 
 
 class Skips(unittest.TestCase):
@@ -115,7 +124,7 @@ class Tools(unittest.TestCase):
                 mock.patch.object(TOOLS, 'msl', side_effect=lambda cache, env: built.append(cache) or Path('/msl')), \
                 mock.patch.object(TOOLS, 'indium_source', side_effect=lambda cache, env: built.append(('indium', cache)) or cache / 'indium.git'), \
                 mock.patch.object(TOOLS, 'chrome_shell', side_effect=lambda cache, host: built.append(('chrome', cache, host)) or cache / 'chrome'), \
-                mock.patch.object(TOOLS, 'canvaskit', side_effect=lambda gate, cache: built.append(('canvaskit', cache)) or cache / 'ck/bin'):
+                mock.patch.object(TOOLS, 'canvaskit', side_effect=lambda cache, env: built.append(('canvaskit', cache)) or cache / 'ck'):
             return TOOLS.provide({'PATH': '/bin'}, suites), built
 
     def test_the_msl_tools_come_with_a_run_of_the_msl_suite_only(self):
@@ -152,13 +161,219 @@ class Tools(unittest.TestCase):
         self.assertNotIn('FROSTLINE_TEST_CANVASKIT', env)
         self.assertFalse([b for b in built if isinstance(b, tuple) and b[0] in ('chrome', 'canvaskit')])
         env, built = self.provided([TOOLS.REVIEW_SUITE])
-        self.assertEqual((env['FROSTLINE_CHROME'], env['FROSTLINE_TEST_CANVASKIT']), ('/cache/chrome', '/cache/ck/bin'))
+        self.assertEqual((env['FROSTLINE_CHROME'], env['FROSTLINE_TEST_CANVASKIT']), ('/cache/chrome', '/cache/ck'))
         self.assertIn(('chrome', Path('/cache'), 'linux-arm64'), built)
 
     def test_the_review_suite_is_in_the_check_and_its_chrome_skip_is_not_allowed(self):
         self.assertIn(TOOLS.REVIEW_SUITE, PC.SUITES)
         reasons = [e['reason'] for e in json.loads(PC.EXPECTED_SKIPS.read_text())['skips']]
         self.assertFalse([r for r in reasons if 'Chrome' in r], 'a Chrome skip on a runner would let the CSP tests go unrun')
+
+    def test_a_chrome_that_lacks_a_library_here_is_cannot_run_with_its_package(self):
+        # check-runner (12-17) had no libXrandr.so.2 or libgbm.so.1: the tests failed, not the check's set-up
+        out = ('\tlibnss3.so => /lib/aarch64-linux-gnu/libnss3.so (0x1)\n\tlibXrandr.so.2 => not found\n'
+               '\tlibgbm.so.1 => not found\n\tlibodd.so.9 => not found\n')
+        done = subprocess.CompletedProcess(['ldd'], 0, out, '')
+        with mock.patch.object(TOOLS.subprocess, 'run', return_value=done):
+            with self.assertRaisesRegex(TOOLS.Missing, r'libXrandr\.so\.2, libgbm\.so\.1, libodd\.so\.9 \(get them: '
+                                                       r'sudo apt-get install -y libgbm1 libxrandr2\)'):
+                TOOLS.chrome_libs(Path('/x/chrome-headless-shell'))
+        done = subprocess.CompletedProcess(['ldd'], 0, '\tlibnss3.so => /lib/libnss3.so (0x1)\n', '')
+        with mock.patch.object(TOOLS.subprocess, 'run', return_value=done):
+            self.assertEqual(TOOLS.chrome_libs(Path('/x/c')), Path('/x/c'))
+
+    def test_every_suite_given_a_tool_of_its_own_is_in_the_check(self):
+        # pr_check runs these whole when test_tools.py changes (check_scope)
+        self.assertIn(TOOLS.REVIEW_SUITE, TOOLS.TOOLED_SUITES)
+        self.assertFalse(set(TOOLS.TOOLED_SUITES) - set(PC.SUITES))
+
+    def test_canvaskit_is_built_once_per_pin_on_the_scratch_disk_and_only_the_pinned_bytes_are_kept(self):
+        """the build runs fetch_canvaskit.py TMP --build TMP/skia with TMP on the scratch disk; its two files, checked, are
+        what the suite gets, and two checks at once build it once (a lock in the cache)"""
+        import threading
+        kit = TOOLS.fetch_canvaskit()
+        good = {'canvaskit.js': b'js', 'canvaskit.wasm': b'wasm'}
+        pins = {n: hashlib.sha256(b).hexdigest() for n, b in good.items()}
+        with tempfile.TemporaryDirectory() as d:
+            cache, scratch, bin_dir = Path(d) / 'cache', Path(d) / 'scratch', Path(d) / 'bin'
+            for folder in (cache, scratch, bin_dir):
+                folder.mkdir()
+            builder, count = bin_dir / 'fetch_canvaskit.py', Path(d) / 'builds'
+
+            def build(files, rc=0):
+                lines = ['import sys, pathlib, time', 'out = pathlib.Path(sys.argv[1]) / "canvaskit"', 'out.mkdir()',
+                         f'assert pathlib.Path(sys.argv[1]).parent == pathlib.Path({str(scratch)!r}), sys.argv',
+                         'assert sys.argv[2:] == ["--build", sys.argv[1] + "/skia"], sys.argv',
+                         f'open({str(count)!r}, "a").write("b")', 'time.sleep(0.3)']
+                lines += [f'(out / {n!r}).write_bytes({b!r})' for n, b in files.items()]
+                builder.write_text('\n'.join(lines + [f'sys.exit({rc})']) + '\n')
+
+            with mock.patch.dict(kit.FILES, pins, clear=True), mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), \
+                    mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch):
+                build({**good, 'canvaskit.wasm': b'other'})
+                with self.assertRaises(SystemExit):   # other bytes: nothing is kept
+                    TOOLS.canvaskit(cache, dict(os.environ))
+                build(good, rc=3)
+                with self.assertRaisesRegex(TOOLS.Missing, 'CanvasKit build failed'):
+                    TOOLS.canvaskit(cache, dict(os.environ))
+                self.assertEqual([p.name for p in cache.iterdir()], ['.canvaskit.lock'])
+                count.unlink()
+                build(good)
+                got = []
+                both = [threading.Thread(target=lambda: got.append(TOOLS.canvaskit(cache, dict(os.environ)))) for _ in range(2)]
+                for t in both:
+                    t.start()
+                for t in both:
+                    t.join(30)
+                self.assertEqual(count.read_text(), 'b')   # the second check waited and found it made
+                self.assertEqual(len(set(got)), 1)
+                got = got[0]
+                self.assertEqual({p.name: p.read_bytes() for p in got.iterdir()}, good)
+                self.assertEqual(stat.S_IMODE(got.stat().st_mode), 0o755)
+                self.assertEqual(sorted(p.name for p in cache.iterdir()), ['.canvaskit.lock', got.name])
+                self.assertEqual(list(scratch.iterdir()), [])   # the build tree went with its folder
+                builder.unlink()   # a later run builds nothing
+                self.assertEqual(TOOLS.canvaskit(cache, dict(os.environ)), got)
+                (got / 'canvaskit.js').write_bytes(b'swapped')
+                with self.assertRaises(SystemExit):   # a cached folder holding other bytes is refused
+                    TOOLS.canvaskit(cache, dict(os.environ))
+
+    def fake_canvaskit(self, d, body):
+        """a cache, a scratch folder and a fake fetch_canvaskit.py whose build runs BODY (python lines)"""
+        cache, scratch, bin_dir = Path(d) / 'cache', Path(d) / 'scratch', Path(d) / 'bin'
+        for folder in (cache, scratch, bin_dir):
+            folder.mkdir()
+        builder = bin_dir / 'fetch_canvaskit.py'
+        builder.write_text('import os, pathlib, subprocess, sys, time\n' + body + '\n')
+        return cache, scratch, builder
+
+    def test_a_killed_check_leaves_no_canvaskit_build_running_and_the_next_one_builds(self):
+        # SEC-3368 F2: the build's child kept running after its holder was killed, beside the next check's build
+        import signal, sys, textwrap, time
+        with tempfile.TemporaryDirectory() as d:
+            pid = Path(d) / 'sleeper'
+            cache, scratch, builder = self.fake_canvaskit(d, f'p = subprocess.Popen(["sleep", "300"])\nopen({str(pid)!r}, "w").write(str(p.pid))\np.wait()')
+            holder = subprocess.Popen([sys.executable, '-B', '-c', textwrap.dedent(f"""\
+                import importlib.util, os, sys
+                from pathlib import Path
+                spec = importlib.util.spec_from_file_location('tools', {str(CI / 'test_tools.py')!r})
+                tools = importlib.util.module_from_spec(spec); spec.loader.exec_module(tools)
+                kit = tools.fetch_canvaskit()   # the real module, before FETCH_CANVASKIT names the fake build
+                tools.fetch_canvaskit = lambda: kit
+                tools.FETCH_CANVASKIT, tools.BUILD_SCRATCH = Path({str(builder)!r}), Path({str(scratch)!r})
+                tools.canvaskit(Path({str(cache)!r}), dict(os.environ))
+                """)], stdout=subprocess.DEVNULL)
+            try:
+                end = time.monotonic() + 20
+                while not (pid.exists() and pid.read_text()) and time.monotonic() < end:
+                    time.sleep(0.05)
+                sleeper = int(pid.read_text())
+                self.assertTrue(alive(sleeper))
+                [tree] = list(scratch.iterdir())
+                self.assertEqual(tree.name.split('-')[2], str(holder.pid))
+                os.kill(holder.pid, signal.SIGKILL)   # the holder's own pid, as we started it
+                holder.wait()
+                end = time.monotonic() + 10
+                while alive(sleeper) and time.monotonic() < end:
+                    time.sleep(0.05)
+                self.assertFalse(alive(sleeper))
+            finally:
+                if holder.poll() is None:
+                    os.kill(holder.pid, signal.SIGKILL)
+                    holder.wait()
+            self.assertTrue(tree.exists())   # what it left: the next build removes it, and builds
+            kit = TOOLS.fetch_canvaskit()
+            good = {'canvaskit.js': b'js', 'canvaskit.wasm': b'wasm'}
+            builder.write_text('import pathlib, sys\nout = pathlib.Path(sys.argv[1]) / "canvaskit"\nout.mkdir()\n' +
+                               ''.join(f'(out / {n!r}).write_bytes({b!r})\n' for n, b in good.items()))
+            with mock.patch.dict(kit.FILES, {n: hashlib.sha256(b).hexdigest() for n, b in good.items()}, clear=True), \
+                    mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), \
+                    mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch):
+                got = TOOLS.canvaskit(cache, dict(os.environ))
+            self.assertEqual({p.name: p.read_bytes() for p in got.iterdir()}, good)
+            self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_a_canvaskit_build_past_its_deadline_is_stopped_whole(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            pid = Path(d) / 'sleeper'
+            cache, scratch, builder = self.fake_canvaskit(d, f'p = subprocess.Popen(["sleep", "300"])\nopen({str(pid)!r}, "w").write(str(p.pid))\np.wait()')
+            kit = TOOLS.fetch_canvaskit()
+            with mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), \
+                    mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), mock.patch.object(TOOLS, 'CANVASKIT_BUILD_SECONDS', 1):
+                with self.assertRaisesRegex(TOOLS.Missing, 'deadline'):
+                    TOOLS.canvaskit(cache, dict(os.environ))
+            sleeper = int(pid.read_text())
+            end = time.monotonic() + 10
+            while alive(sleeper) and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertFalse(alive(sleeper))
+            self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_a_check_waits_for_anothers_canvaskit_build_saying_so_and_not_forever(self):
+        # SEC-3368 F3: the wait had no deadline and printed nothing. FU5: the wait runs in a child with a timeout of its own,
+        # so a wait that never ends fails here instead of hanging the suite
+        import fcntl, signal, sys, textwrap
+        with tempfile.TemporaryDirectory() as d:
+            cache, scratch, builder = self.fake_canvaskit(d, 'sys.exit("the fake build ran: nothing held the lock")')
+            fd = os.open(cache / '.canvaskit.lock', os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                os.pwrite(fd, b'pid 4242 (since 10:00:00)', 0)
+                waiter = subprocess.Popen([sys.executable, '-B', '-c', textwrap.dedent(f"""\
+                    import importlib.util, os
+                    from pathlib import Path
+                    spec = importlib.util.spec_from_file_location('tools', {str(CI / 'test_tools.py')!r})
+                    tools = importlib.util.module_from_spec(spec); spec.loader.exec_module(tools)
+                    kit = tools.fetch_canvaskit()
+                    tools.fetch_canvaskit = lambda: kit
+                    tools.FETCH_CANVASKIT, tools.BUILD_SCRATCH = Path({str(builder)!r}), Path({str(scratch)!r})
+                    tools.CANVASKIT_LOCK_SECONDS, tools.CANVASKIT_LOCK_SAY = 0.3, 0.1
+                    try:
+                        tools.canvaskit(Path({str(cache)!r}), dict(os.environ))
+                        print('RESULT none')
+                    except tools.Missing as e:
+                        print('RESULT missing', e)
+                    """)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                try:
+                    out, _ = waiter.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    os.kill(waiter.pid, signal.SIGKILL)   # the waiter's own pid, as we started it
+                    waiter.communicate()
+                    self.fail('a check waiting for the CanvasKit lock did not stop at its deadline')
+            finally:
+                os.close(fd)
+            self.assertRegex(out, r'RESULT missing .*pid 4242.*has held the CanvasKit build')
+            self.assertIn('waiting for the CanvasKit build that pid 4242 (since 10:00:00) holds', out)
+            self.assertGreaterEqual(out.count('waiting'), 2)
+
+    def test_a_build_tree_of_a_running_check_or_of_another_user_stays(self):
+        # SEC-3368 FU3: left_behind removes only this user's trees whose check is gone
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            parent = Path(d)
+            gone = subprocess.Popen([sys.executable, '-c', ''])
+            gone.wait()
+            trees = {name: parent / f'frostline-canvaskit-{pid}-x' for name, pid in
+                     (('gone', gone.pid), ('running', os.getpid()), ('pid 1', 1))}
+            for tree in trees.values():
+                tree.mkdir()
+                (tree / 'skia').mkdir()
+            with redirect_stdout(io.StringIO()), mock.patch.object(TOOLS.os, 'getuid', return_value=os.getuid() + 1):
+                TOOLS.left_behind(parent)   # every tree is another user's
+            self.assertEqual(sorted(p.name for p in parent.iterdir()), sorted(t.name for t in trees.values()))
+            with redirect_stdout(io.StringIO()):
+                TOOLS.left_behind(parent)   # this user's: only the one whose check is gone goes
+            self.assertEqual(sorted(p.name for p in parent.iterdir()), sorted(trees[n].name for n in ('running', 'pid 1')))
+
+    def test_the_canvaskit_build_tree_goes_where_the_runners_bind_tmp(self):
+        spec = importlib.util.spec_from_file_location('runner_scratch_under_tools_test', CI / 'runner_scratch.py')
+        scratch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scratch)
+        self.assertIn(('tmp', Path('/tmp'), False), scratch.binds(Path.home()))
+        self.assertEqual(TOOLS.BUILD_SCRATCH, scratch.SCRATCH / 'tmp')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(TOOLS, 'BUILD_SCRATCH', Path(d) / 'none'):
+            self.assertEqual(TOOLS.build_parent(Path(d)), Path(d))   # no scratch disk: beside the cache
 
     def test_the_chrome_shell_is_checked_unpacked_whole_and_runnable(self):
         import zipfile

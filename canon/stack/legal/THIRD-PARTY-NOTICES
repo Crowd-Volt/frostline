@@ -152,8 +152,8 @@ Skia (C++ headers)  as bundled by @shopify/react-native-skia
   In the kit: ./stack/rnskia/cpp/skia/*
   Note: headers only, to compile React Native Skia apps' native code against
 
-CanvasKit (Skia compiled to WebAssembly)  canvaskit-wasm 0.42.0 (npm), as published
-  Licence: BSD-3-Clause; statically linked: FreeType (FTL), HarfBuzz (MIT), ICU (Unicode-3.0), libjpeg-turbo (IJG and BSD-3-Clause), libpng (libpng-2.0), Wuffs (Apache-2.0 or MIT), zlib (Zlib), expat (MIT), brotli (MIT)
+CanvasKit (Skia compiled to WebAssembly)  our build of Skia 66108990f8f6 (the canvaskit-wasm 0.42.0 release) with emsdk 4.0.7, no text
+  Licence: BSD-3-Clause; statically linked: skcms (BSD-3-Clause), libjpeg-turbo (IJG and BSD-3-Clause), libpng (libpng-2.0), libwebp (BSD-3-Clause), Wuffs (Apache-2.0 or MIT), zlib (Zlib), the Emscripten runtime (MIT or NCSA), musl (MIT), LLVM libc++, libc++abi and compiler-rt (Apache-2.0 WITH LLVM-exception), dlmalloc (CC0-1.0)
   Upstream: https://skia.org/docs/user/modules/canvaskit/
   Copyright (c) Google Inc. and the Skia authors; the linked libraries' notices are in NOTICES.txt
   In the kit: ./stack/canvaskit/canvaskit.js, ./stack/canvaskit/canvaskit.wasm, ./stack/canvaskit/NOTICES.txt
