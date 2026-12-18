@@ -220,19 +220,21 @@ int main(int argc, char **argv) {
         kids(root, two, 2);
         C[0] = (ctx){5, 1, root, 1}; table(&C[0], 16);
         uint32_t ids[] = {5, 9};
-        if (!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbflags") || !strcmp(argv[2], "gboff") || !strcmp(argv[2], "gbgone")) {
+        if (!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbflip") || !strcmp(argv[2], "gbflags") || !strcmp(argv[2], "gboff") || !strcmp(argv[2], "gbgone")) {
             /* a portal whose source comes later in the walk (C9) */
             uint8_t *h = handle(src), *nd = tput(&C[0], R, h);
             for (int i = 1; i <= 40 && strcmp(argv[2], "gbgone"); i++) tput(&C[0], R + 0x30 * (uint64_t)i, handle(layer(1, 1, 2, 2)));
-            uint8_t *pp = portal(pl, R, 5, !strcmp(argv[2], "gbflags") ? 4 : 1 | 2 | 8);   /* gbflags: matchesPosition */
-            uint8_t *px[12] = {0}; if (!strcmp(argv[2], "gbflags")) pobj[npobj++] = pp;
-            if (!strcmp(argv[2], "gbflags")) {   /* and portals at sourceLayerOpacityScale 128, with bits 4 and 5, and with bit 9 */
+            uint8_t *pp = portal(pl, R, 5, !strcmp(argv[2], "gbflags") ? 4 : 1 | 2 | 8);   /* gbflags: matchesPosition, which travels */
+            uint8_t *px[14] = {0}; if (!strcmp(argv[2], "gbflags")) pobj[npobj++] = pp;
+            if (!strcmp(argv[2], "gbflags")) {   /* and portals at sourceLayerOpacityScale 128, with bit 4 (travels), with bit 5 alone
+                                                    (crossDisplay, SEC-3393 FU1), with bits 6, 7 and 8, and with bit 9 */
                 uint8_t *p2 = layer(0, 0, 9, 9), *p3 = layer(0, 0, 9, 9), *p4 = layer(0, 0, 9, 9), *p5 = layer(0, 0, 9, 9), *p6 = layer(0, 0, 9, 9),
-                        *p7 = layer(0, 0, 9, 9), *eight[8] = {pl, p2, p3, p4, p5, p6, p7, src};
-                px[3] = portal(p2, R, 5, 0); px[3][0x2c] = 128; px[4] = portal(p3, R, 5, 1 << 4 | 1 << 5); px[5] = portal(p4, R, 5, 1 << 9);
-                px[9] = portal(p5, R, 5, 1 << 6); px[10] = portal(p6, R, 5, 1 << 7); px[11] = portal(p7, R, 5, 1 << 8); kids(root, eight, 8);
-                px[0] = p2; px[1] = p3; px[2] = p4; px[6] = p5; px[7] = p6; px[8] = p7;
-                for (int i = 3; i < 12; i++) if (i < 6 || i > 8) pobj[npobj++] = px[i]; }
+                        *p7 = layer(0, 0, 9, 9), *p8 = layer(0, 0, 9, 9), *nine[9] = {pl, p2, p3, p4, p5, p6, p7, p8, src};
+                px[3] = portal(p2, R, 5, 0); px[3][0x2c] = 128; px[4] = portal(p3, R, 5, 1 << 4); px[5] = portal(p4, R, 5, 1 << 5);
+                px[9] = portal(p5, R, 5, 1 << 6); px[10] = portal(p6, R, 5, 1 << 7); px[11] = portal(p7, R, 5, 1 << 8);
+                px[13] = portal(p8, R, 5, 1 << 9); kids(root, nine, 9);
+                px[0] = p2; px[1] = p3; px[2] = p4; px[6] = p5; px[7] = p6; px[8] = p7; px[12] = p8;
+                for (int i = 3; i < 14; i++) if (i < 6 || (i > 8 && i != 12)) pobj[npobj++] = px[i]; }
             if (!strcmp(argv[2], "gboff")) {   /* off: a match animation is cut 'anim-kind' as before */
                 Q.res = 0; double pt[2] = {0, 0}; uint8_t *an[1] = {match_move(R, 5, 0, 2, pt, 0x1111)};
                 P(src, 0x90, (uintptr_t)arr(0x14220, 1, an)); }
@@ -240,8 +242,9 @@ int main(int argc, char **argv) {
             if (argc > 3 && !strcmp(argv[3], "poisonall")) { tbl_poison(&C[0], 1); }   /* sanity: poisoned under the lock too: must fail */
             printf("check %d\n", stq_check(&Q, 5, 402, 874));
             commit(ids, 1, 1.0); commit(ids, 1, 1.016); commit(ids, 1, 1.032);
-            if (!strcmp(argv[2], "gbportal")) {   /* the portal's flags change and nothing else: its node is described again */
-                U(pp, 0xc, 0x2a | 1 << 8); C[0].seed++; commit(ids, 1, 1.048); }
+            if (!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbflip")) {   /* the portal's flags change and nothing else: its node is
+                described again. gbflip: to crossDisplay with the flags it had, so a resolved portal turns refused (SEC-3393 FU2) */
+                U(pp, 0xc, 0x2a | (!strcmp(argv[2], "gbflip") ? 1 | 2 | 8 | 1 << 5 : 1) << 8); C[0].seed++; commit(ids, 1, 1.048); }
             if (!strcmp(argv[2], "gbgone")) {   /* C12: the table's nodes and Handle freed (as CA unlinks and frees them), then walked again */
                 memset((void *)C[0].bk, 0, 16 * 8); free(nd); free(h);
                 C[0].seed++; commit(ids, 1, 1.048); C[0].seed++; commit(ids, 1, 1.064);
@@ -374,7 +377,9 @@ int main(int argc, char **argv) {
             res_stats();
             return 0;
         }
-        if (!strcmp(argv[2], "gbctx")) {   /* C10, C14, C15: two contexts walked one at a time */
+        if (!strcmp(argv[2], "gbctx") || !strcmp(argv[2], "gbctxpos")) {   /* C10, C14, C15: two contexts walked one at a time;
+                                                                             gbctxpos: every portal with matchesPosition and allowsBackdropGroups */
+            unsigned pf = !strcmp(argv[2], "gbctxpos") ? 1 << 2 | 1 << 4 : 0;
             uint8_t *root9 = layer(0, 0, 100, 100), *in9 = layer(0, 0, 50, 50), *p9 = layer(0, 0, 10, 10), *k9[2] = {p9, in9};
             kids(root9, k9, 2);
             C[1] = (ctx){9, 1, root9, 1}; table(&C[1], 16);
@@ -382,7 +387,7 @@ int main(int argc, char **argv) {
             kids(root, k5, 4);
             tput(&C[0], R, handle(in9));               /* ctx 5's table names a layer walked in ctx 9: not ctx 5's (C10) */
             tput(&C[1], R + 0x40, handle(in9));        /* ctx 9's own source: resolved under ctx 9's lock */
-            portal(pa, R, 5, 0); portal(pb, R + 0x40, 9, 0); portal(pc, R, 11, 0); portal(p9, R + 0x40, 9, 0);
+            portal(pa, R, 5, pf); portal(pb, R + 0x40, 9, pf); portal(pc, R, 11, pf); portal(p9, R + 0x40, 9, pf);
             printf("check %d\n", stq_check(&Q, 5, 402, 874));
             uint32_t ids95[] = {9, 5};   /* ctx 9 first: its layers are visited when ctx 5's sources are resolved */
             commit(ids95, 2, 1.0); commit(ids95, 2, 1.016);
@@ -1484,25 +1489,56 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-2000:])
         st = [x for x in p.stdout.split('\n') if x.startswith('res ')][-1].split()
         st = dict(zip(st[0::2], map(int, st[1::2])))
-        self.assertEqual((st['flags'], st['locks']), (7, 1))
-        self.assertEqual([st['fw%d' % i] for i in range(8)], [1, 1, 1, 1, 1, 1, 1, 1])
+        self.assertEqual((st['flags'], st['hit'], st['locks']), (6, 4, 1))
+        self.assertEqual([st['fw%d' % i] for i in range(6)], [1, 1, 1, 1, 1, 1])
         q = subprocess.run([self.exe, path, 'gbflags', 'poisonall'], capture_output=True, text=True)
         os.unlink(path)
         self.assertNotEqual(q.returncode, 0)
         self.assertIn('use-after-poison', q.stderr)
 
     def test_glassb_flags_fls1_cannot_carry_are_cut(self):
-        """C20: a portal with matchesPosition is cut 'portal' with no source, and its table is not read"""
+        """C20: matchesPosition (bit 2) and allowsBackdropGroups (bit 4) travel as FLS1 flags 8 and 16, with their source;
+        a portal with any other flag FLS1 does not name, or at an opacity scale under 255, is cut 'portal' with no source,
+        and its table is not read"""
         m, out, st = self.gb('gbflags')
         c = self.gb_commits(m)
+        portals = [op[1] for op in c[0][4] if op[0] == 'NODE' and op[2] == 7]
+        self.assertEqual(len(portals), 8)   # bit 2; opacity 128; bit 4; bit 5; bit 6; bit 7; bit 8; bit 9
+        first = {op[1]: op[2] for op in c[0][4] if op[0] == 'PROPS'}
+        self.assertEqual([first[p][27]['source'] for p in portals], [0] * 8)   # the source comes later in the walk (C9)
+        last = {}
+        for commit in c:
+            last.update({op[1]: op[2] for op in commit[4] if op[0] == 'PROPS'})
+        src = last[portals[0]][27]['source']
+        self.assertNotEqual(src, 0)
+        self.assertEqual([last[p][27] for p in portals],
+                         [{'source': src, 'flags': 8}, {'source': 0, 'flags': 0}, {'source': src, 'flags': 16}]
+                         + [{'source': 0, 'flags': 0}] * 5)
+        for p in (portals[0], portals[2]):
+            self.assertNotIn('portal', last[p].get(24, ()))
+        for p in portals[1:2] + portals[3:]:
+            self.assertIn('portal', last[p][24])
+        self.assertEqual((st['flags'], st['hit'], st['miss']), (6, 4, 0))   # the two that travel resolve on the 2 later commits
+        # each refusal counted by reason (bits 5, 6, 7, 8, 9 and up, opacity scale), each its portal's sole reason: crossDisplay
+        # (bit 5) is refused on its own
+        self.assertEqual([st['fw%d' % i] for i in range(6)], [1, 1, 1, 1, 1, 1])
+        self.assertEqual([st['fs%d' % i] for i in range(6)], [1, 1, 1, 1, 1, 1])
+        self.assertIn('portal', last[portals[3]][24])
+
+    def test_glassb_a_resolved_portal_that_turns_refused_ships_no_source(self):
+        """SEC-3393 FU2: the portal resolves at hidesSource | matchesOpacity | matchesTransform and ships its source; then the app
+        adds crossDisplay (bit 5) and nothing else changes: the node is described again with source 0 and cut 'portal', though
+        its node still holds the source it resolved"""
+        m, out, st = self.gb('gbflip')
+        c = self.gb_commits(m)
         portal = [op[1] for op in c[0][4] if op[0] == 'NODE' and op[2] == 7][0]
-        props = {op[1]: op[2] for op in c[0][4] if op[0] == 'PROPS'}
-        self.assertEqual(props[portal][27]['source'], 0)
-        self.assertIn('portal', props[portal][24])
-        self.assertEqual((st['flags'], st['hit'], st['miss']), (7, 0, 0))   # and at opacity scale 128, with bits 4 and 5, with bit 9
-        # each refusal counted by reason (bit 2, bits 4 and 5, bit 9 and up, opacity scale) and by sole reason
-        self.assertEqual([st['fw%d' % i] for i in range(8)], [1, 1, 1, 1, 1, 1, 1, 1])   # SEC-3386: bits 6, 7, 8 alone too
-        self.assertEqual([st['fs%d' % i] for i in range(8)], [1, 0, 0, 1, 1, 1, 1, 1])
+        props = [{op[1]: op[2] for op in x[4] if op[0] == 'PROPS'} for x in c]
+        src = props[1][portal][27]['source']
+        self.assertNotEqual(src, 0)
+        self.assertEqual(len(c), 3)
+        self.assertEqual(props[2][portal][27], {'source': 0, 'flags': 7})
+        self.assertIn('portal', props[2][portal][24])
+        self.assertEqual((st['flags'], st['fw0'], st['fs0']), (1, 1, 1))
 
     def test_glassb_off_cuts_portals_and_match_animations_as_before(self):
         """the resolver off (FROSTLINE_SCENE_RESOLVER=0): a portal is a plain layer cut 'portal'; nothing is looked up"""
@@ -1554,6 +1590,25 @@ class SceneTapReader(unittest.TestCase):
         m, out, st = self.gb('gbctx')
         self.assertIn('byid11 0', out)
         self.assertEqual((st['byid9'], st['locks'], st['xctx'], st['hit'], st['miss']), (2, 1, 2, 2, 1))
+
+    def test_glassb_a_matches_position_source_is_resolved_as_any_other(self):
+        """bits 2 and 4 now travel: the same two contexts with every portal at matchesPosition | allowsBackdropGroups look up,
+        lock, refuse and resolve exactly what the plain portals do (another context's source is still a miss, byId 11 is never
+        called), and the stream differs only in the flags, 8 | 16"""
+        streams = {}
+        for scen in ('gbctx', 'gbctxpos'):
+            m, out, st = self.gb(scen)
+            self.assertIn('byid11 0', out)
+            self.assertEqual((st['byid9'], st['locks'], st['xctx'], st['hit'], st['miss'], st['flags']), (2, 1, 2, 2, 1, 0))
+            streams[scen] = [(i, op[1], op[2][27]) for i, commit in enumerate(self.gb_commits(m)) for op in commit[4]
+                             if op[0] == 'PROPS' and 27 in op[2]]
+        plain, pos = streams['gbctx'], streams['gbctxpos']
+        self.assertEqual(len(plain), len(pos))
+        self.assertTrue(any(g['source'] for _, _, g in pos))
+        self.assertTrue(any(not g['source'] for _, _, g in pos))
+        self.assertEqual([(i, n, g['source']) for i, n, g in plain], [(i, n, g['source']) for i, n, g in pos])
+        self.assertEqual({g['flags'] for _, _, g in plain}, {0})
+        self.assertEqual({g['flags'] for _, _, g in pos}, {8 | 16})
 
     def test_glassb_a_source_that_is_the_node_or_its_ancestor_is_refused(self):
         """C13: a portal sourcing itself and one sourcing its own parent"""

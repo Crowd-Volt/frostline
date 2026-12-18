@@ -2633,13 +2633,13 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
                 (unsigned long long)cvst.q.res_cap, (unsigned long long)cvst.q.res_cycle, (unsigned long long)cvst.q.res_moved,
                 (unsigned long long)cvst.q.res_bad, (unsigned long long)cvst.q.res_flags,
                 hn ? hs[hn / 2] / 1e3 : 0.0, hn ? hs[hn * 99 / 100] / 1e3 : 0.0);
-            /* the refused portal descriptions by reason (stq_portal_why: bits 2 4 5 6 7 8, 9 and up, opacity scale), and by sole reason */
+            /* the refused portal descriptions by reason (stq_portal_why: bits 5 6 7 8, 9 and up, opacity scale), and by sole reason */
             const uint64_t *fw = cvst.q.res_fwhy, *fs = cvst.q.res_fsole;
-            fprintf(stderr, "frostline-scene-tap portal-refused why=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu sole=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu\n",
+            fprintf(stderr, "frostline-scene-tap portal-refused why=%llu/%llu/%llu/%llu/%llu/%llu sole=%llu/%llu/%llu/%llu/%llu/%llu\n",
                 (unsigned long long)fw[0], (unsigned long long)fw[1], (unsigned long long)fw[2], (unsigned long long)fw[3],
-                (unsigned long long)fw[4], (unsigned long long)fw[5], (unsigned long long)fw[6], (unsigned long long)fw[7],
+                (unsigned long long)fw[4], (unsigned long long)fw[5],
                 (unsigned long long)fs[0], (unsigned long long)fs[1], (unsigned long long)fs[2], (unsigned long long)fs[3],
-                (unsigned long long)fs[4], (unsigned long long)fs[5], (unsigned long long)fs[6], (unsigned long long)fs[7]);
+                (unsigned long long)fs[4], (unsigned long long)fs[5]);
         }
         cvst.statNS = now; cvst.walks = 0; cvst.walkNS = 0; memset(cvst.settle, 0, sizeof cvst.settle);
     }

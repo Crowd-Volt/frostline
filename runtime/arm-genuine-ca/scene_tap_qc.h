@@ -142,10 +142,15 @@ static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x194
 /* a match-move source point's bound (points, either sign), checked as the f64 the core holds before it travels as an f32
  * */
 #define STQ_POINT_MAX 1.0e6
-/* the portal refusals counted per reason (stq_portal_why): flag bits 2 matchesPosition, 4 allowsBackdropGroups, 5 crossDisplay,
- * 6 (unnamed), 7 allowedInContextTransform, 8 hidesSourceLayerInOtherPortals, any bit from 9 up, and a sourceLayerOpacityScale
- * other than 255 */
-#define STQ_FWHY 8
+/* the portal refusals counted per reason (stq_portal_why): flag bits 5 crossDisplay, 6 (unnamed), 7 allowedInContextTransform,
+ * 8 hidesSourceLayerInOtherPortals, any bit from 9 up, and a sourceLayerOpacityScale other than 255. Bits 2 matchesPosition
+ * and 4 allowsBackdropGroups travel as FLS1 flags 8 and 16 (they were reasons 0 and 1 until the page drew them) */
+#define STQ_FWHY 6
+/* a portal's flags as FLS1 group 27 names them: 1 hidesSourceLayer, 2 matchesOpacity, 4 matchesTransform, 8 matchesPosition,
+ * 16 allowsBackdropGroups (CA bits 0, 1, 3, 2, 4) */
+static inline uint8_t stq_portal_fls1(uint32_t pf) {
+    return (uint8_t)((pf & 1) | (pf >> 1 & 1) << 1 | (pf >> 3 & 1) << 2 | (pf >> 2 & 1) << 3 | (pf >> 4 & 1) << 4);
+}
 /* CA's contentsGravity order -> FLS1 5.2's */
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
 
@@ -1071,15 +1076,15 @@ static inline void stq_resolve(stq *q, st_tap *t, const void *c, uint32_t ctx) {
     q->nreq = 0;
 }
 
-/* why a portal cannot travel: a mask of STQ_FWHY reasons (0: FLS1 carries it, with only the flags it names, hidesSourceLayer,
- * matchesOpacity and matchesTransform, at full opacity) */
+/* why a portal cannot travel: a mask of STQ_FWHY reasons (0: FLS1 carries it, with only the flags it names (stq_portal_fls1:
+ * CA bits 0 to 4) at full opacity) */
 static inline unsigned stq_portal_why(const void *P) {
-    static const unsigned char bit[6] = {2, 4, 5, 6, 7, 8};
+    static const unsigned char bit[4] = {5, 6, 7, 8};
     uint32_t pf = stq_u32(P, 0xc) >> 8;
     unsigned w = 0;
-    for (unsigned i = 0; i < 6; i++) if (pf >> bit[i] & 1) w |= 1u << i;
-    if (pf >> 9) w |= 1u << 6;
-    if (stq_u8(P, 0x2c) != 255) w |= 1u << 7;
+    for (unsigned i = 0; i < 4; i++) if (pf >> bit[i] & 1) w |= 1u << i;
+    if (pf >> 9) w |= 1u << 4;
+    if (stq_u8(P, 0x2c) != 255) w |= 1u << 5;
     return w;
 }
 static inline int stq_portal_ok(const void *P) { return !stq_portal_why(P); }
@@ -1266,7 +1271,7 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
                     q->res_flags++; src = 0;
                     for (unsigned i = 0; i < STQ_FWHY; i++) if (why >> i & 1) { q->res_fwhy[i]++; if (why == 1u << i) q->res_fsole[i]++; }
                 }
-                b = st_group(t, ST_G_PORTAL); st_vu(b, src); st_u8(b, (pf & 1) | (pf >> 1 & 1) << 1 | (pf >> 3 & 1) << 2);
+                b = st_group(t, ST_G_PORTAL); st_vu(b, src); st_u8(b, stq_portal_fls1(pf));
                 if (!src) stq_unsup(&u, &nu, "portal");
             }
             if (kind == ST_K_BACKDROP) {
