@@ -96,8 +96,13 @@ class FakeDisplayHost(threading.Thread):
     ACK_KEYS = FrameStep.ACK_KEYS
 
     def __init__(self, frames, page_path, ack=True, park_after=1, stall_renders=(), sync_bounded=(), sync_unavailable=False,
-                 torn_renders=(), release_ack=True, link_due_ns=0, park_delay_s=0.002, link_at_hold: int | None = None):
+                 torn_renders=(), release_ack=True, link_due_ns=0, park_delay_s=0.002, link_at_hold: int | None = None,
+                 mid_write_s=0.0, stuck_at=None, toggle_at=None):
         super().__init__(daemon=True)
+        # 12-18 the seqlock's bounds: every ack held mid-write this long (a writer descheduled between its pwrites); at take
+        # request stuck_at the seq goes odd and stays; at toggle_at it moves forever without ever leaving a whole record
+        self.mid_write_s, self.stuck_at, self.toggle_at, self.paused = mid_write_s, stuck_at, toggle_at, 0
+        self.unwhole = threading.Event()   # set once stuck_at or toggle_at has begun: the take is reading an odd seq
         # the warm-up link: due this much device time after the take opens (a resting chain), its sample back after park_delay_s
         self.link_due_ns, self.park_delay_s = link_due_ns, park_delay_s
         # or due at the take's Nth clock hold, counted from the page's seq (one per hold): exact however late this thread looks,
@@ -132,6 +137,9 @@ class FakeDisplayHost(threading.Thread):
             self.a['seq'] |= 1
             os.pwrite(self.ack_fd, struct.pack('<I', self.a['seq']), 8)
             os.pwrite(self.ack_fd, struct.pack(FrameStep.ACK_FMT, *(self.a[k] for k in self.ACK_KEYS)), 0)
+            if self.mid_write_s and 'ack' in kw:
+                self.paused += 1
+                time.sleep(self.mid_write_s)
             self.a['seq'] += 1
             os.pwrite(self.ack_fd, struct.pack('<I', self.a['seq']), 8)
 
@@ -165,6 +173,18 @@ class FakeDisplayHost(threading.Thread):
                     if self.release_ack:
                         self.released += 1
                         self.publish(outcome=4, ack=req)
+                elif self.n_take_req == self.stuck_at:   # odd, and no write ever finishes
+                    self.a['seq'] |= 1
+                    os.pwrite(self.ack_fd, struct.pack('<I', self.a['seq']), 8)
+                    self.unwhole.set()
+                    return
+                elif self.n_take_req == self.toggle_at:   # a new odd seq every 0.5 ms, never a whole record
+                    self.unwhole.set()
+                    while not self.stop:
+                        self.a['seq'] = (self.a['seq'] | 1) + 2
+                        os.pwrite(self.ack_fd, struct.pack('<I', self.a['seq']), 8)
+                        time.sleep(0.0005)
+                    return
                 elif self.n_take_req in self.stall_renders:   # v185: the sample did not return within the bound
                     self.n_take_req += 1
                     self.bounds.append(self.ctl_get(16))
@@ -787,6 +807,74 @@ class StallTests(Base):
         self.assertIn('if(__builtin_expect(!cvStepCtl,1))return;', src)   # live mode: one load, as before
         self.assertIn("CTL_REQ, CTL_TAKE, CTL_SAMPLE_BOUND, CTL_FLAGS, CTL_GATE_NS, CTL_GATE_SEQ = 8, 12, 16, 20, 24, 32", RUN)
         self.assertIn("if fl_switch('FROSTLINE_FRAME_STEP_SAMPLE_TIMEOUT', '') == '0':", RUN)   # the kill switch reaches DisplayHost
+
+
+class AckSeqlockTests(Base):
+    """12-18 (FLAKES.md, test_frame_step x2 at ce19b3001 and 30fa44b22): the runner's ack reader gave up after 64 reads, 11-18 ms,
+    and a writer descheduled between its pwrites longer than that failed the take and its release (MEASURED: 3 of 4,000 fake writes
+    on a loaded box held seq odd 11-29 ms). A slow writer is waited for; a stuck one fails at ACK_SETTLE_S; a guest that keeps
+    moving the seq fails at ACK_READ_MAX_S"""
+
+    def test_a_writer_paused_mid_write_is_waited_for(self):
+        dh = FakeDisplayHost(self.frames, self.path, mid_write_s=0.05)
+        reply, _ = self.take({'frames': 6}, dh=dh)
+        self.assertTrue(reply['ok'], reply)
+        self.assertEqual((reply['steps'], reply['released']), (6, 4))
+        self.assertNotIn('release_error', reply)
+        self.assertGreaterEqual(dh.paused, 7, 'every step ack and the release were held 50 ms mid-write')
+
+    def test_a_writer_stuck_mid_write_fails_the_take_at_the_settle_bound(self):
+        reply, _ = self.take({'frames': 6}, dh=FakeDisplayHost(self.frames, self.path, stuck_at=2))
+        self.assertFalse(reply['ok'])
+        self.assertIn('FRAMES/display.step stayed mid-write (seqlock) for 1 s', reply['error'])
+        self.assertIn('stayed mid-write (seqlock) for 1 s', reply['release_error'])
+        self.assertGreaterEqual(reply['wall_s'], 2 * FrameStep.ACK_SETTLE_S, 'the step and the release each waited it out')
+        self.assertFalse(self.page.held, 'the clock is given back')
+
+    def test_a_seq_that_moves_forever_fails_the_take_at_the_read_deadline(self):
+        reply, _ = self.take({'frames': 6}, dh=FakeDisplayHost(self.frames, self.path, toggle_at=2))
+        self.assertFalse(reply['ok'])
+        self.assertIn('FRAMES/display.step gave no whole record (seqlock) in 5 s', reply['error'])
+        self.assertIn('gave no whole record (seqlock) in 5 s', reply['release_error'])
+        self.assertGreaterEqual(reply['wall_s'], 2 * FrameStep.ACK_READ_MAX_S)
+        self.assertFalse(self.page.held, 'the clock is given back')
+
+    def test_the_ack_bounds_read_the_monotonic_clock(self):
+        # SEC-3459 finding 1: a wall clock that steps would stretch or cut the bounds, and no timing test sees the swap
+        src = re.search(r'^    def _ack\(self.*?(?=^    def )', RUN, re.M | re.S).group(0)
+        self.assertIn('time.monotonic()', src)
+        self.assertNotRegex(src, r'time\.(time|perf_counter|clock_gettime)\b')
+
+    def cancel_mid_read(self, **fake):
+        """(reply, seconds from the cancel to the take's end) for a take cancelled while it reads an ack that is never whole"""
+        dh = FakeDisplayHost(self.frames, self.path, **fake)
+        dh.start()
+        self.addCleanup(setattr, dh, 'stop', True)
+        fs = QuietFrameStep(self.page, self.frames, self.ctl_dir, 't1', {'quiet_ms': 2, 'frames': 6}, None)
+        fs.start()
+        self.assertTrue(dh.unwhole.wait(TAKE_HANG_GUARD), 'the fake never reached its unwhole ack')
+        t0 = time.monotonic()
+        fs.cancel('the test cancelled the take')
+        fs.join(TAKE_HANG_GUARD)
+        self.took = time.monotonic() - t0
+        self.over.set()
+        self.assertFalse(fs.is_alive())
+        return fs.reply, self.took
+
+    def test_a_cancel_ends_a_read_of_a_stuck_writer_and_the_release_waits_its_bound(self):
+        # SEC-3459 finding 2: finish() cancels, then joins 15 s; a read that saw no cancel held it ACK_READ_MAX_S more
+        reply, took = self.cancel_mid_read(stuck_at=2)
+        self.assertTrue(reply.get('cancelled'), reply)
+        self.assertIn('stayed mid-write (seqlock) for 1 s', reply['release_error'])
+        self.assertLess(took, 15.0, "finish()'s join")
+        self.assertFalse(self.page.held, 'the clock is given back')
+
+    def test_a_cancel_ends_a_read_of_a_moving_seq(self):
+        reply, took = self.cancel_mid_read(toggle_at=2)
+        self.assertTrue(reply.get('cancelled'), reply)
+        self.assertIn('gave no whole record (seqlock) in 5 s', reply['release_error'])
+        self.assertLess(took, 15.0, "finish()'s join")
+        self.assertFalse(self.page.held, 'the clock is given back')
 
 
 class SyncBoundTests(Base):

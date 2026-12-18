@@ -4520,7 +4520,7 @@ class TimePage:
         Every take end path writes a reply, so `frostline watch` never waits out its own timeout."""
         if self.take is not None:
             self.take.cancel(why)   # review of #1136 (P1 3): every wait of the worker ends at its next check
-            self.take.join(join_s)   # alive() is false now: the take ends within one ack poll plus its 5 s release
+            self.take.join(join_s)   # alive() is false: ack reads end at the cancel, then the release (5 s + one ACK_READ_MAX_S)
             if self.take.reply is None:   # still running (stuck in a kernel wait?): answer for it; its own end is not recorded
                 self.take.reply = {'ok': False, 'id': self.take.rid, 'error': 'the take did not end within %ss after %s' % (join_s, why),
                                    'launch_ended': True, 'abandoned': True, 'frame_exact': False,
@@ -4660,6 +4660,8 @@ class FrameStep(threading.Thread):
     # never a SIGBUS or a blocked open. ACK layout (genuine_ca_output.m struct cvack, 72 bytes):
     ACK_MAGIC, ACK_VERSION, ACK_SIZE = 0x54534c46, 2, 72
     ACK_FMT = '<8IQQdQII'
+    # 12-18: the seqlock bounds (s, monotonic). 64 reads (11-18 ms) failed takes of a DisplayHost descheduled mid-write (11-29 ms)
+    ACK_SETTLE_S, ACK_READ_MAX_S = 1.0, 5.0   # one odd seq this long: the writer is stuck; no whole record this long: a moving seq
     @staticmethod
     def rest_beat_steps(hz, env=None):
         """warm-up frames that cover DisplayHost's longest quiet sleep (its rest beat, read as it reads it) plus one second"""
@@ -4951,10 +4953,12 @@ class FrameStep(threading.Thread):
                 return t - t0, (c - c0) / 1e3, True, d_s
 
     # -- the control page (host-owned) and the ack file (DisplayHost's) --
-    def _ack(self):
+    def _ack(self, cancellable=True):
         """DisplayHost's ack record (a dict), read with two bounded preads under its seqlock; RuntimeError when it is not a
-        whole ack file (truncated, replaced, not DisplayHost's)"""
-        for _ in range(64):
+        whole ack file (truncated, replaced, not DisplayHost's), its seq stays odd ACK_SETTLE_S, or ACK_READ_MAX_S give no record.
+        cancellable: a cancel ends the wait at its next poll; the release's read (after the cancel) waits the bounds"""
+        seen, since, t0 = None, 0.0, time.monotonic()
+        while True:
             raw = os.pread(self.ack_fd, self.ACK_SIZE, 0)
             if len(raw) != self.ACK_SIZE:
                 raise RuntimeError('FRAMES/display.step was truncated (%d bytes)' % len(raw))
@@ -4964,8 +4968,15 @@ class FrameStep(threading.Thread):
             again = os.pread(self.ack_fd, 4, 8)
             if not rec['seq'] & 1 and len(again) == 4 and struct.unpack('<I', again)[0] == rec['seq']:
                 return rec
-            time.sleep(0.0001)
-        raise RuntimeError('FRAMES/display.step stayed mid-write (seqlock) for 64 reads')
+            now = time.monotonic()
+            since, seen = since if rec['seq'] == seen else now, rec['seq']
+            if now - since >= self.ACK_SETTLE_S:
+                raise RuntimeError('FRAMES/display.step stayed mid-write (seqlock) for %g s' % self.ACK_SETTLE_S)
+            if now - t0 >= self.ACK_READ_MAX_S:
+                raise RuntimeError('FRAMES/display.step gave no whole record (seqlock) in %g s' % self.ACK_READ_MAX_S)
+            if cancellable:
+                self._check()
+            time.sleep(0.0001 if now - t0 < 0.01 else 0.001)
 
     def _put(self, off, value, fmt='<I', wake=False):
         self.page.ctl_put(self, off, value, fmt, wake)
@@ -4977,12 +4988,13 @@ class FrameStep(threading.Thread):
         self._put(P.CTL_GATE_SEQ, (P.ctl_get(P.CTL_GATE_SEQ) + 1) & 0xffffffff, wake=True)
 
     def _request(self, timeout_s, cancellable=True):
-        """one request; (ack outcome, host seconds, ack record) or (None, seconds, None) on timeout, a dead launch or a cancel"""
+        """one request; (ack outcome, host seconds, ack record) or (None, seconds, None) on timeout, a dead launch or a cancel
+        (timeout_s is checked between ack reads, so a read of a slow or hostile writer can pass it by up to ACK_READ_MAX_S)"""
         self.req = (self.req + 1) & 0xffffffff
         self._put(self.page.CTL_REQ, self.req, wake=True)
         t0 = time.monotonic()
         while True:
-            rec = self._ack()
+            rec = self._ack(cancellable)
             if rec['ack'] == self.req:
                 return rec['outcome'], time.monotonic() - t0, rec
             if time.monotonic() - t0 > timeout_s or (self.alive is not None and not self.alive()):
