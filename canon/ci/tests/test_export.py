@@ -904,6 +904,58 @@ class TestAllowScope(unittest.TestCase):
             ex.Spec({'allow': [{'literal': 'acme/repo', 'paths': ['../x']}]}, None)
 
 
+class TestMaskSkipsAbsentLiterals(unittest.TestCase):
+    """An allow literal that is not in the data runs no pattern: each pattern holds its literal as it is, so it cannot match,
+    and one that starts with a look-behind gets no fast literal search (4.38.47's export spent 784 s of 1385 s in them, #3238).
+    What mask writes is what running every pattern writes."""
+
+    LITERALS = [{'literal': 'acme'}, {'literal': 'acme/repo-docs'}, {'literal': 'owner/repo', 'edge': r'\.git'},
+                {'literal': 'build.example', 'paths': ['docs/']}, {'literal': '.'.join(['10', '1', '2', '3'])}]
+
+    class Seen:
+        def __init__(self, rx, seen):
+            self.rx, self.seen = rx, seen
+
+        def sub(self, *a):
+            self.seen.append(self.rx.pattern)
+            return self.rx.sub(*a)
+
+        def finditer(self, *a):
+            self.seen.append(self.rx.pattern)
+            return self.rx.finditer(*a)
+
+    def watched(self):
+        spec, seen = ex.Spec({'allow': self.LITERALS}, None), []
+        spec.allow = [(lit, why, paths, self.Seen(rx, seen)) for lit, why, paths, rx in spec.allow]
+        return spec, seen
+
+    def test_a_literal_not_in_the_data_runs_no_pattern(self) -> None:
+        spec, seen = self.watched()
+        self.assertEqual(spec.mask(b'nothing allowed here'), b'nothing allowed here')
+        self.assertEqual(seen, [])
+        spec.mask(b'see acme')
+        self.assertEqual(len(seen), 1)
+        seen.clear()
+        data = b'# a comment with foo\nx = 1\n'
+        self.assertEqual(ex._rewrite_comments(spec, 'a.py', spec.mask(data), re.compile(b'foo'), b'bar')[1], 1)
+        self.assertEqual(seen, [])
+
+    def test_the_same_bytes_as_every_pattern(self) -> None:
+        spec = ex.Spec({'allow': self.LITERALS}, None)
+
+        def every(data, path=None):
+            for i, (_, _, paths, rx) in enumerate(spec.allow):
+                if path is None or not paths or any(ex.covers(g, ex.source_path(path)) for g in paths):
+                    data = rx.sub(lambda _m, t=b'\0%d\0' % i: t, data)
+            return data
+        ip = '.'.join(['10', '1', '2', '3'])
+        for text in ('acme/repo-docs and acme', 'owner/repo.git, owner/repos', 'build.example at %s, %s.5' % (ip, ip),
+                     'acmes xacme acme-x', '', 'no literal'):
+            for path in (None, 'docs/a.md', 'src/a.py'):
+                with self.subTest(text=text, path=path):
+                    self.assertEqual(spec.mask(text.encode(), path), every(text.encode(), path))
+
+
 class TestAllowToken(unittest.TestCase):
     """SEC-history-export F3: an allow literal masks a whole value, never the start of a longer one (an allowed address hid a
     lab address it began); what may not touch it is what would extend a value of its kind. Addresses are joined at run time,

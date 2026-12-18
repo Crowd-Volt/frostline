@@ -609,9 +609,12 @@ class Spec:
 
     def mask(self, data, path=None):
         """data with every allow literal replaced by a NUL-delimited token (no rule and no scrub word matches a NUL); with PATH,
-        only the literals with no `paths` and those whose paths cover it (what the gate lets through in that file)."""
+        only the literals with no `paths` and those whose paths cover it (what the gate lets through in that file). A literal
+        that is not in DATA is skipped before its pattern runs: the pattern holds the literal as it is (no re.I), so it cannot
+        match, and a pattern that starts with a look-behind gets no fast literal search (4.38.47: 784 s of the export's
+        1385 s, #3238)."""
         for i, (lit, _, paths, rx) in enumerate(self.allow):
-            if path is None or not paths or any(covers(g, source_path(path)) for g in paths):
+            if lit in data and (path is None or not paths or any(covers(g, source_path(path)) for g in paths)):
                 token = b'\0%d\0' % i
                 data = rx.sub(lambda _m: token, data)
         return data
@@ -837,7 +840,7 @@ def _rewrite_comments(spec: Spec, path: str, data: bytes, rx: re.Pattern, rep: b
     spans = comment_spans(path, text)
     if not spans:
         return data, 0
-    kept = [(m.start(), m.end()) for _, _, _, rx in spec.allow for m in rx.finditer(text)]
+    kept = [(m.start(), m.end()) for lit, _, _, rx in spec.allow if lit in text for m in rx.finditer(text)]   # as Spec.mask
     out, at, n = [], 0, 0
     for s, e in spans:
         for a, b in kept:
