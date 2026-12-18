@@ -93,11 +93,22 @@ class LicenceTest(unittest.TestCase):
     def test_license_is_generated_from_head(self) -> None:
         series = json.loads((LEGAL / 'SOURCE-OFFER.json').read_text())['series']
         head = (LEGAL / 'LICENSE.head').read_text().replace('@SERIES@', series)
-        for path in (LEGAL / 'LICENSE', REPO / 'LICENSE'):
-            self.assertTrue(path.read_text().startswith(head), f'regenerate {path.relative_to(REPO)} from LICENSE.head')
+        self.assertTrue((LEGAL / 'LICENSE').read_text().startswith(head), 'regenerate canon/stack/legal/LICENSE from LICENSE.head')
+
+    def test_the_repository_licence_is_the_plain_gpl3_text(self) -> None:
+        """GitHub names a repository's licence from its root LICENSE (licensee): only the unmodified GPL-3.0 text is detected,
+        so the root LICENSE is COPYING byte for byte, and the map of which licence covers which part is LICENSES.md."""
+        self.assertEqual((REPO / 'LICENSE').read_bytes(), (REPO / 'COPYING').read_bytes(), 'LICENSE must be a copy of COPYING')
+
+    def test_licenses_md_is_the_kit_licence_map(self) -> None:
+        """LICENSES.md is the kit's LICENSE (the map, the source offer and the licence texts) in one text block, so GitHub shows
+        it as written (a bare <id> or an indented line would render as HTML or code); regenerate it from canon/stack/legal/LICENSE."""
+        want = '```text\n' + (LEGAL / 'LICENSE').read_text() + '```\n'
+        self.assertEqual((REPO / 'LICENSES.md').read_text(), want,
+                         "regenerate LICENSES.md: { printf '```text\\n'; cat canon/stack/legal/LICENSE; printf '```\\n'; } > LICENSES.md")
 
     def test_the_public_legal_files_hold_no_placeholder(self) -> None:
-        for rel in ('NOTICE', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'canon/stack/legal/LICENSE.head',
+        for rel in ('NOTICE', 'LICENSE', 'LICENSES.md', 'SECURITY.md', 'CONTRIBUTING.md', 'canon/stack/legal/LICENSE.head',
                     'canon/stack/legal/SOURCE-OFFER.json', 'THIRD-PARTY-NOTICES', 'canon/stack/legal/THIRD-PARTY-NOTICES',
                     'canon/stack/legal/THIRD-PARTY-NOTICES.import-only'):
             text = (REPO / rel).read_text()

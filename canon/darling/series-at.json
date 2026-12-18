@@ -1413,6 +1413,6 @@
    "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
   }
  ],
- "private_commit": "d66a26805dc44ea7c6561a5dc2e83245272a4e1e",
- "release": "4.38.46"
+ "private_commit": "2e4fc422cc58558ee64a2a913101235c4cfb08d7",
+ "release": "4.38.47"
 }

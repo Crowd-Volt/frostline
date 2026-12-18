@@ -1,15 +1,38 @@
-# Frostline
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="Frostline" width="400">
+  </picture>
+</p>
 
-**Run iOS simulator apps on Linux, built for coding agents.** Frostline takes your app's arm64 simulator build and runs it on
-an arm64 Linux machine, such as a cloud VM or GitHub's arm64 runners, with no GPU, against Apple's own iOS frameworks. Your
-agent taps, types, reads the screen and checks every step; you can do the same from a shell, a laptop or CI. It is built
-first for React Native and Expo apps, and for native Swift apps.
+<h3 align="center">Run iOS simulator builds on arm64 Linux.<br>Give your coding agent an iPhone.</h3>
 
-[![An agent freezes a spinning record in an iOS app on Linux, steps through the animation one frame at a time, then resumes playback.](docs/assets/frostline.webp)](docs/assets/frostline.mp4)
+<p align="center">
+  <a href="https://frostline.sh">frostline.sh</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#where-it-runs">Where it runs</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#what-works-and-what-does-not-yet">What works</a>
+</p>
 
-[Full demo with sound (MP4, 38 seconds)](docs/assets/frostline.mp4)
+<p align="center">
+  <img src="https://img.shields.io/badge/license-GPL--3.0-2d6bff?style=flat-square" alt="GPL-3.0">
+  <img src="https://img.shields.io/badge/status-alpha-f0a050?style=flat-square" alt="Alpha">
+  <img src="https://img.shields.io/badge/runs_on-arm64_Linux-5386d5?style=flat-square" alt="arm64 Linux">
+</p>
 
-[Quickstart](#quickstart) · [Features](#features) · [Where it runs](#where-it-runs) · [How it works](#how-it-works) · [What works](#what-works-and-what-does-not-yet)
+<p align="center">
+  <a href="docs/assets/frostline-loop.mp4"><img src="docs/assets/frostline-loop.webp" alt="App code becomes a box, drops into a Linux terminal and runs natively, then fans out to a grid of agent phones." width="360"></a>
+</p>
+
+```sh
+curl -fsSL https://frostline.sh | bash
+```
+
+Frostline takes your app's arm64 simulator build and runs it on an arm64 Linux machine, such as a cloud VM or GitHub's arm64
+runners, with no GPU, against Apple's own iOS frameworks. Your agent taps, types, reads the screen and checks every step; you
+can do the same from a shell, a laptop or CI. It is built first for React Native and Expo apps, and for native Swift apps.
 
 You build the app with Xcode, on a Mac or a macOS CI runner. Everything after that happens on Linux. Frostline is alpha
 software: [what works and what does not yet](#what-works-and-what-does-not-yet).
@@ -144,17 +167,17 @@ In CI, on GitHub's arm64 runners ([a complete workflow](docs/ci.md)):
 
 ## How it works
 
-```text
-   your agent (MCP)  ·  a shell  ·  your laptop  ·  CI
-   ───────────────────────────────────────────────────────────
-   frostline, and its service on the box               ours
-   your app                                            yours, built with Xcode
-   iOS 26.5 simulator frameworks                       Apple's, from Apple's servers
-   display host · touch and keys · services · Metal    ours; Metal on Indium and Mesa
-   the core: macOS system calls on Linux               Darling, with our patches
-   ───────────────────────────────────────────────────────────
-   arm64 Linux, CPU only
-```
+Read it top to bottom: each layer runs on the one below it.
+
+| Layer | Whose |
+|---|---|
+| Your agent (over MCP), a shell, your laptop, CI | Yours |
+| `frostline` and its service on the box | Ours |
+| Your app | Yours, built with Xcode |
+| iOS 26.5 simulator frameworks | Apple's, downloaded from Apple |
+| Display host, touch and keys, services, Metal | Ours. Metal runs on Indium and Mesa |
+| The core: macOS system calls on Linux | Darling, with our patches |
+| arm64 Linux, CPU only | Your machine |
 
 - **The core.** A simulator app is a macOS-style program, and it expects Apple's kernel.
   [Darling](https://github.com/darlinghq/darling) answers those kernel calls on Linux. We maintain a long series of patches
@@ -210,4 +233,4 @@ from?](docs/install.md#where-does-ios-come-from)
 
 Frostline is an independent project, not affiliated with, endorsed by, or sponsored by Apple Inc. Apple, iOS, iPhone, Mac
 and Xcode are trademarks of Apple Inc. See [NOTICE](NOTICE). Frostline's own code is licensed under the GNU General Public
-License, version 3 only (`GPL-3.0-only`: [COPYING](COPYING), [LICENSE](LICENSE)).
+License, version 3 only (`GPL-3.0-only`, [LICENSE](LICENSE)). Which licence covers which part: [LICENSES.md](LICENSES.md).

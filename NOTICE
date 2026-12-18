@@ -2,8 +2,8 @@ Frostline
 Copyright (C) 2026 CrowdVolt Corp. and the Frostline contributors
 
 Frostline is free software, licensed under the GNU General Public License,
-version 3 only (GPL-3.0-only). The licence text is in COPYING. LICENSE
-explains what that covers and what it does not.
+version 3 only (GPL-3.0-only). The licence text is in LICENSE (and COPYING).
+LICENSES.md explains what that covers and what it does not.
 
 Not affiliated with Apple
 -------------------------
@@ -51,4 +51,4 @@ Some Darling-layer fixes are ported from x86sim
 re-implement its ideas. Each patch names its x86sim commit.
 
 Changes Frostline makes to third-party code stay under the licence of the
-file they change. See LICENSE section 1 and THIRD-PARTY-NOTICES.
+file they change. See LICENSES.md section 1 and THIRD-PARTY-NOTICES.

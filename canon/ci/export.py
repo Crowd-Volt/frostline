@@ -255,11 +255,16 @@ NEVER_EXPORT_EXCEPT = ('canon/valtools/paritylab/app/',)
 
 
 def never_exported(path):
-    """why PATH may never be exported (a private-only tree, or a security read), or None"""
+    """why PATH may never be exported (a private-only tree, a security read, or Python bytecode), or None"""
     if path.startswith(NEVER_EXPORT) and not path.startswith(NEVER_EXPORT_EXCEPT):
         return 'is in a private-only tree (%s)' % next(t for t in NEVER_EXPORT if path.startswith(t))
     if re.fullmatch(r'SEC-.*\.md', path.rsplit('/', 1)[-1]):
         return 'is a security read (SEC-*.md)'
+    parts = path.split('/')
+    if path.endswith(('.pyc', '.pyo')) or ('__pycache__' in parts[:-1] and 'testdata' not in parts):
+        # bytecode is a build product of someone's own Python, never source: public PR 1 (12-18) carried four from a local
+        # run. A testdata folder may hold a __pycache__ folder on purpose (an autopsy discovery fixture does), never bytecode.
+        return 'is Python bytecode or a __pycache__ folder (.pyc, .pyo)'
     return None
 VERSION_RE = re.compile(r'\d+\.\d+\.\d+(?:\.\d+)?')   # core_public.py RELEASE_RE: X.Y.Z, or X.Y.Z.N for a patch label
 

@@ -60,7 +60,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) for commit mess
 
 ## Licence
 
-Frostline's own code is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`, text in [COPYING](COPYING)). A change to third-party code (a Darling, Indium or mDNSResponder patch, or a modified upstream file) is contributed under the licence of the file it changes; [LICENSE](LICENSE) lists them.
+Frostline's own code is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`, text in [LICENSE](LICENSE)). A change to third-party code (a Darling, Indium or mDNSResponder patch, or a modified upstream file) is contributed under the licence of the file it changes; [LICENSES.md](LICENSES.md) lists them.
 
 ### Developer Certificate of Origin
 

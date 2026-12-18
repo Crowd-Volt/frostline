@@ -348,7 +348,7 @@ def program_problems(d, root=REPO, run=subprocess.run):
 
 
 # the repository's own licence files, the vendor folder (each module there is listed by go_modules, below), the private trees
-OWN_LICENCE_FILES = ('COPYING', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES')
+OWN_LICENCE_FILES = ('COPYING', 'LICENSE', 'LICENSES.md', 'NOTICE', 'THIRD-PARTY-NOTICES')   # LICENSES.md: the kit's LICENSE, as text
 NOT_THIRD_PARTY = ('canon/stack/legal/', 'canon/go/vendor/', 'canon/valtools/')
 # LICENSE*, LICENCE*, COPYING*, COPYRIGHT*, NOTICE*, UNLICENSE, MIT-LICENSE and the like, and REUSE's LICENSES/ folder
 LICENCE_FILE = re.compile(r'(?:^|/)(?:[A-Za-z0-9.]+-)*(?:UN)?(?:LICEN[CS]E|COPYING|COPYRIGHT|NOTICE)[^/]*$|(?:^|/)LICENSES/.+$', re.I)
