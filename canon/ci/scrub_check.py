@@ -160,6 +160,7 @@ MAGIC = ((b'\xfd7zXZ\x00', 'xz'), (b'\x1f\x8b\x08', 'gzip'), (b'\x28\xb5\x2f\xfd
          (b'PK\x05\x06', 'zip'), (b'7z\xbc\xaf\x27\x1c', '7z'), (b'Rar!\x1a\x07', 'rar'), (b'\x04\x22\x4d\x18', 'lz4'))
 DEPTH = 4             # a stream or archive inside another (a .tar.gz member that is itself gzip) is opened this many times deep
 UNPACK_CAP = 4 << 30  # bytes one release file may unpack to, all members and layers (the 4.38.40 kit: about 0.5 GB; SEC-3165)
+FIELD_MAX = 1 << 20   # bytes a gzip FNAME or FCOMMENT may run before its zero (SEC-3363 F4: one with none was held whole)
 STREAMS = {'xz': lzma.LZMADecompressor, 'gzip': lambda: zlib.decompressobj(31), 'bzip2': bz2.BZ2Decompressor}
 
 
@@ -198,8 +199,10 @@ def _gzip_header(data, what):
         at += 2 + size
     for bit in (8, 16):   # FNAME, FCOMMENT: zero-terminated
         if flags & bit:
-            end = data.find(b'\0', at)
+            end = data.find(b'\0', at, at + FIELD_MAX + 1)
             if end < 0:
+                if len(data) > at + FIELD_MAX:
+                    raise CannotRun('%s: a gzip name or comment longer than %d bytes (FIELD_MAX)' % (what, FIELD_MAX))
                 return None
             out.append(data[at:end])
             at = end + 1
@@ -246,31 +249,72 @@ def _zstd_walk(data, what):
     return b'\n'.join(out)
 
 
-def _zip_fields(data, what):
-    """Every byte of the zip DATA but its entries' compressed bodies: the local headers (names and extra fields), any bytes
-    before, between and after the entries, the central directory (names, comments, extra fields) and the end record with
-    its comment (zipfile drops all but the names; SEC-3165 D). An entry whose body is not within DATA: CannotRun."""
+def _zip_entries(data, what):
+    """(info, start, end) of every entry of the zip DATA, END being where its compressed body ends, in file order. A zip
+    zipfile cannot list, an entry with no local header where the directory says, a local name that is not the directory's,
+    or a body that runs past the end, into the next entry or into the directory: CannotRun. (zipfile refuses overlapping
+    entries itself only from Python 3.12, and only as it reads one; the gate reads the bodies itself, so it checks.)"""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            infos = z.infolist()
+            infos, directory = z.infolist(), z.start_dir
     except (zipfile.BadZipFile, OSError, ValueError) as e:
         raise CannotRun('%s: a zip that does not unpack (%s)' % (what, e))
-    bodies = []
+    out = []
     for i in infos:
         at = i.header_offset
         local = data[at:at + 30]
         if len(local) < 30 or local[:4] != b'PK\x03\x04':
             raise CannotRun('%s: zip entry %r has no local header where the directory says' % (what, i.filename))
-        start = at + 30 + int.from_bytes(local[26:28], 'little') + int.from_bytes(local[28:30], 'little')
+        size = int.from_bytes(local[26:28], 'little')
+        name = data[at + 30:at + 30 + size].decode('utf-8' if i.flag_bits & 0x800 else 'cp437', 'replace')
+        if name != i.orig_filename:
+            raise CannotRun('%s: zip entry %r is named %r in its local header' % (what, i.filename, name))
+        start = at + 30 + size + int.from_bytes(local[28:30], 'little')
         if start + i.compress_size > len(data):
             raise CannotRun('%s: zip entry %r runs past the end of the file' % (what, i.filename))
-        bodies.append((start, start + i.compress_size))
+        out.append((i, start, start + i.compress_size))
+    out.sort(key=lambda e: e[0].header_offset)
+    for (i, _, end), nxt in zip(out, [e[0].header_offset for e in out[1:]] + [directory]):
+        if end > nxt:
+            raise CannotRun('%s: zip entry %r runs into the next entry or the directory' % (what, i.filename))
+    return out
+
+
+def _zip_fields(data, what):
+    """Every byte of the zip DATA but its entries' compressed bodies: the local headers (names and extra fields), any bytes
+    before, between and after the entries, the central directory (names, comments, extra fields) and the end record with
+    its comment (zipfile drops all but the names; SEC-3165 D). zip_body() holds each body to exactly its stored size."""
     out, at = [], 0
-    for start, end in sorted(bodies):
-        out.append(data[at:max(at, start)])
-        at = max(at, end)
+    for _, start, end in _zip_entries(data, what):
+        out.append(data[at:start])
+        at = end
     out.append(data[at:])
     return b'\n'.join(out)
+
+
+def zip_body(info, body, what):
+    """What the zip entry INFO unpacks to from BODY, its compress_size bytes. The stream must end exactly at the end of
+    BODY (SEC-3363 F1: bytes after a deflate or bzip2 end mark are skipped by zipfile, and _zip_fields does not read them
+    either) and unpack to its file_size and CRC-32. Encrypted, or another method: CannotRun."""
+    name = '%s!%s' % (what, info.filename)
+    if info.flag_bits & 1:
+        raise CannotRun('%s is encrypted, which the gate cannot read' % name)
+    if info.compress_type == zipfile.ZIP_STORED:
+        out, whole = body, True
+    elif info.compress_type in (zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2):
+        d = zlib.decompressobj(-15) if info.compress_type == zipfile.ZIP_DEFLATED else bz2.BZ2Decompressor()
+        try:
+            out = d.decompress(body, info.file_size + 1)
+        except (zlib.error, OSError, EOFError, ValueError) as e:
+            raise CannotRun('%s: a zip entry that does not unpack (%s)' % (name, e))
+        whole = d.eof and not d.unused_data and not getattr(d, 'unconsumed_tail', b'')
+    else:
+        raise CannotRun('%s: zip method %d, which the gate cannot read' % (name, info.compress_type))
+    if not whole:
+        raise CannotRun('%s: its stream does not end exactly at its stored size (bytes after its end mark, or cut)' % name)
+    if len(out) != info.file_size or zlib.crc32(out) != info.CRC:
+        raise CannotRun('%s does not unpack to its stored size and CRC' % name)
+    return out
 
 
 def container_fields(kind, data, what):
@@ -317,16 +361,17 @@ def safe_name(name, what):
     return name[2:] if name.startswith('./') else name
 
 
-def inflate(kind, chunks, what, budget=None, fields=None):
-    """Every member of the KIND stream CHUNKS gives, laid end to end (or b'' with no BUDGET: only checked). A cut stream, bytes
-    after the last end mark that are not zeros, or more than the budget: CannotRun.
+def inflate(kind, chunks, what, budget, fields=None, keep_out=True):
+    """Every member of the KIND stream CHUNKS gives, laid end to end (b'' when not KEEP_OUT: only checked, still counted
+    against BUDGET, SEC-3363 F4). A cut stream, bytes after the last end mark that are not zeros (SEC-3165: lzma and bz2
+    dropped them), or more than the budget: CannotRun.
     FIELDS, a list, gets each gzip member's header fields, read in the same pass (_gzip_header)."""
     out, d, pending = [], STREAMS[kind](), b''
     header = kind == 'gzip' and fields is not None   # a member's header is still to be read
 
     def keep(piece):
-        if budget is not None:
-            budget.take(len(piece), what)
+        budget.take(len(piece), what)
+        if keep_out:
             out.append(piece)
     try:
         for chunk in chunks:
@@ -406,16 +451,12 @@ def expand(path, header, data, budget, depth=0):
         yield from expand(path, header, _unzstd(data, path, budget), budget, depth + 1)
     elif kind == 'zip':
         yield path, header, b''
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
-                for i in z.infolist():
-                    if '\\' in i.filename:   # SEC-3165 E: a Windows extractor reads `\` as a folder
-                        raise CannotRun('%s holds an entry named %r, with a backslash' % (path, i.filename))
-                    name = safe_name(i.filename, path)
-                    budget.take(i.file_size, path)
-                    yield from expand(path + '!' + name, name.encode(), z.read(i), budget, depth + 1)
-        except (zipfile.BadZipFile, RuntimeError, zlib.error, OSError, ValueError, NotImplementedError) as e:
-            raise CannotRun('%s: a zip that does not unpack (%s)' % (path, e))
+        for i, start, end in _zip_entries(data, path):
+            if '\\' in i.filename:   # SEC-3165 E: a Windows extractor reads `\` as a folder
+                raise CannotRun('%s holds an entry named %r, with a backslash' % (path, i.filename))
+            name = safe_name(i.filename, path)
+            budget.take(i.file_size, path)
+            yield from expand(path + '!' + name, name.encode(), zip_body(i, data[start:end], path), budget, depth + 1)
     elif kind == 'tar':
         yield path, header, b''
         for name, h, d in tar_entries(io.BytesIO(data), path, budget):
@@ -459,8 +500,10 @@ def release_files(path, budget=None):
         kind = packing(head)
         if kind in STREAMS and tarfile.is_tarfile(path):
             fields = []   # a gzip name or comment (SEC-3165 D)
-            with open(path, 'rb') as f:   # the whole stream runs to its end mark, with nothing but zeros after it
-                inflate(kind, iter(lambda: f.read(1 << 20), b''), Path(path).name, fields=fields)
+            # the whole stream runs to its end mark, with nothing but zeros after it; this pass gets its own UNPACK_CAP, as
+            # kit_files' read of the same bytes counts against BUDGET
+            with open(path, 'rb') as f:
+                inflate(kind, iter(lambda: f.read(1 << 20), b''), Path(path).name, Budget(), fields, keep_out=False)
             yield Path(path).name, b'', Fields(b'\n'.join(fields))
             yield from kit_files(path, budget)
             return
