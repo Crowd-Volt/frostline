@@ -2379,6 +2379,17 @@ def go_suites(suites: list[str]) -> list[str]:
     return [s for s in suites if reaches(s)]
 
 
+# The public docs' own check (canon/ci/docs_check.py: commands and flags the CLI has, published links, dated MEASURED figures). A
+# change to any Markdown file, or to what the export publishes, runs it in the fast and the full check: by file name alone a doc
+# names no test, and docs are exactly what it reads.
+DOCS_CHECK = ('canon/ci', 'test_docs_check')
+DOCS_CHECK_INPUTS = ('canon/ci/export/WHITELIST', 'canon/ci/docs_check.py', 'canon/stack/kit/alpha_doc_check.py')
+
+
+def docs_check_due(paths) -> bool:
+    return any(p.endswith('.md') or p in DOCS_CHECK_INPUTS for p in paths)
+
+
 def check_scope(paths: list[str] | None, suites: list[str]) -> tuple[str, dict[str, list[str] | None] | None, str]:
     """-> (name, {suite: stems or None for the whole suite}, why), or ('full', None, why) when every suite runs.
     light: every path is light_path. The suites that hold a changed file other than a doc run whole, and in the others the test
@@ -2404,6 +2415,8 @@ def check_scope(paths: list[str] | None, suites: list[str]) -> tuple[str, dict[s
         named = [f.stem for f in sorted(suite_tests_dir(s).glob('test_*.py')) if any(n in f.read_text(errors='replace') for n in names)]
         if named:
             picked[s] = sorted({*(picked.get(s) or []), *named})
+    if docs_check_due(paths) and DOCS_CHECK[0] in suites and picked.get(DOCS_CHECK[0], []) is not None:
+        picked[DOCS_CHECK[0]] = sorted({*(picked.get(DOCS_CHECK[0]) or []), DOCS_CHECK[1]})
     why = (f'{len(go)} Go paths and {len(paths) - len(go)} docs, tests, CI or tool paths' if go else
            f'all {len(paths)} changed paths are docs, tests, CI or tools outside the kit')
     return ('go' if go else 'light'), picked, why
@@ -2448,7 +2461,8 @@ def _fast_candidates(changed, suites):
             if not re.search(r'\bTestCase\b|\bunittest\.main\(', text):
                 continue
             if (name == ratchet or path.relative_to(REPO).as_posix() in changed
-                    or any(name.startswith('test_' + stem) for stem in stems)):
+                    or any(name.startswith('test_' + stem) for stem in stems)
+                    or ((suite, name) == DOCS_CHECK and docs_check_due(changed))):
                 yield (suite, name), None
             elif mentioned:
                 if not mentioned.search(text):
