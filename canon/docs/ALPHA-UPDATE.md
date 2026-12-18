@@ -2,6 +2,9 @@
 
 Move to a fixed kit in one command, and roll back if it's worse.
 
+**To move to the newest release**, run `frostline down --all` in each account that uses Frostline, then the install line again (`curl -fsSL https://frostline.sh | bash`). It downloads the newest release, checks it against the release key, and upgrades in place; `frostline update --rollback` goes back. An update while a device is still up is refused and names the device.
+`frostline update` on the box does not download a release itself: it takes a kit you name with `--from`.
+
 ```
 frostline update --from ./frostline-kit.tar --sha256 HEX
 frostline update --from https://host/kit.tar --sha256 HEX       # --sha256 is REQUIRED for a URL

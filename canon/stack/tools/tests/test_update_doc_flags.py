@@ -17,7 +17,8 @@ def known_flags() -> set[str]:
     installer = (CANON / "stack/kit/install.sh").read_text()
     flags = set(re.findall(r"add_argument\(\s*'(--[a-z0-9-]+)'", update))
     flags |= set(re.findall(r"^\s+(--[a-z0-9-]+)\)", installer, re.M))
-    return flags | {"--for"}  # `frostline wait --for cache-ready`
+    # `frostline wait --for cache-ready`; `frostline down --all` before the install line again
+    return flags | {"--for", "--all"}
 
 
 class UpdateDocFlags(unittest.TestCase):

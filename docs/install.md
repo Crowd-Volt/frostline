@@ -303,7 +303,9 @@ frostline logs --native --tail 40                      # app stderr
 
 ## 6. Updating & Troubleshooting
 
-Update from your admin account without `sudo` (apps and data are preserved). `HEX` is the kit's sha256 from the new release's
+To move to the newest release, run `frostline down --all` in each account that uses Frostline, then the install line again (`curl -fsSL https://frostline.sh | bash`). It downloads the newest release, checks it against the release key, and upgrades in place; `frostline update --rollback` goes back. An update while a device is still up is refused and names the device. Apps and their data are kept.
+
+To move to a kit you choose, update from your admin account without `sudo`. `HEX` is the kit's sha256 from the new release's
 `SHA256SUMS` on the release page, never a hash of the file you downloaded: that would only compare the file with itself.
 
 ```sh

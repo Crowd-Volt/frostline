@@ -212,8 +212,9 @@ ssh (`frostline connect`, a one-person box), a tailnet, or a VPN or private netw
 
 ### Updates
 
-On a laptop: [docs/laptop.md](../../docs/laptop.md#updating). On the box, see
-`ALPHA-UPDATE.md` (`frostline update --from KIT.tar --sha256 HEX`, `frostline update --rollback`).
+On a laptop: [docs/laptop.md](../../docs/laptop.md#updating). On the box, run `frostline down --all` in each account,
+then the install line again; for a kit you choose and for rollback see `ALPHA-UPDATE.md`
+(`frostline update --from KIT.tar --sha256 HEX`, `frostline update --rollback`).
 
 ## Limits
 
