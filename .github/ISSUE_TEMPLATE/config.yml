@@ -1,0 +1,6 @@
+# GitHub lists "Report a security vulnerability" here by itself (private vulnerability reporting is on and SECURITY.md exists).
+blank_issues_enabled: false
+contact_links:
+  - name: Install and getting started
+    url: https://frostline.sh/
+    about: The install line and the first steps. The docs folder of this repository has the rest.

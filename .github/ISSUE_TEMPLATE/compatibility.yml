@@ -1,0 +1,52 @@
+name: App compatibility
+description: An app, a framework or an API does not work (or works) under Frostline.
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Compatibility reports drive what we fix next, and "it works" reports help as much as failures.
+        Check docs/compatibility.md first: it lists what is known to work and what is not.
+  - type: input
+    id: app
+    attributes:
+      label: App
+      description: A public app (App Store or open source) we can build ourselves is best. For a private app, describe what it uses.
+      placeholder: Ice Cubes (open source, SwiftUI)
+    validations:
+      required: true
+  - type: dropdown
+    id: stack
+    attributes:
+      label: Built with
+      multiple: true
+      options: [SwiftUI, UIKit, React Native, Expo, Flutter, other]
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - It works
+        - It launches, but a screen or feature is wrong
+        - It does not launch
+    validations:
+      required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: What you saw
+      description: The screen, feature or API that differs from the iOS Simulator on a Mac. A screenshot from `frostline look` helps.
+  - type: input
+    id: version
+    attributes:
+      label: Frostline version and iOS runtime
+      placeholder: alpha-4.38.47, iOS 26.5
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: frostline doctor
+      render: text

@@ -1,0 +1,51 @@
+name: Bug
+description: Frostline did something wrong or stopped working.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. A security problem goes to a private report instead (see SECURITY.md), never here.
+        Leave out anything private: tokens, your app's secrets, internal host names. `frostline report` scrubs its archive for you.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+      placeholder: |
+        I ran `frostline up ./MyApp.app` and expected the home screen; it stopped at "launching" after 60 s.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The commands, in order. A public sample app that shows it is the most useful thing you can give.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: frostline doctor
+      description: Paste the output of `frostline doctor`.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Frostline version
+      placeholder: alpha-4.38.47
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Machine
+      description: Distribution, kernel (`uname -r`) and where it runs (laptop, cloud VM type, container).
+      placeholder: Ubuntu 24.04, 6.14, cloud arm64 VM with 8 vCPUs
+  - type: textarea
+    id: report
+    attributes:
+      label: Logs
+      description: Attach the archive from `frostline report` (it is scrubbed), or paste the lines that matter.

@@ -47,6 +47,10 @@ review/pack.py
 # the public repository's secret guard (gitleaks on the commits each pull request or push adds; skipped in a private repository)
 # and its rules; the export's own secrets check never reads this .gitleaks.toml (run_gitleaks passes gitleaks' default rules)
 .github/workflows/secret-scan.yml
+# the public repository's issue forms: a bug report, an app-compatibility report, and links that send security reports to a private advisory
+.github/ISSUE_TEMPLATE/bug.yml
+.github/ISSUE_TEMPLATE/compatibility.yml
+.github/ISSUE_TEMPLATE/config.yml
 .gitleaks.toml
 pyproject.toml
 uv.lock
