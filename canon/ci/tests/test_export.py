@@ -991,6 +991,40 @@ class TestAllowEdge(unittest.TestCase):
                 self.assertNotRegex(text.replace('acme/repo', new), re.escape(new) + '(?=%s)' % allow['edge'])
 
 
+class TestAllowLookBehind(unittest.TestCase):
+    """Only an address literal refuses a digit before it: a Go symbol table stores a module path right after a length byte,
+    which is often an ASCII digit (the 4.38.46 kit read `\\x000github.com/...` as a hit). The export's mask and the scrub
+    gate read an allow literal with one function; CASES pins that they agree."""
+
+    CASES = (('github.com/acme/mod', b'\x000github.com/acme/mod/x', True),   # Go symbol table shape
+             ('github.com/acme/mod', b'7github.com/acme/mod', True),
+             ('github.com/acme/mod', b'xgithub.com/acme/mod', False),   # a letter before still makes a longer name
+             ('github.com/acme/mod', b'-github.com/acme/mod', False),
+             ('example.com', b'lab1example.com', False),   # SEC-3369 M1: a digit after a name's letters
+             ('example.com', b'x-1example.com', False),
+             ('example.com', b'\x0012example.com', False),   # two digits
+             ('example.com', b' 1example.com', True),
+             ('acme-host', b'zacme-host', False),
+             ('acme-host', b'1acme-host', True),
+             ('192.0.2.4', b'1192.0.2.4', False),   # a digit before an address makes a longer address
+             ('192.0.2.4', b'7.192.0.2.4', False),
+             ('192.0.2.4', b'x192.0.2.4', True),
+             ('198.51.100.0/24', b'2198.51.100.0/24', False),
+             ('198.51.100.0/24', b' 198.51.100.0/24', True))
+
+    def gate_masks(self, lit: str, text: bytes) -> bool:
+        sc = ex.load_scrub()
+        allow = sc.allow_for(sc.allow_rules({'allow': [{'literal': lit}]}), 'x.txt', {})
+        return lit.encode() not in allow.sub(lambda m: b'\0' * len(m.group(0)), text)
+
+    def test_a_digit_before_refuses_only_an_address(self) -> None:
+        for lit, text, masked in self.CASES:
+            with self.subTest(lit=lit, text=text):
+                spec = ex.Spec({'allow': [{'literal': lit}]}, None)
+                self.assertEqual(lit.encode() not in spec.mask(text, 'x.txt'), masked)
+                self.assertEqual(self.gate_masks(lit, text), masked)
+
+
 class TestCommentScope(unittest.TestCase):
     """A rewrite rule with "scope": "comments" changes comment text only: a string literal, data and code stay byte for byte."""
 

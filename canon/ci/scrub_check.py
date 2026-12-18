@@ -520,13 +520,20 @@ def allow_pattern(lit, edge=None):
     What may not touch it is what would make a longer value of its
     kind, as the word list's own address rules read one: an IPv4-shaped end, a digit or a dot and a digit; an IPv6 literal's
     end, a hex digit or a `:` and a hex digit; a name's end, a letter, a digit, a `-`, or (after it) a dot and a letter or
-    digit. A literal that starts or ends with other text (`"10.2.3.`) sets its own edge there; `edge` (optional, a regular
-    expression), where given, is what must follow it instead."""
+    digit; before a name, a letter, a `-` or a digit that follows one of those (a lone digit may: binaries put length
+    bytes there). A literal that starts or ends with other text (`"10.2.3.`) sets its own edge there; `edge` (optional, a
+    regular expression), where given, is what must follow it instead.
+    The gate compiles these with re.I; export.Spec compiles them without it on purpose, so the export masks only the
+    literal's own case and is the stricter side. Do not add re.I there."""
     pat = re.escape(lit)
     if IPV6.fullmatch(lit):
         before, after = rb'(?<![0-9A-Fa-f:])', rb'(?![0-9A-Fa-f]|:[0-9A-Fa-f])'
     else:
-        before = rb'(?<![0-9])(?<![0-9]\.)' if lit[:1].isdigit() else rb'(?<![0-9A-Za-z-])'
+        # a name's literal may follow one lone digit (one not after a letter, digit or `-`): a Go symbol table stores
+        # `github.com/owner/mod` after a length byte that is often an ASCII digit (12-17: the 4.38.46 kit's goru binary,
+        # `\x000github.com/...`, read as the handle). Two digits, or a digit after a name's own letters, still make a longer
+        # name. An address literal (one that starts with a digit) refuses any digit.
+        before = rb'(?<![0-9])(?<![0-9]\.)' if lit[:1].isdigit() else rb'(?<![A-Za-z-])(?<![A-Za-z0-9-][0-9])'
         after = rb'(?![0-9])(?!\.[0-9])' if lit[-1:].isdigit() else rb'(?![0-9A-Za-z-]|\.[0-9A-Za-z])'
     if lit[:1].isalnum():
         pat = before + pat
