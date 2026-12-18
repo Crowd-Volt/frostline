@@ -175,8 +175,113 @@ class Budget:
             raise CannotRun('%s unpacks past %d bytes (UNPACK_CAP), too much to read' % (what, UNPACK_CAP))
 
 
-class Packed(bytes):
-    """A release file's own packed bytes, read for words as they are: its members are read from the file itself."""
+class Fields(bytes):
+    """What a container holds besides its compressed bodies (gzip's header fields, zstd's skippable frames, all of a zip
+    but its entries' bodies), read for words as it is and never unpacked. A compressed body is noise: any short word turns
+    up in it by chance (a vault-like four bytes at byte 1,585,623 of a 15 MB .tar.xz failed a canary build, 12-17), and
+    what it unpacks to is read entry by entry anyway."""
+
+
+def _gzip_header(data, what):
+    """A gzip member's header at the start of DATA -> (its FEXTRA, FNAME and FCOMMENT: the bytes zlib drops, SEC-3165 D), or
+    None while DATA may still be cut short of its end. Bytes that are no gzip member: CannotRun."""
+    if data[:3] != b'\x1f\x8b\x08'[:len(data[:3])]:
+        raise CannotRun('%s: bytes after a gzip member that are not one' % what)
+    if len(data) < 10:
+        return None
+    flags, at, out = data[3], 10, []
+    if flags & 4:   # FEXTRA
+        size = int.from_bytes(data[at:at + 2], 'little')
+        if len(data) < at + 2 + size:
+            return None
+        out.append(data[at + 2:at + 2 + size])
+        at += 2 + size
+    for bit in (8, 16):   # FNAME, FCOMMENT: zero-terminated
+        if flags & bit:
+            end = data.find(b'\0', at)
+            if end < 0:
+                return None
+            out.append(data[at:end])
+            at = end + 1
+    return out
+
+
+def _zstd_fields(data, what):
+    """The payload of every skippable frame; a data
+    frame is walked block by block only to find its end (RFC 8878)."""
+    try:
+        return _zstd_walk(data, what)
+    except IndexError:
+        raise CannotRun('%s: a zstd frame cut short' % what) from None
+
+
+def _zstd_walk(data, what):
+    out, at = [], 0
+    while at < len(data):
+        magic = int.from_bytes(data[at:at + 4], 'little')
+        if 0x184D2A50 <= magic <= 0x184D2A5F:
+            size = int.from_bytes(data[at + 4:at + 8], 'little')
+            if at + 8 + size > len(data):
+                raise CannotRun('%s: a zstd skippable frame cut short' % what)
+            out.append(data[at + 8:at + 8 + size])
+            at += 8 + size
+        elif magic == 0xFD2FB528:
+            fhd = data[at + 4]
+            single = fhd >> 5 & 1
+            at += 5 + (0 if single else 1) + (0, 1, 2, 4)[fhd & 3] + ((1 if single else 0), 2, 4, 8)[fhd >> 6]
+            while True:
+                if at + 3 > len(data):
+                    raise CannotRun('%s: a zstd frame cut short' % what)
+                head = int.from_bytes(data[at:at + 3], 'little')
+                at += 3 + (1 if head >> 1 & 3 == 1 else head >> 3)   # an RLE block holds one byte
+                if head & 1:
+                    break
+            at += 4 if fhd & 4 else 0   # the content checksum
+            if at > len(data):
+                raise CannotRun('%s: a zstd frame cut short' % what)
+        elif not data[at:].strip(b'\0'):
+            break
+        else:
+            raise CannotRun('%s: bytes in a zstd stream that are no frame' % what)
+    return b'\n'.join(out)
+
+
+def _zip_fields(data, what):
+    """Every byte of the zip DATA but its entries' compressed bodies: the local headers (names and extra fields), any bytes
+    before, between and after the entries, the central directory (names, comments, extra fields) and the end record with
+    its comment (zipfile drops all but the names; SEC-3165 D). An entry whose body is not within DATA: CannotRun."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            infos = z.infolist()
+    except (zipfile.BadZipFile, OSError, ValueError) as e:
+        raise CannotRun('%s: a zip that does not unpack (%s)' % (what, e))
+    bodies = []
+    for i in infos:
+        at = i.header_offset
+        local = data[at:at + 30]
+        if len(local) < 30 or local[:4] != b'PK\x03\x04':
+            raise CannotRun('%s: zip entry %r has no local header where the directory says' % (what, i.filename))
+        start = at + 30 + int.from_bytes(local[26:28], 'little') + int.from_bytes(local[28:30], 'little')
+        if start + i.compress_size > len(data):
+            raise CannotRun('%s: zip entry %r runs past the end of the file' % (what, i.filename))
+        bodies.append((start, start + i.compress_size))
+    out, at = [], 0
+    for start, end in sorted(bodies):
+        out.append(data[at:max(at, start)])
+        at = max(at, end)
+    out.append(data[at:])
+    return b'\n'.join(out)
+
+
+def container_fields(kind, data, what):
+    """What a zstd or zip container carries besides its compressed bodies: zstd's skippable frames, and all of a zip but
+    its entries' bodies. gzip's own fields are read as inflate() unpacks it; xz and bzip2 carry none (their headers are
+    flags, sizes and checks)."""
+    if kind == 'zstd':
+        return Fields(_zstd_fields(data, what))
+    if kind == 'zip':
+        return Fields(_zip_fields(data, what))
+    return Fields(b'')
 
 
 def packing(data):
@@ -212,10 +317,12 @@ def safe_name(name, what):
     return name[2:] if name.startswith('./') else name
 
 
-def inflate(kind, chunks, what, budget=None):
+def inflate(kind, chunks, what, budget=None, fields=None):
     """Every member of the KIND stream CHUNKS gives, laid end to end (or b'' with no BUDGET: only checked). A cut stream, bytes
-    after the last end mark that are not zeros, or more than the budget: CannotRun."""
+    after the last end mark that are not zeros, or more than the budget: CannotRun.
+    FIELDS, a list, gets each gzip member's header fields, read in the same pass (_gzip_header)."""
     out, d, pending = [], STREAMS[kind](), b''
+    header = kind == 'gzip' and fields is not None   # a member's header is still to be read
 
     def keep(piece):
         if budget is not None:
@@ -230,6 +337,13 @@ def inflate(kind, chunks, what, budget=None):
                     if not pending:
                         break
                     d = STREAMS[kind]()   # another member (gzip, xz and bzip2 may hold several)
+                    header = kind == 'gzip' and fields is not None
+                if header:
+                    got = _gzip_header(pending, what)
+                    if got is None:   # the header goes on in the next chunk
+                        break
+                    fields.extend(got)
+                    header = False
                 keep(d.decompress(pending, 1 << 24))
                 pending = d.unused_data if d.eof else getattr(d, 'unconsumed_tail', b'')
                 while not d.eof and not pending and not getattr(d, 'needs_input', True):   # lzma and bz2 hold output back
@@ -238,7 +352,7 @@ def inflate(kind, chunks, what, budget=None):
                     break
     except (lzma.LZMAError, zlib.error, OSError, EOFError, ValueError) as e:
         raise CannotRun('%s: a %s stream that does not unpack (%s)' % (what, kind, e))
-    if not d.eof:
+    if not d.eof:   # a member's header cut short leaves a new decompressor that never ended
         raise CannotRun('%s: the %s stream ends before its end mark (a cut file)' % (what, kind))
     return b''.join(out)
 
@@ -274,17 +388,21 @@ def expand(path, header, data, budget, depth=0):
     """(path, header, bytes) for an entry and everything inside it: a compressed stream unpacked, a tar's or a zip's entries
     named PATH!NAME (each with its own header). Too deep, a format the gate cannot read, or a stream that will not unpack:
     CannotRun."""
-    kind = None if isinstance(data, Packed) else packing(data) or ('tar' if is_tar(data) else None)
+    kind = None if isinstance(data, Fields) else packing(data) or ('tar' if is_tar(data) else None)
     if kind is None:
         yield path, header, data
         return
     if depth >= DEPTH:
         raise CannotRun('%s: %s nested more than %d deep' % (path, kind, DEPTH))
-    if kind != 'tar':   # the packed bytes too: a gzip name or comment, a zip comment, a zstd skippable frame (SEC-3165 D)
-        yield path, b'', data
-    if kind in STREAMS:
-        yield from expand(path, header, inflate(kind, [data], path, budget), budget, depth + 1)
-    elif kind == 'zstd':
+    if kind in STREAMS:   # gzip's own fields too: its name, comment and extra field (SEC-3165 D)
+        fields = []
+        inner = inflate(kind, [data], path, budget, fields)
+        yield path, b'', Fields(b'\n'.join(fields))
+        yield from expand(path, header, inner, budget, depth + 1)
+        return
+    if kind != 'tar':   # the container's own fields: a zip's all but its bodies, a zstd skippable frame (SEC-3165 C, D)
+        yield path, b'', container_fields(kind, data, path)
+    if kind == 'zstd':
         yield from expand(path, header, _unzstd(data, path, budget), budget, depth + 1)
     elif kind == 'zip':
         yield path, header, b''
@@ -340,14 +458,15 @@ def release_files(path, budget=None):
             head = f.read(512)
         kind = packing(head)
         if kind in STREAMS and tarfile.is_tarfile(path):
+            fields = []   # a gzip name or comment (SEC-3165 D)
             with open(path, 'rb') as f:   # the whole stream runs to its end mark, with nothing but zeros after it
-                inflate(kind, iter(lambda: f.read(1 << 20), b''), Path(path).name)
-            yield Path(path).name, b'', Packed(Path(path).read_bytes())   # a gzip name or comment (SEC-3165 D)
+                inflate(kind, iter(lambda: f.read(1 << 20), b''), Path(path).name, fields=fields)
+            yield Path(path).name, b'', Fields(b'\n'.join(fields))
             yield from kit_files(path, budget)
             return
         if kind == 'zstd' or (kind is None and is_tar(head)):
             if kind == 'zstd':
-                yield Path(path).name, b'', Packed(Path(path).read_bytes())   # a skippable frame's bytes (SEC-3165 C)
+                yield Path(path).name, b'', container_fields(kind, Path(path).read_bytes(), Path(path).name)   # SEC-3165 C
             yield from kit_files(path, budget, kind == 'zstd')
             return
         data = Path(path).read_bytes()
