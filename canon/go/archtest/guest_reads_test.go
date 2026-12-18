@@ -278,7 +278,7 @@ func hostReadHelper(file, function string) bool {
 		"session/keeper.go:dropEndedMarks",                               // host: lists the caller's own session store (names only)
 		"session/proc_linux.go:processStat",                              // host: a numeric /proc path of the caller's own process
 		"session/proc_linux.go:pidNamespace",                             // host: a numeric /proc path of the caller's own process
-		"session/store.go:readIn",                                        // host: the account's own session store
+		"session/store.go:open",                                          // host: opens a record of the account's own session store (readRecord)
 		"session/store.go:lockFile",                                      // host: a lock in the account's own session store
 		"session/store.go:list",                                          // host: lists the account's own session store and its scopes folder (names only; readIn opens each)
 		"session/store.go:AllStarted",                                    // host: lists the account's own session store (names only; readIn opens each)

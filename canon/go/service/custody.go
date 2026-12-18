@@ -116,6 +116,9 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 	}
 	for _, device := range devices {
 		if s.foreign(device, w.Session) {
+			if s.unreadable(device) {
+				return unreadableDenial(device)
+			}
 			mine := "this call belongs to no agent session"
 			if w.Session != "" {
 				mine = "this call is agent session " + w.Session + "'s"
@@ -195,6 +198,9 @@ func (s *Server) soloRefusal(w *wire.Call) *authz.Denial {
 			return nil
 		}
 	}
+	if s.unreadable(ports.SoloDevice) {
+		return unreadableDenial(ports.SoloDevice)
+	}
 	mine := "this call belongs to no agent session, and an agent session names it"
 	if w.Session != "" {
 		mine = "this call is agent session " + w.Session + "'s, which does not name it"
@@ -229,6 +235,20 @@ func (s *Server) startedByAnother(device string) bool {
 // holding is how caller's session holds device (AgentSessions.Holding); a call of no session holds every device no session owns.
 func (s *Server) holding(device, caller string) (role, ends string, mine bool) {
 	return holdingIn(s.ownerBook(), device, caller)
+}
+
+// unreadable says whether who owns device could not be read (session.IsUnreadable): a refusal then says so, not that another
+// session owns it. Asked only of a device the check already refuses, so it adds a read only to a refusal.
+func (s *Server) unreadable(device string) bool {
+	book := s.ownerBook()
+	return book != nil && slices.ContainsFunc(book.Owners(device), session.IsUnreadable)
+}
+
+// unreadableDenial is the custody refusal of a device whose owners could not be read: the check fails closed.
+func unreadableDenial(device string) *authz.Denial {
+	return &authz.Denial{Rule: custodyRule,
+		Message: "the agent session records could not be read, so who owns device " + device + " is not known: an agent's call on it is refused until they can be",
+		Next:    "try the call again; if it repeats, the account cannot read its Frostline state's sessions folder (its open file limit, or the folder's permissions)"}
 }
 
 // ownerless says whether no agent session owns device.

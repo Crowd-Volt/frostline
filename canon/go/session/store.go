@@ -304,6 +304,7 @@ type Store struct {
 	// launching is the launches of this core's view (WithCurrent): every store a WithCurrent made shares it with its folders' stores
 	launching *launches
 	readDir   func(string) ([]os.DirEntry, error) // reads a folder for records and folders; nil is os.ReadDir (a test counts reads)
+	openFile  func(string) (recordFile, error)    // opens a record (open); nil is os.OpenFile (a test fails it)
 	root      string                              // this caller's records: base, or a scope's folder under it
 	base      string                              // every record of the account is here or in a scope folder under it (Owners)
 	uid       int
@@ -316,6 +317,9 @@ type Current func(device string) (run string, live bool)
 // WithCurrent is the store that asks current whether a started device's claim still holds (Started.Run): the core's view. Its
 // claims' launches are its own (launches): another view, such as a core started since, does not count them as under way.
 func (s *Store) WithCurrent(current Current) *Store {
+	if s == nil {
+		s = &Store{now: time.Now} // no store (AccountBook's nil): its view is none either (unopened), whose owners are unreadable
+	}
 	copied := *s
 	copied.current, copied.launching = current, &launches{on: map[string]bool{}}
 	return &copied
@@ -389,37 +393,68 @@ func (s *Store) Has(id ID) bool {
 // Read returns a session's record, or nil when it is unreadable, someone else's, or not a record.
 func (s *Store) Read(id ID) *Record { return s.readIn(s.root, id) }
 
-// readIn reads the record of id in folder dir.
+// readIn reads the record of id in folder dir: nil when there is none, it is not one, or it cannot be read.
 func (s *Store) readIn(dir string, id ID) *Record {
+	record, _ := s.readRecord(dir, id)
+	return record
+}
+
+// readRecord reads the record of id in folder dir. A file that is not there, or is not a record (a link, not a regular file, not
+// the account's, too big, not its id's JSON), is nil and no error; one that cannot be opened or read otherwise is the error
+// (records: who owns a device is then not known).
+func (s *Store) readRecord(dir string, id ID) (*Record, error) {
 	if !Valid(string(id)) {
-		return nil
+		return nil, nil //nolint:nilnil // not a session id: no record
 	}
-	file, err := os.OpenFile(filepath.Join(dir, string(id)+".json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- a valid id in the account's own session folder
+	file, err := s.open(filepath.Join(dir, string(id)+".json"))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+		return nil, nil //nolint:nilnil // gone since its listing, or a link (O_NOFOLLOW): no record
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("open agent session record %s: %w", id, err)
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read agent session record %s: %w", id, err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != s.uid {
-		return nil
+		return nil, nil //nolint:nilnil // not the account's record
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxRecordBytes+1))
-	if err != nil || len(data) > maxRecordBytes {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("read agent session record %s: %w", id, err)
 	}
 	var record Record
-	if json.Unmarshal(data, &record) != nil || record.ID != id {
-		return nil
+	if len(data) > maxRecordBytes || json.Unmarshal(data, &record) != nil || record.ID != id {
+		return nil, nil //nolint:nilnil // not a record
 	}
-	return &record
+	return &record, nil
+}
+
+// recordFile is an open record: an *os.File, or a test's whose read fails (openFile).
+type recordFile interface {
+	Stat() (fs.FileInfo, error)
+	Read(p []byte) (int, error)
+	Close() error
+}
+
+// open opens a record file for reading, never through a link (s.openFile; a test's store fails it).
+func (s *Store) open(path string) (recordFile, error) {
+	if s.openFile != nil {
+		return s.openFile(path)
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // path is a valid id's record in the account's own session folder
+	if err != nil {
+		return nil, err //nolint:wrapcheck // readRecord says which record
+	}
+	return file, nil
 }
 
 // AccountBook is the store of the account this process runs as, for a reader that asks only who owns a device (the core's Code
-// Mode custody check). With no home folder it is nil, and its Owners knows the a-ID names alone.
+// Mode custody check). With no home folder it is nil: its Owners knows the a-ID names alone and answers unreadableID for every other
+// device, its claims and marks are ErrUnreadable, so the custody check fails closed.
 func AccountBook() *Store {
 	store, err := Open(os.Getenv)
 	if err != nil {
@@ -430,15 +465,33 @@ func AccountBook() *Store {
 
 // folders are the account's record folders: the base and every scope's.
 func (s *Store) folders() []string {
-	folders := []string{s.base}
-	if scopes, err := s.list(filepath.Join(s.base, "scopes")); err == nil {
-		for _, scope := range scopes {
-			if scope.IsDir() && scopePattern.MatchString(scope.Name()) {
-				folders = append(folders, filepath.Join(s.base, "scopes", scope.Name()))
-			}
-		}
+	folders, err := s.foldersRead()
+	if err != nil {
+		return []string{s.base} // the scopes folder cannot be listed: the base alone
 	}
 	return folders
+}
+
+// unopened says whether s is no opened store: nil (Open failed: AccountBook) or a view of one (WithCurrent), which has no record
+// folder. Who owns a device is then not known (unreadableID).
+func (s *Store) unopened() bool { return s == nil || s.base == "" }
+
+// foldersRead are folders, or the error of a scopes folder that is there but cannot be listed: records then fails (who owns a device is not known while a scope's records cannot be read).
+func (s *Store) foldersRead() ([]string, error) {
+	folders := []string{s.base}
+	scopes, err := s.list(filepath.Join(s.base, "scopes"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return folders, nil // no scope yet
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list the agent session scopes: %w", err)
+	}
+	for _, scope := range scopes {
+		if scope.IsDir() && scopePattern.MatchString(scope.Name()) {
+			folders = append(folders, filepath.Join(s.base, "scopes", scope.Name()))
+		}
+	}
+	return folders, nil
 }
 
 // takenElsewhere says whether another scope (or the base, for a scope's store) has a record of id. A session id is the account's
@@ -517,6 +570,9 @@ func (s *Store) scope() string {
 // A device a session owns otherwise (its a-ID, its own device) is that session's alone. The caller holds the account's claims lock.
 func (s *Store) namedRefusal(id ID, device string) error {
 	for _, owner := range s.owners(device) {
+		if owner.id == unreadableID {
+			return ErrUnreadable
+		}
 		if owner.id != id && (!owner.named || owner.dir != s.root) {
 			return refuse("device %s is another agent session's: name another device, or none", device)
 		}
@@ -535,7 +591,7 @@ const claimsLock ID = "_claims"
 var namedDevice = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,39}$`)
 
 // Owners are the agent sessions that own device: the session an a-ID device is named for, and each session whose record names
-// the device (the one its end stops, or the one its connection named). A device no session owns has none. Unreadable records own nothing.
+// the device (the one its end stops, or the one its connection named). A device no session owns has none. unreadableID records own nothing.
 func (s *Store) Owners(device string) []ID {
 	var ids []ID
 	for _, owner := range s.owners(device) {
@@ -561,11 +617,18 @@ func (s *Store) owners(device string) []owner {
 	if named, ok := NamedOwner(device); ok {
 		return []owner{{id: named}} // an a-ID is its session's alone: a record that names it co-owns nothing (REVIEW-2006b H4)
 	}
-	if s == nil {
-		return nil
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return unreadable // no store: who owns the device is not known
 	}
-	return s.ownersIn(s.records(), device)
+	records, err := s.records()
+	if err != nil {
+		return unreadable
+	}
+	return s.ownersIn(records, device)
 }
+
+// unreadable is the owners of a device whose owners could not be read (unreadableID).
+var unreadable = []owner{{id: unreadableID}} //nolint:gochecknoglobals // a fixed answer, never changed
 
 // filed is a readable record of the account and the folder it is in.
 type filed struct {
@@ -573,25 +636,39 @@ type filed struct {
 	dir    string
 }
 
-// records are the account's readable records, folder by folder (folders) and in name order within one: one read of each folder.
-func (s *Store) records() []filed {
+// records are the account's readable records, folder by folder (foldersRead) and in name order within one: one read of each
+// folder. A folder that is not there holds none; a folder that cannot be listed, or a listed record that cannot be opened or
+// read, is an error: who owns a device is then not known (unreadableID). A record that is not one (not the account's, not a regular
+// file, not its id's JSON) owns nothing.
+func (s *Store) records() ([]filed, error) {
+	folders, err := s.foldersRead()
+	if err != nil {
+		return nil, err
+	}
 	var all []filed
-	for _, dir := range s.folders() {
+	for _, dir := range folders {
 		entries, err := s.list(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // no folder yet (an account with no session) or a scope gone since its listing
+		}
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("list the agent session records in %s: %w", dir, err)
 		}
 		for _, entry := range entries {
 			id, isRecord := strings.CutSuffix(entry.Name(), ".json")
 			if !isRecord || !Valid(id) {
 				continue
 			}
-			if record := s.readIn(dir, ID(id)); record != nil {
+			record, err := s.readRecord(dir, ID(id))
+			if err != nil {
+				return nil, err
+			}
+			if record != nil {
 				all = append(all, filed{record: record, dir: dir})
 			}
 		}
 	}
-	return all
+	return all, nil
 }
 
 // ownersIn is owners of a device no a-ID names, read from records.
@@ -635,6 +712,9 @@ func (s *Store) Holding(id ID, device string) (role, ends string) {
 		}
 		return "", ""
 	}
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return "", "" // no store: no record says the session holds it
+	}
 	for _, dir := range s.folders() {
 		if record := s.readIn(dir, id); record != nil {
 			return s.holdingOf(record, device)
@@ -658,6 +738,20 @@ func (s *Store) holdingOf(record *Record, device string) (role, ends string) {
 	}
 	return "", ""
 }
+
+// unreadableID is the one owner of a device whose owners could not be read: a record folder that could not be listed or a record
+// that could not be opened (too many open files, permissions, an I/O error), or a store that could not be opened at all (a nil
+// Store). No session is it (Valid starts with a letter or digit), so every reader of owners refuses such a device: custody, claims,
+// forks and restarts fail closed, never reading the device as ownerless.
+const unreadableID ID = "!unreadable"
+
+// IsUnreadable says whether id is the owner of a device whose owners could not be read (unreadableID): no session's id. The
+// sentinel itself is not exported, so it is no member of ID's values for a caller (an exhaustive map of ids need not name it).
+func IsUnreadable(id ID) bool { return id == unreadableID }
+
+// ErrUnreadable is a claim or mark refused because the account's agent session records could not be read (unreadableID).
+var ErrUnreadable = refuse("the agent session records could not be read, so no agent session's ownership of a device is known: " +
+	"try again; if it repeats, the account cannot read its Frostline state's sessions folder (its open file limit, or the folder's permissions)")
 
 // ErrOwned is a claim on a device another agent session owns.
 var ErrOwned = refuse("the device belongs to another agent session: an agent starts only devices no other session owns")
@@ -685,6 +779,9 @@ func (s *Store) Claim(id ID, device string, found bool) error {
 // claim, before the fork's own up); "" when the device is the session's by name or by an earlier run.
 func (s *Store) ClaimStarted(id ID, started *Started) error {
 	started.Launch = ""
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return ErrUnreadable
+	}
 	device := started.Name
 	if started.Owned {
 		unlock, err := s.claims()
@@ -692,7 +789,11 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 			return err
 		}
 		defer unlock()
-		if !slices.Contains(s.Owners(device), id) {
+		owners := s.Owners(device)
+		if slices.Contains(owners, unreadableID) {
+			return ErrUnreadable
+		}
+		if !slices.Contains(owners, id) {
 			return ErrNotNamed
 		}
 		return nil
@@ -714,7 +815,11 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 	}
 	defer unlock()
 	_ = s.prune(device, s.holdsNot) // a claim that cannot be dropped now is dropped by a later Claim
-	if owners := s.Owners(device); slices.Contains(owners, id) {
+	owners := s.Owners(device)
+	if slices.Contains(owners, unreadableID) {
+		return ErrUnreadable
+	}
+	if slices.Contains(owners, id) {
 		if r := s.readIn(folders[home], id); r != nil {
 			if i := slices.IndexFunc(r.Devices, func(d Started) bool { return d.Name == device && d.Run == "" }); i >= 0 {
 				started.Launch = r.Devices[i].Launch
@@ -764,6 +869,9 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 // (its data, REVIEW-2008b L2) takes the new run, or keeps the earlier one when this launch made none. The launch is no longer
 // under way either way (launching).
 func (s *Store) Launched(id ID, device, run string) error {
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return ErrUnreadable // no claim was made (ClaimStarted)
+	}
 	defer s.launching.set(id, device, false)
 	unlock, err := s.claims()
 	if err != nil {
@@ -893,7 +1001,13 @@ func settleOne(started *Started, newest Newest) int {
 // N5), as a person's own run of the device ends the claim (REVIEW-2017 K1). A claim whose run is live, or whose launch is under
 // way, stays. An a-ID is its session's by name and has no started claims.
 func (s *Store) Release(device string) error {
-	if _, named := NamedOwner(device); named || device == "" || s.current == nil {
+	if _, named := NamedOwner(device); named || device == "" {
+		return nil
+	}
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return ErrUnreadable // the claims of device are not known, so none is ended
+	}
+	if s.current == nil {
 		return nil
 	}
 	unlock, err := s.claims()
@@ -939,7 +1053,7 @@ func (s *Store) prune(device string, drop func(r *Record, d *Started) bool) erro
 // AllStarted is every agent session's started devices whose claims still hold, by session: what a core that starts must end.
 func (s *Store) AllStarted() map[ID][]Started {
 	all := map[ID][]Started{}
-	if s == nil {
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
 		return all
 	}
 	for _, dir := range s.folders() {
@@ -1031,6 +1145,9 @@ func (s *Store) write(record *Record) (*Record, error) {
 
 // Client is the MCP client of the agent session that owns device (its first owner, as custody reads them), nil for none.
 func (s *Store) Client(device string) *Client {
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return nil
+	}
 	return s.clientOf(s.owners(device), func(o owner) *Record { return s.readIn(o.dir, o.id) })
 }
 
@@ -1207,8 +1324,8 @@ var ErrSessionEnded = errors.New("agent session ended")
 // follows) or finds it ended (ErrSessionEnded for an a-ID), never both. An a-ID with no record and no fresh mark (a session that
 // ended otherwise or long ago, or never had one: a script's FROSTLINE_SESSION) launches as a person's device.
 func (s *Store) MarkUsed(device string, caller ID) error {
-	if s == nil {
-		return nil // no state folder: no record to mark
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return ErrUnreadable // no store: the sessions a launch starts something of are not known
 	}
 	var ids []ID
 	var failed []error
@@ -1227,6 +1344,9 @@ func (s *Store) MarkUsed(device string, caller ID) error {
 		ids = append(ids, named)
 	} else {
 		for _, o := range s.owners(device) {
+			if o.id == unreadableID {
+				return ErrUnreadable
+			}
 			if !o.named {
 				ids = append(ids, o.id)
 			}

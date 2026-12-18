@@ -287,9 +287,9 @@ func TestALaunchForASessionWithNoRecordIsRefused(t *testing.T) {
 	if err := store.MarkUsed("a-y1", "gone1"); err == nil || held(t, store, "y1").Unused {
 		t.Fatalf("a launch of a-y1 with a stale caller: %v, y1 %+v", err, held(t, store, "y1"))
 	}
-	var none *Store
-	if err := none.MarkUsed("a-x1", "x1"); err != nil {
-		t.Fatalf("a nil book: %v", err)
+	var none *Store // a store that could not be opened: an agent's launch is refused (Caller.MarkUsed), a person's goes on
+	if err := none.MarkUsed("a-x1", "x1"); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("a nil book: %v, want ErrUnreadable", err)
 	}
 }
 

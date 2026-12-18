@@ -133,14 +133,15 @@ func TestABookAnswersAsTheStoreFromOneReadOfEachFolder(t *testing.T) {
 	}
 }
 
-// A book of no store owns nothing but the a-IDs, as Store.owners of a nil store.
+// A book of no store knows the a-IDs alone and answers unreadableID for every other device, as Store.owners of a nil store
+// 
 func TestABookOfNoStoreKnowsOnlyTheAIDs(t *testing.T) {
 	book := (*Store)(nil).Book()
 	if got := book.Owners("a-sessa"); !slices.Equal(got, []ID{"sessa"}) {
 		t.Errorf("Owners(a-sessa) = %v", got)
 	}
-	if got := book.Owners("plain"); got != nil {
-		t.Errorf("Owners(plain) = %v", got)
+	if got := book.Owners("plain"); !slices.Equal(got, []ID{unreadableID}) {
+		t.Errorf("Owners(plain) = %v, want the unreadableID owner", got)
 	}
 	if role, _ := book.Holding("sessa", "plain"); role != "" {
 		t.Errorf("Holding(sessa, plain) = %q", role)
