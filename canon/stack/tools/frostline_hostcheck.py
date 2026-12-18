@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import struct
@@ -237,24 +238,81 @@ def launch_namespace_check(cfg):
     return _check('launch namespace', 'ok', f"the account's own namespace (no capability in a device tree). Landlock ABI {abi} scopes signals.")
 
 
-def serve_port_check(
-    ports_path: str = '/etc/frostline/serve-ports',
-    tcp_files: tuple[str, ...] = ('/proc/net/tcp', '/proc/net/tcp6'),
-    uid_of: Callable[[str], int] | None = None,
-) -> dict[str, Any] | None:
-    """W2-serve (REVIEW-1684b A4): the member-to-port map only reserves a port among cooperating serves. Another account can
-    still listen on a member's port first; the member's serve then cannot start (a squatter never sees a token or an invite
-    code: clients pin the serve's key). This names that case. Only a team box has member ports (a box with no map returns None).
-    A port nobody listens on is not this check's business (the unit's state is)."""
-    import pwd
+TEAM_JSON = '/etc/frostline/team.json'
+# servebox/team.go: AccountRE and the member port range. ReadTeam refuses a whole record with an entry outside them, so serve does
+# not start on it; doctor skips such an entry and says the record is damaged, and never prints its name (it goes into advice an
+# administrator pastes after sudo: SEC-3439 FU-1).
+ACCOUNT_RE = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
+MEMBER_PORTS = range(7401, 7500)
 
+
+def read_team(team_path: str = TEAM_JSON) -> tuple[dict[str, Any] | None, str | None]:
+    """(team.json's valid members, what is wrong with the record). (None, None): no team.json, a personal box. (members, None):
+    a record serve reads. Otherwise the second item says why serve would refuse it (unreadable, not JSON, the wrong shape, an
+    entry outside servebox's rules), and the first holds the valid entries, if any. The members' serve ports live here
+    (servebox/team.go ReadTeam: {"v": 1, "box_slots": N, "members": {NAME: {"uid", "port", ...}}}); the old
+    /etc/frostline/serve-ports map is gone, and reading it left both checks below silent on every box."""
+    path = Path(team_path)
+    if not os.path.lexists(path):
+        return None, None
+    if path.is_symlink():
+        return None, 'is a symlink'
     try:
-        ports = json.loads(Path(ports_path).read_text())
-    except (OSError, ValueError):
+        data = json.loads(path.read_text())
+    except OSError as e:
+        return None, f'cannot be read ({e.strerror or e})'
+    except ValueError:
+        return None, 'is not JSON'
+    if not isinstance(data, dict):
+        return None, 'is not a team record'
+    members = data.get('members')
+    if members is None:
+        return {}, None
+    if not isinstance(members, dict):
+        return None, 'is not a team record'
+    valid = {
+        name: entry
+        for name, entry in members.items()
+        if ACCOUNT_RE.fullmatch(name)
+        and isinstance(entry, dict)
+        and type(entry.get('uid')) is int
+        and entry['uid'] >= 1
+        and type(entry.get('port')) is int
+        and entry['port'] in MEMBER_PORTS
+    }
+    bad = len(members) - len(valid)
+    return valid, (f'has {bad} member entr{"y" if bad == 1 else "ies"} serve refuses (a name, uid or port out of its rules)' if bad else None)
+
+
+def team_members(team_path: str = TEAM_JSON) -> dict[str, Any] | None:
+    """team.json's valid members (name -> entry), or None off a team box or when the record cannot be read."""
+    return read_team(team_path)[0]
+
+
+def team_record_check(team_path: str = TEAM_JSON) -> dict[str, Any] | None:
+    """a team.json that exists but serve would refuse: doctor names the file instead of staying silent."""
+    _, problem = read_team(team_path)
+    if not problem:
         return None
-    if not isinstance(ports, dict) or not ports:
+    return _check('team record', 'warn', f"{team_path} {problem}: every member's serve refuses to start on it",
+                  f'look at it with sudo ls -l {team_path}: it must be root\'s, a regular file, mode 0644, written by sudo frostline team')
+
+
+def serve_port_check(
+    team_path: str = TEAM_JSON,
+    tcp_files: tuple[str, ...] = ('/proc/net/tcp', '/proc/net/tcp6'),
+) -> dict[str, Any] | None:
+    """W2-serve (REVIEW-1684b A4): a member's port in team.json only reserves it among cooperating serves. Another account can
+    still listen on a member's port first; the member's serve then cannot start (a squatter never sees a token or an invite
+    code: clients pin the serve's key). This names that case, by the uid team.json lists for the member (the uid serve must run
+    as: servebox MemberPort). Only a team box has member ports (no team.json, or no members, returns None). A port nobody
+    listens on is not this check's business (the unit's state is)."""
+    members = team_members(team_path)
+    if not members:
         return None
-    resolve = uid_of or (lambda name: pwd.getpwnam(name).pw_uid)
+    ports = {member: (entry['uid'], entry['port']) for member, entry in members.items()}
+    if not ports:
+        return None
     holders: dict[int, set[int]] = {}
     for path in tcp_files:
         try:
@@ -269,11 +327,7 @@ def serve_port_check(
                 except ValueError:
                     continue
     taken: list[tuple[str, int, list[int]]] = []
-    for member, port in sorted(ports.items()):
-        try:
-            own = resolve(member)
-        except (KeyError, OSError):
-            continue
+    for member, (own, port) in sorted(ports.items()):
         others = sorted(holders.get(port, set()) - {own})
         if others:
             taken.append((member, port, others))
@@ -286,7 +340,8 @@ def serve_port_check(
         name,
         'warn',
         f"{saw}: that member's serve cannot start",
-        f"find the listener with: sudo ss -ltnp 'sport = :{port}', stop it, then sudo systemctl restart frostline-serve@{first}",
+        f"find the listener with: sudo ss -ltnp 'sport = :{port}', stop it by its pid, then "
+        f"sudo systemctl --machine={first}@.host --user restart frostline-serve.service",
     )
 
 
@@ -376,14 +431,14 @@ PTRACE_FIX = ('echo "kernel.yama.ptrace_scope = 1" | sudo tee /etc/sysctl.d/60-f
 
 
 def ptrace_scope_check(
-    ports_path: str = '/etc/frostline/serve-ports', scope_path: str = '/proc/sys/kernel/yama/ptrace_scope'
+    team_path: str = TEAM_JSON, scope_path: str = '/proc/sys/kernel/yama/ptrace_scope'
 ) -> dict[str, Any] | None:
     """REVIEW-1712b S3: on a team box a member's serve and the processes it asks for (the MCP broker's front, Python, the worker)
     run as one uid. With kernel.yama.ptrace_scope 0 a compromised serve could write /proc/PID/mem of those processes, so the
     serve is no longer a different thing from the member. Ubuntu defaults to 1. None off a team box or when the kernel has no Yama."""
+    if not team_members(team_path):
+        return None
     try:
-        if not json.loads(Path(ports_path).read_text()):
-            return None
         scope = Path(scope_path).read_text().strip()
     except (OSError, ValueError):
         return None
@@ -592,6 +647,12 @@ def run(cfg, read_session=None):
                       'Pillow and numpy present' if not miss else 'missing %s: frostline test flow cannot check drawn content' % ' and '.join(miss),
                       None if not miss else 'sudo apt install python3-pil python3-numpy'))
     if cfg.installed:
+        try:
+            record = team_record_check()
+            if record:
+                out.append(record)
+        except Exception:   # noqa: BLE001 - advisory
+            pass
         try:
             ports = serve_port_check()
             if ports:
