@@ -1,4 +1,4 @@
-# Frostline quickstart (0.1 preview)
+# Frostline quickstart (0.1.0)
 
 Frostline runs arm64 iOS **simulator** builds on an arm64 Linux box. You, or your agent, drive them with one command:
 `frostline`. It is the same program on the box and on your laptop. On the box it talks to the box's service directly; on a

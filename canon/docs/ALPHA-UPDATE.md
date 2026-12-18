@@ -47,5 +47,6 @@ last hour, and remove the rest.
 
 ## Rules
 
-- Kits never carry the runtime or Apple files; the URL is wherever you placed the tarball (Frostline hosts nothing).
+- Kits never carry the runtime or Apple files. `--from` takes a kit tarball you downloaded (a release's `frostline-kit-*.tar`,
+  with `--sha256` from its `SHA256SUMS`) or built; `update` itself downloads nothing.
 - No recursive chmod/chown of kit or view trees; the sealed base layer is shared, never relinked by `update`.
