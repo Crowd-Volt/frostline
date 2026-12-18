@@ -424,7 +424,9 @@ def listed_lint_modules(path=SUITES_FILE):
     export writes the public section alone, so a public tree lints what it ships). Each listed folder must hold a go.mod: a
     module that is listed and missing fails the gate here, before any step runs."""
     doc = json.loads(Path(path).read_text())
-    modules = tuple(doc['public']['go_lint_modules']) + tuple(doc.get('private', {}).get('go_lint_modules', ()))
+    ops = Path(path).with_name('suites.ops.json')   # an overlay checkout: the ops repository carries the private section (pr_check.py)
+    private = json.loads(ops.read_text()).get('private', {}) if ops.is_file() else doc.get('private', {})
+    modules = tuple(doc['public']['go_lint_modules']) + tuple(private.get('go_lint_modules', ()))
     missing = [m for m in modules if not (ROOT.parent / m / 'go.mod').is_file()]
     if missing:
         raise SystemExit(f'Go gate: {path} lists {", ".join(missing)} in go_lint_modules, but there is no go.mod there')

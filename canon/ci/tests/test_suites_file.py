@@ -13,7 +13,8 @@ spec.loader.exec_module(PC)
 
 
 def suites_file():
-    return json.loads((CI / 'suites.json').read_text())
+    """suites.json with its private section, which an overlay checkout (public tree, ops files laid in) reads from suites.ops.json"""
+    return PC.suite_sections(CI / 'suites.json')
 
 
 # The private tree has the lab tooling (canon/valtools/labctl) and its file has both sections; an export has no lab tooling (it
@@ -31,6 +32,8 @@ class SuitesFile(unittest.TestCase):
     def test_the_sections_match_the_tree_and_pr_check_runs_them_in_order(self):
         d = suites_file()
         self.assertEqual('private' in d, PRIVATE_TREE, 'the private section is in the private tree and never in an export')
+        if 'private' in json.loads((CI / 'suites.json').read_text()):
+            self.assertFalse((CI / 'suites.ops.json').exists(), 'the private section is in one file only')
         for sec in SECTIONS:
             self.assertTrue(d[sec]['suites'] and d[sec]['lint_roots'], sec)
         self.assertEqual(PC.SUITES, section(d, 'public')['suites'] + section(d, 'private')['suites'])

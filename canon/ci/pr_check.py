@@ -144,10 +144,31 @@ IMPACT_DIR = Path(os.environ.get('FROSTLINE_PR_CHECK_IMPACT_DIR')
 TRACE = {'dir': None, 'git_dirs': []}         # --record-impact: where the raw traces go (outside the scratch cap), parsed after each job
 
 
+# An overlay checkout (a public worktree with the private ops repository's files laid into it at the same paths; canon/valtools/fl_wt)
+# has no `private` section in suites.json: the ops repository carries it as canon/ci/suites.ops.json, a file with only that section.
+OPS_SUITES_FILE = REPO / 'canon/ci/suites.ops.json'
+
+
+def suite_sections(path=SUITES_FILE, ops_path=None):
+    """-> {'public': ..., 'private': ...} of PATH, the private section from OPS_PATH (default: OPS_SUITES_FILE next to PATH) when that
+    file exists. A private section in both is an error: the suites would run twice or one list would be stale."""
+    path = Path(path)
+    ops_path = Path(ops_path) if ops_path else path.parent / OPS_SUITES_FILE.name
+    d = json.loads(path.read_text())
+    if ops_path.is_file():
+        ops = json.loads(ops_path.read_text())
+        if 'private' in d or set(ops) - {'private', '_doc'}:
+            raise SystemExit('PR-CHECK CANNOT RUN: %s and %s both name suites: the private section is in one of them only'
+                             % (path, ops_path))
+        if 'private' in ops:
+            d = dict(d, private=ops['private'])
+    return d
+
+
 def load_suites(path=SUITES_FILE):
     """-> (suites, lint_roots): public first, then private. A file that is unreadable or lacks a public section is an error."""
     try:
-        d = json.loads(Path(path).read_text())
+        d = suite_sections(path)
         pub = d['public']
         out = ([*pub['suites'], *d.get('private', {}).get('suites', [])],
                [*pub['lint_roots'], *d.get('private', {}).get('lint_roots', [])])
@@ -158,7 +179,7 @@ def load_suites(path=SUITES_FILE):
 
 def load_flat_suites(path=SUITES_FILE):
     """-> the suites whose test_*.py files lie in the suite folder itself, next to the code (each is also in its section's suites)"""
-    d = json.loads(Path(path).read_text())
+    d = suite_sections(path)
     out = []
     for section in (d['public'], d.get('private', {})):
         for s in section.get('flat', []):
@@ -1979,6 +2000,35 @@ def merge_warnings():
         return [f'PR-CHECK WARNING canary-lite: the reminder itself failed: {exc!r}']
 
 
+OPS_GIT_DIR_ENV = 'FROSTLINE_OPS_GIT_DIR'
+
+
+def ops_git_dir():
+    """The git directory of the ops worktree laid into this checkout (FROSTLINE_OPS_GIT_DIR, else this worktree's fl.opsGitDir, which
+    canon/valtools/fl_wt sets), or None: a plain checkout, public or private."""
+    d = os.environ.get(OPS_GIT_DIR_ENV)
+    if not d:
+        r = subprocess.run(['git', '-C', str(REPO), 'config', '--get', 'fl.opsGitDir'], capture_output=True, text=True)
+        d = r.stdout.strip() if r.returncode == 0 else ''
+    return Path(d) if d and Path(d).is_dir() else None
+
+
+def ops_git(og, *args, env=None):
+    r = subprocess.run(['git', '--git-dir', str(og), '--work-tree', str(REPO)] + list(args), capture_output=True, text=True,
+                       env={k: v for k, v in (env or os.environ).items() if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')},
+                       cwd=REPO)
+    return r.stdout if r.returncode == 0 else None
+
+
+def ops_merge_base(og):
+    """The ops side's merge base with its origin/main (main when it has none), or None."""
+    for ref in ('refs/remotes/origin/main', 'refs/heads/main'):
+        mb = (ops_git(og, 'merge-base', 'HEAD', ref) or '').strip()
+        if mb:
+            return mb
+    return None
+
+
 def changed_paths(base=None):
     """Paths (relative to the repo) that differ from the merge base with origin/main (or main), plus untracked files. None when git
     cannot say."""
@@ -1991,6 +2041,13 @@ def changed_paths(base=None):
     diff, new = git('diff', '--name-only', '--no-renames', mb), git('ls-files', '--others', '--exclude-standard')
     if diff is None or new is None:
         return None
+    og = ops_git_dir()
+    if og:   # an overlay checkout: what the ops side changed since its own merge base counts too (its new files once `git ops add`ed)
+        omb = ops_merge_base(og)
+        odiff = ops_git(og, 'diff', '--name-only', '--no-renames', omb) if omb else None
+        if odiff is None:
+            return None
+        diff += '\n' + odiff
     return sorted({p for p in (diff + '\n' + new).splitlines() if p})
 
 
@@ -2027,7 +2084,7 @@ RESIDENT_WORKER = 'canon/stack/tools/resident-worker/'
 def load_go_lint_modules(path=SUITES_FILE):
     """check.py's LINT_MODULES as folders: suites.json's go_lint_modules, public section first, then private (check.py fails on a
     listed module that is missing)."""
-    d = json.loads(Path(path).read_text())
+    d = suite_sections(path)
     # a module beside canon/ (review/statediff) is listed as ../review/statediff: its folder is the normalised path
     return tuple(os.path.normpath(f'canon/{m}') + '/' for m in (*d['public'].get('go_lint_modules', ()),
                                                                *d.get('private', {}).get('go_lint_modules', ())))
@@ -2039,7 +2096,8 @@ GO_LINT_MODULES = load_go_lint_modules()
 # (canon/ci/unrun_tests.json), so a change to them alone runs `check.py modules`.
 GO_LINT_ONLY = tuple(m for m in GO_LINT_MODULES if m not in (RESIDENT_WORKER, GORU_WORKER))
 # suites.json lists the modules (go_lint_modules), so a module it adds is linted in the same PR
-GO_LINT_CONFIG = ('canon/go/.golangci.yml', 'canon/go/tools/check.py', 'canon/go/tools/go.mod', 'canon/go/tools/go.sum', 'canon/ci/suites.json')
+GO_LINT_CONFIG = ('canon/go/.golangci.yml', 'canon/go/tools/check.py', 'canon/go/tools/go.mod', 'canon/go/tools/go.sum', 'canon/ci/suites.json',
+                  'canon/ci/suites.ops.json')
 
 
 def go_lint_modules(paths, goru):
@@ -3870,6 +3928,53 @@ def _mkdirs(path):
     return str(path)
 
 
+def overlay_snapshot(og):
+    """An overlay checkout sent to a runner -> (commit, base) or None. The runner gets one tree, as from a private clone: the public
+    files of this worktree (as snapshot_commit takes them) and the files the ops side tracks, as they are on disk now. BASE is a commit
+    whose tree is the public merge base's with the ops merge base's files laid in, parented on the public merge base; the commit's
+    parent is BASE, and BASE goes to the runner as the main the check is measured against (FROSTLINE_PR_CHECK_MAIN), so its changed
+    paths are this change's on both sides and not every ops file (each would look added, and every check would run as full).
+    The ops objects must be readable here: fl-wt lists the ops clone's object folder in the public clone's alternates."""
+    def git(*args, env=None, inp=None):
+        r = subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True, text=True, env=env, input=inp)
+        return r.stdout.strip() if r.returncode == 0 else None
+    mb, omb = merge_base(), ops_merge_base(og)
+    head = snapshot_commit()
+    ops_files = ops_git(og, 'ls-files', '-z')
+    base_entries = ops_git(og, 'ls-tree', '-r', '-z', '--full-tree', omb) if omb else None
+    if not (mb and omb and head and ops_files is not None and base_entries is not None):
+        return None
+    if base_entries and git('cat-file', '-e', base_entries.split('\0', 1)[0].split()[2]) is None:
+        say(f'{RUNNER_MARK}the ops objects are not readable from this clone: run fl-wt check (it lists them in the alternates)')
+        return None
+    who = dict(os.environ, GIT_AUTHOR_NAME='pr_check', GIT_AUTHOR_EMAIL='pr-check@localhost', GIT_COMMITTER_NAME='pr_check',
+               GIT_COMMITTER_EMAIL='pr-check@localhost')
+    with tempfile.TemporaryDirectory(prefix='fpc-overlay-') as d:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(d) / 'base'))
+        if git('read-tree', mb, env=env) is None:
+            return None
+        info = ''.join('%s %s\t%s\n' % (meta.split()[0], meta.split()[2], path)
+                       for meta, path in (e.split('\t', 1) for e in base_entries.split('\0') if e))
+        if git('update-index', '--add', '--index-info', env=env, inp=info) is None:
+            return None
+        base_tree = git('write-tree', env=env)
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(d) / 'head'))
+        present = '\0'.join(f for f in ops_files.split('\0') if f and os.path.lexists(REPO / f))
+        if git('read-tree', head, env=env) is None or (present and git('add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul',
+                                                                       env=env, inp=present) is None):
+            return None
+        tree = git('write-tree', env=env)
+    if not base_tree or not tree:
+        return None
+    base = git('commit-tree', base_tree, '-p', mb, '-m', 'pr_check overlay base: public and ops merge bases', env=who)
+    if not base:
+        return None
+    if tree == base_tree:
+        return base, base
+    sha = git('commit-tree', tree, '-p', base, '-m', 'pr_check snapshot of an overlay checkout', env=who)
+    return (sha, base) if sha else None
+
+
 def affected_selection(suites):
     """--affected -> ({suite: [stems]}, reasons), or (None, reasons) when every suite runs. Says what it chose and why."""
     snap = snapshot_commit()
@@ -4029,9 +4134,11 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
     def unavailable(reason):
         return runner_unavailable(host, reason, allow_local)
 
-    sha = snapshot_commit()
+    og = ops_git_dir()
+    overlay = overlay_snapshot(og) if og else None
+    sha = overlay[0] if overlay else (None if og else snapshot_commit())
     if not sha:
-        return unavailable('could not snapshot this worktree')
+        return unavailable('could not snapshot this worktree' + (' and its ops files' if og else ''))
     ref = 'refs/check/%s-%d-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), os.getpid(), sha[:12])
     url = f'ssh://{host}/{RUNNER_REPO}'
     refspecs = [f'{sha}:{ref}']
@@ -4058,6 +4165,8 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
     prio = check_priority()
     main_sha = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', f'{MAIN_REF}^{{commit}}'],
                               capture_output=True, text=True).stdout.strip()   # pushed above: the main this check is measured against
+    if overlay:   # measured against the public and ops merge bases together (overlay_snapshot)
+        main_sha = overlay[1]
     sent = dict(os.environ, **({MAIN_PIN_ENV: main_sha} if re.fullmatch(r'[0-9a-f]{40}', main_sha) else {}))
     remote = ' '.join(runner_env(sent) + ['bash -c']) + ' ' + shlex.quote(script) + ' pr-check-runner ' + ' '.join(
         shlex.quote(x) for x in [ref.split('/', 2)[2], str(preferred), str(prio)] + list(args))
