@@ -2527,5 +2527,89 @@ class AccountCgroups(unittest.TestCase):
         self.assertEqual(order, [])
 
 
+class HolderExec(unittest.TestCase):
+    """SEC-3441 FU-2: root execs the holder from the descriptor open_holder checked, with no environment and the argv holder_of and
+    holder_name recognise; and a holder that fails its check is a refusal, never another program."""
+
+    class Exec(BaseException):
+        pass
+
+    class Exit(BaseException):
+        pass
+
+    def child_exec(self) -> list[tuple[object, list[str], dict[str, str]]]:
+        """start_holder's child branch with every system call stubbed: what it passed to execve"""
+        calls: list[tuple[object, list[str], dict[str, str]]] = []
+
+        def execve(path: object, argv: list[str], env: dict[str, str]) -> NoReturn:
+            calls.append((path, list(argv), dict(env)))
+            raise self.Exec
+
+        def exit_(code: int) -> NoReturn:
+            raise self.Exit
+
+        with contextlib.ExitStack() as stack:
+            for name, value in (
+                ("fork", lambda: 0),
+                ("open", lambda *a, **k: 98),
+                ("setns", lambda *a: None),
+                ("chdir", lambda *a: None),
+                ("dup2", lambda *a: None),
+                ("execve", execve),
+                ("_exit", exit_),
+            ):
+                stack.enter_context(mock.patch.object(N.os, name, value))
+            stack.enter_context(mock.patch.object(N, "open_holder", return_value=97))
+            stack.enter_context(mock.patch.object(N, "drop_all_caps"))
+            stack.enter_context(mock.patch.object(N, "close_other_fds"))
+            stack.enter_context(mock.patch.object(N, "_libc"))
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            with self.assertRaises(self.Exit):
+                N.start_holder(12345)
+        return calls
+
+    def test_the_holder_is_execed_from_its_checked_descriptor_with_no_environment(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.child_exec(), [(97, ["frostline-ns-holder", "ns-hold"], {})]
+        )
+
+    def test_the_holder_is_opened_by_the_root_owned_check(self) -> None:
+        """SEC-3441 delta FU-A: verified_fd's root_owned=True checks the owner and mode of the very inode exec'd and of its pin"""
+        with (
+            mock.patch.object(N, "check_root_path", return_value=N.HOLDER_BIN) as path,
+            mock.patch.object(N.RES, "verified_fd", return_value=97) as verified,
+        ):
+            self.assertEqual(N.open_holder(), 97)
+        path.assert_called_once_with(N.HOLDER_BIN)
+        verified.assert_called_once_with(N.HOLDER_BIN, root_owned=True)
+
+    def test_a_holder_that_fails_its_check_is_refused(self) -> None:
+        for where, error in (
+            (
+                "check_root_path",
+                N.Refused(
+                    "/opt/k/stack/tools is not owned by root or is writable by others"
+                ),
+            ),
+            (
+                "verified_fd",
+                OSError("frostline-resident digest does not match its pin"),
+            ),
+        ):
+            target = N if where == "check_root_path" else N.RES
+            with (
+                mock.patch.object(N, "check_root_path", return_value=N.HOLDER_BIN),
+                mock.patch.object(target, where, side_effect=error),
+                mock.patch.object(N.os, "fork") as fork,
+            ):
+                with self.assertRaises(N.Refused) as refused:
+                    N.start_holder(12345)
+            self.assertIn("the namespace holder", str(refused.exception))
+            self.assertIn(str(error), str(refused.exception))
+            fork.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

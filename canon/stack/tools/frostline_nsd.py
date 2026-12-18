@@ -24,7 +24,7 @@ mounts (a supervisor's or a tree's namespace) it drops only the user id and keep
 mount is made, so every path it opens is opened with the account's own file rights; then it clears every capability, sets
 no_new_privs and execs. The account's own code never runs with a capability.
 
-The account's namespace (kept alive by an idle root-owned `sleep` that lives in it, `frostline-ns-holder`, with no capability) holds what the runtime's
+The account's namespace (kept alive by an idle root-owned process that lives in it, `frostline-ns-holder`, with no capability) holds what the runtime's
 installed layout assumes: /var/lib/frostline is the account's real state folder, the kit and the shared store's folders are
 read-only mounts, /etc/frostline is a read-only tmpfs of root's files ending in `userns.json` (the record of what is trusted), with
 one live folder in it: root's /etc/frostline/pool (the warm pool's policy), bound read-only, so a running core reads a change at once.
@@ -88,6 +88,7 @@ import frostline_arbiter as ARB  # noqa: E402
 import frostline_mount  # noqa: E402
 import frostline_nsguard as ng  # noqa: E402
 import frostline_nsproto as proto  # noqa: E402
+import frostline_resident as RES  # noqa: E402
 import frostline_seccomp  # noqa: E402
 
 CLONE_NEWNS, CLONE_NEWIPC = os.CLONE_NEWNS, os.CLONE_NEWIPC
@@ -664,7 +665,7 @@ def read_record(uid: int) -> dict[str, Any] | None:
 
 
 def holder_of(uid: int, rec: dict[str, Any] | None = None) -> int | None:
-    """The pid of the process that keeps the account's namespace alive (an idle `sleep` that lives in it, root's with no capability,
+    """The pid of the process that keeps the account's namespace alive (an idle process that lives in it, root's with no capability,
     so the account cannot trace it), when it is that process still: same start time, root's, named as the service named it. (The kernel does not let a mount namespace file be
     bound from another namespace of a newer age, so a file cannot hold it; a process can.)"""
     rec = rec if rec is not None else read_record(uid)
@@ -1067,7 +1068,7 @@ def build_namespace(
     told: Callable[[str], None] | None = None,
 ) -> None:
     """Run in the builder (a child of the worker, root): everything the namespace holds. `ready(record)` is called when it is
-    complete; the builder then becomes the namespace's holder (a `sleep` that lives in it) and does not return."""
+    complete; the builder then becomes the namespace's holder (an idle process that lives in it) and does not return."""
     kit = check_root_path(KIT)
     root = store_root()
     parts = []
@@ -1765,13 +1766,29 @@ def _build_and_bind(
     return record
 
 
+# The kit's static Go worker, in its ns-hold personality (resident-worker/nshold.go). Not coreutils sleep: Ubuntu 26.04's multicall
+# coreutils refuses to run from a descriptor ("Requested utility `3` does not match executable name"), so no namespace started there.
+HOLDER_BIN = os.path.join(KIT, "stack", "tools", "frostline-resident")
+
+
+def open_holder() -> int:
+    """An O_CLOEXEC descriptor of HOLDER_BIN that root may exec: every folder from / to it and the file itself root's and
+    closed to group/other writes with no link (check_root_path), then the file opened O_NOFOLLOW, checked again on the descriptor and its
+    bytes matched to the kit's pin (frostline_resident.verified_fd). A failed check refuses: there is no other holder to fall back to."""
+    try:
+        check_root_path(HOLDER_BIN)
+        return RES.verified_fd(HOLDER_BIN, root_owned=True)
+    except (OSError, Refused) as e:
+        raise Refused(
+            f"the namespace holder {HOLDER_BIN} failed its check: {e}", "build"
+        ) from None
+
+
 def start_holder(builder: int) -> int:
     """A process of root's, in the builder's mount namespace, with no capability, that does nothing: the namespace lives as long as it
     does. Root's, so no account can trace it or change what it has mounted (a holder that was the account's own could be made to unshare
     into a namespace of the account's making, which root would then join). -> its pid."""
-    sleeper = os.open(
-        "/usr/bin/sleep", os.O_RDONLY | os.O_CLOEXEC
-    )  # opened here, executed there: the path is not looked up in the namespace
+    sleeper = open_holder()  # opened here, executed there: the path is not looked up in the namespace, and the binary is static
     pid = os.fork()
     if pid == 0:
         try:
@@ -1784,7 +1801,7 @@ def start_holder(builder: int) -> int:
             drop_all_caps()
             _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
             close_other_fds({0, 1, 2, sleeper})
-            os.execve(sleeper, ["frostline-ns-holder", "infinity"], {})
+            os.execve(sleeper, ["frostline-ns-holder", "ns-hold"], {})
         except BaseException as e:  # noqa: BLE001
             print(
                 f"frostline-nsd: the namespace holder did not start: {e}",
