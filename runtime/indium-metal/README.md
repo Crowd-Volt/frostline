@@ -1,9 +1,11 @@
 # indium-metal: an app-scoped Metal device over Indium and lavapipe
 
-**Opt-in, lab token.** `libFrostlineIndiumMetal.dylib` gives an app's own images (not `/System`, not `/usr/lib`) a working
+**On by itself where the launch rule picks it.** `libFrostlineIndiumMetal.dylib` gives an app's own images (not `/System`, not `/usr/lib`) a working
 `MTLDevice` when the simulator driver yields none. Apple's `Metal.framework` stays loaded and keeps serving the runtime. It is
 the option chosen over the earlier CPU
-prototype (`guards/soft_metal.m`, since deleted). **M** = MEASURED, **I** = INFERRED.
+prototype (`guards/soft_metal.m`, since deleted). A launch turns it on for a Flutter app and for an app whose Metal use the
+rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the launch prints `indiummetal on for this ...`); the
+`indiummetal` variant forces it and `noindiummetal` turns it off. **M** = MEASURED, **I** = INFERRED.
 
 ## Status (M)
 
@@ -39,9 +41,8 @@ prototype (`guards/soft_metal.m`, since deleted). **M** = MEASURED, **I** = INFE
 |---|---|
 | `FLIndiumMetal.mm` | the ObjC layer. Device, queue, command buffer, render/blit/compute encoders, buffer, texture, sampler, depth/stencil, library, function, pipelines and drawable read Apple's descriptor objects through public properties and forward to Indium's C++ API. Unimplemented selectors answer 0/nil and are logged once |
 | `fl_elfcalls.c` | resolves Darling's `_elfcalls` for Indium in DARLING mode |
-| `build.sh` | builds the one Mach-O for the iOS simulator: Indium + Iridium sources, `fl_elfcalls.c`, `FLIndiumMetal.mm`. Every input is named (INDIUM, VKINC, ELFINC, LLVMINC, SDK, CLANG, LD, OUT; no defaults); `canon/stack/kit/build_ours.py` fetches them by the pins in `ours.lock.json` and builds the kit's dylib (`LAYER_STAMP=0`). When `INDIUM` is a git checkout of exactly the pinned commit plus `indium-patches/` and the stamp is on, the layer carries the digest of its sources, and `labctl overlay <lab> <branch> --indium-layer <dylib>` puts it on a lab only if the branch's sources give the same digest |
+| `build.sh` | builds the one Mach-O for the iOS simulator: Indium + Iridium sources, `fl_elfcalls.c`, `FLIndiumMetal.mm`. Every input is named (INDIUM, VKINC, ELFINC, LLVMINC, SDK, CLANG, LD, OUT; no defaults); `canon/stack/kit/build_ours.py` fetches them by the pins in `ours.lock.json` and builds the kit's dylib (`LAYER_STAMP=0`). When `INDIUM` is a git checkout of exactly the pinned commit plus `indium-patches/` and the stamp is on, the layer carries the digest of its sources |
 | `indium-patches/` | the Indium patch series (`README.md` there); see `UPSTREAM.md` |
-| `upstream/` | the same patches as PR-ready series for `darlinghq/indium`, PR texts and test results (not opened) |
 
 ## Behaviour the layer must keep (each one fixed a measured failure)
 
@@ -118,7 +119,7 @@ prototype (`guards/soft_metal.m`, since deleted). **M** = MEASURED, **I** = INFE
 - **No Apple data in the repo:** the entries are derived from the app's own metallibs and live only in the state.
 - **Measured**: `XCTEST-RESULTS.md` §verdict51.
 
-## Ship form (opt-in)
+## Ship form
 
 - `frostline up APP --variant indiummetal`: run.py checks that the runtime additions provision
   `/usr/lib/libFrostlineIndiumMetal.dylib` and `/usr/lib/frostline-vulkan/{libvulkan.so.1, libvulkan_lvp.so, lvp_icd.json}`.

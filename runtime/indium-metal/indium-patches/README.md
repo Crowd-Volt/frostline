@@ -97,6 +97,5 @@ Applied in name order onto `darlinghq/indium` `15e3a7b` (commit and tree pinned 
 | 0092 | Iridium: a UConvert whose result type is a signed integer (LLVM's signless `iN` maps to a signed SPIR-V integer) is emitted to the unsigned type of the same width, then bitcast; SPIR-V requires an unsigned result, and spirv-val refused it ("Expected unsigned int scalar or vector type as Result Type: UConvert"; a fragment's `ushort [[thread_index_in_quadgroup]]`, RealityKit). `encodeUConvert` also takes the unsigned type of a signed vector. A UConvert already unsigned is emitted byte for byte as before. Test `test/uconvert-signed-result` |
 | 0093 | Iridium loads the host libLLVM itself, once, on the first translation that misses the translation cache; `Indium::init` no longer loads it when a device is made. A launch whose translations all come from the cache never maps it: `libLLVM.so.19.1` was 41 MB of a Flutter app's PSS (Every Door, warm launch). A failed load fails that translation, and the stub path reports it. Test `test/lazy-llvm` |
 
-The upstream-form copies (subjects in upstream's style, one directory per PR) are in `../upstream/`.
-0010–0014 take Rive's Metal library from 3 to 11 of 17 functions; upstream form: `../upstream/rive-translation/` (PR 5).
+0010–0014 take Rive's Metal library from 3 to 11 of 17 functions.
 0015–0018: 17 of 17 (all `spirv-val` clean), and Rive's runtime-compiled shaders (through `../msl/`) render in Wikipedia. Not in upstream form yet.

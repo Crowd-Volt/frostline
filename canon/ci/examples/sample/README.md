@@ -27,8 +27,8 @@ frostline down --all --wait
 ## What is in the archive, and what is not
 
 Nothing in the archive comes from Apple. ParityLab's iOS frameworks (UIKit, SwiftUI, WebKit and the rest) are the
-ones in the iOS runtime your box downloaded from Apple during setup. Before a release ships the archive, a gate
-(`canon/ci/sample_gate.py`) reads it against that runtime's pinned manifest. The gate fails when:
+ones in the iOS runtime your box downloaded from Apple during setup. Before a release ships the archive, a release gate
+reads it against that runtime's pinned manifest. The gate fails when:
 
 - any file is byte for byte a file of the runtime,
 - the app links a library that neither the archive nor the runtime has,

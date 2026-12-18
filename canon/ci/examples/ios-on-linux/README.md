@@ -34,6 +34,8 @@ single-owner installer with sudo, then runs your tests and reports them:
 | `install` | `true` | `false` uses the Frostline already set up on a self-hosted runner |
 | `import-from` | | your own copy of the iOS runtime instead of the download |
 
+These are the inputs this example uses; [CI](../../../../docs/ci.md#inputs-and-outputs) lists every input with its default.
+
 Outputs: `result` (`passed` or `failed`), `recording-url`, `results-url`. The results also go to the job summary. A
 pull request from a fork gets a read-only token, so its results stay in the job summary. The job fails after the
 results are uploaded when a test failed. Use trusted code only: the tag and checksums share a trust source, so pin the

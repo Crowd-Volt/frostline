@@ -60,8 +60,8 @@ Every download is checked against its sha256 before use; a mismatch stops the bu
 | React Native Skia headers | 2.4.18 | MIT (Skia: BSD-3-Clause) | registry.npmjs.org `@shopify/react-native-skia` | `a7d8ddfa2aba749a…` | headers React Native apps compile against |
 | CanvasKit (built from Skia) | Skia `66108990f8f6` (canvaskit-wasm 0.42.0), emsdk 4.0.7 | BSD-3-Clause (its linked libraries: `stack/canvaskit/NOTICES.txt`) | skia.googlesource.com `skia` (`fetch_canvaskit.py --build`) | wasm `160f316c8d87…` | the live canvas draws device scenes in the browser |
 | CanvasKit build toolchain (build only, never shipped) | gn `b2afae12…`, ninja 1.12.1.chromium.4, emscripten 4.0.7 (`ef4e9ced…`), node 20.18.0, Temurin JRE 21.0.13.1 (arm64) | BSD-3-Clause, Apache-2.0, MIT/NCSA, MIT, GPL-2.0 with Classpath exception | chrome-infra-packages.appspot.com, storage.googleapis.com/webassembly, github.com/adoptium | per machine in `canon/stack/kit/fetch_canvaskit.py` `TOOLCHAIN` and `JRE_SHA256`; emscripten's npm packages by its package-lock.json integrity | builds canvaskit.js and canvaskit.wasm; Skia's own fetch scripts never download them |
-| Vulkan loader (Ubuntu `libvulkan1`) | 1.3.275.0-1build1 | Apache-2.0 | launchpad.net | `9459488a53ead304…` | the opt-in software Metal layer |
-| Mesa lavapipe (Ubuntu `mesa-vulkan-drivers`) | 25.2.8-0ubuntu0.24.04.4 | MIT | launchpad.net | `f79fedc658ca9c39…` | the opt-in software Metal layer |
+| Vulkan loader (Ubuntu `libvulkan1`) | 1.3.275.0-1build1 | Apache-2.0 | launchpad.net | `9459488a53ead304…` | the software Metal layer |
+| Mesa lavapipe (Ubuntu `mesa-vulkan-drivers`) | 25.2.8-0ubuntu0.24.04.4 | MIT | launchpad.net | `f79fedc658ca9c39…` | the software Metal layer |
 | ipsw | 3.1.742 | MIT | github.com/blacktop/ipsw releases | `18be07f5ffb3496a…` | the download kit's runtime setup only |
 | 7-Zip | 23.01 | LGPL-2.1 (+ unRAR restriction; RAR code unused) | 7-zip.org | `34e938fc4ba8ca6a…` | the download kit's runtime setup only |
 
