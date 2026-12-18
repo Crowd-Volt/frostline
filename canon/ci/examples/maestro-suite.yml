@@ -15,7 +15,7 @@
 #   - nothing from the checkout runs as root: the one privileged helper is owned by the image, not by the workspace;
 #   - no cache survives from one job to the next, so a job cannot plant anything for the next one.
 #
-# Runner: Neoverse N2/V2-class ARM (for example Azure Cobalt 100), Linux kernel 6.11 or newer. N1-class ARM runners
+# Runner: Neoverse N2/V2-class ARM (for example Azure Cobalt 100), Linux kernel 6.12 or newer. N1-class ARM runners
 # die on every iOS binary with an illegal instruction (the first step checks this in a second).
 
 name: maestro-frostline
@@ -60,8 +60,8 @@ jobs:
             case " $features " in *" $need "*) ;; *) echo "::error::CPU lacks $need (Neoverse N1 class): Frostline cannot run here"; exit 1;; esac
           done
           kernel=$(uname -r | cut -d. -f1,2)
-          python3 -c "import sys; sys.exit(0 if tuple(map(int,'$kernel'.split('.'))) >= (6,11) else 1)" ||
-            { echo "::error::kernel $kernel: Frostline devices need 6.11 or newer"; exit 1; }
+          python3 -c "import sys; sys.exit(0 if tuple(map(int,'$kernel'.split('.'))) >= (6,12) else 1)" ||
+            { echo "::error::kernel $kernel: Frostline devices need 6.12 or newer"; exit 1; }
           frostline version --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["release"], d["recipe"])'
           frostline device list --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["live"], d'
 

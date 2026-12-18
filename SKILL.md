@@ -15,7 +15,7 @@ tell that it worked. Run every command yourself, from a shell on this machine.
 uname -m; uname -r; . /etc/os-release; echo "$ID $VERSION_ID"; nproc; free -g | awk '/Mem:/{print $2 " GiB"}'; df -h ~ | tail -1; sudo -n true && echo "sudo ok"
 ```
 
-You need `aarch64`, a kernel 6.11 or newer (cloud images have one; the stock Ubuntu 24.04 kernel 6.8 is refused: install
+You need `aarch64`, a kernel 6.12 or newer (cloud images have one; the stock Ubuntu 24.04 kernel 6.8 is refused: install
 `linux-generic-hwe-24.04` and reboot), `ubuntu 24.04`, at least 4 CPUs (8 is better), about 16 GiB of memory, 45 GB free
 disk, and `sudo ok`. If any is missing, stop and tell the person what is missing. Frostline does not run on a Mac, on x86, or in a
 container. If they have an arm64 Linux box elsewhere, it can be installed there and reached over ssh (step 6).
