@@ -61,6 +61,8 @@ const (
 
 // Report is the outcome of one check.
 type Report struct {
+	// Stages is how long each part of the check took, in ms (Stages.MS); nil unless the caller timed it.
+	Stages      map[string]float64
 	Verdict     Verdict
 	Reason      string // why the check was unavailable
 	Diagnostics []Diagnostic
@@ -110,6 +112,7 @@ func check(ctx context.Context, request *Request, surface *Surface, compiler Com
 		// the names d.on accepts: the run's device, the caller's devices, then those the script creates
 		devices = codemode.DeviceNames([]string{request.Device}, *request.Devices, createdNames(tokenize(request.Script)))
 	}
+	stages, began := StagesOf(ctx), time.Now()
 	folder, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), CheckFolderPrefix+"*")
 	if err != nil {
 		return report, fmt.Errorf("make the check folder: %w", err)
@@ -131,12 +134,15 @@ func check(ctx context.Context, request *Request, surface *Surface, compiler Com
 		}
 		args = append(args, file.name)
 	}
+	stages.Since("folder", began)
 	bounded, cancel := context.WithTimeout(ctx, Wall)
 	defer cancel()
 	output, status, err := compiler.Run(bounded, folder, args)
 	if err != nil {
 		return report, fmt.Errorf("run the checker: %w", err)
 	}
+	began = time.Now()
+	defer stages.Since("classify", began)
 	found, err := parse(string(output))
 	if err != nil {
 		return report, err
@@ -188,9 +194,11 @@ type annotation struct {
 // reply gains}.
 func (r *Report) Broker(lang string) ([]byte, error) {
 	var answer struct {
-		Refused *refusal    `json:"refused,omitempty"`
-		Reply   *annotation `json:"reply,omitempty"`
+		Refused *refusal           `json:"refused,omitempty"`
+		Reply   *annotation        `json:"reply,omitempty"`
+		Stages  map[string]float64 `json:"stages_ms,omitempty"`
 	}
+	answer.Stages = r.Stages
 	switch r.Verdict {
 	case Refused:
 		count := "1 type error"

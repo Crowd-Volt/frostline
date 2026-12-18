@@ -7,7 +7,6 @@ package run
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -18,16 +17,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"frostline/codemode/pinfile"
 	"frostline/internal/sampler"
 )
 
@@ -68,11 +66,8 @@ var GuestOps = []string{"device", "group", "record", "tree", "rows", "artifacts"
 // goruEnv is the worker's whole environment (env -i).
 var goruEnv = []string{"GOMAXPROCS=2", "GOMEMLIMIT=384MiB", "GODEBUG=containermaxprocs=0,updatemaxprocs=0"} //nolint:gochecknoglobals // a constant list
 
-var (
-	digest = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	// ErrUnavailable is a worker that could not be started contained: the run answers sandbox-unavailable.
-	ErrUnavailable = errors.New("sandbox-unavailable")
-)
+// ErrUnavailable is a worker that could not be started contained: the run answers sandbox-unavailable.
+var ErrUnavailable = errors.New("sandbox-unavailable")
 
 // Worker is one started goru worker: contained, its QuickJS compiled and its prelude evaluated, blocked on its boot frame until
 // Send sends one.
@@ -195,166 +190,9 @@ func scopeProperties() []string {
 		fmt.Sprintf("CPUQuota=%d%%", scopeCPUQuota), "OOMPolicy=kill"}
 }
 
-// verified opens the worker and checks the very file it will execute against the kit's pin (frostline-goru.sha256).
-func verified(goru string) (file *os.File, err error) {
-	pin, err := readPin(goru + ".sha256")
-	if err != nil {
-		return nil, errors.New("frostline-goru digest pin is unavailable")
-	}
-	want := strings.TrimSpace(string(pin))
-	if !digest.MatchString(want) {
-		return nil, errors.New("frostline-goru digest pin is invalid")
-	}
-	file, err = os.OpenFile(goru, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0) // #nosec G304 -- the kit's worker
-	if err != nil {
-		return nil, fmt.Errorf("frostline-goru: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = file.Close()
-			file = nil
-		}
-	}()
-	before, err := file.Stat()
-	if err != nil {
-		return file, err
-	}
-	if !before.Mode().IsRegular() || before.Mode().Perm()&0o111 == 0 {
-		return file, errors.New("frostline-goru must be a regular executable")
-	}
-	identity, settled := identityOf(before)
-	settled = settled && sealedWorker(goru, before)
-	if settled && vouched.has(identity, want) {
-		return file, nil
-	}
-	hashes.Add(1)
-	sum := sha256.New()
-	if _, err = io.Copy(sum, file); err != nil {
-		return file, err
-	}
-	after, err := file.Stat()
-	if err != nil {
-		return file, err
-	}
-	if hex.EncodeToString(sum.Sum(nil)) != want || changed(before, after) {
-		return file, errors.New("frostline-goru digest does not match the kit pin")
-	}
-	if settled {
-		vouched.set(identity, want)
-	}
-	return file, nil
-}
-
-// A worker start hashed the whole 20 MB worker (about 13 ms of CPU on a lab, each of a pool's starts). verified hashes a file
-// once: the same file under the same pin is not hashed again. The same file is the same device, inode, size, and modification
-// and status change times. Those do not bound who may change it: a write through a mapping made before the hash moves none of
-// them. What bounds the cache is ownership: only a worker that root owns, in folders root owns, none of them
-// writable by group or other (as install.sh leaves the kit), is vouched for; any other worker is hashed on every start, as is a
-// file changed in the last second, so a write in the same filesystem timestamp tick as a hash cannot hide.
-type fileIdentity struct {
-	device, inode uint64
-	size          int64
-	modified      syscall.Timespec
-	changed       syscall.Timespec
-}
-
-// settledFor is how long a file must be unchanged before its hash is kept.
-var settledFor = time.Second //nolint:gochecknoglobals // a test shortens it
-
-// hashes counts the worker hashes verified computed (tests read it).
-var hashes atomic.Int64 //nolint:gochecknoglobals // a counter tests read
-
-func identityOf(info os.FileInfo) (fileIdentity, bool) {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fileIdentity{}, false
-	}
-	id := fileIdentity{device: st.Dev, inode: st.Ino, size: st.Size, modified: st.Mtim, changed: st.Ctim}
-	return id, time.Since(time.Unix(st.Ctim.Unix())) > settledFor && time.Since(time.Unix(st.Mtim.Unix())) > settledFor
-}
-
-// sealedOwner must own the worker and every folder above it for its hash to be kept: root.
-const sealedOwner = 0
-
-// sealedWorker reports a worker that only root can change: the file at path (which info, the opened file's stat, must still
-// be), every folder above its real path, and the file itself are owned by root and not writable by group or other.
-var sealedWorker = func(path string, info os.FileInfo) bool { //nolint:gochecknoglobals // a test vouches for its own files
-	opened, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !rootOnly(opened) {
-		return false
-	}
-	path, err := filepath.Abs(path)
-	if err == nil {
-		path, err = filepath.EvalSymlinks(path)
-	}
-	if err != nil {
-		return false
-	}
-	if found, err := os.Lstat(path); err != nil || !os.SameFile(found, info) {
-		return false
-	}
-	return sealedFolders(filepath.Dir(path))
-}
-
-// sealedFolders reports a real path (no symlink in it) whose folders, dir and every one above it, are root's alone.
-func sealedFolders(dir string) bool {
-	for ; ; dir = filepath.Dir(dir) {
-		folder, err := os.Lstat(dir)
-		if err != nil || !folder.IsDir() {
-			return false
-		}
-		if st, ok := folder.Sys().(*syscall.Stat_t); !ok || !rootOnly(st) {
-			return false
-		}
-		if dir == filepath.Dir(dir) {
-			return true
-		}
-	}
-}
-
-func rootOnly(st *syscall.Stat_t) bool { return st.Uid == sealedOwner && st.Mode&0o022 == 0 }
-
-// vouched is the last worker file verified against its pin.
-var vouched = &vouchedFile{} //nolint:gochecknoglobals // one per process: every pool and run starts the same kit's worker
-
-type vouchedFile struct {
-	pin      string
-	identity fileIdentity
-	mu       sync.Mutex
-}
-
-func (v *vouchedFile) has(identity fileIdentity, pin string) bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.pin != "" && v.pin == pin && v.identity == identity
-}
-
-func (v *vouchedFile) set(identity fileIdentity, pin string) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.identity, v.pin = identity, pin
-}
-
-// changed reports a file that changed between two stats of it: its size, its modification time or its status change time
-// (frostline_run.py compared st_size, st_mtime_ns and st_ctime_ns: a write that restores the mtime still moves the ctime).
-func changed(before, after os.FileInfo) bool {
-	if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		return true
-	}
-	was, wasStat := before.Sys().(*syscall.Stat_t)
-	now, nowStat := after.Sys().(*syscall.Stat_t)
-	return !wasStat || !nowStat || was.Ctim != now.Ctim
-}
-
-// readPin reads the kit's pin itself, never through a link (a pin elsewhere would vouch for any worker).
-func readPin(path string) ([]byte, error) {
-	pin, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0) // #nosec G304 -- the kit's own pin
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = pin.Close() }()
-	return io.ReadAll(io.LimitReader(pin, 256))
-}
+// verified opens the worker and checks the very file it will execute against the kit's pin (frostline-goru.sha256); a
+// worker root alone can change is hashed once (pinfile.Open).
+func verified(goru string) (*os.File, error) { return pinfile.Open(goru, goru+".sha256") }
 
 // Contained says whether the worker is still waiting for its run in a scope that enforces the run limits. It is asked right
 // before the boot frame: a scope whose limits did not take refuses the run.

@@ -3,6 +3,7 @@ package typecheck
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/codemode"
+	"frostline/codemode/pinfile"
 )
 
 const jailArgument = "_tsc-jail"
@@ -326,9 +328,13 @@ func TestRunJailsTheCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, status, err := (&Pinned{Folder: folder, Self: self, Jail: jailArgument, Unscoped: true}).Run(t.Context(), t.TempDir(), []string{})
+	stages := &Stages{}
+	out, status, err := (&Pinned{Folder: folder, Self: self, Jail: jailArgument, Unscoped: true}).Run(WithStages(t.Context(), stages), t.TempDir(), []string{})
 	if err != nil || status != 0 {
 		t.Fatalf("status %d: %v: %s", status, err, out)
+	}
+	if ms := stages.MS(); len(ms) != 2 || ms["pin"] <= 0 || ms["compiler"] <= 0 {
+		t.Errorf("the run's stages: %v, want pin and compiler", ms)
 	}
 	want := []string{"file: open /etc/hostname: permission denied", "udp socket: operation not permitted", "unix socket: operation not permitted"}
 	if abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION); errno == 0 && abi >= 6 {
@@ -393,5 +399,46 @@ func TestTheEventAndGestureExamplesCheck(t *testing.T) {
 		if report := checkScript(t, surface, tsc, "js", string(script), "pdev"); report.Verdict == Refused || len(report.Warnings) != 0 {
 			t.Errorf("%s: %s %+v %+v", name, report.Verdict, report.Diagnostics, report.Warnings)
 		}
+	}
+}
+
+// The compiler is opened through pinfile, which hashes a compiler root alone can change once per process: this test's own
+// compiler is the test user's, so each run hashes it, and a pin reached through a link is refused (os.ReadFile followed it).
+func TestTheCompilerIsCheckedThroughItsPinFile(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "frostline-tsc")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("#!/bin/sh\n")
+	if err := os.WriteFile(filepath.Join(folder, "tsc"), body, 0o700); err != nil { //nolint:gosec // a fake compiler
+		t.Fatal(err)
+	}
+	pin := filepath.Join(t.TempDir(), "elsewhere.sha256")
+	if err := os.WriteFile(pin, fmt.Appendf(nil, "%x\n", sha256.Sum256(body)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pin, folder+".sha256"); err != nil {
+		t.Fatal(err)
+	}
+	pinned := &Pinned{Folder: folder, Self: "/nonexistent", Jail: jailArgument, Unscoped: true}
+	if _, _, err := pinned.Run(t.Context(), t.TempDir(), []string{}); err == nil || !errors.Is(err, errPin) {
+		t.Fatalf("a linked pin: err = %v", err)
+	}
+	if err := os.Remove(folder + ".sha256"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(pin, folder+".sha256"); err != nil {
+		t.Fatal(err)
+	}
+	base := pinfile.Hashes()
+	for range 2 {
+		file, err := pinned.verified()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+	}
+	if got := pinfile.Hashes() - base; got != 2 {
+		t.Fatalf("two checks with the user's own compiler hashed it %d times, want 2", got)
 	}
 }

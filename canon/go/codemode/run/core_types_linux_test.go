@@ -5,6 +5,7 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -65,7 +66,7 @@ func tyCheck(t *testing.T, script string, listed runjson.Object, token runjson.O
 	}}
 	asked := &tyAsked{answer: `{"reply": {}}`}
 	env := &Env{Checked: NewChecked(asked.check)}
-	refused, reply = check(context.Background(), env, newTestBroker(t, caller, token), &Request{Script: script, Device: "mine"}, "js")
+	refused, reply, _ = check(context.Background(), env, newTestBroker(t, caller, token), &Request{Script: script, Device: "mine"}, "js")
 	requests := asked.asked()
 	if len(requests) != 1 {
 		t.Fatalf("the check was asked %d times", len(requests))
@@ -118,7 +119,7 @@ func TestTypesACheckThatCannotBeMadeNeverBlocksTheRun(t *testing.T) {
 	} {
 		asked := &tyAsked{answer: c.answer, err: c.err}
 		b := newTestBroker(t, &fakeCaller{reply: func([]string) jsonValue { return runjson.Object{} }}, nil)
-		refused, reply := check(context.Background(), &Env{Checked: NewChecked(asked.check)}, b, &Request{Script: "d.look()"}, "js")
+		refused, reply, _ := check(context.Background(), &Env{Checked: NewChecked(asked.check)}, b, &Request{Script: "d.look()"}, "js")
 		if refused != nil || reply["typecheck"] != "unavailable" || reply["typecheck_reason"] != c.reason {
 			t.Errorf("%q %v: refused %v reply %v, want unavailable with %q", c.answer, c.err, refused, reply, c.reason)
 		}
@@ -231,14 +232,14 @@ func TestTypesACheckThatBreaksGivesTheRunSlotBack(t *testing.T) {
 	tySlotsFree(t, env.State)
 }
 
-// SEC-2018 T3: the journal says why a run went unchecked.
+// SEC-2018 T3: the journal says why a run went unchecked, and how long the check this run made took (the reply does not).
 func TestTypesTheJournalSaysWhyARunWentUnchecked(t *testing.T) {
 	state := t.TempDir()
 	env := &Env{State: state, Journal: true}
 	b := newTestBroker(t, &fakeCaller{reply: func([]string) jsonValue { return runjson.Object{"ok": true} }}, nil)
 	typed := map[string]any{"typecheck": "unavailable", "typecheck_reason": "no Landlock"}
 	result := finish(context.Background(), env, b, &finished{runID: "r-1", req: tyRequest(), typed: typed, outCap: DefaultOutTokens,
-		maxCalls: MaxCalls, status: 1, stdout: []byte("Error: boom\n")})
+		maxCalls: MaxCalls, status: 1, stdout: []byte("Error: boom\n"), checkMS: map[string]any{"total": 52}})
 	if result["typecheck"] != "unavailable" || result["typecheck_reason"] != "no Landlock" {
 		t.Fatalf("result %v", result)
 	}
@@ -250,10 +251,10 @@ func TestTypesTheJournalSaysWhyARunWentUnchecked(t *testing.T) {
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		row := tyObject(t, line)
 		if row["kind"] == "run" {
-			rows = append(rows, runjson.Text(row["typecheck"])+"/"+runjson.Text(row["typecheck_reason"]))
+			rows = append(rows, runjson.Text(row["typecheck"])+"/"+runjson.Text(row["typecheck_reason"])+"/"+fmt.Sprint(row["typecheck_ms"]))
 		}
 	}
-	if !slices.Equal(rows, []string{"unavailable/no Landlock"}) {
+	if !slices.Equal(rows, []string{"unavailable/no Landlock/map[total:52]"}) || result["typecheck_ms"] != nil {
 		t.Fatalf("journal run rows %q", rows)
 	}
 }
@@ -321,5 +322,19 @@ func TestTypesManyFindingsGiveWayToTheBudget(t *testing.T) {
 	}
 	if size := runjson.Size(capped); size > 700 {
 		t.Fatalf("capped result is %d bytes", size)
+	}
+}
+
+// The journal gets a check's stages only from the run that made the check: a cached answer's stages are another run's.
+func TestTypesStagesComeOnlyFromAFreshCheck(t *testing.T) {
+	asked := &tyAsked{answer: `{"reply": {}, "stages_ms": {"compiler": 41.5, "total": 52}}`}
+	env := &Env{Checked: NewChecked(asked.check)}
+	b := newTestBroker(t, &fakeCaller{reply: func([]string) jsonValue { return runjson.Object{} }}, nil)
+	_, reply, stages := check(context.Background(), env, b, &Request{Script: "d.look()"}, "js")
+	if fmt.Sprintf("%v %v", stages["compiler"], stages["total"]) != "41.5 52" || reply == nil || reply["stages_ms"] != nil {
+		t.Fatalf("a fresh check: stages %v reply %v", stages, reply)
+	}
+	if _, _, stages = check(context.Background(), env, b, &Request{Script: "d.look()"}, "js"); stages != nil {
+		t.Errorf("a cached answer gave stages %v", stages)
 	}
 }

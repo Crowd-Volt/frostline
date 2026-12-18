@@ -143,11 +143,15 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 			result = failure("internal", panicked(recovered), map[string]any{"run_id": runID})
 		}
 	}()
-	refused, typed := check(ctx, env, broker, req, lang)
+	refused, typed, checkMS := check(ctx, env, broker, req, lang)
 	if refused != nil {
 		if env.Journal {
-			AppendJournal(env.State, map[string]any{"ts": nowSeconds(), "kind": "run", "run_id": runID, "device": nullable(req.Device), "calls": 0,
-				"ok": false, "error": "type", "typecheck": "refused"})
+			row := map[string]any{"ts": nowSeconds(), "kind": "run", "run_id": runID, "device": nullable(req.Device), "calls": 0,
+				"ok": false, "error": "type", "typecheck": "refused"}
+			if checkMS != nil {
+				row["typecheck_ms"] = checkMS
+			}
+			AppendJournal(env.State, row)
 		}
 		fields := merged(refused, map[string]any{"run_id": runID, "calls": 0})
 		delete(fields, "error")
@@ -191,7 +195,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 	broker.Teardown(ctx)
 	status, stdout, truncated, stderr := worker.Result()
 	return finish(ctx, env, broker, &finished{runID: runID, req: req, started: started, status: status, stdout: stdout, truncated: truncated,
-		stderr: stderr, timedOut: timedOut, ended: ended, typed: typed, outCap: outCap, maxCalls: maxCalls, cancelled: cancelled(ctx)})
+		stderr: stderr, timedOut: timedOut, ended: ended, typed: typed, checkMS: checkMS, outCap: outCap, maxCalls: maxCalls, cancelled: cancelled(ctx)})
 }
 
 // pumpGrace is how long the run waits for an inner call still in flight after its worker ended (the teardown must know a take
@@ -215,27 +219,31 @@ func refusalMessage(err error) string {
 var namesDevices = regexp.MustCompile(`\bon\s*\(|\bd\s*\??\.\s*all\s*\(`)
 
 // check is the type check of the whole script before its first call (frostline_run.type_check): the refused run's fields, or
-// what the run's reply gains. A check that cannot be made never blocks the run.
-func check(ctx context.Context, env *Env, broker *Broker, req *Request, lang string) (refused, reply map[string]any) {
+// what the run's reply gains, and for a check this run made (not a cached answer) how long each stage of it took, for the journal.
+// A check that cannot be made never blocks the run.
+func check(ctx context.Context, env *Env, broker *Broker, req *Request, lang string) (refused, reply, stages map[string]any) {
 	request := &typecheck.Request{Script: req.Script, Lang: lang, Device: req.Device}
 	if namesDevices.MatchString(req.Script) {
 		if names := broker.deviceNames(ctx); names != nil {
 			request.Devices = &names
 		}
 	}
-	answer, err := env.Checked.Answer(ctx, request)
+	answer, fresh, err := env.Checked.Ask(ctx, request)
 	if err != nil {
-		return nil, map[string]any{"typecheck": "unavailable", "typecheck_reason": "the broker could not ask: " + err.Error()}
+		return nil, map[string]any{"typecheck": "unavailable", "typecheck_reason": "the broker could not ask: " + err.Error()}, nil
 	}
 	decoded, ok := runjson.DecodeObject(answer)
 	if !ok {
-		return nil, map[string]any{"typecheck": "unavailable", "typecheck_reason": "the broker could not ask: ValueError"}
+		return nil, map[string]any{"typecheck": "unavailable", "typecheck_reason": "the broker could not ask: ValueError"}, nil
+	}
+	if fresh {
+		stages, _ = decoded["stages_ms"].(map[string]any)
 	}
 	if found, isObject := decoded["refused"].(map[string]any); isObject && len(found) > 0 {
-		return found, nil
+		return found, nil, stages
 	}
 	typed, _ := decoded["reply"].(map[string]any)
-	return nil, typed
+	return nil, typed, stages
 }
 
 // NewCheck is the check a run's Checked caches: the type check in this process, the compiler in its own jail, whose front starts
@@ -257,6 +265,7 @@ type finished struct {
 	cancelled error // the run's context was ended by a signal (ErrCancelled), not its deadline
 	req       *Request
 	typed     map[string]any
+	checkMS   map[string]any // the check's stages_ms when this run made it
 	ended     Pumped
 	runID     string
 	stdout    []byte
@@ -331,6 +340,9 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 			row["error"] = kind
 		}
 		copyKeys(row, result, "typecheck", "typecheck_reason")
+		if f.checkMS != nil {
+			row["typecheck_ms"] = f.checkMS
+		}
 		AppendJournal(env.State, row)
 	}
 	if len(outcome.Images) > 0 {

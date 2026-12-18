@@ -3,15 +3,12 @@ package typecheck
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -19,14 +16,14 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"frostline/codemode/pinfile"
 )
 
 const systemdRun = "/usr/bin/systemd-run"
 
 // The compiler's own limits, apart from the script worker's. MEASURED: a check of a 150-line script needs about 26 MiB.
 var scopeProperties = []string{"MemoryMax=512M", "MemorySwapMax=0", "TasksMax=64", "CPUQuota=200%", "RuntimeMaxSec=5", "OOMPolicy=kill"}
-
-var digest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 var (
 	errPin    = errors.New("the checker does not match the kit's pin")
@@ -35,45 +32,21 @@ var (
 	errJail   = errors.New("the checker did not start")
 )
 
-// verified opens the compiler and checks the very file it will execute against the pin.
-func (p *Pinned) verified() (file *os.File, err error) {
-	pin, err := os.ReadFile(p.Folder + ".sha256") // #nosec G304 -- the kit's own pin
+// verified opens the compiler and checks the very file it will execute against the pin; a compiler root alone can change is
+// hashed once per process (pinfile.Open), not on every check (MEASURED: the 22 MB hash was a third of a check).
+func (p *Pinned) verified() (*os.File, error) {
+	file, err := pinfile.Open(filepath.Join(p.Folder, "tsc"), p.Folder+".sha256")
 	if err != nil {
-		return nil, fmt.Errorf("the checker's pin: %w", err)
-	}
-	want := strings.TrimSpace(string(pin))
-	if !digest.MatchString(want) {
-		return nil, fmt.Errorf("%w: the pin is not a digest", errPin)
-	}
-	file, err = os.OpenFile(filepath.Join(p.Folder, "tsc"), os.O_RDONLY|syscall.O_NOFOLLOW, 0) // #nosec G304 -- the kit's compiler
-	if err != nil {
-		return nil, fmt.Errorf("the checker: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, file.Close())
-		}
-	}()
-	info, err := file.Stat()
-	if err != nil {
-		return file, fmt.Errorf("the checker: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		return file, fmt.Errorf("%w: not a regular executable", errPin)
-	}
-	sum := sha256.New()
-	if _, err = io.Copy(sum, file); err != nil {
-		return file, fmt.Errorf("read the checker: %w", err)
-	}
-	if hex.EncodeToString(sum.Sum(nil)) != want {
-		return file, errPin
+		return nil, fmt.Errorf("%w: %w", errPin, err)
 	}
 	return file, nil
 }
 
 // Run runs the verified compiler on args in folder.
 func (p *Pinned) Run(ctx context.Context, folder string, args []string) (output []byte, status int, err error) {
+	stages, began := StagesOf(ctx), time.Now()
 	compiler, err := p.verified()
+	stages.Since("pin", began)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -101,7 +74,9 @@ func (p *Pinned) Run(ctx context.Context, folder string, args []string) (output 
 	command.Stdout, command.Stderr = stdout, stderr
 	runtime.LockOSThread() // Pdeathsig follows the thread that started the child
 	defer runtime.UnlockOSThread()
+	began = time.Now()
 	failed := command.Run()
+	stages.Since("compiler", began)
 	var exited *exec.ExitError
 	switch {
 	case ctx.Err() != nil:

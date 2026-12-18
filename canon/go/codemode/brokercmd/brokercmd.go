@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"frostline/codemode"
 	"frostline/codemode/typecheck"
@@ -60,7 +61,10 @@ func checkInPlace(ctx context.Context, request *typecheck.Request, surface *type
 		return typecheck.Check(ctx, request, surface, compiler)
 	}
 	var report typecheck.Report
-	if release, err := takePlace(ctx, runtimeFolder, placeWait); err != nil {
+	began := time.Now()
+	release, err := takePlace(ctx, runtimeFolder, placeWait)
+	typecheck.StagesOf(ctx).Since("place", began)
+	if err != nil {
 		report = typecheck.Report{Verdict: typecheck.Unavailable, Reason: err.Error()}
 	} else {
 		defer release()
@@ -75,6 +79,8 @@ func checkInPlace(ctx context.Context, request *typecheck.Request, surface *type
 // Check is the type check of one script as the broker reads it ({"refused": ...} or {"reply": ...}), in this process: only the
 // compiler runs in its own jail.
 func Check(ctx context.Context, request *typecheck.Request, kit string, compiler typecheck.Compiler) ([]byte, error) {
+	stages, began := &typecheck.Stages{}, time.Now()
+	ctx = typecheck.WithStages(ctx, stages)
 	loaded, err := codemode.Load(codemode.KitCapabilities(kit))
 	if err != nil {
 		return nil, fmt.Errorf("load the catalog: %w", err)
@@ -83,7 +89,10 @@ func Check(ctx context.Context, request *typecheck.Request, kit string, compiler
 	if err != nil {
 		return nil, fmt.Errorf("render the check declarations: %w", err)
 	}
+	stages.Since("catalog", began)
 	report := checkInPlace(ctx, request, surface, compiler, os.Getenv("XDG_RUNTIME_DIR"))
+	stages.Since("total", began)
+	report.Stages = stages.MS()
 	answer, err := report.Broker(request.Lang)
 	if err != nil {
 		return nil, fmt.Errorf("answer the type check: %w", err)

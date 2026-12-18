@@ -28,20 +28,26 @@ func NewChecked(check func(context.Context, *typecheck.Request) ([]byte, error))
 // Answer is the check's answer for request, from the cache when the same request was answered before. A check that failed is
 // not kept: the next run asks again.
 func (c *Checked) Answer(ctx context.Context, request *typecheck.Request) ([]byte, error) {
+	answer, _, err := c.Ask(ctx, request)
+	return answer, err
+}
+
+// Ask is Answer, and whether this call ran the check (false: the answer came from the cache, and its stages_ms are another run's).
+func (c *Checked) Ask(ctx context.Context, request *typecheck.Request) (answer []byte, fresh bool, err error) {
 	key, err := json.Marshal(request)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	sum := sha256.Sum256(key)
 	c.mu.Lock()
 	answer, ok := c.answers[sum]
 	c.mu.Unlock()
 	if ok {
-		return answer, nil
+		return answer, false, nil
 	}
 	answer, err = c.check(ctx, request)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	c.mu.Lock()
 	if len(c.answers) >= maxChecked {
@@ -49,5 +55,5 @@ func (c *Checked) Answer(ctx context.Context, request *typecheck.Request) ([]byt
 	}
 	c.answers[sum] = answer
 	c.mu.Unlock()
-	return answer, nil
+	return answer, true, nil
 }
