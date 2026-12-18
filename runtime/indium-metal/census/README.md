@@ -1,4 +1,4 @@
-# Shader census (lab 3 v137)
+# Shader census
 
 Finds Metal-layer gaps by class, not one app at a time. Every Metal shader the apps on our boxes ship or compile at run time
 goes through the steps the layer takes, and the failures are ranked by signature (which apps, how many shaders).

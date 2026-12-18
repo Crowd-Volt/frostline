@@ -8,7 +8,7 @@ anchors it names.
 | File | What it is |
 |---|---|
 | `ios-26.5-23F77.json` | iOS 26.5 (23F77) arm64, the default (`"default": true`, status complete) |
-| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured by lab 3 (from #1232/#1220), anchors not scanned |
+| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured on a test box (#1232, #1220), anchors not scanned |
 | `runtime_descriptor.py` | loader/validator (schema 1 and 2); generates `frostline_setup.BUILDS`, `base_layer.MANIFESTS`, `additions.RUNTIME_PINS`; no fallback |
 | `runtime_census.py` | census of runtime facts still written by hand in the tree, classified data / derivable / behaviour |
 | `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images), `resolve` (find sites in a new image), `emit-c` (the C anchor tables) and `audit` (version/offset drift) |
@@ -60,8 +60,6 @@ python3 canon/stack/runtimes/runtime_anchor_scan.py resolve --key ios-X-B --anch
 of its pattern, never from its hint; the pin (words or SHA-256) must hold at the site found. On the image an anchor was
 measured on it may keep the hint by identity (data sites with no symbol). Anything else is reported `HUMAN` with the
 reason (a cached image exports no local symbols and no ObjC method names; a prologue pattern can be ambiguous).
-
-Design and migration plan: `a private note` (private tree).
 
 Use `verify --require-verified` with one `--image LIB=PATH` per library to require binary evidence for every anchor.
 Pattern sites must be aligned inside Mach-O text and cross-check the named symbol when present (`site_position: "entry"` by default, or `"interior"` with optional `symbol_offset` for in-function sites). Offset-only sites use a pinned image identity or Objective-C class/category metadata (requiring owner class and `-`/`+` method kind; images lacking class metadata report `unverified`). With no images supplied, `verify` performs the source and descriptor checks and reports binary sites as unverified.

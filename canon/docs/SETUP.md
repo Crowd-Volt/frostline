@@ -11,7 +11,7 @@ install times are in [the numbers](../../docs/numbers.md#install). It has two ro
   ([Download without a manifest](#download-without-a-manifest)).
 - **import** (every kit): `--import-from` takes the user's own copy, and it is checked against the runtime's pinned
   fingerprint ([Using an existing runtime](#using-an-existing-runtime---import-from)). The **import-only kit**
-  (`canon/stack/kit/kit_variant.py`, DESIGN-import-only) has only this route. It carries no Apple-derived file list, no Apple
+  (`canon/stack/kit/kit_variant.py`) has only this route. It carries no Apple-derived file list, no Apple
   download address and no decrypt path.
 
 `frostline setup` runs `stack/tools/frostline_setup.py`. The table below is the download route.

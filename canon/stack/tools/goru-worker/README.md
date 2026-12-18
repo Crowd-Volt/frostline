@@ -29,8 +29,7 @@ compilation cache). It writes a sha256 pin of every cache file to
 `frostline-goru.cache.sha256`. A run loads the cache before containment and
 before it reads any input. It loads it only when root holds the cache alone: its
 folder, every entry and the pin are root's and not group or world writable,
-nothing in it is writable by the run, and every file matches the pin (`cache.go`,
-SEC-3190). Otherwise, and on a miss, the run compiles in memory and writes nothing.
+nothing in it is writable by the run, and every file matches the pin (`cache.go`). Otherwise, and on a miss, the run compiles in memory and writes nothing.
 
 Tests: `FROSTLINE_GORU_TEST=1 bash build.sh OUT` runs the Go tests (the seccomp
 policy table, each Landlock and privilege layer alone, and the escape probes).

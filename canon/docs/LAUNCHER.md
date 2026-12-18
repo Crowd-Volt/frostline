@@ -1,7 +1,7 @@
 # The namespace service, the account's namespace and the shared store
 
-How a device runs for an ordinary account that has no sudo rules, and what the host has to allow. Design: `DESIGN-tenancy.md`
-(§4 P2). Code: `stack/tools/frostline_nsd.py` (the service, root), `frostline_launch.py` (the account's client),
+How a device runs for an ordinary account that has no sudo rules, and what the host has to allow.
+Code: `stack/tools/frostline_nsd.py` (the service, root), `frostline_launch.py` (the account's client),
 `frostline_nsproto.py` (the wire format), `frostline_store.py` (the store), `runtime/ui-runtime-inputs/store_trust.py` (the one trust rule).
 
 ## What it is

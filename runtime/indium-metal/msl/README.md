@@ -1,16 +1,16 @@
-# flmslc: MSL source → AIR for `newLibraryWithSource:` (lab 3 v45, L3-0262/0263)
+# flmslc: MSL source → AIR for `newLibraryWithSource:`
 
 **Opt-in, lab proof.** MapLibre (and any app that calls `-[MTLDevice newLibraryWithSource:options:error:]`) builds its
-shaders from Metal Shading Language source at run time. Until v45 the layer refused that call, and MapProbe43 showed
+shaders from Metal Shading Language source at run time. Before flmslc the layer refused that call, and MapProbe43 showed
 only the clear colour. `flmslc` compiles MSL with **upstream clang 19** (Apache-2.0 WITH LLVM-exception) and **our own**
 `metal_stdlib` prelude into AIR-shaped LLVM 19 bitcode in a metallib, which the layer loads like any other library.
 No Apple compiler, header or file is used. **M** = MEASURED, **I** = INFERRED.
 
-## Result (lab 3 v45)
+## Result
 
 - **MapProbe43 (MapLibre iOS 6.31.0) draws its whole style (M):** background, two fills with outlines, an 8 px line
   with round joins, circles with white strokes, all at their exact style colours. The camera flies between two centres
-  at 16.7 ms p50 per frame. 0 faults. (v43: clear colour only.)
+  at 16.7 ms p50 per frame. 0 faults. (Before flmslc: clear colour only.)
 - **Compile time (M):** 124–177 ms per library in the service (preprocess 16, clang 54–74, link + opt 32–62 ms); the
   app sees 143–253 ms on a miss. A second launch hits the cache for all 6 libraries in 1–55 ms.
 - **Offline coverage of all MapLibre 6.31.0 Metal shaders (M, `cov45.py` of the private lab tooling):** 31 shader programs, each
@@ -22,10 +22,10 @@ No Apple compiler, header or file is used. **M** = MEASURED, **I** = INFERRED.
 - **Rive (Wikipedia, M):** Rive compiles 7 shader variants from MSL at run time (29 KB of minified MSL each, its
   atomic pixel-local-storage mode). All 7 compile (138–277 ms), translate (2/2 entry points each) and validate. Rive's
   path pipeline (`RB` + `IB`) then draws: a dump of the presented 200×200 drawables shows the home-feed animation (a
-  phone, its gridded screen, shadow, and cards with photo thumbnails flying in). Before v45 Rive aborted when the
+  phone, its gridded screen, shadow, and cards with photo thumbnails flying in). Before flmslc Rive aborted when the
   compile failed. The view was not on the onboarding pages the probe visits (I), so no app screenshot shows it yet.
   This needed resource-struct parameters (Metal flattens a struct of `[[texture]]`/`[[sampler]]`/`[[buffer]]`
-  members), relaxed device atomics (`air.atomic.global.*`, Iridium L3-0264), `texture1d_array`, `vec<T, N>`,
+  members), relaxed device atomics (`air.atomic.global.*`, Iridium patch), `texture1d_array`, `vec<T, N>`,
   pack/unpack, `as_type` across half/32-bit, bool vectors, `determinant`.
 
 ## How it works
@@ -70,7 +70,7 @@ flmslc.py serve <cache>                          (host process, outside the app)
   two flag sets a served compile uses (with and without `-fms-extensions`), named by the flags and the clang and prelude
   files, from kit files only, by clang in a child confined as a worker is; workers may read `pch/` and never write it.
   clang then loads it instead of parsing the 260 KB prelude in every compile: 140 ms less of a ~190 ms clang step on
-  lab 5, the same IR. A cold cache (every new receipt) matters because the app waits for each library: CV's event page
+  a test box, the same IR. A cold cache (every new receipt) matters because the app waits for each library: CV's event page
   asks for 17 in a row as its checkout sheet first appears. A PCH that fails to build, or that clang refuses, leaves the
   compile on `-include`.
 - **A new receipt's cache is prewarmed** (`prewarm_list`, 12-16). An ok key keeps its request beside its library
@@ -85,9 +85,8 @@ flmslc.py serve <cache>                          (host process, outside the app)
   the toolchain's own prefixes, this folder, the kit plugin's folder and the request scratch, write only the request
   scratch, and (where the kernel's Landlock has it) signal no process outside it. It closes every descriptor of the
   service's, writes no file past 256 MiB (`RLIMIT_FSIZE`), and a seccomp filter leaves it no socket at all (the socket
-  calls and `io_uring_setup` answer `EPERM`: Landlock alone let it connect to the host's pathname unix sockets, SEC-2147
-  A1), nor System V IPC, the kernel keyrings, `unshare`, `setns` or a `clone` into a new namespace (`clone3` answers
-  `ENOSYS`), nor a change of any file's mode, owner, times or extended attributes, which Landlock does not cover
+  calls and `io_uring_setup` answer `EPERM`: Landlock alone let it connect to the host's pathname unix sockets), nor System V IPC, the kernel keyrings, `unshare`, `setns` or a `clone` into a new namespace (`clone3` answers
+  `ENOSYS`), nor a change of any file's mode, owner, times or extended attributes, which Landlock does not cover.
   Every system call numbered 463 or higher answers `ENOSYS`, so the newer calls that do the same
   (`setxattrat`, `removexattrat`, `file_setattr`) and whatever a later kernel adds are not there. The service reads at
   most one library of 64 MiB from it (a larger library is a compile error) and parses a result head of at most 1 MiB.
@@ -138,7 +137,7 @@ flmslc.py serve <cache>                          (host process, outside the app)
   vectors ("Cannot select: v4i16 = bitcast", in Rive's fragment shader and in MapLibre's `short2` vertex fetch, M).
   In memory, struct fields and `device`/`constant`/`threadgroup` scalar and vector pointers use 16-bit storage
   (`__msl::s16storeN` / `u16storeN`). Libraries Apple's compiler built (precompiled metallibs) keep their 16-bit code:
-  Iridium L3-0261 widens only the vertex fetch.
+  An Iridium patch widens only the vertex fetch.
 - **bool vectors** are `int` vectors (OpenCL C++ has no bool vectors; comparisons give 0/-1 lanes).
 - **bool varyings** are `uint` in the interface (Vulkan has no bool Input/Output), `i8` in the struct.
 - **Constant samplers** (`constexpr sampler s(coord::normalized, filter::linear)`) are packed into the 64-bit state
@@ -161,14 +160,14 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as); the kit build ho
 
 | # | item | days |
 |---|---|---|
-| 1 | ship form: done in lab 3 v46 (L3-0268, `flmsl_service.py`): with `--variant indiummetal` an installed kit's launch worker runs `flmslc serve` on `$FROSTLINE_STATE/flmsl/<receipt>` for the session and run.py passes `FROSTLINE_INDIUM_MSL_CACHE`; the plugin comes from the kit; `frostline doctor` reports `indium_metal.msl_source_compilation` | done |
+| 1 | ship form: done (`flmsl_service.py`): with `--variant indiummetal` an installed kit's launch worker runs `flmslc serve` on `$FROSTLINE_STATE/flmsl/<receipt>` for the session and run.py passes `FROSTLINE_INDIUM_MSL_CACHE`; the plugin comes from the kit; `frostline doctor` reports `indium_metal.msl_source_compilation` | done |
 | 2 | a real-style test: MapProbe43 covers background/fill/line/circle; symbols (text, icons), raster, hillshade, fill-extrusion, heatmap need a style with glyphs/sprites/raster tiles served locally, then fix what draws wrong | 2–3 |
 | 3 | the two coverage failures (byte-sliced locals in Iridium; nothing for the `half(float4)` variant unless seen) | 0.5 |
 | 4 | `half` in buffers (a storage type distinct from the compute type), `packed_*` types, bool vectors, `texture2d_array`/cube/depth methods, `read`/`write` access textures, threadgroup memory and kernel builtins beyond `thread_position_in_grid` | 2–3 |
 | 5 | compile in parallel (MapLibre asks for 6 libraries at once on first frame: ~0.9 s serial now); optionally ship a pre-warmed cache for MapLibre's known sources | 0.5 |
 | 6 | an upstream-ready form for Indium (`indium/tools/mslc`?) after the maintainers' sign-off | — |
 
-## Ship form (lab 3 v46, L3-0268)
+## Ship form
 
 - `flmsl_service.py` (0BSD): `check` (clang-19, opt-19, llvm-link-19, llvm-as-19 and the verified kit plugin), `receipt` (12
   hex of SHA-256 over flmslc.py, the prelude, the stubs, the plugin source and make-metallib.py), `cache_dir`
@@ -177,9 +176,9 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as); the kit build ho
 - `canon/stack/runner/launch.py`, installed kits, variant `indiummetal`: when `check` passes, launch.py makes the cache
   (`ensure_cache`), the plan carries `flmsl` and run.py `--msl-cache` grants `req/` and gives the app child
   `FROSTLINE_INDIUM_MSL_CACHE` (a host path); the launch worker starts the service before the runner and stops it
-  when the runner ends, whatever happened. Missing tools: one line on stderr, and the layer refuses `newLibraryWithSource:` as in v43.
+  when the runner ends, whatever happened. Missing tools: one line on stderr, and the layer refuses `newLibraryWithSource:`.
 - `frostline doctor`: `indium_metal.msl_source_compilation` = the `check` result. Opt-in only; nothing changes without the variant.
-- Lab 3 v46 (M): `flmsl_service.py serve-once` built the plugin and compiled a probe library (16.7 s cold, 552 ms for the library);
+- MEASURED on a test box (M): `flmsl_service.py serve-once` built the plugin and compiled a probe library (16.7 s cold, 552 ms for the library);
   the worker template from launch.py started the service, a runner's request compiled in 0.15 s, and no service process was left.
 
 

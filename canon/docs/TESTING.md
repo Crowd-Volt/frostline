@@ -1,6 +1,6 @@
 # Running your XCTest and Swift Testing bundles (`frostline test xctest`)
 
-`frostline test xctest` runs the test bundles Xcode (or `flb test`) built for the iOS simulator, on Linux, the way
+`frostline test xctest` runs the test bundles Xcode built for the iOS simulator, on Linux, the way
 `xcodebuild test-without-building` runs them on a Mac. It writes JUnit XML and a JSON summary with every test.
 
 ## Once per machine: your Xcode's XCTest files

@@ -116,6 +116,6 @@ Prepare once, capture, start ephemeral runners from it:
 
 ## Gaps to know about
 
-- At most eight devices per suite, and the box admits at most 1.5 per CPU within its memory.
+- At most eight devices per suite; the box admits devices by its measured CPU and memory ([numbers](../../../docs/numbers.md)).
 - A flow over its `--deadline` (default 240 s) ends with `timeout` and runs once more, then counts as infra; long flows on
   a loaded runner may need more.

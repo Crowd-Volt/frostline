@@ -14,7 +14,7 @@ graphics or UI API. The runtime's own load graph is larger than libSystem:
 `dyld_sim` binds and initializes those frameworks for any program that links
 libSystem. Nothing here changes them.
 
-Private state lives in `/home/user/work/ios-linux-lab/arm-hello/` on the
+Private state lives in a working folder on the
 ARM box: `src/`, `build/`, `runs/` (build records), `exec/` (executions),
 `tool/` (Git checkouts) and `logs/`. `cache/` and `toolchain/` are symlinks to
 arm-bootstrap's, which are only read.

@@ -4,8 +4,8 @@ This document is for the build stream, which builds iOS-simulator `.app` bundles
 
 Code read:
 
-- HEAD `c85d4a39d444c5c45ebbcbcc032966b7b0a1b455`: worktree `l4t40`, canon4.20 plus lab 4 patches up to L4-0138. Section 4 was added at `448edf2`, two commits later. Those commits change no install-relevant code: they add the AX lookup cache (L4-0139) and a scoreboard build variant, and `frostline.py` and `readahead.py` are unchanged. `run.py` line numbers in this document are at `c85d4a3`; at `448edf2`, add 2 to lines after 955 and 21 to lines after 2540.
-- origin/main `2de33affd027049f65ff746b44abeb251a5db8e4`: canon4.21.
+- HEAD `c85d4a39d444c5c45ebbcbcc032966b7b0a1b455`: canon 4.20 with later fixes. Section 4 was added at `448edf2`, two commits later. Those commits change no install-relevant code: they add the AX lookup cache and a scoreboard build variant, and `frostline.py` and `readahead.py` are unchanged. `run.py` line numbers in this document are at `c85d4a3`; at `448edf2`, add 2 to lines after 955 and 21 to lines after 2540.
+- main `2de33affd027049f65ff746b44abeb251a5db8e4`: canon 4.21.
 
 The install path is identical in both versions for `stage_app`, `cmd_add`, `frostline_human.py`, how `run.py` stages the app and registers it with LaunchServices, `app_groups.m`, `ls_register.m` and the Darling csops patches. Where they differ, the statement is tagged **[HEAD]** or **[main]** (see section 6).
 
@@ -123,7 +123,7 @@ not touched (census of 67 apps, 12-11: the same verdicts and installed trees byt
 | step | what happens | why | code |
 |---|---|---|---|
 | Refusals, before anything changes | Any Mach-O with `LC_ENCRYPTION_INFO(_64)` `cryptid != 0`, in any image of a fat file and in `Watch/` and `_CodeSignature/` too: "is encrypted by the App Store (FairPlay)" (never decrypted). An image with no plain arm64 code: arm64e only, arm64_32, armv7: refused, naming the file. | an App Store download is encrypted for one device and account | `device.go`, `devicemacho.go` |
-| Every Mach-O except `Watch/` (MH_EXECUTE, MH_DYLIB, MH_BUNDLE) | platform 2 becomes 7, minos and sdk kept; `LC_VERSION_MIN_IPHONEOS` becomes an `LC_BUILD_VERSION` (8 bytes from the header padding, refused when there is none); a fat file becomes its arm64 image | dyld refuses an iOS-platform image: plist rewritten, Mach-O not, the app exits with "Library not loaded: /usr/lib/libSystem.B.dylib" (M, lab 9, 12-11) | `devicemacho.go` |
+| Every Mach-O except `Watch/` (MH_EXECUTE, MH_DYLIB, MH_BUNDLE) | platform 2 becomes 7, minos and sdk kept; `LC_VERSION_MIN_IPHONEOS` becomes an `LC_BUILD_VERSION` (8 bytes from the header padding, refused when there is none); a fat file becomes its arm64 image | dyld refuses an iOS-platform image: plist rewritten, Mach-O not, the app exits with "Library not loaded: /usr/lib/libSystem.B.dylib" (M, 12-11) | `devicemacho.go` |
 | Signature | each changed image is signed again ad hoc (SHA-256 CodeDirectory 0x20400, empty requirements; the Info.plist hash for a bundle's executable). An app or extension executable keeps its entitlements that a developer can ask for (`application-identifier`, `keychain-access-groups`, app groups, `aps-environment`, `get-task-allow`, `com.apple.developer.*`); private ones are dropped | csops answers identity, CDHash and entitlements from these bytes (1c). Nothing checks signatures: a retagged image with its stale signature also ran (M). LaunchServices registers the kept entitlements, so a converted build with `aps-environment` registers for remote notifications (an 80-byte token) and one without it gets error 3000, as on a Mac simulator; `device push` delivers to both (M, lab, 12-12). rcodesign agrees with every digest the signature claims (`canon/valtools/census/adhoc_signature_check.py`) | `adhoc.go`, `device.go` |
 | Info.plist of every bundle | `CFBundleSupportedPlatforms` → `iPhoneSimulator`, `DTPlatformName` → `iphonesimulator`, `DTSDKName` `iphoneos…` → `iphonesimulator…`; everything else kept (written as XML). Refused when the XML would be more than 8 times the file plus 4 KiB, or more than 1 MiB: a binary plist can reference one string thousands of times | M: the runtime reads none of them: a retagged app ran with `DTPlatformName iphoneos` and with `iPhoneOS` listed beside `iPhoneSimulator`. `add` itself reads `CFBundleSupportedPlatforms` | `device.go` |
 | Removed | `embedded.mobileprovision`, `_CodeSignature/CodeResources` | device-only, and the resource seal no longer matches | `device.go` |
@@ -213,9 +213,9 @@ Build-side practice that keeps today's checks happy (no hint files needed):
 
 ## 6. Version differences that matter here
 
-| topic | HEAD (`c85d4a3`, lab 4) | main (`2de33af`, canon4.21) |
+| topic | HEAD (`c85d4a3`) | main (`2de33af`, canon 4.21) |
 |---|---|---|
-| Order-record tracer scope | Follows only the launch's own processes. A concurrent `frostline app add` copy in a systemd scope is excluded (L4-0138). M `ra:_in_scope`, `_descends` | Follows every new process of the user. |
+| Order-record tracer scope | Follows only the launch's own processes. A concurrent `frostline app add` copy in a systemd scope is excluded. M `ra:_in_scope`, `_descends` | Follows every new process of the user. |
 | Setup's first order record | taken in `prewarm` right after the launch | `--order later`: deferred to the background job after the shared-cache build (`AGENT/setup-order.json`) |
 | Readiness of native apps | `ui-ready` milestone, or frame-stable after a 60 s grace | Also "settled" (10 s, then 2 s of quiet frame) or "settle-cap" (25 s), **only when no `main.jsbundle` is embedded and no Metro is used** |
 | Everything in sections 1-2 | same | same |

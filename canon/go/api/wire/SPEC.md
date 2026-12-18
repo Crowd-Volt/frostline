@@ -2,7 +2,7 @@
 
 The front (`frostline`) talks to the box service (`frostline-core serve`) over `/run/frostline/core.sock`, a unix stream
 socket. Remote contexts carry the same frames as the body of an HTTP/2 `POST /v2/call` (wave 3). This package is the only
-encoder and decoder. Design: `a private note` §3 and §4.
+encoder and decoder.
 
 ## Framing
 

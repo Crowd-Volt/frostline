@@ -1,8 +1,8 @@
 # CLI parity corpus
 
-The first set was recorded on parity2 from sealed Python kit 4.37.16, recipe
+The first set was recorded on a test box from sealed Python kit 4.37.16, recipe
 `d67146c8151b`, with the Hello SwiftUI fixture. The lifecycle plan records
-`up`, `wait` and `down`. The lab proof runs the lifecycle cases at the
+`up`, `wait` and `down`. The proof run runs the lifecycle cases at the
 start and end of the device session. Include `--evidence-user` to verify
 input receipts against the recorded counts and outcomes.
 

@@ -103,7 +103,7 @@ MEASURED: 139 of 139 regression inputs are unchanged against the unmodified cano
 
 MEASURED: seven decomposition/audit tests passed on an M1 Mac lab with the rebuilt plugin and the unchanged irtime checker from #232 (bb897dee4c253c265585a5a196d7d889835e004d). The five shader fixtures translate 5 of 5 functions and all five SPIR-V modules validate under Vulkan 1.3. Native values cover the same scalar implementation that the generator embeds. All 24 proposed unsupported-call forms (6 names times scalar/2/3/4 lanes) were also rejected by the unchanged #298 checker (5f25388f444ce9f836c41ff22cafca9d8f8d857c), confirming the runtime handoff rather than silently declaring unsupported functions.
 
-INFERRED: this removes the reported ldexp compile stop in React Native Skia. Lab 4 must rerun its application after a sealed kit; no application rendering result is claimed here.
+INFERRED: this removes the reported ldexp compile stop in React Native Skia. The application must be rerun on a sealed kit; no application rendering result is claimed here.
 
 
 ## Known overload and representation differences
