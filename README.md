@@ -62,8 +62,8 @@ frostline rn down
 ### Drive it from an agent
 
 One MCP server with two tools: `execute` runs a script of typed calls, and `search` finds the calls. A tap can check its own
-result, and a failed check says what was on screen. An empty agent call takes 46 ms, and reading the screen after a tap 256
-ms. [Agents](docs/agents.md)
+result, and a failed check says what was on screen. An agent call takes 6.5 ms for a script the session already ran and 64 ms for a new one; a verified
+tap takes 291 ms ([numbers](docs/numbers.md#agent-calls)). [Agents](docs/agents.md)
 
 ```ts
 d.tap("Sign in", {expect: {visible: "Welcome"}});
@@ -72,8 +72,8 @@ d.tap("Sign in", {expect: {visible: "Welcome"}});
 ### Test, on Linux and in CI
 
 Maestro flows (a subset of Maestro) and your own XCTest and XCUITest bundles, with JUnit results. The GitHub Action runs them
-on an arm64 runner, records a flow and comments on the pull request. Maestro flows ran 1.5x to 2x faster than in the iOS
-Simulator on an Apple M5 Mac. [Testing](canon/docs/TESTING.md) · [CI](docs/ci.md)
+on an arm64 runner, records a flow and comments on the pull request.
+[Testing](canon/docs/TESTING.md) · [CI](docs/ci.md)
 
 ```sh
 frostline test flow flows/ --app MyApp --devices 4
@@ -96,8 +96,20 @@ and is not in a release yet. [Review](docs/review.md)
 
 ### Run many devices at once
 
-16 busy devices ran on one 8-vCPU VM with 0 of 320 steps failed. An idle device uses 0.015 cores and 410 to 445 MB.
-[Numbers](docs/numbers.md)
+32 busy iPhones, not one failed tap: on one 8-vCPU, 32 GiB Arm VM (Azure `Standard_D8ps_v6`, $0.281 an hour at list
+price), Frostline 0.1.0, a small sample app, 20 verified taps per device, two rounds, every device at once: 0 of 1,280 verified taps
+failed. The CPU is full from about 12 devices; past that, taps queue and each waits longer instead of failing. Measured
+2026-12-18:
+
+| Busy devices | Verified taps failed | Tap p50 | Host CPU |
+|---|---|---|---|
+| 1 | 0 of 40 | 0.30 s | 23% |
+| 8 | 0 of 320 | 0.57 s | 89% |
+| 12 | 0 of 480 | 0.90 s | 97% |
+| 16 | 0 of 640 | 1.32 s | 97% |
+| 32 | 0 of 1,280 | 2.62 s | 98% |
+
+An idle device uses 0.017 cores. [Numbers](docs/numbers.md#density-on-frostline-010)
 
 ```sh
 frostline --device two up MyApp

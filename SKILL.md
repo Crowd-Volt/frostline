@@ -33,7 +33,7 @@ FROSTLINE_VERSION=v0.1.0 bash get.sh
 `get.sh` downloads that release from this repository's GitHub releases and refuses it unless its `SHA256SUMS` carries a
 valid signature from the release key pinned inside `get.sh`; every file is then checked against those sums.
 
-It takes 6 to 15 minutes: most of it is Apple's iOS 26.5 simulator runtime (8.5 GB), downloaded from Apple anonymously.
+It takes about 6 to 12 minutes: most of it is Apple's iOS 26.5 simulator runtime (8.5 GB), downloaded from Apple anonymously.
 Give the command a long timeout (20 minutes) or run it in the background and wait for it to exit. It worked when the last
 lines say `Frostline is installed` and `frostline --version` prints a version. If it fails, its last line says what to do;
 `frostline doctor` checks the machine and prints a fix for each problem.

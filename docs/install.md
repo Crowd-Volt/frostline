@@ -47,7 +47,7 @@ Apple's download speed moves the total most: the same steps with a 55 MB/s downl
 85 s later, and the next `frostline up settings` took 9.2 s; a launch before that works, uncached (14.9 s).
 
 The download from Apple and the disk set most of the time: a Standard SSD made the same install take 11 to 12 minutes
-on a 4-vCPU VM. It needs 45 GB free; the installed kit and runtime use about 29 GB.
+on a 4-vCPU VM. It needs 45 GB free; what the install uses is in [numbers](numbers.md#install).
 
 - `https://frostline.sh` serves `get.sh` from the top of this repository. To read it before it runs:
   `curl -fsSL https://frostline.sh -o get.sh`, then `bash get.sh`.
@@ -89,13 +89,13 @@ repository or its releases.
 
 | Requirement | Minimum / Supported | Notes |
 |---|---|---|
-| **Architecture & CPU** | **ARM64 (`aarch64`), ARMv8.4+** with `ilrcpc` and `jscvt` | `uname -m` must print `aarch64`, and `grep -m1 Features /proc/cpuinfo` must include `ilrcpc`, `jscvt`, `atomics`, `asimdrdm`, `lrcpc`, and `sha2` (DisplayHost hashes scene images with the SHA-256 instructions). Supported CPUs: **Neoverse N2** (Azure Cobalt 100 / `Standard_D*ps_v6`), **Neoverse V1** (AWS Graviton3), **Neoverse V2** (AWS Graviton4 `m8g`/`c8g`/`r8g`, Google Cloud Axion, NVIDIA Grace), and newer (Neoverse N3/V3). **Older ARM cores — AWS Graviton2 (`m6g`/`c6g`/`t4g`/`g5g`), Ampere Altra (Neoverse N1), and Raspberry Pi / Cortex-A7x boards — fail with `SIGILL` (illegal instruction).** Both `install.sh` and `frostline doctor` detect missing features and refuse to install. |
+| **Architecture & CPU** | **ARM64 (`aarch64`), ARMv8.4+** with `ilrcpc` and `jscvt` | `uname -m` must print `aarch64`, and `grep -m1 Features /proc/cpuinfo` must include `ilrcpc`, `jscvt`, `atomics`, `asimdrdm`, `lrcpc`, and `sha2` (DisplayHost hashes scene images with the SHA-256 instructions). Tested CPUs: **Neoverse N2** (Azure Cobalt 100 / `Standard_D*ps_v6`), **Neoverse V1** (AWS Graviton3 `m7g`, MEASURED 2026-12-18, kit 4.38.47) and **Neoverse V2** (AWS Graviton4 `c8g`). Expected to work, not tested: other Neoverse V2 machines (Graviton4 `m8g`/`r8g`, Google Cloud Axion, NVIDIA Grace) and newer cores (Neoverse N3/V3). **Older ARM cores — AWS Graviton2 (`m6g`/`c6g`/`t4g`/`g5g`), Ampere Altra (Neoverse N1), and Raspberry Pi / Cortex-A7x boards — fail with `SIGILL` (illegal instruction).** Both `install.sh` and `frostline doctor` detect missing features and refuse to install. |
 | **OS** | **Ubuntu 24.04 LTS arm64** | Only tested distribution. Other Linux distributions are untested. |
 | **Kernel** | **Linux 6.12+**: the `PROCMAP_QUERY` ioctl (Linux 6.11) and Landlock ABI 6 (Linux 6.12) | `install.sh` and `frostline doctor` probe `PROCMAP_QUERY` directly. Ubuntu 24.04's 6.8 GA and `-lts-24.04` kernels lack it and are refused before any change. A 6.11 kernel installs, but every device then refuses to start (`a device needs Linux 6.12 or newer`): a device's namespace needs Landlock ABI 6 to scope signals and abstract sockets. Install Ubuntu 24.04 HWE (`sudo apt-get install -y linux-generic-hwe-24.04 && sudo reboot`) or your cloud's rolling kernel (`linux-azure`, `linux-aws`, `linux-gcp`, `linux-oracle`). |
 | **Page size** | **4 KiB** | `getconf PAGESIZE` must print `4096`. 16 KiB / 64 KiB kernels (Asahi Linux, stock Raspberry Pi 5 kernel) cannot run Darling arm64. |
 | **CPUs** | **2 vCPUs minimum**; **8 recommended** | Installer warns on 2–3 vCPUs (launches are faster with 4 or more). 4 and 8 vCPUs are tested. A box starts a new device while its CPU and memory have room for it, not up to a fixed count ([capacity](../canon/docs/ALPHA-KNOWN-ISSUES.md#devices-and-sessions)); an administrator can cap it at N devices with `FROSTLINE_MAX_DEVICES=N` on the core's unit. How many busy devices ran on which box: [numbers](numbers.md#density-on-frostline-010); measure your own with [the bench](../canon/ci/examples/bench/). |
 | **Memory (RAM)** | **8 GiB machine minimum** (`MemTotal >= 7400 MiB`); **16 GiB recommended** | Installer refuses below `7400 MiB` and warns below `11400 MiB` (12 GiB). A box keeps 2 GiB plus 20 % of its memory free, and starts a device only while that device's expected memory fits in the rest. Stop devices before an update on an 8 GiB box: there a shared-cache rebuild beside 3 devices was killed by the kernel. Devices and memory measured on 8, 16 and 32 GiB boxes: [numbers](numbers.md#density-on-older-kits); a large app needs more. |
-| **Disk** | **45 GB free minimum** for a first install; **80 GB+ comfortable** | Installer refuses below 45 GB free for a first install (`FLOOR_DISK_GB=45`, `SETUP_KEEP_FREE_GB=15`), or, when the runtime is already cached, the launch floor (10 GB, `LAUNCH_FLOOR_GB`) plus what the kit adds (about 2 GB for a 0.25 GB kit). Installed kit + runtime uses ~29 GB (~35 GB peak during setup; Apple's runtime is ~17 GB). Fast SSD write throughput matters more than CPU count for install time. |
+| **Disk** | **45 GB free minimum** for a first install; **80 GB+ comfortable** | Installer refuses below 45 GB free for a first install (`FLOOR_DISK_GB=45`, `SETUP_KEEP_FREE_GB=15`), or, when the runtime is already cached, the launch floor (10 GB, `LAUNCH_FLOOR_GB`) plus what the kit adds (about 2 GB for a 0.25 GB kit). Disk the install uses: [numbers](numbers.md#install). Fast SSD write throughput matters more than CPU count for install time. |
 | **Access & init** | `sudo`, **`systemd` as PID 1**, Python 3.10+ | Launches run as `systemd --user` units. Tested in privileged Docker; not in WSL. |
 | **Network** | Outbound HTTPS | Needed for Ubuntu `apt` packages and Apple's iOS 26.5 simulator runtime (~8.5 GB, downloaded anonymously from `gdmf.apple.com` and `updates.cdn-apple.com`; no Apple ID), unless you bring the runtime yourself (`--import-from`, §3). |
 | **GPU** | None required | All rendering runs in software. |
@@ -145,7 +145,7 @@ Check the host without modifying anything first (optional, no `sudo` needed):
 bash ./install-RELEASE.sh --check
 ```
 
-Then install (about 5–13 minutes, mostly Apple's 8.5 GB download and disk write speed):
+Then install (about 6 to 12 minutes, mostly Apple's 8.5 GB download and disk write speed):
 
 ```sh
 sudo bash ./install-RELEASE.sh --yes --keep-prev

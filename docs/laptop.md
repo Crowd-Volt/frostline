@@ -41,8 +41,8 @@ and the device cannot reach a Metro or a backend on the laptop.
 | **Access** | a full shell on the box | no shell. A login ends after 30 days, can be revoked, and can be limited to one device |
 | **What it costs** | nothing | a network route to the box, and one HTTPS service switched on there |
 
-It is not faster: an empty agent call took 16 ms over `ssh` and 17 ms with the client (measured on one box, over the same
-network).
+It is not faster: over the network, an empty agent call took 16 ms over `ssh` and 17 ms with the client (median of 10, kit 4.38.45, 2026-12-17, on one box, over the same
+network). On the box itself one takes 6.5 ms ([numbers](numbers.md#agent-calls)).
 
 There is no separate server to install. The service is part of the same Frostline install, and connecting switches it on.
 If the box is a team's, read [one person or a team](team.md) too.

@@ -55,8 +55,8 @@ Two tools, not one per command:
 - `execute` runs a JavaScript or TypeScript script against the agent's device. `d.*` calls are synchronous.
 - `search` finds operations and their TypeScript types. The resource `frostline://run/fl.d.ts` lists them all.
 
-An empty `execute` round trip took 46 ms, and reading the screen right after a tap 256 ms
-([numbers](numbers.md)), so a script can check after every step without slowing the agent down.
+An `execute` call takes 6.5 ms for a script the session already ran, and a verified tap 291 ms
+([numbers](numbers.md#agent-calls)), so a script can check after every step without slowing the agent down.
 
 ## A first script
 

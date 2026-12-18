@@ -65,7 +65,7 @@ MEASURED 2026-12-02, alpha-4.38.10, on a private repository's runners (2 vCPU, 8
 | `frostline test xctest` (one XCUITest; the first UI test of a run carries the setup) | about 3 min |
 | `add`, `up`, agent drive | under 1 min |
 
-Disk: the install takes about 23 GB. The runner ships with about 34 GB free; the workflow removes SDKs it does not use.
+Disk: what the install uses is in [numbers](../../../../docs/numbers.md#install). The runner ships with about 34 GB free; the workflow removes SDKs it does not use.
 
 ## Apple's files
 

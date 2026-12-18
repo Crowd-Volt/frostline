@@ -1,6 +1,6 @@
 # Getting started
 
-From a bare arm64 Linux machine to your app on a device and an agent driving it. About 10 minutes, most of it the
+From a bare arm64 Linux machine to your app on a device and an agent driving it. About 6 to 12 minutes, most of it the
 install.
 
 - [1. Get a machine](#1-get-a-machine)
@@ -40,7 +40,7 @@ curl -fsSL https://frostline.sh | bash
 
 It downloads the release (about 250 MB), then Apple's iOS 26.5 simulator runtime (8.5 GB) from Apple, with a progress
 line for each, and checks every file. Then it launches Settings once and installs a few Ubuntu packages (Mesa, LLVM 19,
-ffmpeg, build-essential). On Azure VMs with a Premium SSD this took 6 to 7 minutes with 8 vCPUs and 7 to 8 with 2 or 4
+ffmpeg, build-essential). On Azure VMs with a Premium SSD this took 6 to 8½ minutes with 2 to 8 vCPUs
 ([numbers](numbers.md#install)); a Standard SSD takes up to 12 minutes. It ends with `✓ Frostline is installed` and the next steps.
 
 Output: in a terminal, `frostline` prints for people; piped or over ssh without a terminal, each command prints one
@@ -57,7 +57,7 @@ frostline down --all --wait                         # stop every device
 ```
 
 A device ends by itself after 23 minutes unless you pass `--minutes N`. After an install, Frostline builds a shared
-cache in the background (5 to 30 minutes); launches work meanwhile, and get faster once it is done.
+cache in the background (85 s to about 7 minutes measured, [numbers](numbers.md#install)); launches work meanwhile, and get faster once it is done.
 `frostline wait --for cache-ready` waits for it.
 
 ## 4. Your app

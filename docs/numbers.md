@@ -34,6 +34,33 @@ runs (the core and every device, page cache included).
 - **One idle device:** 0.017 cores (20 idle devices used 0.34 cores in all; one device's own cgroups 0.019 cores).
 - **New device to the app's UI** (`up`, the host already warm): 8.6 s median of 3 (8.5 to 9.5 s).
 
+## Agent calls
+
+Measured 2026-12-18 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB), kit 4.38.46, one small
+sample app, one device, an idle host. N is the number of calls.
+
+| What | Result |
+|---|---|
+| Empty agent call (MCP `execute`, a script the session already ran) | 6.5 ms (p50, one call a second, N=20; p95 7.1 ms); 11.5 ms back to back (p95 37 ms) |
+| Agent call with a new script (MCP `execute`, new script text, type-checked) | 64 ms (p50, one call a second, N=20; p95 66 ms) |
+| Verified tap (MCP `execute` of a tap that answers once its expected label is on screen) | 291 ms (p50, N=20; p95 313 ms); 280 ms a tap inside one script (p50, N=60; p95 300 ms) |
+| Tap, then read the screen (`tap` without an expectation, then `look` until the label shows) | 510 ms (p50, N=20; p95 528 ms); the label showed on the first look 20 of 20 times |
+
+## Cost against a Mac runner
+
+The measurement behind "up to 10x cheaper than Mac runners". DemoApp runs the same 40 UI flows on every commit, on Mac
+simulators and on Frostline. Measured 2026-12-17 on four commits (median of the four pairs), kit 4.38.45.
+
+| | Mac | Frostline |
+|---|---|---|
+| Machine (measured on) | 12-vCPU M4 Mac runner, iOS Simulator, Maestro | Azure `Standard_D8ps_v6` (8 vCPU Arm, 32 GiB), `frostline test flow`, 4 devices |
+| The 40 flows (the test step, median) | 12 min 18 s | 7 min 37 s |
+| Priced at GitHub's list rate (checked on GitHub's runner pricing page 2026-12-18) | $0.102 a minute, the 5-core M2 Pro macOS runner: about $1.25 a run | $0.014 a minute, the 8-core Linux arm64 runner: about $0.11 a run |
+
+The times cover the simulator and the test tool together, and the tools differ. Neither includes building the app or
+starting the machine. The measured Mac is not the runner whose price is quoted: it was a 12-vCPU M4 from another provider,
+priced here at GitHub's 5-core M2 Pro rate.
+
 ## The headline numbers on kit 4.38.41
 
 Measured 2026-12-15 and 12-16 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB, about $0.28 an
@@ -41,12 +68,9 @@ hour at list price), kit 4.38.41 plus the change named in each row. N is the num
 
 | What | Result | Setup |
 |---|---|---|
-| Empty agent call (MCP `execute` with an empty script) | 46 ms (p50, back to back, N=20; p95 47 ms) | kit 4.38.41 with the Go execute broker |
-| Read the screen after a tap (`look` right after `tap`) | 256 ms (p50, N=20) | kit 4.38.41 |
 | New device to the app's UI (`up`, the host already warm) | 8.4 s (3 of 3 runs, 8.42 to 8.53 s) | kit 4.38.41 |
 | One idle device | 0.015 cores, 410 to 445 MB (the device's cgroup) | kit 4.38.41; 20 idle devices used 0.33 cores in all |
 | 16 busy devices on one VM, each doing 20 verified taps, 2 rounds | 0 of 320 steps failed; step p50 1.16 to 1.19 s | kit 4.38.41; at 20 devices, 72 to 79 of 400 steps failed |
-| Maestro flows against the iOS Simulator on an Apple M5 Mac (Xcode 27.2, Maestro 2.14) | 1.6x faster (single tap), 1.5x (four screens), 2.0x (Bluesky) | kit 4.38.41, same flows, warm device |
 | Take over a reviewed state live (from the browser's request to a live device; a preview, [not in a release yet](review.md#preview-not-in-a-release-yet)) | p50 403 ms, p95 625 ms (N=24) | kit 4.38.41 with `frostline live`; a frozen copy of the state thawed |
 | Browser input to the first changed pixel | p50 88 ms, p95 131 ms (N=20) | Chrome over an ssh forward to the VM, same region |
 
@@ -62,6 +86,9 @@ hour at list price), kit 4.38.41 plus the change named in each row. N is the num
 | GitHub-hosted `ubuntu-24.04-arm`, private repository (2 vCPU, 8 GiB), the action | 5 min 05 s (kit not cached), 4 min 51 s (cached), without the first launch; whole job with one flow 9 min 47 s and 7 min 47 s | MEASURED 2026-12-16, kit 4.38.41 |
 | GitHub-hosted `ubuntu-24.04-arm`, private repository (2 vCPU, 8 GiB), the action | whole job with one flow 10 min 04 s (kit not cached) and 9 min 12 s (cached): making room 60 s and 33 s, the install 4 min 50 s and 4 min 39 s (Apple's download 2 min 46 s at 53 MB/s), the job's first launch 2 min 32 s | MEASURED 2026-12-18, Frostline 0.1.0 |
 | GitHub-hosted `ubuntu-24.04-arm`, public repository (4 vCPU, 16 GiB, 106 GB free), the action | runner start to the flow passed 7 min 23 s and 7 min 18 s (kit not cached, then cached): making room 59 s and 57 s, the install 3 min 43 s and 3 min 40 s (Apple's download 2 min 10 s and 2 min 14 s, 63 to 66 MB/s), the first launch 1 min 42 s and 1 min 37 s, the flow 15 s; then `up` 12 s and a tap 2 s, the shared cache 3 min more, `up` 9 s and a tap 0.7 s | MEASURED 2026-12-18, Frostline 0.1.0 |
+
+Disk use: 22 GB over the bare system at the install's peak, MEASURED 2026-12-02 on alpha-4.38.10 (4-vCPU VM, 128 GB Standard
+SSD); not measured again since. Apple's runtime is 8.5 GB to download and about 17 GB unpacked.
 
 Older kits, by disk: [Install on older kits](#install-on-older-kits).
 
@@ -96,7 +123,7 @@ are not comparable with the table above.
 That table: MEASURED by 2026-11-22, on kit 4.37.15 or older (the date it was published).
 
 - MEASURED 2026-12-02 (alpha-4.38.10, the installer only, including the first launch): 4-vCPU fresh VM with a 128 GB
-  Standard SSD 649 s (disk use 22 GB over the bare system at its peak); GitHub-hosted `ubuntu-24.04-arm` 425 to 460 s.
+  Standard SSD 649 s; GitHub-hosted `ubuntu-24.04-arm` 425 to 460 s.
 - MEASURED 2026-12-04 (alpha-4.38.15, fresh 4-vCPU VM, 128 GB Standard SSD): installer 728 s, of which Apple's download
   was 430 s and the first launch 108 s; `frostline wait --for cache-ready` returned 4m 41s after the installer.
 - MEASURED 2026-12-11 (alpha-4.38.34.1, fresh 4-vCPU, 16 GiB VM, 128 GB Standard SSD): installer 698 s, of which Apple's
@@ -139,7 +166,7 @@ Devices per vCPU, the same box, ParityLab's 9-step flow looping nonstop on every
 
 About 700 MiB of active memory per device. Throughput levels off past 12.
 
-Not measured on kit 4.38.34 or newer: other box shapes, other apps, a heavy app's devices per box, and cost against another simulator project.
+Not measured on kit 4.38.43 or newer (where a box admits by CPU and memory): devices per box for box shapes other than 8 vCPUs, and for a heavy app.
 
 What does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](../canon/docs/ALPHA-KNOWN-ISSUES.md).
 
