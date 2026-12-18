@@ -21,11 +21,18 @@ DRIVER = r'''
 #include <stdio.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stddef.h>
+#include <sys/mman.h>
 #include "scene_tap_qc.h"
 #define LVT 0x3000
 static uint8_t *vts;                       /* fake vtables: the layer's and the pinned deltas from it */
 static uintptr_t vt(int64_t d) { return (uintptr_t)(vts + LVT + d); }
-static uint8_t *obj(size_t n) { uint8_t *p = (uint8_t *)aligned_alloc(16, (n + 15) & ~(size_t)15); memset(p, 0, n); return p; }
+/* arena: objects at known addresses, for C19's scan of the stream (no ASan bounds there: every other scenario uses the heap) */
+static uint8_t *arena; static size_t arena_n;
+static uint8_t *obj(size_t n) {
+    if (arena) { uint8_t *p = arena + arena_n; arena_n += (n + 15) & ~(size_t)15; memset(p, 0, n); return p; }
+    uint8_t *p = (uint8_t *)aligned_alloc(16, (n + 15) & ~(size_t)15); memset(p, 0, n); return p;
+}
 static void P(uint8_t *o, size_t off, uintptr_t v) { memcpy(o + off, &v, 8); }
 static void D(uint8_t *o, size_t off, double v) { memcpy(o + off, &v, 8); }
 static void F(uint8_t *o, size_t off, float v) { memcpy(o + off, &v, 4); }
@@ -38,7 +45,9 @@ static uint8_t *ext(uint8_t *l) {   /* contentsMultiplyColor white, as Core Anim
     P(l, 0x88, (uintptr_t)e); return e;
 }
 static uintptr_t held[160];   /* churn: objects a layer let go of */
+static uintptr_t kept[4096]; static unsigned nkept;   /* arrays a scenario replaced: still referenced, as CA's would be freed */
 static void kids(uint8_t *l, uint8_t **k, unsigned n) {
+    uintptr_t old; memcpy(&old, l + 0x70, 8); if (old && nkept < 4096) kept[nkept++] = old;
     uint8_t *a = obj(0x18 + 8 * n); U(a, 0x10, n); for (unsigned i = 0; i < n; i++) P(a, 0x18 + 8 * i, (uintptr_t)k[i]);
     P(l, 0x70, (uintptr_t)a);
 }
@@ -66,7 +75,9 @@ static uint8_t *filt(uint32_t type, unsigned on, unsigned flags, unsigned np, ..
     if (np) P(f, 0x28, (uintptr_t)arr(0x14220, np, items));
     return f;
 }
-typedef struct { uint32_t id, seed; uint8_t *root; uint32_t cs; } ctx;   /* cs: the commit seed */
+/* cs: the commit seed. From +0x88, CA's ResourceTable header (glass B): buckets, count, mask, log2 */
+typedef struct { uint32_t id, seed; uint8_t *root; uint32_t cs; uint8_t pad_[0x88 - 0x14]; uintptr_t bk; uint32_t cnt, mask, lg, pad2_; } ctx;
+_Static_assert(offsetof(ctx, bk) == 0x88 && offsetof(ctx, lg) == 0x98, "the table header where CA keeps it");
 static ctx C[2];
 static void *by_id(uint32_t id) { for (int i = 0; i < 2; i++) if (C[i].id == id) return &C[i]; return NULL; }
 static void nop(void *c) { (void)c; }
@@ -112,8 +123,52 @@ static int refs, bump_on_lock;   /* SEC-3376: refs taken by byId and not release
 static void *by_id_n(uint32_t id) { void *c = by_id(id); if (c) refs++; return c; }
 static void rel_n(void *c) { if (c) refs--; }
 static void lock_bump(void *c) { if (bump_on_lock) { bump_on_lock = 0; ((ctx *)c)->cs++; } }
+/* glass B: locks held at once (C14), byId calls by context id (C15) */
+static int held_locks, max_locks; static unsigned byid_calls[16];
+static void lk_n(void *c) { (void)c; if (++held_locks > max_locks) max_locks = held_locks; }
+static void ulk_n(void *c) { (void)c; held_locks--; }
+/* C9, C12 (SEC-3381 F1): outside its lock a context's table is poisoned, so a read after the unlock is an ASan error */
+#include <sanitizer/asan_interface.h>
+static void tbl_poison(ctx *c, int on) {
+    void *h = (uint8_t *)c + 0x88;
+    if (!on) ASAN_UNPOISON_MEMORY_REGION(h, 0x18);
+    uint8_t *b = (uint8_t *)c->bk; size_t n = 8 * (size_t)c->cnt;
+    if (on) { if (b) ASAN_POISON_MEMORY_REGION(b, n); ASAN_POISON_MEMORY_REGION(h, 0x18); }
+    else if (b) ASAN_UNPOISON_MEMORY_REGION(b, n);
+}
+static void lk_p(void *c) { lk_n(c); tbl_poison((ctx *)c, 0); }
+static void ulk_p(void *c) { tbl_poison((ctx *)c, 1); ulk_n(c); }
+static void *by_id_c(uint32_t id) { if (id < 16) byid_calls[id]++; return by_id(id); }
+/* a context's table, a Handle (its +0x10: the current layer), a node of exactly 0x18 bytes (+0x18 is never read: C6) */
+static void table(ctx *c, uint32_t cnt) { if (c->bk && nkept < 4096) kept[nkept++] = c->bk; c->bk = (uintptr_t)obj(8 * (size_t)cnt); c->cnt = cnt; c->mask = cnt - 1; c->lg = 0; while ((1u << c->lg) < cnt) c->lg++; }
+static uint8_t *handle(uint8_t *l) { uint8_t *h = obj(0x20); P(h, 0, vt(0x98f0)); U(h, 8, 1); h[0xc] = 0x16; P(h, 0x10, (uintptr_t)l); return h; }
+static uint8_t *tput(ctx *c, uint64_t rid, uint8_t *o) {
+    uint8_t *n = obj(0x18); uintptr_t *slot = (uintptr_t *)c->bk + (stq_res_hash(rid) & c->mask);
+    P(n, 0, *slot); P(n, 8, rid ^ (1ull << 63)); P(n, 0x10, (uintptr_t)o); *slot = (uintptr_t)n; return n;
+}
+/* a portal subclass (0x40 bytes) on layer l: source (rid, sctx), flags << 8, sourceLayerOpacityScale 255 */
+static uint8_t *portal(uint8_t *l, uint64_t rid, uint32_t sctx, uint32_t flags) {
+    uint8_t *e = ext(l), *p = obj(0x40); P(p, 0, vt(0x15058)); U(p, 0xc, 0x2a | flags << 8); P(p, 0x20, rid); U(p, 0x28, sctx); p[0x2c] = 255;
+    P(e, 0, (uintptr_t)p); return p;
+}
+/* match animations as 23F77 allocates them: a move 0x90 bytes (+0x88 its points), a property 0x88 (+0x78 its key path) */
+static uint8_t *match_move(uint64_t rid, uint32_t sctx, uint32_t bits, unsigned n, const double *pts, uint64_t keyhash) {
+    uint8_t *o = obj(0x90); P(o, 0, vt(0x10590)); U(o, 0xc, 0x20 | bits); P(o, 0x28, (uintptr_t)timing(0, 0.5, 0, 0)); P(o, 0x40, keyhash);
+    P(o, 0x68, rid); U(o, 0x70, sctx); if (n) P(o, 0x88, (uintptr_t)vec(n, pts)); return o;
+}
+static uint8_t *match_prop(uint64_t rid, uint32_t sctx, uintptr_t kp, uint64_t keyhash) {
+    uint8_t *o = obj(0x88); P(o, 0, vt(0x10648)); U(o, 0xc, 0x21); P(o, 0x28, (uintptr_t)timing(0, 0.5, 0, 0)); P(o, 0x40, keyhash);
+    P(o, 0x68, rid); U(o, 0x70, sctx); P(o, 0x78, kp); return o;
+}
+static void res_stats(void) {
+    printf("res %d hit %llu miss %llu xctx %llu cap %llu cycle %llu moved %llu bad %llu flags %llu locks %d byid9 %u\n", Q.res,
+           (unsigned long long)Q.res_hit, (unsigned long long)Q.res_miss, (unsigned long long)Q.res_xctx, (unsigned long long)Q.res_cap,
+           (unsigned long long)Q.res_cycle, (unsigned long long)Q.res_moved, (unsigned long long)Q.res_bad, (unsigned long long)Q.res_flags,
+           max_locks, byid_calls[9]);
+}
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
+    setvbuf(stdout, NULL, _IONBF, 0);
     vts = obj(0x20000); out = fopen(argv[1], "wb");
     if (!out || st_tap_init(&T) || stq_init(&Q, &stq_pins_23F77, by_id, nop, nop, nop, root_of)) return 2;
     Q.changed = seed_of; Q.emit = emit;
@@ -148,6 +203,199 @@ int main(int argc, char **argv) {
         C[1].id = 9; C[1].cs = 7;                            /* back, and moved */
         printf("moved %u\n", stq_moved(&Q));
         return 0;
+    }
+    if (!strncmp(argv[2], "gb", 2)) {   /* glass B (SEC-glassB-prenote) */
+        if ((!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbmatch")) && argc > 3 && !strcmp(argv[3], "arena")) {   /* C19: the same scene at known addresses */
+            arena = (uint8_t *)mmap((void *)0x5a3c00000000ull, 1u << 26, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (arena == MAP_FAILED) return 3;
+            arena += 0x13579b0;   /* every address's low 32 bits distinctive (a base's are 0, found anywhere) */
+        }
+        Q.commit = cseed_of; Q.lock = lk_n; Q.unlock = ulk_n; Q.byId = by_id_c;
+        uint64_t R = 0x00007f3a5c91e2b0ull;
+        uint8_t *root = layer(201, 437, 402, 874), *pl = layer(0, 0, 402, 100), *src = layer(0, 0, 402, 874), *two[2] = {pl, src};
+        kids(root, two, 2);
+        C[0] = (ctx){5, 1, root, 1}; table(&C[0], 16);
+        uint32_t ids[] = {5, 9};
+        if (!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbflags") || !strcmp(argv[2], "gboff") || !strcmp(argv[2], "gbgone")) {
+            /* a portal whose source comes later in the walk (C9) */
+            uint8_t *h = handle(src), *nd = tput(&C[0], R, h);
+            for (int i = 1; i <= 40 && strcmp(argv[2], "gbgone"); i++) tput(&C[0], R + 0x30 * (uint64_t)i, handle(layer(1, 1, 2, 2)));
+            uint8_t *pp = portal(pl, R, 5, !strcmp(argv[2], "gbflags") ? 4 : 1 | 2 | 8);   /* gbflags: matchesPosition */
+            if (!strcmp(argv[2], "gbflags")) {   /* and a portal at sourceLayerOpacityScale 128 */
+                uint8_t *p2 = layer(0, 0, 9, 9), *three[3] = {pl, p2, src}; portal(p2, R, 5, 0)[0x2c] = 128; kids(root, three, 3); }
+            if (!strcmp(argv[2], "gboff")) {   /* off: a match animation is cut 'anim-kind' as before */
+                Q.res = 0; double pt[2] = {0, 0}; uint8_t *an[1] = {match_move(R, 5, 0, 2, pt, 0x1111)};
+                P(src, 0x90, (uintptr_t)arr(0x14220, 1, an)); }
+            if (argc > 3 && !strcmp(argv[3], "poison")) { Q.lock = lk_p; Q.unlock = ulk_p; tbl_poison(&C[0], 1); }
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 1, 1.0); commit(ids, 1, 1.016); commit(ids, 1, 1.032);
+            if (!strcmp(argv[2], "gbportal")) {   /* the portal's flags change and nothing else: its node is described again */
+                U(pp, 0xc, 0x2a | 1 << 8); C[0].seed++; commit(ids, 1, 1.048); }
+            if (!strcmp(argv[2], "gbgone")) {   /* C12: the table's nodes and Handle freed (as CA unlinks and frees them), then walked again */
+                memset((void *)C[0].bk, 0, 16 * 8); free(nd); free(h);
+                C[0].seed++; commit(ids, 1, 1.048); C[0].seed++; commit(ids, 1, 1.064);
+            }
+            res_stats();
+            if (Q.unlock == ulk_p) tbl_poison(&C[0], 0);   /* LSan scans the table again */
+            uintptr_t addrs[] = {(uintptr_t)root, (uintptr_t)pl, (uintptr_t)src, (uintptr_t)h, (uintptr_t)nd, C[0].bk, (uintptr_t)&C[0],
+                                 (uintptr_t)pp, (uintptr_t)R, (uintptr_t)(R ^ (1ull << 63))};
+            for (unsigned i = 0; i < sizeof addrs / sizeof addrs[0]; i++) printf("addr %llx\n", (unsigned long long)addrs[i]);
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbbad")) {   /* C5, C23: each bad header turns the resolver off for the lease; the tap goes on */
+            for (int k = 0; k < 7; k++) {
+                stq_free(&Q); st_tap_free(&T);
+                if (st_tap_init(&T) || stq_init(&Q, &stq_pins_23F77, by_id, nop, nop, nop, root_of)) return 2;
+                Q.changed = seed_of; Q.emit = emit; Q.commit = cseed_of;
+                uint8_t *r2 = layer(201, 437, 402, 874), *p2 = layer(0, 0, 9, 9), *s2 = layer(0, 0, 50, 50), *k2[2] = {p2, s2};
+                kids(r2, k2, 2);
+                kept[nkept++] = (uintptr_t)C[0].root; kept[nkept++] = C[0].bk;
+                C[0] = (ctx){5, 1, r2, 1}; table(&C[0], 4); tput(&C[0], R, handle(s2)); portal(p2, R, 5, 0);
+                kept[nkept++] = C[0].bk;
+                switch (k) {
+                case 0: C[0].cnt = 0; break;
+                case 1: C[0].cnt = 3; C[0].mask = 2; break;
+                case 2: C[0].cnt = 1u << 21; C[0].mask = (1u << 21) - 1; C[0].lg = 21; break;
+                case 3: C[0].mask = 1; break;
+                case 4: C[0].lg = 3; break;
+                case 5: C[0].bk = 0x10; break;
+                default: C[0].bk += 4; break;
+                }
+                stq_check(&Q, 5, 402, 874);
+                uint32_t one[] = {5};
+                commit(one, 1, 1.0);
+                C[0].seed++;
+                commit(one, 1, 1.016);   /* walked again: the portal is a plain layer, cut 'portal', and the commit goes out */
+                printf("bad %d res %d lookups %u bad %llu hit %llu\n", k, Q.res, Q.res_lookups, (unsigned long long)Q.res_bad, (unsigned long long)Q.res_hit);
+            }
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbpoints")) {   /* C8, C20: match-move points that are odd in count, too many, not finite, or not a Vector */
+            double odd[3] = {1, 2, 3}, nan2[2] = {NAN, 1}, many[130];
+            for (int i = 0; i < 130; i++) many[i] = i;
+            uint8_t *notv = match_move(R, 5, 0, 0, NULL, 0x4444); P(notv, 0x88, (uintptr_t)arr(0x14220, 0, NULL));
+            uint8_t *bad[4] = {match_move(R, 5, 0, 3, odd, 0x1111), match_move(R, 5, 0, 130, many, 0x2222), match_move(R, 5, 0, 2, nan2, 0x3333), notv};
+            uint8_t *ls[5];
+            for (int i = 0; i < 4; i++) { ls[i] = layer(0, 0, 9, 9); P(ls[i], 0x90, (uintptr_t)arr(0x14220, 1, &bad[i])); }
+            ls[4] = src; kids(root, ls, 5);
+            tput(&C[0], R, handle(src));
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 1, 1.0);
+            res_stats();
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbprobe")) {   /* C10: 70 layers whose visited-map slots collide; the source is the last: past 64 probes */
+            arena = (uint8_t *)mmap(NULL, 1u << 29, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (arena == MAP_FAILED) return 3;
+            static uint8_t *col[71];
+            for (int i = 0; i < 70; i++) { arena_n = (size_t)i << 22; col[i] = layer(0, 0, 9, 9); }   /* l >> 4 differs by 2^18: one slot */
+            arena_n = (size_t)100 << 22;
+            uint8_t *r3 = layer(201, 437, 402, 874), *pq = layer(0, 0, 9, 9);
+            col[70] = pq; kids(r3, col, 71);
+            kept[nkept++] = (uintptr_t)C[0].root; C[0].root = r3;
+            tput(&C[0], R, handle(col[69])); tput(&C[0], R + 0x40, handle(col[0]));
+            portal(pq, R, 5, 0);
+            uint8_t *pz = layer(0, 0, 9, 9), *four[72]; memcpy(four, col, sizeof col); four[71] = pz; portal(pz, R + 0x40, 5, 0); kids(r3, four, 72);
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 1, 1.0);
+            res_stats();
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbchain")) {   /* C6: a node that links to itself, a 65-node chain, a `next` of 0x10 */
+            table(&C[0], 1024);
+            uint64_t ra = R, rb = R + 0x40, rc = R + 0x80;
+            uintptr_t *bk = (uintptr_t *)C[0].bk;
+            uint8_t *self = obj(0x18); P(self, 0, (uintptr_t)self); P(self, 8, 1); bk[stq_res_hash(ra) & 1023] = (uintptr_t)self;
+            uint8_t *prev = NULL;
+            for (int i = 0; i < 65; i++) { uint8_t *n = obj(0x18); P(n, 8, i == 64 ? rb ^ (1ull << 63) : 2); P(n, 0x10, (uintptr_t)handle(src));
+                                           if (prev) P(prev, 0, (uintptr_t)n); else bk[stq_res_hash(rb) & 1023] = (uintptr_t)n; prev = n; }
+            uint8_t *bad = obj(0x18); P(bad, 0, 0x10); P(bad, 8, 3); bk[stq_res_hash(rc) & 1023] = (uintptr_t)bad;
+            printf("buckets %d\n", (stq_res_hash(ra) & 1023) != (stq_res_hash(rb) & 1023) && (stq_res_hash(rb) & 1023) != (stq_res_hash(rc) & 1023) &&
+                   (stq_res_hash(ra) & 1023) != (stq_res_hash(rc) & 1023));
+            uint8_t *p3[4] = {layer(0, 0, 9, 9), layer(0, 0, 9, 9), layer(0, 0, 9, 9), src};
+            portal(p3[0], ra, 5, 0); portal(p3[1], rb, 5, 0); portal(p3[2], rc, 5, 0); kids(root, p3, 4);
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 1, 1.0);
+            printf("nodes %u\n", Q.res_nodes);
+            res_stats();
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbhandle")) {   /* C7: another class (0x18 bytes, type byte 0x16, refcount 1, the source at +0x10), refcount 0, type byte not 0x16, a Handle */
+            uint8_t *other = obj(0x18); P(other, 0, vt(0x13858)); U(other, 8, 1); other[0xc] = 0x16; P(other, 0x10, (uintptr_t)src);
+            uint8_t *rc0 = handle(src); U(rc0, 8, 0);
+            uint8_t *ty = handle(src); ty[0xc] = 0x15;
+            tput(&C[0], R, other); tput(&C[0], R + 0x40, rc0); tput(&C[0], R + 0x80, ty); tput(&C[0], R + 0xc0, handle(src));
+            uint8_t *p5[5] = {layer(0, 0, 9, 9), layer(0, 0, 9, 9), layer(0, 0, 9, 9), layer(0, 0, 9, 9), src};
+            for (int i = 0; i < 4; i++) portal(p5[i], R + 0x40 * (uint64_t)i, 5, 0);
+            kids(root, p5, 5);
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 1, 1.0);
+            res_stats();
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbctx")) {   /* C10, C14, C15: two contexts walked one at a time */
+            uint8_t *root9 = layer(0, 0, 100, 100), *in9 = layer(0, 0, 50, 50), *p9 = layer(0, 0, 10, 10), *k9[2] = {p9, in9};
+            kids(root9, k9, 2);
+            C[1] = (ctx){9, 1, root9, 1}; table(&C[1], 16);
+            uint8_t *pa = layer(0, 0, 9, 9), *pb = layer(0, 0, 9, 9), *pc = layer(0, 0, 9, 9), *k5[4] = {pa, pb, pc, src};
+            kids(root, k5, 4);
+            tput(&C[0], R, handle(in9));               /* ctx 5's table names a layer walked in ctx 9: not ctx 5's (C10) */
+            tput(&C[1], R + 0x40, handle(in9));        /* ctx 9's own source: resolved under ctx 9's lock */
+            portal(pa, R, 5, 0); portal(pb, R + 0x40, 9, 0); portal(pc, R, 11, 0); portal(p9, R + 0x40, 9, 0);
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            uint32_t ids95[] = {9, 5};   /* ctx 9 first: its layers are visited when ctx 5's sources are resolved */
+            commit(ids95, 2, 1.0); commit(ids95, 2, 1.016);
+            printf("byid11 %u\n", byid_calls[11]);
+            res_stats();
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbcycle")) {   /* C13: a portal sourcing itself, and one sourcing its own parent */
+            uint8_t *par = layer(0, 0, 50, 50), *inner = layer(0, 0, 9, 9), *self = layer(0, 0, 9, 9), *k1[1] = {inner}, *k2[3] = {par, self, src};
+            kids(par, k1, 1); kids(root, k2, 3);
+            tput(&C[0], R, handle(self)); tput(&C[0], R + 0x40, handle(par));
+            portal(self, R, 5, 0); portal(inner, R + 0x40, 5, 0);
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 1, 1.0); commit(ids, 1, 1.016);
+            res_stats();
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbcaps")) {   /* C21: 600 sources in ctx 5 and 300 in ctx 9 in one commit; then chains of 64 */
+            static uint8_t *many[601], *more[301];
+            table(&C[0], 1024);
+            for (int i = 0; i < 600; i++) { many[i] = layer(0, 0, 9, 9); portal(many[i], R + 0x40 * (uint64_t)i, 5, 0); tput(&C[0], R + 0x40 * (uint64_t)i, handle(src)); }
+            many[600] = src; kids(root, many, 601);
+            uint8_t *root9 = layer(0, 0, 100, 100), *src9 = layer(0, 0, 50, 50);   /* each context queues under 512; the commit's lookups stop at 512 */
+            C[1] = (ctx){9, 1, root9, 1}; table(&C[1], 1024);
+            for (int i = 0; i < 300; i++) { more[i] = layer(0, 0, 9, 9); portal(more[i], R + 0x40 * (uint64_t)i, 9, 0); tput(&C[1], R + 0x40 * (uint64_t)i, handle(src9)); }
+            more[300] = src9; kids(root9, more, 301);
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 2, 1.0);
+            printf("lookups %u nodes %u\n", Q.res_lookups, Q.res_nodes);
+            table(&C[0], 1);   /* one bucket: a node that links to itself, so every lookup reads 64 nodes */
+            uint8_t *self = obj(0x18); P(self, 0, (uintptr_t)self); P(self, 8, 1); *(uintptr_t *)C[0].bk = (uintptr_t)self;
+            C[0].seed++; commit(ids, 1, 1.016);
+            printf("lookups %u nodes %u\n", Q.res_lookups, Q.res_nodes);
+            res_stats();
+            return 0;
+        }
+        if (!strcmp(argv[2], "gbmatch")) {   /* C8: match animations name their source by (render id, context); resolved like a portal */
+            double pts[2] = {0.5, 0.25};
+            uint8_t *m = layer(0, 0, 20, 20), *k2[2] = {m, src};
+            kids(root, k2, 2);
+            uint8_t *mh = handle(src), *mnd = tput(&C[0], R, mh);
+            uint8_t *basic = anim(0x13e68, 5, 0, timing(0, 1, 0, 0), kp2(0x21b, 0) & 0xffffffffu, 0x3333);   /* opacity 0 -> 1 */
+            P(basic, 0x70, (uintptr_t)v1(0)); P(basic, 0x78, (uintptr_t)v1(1));   /* +0x68 0, +0x70 a pointer: never taken for a source */
+            uint8_t *an[3] = {match_move(R, 5, 1u << 25 | 1u << 26 | 1u << 30, 2, pts, 0x1111), match_prop(R, 5, kp2(0x239, 0) & 0xffffffffu, 0x2222), basic};
+            P(m, 0x90, (uintptr_t)arr(0x14220, 3, an));
+            printf("check %d\n", stq_check(&Q, 5, 402, 874));
+            commit(ids, 1, 1.0); commit(ids, 1, 1.016);
+            res_stats();
+            uintptr_t addrs[] = {(uintptr_t)root, (uintptr_t)m, (uintptr_t)src, (uintptr_t)mh, (uintptr_t)mnd, C[0].bk, (uintptr_t)&C[0],
+                                 (uintptr_t)an[0], (uintptr_t)R, (uintptr_t)(R ^ (1ull << 63))};
+            for (unsigned i = 0; i < sizeof addrs / sizeof addrs[0]; i++) printf("addr %llx\n", (unsigned long long)addrs[i]);
+            return 0;
+        }
+        return 4;
     }
     if (!strcmp(argv[2], "rdigest")) {   /* SEC-3376 F3: a render's walks share one digest budget too */
         Q.commit = cseed_of;
@@ -1098,6 +1346,194 @@ class SceneTapReader(unittest.TestCase):
         render past STQ_DIGEST_BUDGET waits for a later walk"""
         _m, out = self.run_driver('rdigest', pixels=False)
         self.assertEqual([x for x in out if x.startswith('settle')], ['settle 1 digested 0'])
+
+    # ---- glass B: portal and match-animation sources through Core Animation's resource table ----
+    def gb(self, scenario):
+        """(messages, output lines, the resolver's counters)"""
+        m, out = self.run_driver(scenario, pixels=False)
+        st = [x for x in out if x.startswith('res ')][-1].split()
+        return m, out, dict(zip(st[0::2], map(int, st[1::2])))
+
+    @staticmethod
+    def gb_commits(m):
+        return [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+
+    def test_glassb_hash_is_core_animations(self):
+        """C4: the tap's bucket index is ResourceTable's. The lab's triples are render ids, which C22 keeps out of this public
+        repo, so this checks the tap's C against the probe's arithmetic (wang below), which matched Core Animation's own index on
+        600 of 600 (id, mask, index) triples on lab 5 (Wikipedia and Ice Cubes, masks 15 to 127), on 65 pointer-shaped ids"""
+        def wang(i, mask):
+            M = (1 << 64) - 1
+            x = (i ^ (1 << 63)) + (M ^ ((i << 32) & M)) & M
+            x ^= x >> 22; x = (x + (M ^ ((x << 13) & M))) & M; x ^= x >> 8; x = (x + (x << 3)) & M
+            x ^= x >> 15; x = (x + (M ^ ((x << 27) & M))) & M
+            return ((x >> 31) ^ x) & 0xffffffff & mask
+        src = HDR.parent / 'scene_tap_qc.h'
+        drv = os.path.join(self.tmp, 'hash.c')
+        ids = [0x7f3a5c91e2b0 + 0x1d0 * k for k in range(60)] + [0x100000000 * k + 0x40 for k in range(1, 6)]
+        with open(drv, 'w') as f:
+            f.write('#include <stdio.h>\n#include "scene_tap_qc.h"\nint main(void) {\n')
+            for i in ids:
+                f.write('printf("%%u\\n", stq_res_hash(%#xull));\n' % i)
+            f.write('return 0; }\n')
+        exe = os.path.join(self.tmp, 'hash')
+        subprocess.run([CC, '-std=c11', '-D_GNU_SOURCE', '-O1', '-I', str(src.parent), drv, '-o', exe], check=True)
+        got = [int(x) for x in subprocess.run([exe], capture_output=True, text=True, check=True).stdout.split()]
+        for mask in (15, 31, 63, 127, 1023):
+            self.assertEqual([g & mask for g in got], [wang(i, mask) for i in ids])
+
+    def test_glassb_a_portals_source_later_in_the_walk_ships_the_next_commit(self):
+        """C9, C10: the source is resolved after the context's walk, before its unlock, against the layers that walk visited in
+        that context; the portal carries it from the next commit (its context is walked again), cut 'portal' until then"""
+        m, out, st = self.gb('gbportal')
+        c = self.gb_commits(m)
+        kinds = {op[1]: op[2] for op in c[0][4] if op[0] == 'NODE'}
+        portal = [k for k, v in kinds.items() if v == 7][0]
+        src = [op[2] for op in c[0][4] if op[0] == 'KIDS' and portal in op[2]][0][1]
+        props = [{op[1]: op[2] for op in x[4] if op[0] == 'PROPS'} for x in c]
+        self.assertEqual(props[0][portal][27], {'source': 0, 'flags': 7})
+        self.assertIn('portal', props[0][portal][24])
+        self.assertEqual(props[1][portal][27], {'source': src, 'flags': 7})
+        self.assertNotIn('portal', props[1][portal].get(24, ()))
+        self.assertEqual(len(c), 3)   # the third commit: nothing moved, nothing sent
+        self.assertEqual({op[1]: op[2] for op in c[2][4] if op[0] == 'PROPS'}[portal][27], {'source': src, 'flags': 1})   # flags alone
+        self.assertEqual((st['hit'], st['miss'], st['moved'], st['locks']), (3, 0, 1, 1))
+
+    def test_glassb_no_address_or_render_id_leaves_in_the_stream(self):
+        """C19: the scene laid out at known addresses: no layer, Handle, table, node, context or portal address, render id or
+        key appears in the stream, whole, as its low 48 or its low 32 bits, in either byte order"""
+        def leb(v):
+            out = bytearray()
+            while True:
+                b, v = v & 0x7f, v >> 7
+                out.append(b | (0x80 if v else 0))
+                if not v:
+                    return bytes(out)
+        for scen in ('gbportal', 'gbmatch'):   # SEC-3381 F2: the match animation's fields too, and varints (FLS1's vu)
+            path = os.path.join(self.tmp, 'gb19.bin')
+            p = subprocess.run([self.exe, path, scen, 'arena'], capture_output=True, text=True, check=True)
+            data = Path(path).read_bytes(); os.unlink(path)
+            addrs = [int(x.split()[1], 16) for x in p.stdout.split('\n') if x.startswith('addr ')]
+            self.assertEqual(len(addrs), 10)
+            self.assertGreater(len(data), 100)
+            self.assertTrue(addrs[0] >> 32, 'the arena is above 4 GB')
+            for a in addrs:
+                for n in (8, 6, 4):
+                    v = a & ((1 << 8 * n) - 1)
+                    for order in ('little', 'big'):
+                        self.assertNotIn(v.to_bytes(n, order), data, '%s %#x (%d bytes, %s)' % (scen, a, n, order))
+                    self.assertNotIn(leb(v), data, '%s %#x (%d bytes, varint)' % (scen, a, n))
+
+    def test_glassb_the_table_is_read_only_inside_the_walks_lock(self):
+        """C9, C12: the driver poisons the context's table header and buckets whenever its lock is not held; the same portal
+        scene still resolves (a read after the unlock, or after the release, is an ASan error)"""
+        path = os.path.join(self.tmp, 'gblock.bin')
+        p = subprocess.run([self.exe, path, 'gbportal', 'poison'], capture_output=True, text=True)
+        os.unlink(path)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        st = [x for x in p.stdout.split('\n') if x.startswith('res ')][-1].split()
+        st = dict(zip(st[0::2], map(int, st[1::2])))
+        self.assertEqual((st['hit'], st['miss'], st['locks']), (3, 0, 1))
+
+    def test_glassb_flags_fls1_cannot_carry_are_cut(self):
+        """C20: a portal with matchesPosition is cut 'portal' with no source, and its table is not read"""
+        m, out, st = self.gb('gbflags')
+        c = self.gb_commits(m)
+        portal = [op[1] for op in c[0][4] if op[0] == 'NODE' and op[2] == 7][0]
+        props = {op[1]: op[2] for op in c[0][4] if op[0] == 'PROPS'}
+        self.assertEqual(props[portal][27]['source'], 0)
+        self.assertIn('portal', props[portal][24])
+        self.assertEqual((st['flags'], st['hit'], st['miss']), (2, 0, 0))   # and one at sourceLayerOpacityScale 128
+
+    def test_glassb_off_cuts_portals_and_match_animations_as_before(self):
+        """the resolver off (FROSTLINE_SCENE_RESOLVER=0): a portal is a plain layer cut 'portal'; nothing is looked up"""
+        m, out, st = self.gb('gboff')
+        c = self.gb_commits(m)
+        self.assertNotIn(7, [op[2] for op in c[0][4] if op[0] == 'NODE'])
+        cuts = [op[2][24] for op in c[0][4] if op[0] == 'PROPS' and 24 in op[2]]
+        self.assertIn(('portal',), cuts)
+        self.assertIn(('anim-kind',), cuts)
+        self.assertNotIn('ANIM', [op[0] for op in c[0][4]])
+        self.assertEqual((st['res'], st['hit'], st['miss']), (0, 0, 0))
+
+    def test_glassb_nothing_from_the_table_is_read_after_it_is_freed(self):
+        """C12: the table's node and Handle are freed (ASan poisons them) after the commits that used them; the next walks
+        read the emptied table only, miss, and the portal goes back to 'portal' with no source"""
+        m, out, st = self.gb('gbgone')
+        c = self.gb_commits(m)
+        portal = [op[1] for op in c[0][4] if op[0] == 'NODE' and op[2] == 7][0]
+        last = {op[1]: op[2] for op in c[-1][4] if op[0] == 'PROPS'}
+        self.assertEqual(last[portal][27]['source'], 0)
+        self.assertIn('portal', last[portal][24])
+        self.assertEqual((st['hit'], st['miss'], st['moved']), (2, 2, 2))
+
+    def test_glassb_bad_headers_turn_the_resolver_off_not_the_tap(self):
+        """C5, C23: count 0, count 3, count 1 << 21, mask not count - 1, log2 not the count's, buckets at 0x10, buckets 4-aligned:
+        each is refused before any bucket is read (ASan), turns the resolver off for the lease, and the tap goes on committing"""
+        m, out = self.run_driver('gbbad', pixels=False)
+        self.assertEqual([x for x in out if x.startswith('bad ')], ['bad %d res -1 lookups 0 bad 1 hit 0' % k for k in range(7)])
+        self.assertEqual([x for x in out if x.startswith('commit')], ['commit 1 skipped=0'] * 14)
+
+    def test_glassb_chains_stop_at_64_nodes(self):
+        """C6: a node that links to itself stops at 64; a 65-node chain with the key in the 65th is a miss; a `next` of 0x10 is a
+        miss with no read; nodes are 0x18 bytes, so a read of +0x18 is an ASan error"""
+        m, out, st = self.gb('gbchain')
+        self.assertIn('buckets 1', out)
+        self.assertIn('nodes 129', out)
+        self.assertEqual((st['hit'], st['miss']), (0, 3))
+
+    def test_glassb_only_a_live_handle_is_followed(self):
+        """C7: another class (a 0x18-byte object whose +0xc is 0x16), a Handle with refcount 0 and a Handle whose type byte is
+        not 0x16 are misses; a live Handle is the one hit"""
+        m, out, st = self.gb('gbhandle')
+        self.assertEqual((st['hit'], st['miss']), (1, 3))
+
+    def test_glassb_other_contexts_are_never_looked_up_or_locked(self):
+        """C10, C14, C15: a Handle naming a layer visited in another context is a miss; a source in another context (walked, or
+        unknown) is a miss and byId is never called for it; each context's own sources resolve under its own lock, one at a time"""
+        m, out, st = self.gb('gbctx')
+        self.assertIn('byid11 0', out)
+        self.assertEqual((st['byid9'], st['locks'], st['xctx'], st['hit'], st['miss']), (2, 1, 2, 2, 1))
+
+    def test_glassb_a_source_that_is_the_node_or_its_ancestor_is_refused(self):
+        """C13: a portal sourcing itself and one sourcing its own parent"""
+        m, out, st = self.gb('gbcycle')
+        self.assertEqual((st['cycle'], st['hit']), (2, 0))
+
+    def test_glassb_caps_per_commit(self):
+        """C21: 600 sources in ctx 5 (512 queued) and 300 in ctx 9 in one commit: 512 lookups in all; chains of 64 nodes: 8,192
+        nodes read; the rest are misses, counted"""
+        m, out, st = self.gb('gbcaps')
+        self.assertEqual([x for x in out if x.startswith('lookups')], ['lookups 512 nodes 688', 'lookups 512 nodes 8192'])
+        self.assertEqual(st['cap'], 88 + 300 + 88 + 384)
+
+    def test_glassb_match_animations_carry_their_resolved_source(self):
+        """C8: a match-move (0x90 bytes) and a match-property (0x88) animation pass their class's vtable before +0x68 and +0x70
+        are read; they ship as FLS1 kinds 6 and 5 with source 0 until resolved, then the source node; points and flags mapped"""
+        m, out, st = self.gb('gbmatch')
+        c = self.gb_commits(m)
+        an = [[op[3] for op in x[4] if op[0] == 'ANIM'] for x in c]
+        src = [op[2] for op in c[0][4] if op[0] == 'KIDS' and len(op[2]) == 2][0][1]
+        mv = [a for a in an[0] if a['kind'] == 6][0]
+        self.assertEqual((mv['source'], mv['source_ctx'], mv['points'], mv['move_flags'], mv['kp']), (0, 5, ((0.5, 0.25),), 1 | 2 | 16, ''))
+        pr = [a for a in an[0] if a['kind'] == 5][0]
+        self.assertEqual((pr['source'], pr['source_ctx'], pr['keys']), (0, 5, ('position',)))
+        self.assertEqual(sorted(a['source'] for a in an[1] if a['kind'] in (5, 6)), [src, src])
+        self.assertEqual([a['kind'] for a in an[0]].count(0), 1)   # the basic animation beside them ships, and is never a source
+        self.assertEqual((st['hit'], st['moved'], st['xctx']), (4, 2, 0))
+
+    def test_glassb_match_move_points_are_checked(self):
+        """C8, C20: points odd in count, past 64 pairs, not finite, or not a Vector: the node is cut 'anim-value', nothing looked up"""
+        m, out, st = self.gb('gbpoints')
+        c = self.gb_commits(m)
+        self.assertEqual([op[2][24] for op in c[0][4] if op[0] == 'PROPS' and 24 in op[2]], [('anim-value',)] * 4)
+        self.assertNotIn('ANIM', [op[0] for op in c[0][4]])
+        self.assertEqual((st['hit'], st['miss']), (0, 0))
+
+    def test_glassb_the_visited_map_is_probed_64_times_at_most(self):
+        """C10: 70 visited layers in one probe chain: a source 70th in it is a miss, one first in it is a hit"""
+        m, out, st = self.gb('gbprobe')
+        self.assertEqual((st['hit'], st['miss']), (1, 1))
 
     def test_refuses_a_root_that_is_not_the_display(self):
         _m, out = self.run_driver('refuse')

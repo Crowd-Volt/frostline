@@ -218,8 +218,10 @@ typedef struct {
     uint32_t mask;                  /* node id of this node's mask layer (held by this node), 0 = none */
     uint8_t nanim; struct st_animrec *anims;   /* attached animations: key hash, body hash, key text */
     uint8_t iwait; uint32_t iwgen; uint32_t iwn;   /* the reader's image wait for this node (commits in a row, last, bytes) */
+    uint32_t src;                   /* a portal's source node as the reader last resolved it (0: none); never sent by itself */
 } st_node;
-struct st_animrec { uint64_t key, val; char txt[96]; uint8_t len; };
+struct st_animrec { uint64_t key, val; char txt[96]; uint8_t len; uint32_t src; };   /* src: a match animation's source node, as the
+                                                                                      * reader last resolved it */
 typedef struct { uint32_t ctx, root; uint32_t gen; } st_ctxrec;
 #define ST_ROOT 0x80000000u   /* parent of a context's root node */
 typedef struct st_tap {
@@ -237,7 +239,7 @@ typedef struct st_tap {
     st_buf dflt[ST_GROUPS]; uint32_t dflt_ok; /* each group's default bytes, made once */
     uint32_t cur;                            /* slot + 1 of the node being described */
     int cur_new, cur_skip;
-    st_buf abuf; uint64_t akey[ST_MAX_ANIMS], aval[ST_MAX_ANIMS]; uint32_t aoff[ST_MAX_ANIMS], alen[ST_MAX_ANIMS]; uint8_t nak;
+    st_buf abuf; uint64_t akey[ST_MAX_ANIMS], aval[ST_MAX_ANIMS]; uint32_t aoff[ST_MAX_ANIMS], alen[ST_MAX_ANIMS], asrc[ST_MAX_ANIMS]; uint8_t nak;
     char akeys[ST_MAX_ANIMS][96]; uint8_t akeylen[ST_MAX_ANIMS];
     uint32_t seq; double media;
     uint32_t kstamp;                         /* st_kids: one stamp per call, so a list diff is O(n) */
@@ -434,7 +436,7 @@ static inline st_buf *st_anim(st_tap *t, const char *key, size_t keylen) {
     if (t->nak >= ST_MAX_ANIMS) return NULL;
     if (keylen > 95) keylen = 95;
     unsigned i = t->nak++;
-    memcpy(t->akeys[i], key, keylen); t->akeylen[i] = (uint8_t)keylen;
+    memcpy(t->akeys[i], key, keylen); t->akeylen[i] = (uint8_t)keylen; t->asrc[i] = 0;
     t->akey[i] = st_fnv(ST_FNV0, key, keylen) | 1;
     t->aoff[i] = (uint32_t)t->abuf.n;
     return &t->abuf;
@@ -517,7 +519,7 @@ static inline void st_node_end(st_tap *t, int described_anims) {
         }
         if (t->nak && !n->anims) n->anims = (struct st_animrec *)calloc(ST_MAX_ANIMS, sizeof(struct st_animrec));
         n->nanim = n->anims ? t->nak : 0;
-        for (unsigned k = 0; k < n->nanim; k++) { n->anims[k].key = t->akey[k]; n->anims[k].val = t->aval[k];
+        for (unsigned k = 0; k < n->nanim; k++) { n->anims[k].key = t->akey[k]; n->anims[k].val = t->aval[k]; n->anims[k].src = t->asrc[k];
             memcpy(n->anims[k].txt, t->akeys[k], t->akeylen[k]); n->anims[k].len = t->akeylen[k]; }
     }
     t->cur = 0;

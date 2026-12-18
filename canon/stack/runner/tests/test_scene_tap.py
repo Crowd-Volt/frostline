@@ -275,6 +275,8 @@ def group(r, bit):
         return filters(r)
     if bit == 26:
         return {'group': r.str(), 'scale': r.f32(), 'flags': r.u8()}
+    if bit == 27:
+        return {'source': r.vu(), 'flags': r.u8()}
     if bit == 19:
         kind, n = r.u8(), r.u8()
         return {'type': kind, 'stops': tuple((r.color(), r.f32()) for _ in range(n)), 'points': tuple(r.f32() for _ in range(4))}
@@ -328,7 +330,7 @@ def timing(r):
 
 
 def anim(r):
-    """FLS1 5.4 `anim` as a dict (kinds 0 basic, 1 keyframe, 2 spring)."""
+    """FLS1 5.4 `anim` as a dict (kinds 0 basic, 1 keyframe, 2 spring, 5 match-property, 6 match-move)."""
     d = dict(kind=r.u8(), begin=r.f64(), dur=r.f32(), speed=r.f32(), off=r.f64(), repeat=r.f32(), repeat_dur=r.f32(),
              flags=r.u8(), fill=r.u8(), kp=r.str())
     if d['kind'] in (0, 2):
@@ -345,6 +347,14 @@ def anim(r):
         d['timings'] = tuple(timing(r) for _ in range(r.vu()))
         d['path'] = r.take(16).hex()
         d['rotation'] = r.u8()
+    elif d['kind'] == 5:
+        d.update(source=r.vu(), source_ctx=r.vu())
+        d['keys'] = tuple(r.str() for _ in range(r.u8()))
+        d['match_flags'] = r.u8()
+    elif d['kind'] == 6:
+        d.update(source=r.vu(), source_ctx=r.vu())
+        d['points'] = tuple((r.f32(), r.f32()) for _ in range(r.vu()))
+        d['move_flags'] = r.u8()
     else:
         raise AssertionError('anim kind %d not used' % d['kind'])
     return d

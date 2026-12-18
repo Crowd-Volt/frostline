@@ -54,6 +54,18 @@
  *   Spring +0x98 mass, +0xa0 stiffness, +0xa8 damping, +0xb0 initialVelocity (f64), +0xb8 allowsOverdamping u8.
  *   Keyframe +0x70 values (an array of Vectors), +0x78 keyTimes, +0x80 timing functions (4 values each), +0x88 path,
  *   +0x90 calculationMode u8 (0 discrete, 1 linear, 2 paced, 3 cubic, 4 cubicPaced), +0x98/+0xa0/+0xa8 tension/continuity/bias.
+ * Sources (glass B, MEASURED 23F77 disassembly and printers; SEC-glassB-prenote): a portal (subclass PortalLayer, 0x40 bytes) names
+ *   its source by +0x20 render id (u64) and +0x28 context id (u32), with +0xc flags << 8 (bit 0 hidesSourceLayer, 1 matchesOpacity,
+ *   2 matchesPosition, 3 matchesTransform, 4 allowsBackdropGroups, 5 crossDisplay, 7 allowedInContextTransform, 8
+ *   hidesSourceLayerInOtherPortals) and +0x2c sourceLayerOpacityScale (u8, 255 = 1). Match animations (MatchMoveAnimation 0x90
+ *   bytes, MatchPropertyAnimation 0x88) name theirs by +0x68 render id and +0x70 context id; +0x78 a key path; a move's
+ *   +0x88 source points (a Vector of x, y pairs) and its flags in +0xc (bit 25 appliesX, 26 appliesY, 27 appliesScale, 28
+ *   appliesRotation, 29 targetsSuperlayer, 30 usesNormalizedCoordinates: the client's encoder, -[CAMatchMoveAnimation
+ *   _setCARenderAnimation:layer:]). Core Animation finds a source as Handle::Dependence::retain_source_handle does: under the
+ *   context's lock (+0x48), its ResourceTable (+0x88 buckets, +0x90 u32 count, +0x94 mask, +0x98 log2) holds chains of
+ *   {+0x0 next, +0x8 render id ^ 1 << 63, +0x10 object}; a Render::Handle (type byte +0xc 0x16, refcount u32 +0x8) holds the
+ *   source's current Render::Layer at +0x10. Every table edit holds that lock and a Handle is released only after it is
+ *   unlinked (MEASURED on lab 5, the C22 probe: 0 of 15,927 edits outside it on a reachable context, Wikipedia).
  * Viewer tiling by reason: "shadow" tiles only the ring outside the node's bounds (the node itself draws), "cornerRadii"
  * (non-uniform) only its four corner squares; every other reason tiles the node's subtree. */
 #ifndef FL_SCENE_TAP_QC_H
@@ -111,13 +123,22 @@ typedef struct {
     const stq_sub *subs; unsigned nsubs;
     const stq_fdef *fdefs; unsigned nfdefs;
     uint32_t mesh_atom;   /* meshTransform's atom (stq_anim_spent) */
+    int64_t handle_vt, portal_vt, match_move_vt, match_prop_vt;   /* glass B: Render::Handle, PortalLayer and the match animations */
 } stq_pins;
 #define STQ_N(a) (unsigned)(sizeof a / sizeof a[0])
 static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
                                         stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8, 0x5608, 0x141b0, 0xbe90,
                                         stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77),
-                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203};
+                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203, 0x98f0, 0x15058, 0x10590, 0x10648};
 
+/* glass B's caps: per commit, at most STQ_RES_LOOKUPS table lookups and STQ_RES_NODES chain
+ * nodes read; per lookup, STQ_RES_CHAIN chain nodes and STQ_RES_PROBES probes of the visited map; STQ_RES_REQ sources queued per
+ * context walk. A lookup past a cap is a miss, counted. No lookup reads another context's table (C14-C17: none is locked) */
+#define STQ_RES_LOOKUPS 512
+#define STQ_RES_NODES 8192
+#define STQ_RES_CHAIN 64
+#define STQ_RES_PROBES 64
+#define STQ_RES_REQ 512
 /* CA's contentsGravity order -> FLS1 5.2's */
 static const uint8_t stq_gravity[12] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2};
 
@@ -182,6 +203,14 @@ typedef struct {
     size_t dig_out; uint64_t dig_bytes, dig_ns, dig_late;   /* image pixels digested this commit and in all, CPU ns, put off to a later walk */
     double media;               /* this commit's media time (a surface is read once it has held still: STQ_SURF_SETTLE) */
     uint8_t *scratch; size_t scratch_cap;
+    /* glass B: portal and match-animation sources, resolved to node ids. vis_ctx/vis_id: the context and
+     * node of each layer visited this commit (C10); req: the sources met in the context being walked, resolved after its walk
+     * and before its unlock (C9); res 1 on, 0 off (the host), -1 off for the lease (a table header failed: C23). */
+    uint32_t *vis_ctx, *vis_id, vis_at;
+    struct stq_req { uint64_t key, rid; uint32_t holder, sctx, prov; } *req; uint32_t nreq;
+    int res; uint32_t res_lookups, res_nodes;   /* this commit's table lookups and chain nodes read (C21) */
+    uint64_t res_hit, res_miss, res_xctx, res_cap, res_cycle, res_moved, res_bad, res_flags;
+    uint32_t hold[4096]; uint64_t nhold;   /* each walked context's lock hold, ns (the last 4096: C21) */
 } stq;
 
 static inline int stq_read(const void *p, size_t off, void *out, size_t n) { memcpy(out, (const char *)p + off, n); return 0; }
@@ -234,17 +263,23 @@ static inline int stq_init(stq *q, const stq_pins *pins, void *(*byId)(uint32_t)
     q->pins = pins; q->byId = byId; q->release = release; q->lock = lock; q->unlock = unlock; q->root = root;
     q->icap = 1024; q->imgs = (stq_img *)calloc(q->icap, sizeof(stq_img));
     q->vis_cap = 1u << 18; q->vis = (uintptr_t *)calloc(q->vis_cap, sizeof(uintptr_t)); q->vis_gen = (uint32_t *)calloc(q->vis_cap, sizeof(uint32_t));
-    return q->imgs && q->vis && q->vis_gen && byId && release && lock && unlock && root ? 0 : -1;
+    q->vis_ctx = (uint32_t *)calloc(q->vis_cap, sizeof(uint32_t)); q->vis_id = (uint32_t *)calloc(q->vis_cap, sizeof(uint32_t));
+    q->req = (struct stq_req *)calloc(STQ_RES_REQ, sizeof(struct stq_req));
+    q->res = pins && pins->handle_vt && pins->portal_vt && pins->match_move_vt && pins->match_prop_vt ? 1 : -1;   /* no pin: off (C23) */
+    return q->imgs && q->vis && q->vis_gen && q->vis_ctx && q->vis_id && q->req && byId && release && lock && unlock && root ? 0 : -1;
 }
 /* the lease ended: everything the reader holds goes (stq_init starts it again) */
-static inline void stq_free(stq *q) { free(q->imgs); free(q->scratch); free(q->vis); free(q->vis_gen); memset(q, 0, sizeof *q); }
+static inline void stq_free(stq *q) {
+    free(q->imgs); free(q->scratch); free(q->vis); free(q->vis_gen); free(q->vis_ctx); free(q->vis_id); free(q->req); memset(q, 0, sizeof *q);
+}
 /* 1 the first time this commit sees the layer, 0 after (or when the commit's visit budget is spent: overflow) */
-static inline int stq_visit(stq *q, uintptr_t l) {
+static inline int stq_visit(stq *q, uintptr_t l, uint32_t ctx) {
     if (++q->vis_n > ST_VISIT_BUDGET) { q->overflow = 1; return 0; }
     uint32_t m = q->vis_cap - 1, i = (uint32_t)((l >> 4) * 0x9e3779b1u) & m;
     while (q->vis_gen[i] == q->gen && q->vis[i] != l) i = (i + 1) & m;
     if (q->vis_gen[i] == q->gen) return 0;
-    q->vis[i] = l; q->vis_gen[i] = q->gen; return 1;
+    q->vis[i] = l; q->vis_gen[i] = q->gen; q->vis_ctx[i] = ctx; q->vis_id[i] = 0; q->vis_at = i;   /* its node: stq_layer, once it has one */
+    return 1;
 }
 
 /* the self-check: the owned context's root is a layer with the display's geometry. Learns the layer vtable. */
@@ -339,6 +374,9 @@ static inline void stq_contents(const stq_img *s, double scale, unsigned gravity
     st_u8(b, gravity < 12 ? stq_gravity[gravity] : 0); st_u8(b, 0); st_u8(b, 0); st_u8(b, 0);
 }
 
+static inline uint64_t stq_mono_ns(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 static inline uint64_t stq_cpu_ns(void) {
     struct timespec ts; return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
@@ -584,10 +622,18 @@ static inline int stq_timing_fn(const stq *q, uintptr_t o, uint32_t first, st_bu
     st_u8(b, 1); for (int i = 0; i < 4; i++) st_f32(b, c[i]);
     return 1;
 }
-/* one animation -> FLS1's `anim` bytes in b; 0 with *why when this reader cannot express it (the node is then tiled) */
-static inline int stq_anim1(const stq *q, const void *o, st_buf *b, const char **why) {
+/* a match animation (glass B, only while the resolver is on): FLS1 kind 6 match-move or 5 match-property, 0 otherwise */
+static inline unsigned stq_match_kind(const stq *q, const void *o) {
+    if (q->res != 1) return 0;
     uintptr_t vt = stq_ptr(o, 0) - q->layer_vt;
-    unsigned kind = vt == (uintptr_t)q->pins->basic_vt ? 0 : vt == (uintptr_t)q->pins->spring_vt ? 2 : vt == (uintptr_t)q->pins->keyframe_vt ? 1 : 9;
+    return vt == (uintptr_t)q->pins->match_move_vt ? 6 : vt == (uintptr_t)q->pins->match_prop_vt ? 5 : 0;
+}
+/* one animation -> FLS1's `anim` bytes in b; 0 with *why when this reader cannot express it (the node is then tiled).
+ * src: a match animation's source node as last resolved (stq_resolve); its render id never leaves the process (C19) */
+static inline int stq_anim1(const stq *q, const void *o, uint32_t src, st_buf *b, const char **why) {
+    uintptr_t vt = stq_ptr(o, 0) - q->layer_vt;
+    unsigned match = stq_match_kind(q, o);
+    unsigned kind = vt == (uintptr_t)q->pins->basic_vt ? 0 : vt == (uintptr_t)q->pins->spring_vt ? 2 : vt == (uintptr_t)q->pins->keyframe_vt ? 1 : match ? match : 9;
     if (kind == 9) { *why = "anim-kind"; return 0; }
     uint32_t fl = stq_u32(o, 0xc) >> 8;
     uintptr_t tm = stq_ptr(o, 0x28);
@@ -599,7 +645,25 @@ static inline int stq_anim1(const stq *q, const void *o, st_buf *b, const char *
     if (rc > 1e30) rc = STQ_FOREVER;
     if (rd > 1e30) rd = STQ_FOREVER;
     if (!stq_fin(speed) || !stq_fin(dur) || dur < 0 || !stq_fin(begin) || !stq_fin(off) || !(rc >= 0) || !(rd >= 0)) { *why = "anim-timing"; return 0; }
-    char kp[96]; size_t kpl = stq_keypath(q, stq_ptr(o, 0x60), kp, sizeof kp);
+    char kp[96]; size_t kpl;
+    if (match) {   /* +0x60 is not a key path here: the matched key path is at +0x78 (a property's), none in the header */
+        kpl = match == 5 ? stq_keypath(q, stq_ptr(o, 0x78), kp, sizeof kp) : 1;
+        if (!kpl) { *why = "anim-keypath"; return 0; }
+        st_u8(b, (uint8_t)kind); st_f64(b, begin); st_f32(b, dur); st_f32(b, speed); st_f64(b, off); st_f32(b, rc); st_f32(b, rd);
+        st_u8(b, (uint8_t)((tf & 1) | (fl & 2) | (fl & 4) | (fl & 8))); st_u8(b, (uint8_t)(tf >> 1 & 3)); st_str(b, "", 0);
+        st_vu(b, src); st_vu(b, stq_u32(o, 0x70));   /* the source context id goes out as CTX ops already do */
+        if (match == 5) { st_u8(b, 1); st_str(b, kp, kpl); st_u8(b, 0); return 1; }
+        uintptr_t pv = stq_ptr(o, 0x88);   /* source points: a Vector of x, y pairs */
+        uint32_t np = stq_is(q, pv, q->pins->radii_vt) ? stq_u32((const void *)pv, 0x10) : 1;
+        if ((np & 1) || np > 128) { *why = "anim-value"; return 0; }
+        st_vu(b, np / 2);
+        for (uint32_t i = 0; i < np; i++) { double v = stq_f64((const void *)pv, 0x18 + 8 * (size_t)i);
+            if (!stq_fin(v)) { *why = "anim-value"; return 0; } st_f32(b, v); }
+        uint32_t w = stq_u32(o, 0xc);
+        st_u8(b, (uint8_t)((w >> 25 & 1) | (w >> 26 & 1) << 1 | (w >> 27 & 1) << 2 | (w >> 28 & 1) << 3 | (w >> 30 & 1) << 4 | (w >> 29 & 1) << 5));
+        return 1;
+    }
+    kpl = stq_keypath(q, stq_ptr(o, 0x60), kp, sizeof kp);
     if (!kpl) { *why = "anim-keypath"; return 0; }
     st_u8(b, (uint8_t)kind); st_f64(b, begin); st_f32(b, dur); st_f32(b, speed); st_f64(b, off); st_f32(b, rc); st_f32(b, rd);
     st_u8(b, (uint8_t)((tf & 1) | (fl & 2) | (fl & 4) | (fl & 8))); st_u8(b, (uint8_t)(tf >> 1 & 3));
@@ -682,6 +746,20 @@ static inline int stq_anim_spent(const stq *q, const void *o, uintptr_t ext) {
     double left = begin + dur / speed + 1.0 - q->media;   /* a second past its end, were the layer's time the media time */
     return stq_fin(q->media) && dur / speed < 3600 && left > 0 && left < dur / speed + 2.0 ? 2 : 3;   /* bounded retries */
 }
+/* an animation's key for the core: the CA key's name hash (+0x40, stable across commits) as 'k' + 16 hex, or its place i */
+static inline void stq_anim_key(const void *o, uint32_t i, char key[18]) {
+    uint64_t kh = stq_ptr(o, 0x40);
+    if (!kh) kh = i;
+    key[0] = kh == i ? 'i' : 'k';
+    for (int d = 0; d < 16; d++) key[1 + d] = "0123456789abcdef"[kh >> (60 - 4 * d) & 15];
+    key[17] = 0;
+}
+/* the source the current node's animation `key` carried after the last commit (0: none) */
+static inline uint32_t stq_anim_src(const st_tap *t, uint64_t key) {
+    const st_node *n = t->cur ? &t->nodes[t->cur - 1] : NULL;
+    if (n) for (unsigned k = 0; k < n->nanim; k++) if (n->anims[k].key == key) return n->anims[k].src;
+    return 0;
+}
 /* every animation of the layer to the core (st_anim); 0 with *why when any cannot be expressed: then none is sent */
 static inline int stq_anims(stq *q, st_tap *t, uintptr_t list, uintptr_t ext, const char **why) {
     if (t->ops.bad || q->overflow) { *why = "animations"; return 0; }   /* the commit is refused anyway: parse nothing more */
@@ -695,20 +773,19 @@ static inline int stq_anims(stq *q, st_tap *t, uintptr_t list, uintptr_t ext, co
         int spent = o && stq_plausible(o) ? stq_anim_spent(q, (const void *)o, ext) : 0;
         if (spent == 1) continue;
         if (spent > 1) { ok = 0; *why = "meshTransform"; q->retry |= spent == 2; break; }   /* it may warp the layer still */
-        ok = o && stq_plausible(o) && stq_anim1(q, (const void *)o, &b, why) && !b.bad;
+        char key[18]; uint32_t src = 0;
+        if (o && stq_plausible(o)) { stq_anim_key((const void *)o, i, key);
+            if (stq_match_kind(q, (const void *)o)) src = stq_anim_src(t, st_fnv(ST_FNV0, key, 17) | 1); }
+        ok = o && stq_plausible(o) && stq_anim1(q, (const void *)o, src, &b, why) && !b.bad;
         if (!ok && !*why) *why = "animations";
         if (!ok) break;
         used += b.n + 18;
         if (q->anim_out + used > ST_ANIM_BUDGET) {   /* this commit's animation bytes are spent: tiled now, retried next commit */
             ok = 0; *why = "animations"; q->retry = 1; break;
         }
-        char key[18]; uint64_t kh = stq_ptr((const void *)o, 0x40);   /* the CA key's name hash (stable across commits); none: its place */
-        if (!kh) kh = i;
-        key[0] = kh == i ? 'i' : 'k';
-        for (int d = 0; d < 16; d++) key[1 + d] = "0123456789abcdef"[kh >> (60 - 4 * d) & 15];
         st_buf *a = st_anim(t, key, 17);
         if (!a) { ok = 0; *why = "animations"; break; }
-        st_raw(a, b.p, b.n); st_anim_done(t);
+        st_raw(a, b.p, b.n); st_anim_done(t); t->asrc[t->nak - 1] = src;
     }
     free(b.p);
     if (!ok) { t->nak = 0; t->abuf.n = 0; }   /* all or nothing: a tiled node carries no animations */
@@ -900,10 +977,121 @@ static inline void stq_unsup(st_buf *u, unsigned *n, const char *why) {
     (*n)++; st_str(u, why, strlen(why));
 }
 
+/* ---- glass B: a source's render id -> our node id ----
+ * Safety comes from the lock, fidelity from the walk: the table is read only under the context's own lock, held by the walk
+ * (every edit holds it, and a Handle is freed only after it is unlinked: C1, C2), and a Handle's layer is compared, by value,
+ * with the layers this walk visited in this context: it is never dereferenced. A recycled layer address can name another
+ * visited layer of the same context: the worst case is a wrong source node for one commit, never a freed read (C11). */
+/* ResourceTable's bucket index (lookup_handle 0xad980..0xad9c4; MEASURED on lab 5: 600 of 600 (id, mask, index) triples) */
+static inline uint32_t stq_res_hash(uint64_t id) {
+    uint64_t x = (id ^ (1ull << 63)) + ~(id << 32);
+    x ^= x >> 22; x += ~(x << 13); x ^= x >> 8; x += x << 3; x ^= x >> 15; x += ~(x << 27);
+    return (uint32_t)((x >> 31) ^ x);
+}
+/* one render id in the table of context c, whose lock the caller holds: the Handle's current layer, as a value (0: a miss).
+ * *bad: the header failed its checks (the resolver goes off for the lease, C23). The header is read on every lookup, never kept
+ * (insert reallocates the buckets, C5); a chain reads at most STQ_RES_CHAIN nodes and only their +0x0, +0x8 and +0x10 (C6); the
+ * object must be a live Render::Handle before its +0x10 is read (C7). */
+static inline uintptr_t stq_res_lookup(stq *q, const void *c, uint64_t rid, int *bad) {
+    uintptr_t bk = stq_ptr(c, 0x88);
+    uint32_t cnt = stq_u32(c, 0x90), mask = stq_u32(c, 0x94), lg = stq_u32(c, 0x98);
+    /* the count is 1 << log2 (so a power of two, never 0) and at most 1 << 20; the mask is count - 1 (C5) */
+    if (lg > 20 || cnt != (1u << lg) || mask != cnt - 1 || !stq_plausible(bk)) {
+        *bad = 1; return 0; }
+    uintptr_t nd = stq_ptr((const void *)bk, 8 * (size_t)(stq_res_hash(rid) & mask));
+    uint64_t key = rid ^ (1ull << 63);
+    for (unsigned k = 0; nd && k < STQ_RES_CHAIN; k++) {
+        if (q->res_nodes >= STQ_RES_NODES) { q->res_cap++; return 0; }
+        if (!stq_plausible(nd)) return 0;
+        q->res_nodes++;
+        if (stq_ptr((const void *)nd, 0x8) == key) {
+            uintptr_t o = stq_ptr((const void *)nd, 0x10);
+            if (!stq_is(q, o, q->pins->handle_vt) || stq_u8((const void *)o, 0xc) != 0x16 || !stq_u32((const void *)o, 0x8)) return 0;
+            return stq_ptr((const void *)o, 0x10);
+        }
+        nd = stq_ptr((const void *)nd, 0);
+    }
+    return 0;
+}
+/* a layer visited this commit in context ctx -> its node id (0: not visited here, or not in STQ_RES_PROBES probes) (C10) */
+static inline uint32_t stq_res_node(const stq *q, uint32_t ctx, uintptr_t l) {
+    if (!l) return 0;
+    uint32_t m = q->vis_cap - 1, i = (uint32_t)((l >> 4) * 0x9e3779b1u) & m;
+    for (unsigned k = 0; k < STQ_RES_PROBES && q->vis_gen[i] == q->gen; k++, i = (i + 1) & m)
+        if (q->vis[i] == l) return q->vis_ctx[i] == ctx ? q->vis_id[i] : 0;
+    return 0;
+}
+/* the source is the node itself or one of its ancestors (C13): refused */
+static inline int stq_res_cycle(st_tap *t, uint32_t holder, uint32_t src) {
+    uint32_t id = holder;
+    for (unsigned d = 0; id && d < 256; d++) { if (id == src) return 1; const st_node *n = st_byid(t, id); if (!n) break; id = n->parent; }
+    return 0;
+}
+/* a source met in the walk: resolved by stq_resolve before the context is unlocked. key 0: a portal, else the match animation's
+ * key hash. prov: the source the node carries now (the last resolution). Past STQ_RES_REQ it is not checked this commit. */
+static inline void stq_res_queue(stq *q, uint32_t holder, uint64_t key, uint64_t rid, uint32_t sctx, uint32_t prov) {
+    if (q->nreq >= STQ_RES_REQ) { q->res_cap++; return; }
+    struct stq_req *r = &q->req[q->nreq++]; r->holder = holder; r->key = key; r->rid = rid; r->sctx = sctx; r->prov = prov;
+}
+/* the sources met in context ctx (locked, c), after its walk and before its unlock (C9). A result other than the one a node
+ * carries is stored on the node, which is described again next commit (its context walked again): a source changes one commit
+ * late. A source in another context is a miss: no other table is read and no other context is looked up or locked (C14, C15). */
+static inline void stq_resolve(stq *q, st_tap *t, const void *c, uint32_t ctx) {
+    for (uint32_t i = 0; i < q->nreq; i++) {
+        const struct stq_req *r = &q->req[i];
+        uint32_t f = 0;
+        if (r->sctx != ctx) q->res_xctx++;
+        else if (q->res != 1) {}
+        else if (q->res_lookups >= STQ_RES_LOOKUPS) q->res_cap++;
+        else {
+            int bad = 0; q->res_lookups++;
+            uintptr_t l = stq_res_lookup(q, c, r->rid, &bad);
+            if (bad) { q->res = -1; q->res_bad++; }
+            else if ((f = stq_res_node(q, ctx, l)) && stq_res_cycle(t, r->holder, f)) { f = 0; q->res_cycle++; }
+            if (f) q->res_hit++; else q->res_miss++;
+        }
+        if (f == r->prov) continue;
+        st_node *n = st_byid(t, r->holder);
+        if (!n) continue;
+        if (!r->key) n->src = f;
+        else { int found = 0; for (unsigned k = 0; k < n->nanim && !found; k++) if (n->anims[k].key == r->key) { n->anims[k].src = f; found = 1; }
+               if (!found) continue; }
+        n->sig = 0; q->nretry++; q->res_moved++;   /* described again next commit, with this source */
+    }
+    q->nreq = 0;
+}
+
+/* a portal FLS1 can carry: only the flags it names (hidesSourceLayer, matchesOpacity, matchesTransform) and full opacity */
+static inline int stq_portal_ok(const void *P) {
+    uint32_t pf = stq_u32(P, 0xc) >> 8;
+    return !(pf & ~0xbu & 0x1ffu) && !(pf >> 9) && stq_u8(P, 0x2c) == 255;
+}
+/* the sources this node names (its portal, its match animations that the core holds), queued for stq_resolve */
+static inline void stq_res_sources(stq *q, st_tap *t, uint32_t id, unsigned kind, uintptr_t sub, uintptr_t al) {
+    const st_node *n = st_byid(t, id);
+    if (!n) return;
+    if (kind == ST_K_PORTAL) {
+        const void *P = (const void *)sub;
+        if (stq_portal_ok(P)) stq_res_queue(q, id, 0, stq_ptr(P, 0x20), stq_u32(P, 0x28), n->src);
+    }
+    if (!n->nanim || !stq_is(q, al, q->pins->array_vt)) return;
+    uint32_t na = stq_u32((const void *)al, 0x10);
+    if (na > ST_MAX_ANIMS) return;
+    for (uint32_t i = 0; i < na; i++) {
+        uintptr_t o = stq_ptr((const void *)al, 0x18 + 8 * (size_t)i);
+        if (!o || !stq_plausible(o) || !stq_match_kind(q, (const void *)o)) continue;   /* the class first (C8) */
+        char key[18]; stq_anim_key((const void *)o, i, key);
+        uint64_t kh = st_fnv(ST_FNV0, key, 17) | 1;
+        for (unsigned k = 0; k < n->nanim; k++) if (n->anims[k].key == kh) {
+            stq_res_queue(q, id, kh, stq_ptr((const void *)o, 0x68), stq_u32((const void *)o, 0x70), n->anims[k].src); break; }
+    }
+}
+
 /* one layer and its subtree; returns the node id (0: refused) */
 static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsigned depth) {
     if (t->ops.bad) return 0;   /* the commit is over the cap and will be refused: walk no further */
-    if (depth > 128 || !stq_plausible((uintptr_t)l) || stq_ptr(l, 0) != q->layer_vt || !stq_visit(q, (uintptr_t)l)) return 0;
+    if (depth > 128 || !stq_plausible((uintptr_t)l) || stq_ptr(l, 0) != q->layer_vt || !stq_visit(q, (uintptr_t)l, ctx)) return 0;
+    uint32_t vslot = q->vis_at;
     q->layers++;
     /* an invisible layer (hidden, or opacity 0, and no animations) ships no pixels, links no other context, and nothing
      * below it (children, mask) is walked */
@@ -943,6 +1131,8 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         kind = ST_K_GRADIENT;
     } else if (stq_is(q, sub, q->pins->backdrop_vt)) {
         kind = ST_K_BACKDROP;
+    } else if (q->res == 1 && stq_is(q, sub, q->pins->portal_vt)) {   /* else a subclass not shipped: 'portal' */
+        kind = ST_K_PORTAL;
     }
     /* the signature: the layer's own words, its extension's words and its contents' change words */
     uint64_t sig = st_fnv(ST_FNV0, (const char *)l + 0x8, 0x98) ^ kind;
@@ -986,6 +1176,7 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         }
     }
     if (kind == ST_K_BACKDROP) sig = st_fnv(sig, (const char *)sub + 0xc, 0x7c);   /* flags .. backdropRect, not the refcount */
+    if (kind == ST_K_PORTAL) sig = st_fnv(sig, (const char *)sub + 0xc, 0x24);    /* flags .. opacity scale, not the refcount */
     if (kind == ST_K_GRADIENT) {   /* the gradient's words and its stops (edited in place by set_colors: MEASURED in its code) */
         uint64_t gn; uintptr_t gv, gl;
         sig = st_fnv(sig, (const char *)sub + 0xc, 0x64);   /* +0xc..+0x70: not the refcount, not the colour-map caches */
@@ -1004,7 +1195,9 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     sig = st_fnv(sig, &mask_id, sizeof mask_id);   /* the same mask layer may be a new node (its kind changed) */
     sig |= 1;
     uint32_t id; int described = 0;
-    if (st_node_begin(t, ctx, (uint64_t)(uintptr_t)l, kind, sig, &id)) {
+    int began = st_node_begin(t, ctx, (uint64_t)(uintptr_t)l, kind, sig, &id);
+    if (id) q->vis_id[vslot] = id;   /* this layer's node, for sources resolved after the walk (C10) */
+    if (began) {
         st_buf *b;
         double bx = stq_f64(l, 0x48), by = stq_f64(l, 0x50), bw = stq_f64(l, 0x58), bh = stq_f64(l, 0x60);
         b = st_group(t, ST_G_BOUNDS); st_rect(b, bx, by, bw, bh);
@@ -1048,6 +1241,12 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
                 const char *sw = "subclass";
                 for (unsigned i = 0; i < q->pins->nsubs; i++) if (stq_is(q, sub, q->pins->subs[i].vt)) sw = q->pins->subs[i].why;
                 stq_unsup(&u, &nu, sw);
+            }
+            if (kind == ST_K_PORTAL) {   /* its source node (as last resolved) and the flags FLS1 names; else 'portal' (C20) */
+                const void *P = (const void *)sub; uint32_t pf = stq_u32(P, 0xc) >> 8, src = t->nodes[t->cur - 1].src;
+                if (!stq_portal_ok(P)) { q->res_flags++; src = 0; }
+                b = st_group(t, ST_G_PORTAL); st_vu(b, src); st_u8(b, (pf & 1) | (pf >> 1 & 1) << 1 | (pf >> 3 & 1) << 2);
+                if (!src) stq_unsup(&u, &nu, "portal");
             }
             if (kind == ST_K_BACKDROP) {
                 b = st_group(t, ST_G_BACKDROP);
@@ -1158,6 +1357,7 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
     st_kids(t, kids, nk);
     st_node_end(t, described);
     if (kids != kid_stack) free(kids);
+    if (id && q->res == 1) stq_res_sources(q, t, id, kind, sub, al);   /* checked after the walk (C9) */
     return id;
 }
 
@@ -1205,6 +1405,7 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
     if (t->snapshot) { q->epoch++; q->nseen = 0; stq_random(q->salt, sizeof q->salt); }   /* a new stream: every context walked, every image sent again */
     if (!++q->cgen) q->cgen = 1;
     memcpy(q->wbytes, q->wnext, sizeof q->wbytes); memset(q->wnext, 0, sizeof q->wnext); memset(q->wseen, 0, sizeof q->wseen);
+    q->res_lookups = 0; q->res_nodes = 0; q->nreq = 0;
     q->nhosted = 0; q->img_out = 0; q->path_out = 0; q->anim_out = 0; q->grad_out = 0; q->filt_out = 0; q->surf_out = 0; q->surf_locks = 0; q->dig_out = q->rnd ? q->rnd_dig : 0; q->retry = 0; q->vis_n = q->rnd ? q->rnd_vis : 0; q->overflow = 0;
     if (!++q->gen) { memset(q->vis_gen, 0, q->vis_cap * sizeof(uint32_t)); q->gen = 1; }
     st_commit_begin(t, media);
@@ -1233,10 +1434,14 @@ static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n,
             continue;
         }
         q->lock(c);
+        uint64_t held = stq_mono_ns();
         if (q->commit) cseed = q->commit(c);   /* under the lock: the commit whose layers this walk reads */
         const void *root = q->root(c);
         unsigned h0 = q->nhosted; uint32_t r0 = q->nretry; uint64_t sf0 = q->surf_seeds;
+        q->nreq = 0;
         uint32_t rid = root ? stq_layer(q, t, ctx, root, 0) : 0;
+        stq_resolve(q, t, c, ctx);   /* before the unlock: nothing read from the table outlives it (C9, C12) */
+        held = stq_mono_ns() - held; q->hold[q->nhold++ & 4095] = held > 0xffffffffu ? 0xffffffffu : (uint32_t)held;
         q->unlock(c); q->release(c);
         st_ctx_root(t, ctx, rid);
         if (si < q->nseen) {

@@ -2517,7 +2517,7 @@ static int cvPacingMode(void) {
  * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second). No lease, no page or a torn page:
  * nothing runs. A pin self-check that fails turns it off for the device. */
 #include "scene_tap_qc.h"
-static struct { int init, active, refused_logged, wfail, armed; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks;
+static struct { int init, active, refused_logged, wfail, armed, res_logged; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks;
                  uint64_t settle[STQ_SETTLE_WALKS + 2]; } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
 /* a ring write that fails (ENOSPC, EIO): the viewer's state is no longer ours, so the next commit is a SNAPSHOT, and the
  * tick counts as a strike (st_tick_end) so a full /frames is not re-walked every tick */
@@ -2526,6 +2526,7 @@ static int cvst_put(const uint8_t *m, size_t n) {
     return 0;
 }
 static int cvst_emit(void *ctx, const uint8_t *m, size_t n) { (void)ctx; return cvst_put(m, n); }
+static int cvst_u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
 /* the lease ended (or the tap turned off): BYE, the ring back to its header, every buffer freed */
 static void cvst_end(const char *why) {
     if (cvst.active) { st_buf m = {0}; st_msg_bye(&m, why); cvst_put(m.p, m.n); free(m.p); st_ring_end(&cvst.r); }   /* else no fd is open */
@@ -2579,6 +2580,10 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         if (st_tap_init(&cvst.t) || stq_init(&cvst.q, &stq_pins_23F77, byId, rel, lk, ulk, root)) {
             cvst.init = -1; fprintf(stderr, "frostline-scene-tap off\n"); return; }
         cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvxs_wire(&cvst.q); cvst.init = 1;
+        /* glass B's resolver (portal and match-animation sources); FROSTLINE_SCENE_RESOLVER=0 leaves it off (C21's baseline) */
+        const char *re = getenv("FROSTLINE_SCENE_RESOLVER"); if (!re) re = getenv("FROSTLINE_CHILD_ENV_FROSTLINE_SCENE_RESOLVER");
+        if (re && !strcmp(re, "0") && cvst.q.res == 1) cvst.q.res = 0;
+        cvst.res_logged = 0;
     }
     if (stq_check(&cvst.q, owned, w, h) != 1) {
         if (cvst.q.ok < 0 && !cvst.refused_logged) { cvst.refused_logged = 1; fprintf(stderr, "frostline-scene-tap refused: pins do not match this runtime\n"); }
@@ -2604,6 +2609,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
     if (rest) fprintf(stderr, "frostline-scene-tap %s: resting %llu s\n", rc < 0 ? "refused a commit" : "ring write failed",
                       (unsigned long long)(ST_BACKOFF_NS / 1000000000ull));
     cvst.walkNS += nowNS() - t0; cvst.walks++;
+    if (cvst.q.res < 0 && !cvst.res_logged) { cvst.res_logged = 1; fprintf(stderr, "frostline-scene-tap resolver off: a table check failed\n"); }
     if (now - cvst.clockNS >= 1000000000ull) {
         cvst.clockNS = now; st_buf m = {0}; st_msg_clock(&m, media, now, scale, 0); cvst_put(m.p, m.n); free(m.p); }
     if (now - cvst.statNS >= 5000000000ull) {
@@ -2615,6 +2621,15 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
             (unsigned long long)(cvst.q.surf_bytes >> 10), (unsigned long long)cvst.q.surf_other, (unsigned long long)cvst.q.surf_wait, (unsigned long long)cvst.q.surf_spent, (unsigned long long)cvst.q.surf_seeds, (unsigned long long)cvst.q.surf_checks,
             (unsigned long long)(cvst.q.scratch_cap >> 10), (unsigned long long)cvst.settle[0], (unsigned long long)cvst.settle[1],
             (unsigned long long)cvst.settle[2], (unsigned long long)cvst.settle[3]);
+        if (cvst.statNS) {   /* glass B: counts only (C19), and each walked context's lock hold, p50/p99 of the last 4096 (C21) */
+            static uint32_t hs[4096]; size_t hn = cvst.q.nhold < 4096 ? (size_t)cvst.q.nhold : 4096;
+            memcpy(hs, cvst.q.hold, hn * sizeof hs[0]); qsort(hs, hn, sizeof hs[0], cvst_u32cmp);
+            fprintf(stderr, "frostline-scene-tap resolver=%d hit=%llu miss=%llu xctx=%llu cap=%llu cycle=%llu moved=%llu bad=%llu flags=%llu hold_us=%.1f/%.1f\n",
+                cvst.q.res, (unsigned long long)cvst.q.res_hit, (unsigned long long)cvst.q.res_miss, (unsigned long long)cvst.q.res_xctx,
+                (unsigned long long)cvst.q.res_cap, (unsigned long long)cvst.q.res_cycle, (unsigned long long)cvst.q.res_moved,
+                (unsigned long long)cvst.q.res_bad, (unsigned long long)cvst.q.res_flags,
+                hn ? hs[hn / 2] / 1e3 : 0.0, hn ? hs[hn * 99 / 100] / 1e3 : 0.0);
+        }
         cvst.statNS = now; cvst.walks = 0; cvst.walkNS = 0; memset(cvst.settle, 0, sizeof cvst.settle);
     }
 }
