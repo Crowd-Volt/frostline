@@ -429,12 +429,10 @@ func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
 			e.humanSummary(result)
 		}
 	}
-	switch {
-	case o.Keeper:
+	if o.Keeper {
 		kctx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		var answered chan struct{}
-		answered = make(chan struct{})
+		answered := make(chan struct{})
 		once := false
 		go func() { // a caller that dies before it has the answer (SIGKILL, a closed terminal) leaves no session behind
 			_, _ = io.Copy(io.Discard, e.IO.Stdin)
@@ -452,13 +450,86 @@ func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
 			printJSON(e.IO.Stdout, result)
 			_ = ready
 		})
-	case o.Attach:
+	}
+	if live, err := e.control(ctx, dir, "status"); err == nil && ok(live) {
+		result := e.adopt(ctx, o, live)
+		printJSON(e.IO.Stdout, result)
+		e.humanSummary(result)
+		return exitFor(result)
+	}
+	if o.Attach {
 		return e.launch(ctx, o, dir, answer)
 	}
 	result, _, code := e.spawnSession(ctx, o, dir, upDeadline)
 	printJSON(e.IO.Stdout, result)
 	e.humanSummary(result)
 	return code
+}
+
+// kept says whether a launch answer that is not ok left its session running: the app is up and only its --wait-for label
+// did not show.
+func kept(result map[string]any) bool {
+	k, _ := result["session_kept"].(bool)
+	return k
+}
+
+// adopt is `rn up` over a session that already runs on this device. As a second `up` of the running app answers already, the
+// same app on the same Metro port and forward ports is that session again: it is checked for --wait-for, never relaunched. A
+// session of another app or other ports is refused with the way out.
+func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[string]any {
+	app, _ := live["rn_app"].(string)
+	port, _ := live["metro_port"].(float64)
+	if app != o.App || int(port) != o.Port || !samePorts(live["forward_ports"], o.Forward) {
+		what := "an RN session of another frostline"
+		if app != "" {
+			what = fmt.Sprintf("an RN session of %s (Metro port %d)", app, int(port))
+		}
+		return map[string]any{"ok": false, "error": "busy", "message": what + " is already active on this device",
+			"next": "frostline rn down ends it; then frostline rn up again. The same app, Metro port and forward ports use the running session."}
+	}
+	result := map[string]any{"ok": true, "already": true, "session": live["session"], "keeper_pid": live["keeper_pid"],
+		"forwards": live["forwards"]}
+	if rows, _ := live["forwards"].([]any); len(rows) > 0 {
+		if first, _ := rows[0].(map[string]any); first != nil {
+			result["metro_url"] = "http://" + text(first, "device")
+		}
+	}
+	if o.ConfigPath != "" {
+		result["config"] = o.ConfigPath
+	}
+	if o.WaitFor != "" {
+		ready, err := e.CLI.JSON(ctx, []string{"wait", o.WaitFor, "--timeout", "60"}, 90*time.Second)
+		if err != nil {
+			ready = map[string]any{"ok": false, "message": err.Error()}
+		}
+		result["app_ready"], result["ok"] = ready, ok(ready)
+		if !ok(ready) {
+			result["error"], result["session_kept"] = "not-ready", true
+			result["message"] = fmt.Sprintf("the app is up, but %q did not show within 60 s", o.WaitFor)
+			result["next"] = "copy the label from app_ready.near_matches and run this again; frostline rn down ends the session"
+		}
+	}
+	return result
+}
+
+// samePorts says whether a session's forward ports (a JSON list) are exactly these, in any order.
+func samePorts(raw any, ports []int) bool {
+	list, _ := raw.([]any)
+	if len(list) != len(ports) {
+		return false
+	}
+	want := map[int]bool{}
+	for _, p := range ports {
+		want[p] = true
+	}
+	for _, v := range list {
+		n, isNumber := v.(float64)
+		if !isNumber || !want[int(n)] {
+			return false
+		}
+		delete(want, int(n))
+	}
+	return len(want) == 0
 }
 
 // keeperArgs is the `rn up` argument list that starts a keeper with everything resolved.
@@ -539,12 +610,13 @@ func (e *Env) spawnSession(ctx context.Context, o *Options, dir string, limit ti
 		return map[string]any{"ok": false, "error": "rn", "message": "interrupted while the RN session started"}, 0, 130
 	}
 	var result map[string]any
-	if json.Unmarshal(line, &result) == nil && result != nil && ok(result) {
+	if json.Unmarshal(line, &result) == nil && result != nil && (ok(result) || kept(result)) {
+		code := exitFor(result)
 		select {
 		case <-reaped:
-			return result, 0, 0
+			return result, 0, code
 		default:
-			return result, cmd.Process.Pid, 0
+			return result, cmd.Process.Pid, code
 		}
 	}
 	if result == nil {

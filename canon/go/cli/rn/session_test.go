@@ -48,6 +48,9 @@ func fakeFront(args []string) int {
 		_ = appendFile(filepath.Join(dir, "up.log"), strings.Join(args, " ")+"\n")
 		return say(`{"ok":true,"session":"s-1"}`)
 	case "wait":
+		if _, err := os.Stat(filepath.Join(dir, "wait-miss")); err == nil {
+			return say(`{"ok":false,"error":"timeout","near_matches":["Welcome to Expo"]}`)
+		}
 		return say(`{"ok":true}`)
 	case "app": // rn push adds its app
 		_ = appendFile(filepath.Join(dir, "app.log"), strings.Join(args, " ")+"\n")
@@ -480,5 +483,52 @@ func TestRunRecordKeepsTheShortAnswerOfALongOne(t *testing.T) {
 	data, err := readPrivateText(filepath.Join(run, "result.json"))
 	if err != nil || strings.Contains(data, "xxxx") {
 		t.Fatalf("result.json %q: %v", data, err)
+	}
+}
+
+// A --wait-for label that never shows leaves the app up, as `up` leaves a device whose launch check failed: the session keeps the
+// device and its forwards, and the next rn up of the same app and ports adopts it (already) instead of being refused for a
+// device the failed run left up without its forwards (EAS simulator build, 12-18). Another port is refused with the way out.
+func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
+	box := newFakeBox(t, false)
+	miss := filepath.Join(box.dir, "wait-miss")
+	if err := os.WriteFile(miss, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(box.metroTCP)
+	result, code := box.run(t, "up", "MyApp", "--port", port, "--wait-for", "Welcome")
+	if code == 0 || ok(result) || result["session_kept"] != true || result["error"] != "not-ready" || result["keeper_pid"] == nil {
+		t.Fatalf("missed label: %v (%d)", result, code)
+	}
+	if next := text(result, "next"); !strings.Contains(next, "frostline rn up MyApp --wait-for") {
+		t.Fatalf("next: %q", next)
+	}
+	keeper, _ := result["keeper_pid"].(float64)
+	t.Cleanup(func() { _ = syscall.Kill(int(keeper), syscall.SIGTERM) }) // a failed check leaves no detached keeper
+	if syscall.Kill(int(keeper), 0) != nil {
+		t.Fatal("the keeper ended with the missed label")
+	}
+	if status, _ := box.run(t, "status"); !ok(status) || status["rn_app"] != "MyApp" {
+		t.Fatalf("status %v", status)
+	}
+	if err := os.Remove(miss); err != nil {
+		t.Fatal(err)
+	}
+	again, code := box.run(t, "up", "MyApp", "--port", port, "--wait-for", "Welcome to Expo")
+	if code != 0 || !ok(again) || again["already"] != true || again["keeper_pid"] != result["keeper_pid"] {
+		t.Fatalf("the next up did not adopt the session: %v (%d)", again, code)
+	}
+	if app, _ := again["app_ready"].(map[string]any); !ok(app) {
+		t.Fatalf("no ready label proof: %v", again)
+	}
+	if launches, _ := os.ReadFile(filepath.Join(box.dir, "up.log")); strings.Count(string(launches), "up ") != 1 { //nolint:gosec // the test's own file
+		t.Fatalf("the app was launched again: %q", launches)
+	}
+	other, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.backTCP))
+	if code == 0 || other["error"] != "busy" || !strings.Contains(text(other, "next"), "frostline rn down") {
+		t.Fatalf("another port: %v (%d)", other, code)
+	}
+	if down, code := box.run(t, "down"); code != 0 || down["rn_session"] != "ended" {
+		t.Fatalf("down %v", down)
 	}
 }

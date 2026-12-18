@@ -79,6 +79,7 @@ func (e *Env) getenv(name string) string {
 // session is a running `rn up`: the front, its forwards and the control socket.
 type session struct {
 	env     *Env
+	opts    *Options
 	front   *Front
 	answer  func(map[string]any, bool)
 	dir     string
@@ -378,7 +379,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 		UpstreamHost: o.Host, UpstreamPort: o.Port, PublicHost: "127.0.0.1",
 		LogPath: filepath.Join(run, "front.log"), EventsPath: filepath.Join(run, "events.jsonl"), PrewarmPath: filepath.Join(run, "prewarm.json"),
 	})
-	s := &session{env: e, front: front, dir: dir, run: run, answer: answer}
+	s := &session{env: e, front: front, dir: dir, run: run, answer: answer, opts: o}
 	if failures := s.preflight(ctx, o); len(failures) > 0 {
 		parts := make([]string, len(failures))
 		for i, f := range failures {
@@ -503,6 +504,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 	if err != nil {
 		return s.fail(err)
 	}
+	missed := false // the app is up but its label never showed: the session keeps the device and its forwards
 	if ok(result) && o.WaitFor != "" {
 		ready, rerr := e.CLI.JSON(ctx, []string{"wait", o.WaitFor, "--timeout", "60"}, 90*time.Second)
 		if rerr != nil {
@@ -510,6 +512,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		}
 		result["app_ready"] = ready
 		result["ok"] = ok(ready)
+		missed = !ok(ready)
 	}
 	s.mu.Lock()
 	s.id = text(result, "session")
@@ -523,6 +526,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		}
 	}
 	if len(ended) > 0 {
+		missed = false
 		result["ok"], result["error"] = false, "forward-ended"
 		result["message"] = fmt.Sprintf("the forward for port %s ended while the app started", strings.Join(ended, ", "))
 	}
@@ -537,17 +541,29 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 	if o.ConfigPath != "" {
 		result["config"] = o.ConfigPath
 	}
-	if ok(result) {
+	if ok(result) || missed {
 		result["forwards"], result["keeper_pid"] = rows, os.Getpid()
 		result["metro_url"] = fmt.Sprintf("http://%s:%d", h.public, o.Port) // for a deep link built from it (a dev client's launcher URL)
 	}
+	if missed {
+		// As `up` leaves a device whose launch check failed up, and a second `up` of its app answers already: the app runs, only
+		// its label did not show. The session stays, so the next rn up of the same app and ports adopts it (adoptable) instead
+		// of being refused for a device this session left up without its forwards (EAS simulator build, 12-18).
+		result["error"], result["session_kept"] = "not-ready", true
+		result["message"] = fmt.Sprintf("the app is up, but %q did not show within 60 s", o.WaitFor)
+		result["next"] = "the device and its forwards stay up. Copy the label from app_ready.near_matches, then run frostline rn up " +
+			o.App + " --wait-for LABEL again (it uses this session, no relaunch), or frostline wait LABEL. frostline rn down ends the session."
+	}
 	answer(result, ok(result))
-	if !ok(result) {
+	if !ok(result) && !missed {
 		return 1
 	}
 	select {
 	case <-s.forward[0].fwd.Closed(): // the Metro forward ends with the device; the others end with it
 	case <-ctx.Done():
+	}
+	if missed {
+		return 1
 	}
 	return 0
 }
@@ -588,6 +604,9 @@ func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn
 		out := s.front.Status()
 		s.mu.Lock()
 		out["session"], out["keeper_pid"] = nilIfEmpty(s.id), os.Getpid()
+		if s.opts != nil { // what a later rn up compares before it adopts this session (adoptable)
+			out["rn_app"], out["metro_port"], out["forward_ports"] = s.opts.App, s.opts.Port, append([]int{}, s.opts.Forward...)
+		}
 		rows := make([]any, len(s.forward))
 		for i, f := range s.forward {
 			row := forwardRow(f.port, f.role, f.addr)

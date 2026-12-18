@@ -44,6 +44,11 @@ one) matches a plain space. When a label is not found, the answer lists the near
 `rn up` returns when the app is ready, and a background process keeps the forwards open until the device goes down. Between
 commands, drive the app as usual: `frostline tap`, `frostline look`, or an agent's script.
 
+When the `--wait-for` label does not show within 60 s, `rn up` answers `ok: false` with `"error": "not-ready"` and
+`"session_kept": true`: the app, the device and the forwards stay up, as `up` leaves a device whose launch check failed. Run
+`rn up` again with the same app and ports and a label from `app_ready.near_matches`: it uses the running session (`"already":
+true`) and only checks the label, with no relaunch. `rn up` with another app or other ports is refused until `frostline rn down`.
+
 ## Two ways to set it up
 
 The box is the arm64 Linux machine that Frostline is installed on. The rule for both ways: run `frostline rn` where Metro runs.
