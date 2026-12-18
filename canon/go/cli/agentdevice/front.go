@@ -44,14 +44,20 @@ func (c *FrontCore) Call(ctx context.Context, verb string, args json.RawMessage,
 	}
 	exit, err := c.Send(ctx, call, streams, noFiles)
 	if err != nil {
-		var update *https.UpdateRequired
-		if errors.Is(err, https.ErrAuth) || errors.Is(err, https.ErrScope) || errors.Is(err, https.ErrPin) || errors.As(err, &update) ||
-			errors.Is(err, remote.ErrContext) {
-			return Reply{}, errors.Join(ErrFatal, err)
-		}
-		return Reply{}, err
+		return Reply{}, Classify(err)
 	}
 	return Reply{Code: exit.Code, JSON: lastJSON(stdout.Bytes())}, nil
+}
+
+// Classify marks a call error after which the box no longer accepts this caller with ErrFatal: the token refused, out
+// of scope, unpinned or revoked, the front too old, or the context removed.
+func Classify(err error) error {
+	var update *https.UpdateRequired
+	if errors.Is(err, https.ErrAuth) || errors.Is(err, https.ErrScope) || errors.Is(err, https.ErrPin) || errors.As(err, &update) ||
+		errors.Is(err, remote.ErrContext) {
+		return errors.Join(ErrFatal, err)
+	}
+	return err
 }
 
 // lastJSON is a verb's JSON answer: the whole output, else its last line.

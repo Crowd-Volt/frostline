@@ -452,6 +452,8 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/mcpreap.go:readProc",                                  // host: procfs of the box's processes, to find an MCP session's own
 		"cli/serve/mcpreap.go:find",                                      // host: the same, the list of processes
 		"cli/serve/mcpreap.go:realUID",                                   // host: the same, a process's account
+		"cli/devicehub/shared.go:SharedBox",                              // host: /etc/passwd, a fixed path, to count the accounts people log in to
+		"cli/devicehub/token.go:readToken",                               // host: the device hub's own token, in this account's 0700 config folder, lstat-checked (regular, ours, 0600)
 		"cli/serve/mcpreap.go:EndAccount":                                // host: /proc/PID/exe of a removed member's processes
 		return true
 	default:

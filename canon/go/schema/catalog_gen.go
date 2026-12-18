@@ -1643,6 +1643,7 @@ var operationWords = map[string]bool{
 	"_cache-build":    true,
 	"_cache-kick":     true,
 	"_connect":        true,
+	"_device-hub":     true,
 	"_enroll":         true,
 	"_evidence":       true,
 	"_forward-agent":  true,

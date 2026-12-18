@@ -31,23 +31,36 @@ func (app *frontend) routeAgentDevice(ctx context.Context, tokens []string, json
 	if problem != "" {
 		return writeCommandError(app.stdout, app.stderr, "agent-device", jsonMode, render.ClientUsage, problem, "frostline help agent-device", 2), true
 	}
-	caller, rc, err := app.resolveRemote(contextName)
+	send, rc, err := app.frontSend(contextName)
 	if err != nil {
 		return app.remoteFailure("agent-device", jsonMode, err), true
 	}
-	send := func(ctx context.Context, call *wire.Call, streams local.Streams, sink local.ArtifactSink) (wire.Exit, error) {
+	o := agentdevice.Options{Core: &agentdevice.FrontCore{Send: send, Device: device, Origin: callOrigin(app.lookupEnv)},
+		Admit: agentdevice.KernelAdmission(), Stderr: app.stderr, Device: string(device), ConfigOut: configOut,
+		RuntimeDir: app.getenv("XDG_RUNTIME_DIR"), StateDir: local.StateDir(), Env: os.Environ(), Command: command, Remote: rc != nil}
+	if rc != nil {
+		o.Gone = func() bool { return app.contextGone(rc.Name) }
+	}
+	return agentdevice.Run(ctx, &o), true
+}
+
+// frontSend is this front's call path for a front command: serve through the named context, else the core on this
+// machine; rc is the context, nil for the core.
+func (app *frontend) frontSend(contextName string) (agentdevice.Send, *remote.Resolved, error) {
+	caller, resolved, err := app.resolveRemote(contextName)
+	if err != nil {
+		return nil, nil, err
+	}
+	var rc *remote.Resolved
+	if caller != nil {
+		rc = &resolved
+	}
+	return func(ctx context.Context, call *wire.Call, streams local.Streams, sink local.ArtifactSink) (wire.Exit, error) {
 		if caller != nil {
 			return caller.Call(ctx, call, &callerio.Transfer{}, streams, nil, sink)
 		}
 		return app.client.Call(ctx, call, nil, streams, nil, sink)
-	}
-	o := agentdevice.Options{Core: &agentdevice.FrontCore{Send: send, Device: device, Origin: callOrigin(app.lookupEnv)},
-		Admit: agentdevice.KernelAdmission(), Stderr: app.stderr, Device: string(device), ConfigOut: configOut,
-		RuntimeDir: app.getenv("XDG_RUNTIME_DIR"), StateDir: local.StateDir(), Env: os.Environ(), Command: command, Remote: caller != nil}
-	if caller != nil {
-		o.Gone = func() bool { return app.contextGone(rc.Name) }
-	}
-	return agentdevice.Run(ctx, &o), true
+	}, rc, nil
 }
 
 // contextGone reports a context the store no longer has.

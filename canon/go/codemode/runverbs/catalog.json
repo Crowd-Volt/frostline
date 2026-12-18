@@ -130,6 +130,7 @@
   "_connect",
   "compare",
   "agent-device",
+  "_device-hub",
   "record analyze",
   "team",
   "serve"

@@ -17634,6 +17634,13 @@
    "impl": "front",
    "doc": "Serve the agent-device daemon protocol on 127.0.0.1 for one device, so an agent-device client drives it."
   },
+  "_device-hub": {
+   "cli_only": "serves another client's protocol on the person's machine, not inside a script",
+   "exposure": "cli-only",
+   "site": "caller",
+   "impl": "front",
+   "doc": "Serve the device hub protocol T3 Code's Device panel speaks on 127.0.0.1, for the devices this caller can see."
+  },
   "record analyze": {
    "cli_only": "reads a kept take on the person's machine; d.record({analyze}) returns the same analysis in a script",
    "exposure": "cli-only",

@@ -83,13 +83,13 @@ func Run(ctx context.Context, o *Options) int {
 		core = &boundCore{Core: core, gone: o.Gone}
 	}
 	adapter := NewAdapter(core, o.Device, time.Now, fatal)
-	log := &refusalLog{say: say}
+	log := &RefusalLog{say: say}
 	refused := func(err error) {
 		if errors.Is(err, ErrSecretLeaked) {
 			fatal(err)
 			return
 		}
-		log.refused(time.Now(), err)
+		log.Refused(time.Now(), err)
 	}
 	srv := &server{adapter: adapter, admit: o.Admit, refused: refused, secret: secret, host: host, instance: instance,
 		version: daemonVersion(o.Version)}

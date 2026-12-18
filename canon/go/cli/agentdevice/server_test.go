@@ -571,13 +571,13 @@ func TestConnectionCapAndAdmissionOffTheAcceptLoop(t *testing.T) {
 
 func TestRefusalLogHoldsBackAFlood(t *testing.T) {
 	var lines []string
-	log := &refusalLog{say: func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }}
+	log := &RefusalLog{say: func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }}
 	start := time.Unix(1000, 0)
 	refusal := errors.New("refused a connection from uid 1004")
 	for i := range 50 {
-		log.refused(start.Add(time.Duration(i)*time.Millisecond), refusal)
+		log.Refused(start.Add(time.Duration(i)*time.Millisecond), refusal)
 	}
-	log.refused(start.Add(1500*time.Millisecond), refusal)
+	log.Refused(start.Add(1500*time.Millisecond), refusal)
 	if len(lines) != 2 || lines[0] != refusal.Error() || !strings.Contains(lines[1], "and 49 more") {
 		t.Fatalf("lines: %q", lines)
 	}

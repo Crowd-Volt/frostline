@@ -56,10 +56,10 @@ func (s *server) httpServer() *http.Server {
 // maxConns caps the connections open or being admitted at once (A4).
 const maxConns = 16
 
-// admitListener hands each accepted connection on unread, holding one of maxConns slots until it closes. Admission runs in
+// Listener hands each accepted connection on unread, holding one of maxConns slots until it closes. Admission runs in
 // the connection's own goroutine at its first read or write (admittedConn), never in the accept loop, so a refused process
 // that connects in a loop costs that loop no /proc scan and can hold at most the slots its connections occupy.
-type admitListener struct {
+type Listener struct {
 	net.Listener
 	admit   Admitter
 	refused func(error)
@@ -67,11 +67,12 @@ type admitListener struct {
 	secret  string
 }
 
-func newAdmitListener(l net.Listener, admit Admitter, secret string, refused func(error)) *admitListener {
-	return &admitListener{Listener: l, admit: admit, refused: refused, secret: secret, slots: make(chan struct{}, maxConns)}
+func newAdmitListener(l net.Listener, admit Admitter, secret string, refused func(error)) *Listener {
+	return &Listener{Listener: l, admit: admit, refused: refused, secret: secret, slots: make(chan struct{}, maxConns)}
 }
 
-func (l *admitListener) Accept() (net.Conn, error) {
+// Accept returns the next connection, to be admitted at its first read or write; it waits while maxConns are open.
+func (l *Listener) Accept() (net.Conn, error) {
 	l.slots <- struct{}{} // at the cap, new connections wait in the kernel's backlog
 	c, err := l.Listener.Accept()
 	if err != nil {
@@ -86,7 +87,7 @@ func (l *admitListener) Accept() (net.Conn, error) {
 type admittedConn struct {
 	net.Conn
 	err    error
-	l      *admitListener
+	l      *Listener
 	admit  sync.Once
 	closed sync.Once
 }
@@ -122,16 +123,20 @@ func (c *admittedConn) Close() error {
 	return c.Conn.Close()
 }
 
-// refusalLog says each refusal at most once a second, with a count of the ones it held back, so a process that connects in
+// printf says a line made from a format and its arguments.
+type printf func(format string, args ...any)
+
+// RefusalLog says each refusal at most once a second, with a count of the ones it held back, so a process that connects in
 // a loop cannot flood the person's terminal.
-type refusalLog struct {
+type RefusalLog struct {
 	last    time.Time
-	say     func(string, ...any)
+	say     printf
 	mu      sync.Mutex
 	skipped int
 }
 
-func (r *refusalLog) refused(now time.Time, err error) {
+// Refused says err, or counts it when a refusal was said less than a second before now.
+func (r *RefusalLog) Refused(now time.Time, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.last.IsZero() && now.Sub(r.last) < time.Second {
@@ -311,3 +316,12 @@ func (s *server) rpc(w http.ResponseWriter, r *http.Request) {
 	}
 	rpcResult(w, req.ID, data)
 }
+
+// AdmitListener is the admission this adapter's listener gives, for another loopback server of the front (cli/devicehub):
+// at most maxConns connections, each admitted before its first byte, a refused one closed unserved.
+func AdmitListener(l net.Listener, admit Admitter, secret string, refused func(error)) *Listener {
+	return newAdmitListener(l, admit, secret, refused)
+}
+
+// NewRefusalLog is a RefusalLog that says through say, for another loopback server of the front (cli/devicehub).
+func NewRefusalLog(say printf) *RefusalLog { return &RefusalLog{say: say} }

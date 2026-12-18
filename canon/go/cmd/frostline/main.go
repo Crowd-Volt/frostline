@@ -216,6 +216,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if code, handled := app.routeAgentDevice(ctx, tokens, jsonMode, contextName, explicitDevice); handled {
 			return code
 		}
+		if code, handled := app.routeDeviceHub(ctx, tokens, jsonMode, contextName, explicitDevice); handled {
+			return code
+		}
 		refuse := func(kind render.ClientErrorKind, message, next string, code int) int {
 			return writeCommandError(app.stdout, app.stderr, "record analyze", jsonMode, kind, message, next, code)
 		}
