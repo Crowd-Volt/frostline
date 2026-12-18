@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">Run iOS simulator builds on arm64 Linux.<br>Give your coding agent an iPhone.</h3>
+<h3 align="center">Run iOS simulator apps on arm64 Linux.<br>Give your coding agent an iPhone.</h3>
 
 <p align="center">
   <a href="https://frostline.sh">frostline.sh</a> ·
@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/assets/frostline-loop.mp4"><img src="docs/assets/frostline-loop.webp" alt="App code becomes a box, drops into a Linux terminal and runs natively, then fans out to a grid of agent phones." width="360"></a>
+  <a href="docs/assets/frostline-loop.mp4"><img src="docs/assets/frostline-loop.webp" alt="An iOS app runs natively on arm64 Linux, then a grid of phones runs at once: one iPhone per agent." width="360"></a>
 </p>
 
 ```sh
