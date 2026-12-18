@@ -1,0 +1,160 @@
+/* classes come from src/ only: the committed dist/ would feed the last build's bundle back in */
+@import "tailwindcss" source(".");
+
+/* One system. Black and white surfaces; blue is the one main accent (you have control, changed regions, the primary
+   action); orange means only "needs you"; red only marks a failure, as a glyph and text. Four type sizes.
+   Blue and orange are the brand's (docs/assets/brand.json). Blue as small text on black is one step lighter (5.6:1;
+   the brand blue is 4.4:1), and white on a blue fill is 4.5:1. */
+@theme {
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --color-bg: #0a0a0a;
+  --color-raised: #121212;
+  --color-raised-2: #181818;
+  --color-line: rgb(255 255 255 / 0.08);
+  --color-line-2: rgb(255 255 255 / 0.13);
+  --color-fg: #ededed;
+  --color-fg-2: #a3a3a3;
+  --color-fg-3: #6f6f6f;
+  --color-blue: #2d6bff;
+  --color-blue-text: #4d81ff;
+  --color-blue-ink: #ffffff;
+  --color-orange: #ff6a1f;
+  --color-red: #ff5a52;
+
+  --text-meta: 12px;
+  --text-meta--line-height: 16px;
+  --text-ui: 13px;
+  --text-ui--line-height: 18px;
+  --text-body: 15px;
+  --text-body--line-height: 22px;
+  --text-head: 28px;
+  --text-head--line-height: 34px;
+  --text-head--letter-spacing: -0.022em;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 18px;
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    overflow: hidden;
+  }
+  ::selection {
+    background: rgb(45 107 255 / 0.4);
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-blue);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  /* quiet scrollbars: present when scrolling, never a grey rail */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.12) transparent;
+  }
+}
+
+@layer components {
+  /* the press: instant, small, from the element itself (Emil) */
+  .press {
+    transition: transform 140ms var(--ease-out), background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+  }
+  .press:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .press:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* popovers scale from their trigger; tooltips are quicker than menus (Emil) */
+.tip,
+.menu {
+  transform-origin: var(--radix-tooltip-content-transform-origin, var(--radix-dropdown-menu-content-transform-origin, var(--radix-popover-content-transform-origin)));
+}
+.tip[data-state="delayed-open"],
+.tip[data-state="instant-open"] {
+  animation: pop-in 125ms var(--ease-out);
+}
+.tip[data-state="instant-open"] {
+  animation-duration: 0ms;
+}
+.menu[data-state="open"] {
+  animation: pop-in 160ms var(--ease-out);
+}
+.menu[data-state="closed"] {
+  animation: pop-out 100ms ease-out forwards;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+/* the fingertip: shown on press at once, so the device's answer (~90 ms) never feels late */
+.finger {
+  cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'><circle cx='12' cy='12' r='7.5' fill='rgba(255,255,255,0.20)' stroke='rgba(0,0,0,0.30)'/></svg>") 12 12, pointer;
+}
+.touch-dot {
+  background: rgb(255 255 255 / 0.32);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18);
+}
+.touch-dot.is-up {
+  animation: touch-up 240ms var(--ease-out) forwards;
+}
+@keyframes touch-up {
+  to {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+.spin {
+  animation: spin 700ms linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tip,
+  .menu,
+  .touch-dot.is-up {
+    animation-duration: 0ms !important;
+  }
+}

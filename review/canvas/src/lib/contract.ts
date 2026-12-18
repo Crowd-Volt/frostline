@@ -1,0 +1,106 @@
+// The live canvas server's CONTRACT v1 (review/live/live.py, lane live-canvas), as the page reads it.
+// Fields marked "later" are asks S2–S5 of FLOWS-canvas-ui.md. The page shows them when a server sends them and shows nothing
+// in their place until then: no state here is ever guessed.
+
+export type Points = [number, number]
+
+/** the MCP client an agent's session named at its start (S5): the agent's own words about itself, never an identity a
+ * check relies on, so the page shows it as what the agent says it is */
+export interface AgentClient {
+  name: string
+  version?: string
+  project?: string
+}
+
+/** an agent asked for a person (later: S2) */
+export interface Needs {
+  why: string
+  since?: number
+}
+
+export interface DeviceRow {
+  name: string
+  app: string | null
+  /** the page's own field: the app's display name from /v1/apps (the row's `app` is the name it is started by) */
+  display?: string
+  state: string | null
+  paused: boolean
+  label: string | null
+  /** an agent session's device (a- name) */
+  agent: boolean
+  /** the agent's client, as it named itself (S5) */
+  client?: AgentClient | null
+  type: string | null
+  standby: boolean
+  points: Points | null
+  watched: boolean
+  /** v1: true while any browser holds the lease. Later (S3): who drives */
+  driven: boolean | 'you' | 'agent' | 'other'
+  needs?: Needs | null
+  /** only from the dev replay server: this device replays a recorded run */
+  replay?: { recorded: string | null; driver: { kind: string; title?: string; file?: string | null } | null } | null
+}
+
+export interface DevicesReply {
+  devices: DeviceRow[]
+  scope: 'host' | 'grant'
+  device: string | null
+  /** a take-over link's own grant id; null for the host token */
+  grant?: string | null
+  review: string | null
+  replay?: boolean
+}
+
+export interface CallResult {
+  ok?: boolean
+  ms?: number
+  error?: string
+  message?: string
+  [k: string]: unknown
+}
+
+export interface CallRow {
+  t: number
+  argv: string[]
+  result?: CallResult
+  cut?: boolean
+}
+
+/** who made a call: the core says agent (an MCP or Code Mode call) or person (the CLI: this page's own inputs, or a shell) */
+export type By = 'agent' | 'person'
+
+export type StreamRecord =
+  | { source: 'status'; device: string; live?: 0 | 1; session?: string | null; w?: number; h?: number; why?: string; needs?: Needs | null }
+  | { source: 'frames'; device: string; frame: number; w: number; h: number; type: string; bytes: number }
+  | { source: 'calls'; device: string; call: number; row: CallRow; by?: By | null; grant?: string; status?: 'held' }
+  | { source: 'calls'; device: string; resync: 'calls' }
+  | { source: 'input'; device: string; input: number; kind: string; ok: boolean; sent_ms?: number; error?: string; by?: By; grant?: string; t?: number; name?: string; x?: number; y?: number; x1?: number; y1?: number; x2?: number; y2?: number }
+  | { source: string; device: string; [k: string]: unknown }
+
+export type Kind = 'frames' | 'calls' | 'scene'
+
+export type InputBody =
+  | { kind: 'tap'; x: number; y: number }
+  | { kind: 'swipe'; x1: number; y1: number; x2: number; y2: number; ms: number }
+  | { kind: 'type'; text: string }
+  | { kind: 'key'; name: string }
+  | { kind: 'home' }
+  | { kind: 'rotate'; to: 'portrait' | 'landscape-left' | 'landscape-right' | 'upside-down' }
+
+export function appName(d: Pick<DeviceRow, 'app' | 'name' | 'display'>): string {
+  if (d.display) return d.display
+  const a = (d.app || '').replace(/\.app$/i, '').trim()
+  return a || (d.name === '-' ? 'This device' : d.name)
+}
+
+export function isAgent(d: DeviceRow): boolean {
+  return !!d.agent
+}
+
+/** what the agent says it is, for an agent's device only: "says Claude Code 2.1 · ignite". The client names itself, so the
+ * page never shows it as a fact or a label of its own */
+export function agentClient(d: DeviceRow): string | null {
+  const c = d.agent ? d.client : null
+  if (!c?.name) return null
+  return `says ${c.name}${c.version ? ' ' + c.version : ''}${c.project ? ' · ' + c.project : ''}`
+}

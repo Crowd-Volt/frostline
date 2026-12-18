@@ -27,7 +27,11 @@ once with --build-in. Whichever route, each file's sha256 is checked against FIL
 What the build runs is pinned too: Skia by commit and its git dependencies by the commits its DEPS names; gn, ninja,
 emscripten and node (TOOLCHAIN) and the JRE by sha256, each fetched and checked here and put where Skia's scripts and emsdk
 look first, because they check none of them; emscripten's own npm packages by the integrity hashes of the
-package-lock.json in its checked archive. Every step runs in a process group of its own that ends with it, on BUILD_SECONDS
+package-lock.json in its checked archive. Skia's bin/fetch-gn and bin/fetch-ninja are replaced for the build by stubs that
+fetch nothing; the build stops when the checkout's DEPS or emsdk name another ninja, emscripten or node than ours (before
+emsdk install), and when emsdk's downloads/ holds anything but the two checked archives after it installs (SEC-3368 FU1,
+SEC-3413 FU-1). Every download has the build's deadline as a whole, not only per read. The release route's
+gh calls each have a time limit, past which their whole process group is stopped. Every step runs in a process group of its own that ends with it, on BUILD_SECONDS
 and when this process dies (keep_group), so a stopped build leaves nothing running. The kit is the only place the browser's copy comes from: live.py serves it, checked against FILES
 again at its start, and nothing reaches out for it while serving.
 """
@@ -37,6 +41,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -94,17 +99,22 @@ TOOLCHAIN = {
 }
 TOOL_MAX = 512 << 20   # a download larger than this is not the pinned archive (the largest is ~300 MB)
 BUILD_SECONDS = 3000   # the whole build, every step together; past it the step's process group is stopped
-# bin/fetch-gn in the build's checkout: Skia's own downloads gn and checks nothing, and compile.sh and git-sync-deps run it
-FETCH_GN = '''#!/usr/bin/env python3
-# Put here by canon/stack/kit/fetch_canvaskit.py in place of Skia's own, which downloads gn and checks nothing: bin/gn is
-# the gn of a checked archive. Nothing is fetched; a gn that is not that one stops the build.
+# bin/fetch-gn and bin/fetch-ninja in the build's checkout: Skia's own download gn and ninja (ninja whenever DEPS names
+# another version than bin/ninja.version) and check nothing, and compile.sh and git-sync-deps run them
+FETCH_STUBS = ('bin/fetch-gn', 'bin/fetch-ninja')
+FETCH_STUB = '''#!/usr/bin/env python3
+# Put here by canon/stack/kit/fetch_canvaskit.py in place of Skia's own bin/fetch-%(tool)s, which downloads %(tool)s and
+# checks nothing: %(paths)s hold the %(tool)s of a checked archive. Nothing is fetched; a %(tool)s that is not that one
+# stops the build.
 import hashlib, os, sys
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
-for path in ('bin/gn', 'third_party/gn/gn'):
+for path in %(paths)r:
     with open(path, 'rb') as f:
-        if hashlib.sha256(f.read()).hexdigest() != %r:
-            sys.exit('fetch-gn: %%s is not the checked gn' %% path)
+        if hashlib.sha256(f.read()).hexdigest() != %(sha)r:
+            sys.exit('fetch-%(tool)s: %%s is not the checked %(tool)s' %% path)
 '''
+GH_SECONDS = 120   # one gh call that lists the releases or fetches a release's SHA256SUMS (SEC-3368 FU4)
+GH_DOWNLOAD_SECONDS = 900   # gh fetching the pinned files of a release (~8 MB), its whole process group stopped past it
 MAX_FILE = 64 << 20   # a file larger than this is not the pinned file: refused before it is read
 RELEASES = 20   # the newest releases looked at for them
 
@@ -208,15 +218,24 @@ def machine():
     return {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(m, m)
 
 
-def fetch_checked(url, want, dest, most=TOOL_MAX):
-    """Download URL to DEST, refused (and removed) unless it is at most MOST bytes and its sha256 is WANT -> DEST"""
+def fetch_checked(url, want, dest, most=TOOL_MAX, deadline=None):
+    """Download URL to DEST, refused (and removed) unless it is at most MOST bytes and its sha256 is WANT -> DEST. Past
+    DEADLINE (a time.monotonic(); by default 300 s a read and no end) it stops, the part removed."""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + '.part')
     h, size = hashlib.sha256(), 0
+
+    def left():
+        if deadline is None:
+            return 300
+        if time.monotonic() >= deadline:
+            raise SystemExit('fetch_canvaskit: %s ran past the build\'s deadline' % url)
+        return max(1.0, min(300.0, deadline - time.monotonic()))
     try:
-        with urllib.request.urlopen(url, timeout=300) as r, open(part, 'wb') as f:
+        with urllib.request.urlopen(url, timeout=left()) as r, open(part, 'wb') as f:
             for block in iter(lambda: r.read(1 << 20), b''):
+                left()
                 size += len(block)
                 if size > most:
                     raise SystemExit('fetch_canvaskit: %s is larger than %d bytes, not the pinned one' % (url, most))
@@ -246,27 +265,72 @@ def unzip_one(archive, name, dest):
     return dest
 
 
-def put_gn(skia, pins):
+def put_gn(skia, pins, deadline=None):
     """bin/gn (and depot_tools' third_party/gn/gn) from the checked archive, and a bin/fetch-gn that fetches nothing and
     stops the build unless they are that gn"""
-    archive = fetch_checked(*pins['gn'], skia / 'out' / 'toolchain' / 'gn.zip')
+    archive = fetch_checked(*pins['gn'], skia / 'out' / 'toolchain' / 'gn.zip', deadline=deadline)
     gn = unzip_one(archive, 'gn', skia / 'bin' / 'gn')
     unzip_one(archive, 'gn', skia / 'third_party' / 'gn' / 'gn')
-    (skia / 'bin' / 'fetch-gn').write_text(FETCH_GN % sha(gn))
+    stub(skia, 'gn', ('bin/gn', 'third_party/gn/gn'), sha(gn))
 
 
-def put_ninja_and_emsdk(skia, pins):
-    """third_party/ninja/ninja from the checked archive, recorded in bin/ninja.version as bin/fetch-ninja records what it
-    downloads (so it says "Already up to date"), and emsdk's two archives in its downloads/ folder by the names it gives them
-    (it reuses a file there when EMSDK_KEEP_DOWNLOADS is set)"""
-    ninja = unzip_one(fetch_checked(*pins['ninja'], skia / 'out' / 'toolchain' / 'ninja.zip'), 'ninja',
-                      skia / 'third_party' / 'ninja' / 'ninja')
-    (skia / 'bin' / 'ninja.version').write_text(json.dumps({'version': NINJA, 'sha256': sha(ninja)}, sort_keys=True,
-                                                           indent=2))
+def stub(skia, tool, paths, digest):
+    (skia / 'bin' / ('fetch-' + tool)).write_text(FETCH_STUB % {'tool': tool, 'paths': paths, 'sha': digest})
+
+
+def emsdk_downloads(skia, pins):
+    """{path in emsdk's downloads/ folder: (url, sha256)}: emscripten's and node's archives by the names emsdk gives them"""
     downloads = skia / 'third_party' / 'externals' / 'emsdk' / 'downloads'
-    for name, prefix in (('emscripten', EMSCRIPTEN + '-'), ('node', '')):
-        url, want = pins[name]
-        fetch_checked(url, want, downloads / (prefix + url.rsplit('/', 1)[1]))
+    return {downloads / (prefix + pins[name][0].rsplit('/', 1)[1]): pins[name]
+            for name, prefix in (('emscripten', EMSCRIPTEN + '-'), ('node', ''))}
+
+
+def put_ninja_and_emsdk(skia, pins, deadline=None):
+    """third_party/ninja/ninja from the checked archive with a bin/fetch-ninja that fetches nothing and stops the build
+    unless it is that ninja, and emsdk's two archives in its downloads/ folder by the names it gives them (it reuses a file
+    there when EMSDK_KEEP_DOWNLOADS is set)"""
+    ninja = unzip_one(fetch_checked(*pins['ninja'], skia / 'out' / 'toolchain' / 'ninja.zip', deadline=deadline), 'ninja',
+                      skia / 'third_party' / 'ninja' / 'ninja')
+    stub(skia, 'ninja', ('third_party/ninja/ninja',), sha(ninja))
+    for path, (url, want) in emsdk_downloads(skia, pins).items():
+        fetch_checked(url, want, path, deadline=deadline)
+
+
+def expect_our_pins(skia, pins):
+    """SEC-3368 FU1: the checkout's DEPS must name our ninja, and its emsdk our emscripten for EMSDK and our node (by
+    version and, for this machine, by file: PINS'). Our fetch stubs and downloads/ files stand in for theirs only then; on a
+    pin bump that left one behind, the build stops here, before emsdk install could fetch or run anything."""
+    found = re.findall(r"'ninja_version':\s*'(\S+)'", (skia / 'DEPS').read_text())   # as Skia's bin/fetch-ninja reads it
+    if found != [NINJA]:
+        raise SystemExit('fetch_canvaskit: DEPS at %s names ninja %s, not the pinned %s: pin what it names (NINJA, '
+                         'TOOLCHAIN)' % (SKIA_COMMIT[:12], found, NINJA))
+    tags = skia / 'third_party' / 'externals' / 'emsdk' / 'emscripten-releases-tags.json'
+    named = json.loads(tags.read_text()).get('releases', {}).get(EMSDK)
+    if named != EMSCRIPTEN:
+        raise SystemExit('fetch_canvaskit: emsdk at %s names emscripten %s for %s, not the pinned %s: pin what it names '
+                         '(EMSCRIPTEN, TOOLCHAIN)' % (SKIA_COMMIT[:12], named, EMSDK, EMSCRIPTEN))
+    arch = {'x86_64': 'x86_64', 'aarch64': 'arm64'}.get(machine())
+    try:   # the releases sdk for 64-bit Linux, and the node tool emsdk installs for this machine
+        manifest = json.loads((skia / 'third_party' / 'externals' / 'emsdk' / 'emsdk_manifest.json').read_text())
+        uses = [sdk['uses'] for sdk in manifest['sdks'] if sdk.get('version') == 'releases-%releases-tag%'
+                and sdk.get('bitness') == 64 and sdk.get('os') == 'linux']
+        files = [t.get('linux_url') for t in manifest['tools'] if t.get('id') == 'node' and t.get('version') == NODE
+                 and t.get('bitness') == 64 and t.get('arch') == arch]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise SystemExit('fetch_canvaskit: emsdk at %s has no readable emsdk_manifest.json: %s' % (SKIA_COMMIT[:12], e)) from None
+    if len(uses) != 1 or 'node-%s-64bit' % NODE not in uses[0] or files != [pins['node'][0].rsplit('/', 1)[1]]:
+        raise SystemExit('fetch_canvaskit: emsdk at %s installs node %s (%s), not the pinned %s (%s): pin what it names '
+                         '(NODE, TOOLCHAIN)' % (SKIA_COMMIT[:12], uses, files, NODE, pins['node'][0].rsplit('/', 1)[1]))
+
+
+def expect_only_checked_downloads(skia, pins):
+    """SEC-3368 FU1: after emsdk install its downloads/ folder holds the two checked archives and nothing else. Another
+    file there is one emsdk fetched itself, unchecked: the build stops before activate and compile.sh run it."""
+    want = {path.name: digest for path, (_, digest) in emsdk_downloads(skia, pins).items()}
+    folder = next(iter(emsdk_downloads(skia, pins))).parent
+    got = {p.name: (sha(p) if p.is_file() and not p.is_symlink() else 'not a file') for p in folder.iterdir()}
+    if got != want:
+        raise SystemExit('fetch_canvaskit: emsdk downloads/ holds %s, not only the checked %s' % (sorted(got), sorted(want)))
 
 
 def build(skia, deadline=None):
@@ -284,21 +348,24 @@ def build(skia, deadline=None):
     run(['git', '-C', str(skia), '-c', 'gc.auto=0', 'fetch', '--filter=blob:none', 'origin', SKIA_COMMIT], deadline=deadline)
     run(['git', '-C', str(skia), '-c', 'advice.detachedHead=false', 'checkout', '--detach', SKIA_COMMIT], deadline=deadline)
     try:
-        put_gn(skia, pins)   # before git-sync-deps, which runs bin/fetch-gn
+        put_gn(skia, pins, deadline=deadline)   # before git-sync-deps, which runs bin/fetch-gn
         run([sys.executable, 'tools/git-sync-deps'], cwd=skia, env=dict(os.environ, GIT_SYNC_DEPS_SKIP_EMSDK='1'),
             deadline=deadline)
-        put_ninja_and_emsdk(skia, pins)
+        expect_our_pins(skia, pins)
+        put_ninja_and_emsdk(skia, pins, deadline=deadline)
         emsdk = skia / 'third_party' / 'externals' / 'emsdk' / 'emsdk.py'
         for step in ('install', 'activate'):
             run([sys.executable, str(emsdk), step, '--permanent', EMSDK], cwd=skia,
                 env=dict(os.environ, EMSDK_KEEP_DOWNLOADS='1'), deadline=deadline)
+            if step == 'install':
+                expect_only_checked_downloads(skia, pins)
         out = skia / 'out' / 'canvaskit-frostline'
         env = dict(os.environ, BUILD_DIR=str(out))
         if machine() == 'aarch64':
             env['PATH'] = '%s%s%s' % (jre(skia / 'out' / 'jre', deadline), os.pathsep, env.get('PATH', ''))
         run(['./compile.sh', *FLAGS], cwd=skia / 'modules' / 'canvaskit', env=env, deadline=deadline)
-    finally:   # the checkout's own fetch-gn back, so a later checkout of another commit is not refused
-        subprocess.run(['git', '-C', str(skia), 'checkout', '--', 'bin/fetch-gn'], capture_output=True)
+    finally:   # the checkout's own fetch scripts back, so a later checkout of another commit is not refused
+        subprocess.run(['git', '-C', str(skia), 'checkout', '--', *FETCH_STUBS], capture_output=True)
     return out
 
 
@@ -307,28 +374,49 @@ def jre(folder, deadline=None):
     folder = Path(folder)
     if not (folder / 'bin' / 'java').is_file():
         folder.mkdir(parents=True, exist_ok=True)
-        archive = fetch_checked(JRE_URL, JRE_SHA256, folder.with_suffix('.tar.gz'), JRE_MAX)
+        archive = fetch_checked(JRE_URL, JRE_SHA256, folder.with_suffix('.tar.gz'), JRE_MAX, deadline=deadline)
         run(['tar', '-xzf', str(archive), '-C', str(folder), '--strip-components=1', '--no-same-owner'], deadline=deadline)
         archive.unlink()
     return folder / 'bin'
+
+
+def gh(argv):
+    """gh ARGV in a process group of its own, stdout and stderr captured; past GH_SECONDS the whole group is stopped and
+    subprocess.TimeoutExpired raised"""
+    p = subprocess.Popen(['gh', *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=GH_SECONDS)
+    except BaseException:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)   # p is not reaped yet: its group id is still its own
+        except ProcessLookupError:
+            pass
+        p.communicate()
+        raise
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
 def from_release(scratch, repo, releases=RELEASES):
     """-> a folder holding the pinned files from the newest of REPO's (OWNER/NAME) last RELEASES releases whose SHA256SUMS lists both with
     their pinned sha256, or None. gh reads the repository; a release that lists other bytes is passed over."""
     try:
-        listed = subprocess.run(['gh', 'release', 'list', '-R', repo, '-L', str(releases), '--json', 'tagName'],
-                                capture_output=True, text=True)
+        listed = gh(['release', 'list', '-R', repo, '-L', str(releases), '--json', 'tagName'])
     except OSError as e:   # no gh here
         print('fetch_canvaskit: gh could not run: %s' % e)
+        return None
+    except subprocess.TimeoutExpired:
+        print('fetch_canvaskit: gh did not list %s releases in %d s' % (repo, GH_SECONDS))
         return None
     if listed.returncode:
         print('fetch_canvaskit: gh could not list %s releases: %s' % (repo, listed.stderr.strip()[:200]))
         return None
     for tag in [row['tagName'] for row in json.loads(listed.stdout or '[]')]:
         folder = Path(scratch) / tag.replace('/', '_')
-        got = subprocess.run(['gh', 'release', 'download', tag, '-R', repo, '-D', str(folder), '-p', 'SHA256SUMS'],
-                             capture_output=True, text=True)
+        try:
+            got = gh(['release', 'download', tag, '-R', repo, '-D', str(folder), '-p', 'SHA256SUMS'])
+        except subprocess.TimeoutExpired:
+            print('fetch_canvaskit: gh did not fetch the SHA256SUMS of %s in %d s' % (tag, GH_SECONDS))
+            return None
         if got.returncode:
             continue
         rows = {}
@@ -337,7 +425,8 @@ def from_release(scratch, repo, releases=RELEASES):
             rows[name] = digest
         if any(rows.get(name) != want for name, want in FILES.items()):
             continue
-        run(['gh', 'release', 'download', tag, '-R', repo, '-D', str(folder), *[a for n in FILES for a in ('-p', n)]])
+        run(['gh', 'release', 'download', tag, '-R', repo, '-D', str(folder), *[a for n in FILES for a in ('-p', n)]],
+            deadline=time.monotonic() + GH_DOWNLOAD_SECONDS)
         print('fetch_canvaskit: from release %s of %s' % (tag, repo))
         return folder
     print('fetch_canvaskit: none of the last %d releases of %s carries the pinned files' % (releases, repo))

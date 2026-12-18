@@ -1,0 +1,2211 @@
+#!/usr/bin/env python3
+"""The live canvas of a Frostline host: every device in one browser page, each drivable, with the calls made on it. Built only on
+the public `frostline` CLI (no kit or core files).
+
+  live.py [--listen 127.0.0.1:7447] [--token-file FILE] [--origin http://dev-box:8486] [--review URL] [--cli frostline]
+
+In our setup the review server (serve.py --lab) runs it on the lab and forwards it to the tailnet; a take-over is a grant of it.
+
+One command, off until run. It binds to loopback, the tailnet (100.64.0.0/10) or an RFC 1918 address, never another, and
+answers only a Host header naming its own address or an --allow-host. Every /v1 call needs `Authorization: Bearer TOKEN`. The
+host token is read from --token-file (minted mode 600 when missing), and it is never printed. It can mint a grant: a token for
+one device's current session, for a while, which is what a take-over link carries. A grant ends at its time, when the host
+revokes it, or when its device's session ends or changes (a later device of the same name is not its device). A grant may drive
+the device (the default) or only watch it ("drive": false). Revoking a grant also ends the lease it held.
+
+Limits: a request body of at most MAX_BODY bytes (a still: MAX_STILL), a socket idle for TIMEOUT_S ends, a request line,
+headers and body take at most HEADER_S in all (from the connect, or from the end of the last reply; a still's body
+STILL_BODY_S), and a token, its scope and its right to drive are judged before a body is read. At most MAX_CONNECTIONS
+connections: when full, a new one ends the oldest connection no token has authenticated, never a request or stream made with
+a token. One grant holds at most GRANT_CONNECTIONS of them and all grants together at most MAX_CONNECTIONS - HOST_RESERVE, so
+the host always gets in; a revoked grant's connections end at once. At most STREAMS_PER_GRANT streams per grant
+(STREAMS_PER_HOST for the host token), and at most PROCS_PER_DEVICE CLI processes per
+device at once for its input and stills: past that, 429. Input runs in the order it came; typed text is one line.
+
+A device is watched while some browser streams it: one held `frostline --device NAME live` per watched device carries its
+frames (sent only when the screen changed), the calls made on it (an agent's d.* calls and look results) and the touches sent
+to it. It ends IDLE_S after its last watcher and its input lease go, so an unwatched device costs nothing here.
+
+  GET    /                       the app (review/canvas's build; the token travels in the URL fragment, never to this server)
+  GET    /canvas/...             the app's files (hashed assets: immutable)
+  GET    /v1/devices             the host's devices (`frostline device list`), less the core's internal ones; a grant sees its own,
+                                 and its own id as "grant".
+                                 Each row: driven ("you" when a lease named in X-Frostline-Lease holds it, "other" for another
+                                 person, "agent" for an agent's calls in the last AGENT_RECENT_S, else null), needs ({why,
+                                 since} while an agent's d.ask waits) and client ({name, version, project} of an agent's MCP client)
+  GET    /v1/apps                the installed apps (`frostline app list`)                                         host token only
+  GET    /v1/stream?d=NAME:KIND[+KIND],...   one held response of records for every device it names (below)
+  POST   /v1/d/NAME/lease        take or renew the device's input lease: {"lease": ID}; 409 while another browser holds it.
+                                 While a person holds it, the core holds the device (`device hold`): an agent's d.* calls on it
+                                 fail fast with person-driving.
+  DELETE /v1/d/NAME/lease        {"lease", "note"?}: give it back (`device release --owner`: a later lease's hold stays); the
+                                 note (one line, at most 500 characters, to the core on stdin, never in a calls row) is the
+                                 answer to the agent's pending d.device.ask(why), if one waits -> {"answered": true|false}.
+                                 Input queued here is dropped; the core answers once the line being sent has landed, and sends
+                                 no later one ("landed": false when it did not see it land: the live session then ends).
+                                 502 when the core's release failed (its hold then lapses on its own; the live session ends)
+  POST   /v1/d/NAME/input        {"lease", "kind": tap|swipe|type|key|home|rotate, ...}; 202 at once, 429 when the device's
+                                 input queue is full or INPUT_QUEUE lines are still unanswered. Typed text (one line of keys a
+                                 US keyboard has) goes down the live session with the lease's hold id: the core sends it only
+                                 while that hold is live (on a core whose live session takes touches only: `type --secret` on
+                                 stdin). The call log and every watcher see that something was typed, never the text.
+  POST   /v1/devices             {"app", "name"}: start a device on an installed app (`frostline up`)            host token only
+  DELETE /v1/d/NAME              stop it (`frostline --device NAME down`)                                          host token only
+  GET    /v1/jobs                the starts and stops of the last hour                                             host token only
+  POST   /v1/grants              {"device", "minutes", "drive"?, "exclusive"?} -> {"token", "id"}; drive false: watch only;
+                                 exclusive: the device's other grants end first (a take-over's)                 host token only
+  DELETE /v1/grants/ID           end a grant (its device's lease goes with it)                                     host token only
+  GET    /v1/d/NAME/still        the device's last picture (its last streamed frame, else a posted still, else `look --now`):
+                                 for a paused or standby device in an overview
+  POST   /v1/d/NAME/still        a PNG/JPEG body: the still to show while nothing streams it (take-over posts each frozen
+                                 state's picture just before its pause)                                            host token only
+  GET    /v1/stats               sessions, frames, inputs and stream timings (measurement)                         host token only
+
+The stream is the record format of `frostline live` itself: a JSON line, and when it has "bytes": N, exactly N bytes after it.
+Every record names its "device" and "source". Sources, per device:
+  frames  {"frame": SEQ, "w", "h", "type", "bytes", "presented_unix_ms"} + image. Latest wins: a browser that reads slowly
+          skips frames, never queues them.
+  calls   {"call": N, "session", "by", "grant"?, "status"?, "row": {"t", "argv", "result", "by", "status"?}}, each call made
+          on the device's session SESSION. by: "agent" (an agent session's call) or "person" (a shell's, a page's controls);
+          grant: the grant whose page's controls made it ("host" for the host token's), on a person's call this server ran for
+          a page; status "held": an agent's call a person's hold refused before it ran (its verb only). Lossless:
+          never dropped or merged. When a browser falls too far behind, its queue for that device is cut and it is sent
+          {"resync": "calls"} and the source's snapshot: its recent rows of the device's current session only (a reused name's
+          earlier session is another device; its rows are never sent).
+  input   {"input": K, "kind": tap|swipe|type|key, "t", "x", "y" | "x1", "y1", "x2", "y2", "ms" | "name", "by": "person",
+          "grant", "ok", "sent_ms" | "error"}, one per input sent down the live session, in points; t is when it was sent;
+          grant as in calls. Typed text is never in one. An input that failed, whichever way it went, is one with ok false.
+          On a core whose live session takes touches only, typed text and keys run as CLI calls and arrive as calls rows.
+  status  {"live": 0|1, "why", "session"}: the device's session started (and which) or ended; {"needs": {why, since} |
+          null}: an agent asked for a person, or the ask ended; {"driven": "person" | null}: a person took or gave back the
+          controls.
+A new kind (a scene renderer's) is a Source subclass in SOURCES; the page routes each record to the renderer of its kind.
+Records of one device reach the browser in the order they were emitted, whatever their source.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import hmac
+import ipaddress
+import json
+import math
+import os
+import queue
+import re
+import secrets
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import appfiles  # noqa: E402  (beside this file, here and on a lab)
+
+DIST = HERE.parent / 'canvas' / 'dist'   # the browser app (review/canvas); on a lab, serve.py puts it beside bin/
+LEASE_S = 45          # a lease lapses this long after the browser's last call
+TAP_HOLD_MS = 16      # the browser's press already happened: the device's touch is one display frame long
+IDLE_S = 15           # a device's live session ends this long after its last watcher and lease
+MAX_TEXT = 200
+MAX_FRAME = 16 << 20
+MAX_LINE = 1 << 20
+QUEUE_BYTES = 8 << 20  # a browser's unsent records of one device past this: its lossless sources are cut and resynced. A
+                       # scene's catch-up does not count: it is bounded by the two below
+VIEWER_BYTES = 128 << 20  # one browser's queues, all its devices: a catch-up that would pass this waits (frames show), and
+                          # live records may go QUEUE_BYTES past it
+QUEUED_BYTES = 256 << 20  # every browser's queues together, a record they share counted once: past it the longest is cut
+QUEUED_LIVE = 64 << 20    # of those, the part catch-ups never take, so frames and commits go on beside them
+SCENE_SHORT_S = 2.0       # a scene that found no room for its catch-up is tried again this long after
+SCENE_LOG_BYTES = 32 << 20  # a scene's records since its last snapshot past this: the session starts again (the verb checkpoints
+                            # far sooner: max(256 KiB, 2x the snapshot))
+SCENE_RETRY_S = 2.0   # a scene session that ended starts again this long after, while it is still watched
+SCENE_HELD_BYTES = 64 << 20  # a scene's catch-up (its base, the images the base names, and every record since) past this:
+                             # dropped and the session ended, so a guest app cannot grow this server through the images its
+                             # checkpoints keep; browsers fall back to frames
+SCENE_TOO_LARGE_S = 60.0  # a scene that grew past SCENE_HELD_BYTES starts again only this long after
+SEND_PIECE = 64 << 10  # a large record goes to a browser in pieces of this, each with TIMEOUT_S to go
+PING_S = 10
+CALLS_KEPT = 50       # a calls source's snapshot: its last rows
+STILL_S = 30          # a still taken with `look --now` serves this long
+MAX_STILL = 8 << 20
+KEYS = ('return', 'escape', 'backspace', 'delete', 'tab', 'back', 'dismiss', 'up', 'down', 'left', 'right')
+ORIENTATIONS = ('portrait', 'landscape-left', 'landscape-right', 'upside-down')
+NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
+SOLO = '-'            # the page's name for the box's unnamed device
+GRANT_MAX_MIN = 240
+MAX_BODY = 4096
+TIMEOUT_S = 30         # a connection idle this long (a stalled body, a page that stopped reading its stream) is closed
+HEADER_S = 10          # a request line and its headers arrive within this, in all, or the connection ends
+MAX_CONNECTIONS = 64   # past this a new connection ends the oldest one no token has authenticated
+HOST_RESERVE = 8       # of them, the ones grants never hold: the host can always get in (and revoke)
+GRANT_CONNECTIONS = 8  # requests and streams one grant holds at once
+EVICT_AFTER_S = 1.0    # a connection younger than this is never ended for a new one: a host's has time to show its token
+STILL_BODY_S = 60      # a posted still's body arrives within this (others: HEADER_S for the head and body together)
+STREAMS_PER_GRANT = 4
+STREAMS_PER_HOST = 16
+PROCS_PER_DEVICE = 2   # CLI processes one device's input and stills may run at once
+MAX_JOBS = 4           # starts and stops running at once
+INPUT_QUEUE = 8        # a device's queued CLI inputs past this: 429
+GRANT_CHECK_S = 5      # how often grants are held against their devices' sessions
+CANVASKIT_PREFIX = '/canvaskit/'   # the drawn renderer's CanvasKit (review/live/scene/renderer.js), from --canvaskit DIR, at
+                                   # /canvaskit/<pin12>/<file>: pin12 is that file's sha256, first 12 hex (CANVASKIT_PATH)
+CANVASKIT_FILES = {'canvaskit.js': 'text/javascript', 'canvaskit.wasm': 'application/wasm'}
+CANVASKIT_SNDBUF = 192 << 10       # a /canvaskit reply (no token) fills at most this much of its socket (the kernel doubles
+                                   # it), so one nobody reads costs its connection and little else: the connections have their
+                                   # own cap and eviction (Server), and no reply waits for another
+SEND_WHOLE = 64 << 10              # a body this size or larger goes out on its own, from the bytes it is, never copied
+# the kit's pin (our build of Skia's CanvasKit at canvaskit-wasm 0.42.0, kit/fetch_canvaskit.py): checked once at start, and then the checked bytes
+# are what is served, so a file changed on disk afterwards never reaches a browser
+CANVASKIT_SHA256 = {
+    'canvaskit.js': 'eb852eb9fcd78bae40c78b73d0a91932abe6e1b89e486427ea99a120a60c0546',
+    'canvaskit.wasm': '160f316c8d870681d66c046d939e18acba5d4cc8a5891960435c45662a3d27d3',
+}
+CANVASKIT_MAX = 64 << 20
+# canvaskit.wasm gzipped once at start, from the checked bytes, and served in pieces of CANVASKIT_PIECE at
+# /canvaskit/<sha12>/<n>.gz: sha12 is the served wasm's pin, n the piece. A page on a lossy link takes
+# its pieces over several connections at once (one connection on 270 ms losing 5 % carries ~20 KB/s), and no piece costs its
+# connection more than a small reply does. Each piece is a URL of its own, immutable: a browser keeps every piece, which it
+# does not do for ranges of one URL asked for at once over a slow link, and a new pin is new URLs, so nothing old is reused
+CANVASKIT_PIECE = 128 << 10   # renderer.js KIT_PIECE
+# Every CanvasKit URL is under its file's pin, and immutable: a new pin is new URLs, so a browser never runs a cached file
+# of the pin before (its canvaskit.js with a new wasm would be refused as not the pin, for as long as the cache kept it).
+# Group 1 the pin; group 2 a whole file, or group 3 a piece of the wasm's gzip
+CANVASKIT_PATH = re.compile(r'/canvaskit/([0-9a-f]{12})/(?:(canvaskit\.js|canvaskit\.wasm)|(0|[1-9][0-9]{0,5})\.gz)')
+CANVASKIT_KEEP = 'public, max-age=31536000, immutable'
+PRIVATE = tuple(ipaddress.ip_network(n) for n in ('100.64.0.0/10', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+LAND_S = 90           # a take or give-back answers once the person's line being sent has landed (the core waits up to 60 s)
+REFUSED = {'no-session': 'the live session ended', 'full': 'earlier input is still on its way',
+           'given-back': 'the controls were given back before it was sent'}
+HOLD_S = 60           # the core's hold of a leased device lapses this long after its last renewal, so a closed tab frees the agent
+AGENT_RECENT_S = 10   # an agent call this recent: the device is "driven" by the agent
+MINE_S = 30           # a page's CLI input whose calls row has not come this long after it ended never will
+MAX_NOTE = 500
+NEEDS_POLL_S = 2      # how often the device list is read for agents' asks while some browser streams
+
+
+def _trusted(st: os.stat_result, what: str) -> None:
+    """what (a CanvasKit folder or file) is owned by this account or root and nobody else can write it"""
+    if st.st_uid not in (os.getuid(), 0):
+        raise ValueError('%s is owned by uid %d, not this account or root' % (what, st.st_uid))
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ValueError('%s is writable by its group or by others (mode %o)' % (what, stat.S_IMODE(st.st_mode)))
+
+
+def load_canvaskit(folder: Path, pins: dict[str, str] = CANVASKIT_SHA256) -> dict[str, bytes]:
+    """folder's canvaskit.js and canvaskit.wasm, each read once and checked against pins. The folder and the files are no
+    links, owned by this account or root and writable by nobody else; the files are read through the folder's own fd, so a
+    swap of the folder after the check cannot change what is read. ValueError names the first thing refused."""
+    try:
+        dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise ValueError('%s: %s (a real folder, not a link)' % (folder, e.strerror or e)) from None
+    try:
+        _trusted(os.fstat(dfd), str(folder))
+        out = {}
+        for name, want in pins.items():
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            except OSError as e:
+                raise ValueError('%s: %s (a regular file, not a link)' % (folder / name, e.strerror or e)) from None
+            with os.fdopen(fd, 'rb') as f:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise ValueError('%s is not a regular file' % (folder / name))
+                _trusted(st, str(folder / name))
+                data = f.read(CANVASKIT_MAX + 1)
+            if len(data) > CANVASKIT_MAX:
+                raise ValueError('%s: larger than %d bytes, not the pinned file' % (folder / name, CANVASKIT_MAX))
+            got = hashlib.sha256(data).hexdigest()
+            if got != want:
+                raise ValueError("%s: sha256 %s, not the kit's pin %s" % (folder / name, got, want))
+            out[name] = data
+        return out
+    finally:
+        os.close(dfd)
+
+
+def device_argv(name: str) -> list[str]:
+    return [] if name == SOLO else ['--device', name]
+
+
+# the records `frostline scene` writes (FLS1.md 11); a line with none of these keys is not passed on
+SCENE_RECORDS = frozenset(('scene', 'fls1', 'img', 'checkpoint', 'refused'))
+
+
+def read_record(out) -> tuple[dict, bytes] | None:
+    """one record of a CLI session's stdout: its JSON head and its body. None when the session can no longer be read: its
+    end, a line past MAX_LINE, a line that is not a JSON object, or a body past MAX_FRAME or cut short. Framing is never
+    guessed: a line that does not parse may be the middle of a body, and reading on would take guest bytes for records
+    (SEC re-check N1), so it ends the session instead of being skipped."""
+    line = out.readline(MAX_LINE)
+    if not line.endswith(b'\n'):
+        return None                           # the end, or a line past MAX_LINE
+    try:
+        rec = json.loads(line)
+    except (ValueError, RecursionError):      # not JSON, or nested past what the parser follows
+        return None
+    if not isinstance(rec, dict):
+        return None
+    n = rec.get('bytes')
+    if n is None or n == 0:
+        return rec, b''
+    if not isinstance(n, int) or isinstance(n, bool) or not 0 < n <= MAX_FRAME:
+        return None                           # a body this server will not hold: the stream can no longer be read
+    body = out.read(n)
+    return (rec, body) if len(body) == n else None
+
+
+class Source:
+    """One kind of record for one device, while some browser streams it. emit(head, body) hands a record to the hub."""
+    kind = ''
+    lossless = False
+    big = False      # its snapshot may be tens of MB (a scene's): Stream.start asks for room for it
+
+    def __init__(self, dev: 'Device'):
+        self.dev = dev
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def snapshot(self) -> list[tuple[dict, bytes]]:
+        """what a browser that starts streaming (or was cut) is sent first"""
+        return []
+
+    def session(self) -> str | None:
+        """under hub.cond: the device session its records are of (a grant hears one only)"""
+        return self.dev.session
+
+    def ready(self) -> bool:
+        """under hub.cond: a big source has the base its later records build on. Until then a browser waits for it"""
+        return True
+
+
+class FramesSource(Source):
+    """the device's presented frames, from its live session"""
+    kind = 'frames'
+
+    def start(self):
+        self.dev.want_session()
+
+    def snapshot(self):
+        with self.dev.hub.cond:
+            return [self.dev.last_frame] if self.dev.last_frame and self.dev.session else []
+
+
+class CallsSource(Source):
+    """the calls made on the device, from its live session"""
+    kind = 'calls'
+    lossless = True
+
+    def start(self):
+        self.dev.want_session()
+
+    def snapshot(self):
+        """the kept calls of the session the device's running live session serves, only: a reused name's earlier session is
+        another device. With no live session running, none (its rows come as the session starts)."""
+        with self.dev.hub.cond:
+            sid = self.dev.session if self.dev.proc else None
+            return [rec for s, rec in self.dev.recent_calls if sid is not None and s == sid]
+
+
+class SceneSource(Source):
+    """the device's Core Animation scene for a drawn viewer: `frostline scene` (docs/scene/FLS1.md §11), run while some browser
+    streams it. A browser that starts late, or was cut, gets the scene record, the latest HELLO, the images the newest
+    SNAPSHOT or checkpoint uses, that snapshot, and every record since, in order."""
+    kind = 'scene'
+    lossless = big = True
+
+    def __init__(self, dev: 'Device'):
+        super().__init__(dev)
+        self.proc: subprocess.Popen | None = None
+        self.thread: threading.Thread | None = None
+        self.wanted = 0.0
+        self.of: str | None = None                       # the device session this scene is of
+        self.reset()
+
+    def session(self) -> str | None:
+        return self.of
+
+    def reset(self):
+        """under hub.cond, or before the source is shared"""
+        self.head: tuple[bytes, bytes] | None = None     # the scene record
+        self.hello: tuple[bytes, bytes] | None = None
+        self.base: tuple[bytes, bytes] | None = None     # the newest SNAPSHOT, or a checkpoint as one
+        self.log: list[tuple[bytes, bytes]] = []         # every record since base
+        self.log_bytes = 0
+        self.base_bytes = 0                              # base and the images it names: held is base_bytes + log_bytes
+        self.images: dict[str, tuple[bytes, bytes]] = {}
+        self.names: list[str] = []                       # the images base uses, in its order
+
+    def held(self) -> int:
+        """under hub.cond: the bytes the catch-up holds (an image since base is in the log, so counted once)"""
+        return self.base_bytes + self.log_bytes
+
+    def start(self):
+        with self.dev.hub.cond:
+            self.wanted = time.monotonic()
+            if self.thread and self.thread.is_alive():
+                return
+            self.thread = threading.Thread(target=self._sessions, name='scene-' + self.dev.name, daemon=True)
+            self.thread.start()
+
+    def stop(self):
+        with self.dev.hub.cond:
+            p = self.proc
+        if p:
+            self.dev._end(p)
+
+    def needed(self) -> bool:
+        hub = self.dev.hub
+        with hub.cond:
+            if any(self.kind in (s.wants.get(self.dev.name) or ()) for s in hub.streams):
+                self.wanted = time.monotonic()
+            return not hub.stopped.is_set() and time.monotonic() - self.wanted < IDLE_S
+
+    def ready(self) -> bool:
+        return self.base is not None
+
+    def snapshot(self):
+        with self.dev.hub.cond:
+            out = [r for r in (self.head, self.hello) if r]
+            if self.base:
+                out += [self.images[h] for h in self.names if h in self.images]
+                out += [self.base, *self.log]
+            return out
+
+    def _sessions(self):
+        hub = self.dev.hub
+        while self.needed():
+            p = subprocess.Popen([*hub.cli, *device_argv(self.dev.name), 'scene'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
+            with hub.cond:
+                self.proc = p
+                self.reset()
+                hub.stats['scene_sessions'] += 1
+            threading.Thread(target=self._idle, args=(p,), daemon=True).start()
+            too_large = False
+            try:
+                too_large = self._read(p)
+            finally:
+                if too_large and p.poll() is None:
+                    p.kill()                      # it is mid-write, never reading its stdin: this server's own child, by its handle
+                    p.wait(timeout=10)
+                self.dev._end(p)
+                why = (p.stderr.read() or b'').decode(errors='replace').strip()[-300:] if p.stderr else ''
+                with hub.cond:
+                    self.proc = None
+                    self.reset()
+                why = 'scene-too-large' if too_large else why or 'the scene session ended'
+                hub.emit(self.dev.name, 'status', {'scene': 0, 'why': why})
+            if hub.stopped.wait(SCENE_TOO_LARGE_S if too_large else SCENE_RETRY_S):
+                return
+
+    def _idle(self, p: subprocess.Popen):
+        while p.poll() is None:
+            if not self.needed():
+                self.dev._end(p)
+                return
+            time.sleep(1.0)
+
+    def _read(self, p: subprocess.Popen) -> bool:
+        """the session's records, until it ends; True when its catch-up grew past SCENE_HELD_BYTES (and was dropped)"""
+        hub, name, out = self.dev.hub, self.dev.name, p.stdout
+        while True:
+            got = read_record(out)
+            if got is None:
+                return False                  # the end, or framing lost: the session ends (SEC re-check N1)
+            rec, body = got
+            if 'ok' in rec:
+                continue                      # the reply: the session's end, reported by _sessions
+            if not SCENE_RECORDS.intersection(rec):
+                continue                      # not a record of the verb's (FLS1.md 11)
+            head = {k: v for k, v in rec.items() if k != 'bytes'}
+            tagged = (hub.tag(name, self.kind, head, body), body)
+            send = True
+            if 'scene' in rec:
+                ok, sessions = hub.sessions()
+                with hub.cond:
+                    self.of = sessions.get(name) if ok else None
+            keep = None
+            with hub.cond:
+                if 'scene' in rec:
+                    self.head = tagged
+                elif 'img' in rec:
+                    self.images[str(rec['img'])] = tagged
+                    self._append(tagged)
+                elif 'checkpoint' in rec:
+                    # the mirror's SNAPSHOT: the base a late browser starts from; browsers already streaming have the scene
+                    head = {'checkpoint': rec['checkpoint'], 'tag': 'snapshot', 'seq': rec['checkpoint'], 'images': rec.get('images') or []}
+                    self._rebase((hub.tag(name, self.kind, head, body), body), head['images'])
+                    # sent on as well: the edge's scene feed starts a fresh stream from the newest base, not from the whole log
+                    # (review/edge/scene.go). A page that reads it straight applies it as the SNAPSHOT it is.
+                    keep = list(self.names)       # browsers already streaming drop the images it no longer names
+                elif rec.get('tag') == 'hello':      # the verb's tags are lower case (scene.go sceneTag, FLS1.md 11)
+                    self.hello, self.base, self.log, self.log_bytes = tagged, None, [], 0
+                    self.base_bytes = sum(len(r[0]) + len(r[1]) for r in self.images.values())   # still held, still counted
+                elif rec.get('tag') == 'snapshot':
+                    self._rebase(tagged, rec.get('images') or [])
+                elif self.base is not None:
+                    self._append(tagged)
+                # the images that come before the first SNAPSHOT are its base, not records since one: the held cap bounds them
+                over = self.base is not None and self.log_bytes > SCENE_LOG_BYTES
+                held = self.held()
+                hub.stats['scene_held_peak'] = max(hub.stats['scene_held_peak'], held)
+                if held > SCENE_HELD_BYTES:
+                    self.reset()                  # the catch-up goes now, not when the session has wound down
+                    return True
+                # in this lock hold, so a browser that opens now gets this record in its catch-up or live, never both
+                if send:
+                    hub.emit(name, self.kind, head, body, self.of or '')
+                    if rec.get('tag') == 'snapshot':
+                        for s in hub.streams:     # the browsers that waited for a base (emit passed them over) get it whole
+                            if s.short.get(name, float('inf')) != float('inf') and self.kind in s.wants[name]:
+                                s.start(name, self)
+                        hub.cond.notify_all()
+                if keep is not None:
+                    hub.emit(name, self.kind, {'keep': keep}, b'', self.of or '')
+            if over:
+                return False                  # no checkpoint came: a new session starts from a fresh SNAPSHOT
+
+    def _rebase(self, rec: tuple[bytes, bytes], images: list):
+        """under hub.cond: rec is the new base; only the images it names are kept"""
+        self.names = [str(h) for h in images if isinstance(h, str)]
+        keep = set(self.names)
+        self.images = {h: r for h, r in self.images.items() if h in keep}
+        self.base, self.log, self.log_bytes = rec, [], 0
+        self.base_bytes = len(rec[0]) + len(rec[1]) + sum(len(r[0]) + len(r[1]) for r in self.images.values())
+
+    def _append(self, rec: tuple[bytes, bytes]):
+        """under hub.cond"""
+        self.log.append(rec)
+        self.log_bytes += len(rec[0]) + len(rec[1])
+
+
+SOURCES: dict[str, type[Source]] = {'frames': FramesSource, 'calls': CallsSource}
+
+
+def enable_scene():
+    """the drawn renderer's source (`scene`): off unless the server is started with --scene. Until the page is wired to the
+    renderer and that wiring has had its security read, no stream may ask for a device's scene."""
+    SOURCES['scene'] = SceneSource
+    BIG_LANE.update({'scene': 'scene', 'status scene': 'scene'})
+
+
+# a big source's records and its status take turns on a lane of their own in a browser's queue (Stream.next)
+BIG_LANE = {'frames': 'frames'}
+ALWAYS = ('input', 'status')   # every stream of a device gets these
+
+
+class Device:
+    """One device's live session and sources, shared by every browser that streams it."""
+
+    def __init__(self, hub: 'Hub', name: str):
+        self.hub, self.name = hub, name
+        self.proc: subprocess.Popen | None = None
+        self.sources: dict[str, Source] = {}
+        self.last_frame: tuple[bytes, bytes] | None = None   # of the running live session only: a reused name is another device
+        self.last_frame_at = 0.0
+        self.recent_calls: deque[tuple[str | None, tuple[bytes, bytes]]] = deque(maxlen=CALLS_KEPT)   # (session, record)
+        self.session: str | None = None   # the device session the running live session serves (`frostline live` ends with it)
+        self.sent: dict[int, tuple[dict, str]] = {}   # the live session's stdin lines by number, with the grant that sent
+                                                      # each: its input records answer by that number
+        self.mine: deque[dict] = deque(maxlen=INPUT_QUEUE * 2)   # CLI inputs run for a page, {verb words, grant, ended}:
+                                                                 # matched to their calls rows in order
+        self.sent_n = 0
+        self.size = (0, 0)
+        self.seq = 0
+        self.wanted = 0.0          # when a watcher or lease last needed the session
+        self.lease, self.lease_until = None, 0.0
+        self.procs = threading.BoundedSemaphore(PROCS_PER_DEVICE)   # the device's CLI processes at once (input, stills)
+        self.inputs: queue.Queue = queue.Queue(INPUT_QUEUE)         # inputs waiting for a CLI one, sent one at a time, in order
+        self.waiting = 0           # how many of those are queued or running: while any is, a touch queues behind it
+        self.last_words = ''       # why the live session says it ended
+        self.takes: frozenset[str] = frozenset()   # the kinds the live session's stdin takes, as its first record says
+        self.worker: threading.Thread | None = None
+        self.held_until = 0.0      # when the core's hold of this device lapses, as last renewed (monotonic)
+        self.hold_owner: str | None = None   # the live lease's hold id in the core (`device hold --owner`): a give-back names it,
+                                             # so a late one of an earlier lease never ends a later person's hold
+        self.take_lock = threading.Lock()    # the core's hold of this device changes under it, one CLI call at a time: a take,
+                                             # a renewal and a give-back never cross (a late renewal of an earlier lease
+                                             # cannot take the hold back from the next person: SEC-3263 R1)
+        self.last_agent_call = 0.0  # when the calls source last carried a call no browser of ours made (monotonic)
+        self.thread: threading.Thread | None = None
+        self.wlock = threading.Lock()
+
+    # the live session
+    def want_session(self):
+        with self.hub.cond:
+            self.wanted = time.monotonic()
+            if self.thread and self.thread.is_alive():
+                return
+            self.thread = threading.Thread(target=self._sessions, name='live-' + self.name, daemon=True)
+            self.thread.start()
+
+    def needed(self) -> bool:
+        with self.hub.cond:
+            watched = self.hub.watchers(self.name) > 0
+            leased = bool(self.lease) and time.monotonic() < self.lease_until
+            if watched or leased:
+                self.wanted = time.monotonic()
+            return not self.hub.stopped.is_set() and time.monotonic() - self.wanted < IDLE_S
+
+    def _sessions(self):
+        while self.needed():
+            p = subprocess.Popen([*self.hub.cli, *device_argv(self.name), 'live'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
+            with self.hub.cond:
+                self.proc = p
+                self.sent, self.sent_n, self.last_words = {}, 0, ''
+                self.hub.stats['sessions'] += 1
+            threading.Thread(target=self._idle, args=(p,), daemon=True).start()
+            why = ''
+            try:
+                self._read(p)
+            finally:
+                self._end(p)
+                why = ((p.stderr.read() or b'').decode(errors='replace').strip()[-300:] if p.stderr else '') or self.last_words
+                if why not in ('', 'stdin ended'):     # this server did not end it
+                    print('live: %s: the live session ended: %s' % (self.name, why), file=sys.stderr, flush=True)
+                with self.hub.cond:
+                    self.proc, self.session, self.last_frame = None, None, None   # its picture ends with it (SEC-scene-delta3 M1)
+                    self.takes = frozenset()
+                    lost, self.sent = list(self.sent.values()), {}
+                    self.hub.stats['ended'] = why
+                for what, grant in lost:
+                    self.refused(what, grant, 'the live session ended before it was sent')
+                self.hub.emit(self.name, 'status', {'live': 0, 'why': why or 'the live session ended'})
+            if self.hub.stopped.wait(1.0):
+                return
+
+    def _idle(self, p: subprocess.Popen):
+        while p.poll() is None:
+            if not self.needed():
+                self._end(p)
+                return
+            time.sleep(1.0)
+
+    def _end(self, p: subprocess.Popen):
+        if p.poll() is None:
+            try:
+                with self.wlock:
+                    p.stdin.close()       # the session ends at the end of its stdin
+                p.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                p.kill()                  # this process's own child, by its handle
+                p.wait(timeout=10)
+
+    def _read(self, p: subprocess.Popen):
+        out = p.stdout
+        while True:
+            got = read_record(out)
+            if got is None:
+                return                        # the end, or framing lost: the session ends (SEC re-check N1)
+            rec, body = got
+            if rec.get('cmd') == 'live' and isinstance(rec.get('ended'), str):     # its last line
+                self.last_words = rec['ended'][:300]
+                continue
+            if 'live' in rec:
+                ok, sessions = self.hub.sessions()
+                sid = sessions.get(self.name) if ok else None
+                with self.hub.cond:
+                    self.size = (int(rec.get('w') or 0), int(rec.get('h') or 0))
+                    if sid is None or any(s != sid for s, _ in self.recent_calls):
+                        self.recent_calls.clear()     # another session's calls: a reused name is another device
+                    if sid is None or sid != self.session:
+                        self.last_frame = None        # and another session's picture (SEC-scene-delta3 M1)
+                    self.session = sid
+                    kinds = rec.get('inputs')     # a core from before typing on the live session does not say
+                    self.takes = frozenset(k for k in kinds if isinstance(k, str)) if isinstance(kinds, list) else frozenset()
+                self.hub.emit(self.name, 'status', {'live': 1, 'w': self.size[0], 'h': self.size[1], 'session': sid})
+            elif 'frame' in rec and body:
+                with self.hub.cond:
+                    self.seq += 1
+                    self.hub.stats['frames'] += 1
+                    self.hub.stats['frame_bytes'] = len(body)
+                head = {'frame': self.seq, 'device_frame': rec.get('frame'), 'w': rec.get('w'), 'h': rec.get('h'),
+                        'type': rec.get('type') or 'image/jpeg', 'presented_unix_ms': rec.get('presented_unix_ms'),
+                        'read_unix_ms': round(time.time() * 1000, 1)}
+                with self.hub.cond:
+                    self.last_frame = (self.hub.tag(self.name, 'frames', head, body), body)
+                    self.last_frame_at = time.time()
+                self.hub.emit(self.name, 'frames', head, body)
+            elif 'call' in rec and isinstance(rec.get('row'), dict):
+                row = rec['row']
+                by = row.get('by') if row.get('by') in ('agent', 'person') else None
+                with self.hub.cond:
+                    sid = self.session
+                    head = {'call': rec['call'], 'session': sid, 'by': by, 'row': row}
+                    if row.get('status') == 'held':
+                        head['status'] = 'held'           # the agent tried while a person drove: it never ran
+                    if by == 'person' and (grant := self._mine(row.get('argv'))):
+                        head['grant'] = grant
+                    self.recent_calls.append((sid, (self.hub.tag(self.name, 'calls', head, b''), b'')))
+                    if by == 'agent' or by is None and not self.lease_live():
+                        self.last_agent_call = time.monotonic()   # an agent's call (a core that does not say: none of ours)
+                self.hub.emit(self.name, 'calls', head)
+            elif 'input' in rec:
+                head = {k: rec.get(k) for k in ('input', 'kind', 'ok', 'sent_ms', 'error') if k in rec}
+                with self.hub.cond:
+                    self.hub.stats['input_errors'] += not rec.get('ok')
+                    sent = self.sent.pop(rec['input'], None) if isinstance(rec.get('input'), int) else None
+                if sent:                              # what the person sent: its kind and its points, for the rail
+                    what, grant = sent
+                    head.update(said(what))
+                    head.update(by='person', grant=grant)
+                self.hub.emit(self.name, 'input', head)
+
+    def refused(self, what: dict, grant: str, why: str):
+        """tell the streams an input of a person's did not reach the device: never dropped without a word"""
+        self.hub.emit(self.name, 'input', {'input': 0, **said(what), 'ok': False, 'error': why[:200], 'by': 'person', 'grant': grant})
+
+    def _mine(self, argv) -> str | None:
+        """under cond: the grant of the oldest CLI input this server ran for a page whose verb argv names, taken off the
+        list; None for a call none of ours made (a shell's). An input whose row never came (refused before the log) ages out."""
+        now = time.monotonic()
+        while self.mine and self.mine[0]['ended'] and now - self.mine[0]['ended'] > MINE_S:
+            self.mine.popleft()
+        if not isinstance(argv, list):
+            return None
+        for i, m in enumerate(self.mine):
+            if (tuple(argv) if m['verb'][0] == 'type' else tuple(argv[:len(m['verb'])])) == m['verb']:
+                del self.mine[i]
+                return m['grant']
+        return None
+
+    def touch(self, what: dict, grant: str = 'host', owner: str | None = None) -> str:
+        """send an input down the live session's stdin now: '' when sent, else 'no-session' (no session runs), 'full' (INPUT_QUEUE
+        lines of it are still unanswered) or 'given-back' (owner, the hold id it was sent under, no longer holds the device).
+        The line names owner: the core sends it only while owner holds the device, so a line still on its way when the person
+        gives the device back, or their link is revoked, lands nowhere. grant: the grant whose page sent it."""
+        with self.hub.cond:
+            p = self.proc
+            if owner is None or owner != self.hold_owner:
+                return 'given-back'
+        if not p or p.poll() is not None:
+            return 'no-session'
+        try:
+            with self.wlock:
+                with self.hub.cond:
+                    if len(self.sent) >= INPUT_QUEUE:   # a backlog of typing would land long after the person stopped
+                        return 'full'
+                    self.sent_n += 1
+                    self.sent[self.sent_n] = ({**said(what), 't': time.time()}, grant)   # never typed text
+                p.stdin.write((json.dumps({**what, 'owner': owner}) + '\n').encode())
+                p.stdin.flush()
+        except OSError:
+            return 'no-session'
+        return ''
+
+    def drain(self):
+        """drop the inputs queued here and not yet sent (a give-back's, a revoke's), each said on the streams"""
+        dropped = []
+        with self.hub.cond:
+            while True:
+                try:
+                    _, how, what, mine = self.inputs.get_nowait()
+                except queue.Empty:
+                    break
+                self.waiting -= 1
+                if mine in self.mine:
+                    self.mine.remove(mine)        # never run: no calls row will name it
+                dropped.append(({'kind': 'type'} if how == 'cli' and mine['verb'][0] == 'type' else
+                                said(what) if how == 'touch' else {'kind': mine['verb'][-1]}, mine['grant']))
+        for what, grant in dropped:
+            self.refused(what, grant, REFUSED['given-back'])
+
+    def cut(self):
+        """end the live session at once (its process, by its handle): what it has not sent yet goes with it"""
+        with self.hub.cond:
+            p = self.proc
+        if p and p.poll() is None:
+            p.kill()
+
+    # the input lease, and the core's hold that goes with it
+    def lease_live(self) -> bool:
+        """under cond"""
+        return bool(self.lease) and time.monotonic() < self.lease_until
+
+    def take_lease(self, held: str | None) -> tuple[str | None, str]:
+        """(the lease, '') or (None, why). A take holds the device in the core, under the lease's own hold id, before the lease
+        is handed out, so an agent's next call already fails fast; a renewal holds it again at once (a give-back of an earlier
+        lease cannot have ended it: it names its own id)."""
+        with self.take_lock:
+            with self.hub.cond:
+                if self.lease_live() and held != self.lease:
+                    return None, 'in-use'
+                new = not self.lease_live()
+                owner = secrets.token_hex(8) if new else self.hold_owner
+            why = self.hub.hold(self, owner)
+            if why and new:
+                return None, why                   # a renewal that failed keeps its lease: the next input renews the hold
+            now = time.monotonic()
+            with self.hub.cond:
+                if new:
+                    self.lease, self.hold_owner = secrets.token_urlsafe(12), owner
+                self.lease_until = now + LEASE_S
+                self.wanted = now
+        if new:
+            self.hub.emit(self.name, 'status', {'driven': 'person'})
+        self.want_session()
+        return self.lease, ''
+
+    def drop_lease(self, held: str | None = None) -> str | None:
+        """the dropped lease's hold id when the lease (the one named, or any with None) was live and is now dropped; else None"""
+        with self.hub.cond:
+            if not self.lease_live() or (held is not None and held != self.lease):
+                return None
+            owner = self.hold_owner or ''
+            self.lease, self.lease_until, self.hold_owner = None, 0.0, None
+        self.hub.emit(self.name, 'status', {'driven': None})
+        return owner
+
+    def holds(self, held: str | None) -> bool:
+        with self.hub.cond:
+            ok = bool(held) and held == self.lease and time.monotonic() < self.lease_until
+            if ok:
+                self.lease_until = self.wanted = time.monotonic()
+                self.lease_until += LEASE_S
+        if ok:
+            self.hub.renew_hold(self)
+        return ok
+
+    def source(self, kind: str) -> Source:
+        with self.hub.cond:
+            s = self.sources.get(kind)
+            if s is None:
+                s = self.sources[kind] = SOURCES[kind](self)
+        s.start()   # a source that ran down (no watcher for a while) starts again; start() is idempotent
+        return s
+
+
+class Stream:
+    """One browser's held response: per device, the records not yet written, in emit order.
+
+    A big source's catch-up (Source.big) does not count toward QUEUE_BYTES, and once it is queued it goes out whole: records
+    that outgrow the queue behind it are dropped, and the source starts again when the catch-up is out. So a browser always
+    gets a SNAPSHOT, however large the base and slow the link. Its memory is bounded by VIEWER_BYTES +
+    QUEUE_BYTES and, over all browsers, by QUEUED_BYTES: a catch-up that finds no room is not queued, and the tile shows frames."""
+
+    def __init__(self, hub: 'Hub', wants: dict[str, set[str]], session: str | None = None):
+        self.hub, self.wants = hub, wants
+        self.session = session               # a grant's: it hears this device session only. None: the host's, which hears all
+        self.queues: dict[str, deque] = {d: deque() for d in wants}    # (kind, record, whether it is a big catch-up's)
+        self.qbytes: dict[str, int] = dict.fromkeys(wants, 0)          # queued and being written, without the catch-ups'
+        self.ahead: dict[str, int] = dict.fromkeys(wants, 0)           # catch-up records not yet written
+        self.bytes = 0                                                 # everything queued and being written, catch-ups too
+        self.spent: dict[str, int] = dict.fromkeys(wants, 0)           # bytes sent, and the least a device starts from (_begin)
+        self.floor = 0                                                 # where the device served last stood before that
+        self.out: tuple[str, tuple] | None = None                      # the record being written: its device and its entry
+        self.was: dict[str, str] = {}                                  # the kind each device was sent last
+        self.stale: set[str] = set()                                   # cut behind a catch-up: starts again after it
+        # devices whose big sources this browser has no base for -> when to try again (inf: open_stream has not started them
+        # yet); a SNAPSHOT tries at once. Their records are not queued: without the base they mean nothing
+        self.short: dict[str, float] = {d: float('inf') for d, ks in wants.items() if any(SOURCES[k].big for k in ks if k in SOURCES)}
+        self.busy: set[str] = set()                                    # of those, the ones told that there is no room
+
+    def hears(self, session: str | None) -> bool:
+        return self.session is None or session == self.session
+
+    def _begin(self, name: str):
+        """under hub.cond: name is about to have something queued: quiet time before saved it nothing up"""
+        if not self.queues[name]:
+            self.spent[name] = max(self.spent[name], self.floor)
+
+    def put(self, name: str, kind: str, rec: tuple[bytes, bytes], first: bool = False, catchup: bool = False):
+        """under hub.cond: queue rec for name (at the front with first); every queued record goes in here and out through _out"""
+        self._begin(name)
+        entry = (kind, rec, catchup)
+        if first:
+            self.queues[name].appendleft(entry)
+        else:
+            self.queues[name].append(entry)
+        n = len(rec[1]) + len(rec[0])
+        self.bytes += n
+        if catchup:
+            self.ahead[name] += 1
+        else:
+            self.qbytes[name] += n
+        self.hub.queue_in(name, rec)
+
+    def _out(self, name: str, entry: tuple) -> tuple[bytes, bytes]:
+        _, rec, catchup = entry
+        n = len(rec[1]) + len(rec[0])
+        self.bytes -= n
+        if catchup:
+            self.ahead[name] -= 1
+        else:
+            self.qbytes[name] -= n
+        self.hub.queue_out(name, rec)
+        return rec
+
+    def _drop(self, name: str, which):
+        """take the entries which(entry) names off name's queue. A dropped scene-busy was never told: busy forgets it, so the
+        next try tells it again"""
+        kept: deque = deque()
+        for e in self.queues[name]:
+            if which(e):
+                self._out(name, e)
+                if e[0].startswith('status '):
+                    self.busy.discard(name)
+            else:
+                kept.append(e)
+        self.queues[name] = kept
+
+    def offer(self, name: str, kind: str, rec: tuple[bytes, bytes], lossless: bool):
+        """under hub.cond"""
+        if lossless and name in self.stale or name in self.short and kind in SOURCES and SOURCES[kind].big:
+            return                           # covered by the snapshot this device's sources start again from
+        if not lossless:                     # latest wins: an unsent record of the same kind is dropped, the new one goes last
+            self.drop(name, kind)
+        self.put(name, kind, rec)
+        if self.qbytes[name] > QUEUE_BYTES or self.bytes > VIEWER_BYTES + QUEUE_BYTES:
+            self.resync(name)
+
+    def drop(self, name: str, kind: str):
+        """under hub.cond: take the unsent record of a latest-wins kind back"""
+        q = self.queues[name]
+        for i, e in enumerate(q):
+            if e[0] == kind:
+                del q[i]
+                self._out(name, e)
+                return
+
+    def resync(self, name: str):
+        """under hub.cond: the device's queue is cut; its lossless sources start again from their snapshots, after the
+        catch-up that is still going out, if one is"""
+        self.hub.stats['resyncs'] += 1
+        if self.ahead[name]:
+            self._drop(name, lambda e: not e[2])
+            self.stale.add(name)
+        else:
+            self._restart(name)
+
+    def _restart(self, name: str):
+        self._drop(name, lambda e: True)
+        self.stale.discard(name)
+        dev = self.hub.devices.get(name)
+        for kind in sorted(self.wants[name]):
+            src = dev.sources.get(kind) if dev else None
+            if src and src.lossless:
+                self.start(name, src, resync=True)
+
+    def start(self, name: str, src: Source, resync: bool = False):
+        """under hub.cond: queue what a browser gets first from src (hub.cond is re-entrant: a snapshot takes it too). A big
+        source with no base yet is put off until it has one, and one with no room for it is tried again later: the browser is
+        told its scene is off, and shows frames"""
+        if not self.hears(src.session()):        # another session's, or not known yet
+            if src.big:
+                self.short[name] = time.monotonic() + SCENE_SHORT_S
+            return
+        if src.big and not src.ready():
+            if resync:
+                self.put(name, src.kind, (self.hub.line(name, src.kind, {'resync': src.kind}), b''))
+            self.short[name] = time.monotonic() + SCENE_SHORT_S
+            return
+        recs = src.snapshot()
+        if src.big:
+            fits = self.bytes + sum(len(h) + len(b) for h, b in recs) <= VIEWER_BYTES
+            new, room = self.hub.fresh(recs), QUEUED_BYTES - QUEUED_LIVE
+            # one device's catch-ups take at most half the shared room, so slow viewers of one cannot keep another's out (L1)
+            if not fits or self.hub.queued + new > room or self.hub.queued_for.get(name, 0) + new > room // 2:
+                if name not in self.busy:
+                    self.busy.add(name)
+                    self.put(name, 'status ' + src.kind, (self.hub.line(name, 'status', {src.kind: 0, 'why': 'scene-busy'}), b''))
+                self.short[name] = time.monotonic() + SCENE_SHORT_S
+                self.hub.stats['scene_short'] += 1
+                return
+            resync = resync or name in self.busy
+            self.busy.discard(name)
+            self.short.pop(name, None)
+        if resync:
+            self.put(name, src.kind, (self.hub.line(name, src.kind, {'resync': src.kind}), b''), catchup=src.big)
+        for rec in recs:
+            self.put(name, src.kind, rec, catchup=src.big)
+
+    def next(self) -> tuple[bytes, bytes] | None:
+        """under hub.cond, once the last one is written: the next record to write. The device that was sent the fewest bytes goes
+        first, so one with large records leaves the others their share. Of a device, its small records go first, then its scene
+        and its pictures by turns, so its tile moves while a large catch-up goes out."""
+        if self.out:
+            name, entry = self.out
+            self.out = None
+            self._out(name, entry)
+            if name in self.stale and not self.ahead[name]:
+                self._restart(name)
+        now = time.monotonic()
+        for name in [n for n, at in self.short.items() if at <= now]:
+            dev = self.hub.devices.get(name)
+            for kind in sorted(self.wants[name]):
+                src = dev.sources.get(kind) if dev else None
+                if src and src.big:
+                    self.start(name, src)
+        waiting = [n for n, q in self.queues.items() if q]
+        if not waiting:
+            return None
+        name = min(waiting, key=lambda n: self.spent[n])
+        q = self.queues[name]
+        # each record's lane: within one they keep their order (what a browser is told of its scene comes between the scene's
+        # records, where it happened), and a scene and its pictures take turns
+        lanes = [BIG_LANE.get(e[0], '') for e in q]
+        at = lanes.index('') if '' in lanes else next((i for i, x in enumerate(lanes) if x != self.was.get(name)), 0)
+        entry = q[at]
+        del q[at]
+        if lanes[at]:
+            self.was[name] = lanes[at]
+        size = len(entry[1][0]) + len(entry[1][1])
+        self.out, self.floor = (name, entry), self.spent[name]
+        self.spent[name] += size
+        return entry[1]
+
+    def close(self):
+        """under hub.cond"""
+        if self.out:
+            self._out(*self.out)
+            self.out = None
+        for name in self.queues:
+            self._drop(name, lambda e: True)
+
+
+class Hub:
+    def __init__(self, cli: str | list[str], token: str):
+        self.cli = [cli] if isinstance(cli, str) else list(cli)
+        self.token = token
+        self.review: str | None = None       # the review server's page, linked from the canvas
+        self.cond = threading.Condition()
+        self.devices: dict[str, Device] = {}
+        self.streams: set[Stream] = set()
+        self.grants: dict[str, dict] = {}          # token -> {id, device, session, drive, until}
+        self.on_revoke: list = []                    # called with a revoked grant's id (the server ends its connections)
+        self.streams_of: dict[str, int] = {}         # open streams by the token's grant id ('' for the host)
+        self.jobs: list[dict] = []
+        self.stopped = threading.Event()
+        self.listing: tuple[float, list] = (0.0, [])
+        self.apps: tuple[float, list] = (0.0, [])
+        self.stills: dict[str, tuple] = {}   # name -> (body, type, unix, taken (monotonic; posted: inf), a look's session)
+        self.queue_of: dict[int, list[int]] = {}      # id of a queued record -> [how many queues hold it, its bytes]
+        self.queued = 0                             # the bytes of them, each record once
+        self.queued_for: dict[str, int] = {}        # and of each device (SEC-scene-delta3 L1)
+        self.stats = {'sessions': 0, 'frames': 0, 'frame_bytes': 0, 'inputs': 0, 'input_ms': [], 'input_errors': 0,
+                      'streams': 0, 'records': 0, 'resyncs': 0, 'ended': None, 'scene_sessions': 0,
+                      'scene_held_peak': 0, 'scene_short': 0, 'queued_peak': 0}
+        self.needs: dict[str, dict | None] = {}     # the agents' asks last told to the streams, by device
+        threading.Thread(target=self._check_grants, name='grants', daemon=True).start()
+        threading.Thread(target=self._watch_needs, name='needs', daemon=True).start()
+
+    def _check_grants(self):
+        """end every grant whose device's session ended or changed: a grant is for the session it was made for, never a later
+        device of the same name (a take-over's reused name). When `device list` fails, every grant ends (closed, not open)."""
+        while not self.stopped.wait(GRANT_CHECK_S):
+            with self.cond:
+                if not self.grants:
+                    continue
+            ok, sessions = self.sessions()
+            with self.cond:                   # a list that could not be read ends every grant: no session is proven
+                gone = [g['id'] for g in self.grants.values() if not ok or sessions.get(g['device']) != g['session']]
+            for gid in gone:
+                try:
+                    self.revoke(gid)
+                except Exception as e:             # one grant's failure never ends the thread that ends the rest
+                    print('grants: ending %s failed: %s' % (gid, type(e).__name__), file=sys.stderr, flush=True)
+
+    def sessions(self) -> tuple[bool, dict[str, str]]:
+        """(read, {device: its session}) from `device list`, uncached"""
+        rc, reply, _ = self.run(['device', 'list'], timeout=30)
+        out = {}
+        for d in (reply or {}).get('devices') or []:
+            if isinstance(d, dict) and not d.get('internal') and d.get('session'):
+                out[d.get('device') or SOLO] = str(d['session'])
+        ok = rc == 0 and reply is not None
+        with self.cond:
+            for name in [n for n, kept in self.stills.items() if ok and kept[4] != out.get(n)]:
+                del self.stills[name]         # of a session that ended: the name is another device now
+        return ok, out
+
+    def _watch_needs(self):
+        """while some browser streams, read the device list now and then and tell it each agent's ask as it starts and ends"""
+        while not self.stopped.wait(NEEDS_POLL_S):
+            with self.cond:
+                watched = {n for s in self.streams for n in s.wants}
+            if not watched:
+                continue
+            rows = {r['name']: r for r in self.list_devices()}
+            for name in watched:
+                row = rows.get(name, {})
+                now = row.get('needs')
+                with self.cond:
+                    told = self.needs.get(name)
+                    self.needs[name] = now
+                if now != told:
+                    self.emit(name, 'status', {'needs': now}, session=row.get('session'))
+
+    # the core's hold: while a person drives, an agent's calls on the device fail fast
+    def hold(self, dev: Device, owner: str | None) -> str:
+        """hold dev in the core for HOLD_S under owner (a lease's hold id); '' or why not"""
+        argv = [*device_argv(dev.name), 'device', 'hold', '--seconds', str(HOLD_S)] + (['--owner', owner] if owner else [])
+        with dev.procs:                           # one of the device's CLI process slots, as its input's
+            rc, reply, why = self.run(argv, timeout=LAND_S)
+        if rc:
+            return why or 'the device could not be held'
+        until = (reply or {}).get('until')        # the core's own end of the hold: a take that waited for the earlier
+        if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):   # person's line
+            until = time.time()                   # holds from its answer; one not told is renewed at the next input
+        left = until - time.time()
+        with self.cond:
+            dev.held_until = time.monotonic() + min(max(left, 0.0), HOLD_S)
+        return ''
+
+    def renew_hold(self, dev: Device):
+        """renew the core's hold in the background once half of it is gone"""
+        with self.cond:
+            if dev.held_until - time.monotonic() > HOLD_S / 2 or not dev.hold_owner:
+                return
+            dev.held_until = time.monotonic() + HOLD_S   # one renewal at a time; a failed one is retried by a later input
+            owner = dev.hold_owner
+        threading.Thread(target=self._renew, args=(dev, owner), daemon=True).start()
+
+    def _renew(self, dev: Device, owner: str):
+        """the renewal of owner's hold, once no take or give-back runs on dev: none when its lease is gone meanwhile"""
+        with dev.take_lock:
+            with self.cond:
+                if dev.hold_owner != owner or not dev.lease_live():
+                    return
+            self.hold(dev, owner)
+
+    def release(self, dev: Device, owner: str, note: str | None, via: str = 'host') -> dict:
+        """end the core's hold of the lease whose hold id is owner (a later lease's hold stays); a note answers the agent's open
+        ask -> {"answered": bool}, with an error when it failed. The note goes on stdin (--note-stdin), never on the command line
+        a process list shows; via says whose page gave it back (host or grant)."""
+        with self.cond:
+            if dev.hold_owner is None:
+                dev.held_until = 0.0
+        argv = [*device_argv(dev.name), 'device', 'release', '--via', via] + (['--owner', owner] if owner else [])
+        if note:
+            argv.append('--note-stdin')
+        with dev.take_lock, dev.procs:
+            rc, reply, why = self.run(argv, timeout=LAND_S, stdin=note.encode() + b'\n' if note else None)
+        if rc:
+            return {'answered': False, 'error': why or 'the device could not be released'}
+        if (reply or {}).get('held_by_other'):   # another person took it since: their hold stays, the note reached nobody
+            return {'answered': False, 'held_by_other': True}
+        done = {'answered': bool((reply or {}).get('answered'))}
+        if (reply or {}).get('landed') is False:
+            done['landed'] = False               # a line of theirs was still being sent
+        return done
+
+    def give_back(self, dev: Device, owner: str, note: str | None = None, via: str = 'host') -> dict:
+        """a dropped lease's give-back: its queued input goes, the core ends its hold (its next line is sent nowhere) and answers
+        once the line being sent has landed; a give-back that failed or did not see it land ends the live session, so nothing
+        of theirs is sent after"""
+        dev.drain()
+        done = self.release(dev, owner, note, via)
+        if done.get('error') or done.get('landed') is False:
+            dev.cut()
+        return done
+
+    def stop(self):
+        self.stopped.set()
+        with self.cond:
+            devs = list(self.devices.values())
+            self.cond.notify_all()
+        for d in devs:
+            p = d.proc
+            if p:
+                d._end(p)
+            for src in list(d.sources.values()):
+                src.stop()
+
+    def device(self, name: str) -> Device:
+        with self.cond:
+            d = self.devices.get(name)
+            if d is None:
+                d = self.devices[name] = Device(self, name)
+            return d
+
+    def watchers(self, name: str) -> int:
+        """under cond"""
+        return sum(1 for s in self.streams if name in s.wants)
+
+    @staticmethod
+    def tag(name: str, kind: str, head: dict, body: bytes) -> bytes:
+        """a record's line: its device and source are this server's, last, so no record names another (SEC re-check N1)"""
+        h = {**head, 'device': name, 'source': kind}
+        if body:
+            h['bytes'] = len(body)
+        return json.dumps(h, separators=(',', ':')).encode() + b'\n'
+
+    # every browser's queued records, each counted once: the queues share one object (under cond)
+    def queue_in(self, name: str, rec: tuple[bytes, bytes]):
+        h = self.queue_of.get(id(rec))
+        if h:
+            h[0] += 1
+            return
+        n = len(rec[0]) + len(rec[1])
+        self.queue_of[id(rec)] = [1, n]
+        self.queued += n
+        self.queued_for[name] = self.queued_for.get(name, 0) + n
+        self.stats['queued_peak'] = max(self.stats['queued_peak'], self.queued)
+
+    def queue_out(self, name: str, rec: tuple[bytes, bytes]):
+        h = self.queue_of[id(rec)]
+        h[0] -= 1
+        if not h[0]:
+            del self.queue_of[id(rec)]
+            self.queued -= h[1]
+            left = self.queued_for.get(name, 0) - h[1]
+            if left > 0:
+                self.queued_for[name] = left
+            else:
+                self.queued_for.pop(name, None)
+
+    def fresh(self, recs: list[tuple[bytes, bytes]]) -> int:
+        """the bytes recs would add to queued"""
+        return sum(len(r[0]) + len(r[1]) for r in recs if id(r) not in self.queue_of)
+
+    def shed(self):
+        """under cond: while the queues are past QUEUED_BYTES, cut the longest (its catch-up, if one is going out, stays)"""
+        for _ in range(sum(len(s.wants) for s in self.streams)):
+            if self.queued <= QUEUED_BYTES:
+                return
+            n, s, name = max(((s.qbytes[d], s, d) for s in self.streams for d in s.wants), key=lambda x: x[0])
+            if not n:
+                return
+            s.resync(name)
+
+    def line(self, name: str, kind: str, head: dict) -> bytes:
+        return self.tag(name, kind, head, b'')
+
+    def emit(self, name: str, kind: str, head: dict, body: bytes = b'', session: str | None = None):
+        """give the record to every stream that wants it. A grant's hears its own device session only: session, else the one the
+        device's live session serves (none is running: its ends and refusals are still said)"""
+        rec = (self.tag(name, kind, head, body), body)
+        slot = 'status ' + next(iter(head)) if kind == 'status' else kind    # a newer status takes the place of one about the same
+        src = SOURCES.get(kind)
+        lossless = kind in ALWAYS and kind != 'status' or bool(src and src.lossless)
+        with self.cond:
+            dev = self.devices.get(name)
+            of = session if session is not None else dev.session if dev else None
+            for s in self.streams:
+                kinds = s.wants.get(name)
+                if kinds is not None and (kind in kinds or kind in ALWAYS) and (s.hears(of) or of is None and kind not in SOURCES):
+                    if 'live' in head:
+                        s.drop(name, 'frames')       # of the live session before: never after this
+                    s.offer(name, slot, rec, lossless)
+            self.shed()
+            self.cond.notify_all()
+
+    def open_stream(self, wants: dict[str, set[str]], session: str | None = None) -> Stream:
+        s = Stream(self, wants, session)
+        with self.cond:
+            self.streams.add(s)
+            self.stats['streams'] += 1
+        for name, kinds in wants.items():
+            dev = self.device(name)
+            for kind in sorted(kinds):
+                src = dev.source(kind)
+                with self.cond:                       # its snapshot and what is emitted after it, in one order
+                    s.start(name, src)
+            with self.cond:
+                if dev.proc and dev.size[0] and s.hears(dev.session):
+                    s.put(name, 'status live', (self.line(name, 'status', {'live': 1, 'w': dev.size[0], 'h': dev.size[1],
+                                                                      'session': dev.session}), b''), first=True)
+        return s
+
+    def close_stream(self, s: Stream):
+        with self.cond:
+            self.streams.discard(s)
+            s.close()
+
+    # grants
+    def grant(self, device: str, minutes: float, drive: bool = True, exclusive: bool = False) -> dict | None:
+        """a grant for device's current session; None when the device has none now. exclusive: the device's other grants end
+        first (a take-over's: a later take-over that replays onto the same device session is another person's)"""
+        ok, sessions = self.sessions()
+        if not ok or device not in sessions:
+            return None
+        if exclusive:
+            with self.cond:
+                others = [g['id'] for g in self.grants.values() if g['device'] == device]
+            for gid in others:
+                self.revoke(gid)
+        tok = secrets.token_urlsafe(24)
+        g = {'id': secrets.token_hex(8), 'device': device, 'session': sessions[device], 'drive': drive,
+             'until': time.monotonic() + minutes * 60}
+        with self.cond:
+            self.grants = {t: v for t, v in self.grants.items() if v['until'] > time.monotonic()}
+            self.grants[tok] = g
+        return {'token': tok, 'id': g['id'], 'device': device, 'drive': drive, 'seconds': round(minutes * 60)}
+
+    def revoke(self, gid: str) -> bool:
+        """end a grant; its device's lease, the core's hold, the device's input not yet run and every connection the grant
+        holds go with it, whoever holds the lease (the grant's holder, by design: a revoke ends a take-over's driving at once)"""
+        with self.cond:
+            for t, g in list(self.grants.items()):
+                if g['id'] == gid:
+                    del self.grants[t]
+                    d = self.devices.get(g['device'])
+                    break
+            else:
+                return False
+        if d:
+            with d.take_lock:                      # a take running now hands its lease out first, and loses it here
+                owner = d.drop_lease()             # first: nothing below keeps the lease (SEC-3290 F1)
+            d.drain()
+            if owner is not None:
+                threading.Thread(target=self.give_back, args=(d, owner, None, 'grant'), daemon=True).start()
+        for hook in list(self.on_revoke):
+            hook(gid)                              # its requests and streams in flight end now
+        return True
+
+    def who(self, presented: str) -> tuple[str, str | None, bool, str] | None:
+        """('host', None, True, '') or ('grant', DEVICE, may drive, grant id), or None"""
+        if not presented or not presented.isascii():
+            return None
+        got = presented.encode()
+        if hmac.compare_digest(got, self.token.encode()):
+            return 'host', None, True, ''
+        with self.cond:
+            for t, g in self.grants.items():
+                if hmac.compare_digest(got, t.encode()) and g['until'] > time.monotonic():
+                    return 'grant', g['device'], g['drive'], g['id']
+        return None
+
+    def session_of(self, who) -> str | None:
+        """the device session a grant is for ('' once it has ended: no session's); None for the host"""
+        if who[0] == 'host':
+            return None
+        with self.cond:
+            return next((g['session'] for g in self.grants.values() if g['id'] == who[3]), '')
+
+    def stream_slot(self, who) -> bool:
+        """count one more stream for who's token, if it may open one"""
+        cap = STREAMS_PER_HOST if who[0] == 'host' else STREAMS_PER_GRANT
+        with self.cond:
+            if self.streams_of.get(who[3], 0) >= cap:
+                return False
+            self.streams_of[who[3]] = self.streams_of.get(who[3], 0) + 1
+            return True
+
+    def stream_done(self, who):
+        with self.cond:
+            self.streams_of[who[3]] -= 1
+            if not self.streams_of[who[3]]:
+                del self.streams_of[who[3]]
+
+    # the CLI
+    def run(self, argv: list[str], timeout: float = 60, stdin: bytes | None = None) -> tuple[int, dict | None, str]:
+        env = {**os.environ, 'FROSTLINE_OUTPUT': 'json'}
+        how = {'input': stdin} if stdin is not None else {'stdin': subprocess.DEVNULL}
+        try:
+            r = subprocess.run([*self.cli, *argv], capture_output=True, timeout=timeout, env=env, **how)
+        except subprocess.TimeoutExpired:
+            return -1, None, 'timed out'
+        out = r.stdout.decode(errors='replace')
+        reply = None
+        for line in reversed(out.strip().splitlines()):
+            try:
+                reply = json.loads(line)
+                break
+            except ValueError:
+                continue
+        why = '' if r.returncode == 0 else ((reply or {}).get('message') or r.stderr.decode(errors='replace').strip()[-300:])
+        return r.returncode, reply if isinstance(reply, dict) else None, why
+
+    def still(self, name: str, session: str | None = None) -> tuple[tuple[bytes, str, float] | None, str]:
+        """the device's last picture: its last streamed frame, else one `look --now` taken now (kept STILL_S while the name's
+        device session is the one it was taken in); (None, why). session: a grant's, which gets a picture of that device
+        session only. The look takes one of the device's process slots: (None, 'busy') when none is free."""
+        with self.cond:
+            dev = self.devices.get(name)
+            if dev and dev.last_frame and session in (None, dev.session):
+                return (dev.last_frame[1], 'image/jpeg', dev.last_frame_at), ''
+            kept = self.stills.get(name)          # [3]: when it was taken (monotonic); a posted still: inf, kept until replaced
+        if kept and kept[3] == float('inf') and session in (None, kept[4]):
+            return kept[:3], ''
+        if kept and time.monotonic() - kept[3] < STILL_S and session in (None, kept[4]):
+            ok, sessions = self.sessions()
+            if ok and sessions.get(name) == kept[4]:
+                return kept[:3], ''               # a reused name is another device: never its earlier session's look (M1)
+        dev = self.device(name)
+        if not dev.procs.acquire(blocking=False):
+            return None, 'busy'
+        try:
+            ok, sessions = self.sessions()        # before the look: a look is never named after a session newer than it
+            if session is not None and session != sessions.get(name):
+                return None, 'the device this link is for has ended'
+            r = subprocess.run([*self.cli, *device_argv(name), 'look', '--now', '--out', '-'], capture_output=True, timeout=20,
+                               stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return None, 'the device did not answer in 20 s'
+        finally:
+            dev.procs.release()
+        if r.returncode or not r.stdout.startswith(b'\x89PNG'):
+            return None, (r.stderr.decode(errors='replace').strip() or 'the device has no picture now')[-300:]
+        got = (r.stdout, 'image/png', time.time())
+        if ok:                                    # a look whose session is not known is not kept
+            with self.cond:
+                self.stills[name] = (*got, time.monotonic(), sessions.get(name))
+        return got, ''
+
+    def list_devices(self, leases: frozenset[str] = frozenset()) -> list[dict]:
+        """the device rows; driven is "you" for a device one of leases (the asking page's own) holds"""
+        with self.cond:
+            at, rows = self.listing
+        if time.monotonic() - at >= 1.5:
+            rc, reply, _ = self.run(['device', 'list'], timeout=30)
+            rows = []
+            for d in (reply or {}).get('devices') or []:
+                if not isinstance(d, dict) or d.get('internal'):
+                    continue
+                name = d.get('device') or SOLO
+                dt = d.get('device_type') or {}
+                needs, client = d.get('needs'), d.get('client')
+                rows.append({'name': name, 'app': d.get('app'), 'state': d.get('state'), 'paused': bool(d.get('paused')),
+                             'label': d.get('label'), 'agent': name.startswith('a-'), 'type': dt.get('name'),
+                             'standby': bool(d.get('standby')) or str(d.get('session') or '').startswith('prewarm-'),
+                             'session': str(d['session']) if d.get('session') else None, 'points': dt.get('points'),
+                             'needs': needs if isinstance(needs, dict) else None,
+                             'client': client if isinstance(client, dict) else None, 'held': bool(d.get('held'))})
+            if rc == 0:
+                with self.cond:
+                    self.listing = (time.monotonic(), rows)
+        out = []
+        now = time.monotonic()
+        with self.cond:
+            for r in rows:
+                dev = self.devices.get(r['name'])
+                if dev and dev.lease_live():
+                    driven = 'you' if dev.lease in leases else 'other'
+                elif r['held']:
+                    driven = 'other'                      # held by another canvas or a shell's `device hold`
+                elif dev and now - dev.last_agent_call < AGENT_RECENT_S:
+                    driven = 'agent'
+                else:
+                    driven = None
+                out.append({**r, 'watched': bool(dev and dev.proc), 'driven': driven})
+        return out
+
+    def list_apps(self) -> list[dict]:
+        with self.cond:
+            at, rows = self.apps
+        if time.monotonic() - at < 30 and rows:
+            return rows
+        rc, reply, _ = self.run(['app', 'list'], timeout=60)
+        rows = [{'up': a.get('up') or a.get('name'), 'name': a.get('display') or a.get('name'), 'bundle_id': a.get('bundle_id')}
+                for a in (reply or {}).get('apps') or [] if isinstance(a, dict)]
+        if rc == 0:
+            with self.cond:
+                self.apps = (time.monotonic(), rows)
+        return rows
+
+    def job(self, what: str, device: str, argv: list[str], timeout: float) -> dict | None:
+        """start a CLI job (up, down); None when MAX_JOBS jobs already run"""
+        j = {'id': secrets.token_hex(6), 'what': what, 'device': device, 'state': 'running', 'started': time.time()}
+        with self.cond:
+            if sum(1 for x in self.jobs if x['state'] == 'running') >= MAX_JOBS:
+                return None
+            self.jobs = [x for x in self.jobs if time.time() - x['started'] < 3600][-50:] + [j]
+
+        def go():
+            t = time.monotonic()
+            rc, _, why = self.run(argv, timeout=timeout)
+            with self.cond:
+                j.update(state='done' if rc == 0 else 'failed', why=why or None, ms=round((time.monotonic() - t) * 1000))
+                self.listing = (0.0, [])
+        threading.Thread(target=go, daemon=True).start()
+        return j
+
+    def command(self, dev: Device, body: dict) -> tuple[str, object]:
+        """('touch', the session's stdin line) for a tap or swipe, ('cli', (argv, stdin)) for the rest"""
+        kind = body.get('kind')
+
+        def num(k):
+            v = body.get(k)
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not -10000 < v < 10000:
+                raise ValueError('%s must be a number of points' % k)
+            return round(float(v), 1)
+        if kind == 'tap':
+            return 'touch', {'kind': 'tap', 'x': num('x'), 'y': num('y'), 'hold_ms': TAP_HOLD_MS}
+        if kind == 'swipe':
+            ms = body.get('ms') if isinstance(body.get('ms'), int) and 50 <= body['ms'] <= 3000 else 300
+            return 'touch', {'kind': 'swipe', 'x1': num('x1'), 'y1': num('y1'), 'x2': num('x2'), 'y2': num('y2'), 'ms': ms}
+        base = device_argv(dev.name)
+        if kind == 'type':
+            text = body.get('text')
+            if not isinstance(text, str) or not text or len(text) > MAX_TEXT or not utf8(text):
+                raise ValueError('text must be 1-%d characters' % MAX_TEXT)
+            if '\r' in text or '\n' in text:
+                raise ValueError('text is one line: send return as {"kind": "key", "name": "return"}')
+            # on stdin, its one line (type --secret reads the first line, with or without its newline): never in the call
+            # log or a watcher's row
+            if 'type' in dev.takes:
+                if not all(' ' <= c <= '~' for c in text):        # the keys a US keyboard has (`type --secret` refuses the rest too)
+                    raise ValueError('text has a character with no key on a US keyboard')
+                return 'touch', {'kind': 'type', 'text': text}
+            # a core whose live session takes touches only: the CLI; no read-back: the person sees the field
+            return 'cli', ([*base, 'type', '--secret', '--no-check'], text.encode())
+        if kind == 'key':
+            if body.get('name') not in KEYS:
+                raise ValueError('unknown key')
+            if 'key' in dev.takes and body['name'] not in ('back', 'dismiss'):        # those two are gestures, not keys
+                return 'touch', {'kind': 'key', 'name': body['name']}
+            return 'cli', ([*base, 'key', body['name']], None)
+        if kind == 'home':
+            return 'cli', ([*base, 'device', 'home'], None)
+        if kind == 'rotate':
+            if body.get('to') not in ORIENTATIONS:
+                raise ValueError('to must be one of ' + ', '.join(ORIENTATIONS))
+            return 'cli', ([*base, 'device', 'rotate', body['to']], None)
+        raise ValueError('kind must be tap, swipe, type, key, home or rotate')
+
+    def send(self, dev: Device, how: str, what, grant: str, lease: str) -> str:
+        """'' when sent or queued; 'no-session' (a touch with no live session), 'full' (the device's input queue) or
+        'given-back' (lease is not the device's live lease now). grant: the grant whose page sent it ('host' for the host
+        token), which its input record or calls row names. The lease and the hold it is sent under are read in one step, so
+        an input never goes out under the next person's hold."""
+        t = time.monotonic()
+        with self.cond:
+            if lease != dev.lease or not dev.lease_live():
+                return 'given-back'
+            owner = dev.hold_owner                 # the hold it is sent under: a line still queued at a give-back goes nowhere
+        if how == 'touch':
+            with self.cond:
+                behind = dev.waiting > 0
+                if behind:             # in the order the person made them: a tap never overtakes the text before it
+                    try:
+                        dev.inputs.put_nowait((t, how, what, {'grant': grant, 'ended': 0.0, 'owner': owner}))
+                    except queue.Full:
+                        return 'full'
+                    dev.waiting += 1
+                    self._work(dev)
+            if not behind:
+                why = dev.touch(what, grant, owner)
+                if why:
+                    return why
+                self._note(t, 0)
+            return ''
+        argv = what[0][len(device_argv(dev.name)):]
+        verb = argv if argv[0] == 'type' else argv[:2] if argv[0] == 'device' else argv[:1]   # typing: `type --secret`, whole
+        mine = {'verb': tuple(verb), 'grant': grant, 'ended': 0.0}
+        with self.cond:
+            if owner != dev.hold_owner:
+                return 'given-back'
+            try:
+                dev.inputs.put_nowait((t, how, what, mine))
+            except queue.Full:
+                return 'full'
+            dev.waiting += 1
+            dev.mine.append(mine)
+            self._work(dev)
+        return ''
+
+    def _work(self, dev: Device):
+        """under cond: start dev's input worker unless it runs"""
+        if not (dev.worker and dev.worker.is_alive()):
+            dev.worker = threading.Thread(target=self._inputs, args=(dev,), name='input-' + dev.name, daemon=True)
+            dev.worker.start()
+
+    def _inputs(self, dev: Device):
+        """send dev's queued inputs one at a time, in order, a CLI one in one of its process slots; ends when the queue is idle"""
+        while not self.stopped.is_set():
+            try:
+                t, how, what, mine = dev.inputs.get(timeout=IDLE_S)
+            except queue.Empty:
+                with self.cond:
+                    if dev.inputs.empty():
+                        dev.worker = None
+                        return
+                continue
+            if how == 'touch':
+                why = dev.touch(what, mine['grant'], mine.get('owner'))
+                rc, why, told = int(bool(why)), REFUSED.get(why, ''), what
+            else:
+                argv, stdin = what
+                with dev.procs:
+                    rc, _, _ = self.run(argv, timeout=60, stdin=stdin)
+                why = ''
+                verb = mine['verb']
+                told = {'kind': verb[0]} if verb[0] == 'type' else {'kind': 'key', 'name': argv[-1]} if verb[0] == 'key' else {'kind': verb[-1]}
+            with self.cond:
+                mine['ended'] = time.monotonic()   # its calls row comes soon after, or never (refused before the log)
+                dev.waiting -= 1
+            if rc:
+                dev.refused(told, mine['grant'], why or 'the device did not take it')   # never the CLI's own words (N1)
+            self._note(t, rc)
+
+    def _note(self, t: float, rc: int):
+        with self.cond:
+            self.stats['inputs'] += 1
+            self.stats['input_errors'] += rc != 0
+            self.stats['input_ms'] = (self.stats['input_ms'] + [round((time.monotonic() - t) * 1000, 1)])[-200:]
+
+
+def said(what: dict) -> dict:
+    """an input as the streams hear it: its kind, its key or its points, when it was sent; never typed text"""
+    return {k: what[k] for k in ('kind', 'name', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'ms', 't') if k in what}
+
+
+def utf8(s: str) -> bool:
+    """whether s encodes as UTF-8: JSON can carry a lone surrogate, which no CLI's stdin can"""
+    try:
+        s.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def parse_wants(q: str) -> dict[str, set[str]]:
+    """d=NAME:frames+calls,NAME2:frames -> {NAME: {frames, calls}, ...}"""
+    out: dict[str, set[str]] = {}
+    for part in [p for p in q.split(',') if p][:32]:
+        name, _, kinds = part.partition(':')
+        name = unquote(name)
+        if name != SOLO and not NAME.fullmatch(name):
+            raise ValueError('bad device name')
+        ks = set(re.split(r'[+ ]', kinds)) if kinds else {'frames', 'calls'}   # a query's + reads as a space
+        if not ks <= set(SOURCES):
+            raise ValueError('sources are ' + ', '.join(sorted(SOURCES)))
+        out[name] = ks
+    if not out:
+        raise ValueError('name at least one device: ?d=NAME')
+    return out
+
+
+def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozenset[str] = frozenset(),
+                 canvaskit: dict[str, bytes] | None = None):
+    """hosts: the Host headers answered (this server's address and --allow-host), lowercase; empty answers any (tests).
+    canvaskit: load_canvaskit's checked bytes, served at CANVASKIT_PREFIX; None answers 404 there"""
+    packed = gzip.compress(canvaskit['canvaskit.wasm'], 9, mtime=0) if canvaskit and 'canvaskit.wasm' in canvaskit else None
+    packed_tag = '"%s"' % hashlib.sha256(packed).hexdigest()[:32] if packed else None
+    pin12 = {name: hashlib.sha256(data).hexdigest()[:12] for name, data in (canvaskit or {}).items()}   # each file's URL pin
+    pieces = -(-len(packed) // CANVASKIT_PIECE) if packed else 0
+    # 'wasm-unsafe-eval': the drawn renderer's CanvasKit is WebAssembly (compiling it is all it allows; no eval of script)
+    csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; " \
+          "font-src 'self'; " \
+          "connect-src 'self'; frame-ancestors %s" % (origin or "'none'")
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        disable_nagle_algorithm = True   # a small reply is not held for the ACK of its headers (+40 ms through ssh)
+        timeout = TIMEOUT_S              # a socket idle this long ends: a stalled body or a stream nobody reads
+
+        def _mark(self, **how):
+            mark = getattr(self.server, 'mark', None)
+            if mark:
+                mark(self.connection, **how)
+
+        def handle_one_request(self):
+            self._unread = 0
+            self._mark(reading=True, auth=False, gid=None, until=time.monotonic() + HEADER_S)   # its head and body: HEADER_S
+            super().handle_one_request()
+            if self._unread:
+                self.close_connection = True          # refused before its body was read: the rest of the stream is not a request
+
+        def parse_request(self):
+            ok = super().parse_request()
+            if ok and self.request_version == 'HTTP/0.9':   # no version on the line, or 0.9: no reply can carry headers, so
+                self.close_connection = True                 # none is sent, and the connection ends (SEC-3400 F2, #3401)
+                ok = False
+            got = (self.headers.get('Content-Length') or '0').strip() if ok else '0'
+            self._unread = int(got) if got.isdigit() and got.isascii() else 1
+            if not self._unread:
+                self._mark(reading=False)             # no body: the request is all here
+            return ok
+
+        def send_error(self, code, message=None, explain=None):
+            if self.request_version == 'HTTP/0.9':   # a line stdlib could not read (no or a bad version, the HTTP/2
+                self.close_connection = True         # preface, one word): its error would be a bare body with none of the
+                return                               # headers; like a 0.9 request, it ends with nothing sent (SEC-3407 FU-1)
+            super().send_error(code, message, explain)
+
+        def _read_body(self, n: int, deadline: float | None = None) -> bytes:
+            """the request's body, read within the request's deadline (or deadline seconds from now)"""
+            if deadline:
+                self._mark(until=time.monotonic() + deadline)
+            body = self.rfile.read(n)
+            self._unread = 0
+            self._mark(reading=False)
+            return body
+
+        def _host_ok(self) -> bool:
+            """a request naming another host (DNS rebinding) is refused before anything else"""
+            if not hosts or (self.headers.get('Host') or '').strip().lower() in hosts:
+                return True
+            self._send(421, {'error': 'host', 'message': 'This server does not answer that host name.'})
+            return False
+
+        def _length(self, cap: int) -> int | None:
+            """the request's Content-Length when it is digits and at most cap; else None, with 400 or 413 sent"""
+            got = (self.headers.get('Content-Length') or '0').strip()
+            if not got.isdigit() or not got.isascii():
+                self.close_connection = True
+                self._send(400, {'error': 'usage', 'message': 'a Content-Length of digits'})
+                return None
+            if int(got) > cap:
+                self.close_connection = True
+                self._send(413, {'error': 'usage', 'message': 'a body of at most %d bytes' % cap})
+                return None
+            return int(got)
+
+        def log_message(self, fmt, *args):   # nothing logged; the token never reaches a URL
+            pass
+
+        def _cors(self):
+            """the review page's origin (--origin) may call this API from its own page (a take-over turns its phone live in
+            place); no other origin gets CORS headers, so a browser refuses its reads"""
+            if origin and self.headers.get('Origin') == origin:
+                self.send_header('Access-Control-Allow-Origin', origin)
+                self.send_header('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Frostline-Lease')
+                self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE')
+                self.send_header('Access-Control-Max-Age', '600')
+            self.send_header('Vary', 'Origin')
+
+        def do_OPTIONS(self):
+            if self._host_ok():
+                self._send(204 if origin and self.headers.get('Origin') == origin else 403, b'', 'text/plain')
+
+        def _send(self, code, body=b'', ctype='application/json', extra=None):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body).encode()
+            self.send_response(code)
+            self._cors()
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            extra = extra or {}
+            if 'Cache-Control' not in extra:
+                self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Security-Policy', csp)
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            for k, v in extra.items():
+                self.send_header(k, v)
+            if len(body) >= SEND_WHOLE:   # a large body (CanvasKit's 7 MB wasm) is written from itself: no copy per reply
+                self.end_headers()
+                whole = memoryview(body)
+                try:
+                    for at in range(0, len(body), SEND_PIECE):   # sendall's timeout is for a whole call: one call a piece
+                        self.wfile.write(whole[at:at + SEND_PIECE])
+                except OSError:               # the reader went mid-body: the connection ends
+                    self.close_connection = True
+                return
+            self._headers_buffer.append(b'\r\n' + body)   # headers and body in one write: one segment for a small reply
+            self.flush_headers()
+
+        def _canvaskit(self, path: str):
+            """a CanvasKit URL (CANVASKIT_PATH): a file when pin is its pin, piece n of the gzipped canvaskit.wasm when pin is
+            the wasm's and n one of its pieces; else 404. What is sent is the bytes checked (and gzipped) at start: nothing of
+            the URL names a file"""
+            m = CANVASKIT_PATH.fullmatch(path)
+            name = m and (m[2] or 'canvaskit.wasm')
+            if not m or pin12.get(name) != m[1] or (m[3] and not (packed and int(m[3]) < pieces)):
+                return self._send(404, {'error': 'not-found', 'message': 'no such CanvasKit file: drawn tiles show frames'})
+            if m[3]:
+                n = int(m[3])
+                return self._send(200, memoryview(packed)[n * CANVASKIT_PIECE:(n + 1) * CANVASKIT_PIECE], 'application/octet-stream',
+                                  {'ETag': packed_tag, 'X-Frostline-Kit-Gz': str(len(packed)), 'Cache-Control': CANVASKIT_KEEP})
+            # the small buffer is this reply's: the connection ends with it, so no later stream runs through it
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, CANVASKIT_SNDBUF)
+            self.close_connection = True
+            return self._send(200, canvaskit[name], CANVASKIT_FILES[name], {'Cache-Control': CANVASKIT_KEEP, 'Connection': 'close'})
+
+        def _who(self):
+            got = self.headers.get('Authorization', '')
+            who = hub.who(got[7:].strip()) if got.startswith('Bearer ') else None
+            if who is None:
+                self._send(401, {'error': 'token', 'message': 'This link has no valid token.'})
+            elif not getattr(self.server, 'admit', lambda *_: True)(self.connection, who):
+                self._send(429, {'error': 'busy', 'message': 'This link holds too many connections.'})
+                return None
+            return who
+
+        def _drives(self, who) -> bool:
+            if who[2]:
+                return True
+            self._send(403, {'error': 'scope', 'message': 'This link watches only.'})
+            return False
+
+        def _host(self, who) -> bool:
+            if who[0] == 'host':
+                return True
+            self._send(403, {'error': 'scope', 'message': 'This link drives one device only.'})
+            return False
+
+        def _may(self, who, name: str) -> bool:
+            if who[0] == 'host' or who[1] == name:
+                return True
+            self._send(403, {'error': 'scope', 'message': 'This link does not reach that device.'})
+            return False
+
+        def _body(self) -> dict:
+            got = (self.headers.get('Content-Length') or '0').strip()
+            if not got.isdigit() or not got.isascii() or int(got) > MAX_BODY:
+                self.close_connection = True
+                raise ValueError('a JSON body of at most %d bytes, with its Content-Length' % MAX_BODY)
+            n = int(got)
+            try:
+                d = json.loads(self._read_body(n) or b'{}')
+            except ValueError:
+                raise ValueError('body is not JSON') from None
+            if not isinstance(d, dict):
+                raise ValueError('body is not an object')
+            return d
+
+        def _post_still(self, who, name: str):
+            """a picture of the device to show while nothing streams it (a frozen state, taken just before its pause)"""
+            if not self._host(who):
+                return
+            n = self._length(MAX_STILL)
+            if n is None:
+                return
+            if (name != SOLO and not NAME.fullmatch(name)) or not 0 < n <= MAX_STILL:
+                return self._send(400, {'error': 'usage', 'message': 'send a PNG or JPEG of up to %d bytes' % MAX_STILL})
+            body = self._read_body(n, STILL_BODY_S)
+            ctype = 'image/png' if body.startswith(b'\x89PNG\r\n') else 'image/jpeg' if body.startswith(b'\xff\xd8') else None
+            if not ctype:
+                return self._send(400, {'error': 'usage', 'message': 'not a PNG or a JPEG'})
+            of = hub.sessions()[1].get(name)
+            with hub.cond:
+                hub.stills[name] = (body, ctype, time.time(), float('inf'), of)
+            return self._send(200, {'ok': True})
+
+        def _device_path(self, path: str):
+            m = re.fullmatch(r'/v1/d/([^/]+)(/lease|/input)?', path)
+            if not m:
+                return None, None
+            name = unquote(m.group(1))
+            if name != SOLO and not NAME.fullmatch(name):
+                return None, None
+            return name, m.group(2) or ''
+
+        def do_GET(self):
+            if not self._host_ok():
+                return
+            u = urlparse(self.path)
+            if u.path in ('/', '/index.html'):
+                body, built = appfiles.page(dist)
+                return self._send(200 if built else 503, body, 'text/html; charset=utf-8')
+            if f := appfiles.find(dist, u.path):
+                path, ctype, immutable = f
+                body, how = appfiles.body(path, self.headers.get('Accept-Encoding'))
+                return self._send(200, body, ctype,
+                                  {'Cache-Control': 'public, max-age=31536000, immutable' if immutable else 'no-cache', **how})
+            if u.path.startswith(CANVASKIT_PREFIX):   # no token: the kit's public files, each at exactly its URL: a query (bare `?`
+                # too), ;params or a #fragment would make another cache key for the same bytes, so they are refused
+                return self._canvaskit('' if any(c in self.path for c in '?;#') else urlsplit(self.path).path)
+            who = self._who()
+            if not who:
+                return
+            if u.path == '/v1/devices':
+                leases = frozenset(x.strip() for x in self.headers.get('X-Frostline-Lease', '').split(',')[:64] if x.strip())
+                rows = hub.list_devices(leases)
+                if who[0] == 'grant':
+                    rows = [r for r in rows if r['name'] == who[1]]
+                return self._send(200, {'devices': rows, 'scope': who[0], 'device': who[1], 'grant': who[3] or None,
+                                        'review': hub.review})
+            if u.path == '/v1/apps':
+                return self._host(who) and self._send(200, {'apps': hub.list_apps()})
+            if u.path == '/v1/jobs':
+                with hub.cond:
+                    jobs = [dict(j) for j in hub.jobs]
+                return self._host(who) and self._send(200, {'jobs': jobs})
+            if m := re.fullmatch(r'/v1/d/([^/]+)/still', u.path):
+                name = unquote(m.group(1))
+                if name != SOLO and not NAME.fullmatch(name):
+                    return self._send(404, {'error': 'not-found'})
+                if not self._may(who, name):
+                    return
+                got, why = hub.still(name, hub.session_of(who))
+                if why == 'busy':
+                    return self._send(429, {'error': 'busy', 'message': 'The device is busy; try again.'}, extra={'Retry-After': '1'})
+                if not got:
+                    return self._send(404, {'error': 'no-still', 'message': why})
+                body, ctype, at = got
+                return self._send(200, body, ctype, {'X-Taken-Unix-Ms': '%d' % (at * 1000)})
+            if u.path == '/v1/stats':
+                if not self._host(who):
+                    return
+                with hub.cond:
+                    s = dict(hub.stats)
+                    s['watched'] = sorted(n for n, d in hub.devices.items() if d.proc)
+                return self._send(200, s)
+            if u.path == '/v1/stream':
+                try:
+                    wants = parse_wants((parse_qs(u.query).get('d') or [''])[0])
+                except ValueError as e:
+                    return self._send(400, {'error': 'usage', 'message': str(e)})
+                if who[0] == 'grant' and set(wants) != {who[1]}:
+                    return self._send(403, {'error': 'scope', 'message': 'This link streams one device only.'})
+                if not hub.stream_slot(who):
+                    return self._send(429, {'error': 'streams', 'message': 'Too many streams open with this link.'})
+                try:
+                    return self._stream(wants, who)
+                finally:
+                    hub.stream_done(who)
+            return self._send(404, {'error': 'not-found'})
+
+        def _stream(self, wants, who):
+            self.send_response(200)
+            self._cors()
+            self.send_header('Content-Type', 'application/x-frostline-live')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Security-Policy', csp)
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            s = hub.open_stream(wants, hub.session_of(who))
+            last = time.monotonic()
+            try:
+                while not hub.stopped.is_set():
+                    if who[0] == 'grant' and hub.who(self.headers.get('Authorization', '')[7:].strip()) is None:
+                        return                       # the grant ended: so does its stream
+                    with hub.cond:
+                        rec = s.next()
+                        if rec is None:
+                            hub.cond.wait(1.0)
+                            rec = s.next()
+                    if rec is None:
+                        if time.monotonic() - last < PING_S:
+                            continue
+                        rec = (b'{"ping":1}\n', b'')
+                    head, body = rec
+                    if len(body) <= SEND_PIECE:           # one write, one segment for a small record
+                        self.wfile.write(b'%x\r\n%s%s\r\n' % (len(head) + len(body), head, body))
+                    else:                                 # no copy of it, and the socket's time limit is for each piece
+                        self.wfile.write(b'%x\r\n%s' % (len(head) + len(body), head))
+                        for at in range(0, len(body), SEND_PIECE):
+                            self.wfile.write(memoryview(body)[at:at + SEND_PIECE])
+                        self.wfile.write(b'\r\n')
+                    last = time.monotonic()
+                    with hub.cond:
+                        hub.stats['records'] += 1
+            except OSError:
+                pass
+            finally:
+                hub.close_stream(s)
+                self.close_connection = True
+
+        def do_POST(self):
+            if not self._host_ok():
+                return
+            who = self._who()
+            if not who:
+                return
+            if m := re.fullmatch(r'/v1/d/([^/]+)/still', urlparse(self.path).path):
+                return self._post_still(who, unquote(m.group(1)))
+            path = urlparse(self.path).path
+            name, rest = self._device_path(path)
+            # who may make this call is judged before its body is read: a refused caller sends no body here
+            if path in ('/v1/devices', '/v1/grants'):
+                if not self._host(who):
+                    return
+            elif name is None:
+                return self._send(404, {'error': 'not-found'})
+            elif not self._may(who, name) or (rest in ('/lease', '/input') and not self._drives(who)):
+                return
+            try:
+                body = self._body()
+            except ValueError as e:
+                return self._send(400, {'error': 'usage', 'message': str(e)})
+            if path == '/v1/devices':
+                app, name = body.get('app'), body.get('name')
+                if not isinstance(app, str) or not NAME.fullmatch(app) or not isinstance(name, str) or not NAME.fullmatch(name):
+                    return self._send(400, {'error': 'usage', 'message': 'send {"app": UP-NAME, "name": DEVICE-NAME}'})
+                if name.startswith('a-'):
+                    return self._send(400, {'error': 'usage', 'message': 'a- names are agent sessions\' devices'})
+                j = hub.job('start', name, [*device_argv(name), 'up', app], timeout=600)
+                return self._send(202, j) if j else self._send(429, {'error': 'busy', 'message': 'Other starts and stops run; try again.'})
+            if path == '/v1/grants':
+                dev, minutes, drive = body.get('device'), body.get('minutes', 60), body.get('drive', True)
+                exclusive = body.get('exclusive', False)
+                if not isinstance(dev, str) or (dev != SOLO and not NAME.fullmatch(dev)) or not isinstance(drive, bool) or \
+                        not isinstance(exclusive, bool) or \
+                        not isinstance(minutes, (int, float)) or isinstance(minutes, bool) or not 0 < minutes <= GRANT_MAX_MIN:
+                    return self._send(400, {'error': 'usage', 'message': 'send {"device", "minutes" up to %d, "drive"?, "exclusive"?}'
+                                            % GRANT_MAX_MIN})
+                g = hub.grant(dev, float(minutes), drive, exclusive)
+                return self._send(200, g) if g else self._send(404, {'error': 'not-found', 'message': 'No such device up now.'})
+            dev = hub.device(name)
+            if rest == '/lease':
+                lease, why = dev.take_lease(body.get('lease'))
+                if why == 'in-use':
+                    return self._send(409, {'error': 'in-use', 'message': 'Someone else is driving this device.'})
+                if not lease:
+                    return self._send(502, {'error': 'hold', 'message': why})
+                return self._send(200, {'lease': lease, 'seconds': LEASE_S})
+            if rest == '/input':
+                if not dev.holds(body.get('lease')):
+                    return self._send(409, {'error': 'no-lease', 'message': 'Take the controls first.'})
+                try:
+                    how, what = hub.command(dev, body)
+                except ValueError as e:
+                    return self._send(400, {'error': 'usage', 'message': str(e)})
+                why = hub.send(dev, how, what, who[3] or 'host', body.get('lease'))
+                if why == 'full':
+                    return self._send(429, {'error': 'busy', 'message': 'Earlier input is still running; try again.'},
+                                      extra={'Retry-After': '1'})
+                if why == 'given-back':
+                    return self._send(409, {'error': 'no-lease', 'message': 'Take the controls first.'})
+                if why:
+                    return self._send(503, {'error': 'no-session', 'message': 'The device is not live yet; try again.'})
+                return self._send(202, {'ok': True})
+            return self._send(404, {'error': 'not-found'})
+
+        def do_DELETE(self):
+            if not self._host_ok():
+                return
+            who = self._who()
+            if not who:
+                return
+            path = urlparse(self.path).path
+            if m := re.fullmatch(r'/v1/grants/([0-9a-f]{16})', path):
+                return self._host(who) and self._send(200 if hub.revoke(m.group(1)) else 404, {'id': m.group(1)})
+            name, rest = self._device_path(path)
+            if name is None or not self._may(who, name):
+                return name is None and self._send(404, {'error': 'not-found'})
+            if rest == '/lease':
+                if not self._drives(who):
+                    return
+                try:
+                    body = self._body()
+                except ValueError as e:
+                    return self._send(400, {'error': 'usage', 'message': str(e)})
+                note = body.get('note')
+                if note is not None and (not isinstance(note, str) or len(note) > MAX_NOTE or '\r' in note or '\n' in note
+                                         or not utf8(note)):
+                    return self._send(400, {'error': 'usage', 'message': 'note is one line of up to %d characters' % MAX_NOTE})
+                dev = hub.device(name)
+                owner = dev.drop_lease(body.get('lease') or '')
+                if owner is None:
+                    return self._send(409, {'error': 'no-lease', 'message': 'This page does not hold the controls.'})
+                done = hub.give_back(dev, owner, note or None, 'host' if who[0] == 'host' else 'grant')
+                if done.get('error'):              # the controls are given back here; the core's hold lapses on its own
+                    return self._send(502, {'error': 'release', 'message': done['error'], 'answered': False})
+                if done.get('held_by_other'):
+                    return self._send(409, {'error': 'held-by-other', 'answered': False,
+                                            'message': 'Someone else took the controls first: your note did not reach the agent.'})
+                return self._send(200, {'ok': True, **done})
+            if rest == '':
+                if not self._host(who):
+                    return
+                dev = hub.device(name)
+                if (owner := dev.drop_lease()) is not None:
+                    hub.give_back(dev, owner)
+                j = hub.job('stop', name, [*device_argv(name), 'down'], timeout=300)
+                return self._send(202, j) if j else self._send(429, {'error': 'busy', 'message': 'Other starts and stops run; try again.'})
+            return self._send(404, {'error': 'not-found'})
+    return H
+
+
+class Server(ThreadingHTTPServer):
+    """a threading server of at most MAX_CONNECTIONS connections. A request has HEADER_S in all for its line, headers and body
+    (from its connect, or from the end of its last reply; a still's body STILL_BODY_S), and no token has authenticated its
+    connection until it carries one (admit). When full, a new connection ends the oldest connection no token has authenticated
+    (one reading headers, idle between requests, or answering without a token); a request or stream made with a token is never
+    ended for it, nor is one younger than EVICT_AFTER_S (a host's has that long to show its token; a flood cannot end it). A
+    grant's token holds at most GRANT_CONNECTIONS connections and all grants at most MAX_CONNECTIONS -
+    HOST_RESERVE, so the host always finds one it may take; a revoked grant's connections end (end_grant)."""
+    daemon_threads = True
+    request_queue_size = 128      # the listen backlog: a burst of connects reaches the eviction below, not the kernel's drop
+
+    def __init__(self, *a, hub: Hub | None = None, **k):
+        self.conns: dict[socket.socket, dict] = {}   # connection -> {reading, until, auth, gid, since}
+        self.olock = threading.Lock()
+        self.closed = threading.Event()
+        self.hub = hub
+        super().__init__(*a, **k)
+        if hub is not None:
+            hub.on_revoke.append(self.end_grant)
+        threading.Thread(target=self._reap, name='headers', daemon=True).start()
+
+    def admit(self, conn: socket.socket, who) -> bool:
+        """count conn as held by who's token; a grant past GRANT_CONNECTIONS, or past the grants' share, is refused"""
+        with self.olock:
+            c = self.conns.get(conn)
+            if c is None:
+                return False
+            if who[0] == 'grant':
+                if self.hub is not None:              # a grant revoked since its token was read (its connections already ended)
+                    with self.hub.cond:
+                        if not any(g['id'] == who[3] for g in self.hub.grants.values()):
+                            return False
+                held = [k for k, x in self.conns.items() if x['auth'] and x.get('gid') and k is not conn]
+                mine = sum(1 for k in held if self.conns[k]['gid'] == who[3])
+                if mine >= GRANT_CONNECTIONS or len(held) >= MAX_CONNECTIONS - HOST_RESERVE:
+                    return False
+            c.update(auth=True, gid=who[3] or None, since=time.monotonic())
+            return True
+
+    def end_grant(self, gid: str):
+        """end every connection a revoked grant holds"""
+        with self.olock:
+            gone = [k for k, c in self.conns.items() if c.get('gid') == gid]
+            for k in gone:
+                del self.conns[k]
+        for k in gone:
+            self._end(k)
+
+    def mark(self, conn: socket.socket, **how):
+        with self.olock:
+            c = self.conns.get(conn)
+            if c is not None:
+                c.update(how)
+                c['since'] = time.monotonic()
+
+    @staticmethod
+    def _end(conn: socket.socket):
+        try:
+            conn.shutdown(socket.SHUT_RDWR)          # its handler's read or write returns at once; its thread ends
+        except OSError:
+            pass
+
+    def _reap(self):
+        """end every connection whose request (its line, headers and body) is not all here by its deadline"""
+        while not self.closed.wait(min(1.0, HEADER_S / 4)):
+            now = time.monotonic()
+            with self.olock:
+                late = [k for k, c in self.conns.items() if c['reading'] and now > c['until']]
+                for k in late:
+                    del self.conns[k]
+            for k in late:
+                self._end(k)
+
+    def process_request(self, request, client_address):
+        victim = None
+        with self.olock:
+            if len(self.conns) >= MAX_CONNECTIONS:
+                now = time.monotonic()
+                bare = [(c['since'], k) for k, c in self.conns.items() if not c['auth'] and now - c['born'] >= EVICT_AFTER_S]
+                if bare:
+                    victim = min(bare, key=lambda x: x[0])[1]
+                    del self.conns[victim]
+            full = len(self.conns) >= MAX_CONNECTIONS
+            if not full:
+                self.conns[request] = {'reading': True, 'until': time.monotonic() + HEADER_S, 'auth': False, 'gid': None,
+                                       'since': time.monotonic(), 'born': time.monotonic()}
+        if victim is not None:
+            self._end(victim)
+        if full:
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self.olock:
+                self.conns.pop(request, None)
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], OSError):   # a connection ended here (above) or by its client: nothing to report
+            return
+        super().handle_error(request, client_address)
+
+    def server_close(self):
+        self.closed.set()
+        super().server_close()
+
+
+def check_listen(host: str) -> str | None:
+    """why this address may not be listened on, or None: loopback, the tailnet (100.64.0.0/10) or RFC 1918 only"""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return '--listen takes an address, not a name'
+    if not (ip.version == 4 and (ip.is_loopback or any(ip in n for n in PRIVATE))):
+        return 'listen on loopback, the tailnet (100.64.0.0/10) or an RFC 1918 address, never another'
+    return None
+
+
+def allowed_hosts(listen_host: str, port: str, extra: list[str]) -> frozenset[str]:
+    """the Host headers this server answers: its own address (and localhost for loopback), and each --allow-host"""
+    names = {'%s:%s' % (listen_host, port)}
+    if ipaddress.ip_address(listen_host).is_loopback:
+        names.add('localhost:%s' % port)
+    names.update(h.strip().lower() for h in extra if h.strip())
+    return frozenset(n.lower() for n in names)
+
+
+def read_token(tf: Path) -> str:
+    """the host token: minted into a new mode-600 file when missing; a file others can read is refused"""
+    if not tf.is_file():
+        tf.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(tf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, secrets.token_urlsafe(24).encode())
+        os.close(fd)
+    if tf.stat().st_mode & 0o077:
+        raise SystemExit('%s is readable by others: chmod 600 it' % tf)
+    token = tf.read_text().strip()
+    if len(token) < 24:
+        raise SystemExit('%s holds no token of 24 characters or more' % tf)
+    return token
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--listen', default='127.0.0.1:7447', help='loopback, a tailnet or a private address')
+    ap.add_argument('--token-file', default=str(Path.home() / '.config' / 'frostline-canvas' / 'token'))
+    ap.add_argument('--origin', help='the review page origin allowed to frame this view')
+    ap.add_argument('--review', help='the review server\'s address, linked from the page (e.g. http://dev-box:8486/)')
+    ap.add_argument('--public-host', help='the name browsers use, in the printed link (default: the listen address)')
+    ap.add_argument('--allow-host', action='append', default=[],
+                    help='another HOST:PORT browsers reach this server as (a forward): its Host header is answered')
+    ap.add_argument('--cli', default=os.environ.get('FROSTLINE_CLI') or 'frostline')
+    ap.add_argument('--scene', action='store_true',
+                    help='serve the `scene` source and CanvasKit for the drawn renderer (off: no page is wired to it yet)')
+    ap.add_argument('--canvaskit', default=os.environ.get('FROSTLINE_CANVASKIT'),
+                    help='the folder holding canvaskit.js and canvaskit.wasm (the kit fetches them, pinned, at build time); '
+                         'checked against the pin at start (no links, nobody else can write them), and anything else stops the '
+                         'server; without it drawn tiles show the frames')
+    ap.add_argument('--until-stdin-ends', action='store_true',
+                    help='stop when stdin ends: run over ssh by the review server, it ends with that connection')
+    a = ap.parse_args()
+    host, _, port = a.listen.rpartition(':')
+    why = check_listen(host)
+    if why:
+        ap.error(why)
+    canvaskit = None
+    if a.scene:
+        enable_scene()
+    if a.scene and a.canvaskit:
+        try:
+            canvaskit = load_canvaskit(Path(a.canvaskit))
+        except ValueError as e:   # a CanvasKit that is not the kit's is never served, and nothing else is either
+            ap.error('--canvaskit refused: %s' % e)
+    tf = Path(a.token_file)
+    token = read_token(tf)
+    hub = Hub(a.cli, token)
+    hub.review = a.review
+    shown = a.public_host or host
+    hosts = allowed_hosts(host, port, [*a.allow_host, *(['%s:%s' % (a.public_host, port)] if a.public_host else [])])
+    srv = Server((host, int(port)), make_handler(hub, a.origin, hosts=hosts, canvaskit=canvaskit),
+                 hub=hub)
+    # the token is never printed (a terminal keeps it in its scrollback): the link names the file it is in
+    print('Frostline canvas on http://%s:%s/ (open it with #t=TOKEN; the token is in %s)' % (shown, port, tf), flush=True)
+    if a.until_stdin_ends:
+        def held():
+            while sys.stdin.buffer.read(4096):
+                pass
+            srv.shutdown()
+        threading.Thread(target=held, daemon=True).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        hub.stop()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

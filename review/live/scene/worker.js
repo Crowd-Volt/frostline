@@ -1,0 +1,80 @@
+// A live tile's worker: Tile (tile.js) on the page's OffscreenCanvas. A classic worker, because CanvasKit's loader is a
+// classic script (importScripts); its modules come by import(), so a vite build of the page needs
+// worker.rollupOptions.output.inlineDynamicImports. renderer.js starts it, watches it, and ends it when it
+// stops answering, so nothing here can hold up the page.
+
+const modules = import('./tile.js');
+const kitStart = import('./kitinit.js');
+postMessage({ t: 'up' });   // this script is here: the watchdog's START_MS was for its coming over the link
+let tile = null, canvas = null;
+const queue = [];   // messages that came before the modules loaded
+
+const host = {
+  frame: fn => (self.requestAnimationFrame ? self.requestAnimationFrame(fn) : setTimeout(fn, 16)),
+  later: (fn, ms) => setTimeout(fn, ms),
+  cancel: id => clearTimeout(id),
+  now: () => performance.now(),
+  state: stats => postMessage({ t: 'state', stats }),
+  say: m => postMessage(m),
+  surface(CK, w, h) {
+    canvas.width = w; canvas.height = h;
+    let s = null;
+    try { s = CK.MakeWebGLCanvasSurface(canvas, CK.ColorSpace.SRGB); } catch { /* none here: the pictures stay */ }
+    if (!s) return null;
+    const gl = canvas.getContext('webgl2');   // the context CanvasKit made; null when it is WebGL 1
+    let fence = null;
+    return {
+      canvas: s.getCanvas(),
+      snap: r => s.makeImageSnapshot(r),   // a backdrop inside a group samples the surface (Drawer.draw's snap)
+      flush() {
+        s.flush();
+        if (gl) { if (fence) gl.deleteSync(fence); fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); }
+      },
+      // whether the GPU is through with the last flush. Without it the time of a draw is only the time to ask for it, and
+      // draws pile up in a GPU the whole page shares.
+      done() {
+        if (!fence) return true;
+        const r = gl.clientWaitSync(fence, 0, 0);
+        if (r === gl.TIMEOUT_EXPIRED) return false;
+        gl.deleteSync(fence); fence = null;
+        return true;
+      },
+      delete() { if (fence) gl.deleteSync(fence); s.delete(); },
+    };
+  },
+};
+
+async function kit({ script, base, module }) {   // base: the folder of the pinned canvaskit.wasm (renderer.js kitDir)
+  if (!module) { tile.kit(null); return; }
+  try {
+    try { importScripts(script); } finally { postMessage({ t: 'scripted' }); }   // the link's part is done
+    // the page compiled it once for every tile; each worker has its own memory
+    const { startCanvasKit } = await kitStart;
+    const CK = await startCanvasKit(self.CanvasKitInit, module, base);
+    tile.kit(CK);
+  } catch (e) {
+    console.error('CanvasKit in the worker: ' + e);
+    tile.kit(null);
+  }
+  postMessage({ t: 'kit' });
+}
+
+function take(m) {
+  if (m.t === 'bitmap') { tile.bitmap(m.bitmap); postMessage({ t: 'took', n: 0, frame: true }); }
+  else if (m.t === 'rec') { tile.accept(m.rec, m.body); postMessage({ t: 'took', n: m.body ? m.body.length : 0, frame: m.rec.source === 'frames' }); }
+  else if (m.t === 'size') tile.resize(m.w, m.h);
+  else if (m.t === 'kit') kit(m);
+  else if (m.t === 'pick') tile.pick(m.x, m.y);
+  else if (m.t === 'shift') tile.shiftBy(m.id, m.dx, m.dy);
+}
+
+onmessage = async ({ data }) => {
+  if (data.t === 'ping') { postMessage({ t: 'pong', n: data.n }); return; }
+  if (tile) { take(data); return; }
+  queue.push(data);
+  if (data.t !== 'start') return;
+  canvas = data.canvas;
+  const { Tile } = await modules;
+  tile = new Tile(host, data);
+  for (const m of queue.splice(0)) if (m.t !== 'start') take(m);
+};

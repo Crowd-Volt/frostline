@@ -105,19 +105,25 @@ class FetchCanvasKit(unittest.TestCase):
             self.assertEqual(self.fc.main([str(self.cache)]), 0)
         release.assert_not_called()
 
-    def gh(self, releases: dict[str, Path]) -> None:
+    def gh(self, releases: dict[str, Path], hang: str = "") -> None:
         """a fake gh on PATH: `release list` names RELEASES newest first, `release download TAG -D DIR -p NAME...` copies
-        each named file of that release's folder"""
+        each named file of that release's folder; at HANG (list, sums or files) it answers nothing for 60 s"""
         bin_dir = self.tmp / "bin"
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         script = bin_dir / "gh"
         script.write_text(
             textwrap.dedent(f"""\
             #!/usr/bin/env python3
-            import json, shutil, sys
+            import json, shutil, sys, time
             from pathlib import Path
             releases = {{k: Path(v) for k, v in {dict((k, str(v)) for k, v in releases.items())!r}.items()}}
             a = sys.argv[1:]
+            stage = 'list' if a[:2] == ['release', 'list'] else 'sums' if a[-1] == 'SHA256SUMS' else 'files'
+            if stage == {hang!r}:
+                import subprocess
+                child = subprocess.Popen(['sleep', '60'])
+                Path({str(self.tmp / "gh-child")!r}).write_text(str(child.pid))
+                time.sleep(60)
             if a[:2] == ['release', 'list']:
                 print(json.dumps([{{'tagName': t}} for t in releases])); sys.exit(0)
             tag, out = a[2], Path(a[a.index('-D') + 1])
@@ -157,6 +163,38 @@ class FetchCanvasKit(unittest.TestCase):
             (self.cache / "canvaskit" / "canvaskit.wasm").read_bytes(), WASM
         )
         self.assertEqual(sorted(p.name for p in self.cache.iterdir()), ["canvaskit"])
+
+    def test_a_gh_that_hangs_is_given_up_on_in_its_time(self) -> None:
+        # SEC-3368 FU4: a hung gh held the canary's derive step until the tick's outer limit
+        vars(self.fc)["GH_SECONDS"] = vars(self.fc)["GH_DOWNLOAD_SECONDS"] = 1
+        for hang, seen in (
+            ("list", "did not list"),
+            ("sums", "did not fetch the SHA256SUMS"),
+        ):
+            with self.subTest(hang), tempfile.TemporaryDirectory() as scratch:
+                self.gh({"r1": self.release("r1-" + hang, WASM)}, hang)
+                out, t0 = io.StringIO(), time.monotonic()
+                with mock.patch("sys.stdout", out):
+                    self.assertIsNone(self.fc.from_release(scratch, "owner/app"))
+                self.assertLess(time.monotonic() - t0, 20)
+                self.assertIn(seen, out.getvalue())
+                self.child_is_gone()
+        self.gh({"r1": self.release("r1-files", WASM)}, "files")
+        t0 = time.monotonic()
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaisesRegex(SystemExit, "ran past the build's deadline"):
+                self.fc.from_release(scratch, "owner/app")
+        self.assertLess(time.monotonic() - t0, 20)
+        self.child_is_gone()
+
+    def child_is_gone(self) -> None:
+        """SEC-3413 FU-3: what the hung gh started is stopped with it, not left running"""
+        pid = int((self.tmp / "gh-child").read_text())
+        end = time.monotonic() + 10
+        while alive(pid) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(alive(pid), "the hung gh's child still runs")
+        (self.tmp / "gh-child").unlink()
 
     def test_a_release_whose_files_are_not_its_sums_is_refused(self) -> None:
         self.gh({"r1": self.release("r1", b"\0asm swapped", listed=WASM)})
@@ -273,6 +311,7 @@ class Toolchain(unittest.TestCase):
         self.skia = self.tmp / "skia"
         (self.skia / "bin").mkdir(parents=True)
         (self.skia / "third_party" / "externals" / "emsdk").mkdir(parents=True)
+        self.name_tools(self.fc.NINJA, self.fc.EMSCRIPTEN)
         self.archives = {
             "gn": zipped("gn", b"#!/bin/sh\necho gn\n"),
             "ninja": zipped("ninja", b"#!/bin/sh\necho ninja\n"),
@@ -296,6 +335,80 @@ class Toolchain(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_bytes(data)
             self.pins[name] = (path.as_uri(), sha(data))
+
+    def name_tools(
+        self,
+        ninja: str,
+        emscripten: str,
+        deps_extra: str = "",
+        node: str = "",
+        node_file: str = "",
+        uses: str = "",
+    ) -> None:
+        """the checkout's DEPS (as Skia's) and emsdk's releases table name NINJA and, for EMSDK, EMSCRIPTEN; its manifest
+        names NODE (or node) for the releases sdk, and for each machine our node file (or node_file for x86_64)"""
+        node = node or self.fc.NODE
+        tools = [
+            {
+                "id": "node",
+                "version": node,
+                "bitness": 64,
+                "arch": arch,
+                "linux_url": (
+                    node_file
+                    if node_file and machine == "x86_64"
+                    else pins["node"][0].rsplit("/", 1)[1]
+                ),
+            }
+            for machine, pins in self.fc.TOOLCHAIN.items()
+            for arch in [{"x86_64": "x86_64", "aarch64": "arm64"}[machine]]
+        ]
+        sdks = [
+            {
+                "version": "releases-%releases-tag%",
+                "bitness": 64,
+                "os": "linux",
+                "uses": [f"node-{uses or node}-64bit", "releases-%releases-tag%-64bit"],
+            },
+            {
+                "version": "releases-%releases-tag%",
+                "bitness": 64,
+                "os": "macos",
+                "uses": ["node-1.0.0-64bit"],
+            },
+        ]
+        (
+            self.skia / "third_party" / "externals" / "emsdk" / "emsdk_manifest.json"
+        ).write_text(json.dumps({"tools": tools, "sdks": sdks}))
+        (self.skia / "DEPS").write_text(
+            f"vars = {{\n  'checkout_chromium': False,\n  'ninja_version': '{ninja}',\n{deps_extra}}}\n"
+        )
+        (
+            self.skia
+            / "third_party"
+            / "externals"
+            / "emsdk"
+            / "emscripten-releases-tags.json"
+        ).write_text(
+            json.dumps(
+                {
+                    "aliases": {"latest": self.fc.EMSDK},
+                    "releases": {self.fc.EMSDK: emscripten},
+                }
+            )
+        )
+
+    def test_a_download_past_the_builds_deadline_stops_and_leaves_nothing(self) -> None:
+        # SEC-3413 FU-4: a slow server held the build past BUILD_SECONDS: each read had 300 s, the whole no end
+        url, want = self.pins["node"]
+        dest = self.tmp / "out" / "node.tar.xz"
+        with self.assertRaisesRegex(SystemExit, "ran past the build's deadline"):
+            self.fc.fetch_checked(url, want, dest, deadline=time.monotonic() - 1)
+        self.assertFalse(dest.exists())
+        self.assertEqual(list(dest.parent.iterdir()), [])
+        self.assertEqual(
+            self.fc.fetch_checked(url, want, dest, deadline=time.monotonic() + 60), dest
+        )
 
     def test_a_tampered_archive_is_refused_and_nothing_is_left(self) -> None:
         url, want = self.pins["gn"]
@@ -327,10 +440,24 @@ class Toolchain(unittest.TestCase):
         self.assertIn(
             b"not the checked gn", subprocess.run(fetch_gn, capture_output=True).stderr
         )
+        gn.write_bytes(
+            b"#!/bin/sh\necho gn\n"
+        )  # SEC-3413 FU-2: depot_tools' copy is checked too
+        (self.skia / "third_party" / "gn" / "gn").write_bytes(b"other")
+        self.assertIn(
+            b"third_party/gn/gn is not the checked gn",
+            subprocess.run(fetch_gn, capture_output=True).stderr,
+        )
         ninja = self.skia / "third_party" / "ninja" / "ninja"
-        self.assertEqual(  # what bin/fetch-ninja compares, so it says "Already up to date"
-            json.loads((self.skia / "bin" / "ninja.version").read_text()),
-            {"version": self.fc.NINJA, "sha256": sha(ninja.read_bytes())},
+        self.assertEqual(ninja.read_bytes(), b"#!/bin/sh\necho ninja\n")
+        fetch_ninja = [sys.executable, str(self.skia / "bin" / "fetch-ninja")]
+        self.assertEqual(  # SEC-3368 FU1: fetches nothing, whatever DEPS names
+            subprocess.run(fetch_ninja, cwd=self.tmp).returncode, 0
+        )
+        ninja.write_bytes(b"other")
+        self.assertIn(
+            b"not the checked ninja",
+            subprocess.run(fetch_ninja, capture_output=True).stderr,
         )
         downloads = self.skia / "third_party" / "externals" / "emsdk" / "downloads"
         self.assertEqual(  # the names emsdk gives them: its release's prefix, then the URL's last part
@@ -367,17 +494,46 @@ class Toolchain(unittest.TestCase):
             mock.patch.object(self.fc, "run", run),
             mock.patch.object(self.fc, "machine", return_value="x86_64"),
             mock.patch.object(
-                self.fc, "put_gn", lambda skia, pins: steps.append(("put_gn", {}))
+                self.fc,
+                "put_gn",
+                lambda skia, pins, deadline: steps.append(
+                    ("put_gn", {"deadline": deadline})
+                ),
             ),
             mock.patch.object(
                 self.fc,
                 "put_ninja_and_emsdk",
-                lambda skia, pins: steps.append(("put_rest", {})),
+                lambda skia, pins, deadline: steps.append(
+                    ("put_rest", {"deadline": deadline})
+                ),
+            ),
+            mock.patch.object(
+                self.fc,
+                "expect_our_pins",
+                lambda skia, pins, real=self.fc.expect_our_pins: (
+                    steps.append(("pins", {})),
+                    real(skia, pins),
+                ),
+            ),
+            mock.patch.object(
+                self.fc,
+                "expect_only_checked_downloads",
+                lambda skia, pins: steps.append(("downloads", {})),
             ),
         ):
             self.fc.build(self.skia)
         names = [n for n, _ in steps]
         self.assertLess(names.index("put_gn"), names.index("tools/git-sync-deps"))
+        emsdk = [i for i, n in enumerate(names) if "emsdk.py" in n]
+        self.assertEqual(  # FU1: our pins checked after the deps came, before anything is put or fetched for them
+            names.index("pins"), names.index("tools/git-sync-deps") + 1
+        )
+        self.assertEqual(
+            names.index("downloads"), emsdk[0] + 1
+        )  # after install, before activate
+        self.assertTrue(
+            all(dict(steps)[n]["deadline"] for n in ("put_gn", "put_rest"))
+        )  # SEC-3413 FU-4
         self.assertLess(
             names.index("put_rest"),
             next(i for i, n in enumerate(names) if "emsdk.py" in n),
@@ -393,6 +549,190 @@ class Toolchain(unittest.TestCase):
             )
         )
         self.assertEqual(names[-1], "./compile.sh")
+
+    def build_steps(self, steps: list[str]) -> None:
+        """the build with every step faked, each step it runs added to STEPS"""
+        with (
+            mock.patch.object(
+                self.fc,
+                "run",
+                lambda argv, **kw: steps.append(" ".join(map(str, argv[:3]))),
+            ),
+            mock.patch.object(self.fc, "machine", return_value="x86_64"),
+            mock.patch.object(
+                self.fc, "put_gn", lambda skia, pins, deadline: steps.append("put_gn")
+            ),
+            mock.patch.object(
+                self.fc,
+                "put_ninja_and_emsdk",
+                lambda skia, pins, deadline: steps.append("put_rest"),
+            ),
+            mock.patch.object(
+                self.fc, "expect_only_checked_downloads", lambda skia, pins: None
+            ),
+        ):
+            self.fc.build(self.skia)
+
+    def test_a_checkout_that_names_other_tools_stops_the_build_before_they_could_run(
+        self,
+    ) -> None:
+        # SEC-3368 FU1: on a pin bump that left NINJA or EMSCRIPTEN behind, Skia's fetch-ninja and emsdk would fetch theirs
+        steps: list[str] = []
+        self.build_steps(steps)
+        self.assertTrue(steps[-1].startswith("./compile.sh"), steps)
+        tags = (
+            self.skia
+            / "third_party"
+            / "externals"
+            / "emsdk"
+            / "emscripten-releases-tags.json"
+        )
+        for ninja, emscripten, extra, seen in (
+            ("version:2@1.13.0", self.fc.EMSCRIPTEN, "", "names ninja"),
+            (self.fc.NINJA, "2" * 40, "", "names emscripten"),
+            (
+                self.fc.NINJA,
+                self.fc.EMSCRIPTEN,
+                "  'ninja_version': 'version:2@1.13.0',\n",
+                "names ninja",
+            ),
+            (self.fc.NINJA, None, "", "names emscripten None"),
+            # SEC-3413 FU-1: emsdk's node, by version and by this machine's file; or no manifest to read it from
+            (self.fc.NINJA, self.fc.EMSCRIPTEN, "node:22.0.0", "installs node"),
+            (
+                self.fc.NINJA,
+                self.fc.EMSCRIPTEN,
+                "uses:22.0.0",
+                "installs node",
+            ),  # the sdk's, its tools still ours
+            (
+                self.fc.NINJA,
+                self.fc.EMSCRIPTEN,
+                "file:node-v20.18.0-linux-x64.tar.gz",
+                "installs node",
+            ),
+            (
+                self.fc.NINJA,
+                self.fc.EMSCRIPTEN,
+                "nomanifest",
+                "no readable emsdk_manifest",
+            ),
+        ):
+            with self.subTest(seen=seen, ninja=ninja, extra=extra):
+                node = extra[5:] if extra.startswith("node:") else ""
+                node_file = extra[5:] if extra.startswith("file:") else ""
+                uses = extra[5:] if extra.startswith("uses:") else ""
+                self.name_tools(
+                    ninja,
+                    emscripten or "",
+                    "" if node or node_file or uses or extra == "nomanifest" else extra,
+                    node,
+                    node_file,
+                    uses,
+                )
+                if extra == "nomanifest":
+                    (
+                        self.skia
+                        / "third_party"
+                        / "externals"
+                        / "emsdk"
+                        / "emsdk_manifest.json"
+                    ).unlink()
+                if emscripten is None:
+                    tags.write_text(json.dumps({"releases": {}}))
+                steps = []
+                with self.assertRaisesRegex(SystemExit, seen):
+                    self.build_steps(steps)
+                self.assertEqual(
+                    steps[-1], f"{sys.executable} tools/git-sync-deps", steps
+                )  # nothing after the deps
+
+    def test_skias_own_fetch_scripts_are_back_after_the_build_and_after_a_failed_one(
+        self,
+    ) -> None:
+        # a later checkout of another commit must not be refused over our stubs, nor run them as Skia's
+        git = ["git", "-C", str(self.skia), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        for name in ("fetch-gn", "fetch-ninja"):
+            (self.skia / "bin" / name).write_text("skia's own " + name)
+        subprocess.run([*git, "add", "bin"], check=True)
+        subprocess.run([*git, "commit", "-qm", "skia"], check=True)
+
+        def put(skia: Path, pins: object, name: str) -> None:
+            (skia / "bin" / name).write_text("ours")
+
+        for fail in (False, True):
+            with (
+                self.subTest(fail=fail),
+                (
+                    mock.patch.object(
+                        self.fc,
+                        "put_gn",
+                        lambda skia, pins, deadline: put(skia, pins, "fetch-gn"),
+                    )
+                ),
+                (
+                    mock.patch.object(
+                        self.fc,
+                        "put_ninja_and_emsdk",
+                        lambda skia, pins, deadline: put(skia, pins, "fetch-ninja"),
+                    )
+                ),
+                (
+                    mock.patch.object(
+                        self.fc,
+                        "expect_only_checked_downloads",
+                        lambda skia, pins: None,
+                    )
+                ),
+                mock.patch.object(self.fc, "machine", return_value="x86_64"),
+            ):
+
+                def run(argv: list[object], fail: bool = fail, **kw: object) -> None:
+                    if fail and str(argv[0]) == "./compile.sh":
+                        raise SystemExit("compile.sh exited 1")
+
+                with mock.patch.object(self.fc, "run", run):
+                    if fail:
+                        with self.assertRaisesRegex(SystemExit, "compile.sh"):
+                            self.fc.build(self.skia)
+                    else:
+                        self.fc.build(self.skia)
+                for name in ("fetch-gn", "fetch-ninja"):
+                    self.assertEqual(
+                        (self.skia / "bin" / name).read_text(), "skia's own " + name
+                    )
+
+    def test_after_emsdk_install_only_the_checked_archives_are_in_its_downloads(
+        self,
+    ) -> None:
+        # SEC-3368 FU1: a file emsdk fetched itself (its release or file name moved) is unchecked: the build stops
+        self.fc.put_ninja_and_emsdk(self.skia, self.pins)
+        self.fc.expect_only_checked_downloads(self.skia, self.pins)
+        downloads = self.skia / "third_party" / "externals" / "emsdk" / "downloads"
+        node = next(downloads.glob("node-*"))
+        for change in ("extra", "swapped", "link", "dotfile"):
+            with self.subTest(change):
+                if (
+                    change == "dotfile"
+                ):  # SEC-3413 FU-2: a listing that skips dotfiles would miss it
+                    (downloads / ".node-v22.0.0-linux-arm64.tar.xz").write_bytes(
+                        b"theirs"
+                    )
+                elif change == "extra":
+                    (downloads / "node-v22.0.0-linux-arm64.tar.xz").write_bytes(
+                        b"theirs"
+                    )
+                elif change == "swapped":
+                    node.write_bytes(b"theirs")
+                else:
+                    node.unlink()
+                    node.symlink_to(self.tmp / "served" / "node" / node.name)
+                with self.assertRaisesRegex(SystemExit, "not only the checked"):
+                    self.fc.expect_only_checked_downloads(self.skia, self.pins)
+                for p in downloads.iterdir():
+                    p.unlink()
+                self.fc.put_ninja_and_emsdk(self.skia, self.pins)
 
     def test_every_machine_has_all_four_pinned(self) -> None:
         for arch, pins in self.fc.TOOLCHAIN.items():
@@ -559,7 +899,10 @@ def alive(pid: int) -> bool:
     try:
         with open(f"/proc/{pid}/stat") as f:
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    except (
+        FileNotFoundError,
+        ProcessLookupError,
+    ):  # gone before, or while, its stat was read
         return False
 
 
