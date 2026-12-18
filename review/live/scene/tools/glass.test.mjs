@@ -2,11 +2,11 @@
 // node --test review/live/scene/tools/glass.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KIND, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
+import { ANIM_KIND, KIND, LIMITS, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
 import { BACKDROP_SCALE_SIGMA, BLENDS, FILL, I, PORTAL, PORTAL_REPLAYS, compose, filterFx } from '../compose.js';
 import { Budget } from '../budget.js';
 import { Drawer } from '../draw.js';
-import { Scene } from '../scene.js';
+import { MATCH_KEYS, Scene } from '../scene.js';
 
 const red = { space: 0, r: 1, g: 0, b: 0, a: 1 };
 const M2 = [0.5, 0, 0, 0, 0.1, 0, 0.5, 0, 0, 0.1, 0, 0, 0.5, 0, 0.1, 0, 0, 0, 1, 0];
@@ -242,4 +242,57 @@ test('backdrops in a portal\'s source draw only when the portal allows backdrop 
   const withIt = compose(portalScene(ALL, { extra: [bd], kids: { 2: [3], 3: [7] } }), 0);
   assert.ok(!reasons(withIt).includes('cut backdrop in portal'));
   assert.equal(flat(withIt.items).filter(i => i.t === 'backdrop').length, 1);
+});
+
+// ---- match sources (scene.js matchSources): ids kept beside `matched`, for the glass elements compose places ------------
+
+const matchAnim = (kind, more) => ({ kind, begin: 0, duration: 0, speed: 1, timeOffset: 0, repeatCount: 0, repeatDuration: 0,
+  flags: 0, fill: 0, keyPath: '', source: 2, sourceCtx: 1, ...(kind === ANIM_KIND.MATCH_MOVE ? { points: [[0.5, 0.5]], moveFlags: 3 }
+    : { keys: ['bounds', 'position'], matchFlags: 0 }), ...more });
+const animOp = (s, seq, ops) => s.apply({ tag: TAG.COMMIT, seq, media: 0, ops });
+
+test('a match animation keeps its source beside `matched`, and goes with it', () => {
+  const s = scene([node(2, [10, 10, 50, 50])], { 1: [2] });
+  const keys = ['bounds', 'cornerRadii'];
+  animOp(s, 2, [{ op: OP.ANIM, id: 2, key: 'p', anim: matchAnim(ANIM_KIND.MATCH_PROPERTY, { source: 7, sourceCtx: 3, keys }) },
+    { op: OP.ANIM, id: 2, key: 'm', anim: matchAnim(ANIM_KIND.MATCH_MOVE, { source: 8 }) }]);
+  const n = s.nodes.get(2);
+  assert.deepEqual([...n.matched], ['p', 'm']);
+  assert.deepEqual(n.matchSources.get('p'), { kind: ANIM_KIND.MATCH_PROPERTY, source: 7, sourceCtx: 3, keyPaths: ['bounds', 'cornerRadii'] });
+  assert.deepEqual(n.matchSources.get('m'), { kind: ANIM_KIND.MATCH_MOVE, source: 8, sourceCtx: 1, keyPaths: null });
+  keys.push('opacity');   // the scene holds its own frozen copy
+  assert.equal(n.matchSources.get('p').keyPaths.length, 2);
+  assert.ok(Object.isFrozen(n.matchSources.get('p')) && Object.isFrozen(n.matchSources.get('p').keyPaths));
+  // replaced by an animation the page plays: both go; removed: both go
+  animOp(s, 3, [{ op: OP.ANIM, id: 2, key: 'p', anim: { kind: ANIM_KIND.BASIC, begin: 0, duration: 1, speed: 1, timeOffset: 0, repeatCount: 0,
+    repeatDuration: 0, flags: 0, fill: 0, keyPath: 'opacity', from: [1], to: [0], by: null, timing: null } }]);
+  assert.equal(n.matched.has('p'), false); assert.equal(n.matchSources.has('p'), false);
+  animOp(s, 4, [{ op: OP.UNANIM, id: 2, key: 'm' }]);
+  assert.equal(n.matched.size, 0); assert.equal(n.matchSources.size, 0);
+});
+
+test('a match animation whose ids are not ids, or with too many key paths, is matched (cut) but has no source', () => {
+  const bad = [{ source: 0 }, { source: -1 }, { source: 1.5 }, { source: NaN }, { source: '3' }, { source: 2 ** 53 },
+    { sourceCtx: -1 }, { sourceCtx: 0.5 }, { sourceCtx: undefined }, { keys: Array(MATCH_KEYS + 1).fill('bounds') }, { keys: [3] },
+    { keys: 'bounds' }];
+  for (const more of bad) {
+    const s = scene([node(2, [10, 10, 50, 50])], { 1: [2] });
+    animOp(s, 2, [{ op: OP.ANIM, id: 2, key: 'k', anim: matchAnim(more.keys ? ANIM_KIND.MATCH_PROPERTY : ANIM_KIND.MATCH_MOVE, more) }]);
+    const n = s.nodes.get(2);
+    assert.equal(n.matched.has('k'), true, JSON.stringify(more));
+    assert.equal(n.matchSources.size, 0, JSON.stringify(more));
+    assert.deepEqual(reasons(compose(s, 0)), ['cut match animation']);
+  }
+  // context 0 is an id (the display context's)
+  const s = scene([node(2, [10, 10, 50, 50])], { 1: [2] });
+  animOp(s, 2, [{ op: OP.ANIM, id: 2, key: 'k', anim: matchAnim(ANIM_KIND.MATCH_MOVE, { sourceCtx: 0 }) }]);
+  assert.equal(s.nodes.get(2).matchSources.get('k').sourceCtx, 0);
+});
+
+test('a node keeps at most LIMITS.animsPerNode match sources', () => {
+  const s = scene([node(2, [10, 10, 50, 50])], { 1: [2] });
+  animOp(s, 2, Array.from({ length: LIMITS.animsPerNode + 5 }, (_, i) => ({ op: OP.ANIM, id: 2, key: `k${i}`, anim: matchAnim(ANIM_KIND.MATCH_MOVE) })));
+  const n = s.nodes.get(2);
+  assert.equal(n.matchSources.size, LIMITS.animsPerNode);
+  assert.equal(n.matched.size, LIMITS.animsPerNode + 5);   // every one still cuts the node
 });

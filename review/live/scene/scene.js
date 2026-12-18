@@ -16,12 +16,30 @@ const DEFAULTS = Object.freeze({
   tile: null, unsupported: null, replicator: null, backdrop: null, portal: null, sdf: null,
 });
 
+// A match animation's source as the scene keeps it, or null when its ids are not ids (a node id is a positive safe integer,
+// a context id a non-negative one) or a key path is not a string.
+export const MATCH_KEYS = 16;
+const isId = (x, min) => Number.isSafeInteger(x) && x >= min;
+function matchSource(a) {
+  if (!isId(a.source, 1) || !isId(a.sourceCtx, 0)) return null;
+  let keyPaths = null;
+  if (a.kind === ANIM_KIND.MATCH_PROPERTY) {
+    if (!Array.isArray(a.keys) || a.keys.length > MATCH_KEYS || !a.keys.every(k => typeof k === 'string')) return null;
+    keyPaths = Object.freeze(a.keys.slice());
+  }
+  return Object.freeze({ kind: a.kind, source: a.source, sourceCtx: a.sourceCtx, keyPaths });
+}
+
 export class Node {
   constructor(id, kind, ctx) {
     this.id = id; this.kind = kind; this.ctx = ctx; this.kids = [];
     this.anims = new Map();   // key -> prepared animation, in the order added (the order they apply in)
     this.skipped = 0;         // animations the core does not evaluate (match-*, transitions, unknown key paths)
     this.matched = new Set(); // keys of its match animations: the node is cut while it has one (the page does not evaluate them)
+    // key -> a match animation's source, frozen {kind, source, sourceCtx, keyPaths} (keyPaths: a match-property's, at most
+    // MATCH_KEYS; null for a match-move): ids only, resolved where they are read (glass elements: compose). Kept beside
+    // `matched`, never more of them than LIMITS.animsPerNode; one whose ids are not ids is not kept (its node stays cut)
+    this.matchSources = new Map();
     Object.assign(this, DEFAULTS);
   }
 }
@@ -92,10 +110,14 @@ export class Scene {
         const n = this.nodes.get(o.id);
         if (!n) break;
         n.anims.delete(o.key);          // a replaced animation moves to the end, as a re-added one does
-        n.matched.delete(o.key);
+        n.matched.delete(o.key); n.matchSources.delete(o.key);
         const p = prepare(o.anim);
         if (!p) {
-          if (o.anim.kind === ANIM_KIND.MATCH_MOVE || o.anim.kind === ANIM_KIND.MATCH_PROPERTY) n.matched.add(o.key);
+          if (o.anim.kind === ANIM_KIND.MATCH_MOVE || o.anim.kind === ANIM_KIND.MATCH_PROPERTY) {
+            n.matched.add(o.key);
+            const m = matchSource(o.anim);
+            if (m && n.matchSources.size < LIMITS.animsPerNode) n.matchSources.set(o.key, m);
+          }
           n.skipped++; this.skippedAnims++; break;
         }
         if (n.anims.size >= LIMITS.animsPerNode) break;
@@ -105,7 +127,7 @@ export class Scene {
       }
       case OP.UNANIM: {
         const n = this.nodes.get(o.id);
-        if (n) { n.anims.delete(o.key); n.matched.delete(o.key); if (!n.anims.size) this.animated.delete(o.id); }
+        if (n) { n.anims.delete(o.key); n.matched.delete(o.key); n.matchSources.delete(o.key); if (!n.anims.size) this.animated.delete(o.id); }
         break;
       }
       default: throw new FormatError(`op ${o.op}`);
