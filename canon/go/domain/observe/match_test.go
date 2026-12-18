@@ -86,3 +86,30 @@ func TestAnIdentifiersCamelCaseHumpsAreWords(t *testing.T) {
 		t.Errorf("Play in the label SyncPlay: matched %v", got)
 	}
 }
+
+// An Expo template's title is "Welcome to\u00a0Expo". A wait typed with a plain space matches it, and a miss offers spellings a
+// person can paste: plain spaces, never the \u00a0 escape that, pasted into a shell, misses again (EAS simulator build, 12-18).
+func TestWaitMatchesAndHintsANoBreakSpaceAsAPlainSpace(t *testing.T) {
+	visible := true
+	nodes := []observe.Node{
+		{ID: 1, Label: "Welcome to\u00a0Expo", Visible: &visible, Center: []float64{1, 2}},
+		{ID: 2, Label: "5:55\u202fPM", Visible: &visible, Center: []float64{1, 3}},
+	}
+	if hits := observe.MatchNodes(nodes, "Welcome to Expo", false); len(hits) != 1 || hits[0] != 0 {
+		t.Fatalf("a plain space did not match the no-break space: %v", hits)
+	}
+	if hits := observe.MatchNodes(nodes, "5:55 PM", false); len(hits) != 1 || hits[0] != 1 {
+		t.Fatalf("a plain space did not match the narrow no-break space: %v", hits)
+	}
+	near, next := observe.LabelHints(nodes, "Welcome", false)
+	if len(near) != 1 || near[0] != "Welcome to Expo" || next != `frostline wait "Welcome" --contains` {
+		t.Fatalf("extension hint: %q %q", near, next)
+	}
+	near, next = observe.LabelHints(nodes, "Welcome to Expoo", false)
+	if len(near) != 1 || near[0] != "Welcome to Expo" || next != `frostline wait "Welcome to Expo"` {
+		t.Fatalf("close spelling hint: %q %q", near, next)
+	}
+	if hits := observe.MatchNodes(nodes, near[0], false); len(hits) != 1 {
+		t.Fatalf("the offered spelling %q does not match", near[0])
+	}
+}

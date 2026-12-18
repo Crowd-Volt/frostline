@@ -30,14 +30,19 @@ func FoldLabel(label string) string {
 			out.WriteByte('\'')
 		case 0x201c, 0x201d, 0x201e, 0x201f, 0x2033: // typographic double quotes
 			out.WriteByte('"')
-		case 0x00a0, 0x2007, 0x2009, 0x202f: // no-break, figure, thin and narrow no-break spaces
-			out.WriteByte(' ')
 		default:
-			out.WriteString(FoldRune(r))
+			if foldSpace(r) {
+				out.WriteByte(' ')
+			} else {
+				out.WriteString(FoldRune(r))
+			}
 		}
 	}
 	return strings.TrimFunc(out.String(), isPySpace)
 }
+
+// foldSpace says whether FoldLabel reads r as a plain space: the no-break, figure, thin and narrow no-break spaces.
+func foldSpace(r rune) bool { return r == 0x00a0 || r == 0x2007 || r == 0x2009 || r == 0x202f }
 
 // isPySpace is str.isspace for one character: the Unicode white space, and the four separators Python adds.
 func isPySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }

@@ -37,8 +37,9 @@ frostline --device my-device rn reload --expect "new text"     # reload, and pro
 in 10 of 10 edits. A full reload of the Expo app took 2 s. The first `app add` took up to 171 s
 ([numbers](numbers.md#react-native-on-the-box)).
 
-`--wait-for` and `--expect` match a whole label, not a part of one: for "Welcome to Expo", "Welcome" does not match. When a
-label is not found, the answer lists the near ones; copy yours from there.
+`--wait-for` and `--expect` match a whole label, not a part of one: for "Welcome to Expo", "Welcome" does not match. Type
+spaces as plain spaces: a no-break or narrow no-break space in the app's text (Expo's template writes "Welcome to Expo" with
+one) matches a plain space. When a label is not found, the answer lists the near ones, spelled that way; copy yours from there.
 
 `rn up` returns when the app is ready, and a background process keeps the forwards open until the device goes down. Between
 commands, drive the app as usual: `frostline tap`, `frostline look`, or an agent's script.

@@ -434,7 +434,7 @@ func LabelHints(nodes []Node, label string, contains bool) (near []string, next 
 	matches = matches[:min(len(matches), 3)]
 	near = make([]string, 0, len(matches))
 	for _, key := range matches {
-		near = append(near, names[key])
+		near = append(near, PlainSpaces(names[key]))
 	}
 	if len(near) == 0 {
 		return nil, ""
@@ -446,6 +446,18 @@ func LabelHints(nodes []Node, label string, contains bool) (near []string, next 
 		return near, "frostline wait " + quoted.String() + " --contains"
 	}
 	return near, "frostline wait " + first.String()
+}
+
+// PlainSpaces is a label as a person types it: the spaces FoldLabel reads as a space (no-break, figure, thin and narrow
+// no-break) become plain spaces. A hint offers this spelling, so a copied "Welcome to Expo" matches the app's
+// "Welcome to\u00a0Expo" instead of carrying an escape into the shell.
+func PlainSpaces(label string) string {
+	return strings.Map(func(r rune) rune {
+		if foldSpace(r) {
+			return ' '
+		}
+		return r
+	}, label)
 }
 
 // ClosestLabels are the on-screen labels nearest to a wanted one: those that contain it or that it contains first, then close
