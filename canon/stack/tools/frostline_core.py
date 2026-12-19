@@ -920,7 +920,8 @@ class ReadyWatch:
     since 4.37.5 the alert deactivates its scene as on a device, so ui-ready (which needs an active app) cannot come until
     someone answers the alert. `up` then waited out EARLY_S (MEASURED on a lab box, NetNewsWire: 10.4 s on 4.37.4, 18.8 s on
     4.37.5, ready_by settled). The alert on screen IS the app's first state: ready ALERT_S after the alert was shown, once
-    there is a first UI (ready_by "system-alert", the title in ready_reason). FROSTLINE_READY_ALERT_S=0: off."""
+    there is a first UI (ready_by "system-alert", the title in ready_reason). FROSTLINE_READY_ALERT_S=0: off. 12-18: add's warm-up
+    (id add-warm-) of a held app with no embedded script (a dev client) is ready at its quiet first UI, or CAP_S after it."""
     try:   # lab 3 v166: a caller's value now crosses sudo; one that is not a number keeps the default
         ALERT_S = float(os.environ.get('FROSTLINE_READY_ALERT_S', '0.5'))
     except ValueError:
@@ -958,6 +959,18 @@ class ReadyWatch:
         self.deferred_past_launch = self.deferred_labels_sampled = self.deferred_saw_blank = False
         self.deferred_candidate_at = self.deferred_sample_at = self.deferred_still_since = 0.0
         self.app_clock_scale = session_time_scale(s)
+        self.warm_dev = str(s.get('id') or '').startswith('add-warm-') and not app.get('embedded_js_bundle')
+        self.warm_last, self.warm_anchor, self.warm_quiet_t0 = None, None, 0.0
+
+    def _warm_settle(self, raw: bytes, body: bytes, sw: int, now: float) -> None:
+        cur = content_sha(raw, w=sw)
+        if self.warm_last is None or not (cur == self.warm_last or (HOME_STABLE_SHARE > 0 and small_change(
+                self.warm_anchor, body, int(len(body) // 4 * HOME_STABLE_SHARE), w=sw))):
+            self.warm_last, self.warm_anchor, self.warm_quiet_t0 = cur, body, now
+        quiet_for, since_ui = now - self.warm_quiet_t0, now - (self.first_ui or now)
+        if quiet_for >= self.QUIET_S * self.app_clock_scale or since_ui >= self.CAP_S * self.app_clock_scale:
+            self.pixel, self.sha, self.by = now, hashlib.sha256(raw).hexdigest(), 'warm-first-ui'
+            self.reason = f'add warm-up of a dev client: ready at its first UI (quiet {quiet_for:.1f} s, {since_ui:.1f} s after it)'
 
     def _mark_ready(self, detail, now, raw: bytes | None = None, *, request_frame=True) -> None:
         self.marker, self.detail = now, detail.decode(errors='replace')[:300]
@@ -1197,6 +1210,11 @@ class ReadyWatch:
                 else:
                     self._mark_ready(m.group(1), now)
             self._poll_hold(data, now)
+        if (self.warm_dev and self.hold_config is not None and raw and content and self.ready() is None
+                and self.deferred_candidate is None):
+            self._warm_settle(raw, body, sw, now)
+            if self.ready() is not None:
+                return
         if self.hold_detail is not None:
             self.poll_first()
             return

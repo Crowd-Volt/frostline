@@ -142,6 +142,10 @@ new apps, each built once on a macOS runner.
 | Full reload until the new text is on screen (`rn reload --expect`) | 2.0 to 2.2 s, without the wait between reloads | 0.8 s, one run |
 | First `app add` of the build | 171 s, right after the kit was installed | 35 s, but its warm-up step failed |
 
+Since the add's warm-up of a development client stops at its first UI: first `app add` of an Expo SDK 58 development build 18.4 s,
+90.8 s before, median of 3 each with fresh build content; the first `rn up` after it 23.7 s, 24.0 s before. A whole 8-vCPU lab
+VM, kit 4.38.47, MEASURED 2026-12-18.
+
 ## Density on older kits
 
 One 8-vCPU, 32 GiB arm64 VM, our sample app (ParityLab), [the bench](../canon/ci/examples/bench/) with its default options, two runs, kit 4.38.35, 2026-12-12:
