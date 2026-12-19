@@ -23,42 +23,54 @@ func mediaFiles(bodies ...string) []ports.MediaFile {
 }
 
 // fakeImportHelper answers each new request in frames as the import helper does: it reads the inbox (each name and its bytes
-// go on the channel it returns), removes it, and answers done. It stops when the test ends.
+// go on the channel it returns), removes it, and answers done. It stops when the test ends. A request is a regular file, as
+// Publish writes it: a link the guest planted at the request's name is not one, so a poll that comes before addMedia removes
+// that plant does not answer it (with an empty inbox: 3 of 20 under -race at load 60-72, FLAKES 12-19).
 func fakeImportHelper(t *testing.T, frames string) <-chan string {
 	t.Helper()
 	done := make(chan struct{})
 	t.Cleanup(func() { close(done) })
-	got := make(chan string, 8)
+	got, up := make(chan string, 8), make(chan struct{})
+	seen := ""
+	poll := func() {
+		request := filepath.Join(frames, mediaRequestFile)
+		if info, err := os.Lstat(request); err != nil || !info.Mode().IsRegular() {
+			return
+		}
+		raw, err := os.ReadFile(request) //nolint:gosec // a test folder
+		if err != nil || string(raw) == seen {
+			return
+		}
+		seen = string(raw)
+		inbox := filepath.Join(frames, mediaInbox)
+		entries, _ := os.ReadDir(inbox)
+		names := []string{}
+		for _, e := range entries {
+			body, _ := os.ReadFile(filepath.Join(inbox, e.Name())) //nolint:gosec // a test folder
+			names = append(names, e.Name()+"="+string(body))
+		}
+		sort.Strings(names)
+		got <- strings.Join(names, ",")
+		seq, count, _ := strings.Cut(strings.TrimSuffix(seen, "\n"), "\n")
+		line := fmt.Sprintf("seq=%s outcome=done photos=%s videos=0 contacts=0 failed=0\n", seq, count)
+		stage := filepath.Join(frames, ".media")
+		if os.WriteFile(stage, []byte(line), 0o600) == nil {
+			_ = os.Rename(stage, filepath.Join(frames, mediaStatusFile))
+		}
+	}
 	go func() {
-		seen := ""
+		poll() // what is there before the test's request: the helper watches already, as the real one does
+		close(up)
 		for {
 			select {
 			case <-done:
 				return
 			case <-time.After(5 * time.Millisecond):
 			}
-			raw, err := os.ReadFile(filepath.Join(frames, mediaRequestFile)) //nolint:gosec // a test folder
-			if err != nil || string(raw) == seen {
-				continue
-			}
-			seen = string(raw)
-			inbox := filepath.Join(frames, mediaInbox)
-			entries, _ := os.ReadDir(inbox)
-			names := []string{}
-			for _, e := range entries {
-				body, _ := os.ReadFile(filepath.Join(inbox, e.Name())) //nolint:gosec // a test folder
-				names = append(names, e.Name()+"="+string(body))
-			}
-			sort.Strings(names)
-			got <- strings.Join(names, ",")
-			seq, count, _ := strings.Cut(strings.TrimSuffix(seen, "\n"), "\n")
-			line := fmt.Sprintf("seq=%s outcome=done photos=%s videos=0 contacts=0 failed=0\n", seq, count)
-			stage := filepath.Join(frames, ".media")
-			if os.WriteFile(stage, []byte(line), 0o600) == nil {
-				_ = os.Rename(stage, filepath.Join(frames, mediaStatusFile))
-			}
+			poll()
 		}
 	}()
+	<-up
 	return got
 }
 
