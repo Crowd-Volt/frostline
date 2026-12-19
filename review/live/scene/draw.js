@@ -7,7 +7,7 @@
 // Colours are sRGB values and blend in sRGB, as the device composites.
 
 import { FILL, I, wholeFrame } from './compose.js';
-import { cornerCurve } from './corner.js';
+import { clipCorner, cornerCurve } from './corner.js';
 import { Budget, COST, DECODE_BUDGET } from './budget.js';
 
 // An image drawn at least AREA_MIN times smaller than its texels (and not by a whole k: exact) is area-reduced on the CPU:
@@ -38,12 +38,14 @@ export function reduction(H, rect, uv, nine, iw, ih, a8) {
 const REDUCE_MAX = 8;   // the largest k of a 1:1 reduction (each of its pixels reads k x k): a 3x image on a 1x canvas is 3. Past it, the mipmaps
 const CELL = 4;   // the counter's grid, in canvas pixels
 
-// rect [x, y, w, h], radii [tl, tr, br, bl], smooth: -1 circular corners, >= 0 continuous corners with that smoothing
+// rect [x, y, w, h], radii [tl, tr, br, bl], smooth: -1 circular corners, >= 0 continuous corners
 export function shapePath(CK, rect, radii, smooth) {
   const b = new CK.PathBuilder();
   addShape(CK, b, rect, radii, smooth);
   return b.detachAndDelete();
 }
+
+const CURVE = cornerCurve(8);
 
 function addShape(CK, p, rect, radii, smooth) {
   const [x, y, w, h] = rect;
@@ -53,28 +55,23 @@ function addShape(CK, p, rect, radii, smooth) {
     p.addRRect(Float32Array.of(x, y, x + w, y + h, tl, tl, tr, tr, br, br, bl, bl));
     return;
   }
-  // continuous corners: the corner curve (radius 1, top-left, from the top edge to the left edge) per corner
-  const curve = curveFor(smooth);
+  // continuous corners: the device's corner curve (radius 1, top-left, from the top edge to the left edge) per corner,
+  // each cut at the rect's midlines; clockwise from the top-right corner
+  const pts = [];
   const corner = (r, ox, oy, sx, sy, reverse) => {
-    const pts = reverse ? [...curve].reverse() : curve;
-    for (const [cx, cy] of pts) p.lineTo(ox + sx * cx * r, oy + sy * cy * r);
+    if (r <= 0) { pts.push([ox, oy]); return; }
+    const c = clipCorner(CURVE, r, w / 2, h / 2);
+    if (reverse) c.reverse();
+    for (const [cx, cy] of c) pts.push([ox + sx * cx, oy + sy * cy]);
   };
   const [tl, tr, br, bl] = radii;
-  p.moveTo(x + tl * (1 + smooth), y);
-  // top-right: mirror x; from the top edge to the right edge
-  if (tr > 0) corner(tr, x + w, y, -1, 1, false); else p.lineTo(x + w, y);
-  if (br > 0) corner(br, x + w, y + h, -1, -1, true); else p.lineTo(x + w, y + h);
-  if (bl > 0) corner(bl, x, y + h, 1, -1, false); else p.lineTo(x, y + h);
-  if (tl > 0) corner(tl, x, y, 1, 1, true); else p.lineTo(x, y);
+  corner(tr, x + w, y, -1, 1, false);
+  corner(br, x + w, y + h, -1, -1, true);
+  corner(bl, x, y + h, 1, -1, false);
+  corner(tl, x, y, 1, 1, true);
+  p.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) p.lineTo(pts[i][0], pts[i][1]);
   p.close();
-}
-
-const curves = new Map();
-function curveFor(smooth) {
-  const k = Math.round(smooth * 100) / 100;
-  let c = curves.get(k);
-  if (!c) curves.set(k, (c = cornerCurve(k, 12)));
-  return c;
 }
 
 function inv3(h) {

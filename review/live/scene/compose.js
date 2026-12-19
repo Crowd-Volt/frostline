@@ -10,7 +10,6 @@ import { KIND, FLAG, GRAVITY, IMG_FORMAT, SPACE, GRADIENT_TYPE, LIMITS, ANIM_KIN
 import { phase, sample, applySubKey, subKeyBase, SUB_KEYS, mat4mul, KEY } from './anim.js';
 import { flatten, fillMask, pathPoints, strokeMask, REFUSED } from './raster.js';
 import { Budget, COST } from './budget.js';
-import { SMOOTHING } from './corner.js';
 
 export const FILL = Object.freeze({ SOLID: 0, IMAGE: 1, IMAGE_A8: 2, GRADIENT: 3, PLACEHOLDER: 4, GROUP: 5, GROUP_MASKED: 6,
   MASK_A8: 7, CUT: 8, SHADOW: 9, BACKDROP: 10 });
@@ -177,13 +176,13 @@ export class DisplayList {
 }
 
 // Compose the scene at media time t into a list for a target of `size` device pixels, the scene drawn at `scale` px/pt.
-export function compose(scene, t, { scale = 1, size = [scene.size[0], scene.size[1]], smoothing = SMOOTHING, maskCache = null,
+export function compose(scene, t, { scale = 1, size = [scene.size[0], scene.size[1]], maskCache = null,
   budget = new Budget(), shift = null } = {}) {
   const list = new DisplayList();
   const root = scene.rootNode();
   const view = [0, 0, size[0], size[1]];
   if (!root) return list;
-  const st = { scene, t, list, smoothing, maskCache: maskCache || new Map(), seen: new Set(), usedMasks: new Set(),
+  const st = { scene, t, list, maskCache: maskCache || new Map(), seen: new Set(), usedMasks: new Set(),
     budget, cuts: 0, maskBytes: 0, over: false, shift, stack: new Set(), placed: new Map(), parents: null, portals: 0,
     hides: hiddenSources(scene, budget), sourceAt: new Map() };
   const ctx = { M: S4(scale, scale), clips: [], dclip: view, alpha: 1, depth: 0, out: list.items, bounds: null, t, group: false,
@@ -210,12 +209,9 @@ function cornerRadii(node, v, w, h) {
   return r.map((x, i) => (on[i] ? Math.min(x, half) : 0));
 }
 
-function smoothFor(st, node, radii, w, h) {
-  const r = Math.max(...radii);
-  if (!node.cornerCurve || r <= 0) return -1;
-  // the curve runs (1 + s) r along each edge; a short edge gets less smoothing, never a bigger radius
-  const budget = Math.min(w, h) / 2;
-  return Math.max(0, Math.min(st.smoothing, budget / Math.min(r, budget) - 1));
+// -1 circular corners, 0 continuous ones (draw.js cuts the device's curve at the rect's midlines when the radius nears half)
+function smoothFor(node, radii) {
+  return node.cornerCurve && Math.max(...radii) > 0 ? 0 : -1;
 }
 
 // the node, its subtree and its group; st.stack holds the nodes being drawn. Only a kids cycle reaches here with a node
@@ -272,7 +268,7 @@ function drawNodeBody(st, node, parentCtx, parentKind) {
     list.note(`cut ${why}`);
     list.stats.cuts++;
     const bw0 = v.bounds[2], bh0 = v.bounds[3], r0 = cornerRadii(node, v, bw0, bh0);
-    emit(st, { ...parentCtx, alpha: 1 }, H, Hinv, v.bounds, r0, smoothFor(st, node, r0, bw0, bh0), FILL.CUT, {});
+    emit(st, { ...parentCtx, alpha: 1 }, H, Hinv, v.bounds, r0, smoothFor(node, r0), FILL.CUT, {});
     return;
   }
   const part = partialCuts(node);
@@ -294,7 +290,7 @@ function drawNodeBody(st, node, parentCtx, parentKind) {
     groupItems = []; ctx.out = groupItems; ctx.bounds = [Infinity, Infinity, -Infinity, -Infinity]; ctx.group = true;
   }
 
-  const rad = cornerRadii(node, v, bw, bh), smooth = smoothFor(st, node, rad, bw, bh);
+  const rad = cornerRadii(node, v, bw, bh), smooth = smoothFor(node, rad);
   const quad = (kind, extra) => emit(st, ctx, H, Hinv, [bx, by, bw, bh], rad, smooth, kind, extra);
 
   // 0. the shadow, under everything the layer draws and outside its own clip; one the drawer cannot shape is the frame's
