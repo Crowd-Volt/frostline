@@ -714,7 +714,7 @@
       "kind": "image_offset",
       "offset_hint": 119548,
       "offset_hint_hex": "0x1d2fc",
-      "source": "runtime/arm-display/display.c:1316",
+      "source": "runtime/arm-display/display.c:1390",
       "image_sha256": "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b",
       "symbol_mangled": "__xpc_init_pid_domain"
     },

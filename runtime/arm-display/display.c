@@ -19,6 +19,7 @@
 #ifdef ARM_HID_DELIVERY_REFUSAL
 #include <CoreFoundation/CoreFoundation.h>
 #endif
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -509,7 +510,73 @@ static void uis_record_json(void *unused,const char *bytes,size_t length) {
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 static mach_port_t job_notify_port;
 static pthread_once_t job_notify_once=PTHREAD_ONCE_INIT;
+_Static_assert(offsetof(mach_port_destroyed_notification_t,trailer)==40,"port-destroyed notification: header, body, one descriptor");
 void (*linux_display_job_demand_hook)(long old_owner);
+/* launchd starts an on-demand job from the first message on one of its rights, not only from a lookup: a client that kept
+ * its connection (its send right) sends again and never looks the name up. Each returned right of a job whose names are
+ * demand-armed (owner -pid) joins job_demand_set; the first message on it (left queued, MACH_RCV_LARGE) takes the right out
+ * of the set and starts the job, whose check-in then moves the right, with that message, to it. The launcher arms a job's
+ * rights (linux_display_job_demand_arm) once the job is idle (state 1), so the start it asks for is never refused as busy. */
+static mach_port_t job_demand_set;
+static pthread_once_t job_demand_once=PTHREAD_ONCE_INIT;
+/* the reserved entry whose demand-armed right p is, or -1 */
+static int job_demand_entry(mach_port_t p) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
+ for(int i=0;i<n;i++) if(bootstrap_reserved[i].recv_port==p&&!bootstrap_reserved[i].moved)return i;
+ return -1;
+}
+static void job_demand_fire(mach_port_t p) {
+ mach_port_move_member(mach_task_self(),p,MACH_PORT_NULL);   /* out of the set first: the message stays queued for the job */
+ int i=job_demand_entry(p);
+ long owner=i<0?0:bootstrap_reserved[i].owner;
+ fprintf(stderr,"linux-display job-demand-message name=%s old_owner=%ld\n",i<0?"?":bootstrap_reserved[i].name,owner<0?-owner:owner);
+ if(owner<0&&linux_display_job_demand_hook)linux_display_job_demand_hook(-owner);
+}
+static void *job_demand_main(void *unused) {
+ (void)unused;
+ for(;;) {
+  mach_msg_header_t h; memset(&h,0,sizeof(h));
+  /* a buffer short of any message (no room for msgh_id): never taken, the kernel reports its size and port and leaves it queued */
+  kern_return_t kr=mach_msg(&h,MACH_RCV_MSG|MACH_RCV_LARGE,0,(mach_msg_size_t)offsetof(mach_msg_header_t,msgh_id),job_demand_set,
+                            MACH_MSG_TIMEOUT_NONE,MACH_PORT_NULL);
+  if(kr==MACH_RCV_INTERRUPTED)continue;
+  if(kr!=MACH_RCV_TOO_LARGE){ fprintf(stderr,"linux-display job-demand receive kr=%#x\n",kr); usleep(200000); continue; }
+  if(h.msgh_local_port&&job_demand_entry(h.msgh_local_port)>=0){ job_demand_fire(h.msgh_local_port); continue; }
+  /* No name reported (MEASURED lab 5: Darling leaves msgh_local_port 0 on MACH_RCV_TOO_LARGE): the set's members with a queued
+   * message. mps_pset counts the sets a right is in (MEASURED: 1, not the set's name). A member that is no longer demand-armed
+   * (a lookup started its job first) leaves the set as well, so its queued message cannot wake this loop again. */
+  int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),fired=0;
+  for(int i=0;i<n;i++) if(!bootstrap_reserved[i].moved&&bootstrap_reserved[i].recv_port) {
+   mach_port_status_t st; mach_msg_type_number_t cnt=MACH_PORT_RECEIVE_STATUS_COUNT; memset(&st,0,sizeof(st));
+   if(mach_port_get_attributes(mach_task_self(),bootstrap_reserved[i].recv_port,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&st,&cnt)||
+      !st.mps_pset||!st.mps_msgcount)continue;
+   if(bootstrap_reserved[i].owner<0)job_demand_fire(bootstrap_reserved[i].recv_port);
+   else mach_port_move_member(mach_task_self(),bootstrap_reserved[i].recv_port,MACH_PORT_NULL);
+   fired++;
+  }
+  if(!fired)usleep(50000);
+ }
+ return NULL;
+}
+static void job_demand_init(void) {
+ if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_PORT_SET,&job_demand_set)){ job_demand_set=MACH_PORT_NULL; return; }
+ pthread_t th; if(pthread_create(&th,NULL,job_demand_main,NULL)){ job_demand_set=MACH_PORT_NULL; return; }
+ pthread_detach(th);
+}
+static void job_demand_watch(mach_port_t p) {
+ pthread_once(&job_demand_once,job_demand_init);
+ if(!job_demand_set||!p)return;
+ kern_return_t kr=mach_port_move_member(mach_task_self(),p,job_demand_set);
+ if(kr)fprintf(stderr,"linux-display job-demand-watch-refused port=%u kr=%#x\n",p,kr);
+}
+/* Watch the rights job <pid> left behind (owner -pid, back with this provider) for a message. Returns how many. */
+int linux_display_job_demand_arm(long pid) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),armed=0;
+ for(int i=0;i<n;i++) if(pid>0&&bootstrap_reserved[i].owner==-pid&&!bootstrap_reserved[i].moved&&bootstrap_reserved[i].recv_port) {
+  job_demand_watch(bootstrap_reserved[i].recv_port); armed++; }
+ fprintf(stderr,"linux-display job-demand-arm owner=%ld rights=%d\n",pid,armed);
+ return armed;
+}
 static void *job_notify_main(void *unused) {
  (void)unused;
  for(;;) {
@@ -518,12 +585,17 @@ static void *job_notify_main(void *unused) {
   kern_return_t kr=mach_msg(&m.h,MACH_RCV_MSG,0,(mach_msg_size_t)sizeof(m),job_notify_port,MACH_MSG_TIMEOUT_NONE,MACH_PORT_NULL);
   if(kr==MACH_RCV_INTERRUPTED)continue;
   if(kr){ fprintf(stderr,"linux-display job-notify receive kr=%#x\n",kr); usleep(200000); continue; }
-  if(m.h.msgh_id==MACH_NOTIFY_PORT_DESTROYED&&(m.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)&&m.h.msgh_size>=sizeof(mach_port_destroyed_notification_t)-sizeof(mach_msg_trailer_t)) {
+  /* The kernel's notification is the header, the body and the one port descriptor: offsetof(..., trailer), 40 bytes. The
+   * type ends in the 20-byte format-0 trailer, so sizeof minus the 8-byte mach_msg_trailer_t asked for 52, and every
+   * notification fell to mach_msg_destroy below, which destroyed the returned right: each client's send right turned into a
+   * dead name (MEASURED lab 5 pd-diag: notify-msg id=69 size=40, then job-reclaim dead=1). */
+  if(m.h.msgh_id==MACH_NOTIFY_PORT_DESTROYED&&(m.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)&&m.h.msgh_size>=offsetof(mach_port_destroyed_notification_t,trailer)) {
    mach_port_t p=((mach_port_destroyed_notification_t *)(void *)&m)->not_port.name;
    int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),found=0;
    for(int i=0;i<n;i++) if(bootstrap_reserved[i].recv_port==p||bootstrap_reserved[i].send_port==p) {
     bootstrap_reserved[i].recv_port=p; bootstrap_reserved[i].moved=0; found=1;
     fprintf(stderr,"linux-display job-port-returned name=%s owner=%ld\n",bootstrap_reserved[i].name,bootstrap_reserved[i].owner);
+    if(bootstrap_reserved[i].owner<0)job_demand_watch(p);   /* came back after the job's names were marked demand */
     break;
    }
    if(!found){ fprintf(stderr,"linux-display job-port-returned unknown port=%u\n",p); mach_port_mod_refs(mach_task_self(),p,MACH_PORT_RIGHT_RECEIVE,-1); }

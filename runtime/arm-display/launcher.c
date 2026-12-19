@@ -221,17 +221,20 @@ struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char ta
                      /* review of #1137: a number for each spawn of this job and whether that process is still running. A pid alone
                       * names nobody: the slot keeps a reaped pid until the next spawn, and the kernel may give it to another process. */
                      unsigned long long instance; int live;
+                     int idle_exit_s;      /* job_idle.h: a Metal daemon stopped after this long idle (0: never) */
                      int top_app;
                      int keyboard; };   /* a keyboard extension job (com.apple.keyboard-service): its touches never take key focus */   /* p-crashes: a top-level application job (daemon_tag_is_top_app at its spawn), for apps_first_kill */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
 extern int linux_display_job_reclaim(long,int,int);
+extern int linux_display_job_demand_arm(long);
 extern int linux_display_job_fail(long,int);   /* lab 2 C74 */
 extern int linux_display_job_drain_orphans(long);   /* lab 2 C74 */
 static long daemon_mono_s(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (long)ts.tv_sec; }
 static unsigned long long daemon_mono_ms(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (unsigned long long)ts.tv_sec*1000ULL+(unsigned long long)ts.tv_nsec/1000000ULL; }
 extern void (*linux_display_job_demand_hook)(long);
 static void *daemon_reaper(void *arg);
+static void daemon_idle_start(void);   /* job_idle.h */
 static void daemon_demand(long old_owner);   /* lab 2 C50: companions */
 /* lab 2 C16: the daemons' environment snapshot and an explicit envp builder (see daemon_spawn). */
 extern long linux_display_clone_image_redirect_envp(const char *,char *const *,const char *,const char *,char *const *);
@@ -251,6 +254,7 @@ static void daemon_env_capture_locked(void) {
 static void daemon_env_capture(void){ pthread_mutex_lock(&daemon_env_lock); daemon_env_capture_locked(); pthread_mutex_unlock(&daemon_env_lock); }
 #include "secondary_open_auth.h"   /* fl_job_is_view_service_kind (review of #1137) */
 #include "spawn_env.h"   /* struct denv, denv_init/get/set/unset/release, denv_add_uitarget_indium (lab 2 t70) */
+#include "job_idle.h"   /* jidle_*: the Metal daemons' idle exit (daemon_idle_main) */
 #include "secret_args_file.h"   /* metal-16: fl_secret_args_load (up --secret-arg values for the app child's mldr) */
 #include "../arm-genuine-ca/dh_image.h"   /* fix-1215: dh_islands_ready before DisplayHost maps its hooks into the cache */
 /* lab 2 t65 (security review 4.35 F11): a per-DisplayHost random token, given only to view-service jobs (vs_ tags, not a UI
@@ -403,6 +407,7 @@ static long daemon_spawn(int idx) {
        * the runtime daemons that draw with Metal) takes the same layer, for the runtime's own frameworks (spawn_env.h). Not an
        * extension or a view service. */
       int dind=!uind&&denv_daemon_indium(&e,tag,sp->ext);
+      sp->idle_exit_s=dind?JIDLE_S:0;   /* job_idle.h */
       if(dind)uind=DENV_INDIUM_LAYER;
       { int ni=0; if(denv_add_indium(&e,uind,dind,&ni))goto env_fail;   /* a refused value or a full vector: no spawn */
         if(uind)fprintf(stderr,"linux-display %s-indium tag=%s env=%d\n",dind?"daemon":"uitarget",tag,ni); }
@@ -542,6 +547,7 @@ static long daemon_spawn(int idx) {
       fprintf(stderr,"linux-display daemon-reaper tag=%s pthread_create=%d out=%s err=%s status=%s\n",tag,pr,d_out,d_err,daemon_status_paths[idx]);
       if(!pr)pthread_detach(th);}
     if(pid>0&&sp->relaunch)linux_display_job_watch_owner(pid);
+    if(pid>0&&sp->relaunch&&sp->idle_exit_s)daemon_idle_start();
     return pid;
 }
 #define DAEMON_RELAUNCH_MAX 5          /* lab 2 C74: consecutive crashes before the job counts as crash-looping (was: per launch) */
@@ -940,6 +946,37 @@ static void daemon_prewarm_arm(void) {
 static void daemon_prewarm_app_launch(void) {
  for(int i=0;i<daemon_prewarm_after_n;i++)daemon_prewarm_start(daemon_prewarm_after[i].idx,daemon_prewarm_after[i].delay_ms);
 }
+/* job_idle.h: launchd's idle exit for the Metal daemons. Every JIDLE_POLL_S this samples the CPU time of each running job that
+ * has an idle time (a hosted daemon with the Indium layer, relaunched on demand); one whose CPU time stood still that long is
+ * stopped as a RunningBoard terminate stops an application (marked terminating, SIGKILL), so the reaper idles it (state 1)
+ * and returns its names to the demand path: the next lookup starts it again. Nothing runs while no such job was spawned. */
+static void *daemon_idle_main(void *arg) {
+ (void)arg; static struct jidle st[MAX_DAEMONS];
+ while(!daemons_stopping) {
+  sleep(JIDLE_POLL_S);
+  unsigned long long now=daemon_mono_ms();
+  for(int i=0;i<daemon_count&&!daemons_stopping;i++) {
+   struct daemon_spec *sp=&daemon_specs[i]; long pid=__atomic_load_n(&daemon_pids[i],__ATOMIC_ACQUIRE);
+   unsigned long long inst=__atomic_load_n(&sp->instance,__ATOMIC_ACQUIRE), ticks=0;
+   if(!sp->idle_exit_s||!sp->relaunch||pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER||!__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE)
+      ||__atomic_load_n(&sp->state,__ATOMIC_ACQUIRE)!=0||__atomic_load_n(&sp->terminating,__ATOMIC_ACQUIRE)
+      ||st[i].instance!=inst||jidle_ticks("/Volumes/SystemRoot/proc",pid,&ticks)){ st[i].instance=inst; st[i].since_ms=0; continue; }
+   if(!jidle_step(&st[i],ticks,now,sp->idle_exit_s))continue;
+   st[i].since_ms=0;
+   __atomic_store_n(&sp->terminating,1,__ATOMIC_RELEASE);
+   if(__atomic_load_n(&sp->instance,__ATOMIC_ACQUIRE)!=inst||!__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE)||kill((pid_t)pid,SIGKILL)){
+    __atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE); continue; }
+   fprintf(stderr,"linux-display job-idle-exit tag=%s idx=%d pid=%ld idle_s=%d\n",sp->tag,i,pid,sp->idle_exit_s); }
+ }
+ return NULL;
+}
+static void daemon_idle_start(void) {
+ static int started;
+ if(__atomic_exchange_n(&started,1,__ATOMIC_ACQ_REL))return;
+ pthread_t th; int pr=pthread_create(&th,NULL,daemon_idle_main,NULL);
+ if(!pr)pthread_detach(th); else __atomic_store_n(&started,0,__ATOMIC_RELEASE);
+ fprintf(stderr,"linux-display job-idle-watch pthread_create=%d poll_s=%d\n",pr,JIDLE_POLL_S);
+}
 static void *daemon_reaper(void *arg) {
  long idx=(long)arg; pid_t pid=(pid_t)daemon_pids[idx];
  unsigned long long reaped_instance=__atomic_load_n(&daemon_specs[idx].instance,__ATOMIC_ACQUIRE);   /* review of #1137 */
@@ -987,7 +1024,8 @@ static void *daemon_reaper(void *arg) {
     fprintf(stderr,"linux-display job-idle tag=%s idx=%ld reason=application-crash status=%x\n",sp->tag,idx,status); }
    else if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
     fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x throttled_ms=%u\n",sp->tag,idx,np,sp->relaunches,status,throttled); }
-  } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d (next lookup launches it)\n",sp->tag,idx,sp->relaunches); }
+  } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d (next lookup or message launches it)\n",sp->tag,idx,sp->relaunches);
+   linux_display_job_demand_arm((long)pid); }   /* idle first: a message already queued starts it at once */
   if(terminated)__atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE);   /* lab 2 C154: idle (state 1) before the terminate returns */
  } else if(!sp->relaunch&&!daemons_stopping&&w==pid) {
   /* lab 2 C74: a daemon without launchd semantics is never started again: its names fail for the rest of the launch instead of
