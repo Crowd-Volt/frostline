@@ -222,6 +222,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/namespace_linux.go:inspectPinnedThread",      // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:fullIdentityMaps",         // host: /proc of the core itself
 		"cli/recordanalyze/recordanalyze.go:load",                        // host: the caller's own take (a file, or fixed names in a folder), read as the caller
+		"cli/appium/products.go:bundleID",                                // host: the Info.plist of the caller's own --app or --wda bundle
+		"cli/appium/products.go:copyBundle",                              // host: the caller's own --app or --wda bundle, copied into this run's stage
+		"cli/appium/products.go:writeFile",                               // host: creates a new file (O_EXCL) in this run's own stage
 		"cli/compare/approve.go:LoadApprovals",                           // host: the reviewer's own approvals file
 		"cli/compare/bundle.go:ValidateBundle",                           // host: the caller's own .app bundle
 		"cli/compare/flow.go:readFlow",                                   // host: the caller's own flow file

@@ -102,6 +102,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **The agent-device adapter is new and narrow:** it lets an agent-device client drive one device from the machine your
   agent runs on (127.0.0.1 only). It serves devices, open, close, snapshot, press/click, fill, type, scroll, back and
   screenshot; every other agent-device command is refused and runs nothing. Its help page: frostline help agent-device.
+- **`frostline appium` serves one app per run:** WebDriverAgent (which you download from Appium) can launch only the
+  `--app` it was started with; installing, listing or removing apps, shake and permissions fail. It is refused on a team
+  box. Its help page: frostline help appium; the guide: APPIUM.md.
 
 ## Behavior that can surprise you
 

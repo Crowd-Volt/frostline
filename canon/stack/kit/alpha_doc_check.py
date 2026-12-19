@@ -134,6 +134,7 @@ FRONT_ONLY = {
     'token': _words('ls', 'create', 'revoke'),
     'rn': _rn,
     '_rn-adapter': lambda args: _rn(['_rn-adapter', *args]),   # the hidden step of the rn front
+    'appium': lambda args: _options('appium', args, {'--wda', '--app', '--port', '--minutes'}, set()),   # go/cli/appium
 }
 
 GLOBAL_FLAGS = {'--json', '-q', '--quiet', '-v', '--verbose'}

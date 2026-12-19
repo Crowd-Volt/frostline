@@ -168,6 +168,8 @@ printed quoted) and parameterized tests (one result per test, not per case).
 
 ## UI tests (XCUITest)
 
+Appium: `frostline appium` runs WebDriverAgent for Appium's XCUITest driver ([APPIUM.md](APPIUM.md)).
+
 A UI-test target runs like any other. MEASURED 2026-12-02, on a kit before 4.38.11: a SwiftUI app and its XCUITest built with `xcodebuild
 build-for-testing` on a hosted `macos-26` runner (Xcode 26.6) passed 1 of 1 on a hosted `ubuntu-24.04-arm` runner
 (2 vCPU) and on a 4-vCPU VM; `frostline test xctest` took 186 to 193 s, of which the test method was 7 s. The first UI test of

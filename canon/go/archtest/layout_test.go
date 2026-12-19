@@ -106,6 +106,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/tap_ready_linux.go":     11525,
 	"cmd/frostline-core/tap_records_linux.go":   699,
 	"cmd/frostline/agentdevice.go":              2800, // `frostline agent-device`: its usage refusals, the front's call path handed to cli/agentdevice, the context check; +153: a launch's watcher (the same verb run again by cli/agentdevice) ends the client's process group; +423: the front's call path for a front command (frontSend), shared with the device hub
+	"cmd/frostline/appium.go":                   2951, // `frostline appium`: its refusals (sudo, team box, a context) and the front's own call handed to cli/appium
 	"cmd/frostline/compare.go":                  4181,
 	"cmd/frostline/context_info.go":             5578, // +11: connect is a verb of this machine
 	"cmd/frostline/device.go":                   1332,
@@ -114,7 +115,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/extension_linux.go":          4463,
 	"cmd/frostline/forward_context.go":          11563, // +236: the hidden forward daemon refuses a restricted caller, as `net forward` does
 	"cmd/frostline/keeper.go":                   1072,
-	"cmd/frostline/main.go":                     20907, // -7: version answers JSON only when asked (argparse Options.AskedJSON), a comment shortened; +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser; +123: the hidden `frostline _device-hub` routed to cli/devicehub beside agent-device
+	"cmd/frostline/main.go":                     21027, // +120: `frostline appium` routed to cli/appium beside agent-device; -7: version answers JSON only when asked (argparse Options.AskedJSON), a comment shortened; +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser; +123: the hidden `frostline _device-hub` routed to cli/devicehub beside agent-device
 	"cmd/frostline/mcp.go":                      10732, // -1: `mcp install` on the box writes its own agents' `frostline mcp` entry (mcpinstall.OnBox)
 	"cmd/frostline/mcp_remote.go":               2821,  // +180: a connected box's ssh master ends with the agent's session
 	"cmd/frostline/mcpbroker_linux.go":          568,   // +38: the caller's origin wired into the unit host, so `_team-enroll` tells the core who asks

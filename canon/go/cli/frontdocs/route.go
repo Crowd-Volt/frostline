@@ -65,8 +65,8 @@ var (
 	}
 )
 
-// Front is the page the front writes by hand for login, connect, context, compare, agent-device, rn, mcp, serve, token and
-// team; nil for any other name.
+// Front is the page the front writes by hand for login, connect, context, compare, agent-device, appium, rn, mcp, serve,
+// token and team; nil for any other name.
 func Front(name string) *argparse.Page {
 	switch name {
 	case "login":
@@ -79,6 +79,8 @@ func Front(name string) *argparse.Page {
 		return &compare.HelpPage
 	case "agent-device":
 		return &AgentDevicePage
+	case "appium":
+		return &AppiumPage
 	case "rn":
 		return &rn.UsagePage
 	case "mcp":

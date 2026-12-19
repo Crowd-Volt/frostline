@@ -131,6 +131,7 @@
   "compare",
   "agent-device",
   "_device-hub",
+  "appium",
   "record analyze",
   "team",
   "serve"

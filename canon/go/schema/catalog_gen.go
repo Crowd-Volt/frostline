@@ -1669,6 +1669,7 @@ var operationWords = map[string]bool{
 	"agent-device":    true,
 	"all":             true,
 	"app":             true,
+	"appium":          true,
 	"artifacts":       true,
 	"autopsy":         true,
 	"compare":         true,

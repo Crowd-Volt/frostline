@@ -17655,6 +17655,13 @@
    "impl": "front",
    "doc": "Serve the device hub protocol T3 Code's Device panel speaks on 127.0.0.1, for the devices this caller can see."
   },
+  "appium": {
+   "cli_only": "runs WebDriverAgent as a UI test on the box for an Appium server on the same machine, not inside a script",
+   "exposure": "cli-only",
+   "site": "caller",
+   "impl": "front",
+   "doc": "Run WebDriverAgent on a device so Appium's XCUITest driver drives it through appium:webDriverAgentUrl."
+  },
   "record analyze": {
    "cli_only": "reads a kept take on the person's machine; d.record({analyze}) returns the same analysis in a script",
    "exposure": "cli-only",
