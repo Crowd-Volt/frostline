@@ -144,11 +144,16 @@ export function present(node, t) {
 //   {t:'quad', inst: Float32Array(STRIDE), tex: null | {image: hash} | {mask: key} | {gradient: true}}
 //   {t:'group', inst, box, items, mask, fx}   items drawn offscreen over the integer device box, with mask's coverage when it
 //                                         is a list, then drawn back; fx (or null): {steps, vibrant, blend} (filterFx, BLENDS)
-//   {t:'backdrop', inst, box, steps, inGroup}   what lies below the node's rounded rect, its steps applied (drawBackdrop)
+//   {t:'backdrop', inst, box, steps, inGroup, group}   what lies below the node's rounded rect, its steps applied (drawBackdrop);
+//                                         with group, the sample its group's capture took instead
+//   {t:'capture', box, group}             a captureOnly backdrop: the surface's pixels in box become its group's sample
 // Every step is charged to one Budget before it runs, the drawer's share of it included (its pixels, clips and layers).
 // Past the budget, past CUTS pieces cut from the frame, or when something of the scene cannot be drawn as it is (a number
 // that is none, more gradients than there are ramps), nothing of it is drawn: the whole tile is the frame (`over`).
 export const CUTS = 256;
+// the drawer holds one sample per backdrop group until the draw ends: at most this many views of pixels in all, else the
+// whole frame
+export const CAPTURE_VIEWS = 2;
 export const RAMPS = 256;
 export const MASK_BYTES = 64 << 20;   // the masks one draw holds
 function spend(st, n) {
@@ -185,7 +190,8 @@ export function compose(scene, t, { scale = 1, size = [scene.size[0], scene.size
   if (!root) return list;
   const st = { scene, t, list, maskCache: maskCache || new Map(), seen: new Set(), usedMasks: new Set(),
     budget, cuts: 0, maskBytes: 0, over: false, shift, stack: new Set(), placed: new Map(), parents: null, portals: 0,
-    hides: hiddenSources(scene, budget), sourceAt: new Map(), scale, size, glassUsed: new Set() };
+    hides: hiddenSources(scene, budget), sourceAt: new Map(), scale, size, glassUsed: new Set(),
+    captures: new Map(), captureCap: CAPTURE_VIEWS * area(view), captured: 0 };
   const ctx = { M: S4(scale, scale), clips: [], dclip: view, alpha: 1, depth: 0, out: list.items, bounds: null, t, group: false,
     portal: null };
   drawNode(st, root, ctx, null);
@@ -517,7 +523,11 @@ function deviceFx(fx, H) {
 // A backdrop (kind 6) samples what lies below it in its rounded rect, its own filters applied to the sample (filterFx's
 // steps; a vibrant matrix there is not drawn). captureOnly draws nothing. The sample's scale blurs it as a box reduction and
 // a linear enlargement do: BACKDROP_SCALE_SIGMA x (1/scale - 1) device pixels (INFERRED, not fitted). Backdrops with one
-// group name share one sample on the device; here each samples what is below it (INFERRED close: they sit together).
+// group name share one sample on the device. A captureOnly backdrop takes it where it is painted (a capture item); a later
+// backdrop of its group draws that sample, not what is below itself. The iOS 26 scroll edge is that pair: the capture sits
+// under the scrolled content, so the visible backdrop shows the plain background through the fade (MEASURED Wikipedia
+// 12-19: the device is the page's pixels under white at 0.82 = 0.851 x the mask, stdev 0.01 per row). A group whose
+// capture is not before it in paint order samples what is below it, as the first of a group does on the device (INFERRED).
 export const BACKDROP_FLAG = Object.freeze({ CAPTURE_ONLY: 1 });
 export const BACKDROP_SCALE_SIGMA = 0.5;
 function backdropReason(st, node, ctx) {
@@ -532,23 +542,26 @@ function backdropReason(st, node, ctx) {
 }
 function drawBackdrop(st, ctx, node, v, H, Hinv, rad, smooth, W) {
   const b = boundedBackdrop(node.backdrop);
-  if (b.flags & BACKDROP_FLAG.CAPTURE_ONLY) return;
+  if (b.flags & BACKDROP_FLAG.CAPTURE_ONLY) { captureBackdrop(st, ctx, b, v, H); return; }
   if (isGlass(node)) { drawGlass(st, ctx, node, v, H, Hinv, rad, smooth, W); return; }
   const fx = filterFx(node.filters);
   if (typeof fx === 'string') return;   // cutReason cut it
   const own = deviceFx(fx, H).steps;
   const scaleSigma = b.scale < 1 ? Math.min(SHADOW_SIGMA_PX_MAX, BACKDROP_SCALE_SIGMA * (1 / b.scale - 1)) : 0;
   const steps = scaleSigma > 0 ? [{ blur: scaleSigma }, ...own] : own;
-  if (!steps.length) return;   // the sample unchanged is what is there already
   let box = deviceBox(H, ...v.bounds) || ctx.dclip;
   box = intersect(box, ctx.dclip);
   box = [Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])];   // whole pixels: the drawer may snap them
   if (empty(box)) { st.list.stats.culled++; return; }
-  // the snapshot of what is below (the drawer's snap), each step, and the draw
-  if (spend(st, COST.GROUP + area(box) * COST.LAYER_PIXEL * (steps.length + 2) + COST.CLIP * ctx.clips.length)) return;
+  // its group's sample, when the group's capture came before it and holds its whole box
+  const cap = b.group ? st.captures.get(b.group) : null;
+  const group = cap && cap[0] <= box[0] && cap[1] <= box[1] && cap[2] >= box[2] && cap[3] >= box[3] ? b.group : null;
+  if (!steps.length && !group) return;   // the sample unchanged is what is there already
+  // the snapshot of what is below (the drawer's snap; none for a group's shared sample), each step, and the draw
+  if (spend(st, COST.GROUP + area(box) * COST.LAYER_PIXEL * (steps.length + (group ? 1 : 2)) + COST.CLIP * ctx.clips.length)) return;
   const inst = instance(ctx, H, Hinv, v.bounds, rad, smooth, FILL.BACKDROP, ctx.alpha, {});
   if (!finite(inst)) { st.list.stats.nonfinite++; giveUp(st, 'a number that is none'); return; }
-  ctx.out.push({ t: 'backdrop', inst, box, steps, inGroup: !!ctx.group, node: st.node });
+  ctx.out.push({ t: 'backdrop', inst, box, steps, inGroup: !!ctx.group, group, node: st.node });
   st.list.stats.backdrops = (st.list.stats.backdrops || 0) + 1;
   grow(ctx, box);
 }
@@ -819,6 +832,25 @@ function drawGlass(st, ctx, node, v, H, Hinv, rad, smooth, W) {
   st.glassN = (st.glassN || 0) + 1;
   st.list.stats.glass = (st.list.stats.glass || 0) + 1;
   grow(ctx, box);
+}
+
+// a captureOnly backdrop with a group name: the surface's pixels in its box, as painted so far, are the group's sample.
+// Inside an offscreen group (ctx.group) the drawer's snap sees the surface below every open layer, so the sample misses
+// what that group has drawn so far (as a backdrop in a group does); the scroll edge's capture sits in no such group.
+function captureBackdrop(st, ctx, b, v, H) {
+  if (!b.group) return;
+  let box = deviceBox(H, ...v.bounds);
+  if (!box) return;
+  box = intersect(box, ctx.dclip);
+  box = [Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])];
+  if (empty(box)) return;
+  // a newer sample of the group replaces the older one in the drawer
+  const old = st.captures.get(b.group), held = st.captured - (old ? area(old) : 0) + area(box);
+  if (held > st.captureCap) { giveUp(st, 'captures'); return; }
+  if (spend(st, area(box) * COST.LAYER_PIXEL)) return;
+  st.captured = held;
+  ctx.out.push({ t: 'capture', box, group: b.group });
+  st.captures.set(b.group, box);
 }
 
 // A portal (kind 7) draws its source's subtree again. FLS1 group 27's flags: 1 hidesSourceLayer (the source is drawn only

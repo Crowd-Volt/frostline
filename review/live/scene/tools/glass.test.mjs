@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ANIM_KIND, KIND, LIMITS, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
-import { BACKDROP_SCALE_SIGMA, BLENDS, FILL, I, PORTAL, PORTAL_REPLAYS, compose, filterFx } from '../compose.js';
+import { BACKDROP_SCALE_SIGMA, BLENDS, CAPTURE_VIEWS, FILL, I, PORTAL, PORTAL_REPLAYS, compose, filterFx } from '../compose.js';
 import { Budget, COST } from '../budget.js';
 import { Drawer, PLUS_DARKER } from '../draw.js';
 import { MATCH_KEYS, Scene } from '../scene.js';
@@ -250,8 +250,115 @@ test('the drawer: a backdrop in a group samples the surface through snap, and wi
   }
 });
 
+test('backdrop groups: a captureOnly backdrop takes its group\'s sample, and a later backdrop of the group draws it', () => {
+  const G = 'g0123456789abcdef', H = 'gfedcba9876543210';
+  const bd = (id, rect, backdrop) => node(id, rect, { backdrop }, KIND.BACKDROP);
+  const list = (nodes, order) => compose(scene(nodes, { 1: order }), 0, { scale: 2, size: [800, 1600] });
+  const pick = (l, t) => flat(l.items).filter(i => i.t === t);
+  // the scroll edge: the capture under the content (3), the visible one above it at scale 0.5 and with scale 1 (no steps)
+  const content = node(3, [0, 0, 400, 400], { background: red });
+  for (const scale of [0.5, 1]) {
+    const l = list([bd(2, [0, 0, 400, 100], { group: G, scale: 0.5, flags: 1 }), content, bd(4, [0, 0, 400, 100], { group: G, scale, flags: 0 })], [2, 3, 4]);
+    assert.deepEqual(pick(l, 'capture').map(i => [i.group, i.box]), [[G, [0, 0, 800, 200]]]);
+    assert.deepEqual(pick(l, 'backdrop').map(i => [i.group, i.box]), [[G, [0, 0, 800, 200]]], `scale ${scale}`);
+    assert.ok(l.items.findIndex(i => i.t === 'capture') < l.items.findIndex(i => i.t === 'backdrop'), 'the capture is painted first');
+  }
+  // no capture before it in paint order, another group, or a capture smaller than it: it samples what is below itself
+  const after = list([content, bd(4, [0, 0, 400, 100], { group: G, scale: 0.5, flags: 0 }), bd(2, [0, 0, 400, 100], { group: G, scale: 0.5, flags: 1 })], [3, 4, 2]);
+  assert.deepEqual(pick(after, 'backdrop').map(i => i.group), [null]);
+  const other = list([bd(2, [0, 0, 400, 100], { group: H, scale: 0.5, flags: 1 }), content, bd(4, [0, 0, 400, 100], { group: G, scale: 0.5, flags: 0 })], [2, 3, 4]);
+  assert.deepEqual(pick(other, 'backdrop').map(i => i.group), [null]);
+  const small = list([bd(2, [0, 0, 400, 50], { group: G, scale: 0.5, flags: 1 }), content, bd(4, [0, 0, 400, 100], { group: G, scale: 0.5, flags: 0 })], [2, 3, 4]);
+  assert.deepEqual(pick(small, 'backdrop').map(i => i.group), [null]);
+  const one = list([bd(2, [0, 0, 400, 100], { group: H, scale: 0.5, flags: 1 }), content, bd(4, [0, 0, 400, 100], { group: G, scale: 1, flags: 0 })], [2, 3, 4]);
+  assert.deepEqual(pick(one, 'backdrop'), []);   // its own sample unchanged: what is there already
+  // a captureOnly backdrop without a group name takes nothing
+  assert.deepEqual(pick(list([bd(2, [0, 0, 400, 100], { group: '', scale: 0.5, flags: 1 })], [2]), 'capture'), []);
+});
+
+test('the drawer: a group\'s sample is one snapshot, drawn where it was taken, kept for the group and freed after the draw', () => {
+  const G = 'g0123456789abcdef';
+  const bd = (id, backdrop, rect = [0, 0, 400, 100]) => node(id, rect, { backdrop }, KIND.BACKDROP);
+  const l = compose(scene([bd(2, { group: G, scale: 0.5, flags: 1 }), node(3, [0, 0, 400, 400], { background: red }),
+    bd(4, { group: G, scale: 0.5, flags: 0 }), bd(5, { group: G, scale: 1, flags: 0 }, [0, 20, 400, 50])], { 1: [2, 3, 4, 5] }), 0);
+  const items = l.items.filter(i => i.t === 'capture' || i.t === 'backdrop');
+  assert.deepEqual(items.map(i => [i.t, i.box]), [['capture', [0, 0, 400, 100]], ['backdrop', [0, 0, 400, 100]], ['backdrop', [0, 20, 400, 70]]]);
+  const { CK, canvas } = recordingCK();
+  const asked = [];
+  const d = drawer(CK, canvas, r => { asked.push(r); const o = { what: 'snapshot', delete() { CK.live.delete(o); } }; CK.live.add(o); return o; });
+  d.items(items);
+  assert.deepEqual(asked, [items[0].box], 'one snapshot, at the capture');
+  assert.deepEqual(CK.log.filter(e => e[0] === 'drawImage'), [['drawImage', 'snapshot', 0, 0, 'blur'], ['drawImage', 'snapshot', 0, 0, null]]);
+  assert.equal(d.cuts.length, 0);
+  assert.deepEqual([...CK.live].map(o => o.what), ['snapshot'], 'kept while the draw runs');
+  d.capture(items[0]);   // the group captured again (a portal's replay): the newer sample, the older one freed
+  assert.deepEqual([...CK.live].map(o => o.what), ['snapshot']);
+  d.releaseCaptures();
+  assert.equal(CK.live.size, 0);
+  // no snap: the group has no sample, and its backdrops are cut from the frame
+  const { CK: ck2, canvas: c2 } = recordingCK();
+  const d2 = drawer(ck2, c2, null);
+  d2.items(items);
+  assert.equal(d2.cuts.length, 2);
+  assert.ok(d2.grid.some(x => x === 1));
+  assert.deepEqual(ck2.log.filter(e => e[0] === 'drawImage' || e[0] === 'saveLayer'), []);
+  d2.releaseCaptures();
+  assert.equal(ck2.live.size, 0);
+});
+
 // ---- portals ---------------------------------------------------------------------------------------------------------
 // root 1 > card 2 (at 100,300) > source 3 (a red 50 x 20 at 10,10 in the card, opacity 0.5); root 1 > portal 4 (full screen)
+test('a capture is charged as a layer\'s pixels, clipped to the view, and the samples held in one draw are capped', () => {
+  const G = 'g0123456789abcdef', H = 'gfedcba9876543210', J = 'g00000000000000ff';
+  const bd = (id, rect, backdrop) => node(id, rect, { backdrop }, KIND.BACKDROP);
+  const run = (nodes, order) => { const budget = new Budget(); const l = compose(scene(nodes, { 1: order }), 0, { scale: 2, size: [800, 1600], budget }); return { l, spent: budget.spent }; };
+  const caps = l => flat(l.items).filter(i => i.t === 'capture');
+  // the charge: a captureOnly backdrop with a group costs its box's pixels as a layer's, one without a group nothing more
+  const one = run([bd(2, [0, 0, 400, 100], { group: G, scale: 0.5, flags: 1 })], [2]);
+  const none = run([bd(2, [0, 0, 400, 100], { group: '', scale: 0.5, flags: 1 })], [2]);
+  assert.equal(one.spent - none.spent, 800 * 200 * COST.LAYER_PIXEL);
+  // the box: clipped to the view, and charged as clipped
+  const big = run([bd(2, [-100, -100, 1000, 2000], { group: G, scale: 0.5, flags: 1 })], [2]);
+  assert.deepEqual(caps(big.l).map(i => i.box), [[0, 0, 800, 1600]]);
+  assert.equal(big.spent - run([bd(2, [-100, -100, 1000, 2000], { group: '', scale: 0.5, flags: 1 })], [2]).spent, 800 * 1600 * COST.LAYER_PIXEL);
+  // a grouped backdrop drawing the sample is charged one snapshot of its box (not the two of a backdrop in a group)
+  const cap = bd(2, [0, 0, 400, 100], { group: G, scale: 0.5, flags: 1 });
+  const drawsIt = run([cap, bd(4, [0, 0, 400, 100], { group: G, scale: 1, flags: 0 })], [2, 4]);
+  const noSample = run([cap, bd(4, [0, 0, 400, 100], { group: H, scale: 1, flags: 0 })], [2, 4]);
+  assert.equal(drawsIt.spent - noSample.spent, COST.GROUP + 800 * 200 * COST.LAYER_PIXEL);
+  // the cap: CAPTURE_VIEWS full views held at once draw; one more sends the draw to the whole frame
+  assert.equal(CAPTURE_VIEWS, 2);
+  const full = (id, group) => bd(id, [0, 0, 400, 800], { group, scale: 0.5, flags: 1 });
+  const two = run([full(2, G), full(3, H)], [2, 3]);
+  assert.equal(two.l.over, false);
+  assert.equal(caps(two.l).length, 2);
+  const three = run([full(2, G), full(3, H), full(4, J)], [2, 3, 4]);
+  assert.equal(three.l.over, true);
+  assert.ok(three.l.stats.unsupported.captures, 'the cap says why');
+  // the same group captured again replaces its sample: not held twice
+  const again = run([full(2, G), full(3, G), full(4, G), full(5, H)], [2, 3, 4, 5]);
+  assert.equal(again.l.over, false);
+  assert.equal(caps(again.l).length, 4);
+});
+
+test('the drawer: a snap that throws frees each sample once, and the draw frees every sample it took', () => {
+  const G = 'g0123456789abcdef', H = 'gfedcba9876543210';
+  const { CK, canvas } = recordingCK();
+  canvas.clear = () => {};
+  let n = 0;
+  const snap = () => {
+    if (++n === 3) throw new Error('lost context');
+    const o = { what: 'snapshot', freed: false, delete() { if (o.freed) throw new Error('deleted twice'); o.freed = true; CK.live.delete(o); } };
+    CK.live.add(o); return o;
+  };
+  const d = drawer(CK, canvas, snap);
+  const list = { items: [{ t: 'capture', box: [0, 0, 10, 10], group: G }, { t: 'capture', box: [0, 0, 10, 10], group: H },
+    { t: 'capture', box: [0, 0, 10, 10], group: G }], images: new Map(), stats: {} };
+  assert.throws(() => d.draw(canvas, list, { prepare: () => 'all' }, [100, 100], { snap }), /lost context/);
+  assert.deepEqual([...CK.live].filter(o => o.what === 'snapshot'), [], 'both samples freed once, by the draw\'s release');
+  assert.equal(d.captures.size, 0);
+});
+
 function portalScene(flags, { source = 3, more = {}, extra = [], kids = {} } = {}) {
   return scene([node(2, [100, 300, 200, 100], { transform: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }),
     node(3, [10, 10, 50, 20], { background: red, opacity: 0.5 }), node(4, [0, 0, 400, 800], more, KIND.PORTAL), ...extra],

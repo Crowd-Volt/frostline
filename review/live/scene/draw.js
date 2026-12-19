@@ -416,6 +416,7 @@ export class Drawer {
     this.paint = new CK.Paint();
     this.paint.setAntiAlias(true);
     this.masks = new Map();   // mask key -> Alpha_8 image
+    this.captures = new Map();   // backdrop group -> [image or null, box], for one draw (capture, releaseCaptures)
     this.filter = CK.FilterMode.Linear; this.mipmap = CK.MipmapMode.Linear; this.reduce = true;
   }
 
@@ -437,7 +438,7 @@ export class Drawer {
     canvas.clear(CK.Color4f(...clear));
     const used = new Set();
     this.usedMasks = used;
-    this.items(list.items);
+    try { this.items(list.items); } finally { this.releaseCaptures(); }
     // cuts last: the frame holds the device's final pixels, so whatever the scene draws above a cut node is in it already
     for (const cut of this.cuts) this.drawCut(cut);
     for (const [k, img] of this.masks) if (!used.has(k)) { img.delete(); this.masks.delete(k); }
@@ -453,6 +454,7 @@ export class Drawer {
       if (it.t === 'quad') this.quad(it.inst, it.tex, it.node);
       else if (it.t === 'backdrop') this.backdrop(it);
       else if (it.t === 'glass') this.glass(it);
+      else if (it.t === 'capture') this.capture(it);
       else this.group(it);
     }
   }
@@ -511,19 +513,36 @@ export class Drawer {
     for (const o of made) o.delete();
   }
 
+  // a captureOnly backdrop (compose captureBackdrop): the surface's pixels in box, drawn so far, become its group's sample
+  // (snap); without one the group has no sample, and its backdrops are cut from the frame
+  capture({ box: b, group }) {
+    const old = this.captures.get(group);
+    this.captures.delete(group);   // first: a snap that throws must not leave the freed sample for releaseCaptures
+    if (old && old[0]) old[0].delete();
+    this.captures.set(group, [this.snap ? this.snap([b[0], b[1], b[2], b[3]]) : null, b]);
+  }
+
+  releaseCaptures() {
+    for (const [img] of this.captures.values()) if (img) img.delete();
+    this.captures.clear();
+  }
+
   // a backdrop (compose drawBackdrop): what lies below its rounded rect, the steps applied at its opacity. The sample is the
   // surface's own pixels in the box (snap), blurred with the box's edge going on (Clamp): the device's capture ends at the
   // layer's bounds (MEASURED Ice Cubes' Add Account alert: 2.10 % of the drawn pixels off at its edges sampled past the box,
   // 1.35 % clamped at it, more at every margin tried). Inside a group the group's layer holds nothing below it yet, so the
   // snapshot is the only sample: without snap, or with no snapshot of the box, it is cut from the frame.
   // Outside one, with no snapshot, the backdrop layer samples what is below (the screen's edge going on).
-  backdrop({ inst: f, box: b, steps, inGroup }) {
+  // With group, the sample is the one its group's capture took (this.captures), drawn where it was taken; none taken: cut.
+  backdrop({ inst: f, box: b, steps, inGroup, group }) {
     const CK = this.CK, c = this.canvas;
     const H = Array.from(f.subarray(I.H, I.H + 9)), Hinv = Array.from(f.subarray(I.HINV, I.HINV + 9));
     const rect = Array.from(f.subarray(I.RECT, I.RECT + 4)), radii = Array.from(f.subarray(I.RADII, I.RADII + 4));
     const smooth = f[I.SMOOTH];
-    const img = this.snap ? this.snap([b[0], b[1], b[2], b[3]]) : null;
-    if (inGroup && !img) {
+    const cap = group ? this.captures.get(group) : null;
+    const shared = cap && cap[0] ? cap : null;
+    const img = shared ? null : this.snap ? this.snap([b[0], b[1], b[2], b[3]]) : null;
+    if ((group && !shared) || (!group && inGroup && !img)) {
       this.cuts.push({ f, H, rect, radii, smooth });
       this.mark(f, H, rect, this.images.frame ? 1 : 2);
       return;
@@ -537,7 +556,10 @@ export class Drawer {
     const p = new CK.Paint();
     p.setAlphaf(f[I.OPACITY]);
     const filter = this.chain(steps, CK.TileMode.Clamp, made);
-    if (img) {
+    if (shared) {
+      p.setImageFilter(filter);
+      c.drawImage(shared[0], shared[1][0], shared[1][1], p);   // the group's sample is kept for its other backdrops
+    } else if (img) {
       p.setImageFilter(filter);
       c.drawImage(img, b[0], b[1], p);
       img.delete();
