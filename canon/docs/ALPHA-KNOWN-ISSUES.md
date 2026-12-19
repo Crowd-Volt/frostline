@@ -70,9 +70,12 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and
   RealityKit models (RealityView, ARView) may not draw: their material shaders need features that are missing.
-- **The camera shows a still scene** (a picture, a QR code or a test pattern), not a video or a webcam.
+- **The camera shows a still scene** (a picture, a QR code or a test pattern), not a video or a webcam. Turn it on
+  before the app opens its camera screen: a screen that was already open (for example one Expo Go reopens at launch)
+  sees the camera the next time the app opens it.
 - **Bluetooth LE is the central role only:** an app scans, connects, reads, writes and subscribes to peripherals
   `frostline device bluetooth set` makes; an app cannot advertise as a peripheral, and there is no Bluetooth Classic.
+  The radio does not survive a relaunch (`up`, `relaunch`, a flow's `launchApp`): set it again after the app launches.
 - **A third-party keyboard is one of the app under test** (`frostline device keyboard add`). A keyboard of a separate
   keyboard app is not on the device: `relaunch --app` takes only new builds of the session's own app (`app-differs`).
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre, SceneKit) need `clang-19`, `llvm-19` and

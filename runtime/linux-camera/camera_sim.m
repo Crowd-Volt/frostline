@@ -1,10 +1,12 @@
 // FrostlineCamera.dylib: a camera for third-party apps, fed by `frostline device camera`. Apple's simulator runtime has no
-// camera: its CMCapture is a simulator build whose FigCaptureSourceManager hands out one stand-in source with no attributes
-// (AVFCapture lists no device from it) and whose FigCaptureSession never runs (StartRunning does nothing). There is no capture
+// camera: its CMCapture is a simulator build that hands out one stand-in source with no attributes (AVFCapture lists no
+// device from it) and whose FigCaptureSession never runs (StartRunning does nothing). There is no capture
 // daemon to stand in for: AVFoundation's capture classes talk to these two in-process Fig objects only, through notifications on
 // the local CMNotificationCenter. So this replaces the two at that boundary and leaves AVFoundation as Apple ships it:
-//   - -[FigCaptureSourceManager copySourcesWithType:] returns a back and a front camera (Fig sources of our own class, with
-//     FigCaptureSourceAttributes and FigCaptureSourceVideoFormats built from dictionaries as on a device);
+//   - the source list returns a back and a front camera (Fig sources of our own class, with FigCaptureSourceAttributes and
+//     FigCaptureSourceVideoFormats built from dictionaries as on a device): on iOS 27 -[FigCaptureSourceManager
+//     copySourcesWithType:]; on iOS 26, which has no such class, +[AVCaptureFigVideoDevice _newFigCaptureSources], with the
+//     attributes as a dictionary and CMCapture's SourceInfoArrayChanged posted when the camera turns on or off;
 //   - the simulator session's vtable (one object class, found through FigCaptureSessionCreate) gets our SetConfiguration,
 //     StartRunning, StopRunning, still image and section property entries, which run a session whose configuration names our
 //     sources (any other configuration still goes to Apple's), and post what AVFCapture waits for: configuration committed /
@@ -84,7 +86,7 @@ static CFStringRef kNConfigCommitted, kNConfigLive, kNDidStart, kNDidStop, kNLoc
 	kNDidStopPreviewing, kNFirstPreviewFrame, kNPrepared, kNWillBegin, kNWillCapture, kNDidCapture, kNStillComplete, kNReady;
 static CFStringRef kPConfigID, kPError, kPSection, kPSettings, kPSurface, kPSurfaceSize, kPCodec, kPFileType, kPMetadata,
 	kPPTS, kPHostTime, kPLocalQueue, kPImageQueue, kPRotation, kPIQWidth, kPIQHeight, kPStillW, kPStillH, kPManifest;
-static CFStringRef kSAttributes, kSFormats, kSLocked, kFMinRate, kFMaxRate, kFSensorW, kFSensorH, kTCCCamera;
+static CFStringRef kSAttributes, kSAttributesDict, kSFormats, kSLocked, kFMinRate, kFMaxRate, kFSensorW, kFSensorH, kTCCCamera;
 static CFStringRef kBCount, kBArray, kBTimestamp, kBRect, kBCorners, kBDecode, kBType, kBRaw, kBQRVersion, kBQRECC, kBQRMask,
 	kBarcodeTypeQR;
 
@@ -143,7 +145,13 @@ static int resolve(void)
 	kPStillW = K("kFigCaptureSessionWillBeginCaptureNotificationPayloadKey_StillWidth");
 	kPStillH = K("kFigCaptureSessionWillBeginCaptureNotificationPayloadKey_StillHeight");
 	kPManifest = K("kFigCaptureSessionWillBeginCaptureNotificationPayloadKey_PhotoManifest");
-	kSAttributes = K("kFigCaptureSourceProperty_Attributes");
+	// iOS 27 asks for the attributes as an object by the first key, iOS 26 as a dictionary by the second; each has one
+	CFStringRef* attr = (CFStringRef*) dlsym(RTLD_DEFAULT, "kFigCaptureSourceProperty_Attributes");
+	CFStringRef* dict = (CFStringRef*) dlsym(RTLD_DEFAULT, "kFigCaptureSourceProperty_AttributesDictionary");
+	kSAttributes = attr && *attr ? *attr : CFSTR("frostline-missing");
+	kSAttributesDict = dict && *dict ? *dict : CFSTR("frostline-missing");
+	if (!(attr && *attr) && !(dict && *dict))
+		WARN("missing constant kFigCaptureSourceProperty_Attributes(Dictionary)");
 	kSFormats = K("kFigCaptureSourceProperty_Formats");
 	kSLocked = K("kFigCaptureSourceProperty_LockedForConfiguration");
 	kFMinRate = K("kFigSupportedFormat_VideoMinFrameRate");
@@ -347,7 +355,8 @@ enum { kErrValueNotAvailable = -12783, kErrNotAuthorized = -12782 };
 @interface FLCamSource : NSObject
 @property(nonatomic) int position; // 1 back, 2 front (AVCaptureDevicePosition)
 @property(nonatomic, copy) NSString* uniqueID;
-@property(nonatomic, strong) id attributes;
+@property(nonatomic, strong) id attributes;          // a FigCaptureSourceAttributes (iOS 27)
+@property(nonatomic, strong) NSDictionary* attributesDict; // the same as a dictionary (iOS 26 has no such class)
 @property(nonatomic, strong) NSArray* formats;
 @property(nonatomic, strong) NSMutableDictionary* props;
 @property(atomic) int locks; // LockForConfiguration nesting: AVCaptureFigVideoDevice -isLockedForConfiguration asks for it
@@ -378,8 +387,10 @@ static OSStatus src_copyProperty(CFTypeRef obj, CFStringRef key, CFAllocatorRef 
 {
 	FLCamSource* s = source_of(obj);
 	id v = nil;
-	if (CFEqual(key, kSAttributes))
+	if (CFEqual(key, kSAttributes) && s.attributes)
 		v = s.attributes;
+	else if (CFEqual(key, kSAttributesDict))
+		v = s.attributesDict;
 	else if (CFEqual(key, kSLocked))
 		v = @(s.locks > 0);
 	else if (CFEqual(key, kSFormats))
@@ -488,7 +499,10 @@ static CFTypeRef make_source(int position)
 	FLCamSource* s = [FLCamSource new];
 	s.position = position;
 	s.uniqueID = uid;
-	s.attributes = ((id (*)(id, SEL, id)) objc_msgSend)([objc_getClass("FigCaptureSourceAttributes") alloc], sel_registerName("initWithAttributesDictionary:"), attrs);
+	Class attrClass = objc_getClass("FigCaptureSourceAttributes");
+	if (attrClass)
+		s.attributes = ((id (*)(id, SEL, id)) objc_msgSend)([attrClass alloc], sel_registerName("initWithAttributesDictionary:"), attrs);
+	s.attributesDict = attrs;
 	s.formats = make_formats(position);
 	s.props = [NSMutableDictionary dictionary];
 	CFTypeRef obj = NULL;
@@ -514,23 +528,55 @@ typedef id (*CopySourcesFn)(id, SEL, int) NS_RETURNS_RETAINED;
 static CopySourcesFn orig_copySources;
 // copySourcesWithType: hands its caller a retained array (the copy family)
 static id hook_copySources(id self, SEL sel, int type) NS_RETURNS_RETAINED;
-static id hook_copySources(id self, SEL sel, int type)
+static id our_sources(void) NS_RETURNS_RETAINED;
+static id our_sources(void)
 {
 	static dispatch_once_t once;
-	if (type == 1 && cam_on()) {
-		dispatch_once(&once, ^{
-			NSMutableArray* a = [NSMutableArray array];
-			for (int pos = 1; pos <= 2; pos++) {
-				CFTypeRef s = make_source(pos);
-				if (s)
-					[a addObject:CFBridgingRelease(s)];
-			}
-			g_sources = a;
-		});
-		// copy: the caller owns the result
-		return [g_sources copy];
-	}
+	dispatch_once(&once, ^{
+		NSMutableArray* a = [NSMutableArray array];
+		for (int pos = 1; pos <= 2; pos++) {
+			CFTypeRef s = make_source(pos);
+			if (s)
+				[a addObject:CFBridgingRelease(s)];
+		}
+		g_sources = a;
+	});
+	// copy: the caller owns the result
+	return [g_sources copy];
+}
+
+static id hook_copySources(id self, SEL sel, int type)
+{
+	if (type == 1 && cam_on())
+		return our_sources();
 	return orig_copySources(self, sel, type);
+}
+
+// iOS 26 has no FigCaptureSourceManager: +[AVCaptureFigVideoDevice _newFigCaptureSources] asks CMCapture's
+// FigCaptureSourceCopySources(1) (video), which in the simulator returns the one stand-in source (new: retained)
+typedef id (*NewSourcesFn)(id, SEL) NS_RETURNS_RETAINED;
+static NewSourcesFn orig_newSources;
+static id hook_newSources(id cls, SEL sel) NS_RETURNS_RETAINED;
+static id hook_newSources(id cls, SEL sel)
+{
+	if (cam_on())
+		return our_sources();
+	return orig_newSources(cls, sel);
+}
+
+// iOS 26's AVFCapture lists video devices once and lists them again on CMCapture's SourceInfoArrayChanged (any object,
+// no payload), then posts AVCaptureDeviceWasConnected / Disconnected: so an app that looked before the camera
+// came on (or went off) sees the change, as on a device when a camera is attached
+static void sources_changed(BOOL was_on)
+{
+	BOOL on;
+	@synchronized(g_scene_lock) { on = g_on; }
+	if (!orig_newSources || on == was_on)
+		return;
+	static CFStringRef name;
+	if (!name)
+		name = K("kFigCaptureSourceNotification_SourceInfoArrayChanged");
+	pCMNotificationCenterPostNotification(pCMNotificationCenterGetDefaultLocalCenter(), name, kCFBooleanTrue, NULL, 0);
 }
 
 // ---- frames: drawn here from the scene (x86Sim's host renders them with ffmpeg; this draws them the same way round)
@@ -1603,7 +1649,8 @@ static BOOL camera_ready(const char** why)
 		*why = g_off;
 		return NO;
 	}
-	if (!dlsym(RTLD_DEFAULT, "FigCaptureSessionCreate") || !objc_getClass("FigCaptureSourceManager")) {
+	Class manager = objc_getClass("FigCaptureSourceManager"), video = objc_getClass("AVCaptureFigVideoDevice");
+	if (!dlsym(RTLD_DEFAULT, "FigCaptureSessionCreate") || !(manager || video)) {
 		*why = "no-capture";
 		return NO;
 	}
@@ -1611,8 +1658,11 @@ static BOOL camera_ready(const char** why)
 		g_off = *why = "layout";
 		return NO;
 	}
-	orig_copySources = (CopySourcesFn) swizzle(objc_getClass("FigCaptureSourceManager"), "copySourcesWithType:", (IMP) hook_copySources, NO);
-	if (!orig_copySources) {
+	if (manager) // iOS 27
+		orig_copySources = (CopySourcesFn) swizzle(manager, "copySourcesWithType:", (IMP) hook_copySources, NO);
+	else // iOS 26
+		orig_newSources = (NewSourcesFn) swizzle(video, "_newFigCaptureSources", (IMP) hook_newSources, YES);
+	if (!orig_copySources && !orig_newSources) {
 		g_off = *why = "layout";
 		return NO;
 	}
@@ -1658,8 +1708,8 @@ static void camera_state(NSMutableDictionary* result)
 		result[@"mode"] = g_on ? @"on" : @"off";
 		if (g_picture)
 			result[@"picture"] = @[@(CGImageGetWidth(g_picture)), @(CGImageGetHeight(g_picture))];
-		result[@"code"] = @(g_code != nil);
-		result[@"code_drawn"] = @(g_qr != NULL);
+		result[@"code"] = @((BOOL) (g_code != nil));
+		result[@"code_drawn"] = @((BOOL) (g_qr != NULL));
 	}
 	result[@"streams"] = @(atomic_load(&g_streams));
 	result[@"discoveries"] = @(atomic_load(&g_discoveries));
@@ -1696,6 +1746,8 @@ void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 		result[@"off"] = @(why);
 		return;
 	}
+	BOOL was_on;
+	@synchronized(g_scene_lock) { was_on = g_on; }
 	if ([change isEqualToString:@"set"] && words.count == 3) {
 		NSString* code = nil;
 		CGImageRef picture = NULL, qr = NULL;
@@ -1732,5 +1784,6 @@ void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 	} else if (!([change isEqualToString:@"status"] && words.count == 1)) {
 		result[@"refused"] = @"usage";
 	}
+	sources_changed(was_on);
 	camera_state(result);
 }

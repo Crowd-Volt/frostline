@@ -74,11 +74,11 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Services: []string{"com.apple.CoreAuthentication.daemon"}},
 	{Name: "bluetooth-le", Title: "Bluetooth LE (CoreBluetooth central)", Status: Supported, Off: []string{"nosysd"},
 		Detail: "apps that are not Apple's scan, connect, read, write and subscribe to the virtual peripherals frostline device " +
-			"bluetooth set makes; no app-as-peripheral and no Bluetooth Classic",
+			"bluetooth set makes, set again after each launch; no app-as-peripheral and no Bluetooth Classic",
 		Next: "frostline device bluetooth set --peripherals JSON"},
 	{Name: "camera", Title: "Camera (AVFoundation capture)", Status: Supported,
 		Detail: "a back and a front camera in apps that are not Apple's, once frostline device camera set shows one a picture, " +
-			"a QR code the app's scanner reads, or a test pattern",
+			"a QR code the app's scanner reads, or a test pattern; a camera screen opened before the set sees it when the app opens it again",
 		Next: "frostline device camera set --code TEXT"},
 	{Name: "contacts", Title: "Contacts (CNContactStore)", Status: Supported,
 		Detail:   "an app with contacts access saves and reads contacts; frostline device privacy grants the access",

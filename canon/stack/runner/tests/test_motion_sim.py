@@ -148,7 +148,10 @@ class Wiring(unittest.TestCase):
         self.assertIn('!strncmp(bundle, "com.apple.", 10)', init)
         self.assertLess(init.index('strncmp(bundle'), init.index('method_setImplementation'))
         for cls in ('CMAccelerometerData', 'CMGyroData', 'CMMagnetometerData', 'CMDeviceMotion'):
-            self.assertLess(init.index('layout_ok("%s"' % cls), init.index('method_setImplementation'))
+            self.assertLess(re.search(r'layout_ok2?\("%s"' % cls, init).start(), init.index('method_setImplementation'))
+        # device motion's internal part: iOS 27's 24 bytes by reference, or iOS 26's 16 bytes of floats in registers
+        self.assertIn('{?=f{?=fff}ff}d"', init)
+        self.assertIn('{?=f{?=fff}}d", &g_dm26', init)
         # no CoreMotion class is referenced at link time: the observer does not link CoreMotion
         self.assertIsNone(re.search(r'\[CM[A-Za-z]+ (alloc|new)\]', self.shim))
         self.assertIn('__unsafe_unretained Class g_accel_class', self.shim)

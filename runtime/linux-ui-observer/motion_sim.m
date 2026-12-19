@@ -19,6 +19,7 @@
  * sample lives in the app's process: a relaunched app starts at rest again. */
 #import <CoreMotion/CoreMotion.h>
 #import <Foundation/Foundation.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
@@ -44,6 +45,9 @@ typedef struct {
 	int sensorLocation;
 } fl_dm;
 typedef struct { float headingAccuracy; fl_f3 magnetometerBiasEstimateVariance; float unused[2]; } fl_dm_internal;
+/* iOS 26's CoreMotion: the internal part has no trailing floats, so at 16 bytes of floats it goes in registers, not
+ * by reference: a different call */
+typedef struct { float headingAccuracy; fl_f3 magnetometerBiasEstimateVariance; } fl_dm_internal26;
 
 /* CoreMotion's own initializers. Declared on NSObject so that no CoreMotion class is referenced at link time: the
  * observer links without CoreMotion, and UIKitCore has already loaded it in every app. */
@@ -62,6 +66,7 @@ static fl_motion_sample g_set;
 static dispatch_queue_t g_queue;
 /* unretained: the constructor sets them inside dyld's initializers, and retaining a class runs its +initialize (raw_class) */
 static __unsafe_unretained Class g_accel_class, g_gyro_class, g_mag_class, g_dm_class;
+static bool g_dm26;   /* CMDeviceMotion takes fl_dm_internal26 */
 static int g_methods = -1;   /* methods replaced; -1 = the stand-in is off */
 static const char *g_off = "not-started";   /* why the stand-in is off: a code the host turns into its message */
 
@@ -142,7 +147,11 @@ static id make(FLMotionSensor *s, fl_motion_sample x)
 		.magneticField = north ? f3(x.mf) : (fl_f3) { 0, 0, 0 }, .magneticFieldCalibrationLevel = north ? 6 : 0,
 		.doingYawCorrection = north, .doingBiasEstimation = true, .initialized = true,
 		.heading = north ? fl_motion_heading_of(x.q) : -1, .sensorLocation = 0 };
-	fl_dm_internal in = { .headingAccuracy = north ? 5 : -1 };
+	float acc = north ? 5 : -1;
+	if (g_dm26)
+		return ((id (*)(id, SEL, fl_dm, fl_dm_internal26, double)) objc_msgSend)([g_dm_class alloc],
+			@selector(initWithDeviceMotion:internal:timestamp:), m, (fl_dm_internal26) { .headingAccuracy = acc }, ts);
+	fl_dm_internal in = { .headingAccuracy = acc };
 	return [[g_dm_class alloc] initWithDeviceMotion:m internal:in timestamp:ts];
 }
 
@@ -407,8 +416,8 @@ static Method own_method(void *c, SEL sel)
 	return found;
 }
 
-/* a method's type encoding without its offsets, as this file declares it */
-static bool layout_ok(const char *cls, const char *sel, const char *want)
+/* a method's type encoding without its offsets, as this file declares it; or, given, the other OS version's */
+static bool layout_ok2(const char *cls, const char *sel, const char *want, const char *alt, bool *isalt)
 {
 	Method m = own_method(raw_class(cls), sel_registerName(sel));
 	const char *e = m ? method_getTypeEncoding(m) : NULL;
@@ -420,8 +429,15 @@ static bool layout_ok(const char *cls, const char *sel, const char *want)
 	b[n] = 0;
 	if (e && !strcmp(b, want))
 		return true;
+	if (e && alt && !strcmp(b, alt))
+		return *isalt = true;
 	fprintf(stderr, "frostline-motion: -[%s %s] is %s, not %s: CoreMotion keeps no sensors\n", cls, sel, e ? e : "missing", want);
 	return false;
+}
+
+static bool layout_ok(const char *cls, const char *sel, const char *want)
+{
+	return layout_ok2(cls, sel, want, NULL, NULL);
 }
 
 __attribute__((constructor)) static void motion_sim_init(void)
@@ -439,8 +455,9 @@ __attribute__((constructor)) static void motion_sim_init(void)
 	if (!layout_ok("CMAccelerometerData", "initWithAcceleration:andTimestamp:", "@@:{?=fff}d") ||
 	    !layout_ok("CMGyroData", "initWithRotationRate:andTimestamp:", "@@:{?=fff}d") ||
 	    !layout_ok("CMMagnetometerData", "initWithMagneticField:andTimestamp:", "@@:{?=fff}d") ||
-	    !layout_ok("CMDeviceMotion", "initWithDeviceMotion:internal:timestamp:",
-		       "@@:{?={?=dddd}{?=fff}{?=fff}{?=fff}iBBBfBBi}{?=f{?=fff}ff}d")) {
+	    !layout_ok2("CMDeviceMotion", "initWithDeviceMotion:internal:timestamp:",
+		        "@@:{?={?=dddd}{?=fff}{?=fff}{?=fff}iBBBfBBi}{?=f{?=fff}ff}d",
+		        "@@:{?={?=dddd}{?=fff}{?=fff}{?=fff}iBBBfBBi}{?=f{?=fff}}d", &g_dm26)) {
 		g_off = "layout";
 		return;
 	}
