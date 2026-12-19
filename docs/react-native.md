@@ -86,6 +86,9 @@ EXPO_UNSTABLE_BONJOUR=0 NODE_OPTIONS=--dns-result-order=ipv4first npx expo start
 npx react-native start --host 127.0.0.1 --port 8081            # or this one, for a bare React Native app
 ```
 
+Start Metro with `CI` unset. CI runners set `CI=true`, and Metro then runs in CI mode: it does not watch your files, so a saved
+edit never reaches the app ("Metro is running in CI mode, reloads are disabled" in its output).
+
 Metro's `--host localhost` can listen on `[::1]` (IPv6) only. `rn up` says so when it finds that. For Expo the fix is
 `NODE_OPTIONS=--dns-result-order=ipv4first`: `expo start` takes only `localhost`, `lan` or `tunnel` for `--host`. A bare React
 Native Metro takes `--host 127.0.0.1`.
@@ -138,7 +141,7 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 | `--minutes N` | `up`: how long the device runs (default 60, at most 1440) |
 | `--app-arg=VALUE` | `up`: one more launch argument for the app |
 | `--attach` | `up`: stay in the foreground until the device goes down; Ctrl-C closes the forwards |
-| `--expect LABEL` | `reload`: wait for a new bundle request, its answer, then LABEL on screen |
+| `--expect LABEL` | `reload`: wait for a new bundle request, its answer, then LABEL on screen. If LABEL is already on screen before the reload (Fast Refresh applied the edit), it waits 15 s at most for the new bundle and answers `reloaded: false` when none came |
 | `--settle S` | `reload`: keep at least S seconds between two proven reloads (default 20; `0` does not wait) |
 
 Use `--attach` when your script supervises the process, or when your runner kills background processes after each command.

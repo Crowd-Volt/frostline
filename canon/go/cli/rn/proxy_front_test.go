@@ -558,9 +558,31 @@ func TestProxyOwnMessageSocketAnswersPingsReloadsAndOpensTheDevMenu(t *testing.T
 	}
 }
 
+// unmask decodes one short masked client text frame.
+func unmask(frame []byte) []byte {
+	if len(frame) < 6 {
+		return nil
+	}
+	out := make([]byte, len(frame)-6)
+	for i, b := range frame[6:] {
+		out[i] = b ^ frame[2+i%4]
+	}
+	return out
+}
+
 func TestProxyRelaysAWebSocketMetroTakesAndReloadsThroughMetro(t *testing.T) {
+	relayThenReload(t, "200 OK")
+}
+
+// Expo's Metro answers POST /reload 404 (MEASURED 2026-12-19, Expo SDK 58): the reload then goes through Metro's message socket.
+func TestProxyReloadFallsBackToMetrosMessageSocketWhenMetroHasNoReloadRoute(t *testing.T) {
+	relayThenReload(t, "404 Not Found")
+}
+
+func relayThenReload(t *testing.T, reloadStatus string) {
+	t.Helper()
 	ln := pxListen(t)
-	reloads := make(chan string, 1)
+	reloads := make(chan string, 2)
 	go func() {
 		for {
 			c, aerr := ln.Accept()
@@ -571,8 +593,15 @@ func TestProxyRelaysAWebSocketMetroTakesAndReloadsThroughMetro(t *testing.T) {
 				defer func() { _ = c.Close() }()
 				head, rest, _, _ := readHead(c)
 				if bytes.HasPrefix(head, []byte("POST /reload ")) {
-					_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+					_, _ = c.Write([]byte("HTTP/1.1 " + reloadStatus + "\r\nContent-Length: 0\r\n\r\n"))
 					reloads <- string(head)
+					return
+				}
+				if _, key, found := bytes.Cut(head, []byte("Sec-WebSocket-Key: ")); found { // the front's own broadcast
+					key, _, _ = bytes.Cut(key, crlf)
+					_, _ = c.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: " + string(wsAccept(key)) + "\r\n\r\n"))
+					frame, _ := io.ReadAll(c)
+					reloads <- "broadcast " + string(unmask(frame))
 					return
 				}
 				_, _ = c.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nHELLO"))
@@ -613,6 +642,16 @@ func TestProxyRelaysAWebSocketMetroTakesAndReloadsThroughMetro(t *testing.T) {
 	}
 	if h := <-reloads; !strings.HasPrefix(h, "POST /reload HTTP/1.1\r\nHost: "+f.UpstreamName()+"\r\nContent-Length: 0\r\nConnection: close") {
 		t.Fatalf("reload request = %q", h)
+	}
+	if !strings.HasPrefix(reloadStatus, "200") {
+		if h := <-reloads; h != "broadcast "+reloadUpstream {
+			t.Fatalf("fallback = %q", h)
+		}
+	}
+	select {
+	case h := <-reloads:
+		t.Fatalf("one reload too many: %q", h)
+	default:
 	}
 	closeWrite(client)
 	_, _ = io.ReadAll(r)

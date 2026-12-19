@@ -347,7 +347,8 @@ func (f *Front) Status() Answer {
 }
 
 // Reload is the control 'reload' reply: the front's own /message sockets get the reload, and when sockets are relayed to a
-// real Metro, Metro reloads them (through its message socket once the app has loaded a manifest, else POST /reload).
+// real Metro, Metro reloads them (through its message socket once the app has loaded a manifest, else POST /reload, and its
+// message socket when Metro has no POST /reload).
 func (f *Front) Reload() Answer {
 	sent, held := f.broadcast(reloadMessage, "reload_sent")
 	f.logMu.Lock()
@@ -360,7 +361,10 @@ func (f *Front) Reload() Answer {
 		if loaded {
 			ok = f.upstreamBroadcast(reloadUpstream)
 		} else {
-			ok = f.upstreamReload()
+			// Expo's Metro has no POST /reload (404 "Not found", MEASURED 2026-12-19 on Expo SDK 58), so an Expo app that
+			// loaded no manifest (a debug build without expo-dev-client) got no reload. Metro's message socket still
+			// broadcasts it to every other client, the app's relayed socket included.
+			ok = f.upstreamReload() || f.upstreamBroadcast(reloadUpstream)
 		}
 		if ok {
 			sent, held = sent+relayed, held+relayed

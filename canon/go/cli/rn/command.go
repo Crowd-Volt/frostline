@@ -233,6 +233,14 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	// An edit that Fast Refresh already applied puts the label on screen before any reload, and some apps fetch no new bundle
+	// after one (MEASURED 2026-12-19, an flb-built Expo SDK 58 debug build: 2 reloads sent, no fetch in 120 s). The reload is still
+	// sent, but then the bundle wait is short: the label already proves what --expect asks.
+	onScreen := expect != "" && e.labelOnScreen(ctx, expect, 1)
+	bundleWait := timeout
+	if onScreen {
+		bundleWait = min(timeout, reloadOnScreenWait)
+	}
 	t0 := float64(time.Now().UnixNano()) / 1e9
 	sent, err := e.control(ctx, dir, "reload")
 	if err != nil {
@@ -244,7 +252,7 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 	}
 	deadline := time.Now().Add(timeout)
 	// The keeper answers when the app's bundle request after t0 has ended: it waits on the bundle record's own changes.
-	status, serr := e.controlWithin(ctx, dir, fmt.Sprintf("bundle %.6f %d", t0, int(timeout.Seconds())), timeout+10*time.Second)
+	status, serr := e.controlWithin(ctx, dir, fmt.Sprintf("bundle %.6f %d", t0, int(bundleWait.Seconds())), bundleWait+10*time.Second)
 	if serr != nil {
 		return nil, serr
 	}
@@ -255,14 +263,25 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 		if text(status, "error") != "timeout" {
 			return nil, fmt.Errorf("the session refused the bundle wait: %s", text(status, "error"))
 		}
-		return map[string]any{"ok": false, "reload_sent": sent["reload_sent"], "message": fmt.Sprintf("the app did not load a fresh bundle within %d s", int(timeout.Seconds()))}, nil
+		if onScreen && e.labelOnScreen(ctx, expect, 5) {
+			if werr := writePrivateText(lastFile, strconv.FormatFloat(float64(time.Now().UnixNano())/1e9, 'f', 6, 64)); werr != nil {
+				return nil, werr
+			}
+			return map[string]any{"ok": true, "reload_sent": sent["reload_sent"], "reloaded": false, "label_on_screen": true,
+				"message": fmt.Sprintf("%q is on screen: Fast Refresh had already applied the edit. The app fetched no new bundle "+
+					"within %d s of the reload", expect, int(bundleWait.Seconds()))}, nil
+		}
+		return map[string]any{"ok": false, "reload_sent": sent["reload_sent"], "reloaded": false,
+			"message": fmt.Sprintf("the app did not load a fresh bundle within %d s", int(bundleWait.Seconds())),
+			"next": "check Metro's output; if Metro runs with CI set (CI runners set it), it does not watch your files: unset CI, restart Metro, " +
+				"then run frostline rn reload again"}, nil
 	}
 	app, _ := status["app"].(map[string]any)
 	bundle, _ := app["bundle"].(map[string]any)
 	started, _ := bundle["started"].(float64)
 	seconds, _ := bundle["seconds"].(float64)
 	state, _ := bundle["state"].(string)
-	out := map[string]any{"reload_sent": sent["reload_sent"], "settle_wait_s": round(waited.Seconds(), 1), "bundle_request_s": round(started-t0, 3), "bundle": state}
+	out := map[string]any{"reload_sent": sent["reload_sent"], "reloaded": true, "settle_wait_s": round(waited.Seconds(), 1), "bundle_request_s": round(started-t0, 3), "bundle": state}
 	if state != "loaded" {
 		reason, _ := bundle["error"].(string)
 		if reason == "" {
@@ -286,6 +305,15 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 	}
 	out["ok"] = true
 	return out, nil
+}
+
+// reloadOnScreenWait is how long a reload waits for a new bundle when the --expect label was already on screen before it.
+var reloadOnScreenWait = 15 * time.Second
+
+// labelOnScreen is the box's wait for LABEL, given SECONDS to appear.
+func (e *Env) labelOnScreen(ctx context.Context, label string, seconds int) bool {
+	seen, err := e.CLI.JSON(ctx, []string{"wait", label, "--timeout", strconv.Itoa(seconds)}, time.Duration(seconds+30)*time.Second)
+	return err == nil && ok(seen)
 }
 
 func round(value float64, places int) float64 {
