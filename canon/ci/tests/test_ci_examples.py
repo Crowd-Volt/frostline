@@ -128,7 +128,7 @@ class BenchExample(unittest.TestCase):
 
     def test_output_shape_against_the_fake_cli(self):
         self.assertIsNotNone(shutil.which('jq'), 'the bench and its test need jq')
-        r = subprocess.run(['bash', str(BENCH / 'test' / 'run.sh')], capture_output=True, text=True, timeout=240)
+        r = subprocess.run(['bash', str(BENCH / 'test' / 'run.sh')], capture_output=True, text=True, timeout=600)   # a hang bound: ~90 s of it is sleep and spawns
         self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-3000:])
         self.assertNotIn('FAIL', r.stdout)
         self.assertTrue(r.stdout.rstrip().endswith('PASS'), r.stdout[-2000:])

@@ -17,8 +17,8 @@ run_bench() {   # run_bench NAME ENV... -- ARGS...
   # the fake box's /proc: MemAvailable drops 1 GiB per live device, CPU time stands still
   FAKE_STATE="$WORK/$name/state" FAKE_PROC="$WORK/$name/proc" "$HERE/fake/frostline" device list >/dev/null
   env PATH="$HERE/fake:$PATH" FAKE_STATE="$WORK/$name/state" FAKE_PROC="$WORK/$name/proc" BENCH_PROC="$WORK/$name/proc" \
-    BENCH_ANY_ARCH=1 BENCH_SAMPLE_S=0.2 "${envs[@]}" \
-    bash "$BENCH" --app "$WORK/$name/app.app" --out "$WORK/$name/out" --warm-runs 3 --baseline-seconds 1 --idle-seconds 1 --flow-seconds 2 \
+    BENCH_ANY_ARCH=1 BENCH_SAMPLE_S=0.1 "${envs[@]}" \
+    bash "$BENCH" --app "$WORK/$name/app.app" --out "$WORK/$name/out" --warm-runs 3 --baseline-seconds 0.3 --idle-seconds 0.3 --flow-seconds 0.6 \
     --reserve-mib 1 --settle-seconds 0 --background-wait 1 "$@" >"$WORK/$name/stdout" 2>"$WORK/$name/stderr"
 }
 

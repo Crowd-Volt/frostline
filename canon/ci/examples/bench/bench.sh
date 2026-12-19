@@ -130,6 +130,8 @@ fl() {
   return $rc
 }
 now_ns() { date +%s%N; }
+# deadline_ns SECONDS: now plus SECONDS (fractions kept: --flow-seconds 0.5 is half a second, not none), in ns
+deadline_ns() { echo $(( $(now_ns) + $(awk -v s="$1" 'BEGIN { printf "%.0f", s * 1e9 }') )); }
 mem_avail_kib() { awk '/^MemAvailable:/ {print $2; exit}' "$PROC/meminfo"; }
 # cpu_jiffies: "busy total" from the first line of /proc/stat: user..steal (guest is already in user and nice); busy
 # excludes idle and iowait
@@ -137,11 +139,12 @@ cpu_jiffies() { awk 'NR==1 {t=0; for (i=2; i<=9 && i<=NF; i++) t+=$i; print t-$5
 
 # sample_window SECONDS FILE: every SAMPLE_S seconds write "t mem_avail_kib busy total" lines, for SECONDS
 sample_window() {
-  local end=$(( $(date +%s) + ${1%.*} )) f=$2
+  local end f=$2
+  end=$(deadline_ns "$1")
   : >"$f"
   while :; do
     echo "$(date +%s) $(mem_avail_kib) $(cpu_jiffies)" >>"$f"
-    [ "$(date +%s)" -lt "$end" ] || break
+    [ "$(now_ns)" -lt "$end" ] || break
     sleep "$SAMPLE_S"
   done
 }
@@ -337,9 +340,10 @@ WARM_JSON=$(jq -n --argjson s "$W" --arg fields "$(sort -u "$OUT/warm-fields.txt
 # ------------------------------------------------------------------------------------------------------------- ladder
 # flow_loop RUNG DEVICE SECONDS FILE: repeat the flow until SECONDS pass; one summary line per run into FILE
 flow_loop() {
-  local rung=$1 dev=$2 end=$(( $(date +%s) + ${3%.*} )) f=$4 i=0 r
+  local rung=$1 dev=$2 end f=$4 i=0 r
+  end=$(deadline_ns "$3")
   : >"$f"
-  while [ "$(date +%s)" -lt "$end" ]; do
+  while [ "$(now_ns)" -lt "$end" ]; do
     i=$((i + 1))
     r=$(fl "$dev" "rung-$rung-flow-$dev-$i" test flow "$FLOW" --app "$APP_NAME" --json || true)
     jq -c --argjson i "$i" --arg dev "$dev" '{device: $dev, run: $i, ok: (.ok == true and (.failed // 0) == 0), passed: (.passed // 0), failed: (.failed // 0),
