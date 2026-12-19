@@ -2117,7 +2117,8 @@ class Facts(unittest.TestCase):
         self.assertEqual(e.exception.code, "unreadable")
 
     def test_view_of_a_thread_by_its_own_inode(self) -> None:
-        """what the core's device-thread check reads of a thread hidepid hides from it: process id, state, process start, mounts"""
+        """what the core's device-thread check reads of a thread hidepid hides from it: process id, state, process start, mounts.
+        The mount table is a fixture: the host's own (49 KB on the shared dev box, 12-19) is not the test's to size"""
         ready, done = threading.Event(), threading.Event()
         tid: list[int] = []
 
@@ -2136,23 +2137,50 @@ class Facts(unittest.TestCase):
         os.close(fd)
         me = N.Peer(os.getpid(), os.getuid(), os.getgid(), os.pidfd_open(os.getpid()))
         self.addCleanup(os.close, me.pidfd)
-        got = N.facts_of(me, {"pid": tid[0], "ino": ino, "view": True})
+        real_open, read, served = open, [], []
+
+        class Table(io.StringIO):
+            def close(self) -> None:
+                self.read_to = self.tell()  # how far the service read
+                super().close()
+
+        def view(size: int) -> tuple[N.Reply, str]:
+            """facts_of with the thread's mount table `size` bytes long (each file served goes in `served`): -> the answer, the table"""
+            row = "36 25 0:32 / /run/frostline rw,nosuid - tmpfs tmpfs rw\n"
+            table, f = (row * (size // len(row) + 1))[:size], Table()
+
+            def fixture(path: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                if str(path).endswith("/mountinfo"):
+                    read.append(str(path))
+                    served.append(f)
+                    f.write(table)
+                    f.seek(0)
+                    return f
+                return real_open(path, *args, **kwargs)
+
+            with mock.patch("builtins.open", fixture):
+                return N.facts_of(me, {"pid": tid[0], "ino": ino, "view": True}), table
+
+        got, table = view(N.FACTS_VIEW_MAX)  # the largest table answered
+        # the thread's own table, not its process's or the service's
+        self.assertEqual(read, [f"/proc/{tid[0]}/mountinfo"])
         with open("/proc/self/stat") as f:
             start = f.read().rsplit(") ", 1)[1].split()[19]
-        with open(f"/proc/{tid[0]}/mountinfo") as f:
-            mounts = f.read()
         self.assertEqual(
             (got["tgid"], got["state"], got["start"], got["mountinfo"]),
-            (os.getpid(), got["state"][:1], start, mounts),
+            (os.getpid(), got["state"][:1], start, table),
         )
         self.assertIn(got["state"], ("R", "S"))
         self.assertNotIn("mountinfo", N.facts_of(me, {"pid": tid[0], "ino": ino}))
-        with (
-            mock.patch.object(N, "FACTS_VIEW_MAX", 10),
-            self.assertRaises(N.Refused) as e,
-        ):
-            N.facts_of(me, {"pid": tid[0], "ino": ino, "view": True})
-        self.assertEqual(e.exception.code, "too-large")
+        # one byte over, and far over: refused, and read no further
+        for size in (N.FACTS_VIEW_MAX + 1, 10 * N.FACTS_VIEW_MAX):
+            with self.assertRaises(N.Refused) as e:
+                view(size)
+            self.assertEqual(e.exception.code, "too-large")
+            self.assertEqual(
+                e.exception.args[0], "the mount table is too large to answer"
+            )
+            self.assertEqual(served[-1].read_to, N.FACTS_VIEW_MAX + 1)
         with self.assertRaises(N.Refused) as e:
             N.facts_of(me, {"pid": tid[0], "ino": ino, "view": 1})
         self.assertEqual(e.exception.code, "protocol")
