@@ -119,6 +119,23 @@ class Gate(unittest.TestCase):
             br.gate(Path(t))
 
 
+class Clock:
+    """base_replay's time: monotonic moves only by its pauses, so a test's deadline does not hang on how fast git runs. A
+    run that pauses past 600 s is stuck asking: it fails"""
+
+    def __init__(self) -> None:
+        self.now, self.pauses = 0.0, []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds
+        if self.now > 600:
+            raise AssertionError(f'still asking after {self.now:g} s of pauses')
+
+
 class Fetch(unittest.TestCase):
     def run_git(self, *args: str, cwd: Path) -> str:
         e = dict(br.env(), GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid', GIT_COMMITTER_NAME='t',
@@ -164,6 +181,136 @@ class Fetch(unittest.TestCase):
             self.assertEqual((fork / 'src/external/xnu/f.txt').read_text(), 'owner xnu')
             self.assertEqual((fork / 'src/external/libplatform/f.txt').read_text(), 'upstream libplatform')
             self.assertFalse((fork / 'src/external/other/f.txt').exists())   # not one of the 5, and no --all
+
+    def fork_with_one_submodule(self, root: Path) -> Path:
+        """an owner fork whose one submodule (xnu) the owner hosts: -> the lock naming it"""
+        xnu = self.repo(root / 'owner/darling-xnu.git', 'owner xnu')
+        sup = root / 'owner/darling'
+        self.repo(sup, 'super')
+        (sup / '.gitmodules').write_text('[submodule "src/external/xnu"]\n\tpath = src/external/xnu\n\turl = ../darling-xnu.git\n')
+        self.run_git('update-index', '--add', '--cacheinfo', f'160000,{xnu},src/external/xnu', cwd=sup)
+        self.run_git('add', '.gitmodules', cwd=sup)
+        self.run_git('commit', '-qm', 'submodules', cwd=sup)
+        lock = root / 'inputs.lock.json'
+        lock.write_text(json.dumps({'darling': {'url': f'file://{sup}', 'commit': self.run_git('rev-parse', 'HEAD', cwd=sup)}}))
+        return lock
+
+    def flaky_git(self, root: Path, fails: int) -> dict[str, str]:
+        """a git on PATH whose first FAILS ls-remote calls fail the way a GitHub blip does (the host does not resolve), then
+        the real git: -> the PATH to run under. Each call is counted in root/ls-remote.n"""
+        real = shutil.which('git')
+        assert real is not None
+        shim = root / 'bin'
+        shim.mkdir()
+        (shim / 'git').write_text(f"""#!/bin/bash
+for a in "$@"; do
+  if [ "$a" = ls-remote ]; then
+    echo x >> {root}/ls-remote.n
+    if [ "$(wc -l < {root}/ls-remote.n)" -le {fails} ]; then
+      echo "fatal: unable to access 'https://github.com/darlinghq/darling-xnu.git/': Could not resolve host: github.com" >&2
+      exit 128
+    fi
+  fi
+done
+exec {real} "$@"
+""")
+        (shim / 'git').chmod(0o755)
+        return {'PATH': f'{shim}:{os.environ["PATH"]}'}
+
+    def test_a_host_that_does_not_answer_for_a_while_is_asked_again(self) -> None:
+        """the canary's build (12-19 02:51Z, lab 3) died on 'neither ... has darling-libauto.git' while both hosts were
+        unreachable for a moment: a host that does not answer is not a host without the repository"""
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            lock = self.fork_with_one_submodule(root)
+            fork = root / 'cache/darling'
+            clock = Clock()
+            with mock.patch.object(br, 'LOCK', lock), mock.patch.object(br, 'SUBMODULES', ('xnu',)), \
+                    mock.patch.dict(os.environ, self.flaky_git(root, fails=3)), mock.patch.object(br, 'time', clock):
+                got = br.fetch(fork, upstream=f'file://{root}/upstream', config=('protocol.file.allow=always',))
+            self.assertEqual(got, [('src/external/xnu', f'file://{root}/owner')])   # from the owner, once it answered
+            self.assertEqual(clock.pauses, [2.0, 4.0, 8.0])   # one pause before each ask again, doubling
+            self.assertEqual((fork / 'src/external/xnu/f.txt').read_text(), 'owner xnu')
+
+    def test_a_host_that_never_answers_is_a_network_failure_not_a_missing_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            lock = self.fork_with_one_submodule(root)
+            fork = root / 'cache/darling'
+            clock = Clock()
+            with mock.patch.object(br, 'LOCK', lock), mock.patch.object(br, 'SUBMODULES', ('xnu',)), \
+                    mock.patch.object(br, 'NET_WAIT_S', 1.0), mock.patch.object(br, 'NET_PAUSE_S', 0.05), \
+                    mock.patch.dict(os.environ, self.flaky_git(root, fails=10**6)), mock.patch.object(br, 'time', clock), \
+                    self.assertRaises(br.Unreachable) as e:
+                br.fetch(fork, upstream=f'file://{root}/upstream', config=('protocol.file.allow=always',))
+            # backing off, until the next pause would pass NET_WAIT_S (0.75 + 0.8 > 1): a deadline, not a number of calls
+            self.assertEqual(clock.pauses, [0.05, 0.1, 0.2, 0.4])
+            self.assertIn('Could not resolve host', str(e.exception))
+            self.assertEqual(br.EXIT_UNREACHABLE, 75)
+
+    def test_a_repository_the_owner_lacks_is_taken_from_upstream_at_once(self) -> None:
+        """a host's answer that it has no such repository is final: no retry, no wait"""
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            lock = self.fork_with_one_submodule(root)
+            shutil.rmtree(root / 'owner/darling-xnu.git')
+            self.repo(root / 'upstream/darling-xnu.git', 'upstream xnu')
+            # the gitlink names the owner's commit, which upstream lacks: take the pin from upstream's commit instead
+            sup = root / 'owner/darling'
+            pin = self.run_git('rev-parse', 'HEAD', cwd=root / 'upstream/darling-xnu.git')
+            self.run_git('update-index', '--cacheinfo', f'160000,{pin},src/external/xnu', cwd=sup)
+            self.run_git('commit', '-qm', 'pin', cwd=sup)
+            lock.write_text(json.dumps({'darling': {'url': f'file://{sup}', 'commit': self.run_git('rev-parse', 'HEAD', cwd=sup)}}))
+            fork = root / 'cache/darling'
+            clock = Clock()
+            with mock.patch.object(br, 'LOCK', lock), mock.patch.object(br, 'SUBMODULES', ('xnu',)), \
+                    mock.patch.object(br, 'time', clock):
+                got = br.fetch(fork, upstream=f'file://{root}/upstream', config=('protocol.file.allow=always',))
+            self.assertEqual(got, [('src/external/xnu', f'file://{root}/upstream')])
+            self.assertEqual(clock.pauses, [])   # the owner's answer was final: no pause, no second ask
+
+    def test_githubs_answer_for_a_repository_it_does_not_have_is_final(self) -> None:
+        """SEC-3516 F1: over HTTPS with prompts off, GitHub says a repository does not exist (or is private) only as a failed
+        username prompt. The lock's owner lacks most submodules, so that line must send the fetch to upstream at once, never wait"""
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            lock = self.fork_with_one_submodule(root)
+            self.repo(root / 'upstream/darling-xnu.git', 'upstream xnu')
+            sup = root / 'owner/darling'
+            pin = self.run_git('rev-parse', 'HEAD', cwd=root / 'upstream/darling-xnu.git')
+            self.run_git('update-index', '--cacheinfo', f'160000,{pin},src/external/xnu', cwd=sup)
+            self.run_git('commit', '-qm', 'pin', cwd=sup)
+            lock.write_text(json.dumps({'darling': {'url': f'file://{sup}', 'commit': self.run_git('rev-parse', 'HEAD', cwd=sup)}}))
+            real = shutil.which('git')
+            assert real is not None
+            shim = root / 'bin'
+            shim.mkdir()
+            # the owner still has the repository on disk: only GitHub's words say it does not, so nothing else can pass this
+            (shim / 'git').write_text(f"""#!/bin/bash
+for a in "$@"; do
+  case "$a" in
+    *{root}/owner/darling-xnu.git*)
+      echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2
+      exit 128 ;;
+  esac
+done
+exec {real} "$@"
+""")
+            (shim / 'git').chmod(0o755)
+            fork = root / 'cache/darling'
+            clock = Clock()
+            with mock.patch.object(br, 'LOCK', lock), mock.patch.object(br, 'SUBMODULES', ('xnu',)), \
+                    mock.patch.dict(os.environ, {'PATH': f'{shim}:{os.environ["PATH"]}'}), mock.patch.object(br, 'time', clock):
+                got = br.fetch(fork, upstream=f'file://{root}/upstream', config=('protocol.file.allow=always',))
+            self.assertEqual(got, [('src/external/xnu', f'file://{root}/upstream')])
+            self.assertEqual(clock.pauses, [])   # final: no pause, no second ask
+            self.assertEqual((fork / 'src/external/xnu/f.txt').read_text(), 'upstream xnu')
+
+    def test_main_exits_75_for_a_network_failure_and_2_for_a_refusal(self) -> None:
+        with mock.patch.object(br, 'fetch', side_effect=br.Unreachable('no answer')), mock.patch.object(br, 'fork_of'):
+            self.assertEqual(br.main(['fetch', '--all']), 75)
+        with mock.patch.object(br, 'fetch', side_effect=br.Refused('no')), mock.patch.object(br, 'fork_of'):
+            self.assertEqual(br.main(['fetch', '--all']), 2)
 
 
 

@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -43,10 +44,27 @@ SOURCES = (('arm-bootstrap', 'inputs.lock.json'), ('arm-hello', 'hello.lock.json
 CHAIN_LENGTH = 132
 # where a submodule the fork's owner does not host comes from: the upstream the fork's PR targets
 UPSTREAM = 'https://github.com/darlinghq'
+# a host that does not answer (it does not resolve, the connection fails, a 5xx) is asked again, pausing NET_PAUSE_S and
+# doubling up to 30 s, for NET_WAIT_S in all: a GitHub blip passes in seconds to a minute. Only a host's own answer that it
+# has no such repository, or no such commit, is final (ABSENT; a local refusal too: a clone into a folder that holds files)
+NET_WAIT_S = 180.0
+NET_PAUSE_S = 2.0
+ABSENT = ('repository not found', "' not found", 'does not appear to be a git repository', 'could not read username',
+          'returned error: 404', 'not our ref', 'reference is not a tree', 'did not contain', 'unadvertised object',
+          'already exists and is not an empty directory')
+EXIT_UNREACHABLE = 75   # EX_TEMPFAIL: a network failure; the canary's core.sh marks it CANARY INFRA, so the build is retried
 
 
 class Refused(Exception):
     pass
+
+
+class Absent(Refused):
+    """the remote answered: it has no such repository (or commit); never asked again"""
+
+
+class Unreachable(Refused):
+    """the remote did not answer within NET_WAIT_S: the network, not the input"""
 
 
 def chain(rt: Path = RT) -> list[tuple[str, Path]]:
@@ -78,6 +96,23 @@ def git(*args: str, cwd: Path, extra: dict | None = None, data: bytes | None = N
     if r.returncode:
         raise Refused(f'git {" ".join(args)} in {cwd}: {r.stderr.decode(errors="replace").strip()}')
     return r.stdout
+
+
+def remote(*args: str, cwd: Path) -> bytes:
+    """git ARGS against a remote, asked again while it does not answer (NET_WAIT_S in all): its output; Absent when it
+    answers that it has no such repository, Unreachable when it never answers"""
+    end, pause = time.monotonic() + NET_WAIT_S, NET_PAUSE_S
+    while True:
+        r = subprocess.run(('git',) + args, cwd=cwd, env=dict(env(), GIT_TERMINAL_PROMPT='0'), capture_output=True)
+        if not r.returncode:
+            return r.stdout
+        err = r.stderr.decode(errors='replace').strip()
+        if any(a in err.lower() for a in ABSENT):
+            raise Absent(f'git {" ".join(args)} in {cwd}: {err}')
+        if time.monotonic() + pause > end:
+            raise Unreachable(f'git {" ".join(args)} in {cwd}: no answer in {NET_WAIT_S:g} s: {err}')
+        time.sleep(pause)
+        pause = min(pause * 2, 30.0)
 
 
 def extract(fork: Path, commit: str, path: str, dest: Path) -> None:
@@ -124,7 +159,7 @@ def fetch(fork: Path, every: bool = False, upstream: str = UPSTREAM, config: tup
     opts = [x for c in config for x in ('-c', c)]
     if not (fork / '.git').exists():
         fork.parent.mkdir(parents=True, exist_ok=True)
-        git(*opts, 'clone', '-q', '--no-checkout', url, str(fork), cwd=fork.parent)
+        remote(*opts, 'clone', '-q', '--no-checkout', url, str(fork), cwd=fork.parent)
     git('-c', 'advice.detachedHead=false', 'checkout', '-q', commit, cwd=fork)
     owner = url.rsplit('/', 1)[0]
     wanted = {f'src/external/{s}' for s in SUBMODULES}
@@ -136,8 +171,8 @@ def fetch(fork: Path, every: bool = False, upstream: str = UPSTREAM, config: tup
             raise Refused(f'submodule {name} has the URL {rel}; fetch expects the fork\'s relative ../<repo> form')
         for base in (owner, upstream):
             try:
-                git(*opts, 'ls-remote', f'{base}/{rel[3:]}', 'HEAD', cwd=fork, extra={'GIT_TERMINAL_PROMPT': '0'})
-            except Refused:
+                remote(*opts, 'ls-remote', f'{base}/{rel[3:]}', 'HEAD', cwd=fork)
+            except Absent:
                 continue
             git('config', f'submodule.{name}.url', f'{base}/{rel[3:]}', cwd=fork)
             got.append((path, base))
@@ -145,7 +180,7 @@ def fetch(fork: Path, every: bool = False, upstream: str = UPSTREAM, config: tup
         else:
             raise Refused(f'submodule {name}: neither {owner} nor {upstream} has {rel[3:]}')
     paths = [p for p, _ in got]
-    git(*opts, 'submodule', 'update', '--init', '--jobs', '8', '--', *paths, cwd=fork, extra={'GIT_TERMINAL_PROMPT': '0'})
+    remote(*opts, 'submodule', 'update', '--init', '--jobs', '8', '--', *paths, cwd=fork)
     for path in paths:
         want, have = gitlink(fork, commit, path), git('rev-parse', 'HEAD', cwd=fork / path).decode().strip()
         if have != want:
@@ -243,6 +278,9 @@ def main(argv: list[str] | None = None) -> int:
         got = gate(a.out.resolve())
         print(f'replayed base tree {got}, canon base tree {want}: {"equal" if got == want else "DIFFERENT"}')
         return 0 if got == want else 1
+    except Unreachable as e:
+        print(f'base_replay.py: a network failure: {e}', file=sys.stderr)
+        return EXIT_UNREACHABLE
     except Refused as e:
         print(f'base_replay.py: {e}', file=sys.stderr)
         return 2
