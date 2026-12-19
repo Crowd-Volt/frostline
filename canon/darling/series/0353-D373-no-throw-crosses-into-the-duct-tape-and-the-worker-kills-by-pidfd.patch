@@ -1,0 +1,572 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 19 Dec 2026 04:13:05 +0000
+Subject: [PATCH] fix(darlingserver): no throw crosses into the duct-tape, the
+ worker kills by pidfd, and a dead thread that throws is released (D373)
+
+SEC-2972 F1: duct-tape is C and runs no cleanups, so a throw that unwound through its frames left XNU locks held and
+copyouts half done, and a catch above them went on with that state: the old kernel runner's (removed by D369) and D187's
+catch around a guest call (thread.cpp microthreadWorker), which is still there. A guest controls one such throw: an S2C
+mmap reply of the wrong size makes _s2cPerform throw a runtime_error inside dtape_hook_task_allocate_pages, which caught
+only system_error.
+
+- The memory hooks (allocate_pages, free_pages, map_file, change_protection, sync_memory) answer every throw with their
+  failure value, so XNU fails the copyout cleanly. A system_error stays silent; any other throw is logged
+  (d373-hook-failed, the first 8 then powers of two).
+- Every entry of the hook table runs through D373Guarded<hook>::call (utility.hpp): noexcept, and a throw out of a hook
+  is logged (d373-hook-threw, naming the hook) and aborts where it happened, as terminate did, before it reaches any C
+  frame. The kqchan's notification and context-free callbacks run the same way.
+- A kqchan read or modify request that throws (C++ around the duct-tape call) still answers its client with 0xdead and
+  returns, so _requestFinished runs and the kqchan serves its next request (d373-kqchan-request-threw).
+
+SEC-2972 F3: Server::_worker ends a thread's process with pidfd_send_signal on the process's own pidfd, not kill() on
+its number, and not at all once the process has exited; a number may belong to another process in the device by then.
+
+SEC-2972-delta FU-4: a dead thread that throws in doWork (notifyDead resumed it to finish its call) is marked
+terminating and released, as doneWorking releases a dead thread, instead of staying allocated for the server's life.
+
+FU-3: D370's kernelSync comment no longer says the runner drops work that throws; it has no catch.
+
+SEC-3512 N1, delta D2/D4: a dead process's memoryInfo() throws ESRCH, and a guest can ask for it (task_info on a child
+that has exited). The memory-info hook returns whether it answered (an internal hook type, not an RPC layout): false for
+ESRCH only, and task_info then fails with KERN_INVALID_ARGUMENT, as XNU's task_info does for an inactive task that is not
+the caller. Any other throw, another errno included, is the guard's.
+
+SEC-3512-delta D3: Process::memoryInfo starts from zeroed sizes and throws ESRCH when /proc/<pid>/statm cannot be read
+(a process reaped before the server saw it die), never returning uninitialised stack bytes.
+
+d373RequestThrew is noexcept.
+---
+ .../include/darlingserver/duct-tape/hooks.h   |   3 +-
+ .../darlingserver/duct-tape/src/task.c        |  10 +-
+ .../darlingserver/utility.hpp                 |  29 +++
+ src/external/darlingserver/src/kqchan.cpp     |  63 ++++--
+ src/external/darlingserver/src/process.cpp    |   8 +-
+ src/external/darlingserver/src/server.cpp     | 180 ++++++++++++------
+ src/external/darlingserver/src/thread.cpp     |  15 +-
+ 7 files changed, 223 insertions(+), 85 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+index d397e80..396c6cb 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+@@ -55,7 +55,8 @@ typedef bool (*dtape_hook_task_read_memory_f)(void* task_context, uintptr_t remo
+ typedef bool (*dtape_hook_task_write_memory_f)(void* task_context, uintptr_t remote_address, const void* local_buffer, size_t length);
+ typedef dtape_task_t* (*dtape_hook_task_lookup_f)(int id, bool id_is_nsid, bool retain);
+ typedef dtape_task_t* (*dtape_hook_task_lookup_eternal_f)(dtape_eternal_id_t eid, bool retain);
+-typedef void (*dtape_hook_task_get_memory_info_f)(void* task_context, dtape_memory_info_t* memory_info);
++// Darling D373 (SEC-3512-delta D2): false for a task whose process is dead; its task_info then fails, as XNU's does.
++typedef bool (*dtape_hook_task_get_memory_info_f)(void* task_context, dtape_memory_info_t* memory_info);
+ typedef bool (*dtape_hook_task_get_memory_region_info_f)(void* task_context, uintptr_t address, dtape_memory_region_info_t* memory_region_info);
+ typedef uintptr_t (*dtape_hook_task_allocate_pages_f)(void* task_context, size_t page_count, int protection, uintptr_t address_hint, dtape_memory_flags_t flags);
+ typedef int (*dtape_hook_task_free_pages_f)(void* task_context, uintptr_t address, size_t page_count);
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index a0eb8f2..eb8ac41 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -442,7 +442,10 @@ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_inf
+ 			uint64_t stimeus;
+ 			dtape_memory_info_t mem_info;
+ 
+-			dtape_hooks->task_get_memory_info(task->context, &mem_info);
++			/* Darling D373: a dead task has no memory to report: XNU refuses task_info on an inactive task (not the caller). */
++			if (!dtape_hooks->task_get_memory_info(task->context, &mem_info)) {
++				return KERN_INVALID_ARGUMENT;
++			}
+ 
+ 			dtape_log_debug("%s: TODO: fetch utimeus and stimeus somehow", __FUNCTION__);
+ 			utimeus = 0;
+@@ -597,7 +600,10 @@ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_inf
+ 			memset(info, 0, orig_info_count * sizeof(natural_t));
+ 
+ 			dtape_memory_info_t meminfo;
+-			dtape_hooks->task_get_memory_info(task->context, &meminfo);
++			/* Darling D373: as above, a dead task fails as XNU's does. */
++			if (!dtape_hooks->task_get_memory_info(task->context, &meminfo)) {
++				return KERN_INVALID_ARGUMENT;
++			}
+ 
+ 			info->page_size = meminfo.page_size;
+ 			info->resident_size = meminfo.resident_size;
+diff --git a/src/external/darlingserver/internal-include/darlingserver/utility.hpp b/src/external/darlingserver/internal-include/darlingserver/utility.hpp
+index 03883ca..a9500a7 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/utility.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/utility.hpp
+@@ -1,6 +1,10 @@
+ #ifndef _DARLINGSERVER_UTILITY_HPP_
+ #define _DARLINGSERVER_UTILITY_HPP_
+ 
++#include <cstdlib>     /* Darling D373 */
++#include <exception>   /* Darling D373 */
++#include <stdio.h>     /* Darling D373: dprintf */
++
+ namespace DarlingServer {
+ 	/**
+ 	 * A RAII wrapper for POSIX file descriptors.
+@@ -24,6 +28,31 @@ namespace DarlingServer {
+ 
+ 		explicit operator bool();
+ 	};
++
++	/* Darling D373 (SEC-2972 F1): no throw may cross into the duct-tape. Its C frames run no cleanups, so a throw that
++	 * unwound through them left XNU locks held and copyouts half done, and a catch above them (the old kernel runner's,
++	 * D187's around a call) then went on with that state. A duct-tape hook or callback runs its body here: a throw out
++	 * of it ends the server where it happened, named in the log (abort, as terminate did before any of those catches). */
++	template<typename F>
++	inline auto d373NoThrow(const char* where, F&& body) noexcept -> decltype(body()) {
++		try {
++			return body();
++		} catch (const std::exception& e) {
++			dprintf(2, "darlingserver: d373-hook-threw where=%.200s what=%.160s\n", where, e.what());
++		} catch (...) {
++			dprintf(2, "darlingserver: d373-hook-threw where=%.200s what=(not a std::exception)\n", where);
++		}
++		abort();
++	}
++
++	/* Darling D373: the hook table's entries, each through d373NoThrow (`D373Guarded<hook>::call`) */
++	template<auto Fn> struct D373Guarded;
++	template<typename R, typename... A, R (*Fn)(A...)>
++	struct D373Guarded<Fn> {
++		static R call(A... args) noexcept {
++			return d373NoThrow(__PRETTY_FUNCTION__, [&]() -> R { return Fn(args...); });
++		}
++	};
+ };
+ 
+ #endif // _DARLINGSERVER_UTILITY_HPP_
+diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
+index 4c3d434..b3e387f 100644
+--- a/src/external/darlingserver/src/kqchan.cpp
++++ b/src/external/darlingserver/src/kqchan.cpp
+@@ -400,13 +400,18 @@ int DarlingServer::Kqchan::MachPort::setup() {
+ 	// notification that had already read the callback: the worker then ran _sendNotification on freed memory and
+ 	// darlingserver died with SIGSEGV (lab 3 l3-719: callback/context already NULL in the core, the MachPort reused).
+ 	auto weakContext = new std::weak_ptr<MachPort>(weak_from_this());
++	// Darling D373 (SEC-2972 F1): the duct-tape calls these from its C frames; no throw may cross them (d373NoThrow)
+ 	_dtapeKqchan = dtape_kqchan_mach_port_create(proc->_dtapeTask, _port, _receiveBuffer, _receiveBufferSize, _savedFilterFlags, [](void* context) {
+-		auto self = reinterpret_cast<std::weak_ptr<MachPort>*>(context)->lock();
+-		if (self) {
+-			self->_notify();
+-		}
++		d373NoThrow("kqchan-notify", [&]() {
++			auto self = reinterpret_cast<std::weak_ptr<MachPort>*>(context)->lock();
++			if (self) {
++				self->_notify();
++			}
++		});
+ 	}, weakContext, [](void* context) {
+-		delete reinterpret_cast<std::weak_ptr<MachPort>*>(context);
++		d373NoThrow("kqchan-context-free", [&]() {
++			delete reinterpret_cast<std::weak_ptr<MachPort>*>(context);
++		});
+ 	});
+ 	if (!_dtapeKqchan) {
+ 		delete weakContext;
+@@ -597,6 +602,18 @@ namespace {
+ 	};
+ }
+ 
++/* Darling D373 (SEC-2972 F1): a request that throws (C++ around the duct-tape call: no hook lets one out of it now) still
++ * answers its client, with 0xdead, and returns, so the queue's _requestFinished runs and the kqchan serves its next
++ * request. It used to skip both: the client waited forever and _requestRunning stayed true. Logged, the first 8 then
++ * powers of two. */
++static void d373RequestThrew(const char* request, const std::exception& e) noexcept {
++	static std::atomic<unsigned> count{0};
++	unsigned n = ++count;
++	if (n <= 8 || !(n & (n - 1))) {
++		dprintf(2, "darlingserver: d373-kqchan-request-threw request=%s what=%.160s n=%u\n", request, e.what(), n);
++	}
++}
++
+ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t receiveBufferSize, uint64_t savedFilterFlags, pid_t sender, pid_t nstid) {
+ 	kqchanMachPortLog.debug() << *this << ": Received modification request with {receiveBuffer=" << receiveBuffer << ",receiveBufferSize=" << receiveBufferSize << ",savedFilterFlags=" << savedFilterFlags << "}" << kqchanMachPortLog.endLog;
+ 
+@@ -614,12 +631,6 @@ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t r
+ 	_enqueueRequest([self, thread, receiveBuffer, receiveBufferSize, savedFilterFlags]() {
+ 		kqchanMachPortLog.debug() << *self << ": Handling modification request in microthread" << kqchanMachPortLog.endLog;
+ 
+-		// Darling D366: a client whose thread is already gone (its process died) gets its acknowledgement and no modification
+-		if (Thread::currentThread()->impersonate(thread)) {
+-			EndImpersonation end;
+-			dtape_kqchan_mach_port_modify(self->_dtapeKqchan, receiveBuffer, receiveBufferSize, savedFilterFlags);
+-		}
+-
+ 		Message msg(sizeof(dserver_kqchan_reply_mach_port_modify_t), 0, self->_checkForEventsAsyncFactory());
+ 
+ 		auto reply = reinterpret_cast<dserver_kqchan_reply_mach_port_modify_t*>(msg.data().data());
+@@ -627,6 +638,17 @@ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t r
+ 		reply->header.number = dserver_kqchan_msgnum_mach_port_modify;
+ 		reply->header.code = 0;
+ 
++		// Darling D366: a client whose thread is already gone (its process died) gets its acknowledgement and no modification
++		try {
++			if (Thread::currentThread()->impersonate(thread)) {
++				EndImpersonation end;
++				dtape_kqchan_mach_port_modify(self->_dtapeKqchan, receiveBuffer, receiveBufferSize, savedFilterFlags);
++			}
++		} catch (const std::exception& e) {   // Darling D373: answered, with 0xdead (d373RequestThrew)
++			d373RequestThrew("modify", e);
++			reply->header.code = 0xdead;
++		}
++
+ 		kqchanMachPortLog.debug() << *self << ": Sending modification reply/acknowledgement" << kqchanMachPortLog.endLog;
+ 
+ 		self->_outbox.push(std::move(msg));
+@@ -660,14 +682,21 @@ void DarlingServer::Kqchan::MachPort::_read(uint64_t defaultBuffer, uint64_t def
+ 		// Darling D366: the impersonation holds the client's duct-taped thread and task until it ends, so the client dying
+ 		// during the fill (its message copied out to a process that is gone) no longer leaves the fill without a current
+ 		// thread. A client already gone gets "no events" and nothing is received.
+-		if (!Thread::currentThread()->impersonate(thread)) {
+-			reply->header.code = 0xdead;
+-		} else {
+-			EndImpersonation end;
+-			if (!dtape_kqchan_mach_port_fill(self->_dtapeKqchan, reply, defaultBuffer, defaultBufferSize)) {
+-				kqchanMachPortLog.debug() << *self << ": no events to read" << kqchanMachPortLog.endLog;
++		try {
++			if (!Thread::currentThread()->impersonate(thread)) {
+ 				reply->header.code = 0xdead;
++			} else {
++				EndImpersonation end;
++				if (!dtape_kqchan_mach_port_fill(self->_dtapeKqchan, reply, defaultBuffer, defaultBufferSize)) {
++					kqchanMachPortLog.debug() << *self << ": no events to read" << kqchanMachPortLog.endLog;
++					reply->header.code = 0xdead;
++				}
+ 			}
++		} catch (const std::exception& e) {   // Darling D373: answered, with 0xdead (d373RequestThrew)
++			d373RequestThrew("read", e);
++			std::memset(msg.data().data(), 0, msg.data().size());   // nothing half filled reaches the client
++			reply->header.number = dserver_kqchan_msgnum_mach_port_read;
++			reply->header.code = 0xdead;
+ 		}
+ 
+ 		self->_outbox.push(std::move(msg));
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index c750018..8bdc8ad 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -723,10 +723,14 @@ DarlingServer::Process::MemoryInfo DarlingServer::Process::memoryInfo() const {
+ 		throw std::system_error(ESRCH, std::generic_category(), "dead process; can't call memoryInfo");
+ 	}
+ 
+-	MemoryInfo info;
++	// Darling D373 (SEC-3512-delta D3): a process reaped before the server saw it die has no statm: that is a dead
++	// process too, never the uninitialised stack bytes a failed read would leave in the sizes.
++	MemoryInfo info{};
+ 	std::ifstream file("/proc/" + std::to_string(_pid) + "/statm");
+ 
+-	file >> info.virtualSize >> info.residentSize;
++	if (!(file >> info.virtualSize >> info.residentSize)) {
++		throw std::system_error(ESRCH, std::generic_category(), "process gone; can't read its statm");
++	}
+ 
+ 	info.virtualSize *= sysconf(_SC_PAGESIZE);
+ 	info.residentSize *= sysconf(_SC_PAGESIZE);
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 66d233f..1be493d 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -46,7 +46,11 @@
+ #include <cstdio> /* Frostline D39 */
+ #include <algorithm>   /* lab 2 C36 */
+ #include <atomic>   /* lab 3 v49 L3-0278 */
+-#include <signal.h>   /* Darling D369: kill */
++#include <signal.h>   /* Darling D369 */
++#include <sys/syscall.h>   /* Darling D373: pidfd_send_signal */
++#ifndef SYS_pidfd_send_signal
++#define SYS_pidfd_send_signal 424   /* Darling D373: the same number on every Linux architecture */
++#endif
+ extern "C" bool dtape_ool_zerocopy;   /* lab 2 C36: duct-tape memory.c */
+ extern "C" uint64_t dtape_fl_ts_host_deadline(uint64_t deadline);   /* lab 3 L3-0331: duct-tape rtclock_arm64.c */
+ 
+@@ -97,6 +101,25 @@ void DarlingServer::Server::resumeImpersonatingWaiter(Thread* thread) {
+ 	}
+ }
+ 
++// Darling D373 (SEC-2972 F1): the memory hooks answer every throw with their failure value, not only a system_error. A
++// guest's S2C reply of the wrong size (runtime_error, guest-controlled) used to leave the hook and unwind through the
++// duct-tape's C frames mid-copyout (XNU locks held, the copy half done); XNU now fails the copyout cleanly instead. A
++// system_error stays silent as before; any other throw is logged, the first 8 then powers of two.
++static void d373HookFailed(const char* hook) noexcept {
++	static std::atomic<unsigned> count{0};
++	unsigned n = ++count;
++	if (n > 8 && (n & (n - 1))) {
++		return;
++	}
++	try {
++		throw;
++	} catch (const std::exception& e) {
++		dprintf(2, "darlingserver: d373-hook-failed hook=%s what=%.160s n=%u\n", hook, e.what(), n);
++	} catch (...) {
++		dprintf(2, "darlingserver: d373-hook-failed hook=%s what=(not a std::exception) n=%u\n", hook, n);
++	}
++}
++
+ struct DTapeHooks {
+ 	static bool dtape_hook_get_file_identity(int fd, dtape_memory_backing_identity_t* identity) {
+ 		struct stat status;
+@@ -400,12 +423,24 @@ struct DTapeHooks {
+ 		return process->_dtapeTask;
+ 	};
+ 
+-	static void dtape_hook_task_get_memory_info(void* task_context, dtape_memory_info_t* memory_info) {
+-		auto info = static_cast<DarlingServer::Process*>(task_context)->memoryInfo();
+-		memory_info->virtual_size = info.virtualSize;
+-		memory_info->resident_size = info.residentSize;
+-		memory_info->page_size = info.pageSize;
+-		memory_info->region_count = info.regionCount;
++	static bool dtape_hook_task_get_memory_info(void* task_context, dtape_memory_info_t* memory_info) {
++		// Darling D373 (SEC-3512 N1, SEC-3512-delta D2/D4): a dead process's memoryInfo() throws ESRCH, and a guest can ask
++		// for it (task_info on a child that has exited, or that it has reaped before the server saw it die): that task has
++		// no memory to report, so the hook says so and task_info fails as XNU's does for an inactive task. Any other throw,
++		// another errno included, is the guard's (abort).
++		try {
++			auto info = static_cast<DarlingServer::Process*>(task_context)->memoryInfo();
++			memory_info->virtual_size = info.virtualSize;
++			memory_info->resident_size = info.residentSize;
++			memory_info->page_size = info.pageSize;
++			memory_info->region_count = info.regionCount;
++			return true;
++		} catch (const std::system_error& e) {
++			if (e.code().value() != ESRCH) {
++				throw;
++			}
++			return false;
++		}
+ 	};
+ 
+ 	static bool dtape_hook_task_get_memory_region_info(void* task_context, uintptr_t address, dtape_memory_region_info_t* memory_region_info) {
+@@ -592,6 +627,9 @@ struct DTapeHooks {
+ 			return static_cast<DarlingServer::Process*>(task_context)->allocatePages(page_count, protection, address_hint, flags & dtape_memory_flag_fixed, flags & dtape_memory_flag_overwrite);
+ 		} catch (std::system_error e) {
+ 			return 0;
++		} catch (...) {
++			d373HookFailed("task_allocate_pages");   // Darling D373
++			return 0;
+ 		}
+ 	};
+ 
+@@ -601,6 +639,9 @@ struct DTapeHooks {
+ 			return 0;
+ 		} catch (std::system_error e) {
+ 			return -1;
++		} catch (...) {
++			d373HookFailed("task_free_pages");   // Darling D373
++			return -1;
+ 		}
+ 	};
+ 
+@@ -610,6 +651,9 @@ struct DTapeHooks {
+ 			return static_cast<DarlingServer::Process*>(task_context)->mapFile(fd, page_count, protection | ((flags & dtape_memory_flag_private) ? 0x40000000 : 0), address_hint, page_offset, flags & dtape_memory_flag_fixed, flags & dtape_memory_flag_overwrite);
+ 		} catch (std::system_error e) {
+ 			return 0;
++		} catch (...) {
++			d373HookFailed("task_map_file");   // Darling D373
++			return 0;
+ 		}
+ 	};
+ 
+@@ -628,6 +672,9 @@ struct DTapeHooks {
+ 			return true;
+ 		} catch (std::system_error e) {
+ 			return false;
++		} catch (...) {
++			d373HookFailed("task_change_protection");   // Darling D373
++			return false;
+ 		}
+ 	};
+ 
+@@ -637,6 +684,9 @@ struct DTapeHooks {
+ 			return true;
+ 		} catch (std::system_error e) {
+ 			return false;
++		} catch (...) {
++			d373HookFailed("task_sync_memory");   // Darling D373
++			return false;
+ 		}
+ 	};
+ 
+@@ -673,61 +723,62 @@ struct DTapeHooks {
+ 	};
+ #endif
+ 
++	// Darling D373 (SEC-2972 F1): no throw crosses a hook; see d373NoThrow (utility.hpp)
+ 	static constexpr dtape_hooks_t dtape_hooks = {
+-		.current_task = dtape_hook_current_task,
+-		.current_thread = dtape_hook_current_thread,
+-
+-		.timer_arm = dtape_hook_timer_arm,
+-
+-		.log = dtape_hook_log,
+-		.get_load_info = dtape_hook_get_load_info,
+-		.get_file_identity = dtape_hook_get_file_identity,
+-
+-		.thread_suspend = dtape_hook_thread_suspend,
+-		.thread_resume = dtape_hook_thread_resume,
+-		.thread_terminate = dtape_hook_thread_terminate,
+-		.thread_create_kernel = dtape_hook_thread_create_kernel,
+-		.thread_setup = dtape_hook_thread_setup,
+-		.thread_set_pending_signal = dtape_hook_thread_set_pending_signal,
+-		.thread_set_pending_call_override = dtape_hook_thread_set_pending_call_override,
+-		.thread_lookup = dtape_hook_thread_lookup,
+-		.thread_lookup_eternal = dtape_hook_thread_lookup_eternal,
+-		.thread_get_state = dtape_hook_thread_get_state,
+-		.thread_send_signal = dtape_hook_thread_send_signal,
+-		.thread_context_dispose = dtape_hook_thread_context_dispose,
+-		.thread_eternal_id = dtape_hook_thread_eternal_id,
+-
+-		.current_thread_interrupt_disable = dtape_hook_current_thread_interrupt_disable,
+-		.current_thread_interrupt_enable = dtape_hook_current_thread_interrupt_enable,
+-		.current_thread_syscall_return = dtape_hook_current_thread_syscall_return,
+-		.current_thread_set_bsd_retval = dtape_hook_current_thread_set_bsd_retval,
+-
+-		.task_read_memory = dtape_hook_task_read_memory,
+-		.task_write_memory = dtape_hook_task_write_memory,
+-		.task_lookup = dtape_hook_task_lookup,
+-		.task_lookup_eternal = dtape_hook_task_lookup_eternal,
+-		.task_get_memory_info = dtape_hook_task_get_memory_info,
+-		.task_get_memory_region_info = dtape_hook_task_get_memory_region_info,
+-		.task_allocate_pages = dtape_hook_task_allocate_pages,
+-		.task_free_pages = dtape_hook_task_free_pages,
+-		.task_map_file = dtape_hook_task_map_file,
+-		.task_get_next_region = dtape_hook_task_get_next_region,
+-		.task_change_protection = dtape_hook_task_change_protection,
+-		.task_sync_memory = dtape_hook_task_sync_memory,
+-		.task_context_dispose = dtape_hook_task_context_dispose,
+-		.task_eternal_id = dtape_hook_task_eternal_id,
++		.current_task = DarlingServer::D373Guarded<dtape_hook_current_task>::call,
++		.current_thread = DarlingServer::D373Guarded<dtape_hook_current_thread>::call,
++
++		.timer_arm = DarlingServer::D373Guarded<dtape_hook_timer_arm>::call,
++
++		.log = DarlingServer::D373Guarded<dtape_hook_log>::call,
++		.get_load_info = DarlingServer::D373Guarded<dtape_hook_get_load_info>::call,
++		.get_file_identity = DarlingServer::D373Guarded<dtape_hook_get_file_identity>::call,
++
++		.thread_suspend = DarlingServer::D373Guarded<dtape_hook_thread_suspend>::call,
++		.thread_resume = DarlingServer::D373Guarded<dtape_hook_thread_resume>::call,
++		.thread_terminate = DarlingServer::D373Guarded<dtape_hook_thread_terminate>::call,
++		.thread_create_kernel = DarlingServer::D373Guarded<dtape_hook_thread_create_kernel>::call,
++		.thread_setup = DarlingServer::D373Guarded<dtape_hook_thread_setup>::call,
++		.thread_set_pending_signal = DarlingServer::D373Guarded<dtape_hook_thread_set_pending_signal>::call,
++		.thread_set_pending_call_override = DarlingServer::D373Guarded<dtape_hook_thread_set_pending_call_override>::call,
++		.thread_lookup = DarlingServer::D373Guarded<dtape_hook_thread_lookup>::call,
++		.thread_lookup_eternal = DarlingServer::D373Guarded<dtape_hook_thread_lookup_eternal>::call,
++		.thread_get_state = DarlingServer::D373Guarded<dtape_hook_thread_get_state>::call,
++		.thread_send_signal = DarlingServer::D373Guarded<dtape_hook_thread_send_signal>::call,
++		.thread_context_dispose = DarlingServer::D373Guarded<dtape_hook_thread_context_dispose>::call,
++		.thread_eternal_id = DarlingServer::D373Guarded<dtape_hook_thread_eternal_id>::call,
++
++		.current_thread_interrupt_disable = DarlingServer::D373Guarded<dtape_hook_current_thread_interrupt_disable>::call,
++		.current_thread_interrupt_enable = DarlingServer::D373Guarded<dtape_hook_current_thread_interrupt_enable>::call,
++		.current_thread_syscall_return = DarlingServer::D373Guarded<dtape_hook_current_thread_syscall_return>::call,
++		.current_thread_set_bsd_retval = DarlingServer::D373Guarded<dtape_hook_current_thread_set_bsd_retval>::call,
++
++		.task_read_memory = DarlingServer::D373Guarded<dtape_hook_task_read_memory>::call,
++		.task_write_memory = DarlingServer::D373Guarded<dtape_hook_task_write_memory>::call,
++		.task_lookup = DarlingServer::D373Guarded<dtape_hook_task_lookup>::call,
++		.task_lookup_eternal = DarlingServer::D373Guarded<dtape_hook_task_lookup_eternal>::call,
++		.task_get_memory_info = DarlingServer::D373Guarded<dtape_hook_task_get_memory_info>::call,
++		.task_get_memory_region_info = DarlingServer::D373Guarded<dtape_hook_task_get_memory_region_info>::call,
++		.task_allocate_pages = DarlingServer::D373Guarded<dtape_hook_task_allocate_pages>::call,
++		.task_free_pages = DarlingServer::D373Guarded<dtape_hook_task_free_pages>::call,
++		.task_map_file = DarlingServer::D373Guarded<dtape_hook_task_map_file>::call,
++		.task_get_next_region = DarlingServer::D373Guarded<dtape_hook_task_get_next_region>::call,
++		.task_change_protection = DarlingServer::D373Guarded<dtape_hook_task_change_protection>::call,
++		.task_sync_memory = DarlingServer::D373Guarded<dtape_hook_task_sync_memory>::call,
++		.task_context_dispose = DarlingServer::D373Guarded<dtape_hook_task_context_dispose>::call,
++		.task_eternal_id = DarlingServer::D373Guarded<dtape_hook_task_eternal_id>::call,
+ 
+ #if DSERVER_EXTENDED_DEBUG
+-		.task_register_name = dtape_hook_task_register_name,
+-		.task_unregister_name = dtape_hook_task_unregister_name,
+-		.task_add_port_set_member = dtape_hook_task_add_port_set_member,
+-		.task_remove_port_set_member = dtape_hook_task_remove_port_set_member,
+-		.task_clear_port_set = dtape_hook_task_clear_port_set,
++		.task_register_name = DarlingServer::D373Guarded<dtape_hook_task_register_name>::call,
++		.task_unregister_name = DarlingServer::D373Guarded<dtape_hook_task_unregister_name>::call,
++		.task_add_port_set_member = DarlingServer::D373Guarded<dtape_hook_task_add_port_set_member>::call,
++		.task_remove_port_set_member = DarlingServer::D373Guarded<dtape_hook_task_remove_port_set_member>::call,
++		.task_clear_port_set = DarlingServer::D373Guarded<dtape_hook_task_clear_port_set>::call,
+ #endif
+ 
+-		.task_iterate_shared_regions = dtape_hook_task_iterate_shared_regions,
+-		.task_range_unmodified = dtape_hook_task_range_unmodified,   // lab 2 C36
+-		.task_region_is_shared_anonymous = dtape_hook_task_region_is_shared_anonymous,   // Darling D185
++		.task_iterate_shared_regions = DarlingServer::D373Guarded<dtape_hook_task_iterate_shared_regions>::call,
++		.task_range_unmodified = DarlingServer::D373Guarded<dtape_hook_task_range_unmodified>::call,   // lab 2 C36
++		.task_region_is_shared_anonymous = DarlingServer::D373Guarded<dtape_hook_task_region_is_shared_anonymous>::call,   // Darling D185
+ 	};
+ };
+ 
+@@ -1186,8 +1237,8 @@ std::string DarlingServer::Server::prefix() const {
+ 
+ void dserver_worker_fatal_altstack(void);   // D367 (#3039): darlingserver.cpp
+ 
+-// Darling D369: doWork's own throw (D369ThreadLeft, after it has left the thread) ends that thread's process and the
+-// server goes on. Any other throw still ends the server. DARLINGSERVER_STRICT=1 rethrows (debugging).
++// Darling D369: doWork's own throw (D369ThreadLeft, after it has left the thread) ends that thread's process (D373: by
++// its pidfd) and the server goes on. Any other throw still ends the server. DARLINGSERVER_STRICT=1 rethrows (debugging).
+ void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
+ 	dserver_worker_fatal_altstack();   // D367: this worker's own alternate stack for the fatal-signal handler
+ 	try {
+@@ -1204,8 +1255,15 @@ void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
+ 		if (n <= 8 || !(n & (n - 1))) {
+ 			dprintf(2, "darlingserver: d369-work-threw pid=%d what=%.160s n=%u\n", pid, e.what(), n);
+ 		}
+-		if (pid > 0) {
+-			kill(pid, SIGKILL);
++		// Darling D373 (SEC-2972 F3): by the process's own pidfd, not its number. A thread that throws again after its
++		// process died (notifyDead resumes a dead thread that still has its call) would otherwise signal a number the
++		// device may have given to another process since. A process already gone is not signalled.
++		// (SEC-3512 N5: lifetimeFD is a pidfd on every kernel a device runs on, 6.11+; on a kernel without pidfd_open it is
++		// the client's lifetime pipe, the signal fails and is logged as d373-kill-failed.)
++		if (pid > 0 && !process->linuxProcessExited()) {
++			if (syscall(SYS_pidfd_send_signal, process->lifetimeFD(), SIGKILL, NULL, 0) < 0 && errno != ESRCH) {
++				dprintf(2, "darlingserver: d373-kill-failed pid=%d errno=%d\n", pid, errno);
++			}
+ 		}
+ 	}
+ };
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 00e3f68..a639cc6 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -796,12 +796,22 @@ void DarlingServer::Thread::doWork() {
+ 			currentThreadVar = nullptr;
+ 			_running = false;
+ 		}
++		bool release = _dead && !_terminating;   // Darling D373 (FU-4)
++		if (release) {
++			_terminating = true;
++		}
+ 		_rwlock.unlock();
+ 		if (unlockMeWhenSuspending) {
+ 			libsimple_lock_unlock(unlockMeWhenSuspending);
+ 			unlockMeWhenSuspending = nullptr;
+ 		}
+ 		_runningCondvar.notify_all();
++		// Darling D373 (SEC-2972 FU-4): a dead thread (notifyDead resumed it to finish its call) is never run again after
++		// this throw, so it is released here, as doneWorking releases a dead thread, instead of staying allocated (its
++		// duct-taped thread and stack) for the life of the server. `_terminating` keeps any later run from starting.
++		if (release) {
++			_scheduleRelease();
++		}
+ 		throw D369ThreadLeft(what);
+ 	};
+ 
+@@ -1416,8 +1426,9 @@ void DarlingServer::Thread::kernelSync(std::function<void()> fn) {
+ 	std::exception_ptr failure;   // Darling D370 (darlingserver #236): the callback's throw, rethrown here
+ 
+ 	kernelAsync([&]() {
+-		// Darling D370 (darlingserver #236): the async runner drops work that throws (D369), so a throw here would
+-		// skip `done` and leave the caller waiting forever. Keep it for the caller instead.
++		// Darling D370 (darlingserver #236): a throw out of `fn` must not skip `done`, or the caller waits forever. Keep
++		// it for the caller instead (D373, SEC-2972 FU-3: the async runner itself has no catch; a throw there ends the
++		// server).
+ 		try {
+ 			fn();
+ 		} catch (...) {
+-- 
+2.43.0
+

@@ -63,6 +63,8 @@ probes=(
     run_fork_wait_dead_parent_test.sh
     run_dserver_kernel_sync_test.sh
     run_dserver_worker_catch_test.sh
+    run_dserver_thread_leave_test.sh
+    run_dserver_hook_guard_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in
