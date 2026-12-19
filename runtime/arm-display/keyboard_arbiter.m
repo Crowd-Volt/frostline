@@ -11,6 +11,10 @@
  * The protocol mirrors _UIKeyboardArbitration as dumped from the live iOS 26.5
  * runtime in lab 3 flow46 (protocol_copyMethodDescriptionList + extended encodings).
  * No keyboard UI is hosted; the arbiter only keeps the app's keyboard session alive.
+ *
+ * iOS 27.2's UIKit frames this connection with BoardServices (keyboard_arbiter_frame.h): the arbiter's connections get the
+ * FLKeyboardArbiterConnection subclass, whose decode entry point routes each message through fl_kb_frame_route first. A plain
+ * (default runtime) message is forwarded exactly as received; a malformed or unexpected frame invalidates the connection.
  */
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -18,6 +22,7 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <xpc/xpc.h>
+#include "keyboard_arbiter_frame.h"
 #include <mach/mach.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -90,12 +95,115 @@ static void fl_kb_authority_wake(void) {
     if (wake) wake();
 }
 
+/* 27.2 BoardServices framing. The entry point is Foundation's private -_decodeAndInvokeMessageWithEvent:reply:flags:, with
+ * the type encoding MEASURED on 24B8117's Foundation (lab 6, 2026-12-19). A Foundation without that exact method keeps the plain
+ * NSXPCConnection class, so today's behaviour. Only the arbiter's connections get the subclass. */
+#define FL_KB_DECODE_TYPES "v40@0:8@16@24Q32"
+static void (*fl_kb_decode_orig)(id, SEL, xpc_object_t, id, unsigned long long);
+static const void *const fl_kb_state_key = &fl_kb_state_key;
+
+static int fl_kb_type(xpc_object_t v) {
+    if (!v) return FL_KB_T_NONE;
+    xpc_type_t t = xpc_get_type(v);
+    if (t == XPC_TYPE_STRING) return FL_KB_T_STRING;
+    if (t == XPC_TYPE_DICTIONARY) return FL_KB_T_DICT;
+    if (t == XPC_TYPE_UINT64) return FL_KB_T_UINT64;
+    if (t == XPC_TYPE_BOOL) return FL_KB_T_BOOL;
+    if (t == XPC_TYPE_DATA) return FL_KB_T_DATA;
+    return FL_KB_T_OTHER;
+}
+
+/* Fills the route's input. A plain message costs two lookups and nothing else is read from it. */
+static xpc_object_t fl_kb_frame_read(xpc_object_t ev, fl_kb_frame_in *in) {
+    memset(in, 0, sizeof *in);
+    if (!ev || xpc_get_type(ev) != XPC_TYPE_DICTIONARY) return nil;
+    xpc_object_t control = xpc_dictionary_get_value(ev, "bsxpc"), wrapped = xpc_dictionary_get_value(ev, "BSNSXPCMessage");
+    in->bsxpc = fl_kb_type(control);
+    in->wrapped = fl_kb_type(wrapped);
+    if (in->bsxpc == FL_KB_T_NONE && in->wrapped == FL_KB_T_NONE) return nil;
+    if (in->bsxpc == FL_KB_T_STRING) in->control = xpc_string_get_string_ptr(control);
+    in->cid = fl_kb_type(xpc_dictionary_get_value(ev, "bsxpc_CID"));
+    in->cidr = fl_kb_type(xpc_dictionary_get_value(ev, "bsxpc_CIDr"));
+    in->internal = fl_kb_type(xpc_dictionary_get_value(ev, "BSNSXPCReplyIsInternal"));
+    in->outer_keys = xpc_dictionary_get_count(ev);
+    if (in->wrapped != FL_KB_T_DICT) return nil;
+    in->inner_keys = xpc_dictionary_get_count(wrapped);
+    in->inner_framing = xpc_dictionary_get_value(wrapped, "bsxpc") != nil || xpc_dictionary_get_value(wrapped, "BSNSXPCMessage") != nil;
+    xpc_object_t f = xpc_dictionary_get_value(wrapped, "f"), root = xpc_dictionary_get_value(wrapped, "root");
+    in->inner_f = fl_kb_type(f);
+    if (in->inner_f == FL_KB_T_UINT64) in->inner_flags = xpc_uint64_get_value(f);
+    in->inner_root = fl_kb_type(root);
+    if (in->inner_root == FL_KB_T_DATA) in->root_len = xpc_data_get_length(root);
+    return wrapped;
+}
+
+/* A refusal names the keys it saw (names only, at most 16, each cut at 32 bytes), so a new frame shape is a log line away. */
+static void fl_kb_keys(xpc_object_t d, char *buf, size_t cap) {
+    buf[0] = 0;
+    if (!d || xpc_get_type(d) != XPC_TYPE_DICTIONARY) return;
+    __block size_t used = 0; __block int n = 0;
+    xpc_dictionary_apply(d, ^bool(const char *key, xpc_object_t value) {
+        (void)value;
+        int w = snprintf(buf + used, cap - used, "%s%.32s", n ? "," : "", key);
+        if (w < 0 || (size_t)w >= cap - used) return false;
+        used += (size_t)w;
+        return ++n < 16;
+    });
+}
+
+static void fl_kb_decode(id self, SEL cmd, xpc_object_t ev, id reply, unsigned long long flags) {
+    fl_kb_frame_in in;
+    xpc_object_t inner = fl_kb_frame_read(ev, &in);
+    NSNumber *saved = objc_getAssociatedObject(self, fl_kb_state_key);
+    int state = saved.intValue, before = state;
+    const void *out = NULL; uint64_t out_flags = 0; const char *why = "";
+    int route = fl_kb_frame_route(&in, &state, (__bridge const void *)ev, (__bridge const void *)inner, flags, &out, &out_flags, &why);
+    if (state != before) objc_setAssociatedObject(self, fl_kb_state_key, @(state), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (route == FL_KB_FRAME_PLAIN || route == FL_KB_FRAME_WRAPPED) {
+        fl_kb_decode_orig(self, cmd, (__bridge xpc_object_t)out, reply, out_flags);
+        return;
+    }
+    int pid = ((NSXPCConnection *)self).processIdentifier;
+    if (route == FL_KB_FRAME_CONTROL) {
+        fprintf(stderr, "linux-display kb-arbiter frame control=%s pid=%d\n", in.control, pid);
+        return;
+    }
+    char outer_keys[600], inner_keys[600];
+    fl_kb_keys(ev, outer_keys, sizeof outer_keys);
+    fl_kb_keys(inner, inner_keys, sizeof inner_keys);
+    fprintf(stderr, "linux-display kb-arbiter frame-refused pid=%d reason=%s outer=[%s] inner=[%s]\n", pid, why, outer_keys, inner_keys);
+    [(NSXPCConnection *)self invalidate];
+}
+
+/* The subclass for the arbiter's connections, made once from the first connection's class; Nil when this Foundation has no
+ * matching entry point. */
+static Class fl_kb_connection_class(Class base) {
+    static Class sub; static Class from; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SEL sel = sel_registerName("_decodeAndInvokeMessageWithEvent:reply:flags:");
+        Method m = class_getInstanceMethod(base, sel);
+        const char *types = m ? method_getTypeEncoding(m) : NULL;
+        if (types && !strcmp(types, FL_KB_DECODE_TYPES)) {
+            Class c = objc_allocateClassPair(base, "FLKeyboardArbiterConnection", 0);
+            if (c && class_addMethod(c, sel, (IMP)fl_kb_decode, types)) {
+                fl_kb_decode_orig = (void (*)(id, SEL, xpc_object_t, id, unsigned long long))method_getImplementation(m);
+                objc_registerClassPair(c);
+                sub = c; from = base;
+            }
+        }
+        fprintf(stderr, "linux-display kb-arbiter framing=%s base=%s\n", sub ? "on" : "off", class_getName(base));
+    });
+    return base == from ? sub : Nil;
+}
+
 @implementation FLKeyboardArbiter
 - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
     (void)listener;
     NSXPCInterface *interface = [NSXPCInterface interfaceWithProtocol:@protocol(FLKeyboardArbitration)];
     connection.exportedInterface = interface;
     connection.exportedObject = self;
+    Class framed = fl_kb_connection_class(object_getClass(connection));
+    if (framed) object_setClass(connection, framed);
     int pid = connection.processIdentifier;
     connection.interruptionHandler = ^{ fprintf(stderr, "linux-display kb-arbiter connection-interrupted pid=%d\n", pid); };
     connection.invalidationHandler = ^{ fprintf(stderr, "linux-display kb-arbiter connection-invalidated pid=%d\n", pid);
