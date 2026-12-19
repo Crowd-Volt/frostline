@@ -46,5 +46,12 @@ for scenario in ${SCENARIOS:-interrupt_exit sigprocess exec_checkin parked_call 
             fail=1; echo "FAIL scenario $scenario: want ROW child=killed and a d369-work-threw line ($(grep -c 'd369-work-threw' "$w/server-$scenario.log") lines)"
         fi
     fi
+    # D373: each server log is read before it is removed: no throw stopped at the duct-tape, no failed kill, no kqchan
+    # request that threw. The counts go to the build log as the receipt.
+    d373=$(grep -c -E 'd373-(hook-threw|kill-failed|kqchan-request-threw)' "$w/server-$scenario.log")
+    echo "SERVERLOG $scenario d369-work-threw=$(grep -c 'd369-work-threw' "$w/server-$scenario.log") d373=$d373"
+    if [ "$d373" != 0 ]; then
+        fail=1; echo "FAIL scenario $scenario: d373 lines in the server log:"; grep -m 5 -E 'd373-' "$w/server-$scenario.log"
+    fi
 done
 [ $fail = 0 ] && echo "PASS darlingserver survives the raw calls of D289-D292, D305, D356, D358 and D369, the debug lists are off (D261), and a process with no parent gets the guest ids (D355)" || exit 1

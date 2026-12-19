@@ -167,8 +167,9 @@ static int memory_info_passes_values()
 static int memory_info_of_a_dead_process_fails()
 {
     Model::mode = 1;
-    dtape_memory_info_t info{1, 1, 1, 1};
-    return !memoryInfoGuarded(info) && Model::logs.empty() ? 0 : 1;
+    dtape_memory_info_t info{1, 1, 1, 1};   // a caller's stack bytes: zeroed even on false (SEC-3512-delta2 E1)
+    return !memoryInfoGuarded(info) && Model::logs.empty() && info.virtual_size == 0 && info.resident_size == 0 &&
+        info.page_size == 0 && info.region_count == 0 ? 0 : 1;
 }
 static int memory_info_other_throw_aborts()
 {
@@ -210,6 +211,26 @@ static int statm_of_a_reaped_process_is_esrch()
     return esrchOf(child, false);   // /proc/<child> is gone and its pid not yet reused
 }
 static int memory_info_of_a_dead_process_is_esrch() { return esrchOf(getpid(), true); }
+// SEC-3512-delta2 E3a: a zombie (exited, not yet reaped) reads statm 0 0: dead too
+static int statm_of_a_zombie_is_esrch()
+{
+    pid_t child = fork();
+    if (child == 0) _exit(0);
+    if (child < 0) return 1;
+    char path[64], state = 0;
+    std::snprintf(path, sizeof path, "/proc/%d/stat", (int)child);
+    for (int i = 0; i < 2000 && state != 'Z'; i++) {
+        std::ifstream stat(path);
+        std::string s;
+        std::getline(stat, s);
+        size_t close = s.rfind(')');
+        state = close != std::string::npos && close + 2 < s.size() ? s[close + 2] : 0;
+        if (state != 'Z') usleep(1000);
+    }
+    int rc = state == 'Z' ? esrchOf(child, false) : 1;
+    waitpid(child, nullptr, 0);
+    return rc;
+}
 
 // rc 0 = held; want_abort: the child must die by SIGABRT and its stderr name the hook (abort_names) and the throw (abort_what)
 static const char* abort_names = "guarded_thrower";
@@ -265,5 +286,6 @@ int main()
     fail |= run("statm-of-a-live-process-is-read", statm_of_a_live_process_is_read);
     fail |= run("statm-of-a-reaped-process-is-esrch", statm_of_a_reaped_process_is_esrch);
     fail |= run("memory-info-of-a-dead-process-is-esrch", memory_info_of_a_dead_process_is_esrch);
+    fail |= run("statm-of-a-zombie-is-esrch", statm_of_a_zombie_is_esrch);
     return fail;
 }

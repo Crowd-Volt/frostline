@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: The Frostline authors <authors@frostline.invalid>
-Date: Sat, 19 Dec 2026 04:13:05 +0000
+Date: Sat, 19 Dec 2026 04:25:31 +0000
 Subject: [PATCH] fix(darlingserver): no throw crosses into the duct-tape, the
  worker kills by pidfd, and a dead thread that throws is released (D373)
 
@@ -36,15 +36,19 @@ SEC-3512-delta D3: Process::memoryInfo starts from zeroed sizes and throws ESRCH
 (a process reaped before the server saw it die), never returning uninitialised stack bytes.
 
 d373RequestThrew is noexcept.
+
+SEC-3512-delta2 E1: the memory-info hook zeroes its answer before it tries, so a caller that ignored the false would still
+report zeros, never stack bytes. E3a: a zombie's statm reads 0 0 (exited, not yet reaped): dead too, as XNU refuses an
+inactive task.
 ---
  .../include/darlingserver/duct-tape/hooks.h   |   3 +-
  .../darlingserver/duct-tape/src/task.c        |  10 +-
  .../darlingserver/utility.hpp                 |  29 +++
  src/external/darlingserver/src/kqchan.cpp     |  63 ++++--
- src/external/darlingserver/src/process.cpp    |   8 +-
- src/external/darlingserver/src/server.cpp     | 180 ++++++++++++------
+ src/external/darlingserver/src/process.cpp    |   9 +-
+ src/external/darlingserver/src/server.cpp     | 182 ++++++++++++------
  src/external/darlingserver/src/thread.cpp     |  15 +-
- 7 files changed, 223 insertions(+), 85 deletions(-)
+ 7 files changed, 226 insertions(+), 85 deletions(-)
 
 diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
 index d397e80..396c6cb 100644
@@ -242,28 +246,29 @@ index 4c3d434..b3e387f 100644
  
  		self->_outbox.push(std::move(msg));
 diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
-index c750018..8bdc8ad 100644
+index c750018..c00cef4 100644
 --- a/src/external/darlingserver/src/process.cpp
 +++ b/src/external/darlingserver/src/process.cpp
-@@ -723,10 +723,14 @@ DarlingServer::Process::MemoryInfo DarlingServer::Process::memoryInfo() const {
+@@ -723,10 +723,15 @@ DarlingServer::Process::MemoryInfo DarlingServer::Process::memoryInfo() const {
  		throw std::system_error(ESRCH, std::generic_category(), "dead process; can't call memoryInfo");
  	}
  
 -	MemoryInfo info;
 +	// Darling D373 (SEC-3512-delta D3): a process reaped before the server saw it die has no statm: that is a dead
-+	// process too, never the uninitialised stack bytes a failed read would leave in the sizes.
++	// process too, never the uninitialised stack bytes a failed read would leave in the sizes. A zombie's statm reads
++	// 0 0 (it has exited, not yet been reaped): dead too, as XNU refuses an inactive task (SEC-3512-delta2 E3a).
 +	MemoryInfo info{};
  	std::ifstream file("/proc/" + std::to_string(_pid) + "/statm");
  
 -	file >> info.virtualSize >> info.residentSize;
-+	if (!(file >> info.virtualSize >> info.residentSize)) {
++	if (!(file >> info.virtualSize >> info.residentSize) || (info.virtualSize == 0 && info.residentSize == 0)) {
 +		throw std::system_error(ESRCH, std::generic_category(), "process gone; can't read its statm");
 +	}
  
  	info.virtualSize *= sysconf(_SC_PAGESIZE);
  	info.residentSize *= sysconf(_SC_PAGESIZE);
 diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
-index 66d233f..1be493d 100644
+index 66d233f..3cdd663 100644
 --- a/src/external/darlingserver/src/server.cpp
 +++ b/src/external/darlingserver/src/server.cpp
 @@ -46,7 +46,11 @@
@@ -305,7 +310,7 @@ index 66d233f..1be493d 100644
  struct DTapeHooks {
  	static bool dtape_hook_get_file_identity(int fd, dtape_memory_backing_identity_t* identity) {
  		struct stat status;
-@@ -400,12 +423,24 @@ struct DTapeHooks {
+@@ -400,12 +423,26 @@ struct DTapeHooks {
  		return process->_dtapeTask;
  	};
  
@@ -319,7 +324,9 @@ index 66d233f..1be493d 100644
 +		// Darling D373 (SEC-3512 N1, SEC-3512-delta D2/D4): a dead process's memoryInfo() throws ESRCH, and a guest can ask
 +		// for it (task_info on a child that has exited, or that it has reaped before the server saw it die): that task has
 +		// no memory to report, so the hook says so and task_info fails as XNU's does for an inactive task. Any other throw,
-+		// another errno included, is the guard's (abort).
++		// another errno included, is the guard's (abort). The answer starts zeroed, so a caller that missed the false
++		// still never reports stack bytes (SEC-3512-delta2 E1).
++		*memory_info = dtape_memory_info_t{};
 +		try {
 +			auto info = static_cast<DarlingServer::Process*>(task_context)->memoryInfo();
 +			memory_info->virtual_size = info.virtualSize;
@@ -336,7 +343,7 @@ index 66d233f..1be493d 100644
  	};
  
  	static bool dtape_hook_task_get_memory_region_info(void* task_context, uintptr_t address, dtape_memory_region_info_t* memory_region_info) {
-@@ -592,6 +627,9 @@ struct DTapeHooks {
+@@ -592,6 +629,9 @@ struct DTapeHooks {
  			return static_cast<DarlingServer::Process*>(task_context)->allocatePages(page_count, protection, address_hint, flags & dtape_memory_flag_fixed, flags & dtape_memory_flag_overwrite);
  		} catch (std::system_error e) {
  			return 0;
@@ -346,7 +353,7 @@ index 66d233f..1be493d 100644
  		}
  	};
  
-@@ -601,6 +639,9 @@ struct DTapeHooks {
+@@ -601,6 +641,9 @@ struct DTapeHooks {
  			return 0;
  		} catch (std::system_error e) {
  			return -1;
@@ -356,7 +363,7 @@ index 66d233f..1be493d 100644
  		}
  	};
  
-@@ -610,6 +651,9 @@ struct DTapeHooks {
+@@ -610,6 +653,9 @@ struct DTapeHooks {
  			return static_cast<DarlingServer::Process*>(task_context)->mapFile(fd, page_count, protection | ((flags & dtape_memory_flag_private) ? 0x40000000 : 0), address_hint, page_offset, flags & dtape_memory_flag_fixed, flags & dtape_memory_flag_overwrite);
  		} catch (std::system_error e) {
  			return 0;
@@ -366,7 +373,7 @@ index 66d233f..1be493d 100644
  		}
  	};
  
-@@ -628,6 +672,9 @@ struct DTapeHooks {
+@@ -628,6 +674,9 @@ struct DTapeHooks {
  			return true;
  		} catch (std::system_error e) {
  			return false;
@@ -376,7 +383,7 @@ index 66d233f..1be493d 100644
  		}
  	};
  
-@@ -637,6 +684,9 @@ struct DTapeHooks {
+@@ -637,6 +686,9 @@ struct DTapeHooks {
  			return true;
  		} catch (std::system_error e) {
  			return false;
@@ -386,7 +393,7 @@ index 66d233f..1be493d 100644
  		}
  	};
  
-@@ -673,61 +723,62 @@ struct DTapeHooks {
+@@ -673,61 +725,62 @@ struct DTapeHooks {
  	};
  #endif
  
@@ -499,7 +506,7 @@ index 66d233f..1be493d 100644
  	};
  };
  
-@@ -1186,8 +1237,8 @@ std::string DarlingServer::Server::prefix() const {
+@@ -1186,8 +1239,8 @@ std::string DarlingServer::Server::prefix() const {
  
  void dserver_worker_fatal_altstack(void);   // D367 (#3039): darlingserver.cpp
  
@@ -510,7 +517,7 @@ index 66d233f..1be493d 100644
  void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
  	dserver_worker_fatal_altstack();   // D367: this worker's own alternate stack for the fatal-signal handler
  	try {
-@@ -1204,8 +1255,15 @@ void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
+@@ -1204,8 +1257,15 @@ void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
  		if (n <= 8 || !(n & (n - 1))) {
  			dprintf(2, "darlingserver: d369-work-threw pid=%d what=%.160s n=%u\n", pid, e.what(), n);
  		}

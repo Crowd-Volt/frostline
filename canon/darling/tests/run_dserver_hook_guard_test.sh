@@ -35,6 +35,18 @@ cat "$tmp/meminfo" >> "$tmp/hooks.inc"
 awk '/^static void d373HookFailed\(/ { on = 1 } on { print } on && /^}$/ { exit }' "$ds/src/server.cpp" > "$tmp/failed.inc"
 grep -q d373HookFailed "$tmp/failed.inc" || { echo "FAIL no d373HookFailed in $ds/src/server.cpp"; exit 2; }
 
+# SEC-3512-delta2 E1: every duct-tape call of the memory-info hook (wrapped over lines or not) fails the call when the hook
+# says the task is dead: at least the two task_info flavours, and no call that does not check
+read -r calls checked < <(python3 - "$ds"/duct-tape/src/*.c <<'PY'
+import re, sys
+src = ''.join(open(p, encoding='utf-8').read() for p in sys.argv[1:])
+calls = len(re.findall(r'task_get_memory_info\s*\(', src))
+checked = len(re.findall(r'if\s*\(\s*!\s*dtape_hooks\s*->\s*task_get_memory_info\s*\([^;{}]*\)\s*\)\s*\{\s*return\s+KERN_INVALID_ARGUMENT\s*;', src))
+print(calls, checked)
+PY
+)
+check "task-info-checks-the-memory-info-answer ($checked of $calls calls)" '[ "$calls" -ge 2 ] && [ "$checked" = "$calls" ]'
+
 # the kqchan: its duct-tape callbacks guarded, its requests answered on a throw
 kq=$ds/src/kqchan.cpp
 check "kqchan-callbacks-are-guarded" '[ "$(grep -c "d373NoThrow(\"kqchan-" "$kq")" -ge 2 ]'
