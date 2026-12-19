@@ -232,6 +232,7 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
                 mock.patch.object(S, "refresh_base_layer_custody"),
                 mock.patch.object(S, "derive_stale", return_value=False),
                 mock.patch.object(S, "data_only", return_value=False),
+                mock.patch.dict(S.STATUS, {"k": "complete"}),
                 mock.patch.object(S, "_prewarm_core", return_value=(None, None, None)),
                 mock.patch.object(S, "_prewarm_kits", return_value=(None, [])),
                 mock.patch.object(S, "kick_shared_cache"),

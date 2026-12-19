@@ -1,0 +1,128 @@
+"""ios27-r1 R1b: descriptor status `opt-in` (set up, derived and prewarmed only on request; never the default) in the loader
+and in setup's rules. A fake second descriptor (99Z99, no Apple bytes) stands in for 27.2."""
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fake_runtime as F   # noqa: E402
+
+TOOLS = F.RUNTIMES.parent / 'tools'
+sys.path.insert(0, str(TOOLS))
+import frostline_setup as S   # noqa: E402
+
+
+def catalog(test, docs):
+    t = tempfile.TemporaryDirectory()
+    test.addCleanup(t.cleanup)
+    root = F.kit_tree(Path(t.name) / 'C', docs)
+    spec = importlib.util.spec_from_file_location('rd_optin_%d' % id(root), root / 'stack/runtimes/runtime_descriptor.py')
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class LoaderOptIn(unittest.TestCase):
+    def test_opt_in_loads_and_is_listed(self):
+        rd = catalog(self, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: F.fake(status='opt-in')})
+        self.assertEqual(rd.statuses(), {'ios-26.5-23F77-arm64': 'complete', F.FAKE_SETUP_KEY: 'opt-in'})
+        self.assertEqual(rd.default_setup_key(), 'ios-26.5-23F77-arm64')
+        self.assertEqual(rd.load_descriptor(F.FAKE_SETUP_KEY)['key'], F.FAKE_KEY)
+        self.assertEqual(rd.check_catalog()['unstaged_partial'], [])
+
+    def test_opt_in_without_anchors_is_valid(self):
+        d = F.fake(status='opt-in')
+        d['patch_anchors'] = []
+        rd = catalog(self, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: d})
+        self.assertEqual(rd.validate_descriptor(d), [])
+
+    def test_opt_in_is_never_the_default(self):
+        rd = catalog(self, {F.DEFAULT_KEY: F.not_default(F.doc(F.DEFAULT_KEY)), F.FAKE_KEY: F.fake(default=True, status='opt-in')})
+        with self.assertRaises(rd.DescriptorError) as cm:
+            rd.statuses()
+        self.assertIn('an opt-in runtime is never the default', str(cm.exception))
+
+    def test_opt_in_pins_its_fingerprint(self):
+        d = F.fake(status='opt-in')
+        d['pins']['base_layer']['inventory_sha256'] = None
+        rd = catalog(self, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: d})
+        self.assertIn('pins.base_layer.inventory_sha256: a opt-in runtime pins it (derive checks its layer by it)',
+                      rd.validate_descriptor(d))
+
+    def test_checkout_catalog_is_unchanged(self):
+        self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'partial'})
+        self.assertEqual(S.OFFERED, frozenset({'ios-26.5-23F77-arm64'}))
+
+
+class SetupOptIn(unittest.TestCase):
+    def setUp(self):
+        status = dict(S.STATUS, **{F.FAKE_SETUP_KEY: 'opt-in'})
+        p = mock.patch.object(S, 'STATUS', status)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_data_only_is_partial_only(self):
+        self.assertTrue(S.data_only('ios-27.2-24B8117-arm64'))
+        self.assertFalse(S.data_only(F.FAKE_SETUP_KEY))
+        self.assertFalse(S.data_only(S.DEFAULT_KEY))
+
+    def test_derive_passes_the_key_only_for_another_runtime(self):
+        seen = []
+
+        class P:
+            def __init__(self, argv, **kw):
+                seen.append(argv)
+                self.stdout, self.stderr = io.StringIO(json.dumps({'trees': []}) + '\n'), io.StringIO('')
+
+            def wait(self):
+                return 0
+
+        class Stage:
+            def __enter__(self):
+                return types.SimpleNamespace(progress=lambda *a: None, note=lambda *a: None, ok=lambda *a: None)
+
+            def __exit__(self, *a):
+                return False
+
+        ui = types.SimpleNamespace(stage=lambda *a, **k: Stage())
+        a = types.SimpleNamespace(cache_dir=None, xctest_platform=None)
+        with mock.patch.dict(os.environ, {'FROSTLINE_HOME': '/k'}), mock.patch.object(S.subprocess, 'Popen', P):
+            S.derive_with_progress(a, ui)
+            S.derive_with_progress(a, ui, F.FAKE_SETUP_KEY)
+        self.assertEqual(seen[0][-1], '/k/stack/tools/frostline_derive.py')
+        self.assertEqual(seen[1][-3:], ['/k/stack/tools/frostline_derive.py', '--key', F.FAKE_SETUP_KEY])
+
+    def test_derive_stale_reads_the_keys_own_entry(self):
+        with tempfile.TemporaryDirectory() as t:
+            home, state = Path(t) / 'home', Path(t) / 'state'
+            (home / 'stack').mkdir(parents=True)
+            state.mkdir()
+            (home / 'stack/KIT-FILES.json').write_text(json.dumps({'content_sha256': 'kit-now'}))
+            m = {'kit_recipe_sha256': 'kit-now', 'runtimes': {F.FAKE_SETUP_KEY: {'kit_recipe_sha256': 'kit-old'}}}
+            (state / 'machine.json').write_text(json.dumps(m))
+            with mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(home), 'FROSTLINE_STATE': str(state)}):
+                self.assertFalse(S.derive_stale())
+                self.assertTrue(S.derive_stale(F.FAKE_SETUP_KEY))
+                self.assertTrue(S.derive_stale('ios-27.2-24B8117-arm64'))   # never derived
+                m['runtimes'][F.FAKE_SETUP_KEY]['kit_recipe_sha256'] = 'kit-now'
+                (state / 'machine.json').write_text(json.dumps(m))
+                self.assertFalse(S.derive_stale(F.FAKE_SETUP_KEY))
+
+    def test_list_rows_name_the_status(self):
+        rows = {k: dict(v) for k, v in S.BUILDS.items()}
+        rows[F.FAKE_SETUP_KEY] = dict(rows[S.DEFAULT_KEY])
+        with mock.patch.object(S, 'BUILDS', rows):
+            got = S.list_rows()
+        self.assertEqual({k: v['status'] for k, v in got.items()},
+                         {S.DEFAULT_KEY: 'complete', 'ios-27.2-24B8117-arm64': 'partial', F.FAKE_SETUP_KEY: 'opt-in'})
+
+
+if __name__ == '__main__':
+    unittest.main()

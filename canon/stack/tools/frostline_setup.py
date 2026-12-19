@@ -81,9 +81,10 @@ RD = _runtime_descriptors()
 # holds the B8 23F77 row and fails if the generated one differs). Rows are setup-key -> row, default runtime first.
 BUILDS = RD.setup_rows()
 DEFAULT_KEY = RD.default_setup_key()
-# runtimes a plain `frostline setup --status` reports even when absent; a partial descriptor (anchors not scanned yet,
-# e.g. 27.2 today) is set up only on request (--key/--build) and listed only once installed or in progress
-OFFERED = frozenset(d['runtime']['cache_key'] for d in RD.all_descriptors() if d['status'] == 'complete')
+# runtimes a plain `frostline setup --status` reports even when absent; an opt-in or partial descriptor is set up only on
+# request (--key/--build) and listed only once installed or in progress
+STATUS = RD.statuses()
+OFFERED = frozenset(k for k, v in STATUS.items() if v == 'complete')
 
 
 class SetupError(Exception):
@@ -107,9 +108,9 @@ def select(a: argparse.Namespace) -> tuple[str, dict]:
 
 
 def data_only(key: str) -> bool:
-    """A partial runtime (not OFFERED) is installed as data only: no derive, no prewarm, the launch generation stays as
-    it is (#1255 review R4)."""
-    return key not in OFFERED
+    """A partial runtime is installed as data only: no derive, no prewarm, the launch generation stays as it is (#1255
+    review R4). An opt-in runtime is derived on request, beside the default (machine.json runtimes)."""
+    return STATUS[key] == 'partial'
 
 
 def has_manifest(row: dict) -> bool:
@@ -145,7 +146,7 @@ def require_available(row: dict) -> None:
 def list_rows() -> dict:
     """`setup --list` rows with the descriptor status and whether this kit can set them up."""
     return {k: dict({x: v.get(x) for x in ('platform', 'version', 'build', 'arch', 'archive_bytes', 'runtime_bytes')},
-                    status='complete' if k in OFFERED else 'partial', available=available(v),
+                    status=STATUS[k], available=available(v),
                     source='download' if v['download'] else 'import only')
             for k, v in BUILDS.items()}
 
@@ -1610,12 +1611,12 @@ def gc_views_after_derive(res):
         return {'error': repr(e)[:200]}
 
 
-def derive_with_progress(a, ui):
+def derive_with_progress(a, ui, key: str = DEFAULT_KEY):
     home = os.environ.get('FROSTLINE_HOME')
     if not home:
         return {'derive': 'skipped (lab tree: not an installed kit)'}
     env = dict(os.environ, FROSTLINE_CACHE=str(cache_root(a.cache_dir)))
-    argv = [sys.executable, '-B', '-I', str(Path(home) / 'stack/tools/frostline_derive.py')]
+    argv = [sys.executable, '-B', '-I', str(Path(home) / 'stack/tools/frostline_derive.py')] + (['--key', key] if key != DEFAULT_KEY else [])
     if a.xctest_platform:
         argv += ['--xctest-platform', a.xctest_platform]
     trees = 10
@@ -2480,7 +2481,7 @@ def status(a):
         p = cache / 'runtimes' / (key + '.setup.json')
         w = cache / 'work' / key / 'state.json'
         e = {'installed': p.exists() and (cache / 'runtimes' / key).exists(),
-             'descriptor_status': 'complete' if key in OFFERED else 'partial'}
+             'descriptor_status': STATUS[key]}
         if p.exists():
             prov = json.loads(p.read_text())
             e.update({k: prov.get(k) for k in ('receipt_sha256', 'entries', 'files', 'symlinks', 'complete', 'source',
@@ -2492,7 +2493,7 @@ def status(a):
         if w.exists():
             e['in_progress_stage'] = json.loads(w.read_text()).get('stage')
         if key not in OFFERED and not p.exists() and not w.exists():
-            continue    # a partial runtime nobody set up: not part of this machine's status
+            continue    # an opt-in or partial runtime nobody set up: not part of this machine's status
         out['runtimes'][key] = e
     # lab 3 v62 (L3-0342): the Xcode whose XCTest files `setup --derive` put in this state (machine.json is readable only by the
     # service user; tools such as the build stream's flb compare it with the Xcode their products were built with)
@@ -2563,13 +2564,14 @@ def state_dir():
     return Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline'))
 
 
-def derive_stale():
-    """machine.json missing, or derived for another kit (after a kit update): derive again."""
+def derive_stale(key: str = DEFAULT_KEY):
+    """machine.json (or its runtimes[key], an opt-in runtime) missing, or derived for another kit (a kit update): derive again."""
     home = os.environ.get('FROSTLINE_HOME')
     if not home:
         return False
     try:
         m = json.loads((state_dir() / 'machine.json').read_text())
+        m = m if key == DEFAULT_KEY else (m.get('runtimes') or {}).get(key) or {}
         kf = json.loads((Path(home) / 'stack/KIT-FILES.json').read_text())
         return m.get('kit_recipe_sha256') != kf.get('content_sha256')
     except (OSError, ValueError):
@@ -2716,7 +2718,7 @@ def main(argv=None):
             res = list_rows()
             ui.result(res, ['%s  iOS %s (%s) %s · %s%s%s' % (k, v['version'], v['build'], v['arch'],
                                                          '%s download' % _hb(v['archive_bytes']) if v['archive_bytes'] else 'import only',
-                                                                     '' if v['status'] == 'complete' else ' · partial: --key %s' % k,
+                                                                     '' if v['status'] == 'complete' else ' · %s: --key %s' % (v['status'], k),
                                                                      '' if v['available'] else ' · not in this kit')
                             for k, v in res.items()])
             return 0
@@ -2777,9 +2779,9 @@ def main(argv=None):
             ui.result(res, '%s Base-layer custody: %s.' % (ui.mark('ok'), res.get('state') or res.get('custody') or res.get('skipped')))
             return 0
         if a.derive:
-            if select(a)[0] != DEFAULT_KEY:
-                raise SetupError('the kit can derive launch inputs only for its default runtime')
-            res = derive_with_progress(a, ui)
+            if data_only(key := select(a)[0]):
+                raise SetupError(f'{key} is a partial runtime: data only, the kit derives no launch inputs for it')
+            res = derive_with_progress(a, ui, key)
             res['views_gc'] = gc_views_after_derive(res)   # canon4.34
             res['base_layer_custody'] = refresh_base_layer_custody()
             ui.result(res, '%s Launch inputs ready.' % ui.mark('ok'))
@@ -2820,11 +2822,11 @@ def main(argv=None):
         start_lab2_check()   # canon4.23: normally already running since the publish (run_setup_stream)
         chk = LAB2_VERIFY.get('chk', {})
         partial = data_only(key)
-        res['descriptor_status'] = 'partial' if partial else 'complete'
+        res['descriptor_status'] = STATUS[key]
         if partial:   # #1255 review R4: the layer is data; derive, views and prewarm stay on the launch runtime
             res['derive'] = res['views_gc'] = {'skipped': 'partial runtime: data only, the launch generation is unchanged'}
         else:
-            res['derive'] = derive_with_progress(a, ui) if (not prov.get('already') or a.force or derive_stale()) \
+            res['derive'] = derive_with_progress(a, ui, key) if (not prov.get('already') or a.force or derive_stale(key)) \
                 else {'skipped': 'already derived'}
             res['views_gc'] = gc_views_after_derive(res['derive'])   # canon4.34
         if LAB2_VERIFY.get('run'):
@@ -2852,7 +2854,7 @@ def main(argv=None):
         # canon4.34 r8: and when this kit has not been prewarmed on this box (_prewarm_kits: a new runtime receipt, a new store key)
         _, core_now, core_last = _prewarm_core()
         kit_now, kits_done = _prewarm_kits()
-        res['prewarm'] = {'skipped': 'partial runtime: data only'} if partial else \
+        res['prewarm'] = {'skipped': STATUS[key] + ' runtime: not prewarmed'} if STATUS[key] != 'complete' else \
             prewarm(a, ui, prov.get('path') or str(cache / 'runtimes' / key)) if not prov.get('already') or a.force or \
             (core_now and core_now != core_last) or (kit_now and kit_now not in kits_done) else {'skipped': 'already set up'}
         if (res['prewarm'] or {}).get('skipped') == 'already set up':

@@ -76,11 +76,6 @@ class DescriptorMatchesLegacyPins(unittest.TestCase):
         self.assertTrue(v['volume_runtime_root'].startswith('Library/Developer/CoreSimulator/'))
         self.assertFalse(v['volume_runtime_root'].startswith('/'))
 
-    def test_matches_receipt(self):
-        self.assertTrue(RD.matches_receipt({'runtime_version': '26.5', 'runtime_build': '23F77'}))
-        self.assertFalse(RD.matches_receipt({'runtime_version': '26.5', 'runtime_build': '24A1'}))
-        self.assertFalse(RD.matches_receipt({}))
-
 
 class AnchorRegistry(unittest.TestCase):
     def test_ids_are_unique_and_kinds_are_known(self):

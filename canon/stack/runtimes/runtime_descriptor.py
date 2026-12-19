@@ -43,7 +43,9 @@ ALLOWED_ANCHOR_KINDS = frozenset({
     'symbol_pattern', 'symbol_offset', 'image_offset', 'objc_method_offset',
 })
 ALLOWED_DYLD_MODES = frozenset({'optional', 'required', 'disabled'})
-ALLOWED_STATUS = frozenset({'complete', 'partial'})
+# complete: offered and may be the default; opt-in: set up, derived and prewarmed only on request (--key), never the
+# default; partial: set up on request as data only (no derive, no launch)
+ALLOWED_STATUS = frozenset({'complete', 'opt-in', 'partial'})
 ALLOWED_PROBES = frozenset({'objc_class', 'objc_selector', 'feature_flag', 'plist_value', 'file', 'symbol', 'manual'})
 _CAP_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
@@ -512,6 +514,8 @@ def _validate_v2(d: dict, rt: dict) -> list[str]:
         p.append('status: expected one of %s, got %r' % (sorted(ALLOWED_STATUS), d.get('status')))
     if d.get('status') == 'complete' and not d.get('patch_anchors'):
         p.append('status: a complete descriptor carries its patch anchors (use "partial" until they are scanned)')
+    if d.get('status') == 'opt-in' and d.get('default'):
+        p.append('status: an opt-in runtime is never the default')
 
     pins = d.get('pins')
     if not isinstance(pins, dict):
@@ -535,8 +539,8 @@ def _validate_v2(d: dict, rt: dict) -> list[str]:
         for f in ('inventory_sha256',):
             if bl.get(f) is not None and not _is_hex64(bl[f]):
                 p.append('pins.base_layer.%s: expected 64 lowercase hex chars or null' % f)
-            elif complete and bl.get(f) is None:
-                p.append('pins.base_layer.%s: a complete runtime pins it' % f)
+            elif bl.get(f) is None and d.get('status') in ('complete', 'opt-in'):
+                p.append('pins.base_layer.%s: a %s runtime pins it (derive checks its layer by it)' % (f, d['status']))
     rtools = pins.get('runtime_tools')
     if rtools is not None and (not isinstance(rtools, dict) or not _is_hex64(rtools.get('sha256', ''))):
         p.append('pins.runtime_tools.sha256: expected 64 lowercase hex chars (tools_digest of the three runtime tools)')
@@ -626,17 +630,6 @@ def patch_anchors(key: str | None = None) -> list[dict]:
     return list(load_descriptor(key).get('patch_anchors', []))
 
 
-def daemons(key: str | None = None) -> dict:
-    return dict(load_descriptor(key).get('daemons', {}))
-
-
-def matches_receipt(receipt: dict, key: str | None = None) -> bool:
-    """True when a sealed runtime receipt records this descriptor's version and build."""
-    v = runtime_values(key)
-    return (receipt.get('runtime_version') == v['version']
-            and receipt.get('runtime_build') == v['build'])
-
-
 def capabilities(key: str | None = None) -> dict[str, bool]:
     """Named behavioural differences of a runtime (census class (c)); absent names are False."""
     return {k: bool(v.get('value')) for k, v in (load_descriptor(key).get('capabilities') or {}).items()}
@@ -698,6 +691,11 @@ def setup_rows() -> dict[str, dict]:
     return rows
 
 
+def statuses() -> dict[str, str]:
+    """``{setup key: status}``: complete, opt-in or partial (setup's OFFERED and data-only rules read it)."""
+    return {d['runtime']['cache_key']: d['status'] for d in all_descriptors()}
+
+
 def default_setup_key() -> str:
     """The default runtime's setup key (``ios-26.5-23F77-arm64`` today)."""
     return load_descriptor()['runtime']['cache_key']
@@ -757,9 +755,9 @@ def check_catalog(setup_dir=None) -> dict:
     for k, d in cat['docs'].items():
         if setup_dir is not None and download_route(d) and not (Path(setup_dir) / d['runtime']['manifest']['path']).is_file() \
                 and not ((d.get('pins') or {}).get('base_layer') or {}).get('inventory_sha256'):
-            if d.get('status') == 'complete':
-                raise DescriptorError('%s: complete runtime with neither its staged manifest %s nor a pinned fingerprint'
-                                      % (k, d['runtime']['manifest']['path']))
+            if d.get('status') != 'partial':
+                raise DescriptorError('%s: %s runtime with neither its staged manifest %s nor a pinned fingerprint'
+                                      % (k, d['status'], d['runtime']['manifest']['path']))
             unstaged.append(k)
     return {'files': [p.name for p in _stems()] + ['runtime_descriptor.py'], 'unstaged_partial': unstaged}
 

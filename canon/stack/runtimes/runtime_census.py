@@ -221,7 +221,7 @@ def scan_file(repo: Path, rel: str):
                 k = 'note' if is_note else klass
                 c2 = cat
                 if cat == 'version_branch' and not is_note and ASSERT.search(line):
-                    c2, k = 'pin_assert', 'a'       # a receipt/pin check: becomes descriptor.matches_receipt()
+                    c2, k = 'pin_assert', 'a'       # a receipt/pin check: becomes a per-build pins lookup (runtime_pins.pins_for)
                 # a version/build literal inside an assert is a pin check (data); inside if/elif a branch (c, caught above)
                 guarded = None
                 if cat in ('private_selector', 'private_class', 'private_ivar', 'swizzle') and not is_note:

@@ -68,7 +68,8 @@ The audit covers `.py`, `.m`, `.c`, `.h`, `.mm`, `.sh` and `.S` under `canon/sta
 The offset audit tracks hexadecimal literals of five digits or more. The descriptor excludes fixtures, tests, generated receipts and other paths listed in its audit settings. Other extensions
 and paths such as `canon/valtools` are outside the audit.
 
-Schema 2 adds `default`, `status` (`complete` needs patch anchors; `partial` is set up only on request), `pins`
+Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up, derived and prewarmed only on request
+(`--key`), pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`
 (`base_layer.full_manifest_sha256`, `additions` receipt chain and trampolines file) and `capabilities` (named behavioural
 differences: `value`, `evidence` starting MEASURED/INFERRED/SCANNED, and a `probe` the scanner can evaluate). Consumers:
 `canon/stack/tools/frostline_setup.py` (BUILDS, DEFAULT_KEY, OFFERED), `canon/stack/tools/frostline_runtimes.py` (default

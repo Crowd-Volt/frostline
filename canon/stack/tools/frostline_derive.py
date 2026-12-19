@@ -33,7 +33,9 @@ def _runtimes() -> ModuleType:
     return _RUNTIMES[0]
 
 
-RUNTIME = _runtimes().default_setup_key()   # the default runtime's setup key (canon/stack/runtimes)
+RUNTIME = _runtimes().default_setup_key()   # the default runtime's setup key (canon/stack/runtimes); --key: an opt-in one's
+SPEC, TRANSFER = 'derive', 'infra/runtime-transfer'   # the kit's launch-input spec for RUNTIME (--key: derive/runtimes/<key>)
+XCT_PINNED = {'additions-xct': {'xctest': {'form': 'pinned', 'version': '26.6', 'build': '17F113'}}}   # the kit's own Xcode bytes
 
 
 def sha(p):
@@ -56,7 +58,7 @@ def kit_bytes(rel: str) -> bytes:
     """A kit file as derive uses it (hashes put back in a tokenised one)."""
     data = (HOME / rel).read_bytes()
     if 'tokens' not in _HYDRATE:
-        p = HOME / 'derive/TOKENS.json'
+        p = HOME / SPEC / 'TOKENS.json'
         _HYDRATE['tokens'] = json.loads(p.read_text())['files'] if p.is_file() else {}
     rec = _HYDRATE['tokens'].get(rel)
     if rec is None:
@@ -174,7 +176,7 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
         if src.startswith('layer:'):
             copy_checked(layer_root / src[6:], p, digest)
         elif src == 'kit':
-            kit_rel = f'derive/{name}/files/{rel}'
+            kit_rel = f'{SPEC}/{name}/files/{rel}'
             if kit_rel in _HYDRATE.get('tokens', {}):   # a receipt that lists runtime files: its hashes put back
                 data = kit_bytes(kit_rel)
                 if hashlib.sha256(data).hexdigest() != digest:
@@ -258,11 +260,11 @@ def xctest_version(root):
 def derived_xct_layout(layout, plat_root, version, build):
     """lab 3 v58: the additions-xct layout for an Xcode this kit does not pin: (layout, {sha: path}, receipt text). The receipt is the
     kit's additions-xct receipt with its Developer/ rows replaced by the user's files (same format; additions.py verifies it)."""
-    kit_receipt = kit_json('derive/additions-xct/files/receipt.json')
+    kit_receipt = kit_json(f'{SPEC}/additions-xct/files/receipt.json')
     # C144: use the same CoreUI color repositories as an ordinary application launch.
     # XCTest hosts and their target jobs share this runtime resource view.
-    car_receipt = kit_json('derive/additions-car/files/receipt.json')
-    car_layout = kit_json('derive/additions-car/layout.json')
+    car_receipt = kit_json(f'{SPEC}/additions-car/files/receipt.json')
+    car_layout = kit_json(f'{SPEC}/additions-car/layout.json')
     rows = [r for r in car_receipt['resources'] if not r['relative'].startswith('Developer/')]
     entries = [dict(e) for e in car_layout['entries'] if (e.get('p') or e['path']) != 'receipt.json'
                and not (e.get('p') or e['path']).startswith('resources/Developer')]
@@ -414,7 +416,7 @@ def runtime_receipt(dest, layout):
         lines.append(json.dumps({k: v for k, v in e.items() if k != 'src'}, sort_keys=True))
     lines.append(json.dumps(layout['trailer'], sort_keys=True))
     (dest / 'manifest.jsonl').write_text('\n'.join(lines) + '\n')
-    r = kit_json('derive/runtime/receipt.template.json')
+    r = kit_json(f'{SPEC}/runtime/receipt.template.json')
     tree = dest / 'simruntime'
     r.update(tree=str(tree), runtime_root=str(tree / 'Contents/Resources/RuntimeRoot'),
              manifest_sha256=sha(dest / 'manifest.jsonl'), manifest_entries=len(layout['entries']),
@@ -437,9 +439,9 @@ def runtime_receipt(dest, layout):
 def runtime_transfer(dest: Path) -> dict:
     """The runtime closure's receipt and manifest the launch reads (FROSTLINE_RUNTIME_TRANSFER): the manifest uncompressed and
     checked by the receipt's own sha256 of it (the import-only kit ships it tokenised, not as xz)."""
-    receipt = kit_bytes('infra/runtime-transfer/receipt.json')
-    xz = HOME / 'infra/runtime-transfer/manifest.jsonl.xz'
-    raw = lzma.decompress(xz.read_bytes()) if xz.is_file() else kit_bytes('infra/runtime-transfer/manifest.jsonl')
+    receipt = kit_bytes(f'{TRANSFER}/receipt.json')
+    xz = HOME / TRANSFER / 'manifest.jsonl.xz'
+    raw = lzma.decompress(xz.read_bytes()) if xz.is_file() else kit_bytes(f'{TRANSFER}/manifest.jsonl')
     if hashlib.sha256(raw).hexdigest() != json.loads(receipt)['manifest']['sha256']:
         raise SystemExit('derive: the runtime transfer manifest does not hash as its receipt pins')
     tmp = dest.with_name(f'.{dest.name}.{os.getpid()}')
@@ -458,18 +460,25 @@ def main():
     ap.add_argument('--xctest-platform', type=Path, help='your Xcode (26.6 or later, e.g. 27.2): Xcode.app, its Contents/Developer, '
                     'its iPhoneSimulator.platform, or that platform\'s Developer folder')
     ap.add_argument('--force', action='store_true')
+    ap.add_argument('--key', help="an opt-in runtime's setup key: its launch inputs go beside the default's (machine.json runtimes)")
     a = ap.parse_args()
+    global RUNTIME, SPEC, TRANSFER
     recipe = json.loads((HOME / 'stack/core.json').read_text())
+    pin, other = recipe['runtime_base']['inventory_sha256'], a.key not in (None, RUNTIME)
+    if other:   # one rule for every table: this runtime's own descriptor, spec and layer, never the default's
+        desc = _runtimes().loader().load_descriptor(a.key)
+        RUNTIME, pin = desc['runtime']['cache_key'], desc['pins']['base_layer']['inventory_sha256']
+        SPEC, TRANSFER = f'derive/runtimes/{RUNTIME}', f'derive/runtimes/{RUNTIME}/runtime-transfer'
+        if desc['status'] == 'partial' or not (HOME / SPEC).is_dir():
+            raise SystemExit(f"derive: this kit has no launch inputs for {desc['label']} ({desc['status']} runtime)")
     layer = CACHE / 'runtimes' / RUNTIME
     rec = json.loads((layer / 'receipt.json').read_text()) if (layer / 'receipt.json').is_file() else None
     if rec is None:
         raise SystemExit('derive: no runtime layer at %s (run `frostline setup` first)' % layer)
     inv = rec.get('inventory_sha256')
-    if inv != recipe['runtime_base']['inventory_sha256'] or sha(layer / 'inventory.jsonl.xz') != rec.get('inventory_xz_sha256') \
-            or rec.get('complete') is not True:
-        raise SystemExit('derive: the runtime layer at %s is incomplete or not the kit pin %s (frostline setup --verify)'
-                         % (layer, recipe['runtime_base']['inventory_sha256'][:12]))
-    out = STATE / 'derived'
+    if inv != pin or sha(layer / 'inventory.jsonl.xz') != rec.get('inventory_xz_sha256') or rec.get('complete') is not True:
+        raise SystemExit('derive: the runtime layer at %s is incomplete or not the kit pin %s (frostline setup --verify)' % (layer, pin[:12]))
+    out = STATE / 'derived' / ('runtimes/' + RUNTIME if other else '')
     out.mkdir(parents=True, exist_ok=True)
     if not os.access(out, os.W_OK):   # an installed account: the launch inputs are the shared store's, root's
         raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only the installer writes: sudo bash '
@@ -480,8 +489,10 @@ def main():
     old_machine = {}
     with contextlib.suppress(OSError, ValueError):
         old_machine = json.loads((STATE / 'machine.json').read_text())
+    if other and not old_machine.get('runtime_base'):
+        raise SystemExit('derive: derive the default runtime first (frostline setup --derive)')
     if a.xctest_platform:
-        xlayout = kit_json('derive/additions-xct/layout.json')
+        xlayout = kit_json(f'{SPEC}/additions-xct/layout.json')
         xcode = xctest_platform_files(a.xctest_platform, xlayout)
         version, build, release = xctest_version(xcode['_root'])
         # the import-only kit pins no Xcode bytes (its xcode rows carry no hash): every Xcode is derived here
@@ -500,7 +511,9 @@ def main():
     derived = {}
     t0 = time.monotonic()
     for name in ('font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car', 'additions-xct'):
-        layout = kit_json(f'derive/{name}/layout.json')
+        if other and not (HOME / SPEC / name / 'layout.json').is_file():
+            continue   # an opt-in runtime's spec names the trees it has
+        layout = kit_json(f'{SPEC}/{name}/layout.json')
         dest = out / name
         if name == 'additions-xct' and xct_form is None:   # lab 3 v58: a derived-form tree made by an earlier derive is kept
             od = (old_machine.get('derived') or {}).get(name) or {}
@@ -521,21 +534,17 @@ def main():
             assert derived[name]['receipt_sha256'] == dlayout['receipt_sha256'], name + ' receipt differs from the one derived'
             continue
         if not a.force and dest.is_dir() and (dest / 'receipt.json').is_file() and sha(dest / 'receipt.json') == layout['receipt_sha256']:
-            derived[name] = {'path': str(dest), 'receipt_sha256': layout['receipt_sha256']}
-            if name == 'additions-xct':
-                derived[name]['xctest'] = {'form': 'pinned', 'version': '26.6', 'build': '17F113'}
+            derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **XCT_PINNED.get(name, {}))
             continue
         if name == 'additions-xct' and xcode is None:   # made from a user's Xcode: without one there is nothing to build (the folder may be read-only)
             say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
             continue
         if build_tree(name, layout, dest, root, xcode if name == 'additions-xct' else None):
             assert sha(dest / 'receipt.json') == layout['receipt_sha256'], name + ' receipt differs from the kit pin'
-            derived[name] = {'path': str(dest), 'receipt_sha256': layout['receipt_sha256']}
-            if name == 'additions-xct':
-                derived[name]['xctest'] = {'form': 'pinned', 'version': '26.6', 'build': '17F113'}
+            derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **XCT_PINNED.get(name, {}))
         else:
             say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
-    layout = kit_json('derive/runtime/layout.json')
+    layout = kit_json(f'{SPEC}/runtime/layout.json')
     dest = out / 'runtime'
     linked = derive_runtime(layout, dest, root, a.force)
     derived['runtime'] = {'path': str(dest), 'receipt_sha256': runtime_receipt(dest, linked_layout(layout, linked)),
@@ -556,9 +565,13 @@ def main():
     m = {'kind': 'frostline-machine', 'kit_recipe_sha256': recipe['kit']['recipe_content_sha256'], 'kit_version': recipe['version'],
          'runtime_base': {'path': str(layer), 'receipt_sha256': sha(layer / 'receipt.json'), 'inventory_sha256': inv},
          # canon4.11 H13: the runtime generation this machine was derived for, by name (kit_verify and launch.py compare it)
-         'generation': {'runtime_version': recipe['runtime_base'].get('runtime_version'), 'runtime_build': recipe['runtime_base'].get('runtime_build'),
+         'generation': {'runtime_version': desc['runtime']['version'] if other else recipe['runtime_base'].get('runtime_version'),
+                        'runtime_build': desc['runtime']['build'] if other else recipe['runtime_base'].get('runtime_build'),
                         'inventory_sha256': inv, 'kit_version': recipe['version']},
          'derived': derived, 'dns_upstream': str(arch), 'seconds': round(time.monotonic() - t0, 1)}
+    # the top level stays the default's; an opt-in runtime's inputs are runtimes[key], kept while they are this kit's
+    kept = {k: v for k, v in (old_machine.get('runtimes') or {}).items() if v.get('kit_recipe_sha256') == m['kit_recipe_sha256']}
+    m = dict(old_machine, runtimes=dict(kept, **{RUNTIME: m})) if other else dict(m, runtimes=kept) if kept else m
     tmp = STATE / '.machine.json.tmp'
     tmp.write_text(json.dumps(m, indent=1, sort_keys=True) + '\n')
     os.replace(tmp, STATE / 'machine.json')
