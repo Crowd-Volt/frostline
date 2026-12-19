@@ -27,7 +27,11 @@ type driver struct {
 	idle    *time.Timer // gives the device back after holdIdle without input
 	owner   string      // panel-<16 hex>: this panel's hold id, on every line it sends
 	held    bool
-	mu      sync.Mutex
+	// asked: the core was asked for the hold since the last give-back. A take that failed may still have been applied (its
+	// answer lost, or the socket's close cut it short), so the give-back releases whenever one was asked.
+	// A named release never ends another owner's hold, so that is safe.
+	asked bool
+	mu    sync.Mutex
 }
 
 func newOwner() string {
@@ -51,7 +55,7 @@ func (h *helper) take(ctx context.Context, fresh bool) bool {
 		}
 		return d.held
 	}
-	d.checked = now
+	d.checked, d.asked = now, true
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	args := map[string]any{"owner": d.owner, "seconds": holdSeconds, "if_free": true}
@@ -84,8 +88,8 @@ func (h *helper) take(ctx context.Context, fresh bool) bool {
 	return true
 }
 
-// giveBack ends this panel's hold, if it has one: when its socket closes, or when it has sent nothing for holdIdle. ctx must
-// not end with the socket: the give-back runs as it closes.
+// giveBack ends this panel's hold, if it has or may have one: when its socket closes, or when it has sent nothing for
+// holdIdle. ctx must not end with the socket: the give-back runs as it closes.
 func (h *helper) giveBack(ctx context.Context, why string) {
 	d := &h.drive
 	d.mu.Lock()
@@ -93,10 +97,10 @@ func (h *helper) giveBack(ctx context.Context, why string) {
 	if d.idle != nil {
 		d.idle.Stop()
 	}
-	if !d.held {
+	if !d.asked {
 		return
 	}
-	d.held, d.checked = false, time.Time{}
+	d.held, d.asked, d.checked = false, false, time.Time{}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	out, code, err := h.server.call(ctx, h.device.Name, "device release", map[string]any{"owner": d.owner})
@@ -105,6 +109,13 @@ func (h *helper) giveBack(ctx context.Context, why string) {
 	}
 	if err != nil {
 		h.server.trace("a panel's give-back of %s failed (%s): %v; its hold lapses on its own", h.device.Name, why, err)
+		return
+	}
+	var reply struct {
+		HeldByOther bool `json:"held_by_other"`
+	}
+	if json.Unmarshal(out, &reply) == nil && reply.HeldByOther {
+		h.server.trace("a panel's give-back of %s left another person's hold (%s)", h.device.Name, why)
 		return
 	}
 	h.server.trace("a panel gave %s back (%s)", h.device.Name, why)

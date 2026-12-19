@@ -218,6 +218,9 @@ func (h *helper) send(line *liveLine, touch bool, now time.Time) {
 // the call.
 func (h *helper) queue(ctx context.Context, verb string, args map[string]any, done func()) {
 	call := func() {
+		if ctx.Err() != nil { // the socket closed while this call waited: it is not this panel's input any more
+			return
+		}
 		if !h.take(ctx, true) {
 			return
 		}

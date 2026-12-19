@@ -1,8 +1,10 @@
 package devicehub
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -202,7 +204,7 @@ func TestAPanelsGiveBackLeavesAShellsHold(t *testing.T) {
 	tapOn(t, c)
 	live.line(t)
 	h.box.people.Hold("alpha", "", time.Minute) // a person's `device hold` from a shell
-	eventually(t, "the panel did not go idle", func() bool { return h.log.has("gave alpha back") })
+	eventually(t, "the panel did not go idle", func() bool { return h.log.has("give-back of alpha left another person's hold") })
 	if _, held := h.box.people.Held("alpha"); !held {
 		t.Fatal("the panel's idle give-back ended the shell's hold")
 	}
@@ -221,7 +223,7 @@ func TestAPanelsCloseLeavesTheBrowserViewsHold(t *testing.T) {
 	live.line(t)
 	h.box.people.Hold("alpha", "L1", time.Minute)
 	c.sendRaw(t, 0x80|opClose, nil, true)
-	eventually(t, "no give-back", func() bool { return h.log.has("gave alpha back") || h.log.has("give-back of alpha failed") })
+	eventually(t, "no give-back", func() bool { return h.log.has("give-back of alpha left another person's hold") })
 	if !drives(h.box.people, "L1") {
 		t.Fatal("the panel's close ended the browser view's hold")
 	}
@@ -229,7 +231,8 @@ func TestAPanelsCloseLeavesTheBrowserViewsHold(t *testing.T) {
 
 // SEC-3492 N1 (P3): steady input keeps the hold past the idle time, also when it is answered from the last ask.
 func TestSteadyInputKeepsThePanelsHold(t *testing.T) {
-	h := startHubWith(t, "", func(s *server) { s.holdIdle = 300 * time.Millisecond; s.holdRenew = time.Hour })
+	// The idle time is 10 steps of input, so a loaded box never gives the device back between two taps.
+	h := startHubWith(t, "", func(s *server) { s.holdIdle = time.Second; s.holdRenew = time.Hour })
 	c := openPanel(t, h)
 	live := h.box.nextLive(t)
 	for range 10 {
@@ -278,7 +281,15 @@ func TestAQueuedHomeNeverRunsAfterAnotherPersonTookTheDevice(t *testing.T) {
 	c.send(t, msgButton, map[string]any{"button": "home"})
 	eventually(t, "the first Home did not start", func() bool { return count("device home") == 1 })
 	c.send(t, msgButton, map[string]any{"button": "home"}) // waits behind the first
-	h.box.people.Hold("alpha", "L1", time.Minute)          // the browser view takes the device meanwhile
+	// A ping's pong means the read loop has handled the second Home, so a take made when the message came (not when the
+	// call's turn comes) has already passed: the test then fails every time the fix is undone.
+	c.sendRaw(t, 0x80|opPing, []byte("sync"), true)
+	for {
+		if op, msg := c.next(t); op == opPong && string(msg) == "sync" {
+			break
+		}
+	}
+	h.box.people.Hold("alpha", "L1", time.Minute) // the browser view takes the device meanwhile
 	close(gate)
 	eventually(t, "the second Home did not ask for the hold", func() bool { return count("device hold") >= 3 })
 	<-time.After(100 * time.Millisecond)
@@ -287,5 +298,115 @@ func TestAQueuedHomeNeverRunsAfterAnotherPersonTookTheDevice(t *testing.T) {
 	}
 	if !drives(h.box.people, "L1") {
 		t.Fatal("the panel took the device back")
+	}
+}
+
+// countVerb counts the box's calls of verb.
+func countVerb(h *testHub, verb string) int {
+	n := 0
+	for _, call := range h.box.called() {
+		if strings.Contains(call, "|"+verb+"|") {
+			n++
+		}
+	}
+	return n
+}
+
+// SEC-3492 F3 (P6): the core applied the hold but the hub was told the call failed; the panel's close still gives it back.
+func TestAPanelGivesBackAHoldWhoseAnswerWasLost(t *testing.T) {
+	var fail atomic.Bool
+	h := startHub(t, "")
+	orig := h.srv.call
+	h.srv.call = func(ctx context.Context, device, verb string, args any) ([]byte, int, error) {
+		out, code, err := orig(ctx, device, verb, args)
+		if verb == "device hold" && fail.Load() {
+			return nil, 0, context.DeadlineExceeded
+		}
+		return out, code, err
+	}
+	fail.Store(true)
+	c := openPanel(t, h)
+	_ = h.box.nextLive(t)
+	tapOn(t, c)
+	eventually(t, "no hold call", func() bool { return countVerb(h, "device hold") >= 1 })
+	c.sendRaw(t, 0x80|opClose, nil, true)
+	eventually(t, "the panel closed but its hold stands", func() bool { _, held := h.box.people.Held("alpha"); return !held })
+}
+
+// SEC-3492 D1 (P9): the panel holds, then a queued Home's take is still with the core when the socket closes: the close
+// cuts the take short, and the give-back still ends the panel's hold.
+func TestAPanelClosedDuringAQueuedTakeGivesTheDeviceBack(t *testing.T) {
+	h := startHub(t, "")
+	var slow atomic.Bool
+	inFlight := make(chan struct{}, 1)
+	orig := h.srv.call
+	h.srv.call = func(ctx context.Context, device, verb string, args any) ([]byte, int, error) {
+		if verb == "device hold" && slow.Load() {
+			inFlight <- struct{}{}
+			<-ctx.Done() // still on the wire (HoldIfFree, StopAgents, Landed) when the socket closes
+			return nil, 0, ctx.Err()
+		}
+		return orig(ctx, device, verb, args)
+	}
+	c := openPanel(t, h)
+	live := h.box.nextLive(t)
+	tapOn(t, c)
+	live.line(t)
+	if _, held := h.box.people.Held("alpha"); !held {
+		t.Fatal("the tap did not hold the device")
+	}
+	slow.Store(true)
+	c.send(t, msgButton, map[string]any{"button": "home"})
+	<-inFlight
+	c.sendRaw(t, 0x80|opClose, nil, true)
+	eventually(t, "the panel closed but its hold stands", func() bool { _, held := h.box.people.Held("alpha"); return !held })
+}
+
+// SEC-3492 D4 (P8): calls still queued when the socket closes never run, even on a transport that ignores a cancelled
+// ctx, and the panel's hold is given back.
+func TestCallsQueuedWhenThePanelClosesNeverRun(t *testing.T) {
+	h := startHub(t, "")
+	gate := make(chan struct{})
+	h.box.mu.Lock()
+	h.box.homeGate = gate
+	h.box.mu.Unlock()
+	c := openPanel(t, h)
+	live := h.box.nextLive(t)
+	tapOn(t, c)
+	live.line(t)
+	c.send(t, msgButton, map[string]any{"button": "home"})
+	eventually(t, "the first Home did not start", func() bool { return countVerb(h, "device home") == 1 })
+	c.send(t, msgButton, map[string]any{"button": "home"})
+	c.send(t, msgButton, map[string]any{"button": "home"})
+	c.sendRaw(t, 0x80|opPing, []byte("sync"), true) // both Homes are queued once the pong comes
+	for {
+		if op, msg := c.next(t); op == opPong && string(msg) == "sync" {
+			break
+		}
+	}
+	c.sendRaw(t, 0x80|opClose, nil, true)
+	eventually(t, "no give-back", func() bool { return h.log.has("gave alpha back") })
+	close(gate)
+	<-time.After(300 * time.Millisecond)
+	if n := countVerb(h, "device home"); n != 1 {
+		t.Fatalf("%d Homes ran; the queued ones ran after the panel closed", n)
+	}
+	if _, held := h.box.people.Held("alpha"); held {
+		t.Fatal("a queued call took the device back after the panel closed")
+	}
+}
+
+// SEC-hub-hold-fu N1: a call queued before the socket closed asks the core nothing when it runs after: no hold, no verb.
+// It runs the queued call itself, with no select and no timing, so the regression is caught every run.
+func TestAQueuedCallRunAfterTheSocketClosedAsksNothing(t *testing.T) {
+	h := startHub(t, "")
+	p := &helper{server: h.srv, device: device{Name: "alpha"}, calls: make(chan func(), 4)}
+	p.drive.owner = newOwner()
+	ctx, cancel := context.WithCancel(context.Background())
+	p.queue(ctx, "device home", map[string]any{"seconds": homeSeconds}, nil)
+	cancel() // the socket closed while the call waited
+	(<-p.calls)()
+	if n := countVerb(h, "device hold") + countVerb(h, "device home"); n != 0 {
+		t.Fatalf("a call queued before the close ran after it: %d core calls", n)
 	}
 }

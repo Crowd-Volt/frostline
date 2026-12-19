@@ -58,8 +58,9 @@ func fill(img *image.RGBA, x, y, scale int) {
 
 // showScreen acts on one of live's screen records. For home, locked or stalled it replaces the newest frame with a plain
 // frame of the same size that says so, so the panel never shows a frozen picture as if it were live, and a viewer who joins
-// while the device is locked never gets the picture from before the lock. Without a frame size yet there is
-// no picture to replace and nothing is shown.
+// while the device is locked never gets the picture from before the lock. Without a frame size there is
+// nothing to draw at: the held frame is dropped instead, so a late joiner gets no picture rather than the old one (SEC-3492
+// F4).
 func (s *session) showScreen(screen string, now time.Time) {
 	words, ok := screenWords[screen]
 	if !ok {
@@ -69,6 +70,9 @@ func (s *session) showScreen(screen string, now time.Time) {
 	w, h := s.last.w, s.last.h
 	s.mu.Unlock()
 	if w <= 0 || h <= 0 {
+		s.mu.Lock()
+		s.last.jpeg = nil
+		s.mu.Unlock()
 		return
 	}
 	picture, err := stateFrame(w, h, words)

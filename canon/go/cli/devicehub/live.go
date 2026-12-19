@@ -139,6 +139,9 @@ func (m *sessions) open(ctx context.Context, name string) *session {
 // stopped, the device's session changed, or a read failed.
 func (m *sessions) run(ctx context.Context, s *session) {
 	why := m.call(ctx, s)
+	s.mu.Lock()
+	s.last.jpeg = nil // a viewer who joins before the session is taken off the list gets no picture of the device session that ended
+	s.mu.Unlock()
 	m.mu.Lock()
 	if m.running[s.name] == s {
 		delete(m.running, s.name)

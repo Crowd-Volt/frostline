@@ -2,6 +2,8 @@ package devicehub
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
@@ -127,4 +129,40 @@ func mustState(t *testing.T, w, h int, words string) []byte {
 		t.Fatal(err)
 	}
 	return picture
+}
+
+// SEC-3492 F4 (P4): a frame record with no size, then a lock: a late joiner gets no picture, never the one from before.
+func TestALockAfterAFrameWithNoSizeDropsThePicture(t *testing.T) {
+	h := startHub(t, "")
+	body := openStream(t, h, "alpha", "avcc")
+	live := h.box.nextLive(t)
+	live.mu.Lock()
+	_, _ = fmt.Fprintf(live.out, `{"frame":1,"type":"image/jpeg","bytes":%d}`+"\n%s", len("PRELOCK"), "PRELOCK")
+	live.mu.Unlock()
+	if got := nextSeed(t, body, ""); string(got) != "PRELOCK" {
+		t.Fatalf("first %q", got)
+	}
+	live.screen("locked")
+	h.srv.live.mu.Lock()
+	s := h.srv.live.running["alpha"]
+	h.srv.live.mu.Unlock()
+	eventually(t, "the lock did not drop the picture", func() bool { f, _, _ := s.newest(); return len(f.jpeg) == 0 })
+}
+
+// A session whose live call ended keeps no picture: a viewer who joins before it is taken off the list gets none of the
+// device session that ended.
+func TestASessionDropsItsPictureWhenItsCallEnds(t *testing.T) {
+	box := newFakeBox(t)
+	m := newSessions(box.start, t.Logf)
+	s, leave := m.join(context.Background(), "alpha")
+	defer leave()
+	live := box.nextLive(t)
+	live.frame(1, "OLD-SESSION", time.Now())
+	eventually(t, "the frame did not arrive", func() bool { f, _, _ := s.newest(); return string(f.jpeg) == "OLD-SESSION" })
+	live.end()
+	<-s.ended
+	if f, _, _ := s.newest(); len(f.jpeg) != 0 {
+		t.Fatalf("the ended session still holds %q", f.jpeg)
+	}
+	m.stopAll()
 }
