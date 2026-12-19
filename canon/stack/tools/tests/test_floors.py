@@ -114,6 +114,22 @@ class Floors(unittest.TestCase):
         self.assertLess(ci, shell_number('FLOOR_DISK_GB'))
         self.assertIn('elif [ "$PREWARM" = 0 ]; then need_gb=$FLOOR_DISK_NO_PREWARM_GB;', INSTALL)
 
+    def test_only_a_first_install_with_no_prewarm_is_a_single_use_machine(self) -> None:
+        # it turns page-order records off (/etc/frostline/readahead); an update with --no-prewarm (`update --no-warm`) must not
+        start = INSTALL.index('if runtime_here "$STATE"; then\n  # an update asks')
+        block = INSTALL[start : INSTALL.index('; fi\n', INSTALL.index('else need_gb=$FLOOR_DISK_GB', start)) + 5]
+
+        def single_use(runtime: bool, prewarm: int) -> str:
+            head = (f'runtime_here(){{ return {0 if runtime else 1}; }}\n'
+                    f'SINGLE_USE=0 PREWARM={prewarm} LAUNCH_FLOOR_GB=10 FLOOR_DISK_GB=45 FLOOR_DISK_NO_PREWARM_GB=36 KIT=/nonexistent\n')
+            done = subprocess.run(['bash', '-c', head + block + 'echo $SINGLE_USE'], capture_output=True, text=True, check=True)
+            return done.stdout.split()[-1]
+
+        self.assertEqual(single_use(False, 0), '1')
+        self.assertEqual(single_use(False, 1), '0')
+        self.assertEqual(single_use(True, 0), '0')
+        self.assertIn('  if [ "$SINGLE_USE" = 1 ]; then\n    doit "Page-order records off', INSTALL)  # install.sh readahead_policy
+
 
 
 class UpdateFloor(unittest.TestCase):

@@ -2603,8 +2603,8 @@ READAHEAD_RECORD = 'record'   # the readahead tool's own verb, not frostline's
 
 
 def readahead_dir():
-    """lab 4 L4-0051: page working-set records (protected state root); None disables record and replay"""
-    if os.environ.get('FROSTLINE_READAHEAD', 'on') == 'off':
+    """lab 4 L4-0051: page working-set records (protected state root); None disables record and replay (install.sh SINGLE_USE)"""
+    if os.environ.get('FROSTLINE_READAHEAD', 'on') == 'off' or FC._etc('readahead') == 'off':
         return None
     d = CFG.protected / 'readahead'   # canon4.11: the resolver's protected state root
     try:
@@ -14655,9 +14655,9 @@ def _bg_restale(me, env):
 
 
 def _bg_restale_items(me, env, items, deadline):
-    rows, now = [], _admitted_shared_cache()   # the generation the active kit admitted (as _kbd_target); None: items keep theirs
+    rows, now, ra = [], _admitted_shared_cache(), readahead_dir()   # the generation the active kit admitted (as _kbd_target); None: items keep theirs
     items = [dict(x, key=now, rekeyed_from=x['key'][:12]) if now and x.get('key') != now and re.fullmatch(r'[0-9a-f]{64}', str(x.get('key'))) else x for x in items]
-    for key in dict.fromkeys(x.get('key') for x in items):
+    for key in dict.fromkeys(x.get('key') for x in items) if ra else ():   # SEC-3454 F2: records off since this pass began
         if key == 'none':   # L4-0140: queued by an uncached launch; the background device maps the cache, so the app's next
             continue        # foreground launch records it (_order_fg_record), in the state it actually runs in
         group = [x for x in items if x.get('key') == key]
@@ -14666,7 +14666,7 @@ def _bg_restale_items(me, env, items, deadline):
             out = []
             for it in group:
                 path, variant = Path(it['app']), it.get('variant') or ''
-                rp = readahead_dir() / (readahead_order_key(str(path), variant or None) + '.order.marshal')
+                rp = ra / (readahead_order_key(str(path), variant or None) + '.order.marshal')
                 if not path.is_dir():
                     out.append({'app': str(path), 'variant': variant, 'dropped': 'app gone'})
                     continue

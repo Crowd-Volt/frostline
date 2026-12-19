@@ -1221,6 +1221,29 @@ class OneNamespaceAnAccount(unittest.TestCase):
             ):
                 self.assertEqual(N.admin_files(), {"run": "\ufffd\ufffd", "ksm": "1\n"})
 
+    def test_a_single_use_machines_records_off_reaches_the_namespace_only_as_roots(
+        self,
+    ) -> None:
+        """SEC-3454 F1: the core reads /etc/frostline/readahead in the account's namespace, whose /etc/frostline is a copy of root's
+        settings: the file is one of them, and one that is not root's is left out."""
+        self.assertIn("readahead", N.ADMIN_FILES)
+        with scratch_dir() as d:
+            Path(d, "readahead").write_text("off\n")
+            real = os.lstat
+            for uid, want in ((0, {"readahead": "off\n"}), (1000, {})):
+
+                def owned(p: str, uid: int = uid) -> os.stat_result:
+                    st = real(p)
+                    return os.stat_result((st.st_mode & ~0o022, *st[1:4], uid, *st[5:]))
+
+                with (
+                    self.subTest(uid=uid),
+                    mock.patch.object(N, "ETC", d),
+                    mock.patch.object(N, "check_root_path"),
+                    mock.patch.object(N.os, "lstat", side_effect=owned),
+                ):
+                    self.assertEqual(N.admin_files(), want)
+
     def test_the_compiler_lane_setting_reaches_the_namespace_only_as_roots(
         self,
     ) -> None:

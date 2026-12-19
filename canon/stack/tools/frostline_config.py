@@ -41,7 +41,7 @@ def _etc(name):
     try:
         v = p.read_text().strip()
         return v or None
-    except OSError:
+    except (OSError, ValueError):   # SEC-3454 F3: text that is not UTF-8 reads as no setting
         return None
 
 

@@ -29,6 +29,8 @@
 #                     `frostline test xctest`. To add or change it later: sudo bash /opt/frostline/install/install.sh --yes
 #                     --xctest-platform DIR
 #   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
+#                     On a first install it marks a single-use machine (a CI runner): page-order records off, in
+#                     /etc/frostline/readahead; an install or `frostline update` without it turns them back on, and says so.
 #   --keep-prev       on an upgrade, keep the previous kit (PREFIX-kits/prev) even when no device uses it any more
 #   --single-owner    one person (or one CI job) owns every device on this box: start the kernel's page merging (ksmd) at
 #                     boot and let devices join it (about twice as many idle devices fit in the same memory).
@@ -73,7 +75,7 @@ KIT_PIN_NAME=""
 KIT_PIN_SHA256=""
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
-KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; IMPORT=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
+KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; IMPORT=""; XCTEST=""; PREWARM=1; SINGLE_USE=0; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -1767,7 +1769,7 @@ if runtime_here "$STATE"; then
   if [ -d "$KIT" ]; then kit_bytes=$(du -sb -- "$KIT" 2>/dev/null | cut -f1); elif [ -f "$KIT" ]; then kit_bytes=$(stat -c %s -- "$KIT" 2>/dev/null); fi
   kit_gb=$(( (2 * ${kit_bytes:-0} + 1073741823) / 1073741824 + 1 ))
   need_gb=$(( LAUNCH_FLOOR_GB + kit_gb )); why_gb="the launch floor $LAUNCH_FLOOR_GB GB, this kit unpacked beside the active one and 1 GB slack: $kit_gb GB"
-elif [ "$PREWARM" = 0 ]; then need_gb=$FLOOR_DISK_NO_PREWARM_GB; why_gb="17 GB runtime and what setting it up keeps free; --no-prewarm leaves the first launch for later"
+elif [ "$PREWARM" = 0 ]; then need_gb=$FLOOR_DISK_NO_PREWARM_GB; SINGLE_USE=1; why_gb="17 GB runtime and what setting it up keeps free; --no-prewarm leaves the first launch for later"
 else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
 # alpha-4.38.5 team box: 21 GB free against the 20 GB floor. The prune that follows an install comes too late for an upgrade
 # that is short of space, so such an upgrade prunes first: never the active kit, the rollback target or the kit being installed.
@@ -2821,6 +2823,28 @@ if [ "$PHASE" = apply ]; then
   fi
   doit "The account's view of the shared store" python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"
 fi
+# etc_put DIR NAME TEXT: root's DIR/NAME = TEXT, 0644, written beside it and renamed over it, so a reader never sees it half
+# written and a link at that path is replaced, not followed
+etc_put() {
+  rm -f -- "$1/$2.partial" && printf '%s\n' "$3" > "$1/$2.partial" && chown root:root -- "$1/$2.partial" && chmod 0644 -- "$1/$2.partial" \
+    && mv -T -- "$1/$2.partial" "$1/$2"
+}
+# readahead_policy DIR: a first install with --no-prewarm is a single-use machine (a CI runner): page-order records cost it CPU in
+# its first launch and nothing there replays them (MEASURED 2026-12-18, 2-vCPU hosted runner: the tracer held one CPU for about
+# 95 s), so they are off: DIR/readahead, root's, which the namespace service copies into each account's /etc/frostline
+# (frostline_nsd.ADMIN_FILES) for frostline_core.readahead_dir. Before section 7 starts the core, whose namespace takes that copy
+# and which every later step reuses until the core starts again. An install with the first launch takes it back out and says so, an administrator's own `off` too (F4); an update with --no-prewarm
+# (a runtime already here) leaves it as it is.
+readahead_policy() {
+  if [ "$SINGLE_USE" = 1 ]; then
+    doit "Page-order records off (single-use machine: --no-prewarm)" etc_put "$1" readahead off
+  elif [ "$PREWARM" = 1 ] && { [ -e "$1/readahead" ] || [ -L "$1/readahead" ]; }; then
+    local was="was not a plain file"   # SEC-3454 delta D2: never read through a link, nor block on a FIFO
+    if [ -f "$1/readahead" ] && [ ! -L "$1/readahead" ]; then was="said $(head -c 16 -- "$1/readahead" 2>/dev/null | tr -dc 'a-z')"; fi
+    doit "Page-order records on again: $1/readahead $was, and an install with the first launch takes it out (write it again after an update to keep them off)" rm -f -- "$1/readahead"
+  fi
+}
+readahead_policy /etc/frostline
 # ---- 7. the account's units: the core and the daily cleanup -----------------------------------------------------------
 # User units, in /etc/systemd/user (root's, read-only to everyone), enabled in the account's own manager. A restart drains
 # frostline-core (5 s) while systemd keeps the socket, so callers wait instead of being refused; devices are launch units of the
@@ -3106,7 +3130,7 @@ elif [ "$SINGLE_OWNER" = 0 ] && [ "$KSM_NOW" = single-owner ]; then
 fi
 # Code Mode is on by default (no file); --no-code-mode writes the admin's `off`. The file is root's, and an upgrade keeps it.
 if [ "$CODE_MODE" = 0 ]; then
-  doit "Code Mode off (--no-code-mode)" sh -c "printf 'off\n' > /etc/frostline/run && chown root:root /etc/frostline/run && chmod 0644 /etc/frostline/run"
+  doit "Code Mode off (--no-code-mode)" etc_put /etc/frostline run off
 fi
 echo
 if [ "$MODE" = check ]; then
