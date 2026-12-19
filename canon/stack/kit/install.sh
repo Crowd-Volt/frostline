@@ -56,7 +56,7 @@
 # this one in one step, with every device down: your apps and their data are copied to your own state, the old units, sudo rules
 # and caller policy are removed, and the old state is left where it is for you to delete, closed to every account but root.
 #
-# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.12 with Landlock ABI 6 and PROCMAP_QUERY, 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
+# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.12 with Landlock ABI 6, PROCMAP_QUERY and CONFIG_ANON_VMA_NAME, 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils), raises fs.inotify.max_user_watches and max_user_instances, turns lingering on for the account, unpacks the kit, adds the
 # `frostline` command, the core's user units and the account's daily cleanup timer, runs `frostline setup`, then installs in the
@@ -1679,6 +1679,28 @@ case "$ll" in
      else bad "kernel Landlock" "$kv has Landlock ABI $ll; devices need ABI 6 (Linux 6.12+), which stops a device from signalling, or reaching the abstract sockets of, processes outside it: $kfix, then run this installer again"; fi ;;
 esac
 # <<< landlock row
+# mldr names every Mach VM_PROT_NONE reservation (prctl PR_SET_VMA_ANON_NAME) and finds it again by that name. A kernel built
+# without CONFIG_ANON_VMA_NAME answers EINVAL, the guard fails closed and every app aborts at start (MEASURED 2026-12-19 on Debian
+# 13's 6.12.122+deb13-cloud-arm64: DisplayHost aborted 0.4 ms after exec, the launch stopped at 68 s). No version implies the
+# option, so ask: name one page, find the name in /proc/self/maps. frostline_hostcheck.py VMA_NAME_PROBE is the same text for
+# doctor (test_vma_name_check compares them). Anything but "ok" refuses, as Landlock's row does: a probe that could not ask
+# proves nothing, and the box would install and then abort every app.
+# >>> vma name row
+vn=$(python3 -I -c 'import ctypes,mmap,os
+l=ctypes.CDLL(None,use_errno=True); l.mmap.restype=ctypes.c_void_p
+l.mmap.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_long]
+n=os.sysconf("SC_PAGE_SIZE"); a=l.mmap(None,n,0,mmap.MAP_PRIVATE|mmap.MAP_ANONYMOUS,-1,0)
+if a is None or a==ctypes.c_void_p(-1).value: raise SystemExit("error:mmap "+os.strerror(ctypes.get_errno()))
+r=l.prctl(int.from_bytes(b"SVMA","big"),0,ctypes.c_ulong(a),ctypes.c_ulong(n),b"frostline-probe"); e=ctypes.get_errno()
+named=any(x.rstrip().endswith("[anon:frostline-probe]") for x in open("/proc/self/maps"))
+print("ok" if r==0 and named else "missing:"+os.strerror(e) if r and e==22 else "error:"+(os.strerror(e) if r else "name not in maps"))' 2>&1) || vn="error:$(printf '%s\n' "$vn" | tail -n 1)"
+vn=$(printf '%s' "$vn" | tr -cd '[:print:]' | cut -c1-200)
+case "$vn" in
+  ok) ok "kernel VMA names" "names anonymous memory" ;;
+  missing:*) bad "kernel VMA names" "$kv cannot name anonymous memory (prctl PR_SET_VMA_ANON_NAME: ${vn#missing:}): it was built without CONFIG_ANON_VMA_NAME, so mldr's VM guard fails closed and every app aborts at start; boot a kernel built with CONFIG_ANON_VMA_NAME=y: the Ubuntu 24.04 and 26.04 cloud kernels have it (MEASURED on linux-aws and linux-azure); no Debian 13 kernel does (6.12 and trixie-backports 7.3 leave it off), so on Debian use Ubuntu 24.04 or newer, or build your own kernel with it" ;;
+  *) bad "kernel VMA names" "could not ask $kv whether it names anonymous memory (${vn#error:}); mldr's VM guard needs CONFIG_ANON_VMA_NAME: put that right, or boot a kernel built with CONFIG_ANON_VMA_NAME=y: the Ubuntu 24.04 and 26.04 cloud kernels have it (MEASURED on linux-aws and linux-azure); no Debian 13 kernel does (6.12 and trixie-backports 7.3 leave it off), so on Debian use Ubuntu 24.04 or newer, or build your own kernel with it" ;;
+esac
+# <<< vma name row
 # gpu trial (MEASURED on AWS g5g, Graviton2): Frostline's core and Apple's JavaScriptCore use instructions an ARMv8.2 CPU
 # lacks; every launch then dies with SIGILL. Stop here with the reason (frostline_hostcheck.py CPU_REQUIRED is the same list).
 if [ "$arch" = aarch64 ]; then

@@ -173,8 +173,8 @@ def os_release(path: str = '/etc/os-release') -> dict[str, str]:
 
 def kernel_upgrade(release: str, osr: dict[str, str] | None = None) -> str:
     """How this distribution gets a Linux 6.13+ kernel; install.sh's kfix is the same table. MEASURED 12-18 on fresh VMs: Ubuntu
-    22.04's newest kernel (HWE and linux-aws) is 6.8, so no package fixes it; Debian 13's stock 6.12 has every refused need and its
-    backports kernel adds PIDFD_GET_INFO."""
+    22.04's newest kernel (HWE and linux-aws) is 6.8, so no package fixes it; Debian 13's stock 6.12 meets the version floor and
+    its backports kernel adds PIDFD_GET_INFO (neither has CONFIG_ANON_VMA_NAME: vma_name_check)."""
     osr = os_release() if osr is None else osr
     def clean(key: str) -> str:   # printed: only [A-Za-z0-9._-] (SEC-3442 F5; install.sh keeps the same)
         return re.sub(r'[^A-Za-z0-9._-]', '', osr.get(key, ''))
@@ -250,6 +250,51 @@ def pidfd_info_check(release=None, ioctl=fcntl.ioctl):
                 'fix': 'ask the box admin to check PIDFD_GET_INFO access, then rerun frostline doctor'}
     finally:
         os.close(fd)
+
+
+# item 7 (MEASURED 2026-12-19 on Debian 13's 6.12.122+deb13-cloud-arm64, kit 4.38.47): mldr names every Mach VM_PROT_NONE
+# reservation with prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME) and finds it again by that name (vm_guard_reserve_none, darling
+# series 0059). A kernel built without CONFIG_ANON_VMA_NAME answers EINVAL; the guard fails closed and the first guest
+# (DisplayHost) aborts about 0.4 ms after exec, so no app can start. No kernel version implies the option: it is a build
+# choice (Ubuntu's aws and azure kernels have it; every Debian 13 arm64 kernel, 6.12 and trixie-backports 7.3, leaves it off).
+# PR_SET_VMA is "SVMA" as a big-endian word (include/uapi/linux/prctl.h). Ask the running kernel: name one anonymous page, then look for the name in /proc/self/maps. install.sh's `vma name row` runs
+# this same text (test_vma_name_check compares them); anything but "ok" refuses there, as Landlock's row does.
+VMA_NAME_PROBE = (
+    'import ctypes,mmap,os\n'
+    'l=ctypes.CDLL(None,use_errno=True); l.mmap.restype=ctypes.c_void_p\n'
+    'l.mmap.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_long]\n'
+    'n=os.sysconf("SC_PAGE_SIZE"); a=l.mmap(None,n,0,mmap.MAP_PRIVATE|mmap.MAP_ANONYMOUS,-1,0)\n'
+    'if a is None or a==ctypes.c_void_p(-1).value: raise SystemExit("error:mmap "+os.strerror(ctypes.get_errno()))\n'
+    'r=l.prctl(int.from_bytes(b"SVMA","big"),0,ctypes.c_ulong(a),ctypes.c_ulong(n),b"frostline-probe"); e=ctypes.get_errno()\n'
+    'named=any(x.rstrip().endswith("[anon:frostline-probe]") for x in open("/proc/self/maps"))\n'
+    'print("ok" if r==0 and named else "missing:"+os.strerror(e) if r and e==22 else "error:"+(os.strerror(e) if r else "name not in maps"))')
+VMA_NAME_FIX = ('boot a kernel built with CONFIG_ANON_VMA_NAME=y: the Ubuntu 24.04 and 26.04 cloud kernels have it (MEASURED on '
+                'linux-aws and linux-azure); no Debian 13 kernel does (6.12 and trixie-backports 7.3 leave it off), so on Debian '
+                'use Ubuntu 24.04 or newer, or build your own kernel with it')
+
+
+def _vma_name_probe() -> str:
+    """VMA_NAME_PROBE's answer, run in a fresh interpreter so the named page never lives in doctor's own process"""
+    p = subprocess.run([sys.executable, '-I', '-c', VMA_NAME_PROBE], capture_output=True, text=True, timeout=30)
+    return p.stdout.strip() or (p.stderr.strip().splitlines() or ['no answer'])[-1]
+
+
+def vma_name_check(release: str | None = None, probe: Callable[[], str] = _vma_name_probe) -> dict[str, Any]:
+    """{'status', 'saw', 'fix'}: whether this kernel names anonymous memory (CONFIG_ANON_VMA_NAME), which mldr's VM guard needs"""
+    release = release or platform.release()
+    try:
+        got = probe()
+    except (OSError, subprocess.SubprocessError) as e:
+        got = f'error:{e}'
+    got = re.sub(r'[^ -~]', '', got)[:200]
+    if got == 'ok':
+        return {'status': 'ok', 'saw': f'names anonymous memory ({release})', 'fix': None}
+    if got.startswith('missing:'):
+        return {'status': 'fail', 'saw': f'{release} cannot name anonymous memory (prctl PR_SET_VMA_ANON_NAME: {got[8:]}): this '
+                "kernel was built without CONFIG_ANON_VMA_NAME, mldr's VM guard fails closed and every app aborts at start",
+                'fix': VMA_NAME_FIX}
+    return {'status': 'fail', 'saw': f"could not ask {release} whether it names anonymous memory ({got.removeprefix('error:')}); "
+            "mldr's VM guard needs CONFIG_ANON_VMA_NAME", 'fix': 'put that right, or ' + VMA_NAME_FIX}
 
 
 def launch_namespace_check(cfg):
@@ -576,6 +621,8 @@ def run(cfg, read_session=None):
     out.append(_check('kernel', 'ok' if new_enough else 'fail', k, None if new_enough else f'needs Linux 6.12 or newer: {kernel_upgrade(k)}'))
     pq = procmap_query_check(k)
     out.append(_check('kernel PROCMAP_QUERY', pq['status'], pq['saw'], pq['fix']))
+    vn = vma_name_check(k)
+    out.append(_check('kernel VMA names', vn['status'], vn['saw'], vn['fix']))
     pi = pidfd_info_check(k)
     out.append(_check('kernel PIDFD_GET_INFO', pi['status'], pi['saw'], pi['fix']))
     ps = os.sysconf('SC_PAGE_SIZE')
