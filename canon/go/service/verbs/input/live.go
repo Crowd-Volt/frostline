@@ -33,10 +33,17 @@ import (
 //	{"frame":SEQ,"presented_unix_ms":T,"w":402,"h":874,"type":"image/jpeg","bytes":N}   then N bytes of JPEG
 //	{"input":K,"kind":"tap","ok":true,"sent_ms":12.3}                       one per stdin line, when it was sent (or why not)
 //	{"call":C,"row":{"t":T,"argv":[...],"result":{...}}}                    each call made on the device by anyone else
+//	{"screen":"home"|"locked"|"stalled"|"shown"[,"error":"..."]}            the screen stopped or started flowing
 //
 // SEQ is the display's presentation count (the `look --now` frame seq): a frame is sent when it moves, and a frame whose
 // pixels equal the last one sent is skipped. presented_unix_ms is when the screen last changed, on the host's clock (absent when
-// it cannot be told). stdin is one JSON object a line: {"kind":"tap","x":X,"y":Y[,"hold_ms":40]},
+// it cannot be told). A screen record says why frames stop and that they flow again: "home" (`device home` sent the app to the
+// background), "locked" (`device lock`) or "stalled" (the display did not draw a frame in time; its "error" is a fixed sentence
+// saying which way) say the last frame sent stays the screen until a "shown" record, which comes just before the next frame.
+// None of them ends the session: the display host draws no frame for an app out of sight, and the session waits for it to
+// come back.
+//
+// stdin is one JSON object a line: {"kind":"tap","x":X,"y":Y[,"hold_ms":40]},
 // {"kind":"swipe","x1":..,"y1":..,"x2":..,"y2":..[,"ms":300]} or {"kind":"touch","fingers":[[[t_ms,x,y],...],...]}, in interface
 // points; {"kind":"type","text":"..."} (1 to 200 characters a US keyboard has, playing at most 20 s at the device's time scale) or {"kind":"key","name":"return"}, as keys to
 // whatever has the focus. A line may name "owner": the hold id it was sent under (`device hold --owner`). Each line is checked as
@@ -91,6 +98,7 @@ type liveRecord struct { //nolint:govet // wire key order
 	Media     *float64        `json:"media,omitempty"` // when the frame was rendered, on FLS1's media clock
 	Input     *int            `json:"input,omitempty"`
 	Call      *int            `json:"call,omitempty"`
+	Screen    string          `json:"screen,omitempty"`
 	Row       json.RawMessage `json:"row,omitempty"`
 	Kind      string          `json:"kind,omitempty"`
 	OK        *bool           `json:"ok,omitempty"`
@@ -219,13 +227,25 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 }
 
 // pump sends each presented frame until ctx ends: wait for the display to present past the last frame sent, capture, and send
-// when the pixels moved. A capture is one render on demand; nothing holds the display's frames between presents.
+// when the pixels moved. A capture is one render on demand; nothing holds the display's frames between presents. An app that
+// `device home` or `device lock` holds out of sight has no frame to capture (the display host serves no request for it), and a
+// capture the display did not answer in time has none either: the pump says so once with a screen record, holds the last frame,
+// and captures again when the display presents (or within livePresent). It ends when ctx does, the device's session changes, or
+// a read fails any other way.
 func pump(ctx context.Context, obs ports.Observer, out *liveOut) (int, error) {
 	var sent int
 	var last uint64
 	var digest [32]byte
 	checked := time.Now()
-	first := true
+	owed := true // a capture is due whatever the count says: the first frame, and the next one after a hold or a stall
+	told := ports.SceneShown
+	tell := func(screen ports.SceneHold, why string) error {
+		if screen == told {
+			return nil
+		}
+		told = screen
+		return out.write(&liveRecord{Screen: screenWord(screen), Error: why}, nil)
+	}
 	for ctx.Err() == nil {
 		if time.Since(checked) > liveCheck {
 			if err := obs.Check(ctx); err != nil {
@@ -234,25 +254,38 @@ func pump(ctx context.Context, obs ports.Observer, out *liveOut) (int, error) {
 			checked = time.Now()
 		}
 		count, known := obs.Activity(ctx)
-		if !first && known && count == last {
+		if !owed && known && count == last {
 			if err := obs.AwaitPresent(ctx, last, livePresent); err != nil && ctx.Err() == nil {
 				return sent, fmt.Errorf("wait for the display: %w", err)
 			}
 			continue
 		}
-		pixels, err := obs.Frame(ctx)
-		if err != nil {
-			return sent, unlessEnded(ctx, fmt.Errorf("capture a frame: %w", err))
+		pixels, hold, why, err := look(ctx, obs)
+		if err != nil || ctx.Err() != nil {
+			return sent, err
 		}
-		last, first = count, false
+		if hold != ports.SceneShown {
+			if werr := tell(hold, why); werr != nil {
+				return sent, werr
+			}
+			last, owed = count, true
+			if werr := obs.AwaitPresent(ctx, count, livePresent); werr != nil && ctx.Err() == nil {
+				return sent, fmt.Errorf("wait for the display: %w", werr)
+			}
+			continue
+		}
+		last, owed = count, false
 		sum := sha256.Sum256(pixels.RGBA)
-		if sum == digest {
+		if sum == digest && told == ports.SceneShown {
 			continue
 		}
 		digest = sum
 		body, err := encodeJPEG(&pixels)
 		if err != nil {
 			return sent, err
+		}
+		if werr := tell(ports.SceneShown, ""); werr != nil {
+			return sent, werr
 		}
 		head := &liveRecord{Frame: &count, Type: "image/jpeg", W: pixels.Width, H: pixels.Height, Bytes: len(body)}
 		if pixels.Media > 0 { // the page draws its scene at this picture's moment wherever the picture shows through
@@ -269,6 +302,66 @@ func pump(ctx context.Context, obs ports.Observer, out *liveOut) (int, error) {
 		sent++
 	}
 	return sent, nil
+}
+
+// look is the screen now: its pixels, or what keeps them from the pump: a hold (`device home`, `device lock`), or liveStalled
+// with why when the display did not answer the capture while the app was shown. err is a failed read that ends the session (nil
+// when the session's own end cut the capture off).
+func look(ctx context.Context, obs ports.Observer) (ports.Pixels, ports.SceneHold, string, error) {
+	if hold := obs.Scene(ctx); hold != ports.SceneShown {
+		return ports.Pixels{}, hold, "", nil
+	}
+	pixels, err := obs.Frame(ctx)
+	if err == nil {
+		return pixels, ports.SceneShown, "", nil
+	}
+	if ctx.Err() != nil || !captureUnanswered(err) {
+		return ports.Pixels{}, ports.SceneShown, "", unlessEnded(ctx, fmt.Errorf("capture a frame: %w", err))
+	}
+	if hold := obs.Scene(ctx); hold != ports.SceneShown { // sent out of sight while the request was out: why it went unanswered
+		return ports.Pixels{}, hold, "", nil
+	}
+	return ports.Pixels{}, liveStalled, stallWhy(err), nil
+}
+
+// stallWhy is a stall record's error: a fixed sentence from the read's kind and state, never the read's own text, which
+// carries the resident's message (guest-side, up to the control reply's size) or a socket's path.
+func stallWhy(err error) string {
+	var read *ports.ReadError
+	if errors.As(err, &read) && read != nil && read.Kind == ports.ReadStalled {
+		switch read.State {
+		case "no-pickup", "queued", "blocked", "walking":
+			return "the display did not answer the frame request (" + read.State + ")"
+		}
+		return "the display did not answer the frame request"
+	}
+	return "the display did not draw a frame in time"
+}
+
+// liveStalled is the pump's own hold: the display did not answer a capture in time while the app was shown.
+const liveStalled ports.SceneHold = -1
+
+// screenWord is a hold's word in a screen record.
+func screenWord(hold ports.SceneHold) string {
+	switch hold {
+	case ports.SceneHome:
+		return "home"
+	case ports.SceneLocked:
+		return "locked"
+	case liveStalled:
+		return "stalled"
+	case ports.SceneShown:
+	}
+	return "shown"
+}
+
+// captureUnanswered says a capture failed only because the display did not answer it in time: the device is still up.
+func captureUnanswered(err error) bool {
+	var read *ports.ReadError
+	if !errors.As(err, &read) || read == nil {
+		return false
+	}
+	return read.Kind == ports.ReadTimedOut || read.Kind == ports.ReadStalled
 }
 
 // relayCalls sends each call row as a record until ctx ends or the output fails.

@@ -71,13 +71,43 @@ func TestLiveTypingIsKeysAndItsErrorsNeverRepeatTheText(t *testing.T) {
 // liveScreen is a display that presents the frames it is given, one per present.
 type liveScreen struct {
 	ports.Observer
+	// fail answers each capture while it is set, as the display host does a request made while the app is out of sight
+	fail     error
 	presents chan struct{}
-	frames   [][]byte
-	mu       sync.Mutex
-	count    uint64
-	checks   int
-	gone     bool
-	media    float64 // each frame's render time: this, plus a millisecond a present (0: none said)
+	// changes are applied by AwaitPresent as a present: only while the pump waits, so each lands after its last capture
+	changes chan func()
+	ended   chan struct{} // closed when runPump's pump returns
+	frames  [][]byte
+	mu      sync.Mutex
+	count   uint64
+	checks  int
+	hold    ports.SceneHold
+	media   float64 // each frame's render time: this, plus a millisecond a present (0: none said)
+	gone    bool
+	// homeOnCapture sends the app home during a capture that fails: Home landing after the pump looked at the scene
+	homeOnCapture bool
+}
+
+func (s *liveScreen) Scene(context.Context) ports.SceneHold {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hold
+}
+
+// set changes what the screen is and presents once (the count moves, as `device home` moves it), when the pump next waits.
+func (s *liveScreen) set(hold ports.SceneHold, fail error) {
+	s.change(func() { s.hold, s.fail = hold, fail })
+}
+
+// settle returns once the pump waits again: what it made of the last change is written.
+func (s *liveScreen) settle() { s.change(func() {}) }
+
+// change hands f to the pump's next wait; a pump that ended takes none (the test then says how it ended).
+func (s *liveScreen) change(f func()) {
+	select {
+	case s.changes <- f:
+	case <-s.ended:
+	}
 }
 
 func (s *liveScreen) Activity(context.Context) (uint64, bool) {
@@ -92,6 +122,11 @@ func (s *liveScreen) AwaitPresent(ctx context.Context, after uint64, wait time.D
 		s.mu.Lock()
 		s.count++
 		s.mu.Unlock()
+	case change := <-s.changes:
+		s.mu.Lock()
+		change()
+		s.count++
+		s.mu.Unlock()
 	case <-ctx.Done():
 	case <-time.After(wait):
 	}
@@ -101,6 +136,12 @@ func (s *liveScreen) AwaitPresent(ctx context.Context, after uint64, wait time.D
 func (s *liveScreen) Frame(context.Context) (ports.Pixels, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fail != nil {
+		if s.homeOnCapture {
+			s.hold = ports.SceneHome
+		}
+		return ports.Pixels{}, s.fail
+	}
 	i := min(int(s.count), len(s.frames)-1) //nolint:gosec // a test's small count
 	at := s.media
 	if at > 0 {
@@ -193,6 +234,124 @@ func TestEachLiveFrameSaysWhenItWasRenderedOnTheScenesClock(t *testing.T) {
 	heads, _ := records(t, buf.Bytes())
 	if len(heads) != 2 || heads[0].Media == nil || heads[1].Media == nil || *heads[0].Media != 700 || *heads[1].Media != 700.001 {
 		t.Fatalf("records = %+v", heads)
+	}
+}
+
+// timedOut is the capture DisplayHost did not answer (MEASURED 4.38.47: a request made while `device home` holds the app out of
+// sight is served only once it is back).
+func timedOut() error {
+	return &ports.ReadError{Kind: ports.ReadTimedOut,
+		Cause: errors.New(`resident control "timeout": "DisplayHost did not draw the requested frame in time; no older frame is returned"`)}
+}
+
+// runPump runs pump on screen until stop is called, and returns what it sent and how it ended.
+func runPump(t *testing.T, screen *liveScreen) (stop func() (int, []liveRecord, error)) {
+	t.Helper()
+	var buf bytes.Buffer
+	out := &liveOut{w: &buf}
+	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		err error
+		n   int
+	}
+	done := make(chan result, 1)
+	screen.ended = make(chan struct{})
+	go func() {
+		n, err := pump(ctx, screen, out)
+		done <- result{err: err, n: n}
+		close(screen.ended)
+	}()
+	return func() (int, []liveRecord, error) {
+		cancel()
+		r := <-done
+		heads, _ := records(t, buf.Bytes())
+		return r.n, heads, r.err
+	}
+}
+
+// screens is the stream's frames and screen records, in order: "frame" for a frame, else the screen word.
+func screens(heads []liveRecord) []string {
+	var got []string
+	for i := range heads {
+		switch {
+		case heads[i].Frame != nil:
+			got = append(got, "frame")
+		case heads[i].Screen != "":
+			got = append(got, heads[i].Screen)
+		}
+	}
+	return got
+}
+
+// The bug: `device home` moved the count, the pump's capture went unanswered and the session ended, so
+// `device foreground` brought back a screen nobody streamed. Now the pump holds the last frame through Home, says so, and sends
+// the screen again when the app is back, even when its pixels are the ones it left with.
+func TestTheLivePumpHoldsTheLastFrameThroughHomeAndGoesOnAfterForeground(t *testing.T) {
+	black := make([]byte, 16)
+	screen := &liveScreen{presents: make(chan struct{}), changes: make(chan func()), frames: [][]byte{black}}
+	stop := runPump(t, screen)
+	screen.set(ports.SceneHome, timedOut()) // device home: out of sight, and a request is not served
+	screen.settle()                         // presents while away capture nothing
+	screen.set(ports.SceneShown, nil)       // device foreground
+	screen.settle()                         // the same pixels again: nothing more is sent
+	n, heads, err := stop()
+	if err != nil {
+		t.Fatalf("the pump ended: %v", err)
+	}
+	if got := strings.Join(screens(heads), " "); got != "frame home shown frame" || n != 2 {
+		t.Fatalf("stream = %q (%d frames), want %q", got, n, "frame home shown frame")
+	}
+	if len(heads) < 2 || heads[1].Error != "" {
+		t.Fatalf("a home record carries no error: %+v", heads)
+	}
+}
+
+// Home can land between the pump's look at the scene and its capture: the capture then goes unanswered while the scene says
+// shown, and the pump looks again before it calls the display stalled.
+func TestALiveCaptureThatHomeCutsOffIsAHoldNotAnEnd(t *testing.T) {
+	screen := &liveScreen{presents: make(chan struct{}), changes: make(chan func()), frames: [][]byte{make([]byte, 16)}}
+	stop := runPump(t, screen)
+	screen.change(func() { screen.fail, screen.homeOnCapture = timedOut(), true }) // Home lands while the request is out
+	screen.set(ports.SceneShown, nil)
+	screen.settle()
+	_, heads, err := stop()
+	if err != nil {
+		t.Fatalf("the pump ended: %v", err)
+	}
+	if got := strings.Join(screens(heads), " "); got != "frame home shown frame" {
+		t.Fatalf("stream = %q, want %q", got, "frame home shown frame")
+	}
+}
+
+// A display that does not answer while the app is shown is a stall, not an end: the session says so with the read's error,
+// tries again, and goes on when the display answers.
+func TestALiveCaptureTheDisplayDoesNotAnswerIsAStallItRecoversFrom(t *testing.T) {
+	black, white := make([]byte, 16), bytes.Repeat([]byte{255}, 16)
+	screen := &liveScreen{presents: make(chan struct{}), changes: make(chan func()), frames: [][]byte{black, white}}
+	stop := runPump(t, screen)
+	screen.set(ports.SceneShown, timedOut())
+	screen.set(ports.SceneShown, nil)
+	screen.settle()
+	n, heads, err := stop()
+	if err != nil {
+		t.Fatalf("the pump ended: %v", err)
+	}
+	if got := strings.Join(screens(heads), " "); got != "frame stalled shown frame" || n != 2 {
+		t.Fatalf("stream = %q (%d frames)", got, n)
+	}
+	if len(heads) < 2 || heads[1].Error != "the display did not draw a frame in time" {
+		t.Fatalf("the stall does not say why: %+v", heads)
+	}
+}
+
+// Any other failed read still ends the session: only an unanswered capture is waited out.
+func TestALiveCaptureThatFailsOtherwiseEndsTheSession(t *testing.T) {
+	screen := &liveScreen{presents: make(chan struct{}), frames: [][]byte{make([]byte, 16)},
+		fail: &ports.ReadError{Kind: ports.ReadRelaunching, Cause: errors.New("relaunching")}}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := pump(ctx, screen, &liveOut{w: io.Discard}); err == nil || !strings.Contains(err.Error(), "relaunching") {
+		t.Fatalf("pump on a relaunching device: %v", err)
 	}
 }
 
