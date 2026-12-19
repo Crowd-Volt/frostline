@@ -551,8 +551,8 @@ func TestThePrefixWaitEndsAtTheExitAndNamesWhatStays(t *testing.T) {
 			if exits {
 				arm.Do(func() { time.AfterFunc(150*time.Millisecond, func() { _ = child.Process.Kill() }) })
 			}
-			if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err != nil || bytes.Contains(stat, []byte(") Z ")) {
-				return []lifecycle.DeviceProc{{PID: 1, Folder: "/elsewhere"}}, nil //nolint:nilerr // a process that is gone is not listed
+			if !cgroupProcsLists(os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))) {
+				return []lifecycle.DeviceProc{{PID: 1, Folder: "/elsewhere"}}, nil
 			}
 			return []lifecycle.DeviceProc{{PID: pid, Folder: b.prefix()}, {PID: 1, Folder: "/elsewhere"}}, nil
 		}
@@ -574,6 +574,36 @@ func TestThePrefixWaitEndsAtTheExitAndNamesWhatStays(t *testing.T) {
 		stayed := len(left) == 1 && left[0] == float64(pid)
 		if exits && (len(left) != 0 || waited < 0.1 || waited > 5) || !exits && (!stayed || took < 1200*time.Millisecond) {
 			t.Errorf("exits %v: waited %v (call %v), left %s", exits, waited, took, left)
+		}
+	}
+}
+
+// cgroupProcsLists says whether cgroup.procs still lists the process whose /proc/PID/stat read gave stat and err. One that
+// exited is not listed: a zombie (Z), and one its parent is reaping (X: /proc still shows it until the reap unhashes it).
+func cgroupProcsLists(stat []byte, err error) bool {
+	end := bytes.LastIndexByte(stat, ')')
+	if err != nil || end < 0 || end+2 >= len(stat) {
+		return false
+	}
+	return !bytes.ContainsAny(stat[end+2:end+3], "ZXx")
+}
+
+// The prefix wait's fake lists a process as cgroup.procs does. A reaped process can still be read in /proc as X (dead) for a
+// moment after its pidfd fired: listed again, it ended the wait at the exit with the pid named as staying (FLAKES 12-18).
+func TestTheFakeProcessListDropsAnExitedProcess(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		stat   string
+		listed bool
+	}{
+		{nil, "42 (sleep) S 1 42 42 0 -1", true},
+		{nil, "42 (sl) eep) R 1 42 42 0 -1", true},
+		{nil, "42 (sleep) Z 1 42 42 0 -1", false},
+		{nil, "42 (sleep) X 1 42 42 0 -1", false},
+		{os.ErrNotExist, "", false},
+	} {
+		if got := cgroupProcsLists([]byte(c.stat), c.err); got != c.listed {
+			t.Errorf("%q %v: listed %v, want %v", c.stat, c.err, got, c.listed)
 		}
 	}
 }
