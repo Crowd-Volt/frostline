@@ -1462,19 +1462,21 @@ class AHeldFuseWalkOnARealKernel(unittest.TestCase):
                 for target, name, value in (
                     (N.proto, "RUN_DIR", str(run)),
                     (N, "ACCOUNT_FS_S", 0.3),
-                    (N, "WALK_WAIT_S", 3),
+                    (N, "WALK_WAIT_S", 30),
                     (N, "STATE_TARGET", str(state)),
                     (N, "FUSECTL", ctl),
                 ):
                     p.enter_context(mock.patch.object(target, name, value))
-                late = []  # the refusals after the first walk: at once while it is held (a lost record would wait WALK_WAIT_S)
+                # the refusals after the first walk: at once while it is held; a lost record would wait WALK_WAIT_S (30 s here).
+                # A busy box takes over a second for "at once" (1.3 s at load 110-160): late is a third of WALK_WAIT_S
+                late = []
                 for i in range(4):
                     t0 = time.monotonic()
                     try:
                         N.refresh_ns(0, 0, "user")
                     except N.Refused:
                         refused += 1
-                    if i and phase == "kept" and time.monotonic() - t0 > 1:
+                    if i and phase == "kept" and time.monotonic() - t0 > 10:
                         late.append(round(time.monotonic() - t0, 1))
             held = [
                 c
