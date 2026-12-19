@@ -70,7 +70,7 @@ export interface CallRow {
 export type By = 'agent' | 'person'
 
 export type StreamRecord =
-  | { source: 'status'; device: string; live?: 0 | 1; session?: string | null; w?: number; h?: number; why?: string; needs?: Needs | null }
+  | { source: 'status'; device: string; live?: 0 | 1; session?: string | null; w?: number; h?: number; why?: string; needs?: Needs | null; screen?: string }
   | { source: 'frames'; device: string; frame: number; w: number; h: number; type: string; bytes: number }
   | { source: 'calls'; device: string; call: number; row: CallRow; by?: By | null; grant?: string; status?: 'held' }
   | { source: 'calls'; device: string; resync: 'calls' }

@@ -5,6 +5,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { InputBody } from '../lib/contract'
 import type { Host, Picture } from '../lib/host'
+import { screenWords } from '../lib/screen'
 import { SceneLayer } from './SceneLayer'
 import { cx } from './ui/primitives'
 
@@ -125,11 +126,28 @@ export function Phone(p: Props) {
       ) : null}
       {p.dim ? <div className="pointer-events-none absolute inset-0 bg-black/45" /> : null}
       {p.children}
+      {p.host && p.device && !p.still ? <Held host={p.host} device={p.device} small={width <= 200} /> : null}
       {p.host && p.device && !p.still && width > 200 ? <Age host={p.host} device={p.device} /> : null}
       {p.drive && p.host && p.device ? (
         <Relay host={p.host} device={p.device} onFirstTouch={p.onFirstTouch} onRefused={p.onInputRefused} wheelTakes={p.wheelTakes} label={p.inputLabel} />
       ) : null}
     </motion.div>
+  )
+}
+
+/** a held screen (the app at Home, the device locked, the display not drawing): no frame comes, so the page covers the
+ *  picture and the drawn scene with the device's plain ground and names the state */
+function Held({ host, device, small }: { host: Host; device: string; small: boolean }) {
+  const [words, setWords] = useState<string | null>(null)
+  useEffect(() => {
+    const t = setInterval(() => setWords(screenWords(host.screen(device))), 250)
+    return () => clearInterval(t)
+  }, [host, device])
+  if (!words) return null
+  return (
+    <div role="status" data-screen={host.screen(device)} className="pointer-events-none absolute inset-0 z-10 grid place-items-center bg-[#1c1c1e]">
+      <span className={small ? 'text-meta text-white/70' : 'text-body text-white/80'}>{words}</span>
+    </div>
   )
 }
 

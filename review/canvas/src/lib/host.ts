@@ -1,5 +1,6 @@
 // The page's one connection to a Frostline host (CONTRACT v1): the device list, one multiplexed stream, leases and input.
 // Frames never pass through React: a phone subscribes to its device's pictures and draws them itself.
+import { type Screen, screenOf } from './screen'
 import { Sessions } from './sessions'
 import { LocalScroll, waitFor } from './localscroll'
 import type { CallRow, DeviceRow, DevicesReply, InputBody, Kind, StreamRecord } from './contract'
@@ -23,6 +24,8 @@ export interface CallEntry {
 interface Live {
   size: { w: number; h: number } | null
   live: boolean
+  /** its screen, as the live session last said: held (no frame comes) or shown */
+  screen: Screen
   /** the device session the picture is of: a later device with the same name is another one */
   session: string | null
   bitmap: Picture | null
@@ -373,7 +376,7 @@ export class Host {
   private state(name: string): Live {
     let s = this.live.get(name)
     if (!s) {
-      s = { size: null, live: false, session: null, bitmap: null, behind: 0, drawDue: false, seq: 0, calls: [], seen: new Set() }
+      s = { size: null, live: false, screen: 'shown', session: null, bitmap: null, behind: 0, drawDue: false, seq: 0, calls: [], seen: new Set() }
       this.live.set(name, s)
     }
     return s
@@ -436,6 +439,11 @@ export class Host {
     return !!this.tiles && this.tiles.alone > 6000
   }
 
+  /** the device's screen, as its live session last said: held screens have a plain frame the page names */
+  screen(name: string): Screen {
+    return this.live.get(name)?.screen ?? 'shown'
+  }
+
   /** how old the picture of a device is, in ms, as far as the page knows: what the link said last, and its silence since */
   behind(name: string): number {
     const s = this.live.get(name)
@@ -466,6 +474,9 @@ export class Host {
       case 'status': {
         const r = rec as Extract<StreamRecord, { source: 'status' }>
         if (r.live !== undefined) s.live = r.live === 1 // the others say who drives, or what an agent asks
+        if (r.live !== undefined) s.screen = 'shown' // a session starts shown, and one that ended holds nothing
+        const screen = screenOf(r.screen)
+        if (screen) s.screen = screen
         if (r.live === 1) this.serves(rec.device, r.session || null)
         if (r.w && r.h) s.size = { w: r.w, h: r.h }
         this.bump()

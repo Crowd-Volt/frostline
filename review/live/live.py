@@ -280,6 +280,38 @@ def frame_media(v):
     return v if 0 < v < MEDIA_MOST else None
 
 
+# what a live session's screen record says while no frame comes (the app at Home, the device locked, the display not
+# drawing), and what is shown again; the page names each, the plain frame says nothing itself
+SCREENS = ('home', 'locked', 'stalled', 'shown')
+PLAIN_LEVEL = 28            # the plain frame's grey: the page's dark ground
+PLAIN_MOST = 8192           # a side longer than any device's screen in pixels is not drawn
+
+
+def plain_jpeg(w: int, h: int, level: int = PLAIN_LEVEL) -> bytes:
+    """a w x h baseline JPEG of one grey, stdlib only: every 8x8 block is its DC term alone. The frames a page and the edge
+    decode are JPEG, so a held screen's picture is one too. Its own two Huffman tables code just what it uses: DC category 0
+    (00) and the first block's category (01), and the end of block (0)."""
+    if not (0 < w <= PLAIN_MOST and 0 < h <= PLAIN_MOST and 0 <= level <= 255):
+        raise ValueError('plain_jpeg: %dx%d at %d' % (w, h, level))
+    dc = 8 * (level - 128)                  # a flat block's DC with a quantiser of 1
+    cat = abs(dc).bit_length()
+    bits = ['01' + (format(dc if dc >= 0 else dc + (1 << cat) - 1, '0%db' % cat) if cat else '') + '0']
+    bits.append('000' * (((w + 7) // 8) * ((h + 7) // 8) - 1))   # each next block: DC unchanged, end of block
+    stream = ''.join(bits)
+    stream += '1' * (-len(stream) % 8)
+    data = int(stream, 2).to_bytes(len(stream) // 8, 'big').replace(b'\xff', b'\xff\x00')
+
+    def seg(marker: int, body: bytes) -> bytes:
+        return bytes((0xFF, marker)) + (len(body) + 2).to_bytes(2, 'big') + body
+
+    dc_table = bytes((0x00, 0, 2)) + bytes(14) + bytes((0, cat))
+    ac_table = bytes((0x10, 1)) + bytes(15) + bytes((0x00,))
+    return (b'\xff\xd8' + seg(0xDB, b'\x00' + b'\x01' * 64)
+            + seg(0xC0, bytes((8,)) + h.to_bytes(2, 'big') + w.to_bytes(2, 'big') + bytes((1, 1, 0x11, 0)))
+            + seg(0xC4, dc_table) + seg(0xC4, ac_table)
+            + seg(0xDA, bytes((1, 1, 0x00, 0, 63, 0))) + data + b'\xff\xd9')
+
+
 class Source:
     """One kind of record for one device, while some browser streams it. emit(head, body) hands a record to the hub."""
     kind = ''
@@ -541,6 +573,8 @@ class Device:
                                                                  # matched to their calls rows in order
         self.sent_n = 0
         self.size = (0, 0)
+        self.screen = 'shown'         # the live session's last screen record: home, locked and stalled have no frame
+        self.frame_size = (0, 0)      # the newest frame's, in pixels (the live record's w and h are the screen's points)
         self.seq = 0
         self.wanted = 0.0          # when a watcher or lease last needed the session
         self.lease, self.lease_until = None, 0.0
@@ -596,11 +630,14 @@ class Device:
                     print('live: %s: the live session ended: %s' % (self.name, why), file=sys.stderr, flush=True)
                 with self.hub.cond:
                     self.proc, self.session, self.last_frame = None, None, None   # its picture ends with it (SEC-scene-delta3 M1)
+                    held, self.screen = self.screen, 'shown'
                     self.takes = frozenset()
                     lost, self.sent = list(self.sent.values()), {}
                     self.hub.stats['ended'] = why
                 for what, grant in lost:
                     self.refused(what, grant, 'the live session ended before it was sent')
+                if held != 'shown':
+                    self.hub.emit(self.name, 'status', {'screen': 'shown'})
                 self.hub.emit(self.name, 'status', {'live': 0, 'why': why or 'the live session ended'})
             if self.hub.stopped.wait(1.0):
                 return
@@ -642,6 +679,7 @@ class Device:
                     if sid is None or sid != self.session:
                         self.last_frame = None        # and another session's picture (SEC-scene-delta3 M1)
                     self.session = sid
+                    self.screen = 'shown'         # a session starts with its screen shown: a hold says so itself
                     kinds = rec.get('inputs')     # a core from before typing on the live session does not say
                     self.takes = frozenset(k for k in kinds if isinstance(k, str)) if isinstance(kinds, list) else frozenset()
                 self.hub.emit(self.name, 'status', {'live': 1, 'w': self.size[0], 'h': self.size[1], 'session': sid})
@@ -650,6 +688,8 @@ class Device:
                     self.seq += 1
                     self.hub.stats['frames'] += 1
                     self.hub.stats['frame_bytes'] = len(body)
+                    if isinstance(rec.get('w'), int) and isinstance(rec.get('h'), int):
+                        self.frame_size = (rec['w'], rec['h'])
                 head = {'frame': self.seq, 'device_frame': rec.get('frame'), 'w': rec.get('w'), 'h': rec.get('h'),
                         'type': rec.get('type') or 'image/jpeg', 'presented_unix_ms': rec.get('presented_unix_ms'),
                         'read_unix_ms': round(time.time() * 1000, 1)}
@@ -662,6 +702,8 @@ class Device:
                     self.last_frame = (self.hub.tag(self.name, 'frames', head, body), body)
                     self.last_frame_at = time.time()
                 self.hub.emit(self.name, 'frames', head, body)
+            elif isinstance(rec.get('screen'), str):
+                self._screen(rec['screen'])
             elif 'call' in rec and isinstance(rec.get('row'), dict):
                 row = rec['row']
                 by = row.get('by') if row.get('by') in ('agent', 'person') else None
@@ -686,6 +728,40 @@ class Device:
                     head.update(said(what))
                     head.update(by='person', grant=grant)
                 self.hub.emit(self.name, 'input', head)
+
+    def _screen(self, screen: str):
+        """a screen record of the live session: the app went Home, the device locked, the display stopped drawing (no frame
+        comes until it is shown again), or it is shown. For a held screen the newest frame becomes a plain one of the same
+        size, and a look kept from before the hold is let go (a posted still stays), so neither a viewer who joins now nor a
+        still gets the picture from before the hold: with no frame of the session, a still is a new look. The plain frame is
+        made before the screen is marked held, so nothing reads the old frame in between. The record's error text is the
+        core's and never goes on. shown: the next frame replaces the plain one."""
+        if screen not in SCREENS:
+            return
+        with self.hub.cond:      # this reader thread is the only writer of screen, frame_size and last_frame
+            if screen == self.screen:
+                return
+            w, h = self.frame_size if self.last_frame else (0, 0)    # no frame of this session: none to replace
+        held = screen != 'shown'
+        body = plain_jpeg(w, h) if held and 0 < w <= PLAIN_MOST and 0 < h <= PLAIN_MOST else None
+        now = round(time.time() * 1000, 1)
+        with self.hub.cond:
+            self.screen = screen
+            if held:
+                kept = self.hub.stills.get(self.name)
+                if kept and kept[3] != float('inf'):
+                    del self.hub.stills[self.name]                  # a look from before the hold
+                if body is None:
+                    self.last_frame = None
+                else:
+                    self.seq += 1
+                    head = {'frame': self.seq, 'device_frame': None, 'w': w, 'h': h, 'type': 'image/jpeg',
+                            'presented_unix_ms': now, 'read_unix_ms': now}
+                    self.last_frame = (self.hub.tag(self.name, 'frames', head, body), body)
+                    self.last_frame_at = time.time()
+        if body is not None:
+            self.hub.emit(self.name, 'frames', head, body)
+        self.hub.emit(self.name, 'status', {'screen': screen})
 
     def refused(self, what: dict, grant: str, why: str):
         """tell the streams an input of a person's did not reach the device: never dropped without a word"""
@@ -1241,6 +1317,8 @@ class Hub:
                 if dev.proc and dev.size[0] and s.hears(dev.session):
                     s.put(name, 'status live', (self.line(name, 'status', {'live': 1, 'w': dev.size[0], 'h': dev.size[1],
                                                                       'session': dev.session}), b''), first=True)
+                    if dev.screen != 'shown':   # after the live status, which a page takes as its screen shown
+                        s.put(name, 'status screen', (self.line(name, 'status', {'screen': dev.screen}), b''))
         return s
 
     def close_stream(self, s: Stream):
@@ -1374,8 +1452,8 @@ class Hub:
         if r.returncode or not r.stdout.startswith(b'\x89PNG'):
             return None, (r.stderr.decode(errors='replace').strip() or 'the device has no picture now')[-300:]
         got = (r.stdout, 'image/png', time.time())
-        if ok:                                    # a look whose session is not known is not kept
-            with self.cond:
+        with self.cond:   # kept only while the screen is shown: a hold that came while it was taken may follow the picture
+            if ok and dev.screen == 'shown':      # a look whose session is not known is not kept
                 self.stills[name] = (*got, time.monotonic(), sessions.get(name))
         return got, ''
 
