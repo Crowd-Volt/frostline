@@ -143,23 +143,28 @@ export const AS_READER = Symbol('asReader');
 // Asks a worker whether it answers. tick() every PING_MS; answer() when it does. A tick that itself came late (the page
 // slept, or its tab was hidden) proves nothing about the worker, and starts the count again. A worker that is starting has
 // START_MS, not PINGS_LOST pings, only while it waits on the link: until it says it is up (its script is still coming, on a
-// slow link seconds), and from kit() until it says canvaskit.js is in. From then (first()) until the worker says what its
-// first draw showed (drew()), starting CanvasKit and that draw have FIRST_DRAW_MS: work the page's machine sets the pace of,
-// once. Every other draw, and every record, has PINGS_LOST like any other: a record that hangs a worker that has drawn
-// ends it in 2 s, and one that hangs its first draw in FIRST_DRAW_MS.
+// slow link seconds), and from kit() until it says canvaskit.js is in. From then (first(now)) starting CanvasKit and the
+// first draw have FIRST_DRAW_MS, counted from that moment and once per worker: work the page's machine sets the pace of.
+// The allowance ends at the worker's first word about a draw (drew()) or FIRST_DRAW_MS after first(), whichever comes
+// first, so a stream that never lets the tile draw (no SNAPSHOT, no root) gets no more than FIRST_DRAW_MS (SEC-3489
+// FU-1). Every other draw, and every record, has PINGS_LOST like any other: a record that hangs a worker ends it in 2 s,
+// or in what is left of FIRST_DRAW_MS while that runs.
 export class Watchdog {
-  constructor() { this.asked = 0; this.last = null; this.up = false; this.starting = false; this.drawing = false; this.drawn = false; }
+  constructor() { this.asked = 0; this.last = null; this.up = false; this.starting = false; this.since = null; this.drawn = false; }
   tick(now) {
     const late = this.last !== null && now - this.last > 3 * PING_MS;
     this.last = now;
     if (late) this.asked = 0;
-    const most = !this.up || this.starting ? START_MS / PING_MS : this.drawing ? FIRST_DRAW_MS / PING_MS : PINGS_LOST;
+    const most = !this.up || this.starting ? START_MS / PING_MS : this.drawing(now) ? FIRST_DRAW_MS / PING_MS : PINGS_LOST;
     return ++this.asked > most;   // true: it hangs
   }
   answer() { this.asked = 0; this.up = true; }
   kit(starting) { this.asked = 0; this.starting = starting; }
-  first() { this.asked = 0; this.starting = false; this.drawing = !this.drawn; }   // canvaskit.js is in: the first draw is next
-  drew() { this.asked = 0; this.drawing = false; this.drawn = true; }
+  // canvaskit.js is in: CanvasKit's start and the first draw are next. The deadline is set once: a later kit() or first()
+  // never moves it, and none comes back after drew()
+  first(now) { this.asked = 0; this.starting = false; if (this.since === null && !this.drawn) this.since = now; }
+  drawing(now) { return !this.drawn && this.since !== null && now - this.since < FIRST_DRAW_MS; }
+  drew() { this.asked = 0; this.drawn = true; }
 }
 
 export function sceneRenderer(device, tile = {}) {
@@ -219,7 +224,7 @@ export function sceneRenderer(device, tile = {}) {
     w.onmessage = ({ data }) => {
       if (w !== worker) return;
       if (data.t === 'pong' || data.t === 'up') dog.answer();
-      else if (data.t === 'kit' || data.t === 'scripted') dog.first();
+      else if (data.t === 'kit' || data.t === 'scripted') dog.first(performance.now());
       else if (data.t === 'state') { dog.drew(); mode(data.stats); }
       else if (data.t === 'scroller' || data.t === 'scrolled') { if (typeof tile.scroll === 'function') tile.scroll(data); }
       else if (data.t === 'took') {

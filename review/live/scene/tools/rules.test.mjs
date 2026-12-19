@@ -6,7 +6,7 @@ import { ANIM_KIND, CALC, FILL, FormatError, GRAVITY, IMG_FORMAT, OP, TAG, decod
 import { phase, prepare, progress, sample, spring } from '../anim.js';
 import { DEVICE_TAPS, Drawer, IMAGE_BYTES, Images, deviceTaps, pngSize, reduction, samples, whole as wholeImage } from '../draw.js';
 import { BACKLOG, Clock, INLINE_BYTES, Session } from '../scene.js';
-import { FIRST_DRAW_MS, PINGS_LOST, PING_MS, START_MS, Watchdog, sceneRenderer } from '../renderer.js';
+import { FIRST_DRAW_MS, PINGS_LOST, PING_MS, STARTS, START_MS, Watchdog, sceneRenderer } from '../renderer.js';
 import { BACKOFF_MAX_MS, BACKOFF_MS, Backoff, HOLD_MS, MEDIA_MOST, SLOW_MS, Tile, pictureMedia } from '../tile.js';
 import { Budget, COST, DRAW_BUDGET } from '../budget.js';
 import { PAD_BLOCK, PAD_MOST, padded } from '../compose.js';
@@ -859,23 +859,42 @@ test('the watchdog ends a worker that does not answer, and never one whose page 
   assert.equal(k.tick(t += PING_MS), true);   // up: the usual count again
 });
 
-test('CanvasKit\'s start and the first draw have FIRST_DRAW_MS, once; every draw after the first has PINGS_LOST', () => {
+test('CanvasKit\'s start and the first draw have FIRST_DRAW_MS, once, from canvaskit.js in; every draw after has PINGS_LOST', () => {
+  assert.ok(FIRST_DRAW_MS < START_MS && FIRST_DRAW_MS >= 4000);   // first: an unbounded allowance would loop below, not fail
   let t = 0;
   const d = new Watchdog();
-  d.answer(); d.kit(true); d.first();   // canvaskit.js is in ('scripted'): CanvasKit starts, then the first draw
-  for (let i = 0; i < FIRST_DRAW_MS / PING_MS; i++) assert.equal(d.tick(t += PING_MS), false, `${i}`);
+  d.answer(); d.kit(true); d.first(t);   // canvaskit.js is in ('scripted'): CanvasKit starts, then the first draw
+  for (let i = 0; i < FIRST_DRAW_MS / PING_MS - 1; i++) assert.equal(d.tick(t += PING_MS), false, `${i}`);
   assert.equal(d.tick(t += PING_MS), true, 'a first draw that never ends is ended once FIRST_DRAW_MS is up');
   const e = new Watchdog();
-  e.answer(); e.kit(true); e.first();
+  t = 0;
+  e.answer(); e.kit(true); e.first(t);
   for (let i = 0; i < 2 * PINGS_LOST; i++) assert.equal(e.tick(t += PING_MS), false);   // 4 s on a slow machine: still drawing
-  e.first();                            // 'kit' after 'scripted': not a second allowance past what it has
+  e.first(t);                           // 'kit' after 'scripted': the deadline stays where it was
   e.drew();                             // its first 'state': drawn
   for (let i = 0; i < PINGS_LOST; i++) assert.equal(e.tick(t += PING_MS), false);
   assert.equal(e.tick(t += PING_MS), true);   // the usual count again
-  e.answer(); e.first();                // a late 'kit' never gives a drawn worker the first draw's allowance again
+  e.answer(); e.first(t);               // a late 'kit' never gives a drawn worker the first draw's allowance again
   for (let i = 0; i < PINGS_LOST; i++) assert.equal(e.tick(t += PING_MS), false);
   assert.equal(e.tick(t += PING_MS), true);
-  assert.ok(FIRST_DRAW_MS < START_MS && FIRST_DRAW_MS >= 4000);
+});
+
+test('the first draw\'s allowance is a deadline: a worker that answers past it without drawing has PINGS_LOST (SEC-3489 FU-1)', () => {
+  let t = 0;
+  const d = new Watchdog();
+  d.answer(); d.kit(true); d.first(t);
+  for (let i = 0; i < 60; i++) { assert.equal(d.tick(t += PING_MS), false); d.answer(); }   // 30 s answering, no 'state'
+  d.first(t);                           // a 'kit' that comes late does not move the deadline
+  for (let i = 0; i < PINGS_LOST; i++) assert.equal(d.tick(t += PING_MS), false);
+  assert.equal(d.tick(t += PING_MS), true, 'ended after PINGS_LOST + 1 beats');
+  const half = new Watchdog();          // silent from halfway through: ended at the deadline, not FIRST_DRAW_MS after
+  t = 0;
+  half.answer(); half.kit(true); half.first(t);
+  for (let i = 0; i < FIRST_DRAW_MS / PING_MS / 2; i++) { half.tick(t += PING_MS); half.answer(); }
+  let beats = 0;
+  while (!half.tick(t += PING_MS)) beats++;
+  assert.equal(t, FIRST_DRAW_MS);
+  assert.ok(beats < FIRST_DRAW_MS / PING_MS, `${beats}`);
 });
 
 test('the tile says scene once CanvasKit is here and the stream is applied, with what has not come cut from the frame', () => {
@@ -1040,6 +1059,7 @@ test('the page is told of each loss once, by each worker it starts', () => {
 });
 
 test('a first draw that takes seconds keeps its worker; a draw after it that stops answering ends it', () => {
+  assert.ok(FIRST_DRAW_MS < START_MS && FIRST_DRAW_MS >= 4000);   // first: an unbounded allowance would loop below, not fail
   const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ width: 10, height: 20 }),
     transferControlToOffscreen: () => ({}) });
   let now = 0, beat = null;
@@ -1070,6 +1090,61 @@ test('a first draw that takes seconds keeps its worker; a draw after it that sto
     assert.equal(r.stats().hung, 1);
   } finally {
     r.unmount();
+    console.error = error;
+    for (const [k, d] of Object.entries(had)) if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k];
+  }
+});
+
+test('a worker that hangs in its first draw is ended at FIRST_DRAW_MS; the next session starts another, at most STARTS (SEC-3489 FU-2)', () => {
+  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ width: 10, height: 20 }),
+    transferControlToOffscreen: () => ({}) });
+  let now = 0, beat = null, made = 0;
+  const fakes = { document: { createElement: el }, window: {}, location: { href: 'http://x/' }, getComputedStyle: () => ({ position: 'relative' }),
+    OffscreenCanvas: class {}, ResizeObserver: class { observe() {} disconnect() {} }, fetch: () => new Promise(() => {}),
+    performance: { now: () => now }, setInterval: fn => { beat = fn; return 1; }, clearInterval: () => { beat = null; },
+    Worker: class { constructor() { made++; fakes.last = this; this.ended = null; } postMessage() {} terminate() { this.ended = now; } } };
+  const had = Object.fromEntries(Object.keys(fakes).map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const [k, value] of Object.entries(fakes)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  const error = console.error;
+  console.error = () => {};
+  const renderers = [];
+  try {
+    // a worker that says canvaskit.js is in, then hangs in its first draw: ended FIRST_DRAW_MS after, never before
+    const hang = r => {
+      r.accept({ source: 'scene', scene: 1, w: 10, h: 20 }, null);
+      const w = fakes.last;
+      if (w.ended !== null || !beat) return null;
+      w.onmessage({ data: { t: 'up' } });
+      w.onmessage({ data: { t: 'scripted' } });
+      const at = now;
+      for (let i = 0; i < 1000 && w.ended === null; i++) { now += PING_MS; beat(); }
+      return w.ended - at;
+    };
+    const one = sceneRenderer('d', { retries: [1e6] });
+    renderers.push(one);
+    one.mount(el());
+    assert.equal(hang(one), FIRST_DRAW_MS);
+    assert.deepEqual([one.stats().mode, one.stats().hung], ['frames', 1]);
+    one.accept({ source: 'scene', scene: 1, w: 10, h: 20 }, null);   // a new session: a new worker, which draws
+    const w = fakes.last;
+    w.onmessage({ data: { t: 'up' } });
+    w.onmessage({ data: { t: 'scripted' } });
+    w.onmessage({ data: { t: 'kit' } });
+    w.onmessage({ data: { t: 'state', stats: { mode: 'scene', drawn: 1, cut: 0, missing: 0 } } });
+    assert.deepEqual([one.stats().mode, one.stats().worker, made], ['scene', true, 2]);
+
+    made = 0;
+    const capped = sceneRenderer('d', { retries: [1e6] });
+    renderers.push(capped);
+    capped.mount(el());
+    const ends = [];
+    assert.ok(STARTS >= 1 && STARTS <= 3, `${STARTS}`);   // the cap SEC-3489 read: 3 workers x FIRST_DRAW_MS a session
+    for (let i = 0; i < 10; i++) { const ms = hang(capped); if (ms !== null) ends.push(ms); }
+    assert.equal(made, STARTS);
+    assert.deepEqual(ends, Array(STARTS).fill(FIRST_DRAW_MS));
+    assert.deepEqual([capped.stats().hung, capped.stats().worker, capped.stats().mode], [STARTS, false, 'frames']);
+  } finally {
+    for (const r of renderers) r.unmount();
     console.error = error;
     for (const [k, d] of Object.entries(had)) if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k];
   }
