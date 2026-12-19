@@ -34,6 +34,8 @@
  *                    parentless branch; the ids call must report uid 501 and gid 20, effective and real, and refuse a seteuid
  *                    to 0 with -EPERM. first_ids_root is the same against a server started with DARLINGSERVER_GUEST_ROOT=1:
  *                    every id 0.
+ *   call_interrupt_call  a call, an interrupt_enter and another call sent back to back from each of 8 threads of a forked child
+ *                    (D369). The server must end the child (SIGKILL) and keep answering the parent.
  * Usage: dserver_safety_probe SCENARIO PREFIX */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -196,6 +198,72 @@ static int server_fds(void)
     while ((e = readdir(d))) n += e->d_name[0] != '.';
     closedir(d);
     return n;
+}
+
+/* D369: one thread of the child sends a call, an interrupt_enter and a call without waiting, then reads what comes back */
+static void cic_send(int s, void* m, size_t n) { sendto(s, m, n, 0, (struct sockaddr*)&srv, srvlen); }
+static void cic_drain(int s, int ms)
+{
+    struct timeval tv = { 0, ms * 1000 };
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    char b[1024];
+    while (recv(s, b, sizeof b, 0) >= 0) {}
+}
+static char g_cic_text[1024];
+static void* cic_thread(void* arg)
+{
+    (void)arg;
+    int s = sock_new();
+    if (checkin(s) != 0) return NULL;
+    for (int i = 0; i < 600; i++) {
+        dserver_rpc_call_kprintf_t a, c;
+        memset(&a, 0, sizeof a);
+        hdr(&a.header, dserver_callnum_kprintf);
+        a.body.string = (uint64_t)(uintptr_t)g_cic_text;
+        a.body.string_length = (i & 1) ? sizeof g_cic_text : 16;
+        c = a;
+        c.body.string_length = 8;
+        dserver_rpc_call_interrupt_enter_t e;
+        memset(&e, 0, sizeof e);
+        hdr(&e.header, dserver_callnum_interrupt_enter);
+        dserver_rpc_call_interrupt_exit_t x;
+        memset(&x, 0, sizeof x);
+        hdr(&x.header, dserver_callnum_interrupt_exit);
+        cic_send(s, &a, sizeof a);
+        if (i % 3 == 1) usleep(i % 50);
+        cic_send(s, &e, sizeof e);
+        if (i % 3 == 2) usleep(i % 30);
+        cic_send(s, &c, sizeof c);
+        cic_drain(s, 20);
+        cic_send(s, &x, sizeof x);
+        cic_drain(s, 5);
+    }
+    return NULL;
+}
+static int call_interrupt_call(void)
+{
+    memset(g_cic_text, 'x', sizeof g_cic_text - 1);
+    pid_t child = fork();
+    if (child < 0) { perror("fork"); return 2; }
+    if (child == 0) {
+        enum { T = 8 };
+        pthread_t th[T];
+        for (int i = 0; i < T; i++) pthread_create(&th[i], NULL, cic_thread, NULL);
+        for (int i = 0; i < T; i++) pthread_join(th[i], NULL);
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(child, &st, 0);
+    usleep(300000);
+    int a = alive_elsewhere();
+    const char* how = WIFSIGNALED(st) ? (WTERMSIG(st) == SIGKILL ? "killed" : "signalled") : "exited";
+    printf("ROW child=%s alive_after=%s\n", how, word(a));
+    if (a != 0) { printf("VERDICT call_interrupt_call FAIL (the server does not answer after a call, an interrupt and a call sent together)\n"); return 1; }
+    /* SEC-2972 F4: the throw is reached 5/5 within 300 calls a thread on a server without D369 (lab 5, 12-14); a child that
+       was not killed means the throw was not reached or the catch did not end it, and proves nothing */
+    if (strcmp(how, "killed") != 0) { printf("VERDICT call_interrupt_call FAIL (the child was not ended: %s; the worker's catch must end it)\n", how); return 1; }
+    printf("VERDICT call_interrupt_call PASS\n");
+    return 0;
 }
 
 int main(int argc, char** argv)
@@ -510,6 +578,7 @@ int main(int argc, char** argv)
         printf("VERDICT %s PASS\n", scenario);
         return 0;
     }
+    if (strcmp(scenario, "call_interrupt_call") == 0) return call_interrupt_call();
     fprintf(stderr, "unknown scenario %s\n", scenario);
     return 2;
 }

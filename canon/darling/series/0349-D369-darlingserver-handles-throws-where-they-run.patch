@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 18 Dec 2026 22:18:38 +0000
+Subject: [PATCH 1/2] fix(darlingserver): doWork's own throws end only that
+ thread's process, and the next-region hook answers for a dead process (D369)
+
+Two places ran code that may throw with no catch above it, and the throw ended the whole server:
+
+- Server::_worker runs Thread::doWork. doWork's own two throws (a pending call beside a continuation, an interrupt to
+  schedule over a pending call) first leave the thread as doneWorking does (not running, its lock and the suspend lock
+  released, waiters told), then throw D369ThreadLeft. The worker catches only that type: it ends that thread's process
+  (SIGKILL), logs `d369-work-threw` (the first 8, then powers of two) and the server goes on. Any other throw out of
+  doWork leaves state that was not put back (a held _rwlock, a thread still marked running), so it still ends the
+  server, as before. The worker still takes its D367 alternate stack first.
+- The task_get_next_region hook answers 0 (no next region) for a process that has gone, as its neighbours answer "none",
+  rather than letting the throw pass through duct-tape's C frames.
+
+DARLINGSERVER_STRICT=1 rethrows from the worker (debugging).
+
+Kernel async work that throws still ends the server. Upstream #192 drops it and goes on; here such a throw may have
+unwound through duct-tape/XNU C frames with locks held or a copyout half done, and doWork, the only
+source of D369ThreadLeft, runs only on a worker. Thread::kernelSync's caller gets its own callback's throw back (D370).
+
+Same fixes upstream: darlinghq/darlingserver #192 (901855ccc, the kernel async runner) and #194 (46836a1a9, a dead task
+has no next region), GPL-3.0-or-later, by Logan Shire. Written for this tree's worker and hooks; #194's hook change is
+the same, #192's catch is narrowed to doWork's own throw on the worker.
+
+Tests: dserver_safety_probe.c scenario call_interrupt_call (run_dserver_safety_test.sh: the child is killed and a
+d369-work-threw line is logged, else FAIL) and dserver_worker_catch_probe.cpp (run_dserver_worker_catch_test.sh: the real
+_worker body catches D369ThreadLeft only).
+---
+ .../internal-include/darlingserver/thread.hpp |  8 +++++
+ src/external/darlingserver/src/server.cpp     | 29 +++++++++++++++++--
+ src/external/darlingserver/src/thread.cpp     | 22 ++++++++++++--
+ 3 files changed, 55 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index 1821549..d7ec742 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -35,6 +35,7 @@
+ #include <darlingserver/registry.hpp>
+ 
+ #include <ucontext.h>
++#include <stdexcept>   /* Darling D369 */
+ 
+ struct DTapeHooks;
+ 
+@@ -42,6 +43,13 @@ namespace DarlingServer {
+ 	class Process;
+ 	class Call;
+ 
++	// Darling D369: the one throw Server::_worker catches. Thread::doWork throws it only after it has left the thread as
++	// doneWorking does (not running, its lock and the suspend lock released, waiters told). Every other throw still
++	// ends the server, as before: state it left behind is not put back.
++	struct D369ThreadLeft: public std::runtime_error {
++		using std::runtime_error::runtime_error;
++	};
++
+ 	class Thread: public std::enable_shared_from_this<Thread>, public Loggable {
+ 		friend class Process;
+ 		friend class Call; // HACK, see call.cpp
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 0961471..66d233f 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -46,6 +46,7 @@
+ #include <cstdio> /* Frostline D39 */
+ #include <algorithm>   /* lab 2 C36 */
+ #include <atomic>   /* lab 3 v49 L3-0278 */
++#include <signal.h>   /* Darling D369: kill */
+ extern "C" bool dtape_ool_zerocopy;   /* lab 2 C36: duct-tape memory.c */
+ extern "C" uint64_t dtape_fl_ts_host_deadline(uint64_t deadline);   /* lab 3 L3-0331: duct-tape rtclock_arm64.c */
+ 
+@@ -613,7 +614,12 @@ struct DTapeHooks {
+ 	};
+ 
+ 	static uintptr_t dtape_hook_task_get_next_region(void* task_context, uintptr_t address) {
+-		return static_cast<DarlingServer::Process*>(task_context)->getNextRegion(address);
++		// Darling D369: a dead process has no next region; its ESRCH must not be thrown through the duct-tape's C frames
++		try {
++			return static_cast<DarlingServer::Process*>(task_context)->getNextRegion(address);
++		} catch (...) {
++			return 0;
++		}
+ 	};
+ 
+ 	static bool dtape_hook_task_change_protection(void* task_context, uintptr_t address, size_t page_count, int protection) {
+@@ -1180,9 +1186,28 @@ std::string DarlingServer::Server::prefix() const {
+ 
+ void dserver_worker_fatal_altstack(void);   // D367 (#3039): darlingserver.cpp
+ 
++// Darling D369: doWork's own throw (D369ThreadLeft, after it has left the thread) ends that thread's process and the
++// server goes on. Any other throw still ends the server. DARLINGSERVER_STRICT=1 rethrows (debugging).
+ void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
+ 	dserver_worker_fatal_altstack();   // D367: this worker's own alternate stack for the fatal-signal handler
+-	thread->doWork();
++	try {
++		thread->doWork();
++	} catch (const DarlingServer::D369ThreadLeft& e) {
++		const char* s = getenv("DARLINGSERVER_STRICT");
++		if (s && s[0] == '1') {
++			throw;
++		}
++		auto process = thread->process();
++		int pid = process && process != Process::kernelProcess() ? process->id() : 0;
++		static std::atomic<unsigned> d369w;
++		unsigned n = ++d369w;
++		if (n <= 8 || !(n & (n - 1))) {
++			dprintf(2, "darlingserver: d369-work-threw pid=%d what=%.160s n=%u\n", pid, e.what(), n);
++		}
++		if (pid > 0) {
++			kill(pid, SIGKILL);
++		}
++	}
+ };
+ 
+ void DarlingServer::Server::scheduleThread(std::shared_ptr<Thread> thread) {
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 601ce21..0f44109 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -786,6 +786,24 @@ void DarlingServer::Thread::microthreadContinuation() {
+ };
+ 
+ void DarlingServer::Thread::doWork() {
++	// Darling D369: doWork's own throws leave the thread as doneWorking does (not running, its lock and the suspend
++	// lock released, waiters told), so the server's worker can end the thread's process and nothing waits on it.
++	// Called with `_rwlock` held.
++	auto d369LeaveAndThrow = [&](const char* what) {
++		if (_running) {
++			dtape_thread_exiting(_dtapeThread);
++			currentThreadVar = nullptr;
++			_running = false;
++		}
++		_rwlock.unlock();
++		if (unlockMeWhenSuspending) {
++			libsimple_lock_unlock(unlockMeWhenSuspending);
++			unlockMeWhenSuspending = nullptr;
++		}
++		_runningCondvar.notify_all();
++		throw D369ThreadLeft(what);
++	};
++
+ 	// NOTE: this method MUST NOT use any local variables that require destructors.
+ 	//       this method is actually major UB because the compiler is free to do whatever it likes with the stack,
+ 	//       but we know what reasonable compilers (i.e. GCC and Clang) do with it and we're specifically targeting Clang, so it's okay for us.
+@@ -901,7 +919,7 @@ void DarlingServer::Thread::doWork() {
+ 
+ 		if (_continuationCallback && _pendingCall) {
+ 			// we can only have one of the two
+-			throw std::runtime_error("Thread has both a pending call and a pending continuation");
++			d369LeaveAndThrow("Thread has both a pending call and a pending continuation");
+ 		}
+ 
+ 		if (_suspended && (_pendingCallOverride || !_pendingCall)) {
+@@ -996,7 +1014,7 @@ doneWorking:
+ 		bool lab3Scheduled = false;
+ 		if (!_terminating && !_dead && !_pendingInterrupts.empty() && !_s2cSelfWait) {   /* lab 3 0228: not during an S2C copyout */
+ 			if (_pendingCall) {
+-				throw std::runtime_error("Need to schedule interrupt for processing, but thread has pending call");
++				d369LeaveAndThrow("Need to schedule interrupt for processing, but thread has pending call");
+ 			}
+ 
+ 			_pendingCall = _pendingInterrupts.front();
+-- 
+2.43.0
+
