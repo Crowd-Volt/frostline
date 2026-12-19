@@ -546,12 +546,23 @@ REACH = 4096      # each piece also reads this far on both sides: a word (or an 
 WINDOW = 4        # pieces in flight per worker: the parent holds no more than this many of a big member at once
 
 
-def allow_rules(cfg):
+def allow_rules(cfg, kit=False):
     """[(pattern bytes, path rules or None)], longest literal first: where two literals start at one byte, the longer is taken
     out. An entry's `paths` (optional, the list's own path rules) limits it to those files (fold 4); its
     `edge` (optional, a regular expression) is what must follow it, so `owner/repo` never also allows `owner/repo-private`
-    """
-    rules = [(a['literal'].encode(), a.get('paths'), a.get('edge')) for a in cfg.get('allow', []) if a.get('literal')]
+    KIT (the gate on a release file): an entry's `kit_paths` also hold, each one exact member name, for a
+    file the kit ships under another name than its source's (the kit's LICENSE is canon/stack/legal/LICENSE). The tree and
+    the export read `paths` only, so the repository's own file of that name stays refused."""
+    rules = []
+    for a in cfg.get('allow', []):
+        if not a.get('literal'):
+            continue
+        paths, extra = a.get('paths'), a.get('kit_paths') or []
+        bad = [m for m in extra if not isinstance(m, str) or not m or m.endswith('/') or m.startswith('/') or '*' in m
+               or '..' in m.split('/')]
+        if bad or (extra and paths is None):
+            raise CannotRun('allow %r: kit_paths %r must be exact member names, beside paths' % (a['literal'][:40], bad or extra))
+        rules.append((a['literal'].encode(), paths + extra if kit and paths is not None else paths, a.get('edge')))
     return [(allow_pattern(lit, edge), paths) for lit, paths, edge in sorted(rules, key=lambda r: -len(r[0]))]
 
 
@@ -642,7 +653,7 @@ def gate(kit, cfg, kinds, top, jobs=None):
     """0 when no entry KIT holds names a word of the list in its header or bytes; 1 with the entries that do, most hits first.
     A worker that dies (killed, out of memory) breaks the pool: BrokenProcessPool, which main() reports as CANNOT RUN."""
     names, rx = kinds
-    rules = allow_rules(cfg)
+    rules = allow_rules(cfg, kit=True)
     jobs = jobs or os.cpu_count() or 1
     hits, seen = {}, set()
 

@@ -903,6 +903,40 @@ class TestAllowScope(unittest.TestCase):
         with self.assertRaises(ex.Refuse):
             ex.Spec({'allow': [{'literal': 'acme/repo', 'paths': ['../x']}]}, None)
 
+    def test_kit_paths_hold_for_the_kit_gate_only(self) -> None:
+        # 12-19: the kit ships canon/stack/legal/LICENSE as ./LICENSE; the repository's own LICENSE (plain GPL) stays refused
+        sc = ex.load_scrub()
+        cfg = {'allow': [{'literal': 'acme corp', 'paths': ['legal/LICENSE'], 'kit_paths': ['LICENSE']}]}
+        for kit, path, held in ((True, 'LICENSE', True), (True, 'legal/LICENSE', True), (True, 'x/LICENSE', False),
+                                (False, 'LICENSE', False), (False, 'legal/LICENSE', True)):
+            with self.subTest(kit=kit, path=path):
+                rx = sc.allow_for(sc.allow_rules(cfg, kit=kit), path, {})
+                self.assertEqual(bool(rx and rx.search(b'by acme corp.')), held)
+        self.assertNotIn('kit_paths', str(ex.Spec(cfg, None).allow))   # the export reads paths only
+        for bad in ([''], ['stack/'], ['/LICENSE'], ['*'], ['../LICENSE'], [3]):
+            with self.subTest(bad=bad), self.assertRaises(sc.CannotRun):
+                sc.allow_rules({'allow': [{'literal': 'acme corp', 'paths': ['a'], 'kit_paths': bad}]}, kit=True)
+        with self.assertRaises(sc.CannotRun):   # an allow for every file needs no member names: one is a mistake
+            sc.allow_rules({'allow': [{'literal': 'acme corp', 'kit_paths': ['LICENSE']}]})
+
+    def test_the_kit_licence_passes_the_gate_and_the_holder_elsewhere_does_not(self) -> None:
+        import tarfile
+        holder = 'Copyright (C) 2026 ' + 'Crowd' + 'Volt Corp. and the Frostline contributors\n'
+        offer = 'Crowd' + 'Volt Corp. makes this offer.\n'
+        with tempfile.TemporaryDirectory() as d:
+            for member, rc in (('LICENSE', 0), ('README.md', 1), ('stack/LICENSE', 1)):
+                with self.subTest(member=member):
+                    kit = Path(d) / 'k.tar'
+                    with tarfile.open(kit, 'w') as t:
+                        data = (holder + 'GPL text\n' + offer).encode()
+                        info = tarfile.TarInfo('./' + member)
+                        info.size = len(data)
+                        t.addfile(info, io.BytesIO(data))
+                    run = subprocess.run([sys.executable, '-B', str(HERE.parent / 'scrub_check.py'), '--gate', '--kit', str(kit),
+                                          '--words', str(HERE.parent.parent / 'valtools/common/scrub-words.json')],
+                                         capture_output=True, text=True, timeout=120, env=GENV)
+                    self.assertEqual(run.returncode, rc, run.stdout[-2000:] + run.stderr[-2000:])
+
 
 class TestMaskSkipsAbsentLiterals(unittest.TestCase):
     """An allow literal that is not in the data runs no pattern: each pattern holds its literal as it is, so it cannot match,
