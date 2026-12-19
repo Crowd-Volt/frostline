@@ -306,6 +306,72 @@ exec {real} "$@"
             self.assertEqual(clock.pauses, [])   # final: no pause, no second ask
             self.assertEqual((fork / 'src/external/xnu/f.txt').read_text(), 'upstream xnu')
 
+    def logging_git(self, root: Path, fork: Path, fail_clone: bool = False) -> dict[str, str]:
+        """a git on PATH that logs each call's arguments (and, for a clone, whether FORK exists then) to root/git.log, then
+        runs the real git; with FAIL_CLONE every clone fails as an unreachable host: -> the PATH to run under"""
+        real = shutil.which('git')
+        assert real is not None
+        shim = root / 'bin'
+        shim.mkdir()
+        (shim / 'git').write_text(f"""#!/bin/bash
+printf '%s\\n' "$*" >> {root}/git.log
+for a in "$@"; do
+  if [ "$a" = clone ]; then
+    if [ -e {fork} ]; then echo "FORK EXISTS DURING CLONE" >> {root}/git.log; fi
+    if [ {int(fail_clone)} = 1 ]; then echo "fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com" >&2; exit 128; fi
+  fi
+done
+exec {real} "$@"
+""")
+        (shim / 'git').chmod(0o755)
+        return {'PATH': f'{shim}:{os.environ["PATH"]}'}
+
+    def test_every_remote_call_counts_a_stalled_transfer_as_no_answer(self) -> None:
+        """SEC-3516 F3: one stalled transfer (the connection open, no bytes) hung until the stage timeout"""
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            lock = self.fork_with_one_submodule(root)
+            fork = root / 'cache/darling'
+            with mock.patch.object(br, 'LOCK', lock), mock.patch.object(br, 'SUBMODULES', ('xnu',)), \
+                    mock.patch.dict(os.environ, self.logging_git(root, fork)), mock.patch.object(br, 'time', Clock()):
+                br.fetch(fork, upstream=f'file://{root}/upstream', config=('protocol.file.allow=always',))
+            calls = [c for c in (root / 'git.log').read_text().splitlines()
+                     if any(v in c.split() for v in ('clone', 'ls-remote', 'submodule'))]
+            self.assertEqual({v for c in calls for v in ('clone', 'ls-remote', 'submodule') if v in c.split()},
+                             {'clone', 'ls-remote', 'submodule'})
+            for c in calls:
+                self.assertIn('-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60', c)
+
+    def test_the_fork_appears_only_once_its_clone_is_whole(self) -> None:
+        """SEC-3516 F4: a clone killed partway left FORK/.git, and every later run skipped the clone and failed its checkout"""
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            lock = self.fork_with_one_submodule(root)
+            fork = root / 'cache/darling'
+            junk = root / 'cache/.darling.clone-killed/repo/.git'   # what a killed run left
+            junk.mkdir(parents=True)
+            with mock.patch.object(br, 'LOCK', lock), mock.patch.object(br, 'SUBMODULES', ('xnu',)), \
+                    mock.patch.dict(os.environ, self.logging_git(root, fork)), mock.patch.object(br, 'time', Clock()):
+                br.fetch(fork, upstream=f'file://{root}/upstream', config=('protocol.file.allow=always',))
+            log = (root / 'git.log').read_text()
+            self.assertNotIn('FORK EXISTS DURING CLONE', log)
+            clone = next(c for c in log.splitlines() if ' clone ' in f' {c} ')
+            self.assertNotEqual(clone.split()[-1], str(fork))
+            self.assertEqual((fork / 'src/external/xnu/f.txt').read_text(), 'owner xnu')
+            self.assertEqual(sorted(p.name for p in (root / 'cache').iterdir()), ['darling'])   # the killed run's folder too
+
+    def test_a_clone_that_fails_leaves_nothing_a_later_run_would_take(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            lock = self.fork_with_one_submodule(root)
+            fork = root / 'cache/darling'
+            with mock.patch.object(br, 'LOCK', lock), mock.patch.object(br, 'SUBMODULES', ('xnu',)), \
+                    mock.patch.object(br, 'NET_WAIT_S', 1.0), mock.patch.object(br, 'NET_PAUSE_S', 0.05), \
+                    mock.patch.dict(os.environ, self.logging_git(root, fork, fail_clone=True)), \
+                    mock.patch.object(br, 'time', Clock()), self.assertRaises(br.Unreachable):
+                br.fetch(fork, upstream=f'file://{root}/upstream', config=('protocol.file.allow=always',))
+            self.assertEqual(list((root / 'cache').iterdir()), [])
+
     def test_main_exits_75_for_a_network_failure_and_2_for_a_refusal(self) -> None:
         with mock.patch.object(br, 'fetch', side_effect=br.Unreachable('no answer')), mock.patch.object(br, 'fork_of'):
             self.assertEqual(br.main(['fetch', '--all']), 75)

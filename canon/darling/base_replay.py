@@ -52,6 +52,9 @@ NET_PAUSE_S = 2.0
 ABSENT = ('repository not found', "' not found", 'does not appear to be a git repository', 'could not read username',
           'returned error: 404', 'not our ref', 'reference is not a tree', 'did not contain', 'unadvertised object',
           'already exists and is not an empty directory')
+# a transfer that stalls (the connection open, no bytes) is no answer too: under 1000 bytes/s for 60 s ends the call, and remote()
+# asks again within NET_WAIT_S, as for any network failure
+STALL = ('-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60')
 EXIT_UNREACHABLE = 75   # EX_TEMPFAIL: a network failure; the canary's core.sh marks it CANARY INFRA, so the build is retried
 
 
@@ -103,7 +106,7 @@ def remote(*args: str, cwd: Path) -> bytes:
     answers that it has no such repository, Unreachable when it never answers"""
     end, pause = time.monotonic() + NET_WAIT_S, NET_PAUSE_S
     while True:
-        r = subprocess.run(('git',) + args, cwd=cwd, env=dict(env(), GIT_TERMINAL_PROMPT='0'), capture_output=True)
+        r = subprocess.run(('git', *STALL) + args, cwd=cwd, env=dict(env(), GIT_TERMINAL_PROMPT='0'), capture_output=True)
         if not r.returncode:
             return r.stdout
         err = r.stderr.decode(errors='replace').strip()
@@ -152,14 +155,32 @@ def submodules(fork: Path, commit: str) -> list[tuple[str, str, str]]:
     return [(n, d['path'], d['url']) for n, d in out.items()]
 
 
+def clone(fork: Path, url: str, opts: list[str]) -> None:
+    """Clone URL into a folder beside FORK and rename it into place once the clone is whole: a clone killed partway leaves
+    no FORK/.git that a later run would take as the fork (it would skip the clone and fail at the checkout, every run). The
+    folders such a killed clone left (.NAME.clone-*) are never trusted and are removed first; one fetch runs at a time"""
+    fork.parent.mkdir(parents=True, exist_ok=True)
+    for stale in fork.parent.glob(f'.{fork.name}.clone-*'):
+        if stale.is_dir() and not stale.is_symlink():
+            shutil.rmtree(stale)
+    tmp = Path(tempfile.mkdtemp(prefix=f'.{fork.name}.clone-', dir=fork.parent))
+    try:
+        remote(*opts, 'clone', '-q', '--no-checkout', url, str(tmp / 'repo'), cwd=fork.parent)
+        try:
+            os.rename(tmp / 'repo', fork)   # FORK may be an empty folder; one with anything in it is refused
+        except OSError as e:
+            raise Refused(f'{fork} holds something that is not a clone of the fork: {e}') from None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def fetch(fork: Path, every: bool = False, upstream: str = UPSTREAM, config: tuple[str, ...] = ()) -> list[tuple[str, str]]:
     """Clone the fork at its pin and check out its submodules at their gitlinks: (path, the base URL it came from)."""
     lock = json.loads(LOCK.read_text())['darling']
     url, commit = lock['url'], lock['commit']
     opts = [x for c in config for x in ('-c', c)]
     if not (fork / '.git').exists():
-        fork.parent.mkdir(parents=True, exist_ok=True)
-        remote(*opts, 'clone', '-q', '--no-checkout', url, str(fork), cwd=fork.parent)
+        clone(fork, url, opts)
     git('-c', 'advice.detachedHead=false', 'checkout', '-q', commit, cwd=fork)
     owner = url.rsplit('/', 1)[0]
     wanted = {f'src/external/{s}' for s in SUBMODULES}
