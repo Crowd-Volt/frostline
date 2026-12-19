@@ -65,5 +65,9 @@ The motion sensors apps read (runtime/linux-ui-observer/motion_sim.m and
 fl_motion_sample.h) are ported from x86sim's host/simmotion/simmotion.m
 at commit 629d26c87fa292bdafedea2974c3fece9ad1e837 (GPL-3.0-or-later).
 
+The camera apps see (runtime/linux-camera/camera_sim.m) is ported from
+x86sim's host/simcam/simcam.m at commit
+629d26c87fa292bdafedea2974c3fece9ad1e837 (GPL-3.0-or-later).
+
 Changes Frostline makes to third-party code stay under the licence of the
 file they change. See LICENSES.md section 1 and THIRD-PARTY-NOTICES.

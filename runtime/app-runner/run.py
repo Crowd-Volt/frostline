@@ -10568,6 +10568,9 @@ def main(config=DEFAULT_CONFIG):
                 # steal-shims: CoreMotion's sensors in apps not Apple's (a port of x86Sim's simmotion.m), fed by frostline device motion
                 record['motion_sim'] = {'source_sha256': sha(observer_o2('motion-sim-compile', 'motion_sim.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib',
                     'sample_sha256': sha(SRC / 'linux-ui-observer/fl_motion_sample.h'), 'command': 'sensor-motion set|rest|status'}
+                # steal-shims: the camera in apps not Apple's (a port of x86Sim's simcam.m), dlopened by the observer at frostline device camera
+                provider_dylib('camera_sim', SRC / 'linux-camera/camera_sim.m', 'FrostlineCamera.dylib', ['-fobjc-arc', '-fblocks', '-O2'], ['-lobjc', *[w for f in ('Foundation', 'CoreFoundation', 'CoreGraphics', 'CoreMedia', 'CoreVideo', 'CoreImage', 'IOSurface', 'QuartzCore', 'ImageIO', 'VideoToolbox') for w in ('-framework', f)]])
+                record['camera_sim'] = {'source_sha256': sha(SRC / 'linux-camera/camera_sim.m'), 'dylib_sha256': files['bin/FrostlineCamera.dylib'], 'command': 'sensor-camera set|off|status'}
                 # lab 2 C176: a tap outside an open menu only dismisses it (the passthrough gate's Ended state is applied before the
                 # menu's teardown removes the gate); FROSTLINE_PASSTHROUGH_GATE=0 in the app child = off.
                 pg_source = observer_o2('passthrough-gate-compile', 'passthrough_gate.m')

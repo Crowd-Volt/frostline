@@ -320,6 +320,7 @@ Commands
   media       add photos, videos or contacts
   shake       shake the device
   motion      hold the device at an attitude, or move it, for the app's motion sensors
+  camera      show the app's camera a picture, a QR code or a test pattern
   home        send the app to the background
   foreground  bring the app back
   lock        lock the device

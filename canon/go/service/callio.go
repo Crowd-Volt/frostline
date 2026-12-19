@@ -99,6 +99,12 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		expected = wire.FDSpec{Name: "values-0", Kind: wire.FDInFile}
 	}
+	if verb.Name == "device camera" { // Go's: the --image picture the front opened; none without --image
+		if len(files) == 0 && len(specs) == 0 {
+			return nil
+		}
+		expected = wire.FDSpec{Name: "image", Kind: wire.FDInFile}
+	}
 	if verb.Name == "device push" { // Go's: the payload file the front opened; stdin (-) and --payload-text send none
 		if len(files) == 0 && len(specs) == 0 {
 			return nil

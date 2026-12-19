@@ -463,6 +463,16 @@ Move the device: the app's Core Motion readers (accelerometer, gyro, magnetomete
 Example: d.device.motion("set", {attitude: "0,90,0"})
 Example: d.device.motion("status")
 
+### `d.device.camera`
+
+```ts
+d.device.camera(options: { change: CameraAction; code?: string }): FrostlineCamera
+```
+
+Show the app a camera: AVFoundation lists a back and a front camera and its capture sessions run (preview layer, sample buffer output, photos, AVCaptureMetadataOutput, and the app libraries built on them). d.device.camera("set", {code: "TEXT"}) puts a QR code in view, which the app's code scanner reads as TEXT; d.device.camera("set") shows a test pattern; the CLI's --image FILE shows a picture (with --code, the picture's code reads as TEXT). d.device.camera("off") takes the camera away again, as in the simulator, which is also where an app starts. d.device.camera("status") changes nothing. The reply's app counts say what the app's camera did: device discoveries, streams running, frames delivered and those with the code, photos the app captured. An app lists cameras when it asks: turn the camera on before the app opens its camera screen. The camera lives in the app: a relaunched app has none until the next set. Apple's own apps keep the simulator's no-camera behaviour.
+Example: d.device.camera("set", {code: "https://example.com/ticket/42"})
+Example: d.device.camera("status")
+
 ### `d.device.pause`
 
 ```ts

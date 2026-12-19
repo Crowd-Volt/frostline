@@ -72,7 +72,10 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "biometrics", Title: "Face ID and Touch ID", Status: Unsupported,
 		Detail:   "no command enrolls a face or a finger or answers a match, so LocalAuthentication has no biometry to evaluate",
 		Services: []string{"com.apple.CoreAuthentication.daemon"}},
-	{Name: "camera", Title: "Camera", Status: Unsupported, Detail: "the device has no camera"},
+	{Name: "camera", Title: "Camera (AVFoundation capture)", Status: Supported,
+		Detail: "a back and a front camera in apps that are not Apple's, once frostline device camera set shows one a picture, " +
+			"a QR code the app's scanner reads, or a test pattern",
+		Next: "frostline device camera set --code TEXT"},
 	{Name: "contacts", Title: "Contacts (CNContactStore)", Status: Supported,
 		Detail:   "an app with contacts access saves and reads contacts; frostline device privacy grants the access",
 		Services: []string{"com.apple.contactsd"}},

@@ -167,6 +167,23 @@ type fakeLocation struct {
 	every  time.Duration
 }
 
+// SetCamera is Ask's "sensor-camera set CODE NAME", the picture's bytes kept as "EXT:bytes" in mediaSent.
+func (d *fakeDevice) SetCamera(ctx context.Context, code string, picture *ports.MediaFile, wait time.Duration) (json.RawMessage, error) {
+	name := "-"
+	if picture != nil {
+		if d.mediaErr != nil {
+			return nil, d.mediaErr
+		}
+		body, err := io.ReadAll(picture.Body)
+		if err != nil || int64(len(body)) != picture.Size {
+			return nil, fmt.Errorf("short body: %w", err)
+		}
+		d.mediaSent = append(d.mediaSent, picture.Ext+":"+string(body))
+		name = "01." + picture.Ext
+	}
+	return d.Ask(ctx, "sensor-camera", "set "+code+" "+name, wait, true)
+}
+
 func (d *fakeDevice) AddMedia(ctx context.Context, files []ports.MediaFile, _ time.Duration) (ports.MediaState, error) {
 	state, counting := d.media, d.media.Photos < 0
 	if counting {

@@ -38,11 +38,11 @@ const (
 	oldKitNext = "frostline version   (a kit older than this command: update it)"
 )
 
-// DeviceToolNatives are `device clipboard`, `device shake`, `device motion`, `device push`, `device privacy`, `device media`, `device home`, `device foreground`,
+// DeviceToolNatives are `device clipboard`, `device shake`, `device motion`, `device camera`, `device push`, `device privacy`, `device media`, `device home`, `device foreground`,
 // `device lock` and `device unlock`. A repeated lock or unlock answers already. A repeated clipboard read reads again and a repeated set leaves
 // the same text; a repeated shake leaves the app where the first did (its dev menu or undo prompt already up), as a repeated
 // open-url does. A repeated push delivers the same notification again, as a second identical APNs push does: the app's handler
-// sees the same payload, and nothing else on the device changes. A repeated motion set leaves the sample the first did. A repeated privacy change leaves the permission as the first did.
+// sees the same payload, and nothing else on the device changes. A repeated motion set leaves the sample the first did, a repeated camera set the scene. A repeated privacy change leaves the permission as the first did.
 // A repeated media add adds the same files again, as a second simctl addmedia does: the library holds what the calls sent.
 func (v *Verbs) DeviceToolNatives() []service.Native {
 	if v.URL == nil {
@@ -52,6 +52,7 @@ func (v *Verbs) DeviceToolNatives() []service.Native {
 		{Name: "device clipboard", Handle: v.clipboard, Repeat: service.Converges},
 		{Name: "device shake", Handle: v.shake, Repeat: service.Converges},
 		{Name: "device motion", Handle: v.motion, Repeat: service.Converges},
+		{Name: "device camera", Handle: v.camera, Repeat: service.Converges},
 		{Name: "device push", Handle: v.push, Repeat: service.Converges},
 		{Name: "device privacy", Handle: v.privacy, Repeat: service.Converges},
 		{Name: "device location", Handle: v.location, Repeat: service.Converges},
@@ -153,6 +154,28 @@ func (v *Verbs) shake(ctx context.Context, c *service.Request) (service.Reply, e
 func (v *Verbs) askObserver(ctx context.Context, c *service.Request, r *run, name, verb, argument string, expiring bool,
 	into any,
 ) (service.Reply, bool) {
+	return v.askObserverBy(ctx, c, r, name, expiring, into, func(device ports.URLDevice) (json.RawMessage, error) {
+		if expiring {
+			deadline := strconv.FormatInt(r.clock.Now().Add(clipboardExpiry).UnixMilli(), 10)
+			if argument != "" {
+				deadline += "\n"
+			}
+			argument = deadline + argument
+		}
+		return device.Ask(ctx, verb, argument, toolWait, true) //nolint:wrapcheck // forget: the clipboard's text does not stay in the device's folder
+	})
+}
+
+// askFailure is an ask's own failure, which askObserverBy replies as it is.
+type askFailure struct{ failure *service.Failure }
+
+func (e *askFailure) Error() string { return e.failure.Message }
+
+// askObserverBy is askObserver with the asking its own: ask runs once the device is open and the app is up, and its answer is
+// read as askObserver reads one.
+func (v *Verbs) askObserverBy(ctx context.Context, c *service.Request, r *run, name string, expiring bool, into any,
+	ask func(ports.URLDevice) (json.RawMessage, error),
+) (service.Reply, bool) {
 	device, refused, ok := v.openedURL(ctx, c, r, name)
 	if !ok {
 		return refused, true
@@ -162,14 +185,11 @@ func (v *Verbs) askObserver(ctx context.Context, c *service.Request, r *run, nam
 		session := device.Session()
 		return r.failed(urlAppGone(&session, reason)), true
 	}
-	if expiring {
-		deadline := strconv.FormatInt(r.clock.Now().Add(clipboardExpiry).UnixMilli(), 10)
-		if argument != "" {
-			deadline += "\n"
-		}
-		argument = deadline + argument
+	reply, err := ask(device)
+	var own *askFailure
+	if errors.As(err, &own) {
+		return r.failed(own.failure), true
 	}
-	reply, err := device.Ask(ctx, verb, argument, toolWait, true) // forget: the clipboard's text does not stay in the device's folder
 	if err != nil {
 		return r.failed(expiringFailure(err, name, expiring)), true
 	}

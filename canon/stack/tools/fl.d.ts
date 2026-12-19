@@ -17,6 +17,7 @@ type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
 type LocationAction = "set" | "route" | "clear";
 type MotionAction = "set" | "rest" | "status";
+type CameraAction = "set" | "off" | "status";
 type KeyboardAction = "add" | "remove" | "list";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -101,6 +102,7 @@ interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "
 interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
+interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
@@ -344,6 +346,13 @@ interface FrostlineDeviceNamespace {
   motion(options: { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string }): FrostlineMotion;
   motion(change: MotionAction, options?: { attitude?: string; userAccel?: string; rotation?: string }): FrostlineMotion;
   /**
+   * Show the app a camera: AVFoundation lists a back and a front camera and its capture sessions run (preview layer, sample buffer output, photos, AVCaptureMetadataOutput, and the app libraries built on them). d.device.camera("set", {code: "TEXT"}) puts a QR code in view, which the app's code scanner reads as TEXT; d.device.camera("set") shows a test pattern; the CLI's --image FILE shows a picture (with --code, the picture's code reads as TEXT). d.device.camera("off") takes the camera away again, as in the simulator, which is also where an app starts. d.device.camera("status") changes nothing. The reply's app counts say what the app's camera did: device discoveries, streams running, frames delivered and those with the code, photos the app captured. An app lists cameras when it asks: turn the camera on before the app opens its camera screen. The camera lives in the app: a relaunched app has none until the next set. Apple's own apps keep the simulator's no-camera behaviour.
+   * Example: d.device.camera("set", {code: "https://example.com/ticket/42"})
+   * Example: d.device.camera("status")
+   */
+  camera(options: { change: CameraAction; code?: string }): FrostlineCamera;
+  camera(change: CameraAction, options?: { code?: string }): FrostlineCamera;
+  /**
    * Pause the device: all of its processes (the app, its display and daemons) stop where they are, through systemd's freezer. Memory and the device's slot are kept, and the session's --minutes bound keeps running. While paused, calls that need the device running (look, tap, relaunch, up and the like) are refused with the resume line; status, logs, device list and down still answer. d.device.resume() starts it again where it stopped.
    * Example: d.device.pause()
    */
@@ -524,6 +533,8 @@ interface FrostlineDeviceGroup {
   shake(): FrostlineGroupResult<FrostlineShake>;
   motion(options: { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
   motion(change: MotionAction, options?: { attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
+  camera(options: { change: CameraAction; code?: string }): FrostlineGroupResult<FrostlineCamera>;
+  camera(change: CameraAction, options?: { code?: string }): FrostlineGroupResult<FrostlineCamera>;
   pause(): FrostlineGroupResult<FrostlinePause>;
   pause(): FrostlineGroupResult<FrostlinePause>;
   resume(): FrostlineGroupResult<FrostlinePause>;

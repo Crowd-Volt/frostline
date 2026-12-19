@@ -3656,6 +3656,29 @@ static void run_command_now(int n, NSString *verb, NSString *argument, uint64_t 
             write_result(n, result);
             return;
         }
+        if ([verb isEqualToString:@"sensor-camera"]) {   /* steal-shims: frostline device camera (runtime/linux-camera, dlopened at the first) */
+            static void (*camera)(NSString *, NSMutableDictionary *);
+            static BOOL tried;
+            const char *bundle = getenv("LINUX_UI_OBSERVER_BUNDLE");
+            if (!bundle || !*bundle || !strncmp(bundle, "com.apple.", 10)) {   /* Apple's apps keep their own: the library is not loaded */
+                result[@"status"] = @"ok";
+                result[@"off"] = @"apple-app";
+            } else if (!tried) {
+                tried = YES;
+                void *lib = dlopen("/bin/FrostlineCamera.dylib", RTLD_NOW | RTLD_LOCAL);
+                camera = lib ? (void (*)(NSString *, NSMutableDictionary *))dlsym(lib, "fl_camera_command") : NULL;
+            }
+            if (!result[@"off"] && camera)
+                camera(argument, result);
+            else if (!result[@"off"]) {
+                result[@"status"] = @"ok";
+                result[@"off"] = @"no-library";
+            }
+            result[@"run_ms"] = @(ms_since(start));
+            fprintf(stderr, "frostline-text-cmd n=%d verb=sensor-camera status=%s\n", n, [result[@"status"] UTF8String]);
+            write_result(n, result);
+            return;
+        }
         if ([verb isEqualToString:@"motion"]) {   /* lab 4 L4-0196: the per-frame layer export (motion_into) */
             motion_into(result, argument);
             result[@"run_ms"] = @(ms_since(start));

@@ -43,6 +43,7 @@
   "device privacy",
   "device shake",
   "device motion",
+  "device camera",
   "device pause",
   "device resume",
   "device home",
@@ -346,6 +347,7 @@
   "app-remove": "app remove",
   "device-appearance": "device appearance",
   "device-ask": "device ask",
+  "device-camera": "device camera",
   "device-clipboard": "device clipboard",
   "device-foreground": "device foreground",
   "device-home": "device home",
@@ -479,6 +481,27 @@
    "pos": [],
    "required_flags": [
     "--why"
+   ],
+   "scope": "drive"
+  },
+  "device-camera": {
+   "choices": [
+    [
+     "set",
+     "off",
+     "status"
+    ]
+   ],
+   "cli": [
+    "device",
+    "camera"
+   ],
+   "flags": {
+    "--code": "T"
+   },
+   "min_pos": 1,
+   "pos": [
+    "W"
    ],
    "scope": "drive"
   },

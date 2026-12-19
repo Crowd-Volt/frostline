@@ -95,7 +95,7 @@ func TestExecuteDescriptionListsTheCoreAndTheNamespaces(t *testing.T) {
 				core = append(core, Brief(entry.Signature, briefMembers))
 			}
 		}
-		want := []string{"d.frame (5)", "d.net (3)", "d.state (6)", "d.device (20)", "d.test (2)", "d.artifacts (2)", "d.app (2)", "d.run (2)"}
+		want := []string{"d.frame (5)", "d.net (3)", "d.state (6)", "d.device (21)", "d.test (2)", "d.artifacts (2)", "d.app (2)", "d.run (2)"}
 		description := strings.Join(lines, "\n")
 		switch {
 		case !slices.Equal(signatures, core):

@@ -210,6 +210,7 @@ only while it draws with Metal.
 | lock and unlock | `frostline device lock`, `frostline device unlock` |
 | shake | `frostline device shake` |
 | tilt or move the device (motion sensors) | `frostline device motion set --attitude 0,90,0` |
+| show the camera a QR code or a picture | `frostline device camera set --code https://example.com` |
 | pause the whole device | `frostline device pause`, `frostline device resume` |
 | use another app's keyboard | `frostline device keyboard add KEYBOARD-ID` |
 | trust your own root certificate | `frostline device trust ca.pem` |
@@ -221,7 +222,7 @@ frostline net probe https://api.example.com/health
 ```
 
 Limits: a push is simulated on the device, and nothing comes from Apple's servers. As on an iPhone, an open app shows no banner
-unless it asks for one. A camera permission can be granted, but there is no camera picture.
+unless it asks for one. A camera permission can be granted, and the camera shows a still picture, a QR code or a test pattern.
 
 ## Save and fork app data
 
@@ -448,5 +449,5 @@ box, and `frostline usage` shows who ran what.
 
 ## What it cannot do
 
-No iPad, no iOS version other than 26.5, no camera picture, no Bluetooth, no App Store downloads, and no building or signing
+No iPad, no iOS version other than 26.5, no live camera video, no Bluetooth, no App Store downloads, and no building or signing
 of apps. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)

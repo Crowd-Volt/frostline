@@ -370,6 +370,11 @@ def build_parser(
             "device motion",
             "hold the device at an attitude, or move it, for the app's motion sensors",
         )
+        CU.catalog_parser(
+            group,
+            "device camera",
+            "show the app's camera a picture, a QR code or a test pattern",
+        )
         home = group.add_parser(
             "home",
             help="send the app to the background, as the Home button does (--for S brings it back)",

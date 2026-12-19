@@ -119,7 +119,7 @@ func TestTheMemoryKillGateOverTheCatalog(t *testing.T) {
 			t.Errorf("%s must run on a killed device", name)
 		}
 	}
-	want := []string{"device appearance", "device clipboard", "device foreground", "device home", "device keyboard", "device location",
+	want := []string{"device appearance", "device camera", "device clipboard", "device foreground", "device home", "device keyboard", "device location",
 		"device lock", "device media", "device motion", "device open-url", "device posture", "device privacy", "device push", "device rotate", "device shake", "device unlock", "expect", "frame",
 		"gesture", "key", "live", "look", "record", "scene",
 		"swipe", "tap", "type", "wait"}

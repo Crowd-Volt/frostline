@@ -155,6 +155,10 @@ type URLDevice interface {
 	// AddMedia puts files into the device's photo library and contacts (`device media add`): it writes them to the import
 	// helper's inbox, waits up to wait for its answer, and removes the inbox. A helper that does not answer is a *ReadError.
 	AddMedia(ctx context.Context, files []MediaFile, wait time.Duration) (MediaState, error)
+	// SetCamera turns on the app's camera (`device camera set`) with the observer command "sensor-camera set CODE PICTURE": code
+	// is the code's text in hex or "-"; picture, when given, is written to the camera inbox for the observer to read at the
+	// command and removed after, answered or not. The answer is Ask's.
+	SetCamera(ctx context.Context, code string, picture *MediaFile, wait time.Duration) (json.RawMessage, error)
 	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
 	// returns to the foreground, and input plans name the context they go to.
 	RetargetInput(ctx context.Context, context uint32) error

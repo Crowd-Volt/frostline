@@ -303,6 +303,7 @@
     "Appearance": ["\"light\"", "\"dark\""],
     "LocationAction": ["\"set\"", "\"route\"", "\"clear\""],
     "MotionAction": ["\"set\"", "\"rest\"", "\"status\""],
+    "CameraAction": ["\"set\"", "\"off\"", "\"status\""],
     "KeyboardAction": ["\"add\"", "\"remove\"", "\"list\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
@@ -363,6 +364,7 @@
     "interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }",
     "interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }",
     "interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: \"set\" | \"rest\"; attitude?: number[]; acceleration?: number[]; sensors: Record<\"accelerometer\" | \"gyro\" | \"magnetometer\" | \"device_motion\", { starts: number; delivered: number; pulled: number }> }",
+    "interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: \"on\" | \"off\"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
     "interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }",
@@ -8145,6 +8147,145 @@
     }
    ]
   },
+  "device camera": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device camera", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["set", "off", "status"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "set (turn the camera on and show a picture, a QR code or a test pattern), off (no camera, as in the simulator) or status (what the app's camera did)",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "image",
+     "flags": ["--image"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "set: a PNG or JPEG picture the camera shows (default: a QR code of --code, else a test pattern)",
+     "metavar": "FILE",
+     "const": null,
+     "reach": "none",
+     "io_kind": "in-file"
+    },
+    {
+     "name": "code",
+     "flags": ["--code"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "set: the text of a QR code in view, which the app's code scanner reads (drawn when there is no --image)",
+     "metavar": "TEXT",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device camera",
+    "description": null,
+    "epilog": "examples:\n  frostline device camera set --code https://example.com/ticket/42   (a QR code the app scans)\n  frostline device camera set --image shelf.jpg\n  frostline device camera set   (a test pattern)\n  frostline device camera status   (what the app's camera did)\n  frostline device camera off",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3, 4]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.camera",
+    "examples": ["d.device.camera(\"set\", {code: \"https://example.com/ticket/42\"})", "d.device.camera(\"status\")"],
+    "fanout": true,
+    "doc": "Show the app a camera: AVFoundation lists a back and a front camera and its capture sessions run (preview layer, sample buffer output, photos, AVCaptureMetadataOutput, and the app libraries built on them). d.device.camera(\"set\", {code: \"TEXT\"}) puts a QR code in view, which the app's code scanner reads as TEXT; d.device.camera(\"set\") shows a test pattern; the CLI's --image FILE shows a picture (with --code, the picture's code reads as TEXT). d.device.camera(\"off\") takes the camera away again, as in the simulator, which is also where an app starts. d.device.camera(\"status\") changes nothing. The reply's app counts say what the app's camera did: device discoveries, streams running, frames delivered and those with the code, photos the app captured. An app lists cameras when it asks: turn the camera on before the app opens its camera screen. The camera lives in the app: a relaunched app has none until the next set. Apple's own apps keep the simulator's no-camera behaviour.",
+    "keywords": "camera qr barcode scan scanner code photo capture avfoundation",
+    "args": {"change": "CameraAction", "code?": "string"},
+    "reply": "FrostlineCamera",
+    "route": "device-camera",
+    "positionals": ["change"],
+    "options": {"code": "code"},
+    "overloads": ["change: CameraAction, options?: { code?: string }"],
+    "cli_only_flags": {"--image": "the picture is a file on your machine, not in the script's sandbox: run frostline device camera set --image FILE in a shell"}
+   },
+   "routes": {
+    "device-camera": {
+     "cli": ["device", "camera"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--code": "T"},
+     "choices": [["set", "off", "status"]],
+     "min_pos": 1
+    }
+   },
+   "guesses": [
+    {
+     "words": ["camera", "qr", "barcode", "scan", "scanner"],
+     "call": "d.device.camera(\"set\", {code: \"TEXT\"})"
+    }
+   ]
+  },
   "device pause": {
    "exposure": "namespace",
    "site": "box",
@@ -11163,7 +11304,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "media", "shake", "motion", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "media", "shake", "motion", "camera", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -11211,6 +11352,7 @@
       {"name": "media", "help": "add photos, videos and contacts", "metavar": "media"},
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
       {"name": "motion", "help": "hold the device at an attitude, or move it, for the app's motion sensors", "metavar": "motion"},
+      {"name": "camera", "help": "show the app's camera a picture, a QR code or a test pattern", "metavar": "camera"},
       {"name": "home", "help": "send the app to the background, as the Home button does (--for S brings it back)", "metavar": "home"},
       {"name": "foreground", "help": "bring the app back from device home", "metavar": "foreground"},
       {"name": "lock", "help": "lock the device, as the side button does (device unlock ends it)", "metavar": "lock"},
