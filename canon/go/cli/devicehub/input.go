@@ -81,6 +81,7 @@ type liveLine struct {
 	Kind    string         `json:"kind"`
 	Text    string         `json:"text,omitempty"`
 	Name    string         `json:"name,omitempty"`
+	Owner   string         `json:"owner,omitempty"` // the panel's hold id: live sends the line only while it holds the device
 	Fingers [][][3]float64 `json:"fingers,omitempty"`
 }
 

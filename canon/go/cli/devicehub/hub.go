@@ -175,7 +175,7 @@ func newServer(call verbCall, start liveStart, only, token, host string, trace f
 		return out, err
 	}
 	return &server{call: call, devices: &deviceList{read: read, now: time.Now, only: only, timeout: listTimeout}, live: newSessions(start, trace),
-		token: token, host: host, trace: trace, now: time.Now, admit: func(net.Conn) error { return nil }, refused: func(error) {}}
+		token: token, host: host, trace: trace, now: time.Now, holdIdle: holdIdle, holdRenew: holdRenew, admit: func(net.Conn) error { return nil }, refused: func(error) {}}
 }
 
 // frontCall runs one verb through the front's call path, as agent-device does (agentdevice.FrontCore); an error after

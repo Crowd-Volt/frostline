@@ -8,7 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
-	"strings"
+	"unicode"
 )
 
 // canvas is the plot's drawing surface: RGBA pixels, rectangles, lines and 5x7 text.
@@ -43,12 +43,8 @@ func (c *canvas) line(x0, y0, x1, y1 float64, col color.RGBA, wid int) {
 
 func (c *canvas) text(x, y int, s string, col color.RGBA) {
 	const scale = 2
-	for _, ch := range strings.ToLower(s) {
-		g, ok := font[ch]
-		if !ok {
-			g = font['?']
-		}
-		for r, bits := range g {
+	for _, ch := range s {
+		for r, bits := range Glyph(ch) {
 			for k := range 5 {
 				if bits>>(4-k)&1 == 1 {
 					c.rect(x+k*scale, y+r*scale, scale, scale, col)
@@ -57,6 +53,15 @@ func (c *canvas) text(x, y int, s string, col color.RGBA) {
 		}
 		x += 6 * scale
 	}
+}
+
+// Glyph is ch's 5x7 glyph, rows of 5 bits with the leftmost pixel in bit 4: lower case for letters, '?' for a character
+// it has none for.
+func Glyph(ch rune) [7]int {
+	if g, ok := font[unicode.ToLower(ch)]; ok {
+		return g
+	}
+	return font['?']
 }
 
 // 5x7 glyphs (rows of 5 bits), enough for times, numbers and short labels.

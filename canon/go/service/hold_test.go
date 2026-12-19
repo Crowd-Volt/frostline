@@ -256,3 +256,55 @@ func TestARenewNeverRevivesALapsedHold(t *testing.T) {
 		t.Fatal("a lapsed hold is held")
 	}
 }
+
+func TestAHoldIfFreeNeverTakesAnotherPersonsHold(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	h := &service.Holds{Now: func() time.Time { return now }}
+	if until, other := h.HoldIfFree("b", "P1", time.Minute); other || until.Sub(now) != time.Minute {
+		t.Fatalf("a free device: %v %v", until, other)
+	}
+	now = now.Add(30 * time.Second)
+	if until, other := h.HoldIfFree("b", "P1", time.Minute); other || until.Sub(now) != time.Minute {
+		t.Fatalf("its own hold is renewed: %v %v", until, other)
+	}
+	if _, other := h.HoldIfFree("b", "P2", time.Minute); !other {
+		t.Fatal("a second panel took the first one's hold")
+	}
+	if end, ok := h.Drive("b", "P1"); !ok {
+		t.Fatal("P1 lost its hold to a refused take")
+	} else {
+		end()
+	}
+	h.Hold("b", "L1", time.Minute) // the live canvas takes it on purpose: the newest person drives
+	if _, other := h.HoldIfFree("b", "P1", time.Minute); !other {
+		t.Fatal("a panel took the device back from the live canvas")
+	}
+	if _, ok := h.Drive("b", "L1"); !ok {
+		t.Fatal("the live canvas does not drive after the panel's refused take")
+	}
+	now = now.Add(61 * time.Second)
+	if until, other := h.HoldIfFree("b", "P2", 24*time.Hour); other || until.Sub(now) != service.HoldMax {
+		t.Fatalf("a lapsed hold: %v %v", until, other)
+	}
+}
+
+// SEC-3492 F1: a named give-back (a panel going idle, a lease's) never ends a shell's hold, which names no owner; the
+// shell's own plain release still ends any hold.
+func TestANamedGiveBackLeavesAShellsHold(t *testing.T) {
+	h := &service.Holds{}
+	h.Hold("b", "panel-1", time.Minute)
+	h.Hold("b", "", time.Minute) // a person's `device hold` from a shell replaced the panel's
+	if r := h.Release("b", "panel-1"); !r.Other || r.WasHeld {
+		t.Fatalf("the panel's give-back = %+v; want it to leave the shell's hold", r)
+	}
+	if _, held := h.Held("b"); !held {
+		t.Fatal("a named give-back ended a shell's hold: the agent's calls would run while that person thinks they drive")
+	}
+	if r := h.Release("b", ""); !r.WasHeld || r.Other {
+		t.Fatalf("the shell's release = %+v; want it to end its hold", r)
+	}
+	h.Hold("b", "L1", time.Minute)
+	if r := h.Release("b", ""); !r.WasHeld || r.Other {
+		t.Fatalf("a shell's release of a named hold = %+v; want it to end the hold, as before", r)
+	}
+}

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"frostline/service"
 )
 
 // testToken is built, not written out, so it reads as no embedded key.
@@ -19,13 +21,15 @@ var testToken = strings.Repeat("0123456789abcdef", 4)
 
 // fakeBox answers the verbs the hub calls and plays `live` sessions the test drives.
 type fakeBox struct {
-	t       *testing.T
-	list    string
-	lives   chan *fakeLive
-	calls   []string
-	look    []byte
-	downErr bool
-	mu      sync.Mutex
+	t        *testing.T
+	people   *service.Holds // the core's book of who drives
+	homeGate chan struct{}  // when set, `device home` waits for it to close
+	list     string
+	lives    chan *fakeLive
+	calls    []string
+	look     []byte
+	downErr  bool
+	mu       sync.Mutex
 }
 
 type fakeLive struct {
@@ -46,17 +50,50 @@ const twoDevices = `{"devices":[
  {"device":"lost","state":"running","internal":false,"orphaned":true}]}`
 
 func newFakeBox(t *testing.T) *fakeBox {
-	return &fakeBox{t: t, list: twoDevices, lives: make(chan *fakeLive, 8)}
+	return &fakeBox{t: t, list: twoDevices, lives: make(chan *fakeLive, 8), people: &service.Holds{}}
+}
+
+// hold is the core's `device hold` and `device release` on the box's book of who drives (service.Holds, the real one).
+func (b *fakeBox) hold(device, verb string, raw []byte) ([]byte, int, error) {
+	var args struct {
+		Owner   string  `json:"owner"`
+		Seconds float64 `json:"seconds"`
+		IfFree  bool    `json:"if_free"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, 0, err
+	}
+	if verb == "device release" {
+		r := b.people.Release(device, args.Owner)
+		out, _ := json.Marshal(map[string]any{"ok": true, "was_held": r.WasHeld, "held_by_other": r.Other})
+		return out, 0, nil
+	}
+	d := time.Duration(args.Seconds * float64(time.Second))
+	if args.IfFree {
+		if _, other := b.people.HoldIfFree(device, args.Owner, d); other {
+			return []byte(`{"ok":false,"error":"busy","held_by_other":true,"message":"another person holds this device"}`), 1, nil
+		}
+	} else {
+		b.people.Hold(device, args.Owner, d)
+	}
+	return []byte(`{"ok":true,"held":true}`), 0, nil
 }
 
 func (b *fakeBox) call(_ context.Context, device, verb string, args any) ([]byte, int, error) {
 	raw, _ := json.Marshal(args)
 	b.mu.Lock()
 	b.calls = append(b.calls, fmt.Sprintf("%s|%s|%s", device, verb, raw))
+	gate := b.homeGate
 	b.mu.Unlock()
 	switch verb {
+	case "device home":
+		if gate != nil {
+			<-gate // a Home that takes its time, so the next call waits its turn behind it
+		}
 	case "device list":
 		return []byte(b.list), 0, nil
+	case "device hold", "device release":
+		return b.hold(device, verb, raw)
 	case "look":
 		out, _ := json.Marshal(map[string]any{"image_b64": b.look})
 		return out, 0, nil
@@ -102,6 +139,13 @@ func (l *fakeLive) frame(seq int, jpeg string, presented time.Time) {
 		seq, presented.UnixMilli(), len(jpeg), jpeg)
 }
 
+// screen writes one of live's screen records: home, locked, stalled or shown.
+func (l *fakeLive) screen(word string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, _ = fmt.Fprintf(l.out, `{"screen":%q}`+"\n", word)
+}
+
 func (l *fakeLive) end() { close(l.ended) }
 
 func (l *fakeLive) line(t *testing.T) string {
@@ -130,10 +174,47 @@ func (b *fakeBox) nextLive(t *testing.T) *fakeLive {
 type testHub struct {
 	srv  *server
 	box  *fakeBox
+	log  *traceLog
 	host string
 }
 
+// traceLog keeps the hub's trace lines and logs them while the test runs: a socket's give-back can trace after it ended.
+type traceLog struct {
+	t     *testing.T
+	lines []string
+	done  bool
+	mu    sync.Mutex
+}
+
+func (l *traceLog) trace(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.done {
+		return
+	}
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+	l.t.Logf(format, args...)
+}
+
+// has says whether a trace line holds text.
+func (l *traceLog) has(text string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, line := range l.lines {
+		if strings.Contains(line, text) {
+			return true
+		}
+	}
+	return false
+}
+
 func startHub(t *testing.T, only string) *testHub {
+	t.Helper()
+	return startHubWith(t, only, nil)
+}
+
+// startHubWith is startHub with set applied to the server before it serves.
+func startHubWith(t *testing.T, only string, set func(*server)) *testHub {
 	t.Helper()
 	box := newFakeBox(t)
 	listener, err := new(net.ListenConfig).Listen(context.Background(), "tcp4", "127.0.0.1:0")
@@ -141,15 +222,23 @@ func startHub(t *testing.T, only string) *testHub {
 		t.Fatal(err)
 	}
 	host := listener.Addr().String()
-	srv := newServer(box.call, box.start, only, testToken, host, t.Logf)
-	srv.live.retry = 5 * time.Millisecond
+	log := &traceLog{t: t}
+	srv := newServer(box.call, box.start, only, testToken, host, log.trace)
+	if set != nil {
+		set(srv)
+	}
 	hs := srv.httpServer()
 	go func() { _ = hs.Serve(listener) }()
 	t.Cleanup(func() {
 		srv.live.stopAll()
 		_ = hs.Close()
 	})
-	return &testHub{srv: srv, box: box, host: host}
+	t.Cleanup(func() { // runs first: nothing logs to t once the test has ended
+		log.mu.Lock()
+		log.done = true
+		log.mu.Unlock()
+	})
+	return &testHub{srv: srv, box: box, log: log, host: host}
 }
 
 // reply is what a test reads of a response: its body is read and closed by the helper that made the request.

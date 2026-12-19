@@ -230,3 +230,31 @@ func TestATakeWhoseHoldLapsedDuringTheWaitIsRefused(t *testing.T) {
 		t.Fatal("the lapsed take holds the device")
 	}
 }
+
+func TestAHoldIfFreeAnswersBusyAndLeavesTheOtherPersonsHold(t *testing.T) {
+	people := &service.Holds{}
+	if out := holdCall(t, people, "device hold", `{"seconds": 30, "owner": "L1"}`, false); out["held"] != true {
+		t.Fatalf("the canvas's hold: %v", out)
+	}
+	out := holdCall(t, people, "device hold", `{"seconds": 30, "owner": "panel-1", "if_free": true}`, false)
+	if out["ok"] == true || out["error"] != "busy" || out["held_by_other"] != true {
+		t.Fatalf("a panel's take of a held device: %v", out)
+	}
+	if end, ok := people.Drive("b", "L1"); !ok {
+		t.Fatal("the canvas lost its hold to the panel")
+	} else {
+		end()
+	}
+	if out := holdCall(t, people, "device release", `{"owner": "L1"}`, false); out["was_held"] != true {
+		t.Fatalf("release: %v", out)
+	}
+	if out := holdCall(t, people, "device hold", `{"seconds": 30, "owner": "panel-1", "if_free": true}`, false); out["held"] != true {
+		t.Fatalf("a panel's take of a free device: %v", out)
+	}
+	if out := holdCall(t, people, "device hold", `{"seconds": 30, "owner": "panel-1", "if_free": true}`, false); out["held"] != true {
+		t.Fatalf("a panel's renewal: %v", out)
+	}
+	if out := holdCall(t, people, "device hold", `{"if_free": true}`, true); out["error"] != "permission" {
+		t.Fatalf("an agent's --if-free: %v", out)
+	}
+}

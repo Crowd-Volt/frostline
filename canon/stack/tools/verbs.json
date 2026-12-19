@@ -8530,6 +8530,20 @@
      "reach": "none"
     },
     {
+     "name": "if_free",
+     "flags": ["--if-free"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "hold only when nobody else holds the device (free, lapsed, or already this owner's): never take it from another person",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -8554,7 +8568,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2, 3]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4]}
     ],
     "mutex": []
    }

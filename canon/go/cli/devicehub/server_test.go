@@ -246,24 +246,8 @@ func TestAvccCarriesEachFrameAsASeedAndEndsWithTheSession(t *testing.T) {
 	if _, payload := readAvcc(t, body); string(payload) != "JPEG-TWO" {
 		t.Fatalf("second %q", payload)
 	}
-	// A call that ends on its own while someone watches is started again, and the same stream carries its frames.
+	// The call's end is the session's: the stream ends, and no call starts again.
 	live.end()
-	again := h.box.nextLive(t)
-	again.frame(3, "JPEG-THREE", time.Now())
-	for {
-		kind, payload := readAvcc(t, body)
-		if kind == kindEnd {
-			t.Fatal("the stream ended although the call was started again")
-		}
-		if string(payload) == "JPEG-THREE" {
-			break
-		}
-	}
-	// It ends after maxBarren calls in a row that showed no frame: the one that showed a frame counts none.
-	again.end()
-	for i := 0; i < maxBarren; i++ {
-		h.box.nextLive(t).end()
-	}
 	for {
 		kind, _ := readAvcc(t, body)
 		if kind == kindEnd {

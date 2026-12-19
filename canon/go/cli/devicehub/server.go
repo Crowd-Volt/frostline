@@ -39,6 +39,9 @@ type server struct {
 	now     func() time.Time
 	token   string
 	host    string // 127.0.0.1:PORT, the only Host accepted
+	// holdIdle and holdRenew are a panel's hold's timings (drive.go); tests shorten them.
+	holdIdle  time.Duration
+	holdRenew time.Duration
 }
 
 func (s *server) httpServer() *http.Server {

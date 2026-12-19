@@ -164,7 +164,6 @@ func TestACallThatEndsWithNobodyWatchingEndsTheSession(t *testing.T) {
 	box := newFakeBox(t)
 	m := newSessions(box.start, t.Logf)
 	m.linger = time.Hour
-	m.retry = time.Millisecond
 	s, leave := m.join(context.Background(), "alpha")
 	live := box.nextLive(t)
 	live.frame(1, "JPEG", time.Now())
@@ -199,95 +198,23 @@ func TestTheTraceSaysWhyLiveEnded(t *testing.T) {
 		return nil
 	}
 	m := newSessions(start, trace)
-	m.retry = time.Millisecond
 	s, leave := m.join(context.Background(), "alpha")
 	defer leave()
 	select {
 	case <-s.ended:
 	case <-time.After(5 * time.Second):
-		t.Fatal("barren calls did not end the session")
+		t.Fatal("the call's end did not end the session")
 	}
 	m.stopAll()
 	mu.Lock()
 	defer mu.Unlock()
-	if calls != maxBarren {
-		t.Fatalf("%d calls, want %d", calls, maxBarren)
+	if calls != 1 {
+		t.Fatalf("%d calls, want 1: live outlasts Home and lock, so the hub never starts it again", calls)
 	}
-	want := "live ended: the screen could not be read on alpha; starting it again"
-	if len(lines) == 0 || lines[0] != want {
-		t.Fatalf("trace %q", lines)
+	if len(lines) == 0 {
+		t.Fatal("no trace")
 	}
 	if last := lines[len(lines)-1]; !strings.Contains(last, "the session on alpha ended (live ended: the screen could not be read)") {
 		t.Fatalf("last trace %q", last)
-	}
-}
-
-// scriptedLive plays one live call per entry of frames: that many frames, then the call ends at once. It records when
-// each call started.
-type scriptedLive struct {
-	starts []time.Time
-	frames []int
-	mu     sync.Mutex
-}
-
-func (l *scriptedLive) start(_ context.Context, name string, _ io.Reader, stdout io.Writer) error {
-	l.mu.Lock()
-	n := 0
-	if i := len(l.starts); i < len(l.frames) {
-		n = l.frames[i]
-	}
-	l.starts = append(l.starts, time.Now())
-	l.mu.Unlock()
-	_, _ = fmt.Fprintf(stdout, `{"live":1,"device":%q,"w":402,"h":874}`+"\n", name)
-	for i := range n {
-		_, _ = fmt.Fprintf(stdout, `{"frame":%d,"w":402,"h":874,"type":"image/jpeg","bytes":4}`+"\nJPEG", i+1)
-	}
-	_, _ = fmt.Fprintln(stdout, `{"ok":false,"frames":0,"ended":"the app went to the background","cmd":"live"}`)
-	return nil
-}
-
-func (l *scriptedLive) calls() []time.Time {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]time.Time(nil), l.starts...)
-}
-
-func TestALiveCallWithAFrameIsStartedAgainOnlyAfterThePause(t *testing.T) {
-	live := &scriptedLive{frames: []int{1, 1, 1, 1, 1, 1}} // each call shows a frame and ends at once
-	m := newSessions(live.start, t.Logf)
-	m.retry = 40 * time.Millisecond
-	s, leave := m.join(context.Background(), "alpha")
-	defer leave()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(live.calls()) < 4 && time.Now().Before(deadline) {
-		<-time.After(time.Millisecond)
-	}
-	m.stopAll()
-	<-s.ended
-	starts := live.calls()
-	if len(starts) < 4 {
-		t.Fatalf("%d calls", len(starts))
-	}
-	for i := 1; i < 4; i++ { // a frame resets the pause to its first step, never to none
-		if gap := starts[i].Sub(starts[i-1]); gap < m.retry {
-			t.Fatalf("call %d started %s after the one before, under the %s pause", i+1, gap, m.retry)
-		}
-	}
-}
-
-func TestAFrameStartsTheCountOfBarrenCallsAgain(t *testing.T) {
-	live := &scriptedLive{frames: []int{0, 0, 0, 1}} // three barren calls, one with a frame, then barren ones
-	m := newSessions(live.start, t.Logf)
-	m.retry = time.Millisecond
-	s, leave := m.join(context.Background(), "alpha")
-	defer leave()
-	select {
-	case <-s.ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("barren calls did not end the session")
-	}
-	m.stopAll()
-	if n := len(live.calls()); n != 4+maxBarren {
-		t.Fatalf("%d calls, want %d: the frame should start the count again", n, 4+maxBarren)
 	}
 }

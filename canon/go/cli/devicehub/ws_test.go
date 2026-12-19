@@ -138,14 +138,15 @@ func TestTheHelperSocketAdmitsInputAndSaysTheScreen(t *testing.T) {
 	c.send(t, msgTouch, map[string]any{"type": "begin", "x": 0.5, "y": 0.25})
 	c.send(t, msgTouch, map[string]any{"type": "end", "x": 0.5, "y": 0.25})
 	var tap map[string]any
-	if err := json.Unmarshal([]byte(live.line(t)), &tap); err != nil || tap["kind"] != "tap" || tap["x"] != 201.0 || tap["y"] != 218.5 {
+	if err := json.Unmarshal([]byte(live.line(t)), &tap); err != nil || tap["kind"] != "tap" || tap["x"] != 201.0 || tap["y"] != 218.5 ||
+		!strings.HasPrefix(fmt.Sprint(tap["owner"]), "panel-") {
 		t.Fatalf("tap %v %v", tap, err)
 	}
 
 	c.send(t, msgKey, map[string]any{"type": "down", "usage": 11})
 	c.send(t, msgKey, map[string]any{"type": "up", "usage": 11})
 	c.send(t, msgKey, map[string]any{"type": "down", "usage": 12})
-	if line := live.line(t); line != `{"kind":"type","text":"hi"}` { // sent typePause after the last key
+	if line := live.line(t); line != `{"kind":"type","text":"hi","owner":"`+fmt.Sprint(tap["owner"])+`"}` { // typePause after the last key
 		t.Fatalf("type %s", line)
 	}
 
@@ -158,7 +159,7 @@ func TestTheHelperSocketAdmitsInputAndSaysTheScreen(t *testing.T) {
 	}
 	var verbs []string
 	for _, call := range h.box.called() {
-		if !strings.Contains(call, "|device list|") {
+		if !strings.Contains(call, "|device list|") && !strings.Contains(call, "|device hold|") && !strings.Contains(call, "|device release|") {
 			verbs = append(verbs, call)
 		}
 	}

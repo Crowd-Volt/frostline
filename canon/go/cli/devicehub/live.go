@@ -19,9 +19,6 @@ const (
 	maxRecordLine   = 64 << 10
 	maxFrameBytes   = 16 << 20
 	lingerAfterLast = 30 * time.Second
-	// maxBarren is how many live calls in a row may end without a frame before the session ends: a call that ends on
-	// its own (the app went to the background, the device was busy) is started again while someone watches.
-	maxBarren = 4
 )
 
 // liveStart starts `live` on one device: lines written to stdin are its inputs, its records come out of stdout, and the
@@ -55,7 +52,6 @@ type session struct {
 	name    string
 	sent    []time.Time // send times of touches awaiting their first frame, oldest first, for --trace
 	last    frame
-	frames  uint64 // frames published over every call, to tell a call that showed something from one that did not
 	viewers int
 	streams int
 	mu      sync.Mutex
@@ -68,14 +64,12 @@ type sessions struct {
 	now     func() time.Time
 	running map[string]*session
 	linger  time.Duration
-	retry   time.Duration // the first pause before a live call that ended on its own is started again
 	runs    sync.WaitGroup
 	mu      sync.Mutex
 }
 
 func newSessions(start liveStart, trace func(string, ...any)) *sessions {
-	return &sessions{start: start, trace: trace, now: time.Now, running: map[string]*session{}, linger: lingerAfterLast,
-		retry: time.Second}
+	return &sessions{start: start, trace: trace, now: time.Now, running: map[string]*session{}, linger: lingerAfterLast}
 }
 
 // join returns the device's session, starting it when none runs, with one more viewer; leave gives the viewer back.
@@ -140,31 +134,11 @@ func (m *sessions) open(ctx context.Context, name string) *session {
 	return s
 }
 
-// run keeps the device's live call going while the session lasts. A call that ends on its own is started again after a
-// growing pause while someone watches, and viewers keep the newest frame meanwhile: `live` ends when the app goes to the
-// background (`device home`) and cannot read the screen, and the viewer should see the app again once it comes back. The
-// session ends when it is stopped, when a call ends with nobody watching, or after maxBarren calls in a row with no frame.
+// run runs the device's live call for the session. live outlasts `device home`, `device lock` and a display that stops
+// drawing (it says so with screen records, and showScreen paints them), so the call ends only with the session: it was
+// stopped, the device's session changed, or a read failed.
 func (m *sessions) run(ctx context.Context, s *session) {
-	retry := sampler.Doubling(sampler.Retry, m.retry, 10*m.retry)
-	barren := 0
-	why := ""
-	for {
-		before := s.published()
-		why = m.call(ctx, s)
-		if s.published() > before {
-			barren = 0
-			retry.Reset()
-		} else {
-			barren++
-		}
-		if ctx.Err() != nil || barren >= maxBarren || !s.watched() {
-			break
-		}
-		s.trace("%s on %s; starting it again", why, s.name)
-		if retry.Wait(ctx) != nil {
-			break
-		}
-	}
+	why := m.call(ctx, s)
 	m.mu.Lock()
 	if m.running[s.name] == s {
 		delete(m.running, s.name)
@@ -239,12 +213,14 @@ type liveRecord struct {
 	Kind      string   `json:"kind"`
 	Type      string   `json:"type"`
 	Ended     string   `json:"ended"`
+	Screen    string   `json:"screen"`
 	W         int      `json:"w"`
 	H         int      `json:"h"`
 	Bytes     int      `json:"bytes"`
 }
 
-// read parses live's records: frames become the session's newest frame, everything else is skipped.
+// read parses live's records: frames become the session's newest frame, screen records a frame that says why none comes,
+// and everything else is skipped.
 func (s *session) read(stdout io.Reader, now func() time.Time) error {
 	r := bufio.NewReaderSize(stdout, 64<<10)
 	for {
@@ -282,6 +258,8 @@ func (s *session) read(stdout io.Reader, now func() time.Time) error {
 				presented = time.UnixMilli(int64(*head.Presented))
 			}
 			s.publish(&frame{jpeg: body, seq: *head.Frame, w: head.W, h: head.H, presented: presented}, now())
+		case head.Screen != "":
+			s.showScreen(head.Screen, now())
 		case head.Input != nil && head.OK != nil && !*head.OK:
 			s.trace("input %d (%s) was refused by the device", *head.Input, head.Kind)
 		case head.Ended != "":
@@ -315,7 +293,6 @@ func (s *session) publish(f *frame, now time.Time) {
 	defer s.mu.Unlock()
 	f.gen = s.last.gen
 	s.last = *f
-	s.frames++
 	s.wake()
 	if s.rest != nil {
 		s.rest.Stop()
@@ -341,20 +318,6 @@ func (s *session) wake() {
 	s.last.gen++
 	close(s.changed)
 	s.changed = make(chan struct{})
-}
-
-// published counts the frames published so far.
-func (s *session) published() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.frames
-}
-
-// watched says whether a viewer is attached.
-func (s *session) watched() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.viewers > 0
 }
 
 // newest is the newest frame, a channel closed when a newer one comes, and whether the session has ended.

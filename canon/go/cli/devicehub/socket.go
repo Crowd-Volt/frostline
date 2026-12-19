@@ -34,6 +34,7 @@ type helper struct {
 	server   *server
 	calls    chan func()
 	keyTimer *time.Timer
+	drive    driver // this panel's hold of the device (drive.go)
 	screen   screen
 	touch    touch
 	device   device
@@ -62,6 +63,8 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 	defer leave()
 	h := &helper{ws: ws, session: session, server: s, device: d, calls: make(chan func(), 4),
 		screen: screen{w: float64(d.Width), h: float64(d.Height), orientation: "portrait"}}
+	h.drive.owner = newOwner()
+	defer h.giveBack(context.WithoutCancel(r.Context()), "the panel closed") // after stopKeys: nothing of the panel's goes after
 	defer h.stopKeys()
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	defer cancel()
@@ -136,16 +139,22 @@ func (h *helper) onMessage(ctx context.Context, tag byte, body []byte) {
 	now := h.server.now()
 	switch tag {
 	case msgTouch:
+		driving := h.take(ctx, false)
 		h.mu.Lock()
 		line := h.touch.onTouch(body, h.screen, now)
 		h.mu.Unlock()
-		if line != nil {
+		if line != nil && driving {
 			h.flushKeys()
 			h.send(line, true, now)
 		}
 	case msgKey:
+		driving := h.take(ctx, false)
 		h.mu.Lock()
-		lines := h.keys.onKey(body)
+		lines := h.keys.onKey(body) // read even when dropped: the held modifiers stay right
+		if !driving {
+			lines = nil
+			h.keys.pending.Reset()
+		}
 		pending := h.keys.pending.Len() > 0
 		if h.keyTimer != nil {
 			h.keyTimer.Stop()
@@ -197,14 +206,21 @@ func (h *helper) flushKeys() {
 
 // send queues one live line. Its kind is traced, never its text.
 func (h *helper) send(line *liveLine, touch bool, now time.Time) {
+	line.Owner = h.drive.owner // set once, before the socket reads anything
 	if !h.session.send(line.encode(), touch, now) {
 		h.server.trace("a %s for %s was dropped: the device's input queue is full or its session ended", line.Kind, h.device.Name)
 	}
 }
 
-// queue runs a device verb after the ones before it; done runs when it succeeds. A full queue drops the call.
+// queue runs a device verb after the ones before it, as this panel's own input: it asks the core for the hold first, as
+// the call's turn comes, and drops the call when another person holds the device (a call can wait minutes behind the ones
+// before it, and someone may take the device meanwhile: SEC-3492 F2). done runs when the call succeeds. A full queue drops
+// the call.
 func (h *helper) queue(ctx context.Context, verb string, args map[string]any, done func()) {
 	call := func() {
+		if !h.take(ctx, true) {
+			return
+		}
 		callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 		defer cancel()
 		out, code, err := h.server.call(callCtx, h.device.Name, verb, args)

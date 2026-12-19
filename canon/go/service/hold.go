@@ -93,6 +93,25 @@ func (h *Holds) Hold(device, owner string, d time.Duration) time.Time {
 	return until
 }
 
+// HoldIfFree holds device for owner for d (at most HoldMax) from now, as Hold does, only when nobody else holds it: it is free,
+// its hold lapsed, or the hold is already owner's (then it renews it). other is true when another owner's hold stands, which it
+// leaves alone. It is the T3 Device panel's take: a panel holds on input and never takes a device from another person, while the
+// live canvas's take (Hold) replaces whoever's on purpose.
+func (h *Holds) HoldIfFree(device, owner string, d time.Duration) (until time.Time, other bool) {
+	d = min(max(d, time.Second), HoldMax)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cur, held := h.held[device]; held && h.now().Before(cur.until) && cur.owner != owner {
+		return time.Time{}, true
+	}
+	if h.held == nil {
+		h.held = map[string]heldBy{}
+	}
+	until = h.now().Add(d)
+	h.held[device] = heldBy{until: until, owner: owner}
+	return until, false
+}
+
 // Renew restarts owner's hold of device for d (at most HoldMax) from now and says until when; ok false when the device is no
 // longer owner's (another person took it since, or the hold lapsed), which it then leaves alone. A take renews its hold once
 // the earlier person's line has landed, so the wait for it never uses up the taker's hold.
@@ -109,15 +128,16 @@ func (h *Holds) Renew(device, owner string, d time.Duration) (until time.Time, o
 	return cur.until, true
 }
 
-// Release ends device's hold for owner. A hold another owner took since is left alone (Other): that person still drives. An
-// empty owner (a shell's give-back) ends any hold. The agent's ask stays open: Answer gives it the note once the person's last
+// Release ends device's hold for owner. A hold another owner took since is left alone (Other): that person still drives,
+// and that includes a shell's hold with no owner, so a named give-back (a panel's idle or close, a lease's) never ends a
+// person's `device hold`. An empty owner (a shell's give-back) ends any hold. The agent's ask stays open: Answer gives it the note once the person's last
 // live line has landed.
 func (h *Holds) Release(device, owner string) Released {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	cur, ok := h.held[device]
 	live := ok && h.now().Before(cur.until)
-	if live && owner != "" && cur.owner != "" && cur.owner != owner {
+	if live && owner != "" && cur.owner != owner {
 		return Released{Other: true}
 	}
 	delete(h.held, device)

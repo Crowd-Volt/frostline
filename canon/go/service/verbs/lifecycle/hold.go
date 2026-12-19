@@ -93,7 +93,19 @@ func (h *Hold) hold(ctx context.Context, c *service.Request) (service.Reply, err
 		owner = *args.Owner
 	}
 	device := string(c.Device)
-	until := c.People.Hold(device, owner, d)
+	var until time.Time
+	if args != nil && args.IfFree != nil && *args.IfFree {
+		var other bool
+		if until, other = c.People.HoldIfFree(device, owner, d); other { // another person drives: left alone, agents untouched
+			f := cliFail(string(service.ClassBusy), "another person holds this device: --if-free never takes it from them",
+				map[string]any{"held_by_other": true, "next": "try again once they give it back"})
+			f.Cmd = cmd
+			f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
+			return f.Reply(c, h.marks(c)), nil
+		}
+	} else {
+		until = c.People.Hold(device, owner, d)
+	}
 	if c.StopAgents != nil {
 		c.StopAgents(device) // after the hold: the agent's next input is refused, the one it is sending stops
 	}
