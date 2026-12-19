@@ -132,6 +132,13 @@ REACHES = {
         "rotation": "none",
     },
     "device camera": {"change": "none", "image": "none", "code": "none"},
+    "device bluetooth": {
+        "change": "none",
+        "peripherals": "none",
+        "peripheral": "none",
+        "characteristic": "none",
+        "value": "none",
+    },
     "device keyboard": {"change": "none", "id": "none"},
     "device media": {"change": "none", "files": "none"},
     "device home": {"seconds": "none"},

@@ -5955,6 +5955,8 @@ def launch_parser(config):
                     'read-only mount of the generation view that every launch of that generation shares (<namespace>/sr-<key>/p/runtime-resources, '
                     'the shape of a launch prefix, so the view links resolve the same), instead of this launch prefix: LaunchServices stamps its '
                     'store with the simulator root path, so lsd, its clients and later launches must see one path. Needs the view cache.')
+    ap.add_argument('--bluetooth-service', action='store_true', help='steal-shims: Bluetooth LE for apps: FrostlineBluetooth (runtime/linux-bluetooth) '
+                    'as a demand job serving com.apple.server.bluetooth.le.att.xpc; `device bluetooth` sets its radio through /frames')
     ap.add_argument('--launchd-demand-start', action='store_true', help='lab 2 C16: launchd on-demand start. A --launchd-job whose '
                     'plist sets neither RunAtLoad nor KeepAlive is not spawned at launch: its MachServices are reserved and the first '
                     'lookup of one starts it (launchd semantics); jobs with RunAtLoad/KeepAlive start at launch as before.')
@@ -10401,6 +10403,15 @@ def main(config=DEFAULT_CONFIG):
                 record['simulated_location'] = {'source_sha256': sha(lsim_source), 'latitude': float(m.group(1)), 'longitude': float(m.group(2)),
                     'helper': '/bin/frostline-locationsim', 'companion_of': loc_tag, 'output': ['frames/locationsim.stderr', 'frames/locationsim.ready'],
                     'mechanism': 'CoreLocation CLSimulationManager -> locationd com.apple.locationd.simulation (as CoreSimulator)'}
+            if args.bluetooth_service:   # steal-shims: bluetoothd's LE service for CoreBluetooth, a demand job (runtime/linux-bluetooth)
+                bt_source, bt_obj, bt_exe, bt_dest = SRC / 'linux-bluetooth/bluetooth_sim.m', run / 'bluetooth_sim.o', run / 'FrostlineBluetooth', Path(prefix) / 'bin/FrostlineBluetooth'
+                if 'bluetooth_sim' not in overlay_paths:
+                    command('bluetooth-sim-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk, '-fobjc-arc', '-fblocks', '-O2', '-Wall', '-Wextra', '-c', bt_source, '-o', bt_obj])
+                    command('bluetooth-sim-link', [lane_root/lane['ld'], '-execute', '-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5', '-syslibroot', sdk, '-undefined', 'error', '-twolevel_namespace', bt_obj, '-o', bt_exe, '-lSystem', '-lobjc', '-framework', 'Foundation', '-framework', 'CoreFoundation'])
+                install_provider('bluetooth_sim', bt_exe, bt_dest); bt_dest.chmod(0o755); files['bin/FrostlineBluetooth'] = sha(bt_dest)
+                env['LINUX_DISPLAY_DAEMONS'] = ':'.join([x for x in [env.get('LINUX_DISPLAY_DAEMONS', '')] if x] + ['/%s|=com.apple.server.bluetooth.le.att.xpc|frostlinebluetooth' % bt_dest])
+                env['LINUX_DISPLAY_JOB_DEMAND_TAGS'] = ','.join([x for x in [env.get('LINUX_DISPLAY_JOB_DEMAND_TAGS', '')] if x] + ['frostlinebluetooth'])
+                record['bluetooth_service'] = {'source_sha256': sha(bt_source), 'program': '/bin/FrostlineBluetooth', 'services': ['com.apple.server.bluetooth.le.att.xpc'], 'start': 'demand', 'radio': '/frames/bluetooth-radio', 'answer': '/frames/bluetooth-status', 'output': ['frames/frostlinebluetooth.stderr']}
             if {'com.apple.assetsd', 'com.apple.contactsd'} & set(args.launchd_job):   # device media add: the import helper (runtime/linux-media-import), entitled only to tcc.allow Photos + AddressBook, a demand job with no names that only DisplayHost's media follower starts
                 mi_src, mi_obj, mi_exe, mi_dest = SRC / 'linux-media-import', run / 'media_import.o', run / 'frostline-mediaimport', Path(prefix) / 'bin/frostline-mediaimport'
                 command('media-import-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk, '-fobjc-arc', '-fblocks', '-O1', '-Wall', '-c', mi_src / 'media_import.m', '-o', mi_obj])

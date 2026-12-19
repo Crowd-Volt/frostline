@@ -64,6 +64,20 @@ type Coordinate struct{ Latitude, Longitude float64 }
 // second, inside one guest publish.
 const LocationRoutePointsMax = 2401
 
+// BluetoothState is the device's Bluetooth radio as its stand-in reports it (`device bluetooth`, runtime/linux-bluetooth). Every
+// field is the guest's own report.
+type BluetoothState struct {
+	// Outcome answers the request: "done", "malformed", "bad-peripheral", "no-peripheral" or "no-characteristic".
+	Outcome string
+	// Radio is "on", "off" or "none" (no radio: managers read unsupported).
+	Radio string
+	// Counts of what apps do: managers checked in, scanning, connections, subscriptions, then totals since the stand-in started.
+	Peripherals, Clients, Scanning, Connected, Subscribed, Discovered, Reads, Writes, Notifies int
+	// Answered is false when no stand-in answered: no app has made a Bluetooth manager yet, so none is running. A radio request
+	// stays in the device and the stand-in reads it when an app starts it.
+	Answered bool
+}
+
 // LocationState is the display host's answer to a Location request.
 type LocationState struct {
 	// Outcome is one word: "done", "no-locationd" (no location service is hosted on the device) or "malformed". It is the device's
@@ -159,6 +173,11 @@ type URLDevice interface {
 	// is the code's text in hex or "-"; picture, when given, is written to the camera inbox for the observer to read at the
 	// command and removed after, answered or not. The answer is Ask's.
 	SetCamera(ctx context.Context, code string, picture *MediaFile, wait time.Duration) (json.RawMessage, error)
+	// Bluetooth hands the device's Bluetooth stand-in one request (`device bluetooth`): change "set" (body: the peripherals as a
+	// JSON array), "on", "off" or "clear" is the radio, kept in the device; "notify" sends body (one "<name hex> <characteristic>
+	// <value hex>" line) to the apps subscribed; "status" reads the last answer. A request no stand-in answers within wait is
+	// Answered false, not an error.
+	Bluetooth(ctx context.Context, change string, body []byte, wait time.Duration) (BluetoothState, error)
 	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
 	// returns to the foreground, and input plans name the context they go to.
 	RetargetInput(ctx context.Context, context uint32) error

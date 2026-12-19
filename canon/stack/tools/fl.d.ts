@@ -18,6 +18,7 @@ type Appearance = "light" | "dark";
 type LocationAction = "set" | "route" | "clear";
 type MotionAction = "set" | "rest" | "status";
 type CameraAction = "set" | "off" | "status";
+type BluetoothAction = "set" | "on" | "off" | "clear" | "notify" | "status";
 type KeyboardAction = "add" | "remove" | "list";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -103,6 +104,7 @@ interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
 interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
+interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
@@ -353,6 +355,14 @@ interface FrostlineDeviceNamespace {
   camera(options: { change: CameraAction; code?: string }): FrostlineCamera;
   camera(change: CameraAction, options?: { code?: string }): FrostlineCamera;
   /**
+   * Give the device a Bluetooth LE radio with virtual peripherals: CoreBluetooth's central manager scans, connects, discovers services and characteristics, reads, writes and subscribes as on a phone. d.device.bluetooth("set", {peripherals: JSON}) sets the peripherals (a JSON array: name, optional identifier, rssi, connectable, advertisement, services with characteristics and descriptors; values as hex or {text: ...}) and turns the radio on; a characteristic with notify: {values: [...], interval: s} streams them while an app subscribes. d.device.bluetooth("notify", {peripheral, characteristic, value}) sends one value to the apps subscribed. "off" powers the radio off (connections drop), "on" back on, "clear" removes it (apps read unsupported, as in the simulator), "status" changes nothing. The radio lives in the device: an app that makes its first Bluetooth manager later finds it. The reply's app counts what apps did. Apple's own apps keep the simulator's no-Bluetooth behaviour.
+   * Example: d.device.bluetooth("set", {peripherals: '[{"name": "Heart", "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["read", "notify"], "value": "0048"}]}]}]'})
+   * Example: d.device.bluetooth("notify", {peripheral: "Heart", characteristic: "2A37", value: "0050"})
+   * Example: d.device.bluetooth("status")
+   */
+  bluetooth(options: { change: BluetoothAction; peripherals?: string; peripheral?: string; characteristic?: string; value?: string }): FrostlineBluetooth;
+  bluetooth(change: BluetoothAction, options?: { peripherals?: string; peripheral?: string; characteristic?: string; value?: string }): FrostlineBluetooth;
+  /**
    * Pause the device: all of its processes (the app, its display and daemons) stop where they are, through systemd's freezer. Memory and the device's slot are kept, and the session's --minutes bound keeps running. While paused, calls that need the device running (look, tap, relaunch, up and the like) are refused with the resume line; status, logs, device list and down still answer. d.device.resume() starts it again where it stopped.
    * Example: d.device.pause()
    */
@@ -535,6 +545,8 @@ interface FrostlineDeviceGroup {
   motion(change: MotionAction, options?: { attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
   camera(options: { change: CameraAction; code?: string }): FrostlineGroupResult<FrostlineCamera>;
   camera(change: CameraAction, options?: { code?: string }): FrostlineGroupResult<FrostlineCamera>;
+  bluetooth(options: { change: BluetoothAction; peripherals?: string; peripheral?: string; characteristic?: string; value?: string }): FrostlineGroupResult<FrostlineBluetooth>;
+  bluetooth(change: BluetoothAction, options?: { peripherals?: string; peripheral?: string; characteristic?: string; value?: string }): FrostlineGroupResult<FrostlineBluetooth>;
   pause(): FrostlineGroupResult<FrostlinePause>;
   pause(): FrostlineGroupResult<FrostlinePause>;
   resume(): FrostlineGroupResult<FrostlinePause>;

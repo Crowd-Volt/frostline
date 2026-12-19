@@ -35,52 +35,55 @@ func shot(t *testing.T) []byte {
 
 // fakeDevice is one device of `open-url` and `net probe`: what it was asked, what it answers and how the display moves.
 type fakeDevice struct {
-	askErr      error
-	retargetErr error      // RetargetInput's failure, when it fails
-	sceneErr    error      // SetForeground's failure, when it fails
-	pushErr     error      // Push's failure, when it fails
-	privacyErr  error      // Privacy's failure, when it fails
-	checkErr    error      // Check's failure: the device went away during the call
-	awaitErr    error      // AwaitPresent's failure, when it fails
-	regionsErr  error      // SceneRegions' failure, when it fails
-	lockErr     error      // MarkLocked's failure, when it fails
-	activityErr error      // ContinueActivity's failure, when it fails
-	mediaErr    error      // AddMedia's failure, when it fails
-	clock       *fakeClock // the clock a wait for a presentation moves
-	answers     map[string]string
-	windows     []string // window-context's answers in order, the last repeated; answers' one when empty
-	observed    map[string]bool
-	session     ports.URLSession
-	activity    ports.ActivityState // the display host's answer to an activity request
-	scenes      []bool              // each SetForeground's request, in order
-	pushed      []string            // each Push's bundle and payload, in order
-	push        ports.PushState     // the display host's answer to a push
-	privacy     ports.PrivacyState  // the display host's answer to a privacy request
-	privacies   []string            // each Privacy's action, bundle and service, in order
-	location    ports.LocationState // the display host's answer to a location request (Points -1: the request's count)
-	locations   []fakeLocation      // each Location request, in order
-	mediaSent   []string            // each AddMedia file as "EXT:bytes", in order
-	locationErr error               // Location's failure, when it fails
-	png         []byte
-	presented   []ports.Presented // one per read; the last stays
-	retargeted  []uint32          // each RetargetInput's context, in order
-	abortReason string            // the abort's reason the supervisor recorded with the exit
-	asked       []string
-	activities  []string           // each ContinueActivity's bundle and link, in order
-	specs       []string           // each SceneRegions spec, in order
-	regions     ports.RegionsState // the display host's answer to a scene-region request (Spec: the request's)
-	media       ports.MediaState   // the import helper's answer to AddMedia (Photos -1: the request's counts)
-	awaitBlock  time.Duration      // how long AwaitPresent takes, unless its context ends first
-	fetchWait   time.Duration      // the last Push's wait for the app's fetch answer
-	reads       int
-	closed      int
-	scale       int64
-	errno       int             // the display host's answer to a scene request
-	hold        ports.SceneHold // what the scene requests and lock records left
-	exited      bool
-	nothingSeen bool
-	sceneBlock  bool // SetForeground waits for its context to end, then fails with it
-	lockShown   bool // the lock record's "in the foreground before"
+	askErr       error
+	retargetErr  error      // RetargetInput's failure, when it fails
+	sceneErr     error      // SetForeground's failure, when it fails
+	pushErr      error      // Push's failure, when it fails
+	privacyErr   error      // Privacy's failure, when it fails
+	checkErr     error      // Check's failure: the device went away during the call
+	awaitErr     error      // AwaitPresent's failure, when it fails
+	regionsErr   error      // SceneRegions' failure, when it fails
+	lockErr      error      // MarkLocked's failure, when it fails
+	activityErr  error      // ContinueActivity's failure, when it fails
+	mediaErr     error      // AddMedia's failure, when it fails
+	locationErr  error      // Location's failure, when it fails
+	bluetoothErr error      // Bluetooth's failure, when it fails
+	clock        *fakeClock // the clock a wait for a presentation moves
+	answers      map[string]string
+	windows      []string // window-context's answers in order, the last repeated; answers' one when empty
+	observed     map[string]bool
+	session      ports.URLSession
+	activity     ports.ActivityState // the display host's answer to an activity request
+	scenes       []bool              // each SetForeground's request, in order
+	pushed       []string            // each Push's bundle and payload, in order
+	push         ports.PushState     // the display host's answer to a push
+	privacy      ports.PrivacyState  // the display host's answer to a privacy request
+	privacies    []string            // each Privacy's action, bundle and service, in order
+	location     ports.LocationState // the display host's answer to a location request (Points -1: the request's count)
+	locations    []fakeLocation      // each Location request, in order
+	mediaSent    []string            // each AddMedia file as "EXT:bytes", in order
+	bluetoothes  []string            // each Bluetooth request, "change:body"
+	png          []byte
+	presented    []ports.Presented // one per read; the last stays
+	retargeted   []uint32          // each RetargetInput's context, in order
+	abortReason  string            // the abort's reason the supervisor recorded with the exit
+	asked        []string
+	activities   []string             // each ContinueActivity's bundle and link, in order
+	specs        []string             // each SceneRegions spec, in order
+	regions      ports.RegionsState   // the display host's answer to a scene-region request (Spec: the request's)
+	media        ports.MediaState     // the import helper's answer to AddMedia (Photos -1: the request's counts)
+	bluetooth    ports.BluetoothState // the stand-in's answer to a Bluetooth request
+	awaitBlock   time.Duration        // how long AwaitPresent takes, unless its context ends first
+	fetchWait    time.Duration        // the last Push's wait for the app's fetch answer
+	reads        int
+	closed       int
+	scale        int64
+	errno        int             // the display host's answer to a scene request
+	hold         ports.SceneHold // what the scene requests and lock records left
+	exited       bool
+	nothingSeen  bool
+	sceneBlock   bool // SetForeground waits for its context to end, then fails with it
+	lockShown    bool // the lock record's "in the foreground before"
 }
 
 func (d *fakeDevice) TimeScale() int64 { return max(d.scale, 1) }
@@ -165,6 +168,17 @@ type fakeLocation struct {
 	change string
 	points []ports.Coordinate
 	every  time.Duration
+}
+
+func (d *fakeDevice) Bluetooth(ctx context.Context, change string, body []byte, _ time.Duration) (ports.BluetoothState, error) {
+	d.bluetoothes = append(d.bluetoothes, change+":"+string(body))
+	if err := ctx.Err(); err != nil {
+		return ports.BluetoothState{}, err
+	}
+	if d.bluetoothErr != nil {
+		return ports.BluetoothState{}, d.bluetoothErr
+	}
+	return d.bluetooth, nil
 }
 
 // SetCamera is Ask's "sensor-camera set CODE NAME", the picture's bytes kept as "EXT:bytes" in mediaSent.

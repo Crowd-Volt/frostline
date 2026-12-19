@@ -44,6 +44,7 @@
   "device shake",
   "device motion",
   "device camera",
+  "device bluetooth",
   "device pause",
   "device resume",
   "device home",
@@ -347,6 +348,7 @@
   "app-remove": "app remove",
   "device-appearance": "device appearance",
   "device-ask": "device ask",
+  "device-bluetooth": "device bluetooth",
   "device-camera": "device camera",
   "device-clipboard": "device clipboard",
   "device-foreground": "device foreground",
@@ -481,6 +483,33 @@
    "pos": [],
    "required_flags": [
     "--why"
+   ],
+   "scope": "drive"
+  },
+  "device-bluetooth": {
+   "choices": [
+    [
+     "set",
+     "on",
+     "off",
+     "clear",
+     "notify",
+     "status"
+    ]
+   ],
+   "cli": [
+    "device",
+    "bluetooth"
+   ],
+   "flags": {
+    "--characteristic": "T",
+    "--peripheral": "T",
+    "--peripherals": "T",
+    "--value": "T"
+   },
+   "min_pos": 1,
+   "pos": [
+    "W"
    ],
    "scope": "drive"
   },

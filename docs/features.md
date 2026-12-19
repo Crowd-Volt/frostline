@@ -211,6 +211,7 @@ only while it draws with Metal.
 | shake | `frostline device shake` |
 | tilt or move the device (motion sensors) | `frostline device motion set --attitude 0,90,0` |
 | show the camera a QR code or a picture | `frostline device camera set --code https://example.com` |
+| give apps Bluetooth LE peripherals to scan | `frostline device bluetooth set --peripherals '[{"name": "Heart"}]'` |
 | pause the whole device | `frostline device pause`, `frostline device resume` |
 | use another app's keyboard | `frostline device keyboard add KEYBOARD-ID` |
 | trust your own root certificate | `frostline device trust ca.pem` |
@@ -449,5 +450,5 @@ box, and `frostline usage` shows who ran what.
 
 ## What it cannot do
 
-No iPad, no iOS version other than 26.5, no live camera video, no Bluetooth, no App Store downloads, and no building or signing
+No iPad, no iOS version other than 26.5, no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
 of apps. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)

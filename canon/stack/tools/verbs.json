@@ -304,6 +304,7 @@
     "LocationAction": ["\"set\"", "\"route\"", "\"clear\""],
     "MotionAction": ["\"set\"", "\"rest\"", "\"status\""],
     "CameraAction": ["\"set\"", "\"off\"", "\"status\""],
+    "BluetoothAction": ["\"set\"", "\"on\"", "\"off\"", "\"clear\"", "\"notify\"", "\"status\""],
     "KeyboardAction": ["\"add\"", "\"remove\"", "\"list\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
@@ -365,6 +366,7 @@
     "interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }",
     "interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: \"set\" | \"rest\"; attitude?: number[]; acceleration?: number[]; sensors: Record<\"accelerometer\" | \"gyro\" | \"magnetometer\" | \"device_motion\", { starts: number; delivered: number; pulled: number }> }",
     "interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: \"on\" | \"off\"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }",
+    "interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: \"on\" | \"off\" | \"none\"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
     "interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }",
@@ -8286,6 +8288,171 @@
     }
    ]
   },
+  "device bluetooth": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device bluetooth", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["set", "on", "off", "clear", "notify", "status"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "set (turn the radio on with --peripherals), on, off (the radio off: apps read powered off), clear (no radio, as in the simulator), notify (send --value from a peripheral's characteristic to the apps subscribed) or status",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "peripherals",
+     "flags": ["--peripherals"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "set: the virtual peripherals, a JSON array: [{\"name\": \"Heart\", \"services\": [{\"uuid\": \"180D\", \"characteristics\": [{\"uuid\": \"2A37\", \"properties\": [\"notify\"], \"value\": \"0048\"}]}]}]",
+     "metavar": "JSON",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "peripheral",
+     "flags": ["--peripheral"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "notify: the peripheral's name (or identifier)",
+     "metavar": "NAME",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "characteristic",
+     "flags": ["--characteristic"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "notify: the characteristic's UUID",
+     "metavar": "UUID",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "value",
+     "flags": ["--value"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "notify: the new value in hex (at most 512 bytes)",
+     "metavar": "HEX",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device bluetooth",
+    "description": null,
+    "epilog": "examples:\n  frostline device bluetooth set --peripherals '[{\"name\": \"Heart\", \"services\": [{\"uuid\": \"180D\", \"characteristics\": [{\"uuid\": \"2A37\", \"properties\": [\"read\", \"notify\"], \"value\": \"0048\"}]}]}]'\n  frostline device bluetooth notify --peripheral Heart --characteristic 2A37 --value 0050\n  frostline device bluetooth off   (apps read powered off)\n  frostline device bluetooth status   (what the apps did)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.bluetooth",
+    "examples": ["d.device.bluetooth(\"set\", {peripherals: '[{\"name\": \"Heart\", \"services\": [{\"uuid\": \"180D\", \"characteristics\": [{\"uuid\": \"2A37\", \"properties\": [\"read\", \"notify\"], \"value\": \"0048\"}]}]}]'})", "d.device.bluetooth(\"notify\", {peripheral: \"Heart\", characteristic: \"2A37\", value: \"0050\"})", "d.device.bluetooth(\"status\")"],
+    "fanout": true,
+    "doc": "Give the device a Bluetooth LE radio with virtual peripherals: CoreBluetooth's central manager scans, connects, discovers services and characteristics, reads, writes and subscribes as on a phone. d.device.bluetooth(\"set\", {peripherals: JSON}) sets the peripherals (a JSON array: name, optional identifier, rssi, connectable, advertisement, services with characteristics and descriptors; values as hex or {text: ...}) and turns the radio on; a characteristic with notify: {values: [...], interval: s} streams them while an app subscribes. d.device.bluetooth(\"notify\", {peripheral, characteristic, value}) sends one value to the apps subscribed. \"off\" powers the radio off (connections drop), \"on\" back on, \"clear\" removes it (apps read unsupported, as in the simulator), \"status\" changes nothing. The radio lives in the device: an app that makes its first Bluetooth manager later finds it. The reply's app counts what apps did. Apple's own apps keep the simulator's no-Bluetooth behaviour.",
+    "keywords": "bluetooth ble le peripheral corebluetooth central scan connect gatt characteristic notify heart rate beacon",
+    "args": {"change": "BluetoothAction", "peripherals?": "string", "peripheral?": "string", "characteristic?": "string", "value?": "string"},
+    "reply": "FrostlineBluetooth",
+    "route": "device-bluetooth",
+    "positionals": ["change"],
+    "options": {"peripherals": "peripherals", "peripheral": "peripheral", "characteristic": "characteristic", "value": "value"},
+    "overloads": ["change: BluetoothAction, options?: { peripherals?: string; peripheral?: string; characteristic?: string; value?: string }"]
+   },
+   "routes": {
+    "device-bluetooth": {
+     "cli": ["device", "bluetooth"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--peripherals": "T", "--peripheral": "T", "--characteristic": "T", "--value": "T"},
+     "choices": [["set", "on", "off", "clear", "notify", "status"]],
+     "min_pos": 1
+    }
+   },
+   "guesses": [
+    {
+     "words": ["bluetooth", "ble", "peripheral", "corebluetooth"],
+     "call": "d.device.bluetooth(\"set\", {peripherals: JSON})"
+    }
+   ]
+  },
   "device pause": {
    "exposure": "namespace",
    "site": "box",
@@ -11304,7 +11471,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "media", "shake", "motion", "camera", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "media", "shake", "motion", "camera", "bluetooth", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -11353,6 +11520,7 @@
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
       {"name": "motion", "help": "hold the device at an attitude, or move it, for the app's motion sensors", "metavar": "motion"},
       {"name": "camera", "help": "show the app's camera a picture, a QR code or a test pattern", "metavar": "camera"},
+      {"name": "bluetooth", "help": "give the device a Bluetooth LE radio with virtual peripherals", "metavar": "bluetooth"},
       {"name": "home", "help": "send the app to the background, as the Home button does (--for S brings it back)", "metavar": "home"},
       {"name": "foreground", "help": "bring the app back from device home", "metavar": "foreground"},
       {"name": "lock", "help": "lock the device, as the side button does (device unlock ends it)", "metavar": "lock"},

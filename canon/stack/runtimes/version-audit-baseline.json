@@ -259,8 +259,8 @@
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 31,
-    "digest": "c1b88d018b1e452241cf5fa21234ceae6cfde6849a277c367076a470c56eab33"
+    "count": 32,
+    "digest": "9a9dfd5469167d047661d7206d74cf5e11f80fc2a6f10d8909207c7545734e10"
    }
   },
   "runtime/app-runner/skia_raster_bg.mm": {
@@ -1621,6 +1621,16 @@
    "offset": {
     "count": 3,
     "digest": "57737270f559510da0d18445d3fac6df0bf3a26835ee68af09800bd1d12e565e"
+   }
+  },
+  "runtime/linux-bluetooth/bluetooth_sim.m": {
+   "offset": {
+    "count": 3,
+    "digest": "bbd33420763b38b9e25bdda728fb61128d3c7daca4388b157f4c35f6746717d2"
+   },
+   "version": {
+    "count": 3,
+    "digest": "fc11e224b0f3d471eea3eb31f14087e8d85e10e6749da31056571bc54c2292e8"
    }
   },
   "runtime/linux-location-sim/location_sim.m": {

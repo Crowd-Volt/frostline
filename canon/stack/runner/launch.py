@@ -1241,6 +1241,7 @@ def main():
             if j in ('com.apple.liveactivitiesd', 'com.apple.chronod') and 'noliveact' in tokens:   # lab 2 C183
                 continue
             flags += ['--launchd-demand-job', j]
+        flags += ['--bluetooth-service']   # steal-shims: Bluetooth LE for apps (runtime/linux-bluetooth), a demand job; off with nosysd
     # lab 2 t143: the simulator's network state. configd_sim (NetworkInformation_sim, DNSConfiguration_sim) was never hosted, so
     # every app saw lo0 only (no en0, no IPv4, no DNS): NWPathMonitor and AFNetworkAvailability said no Wi-Fi/wired, the keyboard's
     # Dictate key stayed disabled (MEASURED lab 2 t142). A demand job on every launch with the runtime base layer, UI tests

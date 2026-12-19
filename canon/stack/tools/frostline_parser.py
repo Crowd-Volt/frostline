@@ -375,6 +375,11 @@ def build_parser(
             "device camera",
             "show the app's camera a picture, a QR code or a test pattern",
         )
+        CU.catalog_parser(
+            group,
+            "device bluetooth",
+            "give the device a Bluetooth LE radio with virtual peripherals",
+        )
         home = group.add_parser(
             "home",
             help="send the app to the background, as the Home button does (--for S brings it back)",

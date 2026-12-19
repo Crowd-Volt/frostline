@@ -473,6 +473,17 @@ Show the app a camera: AVFoundation lists a back and a front camera and its capt
 Example: d.device.camera("set", {code: "https://example.com/ticket/42"})
 Example: d.device.camera("status")
 
+### `d.device.bluetooth`
+
+```ts
+d.device.bluetooth(options: { change: BluetoothAction; peripherals?: string; peripheral?: string; characteristic?: string; value?: string }): FrostlineBluetooth
+```
+
+Give the device a Bluetooth LE radio with virtual peripherals: CoreBluetooth's central manager scans, connects, discovers services and characteristics, reads, writes and subscribes as on a phone. d.device.bluetooth("set", {peripherals: JSON}) sets the peripherals (a JSON array: name, optional identifier, rssi, connectable, advertisement, services with characteristics and descriptors; values as hex or {text: ...}) and turns the radio on; a characteristic with notify: {values: [...], interval: s} streams them while an app subscribes. d.device.bluetooth("notify", {peripheral, characteristic, value}) sends one value to the apps subscribed. "off" powers the radio off (connections drop), "on" back on, "clear" removes it (apps read unsupported, as in the simulator), "status" changes nothing. The radio lives in the device: an app that makes its first Bluetooth manager later finds it. The reply's app counts what apps did. Apple's own apps keep the simulator's no-Bluetooth behaviour.
+Example: d.device.bluetooth("set", {peripherals: '[{"name": "Heart", "services": [{"uuid": "180D", "characteristics": [{"uuid": "2A37", "properties": ["read", "notify"], "value": "0048"}]}]}]'})
+Example: d.device.bluetooth("notify", {peripheral: "Heart", characteristic: "2A37", value: "0050"})
+Example: d.device.bluetooth("status")
+
 ### `d.device.pause`
 
 ```ts

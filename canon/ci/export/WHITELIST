@@ -296,6 +296,7 @@ runtime/arm-uis-initialization/
 runtime/arm-workqueue/
 # runtime/app-runner: the whole folder; its observed/ (recorded lab samples) is dropped by the transform (scrub-words.json drop)
 runtime/app-runner/
+runtime/linux-bluetooth/
 runtime/linux-camera/
 runtime/linux-daemon-diag/
 runtime/linux-location-sim/

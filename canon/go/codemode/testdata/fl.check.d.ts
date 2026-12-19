@@ -5,6 +5,7 @@ type Appearance = "light" | "dark";
 type LocationAction = "set" | "route" | "clear";
 type MotionAction = "set" | "rest" | "status";
 type CameraAction = "set" | "off" | "status";
+type BluetoothAction = "set" | "on" | "off" | "clear" | "notify" | "status";
 type KeyboardAction = "add" | "remove" | "list";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -90,6 +91,7 @@ interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
 interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
+interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
@@ -155,6 +157,8 @@ type DeviceMotionArguments = { change: MotionAction; attitude?: string; userAcce
 type DeviceMotionOptions = { attitude?: string; userAccel?: string; rotation?: string };
 type DeviceCameraArguments = { change: CameraAction; code?: string };
 type DeviceCameraOptions = { code?: string };
+type DeviceBluetoothArguments = { change: BluetoothAction; peripherals?: string; peripheral?: string; characteristic?: string; value?: string };
+type DeviceBluetoothOptions = { peripherals?: string; peripheral?: string; characteristic?: string; value?: string };
 type DeviceHomeOptions = { for?: number };
 type DeviceAskArguments = { why: string; wait?: number };
 type DeviceAskOptions = { wait?: number };
@@ -205,6 +209,8 @@ type GroupDeviceMotionArguments = { change: MotionAction; attitude?: string; use
 type GroupDeviceMotionOptions = { attitude?: string; userAccel?: string; rotation?: string };
 type GroupDeviceCameraArguments = { change: CameraAction; code?: string };
 type GroupDeviceCameraOptions = { code?: string };
+type GroupDeviceBluetoothArguments = { change: BluetoothAction; peripherals?: string; peripheral?: string; characteristic?: string; value?: string };
+type GroupDeviceBluetoothOptions = { peripherals?: string; peripheral?: string; characteristic?: string; value?: string };
 type GroupDeviceHomeOptions = { for?: number };
 
 interface FrostlineDevice {
@@ -286,6 +292,7 @@ interface FrostlineDeviceNamespace {
   shake(options?: Record<string, never>): FrostlineShake;
   motion(change: DeviceMotionArguments | MotionAction, options?: DeviceMotionOptions): FrostlineMotion;
   camera(change: DeviceCameraArguments | CameraAction, options?: DeviceCameraOptions): FrostlineCamera;
+  bluetooth(change: DeviceBluetoothArguments | BluetoothAction, options?: DeviceBluetoothOptions): FrostlineBluetooth;
   pause(options?: Record<string, never>): FrostlinePause;
   resume(options?: Record<string, never>): FrostlinePause;
   home(options?: DeviceHomeOptions): FrostlineScene;
@@ -366,6 +373,7 @@ interface FrostlineDeviceGroup {
   shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
   motion(change: GroupDeviceMotionArguments | MotionAction, options?: GroupDeviceMotionOptions): FrostlineGroupResult<FrostlineMotion>;
   camera(change: GroupDeviceCameraArguments | CameraAction, options?: GroupDeviceCameraOptions): FrostlineGroupResult<FrostlineCamera>;
+  bluetooth(change: GroupDeviceBluetoothArguments | BluetoothAction, options?: GroupDeviceBluetoothOptions): FrostlineGroupResult<FrostlineBluetooth>;
   pause(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
   resume(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
   home(options?: GroupDeviceHomeOptions): FrostlineGroupResult<FrostlineScene>;

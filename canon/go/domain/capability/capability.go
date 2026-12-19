@@ -72,6 +72,10 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "biometrics", Title: "Face ID and Touch ID", Status: Unsupported,
 		Detail:   "no command enrolls a face or a finger or answers a match, so LocalAuthentication has no biometry to evaluate",
 		Services: []string{"com.apple.CoreAuthentication.daemon"}},
+	{Name: "bluetooth-le", Title: "Bluetooth LE (CoreBluetooth central)", Status: Supported, Off: []string{"nosysd"},
+		Detail: "apps that are not Apple's scan, connect, read, write and subscribe to the virtual peripherals frostline device " +
+			"bluetooth set makes; no app-as-peripheral and no Bluetooth Classic",
+		Next: "frostline device bluetooth set --peripherals JSON"},
 	{Name: "camera", Title: "Camera (AVFoundation capture)", Status: Supported,
 		Detail: "a back and a front camera in apps that are not Apple's, once frostline device camera set shows one a picture, " +
 			"a QR code the app's scanner reads, or a test pattern",
