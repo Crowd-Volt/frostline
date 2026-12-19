@@ -41,12 +41,14 @@ INVENTORIES = RD.base_layer_inventories()   # fingerprint -> (build, version, ma
 # runtime build -> additions pins (receipt chain, trampolines relative/sha256/size); None fields: no such record
 ADDITIONS = RD.additions_pins()
 digest = RD.pins_digest
-DEFAULT_VERSION = MANIFESTS[DEFAULT_BUILD][0]
+LINK_VERSIONS = tuple(RD.runtime_values()[k] for k in ('link_min_version', 'link_sdk_version'))   # the default's (ui-frame-probe)
 # everything a verifier reading these pins depends on; view_cache and base_layer_cache key on it (#1255 review R6/R7)
 PINS_DIGEST = digest({'default_build': DEFAULT_BUILD, 'manifests': MANIFESTS, 'additions': ADDITIONS})
 
 
-def default_runtime(version, build):
-    """True only for the default runtime's own (version, build): the Mac-captured inputs (fonts, TextInputUI) are pinned
-    to the default's receipts, so another build's label is refused at the identity check (#1255 review R8)."""
-    return (version, build) == (DEFAULT_VERSION, DEFAULT_BUILD)
+def pins_for(record):
+    """The ADDITIONS row of a record's own runtime build, or None: no row, another version, or no Mac-captured receipt pins
+    (a partial runtime). A relabelled record is refused by its own build's receipts (#1255 review R8)."""
+    row = ADDITIONS.get(record.get('runtime_build'))
+    ok = row is not None and row['runtime_version'] == record.get('runtime_version')
+    return row if ok and row['source_full_manifest_sha256'] and row['source_full_receipt_sha256'] else None

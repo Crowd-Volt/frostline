@@ -110,8 +110,9 @@ class InputPins(unittest.TestCase):
     def test_resource_view_and_textinputui(self):
         for name in ('resource_view', 'textinputui'):
             m = load(name + '_b8', INPUTS / (name + '.py'))
-            self.assertEqual((m.FULL_MANIFEST, m.FULL_RECEIPT), (B8_FULL_MANIFEST, B8_FULL_RECEIPT), name)
-            self.assertTrue(m._pinned_runtime({'runtime_version': '26.5', 'runtime_build': '23F77'}))
+            pins = m._pinned_runtime({'runtime_version': '26.5', 'runtime_build': '23F77'})
+            self.assertEqual((pins['source_full_manifest_sha256'], pins['source_full_receipt_sha256']),
+                             (B8_FULL_MANIFEST, B8_FULL_RECEIPT), name)
             self.assertFalse(m._pinned_runtime({'runtime_version': '27.2', 'runtime_build': '23F77'}))
             self.assertFalse(m._pinned_runtime({'runtime_version': '26.5', 'runtime_build': '99Z99'}))
 

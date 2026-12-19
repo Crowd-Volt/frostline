@@ -14,6 +14,7 @@ import test_resource_view as fixtures
 from test_resource_view import digest, receipt, snapshot, write, resource_view
 
 T = resource_view.textinputui
+PINS = T._PINS.ADDITIONS[T._PINS.DEFAULT_BUILD]   # the default runtime's Mac-captured receipt pins
 
 
 
@@ -53,7 +54,7 @@ class TextInputUITests(unittest.TestCase):
         rows.sort(key=lambda r: r['path'])
         self.rows = rows
         self.receipt = dict(kind='pinned-runtime-additive-framework-input', runtime_version='26.5', runtime_build='23F77',
-                            source_full_manifest_sha256=T.FULL_MANIFEST, source_full_receipt_sha256=T.FULL_RECEIPT,
+                            source_full_manifest_sha256=PINS['source_full_manifest_sha256'], source_full_receipt_sha256=PINS['source_full_receipt_sha256'],
                             framework_relative=T.FRAMEWORK, consumer=T.CONSUMER, source_entries=rows,
                             source_entries_sha256=digest(T.canonical(rows)), binary_sha256=digest(data['TextInputUI']), normalization=T.NORMALIZATION)
         self.digest = receipt(self.directory / 'receipt.json', self.receipt)

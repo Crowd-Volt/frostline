@@ -218,9 +218,13 @@ def main():
         result['compiler'] = {'clang': str(clang), 'clang_sha256': sha(clang), 'ld': str(ld), 'ld_sha256': sha(ld),
                               'sdk': str(sdk), 'sdk_settings_sha256': sha(sdk / 'SDKSettings.json'),
                               'formal_tree_pins': formal['compiler_lane']['trees']}
-        command('compile', [clang, '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
+        spec = importlib.util.spec_from_file_location('frostline_runtime_pins_ufp', HERE.parent / 'ui-runtime-inputs/runtime_pins.py')
+        pins = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pins)
+        link_min, link_sdk = pins.LINK_VERSIONS   # the default runtime's descriptor: RECEIPT and MANIFEST pin its transfer
+        command('compile', [clang, '-target', 'arm64-apple-ios%s-simulator' % link_min, '-isysroot', sdk,
                             '-fobjc-arc', '-fblocks', '-fno-modules', '-O0', '-g', '-c', HERE / 'frame.m', '-o', run / 'frame.o'])
-        command('link', [ld, '-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5', '-syslibroot', sdk,
+        command('link', [ld, '-arch', 'arm64', '-platform_version', 'ios-simulator', link_min, link_sdk, '-syslibroot', sdk,
                          '-undefined', 'error', '-twolevel_namespace', run / 'frame.o', '-o', run / 'frame',
                          '-lSystem', '-lobjc', '-framework', 'Foundation', '-framework', 'UIKit',
                          '-framework', 'QuartzCore', '-framework', 'CoreGraphics'])

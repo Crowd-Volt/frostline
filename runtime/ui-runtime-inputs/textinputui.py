@@ -13,23 +13,10 @@ import stat
 
 FRAMEWORK = 'System/Library/PrivateFrameworks/TextInputUI.framework'
 RUNTIME_PREFIX = 'Contents/Resources/RuntimeRoot/'
-def _runtime_pins():
-    spec = importlib.util.spec_from_file_location('frostline_runtime_pins_tiu', Path(__file__).with_name('runtime_pins.py'))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-_PINS = _runtime_pins()
-# the default runtime's Mac-captured pins (iOS-version-as-data: from the runtime descriptors, not literals here)
-_DEFAULT = _PINS.ADDITIONS[_PINS.DEFAULT_BUILD]
-FULL_MANIFEST = _DEFAULT['source_full_manifest_sha256']
-FULL_RECEIPT = _DEFAULT['source_full_receipt_sha256']
-
-
-def _pinned_runtime(record):
-    """The record names the default runtime, whose pins FULL_MANIFEST/FULL_RECEIPT are (B8 accepted the default pair only)."""
-    return _PINS.default_runtime(record.get('runtime_version'), record.get('runtime_build'))
+_spec = importlib.util.spec_from_file_location('frostline_runtime_pins_tiu', Path(__file__).with_name('runtime_pins.py'))
+_PINS = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_PINS)
+_pinned_runtime = _PINS.pins_for   # the pins row of the record's own runtime build, else None
 ENTRIES_SHA = '4b8757cdf8a9a997de94b37b2fdd1c5e5dd91a86ecf57ba9b79dc4c616a54793'
 NORMALIZATION = 'Manifest hardlinks copied as independent byte-identical regular files (nlink1); original file/dir modes preserved; no symlinks or source aliases.'
 ENTRY_COUNT = 240
@@ -155,9 +142,9 @@ def verify(directory, digest):
                             'source_full_receipt_sha256', 'framework_relative', 'consumer',
                             'source_entries', 'source_entries_sha256', 'binary_sha256', 'normalization'}, 'TextInputUI receipt fields changed'
     assert receipt['kind'] == 'pinned-runtime-additive-framework-input'
-    assert _pinned_runtime(receipt), 'runtime is not a pinned build'
-    assert receipt['source_full_manifest_sha256'] == FULL_MANIFEST
-    assert receipt['source_full_receipt_sha256'] == FULL_RECEIPT
+    assert (pins := _pinned_runtime(receipt)), 'runtime is not a pinned build'
+    assert receipt['source_full_manifest_sha256'] == pins['source_full_manifest_sha256']
+    assert receipt['source_full_receipt_sha256'] == pins['source_full_receipt_sha256']
     assert receipt['framework_relative'] == FRAMEWORK
     assert receipt['consumer'] == CONSUMER, 'TextInputUI UIKit consumer changed'
     assert receipt['binary_sha256'] == BINARY_SHA

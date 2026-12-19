@@ -53,23 +53,10 @@ ICU_FILES = {
 }
 ICU_CONSUMER = {'path': 'Contents/Resources/RuntimeRoot/usr/lib/libicucore.A.dylib',
                 'sha256': 'f8d22e1bbfd036f5e6b5bfdbe42a2452e5ab2499abc246739b4dc585e94cb269'}
-def _runtime_pins():
-    spec = importlib.util.spec_from_file_location('frostline_runtime_pins_rv', Path(__file__).with_name('runtime_pins.py'))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-_PINS = _runtime_pins()
-# the default runtime's Mac-captured pins (iOS-version-as-data: from the runtime descriptors, not literals here)
-_DEFAULT = _PINS.ADDITIONS[_PINS.DEFAULT_BUILD]
-FULL_MANIFEST = _DEFAULT['source_full_manifest_sha256']
-FULL_RECEIPT = _DEFAULT['source_full_receipt_sha256']
-
-
-def _pinned_runtime(record):
-    """The record names the default runtime, whose pins FULL_MANIFEST/FULL_RECEIPT are (B8 accepted the default pair only)."""
-    return _PINS.default_runtime(record.get('runtime_version'), record.get('runtime_build'))
+_spec = importlib.util.spec_from_file_location('frostline_runtime_pins_rv', Path(__file__).with_name('runtime_pins.py'))
+_PINS = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_PINS)
+_pinned_runtime = _PINS.pins_for   # the pins row of the record's own runtime build, else None
 GLYPH_RECEIPT = 'c55b877eccf21cf315308226bd56c37a9c2a76accf4fd5b5ace23c497e67965b'
 GLYPH_RELATIVE = 'System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle'
 GLYPH_ALIAS = 'System/Library/CoreServices/CoreGlyphs.bundle'
@@ -196,9 +183,9 @@ def verify(directory, digest):
     assert sha(receipt) == digest, 'font receipt differs from launch pin'
     r = json.loads(receipt.read_text())
     assert r['kind'] == 'pinned-runtime-additive-file-input'
-    assert _pinned_runtime(r), 'runtime is not a pinned build'
-    assert r['source_full_manifest_sha256'] == FULL_MANIFEST
-    assert r['source_full_receipt_sha256'] == FULL_RECEIPT
+    assert (pins := _pinned_runtime(r)), 'runtime is not a pinned build'
+    assert r['source_full_manifest_sha256'] == pins['source_full_manifest_sha256']
+    assert r['source_full_receipt_sha256'] == pins['source_full_receipt_sha256']
     e = r['entry']
     assert e['path'] == 'Contents/Resources/RuntimeRoot/' + RELATIVE
     assert e['type'] == 'file' and e['mode'] == 0o100644
@@ -233,9 +220,9 @@ def verify_extra_fonts(directory, digest):
     assert hashlib.sha256(payload).hexdigest() == digest, 'extra-font receipt differs from launch pin'
     r = json.loads(payload)
     assert r['kind'] == 'pinned-runtime-additive-font-input'
-    assert _pinned_runtime(r), 'runtime is not a pinned build'
-    assert r['source_full_manifest_sha256'] == FULL_MANIFEST
-    assert r['source_full_receipt_sha256'] == FULL_RECEIPT
+    assert (pins := _pinned_runtime(r)), 'runtime is not a pinned build'
+    assert r['source_full_manifest_sha256'] == pins['source_full_manifest_sha256']
+    assert r['source_full_receipt_sha256'] == pins['source_full_receipt_sha256']
     entries = {}
     assert len(r['entries']) == len(EXTRA_FONTS), 'extra-font entry count changed'
     for entry in r['entries']:
@@ -277,9 +264,9 @@ def verify_icu(directory, digest):
     assert hashlib.sha256(payload).hexdigest() == digest, 'ICU receipt differs from launch pin'
     r = json.loads(payload)
     assert r['kind'] == 'pinned-runtime-additive-icu-input'
-    assert _pinned_runtime(r), 'runtime is not a pinned build'
-    assert r['source_full_manifest_sha256'] == FULL_MANIFEST
-    assert r['source_full_receipt_sha256'] == FULL_RECEIPT
+    assert (pins := _pinned_runtime(r)), 'runtime is not a pinned build'
+    assert r['source_full_manifest_sha256'] == pins['source_full_manifest_sha256']
+    assert r['source_full_receipt_sha256'] == pins['source_full_receipt_sha256']
     assert r['consumer'] == ICU_CONSUMER, 'ICU consumer image changed'
     entries = {}
     assert len(r['entries']) == len(ICU_FILES), 'ICU entry count changed'
@@ -320,9 +307,9 @@ def verify_glyph(directory, digest):
     assert sha(receipt) == digest, 'CoreGlyphs receipt differs from launch pin'
     r = json.loads(receipt.read_text())
     assert r['kind'] == 'pinned-runtime-additive-bundle-input'
-    assert _pinned_runtime(r), 'runtime is not a pinned build'
-    assert r['source_full_manifest_sha256'] == FULL_MANIFEST
-    assert r['source_full_receipt_sha256'] == FULL_RECEIPT
+    assert (pins := _pinned_runtime(r)), 'runtime is not a pinned build'
+    assert r['source_full_manifest_sha256'] == pins['source_full_manifest_sha256']
+    assert r['source_full_receipt_sha256'] == pins['source_full_receipt_sha256']
     assert r['canonical_path'] == GLYPH_RELATIVE
     canonical = PurePosixPath(RUNTIME_PREFIX + GLYPH_RELATIVE)
     expected = {'receipt.json': 0o100600}

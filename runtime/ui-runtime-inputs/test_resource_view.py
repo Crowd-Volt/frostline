@@ -172,11 +172,16 @@ class ResourceViewTests(unittest.TestCase):
         # Explicit synthetic pins are scoped to each test, never persisted in source.
         pins = patch.multiple(resource_view, FONT_SHA=digest(self.font_bytes), FONT_SIZE=len(self.font_bytes),
                               EXTRA_FONTS=self.extra_font_pins, ICU_FILES=self.icu_pins,
-                              FULL_MANIFEST=common['source_full_manifest_sha256'],
-                              FULL_RECEIPT=common['source_full_receipt_sha256'],
                               GLYPH_RECEIPT=self.glyph_digest, GLYPH_IMAGE_HASHES=self.image_hashes)
         pins.start()
         self.addCleanup(pins.stop)
+        default = resource_view._PINS.DEFAULT_BUILD
+        row = dict(resource_view._PINS.ADDITIONS[default],
+                   source_full_manifest_sha256=common['source_full_manifest_sha256'],
+                   source_full_receipt_sha256=common['source_full_receipt_sha256'])
+        rows = patch.dict(resource_view._PINS.ADDITIONS, {default: row})
+        rows.start()
+        self.addCleanup(rows.stop)
 
     def prefix(self):
         self.counter += 1
