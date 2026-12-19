@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/internal/sampler"
 	agentsession "frostline/session"
 )
 
@@ -194,7 +195,7 @@ func settled(ctx context.Context, pending []*launch, within time.Duration) (star
 
 // settleWindow bounds how long a core that started waits for an ended core's launch to write its record before it drops that
 // launch's claim: a launch writes its record within seconds of its start.
-const settleWindow = 3 * time.Minute
+var settleWindow = 3 * time.Minute //nolint:gochecknoglobals // a test shortens it
 
 // settleClaims settles, as a core starts and before it serves, the agent sessions' claims that a core which ended mid-launch left
 // with no run (session.Store.SettleUnbound, REVIEW-2028b N1): each is bound to its device's newest run when that run's record
@@ -229,36 +230,112 @@ func settleClaims(ctx context.Context, book *agentsession.Store, records DownSes
 	if bound+dropped+len(waiting) > 0 || err != nil {
 		slog.Warn("agent sessions: settled the claims an ended core's launches left", "bound", bound, "dropped", dropped, "waiting", waiting, "err", err)
 	}
-	for _, device := range slices.Compact(slices.Sorted(slices.Values(waiting))) {
-		started := before[device]
-		since := func(device string) (agentsession.NewestRun, bool) {
-			run, ok := read(device)
-			run.Before = ok && run.ID == started
-			return run, ok
+	var watching sync.Map // the devices a watcher settles: one each, however many passes leave one waiting
+	watch := func(waiting []string) {
+		for _, device := range slices.Compact(slices.Sorted(slices.Values(waiting))) {
+			if _, on := watching.LoadOrStore(device, true); on {
+				continue
+			}
+			started := before[device]
+			since := func(device string) (agentsession.NewestRun, bool) {
+				run, ok := read(device)
+				run.Before = ok && run.ID == started
+				return run, ok
+			}
+			go settleWhenWritten(ctx, book, records, device, since) // a device it settled never waits again: it stays in the set
 		}
-		go settleWhenWritten(ctx, book, records, device, since)
+	}
+	watch(waiting)
+	if err == nil {
+		return
+	}
+	// a record that could not be read or written: its claims hold until a pass settles them all (session's endedUnsettled), which
+	// is tried again, sooner first. A device first read now is taken as it was at the start: its claim waits, not drops.
+	again := func(device string) (agentsession.NewestRun, bool) {
+		run, ok := read(device)
+		started, seen := before[device]
+		if !seen {
+			before[device] = run.ID
+		}
+		run.Before = !seen || ok && run.ID == started
+		return run, ok
+	}
+	go settleAgain(ctx, func() ([]string, error) {
+		bound, dropped, waiting, err := book.SettleUnbound("", false, again)
+		if bound+dropped+len(waiting) > 0 || err != nil {
+			slog.Warn("agent sessions: settled again the claims an ended core's launches left", "bound", bound, "dropped", dropped, "waiting", waiting, "err", err)
+		}
+		return waiting, err
+	}, watch, settleRetry)
+}
+
+// settleRetry is the first wait before settleClaims tries again a pass that could not read every record; each next one doubles, up
+// to settleRetryMax.
+var settleRetry = 5 * time.Second //nolint:gochecknoglobals // a test shortens it
+
+const settleRetryMax = 2 * time.Minute
+
+// settleAgain runs pass until it reads every record (err nil) or ctx ends, waiting first, then twice as long each time; the devices a
+// pass leaves waiting are watched (watch).
+func settleAgain(ctx context.Context, pass func() ([]string, error), watch func([]string), wait time.Duration) {
+	backoff := sampler.Doubling(sampler.Retry, wait, max(wait, settleRetryMax))
+	for backoff.Wait(ctx) == nil {
+		waiting, err := pass()
+		watch(waiting)
+		if err == nil {
+			return
+		}
 	}
 }
 
-// settleWhenWritten settles device's claim again at each change of its record, until it is settled, and at settleWindow for good.
+// settleWhenWritten settles device's claim again at each change of its record, until it is settled, and at settleWindow for good. A
+// pass that cannot read or write the claim leaves the device unsettled (its owners unreadable: session's devicesUnsettled), and is
+// tried again, sooner first, until one reads and writes it; the window still ends the wait, so the final pass
+// comes at settleWindow however the passes before it went, and one that fails is tried again by this watcher alone (SEC-3424-delta2
+// F-C).
 func settleWhenWritten(ctx context.Context, book *agentsession.Store, records DownSessions, device string, newest agentsession.Newest) {
-	window := time.NewTimer(settleWindow)
+	windowUp := make(chan struct{})
+	window := time.AfterFunc(settleWindow, func() { close(windowUp) })
 	defer window.Stop()
+	final := false
+	var retry *sampler.Backoff
 	for {
 		changed := records.Changed(device) // taken before the read, so a write between the two is not missed
-		bound, dropped, waiting, err := book.SettleUnbound(device, false, newest)
-		if len(waiting) == 0 {
-			if bound+dropped > 0 || err != nil {
-				slog.Warn("agent sessions: settled a claim an ended core's launch left", "device", device, "bound", bound, "dropped", dropped, "err", err)
+		bound, dropped, waiting, err := book.SettleUnbound(device, final, newest)
+		if err != nil {
+			slog.Warn("agent sessions: a claim an ended core's launch left could not be settled; trying again", "device", device, "err", err)
+			if retry == nil {
+				retry = sampler.Doubling(sampler.Retry, settleRetry, max(settleRetry, settleRetryMax))
+			}
+			var wake <-chan struct{} // the window, until it has ended: a closed channel would wake every wait at once
+			if !final {
+				wake = windowUp
+			}
+			if retry.WaitOrWake(ctx, wake) != nil {
+				return
+			}
+			select {
+			case <-windowUp:
+				final = true
+			default:
+			}
+			continue
+		}
+		retry = nil
+		if len(waiting) == 0 || final {
+			if bound+dropped > 0 {
+				msg := "agent sessions: settled a claim an ended core's launch left"
+				if final {
+					msg = "agent sessions: an ended core's launch wrote no record: its claim is dropped"
+				}
+				slog.Warn(msg, "device", device, "bound", bound, "dropped", dropped)
 			}
 			return
 		}
 		select {
 		case <-changed:
-		case <-window.C:
-			_, dropped, _, err = book.SettleUnbound(device, true, newest)
-			slog.Warn("agent sessions: an ended core's launch wrote no record: its claim is dropped", "device", device, "dropped", dropped, "err", err)
-			return
+		case <-windowUp:
+			final = true
 		case <-ctx.Done():
 			return
 		}

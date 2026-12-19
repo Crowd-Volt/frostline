@@ -128,7 +128,8 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 // answered) stops nothing. It reports whether every down and clear ran to its end.
 func (t Teardown) DownStarted(ctx context.Context, record *Record, why string) bool {
 	finished := true
-	for _, started := range record.Devices {
+	for i := range record.Devices {
+		started := &record.Devices[i]
 		if started.Ends != EndsSession && started.Ends != EndsRun { // a run's fork ends with the session too, if its run's end left it
 			continue
 		}

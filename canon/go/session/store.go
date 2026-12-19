@@ -7,6 +7,7 @@
 package session
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -156,6 +158,10 @@ type Started struct {
 	// Launch is the claim's launch token: the core hands it to the claim's launch, which writes it into the run's record, so a core
 	// that starts after the claiming one ended binds the claim to that run by identity, never by time (SettleUnbound, #2089).
 	Launch string `json:"launch,omitempty"`
+	// Again is the launch token of the session's launch again of the device it holds from Run (claimAgain): the launch writes it
+	// into its run's record, as Launch, so a core that starts after the claiming one ended binds the claim to that run (SettleUnbound)
+	// when the ended core could not (Launched). Launched clears it.
+	Again string `json:"again,omitempty"`
 	// Found says the device held saved app data before the claim (a person's, or another session's that was left): the session's
 	// end leaves that data where it is and clears only data the claim's own run made (REVIEW-2008c N1).
 	Found bool `json:"found,omitempty"`
@@ -197,11 +203,21 @@ func (s *Store) holds(r *Record, d *Started) bool {
 		return false
 	}
 	run, live := s.current(d.Name)
-	if d.Run == "" {
+	// a launch this core made whose claim it could not write (Launched) is newer than the record: a Launched that writes clears
+	// it, so it wins over the run the record names
+	settled := cmp.Or(s.launching.bound(r.ID, d.Name), d.Run)
+	if settled == "" {
+		if unsettledNow(d.Name) && !s.launching.has(r.ID, d.Name) {
+			return true // an ended core's claim this core could not settle yet: its device may be the ended launch's
+		}
 		return s.now().Sub(time.Unix(int64(d.Created), 0)) < launchWindow && (!live || s.launching.has(r.ID, d.Name))
 	}
-	if run != d.Run {
-		return false
+	if run != settled {
+		// the session's launch again under way in this core: the live run is its new one, which Launched has not named yet; no
+		// other session reaches it meanwhile. Launched ends the launch, and with it this hold, however it ends;
+		// a launch that never answers holds launchWindow at most. It needs no launch-again token: a pass
+		// that settled the record since may have cleared it, and the launch is still this core's (F-A).
+		return live && s.launchingNow(r.ID, d.Name)
 	}
 	connected, _ := Connected(r)
 	return live || connected || r.Keep || r.GoneAt != nil || r.PID > 0 // a watched record its keeper has not marked yet holds too (REVIEW-2180 F7)
@@ -210,21 +226,39 @@ func (s *Store) holds(r *Record, d *Started) bool {
 // launches is the claims whose launch this core has under way: from the claim (ClaimStarted) to its settling (Launched). It is
 // the core's memory, not the record's: a core that ends forgets them, so their claims stop holding over a live run (holds).
 type launches struct {
-	on map[string]bool // session id NUL device
+	on map[string]launchMark // by session id NUL device
 	mu sync.Mutex
 }
 
-func (l *launches) set(id ID, device string, on bool) {
+// launchMark is one launch of launches: run "" while it is under way, the run it made once bound (bind); at is when it began, by
+// the store's clock (Store.now).
+type launchMark struct {
+	at  time.Time
+	run string
+}
+
+func (l *launches) set(id ID, device string, on bool, at time.Time) {
 	if l == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if on {
-		l.on[string(id)+"\x00"+device] = true
+		l.on[string(id)+"\x00"+device] = launchMark{at: at}
 	} else {
 		delete(l.on, string(id)+"\x00"+device)
 	}
+}
+
+// bind keeps the claim of id's launch of device as a claim of run, the run that launch made, which its record could not take
+// (Launched): the claim holds as a settled one, in this core's memory.
+func (l *launches) bind(id ID, device, run string, at time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.on[string(id)+"\x00"+device] = launchMark{at: at, run: run}
 }
 
 func (l *launches) has(id ID, device string) bool {
@@ -233,11 +267,53 @@ func (l *launches) has(id ID, device string) bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.on[string(id)+"\x00"+device]
+	_, on := l.on[string(id)+"\x00"+device]
+	return on
 }
 
-// holdsNot is a claim that no longer holds (holds), for prune.
-func (s *Store) holdsNot(r *Record, d *Started) bool { return !s.holds(r, d) }
+// underWay says whether id's launch of device is under way in this core: claimed and neither settled nor bound (Launched), and
+// since when.
+func (l *launches) underWay(id ID, device string) (since time.Time, on bool) {
+	if l == nil {
+		return time.Time{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	mark, on := l.on[string(id)+"\x00"+device]
+	return mark.at, on && mark.run == ""
+}
+
+// launchingNow says whether id's launch of device is under way in this core and began within launchWindow: a launch whose Launched
+// never came (a call that never settled it) stops counting then, as a claim that recorded no run does.
+func (s *Store) launchingNow(id ID, device string) bool {
+	since, on := s.launching.underWay(id, device)
+	return on && s.now().Sub(since) < launchWindow
+}
+
+// bound is the run bind kept for id's claim of device, "" for none.
+func (l *launches) bound(id ID, device string) string {
+	if l == nil {
+		return ""
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.on[string(id)+"\x00"+device].run
+}
+
+// holdsNot is a claim that no longer holds (holds), for prune. A claim an ended core may have launched again, which this core
+// could not settle yet (unsettled), is kept: its launch token is what binds it once a settle pass reads and writes every record.
+func (s *Store) holdsNot(r *Record, d *Started) bool { return !s.holds(r, d) && !s.unsettled(r, d) }
+
+// unsettled says whether d is a claim an ended core's launch may have left unsettled, which this core could not settle yet
+// (endedUnsettled): one no launch settled (Run ""), or one whose session launched its device again (Again), and which this core
+// neither has under way nor bound (launches). Who owns its
+// device is then not known: owners answer unreadableID, so no session, the claim's included, reaches it.
+func (s *Store) unsettled(r *Record, d *Started) bool {
+	if s.current == nil || !unsettledNow(d.Name) || s.launching.has(r.ID, d.Name) {
+		return false
+	}
+	return d.Run == "" || d.Again != ""
+}
 
 // DeviceName is the session's device: its record's, or a-<id>.
 func (r *Record) DeviceName() string {
@@ -301,7 +377,8 @@ var scopePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)
 type Store struct {
 	now     func() time.Time
 	current Current // which run each device runs now (WithCurrent); nil counts every claim as held
-	// launching is the launches of this core's view (WithCurrent): every store a WithCurrent made shares it with its folders' stores
+	// launching is the launches of this core (WithCurrent): the views of one store share it with their folders' stores, and every
+	// AccountBook of one account shares the process's (launchesOf)
 	launching *launches
 	readDir   func(string) ([]os.DirEntry, error) // reads a folder for records and folders; nil is os.ReadDir (a test counts reads)
 	openFile  func(string) (recordFile, error)    // opens a record (open); nil is os.OpenFile (a test fails it)
@@ -314,15 +391,41 @@ type Store struct {
 // of its own device records (hostfacts.DeviceScope.Current).
 type Current func(device string) (run string, live bool)
 
-// WithCurrent is the store that asks current whether a started device's claim still holds (Started.Run): the core's view. Its
-// claims' launches are its own (launches): another view, such as a core started since, does not count them as under way.
+// WithCurrent is the store that asks current whether a started device's claim still holds (Started.Run): the core's view. It
+// counts the launches of s (launches): every view of one store, and every view of an AccountBook of the account, shares them, so
+// a fork's or a relaunch's own view sees the claims the server's view has under way or bound. A store of no
+// launches (Open's) gets its own: another core, such as one started since, does not count them as under way.
 func (s *Store) WithCurrent(current Current) *Store {
 	if s == nil {
 		s = &Store{now: time.Now} // no store (AccountBook's nil): its view is none either (unopened), whose owners are unreadable
 	}
 	copied := *s
-	copied.current, copied.launching = current, &launches{on: map[string]bool{}}
+	copied.current = current
+	if copied.launching == nil {
+		copied.launching = newLaunches()
+	}
 	return &copied
+}
+
+func newLaunches() *launches { return &launches{on: map[string]launchMark{}} }
+
+// processLaunches are the launches of this process's core, by the account's record folder (Store.base): the core is one process,
+// so what it has under way or bound is the process's memory, whichever AccountBook's view made the claim.
+var processLaunches = struct { //nolint:gochecknoglobals // the core's memory, as endedUnsettled
+	of map[string]*launches
+	mu sync.Mutex
+}{of: map[string]*launches{}}
+
+// launchesOf is the process's launches of the account whose records are in base.
+func launchesOf(base string) *launches {
+	processLaunches.mu.Lock()
+	defer processLaunches.mu.Unlock()
+	l := processLaunches.of[base]
+	if l == nil {
+		l = newLaunches()
+		processLaunches.of[base] = l
+	}
+	return l
 }
 
 // State is the account's Frostline state folder: FROSTLINE_STATE, else ~/.local/state/frostline (the folder the installer
@@ -460,6 +563,7 @@ func AccountBook() *Store {
 	if err != nil {
 		return nil
 	}
+	store.launching = launchesOf(store.base) // the server's view and a fork's or a relaunch's share this core's launches
 	return store
 }
 
@@ -492,6 +596,100 @@ func (s *Store) foldersRead() ([]string, error) {
 		}
 	}
 	return folders, nil
+}
+
+// home is the account's record folders and the index of the first that has a record of id (-1 for none), or the error of a
+// folder or a record of id that cannot be read: who id is, and so what it claims, is then not known.
+func (s *Store) home(id ID) (folders []string, home int, err error) {
+	folders, err = s.foldersRead()
+	if err != nil {
+		return nil, -1, err
+	}
+	for i, dir := range folders {
+		record, err := s.readRecord(dir, id)
+		if err != nil {
+			return nil, -1, err
+		}
+		if record != nil {
+			return folders, i, nil
+		}
+	}
+	return folders, -1, nil
+}
+
+// walk visits every readable record of the account, folder by folder (foldersRead, list, readRecord), and says the first folder or
+// record it could not read, wrapped in ErrUnreadable: the walk goes on past it, so what can be read is still visited.
+func (s *Store) walk(visit func(dir string, record *Record)) error {
+	folders, err := s.foldersRead()
+	if err != nil {
+		err = fmt.Errorf("%w (%w)", ErrUnreadable, err)
+		folders = []string{s.base}
+	}
+	for _, dir := range folders {
+		entries, listErr := s.list(dir)
+		if errors.Is(listErr, fs.ErrNotExist) {
+			continue
+		}
+		if listErr != nil {
+			if err == nil {
+				err = fmt.Errorf("%w (list %s: %w)", ErrUnreadable, dir, listErr)
+			}
+			continue
+		}
+		for _, entry := range entries {
+			id, isRecord := strings.CutSuffix(entry.Name(), ".json")
+			if !isRecord || !Valid(id) {
+				continue
+			}
+			record, readErr := s.readRecord(dir, ID(id))
+			if readErr != nil {
+				if err == nil {
+					err = fmt.Errorf("%w (%w)", ErrUnreadable, readErr)
+				}
+				continue
+			}
+			if record != nil {
+				visit(dir, record)
+			}
+		}
+	}
+	return err
+}
+
+// endedUnsettled says this core could not read every record when it settled the claims an ended core's launches left
+// (SettleUnbound of every device): until a pass that reads them all, a claim no launch settled and this core did not make holds
+// whatever its device runs (holds), so a device the ended core launched for an agent is never read as no session's.
+// It is the core's memory, as launches is, and the core is one process.
+var endedUnsettled atomic.Bool //nolint:gochecknoglobals // the core's memory of its own start, read by every view of its store
+
+// devicesUnsettled are the devices whose own settle pass (SettleUnbound of one device: the start's watcher of a record the ended
+// core's launch writes late) could not read or write their claims: each stays unsettled, as endedUnsettled keeps every device, until
+// a pass of it does.
+var devicesUnsettled = struct { //nolint:gochecknoglobals // the core's memory, as endedUnsettled
+	on map[string]bool
+	mu sync.Mutex
+}{on: map[string]bool{}}
+
+// settledOn records whether the last settle pass of device read and wrote its claims.
+func settledOn(device string, settled bool) {
+	devicesUnsettled.mu.Lock()
+	defer devicesUnsettled.mu.Unlock()
+	if settled {
+		delete(devicesUnsettled.on, device)
+	} else {
+		devicesUnsettled.on[device] = true
+	}
+}
+
+// unsettledNow says whether an ended core's claims of device may be unsettled: a pass over every device, or one of device, could
+// not read or write them (endedUnsettled, devicesUnsettled).
+func unsettledNow(device string) bool {
+	if endedUnsettled.Load() {
+		return true
+	}
+	devicesUnsettled.mu.Lock()
+	defer devicesUnsettled.mu.Unlock()
+	return devicesUnsettled.on[device]
 }
 
 // takenElsewhere says whether another scope (or the base, for a scope's store) has a record of id. A session id is the account's
@@ -677,6 +875,8 @@ func (s *Store) ownersIn(records []filed, device string) []owner {
 	for _, f := range records {
 		record := f.record
 		switch {
+		case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.unsettled(record, &d) }):
+			return unreadable // an ended core's claim this core could not settle yet: the device may be that launch's
 		case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.holds(record, &d) }):
 			starters = append(starters, owner{id: record.ID, dir: f.dir})
 		case record.DeviceName() == device:
@@ -731,8 +931,8 @@ func (s *Store) holdingOf(record *Record, device string) (role, ends string) {
 	case record.Named == device:
 		return "session", ""
 	}
-	for _, started := range record.Devices {
-		if started.Name == device && s.holds(record, &started) {
+	for i := range record.Devices {
+		if started := &record.Devices[i]; started.Name == device && s.holds(record, started) {
 			return "started", started.Ends
 		}
 	}
@@ -760,6 +960,9 @@ var ErrOwned = refuse("the device belongs to another agent session: an agent sta
 // which an agent session reaches only while it names it.
 var ErrNotNamed = refuse("this agent session does not name the device: it reaches it only while it names it")
 
+// ErrLaunching is a claim of a device whose launch by the same session is under way in this core.
+var ErrLaunching = refuse("this agent session's launch of the device is under way: wait for its answer, then try again")
+
 // ErrTooMany is a claim past MaxStarted.
 var ErrTooMany = refuse("this agent session holds %d started devices: down some before it starts another", MaxStarted)
 
@@ -776,8 +979,10 @@ func (s *Store) Claim(id ID, device string, found bool) error {
 // except that a fork's claim (one naming its parent) gives a started device the session holds started's Ends, Parent and
 // Script; its Run stays until the fork's launch settles it. On return started.Launch is the launch token the launch must write
 // into its run's record: a new claim's own, or that of the session's claim of the device no launch has settled yet (a fork's
-// claim, before the fork's own up); "" when the device is the session's by name or by an earlier run.
+// claim, before the fork's own up, which joins it by passing that token in started.Launch: Caller.JoinClaim); a new one for a
+// launch again of a device the session holds from an earlier run (Again); "" when the device is the session's by name.
 func (s *Store) ClaimStarted(id ID, started *Started) error {
+	joins := started.Launch // the token of the fork's claim a fork's own up joins, "" for none
 	started.Launch = ""
 	if s == nil || s.unopened() { // s == nil spelled out for nilaway
 		return ErrUnreadable
@@ -804,8 +1009,10 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 		}
 		return nil // an a-ID is its session's by name
 	}
-	folders := s.folders()
-	home := slices.IndexFunc(folders, func(dir string) bool { return s.readIn(dir, id) != nil })
+	folders, home, err := s.home(id)
+	if err != nil {
+		return ErrUnreadable // the caller's own record cannot be read: a claim answered as made would write nothing
+	}
 	if home < 0 {
 		return nil
 	}
@@ -820,22 +1027,7 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 		return ErrUnreadable
 	}
 	if slices.Contains(owners, id) {
-		if r := s.readIn(folders[home], id); r != nil {
-			if i := slices.IndexFunc(r.Devices, func(d Started) bool { return d.Name == device && d.Run == "" }); i >= 0 {
-				started.Launch = r.Devices[i].Launch
-			}
-		}
-		if started.Parent == "" {
-			return nil
-		}
-		_, err = s.in(folders[home]).Update(id, func(r *Record) {
-			for i := range r.Devices {
-				if r.Devices[i].Name == device && s.holds(r, &r.Devices[i]) {
-					r.Devices[i].Ends, r.Devices[i].Parent, r.Devices[i].Script = started.Ends, started.Parent, started.Script
-				}
-			}
-		})
-		return err
+		return s.claimAgain(folders[home], id, joins, started)
 	} else if len(owners) > 0 {
 		return ErrOwned
 	}
@@ -844,14 +1036,17 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 		return err
 	}
 	full := false
-	_, err = s.in(folders[home]).Update(id, func(r *Record) {
-		r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return !s.holds(r, &d) })
+	updated, err := s.in(folders[home]).Update(id, func(r *Record) {
+		r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return s.holdsNot(r, &d) })
 		if full = len(r.Devices) >= MaxStarted; !full {
 			claimed := *started
 			claimed.Run, claimed.Launch, claimed.Created = "", launch, roundSeconds(s.now())
 			r.Devices = append(r.Devices, claimed)
 		}
 	})
+	if err == nil && updated == nil {
+		return ErrUnreadable // home read the record and Update did not: never a claim answered as made that wrote nothing (M-a)
+	}
 	if err == nil && full {
 		return ErrTooMany
 	}
@@ -859,7 +1054,7 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 		started.Launch = launch
 	}
 	if err == nil {
-		s.launching.set(id, device, true)
+		s.launching.set(id, device, true, s.now())
 	}
 	return err
 }
@@ -868,29 +1063,110 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 // "" is a launch that failed, whose claim is dropped (REVIEW-2017 K2). A claim the session held from an earlier run of the device
 // (its data, REVIEW-2008b L2) takes the new run, or keeps the earlier one when this launch made none. The launch is no longer
 // under way either way (launching).
-func (s *Store) Launched(id ID, device, run string) error {
+//
+// A claim it cannot write (the record cannot be read, locked or written) does not stop holding: a launch that made
+// run is bound to it in this core's memory (launches.bind), so the claim holds as a settled claim of run would (holds) until a
+// later Launched writes it or a core that starts binds it by its launch token (SettleUnbound); one that made none lapses as before.
+func (s *Store) Launched(id ID, device, run string) (err error) {
 	if s == nil || s.unopened() { // s == nil spelled out for nilaway
 		return ErrUnreadable // no claim was made (ClaimStarted)
 	}
-	defer s.launching.set(id, device, false)
+	defer func() {
+		if err != nil && run != "" {
+			s.launching.bind(id, device, run, s.now())
+			return
+		}
+		s.launching.set(id, device, false, time.Time{})
+	}()
+	folders, home, err := s.home(id)
+	if err != nil {
+		return ErrUnreadable
+	}
+	if home < 0 {
+		return nil // no record: the session ended, and its claims with it
+	}
 	unlock, err := s.claims()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	for _, dir := range s.folders() {
-		if s.readIn(dir, id) == nil {
-			continue
-		}
-		_, err = s.in(dir).Update(id, func(r *Record) {
-			for i := range r.Devices {
-				if r.Devices[i].Name == device && run != "" {
-					r.Devices[i].Run = run
-				}
+	updated, err := s.in(folders[home]).Update(id, func(r *Record) {
+		for i := range r.Devices {
+			d := &r.Devices[i]
+			if d.Name != device {
+				continue
 			}
-			r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return d.Name == device && d.Run == "" })
-		})
-		return err
+			if run != "" {
+				d.Run, d.Launch = run, cmp.Or(d.Again, d.Launch) // the launch again's token is the run's now
+			}
+			d.Again = "" // settled: a launch again that made no run keeps the earlier run (REVIEW-2008b L2)
+		}
+		r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return d.Name == device && d.Run == "" })
+	})
+	if err == nil && updated == nil {
+		return ErrUnreadable // home read the record and Update did not: the claim is not written, so it is bound (M-a)
+	}
+	return err
+}
+
+// claimAgain is ClaimStarted of a device session id already owns, whose record is in dir. A claim no launch settled yet (Run "")
+// is shared: a fork's claim and its own up's are one launch, with one token (Caller.JoinClaim). A claim the session holds from
+// an earlier run of the device takes a new launch token (Again), written before the launch, so a core that starts since binds the
+// new launch's run by it (SettleUnbound), and the launch is under way in this core (launches) until Launched.
+// Another launch of the device by the session while one is under way here is refused (ErrLaunching): both would settle one
+// claim (N-b). A session that owns the device by its record alone (its own device, or the one it names) has nothing to claim.
+func (s *Store) claimAgain(dir string, id ID, joins string, started *Started) error {
+	device := started.Name
+	r, err := s.readRecord(dir, id)
+	if err != nil || r == nil {
+		return ErrUnreadable // home read the record: a claim answered as made would write nothing (M-a)
+	}
+	i := slices.IndexFunc(r.Devices, func(d Started) bool { return d.Name == device && d.Run == "" })
+	if i < 0 {
+		i = slices.IndexFunc(r.Devices, func(d Started) bool { return d.Name == device && s.holds(r, &d) })
+	}
+	if i < 0 {
+		return nil
+	}
+	held := r.Devices[i]
+	launch := held.Launch // the launch of a claim no launch settled
+	if held.Run != "" {
+		launch = held.Again // the launch again of a device held from an earlier run, "" for none
+	}
+	if s.launchingNow(id, device) && joins != launch {
+		return ErrLaunching
+	}
+	again := held.Run != "" && joins == "" // a new launch, not one joining its fork's claim
+	if again {
+		if launch, err = newLaunch(); err != nil {
+			return err
+		}
+	}
+	if !again && started.Parent == "" {
+		started.Launch = launch
+		return nil
+	}
+	bound := s.launching.bound(id, device)
+	updated, err := s.in(dir).Update(id, func(r *Record) {
+		for i := range r.Devices {
+			d := &r.Devices[i]
+			if d.Name != device || d.Launch != held.Launch || d.Run != held.Run {
+				continue
+			}
+			if again {
+				d.Run, d.Again = cmp.Or(bound, d.Run), launch // a bound run is newer than the record (M-b): it is written now
+			}
+			if started.Parent != "" {
+				d.Ends, d.Parent, d.Script = started.Ends, started.Parent, started.Script
+			}
+		}
+	})
+	if err != nil || updated == nil {
+		return ErrUnreadable // the new token is not written: the launch must not go ahead under it (M-a)
+	}
+	started.Launch = launch
+	if again {
+		s.launching.set(id, device, true, s.now())
 	}
 	return nil
 }
@@ -913,61 +1189,85 @@ type NewestRun struct {
 // is dropped when the newest run is another launch's (a person's up, another session's), and when it has no token (a claim made
 // before claims carried one). One whose device has no record yet, or only the one it had as this core started, is left and named
 // in WAITING, unless FINAL: the ended core's launch can still write its record, and the caller settles it again then. It says how
-// many it bound and dropped, and the first record it could not change (the others are still settled).
+// many it bound and dropped, and the first record it could not change (the others are still settled). A claim the session held
+// from an earlier run and launched again (Again) is bound the same way to the newest run its token made, which the ended core's
+// Launched could not write; one whose token made no run keeps its earlier run. Until a pass over every device reads
+// and writes every record, such claims make their devices unreadable (unsettled), never free.
 func (s *Store) SettleUnbound(device string, final bool, newest Newest) (bound, dropped int, waiting []string, err error) {
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		if device == "" {
+			endedUnsettled.Store(true)
+		} else {
+			settledOn(device, false)
+		}
+		return 0, 0, nil, ErrUnreadable
+	}
 	unlock, err := s.claims()
 	if err != nil {
 		return 0, 0, nil, err
 	}
 	defer unlock()
-	for _, dir := range s.folders() {
-		entries, readErr := os.ReadDir(dir)
-		if readErr != nil {
-			continue
+	unsettled := func(d Started) bool { return d.Run == "" && (device == "" || d.Name == device) }
+	// a claim a session's new launch of a device it held took a token for (claimAgain), whose run the record does not name yet: the
+	// ended core's launch made the device's newest run, and could not write it (Launched's binding, which a core forgets)
+	again := func(d Started) bool { return d.Run != "" && d.Again != "" && (device == "" || d.Name == device) }
+	walkErr := s.walk(func(dir string, record *Record) {
+		if !slices.ContainsFunc(record.Devices, func(d Started) bool { return unsettled(d) || again(d) }) {
+			return
 		}
-		for _, entry := range entries {
-			id, isRecord := strings.CutSuffix(entry.Name(), ".json")
-			if !isRecord || !Valid(id) {
-				continue
-			}
-			unsettled := func(d Started) bool { return d.Run == "" && (device == "" || d.Name == device) }
-			record := s.readIn(dir, ID(id))
-			if record == nil || !slices.ContainsFunc(record.Devices, unsettled) {
-				continue
-			}
-			b, d, w := 0, 0, []string(nil)
-			if _, upErr := s.in(dir).Update(record.ID, func(r *Record) {
-				b, d, w = 0, 0, nil
-				kept := r.Devices[:0]
-				for _, started := range r.Devices {
-					if unsettled(started) {
-						switch settleOne(&started, newest) {
-						case settleBind:
-							b++
-						case settleWait:
-							if final {
-								d++
-								continue
-							}
+		b, d, w := 0, 0, []string(nil)
+		if _, upErr := s.in(dir).Update(record.ID, func(r *Record) {
+			b, d, w = 0, 0, nil
+			kept := r.Devices[:0]
+			for i := range r.Devices {
+				started := r.Devices[i]
+				if again(started) {
+					switch settleAgain(&started, newest) {
+					case settleBind:
+						b++
+					case settleWait:
+						if final {
+							started.Again = ""
+							d++
+						} else {
 							w = append(w, started.Name)
-						case settleDrop:
+						}
+					case settleDrop:
+						d++
+					}
+				}
+				if unsettled(started) {
+					switch settleOne(&started, newest) {
+					case settleBind:
+						b++
+					case settleWait:
+						if final {
 							d++
 							continue
 						}
+						w = append(w, started.Name)
+					case settleDrop:
+						d++
+						continue
 					}
-					kept = append(kept, started)
 				}
-				r.Devices = kept
-			}); upErr != nil {
-				if err == nil {
-					err = upErr
-				}
-				continue
+				kept = append(kept, started)
 			}
-			bound, dropped, waiting = bound+b, dropped+d, append(waiting, w...)
+			r.Devices = kept
+		}); upErr != nil {
+			if err == nil {
+				err = upErr
+			}
+			return
 		}
+		bound, dropped, waiting = bound+b, dropped+d, append(waiting, w...)
+	})
+	if device == "" { // a pass over every device: the ended core's claims are settled only when every record was read and written
+		endedUnsettled.Store(walkErr != nil || err != nil)
+	} else { // a pass of one device: its claims stay unsettled until one of its passes reads and writes them (F2)
+		settledOn(device, walkErr == nil && err == nil)
 	}
-	return bound, dropped, waiting, err
+	return bound, dropped, waiting, errors.Join(walkErr, err)
 }
 
 // What SettleUnbound does with one claim no launch settled.
@@ -996,6 +1296,23 @@ func settleOne(started *Started, newest Newest) int {
 	}
 }
 
+// settleAgain settles the launch again (Again) of a device a claim holds from an earlier run as settleOne a claim no launch
+// settled: bound to the newest run that carries its token; waiting while the device has no record or only the one it had as this
+// core started; else that launch made no run, and the claim keeps its earlier run, which a run of another since ends (holds).
+func settleAgain(started *Started, newest Newest) int {
+	run, ok := newest(started.Name)
+	switch {
+	case ok && run.ID != "" && run.Launch == started.Again:
+		started.Run, started.Launch, started.Again = run.ID, started.Again, ""
+		return settleBind
+	case !ok || run.Before:
+		return settleWait
+	default:
+		started.Again = ""
+		return settleDrop
+	}
+}
+
 // Release ends every session's claim of device whose run has ended, under the claims lock: a person wrote the device's saved
 // data (a state restore or clear from a shell), so that data is the person's now and no session's end clears it (REVIEW-2008d
 // N5), as a person's own run of the device ends the claim (REVIEW-2017 K1). A claim whose run is live, or whose launch is under
@@ -1016,7 +1333,13 @@ func (s *Store) Release(device string) error {
 	}
 	defer unlock()
 	run, live := s.current(device)
-	return s.prune(device, func(_ *Record, d *Started) bool { return d.Run != "" && (!live || run != d.Run) })
+	return s.prune(device, func(r *Record, d *Started) bool {
+		if s.launchingNow(r.ID, d.Name) || s.unsettled(r, d) {
+			return false // its launch is under way, or an ended core's launch may be its: it stays
+		}
+		settled := cmp.Or(s.launching.bound(r.ID, d.Name), d.Run) // a claim bound in memory (Launched) is newer than its record (M-b)
+		return settled != "" && (!live || run != settled)
+	})
 }
 
 // prune drops every session's claim of device that drop says goes, under the claims lock (the caller's), and says the first
@@ -1027,27 +1350,16 @@ func (s *Store) prune(device string, drop func(r *Record, d *Started) bool) erro
 		return nil
 	}
 	var failed error
-	for _, dir := range s.folders() {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			id, isRecord := strings.CutSuffix(entry.Name(), ".json")
-			if !isRecord || !Valid(id) {
-				continue
-			}
-			if record := s.readIn(dir, ID(id)); record != nil &&
-				slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && drop(record, &d) }) {
-				if _, err := s.in(dir).Update(record.ID, func(r *Record) {
-					r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return d.Name == device && drop(r, &d) })
-				}); err != nil && failed == nil {
-					failed = err // the other records are still pruned
-				}
+	walkErr := s.walk(func(dir string, record *Record) { // a record it cannot read keeps its claims (fail closed)
+		if slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && drop(record, &d) }) {
+			if _, err := s.in(dir).Update(record.ID, func(r *Record) {
+				r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return d.Name == device && drop(r, &d) })
+			}); err != nil && failed == nil {
+				failed = err // the other records are still pruned
 			}
 		}
-	}
-	return failed
+	})
+	return cmp.Or(failed, walkErr)
 }
 
 // AllStarted is every agent session's started devices whose claims still hold, by session: what a core that starts must end.
@@ -1056,25 +1368,14 @@ func (s *Store) AllStarted() map[ID][]Started {
 	if s == nil || s.unopened() { // s == nil spelled out for nilaway
 		return all
 	}
-	for _, dir := range s.folders() {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			id, isRecord := strings.CutSuffix(entry.Name(), ".json")
-			if !isRecord || !Valid(id) {
-				continue
-			}
-			if record := s.readIn(dir, ID(id)); record != nil {
-				for _, d := range record.Devices {
-					if s.holds(record, &d) {
-						all[record.ID] = append(all[record.ID], d)
-					}
-				}
+	// a record it cannot read leaves its devices up: a leak the next start ends, never a device stopped under another session
+	_ = s.walk(func(_ string, record *Record) {
+		for i := range record.Devices {
+			if d := &record.Devices[i]; s.holds(record, d) {
+				all[record.ID] = append(all[record.ID], *d)
 			}
 		}
-	}
+	})
 	return all
 }
 
@@ -1096,6 +1397,9 @@ func (s *Store) ForeignTo(own ID) func(device string) bool {
 
 // Lock holds a session's record lock; the connection and the keeper change the record one at a time.
 func (s *Store) Lock(id ID) (func(), error) {
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return nil, ErrUnreadable // no record folder to lock in
+	}
 	if err := s.ensureRoot(); err != nil {
 		return nil, err
 	}
@@ -1165,14 +1469,22 @@ func (s *Store) clientOf(owners []owner, read func(owner) *Record) *Client {
 	return nil
 }
 
-// Update changes a record under its lock; nil when there is no such session.
+// Update changes a record under its lock; nil when there is no such session. A record there that cannot be read (too many open
+// files, permissions, an I/O error) is ErrUnreadable, never "no such session": a caller must not take it as a session that
+// ended.
 func (s *Store) Update(id ID, change func(*Record)) (*Record, error) {
+	if s == nil || s.unopened() { // s == nil spelled out for nilaway
+		return nil, ErrUnreadable
+	}
 	unlock, err := s.Lock(id)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	record := s.Read(id)
+	record, err := s.readRecord(s.root, id)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%w)", ErrUnreadable, err)
+	}
 	if record == nil {
 		return nil, nil //nolint:nilnil // no such session is not an error
 	}

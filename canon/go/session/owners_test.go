@@ -329,8 +329,8 @@ func TestASessionOwnsTheDevicesItsRunsStart(t *testing.T) {
 	if err := core.Claim("sessa", "b", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.Claim("sessa", "b", false); err != nil {
-		t.Errorf("a second claim of its own device: %v", err)
+	if err := core.Claim("sessa", "b", false); !errors.Is(err, ErrLaunching) { // one launch of a device by a session at once
+		t.Errorf("a second claim of its own device while its launch is under way: %v, want ErrLaunching", err)
 	}
 	if err := core.Claim("sesst", "c", false); err != nil {
 		t.Fatal(err)

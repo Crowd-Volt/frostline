@@ -18,6 +18,7 @@ import (
 	"frostline/domain/status"
 	"frostline/schema"
 	"frostline/service"
+	agentsession "frostline/session"
 )
 
 // keptField is where a session record keeps what a relaunch that starts the device again needs of its `up`.
@@ -196,6 +197,9 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 	}
 	if h.Owners != nil && key != soloKey {
 		for _, owner := range h.Owners(ctx).Owners(key) {
+			if agentsession.IsUnreadable(owner) {
+				return nil, unknownOwners(key)
+			}
 			if string(owner) != c.Session {
 				return nil, "an agent session other than this call's holds the device"
 			}

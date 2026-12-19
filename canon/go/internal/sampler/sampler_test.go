@@ -159,3 +159,21 @@ func TestPauseOrWakeEndsOnAnyOfItsWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// WaitOrWake ends its step's wait at the first wake, and still steps on: the next wait is the next step.
+func TestBackoffWaitOrWakeEndsAtAWake(t *testing.T) {
+	b := sampler.Steps(sampler.Retry, time.Hour, 2*time.Hour)
+	wake := make(chan struct{})
+	close(wake)
+	if err := b.WaitOrWake(t.Context(), wake); err != nil {
+		t.Fatalf("a wait woken at once = %v", err)
+	}
+	if next := b.Next(); next != 2*time.Hour {
+		t.Errorf("after a woken wait the next step is %v, want 2h", next)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := b.WaitOrWake(ctx, nil); err == nil {
+		t.Error("a wait whose ctx ended answered nil")
+	}
+}

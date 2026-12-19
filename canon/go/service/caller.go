@@ -20,6 +20,9 @@ type Caller struct {
 	launched func(device, caller, run string) error
 	// release ends every agent session's ended claim of a device a person's call wrote (Server.release).
 	release func(device string) error
+	// joins is the launch token of the claim a fork made of the device its lent up launches (JoinClaim): that up's claim is the
+	// fork's, one launch, not a second launch of the device by the session (session.ErrLaunching).
+	joins string
 	// share is the account's call share now (Server.callShare), set by serveCall; nil in a call the server did not make.
 	share func() Limit
 	// Origin is where the call came from (the CLI, serve, Code Mode, MCP); a restricted origin only narrows what the call may do.
@@ -134,6 +137,10 @@ func (c *Caller) PersonWrote(device string) error {
 	return c.release(device)
 }
 
+// JoinClaim makes the claim this call's launch makes (ClaimStarted) the one a fork made with launch token LAUNCH (Claim): the
+// fork's lent up launches the device its fork claimed.
+func (c *Caller) JoinClaim(launch string) { c.joins = launch }
+
 // LeaveCustody makes a launch this call asks for claim nothing: `relaunch` starting again a device its session does not
 // hold, which must leave it as unowned as it found it.
 func (c *Caller) LeaveCustody() { c.claim, c.launched = nil, nil }
@@ -153,7 +160,7 @@ func (c *Caller) Launched(device, run string) error {
 // session.Store.ClaimStarted), and nil for a call that is not an agent session's; the custody refusal when another session owns
 // the device, and a session failure when the record could not take it. FOUND says the device already held saved app data.
 func (c *Caller) ClaimStarted(device string, found bool) (string, *Failure) {
-	started := &session.Started{Name: device, Ends: session.EndsSession, Found: found}
+	started := &session.Started{Name: device, Ends: session.EndsSession, Found: found, Launch: c.joins}
 	if f := c.Claim(started); f != nil {
 		return "", f
 	}

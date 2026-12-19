@@ -233,5 +233,11 @@ func (b *Backoff) Next() time.Duration {
 // Wait pauses for Next, or until ctx ends.
 func (b *Backoff) Wait(ctx context.Context) error { return Pause(ctx, b.Next()) }
 
+// WaitOrWake pauses for Next, or until one of wakes yields (a nil channel never does), or until ctx ends: a retry that an event
+// ends early, such as a deadline the retried work must still meet.
+func (b *Backoff) WaitOrWake(ctx context.Context, wakes ...<-chan struct{}) error {
+	return PauseOrWake(ctx, b.Next(), wakes...)
+}
+
 // Reset starts the steps again, after a try that worked.
 func (b *Backoff) Reset() { b.n = 0 }

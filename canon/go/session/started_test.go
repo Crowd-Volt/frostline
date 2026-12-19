@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -28,7 +29,11 @@ func TestAForksClaimIsTheRunItLaunched(t *testing.T) {
 	if err = core.ClaimStarted("sessa", &fork); err != nil {
 		t.Fatal(err)
 	}
-	up := Started{Name: "pf", Ends: EndsSession} // the fork's own up: a plain claim of a device the session holds
+	other := Started{Name: "pf", Ends: EndsSession} // another launch of pf by the session while the fork's is under way
+	if err = core.ClaimStarted("sessa", &other); !errors.Is(err, ErrLaunching) {
+		t.Fatalf("a second launch of pf while the fork's is under way: %v, want ErrLaunching (SEC-3424 N-b)", err)
+	}
+	up := Started{Name: "pf", Ends: EndsSession, Launch: fork.Launch} // the fork's own up, which joins its claim (Caller.JoinClaim)
 	if err = core.ClaimStarted("sessa", &up); err != nil {
 		t.Fatal(err)
 	}
@@ -43,16 +48,19 @@ func TestAForksClaimIsTheRunItLaunched(t *testing.T) {
 	if len(got) != 1 || got[0].Ends != EndsRun || got[0].Script != "r-1" || got[0].Parent != "a-sessa" || got[0].Run != "agent-1-pf" {
 		t.Fatalf("the fork's claim: %+v", got)
 	}
-	again := fork
-	again.Script = "r-2"
+	again := Started{Name: "pf", Parent: "a-sessa", Ends: EndsRun, Script: "r-2"}
 	if err = core.ClaimStarted("sessa", &again); err != nil {
 		t.Fatal(err)
 	}
 	if got = core.AllStarted()["sessa"]; len(got) != 1 || got[0].Script != "r-2" || got[0].Run != "agent-1-pf" {
 		t.Fatalf("a later fork of the session's own device: %+v", got)
 	}
-	if again.Launch != "" { // a claim an earlier run settled has no launch to mark
-		t.Fatalf("a settled claim answered launch token %q", again.Launch)
+	// a launch again of a device the session holds from an earlier run takes a token of its own, for the run it makes (Again)
+	if len(again.Launch) != 32 || again.Launch == fork.Launch || got[0].Again != again.Launch || got[0].Launch != fork.Launch {
+		t.Fatalf("a launch again answered token %q; the claim %+v", again.Launch, got[0])
+	}
+	if err = core.Launched("sessa", "pf", ""); err != nil { // that fork's launch made no run: the claim keeps agent-1-pf
+		t.Fatal(err)
 	}
 	runs["pf"] = "agent-2-person" // a person's up under the name: the claim holds no more
 	if all := core.AllStarted(); len(all["sessa"]) != 0 || slices.Contains(core.Owners("pf"), "sessa") {

@@ -244,14 +244,15 @@ func (h *Up) holdsData(ctx context.Context, device string) bool {
 // launched settles the claim claimStarted made once the launch has answered, however it answered: with MADE, the run this call's
 // launch made, when the device's record still names it (live or ended: its saved data is the session's, REVIEW-2008b L2), else
 // none, which drops the claim (REVIEW-2017 K2). A run that was not this call's (a person's `up` that won the name between the
-// claim and the launch) is never adopted (REVIEW-2008b L7). A claim that cannot be settled lapses after its launch window.
+// claim and the launch) is never adopted (REVIEW-2008b L7). A claim whose record cannot be written keeps holding in the core's
+// memory as the claim of the run made (session.Store.Launched, SEC-3418 M2); one of no run lapses after its launch window.
 func (h *Up) launched(ctx context.Context, c *service.Request, device, made string) {
 	run := ""
 	if r := h.read(context.WithoutCancel(ctx), device); made != "" && r != nil && str(r.doc, "id") == made {
 		run = made
 	}
 	if err := c.Launched(device, run); err != nil && c.Stderr != nil {
-		_, _ = fmt.Fprintf(c.Stderr, "frostline: device %s: its session's claim was not settled (%v); it lapses on its own\n", device, err)
+		_, _ = fmt.Fprintf(c.Stderr, "frostline: device %s: its session's claim was not written (%v); the core keeps it the session's while the device runs this launch's run\n", device, err)
 	}
 }
 

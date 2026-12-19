@@ -71,13 +71,13 @@ func newFork(source ports.ForkSource, saved ports.SavedData, up, down service.Ha
 			}
 		}
 	}
-	if book := agentsession.AccountBook(); book != nil {
-		f.Owners = func(ctx context.Context) SessionOwners {
-			return book.WithCurrent(func(device string) (string, bool) {
-				doc := f.record(ctx, device)
-				return str(doc, "id"), doc != nil && !recordOver(str(doc, "state"))
-			})
-		}
+	book := agentsession.AccountBook() // nil when the store cannot be opened: its view's owners are unreadable, so reachable and
+	// relaunch's owner check refuse every device not an a-ID, never skip the check
+	f.Owners = func(ctx context.Context) SessionOwners {
+		return book.WithCurrent(func(device string) (string, bool) {
+			doc := f.record(ctx, device)
+			return str(doc, "id"), doc != nil && !recordOver(str(doc, "state"))
+		})
 	}
 	return f
 }
@@ -160,6 +160,7 @@ type forkOut struct {
 	Device  string         `json:"device"`
 	UpS     float64        `json:"up_s,omitempty"`
 	OK      bool           `json:"ok"`
+	already bool           // the lent up found the name running (a person's up that won it during the copy): it launched nothing
 }
 
 // Handle answers one fork call. Everything that can refuse it is checked before the parent is touched: the fork's name, the
@@ -227,9 +228,12 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if h.busy(ctx, name) {
 		return h.refuseLaunch(c, "fork", started, cliFail("busy", "device "+name+" is starting or running: a fork needs a device that is stopped", nil)), nil
 	}
-	if failed := c.Claim(&agentsession.Started{Name: name, Ends: ends, Parent: parent, Script: run}); failed != nil {
+	claim := &agentsession.Started{Name: name, Ends: ends, Parent: parent, Script: run}
+	if failed := c.Claim(claim); failed != nil {
 		return h.refuseLaunch(c, "fork", started, failed), nil
 	}
+	// the lent up's claim is this one: one launch
+	c.JoinClaim(claim.Launch)
 	undo := func() { // a claim no launch settled goes; one the session held from an earlier run of the name stays (#2017)
 		_ = c.Launched(name, "")
 	}
@@ -240,11 +244,14 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return h.forkFailed(c, started, copyErr)
 	}
 	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun)
-	if !out.OK { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
+	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)
 		}
-		undo()
+		undo() // a lent up that found the name running settled nothing: the claim never marks that device this fork's
+		if out.already {
+			return h.refuseLaunch(c, "fork", started, cliFail("busy", "device "+name+" is starting or running: a fork needs a device that is stopped", nil)), nil
+		}
 		return h.refuseLaunch(c, "fork", started, cliFail(out.Error, "no fork started: "+out.Message, nil)), nil // up's own class (full, busy)
 	}
 	instance := str(h.readUp(ctx, name), "id") // this up's session id: the run's end downs this device only, never a later one of the name
@@ -358,7 +365,7 @@ func (h *Fork) forkName(ctx context.Context, c *service.Request, parent, bundle,
 		switch {
 		case !h.reachable(ctx, c, name):
 			unlock()
-			return "", "permission", "device " + name + " belongs to another agent session", none
+			return "", "permission", h.unreachable(ctx, name), none
 		case busy(name):
 			unlock()
 			return "", "busy", "device " + name + " is starting or running: a fork needs a device that is stopped", none
@@ -418,6 +425,21 @@ func (h *Fork) reachable(ctx context.Context, c *service.Request, device string)
 	}
 	owners := h.Owners(ctx).Owners(device)
 	return len(owners) == 0 || (c.Session != "" && slices.Contains(owners, agentsession.ID(c.Session)))
+}
+
+// unreachable is why a fork may not take device (reachable): its owners could not be read, or another agent session owns it.
+func (h *Fork) unreachable(ctx context.Context, device string) string {
+	if h.Owners != nil && slices.ContainsFunc(h.Owners(ctx).Owners(device), agentsession.IsUnreadable) {
+		return unknownOwners(device)
+	}
+	return "device " + device + " belongs to another agent session"
+}
+
+// unknownOwners is the refusal of a device whose owners could not be read (agentsession.IsUnreadable): the check fails closed, and
+// says why, never that another session owns it.
+func unknownOwners(device string) string {
+	return "the agent session records could not be read, so who owns device " + device + " is not known: try again; if it repeats, " +
+		"the account cannot read its Frostline state's sessions folder (its open file limit, or the folder's permissions)"
 }
 
 // forkNameMax is a device name's length limit (frostline_names.DEVICE_NAME_LIMIT).
@@ -591,7 +613,8 @@ func (h *Fork) AtStart(ctx context.Context) {
 func (h *Fork) sweepRuns(ctx context.Context) {
 	for id, devices := range h.Owners(ctx).AllStarted() { // claims that still hold: the device's newest run is the one its launch made
 		caller := &service.Request{Caller: service.Caller{Session: string(id), RunOwnerOnly: true}}
-		for _, d := range devices {
+		for i := range devices {
+			d := &devices[i]
 			if d.Ends != agentsession.EndsRun || d.Script == "" || d.Run == "" { // a launch that never settled is left to its --minutes
 				continue
 			}
@@ -630,11 +653,12 @@ func upOutcome(name string, reply *service.Reply, err error) forkOut {
 		out.Error, out.Message = string(reply.Err.Code), reply.Err.Message
 	default:
 		var res struct {
-			OK  *bool   `json:"ok"`
-			UpS float64 `json:"up_s"`
+			OK      *bool   `json:"ok"`
+			UpS     float64 `json:"up_s"`
+			Already bool    `json:"already"`
 		}
 		_ = json.Unmarshal(reply.Result, &res)
-		out.OK, out.UpS = res.OK == nil || *res.OK, res.UpS
+		out.OK, out.UpS, out.already = res.OK == nil || *res.OK, res.UpS, res.Already
 		if !out.OK {
 			out.Error, out.Message = "launch-failed", "the fork's up did not answer ok"
 		}
