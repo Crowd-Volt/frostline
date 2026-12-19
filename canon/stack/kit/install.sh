@@ -801,10 +801,11 @@ ok()   { say OK "$1" "${2:-}"; }
 bad()  { say FAIL "$1" "${2:-}"; FAIL=$((FAIL+1)); }
 would(){ say WOULD "$1" "${2:-}"; WOULD=$((WOULD+1)); }
 warn() { say WARN "$1" "${2:-}"; }
-warn_summary() { # the install's warnings again at its end: a WARN mid-install scrolls past, and the exit is 0
+warn_summary() { # the install's warnings again at its end: a WARN mid-install scrolls past, and the exit is 0.
+  # Control bytes are dropped.
   [ "${#WARNS[@]}" -gt 0 ] || return 0
   echo "  ${Y}${WARNM}${N} ${B}Warnings${N}  ${D}(also in the log: $LOG)${N}"
-  printf '%s\n' "${WARNS[@]}" | awk '!seen[$0]++ { print "      " $0 }'
+  printf '%s\n' "${WARNS[@]}" | LC_ALL=C tr -d '\000-\011\013-\037\177' | awk '!seen[$0]++ { print "      " $0 }'
 }
 PHASE=preflight
 # Founder rule (no silent install step). MEASURED 12-14, fresh VM in a pseudo-terminal: a step printed nothing until it ended
@@ -959,10 +960,12 @@ def mounted(root):
     return False
 
 def describe(pid):
-    """PID, account and command name of a process, as far as they can still be read"""
+    """PID, account and command name of a process, as far as they can still be read. Any account names its own process
+    (prctl PR_SET_NAME, 15 bytes): what is not printable is said as ?, so the install output root reads carries no terminal control
+    (SEC-3499-delta D1)"""
     try:
         with open("/proc/%d/comm" % pid, "rb") as f:
-            comm = f.read(64).decode(errors="replace").strip()
+            comm = "".join(ch if ch.isprintable() else "?" for ch in f.read(64).decode(errors="replace").strip())
         uid = os.stat("/proc/%d" % pid).st_uid
     except OSError:
         return "PID %d, ended since" % pid

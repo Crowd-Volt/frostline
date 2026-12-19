@@ -282,6 +282,46 @@ class Switch(unittest.TestCase):
         self.assertEqual(answer["removed"], [a_dir])
         self.assertEqual(held(json.dumps(answer)), [])
 
+    def test_a_holders_own_name_reaches_the_output_without_control_bytes(self) -> None:
+        # SEC-3499-delta D1: any account names its process (prctl PR_SET_NAME, 15 bytes); a name with ESC and BEL in it must
+        # not put terminal control into root's install output
+        for kit_id in ("a-1", "b-2", "c-3"):
+            self.install(kit_id, kit_id)
+        a_dir = os.path.join(self.kits, "a-1")
+        name = b"\x1b[2K\x1b]0;t\x07ok\x7f\xc2\x9b"  # ESC, BEL, DEL and C1 CSI (U+009B): 14 of comm's 15 bytes
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import ctypes, sys, time\n"
+                "ctypes.CDLL(None).prctl(15, ctypes.c_char_p(sys.argv[1].encode()), 0, 0, 0)\n"
+                "print('named', flush=True)\ntime.sleep(60)\n",
+                name.decode(),
+            ],
+            cwd=a_dir,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        named = holder.stdout
+        assert named is not None
+        try:
+            self.assertEqual(named.readline().strip(), "named")
+            with open(f"/proc/{holder.pid}/comm", "rb") as f:
+                self.assertEqual(
+                    f.read().rstrip(b"\n"), name
+                )  # the name really holds the bytes
+            said = held(json.dumps(run("prune", self.prefix, self.kits, "1", str(ME))))
+        finally:
+            holder.kill()
+            holder.wait()
+            named.close()
+        self.assertEqual(len(said), 1, said)
+        self.assertIn(f"PID {holder.pid} ?[2K?]0;t?ok?? of ", said[0])
+        self.assertFalse(
+            any(ord(c) < 32 or 127 <= ord(c) < 160 for c in said[0]), repr(said[0])
+        )
+
     def test_a_prune_that_broke_is_said(self) -> None:
         self.assertIn("could not be pruned: Traceback", held("Traceback")[0])
 

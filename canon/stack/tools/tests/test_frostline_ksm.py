@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -508,6 +509,8 @@ class InstallerSingleOwner(unittest.TestCase):
         disable_rc: int = 0,
         link: bool = False,
         link_text: str = "keep\n",
+        special: str = "",
+        timeout: int = 30,
     ) -> str:
         import subprocess
 
@@ -527,7 +530,16 @@ class InstallerSingleOwner(unittest.TestCase):
                 sysfs.mkdir()
                 (sysfs / "run").write_text("0\n")
                 (sysfs / "run").chmod(0o644 if ksm == "on" else 0o444)
-            if link:
+            if (
+                special == "fifo"
+            ):  # SEC-3499-delta D3: a read that opened it would wait for a writer
+                os.mkfifo(etc / "ksm")
+            elif (
+                special == "huge"
+            ):  # a sparse 16 GiB file: only a bounded read of it ends at once
+                with open(etc / "ksm", "wb") as f:
+                    f.truncate(16 << 30)
+            elif link:
                 (root / "elsewhere").write_text(link_text)
                 (etc / "ksm").symlink_to(root / "elsewhere")
             elif now is not None:
@@ -547,17 +559,43 @@ class InstallerSingleOwner(unittest.TestCase):
                 )
                 + f'ksm_policy {etc} {sysfs}\necho "install goes on"\n'
             )
-            out = subprocess.run(
-                ["bash", "-c", script],
-                capture_output=True,
+            cmd = ["bash", "-c", script]
+            if ksm == "ro" and os.geteuid() == 0:
+                # SEC-3499-delta D2: root writes a 0444 file, so a root run makes the folder a read-only bind in its own
+                # mount namespace, as a container's sysfs is
+                cmd = [
+                    "unshare",
+                    "-m",
+                    "sh",
+                    "-c",
+                    'mount --bind "$1" "$1" && mount -o remount,bind,ro "$1" && exec bash -c "$2"',
+                    "sh",
+                    str(sysfs),
+                    script,
+                ]
+            # its own process group, killed whole on a timeout: a read that regressed and blocks on the FIFO leaves no
+            # reader behind
+            run = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=30,
-                env={"PATH": f"{bin_}:/usr/bin:/bin"},
+                env={"PATH": f"{bin_}:/usr/bin:/bin:/usr/sbin:/sbin"},
+                start_new_session=True,
             )
+            try:
+                stdout, _ = run.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(run.pid, signal.SIGKILL)
+                run.communicate()
+                raise
+            out = subprocess.CompletedProcess(cmd, run.returncode, stdout)
             f = etc / "ksm"
             state = (
                 "link"
                 if f.is_symlink()
+                else special
+                if special
                 else (f.read_text().strip() if f.exists() else "none")
             )
             mode = (
@@ -599,12 +637,20 @@ class InstallerSingleOwner(unittest.TestCase):
                 self.assertNotIn("DOIT", out)
                 self.assertIn(f"file={now or 'none'} ", out)
 
-    @unittest.skipIf(
-        os.geteuid() == 0,
-        "root writes a 0444 file: the not-writable case needs a non-root test run",
-    )
     def test_a_ksm_this_root_cannot_write_warns_and_the_install_goes_on(self) -> None:
-        # SEC-3499 F1: an unprivileged container sees the host's /sys/kernel/mm/ksm, owned by the overflow uid
+        # SEC-3499 F1: an unprivileged container sees the host's /sys/kernel/mm/ksm, owned by the overflow uid. Not root:
+        # a 0444 run file; root: a read-only bind, where the kernel lets this root make one
+        import subprocess
+
+        if (
+            os.geteuid() == 0
+            and subprocess.run(
+                ["unshare", "-m", "true"], capture_output=True
+            ).returncode
+        ):
+            self.skipTest(
+                "root here cannot make a mount namespace for the read-only bind"
+            )
         for single, now in ((1, None), ('""', "single-owner")):
             with self.subTest(single=single, now=now):
                 out = self.run_block(single, now, ksm="ro")
@@ -659,6 +705,19 @@ class InstallerSingleOwner(unittest.TestCase):
         self.assertIn("/x/install.log", tail)
         self.assertEqual(tail.count("page merging: no KSM"), 1)
         self.assertIn("kit: no kit", tail)
+        # SEC-3499-delta D1: a detail another account chose (a process name) reaches root's terminal without control bytes
+        hostile = (
+            'WARNS=(); LOG=/x/install.log; Y=; N=; B=; D=; WARNM="!"; log() { :; }\n'
+            + body
+            + "warn \"retired kit\" $'PID 7 \\e[2K\\e]0;t\\a\\tx\\x7f of u'; echo END; warn_summary\n"
+        )
+        tail = subprocess.run(
+            ["bash", "-c", hostile], capture_output=True, text=True, timeout=30
+        ).stdout.split("END\n", 1)[1]
+        self.assertIn("retired kit: PID 7 [2K]0;tx of u", tail)
+        self.assertFalse(
+            any(ord(c) < 32 and c != "\n" or ord(c) == 127 for c in tail), repr(tail)
+        )
         quiet = "WARNS=(); log() { :; }\n" + body + "warn_summary\n"
         self.assertEqual(
             subprocess.run(
@@ -674,6 +733,16 @@ class InstallerSingleOwner(unittest.TestCase):
         out = self.run_block(1, link=True)  # SEC-3482 FU-1
         self.assertIn("file=single-owner 0o644", out)
         self.assertIn("kept='keep\\n'", out)
+
+    def test_a_fifo_or_a_huge_file_is_not_read_as_the_admins_choice(self) -> None:
+        # SEC-3499-delta D3: a FIFO is not opened (the read would wait for a writer), and a huge file is read 32 bytes at most
+        # (a whole read of 16 GiB takes far longer than the timeout); either way nothing changes
+        for special in ("fifo", "huge"):
+            with self.subTest(special=special):
+                out = self.run_block('""', special=special, timeout=8)
+                self.assertIn("rc=0", out)
+                self.assertNotIn("DOIT", out)
+                self.assertIn("install goes on", out)
 
     def test_a_link_is_not_read_as_the_admins_choice(self) -> None:
         # SEC-3499 F5: the read follows no link (nor a FIFO), as readahead_policy's does: an upgrade without a flag changes nothing
