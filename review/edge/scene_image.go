@@ -10,13 +10,16 @@ import (
 
 // Photos come from the scene as PNG at the device's pixels: one Wikipedia feed photo was 3.9 MB (MEASURED, wiki-1217b). Before
 // the page is sent one, an opaque image over reduceFrom is drawn again no larger than reduceSide on its long side and sent as a
-// JPEG, level 1 of the wire. Text and icons (small, or with alpha) stay the exact PNG, level 0. The renderer draws an image by
-// its own size (draw.js: uv × width), so a smaller one lands where the larger would.
+// JPEG, level 1 of the wire. Text and icons (small, or with alpha) keep their exact pixels: as a lossless WebP when that is
+// smaller (webp.go), level 2, else the PNG as it came, level 0. The renderer draws an image by its own size (draw.js: uv ×
+// width), so a smaller one lands where the larger would.
 const (
 	reduceFrom    = 48 << 10
 	reduceSide    = 828 // a laptop draws the 402-pt screen at 2x at most in practice: 804 px; 3x (1206) buys nothing it can show
 	reduceQuality = 75
 	reducedLevel  = 1
+	packedLevel   = 2        // the same pixels, as a lossless WebP
+	packFrom      = 256      // a PNG smaller than this goes as it is: a WebP's own header and codes are ~60 bytes
 	reducePixels  = 40 << 20 // a PNG that says it is larger than this is sent as it is, never decoded
 	reducers      = 2        // at once, for all feeds: what it costs the host is bounded
 	reducePending = 8        // started and not yet collected, of one feed: the goroutines and bytes a dropped feed leaves
@@ -27,16 +30,21 @@ var reduceSlots = make(chan struct{}, reducers)
 type reduced struct {
 	im    *sceneImage
 	bytes []byte        // nil: send the PNG as it is
+	level byte          // bytes' level: reducedLevel or packedLevel
 	took  time.Duration // the work, for the edge's own account of what scenes cost it
 }
 
 // wantsReduce: worth decoding to see. A PNG with alpha is found out only once decoded.
 func wantsReduce(png []byte) bool {
-	if len(png) < reduceFrom {
+	if len(png) < packFrom {
 		return false
 	}
 	cfg, err := pngConfig(png)
-	return err == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width*cfg.Height <= reducePixels
+	most := reducePixels
+	if len(png) < reduceFrom { // only ever a lossless WebP: never a small PNG that says it is huge
+		most = webpPixels
+	}
+	return err == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width*cfg.Height <= most
 }
 
 func pngConfig(b []byte) (image.Config, error) { return png.DecodeConfig(bytes.NewReader(b)) }
@@ -48,7 +56,13 @@ func reduce(im *sceneImage, done chan<- reduced) {
 	out, start := reduced{im: im}, time.Now()
 	defer func() { out.took = time.Since(start); done <- out }()
 	src, err := png.Decode(bytes.NewReader(im.png))
-	if err != nil || !opaque(src) {
+	if err != nil {
+		return
+	}
+	if len(im.png) < reduceFrom || !opaque(src) { // exact: a lossless WebP when it is smaller
+		if w := webpLossless(src); w != nil && len(w) < len(im.png) {
+			out.bytes, out.level = w, packedLevel
+		}
 		return
 	}
 	b := src.Bounds()
@@ -61,7 +75,7 @@ func reduce(im *sceneImage, done chan<- reduced) {
 	if jpeg.Encode(&buf, dst, &jpeg.Options{Quality: reduceQuality}) != nil || buf.Len() >= len(im.png) {
 		return
 	}
-	out.bytes = buf.Bytes()
+	out.bytes, out.level = buf.Bytes(), reducedLevel
 }
 
 func opaque(m image.Image) bool {

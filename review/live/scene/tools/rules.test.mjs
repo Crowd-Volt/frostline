@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ANIM_KIND, CALC, FILL, FormatError, GRAVITY, IMG_FORMAT, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
 import { phase, prepare, progress, sample, spring } from '../anim.js';
-import { DEVICE_TAPS, Drawer, IMAGE_BYTES, Images, deviceTaps, pngSize, reduction, samples, whole as wholeImage } from '../draw.js';
+import { DEVICE_TAPS, Drawer, IMAGE_BYTES, Images, deviceTaps, imageSize, reduction, samples, whole as wholeImage } from '../draw.js';
 import { BACKLOG, Clock, INLINE_BYTES, Session } from '../scene.js';
 import { FIRST_DRAW_MS, PINGS_LOST, PING_MS, STARTS, START_MS, Watchdog, sceneRenderer } from '../renderer.js';
 import { BACKOFF_MAX_MS, BACKOFF_MS, Backoff, HOLD_MS, MEDIA_MOST, SLOW_MS, Tile, pictureMedia } from '../tile.js';
@@ -72,7 +72,7 @@ test('key times count only when one per value, timing functions only when one pe
 function fakeCK() {
   const ck = { made: 0, live: 0 };
   ck.MakeImageFromEncoded = b => {
-    const wh = pngSize(b);
+    const wh = imageSize(b);
     if (!wh) return null;
     ck.made++; ck.live++;
     const img = { width: () => wh[0], height: () => wh[1], delete: () => { ck.live--; }, makeCopyWithDefaultMipmaps: () => null };
@@ -233,10 +233,36 @@ test('areaReduced refuses the device kind out of its range and never reads past 
   });
 });
 
+test('images are sized from what the edge sends: a PNG, its JPEG photos and its lossless WebPs', () => {
+  // a JPEG as Go's encoder writes one: SOI, DQT, then the frame header (SOF0: length, precision, height, width)
+  const jpeg = (w, h, sof = 0xc0) => Uint8Array.of(0xff, 0xd8, 0xff, 0xdb, 0, 4, 0, 0, 0xff, sof, 0, 11, 8, h >> 8, h & 255, w >> 8, w & 255, 1, 1, 0x11, 0,
+    0xff, 0xda, 0, 2, 0xff, 0xd9);
+  assert.deepEqual(imageSize(jpeg(828, 552)), [828, 552]);
+  assert.deepEqual(imageSize(jpeg(300, 4000, 0xc2)), [300, 4000]);         // progressive
+  assert.equal(imageSize(jpeg(300, 200, 0xc4)), null);                     // a table, then the scan: no frame header
+  assert.equal(imageSize(jpeg(0, 200)), null);
+  assert.equal(imageSize(jpeg(828, 552).subarray(0, 14)), null);           // cut short
+  // a lossless WebP: RIFF, WEBP, the VP8L chunk, its signature and 14 bits each of width - 1 and height - 1
+  const webp = (w, h, sig = 0x2f, chunk = 'VP8L') => {
+    const b = new Uint8Array(30), bits = (w - 1) | ((h - 1) << 14);
+    b.set([...'RIFF'].map(c => c.charCodeAt(0)), 0); b.set([...'WEBP'].map(c => c.charCodeAt(0)), 8);
+    b.set([...chunk].map(c => c.charCodeAt(0)), 12); b[20] = sig;
+    b[21] = bits & 255; b[22] = (bits >>> 8) & 255; b[23] = (bits >>> 16) & 255; b[24] = (bits >>> 24) & 255;
+    return b;
+  };
+  assert.deepEqual(imageSize(webp(1206, 2622)), [1206, 2622]);
+  assert.deepEqual(imageSize(webp(16384, 1)), [16384, 1]);
+  assert.equal(imageSize(webp(10, 10, 0x2e)), null);
+  assert.equal(imageSize(webp(10, 10, 0x2f, 'VP8 ')), null);                // lossy: the edge never sends one
+  assert.equal(imageSize(webp(10, 10).subarray(0, 24)), null);
+  const im = new Images(fakeCK(), 4 * 1000 * 1000, 100);
+  assert.ok(im.put('j', jpeg(400, 300)) && im.put('w', webp(400, 300)));   // before, both were refused as of no size
+});
+
 test('PNGs are kept within their cap, decoded when drawn, and decoded pixels stay within their budget', () => {
   const ck = fakeCK(), im = new Images(ck, 4 * 1000 * 1000, 100);   // ~ 2.25 decoded 600x600 images (with mipmaps)
-  assert.deepEqual(pngSize(png(600, 600)), [600, 600]);
-  assert.equal(pngSize(Uint8Array.of(1, 2, 3)), null);
+  assert.deepEqual(imageSize(png(600, 600)), [600, 600]);
+  assert.equal(imageSize(Uint8Array.of(1, 2, 3)), null);
   assert.ok(im.put('a', png(600, 600)) && im.put('b', png(600, 600)) && im.put('c', png(600, 600)));
   assert.equal(ck.made, 0);             // nothing is decoded before it is drawn
   assert.ok(im.get('a') && im.get('b'));

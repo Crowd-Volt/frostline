@@ -84,7 +84,7 @@ func names(raw json.RawMessage) (list []string, ok bool) {
 
 type sceneImage struct {
 	hash  [16]byte
-	png   []byte // what is sent: the PNG, or once reduced the JPEG
+	png   []byte // what is sent: the PNG, or once reduced the JPEG or the lossless WebP
 	level byte
 	busy  bool   // being reduced: nothing of it goes yet
 	next  int    // the first byte not yet sent
@@ -177,7 +177,7 @@ func (f *sceneFeed) put(r *record) error {
 		if err != nil {
 			return err
 		}
-		if im := f.images[hash]; im != nil && (im.busy || im.level == 0 && bytes.Equal(im.png, r.body) || im.level == reducedLevel) {
+		if im := f.images[hash]; im != nil && (im.busy || im.level == 0 && bytes.Equal(im.png, r.body) || im.level != 0) {
 			return nil // the same name is the same pixels (FLS1.md §6)
 		}
 		f.came++
@@ -346,7 +346,7 @@ func (f *sceneFeed) collect() {
 			r.im.busy, f.reducing, f.pending = false, f.reducing+r.took, f.pending-1
 			if r.bytes != nil && f.images[r.im.hash] == r.im && r.im.next == 0 {
 				f.imageBytes += len(r.bytes) - len(r.im.png)
-				r.im.png, r.im.level = r.bytes, reducedLevel
+				r.im.png, r.im.level = r.bytes, r.level
 			}
 		default:
 			f.startReduce()

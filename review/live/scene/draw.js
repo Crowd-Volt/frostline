@@ -103,11 +103,35 @@ export const ENCODED_BYTES = 128 << 20;
 export const REDUCED_BYTES = 32 << 20;   // the reductions held beside them
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-// A PNG's width and height from its IHDR, or null when the bytes are no PNG.
-export function pngSize(b) {
-  if (!b || b.length < 24 || PNG.some((v, i) => b[i] !== v) || String.fromCharCode(b[12], b[13], b[14], b[15]) !== 'IHDR') return null;
-  const u32 = o => ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
-  return [u32(16), u32(20)];
+// An image's width and height from its header, or null when the bytes are none of what the edge sends: a PNG (its IHDR), a
+// JPEG (its frame header; the edge's photos, level 1) or a lossless WebP (its VP8L header; level 2).
+export function imageSize(b) {
+  if (!b || b.length < 24) return null;
+  const tag = o => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+  if (PNG.every((v, i) => b[i] === v)) {
+    if (tag(12) !== 'IHDR') return null;
+    const u32 = o => ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
+    return [u32(16), u32(20)];
+  }
+  if (tag(0) === 'RIFF' && tag(8) === 'WEBP') {
+    if (b.length < 25 || tag(12) !== 'VP8L' || b[20] !== 0x2f) return null;
+    const bits = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24);   // 14 bits each, width - 1 then height - 1
+    return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1];
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    for (let o = 2; o + 9 <= b.length;) {   // segments up to the frame header (SOF0-15, less DHT C4, JPG C8 and DAC CC)
+      if (b[o] !== 0xff) return null;
+      const m = b[o + 1];
+      if (m === 0xff) { o++; continue; }
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        const h = (b[o + 5] << 8) | b[o + 6], w = (b[o + 7] << 8) | b[o + 8];
+        return w && h ? [w, h] : null;
+      }
+      if (m === 0xd9 || m === 0xda) return null;   // the end, or the scan, before any frame header
+      o += 2 + ((b[o + 2] << 8) | b[o + 3]);
+    }
+  }
+  return null;
 }
 
 // Whether a nine-part's centre is the whole rect. Both come through float32 (x + w rounds once more on the way), so equal
@@ -179,7 +203,7 @@ export class Images {
   held(hash) { return this.map.get(hash) || null; }
   put(hash, bytes) {
     if (this.encoded.has(hash)) return true;
-    const wh = pngSize(bytes);
+    const wh = imageSize(bytes);
     // RGBA pixels and their mipmaps (a third more)
     const cost = wh ? Math.ceil(wh[0] * wh[1] * 4 * 4 / 3) : Infinity;
     if (!(cost <= this.budget) || this.encodedBytes + bytes.length > this.encodedBudget) return false;
