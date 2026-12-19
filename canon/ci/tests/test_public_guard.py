@@ -66,7 +66,7 @@ class Fixture(unittest.TestCase):
         tools = self.tmp / 'tools'
         tools.mkdir()
         for t in ('git', 'python3'):
-            os.symlink(shutil.which(t), tools / t)
+            os.symlink(shutil.which(t, path='/usr/bin:/bin'), tools / t)   # never a git or python3 a caller put first
         home = self.tmp / 'home'
         home.mkdir()
         env = mock.patch.dict(os.environ, {'TOOLS': str(tools), 'FAKE_HOME': str(home)})
@@ -159,6 +159,17 @@ class Fixture(unittest.TestCase):
 
 
 class CannotRun(Fixture):
+    def test_git_is_usr_bin_git_never_one_from_path(self):
+        bad = self.tmp / 'badbin'
+        bad.mkdir()
+        (bad / 'git').write_text('#!/bin/sh\necho "a git from PATH ran" >&2\nexit 97\n')
+        (bad / 'git').chmod(0o755)
+        tree = self.install()
+        with mock.patch.dict(os.environ, {'PATH': '%s:%s' % (bad, os.environ['PATH'])}):
+            self.assertEqual(self.G.Git(self.repo / '.git').out('rev-parse', 'HEAD').strip(), self.base)
+            self.G.require_install(tree)
+            self.assertEqual(Path(self.G.git_dir_of(self.repo)), self.repo / '.git')
+
     def test_no_word_list_is_cannot_run_never_a_pass(self):
         with self.assertRaises(self.G.CannotRun):
             self.G.Guard(str(self.tmp / 'absent.json'), self.repo, None, git_dir=str(self.repo / '.git'))
@@ -779,6 +790,18 @@ class Hook(Fixture):
         rc, out = self.run_hook(PUBLIC_URL, [self.line(dirty)])
         self.assertIn('PUBLIC GUARD FINDING private-id:sec docs/readme.md line 1', out)
         self.assertNotEqual(rc, 0, out)
+
+    def test_a_graft_never_hides_a_commit_the_push_sends(self):
+        # an info/grafts line that sits a clean commit straight on public main hides its real, private parent from a git
+        # that honours grafts; the guard's git reads none, so it walks the history the objects hold
+        bad = self.commit('fix: x\n\nsee <SEC>4343\n', empty=True)
+        clean = self.commit('fix: y\n\nclean\n', empty=True)
+        (self.repo / '.git/info').mkdir(exist_ok=True)
+        (self.repo / '.git/info/grafts').write_text('%s %s\n' % (clean, self.base))
+        self.assertEqual(self.git('rev-list', '%s..%s' % (self.base, clean)), clean)   # what a plain git walks
+        rc, out = self.run_hook(PUBLIC_URL, [self.line(clean)])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('PUBLIC GUARD FINDING private-id:sec commit %s message line 3' % bad[:12], out)
 
     def test_a_malformed_line_or_a_missing_object_is_cannot_run(self):
         for lines in (['refs/heads/x %s refs/heads/x' % self.base], ['refs/heads/x zz refs/heads/x %s' % ('0' * 40)],

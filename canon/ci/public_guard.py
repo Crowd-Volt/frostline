@@ -7,7 +7,8 @@ tree): the code, the word list, the WHITELIST and the reviewed lists it judges b
 pushed commit changes what that same push is judged by. A push that changes one of them is refused (`guard-input`) until root
 has read that version (a `<path> <blob>` line in the install's GUARD-CHANGES-REVIEWED). A live install is root's: every file
 must match the blob id its record names, and no file or folder up to / may be writable by anyone but root (CANNOT RUN
-otherwise). A rehearsal install says REHEARSAL on every run. Git reads objects with no replace refs (a refs/replace/* twin
+otherwise). Root ownership is there against accidental edits: it stops accidents, not a determined local user (the user who
+runs the lanes can sudo). Git is /usr/bin/git, never one from PATH. A rehearsal install says REHEARSAL on every run. Git reads objects with no replace refs (a refs/replace/* twin
 is never what a push sends). Lanes reach it through install.py's stubs, <base>/hooks/pre-push and <base>/bin/gh, which
 never move and fail when the install is missing.
 
@@ -184,12 +185,16 @@ def line_of(text, at):
     return text.count('\n', 0, at) + 1
 
 
+GIT = '/usr/bin/git'   # never git from PATH: the gh shim runs with its caller's PATH
+
+
 def git_env():
     """the environment for git: nothing a caller set for git (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_*, ...) reaches it, and no
-    replace ref changes what an object reads as (pack transfer sends the object itself, never its refs/replace/*
-    twin, so the guard reads what is sent)"""
+    replace ref or graft changes what an object reads as (pack transfer sends the object itself, never its refs/replace/*
+    twin, and never an info/grafts line, so the guard reads what is sent)"""
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env['GIT_NO_REPLACE_OBJECTS'] = '1'
+    env['GIT_GRAFT_FILE'] = '/nonexistent'
     return env
 
 
@@ -199,7 +204,7 @@ class Git:
 
     def run(self, *args, inp=None, check=True, timeout=GIT_TIMEOUT):
         try:
-            r = subprocess.run(['git', '--git-dir', self.dir, '-c', 'core.quotepath=off', *args], input=inp, capture_output=True,
+            r = subprocess.run([GIT, '--git-dir', self.dir, '-c', 'core.quotepath=off', *args], input=inp, capture_output=True,
                                env=git_env(), timeout=timeout)
         except subprocess.TimeoutExpired:
             raise CannotRun('git %s: no answer in %d s' % (args[0], timeout)) from None
@@ -256,12 +261,13 @@ def require_install(tree):
     """-> the install's mark. CANNOT RUN unless TREE is the guard's pinned install: its mark, no git work tree around it, every
     file the mark lists present as a regular file with the blob id the mark records (an edited install is
     refused, never run), and, unless the mark says rehearsal, every file and every folder up to / owned by root and writable
-    by no one else, so the user who runs the lanes cannot change what judges them."""
+    by no one else. That ownership is there against accidental edits: it stops accidents, not a determined local user (the
+    user who runs the lanes can sudo)."""
     tree = Path(tree)
     if not (tree / INSTALL_MARK).is_file():
         raise CannotRun('the guard runs only from its pinned install, never from a work tree '
                         '(canon/valtools/public-guard/install.py writes it)')
-    r = subprocess.run(['git', '-C', str(tree), 'rev-parse', '--is-inside-work-tree'], capture_output=True, env=git_env(),
+    r = subprocess.run([GIT, '-C', str(tree), 'rev-parse', '--is-inside-work-tree'], capture_output=True, env=git_env(),
                        timeout=GIT_TIMEOUT)
     if r.returncode == 0 and r.stdout.strip() == b'true':
         raise CannotRun('the pinned install is inside a git work tree')
@@ -332,7 +338,7 @@ def as_text(data):
 def git_dir_of(path):
     """the git dir of the work tree or store at PATH: a linked worktree's own (its HEAD is that tree's, its objects and refs
     the clone's), never the clone's common dir, whose HEAD is another tree's"""
-    r = subprocess.run(['git', '-C', str(path), 'rev-parse', '--absolute-git-dir'], capture_output=True, env=git_env(),
+    r = subprocess.run([GIT, '-C', str(path), 'rev-parse', '--absolute-git-dir'], capture_output=True, env=git_env(),
                        timeout=GIT_TIMEOUT)
     if r.returncode:
         raise CannotRun('%s is not in a git repository' % path)

@@ -116,7 +116,17 @@ def gitcmd(git_dir):
     return ['git', '--no-replace-objects'] + (['--git-dir', str(git_dir)] if git_dir else ['-C', str(REPO)])
 
 
+def no_git_env(**extra):
+    """the caller's environment without anything it set for git (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY,
+    GIT_CONFIG_*, ...): every git the export runs names its repository itself, and a caller's GIT_DIR once took an export's
+    commit into its own repository"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(extra)
+    return env
+
+
 def run(argv, **kw):
+    kw.setdefault('env', no_git_env())
     return subprocess.run(argv, capture_output=True, **kw)
 
 
@@ -1175,7 +1185,7 @@ def transform_files(files, generated, spec, tracked=frozenset(), cache=None):
 
 def git_init(out, message, env_extra=None):
     """A fresh repository in out with ONE commit under a neutral identity. Global and system git config are ignored."""
-    env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null', GIT_CONFIG_NOSYSTEM='1', **NEUTRAL)
+    env = no_git_env(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null', GIT_CONFIG_NOSYSTEM='1', **NEUTRAL)
     env.update(env_extra or {})
     # no automatic gc or maintenance: a detached `git gc --auto` after the commit races the rmtree of the draft repository
     base = ['git', '--no-replace-objects', '-C', str(out), '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
