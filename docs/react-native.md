@@ -141,7 +141,7 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 | `--minutes N` | `up`: how long the device runs (default 60, at most 1440) |
 | `--app-arg=VALUE` | `up`: one more launch argument for the app |
 | `--attach` | `up`: stay in the foreground until the device goes down; Ctrl-C closes the forwards |
-| `--expect LABEL` | `reload`: wait for a new bundle request, its answer, then LABEL on screen. If LABEL is already on screen before the reload (Fast Refresh applied the edit), it waits 15 s at most for the new bundle and answers `reloaded: false` when none came |
+| `--expect LABEL` | `reload`: wait for a new bundle request, its answer, then LABEL on screen. If LABEL is already on screen before the reload (Fast Refresh may have applied the edit), it waits 15 s for a new bundle request, and for one that began, until it ends (120 s at most). When none came it fails with `error: not-reloaded` and exit code 3: the edit is in only if LABEL is text the edit added |
 | `--settle S` | `reload`: keep at least S seconds between two proven reloads (default 20; `0` does not wait) |
 
 Use `--attach` when your script supervises the process, or when your runner kills background processes after each command.

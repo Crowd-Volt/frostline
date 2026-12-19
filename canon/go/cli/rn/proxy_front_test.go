@@ -648,10 +648,10 @@ func relayThenReload(t *testing.T, reloadStatus string) {
 			t.Fatalf("fallback = %q", h)
 		}
 	}
-	select {
+	select { // SEC-3510 F4: long enough for the fake Metro to read and report a second reload
 	case h := <-reloads:
 		t.Fatalf("one reload too many: %q", h)
-	default:
+	case <-time.After(500 * time.Millisecond):
 	}
 	closeWrite(client)
 	_, _ = io.ReadAll(r)

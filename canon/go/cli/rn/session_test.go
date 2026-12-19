@@ -560,9 +560,10 @@ func TestALaunchRefusedForUDP5353NamesExposBonjour(t *testing.T) {
 	}
 }
 
-// fakeControl answers a session's control socket in DIR: reload is sent to 2 sockets; a bundle wait records the seconds it was
-// given and answers loaded, or timeout when fetched is false (an app that fetches no new bundle after a reload).
-func fakeControl(t *testing.T, dir string, fetched bool) <-chan string {
+// fakeControl is a session control socket: reload answers 2 sent; each bundle wait is recorded (its seconds) and answered by
+// fetch: "none" times out, "loaded" has the bundle loaded, "late" times out first with a fetch still loading in status (begun
+// after the reload) and has it loaded on the next wait.
+func fakeControl(t *testing.T, dir, fetch string) <-chan string {
 	t.Helper()
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "unix", filepath.Join(dir, "control"))
 	if err != nil {
@@ -571,6 +572,7 @@ func fakeControl(t *testing.T, dir string, fetched bool) <-chan string {
 	t.Cleanup(func() { _ = ln.Close() })
 	waits := make(chan string, 4)
 	go func() {
+		bundleWaits := 0
 		for {
 			conn, aerr := ln.Accept()
 			if aerr != nil {
@@ -579,12 +581,19 @@ func fakeControl(t *testing.T, dir string, fetched bool) <-chan string {
 			line, _ := bufio.NewReader(conn).ReadString('\n')
 			fields := strings.Fields(line)
 			answer := `{"ok":true,"reload_sent":2}`
-			if len(fields) == 3 && fields[0] == "bundle" {
+			switch {
+			case len(fields) == 3 && fields[0] == "bundle":
 				waits <- fields[2]
+				bundleWaits++
 				answer = `{"ok":false,"error":"timeout"}`
-				if fetched {
+				if fetch == "loaded" || (fetch == "late" && bundleWaits > 1) {
 					answer = `{"ok":true,"app":{"bundle":{"started":` + fields[1] + `,"seconds":0.1,"state":"loaded"}}}`
 				}
+			case len(fields) == 1 && fields[0] == "status" && fetch == "late":
+				answer = `{"ok":true,"app":{"bundle":{"started":` + strconv.FormatFloat(float64(time.Now().UnixNano())/1e9, 'f', 6, 64) +
+					`,"state":"loading"}}}`
+			case len(fields) == 1 && fields[0] == "status":
+				answer = `{"ok":true,"app":{"bundle":{"started":1,"state":"loading"}}}` // a fetch from before the reload
 			}
 			_, _ = io.WriteString(conn, answer+"\n")
 			_ = conn.Close()
@@ -593,21 +602,22 @@ func fakeControl(t *testing.T, dir string, fetched bool) <-chan string {
 	return waits
 }
 
-// root 12-19 (build-revive repro): with the --expect label already on screen (Fast Refresh applied the edit), a reload the app
-// answers with no new bundle fetch is no failure, and its wait is short; without the label it is the 120 s failure as before.
-func TestReloadExpectSucceedsWhenTheLabelIsAlreadyOnScreen(t *testing.T) {
+// root 12-19 (build-revive repro), SEC-3510 F1/F2: with the --expect label already on screen, the bundle wait is short; a reload
+// that fetched nothing is still a failure, with its own error and exit 3 (the label may predate the edit), and a fetch that
+// began after the reload and is still loading is waited for up to the full bound. Without the label it is the 120 s failure.
+func TestReloadExpectWithTheLabelAlreadyOnScreen(t *testing.T) {
 	box := newFakeBox(t, false)
 	for _, tc := range []struct {
-		name            string
-		wait            string
-		onScreen, fetch bool
-		ok, reloaded    bool
-		gone            bool // on screen before the reload only
+		name, fetch, waits, error string
+		onScreen, ok, reloaded    bool
+		gone                      bool // on screen before the reload only
+		exit                      int
 	}{
-		{"on screen, no fetch", "15", true, false, true, false, false},
-		{"on screen, fetched", "15", true, true, true, true, false},
-		{"not on screen, no fetch", "120", false, false, false, false, false},
-		{"gone after the reload, no fetch", "15", true, false, false, false, true},
+		{"on screen, no fetch", "none", "15", notReloaded, true, false, false, false, exitNotReloaded},
+		{"on screen, fetched", "loaded", "15", "", true, true, true, false, 0},
+		{"on screen, a slow fetch in flight", "late", "15 105", "", true, true, true, false, 0},
+		{"not on screen, no fetch", "none", "120", "", false, false, false, false, 1},
+		{"gone after the reload, no fetch", "none", "15", "", true, false, false, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, err := os.MkdirTemp("", "c") // short: a unix socket path
@@ -632,13 +642,24 @@ func TestReloadExpectSucceedsWhenTheLabelIsAlreadyOnScreen(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ok(result) != tc.ok || result["reloaded"] != tc.reloaded || result["reload_sent"] != 2.0 {
+			if ok(result) != tc.ok || result["reloaded"] != tc.reloaded || result["reload_sent"] != 2.0 || text(result, "error") != tc.error {
 				t.Fatalf("result %v", result)
 			}
-			if got := <-waits; got != tc.wait {
-				t.Fatalf("the bundle wait was given %s s, want %s", got, tc.wait)
+			if code := reloadExit(result); code != tc.exit {
+				t.Fatalf("exit %d, want %d", code, tc.exit)
 			}
-			if !tc.ok && !strings.Contains(text(result, "next"), "unset CI") {
+			var got []string
+			for len(waits) > 0 {
+				got = append(got, <-waits)
+			}
+			if strings.Join(got, " ") != tc.waits {
+				t.Fatalf("the bundle waits were given %v s, want %s", got, tc.waits)
+			}
+			if tc.error == notReloaded && (strings.Contains(text(result, "message"), "applied") ||
+				!strings.Contains(text(result, "message"), "no new bundle") || !strings.Contains(text(result, "message"), "already on screen")) {
+				t.Fatalf("message: %q", text(result, "message"))
+			}
+			if !tc.ok && tc.error == "" && !strings.Contains(text(result, "next"), "unset CI") {
 				t.Fatalf("next: %q", text(result, "next"))
 			}
 		})
