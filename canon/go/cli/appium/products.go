@@ -2,6 +2,7 @@ package appium
 
 import (
 	"archive/zip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +31,7 @@ var runnerPlaces = []string{".", runnerApp, "Debug-iphonesimulator/" + runnerApp
 
 // Stage fills stage with a products folder `frostline test` runs: the runner, the app under test, and an .xctestrun that names
 // the app as the UI target and binds WebDriverAgent to 127.0.0.1:port (its MJPEG stream to port+1000). It is the app's bundle id.
-func Stage(o *Options, stage string) (string, error) {
+func Stage(ctx context.Context, o *Options, stage string) (string, error) {
 	app := filepath.Clean(o.App)
 	if !strings.HasSuffix(app, ".app") {
 		return "", fmt.Errorf("--app must be a .app bundle, not %s", o.App)
@@ -43,9 +44,9 @@ func Stage(o *Options, stage string) (string, error) {
 		return "", errors.New("--app is the app under test, not WebDriverAgent's runner")
 	}
 	if strings.HasSuffix(o.WDA, ".zip") {
-		err = unzipRunner(o.WDA, filepath.Join(stage, runnerApp))
+		err = unzipRunner(ctx, o.WDA, filepath.Join(stage, runnerApp))
 	} else {
-		err = copyRunner(o.WDA, filepath.Join(stage, runnerApp))
+		err = copyRunner(ctx, o.WDA, filepath.Join(stage, runnerApp))
 	}
 	if err != nil {
 		return "", fmt.Errorf("--wda %s: %w", o.WDA, err)
@@ -57,7 +58,7 @@ func Stage(o *Options, stage string) (string, error) {
 	if _, statErr := os.Lstat(filepath.Join(stage, runnerApp, "PlugIns", "WebDriverAgentRunner.xctest")); statErr != nil {
 		return "", fmt.Errorf("--wda %s: %s has no PlugIns/WebDriverAgentRunner.xctest", o.WDA, runnerApp)
 	}
-	if err = copyBundle(app, filepath.Join(stage, filepath.Base(app))); err != nil {
+	if err = copyBundle(ctx, app, filepath.Join(stage, filepath.Base(app))); err != nil {
 		return "", fmt.Errorf("--app %s: %w", o.App, err)
 	}
 	data, err := plist.EncodeXML(testRun(runnerID, filepath.Base(app), o.Port))
@@ -129,21 +130,21 @@ func bundleID(bundle string) (string, error) {
 }
 
 // copyRunner copies the runner bundle from the first place under dir that has one.
-func copyRunner(dir, dest string) error {
+func copyRunner(ctx context.Context, dir, dest string) error {
 	for _, place := range runnerPlaces {
 		source := filepath.Join(dir, place)
 		if filepath.Base(source) != runnerApp {
 			continue
 		}
 		if st, err := os.Stat(source); err == nil && st.IsDir() {
-			return copyBundle(source, dest)
+			return copyBundle(ctx, source, dest)
 		}
 	}
 	return fmt.Errorf("no %s there (looked in the folder, Debug-iphonesimulator and Build/Products/Debug-iphonesimulator)", runnerApp)
 }
 
 // copyBundle copies a bundle's folders, regular files and the links that stay inside it; anything else is refused.
-func copyBundle(source, dest string) error {
+func copyBundle(ctx context.Context, source, dest string) error {
 	root, err := os.OpenRoot(source)
 	if err != nil {
 		return err
@@ -152,6 +153,9 @@ func copyBundle(source, dest string) error {
 	entries, size := 0, int64(0)
 	return fs.WalkDir(root.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil { // Ctrl-C while a large bundle is copied
 			return err
 		}
 		if entries++; entries > maxEntries {
@@ -203,7 +207,7 @@ func inside(rel, target string) bool {
 
 // unzipRunner extracts the runner bundle from Appium's release zip: the entries under the first WebDriverAgentRunner-Runner.app/
 // folder it holds. Folders and regular files only, every name checked before it is written.
-func unzipRunner(archive, dest string) error {
+func unzipRunner(ctx context.Context, archive, dest string) error {
 	reader, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
@@ -224,6 +228,9 @@ func unzipRunner(archive, dest string) error {
 	}
 	var size uint64
 	for _, file := range reader.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		rel, found := strings.CutPrefix(file.Name, prefix)
 		if !found || rel == "" {
 			continue
@@ -264,7 +271,16 @@ func unzipFile(file *zip.File, out string) error {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	return writeFile(out, io.LimitReader(in, int64(file.UncompressedSize64)), file.Mode()&0o111 != 0) // #nosec G115 -- bounded by maxBytes above
+	limit := int64(file.UncompressedSize64) //nolint:gosec // G115: bounded by maxBytes above
+	if err := writeFile(out, io.LimitReader(in, limit), file.Mode()&0o111 != 0); err != nil {
+		return err
+	}
+	// the entry ends where it says it does: one more byte is a zip that lies about its size (archive/zip checks size and CRC
+	// only when it reads to the end)
+	if n, err := in.Read(make([]byte, 1)); n > 0 || err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s holds more than its declared %d bytes, or is damaged", file.Name, file.UncompressedSize64)
+	}
+	return nil
 }
 
 // writeFile creates out (never through a link, never over a file) with in's bytes.

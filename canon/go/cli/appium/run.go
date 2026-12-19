@@ -20,6 +20,9 @@ type Env struct {
 	Call   func(ctx context.Context, device string, args []string, progress io.Writer) (int, []byte)
 	Status func(ctx context.Context, url string) (Status, error) // one GET of WebDriverAgent's /status
 	Free   func(port int) bool
+	// Owned is nil when no socket listening on port belongs to another account: checked once WebDriverAgent
+	// answers, before the capabilities are printed, so a port another account took first never gets the person's commands.
+	Owned  func(port int) error
 	Stdout io.Writer
 	Stderr io.Writer
 	// TempDir holds the run's products folder; it is removed when the run ends.
@@ -79,13 +82,20 @@ func Run(ctx context.Context, o *Options, device string, env *Env) (code int, fa
 				Message: "127.0.0.1:" + strconv.Itoa(port) + " is in use (another WebDriverAgent?): pass --port"}
 		}
 	}
+	// the run takes its device down at the end, so it starts only on a device that is not up: never one of the person's own
+	if problem := deviceUp(ctx, env, device); problem != nil {
+		return problem.Code, problem
+	}
 	stage, err := os.MkdirTemp(env.TempDir, "frostline-appium-")
 	if err != nil {
 		return 1, &Failure{Kind: "infra", Message: "cannot make the products folder: " + err.Error(), Code: 1}
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
-	appID, err := Stage(o, stage)
+	appID, err := Stage(ctx, o, stage)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 130, &Failure{Kind: "interrupted", Message: "stopped while staging", Code: 130}
+		}
 		return 2, &Failure{Kind: "usage", Message: err.Error(), Code: 2}
 	}
 	defer func() { // the test's own end can return before its device is gone (MEASURED: listed for ~3 s after Ctrl-C)
@@ -131,10 +141,38 @@ func Run(ctx context.Context, o *Options, device string, env *Env) (code int, fa
 		return 1, &Failure{Kind: "timeout", Code: 1, Message: "WebDriverAgent did not answer on " + url + " in " +
 			env.ReadyWait.String() + "; the test's log is in its evidence folder"}
 	}
+	for _, port := range []int{o.Port, o.Port + mjpegOffset} {
+		if owned := env.Owned(port); owned != nil {
+			stop()
+			<-ended
+			return 2, &Failure{Kind: "permission", Code: 2, Message: owned.Error() + ": stopped without printing the capabilities"}
+		}
+	}
 	printReady(env, &Ready{Event: "ready", WDAURL: url, MJPEGURL: "http://127.0.0.1:" + strconv.Itoa(o.Port+mjpegOffset),
 		Device: device, BundleID: appID, Version: status.Version, Capabilities: Caps(url, status.Version)})
 	<-ended
 	return testEnded(code, answer, true, ctx.Err() != nil)
+}
+
+// deviceUp is a refusal when device is already listed and not ended: the run would take it down at its end.
+func deviceUp(ctx context.Context, env *Env, device string) *Failure {
+	code, answer := env.Call(ctx, device, []string{"device", "list"}, io.Discard)
+	var reply struct {
+		Devices []struct {
+			Device string `json:"device"`
+			State  string `json:"state"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(answer, &reply); code != 0 || err != nil {
+		return &Failure{Kind: "infra", Code: 1, Message: "cannot list your devices (device list exited " + strconv.Itoa(code) + ")"}
+	}
+	for _, d := range reply.Devices {
+		if d.Device == device && d.State != "ended" && d.State != "failed" {
+			return &Failure{Kind: "usage", Code: 2, Message: "the device " + device + " is up (" + d.State +
+				"): pass --device with another name, or stop it first with frostline --device " + device + " down"}
+		}
+	}
+	return nil
 }
 
 // settle stops the run's device and waits until nothing of it is left; "" when it is gone (or was already).

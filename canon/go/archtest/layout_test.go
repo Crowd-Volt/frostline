@@ -106,7 +106,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/tap_ready_linux.go":     11525,
 	"cmd/frostline-core/tap_records_linux.go":   699,
 	"cmd/frostline/agentdevice.go":              2800, // `frostline agent-device`: its usage refusals, the front's call path handed to cli/agentdevice, the context check; +153: a launch's watcher (the same verb run again by cli/agentdevice) ends the client's process group; +423: the front's call path for a front command (frontSend), shared with the device hub
-	"cmd/frostline/appium.go":                   2951, // `frostline appium`: its refusals (sudo, team box, a context) and the front's own call handed to cli/appium
+	"cmd/frostline/appium.go":                   3155, // +204: the team-box check a test can stand in, the listener-owner check wired; `frostline appium`: its refusals (sudo, team box, a context) and the front's own call handed to cli/appium
 	"cmd/frostline/compare.go":                  4181,
 	"cmd/frostline/context_info.go":             5578, // +11: connect is a verb of this machine
 	"cmd/frostline/device.go":                   1332,

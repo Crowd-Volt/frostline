@@ -16,6 +16,9 @@ import (
 	"frostline/render"
 )
 
+// appiumTeamBox is whether this is a team box (tests stand in their own records).
+var appiumTeamBox = func() bool { return teambox.Is(teambox.NamespaceRecord, teambox.File) }
+
 // routeAppium runs `frostline appium` (cli/appium) in the front: WebDriverAgent as a UI test of this same front, on the box.
 func (app *frontend) routeAppium(ctx context.Context, tokens []string, jsonMode bool, contextName, device string) (int, bool) {
 	if len(tokens) == 0 || tokens[0] != "appium" {
@@ -30,14 +33,14 @@ func (app *frontend) routeAppium(ctx context.Context, tokens []string, jsonMode 
 		return refuse(render.ClientUsage, problem)
 	case app.uid != nil && app.uid() == 0:
 		return refuse(render.ClientUsage, "run frostline appium as your own account without sudo")
-	case teambox.Is(teambox.NamespaceRecord, teambox.File):
+	case appiumTeamBox():
 		// WebDriverAgent answers anyone on the box's loopback: another member could drive this device.
 		return refuse(render.ClientPermission, "frostline appium runs on a box of one account: on a team box another member could reach WebDriverAgent's port")
 	}
 	if caller, _, err := app.resolveRemote(contextName); err != nil {
 		return app.remoteFailure("appium", jsonMode, err), true
 	} else if caller != nil {
-		return refuse(render.ClientUsage, "frostline appium runs on the box itself: run it there and forward the port (ssh -L 8100:127.0.0.1:8100 BOX)")
+		return refuse(render.ClientUsage, "frostline appium runs on the box itself: run it there and forward the port (ssh -L 127.0.0.1:8100:127.0.0.1:8100 BOX)")
 	}
 	if device == "" {
 		device = appium.DefaultDevice
@@ -53,7 +56,8 @@ func (app *frontend) routeAppium(ctx context.Context, tokens []string, jsonMode 
 		Call: func(ctx context.Context, device string, args []string, progress io.Writer) (int, []byte) {
 			return selfcall.Run(ctx, &selfcall.Call{Progress: progress, Executable: executable, Device: device, Args: args, Timeout: limit})
 		},
-		Status: appium.HTTPStatus, Free: appium.PortFree, Stdout: app.stdout, Stderr: app.stderr, TempDir: os.TempDir(),
+		Status: appium.HTTPStatus, Free: appium.PortFree, Owned: appium.OwnedBy("/proc/net", os.Getuid()),
+		Stdout: app.stdout, Stderr: app.stderr, TempDir: os.TempDir(),
 		Poll: time.Second, ReadyWait: 15 * time.Minute, JSON: jsonMode,
 	})
 	if failure != nil {

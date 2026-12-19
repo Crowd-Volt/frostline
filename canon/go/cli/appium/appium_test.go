@@ -105,7 +105,7 @@ func TestStageFromProductsFolder(t *testing.T) {
 	app, products := fixtures(t)
 	for _, wda := range []string{products, filepath.Dir(filepath.Dir(products)), filepath.Join(products, "Debug-iphonesimulator", runnerApp)} {
 		stage := t.TempDir()
-		id, err := Stage(&Options{WDA: wda, App: app, Port: 8123}, stage)
+		id, err := Stage(t.Context(), &Options{WDA: wda, App: app, Port: 8123}, stage)
 		if err != nil || id != "org.example.demo" {
 			t.Fatalf("Stage(%s) = %q, %v", wda, id, err)
 		}
@@ -149,7 +149,7 @@ func TestStageRefusals(t *testing.T) {
 	for name, options := range cases {
 		o := options(fixtures(t))
 		o.Port = 8100
-		if _, err := Stage(&o, t.TempDir()); err == nil {
+		if _, err := Stage(t.Context(), &o, t.TempDir()); err == nil {
 			t.Errorf("%s: staged", name)
 		} else if strings.Contains(name, "link") && !strings.Contains(err.Error(), "links outside") {
 			t.Errorf("%s: %v", name, err)
@@ -189,7 +189,7 @@ func TestStageFromReleaseZip(t *testing.T) {
 		"README": "ignored",
 	})
 	stage := t.TempDir()
-	if id, err := Stage(&Options{WDA: good, App: app, Port: 8100}, stage); err != nil || id != "org.example.demo" {
+	if id, err := Stage(t.Context(), &Options{WDA: good, App: app, Port: 8100}, stage); err != nil || id != "org.example.demo" {
 		t.Fatalf("Stage = %q, %v", id, err)
 	}
 	if _, err := os.Stat(filepath.Join(stage, "README")); !errors.Is(err, os.ErrNotExist) {
@@ -199,7 +199,7 @@ func TestStageFromReleaseZip(t *testing.T) {
 		"traversal": {"WebDriverAgentRunner-Runner.app/../../escape": "x", "WebDriverAgentRunner-Runner.app/Info.plist": info},
 		"no runner": {"Other.app/Info.plist": info},
 	} {
-		if _, err := Stage(&Options{WDA: zipOf(t, entries), App: app, Port: 8100}, t.TempDir()); err == nil {
+		if _, err := Stage(t.Context(), &Options{WDA: zipOf(t, entries), App: app, Port: 8100}, t.TempDir()); err == nil {
 			t.Errorf("%s: staged", name)
 		}
 	}
@@ -209,13 +209,17 @@ func env(call func(ctx context.Context) (int, []byte), status func() (Status, er
 	var out bytes.Buffer
 	return &Env{
 		Call: func(ctx context.Context, _ string, args []string, _ io.Writer) (int, []byte) {
-			if args[0] == "down" {
+			switch args[0] {
+			case "down":
 				return 1, []byte(`{"ok":false,"error":"no-session","message":"no frostline session"}`)
+			case "device":
+				return 0, []byte(`{"ok":true,"devices":[{"device":"appium","state":"ended"},{"device":"other","state":"ready"}]}`)
 			}
 			return call(ctx)
 		},
 		Status:    func(context.Context, string) (Status, error) { return status() },
 		Free:      func(int) bool { return true },
+		Owned:     func(int) error { return nil },
 		Stdout:    &out,
 		Stderr:    io.Discard,
 		Poll:      time.Millisecond,
@@ -320,9 +324,12 @@ func TestRunWaitsForItsDeviceToGo(t *testing.T) {
 			downCode = 1
 		}
 		e.Call = func(ctx context.Context, device string, args []string, _ io.Writer) (int, []byte) {
-			if args[0] == "down" {
+			switch args[0] {
+			case "down":
 				downs = append(downs, device+" "+strings.Join(args, " "))
 				return downCode, tc.down
+			case "device":
+				return 0, []byte(`{"ok":true,"devices":[]}`)
 			}
 			return stopped(ctx, t), nil
 		}

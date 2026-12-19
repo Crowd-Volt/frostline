@@ -225,6 +225,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/appium/products.go:bundleID",                                // host: the Info.plist of the caller's own --app or --wda bundle
 		"cli/appium/products.go:copyBundle",                              // host: the caller's own --app or --wda bundle, copied into this run's stage
 		"cli/appium/products.go:writeFile",                               // host: creates a new file (O_EXCL) in this run's own stage
+		"cli/appium/listeners.go:Listeners",                              // host: the kernel's /proc/net/tcp and tcp6 tables (who listens on a port)
 		"cli/compare/approve.go:LoadApprovals",                           // host: the reviewer's own approvals file
 		"cli/compare/bundle.go:ValidateBundle",                           // host: the caller's own .app bundle
 		"cli/compare/flow.go:readFlow",                                   // host: the caller's own flow file

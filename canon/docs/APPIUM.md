@@ -61,7 +61,9 @@ driver.execute_script("mobile: launchApp", {"bundleId": "org.example.MyApp"})
 Appium Inspector: `appium --use-plugins=inspector --allow-insecure='*:cors'` (install it with `appium plugin install
 inspector`), open `http://localhost:4723/inspector`, set Remote Host to `localhost`, and paste the capabilities.
 
-From a laptop, forward the box's port: `ssh -L 8100:127.0.0.1:8100 BOX`, and run Appium on the laptop.
+From a laptop, forward the box's port to the laptop's own loopback: `ssh -L 127.0.0.1:8100:127.0.0.1:8100 BOX`, and run
+Appium on the laptop. (A bare `-L 8100:...` listens on every interface of the laptop when its ssh config sets
+`GatewayPorts yes`.)
 
 ## What works
 
@@ -81,5 +83,12 @@ selectors).
 - `hideKeyboard` fails where the keyboard has no dismiss key (as on a simulator): tap the app's own button instead.
 - WebDriverAgent has no authentication: any process on this machine (devices included) and anyone at the far end of an
   `ssh -L` can drive the device while it runs, as with WebDriverAgent on a Mac. `frostline appium` is refused on a team
-  box (another member could reach the port), through `--context`, and under sudo. On a Linux machine with other
-  accounts that is not a Frostline team box, another account could take the port first: run it on a box of your own.
+  box (another member could reach the port), through `--context`, and under sudo. A web page open in a browser on the
+  same machine can reach it too (WebDriverAgent checks no Host or Origin, so DNS rebinding works): close untrusted pages
+  while it runs. On a Linux machine with other accounts that is not a Frostline team box, another account could bind the
+  port first: once WebDriverAgent answers, `frostline appium` checks that every listener on its two ports is your
+  account's (`/proc/net/tcp`) and stops without printing the capabilities if not. Run it on a box of your own.
+- It runs on a device of its own (`appium`, or `--device NAME`) and is refused when a device of that name is already up,
+  since it takes its device down when it ends.
+- If the `frostline appium` process is killed outright (SIGKILL, a crash), WebDriverAgent and the device stay up until
+  `--minutes` runs out: stop them with `frostline --device appium down`.
