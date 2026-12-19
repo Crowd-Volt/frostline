@@ -745,13 +745,14 @@ func TestAnInterruptedUpExitsInterrupted(t *testing.T) {
 
 // With --adopt-up, a device that is already up with the app (a CI job starts the suite's devices during its build, before it adds
 // the new build) is moved to the app's new build with relaunch --app before it takes a flow; one whose relaunch is refused is taken down and
-// brought up again; one still up after its down takes no flow.
+// brought up again; one still up after its down takes no flow. A device joins the pool as its own up ends, so a suite-2 that comes up after
+// suite-1 has run every flow takes none: its calls are read until its first flow or the suite's own down at the end, whichever comes first.
 func TestADeviceAlreadyUpIsMovedToTheNewBuildBeforeItsFlows(t *testing.T) {
 	dir := tree(t)
 	for _, c := range []struct {
 		relaunch map[string]int
 		name     string
-		want     []string // suite-2's calls before its first flow (all of them when it takes none)
+		want     []string // suite-2's calls before its first flow or the suite's own down
 		live     []string
 		stuck    bool
 	}{
@@ -759,7 +760,7 @@ func TestADeviceAlreadyUpIsMovedToTheNewBuildBeforeItsFlows(t *testing.T) {
 		{name: "relaunch refused", relaunch: map[string]int{"suite-2": 2}, want: []string{"up", "relaunch", "down", "up"},
 			live: []string{"suite-1", "suite-2"}},
 		{name: "still up after its down", relaunch: map[string]int{"suite-2": 2}, stuck: true,
-			want: []string{"up", "relaunch", "down", "up", "down"}, live: []string{"suite-1"}}, // no flow, then the suite's own down at the end
+			want: []string{"up", "relaunch", "down", "up"}, live: []string{"suite-1"}}, // no flow
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := &fakeBox{live: map[string]bool{"suite-1": true, "suite-2": true}, relaunch: c.relaunch, stuck: c.stuck}
@@ -770,11 +771,13 @@ func TestADeviceAlreadyUpIsMovedToTheNewBuildBeforeItsFlows(t *testing.T) {
 				t.Fatalf("exit %d live %v summary %+v", code, s.Live, s)
 			}
 			var before []string
+			flowed := false
 			for _, call := range b.calls {
 				if call[0] != "suite-2" {
 					continue
 				}
-				if call[1] == "test" {
+				if call[1] == "test" || slices.Equal(call, []string{"suite-2", "down"}) { // its first flow, or the suite's own down
+					flowed = call[1] == "test"
 					break
 				}
 				before = append(before, call[1])
@@ -787,6 +790,9 @@ func TestADeviceAlreadyUpIsMovedToTheNewBuildBeforeItsFlows(t *testing.T) {
 			}
 			if !slices.Equal(before, c.want) {
 				t.Errorf("suite-2 before its flows: %v, want %v", before, c.want)
+			}
+			if c.stuck && flowed {
+				t.Errorf("suite-2 still up after its down took a flow")
 			}
 			if up := s.Ups[1]; up.Relaunched != (c.name == "relaunched") || (c.stuck && up.Code == 0) {
 				t.Errorf("suite-2's up %+v", up)
