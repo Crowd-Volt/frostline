@@ -1438,6 +1438,47 @@ static inline unsigned stq_settle(stq *q, void (*walk)(void *), void *arg, unsig
     return k;
 }
 
+/* the most a render's media may be (seconds of CLOCK_MONOTONIC, below a century of uptime): the resident worker's and the
+ * core's renderMediaMost, live.py's and the page's MEDIA_MOST, which bound the same value on its way */
+#define STQ_MEDIA_MOST 3.2e9
+/* The media the after-render walk's commit says: the render's own (DisplayHost's cvclk.media, which it also writes as the
+ * picture's render_media), never before the stream's last commit; 0 when the render's is not known or out of bounds, and the
+ * walk then says its own moment. */
+static inline double stq_after_media(double render, double last) {
+    if (!(render > 0 && render < STQ_MEDIA_MOST)) return 0;   /* none, NaN, no clock or past the bound */
+    return render < last ? last : render;
+}
+/* The media a tick's commit says: the after walk's (media_at, set only while it runs) or the walk's own moment,
+ * and never below the stream's last commit, so the stream's media never goes back. HELLO and CLOCK say the walk's own
+ * moment (now_media), the one read with their mono_ns. */
+static inline double stq_commit_media(double media_at, double now_media, double last) {
+    double m = media_at > 0 ? media_at : now_media;
+    return m < last ? last : m;
+}
+/* The walk after the render runs between the render and the frame's deadline check and copy: it is made only with time left
+ * for twice a walk of this window (walk_ns over walks) and STQ_AFTER_SLACK_NS more, so it never costs the frame. */
+#define STQ_AFTER_SLACK_NS 2000000ull
+static inline int stq_after_time(uint64_t now, uint64_t deadline, uint64_t walk_ns, uint64_t walks) {
+    uint64_t need = 2 * (walks ? walk_ns / walks : 0) + STQ_AFTER_SLACK_NS;
+    return deadline > now && deadline - now >= need;
+}
+/* The walk after the render (item I part 2): a context that moved between the walk next to the render and the render itself
+ * is in the picture but not in the stream, and the page draws the scene beside that picture at the picture's render time
+ * (#3460). One more walk sends it, within what is left of the same render's budget (stq_settle's rule: the walk is made only
+ * if what the render's walks spent so far fits once more), its commit stamped through *media_at with stq_after_media(render,
+ * last). Call it after stq_render_end; returns the walks made, 0 or 1, and leaves *media_at 0.
+ * MEASURED (lab 5, .47, Settings fling, 3 takes an arm): a context moved in 2-6 of ~330 renders; with this walk the replay's
+ * worst frame went from 9.39 % wrong to 1.92 %, and frames over 2 % from 1 to 0. */
+static inline unsigned stq_after_render(stq *q, double *media_at, double render, double last, void (*walk)(void *), void *arg) {
+    int was = q->rnd;
+    *media_at = stq_after_media(render, last);
+    q->rnd = 1;
+    unsigned k = stq_settle(q, walk, arg, 1);
+    q->rnd = was;
+    *media_at = 0;
+    return k;
+}
+
 /* one commit: every context in ids (and those their host links reach), walked under its own lock.
  * Images go to the ring before the commit message (out_imgs, then out). */
 static inline int stq_commit(stq *q, st_tap *t, const uint32_t *ids, unsigned n, uint32_t display_ctx, double media, st_buf *out) {

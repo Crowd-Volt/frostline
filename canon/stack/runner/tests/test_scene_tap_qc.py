@@ -7,6 +7,7 @@ the pins refuse a root that is not the display, every pinned field lands in its 
 node outside KIDS, uniform cornerRadii ship as corners and others tile, an image is converted, hashed and sent once
 before the commit that names it, a host link pulls in the hosted context, and an unchanged context is skipped."""
 import hashlib
+import re
 import os
 import shutil
 import struct
@@ -100,6 +101,11 @@ static void commit(uint32_t *ids, unsigned n, double media) {
 /* the walk stq_settle makes: a commit of walk_ids; walk_bump: a context whose commit seed moves on every walk */
 static uint32_t walk_ids[2]; static unsigned walk_n, walk_bump, walks; static double walk_media = 2.0;
 static void settle_walk(void *a) { (void)a; walks++; commit(walk_ids, walk_n, walk_media += 0.001); if (walk_bump) C[0].cs++; }
+/* the walk after the render, as DisplayHost's tick stamps it: its own moment walk_media, or the render's while after_at is set */
+static double after_at;
+static void after_walk(void *a) {
+    (void)a; walks++; commit(walk_ids, walk_n, stq_commit_media(after_at, walk_media += 0.001, T.media)); if (walk_bump) C[0].cs++;
+}
 /* a fake IOSurface: the host's surf_* callbacks over it count locks and unlocks; a call on a ref that is not one counts in bad_ref */
 /* seen: the seed as DisplayHost's IOSurface client knows it, brought up to date by a lock only (MEASURED: lab 11, 23F77) */
 typedef struct { uint32_t seed, seen, fourcc, w, h, planes; size_t rb, alloc; uint8_t *px; int fail, locks, unlocks; } fsurf;
@@ -464,6 +470,50 @@ int main(int argc, char **argv) {
         unsigned k = stq_settle(&Q, settle_walk, NULL, STQ_SETTLE_WALKS);
         printf("settle %u digested %llu\n", k, (unsigned long long)(Q.dig_bytes - before));   /* without the carry: b, 12 MiB */
         stq_render_end(&Q);
+        return 0;
+    }
+    if (!strcmp(argv[2], "after")) {   /* item I part 2: the walk after the render, within what is left of its budget */
+        Q.commit = cseed_of;
+        uint8_t *root = layer(201, 437, 402, 874);
+        C[0] = (ctx){5, 1, root, 1};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        walk_ids[0] = 5; walk_n = 1; walk_bump = 0;
+        stq_render_begin(&Q); commit(walk_ids, 1, 1.0); stq_render_end(&Q);   /* the walk next to the render, at 1.0 */
+        printf("after %u\n", stq_after_render(&Q, &after_at, 1.017, T.media, after_walk, NULL));   /* nothing moved: none */
+        D(root, 0x38, 320); C[0].cs++;                                         /* a commit lands while the render draws */
+        unsigned k = stq_after_render(&Q, &after_at, 1.017, T.media, after_walk, NULL);   /* stamped 1.017, the render's */
+        printf("after %u rnd %d moved %u at %g\n", k, Q.rnd, stq_moved(&Q), after_at);   /* no render left open, stamp cleared */
+        D(root, 0x38, 330); C[0].cs++;
+        k = stq_after_render(&Q, &after_at, 1.010, T.media, after_walk, NULL);  /* a render before the last commit: 1.017 */
+        printf("after %u\n", k);
+        D(root, 0x38, 340); C[0].cs++;
+        k = stq_after_render(&Q, &after_at, 1e299, T.media, after_walk, NULL);  /* out of bounds: the walk's own moment */
+        printf("after %u\n", k);
+        walk_bump = 1; C[0].cs++; walks = 0;
+        k = stq_after_render(&Q, &after_at, 1.05, T.media, after_walk, NULL);
+        printf("after %u walks %u\n", k, walks);                               /* moving on every walk: still one */
+        printf("media %g %g %g %g %g %g %g\n", stq_after_media(2.5, 2.4), stq_after_media(2.3, 2.4), stq_after_media(0, 2.4),
+               stq_after_media(NAN, 2.4), stq_after_media(INFINITY, 2.4), stq_after_media(1e299, 2.4), stq_after_media(STQ_MEDIA_MOST, 2.4));
+        printf("commit-media %g %g %g\n", stq_commit_media(0, 5.0, 4.0), stq_commit_media(4.5, 5.0, 4.0), stq_commit_media(0, 3.0, 4.0));
+        printf("time %d %d %d %d %d\n", stq_after_time(100, 100 + 2000000, 0, 0), stq_after_time(100, 100 + 1999999, 0, 0),
+               stq_after_time(100, 100 + 8000000, 9000000, 3), stq_after_time(100, 100 + 7999999, 9000000, 3), stq_after_time(200, 100, 0, 0));
+        Q.ok = 0; printf("after %u\n", stq_after_render(&Q, &after_at, 2.0, T.media, after_walk, NULL));   /* reader off: no walk */
+        return 0;
+    }
+    if (!strcmp(argv[2], "afterbudget")) {   /* the walk after the render shares the render's visit budget */
+        Q.commit = cseed_of;
+        uint8_t *leaf = layer(1, 1, 2, 2), *p[8], *lots[12500];
+        for (int i = 0; i < 12500; i++) lots[i] = leaf;
+        for (int i = 0; i < 8; i++) { p[i] = layer(10, 10, 4, 4); kids(p[i], lots, 12500); }
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, p, 4);   /* ~50k visits */
+        C[0] = (ctx){5, 1, root, 1};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        walk_ids[0] = 5; walk_n = 1; walk_bump = 1;
+        stq_render_begin(&Q); commit(walk_ids, 1, 1.0); stq_render_end(&Q); C[0].cs++;
+        printf("after %u spent %u\n", stq_after_render(&Q, &after_at, 1.0, T.media, after_walk, NULL), Q.rnd_vis);   /* one more fits in 120k */
+        kids(root, p, 8); C[0].cs++;                                                        /* ~100k: none fits after it */
+        stq_render_begin(&Q); commit(walk_ids, 1, 3.0); stq_render_end(&Q); C[0].cs++;
+        printf("after %u spent %u\n", stq_after_render(&Q, &after_at, 3.0, T.media, after_walk, NULL), Q.rnd_vis);
         return 0;
     }
     if (!strcmp(argv[2], "rbudget")) {   /* SEC-3376 F3: a render's walks share one visit budget */
@@ -1441,6 +1491,46 @@ class SceneTapReader(unittest.TestCase):
         _m, out = self.run_driver('reached')
         self.assertEqual(out[0], 'check 1')
         self.assertEqual(out[-2:], ['moved 0', ''])
+
+    def test_a_context_that_moved_while_the_render_drew_is_walked_once_after_it(self):
+        """item I part 2: after the render, a context that moved since the walk next to it is walked once more (never twice,
+        whatever moves), no render is left open, and the reader off walks nothing. Its commit says the render's media, never
+        before the stream's last commit, and the walk's own moment when the render's is not known or past STQ_MEDIA_MOST
+        no commit's media goes back (F1); it is made only with time left before the frame's deadline (F4)"""
+        m, out = self.run_driver('after')
+        self.assertEqual(out, ['check 1', 'commit 1 skipped=0', 'after 0', 'commit 1 skipped=0', 'after 1 rnd 0 moved 0 at 0',
+                               'commit 1 skipped=0', 'after 1', 'commit 1 skipped=0', 'after 1',
+                               'commit 0 skipped=0', 'after 1 walks 1',   # nothing new: no commit
+                               'media 2.5 2.4 0 0 0 0 0', 'commit-media 5 4.5 4', 'time 1 0 1 0 0', 'after 0', ''])
+        commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        self.assertEqual([c[2] for c in commits], [1.0, 1.017, 1.017, 2.003])   # the walk's, the render's, clamped, its own (the third walk)
+        props = [{op[1]: op[2] for op in c[4] if op[0] == 'PROPS'} for c in commits]
+        self.assertEqual([[p[1] for p in c.values()] for c in props[1:]], [[(320, 437)], [(330, 437)], [(340, 437)]])
+
+    def test_displayhost_stamps_the_after_walk_through_the_header(self):
+        """SEC-3469 F2: which media each message says is the header's choice; DisplayHost passes the render's media in and
+        stamps its commits through stq_commit_media, HELLO and CLOCK with the moment read beside their mono_ns"""
+        src = (HDR.parent / 'genuine_ca_output.m').read_text()
+        for line in ('double now_media = CACurrentMediaTime(), media = stq_commit_media(cvst.media_at, now_media, cvst.t.media);',
+                     'stq_after_render(&cvst.q,&cvst.media_at,cvclk.on?cvclk.media:0,cvst.t.media,cvst_settle_walk,',
+                     'st_msg_hello(&m, w, h, scale, now_media, now, 0, NULL);', 'st_msg_clock(&m, now_media, now, scale, 0);',
+                     'int rc = stq_commit(&cvst.q, &cvst.t, ids, n, owned, media, &cvst.out);',
+                     'if(!stq_after_time(nowNS(),deadline,cvst.walkNS,cvst.walks))',
+                     'memset(cvst.settle, 0, sizeof cvst.settle); memset(cvst.after, 0, sizeof cvst.after);'):
+            with self.subTest(line=line):
+                self.assertEqual(src.count(line), 1)
+        self.assertEqual(len(re.findall(r'CACurrentMediaTime\(\)', src.split('static void cvst_tick', 1)[1].split('\n}\n', 1)[0])), 1)
+
+    def test_the_walk_after_the_render_shares_the_render_s_budget(self):
+        """the walk after the render is made only if what the render's walks spent fits once more: ~50k visits leave room
+        for it in 120k, ~100k do not"""
+        _m, out = self.run_driver('afterbudget')
+        self.assertEqual(out[0], 'check 1')
+        after = [x for x in out if x.startswith('after ')]
+        self.assertEqual(len(after), 2)
+        first, second = (x.split() for x in after)
+        self.assertEqual(first[1], '1')
+        self.assertEqual(second[1], '0')
 
     def test_a_render_s_walks_share_one_budget(self):
         """SEC-3376 F3: the walk next to the render and its settle walks share one visit budget: a context that moves on every
