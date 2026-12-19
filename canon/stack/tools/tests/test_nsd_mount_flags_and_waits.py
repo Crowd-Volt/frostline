@@ -215,7 +215,14 @@ def walk_held(uid: int) -> bool:
     return False
 
 
-def race(call: Callable[[], object], n: int = 12) -> list[str]:
+RACE_N = 12  # race()'s callers
+RACE_WALK_S = 2  # the bound each of their walks has
+# WALK_WAIT_S in Walks: the last of race()'s walks waits for every walk ahead of it, not for one. 5 s was 0.42 s a walk, and on a
+# loaded check runner 12 walks of 0.05 s took longer (FLAKES 12-19: "busy" for the last callers)
+QUEUE_WAIT_S = RACE_N * RACE_WALK_S + 5
+
+
+def race(call: Callable[[], object], n: int = RACE_N) -> list[str]:
     """n processes make `call` at the same moment; -> what each got: "held" (its walk ran, and was ended at the bound), a refusal's
     code, "ok", or an error's name."""
     gate_r, gate_w = os.pipe()
@@ -280,7 +287,7 @@ class Walks(unittest.TestCase):
             (N, "ACCOUNT_FS_S", 0.3),
             (N, "BUILD_S", 0.6),
             (N, "LOCK_WAIT_S", 0.3),
-            (N, "WALK_WAIT_S", 5),
+            (N, "WALK_WAIT_S", QUEUE_WAIT_S),
             (N, "STATE_TARGET", str(self.t / "ns")),
         ):
             p = mock.patch.object(target, name, value)
@@ -481,11 +488,16 @@ class Walks(unittest.TestCase):
                 N.drop_inherited()  # as every walk does: the walk lock stays
                 self.track(0.05)
                 os._exit(0)
-            N.wait_bounded(pid, 2, "x", UID)
+            N.wait_bounded(pid, RACE_WALK_S, "x", UID)
 
-        self.assertEqual(race(ask), ["ok"] * 12)
-        self.assertEqual(self.most_at_once(), (1, 12))
+        self.assertEqual(race(ask), ["ok"] * RACE_N)
+        self.assertEqual(self.most_at_once(), (1, RACE_N))
         self.assertFalse(walk_held(UID))
+
+    def test_a_race_waits_as_long_as_its_walks_may_take(self) -> None:
+        """Every walk of race() ends within RACE_WALK_S, one after another: the last caller's wait is bounded by all of them. A
+        shorter WALK_WAIT_S refuses a caller whose walks ahead ran in their bounds, and the race tests fail on a loaded box."""
+        self.assertGreaterEqual(N.WALK_WAIT_S, RACE_N * RACE_WALK_S)
 
     def test_mount_requests_asked_for_at_once_run_one_at_a_time(self) -> None:
         a, b = socket.socketpair()
@@ -504,11 +516,11 @@ class Walks(unittest.TestCase):
             mock.patch.object(N, "holder_of", return_value=None),
             mock.patch.object(N, "make_account_dir", side_effect=N.account_dir),
             mock.patch.object(N, "join_ns", side_effect=joined),
-            mock.patch.object(N, "ACCOUNT_FS_S", 2),
+            mock.patch.object(N, "ACCOUNT_FS_S", RACE_WALK_S),
         ):
             got = race(lambda: N.op_mount(a, mock.Mock(), {"argv": ["show"]}, []))
-        self.assertEqual(got, ["ok"] * 12)
-        self.assertEqual(self.most_at_once(), (1, 12))
+        self.assertEqual(got, ["ok"] * RACE_N)
+        self.assertEqual(self.most_at_once(), (1, RACE_N))
 
     def test_a_held_walk_refuses_waiters_at_once(self) -> None:
         """Requests already waiting when the walk ahead of them is found held past its kill are refused then, not at WALK_WAIT_S."""
