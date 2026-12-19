@@ -10,6 +10,7 @@ import { KIND, FLAG, GRAVITY, IMG_FORMAT, SPACE, GRADIENT_TYPE, LIMITS, ANIM_KIN
 import { phase, sample, applySubKey, subKeyBase, SUB_KEYS, mat4mul, KEY } from './anim.js';
 import { flatten, fillMask, pathPoints, strokeMask, REFUSED } from './raster.js';
 import { Budget, COST } from './budget.js';
+import { GLASS_MAX_SHAPES, glassPlan } from './glass.js';
 
 export const FILL = Object.freeze({ SOLID: 0, IMAGE: 1, IMAGE_A8: 2, GRADIENT: 3, PLACEHOLDER: 4, GROUP: 5, GROUP_MASKED: 6,
   MASK_A8: 7, CUT: 8, SHADOW: 9, BACKDROP: 10 });
@@ -184,7 +185,7 @@ export function compose(scene, t, { scale = 1, size = [scene.size[0], scene.size
   if (!root) return list;
   const st = { scene, t, list, maskCache: maskCache || new Map(), seen: new Set(), usedMasks: new Set(),
     budget, cuts: 0, maskBytes: 0, over: false, shift, stack: new Set(), placed: new Map(), parents: null, portals: 0,
-    hides: hiddenSources(scene, budget), sourceAt: new Map() };
+    hides: hiddenSources(scene, budget), sourceAt: new Map(), scale, size, glassUsed: new Set() };
   const ctx = { M: S4(scale, scale), clips: [], dclip: view, alpha: 1, depth: 0, out: list.items, bounds: null, t, group: false,
     portal: null };
   drawNode(st, root, ctx, null);
@@ -229,6 +230,7 @@ function drawNodeBody(st, node, parentCtx, parentKind) {
   // a portal's hidden source is drawn only through the portal (the device does not draw it in its own place)
   if (st.hides.has(node.id) && !portalRoot) { list.note('portal source hidden'); return; }
   if (!parentCtx.portal) st.placed.set(node.id, parentCtx.M);   // where its parent put it: a portal's source is found from here
+  if (st.glassUsed.has(node.id)) return;   // an SDF layer a glass drew as its shapes (drawGlass)
   st.node = node;   // the node whose quads are emitted now (the census tool reads it; the parent takes it back after each kid)
   if (st.over || spend(st, COST.NODE + COST.LIST * (node.kids.length + (node.unsupported ? node.unsupported.length : 0)
     + (node.filters ? node.filters.length : 0) + (node.compositingFilter ? node.compositingFilter.length : 0)))) return;
@@ -304,7 +306,7 @@ function drawNodeBody(st, node, parentCtx, parentKind) {
   if (node.kind === KIND.GRADIENT && node.gradient) drawGradient(st, ctx, node, H, Hinv, v, rad, smooth);
   let inner = ctx;
   if (node.flags & FLAG.MASKS_TO_BOUNDS) inner = pushClip(ctx, H, Hinv, [bx, by, bw, bh], rad, smooth);
-  if (node.kind === KIND.BACKDROP) drawBackdrop(st, ctx, node, v, H, Hinv, rad, smooth);
+  if (node.kind === KIND.BACKDROP) drawBackdrop(st, ctx, node, v, H, Hinv, rad, smooth, W);
   if (inner) {
     if (node.contents && node.kind !== KIND.SHAPE) drawContents(st, inner, node, v, H, Hinv, rad, smooth);
     if (node.kind === KIND.SHAPE && node.shape) drawShape(st, inner, node, v, W);
@@ -323,6 +325,7 @@ function drawNodeBody(st, node, parentCtx, parentKind) {
     let kids = node.kids.map(id => st.scene.nodes.get(id)).filter(k => k && k !== node);
     // zPosition orders siblings when any is non-zero (stable otherwise); a transform-3d node sorts by depth the same way in v1
     if (kids.some(k => k.zPosition !== 0)) kids = kids.map((k, i) => [k, i]).sort((a, b) => a[0].zPosition - b[0].zPosition || a[1] - b[1]).map(x => x[0]);
+    kidCtx.sibs = kids;   // the siblings in drawing order (a glass finds its material layer among them: glassSibling)
     for (const kid of kids) { if (st.over) return; drawNode(st, kid, kidCtx, node.kind); st.node = node; }
   }
   if (v.borderWidth > 0 && v.borderColor && v.borderColor.a > 0) {
@@ -416,7 +419,7 @@ function cutReason(st, node, W, ctx) {
   if (node.contents && node.contents.type !== 'image') return 'surface contents';
   const whole = (node.unsupported || []).find(u => !PART_CUTS.has(u));
   if (whole !== undefined) return `host ${whole}`;
-  if (node.kind === KIND.BACKDROP) { const why = backdropReason(node, ctx); if (why) return why; }
+  if (node.kind === KIND.BACKDROP) { const why = backdropReason(st, node, ctx); if (why) return why; }
   else { const fx = filterFx(node.filters); if (typeof fx === 'string') return fx; }
   if (node.kind === KIND.PORTAL) { const why = portalReason(st, node, ctx); if (why) return why; }
   if (node.backgroundFilters && node.backgroundFilters.length) return `backgroundFilter ${node.backgroundFilters[0].type}`;
@@ -456,6 +459,17 @@ function kidMatrix(node, v, W) {
 // in by the layer's own alpha (sw_vibrant.h, MEASURED from QuartzCore: CA's function 0x34 on the destination, and 0x33 on
 // the backdrop captured in place, which here are the same pixels), drawn only as the layer's one filter. A blur of radius 0
 // does nothing; a blur with no radius takes Core Animation's default, which is not known here: cut.
+// colorSaturate as a colour matrix: each channel s x itself + (1 - s) x the luma, with Rec. 709's weights (the W3C
+// saturate()'s). INFERRED for CA's colorSaturate; the census holds it to the device's pixels (Ice Cubes' header and sheet
+// backdrops, amount 1.8).
+export const SATURATE_LUMA = Object.freeze([0.2126, 0.7152, 0.0722]);
+export function saturateMatrix(s) {
+  const [r, g, b] = SATURATE_LUMA, k = 1 - s;
+  return [r * k + s, g * k, b * k, 0, 0,
+    r * k, g * k + s, b * k, 0, 0,
+    r * k, g * k, b * k + s, 0, 0,
+    0, 0, 0, 1, 0];
+}
 export function filterFx(filters) {
   const list = filters || [], steps = [];
   let vibrant = null;
@@ -465,6 +479,10 @@ export function filterFx(filters) {
       if (f.params.inputRadius === undefined) return 'filter gaussianBlur';
       if (f.params.inputRadius > 0) steps.push({ blur: f.params.inputRadius });
     } else if (f.type === 'colorMatrix') steps.push({ matrix: f.params.inputColorMatrix });
+    else if (f.type === 'colorSaturate') {
+      if (f.params.inputAmount === undefined) return 'filter colorSaturate';   // CA's default amount: not known here
+      if (f.params.inputAmount !== 1) steps.push({ matrix: saturateMatrix(f.params.inputAmount) });
+    }
     else if (f.type === 'vibrantColorMatrix' && list.length === 1) vibrant = f.params.inputColorMatrix;
     else return `filter ${f.type}`;
   }
@@ -502,18 +520,20 @@ function deviceFx(fx, H) {
 // group name share one sample on the device; here each samples what is below it (INFERRED close: they sit together).
 export const BACKDROP_FLAG = Object.freeze({ CAPTURE_ONLY: 1 });
 export const BACKDROP_SCALE_SIGMA = 0.5;
-function backdropReason(node, ctx) {
+function backdropReason(st, node, ctx) {
   if (!node.backdrop) return 'kind 6';
   if (!(node.backdrop.scale > 0)) return 'backdrop placeholder';   // scale 0: the tap's marker for one it does not ship
+  if (isGlass(node)) return glassReason(st, node, ctx);
   const fx = filterFx(node.filters);
   if (typeof fx === 'string') return `backdrop ${fx}`;
   if (fx.vibrant) return 'backdrop filter vibrantColorMatrix';
   if (ctx.portal && !(ctx.portal.flags & PORTAL.BACKDROP_GROUPS)) return 'backdrop in portal';
   return null;
 }
-function drawBackdrop(st, ctx, node, v, H, Hinv, rad, smooth) {
+function drawBackdrop(st, ctx, node, v, H, Hinv, rad, smooth, W) {
   const b = boundedBackdrop(node.backdrop);
   if (b.flags & BACKDROP_FLAG.CAPTURE_ONLY) return;
+  if (isGlass(node)) { drawGlass(st, ctx, node, v, H, Hinv, rad, smooth, W); return; }
   const fx = filterFx(node.filters);
   if (typeof fx === 'string') return;   // cutReason cut it
   const own = deviceFx(fx, H).steps;
@@ -524,12 +544,280 @@ function drawBackdrop(st, ctx, node, v, H, Hinv, rad, smooth) {
   box = intersect(box, ctx.dclip);
   box = [Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])];   // whole pixels: the drawer may snap them
   if (empty(box)) { st.list.stats.culled++; return; }
-  // the layer, each step, and inside a group the snapshot of what is below the group (the drawer's snap)
-  if (spend(st, COST.GROUP + area(box) * COST.LAYER_PIXEL * (steps.length + (ctx.group ? 2 : 1)) + COST.CLIP * ctx.clips.length)) return;
+  // the snapshot of what is below (the drawer's snap), each step, and the draw
+  if (spend(st, COST.GROUP + area(box) * COST.LAYER_PIXEL * (steps.length + 2) + COST.CLIP * ctx.clips.length)) return;
   const inst = instance(ctx, H, Hinv, v.bounds, rad, smooth, FILL.BACKDROP, ctx.alpha, {});
   if (!finite(inst)) { st.list.stats.nonfinite++; giveUp(st, 'a number that is none'); return; }
   ctx.out.push({ t: 'backdrop', inst, box, steps, inGroup: !!ctx.group, node: st.node });
   st.list.stats.backdrops = (st.list.stats.backdrops || 0) + 1;
+  grow(ctx, box);
+}
+
+// ---- glass (lane C): a backdrop whose one filter is glassBackground draws the device's own glass model (glass.js) -------
+// The device does not draw Apple's glass: DisplayHost's glass_ca.c replaces the glassBackground filter with our CPU model
+// (glass_cpu.c fg_render), so the page draws the same model over the same inputs. Its inputs: the filter's (the material),
+// the backdrop's rect (the capture), and the shapes: the backdrop's SDF layers (kind 8) and their SDF elements (kind 9), each
+// element where its match animation's source is (glass_hint.m reads match-bounds' sourceLayer: the element's own geometry is
+// zero) or, with none, where it is itself. Anything it cannot place cuts the whole glass (never a shape at 0,0).
+export const GLASS_FILTER = 'glassBackground';
+// the material's inputs, as glass_hint.m's "P" line names them (glass_ca.c fg_mat)
+export const GLASS_PARAMS = Object.freeze({ blur: 'inputBlurRadius', black: 'inputFaceColorMatrixBlack', white: 'inputFaceColorMatrixWhite',
+  sat: 'inputFaceColorMatrixSaturation', fill: 'inputFaceColorMatrixFillColor', refr: 'inputRefractionOpacity',
+  inAmt: 'inputInnerRefractionAmount', inH: 'inputInnerRefractionHeight', shadow: 'inputSDRShadowOpacity',
+  shadowR: 'inputShadowRadius', tone: 'inputSDRHoldingToneWhite', clamp: 'inputClamp' });
+const GLASS_DEPTH = 8;   // glass_hint gh_elements: elements at most this deep under the backdrop
+// at most this many glasses are drawn in one compose; the rest are cut ('glass cap'). Each makes up to 12 offscreen surfaces
+// (grids, the mean chain, the blur: glass.js GlassPainter) that the budget's 4 group passes do not price; a
+// cap bounds them (12 x GLASS_PER_FRAME) where charging each surface would need compose to repeat the painter's plan.
+// Twice the most an app drew (MEASURED glasses per compose: Ice Cubes 5, Settings 3, Bluesky 1, Wikipedia 1)
+export const GLASS_PER_FRAME = 10;
+const GLASS_NODES = 64;   // the nodes one glass walks (its SDF layers and elements), and those its material layer's check walks
+const GLASS_OFFSCREEN_PT = 64;   // gh_elements: an element further than this off the screen is parked, not drawn
+// The device matches a capture to the app's hints by where the app's own (model) layers are (glass_ca.c: shapes within 4 pt of
+// the capture, flat glass within 16), and an unmatched capture stays the untouched backdrop. While an animation carries the
+// backdrop (MEASURED Bluesky: the keyboard's 250 ms slide in, every frame without its glass on the device), the capture is
+// where the animation has it and no hint is there. So a glass whose backdrop is more than GLASS_MOVED_PT from where its model
+// values put it is cut ('glass moving'): the frame has what the device drew. 3, not glass_ca's 4: on that slide the device
+// drew the glass 2.7 pt out and not 3.8 pt out (MEASURED, one transition; INFERRED: its frame shows a render a little older
+// than the frame's time).
+export const GLASS_MOVED_PT = 3;
+const isGlass = node => !!node.filters && node.filters.some(f => f.type === GLASS_FILTER);
+const num = x => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+
+// the material from the filter's inputs, as glass_ca.c takes them (out-of-range shadow and lens inputs mean "not given"); a
+// string says why it cannot be drawn
+function glassMaterial(params) {
+  const P = GLASS_PARAMS, n = k => num(params[P[k]]);
+  const black = n('black'), white = n('white'), blur = n('blur');
+  if (black === null || white === null || !(white > black)) return 'glass material';
+  // a spring overshoots BlurRadius a little below 0 (MEASURED Settings: -0.02): the model's sigma is clamped to half a pixel
+  // (glass_cpu.c fg_render; glassPlan here), so any radius within +-500 draws as the device does
+  if (blur === null || blur < -500 || blur > 500) return 'glass blur';
+  // the render tree's colour: r, g, b premultiplied by a, a, then 0 (MEASURED lab 7: the keyboard's 0.91, 0.93, 0.98 at 0.3
+  // arrives as 0.273, 0.279, 0.294, 0.3, 0); the model takes it straight (glass_hint's KVC value), so it is divided back
+  // no fill set: glass_ca's hint material holds zeros (memset, glass_ca.c); MEASURED Settings: 25 filters without one
+  const f5 = params[P.fill] === undefined ? [0, 0, 0, 0, 0] : params[P.fill];
+  if (!f5 || f5.length !== 5 || f5[4] !== 0 || ![...f5].every(Number.isFinite)) return 'glass fill';
+  const fa = f5[3], rgb = [0, 1, 2].map(i => (fa > 0 ? f5[i] / fa : 0));
+  if (!(fa >= 0 && fa <= 1) || !rgb.every(x => x >= -1e-4 && x <= 1 + 1e-4)) return 'glass fill';
+  const fill = [...rgb.map(x => Math.min(1, Math.max(0, x))), fa];
+  const sat = n('sat'), refr = n('refr') ?? 0, inAmt = n('inAmt') ?? 0, inH = n('inH') ?? 0;
+  const shadow = n('shadow') ?? 0, shadowR = n('shadowR') ?? 0;
+  const lens = inH > 0 && inH < 200 && Math.abs(inAmt) < 400;
+  return { black, white, blur, fill: [...fill], sat: sat > 0 ? sat : 1, refr, inAmt: lens ? inAmt : 0, inH: lens ? inH : 0,
+    shadow: shadow > 0 && shadow < 1 ? shadow : 0, shadowR: shadowR > 0 && shadowR < 200 ? shadowR : 0,
+    tone: n('tone') ?? 0, clamp: n('clamp') ?? 0, H: inH * 4 };
+}
+
+// one element's device rect and radii (device pixels), from its match source when it has one; null: off the screen
+// (parked); a string: why not
+function glassElement(st, el, W, t) {
+  let src = el, Wsrc = W;
+  if (el.matchSources.size || el.matched.size) {
+    let m = null;
+    for (const [key, ms] of el.matchSources) if (key === 'match-bounds' || (ms.keyPaths && ms.keyPaths.includes('bounds'))) { m = ms; break; }
+    if (!m) return 'glass element match';
+    src = st.scene.nodes.get(m.source);
+    if (!src || src.ctx !== m.sourceCtx || src === el) return 'glass element source';
+    const M = sourcePlace(st, src, t);
+    if (!M) return 'glass element source place';
+    const vs = present(src, t);
+    if (vs.hidden) return null;
+    Wsrc = mat4mul(M, localMatrix(vs));
+  }
+  const v = present(src, t);
+  if (v.hidden) return null;
+  const H = homography(Wsrc);
+  if (!isAxisAligned(H)) return 'glass element transform';
+  const [bx, by, bw, bh] = v.bounds;
+  if (!(bw > 0.5 && bh > 0.5)) return null;   // gh_elements: a shape of no size is not one
+  const a = apply3(H, bx, by), b = apply3(H, bx + bw, by + bh);
+  const k = st.scale, off = GLASS_OFFSCREEN_PT * k, scr = st.size;
+  if (b[0] < -off || b[1] < -off || a[0] > scr[0] + off || a[1] > scr[1] + off) return null;
+  const sx = H[0] / H[8], r = cornerRadii(src, v, bw, bh);   // tl, tr, br, bl
+  return { x: a[0], y: a[1], w: b[0] - a[0], h: b[1] - a[1], radii: [r[0], r[1], r[3], r[2]].map(x => x * sx), cont: !!src.cornerCurve };
+}
+
+// the glass's inputs (glass.js glassPlan's g) and the SDF layers it draws as its shapes; a string says why not
+function glassInputs(st, node, v, W) {
+  const fs = node.filters;
+  if (fs.length !== 1) return 'glass filters';
+  const mat = glassMaterial(fs[0].params || {});
+  if (typeof mat === 'string') return mat;
+  const t = st.t, shapes = [], used = [];
+  let smooth = 0, budget = GLASS_NODES;
+  // each node walked is charged with its kid list before anything of it is computed (a fanned-out tree shared
+  // by many glasses, its ids repeated, was once walked uncharged); its matrix is built only once the walk has room for it
+  const walk = (n, K, depth, inSdf) => {
+    if (typeof budget === 'string') return;
+    if (--budget < 0) { budget = 'glass tree'; return; }
+    if (spend(st, COST.NODE + COST.LIST * n.kids.length)) { budget = 'glass tree'; return; }
+    const vn = present(n, t);
+    if (vn.hidden) return;
+    const Wn = mat4mul(K, localMatrix(vn));
+    if (n.kind === KIND.SDF_ELEMENT) {
+      const e = glassElement(st, n, Wn, t);
+      if (typeof e === 'string') { budget = e; return; }
+      if (e) { if (shapes.length >= GLASS_MAX_SHAPES) { budget = 'glass shapes'; return; } shapes.push(e); }
+      return;
+    }
+    if (n.kind === KIND.SDF) {
+      const sm = n.sdf && n.sdf.params ? num(n.sdf.params.smoothness) : null;
+      if (sm !== null && sm > smooth) smooth = sm;
+    } else if (inSdf && n.kind !== KIND.LAYER) { budget = `glass kind ${n.kind}`; return; }
+    if (depth >= GLASS_DEPTH) return;
+    const Kn = kidMatrix(n, vn, Wn);
+    for (const id of n.kids) {
+      if (typeof budget === 'string') return;
+      const kid = st.scene.nodes.get(id);
+      if (kid && kid !== n) walk(kid, Kn, depth + 1, inSdf || n.kind === KIND.SDF);
+    }
+  };
+  const K = kidMatrix(node, v, W);   // the backdrop's own kid list was charged when drawNodeBody reached it
+  for (const id of node.kids) {
+    if (typeof budget === 'string') break;
+    const kid = st.scene.nodes.get(id);
+    if (!kid || kid === node) continue;
+    if (kid.kind !== KIND.SDF) return 'glass backdrop kid';   // the backdrop holds only its SDF layers ("@0")
+    used.push(kid.id);
+    walk(kid, K, 1, true);
+  }
+  if (typeof budget === 'string') return budget;
+  if (!shapes.length) return 'glass no shapes';
+  const k = st.scale;
+  // flat glass (no InnerRefractionHeight: H < 4) has no lens; its h is the shapes' short side (glass_ca.c glass-4)
+  const flat = mat.H * k < 4 * k;
+  const hh = flat ? Math.min(...shapes.map(sh => Math.min(sh.w, sh.h))) / k : mat.H;
+  const H = homography(W), bb = deviceBox(H, ...v.bounds);
+  const cap = bb ? [bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]] : null;
+  return { g: { shapes, hh, flat, smooth, mat, lights: null, M: null, cap, clip: [0, 0, st.size[0], st.size[1]] }, used };
+}
+
+// The glass's material layer: an SDF sibling after the backdrop that carries one vibrantColorMatrix and draws nothing of its
+// own (SDF layers, empty layers and portals of the glass's shapes). glass_hint gh_tint: a plain matrix is UIKit's per-
+// appearance material, which the model leaves out (pm_mk 0) and CA's software renderer never draws: drawn as nothing. A
+// backdrop-aware one is the tint, drawn over the glass inside its shapes (fg_tint_over), at its opacity times the matrix's
+// alpha term. null: no such sibling; a string: one that is not this shape (it is drawn, or cut, on its own).
+const VIBRANT = 'vibrantColorMatrix';
+function glassSibling(st, node, sibs, used) {
+  const at = sibs.indexOf(node);
+  if (at < 0) return null;
+  const inGlass = new Set();
+  // the glass's own nodes, at most GLASS_NODES + 1, each charged with its kid list before it is scanned
+  const mark = (id, d) => {
+    if (d > GLASS_DEPTH || inGlass.size > GLASS_NODES || inGlass.has(id)) return;
+    inGlass.add(id);
+    const n = st.scene.nodes.get(id);
+    if (!n || spend(st, COST.NODE + COST.LIST * n.kids.length)) return;
+    for (const k of n.kids) { if (st.over || inGlass.size > GLASS_NODES) return; mark(k, d + 1); }
+  };
+  for (const id of used) mark(id, 0);
+  if (st.over) return 'budget';
+  for (const s of sibs.slice(at + 1)) {
+    if (s.kind !== KIND.SDF || !s.filters || !s.filters.some(f => f.type === VIBRANT)) continue;
+    if (s.filters.length !== 1) return 'filters';
+    // something it draws itself: contents, a shadow, a fill or a border, a match it follows, what the host could not ship
+    const own = n => { const v = present(n, st.t);
+      return !!(n.contents || n.shadow || (n.unsupported || []).length || n.matched && n.matched.size ||
+        v.background && v.background.a > 0 || v.borderWidth > 0); };
+    if (own(s)) return 'own';
+    let budget = GLASS_NODES;
+    const quiet = n => {
+      if (--budget < 0 || spend(st, COST.NODE + COST.LIST * n.kids.length)) return false;
+      if (own(n) || (n.filters || []).length) return false;
+      if (n.kind === KIND.PORTAL) return !!(n.portal && inGlass.has(n.portal.source)) && !n.kids.length;
+      if (n.kind !== KIND.LAYER && n.kind !== KIND.SDF && n.kind !== KIND.SDF_ELEMENT) return false;
+      return n.kids.every(id => { const k = st.scene.nodes.get(id); return !k || k === n || quiet(k); });
+    };
+    if (!s.kids.every(id => { const k = st.scene.nodes.get(id); return !k || k === s || quiet(k); })) return 'content';
+    const vs = present(s, st.t);
+    if (vs.hidden || vs.opacity <= 0.001) return { id: s.id, tint: null };   // drawn as nothing on the device too
+    const p = s.filters[0].params || {}, M = p.inputColorMatrix;
+    if (!M || M.length !== 20 || ![...M].every(Number.isFinite)) return 'matrix';
+    if (!num(p.inputBackdropAware)) return { id: s.id, tint: null };   // the plain material: nothing drawn
+    const op = vs.opacity * M[18];
+    return { id: s.id, tint: op > 0 ? { M: [...M], op: Math.min(1, op) } : null };
+  }
+  return null;
+}
+
+function glassReason(st, node, ctx) {
+  if (ctx.portal && !(ctx.portal.flags & PORTAL.BACKDROP_GROUPS)) return 'backdrop in portal';
+  return null;   // the inputs are read where it is drawn (drawGlass), which cuts it with its reason when they fail
+}
+// how far (points) the backdrop's corners are from where its model values (no animation) put them; 0 when no ancestor up to
+// the scene's root, through host links, animates. The walk starts under the highest animated ancestor's own placement
+// (st.placed: the matrix its parent drew it under, which no animation below changes); a chain this walk did not place
+// (inside a portal's source) counts as not moved.
+function glassMoved(st, node, v, W) {
+  if (!st.up) {
+    st.up = new Map();
+    if (spend(st, COST.LIST * st.scene.nodes.size)) return 0;
+    for (const n of st.scene.nodes.values()) {
+      for (const k of n.kids) if (!st.up.has(k)) st.up.set(k, n.id);
+      if (n.kind === KIND.HOST_LINK && n.hostContext) {
+        const r = st.scene.contexts.get(n.hostContext);
+        if (r !== undefined && !st.up.has(r)) st.up.set(r, n.id);
+      }
+    }
+  }
+  const chain = [];   // the ancestors, nearest first
+  let top = -1;
+  for (let id = st.up.get(node.id); id !== undefined && chain.length <= LIMITS.depth; id = st.up.get(id)) {
+    const n = st.scene.nodes.get(id);
+    if (!n) break;
+    chain.push(n);
+    if (n.anims.size) top = chain.length - 1;
+  }
+  if (top < 0 && !node.anims.size) return 0;
+  const from = top < 0 ? node : chain[top];
+  let M = st.placed.get(from.id);
+  if (!M || spend(st, COST.NODE * (top + 2))) return 0;
+  const still = n => {
+    const s = present(n.anims.size ? { ...n, anims: new Map() } : n, 0);
+    return st.shift && n.id === st.shift.id ? { ...s, bounds: [s.bounds[0] + st.shift.dx, s.bounds[1] + st.shift.dy, s.bounds[2], s.bounds[3]] } : s;
+  };
+  for (let i = top; i >= 0; i--) { const s = still(chain[i]); M = kidMatrix(chain[i], s, mat4mul(M, localMatrix(s))); }
+  const s0 = still(node), W0 = mat4mul(M, localMatrix(s0));
+  const H1 = homography(W), H0 = homography(W0);
+  const [x, y, w, h] = v.bounds, [x0, y0, w0, h0] = s0.bounds;
+  let d = 0;
+  for (const [u, t] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    const a = apply3(H1, x + u * w, y + t * h), b = apply3(H0, x0 + u * w0, y0 + t * h0);
+    if (!(a[2] > 1e-6 && b[2] > 1e-6)) return Infinity;   // behind the eye: no place to match
+    d = Math.max(d, Math.hypot(a[0] - b[0], a[1] - b[1]));
+  }
+  return d / st.scale;
+}
+
+function drawGlass(st, ctx, node, v, H, Hinv, rad, smooth, W) {
+  const inp = (st.glassN || 0) >= GLASS_PER_FRAME ? 'glass cap'
+    : !(glassMoved(st, node, v, W) <= GLASS_MOVED_PT) ? 'glass moving' : glassInputs(st, node, v, W);
+  if (typeof inp === 'string') {
+    // cut as cutReason cuts a node: its rect from the frame at full alpha, its SDF layers with it (not cut again)
+    st.list.note(`cut ${inp}`); st.list.stats.cuts++;
+    emit(st, { ...ctx, alpha: 1 }, H, Hinv, v.bounds, rad, smooth, FILL.CUT, {});
+    for (const id of node.kids) { const k = st.scene.nodes.get(id); if (k && k.kind === KIND.SDF) st.glassUsed.add(id); }
+    return;
+  }
+  const sib = glassSibling(st, node, ctx.sibs || [], inp.used);
+  if (typeof sib === 'string') { st.list.note(`glass sibling ${sib}`); }
+  else if (sib) inp.g.tint = sib.tint;
+  const plan = glassPlan(inp.g, st.scale, null);
+  if (!plan) { for (const id of inp.used) st.glassUsed.add(id); return; }   // the model draws nothing here (fg_render's early return)
+  let box = intersect(plan.shadowBox, ctx.dclip);
+  box = [Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])];
+  if (empty(box)) { st.list.stats.culled++; return; }
+  const r = plan.region, gpx = area(r) * plan.grid * plan.grid;
+  // the box and region snapshots, the grid passes (and the mean's), the blur, the shader over the box
+  if (spend(st, COST.GROUP * 4 + (2 * area(box) + area(r) + gpx * 4) * COST.LAYER_PIXEL + COST.CLIP * ctx.clips.length)) return;
+  const inst = instance(ctx, H, Hinv, v.bounds, rad, smooth, FILL.BACKDROP, ctx.alpha, {});
+  if (!finite(inst) || !plan.uniforms.every(Number.isFinite)) { st.list.stats.nonfinite++; giveUp(st, 'a number that is none'); return; }
+  for (const id of inp.used) st.glassUsed.add(id);
+  if (sib && typeof sib !== 'string') st.glassUsed.add(sib.id);
+  ctx.out.push({ t: 'glass', inst, box, plan, node: st.node });
+  st.glassN = (st.glassN || 0) + 1;
+  st.list.stats.glass = (st.list.stats.glass || 0) + 1;
   grow(ctx, box);
 }
 

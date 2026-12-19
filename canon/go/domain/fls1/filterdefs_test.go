@@ -44,6 +44,14 @@ func TestFiltersAndBackdropsHoldTheTapsRules(t *testing.T) {
 		}
 		return out
 	}
+	glass := func(extra ...Param) Filter { // stq_fp_glass's shipped inputs, as the probe's Bluesky capsule sets them
+		return f("glassBackground", append([]Param{p("inputBlurRadius", VFloat(1.333)), p("inputFaceColorMatrixBlack", VFloat(0.85)),
+			p("inputFaceColorMatrixWhite", VFloat(1.03)), p("inputFaceColorMatrixSaturation", VFloat(1)),
+			p("inputFaceColorMatrixFillColor", VFloats{0.25, 0.25, 0.25, 0.25, 0}), p("inputRefractionOpacity", VFloat(0.3)),
+			p("inputInnerRefractionAmount", VFloat(-28)), p("inputInnerRefractionHeight", VFloat(8.75)),
+			p("inputSDRShadowOpacity", VFloat(0.08)), p("inputShadowRadius", VFloat(24)),
+			p("inputSDRHoldingToneWhite", VFloat(0.97)), p("inputClamp", VFloat(1.07))}, extra...)...)
+	}
 	radii := func(n int) []Param {
 		out := make([]Param, n)
 		for i := range out {
@@ -64,7 +72,17 @@ func TestFiltersAndBackdropsHoldTheTapsRules(t *testing.T) {
 			f("vibrantColorMatrix", p("inputColorMatrix", matrix(20, -1)), p("inputClamp", VFloat(1)),
 				p("inputClampPreserveHue", VFloat(0)), p("inputBackdropAware", VFloat(1))))},
 		{name: "a filter with no parameters (Core Animation's defaults)", msg: filters(f("colorSaturate"))},
-		{name: "a type the reader lacks", want: ErrShape, msg: filters(f("glassBackground"))},
+		{name: "a type the reader lacks", want: ErrShape, msg: filters(f("variableBlur"))},
+		{name: "glass with every shipped input", msg: filters(glass())},
+		{name: "glass with its defaults", msg: filters(f("glassBackground"))},
+		{name: "glass with 13 inputs", want: ErrCap, msg: filters(glass(p("inputFaceOpacity", VFloat(1))))},
+		{name: "glass with an input the reader leaves out", want: ErrShape,
+			msg: filters(f("glassBackground", p("inputFaceOpacity", VFloat(1))))},
+		{name: "glass fill with 4 values", want: ErrShape,
+			msg: filters(f("glassBackground", p("inputFaceColorMatrixFillColor", matrix(4, 1))))},
+		{name: "glass fill as one float", want: ErrShape,
+			msg: filters(f("glassBackground", p("inputFaceColorMatrixFillColor", VFloat(1))))},
+		{name: "glass past 1e4", want: ErrShape, msg: filters(f("glassBackground", p("inputShadowRadius", VFloat(up(1e4)))))},
 		{name: "a blend mode in the filters group", want: ErrShape, msg: filters(f("multiplyBlendMode"))},
 		{name: "a parameter the type lacks", want: ErrShape, msg: filters(f("gaussianBlur", p("inputQuality", VFloat(1))))},
 		{name: "another filter's parameter (radius on a matrix)", want: ErrShape,
@@ -93,7 +111,7 @@ func TestFiltersAndBackdropsHoldTheTapsRules(t *testing.T) {
 		// at most 8 filters and 8 parameters; a key at most once
 		{name: "8 filters", msg: filters(blurs(8)...)},
 		{name: "9 filters", want: ErrCap, msg: filters(blurs(9)...)},
-		{name: "9 parameters", want: ErrCap, msg: filters(f("gaussianBlur", radii(9)...))},
+		{name: "13 parameters", want: ErrCap, msg: filters(f("gaussianBlur", radii(13)...))},
 		{name: "a parameter twice", want: ErrShape, msg: filters(f("gaussianBlur", radii(2)...))},
 		// backgroundFilters (group 16; the reader tiles them, so it never sends one): the same rules
 		{name: "background filters", msg: background(f("gaussianBlur", p("inputRadius", VFloat(3))))},
@@ -102,7 +120,7 @@ func TestFiltersAndBackdropsHoldTheTapsRules(t *testing.T) {
 		// a transition's filter (the reader ships none): the same rules, as the viewer checks it
 		{name: "a transition filter", msg: transition(f("gaussianBlur", p("inputRadius", VFloat(500))))},
 		{name: "a transition without a filter", msg: transition()},
-		{name: "a transition filter the reader lacks", want: ErrShape, msg: transition(f("glassBackground"))},
+		{name: "a transition filter the reader lacks", want: ErrShape, msg: transition(f("variableBlur"))},
 		{name: "a transition filter's radius past 500", want: ErrShape,
 			msg: transition(f("gaussianBlur", p("inputRadius", VFloat(up(500)))))},
 		{name: "a transition filter's parameter twice", want: ErrShape, msg: transition(f("gaussianBlur", radii(2)...))},

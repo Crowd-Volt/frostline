@@ -9,6 +9,7 @@ before the commit that names it, a host link pulls in the hosted context, and an
 import hashlib
 import re
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -71,7 +72,7 @@ static uint8_t *anim(int64_t d, unsigned type, uint32_t flags, uint8_t *tm, uint
 /* a Filter (+0xc 0x11 | enabled << 8 | flags << 16, +0x18 type atom, +0x28 a KeyValueArray) and a KeyValue (+0x10 key, +0x18 value) */
 static uint8_t *kv(uint32_t key, uint8_t *v) { uint8_t *o = obj(0x20); P(o, 0, vt(0x141b0)); U(o, 0x10, key); P(o, 0x18, (uintptr_t)v); return o; }
 static uint8_t *filt(uint32_t type, unsigned on, unsigned flags, unsigned np, ...) {
-    uint8_t *f = obj(0x30), *items[8]; P(f, 0, vt(0x3c8)); U(f, 0xc, 0x11 | on << 8 | flags << 16); U(f, 0x18, type);
+    uint8_t *f = obj(0x30), *items[48]; P(f, 0, vt(0x3c8)); U(f, 0xc, 0x11 | on << 8 | flags << 16); U(f, 0x18, type);
     va_list ap; va_start(ap, np); for (unsigned i = 0; i < np; i++) items[i] = va_arg(ap, uint8_t *); va_end(ap);
     if (np) P(f, 0x28, (uintptr_t)arr(0x14220, np, items));
     return f;
@@ -432,14 +433,16 @@ int main(int argc, char **argv) {
             res_stats();
             return 0;
         }
-        if (!strcmp(argv[2], "gbmatch")) {   /* C8: match animations name their source by (render id, context); resolved like a portal */
+        if (!strncmp(argv[2], "gbmatch", 7)) {   /* C8: match animations name their source by (render id, context); resolved like a portal.
+                                                  * gbmatchcc, gbmatchmt: the property is cornerCurve (0xa2) or meshTransform (0x203),
+                                                  * as glass's SDF elements match them */
             double pts[2] = {0.5, 0.25};
             uint8_t *m = layer(0, 0, 20, 20), *k2[2] = {m, src};
             kids(root, k2, 2);
             uint8_t *mh = handle(src), *mnd = tput(&C[0], R, mh);
             uint8_t *basic = anim(0x13e68, 5, 0, timing(0, 1, 0, 0), kp2(0x21b, 0) & 0xffffffffu, 0x3333);   /* opacity 0 -> 1 */
             P(basic, 0x70, (uintptr_t)v1(0)); P(basic, 0x78, (uintptr_t)v1(1));   /* +0x68 0, +0x70 a pointer: never taken for a source */
-            uint8_t *an[3] = {match_move(R, 5, 1u << 25 | 1u << 26 | 1u << 30, 2, pts, 0x1111), match_prop(R, 5, kp2(0x239, 0) & 0xffffffffu, 0x2222), basic};
+            uint8_t *an[3] = {match_move(R, 5, 1u << 25 | 1u << 26 | 1u << 30, 2, pts, 0x1111), match_prop(R, 5, kp2(argv[2][7] == 'c' ? 0xa2 : argv[2][7] == 'm' ? 0x203 : 0x239, 0) & 0xffffffffu, 0x2222), basic};
             P(m, 0x90, (uintptr_t)arr(0x14220, 3, an));
             printf("check %d\n", stq_check(&Q, 5, 402, 874));
             commit(ids, 1, 1.0); commit(ids, 1, 1.016);
@@ -953,7 +956,7 @@ int main(int argc, char **argv) {
             P(ext(ks[17 + i]), 0, (uintptr_t)g);
         }
         /* 25-27: subclasses not shipped, one unknown; 28: IOSurface contents */
-        int64_t sv[3] = {0x5608, 0xc920, 0x777};
+        int64_t sv[3] = {0x5608, 0xeb78, 0x777};
         for (int i = 0; i < 3; i++) { uint8_t *o = obj(0x90); P(o, 0, vt(sv[i])); P(ext(ks[25 + i]), 0, (uintptr_t)o); }   /* BackdropLayer reaches +0x88 */
         { uint8_t *o = obj(0x90); P(o, 0, vt(0x10dd8)); U(o, 0x10, 30); U(o, 0x14, 30); P(ks[28], 0x68, (uintptr_t)o); }
         /* 29: a layer whose mask holds a destOut hole: the mask ships, the hole is drawn natively */
@@ -981,7 +984,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[2], "filters")) {   /* filter lists (extension +0x60) and backdrop layers */
-        enum { NL = 33 };
+        enum { NL = 48 };
         uint8_t *ks[NL];
         for (int i = 0; i < NL; i++) ks[i] = layer(10 + i, 10, 40, 20);
         double m20[20], m19[20], big[20];
@@ -996,10 +999,10 @@ int main(int argc, char **argv) {
         /* 2: a disabled filter is left out, the brightness ships; 3: an identity alone: an empty list */
         FL(2, 2, filt(0x75, 0, 0, 1, kv(0x145, v1(0.5))), filt(0x68, 1, 0, 1, kv(0x145, v1(0.1))));
         FL(3, 1, filt(0x75, 1, 4, 1, kv(0x145, v1(1))));
-        /* 4: a source sublayer; 5: a type not shipped (glassBackground); 6: a parameter the type does not take;
+        /* 4: a source sublayer; 5: a type not shipped (an atom in no row); 6: a parameter the type does not take;
          * 7: 19 values for a matrix; 8: a NaN radius; 9: a radius past 500; 10: a matrix value past 1e4 */
         FL(4, 1, filt(0x118, 1, 8, 1, kv(0x190, v1(4))));
-        FL(5, 1, filt(0x11b, 1, 0, 0));
+        FL(5, 1, filt(0x119, 1, 0, 0));
         FL(6, 1, filt(0x118, 1, 0, 1, kv(0x145, v1(4))));
         FL(7, 1, filt(0x71, 1, 0, 1, kv(0x16c, vec(19, m19))));
         FL(8, 1, filt(0x118, 1, 0, 1, kv(0x190, v1(NAN))));
@@ -1024,7 +1027,7 @@ int main(int argc, char **argv) {
             if (i == 3 || i == 11) P(o, 0x18, (uintptr_t)gname);   /* one named group, two members */
             if (i == 12) P(o, 0x18, (uintptr_t)glong);              /* a name past 256 bytes */
             if (i == 13) P(o, 0x18, (uintptr_t)v1(1));              /* a name that is not a String */
-            if (i == 6) F(o, 0x24, 1);                      /* a margin */
+            if (i == 6) F(o, 0x24, 65);                     /* a margin past 64 pt */
             if (i == 7) F(o, 0x28, 1);                      /* a zoom */
             if (i == 8) D(o, 0x70, 10);                     /* a backdrop rect */
             P(ext(ks[16 + i]), 0, (uintptr_t)o);
@@ -1033,12 +1036,73 @@ int main(int argc, char **argv) {
         /* 30: a parameter key twice (SEC-3271 F5); 31, 32: backdrop scales 1/512 and denormal (F6) */
         FL(30, 1, filt(0x118, 1, 0, 2, kv(0x190, v1(4)), kv(0x190, v1(8))));
         for (int i = 0; i < 2; i++) { uint8_t *o = obj(0x90); P(o, 0, vt(0x5608)); U(o, 0xc, 0x103); F(o, 0x20, i ? 1e-45f : 1.0f / 512); P(ext(ks[31 + i]), 0, (uintptr_t)o); }
+        /* 33-36: glassBackground (0x11b): saturation, refraction height and clamp ship, the bleed is checked and left out;
+         * an input in no row; the bleed alone (the type ships with no inputs); the bleed twice (a left-out input once, too) */
+        FL(33, 1, filt(0x11b, 1, 0, 4, kv(376, v1(1.1)), kv(333, v1(15.4)), kv(387, v1(11)), kv(0x166, v1(1.07))));
+        FL(34, 1, filt(0x11b, 1, 0, 2, kv(376, v1(1)), kv(0x2fe, v1(1))));
+        FL(35, 1, filt(0x11b, 1, 0, 1, kv(333, v1(12.25))));
+        FL(36, 1, filt(0x11b, 1, 0, 2, kv(333, v1(1)), kv(333, v1(2))));
+        FL(37, 1, filt(0x11b, 1, 0, 1, kv(0, v1(1))));   /* key 0: never a row's (a row the probe has not filled holds 0) */
+        { uint8_t *f = filt(0x11b, 1, 0, 1, kv(376, v1(1))); U((uint8_t *)stq_ptr(f, 0x28), 0x10, 4096); FL(38, 1, f); }   /* a lying count over 1 item */
+        /* 39: a glass backdrop's margin (9.6 pt, MEASURED): checked, not shipped; 40: glass naming its SDF layer "@0" (flag bit 3,
+         * a String); 41: that name past 256 bytes; 42: the name a Vector, not a String */
+        { uint8_t *o = obj(0x90); P(o, 0, vt(0x5608)); U(o, 0xc, 0x103); F(o, 0x20, 1); F(o, 0x24, 9.6f); P(ext(ks[39]), 0, (uintptr_t)o); }
+        { uint8_t *nm = obj(0x30); P(nm, 0, vt(0xbe90)); U(nm, 0xc, 0x36); U(nm, 0x18, 2); memcpy(nm + 0x1c, "@0", 3);
+          uint8_t *nl = obj(0x20); P(nl, 0, vt(0xbe90)); U(nl, 0xc, 0x36); U(nl, 0x18, 300);   /* its bytes never read */
+          FL(40, 1, filt(0x11b, 1, 8, 2, kv(0x1af, nm), kv(376, v1(0.8))));
+          FL(41, 1, filt(0x11b, 1, 8, 2, kv(0x1af, nl), kv(376, v1(0.8))));
+          FL(42, 1, filt(0x11b, 1, 8, 2, kv(0x1af, v1(1)), kv(376, v1(0.8))));
+          /* 45: the name a String object whose kind byte is not a String's */
+          uint8_t *nk = obj(0x30); P(nk, 0, vt(0xbe90)); U(nk, 0xc, 0x35); U(nk, 0x18, 2); memcpy(nk + 0x1c, "@0", 3);
+          FL(45, 1, filt(0x11b, 1, 8, 2, kv(0x1af, nk), kv(376, v1(0.8))));
+          /* 47: the name an object laid out as a String (kind byte 0x36, length 2) under another class's vtable */
+          uint8_t *nv = obj(0x30); P(nv, 0, vt(0x13858)); U(nv, 0xc, 0x36); U(nv, 0x18, 2); memcpy(nv + 0x1c, "@0", 3);
+          FL(47, 1, filt(0x11b, 1, 8, 2, kv(0x1af, nv), kv(376, v1(0.8)))); }
+        /* 43, 44: flag bits never seen (2 and 16) */
+        FL(43, 1, filt(0x118, 1, 2, 1, kv(0x190, v1(4))));
+        FL(44, 1, filt(0x118, 1, 16, 1, kv(0x190, v1(4))));
+        /* 46: a negative backdrop margin */
+        { uint8_t *o = obj(0x90); P(o, 0, vt(0x5608)); U(o, 0xc, 0x103); F(o, 0x20, 1); F(o, 0x24, -1); P(ext(ks[46]), 0, (uintptr_t)o); }
         #undef FL
         uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, NL);
         C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
         printf("check %d\n", stq_check(&Q, 5, 402, 874));
         uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0);
         T.snapshot = 1; commit(ids, 1, 1.1);   /* a second stream: group ids keyed afresh */
+        return 0;
+    }
+    if (!strncmp(argv[2], "sdfkinds", 8)) {   /* SDF layers and elements: kinds 8 and 9 by their subclass vtable alone; with no pin, 'sdf' */
+        static stq_pins np; np = stq_pins_23F77;
+        if (argv[2][8] == 'n') { np.sdf_vt = 0; np.sdf_element_vt = 0; stq_free(&Q); if (stq_init(&Q, &np, by_id, nop, nop, nop, root_of)) return 2; }
+        uint8_t *ks[4];   /* 3: a subclass object whose vtable is the base itself (delta 0: what an unset pin would name) */
+        int64_t sv[4] = {0xc920, 0xca28, 0xc920, 0};
+        for (int i = 0; i < 4; i++) { ks[i] = layer(10 + i, 10, 40, 20); uint8_t *o = obj(i == 2 ? 0x10 : 0xc0); P(o, 0, vt(sv[i])); P(ext(ks[i]), 0, (uintptr_t)o); }
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, 4);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0);
+        return 0;
+    }
+    if (!strcmp(argv[2], "fdefcaps")) {   /* a table past the reader's caps: 13 shipped rows (STQ_FSHIP 12), 65 rows (STQ_FPARAMS 64) */
+        static stq_fparam many[65]; static const char *nm[65];
+        for (int i = 0; i < 65; i++) { static char b[65][24]; snprintf(b[i], sizeof b[i], "input%d", i & 127); nm[i] = b[i]; many[i] = (stq_fparam){(uint16_t)(1 + i), 1, 1, nm[i]}; }
+        static stq_fdef fds[4];
+        fds[0] = (stq_fdef){0x500, "thirteen", 13, many}; fds[1] = (stq_fdef){0x501, "twelve", 12, many}; fds[2] = (stq_fdef){0x502, "wide", 65, many};
+        fds[3] = (stq_fdef){0x503, "forty", 40, many};   /* a row past bit 31 of `seen`, given twice */
+        static stq_pins np; np = stq_pins_23F77; np.fdefs = fds; np.nfdefs = 4;
+        stq_free(&Q); if (stq_init(&Q, &np, by_id, nop, nop, nop, root_of)) return 2;
+        uint8_t *ks[4], *kv13[13];
+        for (int i = 0; i < 13; i++) kv13[i] = kv((uint32_t)(1 + i), v1(i));
+        for (int i = 0; i < 4; i++) ks[i] = layer(10 + i, 10, 40, 20);
+        #define FLA(i, t, n) do { uint8_t *f_ = filt(t, 1, 0, 0); P(f_, 0x28, (uintptr_t)arr(0x14220, n, kv13)); uint8_t *fs_[] = {f_}; \
+                                  P(ext(ks[i]), 0x60, (uintptr_t)arr(0x14220, 1, fs_)); } while (0)
+        FLA(0, 0x500, 13); FLA(1, 0x501, 12); FLA(2, 0x502, 1);
+        kv13[0] = kv(34, v1(1)); kv13[1] = kv(34, v1(2)); FLA(3, 0x503, 2);
+        #undef FLA
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, 4);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0);
         return 0;
     }
     if (!strcmp(argv[2], "filterheavy")) {   /* 1500 layers, eight 20-value matrices each: more than one commit's filter budget */
@@ -1854,6 +1918,16 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual([a['kind'] for a in an[0]].count(0), 1)   # the basic animation beside them ships, and is never a source
         self.assertEqual((st['hit'], st['moved'], st['xctx']), (4, 2, 0))
 
+    def test_glassb_a_corner_curve_match_ships(self):
+        """glass C: the SDF elements of Liquid Glass match their source's hidden, bounds, cornerCurve, cornerRadii, cornerRadius
+        and meshTransform (MEASURED lab 7, all four apps); cornerCurve (0xa2) and meshTransform (0x203) now ship by name, so the
+        element's match-move (its placement) ships beside them"""
+        for variant, key in (('gbmatchcc', 'cornerCurve'), ('gbmatchmt', 'meshTransform')):
+            m, out, st = self.gb(variant)
+            an = [op[3] for op in self.gb_commits(m)[0][4] if op[0] == 'ANIM']
+            self.assertEqual([a['keys'] for a in an if a['kind'] == 5], [(key,)], variant)
+            self.assertEqual(sorted(a['kind'] for a in an), [0, 5, 6], variant)
+
     def test_glassb_match_move_points_are_checked(self):
         """C8, C20, SEC-3381 F5.3: points odd in count, past 64 pairs, not finite, not a Vector, or finite but past STQ_POINT_MAX
         (2e6, -1e7, the next double past 1e6: checked as the f64s before the f32 cast): the node is cut 'anim-value', nothing
@@ -2094,7 +2168,7 @@ class SceneTapReader(unittest.TestCase):
     def test_unshipped_subclasses_are_named(self):
         props, k = self.fills()
         self.assertEqual([props[k[i]][24] for i in (25, 26, 27, 28, 30)],
-                         [('backdrop',), ('sdf',), ('subclass',), ('contentsSurface',), ('backgroundFilters',)])
+                         [('backdrop',), ('cloningTerminator',), ('subclass',), ('contentsSurface',), ('backgroundFilters',)])
 
     def filt(self, which=0):
         m, out = self.run_driver('filters')
@@ -2130,11 +2204,76 @@ class SceneTapReader(unittest.TestCase):
         props, k = self.filt()
         # a source sublayer, glassBackground, an unknown parameter, 19 matrix values, NaN and 600 radii, a value past 1e4,
         # a non-KeyValue item, nine filters, a non-Filter item, a list that is not an Array
-        for i in range(4, 16):
+        for i in [*range(4, 16), 43, 44]:                            # 43, 44: flag bits never seen
             if i == 14:
                 continue
             self.assertEqual(props[k[i]][24], ('filters',), i)
             self.assertEqual(props[k[i]].get(15, ()), (), i)
+
+    def test_glass_ships_what_the_viewer_reads(self):
+        props, k = self.filt()
+        (g, gp), = props[k[33]][15]
+        self.assertEqual(g, 'glassBackground')
+        self.assertEqual(sorted(gp), ['inputClamp', 'inputFaceColorMatrixSaturation', 'inputInnerRefractionHeight'])
+        self.assertAlmostEqual(gp['inputFaceColorMatrixSaturation'], 1.1, places=5)
+        self.assertAlmostEqual(gp['inputInnerRefractionHeight'], 11.0, places=5)
+        self.assertEqual(props[k[35]][15], (('glassBackground', {}),))      # the bleed alone: checked, left out
+        for i in (33, 35):
+            self.assertNotIn(24, props[k[i]], i)
+        (g, gp), = props[k[40]][15]                                          # its source sublayer's name: checked, not sent
+        self.assertEqual((g, list(gp)), ('glassBackground', ['inputFaceColorMatrixSaturation']))
+        for i in (34, 36, 37, 38, 41, 42, 45, 47):                           # no row; a left-out input twice; key 0; count 4096; name 300; not a String (x3)
+            self.assertEqual(props[k[i]][24], ('filters',), i)
+            self.assertEqual(props[k[i]].get(15, ()), (), i)
+
+    def sdfkinds(self, variant=''):
+        m, out = self.run_driver('sdfkinds' + variant)
+        a = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')][0]
+        props = {op[1]: op[2] for op in a[4] if op[0] == 'PROPS'}
+        kinds = {op[1]: op[2] for op in a[4] if op[0] == 'NODE'}
+        kids = {op[1]: op[2] for op in a[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in a[4] if op[0] == 'CTX'}
+        return props, kinds, kids[ctx[5]]
+
+    def test_sdf_layers_ship_as_their_kinds(self):
+        props, kinds, k = self.sdfkinds()
+        self.assertEqual([kinds[i] for i in k], [8, 9, 8, 0])  # by the vtable alone: no word past +0 is read (a 16-byte object too)
+        for i in k[:3]:
+            self.assertNotIn(24, props[i], i)
+        props, kinds, k = self.sdfkinds('np')               # a build with no SDF pins: tiled under the subclass's name, as before
+        self.assertEqual([kinds[i] for i in k], [0, 0, 0, 0])   # an unset pin (0) never names the base's vtable an SDF layer
+        self.assertEqual([props[i][24] for i in k[:3]], [('sdf',), ('sdfElement',), ('sdf',)])
+
+    def test_filter_tables_past_the_caps_tile(self):
+        m, out = self.run_driver('fdefcaps')
+        a = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')][0]
+        props = {op[1]: op[2] for op in a[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in a[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in a[4] if op[0] == 'CTX'}
+        k = kids[ctx[5]]
+        self.assertEqual(props[k[0]][24], ('filters',))               # 13 to ship: past STQ_FSHIP
+        (t, tp), = props[k[1]][15]
+        self.assertEqual((t, len(tp)), ('twelve', 12))                # 12: at the cap
+        self.assertEqual(props[k[2]][24], ('filters',))               # a type listing 65: past STQ_FPARAMS
+        self.assertEqual(props[k[3]][24], ('filters',))               # row 33 twice: `seen` holds all 64 bits
+
+    def test_glass_rows_hold_their_caps(self):
+        src = (HDR.parent / 'scene_tap_qc.h').read_text()
+        rows = re.findall(r'\{(0x[0-9a-f]+|\d+|0 /\*PROBE\*/), (\d+), ([01]), "(input\w+)"\}',
+                          src[src.index('stq_fp_glass[] = {'):src.index('};', src.index('stq_fp_glass[] = {'))])
+        self.assertLessEqual(len(rows), 64)
+        names = [r[3] for r in rows]
+        self.assertEqual(len(names), len(set(names)))
+        shipped = [r[3] for r in rows if r[2] == '1']
+        self.assertLessEqual(len(shipped), 12)
+        keys = [r[0] for r in rows if 'PROBE' not in r[0]]
+        self.assertEqual(len(keys), len(set(keys)))
+        page = HDR.parents[2] / 'review/live/scene/compose.js'
+        if not page.exists():
+            raise unittest.SkipTest('the viewer page is not in this copy')
+        js = page.read_text()
+        for n in re.findall(r"'(input\w+)'", js[js.index('GLASS_PARAMS'):js.index('});', js.index('GLASS_PARAMS'))]):
+            self.assertIn(n, shipped, n)                                     # every input the page reads travels
 
     def test_backdrops_ship_when_plain(self):
         props, k = self.filt()
@@ -2143,9 +2282,11 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(props[k[17]][15], (('gaussianBlur', {'inputRadius': 2.0}),))      # its own filters
         for i in (16, 17, 19, 27):
             self.assertNotIn(24, props[k[i]], i)
+        self.assertEqual(props[k[39]][26], {'group': '', 'scale': 1.0, 'flags': 0})        # a margin within 64 pt: not sent
+        self.assertNotIn(24, props[k[39]])
         # disabled, scale 0 and NaN, a margin, a zoom, a rect, reducesCaptureBitDepth, not a backdrop's kind byte,
         # a name past 256 bytes, a name that is not a String
-        for i in (18, 20, 21, 22, 23, 24, 25, 26, 28, 29):
+        for i in (18, 20, 21, 22, 23, 24, 25, 26, 28, 29, 46):   # 46: a negative margin
             self.assertEqual(props[k[i]][24], ('backdrop',), i)
             self.assertEqual(props[k[i]][26], {'group': '', 'scale': 0.0, 'flags': 0}, i)
 
@@ -2564,11 +2705,13 @@ class SceneTapReader(unittest.TestCase):
             if op[0] == 'ANIM':
                 anims.setdefault(op[1], []).append(op[3]['kp'])
         L = kids[ctx[5]]
-        K, M, T = ('anim-keypath',), ('meshTransform',), ('anim-timing',)
+        # meshTransform is a named key path (glass C: SDF elements match it), so a mesh animation that is not spent is refused for
+        # its value (no Vector) where it was refused for its key path: tiled either way; 6 is another key path
+        K, V, M, T = ('anim-keypath',), ('anim-value',), ('meshTransform',), ('anim-timing',)
         self.assertEqual([props[L[i]].get(24) for i in range(29)],
-                         [None, M, K, ('anim-keypath', 'meshTransform'), K, K, K, None, K, None,
-                          K, K, K, K, K, M, ('extension',), ('anim-kind',), None, K, ('animations',),
-                          K, K, T, T, K, T, K, T])
+                         [None, M, V, ('anim-value', 'meshTransform'), V, V, K, None, V, None,
+                          V, V, V, V, V, M, ('extension',), ('anim-kind',), None, V, ('animations',),
+                          V, V, T, T, V, T, V, T])
         self.assertEqual(anims, {L[7]: ['opacity'], L[9]: ['transform.scale.xy']})   # a left-out one never travels
         redone = {op[1]: op[2] for op in again[4] if op[0] == 'PROPS'}
         self.assertEqual(sorted(redone), sorted([L[1], L[3], L[15]]))   # 1 asked again; 3 changed (its extension's words); 15's flags

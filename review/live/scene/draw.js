@@ -9,6 +9,7 @@
 import { FILL, I, wholeFrame } from './compose.js';
 import { clipCorner, cornerCurve } from './corner.js';
 import { Budget, COST, DECODE_BUDGET } from './budget.js';
+import { GlassPainter } from './glass.js';
 
 // An image drawn at least AREA_MIN times smaller than its texels (and not by a whole k: exact) is area-reduced on the CPU:
 // MEASURED 12-17 on Wikipedia's 1920 x 960 photo in 370 x 377 (2.55:1), pixels over 8/255 against the device: area 14.7 %
@@ -422,6 +423,7 @@ export class Drawer {
   // counts those and the images that have not come). The list's own cost was charged when compose made it.
   // `snap(box)`: the surface's pixels in the integer device box as an image the caller owns, drawn so far below every open
   // layer (CanvasKit's makeImageSnapshot); without it a backdrop inside a group is cut from the frame.
+  // snap.offscreen(w, h): a GPU surface of that size (glass draws its grid there); without it glass is cut.
   draw(canvas, list, images, size, { clear = [0, 0, 0, 1], budget = new Budget(DECODE_BUDGET), snap = null } = {}) {
     const CK = this.CK;
     this.canvas = canvas; this.list = list; this.images = images; this.size = size; this.snap = snap;
@@ -450,6 +452,7 @@ export class Drawer {
     for (const it of list) {
       if (it.t === 'quad') this.quad(it.inst, it.tex, it.node);
       else if (it.t === 'backdrop') this.backdrop(it);
+      else if (it.t === 'glass') this.glass(it);
       else this.group(it);
     }
   }
@@ -508,15 +511,18 @@ export class Drawer {
     for (const o of made) o.delete();
   }
 
-  // a backdrop (compose drawBackdrop): what lies below its rounded rect, the steps applied (Clamp: the screen's edge goes on),
-  // at its opacity. Inside a group the group's layer holds nothing below it yet, so the sample is the surface's own pixels
-  // (snap); without snap, or with no snapshot of the box, it is cut from the frame.
+  // a backdrop (compose drawBackdrop): what lies below its rounded rect, the steps applied at its opacity. The sample is the
+  // surface's own pixels in the box (snap), blurred with the box's edge going on (Clamp): the device's capture ends at the
+  // layer's bounds (MEASURED Ice Cubes' Add Account alert: 2.10 % of the drawn pixels off at its edges sampled past the box,
+  // 1.35 % clamped at it, more at every margin tried). Inside a group the group's layer holds nothing below it yet, so the
+  // snapshot is the only sample: without snap, or with no snapshot of the box, it is cut from the frame.
+  // Outside one, with no snapshot, the backdrop layer samples what is below (the screen's edge going on).
   backdrop({ inst: f, box: b, steps, inGroup }) {
     const CK = this.CK, c = this.canvas;
     const H = Array.from(f.subarray(I.H, I.H + 9)), Hinv = Array.from(f.subarray(I.HINV, I.HINV + 9));
     const rect = Array.from(f.subarray(I.RECT, I.RECT + 4)), radii = Array.from(f.subarray(I.RADII, I.RADII + 4));
     const smooth = f[I.SMOOTH];
-    const img = inGroup && this.snap ? this.snap([b[0], b[1], b[2], b[3]]) : null;
+    const img = this.snap ? this.snap([b[0], b[1], b[2], b[3]]) : null;
     if (inGroup && !img) {
       this.cuts.push({ f, H, rect, radii, smooth });
       this.mark(f, H, rect, this.images.frame ? 1 : 2);
@@ -542,6 +548,22 @@ export class Drawer {
     c.restore();
     p.delete();
     for (const o of made) o.delete();
+  }
+
+  // a glass group (compose glassItem, glass.js): the device's own glass model over what the surface holds in the box. It needs
+  // the surface's pixels (snap) and a GPU surface for its grid (snap.offscreen); without them, or when CanvasKit refuses the
+  // shader, the group is cut from the frame as a backdrop is.
+  glass({ inst: f, box: b, plan }) {
+    const c = this.canvas;
+    if (!this.glassPainter) this.glassPainter = new GlassPainter(this.CK);
+    c.save();
+    this.clip(f);
+    const ok = this.glassPainter.draw(c, plan, b, this.snap);
+    c.restore();
+    if (ok) return;
+    const H = Array.from(f.subarray(I.H, I.H + 9)), rect = Array.from(f.subarray(I.RECT, I.RECT + 4));
+    this.cuts.push({ f, H, rect, radii: Array.from(f.subarray(I.RADII, I.RADII + 4)), smooth: f[I.SMOOTH] });
+    this.mark(f, H, rect, this.images.frame ? 1 : 2);
   }
 
   // the device clip rect and the rounded clips above the quad

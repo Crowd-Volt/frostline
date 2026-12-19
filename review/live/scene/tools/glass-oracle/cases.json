@@ -1,0 +1,531 @@
+[
+ {
+  "name": "capsule-light",
+  "k": 1,
+  "g": {
+   "shapes": [
+    {
+     "x": 100,
+     "y": 100,
+     "w": 200,
+     "h": 56,
+     "radii": null,
+     "cont": 0
+    }
+   ],
+   "hh": 56,
+   "flat": 0,
+   "smooth": 0,
+   "mat": {
+    "black": 0.75,
+    "white": 1.0,
+    "sat": 1.5,
+    "fill": [
+     1,
+     1,
+     1,
+     0.1
+    ],
+    "blur": 2,
+    "refr": 1,
+    "inAmt": -44.8,
+    "inH": 14,
+    "shadow": 0,
+    "shadowR": 0,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": null,
+   "M": null,
+   "cap": null
+  }
+ },
+ {
+  "name": "keyboard-white",
+  "k": 1,
+  "backdrop": "white",
+  "g": {
+   "shapes": [
+    {
+     "x": 0,
+     "y": 60,
+     "w": 402,
+     "h": 300,
+     "radii": [
+      28,
+      28,
+      0,
+      0
+     ],
+     "cont": 1
+    }
+   ],
+   "hh": 100,
+   "flat": 1,
+   "smooth": 0,
+   "mat": {
+    "black": 0.45,
+    "white": 0.9,
+    "sat": 1,
+    "fill": [
+     0.91,
+     0.93,
+     0.98,
+     0.3
+    ],
+    "blur": 10,
+    "refr": 0,
+    "inAmt": 0,
+    "inH": 0,
+    "shadow": 0,
+    "shadowR": 0,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": null,
+   "M": null,
+   "cap": [
+    0,
+    60,
+    402,
+    300
+   ]
+  }
+ },
+ {
+  "name": "keyboard-mixed",
+  "k": 1,
+  "g": {
+   "shapes": [
+    {
+     "x": 0,
+     "y": 60,
+     "w": 402,
+     "h": 300,
+     "radii": [
+      28,
+      28,
+      0,
+      0
+     ],
+     "cont": 1
+    }
+   ],
+   "hh": 100,
+   "flat": 1,
+   "smooth": 0,
+   "mat": {
+    "black": 0.45,
+    "white": 0.9,
+    "sat": 1,
+    "fill": [
+     0.91,
+     0.93,
+     0.98,
+     0.3
+    ],
+    "blur": 10,
+    "refr": 0,
+    "inAmt": 0,
+    "inH": 0,
+    "shadow": 0,
+    "shadowR": 0,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": null,
+   "M": null,
+   "cap": [
+    0,
+    60,
+    402,
+    300
+   ]
+  }
+ },
+ {
+  "name": "keyboard-flat",
+  "k": 1,
+  "g": {
+   "shapes": [
+    {
+     "x": 0,
+     "y": 60,
+     "w": 402,
+     "h": 300,
+     "radii": [
+      28,
+      28,
+      0,
+      0
+     ],
+     "cont": 1
+    }
+   ],
+   "hh": 300,
+   "flat": 1,
+   "smooth": 0,
+   "mat": {
+    "black": 0.45,
+    "white": 0.9,
+    "sat": 1,
+    "fill": [
+     0.91,
+     0.93,
+     0.98,
+     0.3
+    ],
+    "blur": 10,
+    "refr": 0,
+    "inAmt": 0,
+    "inH": 0,
+    "shadow": 0,
+    "shadowR": 0,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": null,
+   "M": null,
+   "cap": [
+    0,
+    60,
+    402,
+    300
+   ]
+  }
+ },
+ {
+  "name": "capsule-dark",
+  "k": 1,
+  "g": {
+   "shapes": [
+    {
+     "x": 60,
+     "y": 200,
+     "w": 280,
+     "h": 60,
+     "radii": null,
+     "cont": 0
+    }
+   ],
+   "hh": 60,
+   "flat": 0,
+   "smooth": 0,
+   "mat": {
+    "black": 0.05,
+    "white": 0.5,
+    "sat": 1.2,
+    "fill": [
+     0,
+     0,
+     0,
+     0.2
+    ],
+    "blur": 2,
+    "refr": 1,
+    "inAmt": 0,
+    "inH": 0,
+    "shadow": 0,
+    "shadowR": 0,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": null,
+   "M": null,
+   "cap": null
+  }
+ },
+ {
+  "name": "two-smooth",
+  "k": 1,
+  "g": {
+   "shapes": [
+    {
+     "x": 40,
+     "y": 120,
+     "w": 150,
+     "h": 50,
+     "radii": null,
+     "cont": 0
+    },
+    {
+     "x": 200,
+     "y": 120,
+     "w": 50,
+     "h": 50,
+     "radii": null,
+     "cont": 0
+    }
+   ],
+   "hh": 50,
+   "flat": 0,
+   "smooth": 12,
+   "mat": {
+    "black": 0.75,
+    "white": 1.0,
+    "sat": 1.5,
+    "fill": [
+     1,
+     1,
+     1,
+     0.1
+    ],
+    "blur": 2,
+    "refr": 1,
+    "inAmt": 0,
+    "inH": 0,
+    "shadow": 0,
+    "shadowR": 0,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": null,
+   "M": null,
+   "cap": null
+  }
+ },
+ {
+  "name": "rrect-lights",
+  "k": 1,
+  "g": {
+   "shapes": [
+    {
+     "x": 80,
+     "y": 80,
+     "w": 240,
+     "h": 120,
+     "radii": [
+      24,
+      24,
+      24,
+      24
+     ],
+     "cont": 1
+    }
+   ],
+   "hh": 120,
+   "flat": 0,
+   "smooth": 0,
+   "mat": {
+    "black": 0.75,
+    "white": 1.0,
+    "sat": 1.5,
+    "fill": [
+     1,
+     1,
+     1,
+     0.1
+    ],
+    "blur": 3,
+    "refr": 1,
+    "inAmt": 0,
+    "inH": 0,
+    "shadow": 0.1,
+    "shadowR": 20,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": {
+    "curvature": 0.5,
+    "key": {
+     "color": [
+      1,
+      1,
+      1,
+      0.6
+     ],
+     "height": 4,
+     "angle": 2.3,
+     "spread": 0.9,
+     "amount": 0.5,
+     "heightScale": 1,
+     "heightOffset": 0,
+     "spreadScale": 1,
+     "spreadOffset": 0
+    },
+    "fill": {
+     "color": [
+      1,
+      1,
+      1,
+      0.3
+     ],
+     "height": 3,
+     "angle": -0.8,
+     "spread": 0.8,
+     "amount": 0.4,
+     "heightScale": 1,
+     "heightOffset": 0,
+     "spreadScale": 1,
+     "spreadOffset": 0
+    }
+   },
+   "M": [
+    1.2,
+    -0.1,
+    -0.1,
+    0,
+    0,
+    -0.1,
+    1.2,
+    -0.1,
+    0,
+    0,
+    -0.1,
+    -0.1,
+    1.2,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0
+   ],
+   "cap": null
+  }
+ },
+ {
+  "name": "capsule-tint",
+  "k": 1,
+  "g": {
+   "shapes": [
+    {
+     "x": 100,
+     "y": 100,
+     "w": 200,
+     "h": 56,
+     "radii": null,
+     "cont": 0
+    }
+   ],
+   "hh": 56,
+   "flat": 0,
+   "smooth": 0,
+   "mat": {
+    "black": 0.75,
+    "white": 1.0,
+    "sat": 1.5,
+    "fill": [
+     1,
+     1,
+     1,
+     0.1
+    ],
+    "blur": 2,
+    "refr": 1,
+    "inAmt": -44.8,
+    "inH": 14,
+    "shadow": 0,
+    "shadowR": 0,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": null,
+   "M": null,
+   "cap": null,
+   "tint": {
+    "M": [
+     1.2024,
+     -1.0014,
+     -0.101,
+     0,
+     0.9,
+     -0.2976,
+     0.4987,
+     -0.1011,
+     0,
+     0.9,
+     -0.2977,
+     -1.0012,
+     1.3989,
+     0,
+     0.9,
+     0,
+     0,
+     0,
+     1,
+     0
+    ],
+    "op": 0.6
+   }
+  }
+ },
+ {
+  "name": "keyboard-tint",
+  "k": 1,
+  "backdrop": "mixed",
+  "g": {
+   "shapes": [
+    {
+     "x": 0,
+     "y": 60,
+     "w": 402,
+     "h": 300,
+     "radii": [
+      28,
+      28,
+      0,
+      0
+     ],
+     "cont": 1
+    }
+   ],
+   "hh": 100,
+   "flat": 1,
+   "smooth": 0,
+   "mat": {
+    "black": 0.45,
+    "white": 0.9,
+    "sat": 1,
+    "fill": [
+     0.91,
+     0.93,
+     0.98,
+     0.3
+    ],
+    "blur": 10,
+    "refr": 0,
+    "inAmt": 0,
+    "inH": 0,
+    "shadow": 0,
+    "shadowR": 0,
+    "tone": 0,
+    "clamp": 0
+   },
+   "lights": null,
+   "M": null,
+   "cap": [
+    0,
+    60,
+    402,
+    300
+   ],
+   "tint": {
+    "M": [
+     0.8,
+     0.1,
+     0.1,
+     0.05,
+     0.05,
+     0.1,
+     0.8,
+     0.1,
+     0.05,
+     0.05,
+     0.1,
+     0.1,
+     0.8,
+     0.05,
+     0.05,
+     0,
+     0,
+     0,
+     1,
+     0
+    ],
+    "op": 1
+   }
+  }
+ }
+]

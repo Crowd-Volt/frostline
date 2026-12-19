@@ -25,7 +25,9 @@ const host = {
     let fence = null;
     return {
       canvas: s.getCanvas(),
-      snap: r => s.makeImageSnapshot(r),   // a backdrop inside a group samples the surface (Drawer.draw's snap)
+      // a backdrop inside a group samples the surface, and glass its grid on GPU surfaces beside it (Drawer.draw's snap)
+      snap: Object.assign(r => s.makeImageSnapshot(r), { offscreen: (w, h) => s.makeSurface({ width: w, height: h,
+        alphaType: CK.AlphaType.Premul, colorType: CK.ColorType.RGBA_8888, colorSpace: CK.ColorSpace.SRGB }) }),
       flush() {
         s.flush();
         if (gl) { if (fence) gl.deleteSync(fence); fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); }

@@ -81,8 +81,8 @@
 typedef struct { uint16_t atom; const char *name; } stq_atom;
 static const stq_atom stq_atoms_23F77[] = {
     {0x21, "anchorPoint"}, {0x3e, "backgroundColor"}, {0x4a, "borderColor"}, {0x4d, "borderWidth"}, {0x52, "bounds"},
-    {0x5b, "center"}, {0x83, "contents"}, {0x86, "contentsCenter"}, {0x96, "contentsRect"}, {0xa3, "cornerRadii"}, {0xa4, "cornerRadius"},
-    {0xf6, "fillColor"}, {0x10a, "frame"}, {0x127, "height"}, {0x128, "hidden"}, {0x1e3, "lineWidth"}, {0x21b, "opacity"},
+    {0x5b, "center"}, {0x83, "contents"}, {0x86, "contentsCenter"}, {0x96, "contentsRect"}, {0xa2, "cornerCurve"}, {0xa3, "cornerRadii"}, {0xa4, "cornerRadius"},
+    {0xf6, "fillColor"}, {0x10a, "frame"}, {0x127, "height"}, {0x128, "hidden"}, {0x1e3, "lineWidth"}, {0x203, "meshTransform"}, {0x21b, "opacity"},
     {0x223, "origin"}, {0x22a, "path"}, {0x239, "position"}, {0x268, "rotation"}, {0x26d, "scale"}, {0x27e, "shadowColor"},
     {0x283, "shadowOffset"}, {0x284, "shadowOpacity"}, {0x287, "shadowRadius"}, {0x28e, "size"}, {0x2b1, "strokeColor"},
     {0x2b2, "strokeEnd"}, {0x2b3, "strokeStart"}, {0x2b5, "sublayerTransform"}, {0x2cc, "transform"}, {0x2d0, "translation"},
@@ -95,18 +95,55 @@ static const stq_atom stq_blends_23F77[] = {
     {0x232, "plusD"}, {0x234, "plusL"}, {0x20d, "multiplyBlendMode"}, {0x271, "screenBlendMode"}, {0x225, "overlayBlendMode"},
     {0xb3, "darkenBlendMode"}, {0x1db, "lightenBlendMode"}, {0x6b, "colorDodgeBlendMode"}, {0x69, "colorBurnBlendMode"},
     {0x293, "softLightBlendMode"}, {0x125, "hardLightBlendMode"}, {0xbf, "differenceBlendMode"}, {0xf0, "exclusionBlendMode"}};
-/* filters the reader ships (FLS1 5.3), each with the parameters it may carry: key atom, value count, CA input name.
- * Every parameter value is a Vector of f64 (KeyValueArray's getters read them so). A filter with any other parameter,
- * or another type, is not shipped (the node is tiled). Absent parameters take Core Animation's defaults in the viewer. */
-typedef struct { uint16_t key; uint8_t n; const char *name; } stq_fparam;
-typedef struct { uint16_t type; const char *name; uint8_t np; stq_fparam p[4]; } stq_fdef;
+/* filters the reader ships (FLS1 5.3), each with the parameters it may carry: key atom, value count, 1 when it travels
+ * (0: the reader checks it, its count and its range like any other, then leaves it out: glassBackground carries ~40
+ * inputs and the viewer draws from 12), CA input name. Every parameter value is a Vector of f64 (KeyValueArray's getters
+ * read them so). A filter with any other parameter, or another type, is not shipped (the node is tiled). Absent parameters
+ * take Core Animation's defaults in the viewer. A type lists at most STQ_FPARAMS parameters (one bit each in `seen`). */
+#define STQ_N(a) (unsigned)(sizeof a / sizeof a[0])
+typedef struct { uint16_t key; uint8_t n, ship; const char *name; } stq_fparam;
+typedef struct { uint16_t type; const char *name; uint8_t np; const stq_fparam *p; uint8_t srcname; } stq_fdef;   /* srcname: it may name a source sublayer */
+enum { STQ_FPARAMS = 64, STQ_FSHIP = 12 };   /* parameters a type may list; parameters one filter may ship (FLS1 5.3) */
+static const stq_fparam stq_fp_blur[] = {{0x190, 1, 1, "inputRadius"}, {0x188, 1, 1, "inputNormalizeEdges"}, {0x16e, 1, 1, "inputDither"}};
+static const stq_fparam stq_fp_amount[] = {{0x145, 1, 1, "inputAmount"}};
+static const stq_fparam stq_fp_matrix[] = {{0x16c, 20, 1, "inputColorMatrix"}};
+static const stq_fparam stq_fp_vibrant[] = {{0x16c, 20, 1, "inputColorMatrix"}, {0x166, 1, 1, "inputClamp"},
+                                            {0x167, 1, 1, "inputClampPreserveHue"}, {0x14b, 1, 1, "inputBackdropAware"}};
+/* glassBackground (UIKit's and SwiftUI's Liquid Glass: a backdrop over SDF shapes): every input the render tree carries,
+ * MEASURED on lab 7 (probe on .47: Bluesky, Ice Cubes and Settings, 4 filters, 54 inputs each), atom = the static table's
+ * index. The 12 that ship are what the viewer's glass model reads (review/live/scene/compose.js GLASS_PARAMS); the rest are
+ * checked and left out. Colours are 5 values (r, g, b, a premultiplied, then 0). inputSourceSublayerName (n 0) is a String:
+ * the SDF layer the glass is cut to (flag bit 3); checked, never shipped. */
+static const stq_fparam stq_fp_glass[] = {
+    {0x14d, 1, 0, "inputBleedAmount"}, {0x14e, 1, 0, "inputBleedBlurRadius"}, {0x14f, 1, 0, "inputBleedColorMatrixBlack"},
+    {0x151, 1, 0, "inputBleedColorMatrixSaturation"}, {0x152, 1, 0, "inputBleedColorMatrixWhite"},
+    {0x153, 1, 0, "inputBleedDarkenBlend"}, {0x154, 1, 0, "inputBleedDistance0"}, {0x155, 1, 0, "inputBleedDistance1"},
+    {0x156, 1, 0, "inputBleedHeight"}, {0x157, 1, 0, "inputBleedOpacity"}, {0x15a, 1, 0, "inputBlurDistance0"},
+    {0x15b, 1, 0, "inputBlurDistance1"}, {0x15c, 1, 0, "inputBlurDistance2"}, {0x15d, 1, 0, "inputBlurDistance3"},
+    {0x15e, 1, 0, "inputBlurDistance4"}, {0x15f, 1, 0, "inputBlurOpacity0"}, {0x160, 1, 0, "inputBlurOpacity1"},
+    {0x161, 1, 0, "inputBlurOpacity2"}, {0x162, 1, 0, "inputBlurOpacity3"}, {0x163, 1, 0, "inputBlurOpacity4"},
+    {0x164, 1, 1, "inputBlurRadius"}, {0x166, 1, 1, "inputClamp"}, {0x167, 1, 0, "inputClampPreserveHue"},
+    {0x176, 1, 1, "inputFaceColorMatrixBlack"}, {0x177, 5, 1, "inputFaceColorMatrixFillColor"},
+    {0x178, 1, 1, "inputFaceColorMatrixSaturation"}, {0x179, 1, 1, "inputFaceColorMatrixWhite"},
+    {0x17a, 1, 0, "inputFaceOpacity"}, {0x182, 1, 1, "inputInnerRefractionAmount"},
+    {0x183, 1, 1, "inputInnerRefractionHeight"}, {0x187, 1, 0, "inputMaxHeadroom"},
+    {0x18b, 1, 0, "inputOuterRefractionAmount"}, {0x18c, 1, 0, "inputOuterRefractionHeight"},
+    {0x195, 1, 0, "inputRefractionDistance0"}, {0x196, 1, 0, "inputRefractionDistance1"},
+    {0x199, 1, 1, "inputRefractionOpacity"}, {0x19b, 1, 0, "inputSDRGradientDistance0"},
+    {0x19c, 1, 0, "inputSDRGradientDistance1"}, {0x19d, 1, 0, "inputSDRHoldingToneEnabled"},
+    {0x19e, 1, 1, "inputSDRHoldingToneWhite"}, {0x19f, 1, 1, "inputSDRShadowOpacity"}, {0x1a1, 1, 0, "inputShadowAmount"},
+    {0x1a2, 1, 0, "inputShadowBlurRadius"}, {0x1a5, 1, 0, "inputShadowColorMatrixBlack"},
+    {0x1a6, 5, 0, "inputShadowColorMatrixFillColor"}, {0x1a7, 1, 0, "inputShadowColorMatrixSaturation"},
+    {0x1a8, 1, 0, "inputShadowColorMatrixWhite"}, {0x1a9, 1, 0, "inputShadowDistanceOffset"},
+    {0x1aa, 1, 0, "inputShadowHeight"}, {0x1ab, 2, 0, "inputShadowOffset"}, {0x1ac, 1, 0, "inputShadowOpacity"},
+    {0x1ad, 1, 1, "inputShadowRadius"}, {0x1ae, 1, 0, "inputShadowVibrancyContribution"},
+    {0x1af, 0, 0, "inputSourceSublayerName"}};
+#define STQ_FD(t, nm, ps) {t, nm, STQ_N(ps), ps, 0}
 static const stq_fdef stq_fdefs_23F77[] = {
-    {0x118, "gaussianBlur", 3, {{0x190, 1, "inputRadius"}, {0x188, 1, "inputNormalizeEdges"}, {0x16e, 1, "inputDither"}}},
-    {0x75, "colorSaturate", 1, {{0x145, 1, "inputAmount"}}},
-    {0x68, "colorBrightness", 1, {{0x145, 1, "inputAmount"}}},
-    {0x71, "colorMatrix", 1, {{0x16c, 20, "inputColorMatrix"}}},
-    {0x2e5, "vibrantColorMatrix", 4, {{0x16c, 20, "inputColorMatrix"}, {0x166, 1, "inputClamp"}, {0x167, 1, "inputClampPreserveHue"},
-                                      {0x14b, 1, "inputBackdropAware"}}}};
+    STQ_FD(0x118, "gaussianBlur", stq_fp_blur), STQ_FD(0x75, "colorSaturate", stq_fp_amount),
+    STQ_FD(0x68, "colorBrightness", stq_fp_amount), STQ_FD(0x71, "colorMatrix", stq_fp_matrix),
+    STQ_FD(0x2e5, "vibrantColorMatrix", stq_fp_vibrant), {0x11b, "glassBackground", STQ_N(stq_fp_glass), stq_fp_glass, 1}};
+#undef STQ_FD
 /* layer subclasses the reader does not ship, by name (the viewer tiles them; the name says which feature is missing) */
 typedef struct { int64_t vt; const char *why; } stq_sub;
 static const stq_sub stq_subs_23F77[] = {
@@ -125,12 +162,13 @@ typedef struct {
     uint32_t mesh_atom;   /* meshTransform's atom (stq_anim_spent) */
     int64_t handle_vt, portal_vt, match_move_vt, match_prop_vt;   /* glass B: Render::Handle, PortalLayer and the match animations */
     int64_t surface_box_vt;   /* contents that hold a Surface at +0x10 (stq_surf_of); 0: none read */
+    int64_t sdf_vt, sdf_element_vt;   /* glass C: SDFLayer and SDFElementLayer, shipped as FLS1 kinds 8 and 9 by the vtable alone */
 } stq_pins;
-#define STQ_N(a) (unsigned)(sizeof a / sizeof a[0])
 static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
                                         stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8, 0x5608, 0x141b0, 0xbe90,
                                         stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77),
-                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203, 0x98f0, 0x15058, 0x10590, 0x10648, 0x14408};
+                                        stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203, 0x98f0, 0x15058, 0x10590, 0x10648, 0x14408,
+                                        0xc920, 0xca28};
 
 /* glass B's caps: per commit, at most STQ_RES_LOOKUPS table lookups and STQ_RES_NODES chain
  * nodes read; per lookup, STQ_RES_CHAIN chain nodes and STQ_RES_PROBES probes of the visited map; STQ_RES_REQ sources queued per
@@ -953,34 +991,45 @@ static inline int stq_filter(const stq *q, uintptr_t f, st_buf *b) {
     if (!stq_is(q, f, q->pins->filter_vt)) return -1;
     uint32_t kf = stq_u32((const void *)f, 0xc);
     unsigned d = kf >> 8 & 0xff, e = kf >> 16 & 0xff;
-    if ((kf & 0xff) != 0x11 || d > 1 || (e & ~5u) || kf >> 24) return -1;   /* a sublayer source or bits never seen */
+    if ((kf & 0xff) != 0x11 || d > 1 || (e & ~13u) || kf >> 24) return -1;   /* bits never seen */
     if (!d || (e & 4)) return 0;                                            /* disabled or an identity: no effect */
     uint32_t a = stq_u32((const void *)f, 0x18);
     const stq_fdef *fd = NULL;
     for (unsigned i = 0; i < q->pins->nfdefs && !fd; i++) if (q->pins->fdefs[i].type == a) fd = &q->pins->fdefs[i];
-    if (!fd) return -1;
+    if (!fd || ((e & 8) && !fd->srcname)) return -1;   /* a source sublayer: only on a type whose row allows it (glass) */
     uintptr_t kv = e & 1 ? 0 : stq_ptr((const void *)f, 0x28);
     uint32_t np = 0;
+    if (fd->np > STQ_FPARAMS) return -1;
     if (kv) { if (!stq_is(q, kv, q->pins->array_vt) || (np = stq_u32((const void *)kv, 0x10)) > fd->np) return -1; }
-    unsigned seen = 0;   /* a key once (a dictionary never repeats one; decoders differ on what a repeat means: SEC-3271 F5) */
-    st_str(b, fd->name, strlen(fd->name)); st_u8(b, (uint8_t)np);
+    uint64_t seen = 0;   /* a key once (a dictionary never repeats one; decoders differ on what a repeat means: SEC-3271 F5) */
+    st_str(b, fd->name, strlen(fd->name));
+    size_t at = b->n; unsigned shipped = 0;   /* the count is the parameters that travel: written once they are known */
+    st_u8(b, 0);
     for (uint32_t i = 0; i < np; i++) {
         uintptr_t it = stq_ptr((const void *)kv, 0x18 + 8 * (size_t)i);
         if (!stq_is(q, it, q->pins->keyvalue_vt)) return -1;
         uint32_t key = stq_u32((const void *)it, 0x10); uintptr_t v = stq_ptr((const void *)it, 0x18);
         const stq_fparam *fp = NULL;
         unsigned pk = 0;
-        for (unsigned k = 0; k < fd->np && !fp; k++) if (fd->p[k].key == key) { fp = &fd->p[k]; pk = k; }
-        if (!fp || (seen >> pk & 1) || !stq_is(q, v, q->pins->radii_vt) || stq_u32((const void *)v, 0x10) != fp->n) return -1;
-        seen |= 1u << pk;
-        st_str(b, fp->name, strlen(fp->name));
-        if (fp->n == 1) st_u8(b, 0); else { st_u8(b, 1); st_u8(b, fp->n); }
+        for (unsigned k = 0; k < fd->np && !fp; k++) if (fd->p[k].key && fd->p[k].key == key) { fp = &fd->p[k]; pk = k; }
+        if (!fp || (seen >> pk & 1)) return -1;
+        seen |= (uint64_t)1 << pk;
+        if (!fp->n) {   /* a String (String::new_string: +0xc u8 0x36, +0x18 length), at most 256 bytes; never read further, never shipped */
+            if (!stq_is(q, v, q->pins->string_vt) || stq_u8((const void *)v, 0xc) != 0x36 || stq_u32((const void *)v, 0x18) > 256) return -1;
+            continue;
+        }
+        if (!stq_is(q, v, q->pins->radii_vt) || stq_u32((const void *)v, 0x10) != fp->n) return -1;
         for (unsigned k = 0; k < fp->n; k++) {
             double x = stq_f64((const void *)v, 0x18 + 8 * (size_t)k);
             if (!(x >= -1e4 && x <= 1e4) || (key == 0x190 && !(x >= 0 && x <= 500))) return -1;   /* NaN fails; a blur radius 0..500 */
-            st_f32(b, (float)x);
         }
+        if (!fp->ship) continue;
+        if (++shipped > STQ_FSHIP) return -1;
+        st_str(b, fp->name, strlen(fp->name));
+        if (fp->n == 1) st_u8(b, 0); else { st_u8(b, 1); st_u8(b, fp->n); }
+        for (unsigned k = 0; k < fp->n; k++) st_f32(b, (float)stq_f64((const void *)v, 0x18 + 8 * (size_t)k));
     }
+    if (!b->bad) b->p[at] = (uint8_t)shipped;
     return 1;
 }
 /* a filter list (an Array of Filters, extension +0x60 filters or +0x68 backgroundFilters) -> FLS1 5.3 `filters` in b.
@@ -1004,7 +1053,7 @@ static inline int stq_filters(const stq *q, uintptr_t arr, st_buf *b) {
  * 17 preallocatesScreenArea, 18 allowsFilteredLuma, 20 disableFilterCache), +0x18 groupName (a String or NULL), +0x20 scale
  * f32, +0x24 marginWidth f32, +0x28 zoom f32, +0x60 backdropRect (4 f64); the object ends at +0x90. Ships (FLS1 group 26)
  * when enabled, with only the flags seen on real apps (enabled, captureOnly, and luma tracking, which does not change what
- * is drawn: bits 10, 18, 19), scale in (0, 4], and margin, zoom and rect at zero. MEASURED on Ice Cubes' 12 backdrops (lab 11).
+ * is drawn: bits 10, 18, 19), scale in (0, 4], margin within 0..64 pt (not shipped), and zoom and rect at zero. MEASURED on Ice Cubes' 12 backdrops (lab 11).
  * A group name goes out as "g" and 16 hex digits of its FNV-1a hash keyed with a random salt drawn for each stream epoch:
  * backdrops in one group share one capture, and the viewer needs only to tell groups apart within its stream, not the app's
  * text (unkeyed, a short name could be found by trying names: SEC-3271 F7). A String (String::new_string): +0xc u8 0x36, +0x18 u32
@@ -1013,7 +1062,9 @@ static inline int stq_backdrop(const stq *q, const void *bd, st_buf *b) {
     uint32_t fl = stq_u32(bd, 0xc);
     float sc = stq_f32(bd, 0x20);
     if ((fl & 0xff) != 3 || !(fl & 0x100) || (fl & ~0xc15ffu)) return 0;
-    if (!(sc >= 1.0f / 256 && sc <= 4) || stq_f32(bd, 0x24) != 0 || stq_f32(bd, 0x28) != 0) return 0;   /* no tiny or denormal scale */
+    float mw = stq_f32(bd, 0x24);   /* marginWidth: glass backdrops capture 8.8-11.6 pt past their bounds (MEASURED lab 7); the
+                                     * viewer does not use it, so it is checked (0..64 pt) and not shipped */
+    if (!(sc >= 1.0f / 256 && sc <= 4) || !(mw >= 0 && mw <= 64) || stq_f32(bd, 0x28) != 0) return 0;   /* no tiny or denormal scale */
     for (int k = 0; k < 4; k++) if (stq_f64(bd, 0x60 + 8 * (size_t)k) != 0) return 0;
     char g[18] = "g"; size_t gl = 0;
     uintptr_t gn = stq_ptr(bd, 0x18);
@@ -1198,6 +1249,10 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         kind = ST_K_BACKDROP;
     } else if (q->res == 1 && stq_is(q, sub, q->pins->portal_vt)) {   /* else a subclass not shipped: 'portal' */
         kind = ST_K_PORTAL;
+    } else if (q->pins->sdf_vt && stq_is(q, sub, q->pins->sdf_vt)) {
+        kind = ST_K_SDF;           /* no word of it is read: its shapes are its element sublayers, placed by their match animations */
+    } else if (q->pins->sdf_element_vt && stq_is(q, sub, q->pins->sdf_element_vt)) {
+        kind = ST_K_SDF_ELEMENT;   /* likewise: an element's own bounds are zero; the viewer places it by its match-bounds source */
     }
     /* the signature: the layer's own words, its extension's words and its contents' change words */
     uint64_t sig = st_fnv(ST_FNV0, (const char *)l + 0x8, 0x98) ^ kind;

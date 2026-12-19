@@ -37,7 +37,16 @@ test('filterFx: blurs and colour matrices in order, vibrant only alone, anything
   assert.deepEqual(filterFx([{ type: 'vibrantColorMatrix', params: { inputColorMatrix: M2, inputBackdropAware: 1 } }]), { steps: [], vibrant: M2 });
   assert.equal(filterFx([{ type: 'vibrantColorMatrix', params: { inputColorMatrix: M2 } }, { type: 'colorMatrix', params: { inputColorMatrix: M2 } }]),
     'filter vibrantColorMatrix');
-  assert.equal(filterFx([{ type: 'colorSaturate', params: { inputAmount: 2 } }]), 'filter colorSaturate');
+  assert.deepEqual(filterFx([{ type: 'colorSaturate', params: { inputAmount: 1 } }]), { steps: [], vibrant: null });   // identity
+  assert.equal(filterFx([{ type: 'colorSaturate', params: {} }]), 'filter colorSaturate');   // CA's default amount: not known here
+  const sat = filterFx([{ type: 'gaussianBlur', params: { inputRadius: 4 } }, { type: 'colorSaturate', params: { inputAmount: 1.8 } }]);
+  assert.deepEqual(sat.steps[0], { blur: 4 });
+  const m = sat.steps[1].matrix, grey = [0.5, 0.5, 0.5, 1], red = [1, 0, 0, 1];
+  const apply = (M, c) => [0, 1, 2, 3].map(i => M[5 * i] * c[0] + M[5 * i + 1] * c[1] + M[5 * i + 2] * c[2] + M[5 * i + 3] * c[3] + M[5 * i + 4]);
+  apply(m, grey).forEach((x, i) => assert.ok(Math.abs(x - grey[i]) < 1e-9, 'a grey keeps its value'));
+  const out = apply(m, red);
+  assert.ok(Math.abs(out[0] - (1 + 0.8 * (1 - 0.2126))) < 1e-9 && out[1] < 0 && out[3] === 1);   // more saturated; the drawer clamps
+  assert.equal(filterFx([{ type: 'colorBrightness', params: { inputAmount: 0.1 } }]), 'filter colorBrightness');   // not drawn yet
   assert.equal(filterFx([{ type: 'gaussianBlur', params: { inputRadius: 1e9 } }]).steps[0].blur, 500);   // bounded as before
   assert.deepEqual(filterFx(null), { steps: [], vibrant: null });
 });
@@ -50,8 +59,8 @@ test('a vibrant or colour-matrix layer is a group the drawer filters, not a cut;
   assert.deepEqual(g.fx, { steps: [], vibrant: f32(M2), blend: null });
   const m = draw([{ type: 'colorMatrix', params: { inputColorMatrix: M2 } }]).items.find(i => i.t === 'group');
   assert.deepEqual(m.fx.steps, [{ matrix: f32(M2) }]);
-  const s = draw([{ type: 'colorSaturate', params: { inputAmount: 2 } }]);
-  assert.deepEqual(reasons(s), ['cut filter colorSaturate']);
+  const s = draw([{ type: 'colorBrightness', params: { inputAmount: 0.1 } }]);
+  assert.deepEqual(reasons(s), ['cut filter colorBrightness']);
   assert.equal(cuts(s).length, 1);
 });
 
@@ -217,11 +226,28 @@ test('the drawer: a backdrop in a group samples the surface through snap, and wi
   assert.ok(d4.grid.some(x => x === 1));
   assert.deepEqual(ck4.log.filter(e => e[0] === 'drawImage' || e[0] === 'saveLayer'), []);
   assert.equal(ck4.live.size, 0);
-  // outside a group: a backdrop layer, Clamp at the screen's edge
+  // outside a group: the box's own snapshot, its edge going on (the device's capture ends at the bounds: MEASURED Ice Cubes'
+  // alert), no layer; with no snapshot of the box, or no snap, a backdrop layer, Clamp at the screen's edge
   const top = flat(compose(scene([node(2, [0, 0, 400, 100], { backdrop: { group: '', scale: 0.5, flags: 0 } }, KIND.BACKDROP)], { 1: [2] }), 0).items).find(i => i.t === 'backdrop');
-  const { CK: ck3, canvas: c3 } = recordingCK();
-  drawer(ck3, c3, null).backdrop(top);
-  assert.deepEqual(ck3.log.filter(e => e[0] === 'saveLayer').map(e => e[3]), ['blur']);
+  assert.equal(top.inGroup, false);
+  const asked5 = [];
+  const { CK: ck5, canvas: c5 } = recordingCK();
+  const d5 = drawer(ck5, c5, r => { asked5.push(r); return { what: 'snapshot', delete() {} }; });
+  d5.backdrop(top);
+  assert.deepEqual(asked5, [top.box]);
+  assert.deepEqual(ck5.log.filter(e => e[0] === 'drawImage'), [['drawImage', 'snapshot', top.box[0], top.box[1], 'blur']]);
+  assert.deepEqual(ck5.log.filter(e => e[0] === 'saveLayer'), []);
+  assert.equal(d5.cuts.length, 0);
+  assert.equal(ck5.live.size, 0);
+  for (const sn of [null, () => null]) {
+    const { CK: ck3, canvas: c3 } = recordingCK();
+    const d3 = drawer(ck3, c3, sn);
+    d3.backdrop(top);
+    assert.deepEqual(ck3.log.filter(e => e[0] === 'saveLayer').map(e => e[3]), ['blur']);
+    assert.deepEqual(ck3.log.filter(e => e[0] === 'drawImage'), []);
+    assert.equal(d3.cuts.length, 0);
+    assert.equal(ck3.live.size, 0);
+  }
 });
 
 // ---- portals ---------------------------------------------------------------------------------------------------------

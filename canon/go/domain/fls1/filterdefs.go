@@ -8,7 +8,7 @@ package fls1
 // frames, and a change to one changes the others in the same PR.
 const (
 	maxShippedFilters = 8         // stq_filters: n <= 8
-	maxShippedParams  = 8         // stq_filter: the KeyValueArray's count <= 8
+	maxShippedParams  = 12        // stq_filter: STQ_FSHIP, the parameters one filter ships
 	filterValueMax    = 1e4       // stq_filter: every value within ±1e4
 	blurRadiusMax     = 500       // stq_filter: inputRadius (key 0x190, gaussianBlur's only) within 0..500
 	backdropScaleMin  = 1.0 / 256 // stq_backdrop: sc >= 1.0f / 256 (no tiny or denormal scale, SEC-3271 F6)
@@ -33,6 +33,12 @@ func shippedFilter(typ string) (params []filterParam, ok bool) {
 		return []filterParam{{"inputColorMatrix", 20}}, true
 	case "vibrantColorMatrix":
 		return []filterParam{{"inputColorMatrix", 20}, {"inputClamp", 1}, {"inputClampPreserveHue", 1}, {"inputBackdropAware", 1}}, true
+	case "glassBackground":
+		// stq_fp_glass's shipped rows (ship 1); the reader checks and leaves out the rest
+		return []filterParam{{"inputBlurRadius", 1}, {"inputFaceColorMatrixBlack", 1}, {"inputFaceColorMatrixWhite", 1},
+			{"inputFaceColorMatrixSaturation", 1}, {"inputFaceColorMatrixFillColor", 5}, {"inputRefractionOpacity", 1},
+			{"inputInnerRefractionAmount", 1}, {"inputInnerRefractionHeight", 1}, {"inputSDRShadowOpacity", 1},
+			{"inputShadowRadius", 1}, {"inputSDRHoldingToneWhite", 1}, {"inputClamp", 1}}, true
 	}
 	return nil, false
 }

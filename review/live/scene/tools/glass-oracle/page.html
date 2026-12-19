@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<script src="/ck/canvaskit.js"></script>
+<script type="module">
+import { glassPlan, GlassPainter, GLASS_SKSL } from '/glass.js';   // the page's own module, served from review/live/scene
+window.runCase = async (c) => {
+  const CK = window.CK || (window.CK = await window.CanvasKitInit({ locateFile: f => '/ck/' + f }));
+  const W = c.W, H = c.H;
+  const inp = new Uint8Array(await (await fetch(c.input)).arrayBuffer());
+  const img = CK.MakeImage({ width: W, height: H, alphaType: CK.AlphaType.Premul, colorType: CK.ColorType.RGBA_8888, colorSpace: CK.ColorSpace.SRGB }, inp, W * 4);
+  const plan = glassPlan(c.g, c.k, c.pageL === 'given' ? c.L : null);
+  if (!plan) return { none: true };
+  const eff = CK.RuntimeEffect.Make(GLASS_SKSL);
+  const slots = [];
+  for (let i = 0; i < eff.getUniformCount(); i++) slots.push([eff.getUniformName(i), eff.getUniform(i).slot]);
+  eff.delete();
+  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+  const surf = CK.MakeWebGLCanvasSurface(canvas, CK.ColorSpace.SRGB);
+  const cv = surf.getCanvas();
+  cv.drawImage(img, 0, 0, null);
+  const snap = Object.assign(r => surf.makeImageSnapshot(r), { offscreen: (w, h) => surf.makeSurface({ width: w, height: h,
+    alphaType: CK.AlphaType.Premul, colorType: CK.ColorType.RGBA_8888, colorSpace: CK.ColorSpace.SRGB }) });
+  const painter = window.painter || (window.painter = new GlassPainter(CK));
+  const t0 = performance.now();
+  const ok = painter.draw(cv, plan, plan.shadowBox, snap);
+  surf.flush();
+  const px = cv.readPixels(0, 0, { width: W, height: H, colorType: CK.ColorType.RGBA_8888, alphaType: CK.AlphaType.Premul, colorSpace: CK.ColorSpace.SRGB });
+  const ms = performance.now() - t0;
+  let s = ''; for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
+  surf.delete(); img.delete();
+  return { ok, ms, grid: plan.grid, slots, sigma: plan.sigma, region: plan.region, shadowBox: plan.shadowBox, px: btoa(s) };
+};
+window.ready = true;
+</script>

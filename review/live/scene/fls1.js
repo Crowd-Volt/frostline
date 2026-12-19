@@ -159,6 +159,10 @@ export const FILTER_TABLE = [
   ['colorBrightness', [['inputAmount', 1]]],
   ['colorMatrix', [['inputColorMatrix', 20]]],
   ['vibrantColorMatrix', [['inputColorMatrix', 20], ['inputClamp', 1], ['inputClampPreserveHue', 1], ['inputBackdropAware', 1]]],
+  ['glassBackground', [['inputBlurRadius', 1], ['inputFaceColorMatrixBlack', 1], ['inputFaceColorMatrixWhite', 1],
+    ['inputFaceColorMatrixSaturation', 1], ['inputFaceColorMatrixFillColor', 5], ['inputRefractionOpacity', 1],
+    ['inputInnerRefractionAmount', 1], ['inputInnerRefractionHeight', 1], ['inputSDRShadowOpacity', 1],
+    ['inputShadowRadius', 1], ['inputSDRHoldingToneWhite', 1], ['inputClamp', 1]]],
 ];
 // compositingFilter: one of these, with no parameters
 export const BLEND_TABLE = [
@@ -169,7 +173,7 @@ export const BLEND_TABLE = [
 ];
 export const FILTER_RULES = Object.freeze({
   filters: 8,             // filters in one list, at most
-  params: 8,              // parameters in one filter, at most (and each named once)
+  params: 12,             // parameters in one filter, at most (and each named once): the guest's STQ_FSHIP
   value: 1e4,             // every parameter value within +-value
   blurRadius: 500,        // gaussianBlur's inputRadius within 0..blurRadius
   backdropScaleMin: 1 / 256,  // a backdrop's scale within [backdropScaleMin, backdropScale] (no tiny or denormal scale)

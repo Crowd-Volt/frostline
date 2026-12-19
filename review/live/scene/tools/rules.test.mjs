@@ -377,6 +377,12 @@ test('every filter the guest ships decodes; anything else is refused whole', () 
   assert.deepEqual(filt('colorMatrix', { inputColorMatrix: I20 }).params.inputColorMatrix.length, 20);
   assert.equal(filt('vibrantColorMatrix', { inputColorMatrix: I20, inputClamp: 1, inputClampPreserveHue: 0, inputBackdropAware: 1 }).params.inputClamp, 1);
   assert.equal(filt('colorBrightness', { inputAmount: -1e4 }).params.inputAmount, -1e4);
+  const GLASS = { inputBlurRadius: 1.333, inputFaceColorMatrixBlack: 0.85, inputFaceColorMatrixWhite: 1.03,
+    inputFaceColorMatrixSaturation: 1, inputFaceColorMatrixFillColor: [0.25, 0.25, 0.25, 0.25, 0], inputRefractionOpacity: 0.3,
+    inputInnerRefractionAmount: -28, inputInnerRefractionHeight: 8.75, inputSDRShadowOpacity: 0.08, inputShadowRadius: 24,
+    inputSDRHoldingToneWhite: 0.97, inputClamp: 1.07 };
+  assert.deepEqual([...filt('glassBackground', GLASS).params.inputFaceColorMatrixFillColor].map(x => Math.round(x * 100) / 100), [0.25, 0.25, 0.25, 0.25, 0]);
+  assert.equal(filt('glassBackground', {}).type, 'glassBackground');   // the reader may ship its type alone (shared)
   assert.equal(props({ compositingFilter: [{ type: 'multiplyBlendMode', params: {} }] }).compositingFilter[0].type, 'multiplyBlendMode');
   const refused = [
     ['an unknown type', () => filt('pixellate', {})],
@@ -393,10 +399,15 @@ test('every filter the guest ships decodes; anything else is refused whole', () 
     ['a compositing filter not in the blend table', () => props({ compositingFilter: [{ type: 'gaussianBlur', params: {} }] })],
     ['a compositing filter with a parameter', () => props({ compositingFilter: [{ type: 'xor', params: { inputAmount: 1 } }] })],
     ['an unknown background filter', () => props({ backgroundFilters: [{ type: 'pixellate', params: {} }] })],
+    ['a glass input the reader leaves out', () => filt('glassBackground', { inputFaceOpacity: 1 })],
+    ['a glass fill of 4', () => filt('glassBackground', { inputFaceColorMatrixFillColor: [1, 1, 1, 1] })],
+    ['a glass fill as one value', () => filt('glassBackground', { inputFaceColorMatrixFillColor: 1 })],
+    ['a glass value past 1e4', () => filt('glassBackground', { inputShadowRadius: 10001 })],
   ];
   for (const [why, f] of refused) assert.throws(f, FormatError, why);
   assert.equal(props({ filters: Array(8).fill({ type: 'colorSaturate', params: { inputAmount: 1 } }) }).filters.length, 8);
-  assert.equal(FILTER_TABLE.length, 5);
+  assert.equal(FILTER_TABLE.length, 6);
+  assert.ok(FILTER_TABLE.every(([, ps]) => ps.length <= FILTER_RULES.params));
   assert.equal(BLEND_TABLE.length, 25);
 });
 
@@ -424,6 +435,19 @@ test('a parameter named twice, or named __proto__ / constructor, is refused and 
   assert.equal(Object.prototype.polluted, undefined);
   const p = decodeMessage(rawFilterProps('gaussianBlur', [['inputRadius', 1]])).ops[0].props.filters[0].params;
   assert.equal(Object.getPrototypeOf(p), null);
+});
+
+test('a filter carries at most FILTER_RULES.params (12) parameters: 13 is refused for its count, before its names are read', () => {
+  assert.equal(FILTER_RULES.params, 12);
+  const names = ['inputBlurRadius', 'inputFaceColorMatrixBlack', 'inputFaceColorMatrixWhite', 'inputFaceColorMatrixSaturation',
+    'inputRefractionOpacity', 'inputInnerRefractionAmount', 'inputInnerRefractionHeight', 'inputSDRShadowOpacity', 'inputShadowRadius',
+    'inputSDRHoldingToneWhite', 'inputClamp'];
+  const ok = decodeMessage(rawFilterProps('glassBackground', names.map(n => [n, 1]))).ops[0].props.filters[0];
+  assert.equal(Object.keys(ok.params).length, 11);
+  // 12: within the count, refused only for the name the table does not have
+  assert.throws(() => decodeMessage(rawFilterProps('glassBackground', [...names, 'inputExtra'].map(n => [n, 1]))), /parameter inputExtra/);
+  // 13: refused for the count, whatever the names
+  assert.throws(() => decodeMessage(rawFilterProps('glassBackground', [...names, 'inputExtra', 'inputMore'].map(n => [n, 1]))), /params 13/);
 });
 
 test('a backdrop scale is in [1/256, 4] as the guest checks it, or the guest\'s placeholder for one it does not ship', () => {

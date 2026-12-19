@@ -43,7 +43,8 @@ async function renderAt(trace, t, images, w, h, scale) {
   if (!surface) throw new Error('no WebGL surface');
   const t0 = performance.now();
   const count = drawer.draw(surface.getCanvas(), list, images, [w, h], { budget: new Budget(Infinity),   // every image now
-    snap: r => surface.makeImageSnapshot(r) });
+    snap: Object.assign(r => surface.makeImageSnapshot(r), { offscreen: (w2, h2) => surface.makeSurface({ width: w2, height: h2,
+      alphaType: CK.AlphaType.Premul, colorType: CK.ColorType.RGBA_8888, colorSpace: CK.ColorSpace.SRGB }) }) });
   surface.flush();
   const ms = performance.now() - t0;
   const px = surface.getCanvas().readPixels(0, 0, { width: w, height: h, colorType: CK.ColorType.RGBA_8888,
