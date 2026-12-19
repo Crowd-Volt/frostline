@@ -2845,6 +2845,21 @@ readahead_policy() {
   fi
 }
 readahead_policy /etc/frostline
+# lab 5 r34 (root's ruling on #1183): device page merging (KSM). MEASURED lab 5 r33: 12-15 -> 23-24 idle devices in 14 GiB.
+# Merged pages are copy-on-write, so a write fault's timing tells a device whether another device holds the same page: a
+# side channel between devices. On a box one person owns that is no secret to keep, so it is on where the admin says so
+# (--single-owner, kept in /etc/frostline/ksm); launch.py's auto mode reads the same file.
+KSM_FILE=/etc/frostline/ksm; KSM_NOW=$(cat "$KSM_FILE" 2>/dev/null || true)
+if [ "$SINGLE_OWNER" = 1 ] || { [ -z "$SINGLE_OWNER" ] && [ "$KSM_NOW" = single-owner ]; }; then  doit "Page merging for devices (single-owner box)" sh -c "printf 'single-owner\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' enable --persist"
+elif [ "$SINGLE_OWNER" = 0 ] && [ "$KSM_NOW" = single-owner ]; then
+  doit "Page merging off (--no-single-owner)" sh -c "printf 'shared\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' disable --no-persist"
+fi
+# Code Mode is on by default (no file); --no-code-mode writes the admin's `off`. The file is root's, and an upgrade keeps it.
+# Both files are among the settings the core's namespace copies when section 7 starts the core, so they are written before it
+# 
+if [ "$CODE_MODE" = 0 ]; then
+  doit "Code Mode off (--no-code-mode)" etc_put /etc/frostline run off
+fi
 # ---- 7. the account's units: the core and the daily cleanup -----------------------------------------------------------
 # User units, in /etc/systemd/user (root's, read-only to everyone), enabled in the account's own manager. A restart drains
 # frostline-core (5 s) while systemd keeps the socket, so callers wait instead of being refused; devices are launch units of the
@@ -3119,19 +3134,6 @@ if [ "$PHASE" = apply ]; then
   doit "The old state closed to every account but root" close_old_state /var/lib/frostline ${OLD_STATE:+"$OLD_STATE"} ${DONE_STATE:+"$DONE_STATE"}
 fi
 
-# lab 5 r34 (root's ruling on #1183): device page merging (KSM). MEASURED lab 5 r33: 12-15 -> 23-24 idle devices in 14 GiB.
-# Merged pages are copy-on-write, so a write fault's timing tells a device whether another device holds the same page: a
-# side channel between devices. On a box one person owns that is no secret to keep, so it is on where the admin says so
-# (--single-owner, kept in /etc/frostline/ksm); launch.py's auto mode reads the same file.
-KSM_FILE=/etc/frostline/ksm; KSM_NOW=$(cat "$KSM_FILE" 2>/dev/null || true)
-if [ "$SINGLE_OWNER" = 1 ] || { [ -z "$SINGLE_OWNER" ] && [ "$KSM_NOW" = single-owner ]; }; then  doit "Page merging for devices (single-owner box)" sh -c "printf 'single-owner\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' enable --persist"
-elif [ "$SINGLE_OWNER" = 0 ] && [ "$KSM_NOW" = single-owner ]; then
-  doit "Page merging off (--no-single-owner)" sh -c "printf 'shared\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' disable --no-persist"
-fi
-# Code Mode is on by default (no file); --no-code-mode writes the admin's `off`. The file is root's, and an upgrade keeps it.
-if [ "$CODE_MODE" = 0 ]; then
-  doit "Code Mode off (--no-code-mode)" etc_put /etc/frostline run off
-fi
 echo
 if [ "$MODE" = check ]; then
   echo "  ${D}$WOULD change$([ $WOULD = 1 ] || echo s) would be made. Nothing was changed.${N}"; [ "$FAIL" -eq 0 ]; exit $?

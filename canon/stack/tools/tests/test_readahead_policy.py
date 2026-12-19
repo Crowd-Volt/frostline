@@ -197,6 +197,27 @@ class Installer(unittest.TestCase):
             self.INSTALL,
         )
 
+    def test_every_root_setting_the_installer_writes_is_written_before_the_core_starts(
+        self,
+    ) -> None:
+        """SEC-3454-delta2 FU-1: run, ksm and readahead are in nsd's ADMIN_FILES, copied once into the namespace the core starts in"""
+        import frostline_nsd as N
+
+        start = self.INSTALL.index("user_ctl restart frostline-core.service")
+        for name, write in (
+            ("readahead", "\nreadahead_policy /etc/frostline\n"),
+            ("ksm", "\nKSM_FILE=/etc/frostline/ksm;"),
+            ("run", "etc_put /etc/frostline run off"),
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name, N.ADMIN_FILES)
+                self.assertEqual(self.INSTALL.count(write), 1)
+                self.assertLess(self.INSTALL.index(write), start)
+                self.assertLess(
+                    self.INSTALL.index(write),
+                    self.INSTALL.index("# ---- 7. the account's units"),
+                )
+
     def test_a_link_to_a_folder_at_the_path_is_replaced_too(self) -> None:
         folder = self.etc.parent / "folder"
         folder.mkdir()
