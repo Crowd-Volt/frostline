@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 19 Dec 2026 04:11:44 +0000
+Subject: [PATCH] fix(libkqueue): kept-at-close ghosts go first from a full
+ table, and a kqueue takes its ghosts with it (D375)
+
+What: follow-ups to D372 (SEC read of D372, findings F1, F2 and F4).
+- The udata ghost table (lab 3 0221, 128 per process) marks the ghosts D372 keeps at close. When it is full one of those
+  is reused first, in rotation; a superseded registration's ghost (D107/D296) only when none is left.
+- kqueue_free forgets the freed kqueue's ghosts (a new kqueue at the same address found them), and a fork child resets the
+  ghost mutex and table (kqueue_atfork frees every kqueue of the parent).
+- The "kept at close", "superseded" and "table full" lines each have their own budget (the first 32, then powers of two);
+  a full table's line says which kind was reused.
+- Workloop shim: the owner's EV_ENABLE or EV_DISABLE of a closed note added with EV_VANISHED answers 0 and keeps the record,
+  so its EV_DELETE still finds it and takes the backend's ghost (it zeroed the record and answered ENOENT, and the delete
+  then failed the same way).
+
+Why: since D372 every close of a descriptor with a live EV_VANISHED registration adds a ghost, and some are never deleted
+(a source never cancelled; a kqueue closed with ghosts). Once more than 128 were left, the rotation could reuse a superseded
+ghost: its owner's late delete then fell through to the number's live knote and deleted the newer registration (the class of
+the libdispatch +0x27ACC use-after-free). The kept-at-close lines could use up the one budget the table-full line shares.
+
+Evidence: guest probe kevent_vanish_close gains rows: a superseded registration outlives 200 registrations left behind at
+close; a bare delete of a delivered, closed note answers EINPROGRESS; the write filter, a socket and dup2 keep the
+registration; a new kqueue knows nothing of an old one's ghosts; a workloop's closed note takes EV_DISABLE and EV_ENABLE.
+See the PR for the build and lab runs.
+
+Origin: written for this tree.
+---
+ src/external/libkqueue/src/common/kevent.c    | 77 +++++++++++++++----
+ src/external/libkqueue/src/common/kqueue.c    |  2 +
+ src/external/libkqueue/src/common/private.h   |  2 +
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  |  8 +-
+ 4 files changed, 74 insertions(+), 15 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index dcc97a2..b73ce94 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -143,8 +143,9 @@ static struct kq_udata_ghost {
+     int16_t  filter;
+     int16_t  used;
+     int16_t  disabled;   /* D296: its event was handed out and not re-enabled: a bare EV_DELETE answers EINPROGRESS */
++    int16_t  kept;       /* D375: kept at close (D372), not superseded: the first to go when the table is full */
+ } kq_ghosts[KQ_UDATA_GHOSTS];
+-static unsigned kq_ghost_next;
++static unsigned kq_ghost_next, kq_ghost_kept_next;
+ static pthread_mutex_t kq_ghost_mtx = PTHREAD_MUTEX_INITIALIZER;
+ 
+ /* D296 knote flag, beside private.h's KNFL_*; platform.c sets it: the note's last event never reached userspace, so
+@@ -165,14 +166,15 @@ udata_ghost_find(const struct kqueue *kq, const struct kevent64_s *src)
+ 
+ extern ssize_t write(int, const void *, size_t);
+ 
++/* D375: each kind of line counts against its own budget (*reported), so the "kept at close" lines of a long-running
++ * process cannot use up the one a full table needs */
+ static void
+-udata_ghost_report(const char *what, int filter, unsigned long long ident)
++udata_ghost_report(unsigned long long *reported, const char *what, int filter, unsigned long long ident)
+ {
+-    static unsigned long long reported;
+     char buf[192], num[24];
+     int len = 0, k;
+     const char *parts[] = { "libkqueue: udata-specific registration ", what, " filter=", NULL, " ident=", NULL, " n=", NULL, " (lab 3 0221)\n" };
+-    unsigned long long n = __atomic_add_fetch(&reported, 1, __ATOMIC_RELAXED);
++    unsigned long long n = __atomic_add_fetch(reported, 1, __ATOMIC_RELAXED);
+     long long vals[3] = { filter, (long long)ident, (long long)n }, *v = vals;
+ 
+     /* D244: the first 32, then every power of two, with the total */
+@@ -240,23 +242,69 @@ deferred_delete_report(int filter, unsigned long long ident)
+     (void)write(2, buf, (size_t)len);
+ }
+ 
+-/* Call with kq_ghost_mtx held. */
+-static void
+-udata_ghost_add(const struct kqueue *kq, const struct knote *kn)
++static unsigned long long ghost_reported_superseded, ghost_reported_kept, ghost_reported_full;   /* D375 */
++
++/* Call with kq_ghost_mtx held. D375: when the table is full a ghost kept at close (D372) goes first, in rotation: its
++ * owner's late change then fails with ENOENT, as before D372. A superseded ghost (lab 3 0221, D107/D296) goes only when
++ * no kept one is left: its owner's late change would act on the newer registration's knote. Returns whether it took a
++ * full table's slot (the caller reports it, after the mutex). */
++static int
++udata_ghost_add(const struct kqueue *kq, const struct knote *kn, int kept)
+ {
+     struct kq_udata_ghost *slot = NULL;
++    int full = 0;
+     for (int i = 0; i < KQ_UDATA_GHOSTS; i++)
+         if (!kq_ghosts[i].used) { slot = &kq_ghosts[i]; break; }
++    for (int i = 0; slot == NULL && i < KQ_UDATA_GHOSTS; i++) {
++        struct kq_udata_ghost *g = &kq_ghosts[(kq_ghost_kept_next + i) % KQ_UDATA_GHOSTS];
++        if (g->kept) {
++            slot = g;
++            kq_ghost_kept_next = (unsigned)(g - kq_ghosts) + 1;
++            full = 1;
++        }
++    }
+     if (slot == NULL) {
+         slot = &kq_ghosts[kq_ghost_next++ % KQ_UDATA_GHOSTS];
+-        udata_ghost_report("table full, oldest reused", slot->filter, slot->ident);
++        full = 2;
+     }
+     slot->kq = kq;
+     slot->ident = kn->kev.ident;
+     slot->udata = kn->kev.udata;
+     slot->filter = kn->kev.filter;
+     slot->disabled = kevent_delete_deferrable(kn);
++    slot->kept = (int16_t)kept;
+     slot->used = 1;
++    return full;
++}
++
++static void
++udata_ghost_report_full(int full, int filter, unsigned long long ident)
++{
++    if (full)
++        udata_ghost_report(&ghost_reported_full, full == 1 ? "table full, a kept-at-close one reused" : "table full, oldest reused",
++                           filter, ident);
++}
++
++/* D375: a kqueue that is freed takes its ghosts with it (a new kqueue at the same address must not find them). Called by
++ * kqueue_free. */
++void
++kevent_ghosts_forget(const struct kqueue *kq)
++{
++    pthread_mutex_lock(&kq_ghost_mtx);
++    for (int i = 0; i < KQ_UDATA_GHOSTS; i++)
++        if (kq_ghosts[i].used && kq_ghosts[i].kq == kq)
++            kq_ghosts[i].used = 0;
++    pthread_mutex_unlock(&kq_ghost_mtx);
++}
++
++/* D375: in a fork child (kqueue_atfork, before it frees the parent's kqueues): another thread of the parent may have held
++ * the mutex, and none of the parent's kqueues stays */
++void
++kevent_ghosts_atfork(void)
++{
++    pthread_mutex_init(&kq_ghost_mtx, NULL);
++    for (int i = 0; i < KQ_UDATA_GHOSTS; i++)
++        kq_ghosts[i].used = 0;
+ }
+ 
+ /*
+@@ -281,12 +329,14 @@ kevent_fdclose_keep(struct kqueue *kq, int16_t filter, uint64_t ident)
+     kn = knote_lookup(filt, ident);
+     if (kn == NULL || !(kn->kn_flags & KNFL_REQVANISH) || !(kn->kev.flags & EV_UDATA_SPECIFIC))
+         return;
++    int full = 0;
+     pthread_mutex_lock(&kq_ghost_mtx);
+     struct kevent64_s query = { .ident = kn->kev.ident, .filter = kn->kev.filter, .udata = kn->kev.udata };
+     if (udata_ghost_find(kq, &query) == NULL)
+-        udata_ghost_add(kq, kn);
++        full = udata_ghost_add(kq, kn, 1);
+     pthread_mutex_unlock(&kq_ghost_mtx);
+-    udata_ghost_report("kept at close (EV_VANISHED, D372)", filter, ident);
++    udata_ghost_report_full(full, filter, ident);
++    udata_ghost_report(&ghost_reported_kept, "kept at close (EV_VANISHED, D372)", filter, ident);
+ }
+ 
+ int
+@@ -306,7 +356,7 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+ 
+     /* lab 3 0221: see udata_ghost_find above */
+     if (src->flags & EV_UDATA_SPECIFIC) {
+-        int absorbed = 0, supersede = 0, deferred = 0;
++        int absorbed = 0, supersede = 0, deferred = 0, full = 0;
+         pthread_mutex_lock(&kq_ghost_mtx);
+         struct kq_udata_ghost *g = udata_ghost_find(kq, src);
+         if (g != NULL && !(src->flags & EV_ADD)) {
+@@ -323,7 +373,7 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+             if (g != NULL)
+                 g->used = 0;    /* added again: it becomes the live registration below */
+             if (kn != NULL && kn->kev.udata != src->udata && (src->flags & EV_ADD) && !(src->flags & EV_DELETE)) {
+-                udata_ghost_add(kq, kn);
++                full = udata_ghost_add(kq, kn, 0);
+                 supersede = 1;
+             }
+         }
+@@ -336,7 +386,8 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+         if (absorbed)
+             return (0);
+         if (supersede) {
+-            udata_ghost_report("superseded", src->filter, src->ident);
++            udata_ghost_report_full(full, src->filter, src->ident);
++            udata_ghost_report(&ghost_reported_superseded, "superseded", src->filter, src->ident);
+             knote_delete(filt, kn);
+             kn = NULL;
+         }
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index ae153cb..97e13b6 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -201,6 +201,7 @@ kqueue_free(struct kqueue *kq)
+     /* D328: no reference is left, so no thread is waiting; filter_unregister_all() queued its knotes here too */
+     kqueue_free_list(&kq->kq_tofree_old);
+     kqueue_free_list(&kq->kq_tofree);
++    kevent_ghosts_forget(kq);   /* D375 */
+     free(kq);
+ }
+ 
+@@ -429,6 +430,7 @@ static void _kqueue_close_atfork_cb(int kqfd, void* kqptr, void* private)
+ 
+ void VISIBLE kqueue_atfork(void)
+ {
++    kevent_ghosts_atfork();   /* D375 */
+     if (kqmap != NULL)
+     {
+         // Mutexes are not valid after a fork, reset it to unlocked state
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index ceeaa89..5ead8ac 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -207,6 +207,8 @@ extern const struct kqueue_vtable kqops;
+ 
+ int kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src);
+ void kevent_fdclose_keep(struct kqueue *kq, int16_t filter, uint64_t ident);   /* D372 */
++void kevent_ghosts_forget(const struct kqueue *kq);   /* D375 */
++void kevent_ghosts_atfork(void);   /* D375 */
+ 
+ /*
+  * knote internal API
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index ef6298e..f5f0513 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1387,12 +1387,16 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+          * register this number again, exactly as after Darwin's fdclose. */
+         if(!(e->flags&EV_ADD)) {
+             struct wl_native_note gone=*WL_NN(w,slot);
++            int kept=e->udata==gone.udata &&
++                     (gone.regflags&(EV_VANISHED|EV_UDATA_SPECIFIC))==(EV_VANISHED|EV_UDATA_SPECIFIC);
++            /* D375: the owner's other changes (EV_ENABLE, EV_DISABLE) of such a note succeed and keep the record, as the
++             * backend's ghost does, so its EV_DELETE still finds it (and takes the backend's ghost) */
++            if(kept && !(e->flags&EV_DELETE)) return 0;
+             *WL_NN(w,slot)=(struct wl_native_note){0};
+             /* D372: but Darwin's knote_fdclose keeps a note added with EV_VANISHED until its owner's EV_DELETE, which
+              * libdispatch hands over after the cancel handler closed the descriptor: that delete succeeds. The backend
+              * kept the registration's udata at close (libkqueue kevent_fdclose_keep); this delete takes it. */
+-            if((e->flags&EV_DELETE) && e->udata==gone.udata &&
+-               (gone.regflags&(EV_VANISHED|EV_UDATA_SPECIFIC))==(EV_VANISHED|EV_UDATA_SPECIFIC)) {
++            if(kept) {
+                 struct kevent64_s in,out;struct timespec zero={0,0};to64(e,&in);
+                 in.flags=EV_DELETE|EV_ENABLE|EV_UDATA_SPECIFIC;
+                 (void)sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);

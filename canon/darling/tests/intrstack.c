@@ -15,7 +15,7 @@
 // send waits while the queue is full, then the receive waits for the late reply), a receiver (mach_msg receive only, its
 // messages come late) and a suspender that suspends and resumes the clients and the receiver in a tight loop. Every reply
 // and message is checked (exit 1); a thread that stops making progress for 10 s is a failure (exit 4); a server that died
-// shows as the guest's abort or the runner's time limit.
+// shows as the guest's abort or the runner's time limit. A run with no suspension or no call fails too (exit 5).
 // With "world" as mode, a stopper per pair also stops the whole pair now and then, the server thread first, as a
 // stop-the-world collector does. With "signals", a signaller sends SIGUSR1 whose handler waits 1 ms in a receive of its
 // own, so a suspension often interrupts a call made inside a signal handler (an interrupt nested in another).
@@ -379,6 +379,11 @@ int main(int argc, char** argv) {
 		}
 	}
 	atomic_store(&stop, 1);
+	// a run where nothing was suspended (thread_suspend quietly doing nothing) or no call was made tested nothing
+	if (!atomic_load(&failed) && (!atomic_load(&suspensions) || !atomic_load(&calls))) {
+		fprintf(stderr, "intrstack: the run tested nothing: %lu suspensions, %lu calls\n", atomic_load(&suspensions), atomic_load(&calls));
+		atomic_store(&failed, 5);
+	}
 	// the threads aren't joined: a client can be waiting for a reply that its stopped server never sends
 	printf("ROW intrstack mode=%s pairs=%d clients=%d calls=%lu messages=%lu suspensions=%lu stops=%lu signals=%lu seconds=%.1f\n",
 		*mode ? mode : "intrstack", npairs, nclients, atomic_load(&calls), atomic_load(&messages), atomic_load(&suspensions),

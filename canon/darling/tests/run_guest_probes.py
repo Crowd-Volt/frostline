@@ -63,6 +63,8 @@ ROW_LIMIT = 40
 SERVER_FDS_BACK = {"thread_terminate_self"}
 # probes whose stderr must show that the case under test happened (not only a clean exit)
 EXPECT_STDERR = {"rpc_slot_reuse": "darling: lab3-0228 thread ended inside a receive"}
+# probes whose darlingserver stderr (server.log) must show that the server took the path under test
+EXPECT_SERVER_LOG = {"intrstack": "darlingserver: d371-handler-stack-kept"}
 
 
 def load_hello():
@@ -185,6 +187,10 @@ def run_probe(hello, native, build, runtime, work, name, extra_environment):
         expected = EXPECT_STDERR.get(name)
         if expected and expected not in (work / "guest.err").read_text(errors="replace"):
             raise RuntimeError(f"{name} never printed {expected!r}: the case did not happen, see {work / 'guest.err'}")
+        expected = EXPECT_SERVER_LOG.get(name)
+        if expected and expected not in (work / "server.log").read_text(errors="replace"):
+            raise RuntimeError(f"{name}: darlingserver never printed {expected!r}: the path under test did not run, "
+                               f"see {work / 'server.log'}")
     print(f"Darling guest probe {name}: PASS {ran:.1f} s", flush=True)
 
 

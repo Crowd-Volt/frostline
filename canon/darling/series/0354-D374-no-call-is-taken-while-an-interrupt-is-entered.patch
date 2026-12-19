@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 19 Dec 2026 04:08:12 +0000
+Subject: [PATCH] fix(darlingserver): no call is taken while an interrupt is
+ entered, and the interrupted continuation lives in the interrupt (D374)
+
+What: three follow-ups to D371 (SEC read of D371, findings F2-F4).
+- setPendingCall refuses (-EBUSY, as D305) any call other than interrupt_enter while the thread is entering an interrupt
+  (_interruptedForSignal: from interrupt_enter's start to just before its reply). D305 refused only a thread with a pending
+  call or one parked with a continuation; a thread parked plainly while its interrupt's call was in flight took the call.
+- The continuation an interrupt's handler runs is kept in its InterruptContext (as upstream x86sim/darlingserver does), not
+  in a worker thread_local, and is run in place and cleared there.
+- _keepInterruptHandlerStackLocked writes "darlingserver: d371-handler-stack-kept" to the server's stderr the 1st, 2nd, 4th,
+  ... time, and the guest probe intrstack requires the line, so the build gate shows the D371 path ran.
+
+Why: such a call (only a broken or hostile client sends one: the client waits for interrupt_enter's reply) went to doWork,
+which freed the waiting handler's stack, and InterruptExit then freed the interrupted call's saved stack under it: a
+device-local darlingserver crash. With D371 a handler can come back on another worker than the one it started on, and
+clearing that worker's thread_local could destroy a continuation another microthread was running.
+
+Evidence: guest probe intrstack (gate) now also fails when no suspension happened and when the server never kept a
+handler's stack. See the PR for the build and lab runs.
+
+Origin: written for this tree. The InterruptContext::continuation member follows x86sim/darlingserver 6b4ac2f (PR #9,
+unmerged at port time; GPL-3.0-or-later), credited in NOTICE with D371.
+---
+ .../internal-include/darlingserver/thread.hpp |  4 +++
+ src/external/darlingserver/src/thread.cpp     | 31 +++++++++++++------
+ 2 files changed, 25 insertions(+), 10 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index b92a74c..ac867f2 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -131,6 +131,10 @@ namespace DarlingServer {
+ 			 * stack): the handler's frame and `_syscallReturnHereDuringInterrupt` are on it, and execution comes back to it
+ 			 * when the call returns. It goes back to `_stack` then (see `_takeBackInterruptHandlerStack()`) */
+ 			StackPool::Stack handlerStack;
++			/* D374 (as upstream x86sim/darlingserver keeps it): the continuation the interrupted call was parked with, which the
++			 * interrupt's handler runs. It was a worker thread_local: with D371 the handler can come back on another worker,
++			 * whose copy it then cleared while that worker's own interrupted continuation could still be running */
++			std::function<void()> continuation;
+ 		};
+ 		std::stack<InterruptContext> _interrupts;
+ 		std::queue<std::shared_ptr<Call>> _pendingInterrupts;
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 83f005f..d881a3a 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -570,12 +570,17 @@ bool DarlingServer::Thread::setPendingCall(std::shared_ptr<Call> newPendingCall)
+ 	// (Opus review of D305), so the new call is answered -EBUSY and the parked wait stays exactly as it was. This holds while
+ 	// _pendingCallOverride is set too: every call here is client traffic (callFromMessage is the only caller), and a call
+ 	// resumed under the override may park again with a continuation (D229), where a client call would reach doWork's throw.
++	// D374: nor while an interrupt is being entered (_interruptedForSignal, from InterruptEnter's start to just before its
++	// reply): the client waits for that reply, and the interrupted call may be parked plainly meanwhile. A call here (a hostile
++	// InterruptExit, say) went to doWork, which freed the handler's stack, and the interrupt's stacks with it.
+ 	if (newPendingCall && newPendingCall->number() != Call::Number::InterruptEnter &&
+-	    (_pendingCall || (_suspended && _continuationCallback))) {
++	    (_pendingCall || (_suspended && _continuationCallback) || _interruptedForSignal)) {
+ 		bool hadPending = static_cast<bool>(_pendingCall);
++		bool parked = _suspended && _continuationCallback;
+ 		lock.unlock();
+ 		threadLog.error() << _tid << "(" << _nstid << "): call " << static_cast<int>(newPendingCall->number()) << " refused -EBUSY: the thread "
+-			<< (hadPending ? "already has a pending call" : "is parked with a continuation") << " (D305)" << threadLog.endLog;
++			<< (hadPending ? "already has a pending call" : parked ? "is parked with a continuation" : "is entering an interrupt")
++			<< (hadPending || parked ? " (D305)" : " (D374)") << threadLog.endLog;
+ 		Server::sharedInstance().sendMessage(newPendingCall->lab3FailureReply(-EBUSY));
+ 		return false;
+ 	}
+@@ -2295,8 +2300,6 @@ void DarlingServer::Thread::_scheduleRelease() {
+ 	});
+ };
+ 
+-static thread_local std::function<void()> interruptedContinuation = nullptr;
+-
+ void DarlingServer::Thread::_handleInterruptEnterForCurrentThread() {
+ 	// FIXME: this currently does not work properly if the thread was suspended waiting for a lock
+ 
+@@ -2321,8 +2324,7 @@ void DarlingServer::Thread::_handleInterruptEnterForCurrentThread() {
+ 
+ 		currentThreadVar->_interruptedForSignal = true;
+ 
+-		interruptedContinuation = currentThreadVar->_interruptedContinuation;
+-		currentThreadVar->_interruptedContinuation = nullptr;
++		currentThreadVar->_interrupts.top().continuation = std::exchange(currentThreadVar->_interruptedContinuation, nullptr);   /* D374 */
+ 		currentThreadVar->_interrupts.top().handlerStackBase = currentThreadVar->_stack.base;   /* D371 */
+ 	}
+ 
+@@ -2332,8 +2334,10 @@ void DarlingServer::Thread::_handleInterruptEnterForCurrentThread() {
+ 	getcontext(&currentThreadVar->_syscallReturnHereDuringInterrupt);
+ 
+ 	if (!currentThreadVar->_didSyscallReturnDuringInterrupt) {
+-		if (interruptedContinuation) {
+-			interruptedContinuation();
++		// D374: run it in place (the interrupt outlives the call; a copy here would never be destroyed when the call returns
++		// through syscallReturn's setcontext)
++		if (auto& continuation = currentThreadVar->_interrupts.top().continuation) {
++			continuation();
+ 		} else if (currentThreadVar->_interrupts.top().interruptedCall) {
+ 			currentThreadVar->_handlingInterruptedCall = true;
+ 			currentThreadVar->_pendingCallOverride = true;
+@@ -2350,11 +2354,11 @@ void DarlingServer::Thread::_handleInterruptEnterForCurrentThread() {
+ 		currentThreadVar->_pendingCallOverride = false;
+ 	}
+ 
+-	interruptedContinuation = nullptr;
+-
+ 	{
+ 		std::unique_lock lock(currentThreadVar->_rwlock);
+ 
++		currentThreadVar->_interrupts.top().continuation = nullptr;   /* D374 */
++
+ 		currentThreadVar->_takeBackInterruptHandlerStack(currentThreadVar->_interrupts.top());   /* D371 */
+ 
+ 		if (currentThreadVar->_interrupts.top().savedStack.isValid()) {
+@@ -2384,6 +2388,13 @@ bool DarlingServer::Thread::_keepInterruptHandlerStackLocked() {
+ 		return false;
+ 	}
+ 	interrupt.handlerStack = std::exchange(_stack, StackPool::Stack());
++	// D374: one line on the server's stderr (the run's server.log) the 1st, 2nd, 4th, ... time: the guest probe intrstack
++	// requires it, so the build gate shows this path ran
++	static std::atomic<unsigned long long> kept{0};
++	unsigned long long n = kept.fetch_add(1, std::memory_order_relaxed) + 1;
++	if ((n & (n - 1)) == 0) {
++		dprintf(2, "darlingserver: d371-handler-stack-kept tid=%d n=%llu\n", static_cast<int>(_tid), n);
++	}
+ 	return true;
+ };
+ 

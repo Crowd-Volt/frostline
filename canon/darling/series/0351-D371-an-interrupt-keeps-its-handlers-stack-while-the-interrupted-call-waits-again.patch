@@ -22,7 +22,7 @@ continuation on the thread's kernel stack, which nothing else can take.
 Evidence: guest probe intrstack (ported from x86sim tests/arm64/intrstack.c): receivers parked in mach_msg, suspended and
 resumed in a tight loop, with late replies. See the PR for the lab runs before and after.
 
-Origin: ported from x86sim/darlingserver 6b4ac2f (PR #9, by designgears), GPL-3.0-or-later; our tree names the current
+Origin: ported from x86sim/darlingserver 6b4ac2f (PR #9, by designgears, unmerged at port time), GPL-3.0-or-later; our tree names the current
 thread currentThreadVar and keeps the interrupted continuation in a thread_local, so the code is adapted, not applied.
 ---
  .../internal-include/darlingserver/thread.hpp | 12 +++
