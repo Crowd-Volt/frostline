@@ -124,6 +124,8 @@ runs:
         FL_ACTION_REF: ${{ github.action_ref }}
         FL_TAG: ${{ inputs.version }}
         FL_INSTALL: ${{ inputs.install }}
+        FL_ERRORS: ${{ runner.temp }}/frostline-results/error.txt
+        FL_OUT: ${{ runner.temp }}/frostline-results
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" preflight
     - name: Restore the kit
       if: inputs.install == 'true' && inputs.cache == 'true'
@@ -132,6 +134,7 @@ runs:
         path: ${{ runner.temp }}/frostline-kit
         key: frostline-kit-${{ steps.pre.outputs.tag }}-${{ inputs.kit-repository }}
     - name: Install Frostline
+      id: install
       if: inputs.install == 'true'
       shell: bash
       env:
@@ -142,6 +145,7 @@ runs:
         FL_PLATFORM: ${{ inputs.xctest-platform }}
         FL_IMPORT_FROM: ${{ inputs.import-from }}
         FL_MAKE_ROOM: ${{ inputs.make-room }}
+        FL_ERRORS: ${{ runner.temp }}/frostline-results/error.txt
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" install
     - name: Put the JavaScript into the React Native build
       id: rn
@@ -154,6 +158,7 @@ runs:
         FL_RN_ENTRY_FILE: ${{ inputs.rn-entry-file }}
         FL_RN_HERMESC: ${{ inputs.rn-hermesc }}
         FL_RN_OUT: ${{ runner.temp }}/frostline-rn
+        FL_ERRORS: ${{ runner.temp }}/frostline-results/error.txt
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/rn-push.sh"
     - name: Run the tests
       id: run
@@ -172,6 +177,7 @@ runs:
         FL_REVIEW: ${{ inputs.review }}
         FL_REVIEW_REVISION: ${{ inputs.review-revision }}
         FL_REVIEW_BASE: ${{ inputs.review-base }}
+        FL_ERRORS: ${{ runner.temp }}/frostline-results/error.txt
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/run.sh"
     - name: Upload the recording
       id: recording
@@ -217,9 +223,11 @@ runs:
           const fs = require('fs');
           const marker = `<!-- frostline-action:${process.env.FL_JOB} -->`;
           const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+          // the recorded flow's name is untrusted: shown as typed, the same rule as md.sh's md_text
+          const mdText = (t) => t.replace(/[\r\n\t]/g, ' ').replace(/[!-\/:-?[-`{-~]/g, '\\$&').replace(/@/g, '@&#8203;');
           const links = [];
           if (process.env.FL_REVIEW_URL) links.push(`[Review the states](${process.env.FL_REVIEW_URL.replace(/\/$/, '')}/gh/${context.runId}/${process.env.GITHUB_RUN_ATTEMPT})`);
-          if (process.env.FL_RECORDING_URL) links.push(`[▶ Recording of \`${process.env.FL_RECORDED}\`](${process.env.FL_RECORDING_URL})`);
+          if (process.env.FL_RECORDING_URL) links.push(`[▶ Recording${process.env.FL_RECORDED ? ` of ${mdText(process.env.FL_RECORDED)}` : ''}](${process.env.FL_RECORDING_URL})`);
           if (process.env.FL_RESULTS_URL) links.push(`[Results](${process.env.FL_RESULTS_URL})`);
           links.push(`[Run](${run})`);
           const body = `${marker}\n${fs.readFileSync(process.env.FL_SUMMARY, 'utf8')}\n${links.join(' · ')}\n`;
@@ -228,6 +236,21 @@ runs:
           const mine = comments.find((c) => c.body.startsWith(marker));
           if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
           else await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+    - name: Write the job summary
+      # whatever stopped the job: the tests' summary, or the step that failed, capped at GitHub's 1 MiB
+      if: always()
+      shell: bash
+      env:
+        FL_OUT: ${{ runner.temp }}/frostline-results
+        FL_OUTCOME_PRE: ${{ steps.pre.outcome }}
+        FL_OUTCOME_INSTALL: ${{ steps.install.outcome }}
+        FL_OUTCOME_RN: ${{ steps.rn.outcome }}
+        FL_OUTCOME_RUN: ${{ steps.run.outcome }}
+        FL_RECORDING_URL: ${{ steps.recording.outputs.artifact-url }}
+        FL_RECORDED: ${{ steps.run.outputs.flow-recorded }}
+        FL_RESULTS_URL: ${{ steps.results.outputs.artifact-url }}
+        FL_ERRORS: ${{ runner.temp }}/frostline-results/error.txt
+      run: bash "$GITHUB_ACTION_PATH/canon/ci/action/summary.sh"
     - name: Fail on a failed test
       if: steps.run.outputs.result == 'failed'
       shell: bash

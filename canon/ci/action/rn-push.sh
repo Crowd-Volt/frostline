@@ -4,7 +4,15 @@
 # change since that build stops the job with the push's own words: it needs a new Mac build.
 set -uo pipefail
 
-fail() { echo "::error::$1" >&2; exit 1; }
+# a refusal is also kept for the job summary (summary.sh): FL_ERRORS, when the action names one, and never through a link
+# or into what is not a plain file
+fail() {
+  echo "::error::$1" >&2
+  if [[ ${FL_ERRORS:-} == /* && ! -L $FL_ERRORS && ( ! -e $FL_ERRORS || -f $FL_ERRORS ) ]]; then
+    mkdir -p -- "${FL_ERRORS%/*}" && printf '%s\n' "$1" >> "$FL_ERRORS"
+  fi
+  exit 1
+}
 out() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 
 [[ ${FL_RN_OUT:-} == /* ]] || fail "FL_RN_OUT must be an absolute path."

@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # The action's test half: the XCTest products, then the flows, then a short recording of one flow. Writes FL_OUT/summary.md
-# (the job summary and the pull request comment) and the step outputs result, recording and flow-recorded. Exits 0 even
-# when a test fails: the action's last step fails the job, after the results are uploaded and the comment is posted.
+# (the job summary, which summary.sh writes, and the pull request comment) and the step outputs result, recording and
+# flow-recorded. Exits 0 even when a test fails: the action's last step fails the job, after the results are uploaded and
+# the comment is posted.
 set -uo pipefail
+. "${BASH_SOURCE[0]%/*}/md.sh"   # md_text: untrusted names into the summary
 
-fail() { echo "::error::$1" >&2; exit 1; }
+# a refusal is also kept for the job summary (summary.sh): FL_ERRORS, when the action names one, and never through a link
+# or into what is not a plain file
+fail() {
+  echo "::error::$1" >&2
+  if [[ ${FL_ERRORS:-} == /* && ! -L $FL_ERRORS && ( ! -e $FL_ERRORS || -f $FL_ERRORS ) ]]; then
+    mkdir -p -- "${FL_ERRORS%/*}" && printf '%s\n' "$1" >> "$FL_ERRORS"
+  fi
+  exit 1
+}
 out() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 # the release name, from the JSON answer (`frostline --version` is one line of text unless --json asks)
 release() {
@@ -40,7 +50,7 @@ row() {   # name, rc, junit (may be absent), seconds
   if [[ $2 == 0 && $bad == 0 ]]; then status=passed; else status=failed; failed=1; ((bad == 0)) && bad=$total; fi
   rows+=("| $1 | $status | $((total - bad)) / $total | $4 s |")
   if [[ $status == failed && -f $3 ]]; then
-    while IFS= read -r name; do [[ -z $name ]] || notes+=("- $1: \`$name\` failed"); done < <(junit_failed "$3")
+    while IFS= read -r name; do [[ -z $name ]] || notes+=("- $1: $(md_text "$name") failed"); done < <(junit_failed "$3")
   fi
 }
 
@@ -147,9 +157,9 @@ if [[ -n $record_flow ]]; then
   fi
   frostline down --wait > /dev/null || true
   if (( single )); then
-    row "Flow \`$(basename "$record_flow")\`" $rc - $((SECONDS - t))
+    row "Flow $(md_text "$(basename "$record_flow")")" $rc - $((SECONDS - t))
   elif (( rc != 0 )); then
-    notes+=("- the recorded run of \`$(basename "$record_flow")\` failed")
+    notes+=("- the recorded run of $(md_text "$(basename "$record_flow")") failed")
   fi
   out flow-recorded "$(basename "$record_flow")"
 fi
@@ -165,5 +175,4 @@ out recording "$recording"
   echo
   echo "Frostline $(release), on $(grep -m1 '^CPU part' /proc/cpuinfo | awk '{print "CPU part " $NF}'), $(nproc) vCPU."
 } > "$FL_OUT/summary.md"
-[[ -z ${GITHUB_STEP_SUMMARY:-} ]] || cat "$FL_OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
 out result "$([[ $failed == 0 ]] && echo passed || echo failed)"

@@ -7,11 +7,22 @@ set -euo pipefail
 # the trust anchor: the release key of this action's own checkout, found before any cd; nothing in the environment replaces it
 RELEASE_KEY=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/release-key.pub
 
-fail() { echo "::error::$1" >&2; exit 1; }
+# a refusal is also kept for the job summary (summary.sh): FL_ERRORS, when the action names one, and never through a link
+# or into what is not a plain file
+fail() {
+  echo "::error::$1" >&2
+  if [[ ${FL_ERRORS:-} == /* && ! -L $FL_ERRORS && ( ! -e $FL_ERRORS || -f $FL_ERRORS ) ]]; then
+    mkdir -p -- "${FL_ERRORS%/*}" && printf '%s\n' "$1" >> "$FL_ERRORS"
+  fi
+  exit 1
+}
 out() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 step=${1:-}
 
 preflight() {
+  # a second use of the action in one job starts with no summary and no refusal of the first one
+  [[ ${FL_ERRORS:-} != /* ]] || rm -f -- "$FL_ERRORS" 2> /dev/null || true
+  [[ ${FL_OUT:-} != /* ]] || rm -f -- "$FL_OUT/summary.md" 2> /dev/null || true
   [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] ||
     fail "Use a Linux Arm64 runner such as ubuntu-24.04-arm."
   # Frostline runs iOS code natively, so the CPU needs Apple M1's feature level. GitHub's arm64 runners have it (Neoverse

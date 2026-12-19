@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 INSTALL = 'canon/ci/action/install.sh'
 RUN = 'canon/ci/action/run.sh'
 RN_PUSH = 'canon/ci/action/rn-push.sh'
+SUMMARY = 'canon/ci/action/summary.sh'
 N2 = 'Features\t: fp asimd atomics asimdrdm jscvt fcma lrcpc sha3 asimddp ilrcpc flagm sb\nCPU part\t: 0xd49\n'
 N1 = 'Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\nCPU part\t: 0xd0c\n'
 # the fake frostline: `test` writes the JUnit file FAKE_JUNIT names (or none) and exits FAKE_RC; record writes a video
@@ -89,6 +90,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
                    FL_REPOSITORY='crowd-volt/frostline', FL_KIT_DIR=str(self.root / 'kit'), FL_CPUINFO=str(self.cpu),
                    GITHUB_OUTPUT=str(self.root / 'output'), FAKE_LOG=str(self.root / 'log'),
                    FL_OUT=str(self.root / 'results'), FL_REC_DIR=str(self.root / 'rec'), FL_JOB='ios',
+                   FL_ERRORS=str(self.root / 'results/error.txt'),
                    TEST_SIGNING_KEY=str(self.key))
         env.update(updates)
         return env
@@ -295,7 +297,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertFalse((self.root / 'results/recording').exists())   # the frames stay on the runner
         summary = (self.root / 'results/summary.md').read_text()
         self.assertIn('### ✅ iOS tests passed', summary)
-        self.assertIn('| Flow `login.yaml` | passed | 1 / 1 |', summary)
+        self.assertIn('| Flow login\\.yaml | passed | 1 / 1 |', summary)
         self.assertIn('Frostline canon 9.9.9, on', summary)   # the release, not the version JSON (probe 12-15)
 
     def test_a_suite_reports_its_failed_flows_and_records_one(self):
@@ -312,7 +314,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         summary = (self.root / 'results/summary.md').read_text()
         self.assertIn('### ❌ iOS tests failed', summary)
         self.assertIn('| Flows | failed | 1 / 2 |', summary)
-        self.assertIn('- Flows: `login shows home` failed', summary)
+        self.assertIn('- Flows: login shows home failed', summary)
 
     def test_on_a_hosted_runner_the_suite_goes_down_before_the_recording(self):
         # bg-idle 12-18: the suite's standbys made the recording's up a second device, refused beside the shared-cache build
@@ -358,6 +360,243 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             with self.subTest(case=case):
                 self.assertNotEqual(self.run_tests(**case).returncode, 0)
 
+    def summarize(self, **updates):
+        """summary.sh as the action's always() step runs it; the job summary file's text"""
+        summary = self.root / 'step-summary'
+        summary.write_text('')
+        result = subprocess.run(['bash', str(ROOT / SUMMARY)], env=self.env(GITHUB_STEP_SUMMARY=str(summary), **updates),
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return summary.read_bytes().decode()
+
+    def test_the_summary_step_always_runs_last_before_the_failure(self):
+        text = (ROOT / 'action.yml').read_text()
+        step = text[text.index('- name: Write the job summary'):text.index('- name: Fail on a failed test')]
+        self.assertIn('if: always()', step)
+        self.assertIn(f'bash "$GITHUB_ACTION_PATH/{SUMMARY}"', step)
+        for ref in ('steps.pre.outcome', 'steps.install.outcome', 'steps.rn.outcome', 'steps.run.outcome'):
+            self.assertIn(ref, step)
+        self.assertIn('id: install', text)
+        self.assertEqual(text.count('FL_ERRORS: ${{ runner.temp }}/frostline-results/error.txt'), 5)   # every script step
+        self.assertLess(text.index('- name: Comment on the pull request'), text.index('- name: Write the job summary'))
+        self.assertNotIn('GITHUB_STEP_SUMMARY', (ROOT / RUN).read_text())   # one writer: summary.sh
+
+    def test_the_tests_summary_with_its_links(self):
+        xct = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FAKE_JUNIT=PASS2, FL_RECORD_SECONDS='0', GITHUB_STEP_SUMMARY=str(self.root / 'x'))
+        self.assertEqual(xct.returncode, 0, xct.stderr)
+        self.assertFalse((self.root / 'x').exists())   # run.sh leaves the job summary to summary.sh
+        text = self.summarize(FL_OUTCOME_PRE='success', FL_OUTCOME_INSTALL='success', FL_OUTCOME_RN='skipped',
+                              FL_OUTCOME_RUN='success', FL_RESULTS_URL='https://example.test/r', FL_RECORDED='login.yaml',
+                              FL_RECORDING_URL='https://example.test/v')
+        self.assertTrue(text.startswith('### ✅ iOS tests passed'), text)
+        self.assertIn('| XCTest | passed | 2 / 2 |', text)
+        self.assertIn('\n[▶ Recording of login\\.yaml](https://example.test/v) · [Results](https://example.test/r)\n', text)
+
+    def test_a_failed_install_still_writes_a_summary(self):
+        text = self.summarize(FL_OUTCOME_PRE='success', FL_OUTCOME_INSTALL='failure', FL_OUTCOME_RN='skipped', FL_OUTCOME_RUN='skipped')
+        self.assertIn('### ❌ iOS tests did not run', text)
+        self.assertIn('- **Install Frostline** failed: its log says why', text)
+        self.assertNotIn('Run the tests', text)
+        self.assertIn('**Run the tests** was cancelled', self.summarize(FL_OUTCOME_RUN='cancelled'))
+
+    def test_a_refusal_of_run_reaches_the_summary(self):
+        self.assertNotEqual(self.run_tests(FL_XCT_PRODUCTS='p', FL_DEVICES='9').returncode, 0)
+        text = self.summarize(FL_OUTCOME_RUN='failure')
+        self.assertIn('- **Run the tests** failed', text)
+        self.assertIn('> devices must be 1 to 8\\.', text)
+
+    def test_a_refusal_of_install_or_the_rn_push_reaches_the_summary(self):
+        self.assertNotEqual(self.install(GH_TOKEN='').returncode, 0)
+        self.assertIn('> The token input is empty\\.', self.summarize(FL_OUTCOME_PRE='success', FL_OUTCOME_INSTALL='failure'))
+        (self.root / 'results/error.txt').unlink()
+        self.assertNotEqual(self.rn_push(FL_RN_OUT='rel').returncode, 0)
+        text = self.summarize(FL_OUTCOME_RN='failure')
+        self.assertIn('- **Put the JavaScript into the React Native build** failed', text)
+        self.assertIn('> FL\\_RN\\_OUT must be an absolute path\\.', text)
+
+    def test_a_relative_errors_path_keeps_no_refusal_and_writes_nowhere(self):
+        result = subprocess.run(['bash', str(ROOT / RUN)], env=self.env(FL_XCT_PRODUCTS='p', FL_DEVICES='9', FL_ERRORS='rel'),
+                                cwd=self.root, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'rel').exists())
+        text = self.summarize(FL_ERRORS='rel', FL_OUTCOME_RUN='failure')
+        self.assertIn('- **Run the tests** failed', text)
+        self.assertNotIn('>', text)
+        self.assertEqual(self.summarize(FL_OUT='rel', FL_OUTCOME_RUN='failure'), '')
+
+    def test_no_summary_when_nothing_ran_or_no_summary_file(self):
+        self.assertEqual(self.summarize(FL_OUTCOME_PRE='success', FL_OUTCOME_INSTALL='success', FL_OUTCOME_RUN='skipped'), '')
+        result = subprocess.run(['bash', str(ROOT / SUMMARY)], env=self.env(FL_OUTCOME_RUN='failure'), text=True, capture_output=True)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+
+    def test_a_summary_over_one_mib_is_cut_at_a_line(self):
+        (self.root / 'results').mkdir()
+        row = '| Flow `é—ü` | failed | 0 / 1 |\n'   # multi-byte, so a byte cut could split a character
+        (self.root / 'results/summary.md').write_text('### ❌ iOS tests failed\n' + row * (2 * 1024 * 1024 // len(row.encode())))
+        out = (self.root / 'step-summary')
+        text = self.summarize(FL_RESULTS_URL='https://example.test/r')
+        self.assertLessEqual(len(out.read_bytes()), 1024 * 1024)
+        self.assertTrue(text.endswith('\n\n_The summary was cut here: GitHub keeps at most 1 MiB. The results artifact has all of it._\n'))
+        kept = text.split('\n_The summary was cut')[0]
+        self.assertTrue(kept.endswith(row), kept[-80:])
+
+
+    # what a fork's pull request controls (flow and test names, the app's name and paths in a refusal) shows as
+    # typed: no code span closed, no link, no HTML tag, no mention, no new line or table cell
+    HOSTILE = 'x`](https:\\/\\/evil.example) [`|cell @octocat'
+
+    def assert_inert(self, text):
+        for raw in ('`](', '](https:\\/', '<b>', '</b>', '@octocat', '\nnext'):
+            self.assertNotIn(raw, text)
+        self.assertNotRegex(text, r'(?<!\\)\|cell')   # no new table cell
+        self.assertIn('@&#8203;octocat', text)
+
+    def test_untrusted_names_and_refusals_show_as_typed(self):
+        (self.root / 'results').mkdir()
+        (self.root / 'results/error.txt').write_text('frostline up ' + self.HOSTILE + ' failed: <b>bold</b>\nnext line\n')
+        text = self.summarize(FL_OUTCOME_RUN='failure', FL_RECORDED=self.HOSTILE, FL_RECORDING_URL='https://example.test/v')
+        self.assert_inert(text)
+        quoted = [line for line in text.splitlines() if line.startswith('> ')]
+        self.assertEqual(len(quoted), 2, text)
+        self.assertIn('[▶ Recording of x\\`\\]\\(https', text)
+        self.assertTrue(text.rstrip().endswith('](https://example.test/v)'), text)
+        # a failed test's name in the tests' own summary
+        bad = FAIL1.replace('login shows home', self.HOSTILE)
+        self.assertEqual(self.run_tests(FL_XCT_PRODUCTS=str(self.root), FAKE_JUNIT=bad, FL_RECORD_SECONDS='0').returncode, 0)
+        self.assert_inert(self.summarize(FL_OUTCOME_RUN='success'))
+
+    def test_a_link_is_kept_only_to_a_plain_https_address(self):
+        # the scheme alone drops each of the first five
+        for url in ('javascript:alert%281%29', 'data:text/html,x', '//evil.example/x', 'HTTPS://example.test/r', 'http://example.test/r',
+                    'javascript:alert(1)', 'https://example.test/a)b', 'https://example.test/a b'):
+            with self.subTest(url=url):
+                self.assertNotIn('Results', self.summarize(FL_OUTCOME_RUN='failure', FL_RESULTS_URL=url))
+
+    # names a flow file can really have (no /), with HTML entities standing in for what it cannot
+    FILE_NAMES = ('x`](https:&#47;&#47;evil.example) @octocat [`.yaml',
+                  'x&#96;](https&#58;&#47;&#47;evil.example) &#64;octocat [&#96;.yaml')
+
+    def comment(self, **updates):
+        """the PR comment step's github-script, run by node with a stand-in context and github; the comment's body"""
+        node = shutil.which('node')
+        self.assertTrue(node, 'node is needed to run the comment step')
+        text = (ROOT / 'action.yml').read_text()
+        step = text[text.index('- name: Comment on the pull request'):text.index('- name: Write the job summary')]
+        lines = step[step.index('script: |') + len('script: |'):].splitlines()[1:]
+        (self.root / 'comment.js').write_text('\n'.join(line[10:] for line in lines) + '\n')
+        (self.root / 'harness.js').write_text("""
+const fs = require('fs');
+const context = { serverUrl: 'https://github.example', repo: { owner: 'o', repo: 'r' }, runId: 7, payload: { pull_request: { number: 3 } } };
+let posted = null;
+const issues = { listComments() {}, createComment: async (a) => { posted = a.body; }, updateComment: async (a) => { posted = a.body; } };
+const github = { paginate: async () => [], rest: { issues } };
+const AsyncFunction = (async () => {}).constructor;
+new AsyncFunction('require', 'context', 'github', fs.readFileSync(process.argv[2], 'utf8'))(require, context, github)
+  .then(() => process.stdout.write(posted));
+""")
+        (self.root / 'summary.md').write_text('### ✅ iOS tests passed\n')
+        env = dict(PATH=os.environ.get('PATH', ''), FL_SUMMARY=str(self.root / 'summary.md'), FL_JOB='ios', GITHUB_RUN_ATTEMPT='1', **updates)
+        result = subprocess.run([node, str(self.root / 'harness.js'), str(self.root / 'comment.js')], env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def md_text_js(self, value):
+        """the comment step's mdText, run by node"""
+        text = (ROOT / 'action.yml').read_text()
+        line = next(line.strip() for line in text.splitlines() if line.strip().startswith('const mdText = '))
+        result = subprocess.run([shutil.which('node') or 'node', '-e', line + '; process.stdout.write(mdText(process.argv[1]))', value],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def md_text_sh(self, value):
+        result = subprocess.run(['bash', '-c', f'. "{ROOT / "canon/ci/action/md.sh"}"; md_text "$1"', 'md', value], text=True, capture_output=True,
+                                env=dict(PATH=os.environ.get('PATH', '')))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_the_pr_comment_shows_the_recorded_name_as_typed(self):
+        for name in self.FILE_NAMES + (self.HOSTILE,):
+            with self.subTest(name=name):
+                body = self.comment(FL_RECORDED=name, FL_RECORDING_URL='https://example.test/v')
+                links = body.rstrip('\n').splitlines()[-1]
+                self.assertEqual(links.count(']('), 2, links)   # the recording and the run, nothing else
+                self.assertTrue(links.startswith('[▶ Recording of x'), links)
+                self.assertIn('](https://example.test/v) · [Run](https://github.example/o/r/actions/runs/7)', links)
+                label = links[len('[▶ Recording of '):links.index('](https://example.test/v)')]
+                bare = re.sub(r'\\[!-/:-?\[-`{-~]', '', label.replace('@&#8203;', ''))   # every mark escaped, every @ broken
+                self.assertIsNone(re.search(r'[!-/:-@\[-`{-~]', bare), label)
+                self.assertNotIn('@octocat', links)
+        self.assertTrue(self.comment(FL_RECORDING_URL='https://example.test/v').rstrip().splitlines()[-1].startswith('[▶ Recording](https://example.test/v)'))
+
+    def test_the_comment_escapes_as_the_summary_does(self):
+        for value in self.FILE_NAMES + (self.HOSTILE, 'a\nb\rc\td', '<b>&amp;</b> *x* _y_ ~z~ #1 | ! " $ % \' + , - . / : ; = ? \\ ^ { }', 'plain name'):
+            with self.subTest(value=value):
+                self.assertEqual(self.md_text_js(value), self.md_text_sh(value))
+
+    # a line break or tab in a name folds to a space
+    def test_md_text_folds_line_breaks_and_tabs(self):
+        self.assertEqual(self.md_text_sh('a\nb\r\nc\td'), 'a b  c d')
+        self.assertEqual(self.md_text_sh('# x\n| y'), '\\# x \\| y')
+
+    # a second use of the action in one job never shows the first one's summary or refusal
+    def test_preflight_clears_the_last_summary_and_refusal(self):
+        (self.root / 'results').mkdir()
+        (self.root / 'results/summary.md').write_text('### ✅ iOS tests passed\n')
+        (self.root / 'results/error.txt').write_text('an old refusal\n')
+        result = self.install('preflight', FL_INSTALL='false')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / 'results/summary.md').exists())
+        self.assertFalse((self.root / 'results/error.txt').exists())
+        text = self.summarize(FL_OUTCOME_PRE='success', FL_OUTCOME_INSTALL='failure')
+        self.assertIn('### ❌ iOS tests did not run', text)
+        self.assertNotIn('passed', text)
+        self.assertNotIn('an old refusal', text)
+
+    # a summary that cannot be written, or no temporary file, never fails the job
+    def test_the_summary_never_fails_the_job(self):
+        (self.root / 'results').mkdir()
+        (self.root / 'results/summary.md').write_text('### ✅ iOS tests passed\n')
+        for name, env in {
+            'summary in a missing folder': dict(GITHUB_STEP_SUMMARY=str(self.root / 'missing/summary')),
+            'summary is a folder': dict(GITHUB_STEP_SUMMARY=str(self.root / 'results')),
+            'no temporary folder': dict(GITHUB_STEP_SUMMARY=str(self.root / 'step-summary'), TMPDIR=str(self.root / 'missing')),
+        }.items():
+            with self.subTest(name):
+                result = subprocess.run(['bash', str(ROOT / SUMMARY)], env=self.env(FL_OUTCOME_RUN='success', **env), text=True,
+                                        capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('::warning::', result.stderr)
+        # an unreadable summary.md: its read fails, and the step still ends 0 (under `set -e` it would end 1: M9)
+        (self.root / 'results/summary.md').chmod(0)
+        self.addCleanup((self.root / 'results/summary.md').chmod, 0o644)
+        self.assertEqual(self.summarize(FL_OUTCOME_RUN='success', FL_RESULTS_URL='https://example.test/r').strip(),
+                         '[Results](https://example.test/r)')
+
+    # a linked or non-regular summary.md or error.txt is neither read nor written through; at most 4 KiB of
+    # error.txt is quoted
+    def test_links_and_odd_files_are_not_followed(self):
+        secret = self.root / 'secret'
+        secret.write_text('a secret line\n')
+        results = self.root / 'results'
+        results.mkdir()
+        (results / 'error.txt').symlink_to(secret)
+        (results / 'summary.md').symlink_to(secret)
+        self.assertNotEqual(self.run_tests(FL_XCT_PRODUCTS='p', FL_DEVICES='9').returncode, 0)
+        self.assertEqual(secret.read_text(), 'a secret line\n')   # fail() wrote nothing through the link
+        text = self.summarize(FL_OUTCOME_RUN='failure')
+        self.assertIn('- **Run the tests** failed', text)
+        self.assertNotIn('secret', text)
+        for f in ('error.txt', 'summary.md'):
+            (results / f).unlink()
+        (results / 'error.txt').mkdir()
+        self.assertNotIn('>', self.summarize(FL_OUTCOME_RUN='failure'))
+        (results / 'error.txt').rmdir()
+        (results / 'error.txt').write_text('y' * 100 + '\n' + 'z' * 10000 + '\n')
+        text = self.summarize(FL_OUTCOME_RUN='failure')
+        quoted = ''.join(line[2:] for line in text.splitlines() if line.startswith('> '))
+        self.assertEqual(quoted.count('y'), 100)
+        self.assertEqual(quoted.count('z'), 4096 - 101)
 
     def rn_push(self, deps=True, **updates):
         shell = self.root / 'build' / 'MyApp.app'
