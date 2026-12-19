@@ -57,10 +57,11 @@ function addShape(CK, p, rect, radii, smooth) {
   }
   // continuous corners: the device's corner curve (radius 1, top-left, from the top edge to the left edge) per corner,
   // each cut at the rect's midlines; clockwise from the top-right corner. compose clamps each radius to half the rect and
-  // drops empty or non-finite rects; the shape does not rely on that: a rect with no room is a plain rect, a
-  // radius that is not a positive number is a square corner, and one past half is half
+  // drops empty or non-finite rects; the shape does not rely on that: a rect with no room or a
+  // side that is not finite is a plain rect, a radius that is not a positive number is a square corner, and one past half
+  // is half
   const half = Math.min(w, h) / 2;
-  if (!(half > 0)) { p.addRect(CK.XYWHRect(x, y, w, h)); return; }
+  if (!(half > 0) || !Number.isFinite(w) || !Number.isFinite(h)) { p.addRect(CK.XYWHRect(x, y, w, h)); return; }
   const pts = [];
   const corner = (r0, ox, oy, sx, sy, reverse) => {
     const r = r0 > 0 ? Math.min(r0, half) : 0;

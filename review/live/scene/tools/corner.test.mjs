@@ -115,8 +115,20 @@ test('shapePath: NaN, infinite, negative and huge radii never throw; the outline
   assert.equal(n, 500);
 });
 
+test('shapePath: a radius past half draws as half, whether all four corners are past it or one is (SEC-3508 FU-A)', () => {
+  const rect = [10, 20, 120, 52], half = 26;
+  for (const big of [200, 1e6, 3.4e38, Infinity]) {
+    const all = outline(rect, [big, big, big, big], 0), want = outline(rect, [half, half, half, half], 0);
+    assert.ok(want.pts.length > 4);
+    assert.deepEqual(all, want, `radius ${big}`);
+    const one = outline(rect, [8, big, 8, 8], 0), oneWant = outline(rect, [8, half, 8, 8], 0);
+    assert.deepEqual(one, oneWant, `one corner at ${big}`);
+  }
+});
+
 test('shapePath: zero, negative, denormal and non-finite sizes are a plain rect, not a throw', () => {
-  for (const [w, h] of [[0, 40], [40, 0], [-40, 30], [30, -1], [1e-45, 1e-45], [NaN, 40], [40, Infinity * 0]]) {
+  for (const [w, h] of [[0, 40], [40, 0], [-40, 30], [30, -1], [1e-45, 1e-45], [NaN, 40], [40, Infinity * 0], [40, Infinity],
+    [Infinity, 40], [Infinity, Infinity], [-Infinity, 40]]) {
     const { pts, ops } = outline([0, 0, w, h], [10, 10, 10, 10], 0);
     if (w === 1e-45) {   // a denormal still has room: four square-ish corners, all inside
       assert.ok(ops.some(o => o[0] === 'rect') || pts.every(q => inRect(q, [0, 0, w, h])), `${w}x${h}`);
