@@ -40,7 +40,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeUnit is a cgroup folder whose cgroup.events follows its cgroup.freeze, as the kernel's does.
+// fakeUnit is a cgroup folder whose cgroup.events follows its cgroup.freeze, as the kernel's does (written in place: waits on it
+// watch the file). A unit holding a file named kernelSilent keeps the cgroup.events its test left (a kernel that has not answered).
 func fakeUnit(t *testing.T, procs string) string {
 	t.Helper()
 	return fakeUnitAt(t, t.TempDir(), procs)
@@ -65,13 +66,55 @@ func fakeUnitAt(t *testing.T, unit, procs string) string {
 				return
 			case <-time.After(time.Millisecond):
 			}
-			if v, err := os.ReadFile(filepath.Join(unit, "cgroup.freeze")); err == nil { //nolint:gosec // a test's own temp file
-				_ = os.WriteFile(filepath.Join(unit, "cgroup.events"), []byte("populated 1\nfrozen "+strings.TrimSpace(string(v))+"\n"), 0o600)
+			if !fakeKernelReport(unit) {
+				return
 			}
 		}
 	})
 	t.Cleanup(func() { close(stop); wg.Wait() })
 	return unit
+}
+
+// kernelSilent, in a fakeUnit's folder, stops its fake kernel: it answers with kernelSilent+".ack" and writes nothing after.
+const kernelSilent = "fake.kernel-silent"
+
+// fakeKernelReport writes unit's cgroup.events from its cgroup.freeze; false, after its ack, once the unit is kernelSilent.
+func fakeKernelReport(unit string) bool {
+	if _, err := os.Stat(filepath.Join(unit, kernelSilent)); err == nil {
+		_ = os.WriteFile(filepath.Join(unit, kernelSilent+".ack"), nil, 0o600)
+		return false
+	}
+	if v, err := os.ReadFile(filepath.Join(unit, "cgroup.freeze")); err == nil { //nolint:gosec // a test's own temp file
+		_ = os.WriteFile(filepath.Join(unit, "cgroup.events"), []byte("populated 1\nfrozen "+strings.TrimSpace(string(v))+"\n"), 0o600)
+	}
+	return true
+}
+
+// silenceKernel stops unit's fake kernel (its last write has landed once it acks) and leaves its cgroup.events reading events,
+// or gone when events is empty.
+func silenceKernel(t *testing.T, unit, events string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(unit, kernelSilent), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) { // a deadline, not a count: the ack comes at its next tick
+		if _, err := os.Stat(filepath.Join(unit, kernelSilent+".ack")); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the fake kernel did not stop")
+		}
+	}
+	path := filepath.Join(unit, "cgroup.events")
+	if events == "" {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(path, []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func freezeValue(t *testing.T, unit string) string {

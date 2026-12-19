@@ -30,6 +30,9 @@ const (
 // pauseWait bounds one systemctl freeze or thaw: systemd waits for the kernel to report the cgroup's state before it answers.
 const pauseWait = 10 * time.Second
 
+// pipeWait bounds how long a killed systemctl's output copy may wait for a process still holding its pipe.
+const pipeWait = 2 * time.Second
+
 // A pause never stops a device inside a hard deadline. DisplayHost arms a POSIX timer that SIGKILLs it for the length of every
 // frame it renders (the render watchdog, runtime/arm-display/display.c), and the kernel's freezer does not stop that clock: a
 // device frozen mid-frame is killed by its own watchdog 25 s into the pause, and its take-over finds the app gone (thaw MEASURED
@@ -274,8 +277,10 @@ func (p *Pauser) run(ctx context.Context, verb, unit string) error {
 	if p.systemctl != nil {
 		return p.systemctl(ctx, verb, unit)
 	}
-	out, err := exec.CommandContext(ctx, "systemctl", "--user", verb, unit).CombinedOutput() // #nosec G204 -- fixed program, the unit is one argument
-	if err != nil {                                                                          // systemd may have acted before it failed or ran out of time: the unit may be frozen or freezing
+	cmd := exec.CommandContext(ctx, "systemctl", "--user", verb, unit) // #nosec G204 -- fixed program, the unit is one argument
+	cmd.WaitDelay = pipeWait                                           // a grandchild holding the output cannot outlast the kill
+	out, err := cmd.CombinedOutput()
+	if err != nil { // systemd may have acted before it failed or ran out of time: the unit may be frozen or freezing
 		return &ports.ErrPause{Why: "systemctl --user " + verb + " " + unit + " failed: " + strings.TrimSpace(string(out)), Acted: true}
 	}
 	return nil

@@ -140,9 +140,11 @@ func (f *StandbyFreezer) freeze(ctx context.Context, key, unit, dir, name string
 	}
 }
 
-// thaw runs unit again when systemd holds it frozen (no-op otherwise, and for a unit that is gone): never a fork's hold. After
-// a freeze was asked for (tried), systemd's own FreezerState decides too, not only cgroup.freeze (SEC-3471 F1: a freeze systemd
-// had been sent can land after the cgroup read). A thaw is confirmed by systemd reporting the unit running.
+// thaw runs unit again when it is held frozen (no-op otherwise, and for a unit that is gone): never a fork's hold. After a
+// freeze was asked for (tried), the thaw is always sent: a freeze systemd had been sent can land after the cgroup read (SEC-3471
+// F1), and one whose call ran out of pauseWait can land while systemd still reports running or cannot answer (SEC-3471-delta
+// D2); systemd orders the thaw after it, and a thaw of a running unit changes nothing. A thaw is confirmed by systemd reporting
+// the unit running, or, when systemd cannot say, by the kernel showing it thawed both ways.
 func (f *StandbyFreezer) thaw(ctx context.Context, unit string, tried bool) error {
 	name := unit + ".service"
 	dir := f.pauser.Fork.appSlice(name)
@@ -157,21 +159,20 @@ func (f *StandbyFreezer) thaw(ctx context.Context, unit string, tried bool) erro
 	if heldByFork(dir) {
 		return nil
 	}
-	if held == "0" {
-		if !tried {
-			return nil
-		}
-		if state := f.pauser.Fork.systemdState(ctx, name); state != systemdFrozen && state != systemdFreezing {
-			return nil
-		}
+	if held == "0" && !tried {
+		return nil
 	}
 	if err := f.pauser.run(ctx, "thaw", name); err != nil {
 		return f.thawFailed(unit, err)
 	}
-	if state := f.pauser.Fork.systemdState(ctx, name); state != systemdRunning && (state != systemdUnknown || cgroupFrozen(dir)) {
-		return f.thawFailed(unit, &ports.ErrPause{Why: "systemd did not report the standby's unit running after its thaw (FreezerState " + state + ")"})
+	state := f.pauser.Fork.systemdState(ctx, name)
+	if state == systemdRunning {
+		return nil
 	}
-	return nil
+	if now, err := readFreeze(dir); state == systemdUnknown && err == nil && now == "0" && !cgroupFrozen(dir) {
+		return nil
+	}
+	return f.thawFailed(unit, &ports.ErrPause{Why: "systemd did not report the standby's unit running after its thaw (FreezerState " + state + ")"})
 }
 
 func (f *StandbyFreezer) thawFailed(unit string, err error) error {

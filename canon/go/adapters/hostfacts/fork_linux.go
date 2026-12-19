@@ -344,7 +344,9 @@ func (f *ForkSource) systemdState(ctx context.Context, unit string) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", unit, "-p", "FreezerState", "--value").Output() // #nosec G204 -- fixed program, the unit is one argument
+	cmd := exec.CommandContext(ctx, "systemctl", "--user", "show", unit, "-p", "FreezerState", "--value") // #nosec G204 -- fixed program, the unit is one argument
+	cmd.WaitDelay = pipeWait                                                                              // bounded after the kill, as run's calls are
+	out, err := cmd.Output()
 	if state := strings.TrimSpace(string(out)); err == nil && state != "" {
 		return state
 	}

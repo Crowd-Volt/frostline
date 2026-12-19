@@ -55,9 +55,7 @@ func TestAnIdleFreeStandbyIsFrozenAndItsReleaseThawsIt(t *testing.T) {
 	if held, _ := readFreeze(dir); held != "0" {
 		t.Fatalf("released standby left frozen (cgroup.freeze %q)", held)
 	}
-	if want := "freeze " + unit + ".service,thaw " + unit + ".service"; strings.Join(sd.calls, ",") != want {
-		t.Fatalf("systemctl calls %v, want %s", sd.calls, want)
-	}
+	assertFreezeThenThaws(t, sd.calls, unit)
 }
 
 // A standby younger than its minimum age is not frozen however idle it is (its runner's one-time resource-view check runs
@@ -77,8 +75,20 @@ func TestAStandbyIsNotFrozenBeforeItsMinimumAge(t *testing.T) {
 	if err := f.Release(t.Context(), "d1", unit); err != nil {
 		t.Fatal(err)
 	}
-	if len(sd.calls) != 2 {
-		t.Fatalf("systemctl calls %v", sd.calls)
+	assertFreezeThenThaws(t, sd.calls, unit)
+}
+
+// assertFreezeThenThaws: one freeze, then only thaws (the watch's own undo when it ends after a freeze, and the Release's, which
+// is always sent after a freeze was tried: SEC-3471-delta D2).
+func assertFreezeThenThaws(t *testing.T, calls []string, unit string) {
+	t.Helper()
+	if len(calls) < 2 || calls[0] != "freeze "+unit+".service" {
+		t.Fatalf("systemctl calls %v, want a freeze then thaws", calls)
+	}
+	for _, call := range calls[1:] {
+		if call != "thaw "+unit+".service" {
+			t.Fatalf("systemctl calls %v, want a freeze then thaws", calls)
+		}
 	}
 }
 
@@ -241,9 +251,7 @@ func TestAClaimDuringTheFreezeThawsIt(t *testing.T) {
 	if held, _ := readFreeze(dir); held != "0" {
 		t.Fatalf("a claim during the freeze left it frozen (cgroup.freeze %q, calls %v)", held, sd.calls)
 	}
-	if want := "freeze " + unit + ".service,thaw " + unit + ".service"; strings.Join(sd.calls, ",") != want {
-		t.Fatalf("systemctl calls %v, want %s", sd.calls, want)
-	}
+	assertFreezeThenThaws(t, sd.calls, unit)
 }
 
 // SEC-3471 F4: a Release whose caller has gone (its ctx cancelled: a claimer's Ctrl-C after its write) still thaws the unit;
@@ -267,5 +275,119 @@ func TestAReleaseOnACancelledContextStillThaws(t *testing.T) {
 	}
 	if held, _ := readFreeze(dir); held != "0" {
 		t.Fatalf("a Release on a cancelled ctx left it frozen (cgroup.freeze %q)", held)
+	}
+}
+
+// SEC-3471-delta D2 (its probe P1t): a freeze call that runs out of pauseWait still lands in systemd later, and until then
+// systemd may say running, freezing or nothing at all. A Release in that gap sends the thaw anyway; systemd orders it after the
+// freeze, as does the refused freeze's own undo: the claimed unit ends up running (or the Release says it failed), never frozen
+// under an ok.
+func TestAFreezeThatRanOutOfTimeIsThawedWhateverSystemdSays(t *testing.T) {
+	for _, gap := range []string{systemdRunning, systemdFreezing, systemdUnknown} {
+		t.Run(gap, func(t *testing.T) {
+			unit := "ios-linux-app-h85-I-t" + gap
+			f, sd, dir := freezerFor(t, unit, func() bool { return true })
+			var mu sync.Mutex
+			var late sync.WaitGroup
+			state, pending := systemdRunning, false
+			apply := func(value, st string) { // with mu held
+				state = st
+				if err := os.WriteFile(filepath.Join(dir, "cgroup.freeze"), []byte(value), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			f.pauser.Fork.freezerState = func(string) string { mu.Lock(); defer mu.Unlock(); return state }
+			f.pauser.systemctl = func(_ context.Context, verb, _ string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				sd.calls = append(sd.calls, verb)
+				if verb == "thaw" { // after the freeze systemd still holds: that freeze is undone
+					pending = false
+					apply("0", systemdRunning)
+					return nil
+				}
+				state, pending = gap, true
+				late.Add(1)
+				go func() {
+					defer late.Done()
+					time.Sleep(50 * time.Millisecond)
+					mu.Lock()
+					defer mu.Unlock()
+					if pending {
+						apply("1", systemdFrozen)
+					}
+				}()
+				return errors.New("systemctl --user freeze: timed out")
+			}
+			f.Watch("d1", unit)
+			<-watchDone(t, f)
+			err := f.Release(t.Context(), "d1", unit)
+			late.Wait()
+			held, _ := readFreeze(dir)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil && held != "0" {
+				t.Fatalf("Release answered ok and the late freeze then held the unit: cgroup.freeze %q, calls %v", held, sd.calls)
+			}
+			if len(sd.calls) < 2 || sd.calls[0] != "freeze" || sd.calls[1] != "thaw" { // the refused freeze undoes itself at once
+				t.Fatalf("calls %v, want the freeze then its thaw", sd.calls)
+			}
+		})
+	}
+}
+
+// SEC-3471-delta D3 (its probes P3 and P3b): the thaw fails and systemd cannot say the unit's state either (both time out on a
+// busy user manager), while the kernel does not report it frozen (no cgroup.events, or one still reading frozen 0 mid-freeze).
+// The unit is still held by cgroup.freeze 1: the Release must say it failed.
+func TestAThawThatFailsWhileSystemdCannotAnswerIsAFailure(t *testing.T) {
+	for _, events := range []string{"", "populated 1\nfrozen 0\n"} {
+		unit := "ios-linux-app-h85-I-p3"
+		f, sd, dir := freezerFor(t, unit, func() bool { return true })
+		f.Watch("d1", unit)
+		<-watchDone(t, f)
+		silenceKernel(t, dir, events)
+		sd.fails = errors.New("systemctl --user thaw: timed out")
+		sd.state = systemdUnknown
+		err := f.Release(t.Context(), "d1", unit)
+		if held, _ := readFreeze(dir); err == nil {
+			t.Fatalf("events %q: Release answered ok over cgroup.freeze %q, calls %v", events, held, sd.calls)
+		}
+	}
+}
+
+// SEC-3471-delta D4: a thaw answered ok that changed nothing, with systemd unable to say the state afterwards: the kernel's
+// cgroup.freeze still asks for the freeze, so the thaw is not confirmed, whatever cgroup.events says.
+func TestAThawSystemdCannotConfirmNeedsTheCgroupThawed(t *testing.T) {
+	for _, events := range []string{"", "populated 1\nfrozen 0\n"} {
+		unit := "ios-linux-app-h85-I-d4"
+		f, sd, dir := freezerFor(t, unit, func() bool { return true })
+		f.Watch("d1", unit)
+		<-watchDone(t, f)
+		silenceKernel(t, dir, events)
+		sd.stuck = true
+		sd.state = systemdUnknown
+		err := f.Release(t.Context(), "d1", unit)
+		if held, _ := readFreeze(dir); err == nil || held != "1" {
+			t.Fatalf("events %q: Release err %v over cgroup.freeze %q, calls %v", events, err, held, sd.calls)
+		}
+	}
+}
+
+// SEC-3529 E1: systemd cannot say after a thaw, and cgroup.freeze reads 0 but cgroup.events still says frozen (a frozen parent
+// cgroup holds it, or the kernel is mid-transition): the unit is not running, so the thaw is not confirmed.
+func TestAThawSystemdCannotConfirmNeedsTheKernelThawedToo(t *testing.T) {
+	unit := "ios-linux-app-h85-I-e1"
+	f, sd, dir := freezerFor(t, unit, func() bool { return true })
+	f.Watch("d1", unit)
+	<-watchDone(t, f)
+	silenceKernel(t, dir, "populated 1\nfrozen 1\n") // the kernel keeps reporting it frozen after the thaw's write
+	sd.state = systemdUnknown
+	f.pauser.systemctl = func(_ context.Context, verb, _ string) error { // the thaw writes cgroup.freeze 0; systemd stays silent
+		sd.calls = append(sd.calls, verb)
+		return os.WriteFile(filepath.Join(dir, "cgroup.freeze"), []byte("0"), 0o600)
+	}
+	err := f.Release(t.Context(), "d1", unit)
+	if held, _ := readFreeze(dir); err == nil || held != "0" {
+		t.Fatalf("Release err %v over cgroup.freeze %q with cgroup.events frozen 1, calls %v", err, held, sd.calls)
 	}
 }
