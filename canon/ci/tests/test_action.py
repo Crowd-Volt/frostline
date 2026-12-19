@@ -476,7 +476,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
     FILE_NAMES = ('x`](https:&#47;&#47;evil.example) @octocat [`.yaml',
                   'x&#96;](https&#58;&#47;&#47;evil.example) &#64;octocat [&#96;.yaml')
 
-    def comment(self, **updates):
+    def comment(self, summary='### ✅ iOS tests passed\n', **updates):
         """the PR comment step's github-script, run by node with a stand-in context and github; the comment's body"""
         node = shutil.which('node')
         self.assertTrue(node, 'node is needed to run the comment step')
@@ -494,7 +494,7 @@ const AsyncFunction = (async () => {}).constructor;
 new AsyncFunction('require', 'context', 'github', fs.readFileSync(process.argv[2], 'utf8'))(require, context, github)
   .then(() => process.stdout.write(posted));
 """)
-        (self.root / 'summary.md').write_text('### ✅ iOS tests passed\n')
+        (self.root / 'summary.md').write_text(summary)
         env = dict(PATH=os.environ.get('PATH', ''), FL_SUMMARY=str(self.root / 'summary.md'), FL_JOB='ios', GITHUB_RUN_ATTEMPT='1', **updates)
         result = subprocess.run([node, str(self.root / 'harness.js'), str(self.root / 'comment.js')], env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -528,6 +528,32 @@ new AsyncFunction('require', 'context', 'github', fs.readFileSync(process.argv[2
                 self.assertIsNone(re.search(r'[!-/:-@\[-`{-~]', bare), label)
                 self.assertNotIn('@octocat', links)
         self.assertTrue(self.comment(FL_RECORDING_URL='https://example.test/v').rstrip().splitlines()[-1].startswith('[▶ Recording](https://example.test/v)'))
+
+    def test_a_long_summary_is_cut_to_fit_a_comment(self):
+        short = self.comment(FL_RECORDING_URL='https://example.test/v')
+        self.assertIn('### ✅ iOS tests passed\n\n[▶ Recording](https://example.test/v)', short)
+        self.assertFalse('truncated' in short, short)
+        row = '| login shows home ✅ | 1.2 s | ' + 'x' * 80 + ' |\n'
+        for size in (60000, 70000, 200000, 2 * 1024 * 1024):
+            with self.subTest(size=size):
+                body = self.comment(summary='### ❌ iOS tests failed\n' + row * (size // len(row)), FL_RECORDING_URL='https://example.test/v')
+                self.assertLessEqual(len(body), 65001)
+                lines = body.rstrip('\n').splitlines()
+                self.assertTrue(lines[-1].startswith('[▶ Recording](https://example.test/v) · [Run]('), lines[-1])
+                if size > 65000:
+                    self.assertEqual(lines[-3], '_Summary truncated: see the job summary for the rest._')
+                    self.assertEqual(lines[-4], '')   # its own paragraph, not part of the last row
+                    self.assertTrue(lines[-5].endswith(' |'), lines[-5][-40:])   # cut at a whole row
+                else:
+                    self.assertFalse('truncated' in body, len(body))
+        one_line = self.comment(summary='y' * 100000)   # no line to cut at: only the note is left
+        self.assertLessEqual(len(one_line), 65001)
+        self.assertIn('_Summary truncated', one_line)
+        # a short line, then one that crosses the room: the cut is at the last line break before the room, not the first after
+        crossing = self.comment(summary='### ❌ iOS tests failed\n' + 'z' * 70000 + '\nlast\n')
+        self.assertLessEqual(len(crossing), 65001)
+        self.assertNotIn('z', crossing)
+        self.assertIn('### ❌ iOS tests failed\n\n_Summary truncated', crossing)
 
     def test_the_comment_escapes_as_the_summary_does(self):
         for value in self.FILE_NAMES + (self.HOSTILE, 'a\nb\rc\td', '<b>&amp;</b> *x* _y_ ~z~ #1 | ! " $ % \' + , - . / : ; = ? \\ ^ { }', 'plain name'):

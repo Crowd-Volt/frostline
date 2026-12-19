@@ -230,7 +230,13 @@ runs:
           if (process.env.FL_RECORDING_URL) links.push(`[▶ Recording${process.env.FL_RECORDED ? ` of ${mdText(process.env.FL_RECORDED)}` : ''}](${process.env.FL_RECORDING_URL})`);
           if (process.env.FL_RESULTS_URL) links.push(`[Results](${process.env.FL_RESULTS_URL})`);
           links.push(`[Run](${run})`);
-          const body = `${marker}\n${fs.readFileSync(process.env.FL_SUMMARY, 'utf8')}\n${links.join(' · ')}\n`;
+          // GitHub refuses a comment over 65,536 characters: a longer summary is cut at a line, and says where the rest is
+          const tail = `\n${links.join(' · ')}\n`;
+          const cut = '\n\n_Summary truncated: see the job summary for the rest._\n';
+          let summary = fs.readFileSync(process.env.FL_SUMMARY, 'utf8');
+          const room = 65000 - marker.length - tail.length - cut.length;
+          if (summary.length > room) summary = summary.slice(0, Math.max(0, summary.lastIndexOf('\n', room))) + cut;
+          const body = `${marker}\n${summary}${tail}`;
           const issue_number = context.payload.pull_request.number;
           const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number });
           const mine = comments.find((c) => c.body.startsWith(marker));
