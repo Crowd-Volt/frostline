@@ -49,6 +49,12 @@ versions and copyright lines are in THIRD-PARTY-NOTICES.
 Some Darling-layer fixes are ported from x86sim
 (https://github.com/x86sim/x86sim), and some Metal (Indium) fixes
 re-implement its ideas. Each patch names its x86sim commit.
+Ported from x86sim, by file and commit:
+  - darlingserver src/thread.cpp, src/call.cpp and
+    internal-include/darlingserver/thread.hpp: x86sim/darlingserver
+    6b4ac2f (an interrupt keeps its handler's stack), as series D371
+  - tests/arm64/intrstack.c: x86sim/x86sim 1a1bcddb, as
+    canon/darling/tests/intrstack.c
 
 Changes Frostline makes to third-party code stay under the licence of the
 file they change. See LICENSES.md section 1 and THIRD-PARTY-NOTICES.
