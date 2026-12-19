@@ -264,7 +264,7 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline/routes.go:kitEnvironment",                         // host: reads installed host configuration
 		"adapters/hostfacts/status_kit_linux.go:readBounded",             // host: reads the installed kit's own files
 		"adapters/hostfacts/status_kit_linux.go:ReadProfiles",            // host: lists the kit's device profiles
-		"adapters/hostfacts/runtimes_linux.go:ReadRuntimes",              // host: the names of the kit's runtime descriptors (globbed; each read through readBounded)
+		"adapters/hostfacts/runtimes_linux.go:runtimeDescriptorNames",    // host: the names of the kit's runtime descriptors (ios-*.json; each read through readBounded)
 		"adapters/hostfacts/status_linux.go:readStatusRecord",            // host: host session and owner records, owner and mode checked
 		"adapters/appstore/legacy.go:legacyFiles",                        // host: an older kit's sidecar files beside the apps, listed to be imported once
 		"adapters/appstore/legacy.go:readLegacyRecord",                   // host: one of them, opened without following a link, checked a plain file of this account

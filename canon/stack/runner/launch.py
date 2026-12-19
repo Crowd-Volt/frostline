@@ -628,9 +628,9 @@ def main():
         (FL_TMP / d).mkdir(parents=True, exist_ok=True)
     rts = [t for t in (args.variant.split('+') if args.variant else []) if t.startswith('runtime.')]
     runtime = re.fullmatch(RUNTIME_TOKEN, rts[0]).group(1) if len(rts) == 1 and re.fullmatch(RUNTIME_TOKEN, rts[0]) else None
-    if len(rts) > int(INSTALLED) or (rts and runtime is None) or os.environ.get('FROSTLINE_RUNTIME_ASKED', runtime or '') != (runtime or ''):
+    if len(rts) > int(INSTALLED) or (rts and runtime is None) or os.environ.get('FROSTLINE_RUNTIME_ASKED', '') != (runtime or ''):
         raise SystemExit('frostline: this launch cannot bind the runtime asked for (%s; up asked for %r): frostline up --runtime picks one'
-                         % ('+'.join(rts) or 'the default', os.environ.get('FROSTLINE_RUNTIME_ASKED')))   # SEC-3495 B, I
+                         % ('+'.join(rts) or 'the default', os.environ.get('FROSTLINE_RUNTIME_ASKED')))   # only a supervisor-started up binds one, and only the one it asked for
     if INSTALLED:   # canon4.10 H13: bind the kit recipe to this machine (core record, runtime base, derived inputs)
         if overlay_requested and not args.log:
             parser.error('overlay launches require private wrapper output')
@@ -1950,7 +1950,7 @@ def runtime_bound(recipe, m, key):
         raise SystemExit('frostline: the %s runtime is not set up on this box for this kit: run `frostline setup --key %s`.' % (key, key))
     import frostline_runtimes   # stack/tools, on the path for trust_roots
     d = frostline_runtimes.loader().load_descriptor(key)
-    if d['status'] == 'partial':   # SEC-3495 I: a clean refusal
+    if d['status'] == 'partial':   # a clean refusal
         raise SystemExit('frostline: the %s runtime is data only in this kit: it has no launch inputs for it.' % key)
     rt = d['runtime']
     recipe = dict(recipe, runtime_base=dict(recipe['runtime_base'], runtime_version=rt['version'], runtime_build=rt['build'],

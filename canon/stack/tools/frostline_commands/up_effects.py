@@ -213,6 +213,11 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
         raise host.Fail(
             "busy", f"{running} is already running on this device.", running_app=running
         )
+    words = (session.get("variant") or "").split("+")
+    on = [w[8:] for w in words if w[:8] == "runtime."]
+    if on != ([a.runtime] if getattr(a, "runtime", None) else []):  # not this runtime
+        why = f"{running} is up on {on[0] if on else 'the default runtime'}, not the one asked for"
+        raise host.Fail("busy", why + ": frostline down first.", running_app=running)
     if session.get("state") != "ready":
         raise host.Fail("busy", f"{running} is still starting on this device.")
     return {
@@ -564,7 +569,10 @@ def reserve_launch(
         host.clear_dead_session(host.read_session())
     waited = time.monotonic()
     host.admit_wait(  # lab 4 L4-0245 / DESIGN-density-6-admission: wait in line (checked again under CPUS.lock below)
-        None, getattr(a, "queue", None), evict=not getattr(a, "standby", False)
+        None,
+        getattr(a, "queue", None),
+        evict=not getattr(a, "standby", False),
+        uncached=bool(getattr(a, "runtime", None)),  # no shared cache
     )
     waited = time.monotonic() - waited
     up_deadline += waited  # the wait in line is not the launch's own time (the call's deadline has room for it)
@@ -961,7 +969,11 @@ def publish_session(
         if cpu_fd is not None:
             fcntl.flock(cpu_fd, fcntl.LOCK_EX)
         if want:
-            host.capacity_check(evict=False, app=s.get("app"))
+            host.capacity_check(
+                evict=False,
+                app=s.get("app"),
+                uncached=bool(getattr(a, "runtime", None)),  # no shared cache
+            )
             cpus, s["cpu_budget"] = host.allocate_cpus(want, slots)
             if cpus is not None:
                 s["cpus"] = cpus

@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -101,11 +102,16 @@ func TestUpRuntimeRefusesWithNext(t *testing.T) {
 			"--runtime VERSION"},
 		{"standby", `{"target":"Demo","runtime":"26.5","standby":true}`, service.ClassUsage, "drop --runtime from up --standby",
 			"--runtime 26.5 (a normal up)"},
+		{"types unreadable", `{"target":"Demo","runtime":"99.0"}`, service.ClassUnsupported, "The device types could not be read",
+			"frostline doctor"},
 		{"no reader", `{"target":"Demo","runtime":"99.0"}`, service.ClassUnsupported, "reads no iOS runtimes", ""},
 	} {
 		r := reads
 		if tc.name == "no reader" {
 			r = Reads{}
+		}
+		if tc.name == "types unreadable" { // the profiles folder cannot be read
+			r.Types = func() ([]lifecycle.DeviceType, error) { return nil, errors.New("profiles folder unreadable") }
 		}
 		reply, obj, boot := runtimeUp(t, &r, tc.args)
 		if boot.spec != nil || reply.Code != service.ExitFor(tc.class) || obj["error"] != string(tc.class) ||

@@ -56,6 +56,14 @@ class LoaderOptIn(unittest.TestCase):
         self.assertIn('pins.base_layer.inventory_sha256: a opt-in runtime pins it (derive checks its layer by it)',
                       rd.validate_descriptor(d))
 
+    def test_a_setup_key_is_a_plain_name(self):   # setup, derive and launch join it into folder paths
+        rd = catalog(self, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY)})
+        for bad in ('../x', 'a/b', '..', '.hidden', '/etc', 'a\nb', 'x y'):
+            d = F.fake(status='opt-in')
+            d['runtime']['cache_key'] = bad
+            self.assertTrue([e for e in rd.validate_descriptor(d) if e.startswith('runtime.cache_key: ')], bad)
+        self.assertEqual(rd.validate_descriptor(F.fake(status='opt-in')), [])
+
     def test_checkout_catalog_is_unchanged(self):
         self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'partial'})
         self.assertEqual(S.OFFERED, frozenset({'ios-26.5-23F77-arm64'}))

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"frostline/domain/lifecycle"
 )
@@ -83,5 +85,44 @@ func TestReadRuntimesMarksWhatThisStateDerived(t *testing.T) {
 		if d["ios-26.5-23F77-arm64"] != tc.dflt || d["ios-99.0-99Z99-arm64"] != tc.opt || d["ios-27.2-24B8117-arm64"] != tc.other {
 			t.Fatalf("%s: %v", tc.machine, d)
 		}
+	}
+}
+
+// The read follows no link and opens nothing but a regular file, and lists only the catalog's ios-*.json
+// names. A descriptor that is a symlink (to a valid descriptor) is not listed; a machine.json that is a FIFO answers at once,
+// nothing derived, instead of blocking the up; a descriptor-shaped file named outside ios-* is not listed.
+func TestReadRuntimesFollowsNoLinkAndReadsOnlyRegularFiles(t *testing.T) {
+	t.Parallel()
+	home, state := runtimeKit(t), t.TempDir()
+	dir := filepath.Join(home, "stack", "runtimes")
+	if err := os.Rename(filepath.Join(dir, "ios-99.0-99Z99.json"), filepath.Join(home, "elsewhere.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "elsewhere.json"), filepath.Join(dir, "ios-99.0-99Z99.json")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "elsewhere.json")) //nolint:gosec // the test's own temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "other-98.0.json"), string(raw))
+	if err := syscall.Mkfifo(filepath.Join(state, "machine.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []lifecycle.Runtime, 1)
+	go func() {
+		rts, _ := ReadRuntimes(home, state)
+		done <- rts
+	}()
+	select {
+	case rts := <-done:
+		if len(rts) != 2 || rts[0].Key != "ios-26.5-23F77" || rts[1].Key != "ios-27.2-24B8117" {
+			t.Fatalf("the linked and the misnamed descriptor are listed: %+v", rts)
+		}
+		if d := derivedOf(rts); d["ios-26.5-23F77-arm64"] {
+			t.Fatalf("a FIFO machine.json derived something: %v", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ReadRuntimes blocked on a FIFO machine.json")
 	}
 }

@@ -9,20 +9,30 @@ import (
 	"frostline/domain/lifecycle"
 )
 
-// runtimeDescriptorBytes caps one descriptor read (the kit's are a few KiB): a longer file reads cut short, which does not parse.
+// runtimeDescriptorBytes caps one descriptor read (the kit's are a few KiB): a longer file is not read.
 const runtimeDescriptorBytes = 1 << 20
 
 // Runtimes implements the `up --runtime` read: the kit's runtimes and which this state derived.
 func (l *Lifecycle) Runtimes() ([]lifecycle.Runtime, error) { return ReadRuntimes(l.Home, l.State) }
 
-// ReadRuntimes lists the kit's runtime descriptors (stack/runtimes/*.json, runtime_descriptor.py's catalog), default first, then
+// runtimeDescriptorNames lists the kit's runtime descriptor files by the catalog's one file-name rule (runtime_descriptor.py
+// DESCRIPTOR_GLOB, ios-*.json): names only, each read through readBounded.
+func runtimeDescriptorNames(home string) ([]string, error) {
+	names, err := filepath.Glob(filepath.Join(home, "stack", "runtimes", "ios-*.json"))
+	if err != nil {
+		return nil, fmt.Errorf("list the runtime descriptors: %w", err)
+	}
+	return names, nil
+}
+
+// ReadRuntimes lists the kit's runtime descriptors (stack/runtimes/ios-*.json, runtime_descriptor.py's catalog), default first, then
 // by key, each marked derived when the state's machine.json holds this kit's launch inputs for it (frostline_derive.py: the
 // default's at the top level, another's at runtimes[setup key] with the same kit recipe). The Python loader is the one that checks
 // the catalog; this read only lists it, and the launch checks every pin again.
 func ReadRuntimes(home, state string) ([]lifecycle.Runtime, error) {
-	paths, err := filepath.Glob(filepath.Join(home, "stack", "runtimes", "*.json"))
+	paths, err := runtimeDescriptorNames(home)
 	if err != nil {
-		return nil, fmt.Errorf("list the runtime descriptors: %w", err)
+		return nil, err
 	}
 	machine := readMachine(state)
 	out := []lifecycle.Runtime{}

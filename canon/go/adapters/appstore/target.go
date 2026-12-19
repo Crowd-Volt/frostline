@@ -156,37 +156,23 @@ func dotted(v uint32) string {
 	return s
 }
 
-// runtimeVersion is the newest iOS version this state was derived for: the default runtime's (machine.json
-// generation.runtime_version, written by frostline_derive) or an opt-in runtime's derived for the same kit (runtimes[key], which
-// `up --runtime` launches; ios27 R1c). "" when the state says none, as before the first derive.
+// runtimeVersion is the iOS version of the runtime this state was derived for (machine.json generation.runtime_version, written
+// by frostline_derive); "" when the state says none, as before the first derive. The default runtime's only: a plain
+// `up` launches it, so an opt-in runtime derived beside it (runtimes[key]) does not widen what `app add` accepts.
 func runtimeVersion(state string) string {
 	data, err := os.ReadFile(filepath.Join(state, "machine.json")) //nolint:gosec // the state folder's own record
 	if err != nil {
 		return ""
 	}
-	type record struct {
+	var machine struct {
 		Generation struct {
 			Version string `json:"runtime_version"`
 		} `json:"generation"`
-		KitRecipe string `json:"kit_recipe_sha256"`
-	}
-	var machine struct {
-		Runtimes map[string]record `json:"runtimes"`
-		record
 	}
 	if json.Unmarshal(data, &machine) != nil {
 		return ""
 	}
-	newest, top := machine.Generation.Version, uint32(0)
-	if v, ok := packedVersion(newest); ok {
-		top = v
-	}
-	for _, r := range machine.Runtimes {
-		if v, ok := packedVersion(r.Generation.Version); ok && v > top && r.KitRecipe != "" && r.KitRecipe == machine.KitRecipe {
-			newest, top = r.Generation.Version, v
-		}
-	}
-	return newest
+	return machine.Generation.Version
 }
 
 // executablePath is the bundle's executable as checkBuild found it; false when it cannot be found.

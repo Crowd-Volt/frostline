@@ -225,7 +225,7 @@ class UpDefault(unittest.TestCase):
             host = fake_host(
                 DEVICE="d1",
                 AGENT_ROOT=Path(td),
-                capacity_check=lambda evict, app=None: None,
+                capacity_check=lambda evict, app=None, uncached=False: None,
                 allocate_cpus=lambda want, slots: (
                     seen.append(want) or ([0, 1], {"mode": want, "pool_cpus": 1})
                 ),
@@ -237,6 +237,52 @@ class UpDefault(unittest.TestCase):
             )
         self.assertEqual(seen[0], "share")
         self.assertEqual(seen[1]["cpus"], [0, 1])
+
+    def test_the_check_under_the_lock_prices_an_opt_in_runtime_uncached(self) -> None:
+        # 3.0 GB free and no answer from the core: room for a cached device (1.5 + 1.0 GB), not an uncached one (2.5 + 1.0)
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(F, "DEVICE", "d1"),
+            mock.patch.object(F, "INSTALLED", True),
+            mock.patch.object(F, "_admitted_shared_cache", lambda: "k" * 64),
+            mock.patch.object(F, "_bg_building", lambda: False),
+            mock.patch.object(F, "_mem_available_gb", lambda: 3.0),
+            mock.patch.object(F, "_holders", lambda: []),
+            mock.patch.object(F.FC, "team_box", lambda unreadable=True: False),
+            mock.patch.object(
+                F, "_admit", lambda app=None, hold=False: ("absent", "no core")
+            ),
+        ):
+            written = []
+            host = fake_host(
+                DEVICE="d1",
+                AGENT_ROOT=Path(td),
+                capacity_check=F.capacity_check,
+                allocate_cpus=lambda want, slots: ([0, 1], {"mode": want}),
+                write_session=written.append,
+            )
+            up_effects.publish_session(
+                args(runtime=None, standby=False, label=None),
+                host,
+                {},
+                "share",
+                0,
+                None,
+            )
+            self.assertEqual(len(written), 1)
+            with self.assertRaises(F.Fail) as e:
+                up_effects.publish_session(
+                    args(runtime="ios-99.0-99Z99-arm64", standby=False, label=None),
+                    host,
+                    {},
+                    "share",
+                    0,
+                    None,
+                )
+        self.assertEqual(
+            (e.exception.kind, e.exception.extra["limit"]["name"]), ("full", "memory")
+        )
+        self.assertEqual(len(written), 1)  # the refused up wrote no session
 
     def test_runner_env_for_each_budget(self) -> None:
         text = F.cpu_text

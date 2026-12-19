@@ -10,7 +10,7 @@ iPhoneSimulator platform (--xctest-platform; optional, needed only by `frostline
 machine's receipt (its tree path); every other tree reproduces the kit-pinned content receipt byte for byte. It also fetches
 the pinned mDNSResponder source archive (Apple open source; sha256-pinned) into CACHE/upstream. Writes STATE/machine.json.
 """
-import argparse, contextlib, errno, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
+import argparse, contextlib, errno, fcntl, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
 from pathlib import Path
 from types import ModuleType
 
@@ -464,9 +464,15 @@ def main():
     a = ap.parse_args()
     global RUNTIME, SPEC, TRANSFER
     recipe = json.loads((HOME / 'stack/core.json').read_text())
-    pin, other = recipe['runtime_base']['inventory_sha256'], a.key not in (None, RUNTIME)
+    pin, other = recipe['runtime_base']['inventory_sha256'], a.key is not None
     if other:   # one rule for every table: this runtime's own descriptor, spec and layer, never the default's
-        desc = _runtimes().loader().load_descriptor(a.key)
+        rd = _runtimes().loader()
+        try:   # '' or any name of the default runtime is not an opt-in key
+            desc = rd.load_descriptor(a.key or RUNTIME)   # '' is the default's name too
+        except rd.DescriptorError as e:
+            raise SystemExit(f'derive: --key {a.key}: {e}') from None
+        if desc.get('default'):
+            raise SystemExit("derive: --key names an opt-in runtime; the kit's default runtime derives with no --key")
         RUNTIME, pin = desc['runtime']['cache_key'], desc['pins']['base_layer']['inventory_sha256']
         SPEC, TRANSFER = f'derive/runtimes/{RUNTIME}', f'derive/runtimes/{RUNTIME}/runtime-transfer'
         if desc['status'] == 'partial' or not (HOME / SPEC).is_dir():
@@ -479,18 +485,23 @@ def main():
     if inv != pin or sha(layer / 'inventory.jsonl.xz') != rec.get('inventory_xz_sha256') or rec.get('complete') is not True:
         raise SystemExit('derive: the runtime layer at %s is incomplete or not the kit pin %s (frostline setup --verify)' % (layer, pin[:12]))
     out = STATE / 'derived' / ('runtimes/' + RUNTIME if other else '')
+    if not os.access(next(p for p in (out, *out.parents) if p.exists()), os.W_OK):   # an installed account: the store is root's
+        store = f'sudo python3 -B {HOME}/stack/tools/frostline_store.py'   # ios27 R1c e2e: an opt-in is the store build's
+        raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only root writes: ' + (
+            f'{store} build -- --key {RUNTIME} --derive, then {store} attach --account $USER' if other else
+            f'sudo bash {HOME}/install/install.sh --yes{f" --xctest-platform {a.xctest_platform.resolve()}" if a.xctest_platform else ""}'))
     out.mkdir(parents=True, exist_ok=True)
-    if not os.access(out, os.W_OK):   # an installed account: the launch inputs are the shared store's, root's
-        raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only the installer writes: sudo bash '
-                         f'{HOME}/install/install.sh --yes{f" --xctest-platform {a.xctest_platform.resolve()}" if a.xctest_platform else ""}')
     root = layer / 'RuntimeRoot'
     xcode = None
     xct_form = None   # lab 3 v58: 'pinned' (the kit's Xcode bytes) or 'derived' (another Xcode from 26.6 on, receipt made here)
+    lock = (STATE / 'derived/.derive.lock').open('a')   # one derive at a time, so no machine.json update is lost
+    fcntl.flock(lock, fcntl.LOCK_EX)
     old_machine = {}
     with contextlib.suppress(OSError, ValueError):
         old_machine = json.loads((STATE / 'machine.json').read_text())
-    if other and not old_machine.get('runtime_base'):
+    if other and old_machine.get('kit_recipe_sha256') != recipe['kit']['recipe_content_sha256']:   # FU-1: by this kit
         raise SystemExit('derive: derive the default runtime first (frostline setup --derive)')
+    prior, pinned = (old_machine.get('runtimes') or {}).get(RUNTIME, {}) if other else old_machine, {} if other else XCT_PINNED
     if a.xctest_platform:
         xlayout = kit_json(f'{SPEC}/additions-xct/layout.json')
         xcode = xctest_platform_files(a.xctest_platform, xlayout)
@@ -516,7 +527,7 @@ def main():
         layout = kit_json(f'{SPEC}/{name}/layout.json')
         dest = out / name
         if name == 'additions-xct' and xct_form is None:   # lab 3 v58: a derived-form tree made by an earlier derive is kept
-            od = (old_machine.get('derived') or {}).get(name) or {}
+            od = (prior.get('derived') or {}).get(name) or {}   # FU-5: this runtime's own earlier tree
             if od.get('xctest', {}).get('form') == 'derived' and dest.is_dir() and (dest / 'receipt.json').is_file() \
                     and sha(dest / 'receipt.json') == od.get('receipt_sha256'):
                 derived[name] = od
@@ -534,14 +545,14 @@ def main():
             assert derived[name]['receipt_sha256'] == dlayout['receipt_sha256'], name + ' receipt differs from the one derived'
             continue
         if not a.force and dest.is_dir() and (dest / 'receipt.json').is_file() and sha(dest / 'receipt.json') == layout['receipt_sha256']:
-            derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **XCT_PINNED.get(name, {}))
+            derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **pinned.get(name, {}))
             continue
         if name == 'additions-xct' and xcode is None:   # made from a user's Xcode: without one there is nothing to build (the folder may be read-only)
             say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
             continue
         if build_tree(name, layout, dest, root, xcode if name == 'additions-xct' else None):
             assert sha(dest / 'receipt.json') == layout['receipt_sha256'], name + ' receipt differs from the kit pin'
-            derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **XCT_PINNED.get(name, {}))
+            derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **pinned.get(name, {}))
         else:
             say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
     layout = kit_json(f'{SPEC}/runtime/layout.json')
@@ -572,7 +583,7 @@ def main():
     # the top level stays the default's; an opt-in runtime's inputs are runtimes[key], kept while they are this kit's
     kept = {k: v for k, v in (old_machine.get('runtimes') or {}).items() if v.get('kit_recipe_sha256') == m['kit_recipe_sha256']}
     m = dict(old_machine, runtimes=dict(kept, **{RUNTIME: m})) if other else dict(m, runtimes=kept) if kept else m
-    tmp = STATE / '.machine.json.tmp'
+    tmp = STATE / f'.machine.json.{os.getpid()}.tmp'
     tmp.write_text(json.dumps(m, indent=1, sort_keys=True) + '\n')
     os.replace(tmp, STATE / 'machine.json')
     say(stage='derive', done=True, seconds=m['seconds'], trees=sorted(derived), machine=str(STATE / 'machine.json'))

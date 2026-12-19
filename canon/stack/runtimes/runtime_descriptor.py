@@ -252,6 +252,8 @@ def validate_descriptor(d: dict) -> list[str]:
         p.append('runtime.mach_o_cpu: expected int, got %r' % (rt.get('mach_o_cpu'),))
     for field in ('volume_runtime_root', 'cache_key'):
         _need(p, 'runtime.' + field, rt.get(field))
+    if rt.get('cache_key') and not _KEY_RE.fullmatch(str(rt['cache_key'])):   # it names folders setup writes
+        p.append('runtime.cache_key: %r is not a plain name (letters, digits, . _ -; no leading dot)' % (rt['cache_key'],))
     route = download_route(d)
     if route is None:
         p.append('runtime: the download facts (%s) are all present (the download kit) or all absent (the import-only kit)'

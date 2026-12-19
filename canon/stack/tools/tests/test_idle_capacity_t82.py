@@ -430,6 +430,9 @@ class CapacityRefusal(_Fl):
                     mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64):
                 self.assertIsNone(self.FL.capacity_check(hard=False)['admit'])
                 self.assertEqual(os.environ['FROSTLINE_ADMIT_RESERVE'], str(4 << 30))   # 1.5 + 1.0 + 2 x 0.75 GiB
+                self.FL.capacity_check(hard=False, uncached=True)   # an opt-in runtime's up runs uncached
+                self.assertEqual(os.environ['FROSTLINE_ADMIT_RESERVE'], f'{int(8.5 * 2**30)}:uncached')
+                self.assertEqual(self.FL.device_budget(uncached=True)['device_ram_gb'], self.FL.UNCACHED_DEVICE_RAM_GB)
             with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
                     mock.patch.object(self.FL, '_admitted_shared_cache', lambda: None):
                 self.FL.capacity_check()

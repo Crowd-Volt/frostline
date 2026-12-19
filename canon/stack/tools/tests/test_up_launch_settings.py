@@ -95,7 +95,7 @@ class LaunchSettings(unittest.TestCase):
         self.assertEqual(got["variant"], "lean")
 
     def test_a_stored_runtime_token_is_never_replayed(self) -> None:
-        # SEC-3495 A: a recipe stored with runtime.<key> (by hand or before the Go refusal) launches the default runtime
+        # a recipe stored with runtime.<key> (by hand or before the Go refusal) launches the default runtime
         got = self.launch(
             ["--", "Demo"],
             {"minutes": 40, "variant": "lean+runtime.ios-99.0-99Z99-arm64"},

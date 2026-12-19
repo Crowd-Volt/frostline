@@ -10,7 +10,7 @@ func TestWithoutDiagnosticsDropsRetiredForms(t *testing.T) {
 		"lean+screenscale.2":                "lean+screenscale.2",
 		"commitprobe+lean+logs.lsd":         "lean",
 		"lean+scr+scrx1":                    "lean+scr+scrx1",
-		"lean+runtime.ios-99.0-99Z99-arm64": "lean", // SEC-3495 A: up --runtime is per launch, never replayed
+		"lean+runtime.ios-99.0-99Z99-arm64": "lean", // up --runtime is per launch, never replayed
 	} {
 		if got := WithoutDiagnostics(in); got != want {
 			t.Errorf("WithoutDiagnostics(%q) = %q, want %q", in, got, want)

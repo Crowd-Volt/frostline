@@ -79,8 +79,9 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 		"not a Mach-O":                          {[]byte("binary"), runtime, ""},
 		"a state that names no runtime":         {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), "", ""},
 		"a machine record without a generation": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), `{"kind": "frostline-machine"}`, ""},
-		// ios27 R1c: an opt-in runtime derived for this kit counts (up --runtime launches it); one derived for another kit does not
-		"an opt-in iOS 27.2 for this kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("k", "k"), ""},
+		// only the default runtime counts, which a plain up launches; no opt-in derived beside it widens app add
+		"an opt-in iOS 27.2 for this kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("k", "k"),
+			"Demo.app is built for iOS 27.0 or later; this Frostline runs iOS 26.5."},
 		"an opt-in iOS 27.2 for another kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("k", "old"),
 			"Demo.app is built for iOS 27.0 or later; this Frostline runs iOS 26.5."},
 	} {

@@ -66,7 +66,7 @@ class RuntimeToken(unittest.TestCase):
     def test_refuses_a_runtime_not_set_up_or_data_only(self):
         with self.assertRaisesRegex(SystemExit, r'not set up on this box.*frostline setup --key ios-99\.0-99Z99-arm64'):
             self.bound({'kit_recipe_sha256': 'k'})
-        with self.assertRaisesRegex(SystemExit, r'^frostline: the ios-99\.0-99Z99-arm64 runtime is data only'):   # SEC-3495 I
+        with self.assertRaisesRegex(SystemExit, r'^frostline: the ios-99\.0-99Z99-arm64 runtime is data only'):
             self.bound({'runtimes': {F.FAKE_SETUP_KEY: {}}}, status='partial')
 
 
@@ -75,7 +75,7 @@ class Bound(Exception):
 
 
 class MainBindsOnlyTheRuntimeAsked(unittest.TestCase):
-    """SEC-3495 B, I: launch.main() binds the one runtime. token, and only the one `up` asked for (FROSTLINE_RUNTIME_ASKED,
+    """launch.main() binds the one runtime. token, and only the one `up` asked for (FROSTLINE_RUNTIME_ASKED,
     set by the supervisor); a second token, a malformed one or a token up did not ask for is a clean frostline: refusal."""
 
     def main(self, variant, asked=None, installed=True):
@@ -113,10 +113,10 @@ class MainBindsOnlyTheRuntimeAsked(unittest.TestCase):
         self.assertEqual(self.main('lean+' + TOKEN, asked=F.FAKE_SETUP_KEY), F.FAKE_SETUP_KEY)
         self.assertIsNone(self.main('lean', asked=''))
         self.assertIsNone(self.main('lean'))   # a launch not started by up (a test runner's) asks nothing
-        self.assertEqual(self.main('lean+' + TOKEN), F.FAKE_SETUP_KEY)
 
     def test_refuses_a_runtime_up_did_not_ask_for(self):
         self.assertIn(TOKEN, self.refused('lean+' + TOKEN, asked=''))
+        self.assertIn('None', self.refused('lean+' + TOKEN))   # only a supervisor-started launch binds one
         self.assertIn('the default', self.refused('lean', asked=F.FAKE_SETUP_KEY))   # the token was lost on the way
         self.refused('lean+runtime.ios-98.0-98Z98-arm64', asked=F.FAKE_SETUP_KEY)
 

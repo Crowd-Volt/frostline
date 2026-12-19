@@ -49,7 +49,7 @@ STANDBY_REFUSED = (
     ("from_device", "--from"),
     ("exec_host", "--exec-host"),
     ("variant", "--variant"),
-    ("runtime", "--runtime"),  # SEC-3495 C: a standby boots the default runtime only
+    ("runtime", "--runtime"),  # a standby boots the default runtime only
     ("language", "--language"),
     ("locale", "--locale"),
     ("timezone", "--timezone"),

@@ -9,6 +9,7 @@ and a fake opt-in 99Z99 one; no Apple bytes) and a fake runtime layer per key. C
 - it refuses a partial runtime, a key the kit has no spec for, a layer that is not the key's own pin, and a box whose
   default runtime is not derived yet.
 Run: python3 canon/stack/runtimes/tests/test_derive_opt_in.py"""
+import fcntl
 import hashlib
 import json
 import lzma
@@ -28,6 +29,8 @@ TOOLS = F.RUNTIMES.parent / 'tools'
 MT = 1778107543000000000
 DEFAULT, FAKE = 'ios-26.5-23F77-arm64', F.FAKE_SETUP_KEY
 TREES = ('font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car', 'additions-xct')
+# fingerprint() of a plain default derive of this fake kit by main's derive before R1b (ccce66c815)
+MAIN_DEFAULT = 'a408d33ebd48f69f504bb1440e0d8aa4663c52ad838e6f8a1f1f68ec8b85c0a0'
 MAIN_FIELDS = {'kind', 'kit_recipe_sha256', 'kit_version', 'runtime_base', 'generation', 'derived', 'dns_upstream', 'seconds'}
 
 
@@ -40,8 +43,23 @@ def write(p, data):
     p.write_bytes(data if isinstance(data, bytes) else data.encode())
 
 
+def fingerprint(kit):
+    """A default derive's output without this run's own facts: seconds, the temp root, the runtime receipt that embeds it."""
+    m = json.loads((kit.state / 'machine.json').read_text().replace(str(kit.root), 'ROOT'))
+    m.pop('seconds')
+    m['derived']['runtime'].pop('receipt_sha256')
+    files = []
+    for p in sorted((kit.state / 'derived').rglob('*')):
+        rel = str(p.relative_to(kit.state))
+        if p.name == '.derive.lock' or rel == 'derived/runtime/receipt.json':
+            continue
+        body = os.readlink(p) if p.is_symlink() else sha(p.read_bytes().replace(str(kit.root).encode(), b'ROOT')) if p.is_file() else ''
+        files.append([rel, oct(p.lstat().st_mode), body.replace(str(kit.root), 'ROOT')])
+    return sha(json.dumps([m, files], sort_keys=True).encode())
+
+
 class Kit:
-    def __init__(self, test, fake_status='opt-in'):
+    def __init__(self, test, fake_status='opt-in', fake_trees=('font', 'additions-xct')):
         t = tempfile.TemporaryDirectory()
         test.addCleanup(t.cleanup)
         self.root = Path(t.name)
@@ -63,7 +81,7 @@ class Kit:
         (self.home / 'stack/runtimes' / (F.FAKE_KEY + '.json')).write_text(json.dumps(fake))
         self.save_recipe()
         self.spec('derive', DEFAULT, 'infra/runtime-transfer')
-        self.spec(f'derive/runtimes/{FAKE}', FAKE, f'derive/runtimes/{FAKE}/runtime-transfer', trees=('font',))
+        self.spec(f'derive/runtimes/{FAKE}', FAKE, f'derive/runtimes/{FAKE}/runtime-transfer', trees=fake_trees)
 
     def save_recipe(self):
         write(self.home / 'stack/core.json', json.dumps(self.recipe))
@@ -130,7 +148,7 @@ class DeriveOptIn(unittest.TestCase):
         self.assertEqual((e['generation']['runtime_version'], e['generation']['runtime_build']), (F.FAKE_VERSION, F.FAKE_BUILD))
         self.assertEqual(e['runtime_base']['inventory_sha256'], kit.fake_pin)
         self.assertEqual(e['runtime_base']['path'], str(kit.cache / 'runtimes' / FAKE))
-        self.assertEqual(sorted(e['derived']), ['font', 'runtime', 'runtime-transfer'])   # the trees its spec names
+        self.assertEqual(sorted(e['derived']), ['font', 'runtime', 'runtime-transfer'])   # its spec's trees (xct needs an Xcode)
         out = kit.state / 'derived/runtimes' / FAKE
         self.assertEqual(e['derived']['runtime']['path'], str(out / 'runtime'))
         self.assertEqual(json.loads((out / 'font/receipt.json').read_text())['runtime'], FAKE)
@@ -145,10 +163,67 @@ class DeriveOptIn(unittest.TestCase):
         self.ok(kit.derive())
         self.assertEqual(set(kit.machine()), MAIN_FIELDS)
 
-    def test_the_default_key_is_the_default_path(self):
+    def test_the_default_path_is_mains(self):   # value for value, not field names only
         kit = Kit(self)
-        self.ok(kit.derive('--key', DEFAULT))
-        self.assertEqual(set(kit.machine()), MAIN_FIELDS)
+        self.ok(kit.derive())
+        self.assertEqual(fingerprint(kit), MAIN_DEFAULT)
+
+    def test_a_default_tree_missing_from_the_kit_fails(self):   # FU-6: only an opt-in spec may leave a tree out
+        kit = Kit(self)
+        (kit.home / 'derive/icu/layout.json').unlink()
+        r = kit.derive()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((kit.state / 'machine.json').exists())
+
+    def test_no_key_names_the_default_runtime(self):   # FU-1: '', the setup key and the descriptor key of the default
+        kit = Kit(self)
+        self.ok(kit.derive())
+        before = (kit.state / 'machine.json').read_text()
+        for key in ('', DEFAULT, F.DEFAULT_KEY):
+            r = kit.derive('--key', key)
+            self.assertIn("derive: --key names an opt-in runtime; the kit's default runtime derives with no --key", r.stderr, key)
+        for key in ('..', '../x', 'ios-27.9-NOPE-arm64'):   # a clean refusal, not a traceback
+            r = kit.derive('--key', key)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('derive: --key %s:' % key, r.stderr)
+            self.assertNotIn('Traceback', r.stderr)
+        self.assertEqual((kit.state / 'machine.json').read_text(), before)
+        self.assertFalse((kit.state / 'derived/runtimes').exists())
+
+    def test_one_derive_at_a_time(self):   # FU-3: a derive waits for the one holding the lock, then writes its own temp file
+        kit = Kit(self)
+        self.ok(kit.derive())
+        with (kit.state / 'derived/.derive.lock').open('a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            env = dict(os.environ, FROSTLINE_HOME=str(kit.home), FROSTLINE_STATE=str(kit.state), FROSTLINE_CACHE=str(kit.cache))
+            p = subprocess.Popen([sys.executable, '-B', '-I', str(kit.home / 'stack/tools/frostline_derive.py'), '--key', FAKE],
+                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.wait(timeout=3)
+            self.assertNotIn('runtimes', kit.machine())
+        out, err = p.communicate(timeout=120)
+        self.assertEqual(p.returncode, 0, err[-2000:])
+        self.assertIn(FAKE, kit.machine()['runtimes'])
+        self.assertEqual([x.name for x in kit.state.glob('.machine.json*')], [])
+
+    def test_an_opt_in_keeps_its_own_xctest_tree(self):   # FU-5: its own earlier tree; the default's Xcode stamp is not its
+        kit = Kit(self)
+        self.ok(kit.derive())
+        self.ok(kit.derive('--key', FAKE))
+        self.assertNotIn('additions-xct', kit.machine()['runtimes'][FAKE]['derived'])   # no Xcode given: not built
+        xct = kit.state / 'derived/runtimes' / FAKE / 'additions-xct'
+        write(xct / 'receipt.json', json.dumps({'tree': 'additions-xct', 'runtime': FAKE}).encode())   # the kit's pinned tree
+        self.ok(kit.derive('--key', FAKE))
+        e = kit.machine()['runtimes'][FAKE]['derived']['additions-xct']
+        self.assertNotIn('xctest', e)   # the default's pinned Xcode 26.6 is not this runtime's
+        write(xct / 'receipt.json', b'a tree made from the user\'s Xcode')
+        m = kit.machine()
+        own = {'path': str(xct), 'receipt_sha256': sha(b"a tree made from the user's Xcode"),
+               'xctest': {'form': 'derived', 'version': '27.2', 'build': '24C1'}}
+        m['runtimes'][FAKE]['derived']['additions-xct'] = own
+        (kit.state / 'machine.json').write_text(json.dumps(m))
+        self.ok(kit.derive('--key', FAKE))
+        self.assertEqual(kit.machine()['runtimes'][FAKE]['derived']['additions-xct'], own)
 
     def test_refusals(self):
         kit = Kit(self)
@@ -156,6 +231,11 @@ class DeriveOptIn(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('derive the default runtime first', r.stderr)
         self.ok(kit.derive())
+        kit.recipe['kit']['recipe_content_sha256'] = 'n' * 64   # FU-1: the default was derived by another kit
+        kit.save_recipe()
+        self.assertIn('derive the default runtime first', kit.derive('--key', FAKE).stderr)
+        kit.recipe['kit']['recipe_content_sha256'] = 'k' * 64
+        kit.save_recipe()
         layer_receipt = kit.cache / 'runtimes' / FAKE / 'receipt.json'
         good = layer_receipt.read_text()
         layer_receipt.write_text(good.replace(kit.fake_pin, kit.recipe['runtime_base']['inventory_sha256']))   # the default's pin
@@ -166,6 +246,21 @@ class DeriveOptIn(unittest.TestCase):
         r = kit.derive('--key', FAKE)
         self.assertIn('this kit has no launch inputs for iOS 99.0 (99Z99) arm64 (opt-in runtime)', r.stderr)
         self.assertNotIn('runtimes', kit.machine())
+
+    @unittest.skipIf(os.geteuid() == 0, 'root writes any folder')
+    def test_an_installed_account_is_told_the_store_build(self):   # ios27 R1c e2e (lab 14): it was a PermissionError traceback
+        kit = Kit(self)
+        self.ok(kit.derive())
+        derived = kit.state / 'derived'
+        derived.chmod(0o555)   # the shared store, as an installed account sees it
+        self.addCleanup(derived.chmod, 0o755)
+        r = kit.derive('--key', FAKE)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn('Traceback', r.stderr)
+        self.assertIn('only root writes: sudo python3 -B %s/stack/tools/frostline_store.py build -- --key %s --derive, then '
+                      % (kit.home, FAKE), r.stderr)
+        self.assertFalse((derived / 'runtimes').exists())
+        self.assertIn('install/install.sh --yes', kit.derive().stderr)   # the default's is still the installer's
 
     def test_a_partial_runtime_is_refused(self):
         kit = Kit(self, fake_status='partial')

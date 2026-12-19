@@ -148,7 +148,7 @@ class P1CapacityCrossMember(unittest.TestCase):
         """root 12-13: on a team box the core's own checks pass (the arbiter decides), but the arbiter's member slots and memory share
         count the member's free pool standby: a real up asks it to yield first, and waits while the arbiter still refuses"""
         box = T.Box(self, device="a-1")
-        ns = box_ns(self, box, device_budget=lambda: {"max_devices": 8})
+        ns = box_ns(self, box, device_budget=lambda uncached=False: {"max_devices": 8})
         ns["_holders"] = lambda: [{"device": "a-2", "pool": True}]
         asked = []
         ns["_pool_evict_for_capacity"] = lambda why: asked.append(why) or 1
@@ -202,7 +202,7 @@ class P1CapacityCrossMember(unittest.TestCase):
             box,
             MULTI=True,
             CALLER="bob",
-            device_budget=lambda: {"max_devices": 1},
+            device_budget=lambda uncached=False: {"max_devices": 1},
         )
         pool_standby(box, "a-2", "alice-pool", 20, owner="alice")
         ns["_holders"] = lambda: [

@@ -27,7 +27,7 @@ func (r *Reads) runtimeChoice(a *schema.UpArgs) *service.Failure {
 		return nil
 	}
 	want := strings.TrimSpace(*a.Runtime)
-	if a.Standby != nil && *a.Standby { // SEC-3495 C: a standby boots the default runtime, and no claim could take it to another
+	if a.Standby != nil && *a.Standby { // a standby boots the default runtime, and no claim could take it to another
 		return cliFail("usage", "The warm pool boots the kit's default runtime only; drop --runtime from up --standby.", map[string]any{
 			"next": "frostline up APP --runtime " + want + " (a normal up)"})
 	}
@@ -70,7 +70,11 @@ func (r *Reads) deviceFloor(a *schema.UpArgs, rt *lifecycle.Runtime, want string
 	if r.Types == nil {
 		return nil
 	}
-	types, _ := r.Types() // an unreadable list checks nothing here: the launch names a type it cannot read
+	types, err := r.Types()
+	if err != nil { // an unreadable list cannot say the floor is met, so --runtime is not admitted on it
+		return cliFail("unsupported", "The device types could not be read, so --runtime "+want+" cannot be checked against them: "+
+			err.Error(), map[string]any{"runtime": rt.SetupKey, "next": "frostline doctor"})
+	}
 	dt := strings.TrimSpace(deref(a.DeviceType))
 	for i := range types {
 		t := &types[i]

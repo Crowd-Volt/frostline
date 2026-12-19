@@ -3268,11 +3268,11 @@ def _mem_available_gb():
     return None
 
 
-def device_budget():
+def device_budget(uncached: bool = False):   # UNCACHED: an opt-in runtime's launch (it has no shared cache)
     """DESIGN-density-6-admission PR 3: a new device's memory figures (a team box's arbiter reads them); the count, the memory
     floor and the CPU knee are the core's `_admit`. max_devices is only the administrator's FROSTLINE_MAX_DEVICES=N (None: none)."""
     env = os.environ.get('FROSTLINE_MAX_DEVICES', '')
-    per = UNCACHED_DEVICE_RAM_GB if INSTALLED and not _admitted_shared_cache() else DEVICE_RAM_GB   # this kit's cache not admitted: uncached
+    per = UNCACHED_DEVICE_RAM_GB if INSTALLED and (uncached or not _admitted_shared_cache()) else DEVICE_RAM_GB   # this kit's cache not admitted: uncached
     return {'max_devices': int(env) if env.isdigit() and int(env) > 0 else None, 'max_from': 'FROSTLINE_MAX_DEVICES' if env.isdigit() else 'load',
             'device_ram_gb': per, 'ram_needed_gb': per + RAM_RESERVE_GB, 'mem_available_gb': _mem_available_gb()}
 
@@ -3355,17 +3355,17 @@ def _pool_slot_why():   # root 12-13: a refill never takes the box's last device
             st.get('held', 0) + 2 > st.get('slots', 4096) or st.get('box_held', 0) + 2 > st.get('box_slots', 4096) else None)
 
 
-def capacity_check(evict=True, app=None, hard=True, hold=False, line=False):
+def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, uncached: bool = False):
     """lab 4 L4-0245 / DESIGN-density-6-admission PR 3: refuse at once for memory or the administrator's count (HARD=False: any
     reason), naming who holds which device. lab 3 v197: free warm-pool standbys yield first (EVICT; never for a standby's own boot)."""
     if not DEVICE or DEVICE in (BG_DEVICE, LS_DEVICE):
         return None
-    b, held = device_budget(), _holders()
+    b, held = device_budget(uncached), _holders()
     why = _capacity_why(b, held, app, hard, hold, line)
     if evict and any(h.get('pool') for h in held) and (asked := why or (b.get('admit') or {}).get('why') or _room_why()):   # root 12-13: or a team box's arbiter
         evicted = _pool_evict_for_capacity(asked)   # the standbys yield themselves (their own supervisors); none is stopped here
         if evicted:
-            b, held = device_budget(), _holders()
+            b, held = device_budget(uncached), _holders()
             why = _capacity_why(b, held, app, hard, hold, line)
             b['pool_yielded'] = evicted   # lab 3 v198 (REVIEW-1266 P1-1/P3): how many, never whose
     if why is None:
@@ -3381,18 +3381,18 @@ def capacity_check(evict=True, app=None, hard=True, hold=False, line=False):
     raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt, limit=lim)
 
 
-def admit_wait(app=None, wait_s=None, evict=True):
+def admit_wait(app=None, wait_s=None, evict=True, uncached: bool = False):
     """DESIGN-density-6-admission §9c: wait in line up to WAIT_S (--queue, else ADMIT_WAIT_S; at most ADMIT_WAIT_MAX_S), then refuse saying what held it.
     SEC-3049: the ask that admits is the answer (F4); no answer waits and asks again (F1); the box's pressure alone waits at most PRESSURE_WAIT_S (F5)."""
     t0, limit = time.monotonic(), min(int(wait_s or ADMIT_WAIT_S), ADMIT_WAIT_MAX_S)
-    while (w := ((b := capacity_check(evict, app, hold=True, line=True)) or {}).get('admit')) and time.monotonic() - t0 < (min(limit, PRESSURE_WAIT_S) if w['reason'] == 'pressure' else limit):   # memory and the count refuse at once
+    while (w := ((b := capacity_check(evict, app, hold=True, line=True, uncached=uncached)) or {}).get('admit')) and time.monotonic() - t0 < (min(limit, PRESSURE_WAIT_S) if w['reason'] == 'pressure' else limit):   # memory and the count refuse at once
         time.sleep(2)
     if w and w['reason'] == 'pressure':
         print('frostline up: starting under the box\'s CPU pressure after %d s in line: %s' % (time.monotonic() - t0, w['why']), file=sys.stderr, flush=True)
     if not w or w['reason'] == 'pressure':
         return b
     try:
-        return capacity_check(evict, app, hard=False, hold=True)
+        return capacity_check(evict, app, hard=False, hold=True, uncached=uncached)
     except Fail as e:
         e.message += ' (waited %d s in line)' % (time.monotonic() - t0)
         raise
