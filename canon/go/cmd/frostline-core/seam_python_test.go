@@ -405,7 +405,7 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 		"--status-bar-time": "9:41", "--app": "Demo", "--secret-env": "SEAM_TOKEN", "--secret-arg": "SEAM_TOKEN", "--cpus": "auto",
 		"--app-arg": "-seam=1", "--name": "-Seam", "--label": "-x y", "--idle": "none", "--standby-idle": "60", "--from": "other",
 		"--fixture-route": "a.example.com=127.0.0.1:9", "--language": "en", "--locale": "en_US", "--timezone": "UTC",
-		"--take-over-data": "other", "--device-type": "iPhone 17", "--variant": "default", "--output": "/caller/out",
+		"--take-over-data": "other", "--device-type": "iPhone 17", "--runtime": "ios-26.5-23F77-arm64", "--variant": "default", "--output": "/caller/out",
 		"--failure-as": "/caller/failure.png", "--flow-root": "/caller", "--app-id": "com.example.demo", "--secrets": "env", "--env": "K=V",
 		"--xctestrun": "/p/Demo.xctestrun", "--target": "Demo", "--max-iterations": "2", "--max-tests-per-session": "auto",
 		"--no-progress-retries": "1", "--keep-products": "/caller/products", "--test-hang": "60", "--stall": "60",

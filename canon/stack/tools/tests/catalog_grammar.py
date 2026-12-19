@@ -301,6 +301,7 @@ REACHES = {
         "minutes": "none",
         "name": "none",
         "requires": "none",
+        "runtime": "none",
         "secret_env": "none",
         "secrets": "none",
         "standby_idle": "none",

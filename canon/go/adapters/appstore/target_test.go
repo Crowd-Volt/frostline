@@ -52,6 +52,12 @@ func fatImage(arm64 []byte) []byte {
 
 func v(major, minor uint32) uint32 { return major<<16 | minor<<8 }
 
+// optIn is a machine record of the 26.5 default derived for kit recipe top, with an opt-in iOS 27.2 derived for kit recipe its.
+func optIn(top, its string) string {
+	return `{"kind": "frostline-machine", "kit_recipe_sha256": "` + top + `", "generation": {"runtime_version": "26.5"}, "runtimes": ` +
+		`{"ios-27.2-24B8117-arm64": {"kit_recipe_sha256": "` + its + `", "generation": {"runtime_version": "27.2"}}}}`
+}
+
 func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 	const runtime = `{"kind": "frostline-machine", "generation": {"runtime_version": "26.5", "runtime_build": "23F77"}}`
 	for name, c := range map[string]struct { //nolint:govet // a test table
@@ -73,6 +79,10 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 		"not a Mach-O":                          {[]byte("binary"), runtime, ""},
 		"a state that names no runtime":         {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), "", ""},
 		"a machine record without a generation": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), `{"kind": "frostline-machine"}`, ""},
+		// ios27 R1c: an opt-in runtime derived for this kit counts (up --runtime launches it); one derived for another kit does not
+		"an opt-in iOS 27.2 for this kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("k", "k"), ""},
+		"an opt-in iOS 27.2 for another kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("k", "old"),
+			"Demo.app is built for iOS 27.0 or later; this Frostline runs iOS 26.5."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := testStore(t)

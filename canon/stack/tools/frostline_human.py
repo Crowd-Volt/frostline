@@ -361,8 +361,9 @@ DIAGNOSTIC_TOKENS = frozenset({
     'nopark',   # #2877: parking off for one launch (park: false); the recipe replays beside it, never keeps it
 })
 # logs./debuglogs.: a daemon's os_log mirrored to its stderr (L2-LS-0001, t50); core- (a lab bisect core, gone since #2352)
-# and job. (a launchd job by label, gone since item 6's launch path) are retired prefixes: a stored one would stop the launcher
-DIAGNOSTIC_PREFIXES = ('logs.', 'debuglogs.', 'core-', 'job.')
+# and job. (a launchd job by label, gone since item 6's launch path) are retired prefixes: a stored one would stop the launcher;
+# runtime.<setup key> (ios27 R1c) is up --runtime's, chosen and checked per launch: a recipe never replays one
+DIAGNOSTIC_PREFIXES = ('logs.', 'debuglogs.', 'core-', 'job.', 'runtime.')
 # Tokens the runner no longer has (#2352 and item 6's launch path: diagnostics, kill switches and A/B arms whose code paths
 # are gone): a launch that names one is refused as any unknown token is, but a recipe stored before they went may still keep
 # one (lab 10's commitprobe, a lab's noviewsvc), so a stored recipe is read without them too and the next `up` never replays

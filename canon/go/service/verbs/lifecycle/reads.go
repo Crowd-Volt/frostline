@@ -25,6 +25,8 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	Procs    func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
 	Profiles func() ([]status.Profile, error)
 	Types    func() ([]lifecycle.DeviceType, error)
+	// Runtimes are the kit's iOS runtimes and which this state derived, for `up --runtime`; nil: none read, so --runtime is refused.
+	Runtimes func() ([]lifecycle.Runtime, error)
 	Apps     func() ([]lifecycle.App, error)
 	Judge    func() service.Judge
 	Now      func() time.Time

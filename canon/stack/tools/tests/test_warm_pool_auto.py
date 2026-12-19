@@ -380,6 +380,7 @@ GIVEN = {
     "cpus": "2",
     "device_type": "iphone-17",
     "posture": "folded",
+    "runtime": "ios-99.0-99Z99-arm64",
     "dev_overlay": "/tmp/provider-overlay",
     "fixture_route": ["route"],
     "project_origin": "http://project",

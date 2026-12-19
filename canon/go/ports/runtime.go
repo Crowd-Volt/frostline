@@ -113,6 +113,8 @@ type BootSpec struct {
 	Timezone        *string  `json:"timezone,omitempty"`
 	UITimeout       *float64 `json:"ui_timeout,omitempty"`
 	Variant         *string  `json:"variant,omitempty"`
+	// Runtime is the setup key of the opt-in runtime `up --runtime` admitted (the launch's runtime.<key> token); nil: the default.
+	Runtime *string `json:"runtime,omitempty"`
 	// Launch is the launch token of the agent session's claim this launch settles, which the runtime writes into the run's record
 	// (#2089); the core sets it, never a caller's words, and "" is none.
 	Launch string `json:"launch,omitempty"`

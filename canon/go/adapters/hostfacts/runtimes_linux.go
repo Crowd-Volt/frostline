@@ -1,0 +1,92 @@
+package hostfacts
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"sort"
+
+	"frostline/domain/lifecycle"
+)
+
+// runtimeDescriptorBytes caps one descriptor read (the kit's are a few KiB): a longer file reads cut short, which does not parse.
+const runtimeDescriptorBytes = 1 << 20
+
+// Runtimes implements the `up --runtime` read: the kit's runtimes and which this state derived.
+func (l *Lifecycle) Runtimes() ([]lifecycle.Runtime, error) { return ReadRuntimes(l.Home, l.State) }
+
+// ReadRuntimes lists the kit's runtime descriptors (stack/runtimes/*.json, runtime_descriptor.py's catalog), default first, then
+// by key, each marked derived when the state's machine.json holds this kit's launch inputs for it (frostline_derive.py: the
+// default's at the top level, another's at runtimes[setup key] with the same kit recipe). The Python loader is the one that checks
+// the catalog; this read only lists it, and the launch checks every pin again.
+func ReadRuntimes(home, state string) ([]lifecycle.Runtime, error) {
+	paths, err := filepath.Glob(filepath.Join(home, "stack", "runtimes", "*.json"))
+	if err != nil {
+		return nil, fmt.Errorf("list the runtime descriptors: %w", err)
+	}
+	machine := readMachine(state)
+	out := []lifecycle.Runtime{}
+	for _, p := range paths {
+		raw, err := readBounded(p, runtimeDescriptorBytes)
+		if err != nil {
+			continue
+		}
+		if rt, ok := runtimeRow(raw); ok {
+			rt.Derived = machine.derived(&rt)
+			out = append(out, rt)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Default != out[j].Default {
+			return out[i].Default
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out, nil
+}
+
+func runtimeRow(raw []byte) (lifecycle.Runtime, bool) {
+	var doc struct {
+		Runtime struct {
+			Version  string `json:"version"`
+			Build    string `json:"build"`
+			CacheKey string `json:"cache_key"`
+		} `json:"runtime"`
+		Kind    string `json:"kind"`
+		Key     string `json:"key"`
+		Status  string `json:"status"`
+		Default bool   `json:"default"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || doc.Kind != "frostline-runtime-descriptor" || doc.Key == "" || doc.Runtime.CacheKey == "" {
+		return lifecycle.Runtime{}, false
+	}
+	return lifecycle.Runtime{Key: doc.Key, SetupKey: doc.Runtime.CacheKey, Version: doc.Runtime.Version, Build: doc.Runtime.Build,
+		Status: doc.Status, Default: doc.Default}, true
+}
+
+// machineRecord is what ReadRuntimes reads of machine.json: the kit recipe the default was derived for and the other runtimes'.
+type machineRecord struct {
+	Runtimes map[string]struct {
+		KitRecipe string `json:"kit_recipe_sha256"`
+	} `json:"runtimes"`
+	KitRecipe string `json:"kit_recipe_sha256"`
+}
+
+func readMachine(state string) machineRecord {
+	var m machineRecord
+	if raw, err := readBounded(filepath.Join(state, "machine.json"), 16<<20); err == nil {
+		_ = json.Unmarshal(raw, &m) // unreadable: nothing derived
+	}
+	return m
+}
+
+func (m *machineRecord) derived(rt *lifecycle.Runtime) bool {
+	if m.KitRecipe == "" {
+		return false
+	}
+	if rt.Default {
+		return true
+	}
+	other, ok := m.Runtimes[rt.SetupKey]
+	return ok && other.KitRecipe == m.KitRecipe
+}

@@ -193,6 +193,9 @@ Flags
   --time-scale N                run the device clocks at 1/N (2..1000)
   --scale {1,2,3}               the screen scale the app sees: 1, 2 or 3 (default 3)
   --device-type NAME            device model: an id, a name or WxH (default iphone-17)
+  --runtime VERSION             the iOS runtime the device runs, by version (27.2) or setup key:
+                                one that frostline setup --key KEY set up and derived (frostline
+                                setup --list); default: the kit's default runtime
   --app APP                     the path of a simulator .app (or give its name as NAME)
   --dev                         keep the device host up for relaunch --app
   --ui-timeout SECONDS          host seconds to wait for the first screen (default 300)

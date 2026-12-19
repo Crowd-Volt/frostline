@@ -1947,6 +1947,12 @@ class UpArgs:
         metavar="NAME",
         help='device screen size and identity: an id (iphone-16, iphone-17, iphone-air, iphone-16-plus, iphone-17-pro-max), a model name ("iPhone 16 Pro"), or WxH (393x852); default: iphone-17 (402x874). List: frostline device types',
     )
+    runtime: str | None = flag(
+        None,
+        "--runtime",
+        metavar="VERSION",
+        help="the iOS runtime the device runs, by version (27.2) or setup key: one that frostline setup --key KEY set up and derived (frostline setup --list); default: the kit's default runtime",
+    )
     no_wait: bool = flag(
         False,
         "--no-wait",

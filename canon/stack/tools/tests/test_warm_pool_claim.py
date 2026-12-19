@@ -52,6 +52,8 @@ class Gate(unittest.TestCase):
                 NS['_warm_pool_args'](args(standby=True, **kw))
         with self.assertRaises(Fail):   # lab 3 v197: --no-warm is for a launch
             NS['_warm_pool_args'](args(standby=True, no_warm=True))
+        with self.assertRaisesRegex(Fail, 'drop --runtime'):   # SEC-3495 C: a standby boots the default runtime only
+            NS['_warm_pool_args'](args(standby=True, runtime='ios-99.0-99Z99-arm64'))
 
 
 class Refusal(unittest.TestCase):

@@ -1,0 +1,87 @@
+package hostfacts
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"frostline/domain/lifecycle"
+)
+
+// runtimeKit is a kit folder holding the checkout's 26.5 and 27.2 descriptors, an opt-in copy of 26.5 moved to 99.0, and a file
+// that is not a descriptor.
+func runtimeKit(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	dir := filepath.Join(home, "stack", "runtimes")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join("..", "..", "..", "stack", "runtimes")
+	for _, name := range []string{"ios-26.5-23F77.json", "ios-27.2-24B8117.json", "version-audit-baseline.json"} {
+		raw, err := os.ReadFile(filepath.Join(src, name)) //nolint:gosec // the checkout's own descriptors
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, name), string(raw))
+	}
+	raw, _ := os.ReadFile(filepath.Join(src, "ios-26.5-23F77.json")) //nolint:gosec // the checkout's own descriptor
+	doc := map[string]any{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	rt, ok := doc["runtime"].(map[string]any)
+	if !ok {
+		t.Fatal("the 26.5 descriptor has no runtime object")
+	}
+	doc["key"], doc["status"], doc["default"] = "ios-99.0-99Z99", "opt-in", false
+	rt["version"], rt["build"], rt["cache_key"] = "99.0", "99Z99", "ios-99.0-99Z99-arm64"
+	fake, _ := json.Marshal(doc)
+	writeFile(t, filepath.Join(dir, "ios-99.0-99Z99.json"), string(fake))
+	return home
+}
+
+func derivedOf(rts []lifecycle.Runtime) map[string]bool {
+	out := map[string]bool{}
+	for _, r := range rts {
+		out[r.SetupKey] = r.Derived
+	}
+	return out
+}
+
+// ReadRuntimes lists the kit's descriptors default first and marks what machine.json derived: the default with any derive, an
+// opt-in runtime only with its runtimes[] entry of the same kit recipe; a kit change that left the entry behind is not derived.
+func TestReadRuntimesMarksWhatThisStateDerived(t *testing.T) {
+	t.Parallel()
+	home, state := runtimeKit(t), t.TempDir()
+	rts, err := ReadRuntimes(home, state)
+	if err != nil || len(rts) != 3 {
+		t.Fatalf("%v %+v", err, rts)
+	}
+	if r := rts[0]; !r.Default || r.Version != "26.5" || r.Build != "23F77" || r.SetupKey != "ios-26.5-23F77-arm64" || r.Status != "complete" {
+		t.Fatalf("default first: %+v", r)
+	}
+	if r := rts[1]; r.Key != "ios-27.2-24B8117" || r.Status != "partial" || rts[2].Status != "opt-in" {
+		t.Fatalf("then by key: %+v", rts)
+	}
+	if d := derivedOf(rts); d["ios-26.5-23F77-arm64"] || d["ios-99.0-99Z99-arm64"] {
+		t.Fatalf("no machine.json: nothing derived: %v", d)
+	}
+	for _, tc := range []struct {
+		machine          string
+		dflt, opt, other bool
+	}{
+		{`{"kit_recipe_sha256":"aa"}`, true, false, false},
+		{`{"kit_recipe_sha256":"aa","runtimes":{"ios-99.0-99Z99-arm64":{"kit_recipe_sha256":"aa"}}}`, true, true, false},
+		{`{"kit_recipe_sha256":"bb","runtimes":{"ios-99.0-99Z99-arm64":{"kit_recipe_sha256":"aa"}}}`, true, false, false},
+		{`not json`, false, false, false},
+	} {
+		writeFile(t, filepath.Join(state, "machine.json"), tc.machine)
+		rts, _ := ReadRuntimes(home, state)
+		d := derivedOf(rts)
+		if d["ios-26.5-23F77-arm64"] != tc.dflt || d["ios-99.0-99Z99-arm64"] != tc.opt || d["ios-27.2-24B8117-arm64"] != tc.other {
+			t.Fatalf("%s: %v", tc.machine, d)
+		}
+	}
+}

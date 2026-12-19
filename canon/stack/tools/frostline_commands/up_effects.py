@@ -633,6 +633,7 @@ def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> 
             if getattr(a, d, None)
         ]
         + ["arg." + x.encode().hex() for x in plain_args]
+        + (["runtime." + a.runtime] if getattr(a, "runtime", None) else [])  # ios27 R1c
     )  # lab 2 C188: device settings (--reduce-motion on|off, ...)
     if extra:
         a.variant = "+".join(([a.variant] if a.variant else []) + extra)
@@ -1053,6 +1054,7 @@ def start_supervisor(
     ):
         env["FROSTLINE_WEBGL_SAVED"] = saved
     env["FROSTLINE_ADMIT_QUEUE"] = str(s.get("queue_s") or "")  # runner/launch.py
+    env["FROSTLINE_RUNTIME_ASKED"] = getattr(a, "runtime", None) or ""  # launch.py
     if host.DEVICE:
         env["FROSTLINE_DEVICE"] = (
             host.DEVICE

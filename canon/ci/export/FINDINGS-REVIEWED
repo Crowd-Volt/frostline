@@ -214,3 +214,4 @@ own private-key-header 85879d2a1228df903bbe2b13f1e35ef45bced91d43ebc8f2b9b6870c8
 own private-key-header de6b29657bcdaf096494d186e7d2969aa2b225ccfe39353969dfef93aa4edc1a 1 bare `BEGIN A PRIVATE KEY` with no key after them in canon/stack/tools/tests/test_scrub_pem_linear.py (redaction test)
 own email-not-reviewed b86d664eb0bdf28b5c970d4e6ccbd4b5dcb2dabd7904e9bbb5322b85c79ce7f9 the systemd unit name `user@1.service` (uid 1's user manager) in a cgroup path fixture (#2603), not an email
 own email-not-reviewed 45ee9eda6969d93c7fd8857f708465d9585944880c8d8087fe7b7028fbc6649c the CIPD tag `version:2@1.12.1.chromium.4` of ninja that Skia's DEPS pins (fetch_canvaskit NINJA), not an email
+gitleaks generic-api-key 8b77ded09dbf6e588714ff2bb2f0a3b593953fd9b18894b2bf99ee0de5469182 the fake runtime setup key `ios-98.0-98Z98-arm64` in an up --runtime admission test (a version name, not a secret)

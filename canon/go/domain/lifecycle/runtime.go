@@ -1,0 +1,68 @@
+package lifecycle
+
+import (
+	"strconv"
+	"strings"
+)
+
+// Runtime is one iOS runtime the kit describes (stack/runtimes/<key>.json), as `up --runtime` chooses among them.
+type Runtime struct {
+	Key      string // the descriptor key, ios-26.5-23F77
+	SetupKey string // its setup key (runtime.cache_key), ios-26.5-23F77-arm64: the launch's runtime.<setup key> token
+	Version  string // 26.5
+	Build    string // 23F77
+	Status   string // complete, opt-in or partial
+	Default  bool
+	// Derived says this state holds this kit's launch inputs for it: the default's at machine.json's top level, any other's at
+	// machine.json runtimes[setup key], derived for this kit's recipe.
+	Derived bool
+}
+
+// PickRuntime is the runtime want names: its version, build, descriptor key or setup key, matched exactly. No other runtime
+// stands in for one that does not match.
+func PickRuntime(rts []Runtime, want string) (Runtime, bool) {
+	want = strings.TrimSpace(want)
+	for i := range rts {
+		r := &rts[i]
+		if want != "" && (want == r.Version || want == r.Build || want == r.Key || want == r.SetupKey) {
+			return *r, true
+		}
+	}
+	return Runtime{}, false
+}
+
+// VersionBelow says iOS version a is below b, compared part by part as numbers (27.2 is above 26.10's 26); a version that is not
+// dotted numbers is below none.
+func VersionBelow(a, b string) bool {
+	pa, oka := versionParts(a)
+	pb, okb := versionParts(b)
+	if !oka || !okb {
+		return false
+	}
+	for i := 0; i < max(len(pa), len(pb)); i++ {
+		x, y := 0, 0
+		if i < len(pa) {
+			x = pa[i]
+		}
+		if i < len(pb) {
+			y = pb[i]
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+func versionParts(v string) ([]int, bool) {
+	fields := strings.Split(strings.TrimSpace(v), ".")
+	out := make([]int, 0, len(fields))
+	for _, f := range fields {
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, len(out) > 0
+}

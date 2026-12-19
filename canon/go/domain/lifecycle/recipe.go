@@ -17,7 +17,7 @@ var (
 	DiagnosticWords = []string{
 		"cpu45", "cpuall", "diagverbs", "frameprobe", "fullrecord", "nopark", "pacediag", "pbrec",
 	}
-	DiagnosticPrefixes = []string{"logs.", "debuglogs.", "core-", "job."}
+	DiagnosticPrefixes = []string{"logs.", "debuglogs.", "core-", "job.", "runtime."} // runtime.: up --runtime, never replayed
 	RetiredWords       = []string{
 		"admitfull", "alertdeny", "audio", "audiowav", "axswitch", "car", "cfprefsd", "commitprobe", "cpu47", "daemoncache",
 		"daemondiag", "dmgoff", "dmgon", "dmgprobe", "dmgverify", "ffretry", "glassoff", "idonly", "iosurfemu",

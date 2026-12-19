@@ -282,7 +282,7 @@ func bootSpec(a *schema.UpArgs) ports.BootSpec {
 		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FromDevice: a.FromDevice,
 		Idle: a.Idle, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
 		Location: a.Location, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm,
-		Posture: a.Posture, Profile: a.Profile, Queue: a.Queue,
+		Posture: a.Posture, Profile: a.Profile, Queue: a.Queue, Runtime: a.Runtime,
 		Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
 		StandbyIdle: a.StandbyIdle, StatusBar941: a.StatusBar941, StatusBarTime: a.StatusBarTime, TakeOverData: a.TakeOverData,
 		Target: a.Target, TimeScale: a.TimeScale, Timeout: a.Timeout, Timezone: a.Timezone, UITimeout: a.UiTimeout, Variant: a.Variant,
@@ -329,6 +329,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		if f := h.requiresRefusal(args); f != nil {
 			return h.refuseUnstarted(c, "up", started, f), nil
 		}
+	}
+	if f := h.runtimeChoice(args); f != nil { // before anything starts: a runtime this box has not set up never boots
+		return h.refuseUnstarted(c, "up", started, f), nil
 	}
 	if args.FromDevice != nil {
 		err := foreignSnapshot(ctx, h.Saved, c, *args.FromDevice)

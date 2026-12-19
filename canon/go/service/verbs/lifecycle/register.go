@@ -30,6 +30,12 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if l, ok := host.(ports.LoadSampler); ok { // a host that can read its cgroups samples the load
 		sample = l.LoadSample
 	}
+	var runtimes func() ([]lifecycle.Runtime, error)
+	if r, ok := host.(interface {
+		Runtimes() ([]lifecycle.Runtime, error)
+	}); ok { // a host that reads the kit's runtime descriptors admits `up --runtime`
+		runtimes = r.Runtimes
+	}
 	var serveWarning func() string
 	if s, ok := host.(interface{ ServeWarning() string }); ok { // a host that reads where this account's serve listens
 		serveWarning = s.ServeWarning
@@ -43,6 +49,7 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 		Sessions:     host.Sessions,
 		Profiles:     host.Profiles,
 		Types:        host.DeviceTypes,
+		Runtimes:     runtimes,
 		Apps:         host.Apps,
 		AppsDir:      host.AppsDir(),
 		Procs:        host.DeviceProcs,

@@ -49,6 +49,7 @@ STANDBY_REFUSED = (
     ("from_device", "--from"),
     ("exec_host", "--exec-host"),
     ("variant", "--variant"),
+    ("runtime", "--runtime"),  # SEC-3495 C: a standby boots the default runtime only
     ("language", "--language"),
     ("locale", "--locale"),
     ("timezone", "--timezone"),
@@ -854,6 +855,7 @@ WARM_DEFAULT_ONLY = (
     "auto_allow_alerts",
     "device_type",
     "posture",
+    "runtime",  # ios27 R1c: a standby boots the default runtime; an opt-in one launches plain
 )
 WARM_CLAIM_OK = (
     "requires",  # the core checks it before the launch; nothing of the device depends on it

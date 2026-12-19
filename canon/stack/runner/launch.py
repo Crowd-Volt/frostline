@@ -60,6 +60,10 @@ STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
 
 # lab 2 C188: device settings (frostline up --reduce-motion etc.)
 DEVICE_SETTING_TOKEN = r'set\.(reducemotion|nonblinkingcursor|autocorrect|prediction)\.(on|off)'
+# ios27 R1c: runtime.<setup key> = the opt-in runtime `frostline up --runtime` admitted (prepare_installed binds it)
+RUNTIME_TOKEN = r'runtime\.(ios-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?-[0-9A-Za-z]{3,12}-arm64)'
+ADDITION_TREES = (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car'),
+                  ('additions_xct', 'additions-xct'))
 
 
 def lab_runner_folder(worker):
@@ -85,7 +89,8 @@ def check_variant(variant):
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
               or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None   # lab 3 v61 L3-0331
               or re.fullmatch(r'screenscale\.[123]', tok) is not None   # lab 3 v126
-              or re.fullmatch(r'posture\.(closed|half|open)', tok) is not None)   # lab 3 v189 posture P3
+              or re.fullmatch(r'posture\.(closed|half|open)', tok) is not None   # lab 3 v189 posture P3
+              or re.fullmatch(RUNTIME_TOKEN, tok) is not None)   # ios27 R1c: frostline up --runtime
         (keep if ok else drop).append(tok)
     return {'accepted': '+'.join(keep), 'dropped': drop}
 
@@ -621,12 +626,18 @@ def main():
     recipe = expand(json.loads(Path(args.recipe).read_text()))
     for d in ('frostline-canon3-cc', 'frostline-canon3-layercache'):   # canon4.10 (lab 4 gap 6): a new box has neither
         (FL_TMP / d).mkdir(parents=True, exist_ok=True)
+    rts = [t for t in (args.variant.split('+') if args.variant else []) if t.startswith('runtime.')]
+    runtime = re.fullmatch(RUNTIME_TOKEN, rts[0]).group(1) if len(rts) == 1 and re.fullmatch(RUNTIME_TOKEN, rts[0]) else None
+    if len(rts) > int(INSTALLED) or (rts and runtime is None) or os.environ.get('FROSTLINE_RUNTIME_ASKED', runtime or '') != (runtime or ''):
+        raise SystemExit('frostline: this launch cannot bind the runtime asked for (%s; up asked for %r): frostline up --runtime picks one'
+                         % ('+'.join(rts) or 'the default', os.environ.get('FROSTLINE_RUNTIME_ASKED')))   # SEC-3495 B, I
     if INSTALLED:   # canon4.10 H13: bind the kit recipe to this machine (core record, runtime base, derived inputs)
         if overlay_requested and not args.log:
             parser.error('overlay launches require private wrapper output')
-        recipe = prepare_installed(recipe, private_core=Path(args.log).parent / 'overlay-core') if overlay_requested else prepare_installed(recipe)
+        recipe = prepare_installed(recipe, private_core=Path(args.log).parent / 'overlay-core' if overlay_requested else None, runtime=runtime)
     assert recipe.get('kind') == 'frostline-canon3-recipe', 'not a canon3 recipe'
     tokens = set(args.variant.split('+')) if args.variant else set()
+    tokens -= set(rts)
     tokens, webgl_by = webgl_tokens(tokens, INSTALLED and not args.xct and os.environ.get('FROSTLINE_WEBGL_SAVED'))   # route-exception: webgl
     if webgl_by:
         print('webgl launch: on, ' + webgl_by, flush=True)   # read by frostline (up's reply)
@@ -1932,10 +1943,33 @@ def xct_label(xct, label):
     return 'xct.%s' % mode + ('' if label == 'default' else '+' + label)
 
 
-def prepare_installed(recipe, *, private_core=None):
+def runtime_bound(recipe, m, key):
+    """ios27 R1c: (recipe, record) of opt-in runtime KEY: machine.json runtimes[KEY] (setup --key derives it; never a partial
+    runtime), its descriptor's base layer and the kit's derive/runtimes/KEY pins. A tree with no spec there is left out."""
+    if key not in (m.get('runtimes') or {}):
+        raise SystemExit('frostline: the %s runtime is not set up on this box for this kit: run `frostline setup --key %s`.' % (key, key))
+    import frostline_runtimes   # stack/tools, on the path for trust_roots
+    d = frostline_runtimes.loader().load_descriptor(key)
+    if d['status'] == 'partial':   # SEC-3495 I: a clean refusal
+        raise SystemExit('frostline: the %s runtime is data only in this kit: it has no launch inputs for it.' % key)
+    rt = d['runtime']
+    recipe = dict(recipe, runtime_base=dict(recipe['runtime_base'], runtime_version=rt['version'], runtime_build=rt['build'],
+                                            inventory_sha256=d['pins']['base_layer']['inventory_sha256']))
+    for k, name in ADDITION_TREES:
+        layout = FL_HOME / 'derive/runtimes' / key / name / 'layout.json'
+        if k in recipe and layout.is_file():
+            recipe[k] = dict(recipe[k], receipt_sha256=json.loads(layout.read_text())['receipt_sha256'])
+        else:
+            recipe.pop(k, None)
+    return recipe, m['runtimes'][key]
+
+
+def prepare_installed(recipe, *, private_core=None, runtime=None):
     """Binds the kit recipe to this machine: the core record with this kit's artifact paths, the runtime base layer and
-    the derived inputs `frostline setup` wrote (each checked against the kit's content pins)."""
+    the derived inputs `frostline setup` wrote (each checked against the kit's content pins). RUNTIME: see runtime_bound."""
     m = machine_state()
+    if runtime is not None:
+        recipe, m = runtime_bound(recipe, m, runtime)
     kit = recipe['kit']
     # canon4.11 H13 (verified runtime generations): a kit runs only on the runtime generation it was built for; a mismatch
     # is a clear refusal naming both sides, not an assertion
@@ -1953,8 +1987,7 @@ def prepare_installed(recipe, *, private_core=None):
         raise SystemExit('frostline: the runtime layer %s changed since setup sealed it (receipt differs): run `frostline setup` '
                          'to re-seal the %s runtime.' % (rb['path'], gen))
     recipe['runtime_base'] = dict(recipe['runtime_base'], path=rb['path'], receipt_sha256=rb['receipt_sha256'])
-    for key, name in (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car'),
-                      ('additions_xct', 'additions-xct')):
+    for key, name in ADDITION_TREES:
         if key in recipe:
             d = m['derived'].get(name)
             if d is None:

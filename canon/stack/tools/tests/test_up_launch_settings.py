@@ -94,6 +94,14 @@ class LaunchSettings(unittest.TestCase):
             got = self.launch(["--", "Demo"], {"variant": "lean"})
         self.assertEqual(got["variant"], "lean")
 
+    def test_a_stored_runtime_token_is_never_replayed(self) -> None:
+        # SEC-3495 A: a recipe stored with runtime.<key> (by hand or before the Go refusal) launches the default runtime
+        got = self.launch(
+            ["--", "Demo"],
+            {"minutes": 40, "variant": "lean+runtime.ios-99.0-99Z99-arm64"},
+        )
+        self.assertEqual(got["variant"], "lean")
+
     def test_no_launch_option_has_a_grammar_default(self) -> None:
         # a default in the grammar is a word the caller never said, on every route that parses a command line
         ua = F.parser().parse_args(["up", "Demo"])
