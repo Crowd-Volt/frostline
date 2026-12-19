@@ -391,3 +391,25 @@ func TestAThawSystemdCannotConfirmNeedsTheKernelThawedToo(t *testing.T) {
 		t.Fatalf("Release err %v over cgroup.freeze %q with cgroup.events frozen 1, calls %v", err, held, sd.calls)
 	}
 }
+
+// After a core restart the new core has no watch of a standby whose record went free under the earlier core. That
+// core may have sent a freeze systemd had not applied yet (cgroup.freeze still 0), so the Release sends the thaw whatever the
+// cgroup reads; one the freeze already holds is thawed too.
+func TestAStandbyAnEarlierCoreWatchedIsThawedAtItsRelease(t *testing.T) {
+	for _, held := range []string{"0", "1"} {
+		unit := "ios-linux-app-h85-I-r" + held
+		f, sd, dir := freezerFor(t, unit, func() bool { return true }) // a new core: no Watch
+		if err := os.WriteFile(filepath.Join(dir, "cgroup.freeze"), []byte(held), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if held == "1" {
+			sd.state = systemdFrozen
+		}
+		if err := f.Release(t.Context(), "d1", unit); err != nil {
+			t.Fatalf("cgroup.freeze %s: %v", held, err)
+		}
+		if now, _ := readFreeze(dir); now != "0" || len(sd.calls) != 1 || sd.calls[0] != "thaw "+unit+".service" {
+			t.Fatalf("cgroup.freeze %s: now %q, systemctl calls %v, want one thaw", held, now, sd.calls)
+		}
+	}
+}

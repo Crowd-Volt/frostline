@@ -75,7 +75,10 @@ func (f *StandbyFreezer) Watch(key, unit string) {
 
 // Release implements ports.StandbyFreezer: the watch of key ends (a freeze in progress finishes first), and unit runs again when
 // systemd froze it; an error when it could not be thawed, or systemd does not report it running after the thaw. A fork's hold is
-// the fork's to end. The thaw is not cut off by a cancel of ctx.
+// the fork's to end. The thaw is not cut off by a cancel of ctx: a claimer gone after its write would leave it frozen.
+// A standby this freezer has no watch of was watched by someone else: an earlier core (its record went free before this core
+// started) or this key's watch before it moved to another unit. Either may have sent a freeze systemd has not applied yet, so
+// its thaw is always sent; a thaw of a running unit changes nothing.
 func (f *StandbyFreezer) Release(ctx context.Context, key, unit string) error {
 	f.mu.Lock()
 	w := f.watches[key]
@@ -83,7 +86,7 @@ func (f *StandbyFreezer) Release(ctx context.Context, key, unit string) error {
 		delete(f.watches, key)
 	}
 	f.mu.Unlock()
-	tried := false
+	tried := true // not ours to know: another watcher may have tried
 	if w != nil && w.unit == unit {
 		w.cancel()
 		<-w.done
