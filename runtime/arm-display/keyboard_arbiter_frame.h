@@ -38,6 +38,34 @@ enum { FL_KB_STATE_NEW = 0, FL_KB_STATE_PLAIN, FL_KB_STATE_ACTIVATED, FL_KB_STAT
 #define FL_KB_FRAME_INNER_KEYS_MAX 8      /* MEASURED 3-6 inner keys on 27.2 */
 #define FL_KB_FRAME_CONTROL_KEYS_MAX 8    /* MEASURED 1 ("activate") and 4 ("connect") keys */
 
+/* The outer keys fl_kb_frame_read (keyboard_arbiter.m) looks up, by these names only; the host test pins each one. */
+#define FL_KB_KEY_CONTROL "bsxpc"
+#define FL_KB_KEY_WRAPPED "BSNSXPCMessage"
+#define FL_KB_KEY_CID "bsxpc_CID"
+#define FL_KB_KEY_CIDR "bsxpc_CIDr"
+#define FL_KB_KEY_INTERNAL "BSNSXPCReplyIsInternal"
+/* and the inner keys of a wrapped message */
+#define FL_KB_KEY_INNER_F "f"
+#define FL_KB_KEY_INNER_ROOT "root"
+
+/* Writes at most max bytes of s into buf (cap bytes, always NUL-terminated when cap > 0). Every byte outside printable ASCII,
+ * and the backslash, is written as \xNN, so a guest-chosen name (an xpc key, a bundle id) can never start a new log line or
+ * fake one. Stops before a byte that does not fit whole. Returns the length written. */
+static inline size_t fl_kb_escape(char *buf, size_t cap, const char *s, size_t max) {
+    static const char hex[] = "0123456789abcdef";
+    size_t o = 0;
+    if (!cap) return 0;
+    for (size_t i = 0; s && i < max && s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        int plain = c >= 0x20 && c < 0x7f && c != '\\';
+        if (o + (plain ? 1u : 4u) >= cap) break;
+        if (plain) { buf[o++] = (char)c; continue; }
+        buf[o++] = '\\'; buf[o++] = 'x'; buf[o++] = hex[c >> 4]; buf[o++] = hex[c & 15];
+    }
+    buf[o] = 0;
+    return o;
+}
+
 typedef struct fl_kb_frame_in {
     int bsxpc;               /* type of the outer "bsxpc" */
     const char *control;     /* its value when it is a string, else NULL */

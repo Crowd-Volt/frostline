@@ -7,6 +7,7 @@
 3. Fail closed: every malformed, out-of-order, mixed, nested or oversized frame routes REFUSE and forwards nothing.
 4. Mutation check: weakening each guard in a copy of the header makes the test binary fail.
 5. keyboard_arbiter.m forwards exactly what the route returns, through one call of the original decode.
+6. Guest-chosen names reach the log escaped (fl_kb_escape), and the reader looks keys up by the pinned names only.
 """
 import re
 import shutil
@@ -124,6 +125,34 @@ int main(void) {
       r = fl_kb_frame_route(&x, &state, &OUTER, NULL, 0, &ev, &f, &why); check("no-inner-object", r == FL_KB_FRAME_REFUSE && ev == NULL); }
     { const char *why; state = FL_KB_STATE_NEW;
       r = fl_kb_frame_route(NULL, &state, &OUTER, &INNER, 0, &ev, &f, &why); check("no-input", r == FL_KB_FRAME_REFUSE && ev == NULL); }
+    /* BSNSXPCReplyIsInternal cannot stand in for the handshake */
+    { fl_kb_frame_in x = wrapped(); x.internal = FL_KB_T_BOOL; x.outer_keys = 4; refused("wrapped-internal-before-activate", x, FL_KB_STATE_NEW); }
+    { fl_kb_frame_in x = wrapped(); x.internal = FL_KB_T_BOOL; x.outer_keys = 4; refused("wrapped-internal-before-connect", x, FL_KB_STATE_ACTIVATED); }
+    { fl_kb_frame_in x = wrapped(); x.internal = FL_KB_T_BOOL; x.outer_keys = 4; refused("wrapped-internal-on-plain", x, FL_KB_STATE_PLAIN); }
+    /* a root length past 32 bits is refused (a 32-bit truncation of it would read as 1) */
+    { fl_kb_frame_in x = wrapped(); x.root_len = (size_t)((1ull << 32) + 1); refused("inner-root-over-4gib", x, FL_KB_STATE_CONNECTED); }
+
+    /* 4. log escaping: a guest-chosen name never starts or fakes a log line */
+    { char b[256]; size_t n = fl_kb_escape(b, sizeof b, "\nlinux-display fatal x\n", 32);
+      check("escape-newline", !strcmp(b, "\\x0alinux-display fatal x\\x0a") && n == strlen(b) && !strchr(b, '\n')); }
+    { char b[64]; fl_kb_escape(b, sizeof b, "a\\b\rc\x7f\x80\xff\t", 32);
+      check("escape-controls-backslash-high", !strcmp(b, "a\\x5cb\\x0dc\\x7f\\x80\\xff\\x09")); }
+    { char b[64]; fl_kb_escape(b, sizeof b, "BSNSXPCMessage", 32); check("escape-plain-unchanged", !strcmp(b, "BSNSXPCMessage")); }
+    { char b[64]; fl_kb_escape(b, sizeof b, "0123456789abcdef0123456789abcdefXYZ", 32);
+      check("escape-max-bytes", !strcmp(b, "0123456789abcdef0123456789abcdef")); }
+    { char b[6]; size_t n = fl_kb_escape(b, sizeof b, "ab\ncd", 32);
+      check("escape-never-splits", !strcmp(b, "ab") && n == 2); }
+    { char b[1]; b[0] = 'z'; check("escape-cap-1", fl_kb_escape(b, 1, "abc", 32) == 0 && b[0] == 0); }
+    { char b[8]; check("escape-null-source", fl_kb_escape(b, sizeof b, NULL, 32) == 0 && b[0] == 0); }
+    { char b[300]; char s[64]; for (int i = 0; i < 63; i++) s[i] = (char)(i + 1); s[63] = 0;
+      fl_kb_escape(b, sizeof b, s, 64); int clean = 1; for (char *q = b; *q; q++) if ((unsigned char)*q < 0x20 || (unsigned char)*q >= 0x7f) clean = 0;
+      check("escape-output-printable", clean); }
+
+    /* 5. the key names fl_kb_frame_read looks up: exactly the measured 27.2 names */
+    check("key-names", !strcmp(FL_KB_KEY_CONTROL, "bsxpc") && !strcmp(FL_KB_KEY_WRAPPED, "BSNSXPCMessage") &&
+          !strcmp(FL_KB_KEY_CID, "bsxpc_CID") && !strcmp(FL_KB_KEY_CIDR, "bsxpc_CIDr") &&
+          !strcmp(FL_KB_KEY_INTERNAL, "BSNSXPCReplyIsInternal") && !strcmp(FL_KB_KEY_INNER_F, "f") &&
+          !strcmp(FL_KB_KEY_INNER_ROOT, "root"));
     return bad;
 }
 '''
@@ -186,6 +215,13 @@ class KeyboardArbiterFrameTest(unittest.TestCase):
             ('drop-inner-f', 'if (in->inner_f != FL_KB_T_UINT64) {', 'if (0) {'),
             ('drop-inner-root', 'if (in->inner_root != FL_KB_T_DATA) {', 'if (0) {'),
             ('drop-root-size', 'if (in->root_len > FL_KB_FRAME_ROOT_MAX) {', 'if (0) {'),
+            ('root-len-truncated-32', 'if (in->root_len > FL_KB_FRAME_ROOT_MAX) {', 'if ((uint32_t)in->root_len > FL_KB_FRAME_ROOT_MAX) {'),
+            ('internal-skips-handshake', 'if (*state != FL_KB_STATE_CONNECTED) {', 'if (*state != FL_KB_STATE_CONNECTED && in->internal != FL_KB_T_BOOL) {'),
+            ('escape-lets-newline-through', 'int plain = c >= 0x20 && c < 0x7f', 'int plain = (c >= 0x20 || c == 0x0a) && c < 0x7f'),
+            ('escape-lets-high-bytes-through', 'int plain = c >= 0x20 && c < 0x7f', 'int plain = c >= 0x20 && c != 0x7f'),
+            ('escape-keeps-backslash', " && c != '\\\\';", ';'),
+            ('escape-ignores-max', 'i < max && s[i]', 'i < max + 4 && s[i]'),
+            ('escape-splits', "if (o + (plain ? 1u : 4u) >= cap) break;", "if (o + 1u >= cap) break;"),
             ('root-limit-off-by-one', 'if (in->root_len > FL_KB_FRAME_ROOT_MAX) {', 'if (in->root_len > FL_KB_FRAME_ROOT_MAX + 1) {'),
             ('drop-no-inner', 'if (!inner) {', 'if (0) {'),
             ('wrapped-keeps-outer-flags', '*flags_out = in->inner_flags;', '*flags_out = flags;'),
@@ -208,6 +244,30 @@ class KeyboardArbiterFrameTest(unittest.TestCase):
         self.assertIn('if (route == FL_KB_FRAME_PLAIN || route == FL_KB_FRAME_WRAPPED) {', src)
         self.assertIn('[(NSXPCConnection *)self invalidate];', src)
         self.assertIn('#define FL_KB_DECODE_TYPES "v40@0:8@16@24Q32"', src)
+
+    def test_reader_uses_the_pinned_key_names(self):
+        """fl_kb_frame_read looks up each key by its pinned name, counts the OUTER dictionary, and every guest
+        string reaching the log goes through fl_kb_escape and is what gets printed."""
+        src = ARBITER.read_text()
+        body = src[src.index('static xpc_object_t fl_kb_frame_read('):src.index('/* A refusal names the keys it saw')]
+        for key in ('CONTROL', 'WRAPPED', 'CID', 'CIDR', 'INTERNAL'):
+            self.assertIn(f'xpc_dictionary_get_value(ev, FL_KB_KEY_{key})', body)
+        self.assertIn('in->outer_keys = xpc_dictionary_get_count(ev);', body)
+        self.assertIn('in->inner_keys = xpc_dictionary_get_count(wrapped);', body)
+        self.assertIn('xpc_dictionary_get_value(wrapped, FL_KB_KEY_INNER_F)', body)
+        self.assertIn('xpc_dictionary_get_value(wrapped, FL_KB_KEY_INNER_ROOT)', body)
+        self.assertIn('in->inner_framing = xpc_dictionary_get_value(wrapped, FL_KB_KEY_CONTROL) != nil || '
+                      'xpc_dictionary_get_value(wrapped, FL_KB_KEY_WRAPPED) != nil;', body)
+        self.assertNotRegex(body, r'xpc_dictionary_get_value\([a-z]+, "', 'a key looked up by a string literal')
+        keys = src[src.index('static void fl_kb_keys('):src.index('static void fl_kb_decode(')]
+        self.assertIn('fl_kb_escape(name, sizeof name, key, 32);', keys)
+        self.assertNotIn('%.32s', keys)
+        self.assertIn('"%s%s", n ? "," : "", name);', keys)   # the escaped copy is what gets printed
+        log = src[src.index('static void fl_log('):src.index('#define FLC(')]
+        self.assertIn('fl_kb_escape(safe, sizeof safe, detail.UTF8String, 512);', log)
+        self.assertNotIn('detail.UTF8String ?:', log)
+        self.assertIn('sel=%s %s\\n", n, selector, safe);', log)   # the escaped copy is what gets printed
+        self.assertEqual(log.count('detail.UTF8String'), 1, 'the raw detail is read only by fl_kb_escape')
 
 
 if __name__ == '__main__':

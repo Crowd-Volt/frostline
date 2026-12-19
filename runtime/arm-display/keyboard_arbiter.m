@@ -74,9 +74,11 @@ __attribute__((visibility("default"), used)) _Atomic int frostline_keyboard_cont
 __attribute__((visibility("default"), used)) _Atomic uint64_t frostline_keyboard_context_since_ns;
 static void fl_log(const char *selector, NSString *detail) {
     long n = atomic_fetch_add(&fl_arbiter_calls, 1) + 1;
-    if (n <= 400)
-        fprintf(stderr, "linux-display kb-arbiter call n=%ld sel=%s %s\n", n, selector,
-                detail.UTF8String ?: "");
+    if (n <= 400) {   /* the detail holds guest strings (a bundle id, a transition name): escaped, at most 512 bytes of it */
+        char safe[4 * 512 + 1];
+        fl_kb_escape(safe, sizeof safe, detail.UTF8String, 512);
+        fprintf(stderr, "linux-display kb-arbiter call n=%ld sel=%s %s\n", n, selector, safe);
+    }
     else if (n == 401)
         fprintf(stderr, "linux-display kb-arbiter call-log-complete later-calls-not-logged=1\n");
 }
@@ -117,19 +119,19 @@ static int fl_kb_type(xpc_object_t v) {
 static xpc_object_t fl_kb_frame_read(xpc_object_t ev, fl_kb_frame_in *in) {
     memset(in, 0, sizeof *in);
     if (!ev || xpc_get_type(ev) != XPC_TYPE_DICTIONARY) return nil;
-    xpc_object_t control = xpc_dictionary_get_value(ev, "bsxpc"), wrapped = xpc_dictionary_get_value(ev, "BSNSXPCMessage");
+    xpc_object_t control = xpc_dictionary_get_value(ev, FL_KB_KEY_CONTROL), wrapped = xpc_dictionary_get_value(ev, FL_KB_KEY_WRAPPED);
     in->bsxpc = fl_kb_type(control);
     in->wrapped = fl_kb_type(wrapped);
     if (in->bsxpc == FL_KB_T_NONE && in->wrapped == FL_KB_T_NONE) return nil;
     if (in->bsxpc == FL_KB_T_STRING) in->control = xpc_string_get_string_ptr(control);
-    in->cid = fl_kb_type(xpc_dictionary_get_value(ev, "bsxpc_CID"));
-    in->cidr = fl_kb_type(xpc_dictionary_get_value(ev, "bsxpc_CIDr"));
-    in->internal = fl_kb_type(xpc_dictionary_get_value(ev, "BSNSXPCReplyIsInternal"));
+    in->cid = fl_kb_type(xpc_dictionary_get_value(ev, FL_KB_KEY_CID));
+    in->cidr = fl_kb_type(xpc_dictionary_get_value(ev, FL_KB_KEY_CIDR));
+    in->internal = fl_kb_type(xpc_dictionary_get_value(ev, FL_KB_KEY_INTERNAL));
     in->outer_keys = xpc_dictionary_get_count(ev);
     if (in->wrapped != FL_KB_T_DICT) return nil;
     in->inner_keys = xpc_dictionary_get_count(wrapped);
-    in->inner_framing = xpc_dictionary_get_value(wrapped, "bsxpc") != nil || xpc_dictionary_get_value(wrapped, "BSNSXPCMessage") != nil;
-    xpc_object_t f = xpc_dictionary_get_value(wrapped, "f"), root = xpc_dictionary_get_value(wrapped, "root");
+    in->inner_framing = xpc_dictionary_get_value(wrapped, FL_KB_KEY_CONTROL) != nil || xpc_dictionary_get_value(wrapped, FL_KB_KEY_WRAPPED) != nil;
+    xpc_object_t f = xpc_dictionary_get_value(wrapped, FL_KB_KEY_INNER_F), root = xpc_dictionary_get_value(wrapped, FL_KB_KEY_INNER_ROOT);
     in->inner_f = fl_kb_type(f);
     if (in->inner_f == FL_KB_T_UINT64) in->inner_flags = xpc_uint64_get_value(f);
     in->inner_root = fl_kb_type(root);
@@ -137,14 +139,18 @@ static xpc_object_t fl_kb_frame_read(xpc_object_t ev, fl_kb_frame_in *in) {
     return wrapped;
 }
 
-/* A refusal names the keys it saw (names only, at most 16, each cut at 32 bytes), so a new frame shape is a log line away. */
+/* A refusal names the keys it saw (names only, at most 16, each cut at 32 bytes and escaped: a key is guest-chosen and may hold
+ * a newline), so a new frame shape is a log line away. */
+#define FL_KB_KEYS_LOG_MAX (16 * (1 + 4 * 32) + 1)
 static void fl_kb_keys(xpc_object_t d, char *buf, size_t cap) {
     buf[0] = 0;
     if (!d || xpc_get_type(d) != XPC_TYPE_DICTIONARY) return;
     __block size_t used = 0; __block int n = 0;
     xpc_dictionary_apply(d, ^bool(const char *key, xpc_object_t value) {
         (void)value;
-        int w = snprintf(buf + used, cap - used, "%s%.32s", n ? "," : "", key);
+        char name[4 * 32 + 1];
+        fl_kb_escape(name, sizeof name, key, 32);
+        int w = snprintf(buf + used, cap - used, "%s%s", n ? "," : "", name);
         if (w < 0 || (size_t)w >= cap - used) return false;
         used += (size_t)w;
         return ++n < 16;
@@ -168,7 +174,7 @@ static void fl_kb_decode(id self, SEL cmd, xpc_object_t ev, id reply, unsigned l
         fprintf(stderr, "linux-display kb-arbiter frame control=%s pid=%d\n", in.control, pid);
         return;
     }
-    char outer_keys[600], inner_keys[600];
+    char outer_keys[FL_KB_KEYS_LOG_MAX], inner_keys[FL_KB_KEYS_LOG_MAX];
     fl_kb_keys(ev, outer_keys, sizeof outer_keys);
     fl_kb_keys(inner, inner_keys, sizeof inner_keys);
     fprintf(stderr, "linux-display kb-arbiter frame-refused pid=%d reason=%s outer=[%s] inner=[%s]\n", pid, why, outer_keys, inner_keys);
