@@ -467,6 +467,8 @@ runtime/indium-metal/UPSTREAM.md
 runtime/indium-metal/indium-patches/
 runtime/indium-metal/third_party/
 runtime/indium-metal/census/
+# the lavapipe build's own patch and notes (build_ours.py lavapipe applies runtime/lavapipe/patches)
+runtime/lavapipe/
 # public-tree 12-11 r2: product files the runner, the dev overlay and the parity board read; NOTICE (README and INSTALL link it)
 NOTICE
 runtime/arm-bootstrap/macho.py

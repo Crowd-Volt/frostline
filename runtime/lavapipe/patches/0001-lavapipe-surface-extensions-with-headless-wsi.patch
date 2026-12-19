@@ -1,0 +1,19 @@
+lavapipe: advertise the surface extensions when built with no window platform
+
+Frostline builds lavapipe with -Dplatforms= (no X11 or Wayland libraries to need on the host). Mesa still builds its headless
+WSI (VK_EXT_headless_surface) for that build, but lavapipe turns on VK_KHR_surface, VK_KHR_swapchain and the surface queries
+only for Wayland, Win32, XCB, Xlib or Metal. Indium presents through a headless surface, so with no platform the device is never
+created ("no_default_device", MEASURED 2026-12-18 on lab 8). Linux turns the WSI on too.
+
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -61,7 +61,8 @@
+     defined(VK_USE_PLATFORM_WIN32_KHR) || \
+     defined(VK_USE_PLATFORM_XCB_KHR) || \
+     defined(VK_USE_PLATFORM_XLIB_KHR) || \
+-    defined(VK_USE_PLATFORM_METAL_EXT)
++    defined(VK_USE_PLATFORM_METAL_EXT) || \
++    defined(__linux__)
+ #define LVP_USE_WSI_PLATFORM
+ #endif
+ 

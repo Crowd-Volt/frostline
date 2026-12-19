@@ -51,7 +51,7 @@ exactly the manifest and the listed files.
 
 Run `frostline --dev-overlay DIR up APP` directly on the host as the configured developer.
 Use `--variant indiummetal` on `up` when supplying Indium for an app that does not already
-enable it. Indium needs the host's `mesa-vulkan-drivers` and `libllvm19`, which the installer adds from apt in the
+enable it. Indium needs the host's `libllvm19` and `libdrm2`, which the installer adds from apt in the
 background. Each overlay launch requires an
 existing resource view and can reuse an admitted dyld cache. After changing an artifact,
 update its digest, run `frostline down`, and start another overlay launch.

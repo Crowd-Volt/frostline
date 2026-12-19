@@ -364,5 +364,5 @@ sudo loginctl disable-linger "$USER"             # skip this if you used lingeri
 `--toolchain` keeps the copy already there; to change it, install again with `--toolchain DIR`.
 
 The Ubuntu packages the installer added (`binutils`, `python3-pil`, `python3-numpy`, `clang-19`, `llvm-19`, `ffmpeg`,
-`build-essential`, `mesa-vulkan-drivers`) stay; remove them with `apt` if nothing else uses them. A team box has more
+`build-essential`, `libllvm19`, `libdrm2`) stay; remove them with `apt` if nothing else uses them. A team box has more
 (the arbiter, every member's units and state); this recipe does not cover it yet.

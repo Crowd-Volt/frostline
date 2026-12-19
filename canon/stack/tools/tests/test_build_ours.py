@@ -80,8 +80,13 @@ def patch(rel: str, old: str, new: str) -> bytes:
 
 
 class TheLock(unittest.TestCase):
-    def test_it_names_every_dylib_of_the_derive_spec_and_nothing_else(self) -> None:
-        self.assertEqual(set(BO.lock()["dylibs"]), set(BO.pins()))
+    def test_it_names_every_built_file_of_the_derive_spec_and_nothing_else(
+        self,
+    ) -> None:
+        lk = BO.lock()
+        self.assertEqual(
+            set(lk["dylibs"]) | {BO.lavapipe_lock()["output"]}, set(BO.pins())
+        )
 
     def test_git_sources_are_pinned_by_commit_and_tree_and_downloads_by_sha256_and_size(
         self,
@@ -460,6 +465,102 @@ class ThePinnedDownloads(unittest.TestCase):
         with self.assertRaisesRegex(BO.Refused, "not the pinned file"):
             BO.unpack_pinned_tar(bad, work, work / "t/y")
         self.assertEqual(sorted(os.listdir(work / "t")), ["x"])
+
+
+class TheLavapipeRoute(unittest.TestCase):
+    """lavapipe built against shared LLVM 19 (one LLVM per Metal app): Mesa's source, a sysroot of pinned packages, pinned tools"""
+
+    def setUp(self) -> None:
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.top / BO.WORK_MARK).touch()
+
+    def test_every_input_is_pinned_and_lavapipe_links_llvm_19(self) -> None:
+        self.assertNotIn(
+            "lavapipe", BO.lock()
+        )  # its own lock: a lavapipe pin never moves ours-sources.json
+        lv = BO.lavapipe_lock()
+        pins = BO.lavapipe_pins(lv)
+        self.assertGreater(len(pins), 20)
+        for pin in pins:
+            self.assertRegex(pin["sha256"], "^[0-9a-f]{64}$")
+            self.assertIsInstance(pin["bytes"], int)
+            self.assertTrue(pin["url"].startswith("https://"), pin["url"])
+        names = [p["url"].rsplit("/", 1)[1] for p in lv["sysroot"]]
+        self.assertTrue(any(n.startswith("libllvm19_") for n in names), names)
+        self.assertFalse([n for n in names if "llvm-20" in n or "libllvm20" in n])
+        self.assertIn("-Dshared-llvm=enabled", lv["meson_options"])
+        self.assertIn("-Dvulkan-drivers=swrast", lv["meson_options"])
+        self.assertEqual(lv["output"], "libvulkan_lvp.so")
+
+    def test_our_patch_keeps_the_surface_extensions_without_a_window_system(
+        self,
+    ) -> None:
+        patches = BO.series_patches(REPO / BO.lavapipe_lock()["patches"])
+        self.assertEqual(
+            [n for n, _ in patches],
+            ["0001-lavapipe-surface-extensions-with-headless-wsi.patch"],
+        )
+        body = patches[0][1].decode()
+        self.assertEqual(
+            sorted(
+                set(
+                    line.split()[-1]
+                    for line in body.splitlines()
+                    if line.startswith("+++ ")
+                )
+            ),
+            ["b/src/gallium/frontends/lavapipe/lvp_device.c"],
+        )
+        self.assertIn("+    defined(__linux__)", body)
+
+    def test_a_patch_that_does_not_apply_is_refused_naming_it(self) -> None:
+        src = self.top / "src"
+        src.mkdir()
+        (src / "f.c").write_text("one\n")
+        BO.apply_to(src, "good.patch", patch("f.c", "one", "two"))
+        self.assertEqual((src / "f.c").read_text(), "two\n")
+        with self.assertRaisesRegex(BO.Refused, "bad.patch does not apply"):
+            BO.apply_to(src, "bad.patch", patch("f.c", "one", "three"))
+
+    def test_sysroot_links_stay_inside_and_a_link_out_is_refused(self) -> None:
+        lib = "./usr/lib/aarch64-linux-gnu/"
+        data = {lib + "libz.so.1": b"Z"}
+        link = tarfile.TarInfo(lib + "libz.so")
+        link.type, link.linkname = (
+            tarfile.SYMTYPE,
+            "/usr/lib/aarch64-linux-gnu/libz.so.1",
+        )
+        raw = deb(self.top / "z.deb", [reg(lib + "libz.so.1", b"Z"), link], data)
+        pin = {
+            "url": (self.top / "z.deb").as_uri(),
+            "sha256": sha(raw),
+            "bytes": len(raw),
+        }
+        work, dest = self.top / "w", self.top / "w/sysroot"
+        BO.unpack_debs([pin], work, dest)
+        made = dest / "usr/lib/aarch64-linux-gnu/libz.so"
+        self.assertEqual(os.readlink(made), "libz.so.1")
+        self.assertEqual(made.read_bytes(), b"Z")
+        self.assertEqual(
+            os.readlink(dest / "lib"), "usr/lib"
+        )  # merged /usr: libc.so names /lib/...
+        out = tarfile.TarInfo(lib + "evil.so")
+        out.type, out.linkname = tarfile.SYMTYPE, "../../../../../etc/passwd"
+        raw = deb(self.top / "e.deb", [out], {})
+        pin = {
+            "url": (self.top / "e.deb").as_uri(),
+            "sha256": sha(raw),
+            "bytes": len(raw),
+        }
+        with self.assertRaisesRegex(BO.Refused, "e.deb"):
+            BO.unpack_debs([pin], work, self.top / "w/sysroot2")
+
+    def test_another_python_than_the_wheels_is_refused(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(BO.sys, "version_info", (3, 14, 0)):
+            with self.assertRaisesRegex(BO.Refused, "CPython 3.12"):
+                BO.lavapipe_host()
 
 
 class TheToolchainRecord(unittest.TestCase):

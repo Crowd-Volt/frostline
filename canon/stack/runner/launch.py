@@ -1748,8 +1748,8 @@ def uitarget_indium_decision(xct, tokens, env, recipe, auto=None):
     return bool(rule.get('on') or 'indiummetal' in tokens), rule
 
 
-# install.sh's foreground Metal step installs these; the refusal below names the ones a host lacks (first-run-metal 12-14)
-METAL_LIBRARY_PACKAGES, SHADER_COMPILER_PACKAGES = ('mesa-vulkan-drivers', 'libllvm19'), ('clang-19', 'llvm-19', 'llvm-19-dev')
+# install.sh's Metal step installs these (the kit's lavapipe links libLLVM.so.19.1, libdrm); the refusal names those a host lacks
+METAL_LIBRARY_PACKAGES, SHADER_COMPILER_PACKAGES = ('libllvm19', 'libdrm2'), ('clang-19', 'llvm-19', 'llvm-19-dev')
 
 
 def metal_host(lib, msl_dir=None, home=None):
@@ -1757,7 +1757,7 @@ def metal_host(lib, msl_dir=None, home=None):
     installed kit's run-time shader compiler check (msl_dir) or None, 'warm': host libraries the layer maps}"""
     p = subprocess.run(['ldd', str(Path(lib) / 'frostline-vulkan/libvulkan_lvp.so')], capture_output=True, text=True, timeout=30)
     q = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=30)
-    detail = sorted({l.split()[0] for l in p.stdout.splitlines() if 'not found' in l}) + ([] if p.returncode == 0 else ['ldd rc %d' % p.returncode])
+    detail = sorted({l.split()[0] if '=>' in l else l.strip()[:160] for l in (p.stdout + p.stderr).splitlines() if 'not found' in l}) + ([] if p.returncode == 0 else ['ldd rc %d' % p.returncode])
     detail += [] if 'libLLVM.so.19.1 ' in q.stdout and os.environ.get('FROSTLINE_TEST_NO_HOST_VULKAN') != '1' else ['libLLVM.so.19.1']
     warm = [l.split('=>')[1].split()[0] for l in p.stdout.splitlines() if '=>' in l and l.split('=>')[1].strip().startswith('/')]
     warm += [l.split('=>')[1].strip() for l in q.stdout.splitlines() if 'libLLVM.so.19.1 ' in l and '=>' in l][:1]
@@ -1798,7 +1798,7 @@ def flutter_metal_auto(app_directory, recipe, app=None):
         if (layer := metal_layer(recipe)) is None:
             return {'need': True, 'on': False, 'why': why, 'detail': ['this kit does not provision the Indium Metal layer']}
         lib, host = layer
-        # the host libraries the layer maps (~300 MB: libLLVM 20 for lavapipe, libLLVM 19 for Iridium, ICU data): read ahead
+        # the host libraries the layer maps (~200 MB: libLLVM 19 for lavapipe and Iridium, ICU data): read ahead
         return dict(host, need=True, on=not host['detail'], why=why, warm=[str(lib / n) for n in FLUTTER_METAL_NEED] + host['warm'])
     except Exception as e:
         return {'need': False, 'on': False, 'why': 'check failed: %r' % e}

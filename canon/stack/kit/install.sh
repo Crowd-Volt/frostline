@@ -60,7 +60,7 @@
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils), raises fs.inotify.max_user_watches and max_user_instances, turns lingering on for the account, unpacks the kit, adds the
 # `frostline` command, the core's user units and the account's daily cleanup timer, runs `frostline setup`, then installs in the
-# foreground, timed: mesa-vulkan-drivers libllvm19 clang-19 llvm-19 llvm-19-dev for apps that draw with Metal, ffmpeg for
+# foreground, timed: libllvm19 libdrm2 (the kit's lavapipe links libLLVM.so.19.1) and clang-19 llvm-19 llvm-19-dev for apps that draw with Metal, ffmpeg for
 # record --video and build-essential for the DNS-SD fallback build, and runs `frostline doctor`.
 # A 4.38 team box updates through the updater it has: `frostline update --from` there looks in the installer it is given for the
 # function warm_team_update() before it runs it. This installer has none (a member's own shared cache is built by `team add`, in the
@@ -2086,7 +2086,9 @@ fi
 # setup that fails waits for them too. A failure says what is off until it is installed and the exact fix; `frostline up` refuses a
 # Metal app on a host without them, with the same fix. FROSTLINE_NO_METAL_LIBS=1, FROSTLINE_NO_SHADER_COMPILER=1,
 # FROSTLINE_NO_FFMPEG=1 and FROSTLINE_NO_BUILD_ESSENTIAL=1 are the explicit choices to skip one.
-METAL_PKGS=(mesa-vulkan-drivers libllvm19); mm=(); for p in "${METAL_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mm+=("$p"); done
+# The kit carries its own lavapipe, built against LLVM 19 (build_ours.py): the host gives it libLLVM.so.19.1 and libdrm, never
+# its own Mesa (on 24.04 that is LLVM 20, a second LLVM in every Metal app).
+METAL_PKGS=(libllvm19 libdrm2); mm=(); for p in "${METAL_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mm+=("$p"); done
 [ "${FROSTLINE_NO_METAL_LIBS:-0}" = 1 ] && mm=()
 LLVM_PIN="1:19.1.1-1ubuntu1~24.04.2"
 SHADER_PKGS=(clang-19 llvm-19 llvm-19-dev); sm=(); for p in "${SHADER_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || sm+=("$p"); done

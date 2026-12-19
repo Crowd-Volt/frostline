@@ -4,6 +4,7 @@
   build_ours.py toolchain --work DIR [--jobs N]
   build_ours.py fetch     --work DIR
   build_ours.py build     --work DIR --sdk .../iPhoneSimulator.sdk
+  build_ours.py lavapipe  --work DIR
 
 DIR is a work folder outside the repository; FROSTLINE_OURS_WORK names it when --work is not given. There is no default.
 
@@ -13,9 +14,15 @@ toolchain  Swift 6.3.3 for Linux (a download, sha256 and size checked) and cctoo
 fetch      darlinghq/indium at the pinned commit (its tree checked), with runtime/indium-metal/indium-patches applied in name
            order (a patch that does not apply is refused, naming it); the Vulkan and LLVM 19 headers from two pinned Ubuntu
            packages; Darling's elfcalls.h as the in-tree series leaves it (its git blob id pinned): DIR/inputs, inputs.json.
+           Also every lavapipe input (Mesa's sources, the sysroot and tool packages, the wheels) into DIR/downloads.
 build      your iPhoneSimulator SDK (Apple's: your own, given by path; never fetched, copied or recorded beyond its version and
-           the sha256 of its SDKSettings.json) of the version the runtime descriptor names, then the five dylibs into DIR/out,
-           with DIR/out/build-ours.json: every input with its sha256 and each output's sha256 next to the derive spec's pin.
+           the sha256 of its SDKSettings.json) of the version the runtime descriptor names, then the five dylibs and the
+           lavapipe Vulkan driver into DIR/out, with DIR/out/build-ours.json: every input with its sha256 and each output's
+           sha256 next to the derive spec's pin.
+lavapipe   the lavapipe Vulkan driver alone (no SDK) into DIR/lavapipe-out, with its record: Mesa from Ubuntu 24.04's
+           source package and its series, runtime/lavapipe/patches, compiled by the toolchain's clang and lld against a
+           sysroot of pinned Ubuntu 24.04 packages (LLVM 19 shared: the host's libLLVM.so.19.1), with pinned build tools and
+           Python wheels. Needs CPython 3.12, ninja, pkgconf and git on the host (their versions are recorded).
 
 What is built is what was hashed. Every file is read once (regular files only: a symlink, FIFO or device is refused), hashed,
 and the build reads a fresh copy written from those bytes (DIR/build, made new by each build). git runs only in repositories
@@ -49,6 +56,9 @@ HERE = Path(__file__).resolve().parent
 STACK = HERE.parent
 REPO = STACK.parent.parent
 LOCK = HERE / "ours.lock.json"
+LAVAPIPE_LOCK = (
+    HERE / "lavapipe.lock.json"
+)  # apart: a lavapipe pin never moves the dylibs' source record
 SPEC = STACK / "derive-spec/spec.json"
 INDIUM_SRC = REPO / "runtime/indium-metal"
 GUARDS_SRC = REPO / "runtime/ui-runtime-inputs/guards"
@@ -237,16 +247,14 @@ def read_pinned(pin: dict, work: Path) -> bytes:
     return data
 
 
-def deb_tree(data: bytes, members: dict[str, str] | list[str]) -> dict[str, bytes]:
-    """Files under each member prefix of a pinned Debian package's data (folder prefixes end in /). A symlink or any other
-    non-regular entry under a prefix is refused."""
-    di = load_derive_inputs()
-    ar = di.ar_members(data)
-    tar_name = next((n for n in ar if n.startswith("data.tar")), None)
-    if tar_name is None:
+def deb_data(data: bytes) -> tarfile.TarFile:
+    """The data.tar of a Debian package's bytes, opened (zstd through the zstd tool, xz and gzip in Python)."""
+    ar = load_derive_inputs().ar_members(data)
+    name = next((n for n in ar if n.startswith("data.tar")), None)
+    if name is None:
         raise Refused("the package has no data.tar member")
-    raw = ar[tar_name]
-    if tar_name.endswith(".zst"):
+    raw = ar[name]
+    if name.endswith(".zst"):
         if shutil.which("zstd") is None:
             raise Refused(
                 "reading the pinned Ubuntu packages needs the zstd tool (apt install zstd)"
@@ -254,9 +262,15 @@ def deb_tree(data: bytes, members: dict[str, str] | list[str]) -> dict[str, byte
         raw = subprocess.run(
             ["zstd", "-dc"], input=raw, capture_output=True, check=True
         ).stdout
+    return tarfile.open(fileobj=io.BytesIO(raw))
+
+
+def deb_tree(data: bytes, members: dict[str, str] | list[str]) -> dict[str, bytes]:
+    """Files under each member prefix of a pinned Debian package's data (folder prefixes end in /). A symlink or any other
+    non-regular entry under a prefix is refused."""
     want = members if isinstance(members, dict) else {m: m for m in members}
     out: dict[str, bytes] = {}
-    with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+    with deb_data(data) as t:
         for info in t.getmembers():
             name = info.name.removeprefix("./")
             for src, dst in want.items():
@@ -685,6 +699,13 @@ def fetch(work: Path) -> dict:
         say(stage="fetch", headers=name, files=len(files))
     elf = elfcalls(lk["headers"]["elfcalls"])
     write_tree(fresh(inputs / "elfcalls"), {"elfcalls.h": elf["bytes"]})
+    lvp = {}
+    for p in lavapipe_pins(lavapipe_lock()):
+        read_pinned(
+            p, work
+        )  # downloaded and checked now, read again (and checked again) by the build
+        lvp[p["url"].rsplit("/", 1)[1]] = p["sha256"]
+    say(stage="fetch", lavapipe_inputs=len(lvp))
     rec = {
         "format": "frostline-ours-inputs-1",
         "lock_sha256": sha_bytes(read_regular(LOCK)),
@@ -705,6 +726,7 @@ def fetch(work: Path) -> dict:
                 "patches": elf["patches"],
             },
         ),
+        "lavapipe": lvp,
         "files": {
             "indium": src,
             **{
@@ -794,6 +816,12 @@ def checked_inputs(work: Path) -> tuple[dict, dict[str, dict[str, bytes]]]:
         raise Refused(
             "the fetched headers are not ours.lock.json's: run build_ours.py fetch again"
         )
+    if rec.get("lavapipe") != {
+        p["url"].rsplit("/", 1)[1]: p["sha256"] for p in lavapipe_pins(lavapipe_lock())
+    }:
+        raise Refused(
+            "the fetched lavapipe inputs are not lavapipe.lock.json's: run build_ours.py fetch again"
+        )
     # the patch bytes checked against the fetch: build() stages them with the layer's sources
     trees = {"indium-patches": dict(have)}
     for n in ("indium", "vulkan", "llvm", "elfcalls"):
@@ -804,6 +832,281 @@ def checked_inputs(work: Path) -> tuple[dict, dict[str, dict[str, bytes]]]:
             )
         trees[n] = files
     return rec, trees
+
+
+# ---------------------------------------------------------------------------------------------------- lavapipe
+
+
+def lavapipe_lock() -> dict:
+    return json.loads(read_regular(LAVAPIPE_LOCK))
+
+
+def lavapipe_pins(lv: dict) -> list[dict]:
+    """Every download of the lavapipe build (LV: lavapipe.lock.json): Mesa's two source files, the sysroot and tool packages,
+    the wheels."""
+    return [
+        lv["mesa"]["orig"],
+        lv["mesa"]["debian"],
+        *lv["sysroot"],
+        *lv["tools"],
+        *lv["wheels"],
+    ]
+
+
+def rooted(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
+    """tarfile's data filter, after an absolute symlink target is made relative to the tree it is unpacked into (a sysroot
+    is a root of its own: /usr/lib/x means DEST/usr/lib/x)."""
+    if member.issym() and member.linkname.startswith("/"):
+        here = os.path.dirname(member.name.removeprefix("./")) or "."
+        member = member.replace(
+            linkname=os.path.relpath(member.linkname.lstrip("/") or ".", here),
+            deep=False,
+        )
+    return tarfile.data_filter(member, dest)
+
+
+def unpack_debs(pins_: list[dict], work: Path, dest: Path) -> None:
+    """The pinned packages unpacked into DEST, each from one checked read of its bytes."""
+    fresh(dest)
+    for pin in pins_:
+        with deb_data(read_pinned(pin, work)) as t:
+            try:
+                t.extractall(dest, filter=rooted)
+            except tarfile.FilterError as e:
+                raise Refused(f"{pin['url'].rsplit('/', 1)[1]}: {e}") from None
+    if not (
+        dest / "lib"
+    ).exists():  # merged /usr, as Ubuntu 24.04: libc.so names /lib/...
+        os.symlink("usr/lib", dest / "lib")
+
+
+def unpack_source(pin: dict, work: Path, dest: Path, strip: int) -> None:
+    """A pinned source tar (xz) unpacked into DEST, its first STRIP path components dropped."""
+    with tarfile.open(fileobj=io.BytesIO(read_pinned(pin, work)), mode="r:xz") as t:
+        members = []
+        for m in t.getmembers():
+            parts = m.name.removeprefix("./").split("/")[strip:]
+            if parts and parts != [""]:
+                members.append(m.replace(name="/".join(parts), deep=False))
+        t.extractall(dest, members=members, filter="data")
+
+
+def apply_to(src: Path, name: str, data: bytes) -> None:
+    """One -p1 patch applied to the files of SRC (not a repository: git apply as patch, no fuzz)."""
+    env = dict(git_env(), GIT_CEILING_DIRECTORIES=str(src.parent))
+    r = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=" + os.devnull,
+            "apply",
+            "-p1",
+            "--whitespace=nowarn",
+            "-",
+        ],
+        input=data,
+        cwd=src,
+        env=env,
+        capture_output=True,
+    )
+    if r.returncode != 0:
+        raise Refused(
+            f"{name} does not apply to Mesa: {r.stderr.decode(errors='replace').strip()[-400:]}"
+        )
+
+
+def lavapipe_host() -> dict[str, str]:
+    """The host programs the lavapipe build runs (none of them reaches its bytes: Python runs Meson and Mako from the
+    pinned wheels, ninja runs the commands, pkgconf reads the sysroot's .pc files, git applies the patches)."""
+    if sys.version_info[:2] != (3, 12):
+        raise Refused(
+            f"the lavapipe build runs the pinned CPython 3.12 wheels (MarkupSafe, PyYAML); this is Python "
+            f"{sys.version.split()[0]}: build on Ubuntu 24.04"
+        )
+    out = {"python3": sys.version.split()[0]}
+    for t in ("ninja", "pkgconf", "git"):
+        exe = shutil.which(t)
+        if exe is None:
+            raise Refused(
+                f"the lavapipe build needs {t} on the host (apt install {'ninja-build' if t == 'ninja' else t})"
+            )
+        r = subprocess.run([exe, "--version"], capture_output=True, text=True)
+        out[t] = (
+            (r.stdout or r.stderr).strip().splitlines()[0]
+            if (r.stdout or r.stderr)
+            else "?"
+        )
+    return out
+
+
+def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
+    """libvulkan_lvp.so from lavapipe.lock.json's pins, built in WORK/lavapipe (made new). Every path of the work
+    folder is mapped out of what is compiled, and the sysroot is the compiler's own, so Meson leaves no build rpath: the
+    same bytes from any work folder (MEASURED 2026-12-18, kit 4.38.47: two folders on a lab and a fresh Ubuntu 24.04 VM)."""
+    lv = lavapipe_lock()
+    host = lavapipe_host()
+    for t in ("clang", "clang++", "ld.lld", "llvm-ar", "llvm-nm", "llvm-objcopy"):
+        if not (tc_bin / t).is_file():
+            raise Refused(
+                f"the toolchain has no {t} in {tc_bin}: run build_ours.py toolchain"
+            )
+    w = fresh(work / "lavapipe")
+    src, sysroot, tools, py = w / "src", w / "sysroot", w / "tools", w / "py"
+    unpack_source(lv["mesa"]["orig"], work, src, 1)
+    unpack_source(lv["mesa"]["debian"], work, src, 0)
+    series = [
+        n.strip()
+        for n in (src / "debian/patches/series").read_text().splitlines()
+        if n.strip() and not n.lstrip().startswith("#")
+    ]
+    for n in series:
+        apply_to(src, f"debian/patches/{n}", read_regular(src / "debian/patches" / n))
+    ours = series_patches(REPO / lv["patches"])
+    for n, d in ours:
+        apply_to(src, f"{lv['patches']}/{n}", d)
+    unpack_debs(lv["sysroot"], work, sysroot)
+    unpack_debs(lv["tools"], work, tools)
+    fresh(py)
+    for pin in lv["wheels"]:
+        import zipfile
+
+        with zipfile.ZipFile(io.BytesIO(read_pinned(pin, work))) as z:
+            for n in z.namelist():
+                safe_rel(n.removesuffix("/"))  # a folder entry ends in /
+            z.extractall(py)
+    # python3 on the build's PATH is this interpreter (Mesa's generators run as python3, with the wheels on PYTHONPATH)
+    bindir = w / "bin"
+    bindir.mkdir()
+    os.symlink(sys.executable, bindir / "python3")
+    meson = bindir / "meson"
+    meson.write_text(
+        f"#!{sys.executable}\nimport sys\nfrom mesonbuild.mesonmain import main\nsys.exit(main())\n"
+    )
+    meson.chmod(0o755)
+    # llvm-config names libLLVM by absolute path, which Meson would turn into a build rpath: -L DIR -l:NAME instead
+    llvm_config = w / "llvm-config"
+    llvm_config.write_text(
+        "#!/bin/sh\n"
+        f'"{sysroot}/usr/lib/llvm-19/bin/llvm-config" "$@" | '
+        "sed -E 's#(^| )(/[^ ]*)/(libLLVM[^ /]*\\.so)( |$)#\\1-L\\2 -l:\\3\\4#g'\n"
+    )
+    llvm_config.chmod(0o755)
+    (w / "native.ini").write_text(
+        "[binaries]\n"
+        f"c = '{tc_bin / 'clang'}'\ncpp = '{tc_bin / 'clang++'}'\nc_ld = 'lld'\ncpp_ld = 'lld'\n"
+        f"ar = '{tc_bin / 'llvm-ar'}'\nnm = '{tc_bin / 'llvm-nm'}'\nllvm-config = '{llvm_config}'\n"
+        f"pkg-config = '{shutil.which('pkgconf')}'\n"
+    )
+    env = {
+        "PATH": f"{bindir}:{tools / 'usr/bin'}:/usr/bin:/bin",
+        "HOME": str(w),
+        "LC_ALL": "C.UTF-8",
+        "TZ": "UTC",
+        "SOURCE_DATE_EPOCH": "0",
+        "PYTHONPATH": str(py),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "M4": str(tools / "usr/bin/m4"),
+        "BISON_PKGDATADIR": str(tools / "usr/share/bison"),
+        "PKG_CONFIG_SYSROOT_DIR": str(sysroot),
+        "PKG_CONFIG_LIBDIR": f"{sysroot}/usr/lib/aarch64-linux-gnu/pkgconfig:{sysroot}/usr/share/pkgconfig",
+    }
+    flags = f"--sysroot={sysroot} -ffile-prefix-map={w}/="
+    links = f"--sysroot={sysroot} -Wl,--build-id=sha1"
+    run_build(
+        work,
+        "lavapipe-setup",
+        [
+            str(meson),
+            "setup",
+            "build",
+            "src",
+            "--native-file",
+            "native.ini",
+            *lv["meson_options"],
+            f"-Dc_args={flags}",
+            f"-Dcpp_args={flags}",
+            f"-Dc_link_args={links}",
+            f"-Dcpp_link_args={links}",
+        ],
+        w,
+        env,
+    )
+    run_build(
+        work, "lavapipe", [shutil.which("ninja") or "ninja", "-C", "build"], w, env
+    )
+    run_build(
+        work,
+        "lavapipe-install",
+        [
+            str(meson),
+            "install",
+            "-C",
+            "build",
+            "--destdir",
+            str(w / "dest"),
+            "--no-rebuild",
+        ],
+        w,
+        env,
+    )
+    so = w / "dest/usr/lib/aarch64-linux-gnu" / lv["output"]
+    if not so.is_file():
+        raise Refused(f"the lavapipe build installed no {so}")
+    out = w / lv["output"]
+    run_build(
+        work,
+        "lavapipe-strip",
+        [str(tc_bin / "llvm-objcopy"), "--strip-all", str(so), str(out)],
+        w,
+        env,
+    )
+    if str(w).encode() in read_regular(out):
+        raise Refused(f"{out} names the work folder {w}: the build is not reproducible")
+    rec = {
+        "lock_sha256": sha_bytes(read_regular(LAVAPIPE_LOCK)),
+        "mesa": {k: lv["mesa"][k]["sha256"] for k in ("orig", "debian")},
+        "series": series,
+        "patches": {n: sha_bytes(d) for n, d in ours},
+        "sysroot": {p["url"].rsplit("/", 1)[1]: p["sha256"] for p in lv["sysroot"]},
+        "tools": {p["url"].rsplit("/", 1)[1]: p["sha256"] for p in lv["tools"]},
+        "wheels": {p["url"].rsplit("/", 1)[1]: p["sha256"] for p in lv["wheels"]},
+        "meson_options": lv["meson_options"],
+        "host": host,
+    }
+    say(stage="built", file=lv["output"], sha256=sha_bytes(read_regular(out)))
+    return out, rec
+
+
+def lavapipe_only(work: Path) -> dict:
+    """`build_ours.py lavapipe`: the driver alone into WORK/lavapipe-out with lavapipe.json (no SDK; not for derive)."""
+    clang, _, tc_rec = checked_toolchain(work)
+    for p in lavapipe_pins(lavapipe_lock()):
+        read_pinned(p, work)
+    path, rec = build_lavapipe(work, clang.parent)
+    outdir = fresh(work / "lavapipe-out")
+    data = read_regular(path)
+    (outdir / path.name).write_bytes(data)
+    pin = pins().get(path.name)
+    rec = dict(
+        rec,
+        output={
+            "sha256": sha_bytes(data),
+            "size": len(data),
+            "pin": pin,
+            "equal_to_pin": sha_bytes(data) == pin,
+        },
+        toolchain=tc_rec["digest"],
+    )
+    (outdir / "lavapipe.json").write_text(
+        json.dumps(rec, indent=1, sort_keys=True) + "\n"
+    )
+    say(
+        stage="lavapipe",
+        out=str(outdir / path.name),
+        sha256=rec["output"]["sha256"],
+        equal_to_pin=rec["output"]["equal_to_pin"],
+    )
+    return rec
 
 
 # ---------------------------------------------------------------------------------------------------- build
@@ -825,12 +1128,12 @@ def check_sdk(sdk: Path) -> dict:
 
 
 def pins() -> dict[str, str]:
-    """The derive spec's pin of each of our dylibs, by file name."""
+    """The derive spec's pin of each file we build (the dylibs and lavapipe), by file name."""
     spec = json.loads(read_regular(SPEC))
     return {
         rel.rsplit("/", 1)[1]: src["sha256"]
         for rel, src in spec["ours"].items()
-        if rel.endswith(".dylib")
+        if "build" in src
     }
 
 
@@ -930,6 +1233,8 @@ def build(work: Path, sdk: Path, layer_stamp: bool = False) -> dict:
                 dict(os.environ),
             )
             built[name] = out
+    lvp_path, lvp_rec = build_lavapipe(work, clang.parent)
+    built[lavapipe_lock()["output"]] = lvp_path
     pin = pins()
     outdir = fresh(work / "out")
     outputs = {}
@@ -950,6 +1255,7 @@ def build(work: Path, sdk: Path, layer_stamp: bool = False) -> dict:
         "sdk": sdk_rec,
         "toolchain": tc_rec,
         "inputs": {"indium": inputs["indium"], "headers": inputs["headers"]},
+        "lavapipe": lvp_rec,
         "tree_sources": {
             n: {"files": listing(f), "digest": digest(listing(f))}
             for n, f in tree_src.items()
@@ -963,7 +1269,7 @@ def build(work: Path, sdk: Path, layer_stamp: bool = False) -> dict:
     for name, o in outputs.items():
         say(
             stage="built",
-            dylib=name,
+            file=name,
             sha256=o["sha256"],
             pin=o["pin"],
             equal_to_pin=o["equal_to_pin"],
@@ -986,7 +1292,7 @@ def run_build(
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    for c in ("toolchain", "fetch", "build"):
+    for c in ("toolchain", "fetch", "build", "lavapipe"):
         s = sub.add_parser(c)
         s.add_argument(
             "--work", help="the work folder (or FROSTLINE_OURS_WORK); no default"
@@ -1025,6 +1331,8 @@ def main(argv: list[str] | None = None) -> int:
                 toolchain(w, a.jobs)
         elif a.cmd == "fetch":
             fetch(w)
+        elif a.cmd == "lavapipe":
+            lavapipe_only(w)
         else:
             build(w, a.sdk, a.layer_stamp)
     except Refused as e:

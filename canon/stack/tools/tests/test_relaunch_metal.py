@@ -133,7 +133,7 @@ class MetalRefusedTest(unittest.TestCase):
                 or (isinstance(n, ast.Assign) and 'SHADER_COMPILER_PACKAGES' in ast.unparse(n))]
         launch: dict = {}
         exec(compile(ast.Module(body=keep, type_ignores=[]), 'launch.py', 'exec'), launch)
-        self.rule = {'need': True, 'on': False, 'why': 'Flutter.framework', 'missing': ['mesa-vulkan-drivers', 'libllvm19'],
+        self.rule = {'need': True, 'on': False, 'why': 'Flutter.framework', 'missing': ['libllvm19', 'libdrm2'],
                      'detail': ['libLLVM.so.19.1']}
         fake = SimpleNamespace(metal_refusal=launch['metal_refusal'], expand=lambda r: r,
                                flutter_metal_auto=lambda d, r, app=None: self.rule)
@@ -144,7 +144,7 @@ class MetalRefusedTest(unittest.TestCase):
             self.ns['metal_refused'](str(self.d), 'device', 'Habo')
         self.assertEqual(e.exception.code, 'unsupported')
         self.assertIn('ready but draw blank', str(e.exception))
-        self.assertEqual(e.exception.extra['next'], 'sudo apt install mesa-vulkan-drivers libllvm19')
+        self.assertEqual(e.exception.extra['next'], 'sudo apt install libllvm19 libdrm2')
         self.assertEqual(e.exception.extra['why'], 'metal')
         self.assertTrue(e.exception.extra['instead'].startswith('frostline up Habo --variant noindiummetal'))
 

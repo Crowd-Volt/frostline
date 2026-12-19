@@ -1809,6 +1809,14 @@ class TestOursInputsExported(unittest.TestCase):
         self.assertEqual(uncovered(rules, ours_sources().repo_inputs(repo)), [],
                          'name these in canon/ci/export/WHITELIST: our dylibs are built from them')
 
+    def test_this_trees_lavapipe_inputs_are_exported(self):
+        """build_ours.py lavapipe reads its lock and every patch of the lock's folder"""
+        repo = HERE.parent.parent.parent
+        rules = ex.parse_whitelist((repo / 'canon/ci/export/WHITELIST').read_text())
+        folder = json.loads((repo / 'canon/stack/kit/lavapipe.lock.json').read_text())['patches']
+        paths = ['canon/stack/kit/lavapipe.lock.json'] + sorted(f'{folder}/{p.name}' for p in (repo / folder).iterdir())
+        self.assertEqual(uncovered(rules, paths), [], 'name these in canon/ci/export/WHITELIST: lavapipe is built from them')
+
     def test_an_included_file_the_rules_leave_out_is_named(self):
         with tempfile.TemporaryDirectory() as t:
             repo = Path(t)

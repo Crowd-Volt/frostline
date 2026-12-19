@@ -1,0 +1,214 @@
+{
+ "_doc": "The lavapipe Vulkan driver's pinned inputs (canon/stack/kit/build_ours.py lavapipe; runtime/lavapipe/README.md): Mesa's source package, the sysroot and tool packages (Ubuntu 24.04 arm64, each by sha256 and size), the Python wheels, and the Meson options. Apart from ours.lock.json, so a lavapipe pin and the dylibs' source record (ours-sources.json) never move together.",
+ "output": "libvulkan_lvp.so",
+ "mesa": {
+  "orig": {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/mesa/25.2.8-0ubuntu0.24.04.4/mesa_25.2.8.orig.tar.xz",
+   "sha256": "097842f3e49d996868b38688db87b006f7d4541e93ce86d2f341d8b3e7be7c93",
+   "bytes": 43813260
+  },
+  "debian": {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/mesa/25.2.8-0ubuntu0.24.04.4/mesa_25.2.8-0ubuntu0.24.04.4.debian.tar.xz",
+   "sha256": "b2fe9e714f7824fb763b693ffd170ba9af3982a970273bc8bae6edf380f51af3",
+   "bytes": 406360
+  },
+  "version": "25.2.8 (Ubuntu 25.2.8-0ubuntu0.24.04.4)",
+  "licence": "MIT (Mesa; the lavapipe the kit ships)"
+ },
+ "patches": "runtime/lavapipe/patches",
+ "sysroot": [
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libc6_2.39-0ubuntu8.13_arm64.deb",
+   "sha256": "c8440b6380f1a4a541cab5f7b9beac779f8d60a783aa2f93e54e217da6d6f1b8",
+   "bytes": 2779942,
+   "licence": "LGPL-2.1+ (glibc; linked, not shipped)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libc6-dev_2.39-0ubuntu8.13_arm64.deb",
+   "sha256": "36fa41ee151b706365f87075c58a531d80dded104d453d1c4d1d759a2ccbf667",
+   "bytes": 1596166,
+   "licence": "LGPL-2.1+ (glibc headers)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/linux-libc-dev_6.8.0-155.155_arm64.deb",
+   "sha256": "4fa314d1a031cdb27b3a14d437cc777bd40a3a037aac79d99196cedd7ffe0b77",
+   "bytes": 1607720,
+   "licence": "GPL-2.0 with the syscall note (Linux UAPI headers)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libcrypt1_4.4.36-4build1_arm64.deb",
+   "sha256": "5cd73ba112507dabd8e43b528ca9f530719a370e014b8e3e797770e6e940cccf",
+   "bytes": 85888,
+   "licence": "LGPL-2.1+ (libxcrypt; the sysroot libc6 needs it)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libcrypt-dev_4.4.36-4build1_arm64.deb",
+   "sha256": "cadcc00021aa1082a8cb5cd1c2686b25b7a4d396f2029eaa1b12159ca46f1766",
+   "bytes": 118238,
+   "licence": "LGPL-2.1+ (libxcrypt headers)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libgcc-13-dev_13.3.0-6ubuntu2~24.04.2_arm64.deb",
+   "sha256": "adca1bc1b7e050e438768a0d5c3c1ceee1823ae7d9ee2e1ec1ae98255a943eeb",
+   "bytes": 2473332,
+   "licence": "GPL-3.0+ with the GCC Runtime Library Exception"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libgcc-s1_14.2.0-4ubuntu2~24.04.2_arm64.deb",
+   "sha256": "4523d90c86019f5c8c2306694e9406af7e52c77b4ec49712e6a289206bbfd26f",
+   "bytes": 61874,
+   "licence": "GPL-3.0+ with the GCC Runtime Library Exception"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libstdc++-13-dev_13.3.0-6ubuntu2~24.04.2_arm64.deb",
+   "sha256": "f4c79e5cbc1885f6f92978a2b4e345f60d30bba2a8beebfd07cc582750ac9af4",
+   "bytes": 2397266,
+   "licence": "GPL-3.0+ with the GCC Runtime Library Exception"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libstdc++6_14.2.0-4ubuntu2~24.04.2_arm64.deb",
+   "sha256": "6ddb542639adfbdc851585c20e6bf26c3df8ef5d05f250859fff0d2892348d20",
+   "bytes": 751100,
+   "licence": "GPL-3.0+ with the GCC Runtime Library Exception"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libllvm19_19.1.1-1ubuntu1~24.04.2_arm64.deb",
+   "sha256": "f1a867213143cdbef8ed5f7e1afdb3d24cad32d2eccb461b498160aca1ba7022",
+   "bytes": 27428566,
+   "licence": "Apache-2.0 with LLVM exception (linked, not shipped)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/llvm-19_19.1.1-1ubuntu1~24.04.2_arm64.deb",
+   "sha256": "6972c2d7da896e155594be3920cd3c6aa058192b8dcd93278b60fe30edadce95",
+   "bytes": 17083502,
+   "licence": "Apache-2.0 with LLVM exception (llvm-config)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/llvm-19-dev_19.1.1-1ubuntu1~24.04.2_arm64.deb",
+   "sha256": "c3e56dcfbc3f728089b5c3c8d6977c5319d5fb81819f88b6682f4b25deb33837",
+   "bytes": 45114116,
+   "licence": "Apache-2.0 with LLVM exception (headers)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/llvm-19-runtime_19.1.1-1ubuntu1~24.04.2_arm64.deb",
+   "sha256": "917d5991543bb4ee145e930849fdde6f52f0e83265e01e692d4cad9baf112a5f",
+   "bytes": 532232,
+   "licence": "Apache-2.0 with LLVM exception"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/llvm-19-tools_19.1.1-1ubuntu1~24.04.2_arm64.deb",
+   "sha256": "c5e329f5a918455e28bbe75fa79aa08884b5212588370c886f66060a05544537",
+   "bytes": 539526,
+   "licence": "Apache-2.0 with LLVM exception"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm2_2.4.125-1ubuntu0.1~24.04.2_arm64.deb",
+   "sha256": "6ed8a3f9da5fdc36a289503341a608c21fb33b77acf1604c83265c3f70ca9018",
+   "bytes": 42898,
+   "licence": "MIT (linked, not shipped)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libdrm-dev_2.4.125-1ubuntu0.1~24.04.2_arm64.deb",
+   "sha256": "892633787d2810eb326e3b3dc5ef43cc61fa5b58efdd8474cef71a7c706d8220",
+   "bytes": 349632,
+   "licence": "MIT"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/zlib1g_1.3.dfsg-3.1ubuntu2.3_arm64.deb",
+   "sha256": "84536bcf440cf0f988899b24b6c7df32cb9ff9f0dfa97d5e7efcc2dc088d15dc",
+   "bytes": 62084,
+   "licence": "Zlib (linked, not shipped)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_arm64.deb",
+   "sha256": "5ad30e35e9bb0a66a1af4d1bac3d9f2035658040affec533e058001259e2796f",
+   "bytes": 893626,
+   "licence": "Zlib"
+  }
+ ],
+ "tools": [
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/bison_3.8.2+dfsg-1ubuntu0.24.04.1_arm64.deb",
+   "sha256": "3e78faef624171c0e6a04005c5b999fdfa5c2e56da385ade9c9d71966655eae6",
+   "bytes": 740250,
+   "licence": "GPL-3.0+ (a build tool; its skeleton exception covers generated parsers)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/flex_2.6.4-8.2build1_arm64.deb",
+   "sha256": "133560b3f2ced14e47ebf29b2058d15133a1addbfa9c0f2311d09bf31a290dd6",
+   "bytes": 290818,
+   "licence": "BSD-2-Clause (a build tool)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/m4_1.4.19-4build1_arm64.deb",
+   "sha256": "89605f10d3b94cf4a171747839d5a411587734f2be715cb8dd17bde923c937ed",
+   "bytes": 240132,
+   "licence": "GPL-3.0+ (a build tool)"
+  },
+  {
+   "url": "https://launchpad.net/ubuntu/+archive/primary/+files/glslang-tools_15.1.0-2~ubuntu0.24.04.2_arm64.deb",
+   "sha256": "bb1154def66ebe21a676b4f873d9978c6c68855d0acbee0fc029797a3fb5c13a",
+   "bytes": 2328868,
+   "licence": "BSD-3-Clause and others (a build tool: glslangValidator)"
+  }
+ ],
+ "wheels": [
+  {
+   "url": "https://files.pythonhosted.org/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl",
+   "sha256": "82c6818dc81743c96de3a458f06175776ebfde4081195ea31ea6971838f25e38",
+   "bytes": 991596,
+   "licence": "Apache-2.0 (a build tool)"
+  },
+  {
+   "url": "https://files.pythonhosted.org/packages/2b/8d/9f11d0b9ac521febb806e7f30dc5982d0f4f5821217712c59005fbc5c1e3/Mako-1.3.2-py3-none-any.whl",
+   "sha256": "32a99d70754dfce237019d17ffe4a282d2d3351b9c476e90d8a60e63f133b80c",
+   "bytes": 78667,
+   "licence": "MIT (a build tool)"
+  },
+  {
+   "url": "https://files.pythonhosted.org/packages/51/b5/5d8ec796e2a08fc814a2c7d2584b55f889a55cf17dd1a90f2beb70744e5c/MarkupSafe-2.1.5-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+   "sha256": "ac07bad82163452a6884fe8fa0963fb98c2346ba78d779ec06bd7a6262132aee",
+   "bytes": 29452,
+   "licence": "BSD-3-Clause (a build tool)"
+  },
+  {
+   "url": "https://files.pythonhosted.org/packages/c7/4c/4a2908632fc980da6d918b9de9c1d9d7d7e70b2672b1ad5166ed27841ef7/PyYAML-6.0.1-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+   "sha256": "a08c6f0fe150303c1c6b71ebcd7213c2858041a7e01975da3a99aed1e7a378ef",
+   "bytes": 696937,
+   "licence": "MIT (a build tool)"
+  },
+  {
+   "url": "https://files.pythonhosted.org/packages/49/df/1fceb2f8900f8639e278b056416d49134fb8d84c5942ffaa01ad34782422/packaging-24.0-py3-none-any.whl",
+   "sha256": "2ddfb553fdf02fb784c234c7ba6ccc288296ceabec964ad2eae3777778130bc5",
+   "bytes": 53488,
+   "licence": "Apache-2.0 OR BSD-2-Clause (a build tool)"
+  }
+ ],
+ "python": "3.12",
+ "meson_options": [
+  "--buildtype=release",
+  "-Db_ndebug=true",
+  "-Dprefix=/usr",
+  "-Dvulkan-drivers=swrast",
+  "-Dgallium-drivers=llvmpipe",
+  "-Dplatforms=",
+  "-Dglx=disabled",
+  "-Degl=disabled",
+  "-Dgbm=disabled",
+  "-Dopengl=false",
+  "-Dgles1=disabled",
+  "-Dgles2=disabled",
+  "-Dllvm=enabled",
+  "-Dshared-llvm=enabled",
+  "-Dvideo-codecs=",
+  "-Dbuild-tests=false",
+  "-Dvalgrind=disabled",
+  "-Dlibunwind=disabled",
+  "-Dlmsensors=disabled",
+  "-Dzstd=disabled",
+  "-Dexpat=disabled",
+  "-Dtools=",
+  "-Dvulkan-layers=",
+  "-Dglvnd=disabled"
+ ]
+}

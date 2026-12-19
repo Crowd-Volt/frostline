@@ -965,8 +965,8 @@ HOST_TOOLS = (
     ('mksquashfs', ('bin', 'mksquashfs'), 'setup (runtime image route)', 'sudo apt-get install -y squashfs-tools'),
     ('C compiler (gcc)', ('bin', 'gcc', 'cc'), 'launches only when the kit has no prebuilt DNS-SD daemon; exec builds', 'sudo apt-get install -y build-essential'),
     ('clang-19', ('bin', 'clang-19'), 'test (XCTest support files), exec builds', 'sudo apt-get install -y clang-19 llvm-19 llvm-19-dev'),
-    ('Vulkan software driver (lavapipe)', ('lib', 'libvulkan_lvp.so', 'libvulkan.so.1'), 'apps that draw with Metal (games, Flutter, maps)',
-     'sudo apt-get install -y mesa-vulkan-drivers libllvm19'),
+    ('LLVM 19 and libdrm (the kit lavapipe links them)', ('lib', 'libLLVM.so.19.1'), 'apps that draw with Metal (games, Flutter, maps)',
+     'sudo apt-get install -y libllvm19 libdrm2'),
     ('jq', ('bin', 'jq'), 'the documented examples that filter JSON output', 'sudo apt-get install -y jq'),
 )
 

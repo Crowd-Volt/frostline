@@ -226,7 +226,7 @@ def regular_bytes(path: Path) -> bytes:
 
 
 def read_ours_build(folder: Path, spec: dict, not_release: bool) -> tuple[dict[str, bytes], dict]:
-    """--ours FOLDER: every dylib of the spec's `ours`, from build_ours.py's out folder, by its tree path. Each file is read
+    """--ours FOLDER: every built file of the spec's `ours` (our dylibs and lavapipe), from build_ours.py's out folder, by its tree path. Each file is read
     once and must hash as build-ours.json says; each must equal its pin unless NOT_RELEASE. A dylib the build lacks is
     refused (never taken from the pins instead). Returns (bytes by tree path, derive.json's `ours`)."""
     try:
@@ -243,9 +243,9 @@ def read_ours_build(folder: Path, spec: dict, not_release: bool) -> tuple[dict[s
     files: dict[str, dict] = {}
     differs = []
     for rel, src in sorted(spec["ours"].items()):
-        if not rel.endswith(".dylib"):
+        if "build" not in src:
             continue
-        name = rel.rsplit("/", 1)[1]
+        name = src["build"]
         if name not in outputs:
             raise Refused(f"--ours {folder}: the build has no {name}")
         data = regular_bytes(folder / name)

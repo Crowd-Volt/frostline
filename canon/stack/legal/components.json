@@ -51,7 +51,7 @@
   },
   {
    "name": "Mesa (lavapipe Vulkan driver)",
-   "version": "25.2.8 (Ubuntu 24.04 mesa-vulkan-drivers 25.2.8-0ubuntu0.24.04.4), unmodified",
+   "version": "25.2.8 (Ubuntu 24.04 source package mesa 25.2.8-0ubuntu0.24.04.4 with its patches), built by Frostline (canon/stack/kit/build_ours.py) against shared LLVM 19 with runtime/lavapipe/patches",
    "url": "https://mesa3d.org",
    "licence": "MIT",
    "paths": [
@@ -94,7 +94,7 @@
    ],
    "copyright": "Copyright (c) LLVM Project contributors",
    "text": "Apache-2.0",
-   "note": "Iridium is compiled against LLVM 19's headers; the LLVM libraries themselves are the host's (libllvm19/libllvm20), not shipped. flmslc runs the host's clang-19."
+   "note": "Iridium is compiled against LLVM 19's headers, and the kit's lavapipe links libLLVM.so.19.1; the LLVM library itself is the host's (libllvm19), not shipped. flmslc runs the host's clang-19."
   },
   {
    "name": "ARM astc-encoder (library files)",

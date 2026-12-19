@@ -24,6 +24,6 @@
 
 - **Mesa lavapipe** (MIT), the **Vulkan loader** (Apache-2.0) and **LLVM 19** (Apache-2.0 with LLVM exception) load through
   Darling's `_elfcalls`. None is vendored in this repository. In the ship form the kit's runtime additions
-  carry the loader and lavapipe (Ubuntu `libvulkan1` 1.3.275, `mesa-vulkan-drivers` 25.2.8) with a driver manifest under
-  `/usr/lib/frostline-vulkan`; lavapipe's own host dependencies (LLVM 20, libdrm, xcb, wayland-client) and LLVM 19 for
-  Iridium stay on the host, and `frostline doctor` reports any that are missing.
+  carry the loader (Ubuntu `libvulkan1` 1.3.275) and lavapipe (Mesa 25.2.8, built by `canon/stack/kit/build_ours.py` against
+  shared LLVM 19 with `runtime/lavapipe/patches`) with a driver manifest under `/usr/lib/frostline-vulkan`; libLLVM 19 (for
+  lavapipe and Iridium alike) and libdrm stay on the host, and `frostline doctor` reports any that are missing.

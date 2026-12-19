@@ -852,6 +852,13 @@ class RepinFromTheBuild(unittest.TestCase):
             self.assertEqual(set(src), {"build", "sha256"}, rel)
             self.assertEqual(src["build"], rel.rsplit("/", 1)[1])
         self.assertFalse([r for r in spec["files"] if r.endswith(".dylib")])
+        # lavapipe is built too (build_ours.py, LLVM 19), never taken from Ubuntu's mesa-vulkan-drivers (LLVM 20)
+        lvp = spec["ours"]["resources/usr/lib/frostline-vulkan/libvulkan_lvp.so"]
+        self.assertEqual(
+            (lvp["build"], set(lvp) - {"origin"}),
+            ("libvulkan_lvp.so", {"build", "sha256"}),
+        )
+        self.assertNotIn("mesa-vulkan-drivers", spec["packages"])
 
     def test_a_format_1_spec_is_refused(self) -> None:
         raw = json.loads((self.spec_dir / "spec.json").read_text())
@@ -931,11 +938,12 @@ class RepinFromTheBuild(unittest.TestCase):
                 if e["p"] == rel:
                     self.assertEqual((e["h"], e["s"]), (sha(self.new), len(self.new)))
         self.assertGreater(rows, 0)
+        rels = {
+            src["build"]: rel for rel, src in spec["ours"].items() if "build" in src
+        }
         for name, data in self.pinned.items():
             if name != self.indium:
-                self.assertEqual(
-                    spec["ours"]["resources/usr/lib/" + name]["sha256"], sha(data)
-                )
+                self.assertEqual(spec["ours"][rels[name]]["sha256"], sha(data))
         self.assertEqual(
             DI.repin(self.spec_dir, b), [], "a second re-pin changes nothing"
         )

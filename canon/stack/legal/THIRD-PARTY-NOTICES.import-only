@@ -114,7 +114,7 @@ Darling (modified)  upstream kkHAIKE/darling b91f0948 + every patch in canon/dar
   Patch source: D340 darlinghq/darling-xnu@8d93222ab114f3deed8736e934ed0ab13c9658da (GPL-3.0)
   Patch source: D343 darlinghq/darling-xnu@9f7ccf2efdd0ca4d753cbb3ab9125348d3c4d6a1 (GPL-3.0)
 
-Mesa (lavapipe Vulkan driver)  25.2.8 (Ubuntu 24.04 mesa-vulkan-drivers 25.2.8-0ubuntu0.24.04.4), unmodified
+Mesa (lavapipe Vulkan driver)  25.2.8 (Ubuntu 24.04 source package mesa 25.2.8-0ubuntu0.24.04.4 with its patches), built by Frostline (canon/stack/kit/build_ours.py) against shared LLVM 19 with runtime/lavapipe/patches
   Licence: MIT
   Upstream: https://mesa3d.org
   Copyright (C) The Mesa 3D contributors (see the Mesa source for per-file holders)
@@ -138,7 +138,7 @@ LLVM (headers)  19
   Upstream: https://llvm.org
   Copyright (c) LLVM Project contributors
   In the kit: ./derive/additions*/files/resources/usr/lib/libFrostlineIndiumMetal.dylib
-  Note: Iridium is compiled against LLVM 19's headers; the LLVM libraries themselves are the host's (libllvm19/libllvm20), not shipped. flmslc runs the host's clang-19.
+  Note: Iridium is compiled against LLVM 19's headers, and the kit's lavapipe links libLLVM.so.19.1; the LLVM library itself is the host's (libllvm19), not shipped. flmslc runs the host's clang-19.
 
 ARM astc-encoder (library files)  ARM-software/astc-encoder 116a064e, unmodified
   Licence: Apache-2.0

@@ -88,15 +88,18 @@ class MetalStep(unittest.TestCase):
             len(installs), 2, calls
         )  # one step each, in order, waited for (the shim returns before the next starts)
         self.assertIn(
-            "libllvm19=1:19.1.1-1ubuntu1~24.04.2 clang-19=1:19.1.1-1ubuntu1~24.04.2",
+            "libllvm19=1:19.1.1-1ubuntu1~24.04.2 libdrm2 clang-19=1:19.1.1-1ubuntu1~24.04.2",
             installs[0],
         )
-        self.assertIn("mesa-vulkan-drivers ", installs[0])
+        self.assertIn(" libdrm2 ", installs[0])
+        self.assertNotIn(
+            "mesa-vulkan-drivers", installs[0]
+        )  # the kit carries its own lavapipe (LLVM 19)
         self.assertTrue(installs[1].endswith("ffmpeg build-essential"), installs[1])
         lines = out.splitlines()
         self.assertIn("Metal (GPU-drawn apps)", lines[0])
         self.assertIn(
-            "installing mesa-vulkan-drivers libllvm19 clang-19 llvm-19 llvm-19-dev (about",
+            "installing libllvm19 libdrm2 clang-19 llvm-19 llvm-19-dev (about",
             lines[0],
         )
         self.assertIn(
@@ -113,15 +116,13 @@ class MetalStep(unittest.TestCase):
         self.assertIn("=1:19", installs[0])
         self.assertIn("apt-get update -qq", calls)
         self.assertTrue(
-            installs[1].endswith(
-                "mesa-vulkan-drivers libllvm19 clang-19 llvm-19 llvm-19-dev"
-            ),
+            installs[1].endswith("libllvm19 libdrm2 clang-19 llvm-19 llvm-19-dev"),
             installs[1],
         )
         self.assertNotIn("WARN", out)
 
     def test_failure_says_what_is_off_and_the_fix(self) -> None:
-        out, _, _ = self.run_steps(apt_fail="mesa-vulkan-drivers")
+        out, _, _ = self.run_steps(apt_fail="libdrm2")
         warn = [line for line in out.splitlines() if line.startswith("WARN Metal")]
         self.assertEqual(len(warn), 1, out)
         self.assertIn("NOT installed", warn[0])
@@ -129,7 +130,7 @@ class MetalStep(unittest.TestCase):
             "until it is, frostline up refuses apps that draw with Metal", warn[0]
         )
         self.assertIn(
-            "Fix: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libllvm19 clang-19 llvm-19 llvm-19-dev",
+            "Fix: sudo apt-get update && sudo apt-get install -y libllvm19 libdrm2 clang-19 llvm-19 llvm-19-dev",
             warn[0],
         )
         self.assertRegex(out, r"ok Video encoder, C compiler")  # the install goes on
@@ -141,7 +142,7 @@ class MetalStep(unittest.TestCase):
         )
         installs = [c for c in calls if " install " in c]
         self.assertEqual(len(installs), 1, calls)
-        self.assertNotIn("mesa-vulkan-drivers", installs[0])
+        self.assertNotIn("libdrm2", installs[0])
         self.assertIn("clang-19=", installs[0])
         self.assertNotIn("Video encoder", out)
         out, calls, _ = self.run_steps(
