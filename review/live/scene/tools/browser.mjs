@@ -66,14 +66,22 @@ export async function launch({ gpu = 'swiftshader', width = 1280, height = 900, 
 
 function connect(url) {
   const ws = new WebSocket(url);
-  let id = 0;
+  let id = 0, closed = null;
   const pend = new Map(), listeners = [];
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
     if (m.id && pend.has(m.id)) { const [ok, fail] = pend.get(m.id); pend.delete(m.id); if (m.error) fail(new Error(m.error.message)); else ok(m.result); }
     else for (const l of listeners) l(m);
   };
+  // a socket that closes fails every call still waiting, and every later one. Chrome often closes it on Browser.close before
+  // the reply comes: a call left waiting never settled, and node ended with nothing printed (a top-level await unsettled)
+  ws.onclose = () => {
+    closed = new Error('the browser closed its DevTools socket');
+    for (const [, fail] of pend.values()) fail(closed);
+    pend.clear();
+  };
   const call = (method, params = {}, sessionId) => new Promise((ok, fail) => {
+    if (closed) { fail(closed); return; }
     const i = ++id; pend.set(i, [ok, fail]);
     ws.send(JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
