@@ -219,7 +219,7 @@ func env(call func(ctx context.Context) (int, []byte), status func() (Status, er
 		Stdout:    &out,
 		Stderr:    io.Discard,
 		Poll:      time.Millisecond,
-		ReadyWait: time.Second,
+		ReadyWait: time.Minute, // a bound for a run that never gets ready, never the pass path: a loaded box is slow
 		JSON:      true,
 	}, &out
 }
@@ -229,15 +229,14 @@ func TestRunReadyThenInterrupt(t *testing.T) {
 	ctx, interrupt := context.WithCancel(context.Background())
 	var polls atomic.Int32
 	e, out := env(func(ctx context.Context) (int, []byte) {
-		<-ctx.Done()
-		return 130, []byte(`{"ok":false,"error":"interrupted"}`)
+		return stopped(ctx, t), []byte(`{"ok":false,"error":"interrupted"}`)
 	}, func() (Status, error) {
 		if polls.Add(1) < 3 {
 			return Status{}, errors.New("connection refused")
 		}
-		interrupt() // the person stops it once it is ready
 		return Status{Version: "26.5", Ready: true}, nil
 	})
+	e.Stdout = afterReady{out, interrupt} // the person stops it once the ready line is out
 	e.TempDir = t.TempDir()
 	code, failure := Run(ctx, &Options{WDA: products, App: app, Port: 8100, Minutes: 1}, "appium", e)
 	if code != 0 || failure != nil {
@@ -314,10 +313,8 @@ func TestRunWaitsForItsDeviceToGo(t *testing.T) {
 	} {
 		ctx, interrupt := context.WithCancel(context.Background())
 		var downs []string
-		e, _ := env(nil, func() (Status, error) {
-			interrupt()
-			return Status{Version: "26.5", Ready: true}, nil
-		})
+		e, out := env(nil, func() (Status, error) { return Status{Version: "26.5", Ready: true}, nil })
+		e.Stdout = afterReady{out, interrupt}
 		downCode := 0
 		if tc.code != 0 {
 			downCode = 1
@@ -327,8 +324,7 @@ func TestRunWaitsForItsDeviceToGo(t *testing.T) {
 				downs = append(downs, device+" "+strings.Join(args, " "))
 				return downCode, tc.down
 			}
-			<-ctx.Done()
-			return 130, nil
+			return stopped(ctx, t), nil
 		}
 		e.TempDir = t.TempDir()
 		code, failure := Run(ctx, &Options{WDA: products, App: app, Port: 8100, Minutes: 1}, "appium", e)
@@ -338,5 +334,29 @@ func TestRunWaitsForItsDeviceToGo(t *testing.T) {
 		if len(downs) != 1 || downs[0] != "appium down --wait" {
 			t.Fatalf("downs = %q", downs)
 		}
+	}
+}
+
+// afterReady stops the run once its ready line is written: a stop from the status poll itself can end the test before
+// Run sees the answer (the run then never was ready, and says so).
+type afterReady struct {
+	out       *bytes.Buffer
+	interrupt context.CancelFunc
+}
+
+func (w afterReady) Write(b []byte) (int, error) {
+	defer w.interrupt()
+	return w.out.Write(b)
+}
+
+// stopped is the fake test's end: it runs until the run stops it, which these tests do once the ready line is out. A run
+// that never stops it (one that waits for its test before printing the ready line, say) fails here instead of hanging.
+func stopped(ctx context.Context, t *testing.T) int {
+	select {
+	case <-ctx.Done():
+		return 130
+	case <-time.After(time.Minute):
+		t.Errorf("the test was never stopped: the run did not print its ready line while the test ran")
+		return 99
 	}
 }
