@@ -2,7 +2,8 @@
 // node built-ins only. The viewer runs on SwiftShader (CPU), so WebGPU and WebGL2 work on a runner with no GPU.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { readFile, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, normalize, extname, resolve, sep } from 'node:path';
 
@@ -36,7 +37,12 @@ export function chromeBinary() {
 
 // GPU: 'swiftshader' (CPU, the default for tests) or 'gpu' (the machine's own)
 export async function launch({ gpu = 'swiftshader', width = 1280, height = 900, extraArgs = [] } = {}) {
-  const dir = await mkdtemp(join(process.env.TMPDIR || tmpdir(), 'sceneview-chrome-'));
+  // one folder of this run's holds the profile (p) and is Chrome's TMPDIR: its singleton socket folder and its own temp files
+  // (com.google.Chrome.*, .com.google.Chrome.*) land in it, and teardown removes it whole once no Chrome process is left. A short
+  // name: the socket's path (TMPDIR/scv-XXXXXX/com.google.Chrome.XXXXXX/SingletonSocket) must stay under 108 bytes
+  const home = await mkdtemp(join(process.env.TMPDIR || tmpdir(), 'scv-'));
+  const dir = join(home, 'p');
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { rmSync(home, { recursive: true, force: true }); throw e; }
   const args = ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--mute-audio',
     `--user-data-dir=${dir}`, '--remote-debugging-port=0', `--window-size=${width},${height}`, '--enable-unsafe-webgpu',
     '--force-color-profile=srgb', '--hide-scrollbars'];
@@ -44,24 +50,114 @@ export async function launch({ gpu = 'swiftshader', width = 1280, height = 900, 
   if (gpu === 'swiftshader') args.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-webgpu-adapter=swiftshader',
     '--enable-features=Vulkan', '--disable-vulkan-surface');
   args.push(...extraArgs, 'about:blank');
-  const proc = spawn(chromeBinary(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  const wsUrl = await new Promise((ok, fail) => {
-    let buf = '';
-    const timer = setTimeout(() => fail(new Error('chrome did not start: ' + buf.slice(-400))), 30000);
-    proc.stderr.on('data', d => {
-      buf += d;
-      const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) { clearTimeout(timer); ok(m[1]); }
+  // Chrome stays in node's process group, so a caller that kills the group (pr_check on a timeout or a stop) ends it too
+  const proc = spawn(chromeBinary(), args, { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TMPDIR: home } });
+  const profile = `--user-data-dir=${dir}`;
+  let ended = false;
+  const stops = ['SIGINT', 'SIGTERM'].map(sig => [sig, () => { try { teardown(); } finally { process.kill(process.pid, sig); } }]);
+  const unhook = () => {
+    process.removeListener('exit', teardown);
+    for (const [sig, stop] of stops) process.removeListener(sig, stop);
+  };
+  // every process of this Chrome ended (a killed one's helpers go on writing in the profile: ENOTEMPTY), then its folder removed
+  // (rm follows no link in it). Synchronous: it also runs as node exits, or dies of SIGINT or SIGTERM. The folder goes whatever
+  // the kill did; the first error is thrown once both have run
+  const teardown = () => {
+    if (ended) return;
+    ended = true;
+    unhook();
+    let first = null;
+    for (const step of [() => endChrome(proc, profile), () => rmSync(home, { recursive: true, force: true, maxRetries: 3 })]) {
+      try { step(); } catch (e) { first ??= e; }
+    }
+    if (first) throw first;
+  };
+  process.once('exit', teardown);
+  for (const [sig, stop] of stops) process.once(sig, stop);
+  let browser;
+  try {
+    const wsUrl = await new Promise((ok, fail) => {
+      let buf = '';
+      const timer = setTimeout(() => fail(new Error('chrome did not start: ' + buf.slice(-400))), 30000);
+      proc.stderr.on('data', d => {
+        buf += d;
+        const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
+        if (m) { clearTimeout(timer); ok(m[1]); }
+      });
+      proc.once('error', e => { clearTimeout(timer); fail(e); });
+      proc.on('exit', c => { clearTimeout(timer); fail(new Error(`chrome exited ${c}: ${buf.slice(-400)}`)); });
     });
-    proc.on('exit', c => { clearTimeout(timer); fail(new Error(`chrome exited ${c}: ${buf.slice(-400)}`)); });
-  });
-  const browser = await connect(wsUrl);
+    browser = await connect(wsUrl);
+  } catch (e) {
+    teardown();   // a launch that failed leaves no Chrome, no folder and no listener behind
+    throw e;
+  }
   const close = async () => {
     try { await browser.call('Browser.close'); } catch { /* gone */ }
-    await new Promise(r => { if (proc.exitCode !== null) r(); else { proc.once('exit', r); setTimeout(() => { proc.kill('SIGKILL'); r(); }, 5000); } });
-    await rm(dir, { recursive: true, force: true });
+    await new Promise(r => {
+      if (proc.exitCode !== null || proc.signalCode !== null) { r(); return; }
+      const timer = setTimeout(r, 5000);   // then teardown kills it
+      proc.once('exit', () => { clearTimeout(timer); r(); });
+    });
+    teardown();
   };
   return { browser, proc, close };
+}
+
+// A pid node has not reaped yet is still this Chrome's (alive or a zombie): the number cannot have gone to another process
+function unreaped(proc) {
+  return proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null ? proc.pid : null;
+}
+
+// The processes of one Chrome: the one node started, every process of this user whose command line has this run's exact
+// --user-data-dir argument (the profile is a fresh mkdtemp; helpers whose parent exited have another parent), and every
+// process below any of those. Zombies are left out: they hold no files
+function chromeProcesses(proc, profile) {
+  const uid = process.getuid?.();
+  const children = new Map(), found = new Set();
+  const main = unreaped(proc);
+  if (main !== null) found.add(main);
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'latin1');
+      const [state, ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (state === 'Z') { found.delete(pid); continue; }
+      if (!children.has(Number(ppid))) children.set(Number(ppid), []);
+      children.get(Number(ppid)).push(pid);
+      if (uid !== undefined && lstatSync(`/proc/${pid}`).uid !== uid) continue;
+      // Chrome rewrites its processes' command lines into one string, arguments joined by spaces
+      if ((' ' + readFileSync(`/proc/${pid}/cmdline`, 'latin1').replaceAll('\0', ' ') + ' ').includes(` ${profile} `)) found.add(pid);
+    } catch { /* it ended */ }
+  }
+  for (const pid of found) for (const child of children.get(pid) ?? []) found.add(child);   // a Set's loop visits what it adds
+  return found;
+}
+
+function alive(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'latin1');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch { return false; }
+}
+
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// End every process of a Chrome: each is stopped as it is found, so none can start a helper behind the walk, until a walk finds
+// no new one; then all are killed, and the call waits (5 s at most) until none is left
+function endChrome(proc, profile) {
+  const stopped = new Set();
+  for (let walk = 0; walk < 50; walk++) {
+    const fresh = [...chromeProcesses(proc, profile)].filter(pid => !stopped.has(pid));
+    if (!fresh.length) break;
+    for (const pid of fresh) {
+      try { process.kill(pid, 'SIGSTOP'); } catch { /* it ended */ }
+      stopped.add(pid);
+    }
+  }
+  for (const pid of stopped) try { process.kill(pid, 'SIGKILL'); } catch { /* it ended */ }
+  for (const until = Date.now() + 5000; Date.now() < until && [...stopped].some(alive);) pause(20);
 }
 
 function connect(url) {
