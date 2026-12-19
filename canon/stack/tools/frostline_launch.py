@@ -127,13 +127,12 @@ def ask(op: str, **fields: object) -> dict[str, object]:
 # ---- the mount verbs (a launch's own folders), asked of the service from inside the namespace -----------------------------------
 
 
-def mount_request(
-    argv: list[str], uid: int | None = None, timeout: float = 25
-) -> tuple[int, str]:
+def mount_request(argv: list[str], uid: int | None = None) -> tuple[int, str]:
     """-> (rc, stderr text). A plain function: it needs no capability, so any process of the account may call it; the service
-    refuses what is not a launch's own mount."""
+    refuses what is not a launch's own mount. It waits proto.call's own time: longer than the service's wait for one walk ahead and
+    its own (WALK_WAIT_S + ACCOUNT_FS_S), so a refusal reaches it, and a mount it gave up on is undone, never left behind."""
     try:
-        reply = proto.call("mount", {"argv": list(argv), "kit": KIT}, timeout=timeout)
+        reply = proto.call("mount", {"argv": list(argv), "kit": KIT})
     except (proto.ProtocolError, OSError, EOFError) as e:
         return 2, f"frostline-nsd: {e}"
     if not reply.get("ok"):

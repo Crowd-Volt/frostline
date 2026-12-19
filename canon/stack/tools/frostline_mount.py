@@ -237,7 +237,7 @@ def bind_fd(sfd: int, tfd: int) -> int:
     if libc().mount(f'/proc/self/fd/{sfd}'.encode(), f'/proc/self/fd/{tfd}'.encode(), None, MS_BIND, None) != 0:
         print(f'frostline_mount: show: {os.strerror(ctypes.get_errno())}', file=sys.stderr)
         return 32
-    return 0
+    return attached(tfd)
 
 
 def umount_file(state: Path, path: Path, uid: int) -> int:
@@ -263,6 +263,14 @@ def is_mountpoint(p):
 
 
 IN_HOLDER: bool = False   # set by the launcher's holder (frostline_launch.py): mount(2) itself, no mount(8) child
+MADE: list[str] = []   # the mount points this process attached, as it names them (frostline_nsd undoes them for an asker that left)
+
+
+def attached(tfd: int) -> int:
+    """note the mount just attached on the target open on tfd (in MADE) -> 0"""
+    with contextlib.suppress(OSError):
+        MADE.append(os.readlink(f'/proc/self/fd/{tfd}'))
+    return 0
 DIRF = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -368,7 +376,7 @@ def bind_ro_fd(vfd, tfd):
                      ctypes.c_uint(MOVE_F_EMPTY | MOVE_T_EMPTY)) < 0:
             print('frostline_mount: move_mount: %s' % os.strerror(ctypes.get_errno()), file=sys.stderr)
             return 32
-        return 0
+        return attached(tfd)
     finally:
         os.close(tree)
 
@@ -678,9 +686,9 @@ def mount_tmpfs_fd(pfd: int, size: int, uid: int, gid: int) -> int:
         if rc != 0:
             print(f'frostline_mount: tmpfs: {os.strerror(ctypes.get_errno())}', file=sys.stderr)
             return 32
-        return 0
+        return attached(pfd)
     return subprocess.run(['/usr/bin/mount', '--no-canonicalize', '-t', 'tmpfs', '-o', options + ',nosuid,nodev', 'tmpfs', f'/proc/self/fd/{pfd}'],
-                          stdin=subprocess.DEVNULL, pass_fds=(pfd,)).returncode
+                          stdin=subprocess.DEVNULL, pass_fds=(pfd,)).returncode or attached(pfd)
 
 
 def mount_verb(argv: list[str], state: Path, uid: int, gid: int) -> int:

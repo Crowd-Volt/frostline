@@ -6,15 +6,20 @@ The build's own steps (unshare, mount, the account's rights) are stand-ins; the 
 on a real kernel where unprivileged namespaces are allowed. The walks run real children, against a real FUSE file system that
 never answers where the kernel allows one."""
 
+import ast
 import contextlib
 import ctypes
 import fcntl
+import io
+import json
 import os
+import re
 import select
 import socket
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Callable
@@ -23,7 +28,10 @@ from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_launch  # noqa: E402
+import frostline_mount  # noqa: E402
 import frostline_nsd as N  # noqa: E402
+import frostline_nsproto  # noqa: E402
 
 
 class TheFirstBuildsMounts(unittest.TestCase):
@@ -222,6 +230,16 @@ RACE_WALK_S = 2  # the bound each of their walks has
 QUEUE_WAIT_S = RACE_N * RACE_WALK_S + 5
 
 
+def asking(mine: socket.socket | None = None) -> socket.socket | None:
+    """this process as the asker of the request it serves (N.ASKER), on a new connection: -> the asker's end, which hangs up when
+    closed. mine: the service's end of a connection made already (the asker's end is the caller's to close)"""
+    theirs = None
+    if mine is None:
+        mine, theirs = socket.socketpair()
+    N.ASKER = (N.Peer(os.getpid(), UID, os.getgid(), os.pidfd_open(os.getpid())), mine)
+    return theirs
+
+
 def race(call: Callable[[], object], n: int = RACE_N) -> list[str]:
     """n processes make `call` at the same moment; -> what each got: "held" (its walk ran, and was ended at the bound), a refusal's
     code, "ok", or an error's name."""
@@ -288,6 +306,7 @@ class Walks(unittest.TestCase):
             (N, "BUILD_S", 0.6),
             (N, "LOCK_WAIT_S", 0.3),
             (N, "WALK_WAIT_S", QUEUE_WAIT_S),
+            (N, "ASKER", None),
             (N, "STATE_TARGET", str(self.t / "ns")),
         ):
             p = mock.patch.object(target, name, value)
@@ -403,6 +422,27 @@ class Walks(unittest.TestCase):
             os.path.exists(N.held_file(UID))
         )  # the next walk clears the record
 
+    def test_a_refusal_for_a_held_walk_keeps_no_fd(self) -> None:
+        """each refused walk opened the walk file and closed it again: a request worker refused many times holds no more fds"""
+        pid = self.walk(lambda: time.sleep(60))
+        self.addCleanup(end_child, pid)
+        with (
+            mock.patch.object(N.os, "kill"),
+            mock.patch.object(N.os, "killpg"),
+            self.assertRaises(N.Refused),
+        ):
+            N.wait_bounded(pid, 0.1, "reading x", UID)
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(5):
+            with (
+                mock.patch.object(N.os, "fork") as fork,
+                self.assertRaises(N.Refused) as e,
+            ):
+                N.walk_fork(UID)
+            fork.assert_not_called()
+            self.assertIn("still held past its kill", str(e.exception))
+        self.assertEqual(len(os.listdir("/proc/self/fd")) - before, 0)
+
     def test_a_walk_asked_for_while_another_runs_waits_for_it(self) -> None:
         """lab 2 and lab 3 12-15: a launch's mount request and a spawn's refresh walk at the same moment; the second was refused
         ("an earlier walk ... is still held") and the launch failed. It waits for the first, which ends within its bound."""
@@ -493,6 +533,492 @@ class Walks(unittest.TestCase):
         self.assertEqual(race(ask), ["ok"] * RACE_N)
         self.assertEqual(self.most_at_once(), (1, RACE_N))
         self.assertFalse(walk_held(UID))
+
+    def test_a_queue_of_walks_each_within_its_bound_is_never_refused_while_their_askers_wait(
+        self,
+    ) -> None:
+        """The wait is for the walk ahead, not for the whole queue: nine walks asked for at once, each ending within its own bound
+        (ACCOUNT_FS_S), all run while their askers wait, though together they take longer than WALK_WAIT_S. Production at a tenth:
+        10 s walks, a 45 s wait. Before, the last two were refused "busy" (5 of 5 runs, 12-19)"""
+
+        def ask() -> None:
+            asker = asking()  # held open: this asker waits for its answer
+            pid = N.walk_fork(UID)
+            if pid == 0:
+                N.drop_inherited()
+                self.track(0.6)
+                os._exit(0)
+            N.wait_bounded(pid, N.ACCOUNT_FS_S, "x", UID)
+            assert asker is not None
+            asker.close()  # its answer came
+
+        with (  # a walk's own bound well past its 0.6 s: a loaded box must not turn one into "held"
+            mock.patch.object(N, "ACCOUNT_FS_S", 2.0),
+            mock.patch.object(N, "WALK_WAIT_S", 4.5),
+        ):
+            got = race(ask, 9)
+        self.assertEqual(got, ["ok"] * 9)
+        self.assertEqual(self.most_at_once(), (1, 9))
+
+    def test_without_an_asker_the_wait_is_for_the_whole_queue(self) -> None:
+        """A walk no asker waits for (none hangs up to end its wait) keeps one bound for the whole queue: WALK_WAIT_S in all"""
+
+        def ask() -> None:
+            pid = N.walk_fork(UID)
+            if pid == 0:
+                N.drop_inherited()
+                self.track(0.6)
+                os._exit(0)
+            N.wait_bounded(pid, N.ACCOUNT_FS_S, "x", UID)
+
+        with (
+            mock.patch.object(N, "ACCOUNT_FS_S", 1.0),
+            mock.patch.object(N, "WALK_WAIT_S", 1.5),
+        ):
+            got = race(ask, 9)
+        self.assertIn("busy", got)
+
+    def waiter(self, hang_up_after: float | None) -> tuple[str, float]:
+        """a request whose asker hangs up hang_up_after s after it asked (None: before it asked), waiting for the account's walk lock in a
+        child: -> (what it got: "ran" when its walk started, else the refusal's code, its seconds)"""
+        mine, theirs = socket.socketpair()
+        if hang_up_after is None:
+            theirs.close()
+        r, w = os.pipe()
+        child = os.fork()
+        if child == 0:  # pragma: no cover - the child
+            got, t0 = "?", time.monotonic()
+            try:
+                theirs.close()
+                os.close(r)
+                asking(mine)
+                pid = N.walk_fork(UID)
+                if pid == 0:
+                    self.track(0)
+                    os._exit(0)
+                got = "ran"
+                N.wait_bounded(pid, 2, "x", UID)
+            except N.Refused as e:
+                got = e.code
+            finally:
+                os.write(w, f"{got} {time.monotonic() - t0:.3f}".encode())
+                os._exit(0)
+        mine.close()
+        os.close(w)
+        self.addCleanup(end_child, child)
+        if hang_up_after is not None:
+            time.sleep(hang_up_after)
+            theirs.close()
+        with os.fdopen(r) as f:
+            got, took = f.read().split()
+        return got, float(took)
+
+    def test_a_request_whose_asker_hangs_up_stops_waiting_and_its_walk_never_runs(
+        self,
+    ) -> None:
+        self.walk(lambda: time.sleep(3))  # the walk ahead: the lock is held 3 s
+        got, took = self.waiter(0.3)
+        self.assertEqual(got, "gone")
+        self.assertLess(took, 2)  # at the hang-up, not when the lock came free
+        self.assertFalse(self.walks_log().exists())  # its walk never ran
+
+    def test_no_walk_starts_for_an_asker_that_has_gone(self) -> None:
+        got, _ = self.waiter(None)  # the lock is free: nothing to wait for
+        self.assertEqual(got, "gone")
+        self.assertFalse(self.walks_log().exists())
+
+    def test_one_walk_held_past_its_bound_is_refused_with_the_asker_waiting(
+        self,
+    ) -> None:
+        """the wait for one walk is still bounded: a walk that holds the lock past WALK_WAIT_S is stuck, whoever waits"""
+        self.walk(lambda: time.sleep(60))
+        self.asker_here()
+        t0 = time.monotonic()
+        with (
+            mock.patch.object(N, "WALK_WAIT_S", 0.5),
+            mock.patch.object(N.os, "fork") as fork,
+            self.assertRaises(N.Refused) as e,
+        ):
+            N.walk_fork(UID)
+        self.assertEqual(e.exception.code, "busy")
+        self.assertLess(time.monotonic() - t0, 3)
+        fork.assert_not_called()
+
+    def asker_here(self) -> socket.socket:
+        """this test's process as a request's asker (asking), its connection and pidfd closed after the test: -> the asker's end"""
+        theirs = asking()
+        assert theirs is not None and N.ASKER is not None
+        peer, mine = N.ASKER
+        self.addCleanup(os.close, peer.pidfd)
+        self.addCleanup(mine.close)
+        self.addCleanup(theirs.close)
+        return theirs
+
+    def mount_as(
+        self,
+        *,
+        hang_up: bool,
+        argv: list[str] | None = None,
+        gap: Callable[[], None] | None = None,
+        undo_refused: bool = False,
+    ) -> tuple[Any, list[list[str]], dict[str, Any]]:
+        """op_mount asked for a mount (by default a launch's own runtime view) that the walk attaches, its asker hanging up while the
+        walk mounts when hang_up is set (else it stays). gap runs once the mount walk has ended, before op_mount answers or undoes;
+        undo_refused: every undo walk is refused "busy". -> (what op_mount gave: its reply, None when it sent it, or the refusal's
+        code), the verbs the walks ran, what the asker read"""
+        verbs, hung = self.t / "verbs.jsonl", self.t / "hung-up"
+        argv = argv or [
+            "mount",
+            "--bind",
+            "-o",
+            "ro",
+            "/v",
+            "/state/dn-00000001/p/runtime-resources",
+        ]
+
+        def verb(argv: list[str], *_: object) -> int:
+            with open(verbs, "a") as f:
+                f.write(json.dumps(argv) + "\n")
+            if argv[0] != "umount":
+                end = time.monotonic() + 30
+                while hang_up and not hung.exists() and time.monotonic() < end:
+                    time.sleep(
+                        0.01
+                    )  # the walk ends only once its asker has hung up: no clock to outrun
+                frostline_mount.MADE.extend(
+                    [argv[-1]] if argv[0] == "mount" else ["/state/x", "/state/y"]
+                )
+            return 0
+
+        theirs = self.asker_here()
+
+        def hang_up_once_mounting() -> None:
+            end = time.monotonic() + 30
+            while time.monotonic() < end and not (verbs.exists() and verbs.read_text()):
+                time.sleep(0.01)
+            theirs.close()
+            hung.touch()
+
+        if hang_up:
+            hanger = threading.Thread(target=hang_up_once_mounting)
+            hanger.start()
+            self.addCleanup(hanger.join)
+        gone, me = N.asker_gone, os.getpid()
+
+        def asker_gone(seconds: float = 0) -> bool:
+            nonlocal gap
+            if gap is not None and os.getpid() == me and verbs.exists():
+                run, gap = gap, None
+                run()  # the mount walk has ended: op_mount is about to answer
+            return gone(seconds)
+
+        real_walk = N.mount_walk
+
+        def mount_walk(*a: Any, **k: Any) -> dict[str, Any]:  # noqa: ANN401
+            if undo_refused and k.get("for_asker") is False:
+                raise N.Refused("a walk into the account's folders did not end", "busy")
+            return real_walk(*a, **k)
+
+        with (
+            mock.patch.object(
+                N, "account_of", return_value=(UID, os.getgid(), "user", "/h")
+            ),
+            mock.patch.object(N, "ns_alive", return_value=True),
+            mock.patch.object(N, "holder_of", return_value=None),
+            mock.patch.object(N, "make_account_dir", side_effect=N.account_dir),
+            mock.patch.object(N, "join_ns"),
+            mock.patch.object(N, "become"),
+            mock.patch.object(frostline_mount, "mount_verb", side_effect=verb),
+            mock.patch.object(frostline_mount, "MADE", []),
+            mock.patch.object(N, "ACCOUNT_FS_S", 10),
+            mock.patch.object(N, "asker_gone", side_effect=asker_gone),
+            mock.patch.object(N, "mount_walk", side_effect=mount_walk),
+        ):
+            asker = N.ASKER
+            assert asker is not None
+            try:
+                got: Any = N.op_mount(asker[1], asker[0], {"argv": argv}, [])
+            except N.Refused as e:
+                got = e.code
+        read: dict[str, Any] = {}
+        if not hang_up:
+            theirs.settimeout(5)
+            read = frostline_nsproto.recv_frame(theirs)[0]
+        ran = (
+            [json.loads(line) for line in verbs.read_text().splitlines()]
+            if verbs.exists()
+            else []
+        )
+        return got, ran, read
+
+    def test_a_mount_made_for_an_asker_that_hung_up_is_undone(self) -> None:
+        got, ran, _ = self.mount_as(hang_up=True)
+        self.assertEqual(got, "gone")
+        self.assertEqual(
+            ran[1:], [["umount", "/state/dn-00000001/p/runtime-resources"]]
+        )
+
+    def test_a_mount_whose_asker_waits_is_answered_and_kept(self) -> None:
+        got, ran, read = self.mount_as(hang_up=False)
+        self.assertIsNone(got)  # op_mount sent the reply itself
+        self.assertEqual([argv[0] for argv in ran], ["mount"])
+        self.assertEqual(read, {"ok": True, "rc": 0, "err": ""})
+
+    def test_a_shared_mount_is_never_undone(self) -> None:
+        """The shared stable view (sr-*) and a shown folder are in place for every launch that asks after them, each answered ok
+        though its walk attached nothing: one launch's gone asker must not pull them from under the others"""
+        stable = [
+            "mount",
+            "--bind",
+            "-o",
+            "ro",
+            "/v",
+            "/state/sr-0123abcd/p/runtime-resources",
+        ]
+        for argv in (stable, ["show", "apps", "Some.app", "dn-00000001"]):
+            with self.subTest(verb=argv[0]):
+                (self.t / "verbs.jsonl").unlink(missing_ok=True)
+                (self.t / "hung-up").unlink(missing_ok=True)
+                got, ran, _ = self.mount_as(hang_up=True, argv=argv)
+                self.assertEqual(
+                    got, {"ok": True, "rc": 0, "err": ""}
+                )  # answered as any request: its asker is gone
+                self.assertEqual([a[0] for a in ran], [argv[0]])  # no umount
+
+    def test_two_launches_never_meet_between_a_mount_and_its_undo(self) -> None:
+        """The account's walk lock is held from a launch's mount until its asker has the answer or the mount is undone: a second
+        launch that waits for the lock in that gap runs after the undo, so it never relies on a mount about to go"""
+        second: list[int] = []
+
+        def gap() -> None:
+            probe = os.open(N.walk_file(UID), os.O_RDWR)
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = False
+            except BlockingIOError:
+                held = True
+            finally:
+                os.close(probe)
+            (self.t / "lock").write_text("held" if held else "free")
+            launch = os.fork()
+            if launch == 0:  # pragma: no cover - the second launch
+                code = 1
+                try:
+                    N.drop_inherited()  # a request of its own: none of this one's descriptors (its lock among them)
+                    stays = asking()  # its asker stays, held open here
+                    assert stays is not None
+                    pid = N.walk_fork(UID)
+                    if pid == 0:
+                        with open(self.t / "verbs.jsonl", "a") as f:
+                            f.write(json.dumps(["second launch"]) + "\n")
+                        os._exit(0)
+                    N.wait_bounded(pid, 10, "x", UID)
+                    code = 0
+                except BaseException as e:  # noqa: BLE001
+                    (self.t / "second.err").write_text(repr(e))
+                finally:
+                    os._exit(code)
+            second.append(launch)
+            time.sleep(0.5)  # its window: it polls the lock every 0.01-0.25 s
+
+        got, ran, _ = self.mount_as(hang_up=True, gap=gap)
+        self.assertEqual(len(second), 1)
+        self.addCleanup(end_child, second[0])
+        _, status = os.waitpid(second[0], 0)
+        err = self.t / "second.err"
+        self.assertEqual(
+            os.waitstatus_to_exitcode(status), 0, err.exists() and err.read_text()
+        )
+        ran = [
+            json.loads(line)
+            for line in (self.t / "verbs.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual(got, "gone")
+        self.assertEqual((self.t / "lock").read_text(), "held")
+        self.assertEqual(
+            [a[0] for a in ran], ["mount", "umount", "second launch"]
+        )  # never mount, second launch, umount
+
+    def test_an_undo_refused_for_one_mount_point_goes_on_with_the_others(self) -> None:
+        """A refused undo walk ("busy", "held") is logged for its mount point, and the others are still undone"""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got, ran, _ = self.mount_as(
+                hang_up=True,
+                argv=["tmpfs", "/state/dn-00000001/p", "268435456"],
+                undo_refused=True,
+            )
+        self.assertEqual(got, "gone")
+        self.assertEqual([a[0] for a in ran], ["tmpfs"])
+        self.assertEqual(
+            [line.split(" for ")[0] for line in err.getvalue().splitlines()],
+            [
+                "frostline-nsd: the mount at /state/x",
+                "frostline-nsd: the mount at /state/y",
+            ],
+        )
+
+    def test_the_worker_knows_the_asker_of_the_request_it_serves(self) -> None:
+        """handle() names the request's asker (its peer, its connection) before the operation runs: a walk's wait ends on its hang-up"""
+
+        def probe(conn: socket.socket, peer: N.Peer, *_: object) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "asker": N.ASKER is not None
+                and N.ASKER[0] is peer
+                and N.ASKER[1] is conn,
+            }
+
+        mine, theirs = socket.socketpair()
+        r, w = os.pipe()
+        worker = os.fork()
+        if worker == 0:  # pragma: no cover - the child
+            mine.close()
+            os.close(r)
+            with (
+                mock.patch.object(N.ARB, "admit"),
+                mock.patch.dict(N.OPS, {"probe": N.Op(probe, lambda _: True)}),
+            ):
+                N.handle(theirs)
+            # the asker is this request's only: the next one must not inherit it
+            os.write(w, b"cleared" if N.ASKER is None else b"kept")
+            os._exit(0)
+        os.close(w)
+        theirs.close()
+        self.addCleanup(end_child, worker)
+        with mine:
+            frostline_nsproto.send_frame(
+                mine, {"v": frostline_nsproto.PROTOCOL, "op": "probe"}
+            )
+            mine.settimeout(10)
+            self.assertEqual(
+                frostline_nsproto.recv_frame(mine)[0], {"ok": True, "asker": True}
+            )
+        with os.fdopen(r, "rb") as after:
+            self.assertEqual(after.read(), b"cleared")
+
+    def test_the_real_verbs_note_what_they_attached_and_nothing_else(self) -> None:
+        """bind_fd, bind_ro_fd and both tmpfs routes (mount(2) in the holder, mount(8) for root's helper) name their target in MADE
+        when the kernel attached it, and nothing when it refused: what op_mount undoes for a gone asker"""
+        target = self.t / "target"
+        target.mkdir()
+        tfd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, tfd)
+
+        def tree(
+            *_: object,
+        ) -> int:  # open_tree's detached copy: a descriptor bind_ro_fd closes
+            return os.open(self.t, os.O_RDONLY | os.O_DIRECTORY)
+
+        ok, refused = 0, -1
+        routes: dict[str, Callable[[mock.Mock, int], int | None]] = {
+            "bind_fd": lambda kernel, rc: (
+                setattr(kernel.mount, "return_value", rc)
+                or frostline_mount.bind_fd(tfd, tfd)
+            ),
+            "bind_ro_fd": lambda kernel, rc: (
+                setattr(kernel.syscall, "side_effect", [tree(), 0, rc])
+                or frostline_mount.bind_ro_fd(tfd, tfd)
+            ),
+            "tmpfs, mount(2)": lambda kernel, rc: (
+                setattr(kernel.mount, "return_value", rc)
+                or frostline_mount.mount_tmpfs_fd(tfd, 1 << 28, UID, UID)
+            ),
+        }
+        # the kernel's own values, not the module's names for them: MS_NOSUID 2, MS_NODEV 4, MS_BIND 4096, MOUNT_ATTR_RDONLY 1,
+        # MOUNT_ATTR_NOSUID 2, MOUNT_ATTR_NODEV 4
+        at = f"/proc/self/fd/{tfd}".encode()
+        options = f"size={1 << 28},mode=0700,uid={UID},gid={UID}"
+
+        def mount_setattr(kernel: mock.Mock) -> tuple[int, int]:
+            """the flags set and cleared on the detached copy, as mount_setattr got them"""
+            attr = kernel.syscall.call_args_list[1].args[4]._obj
+            return attr.attr_set, attr.attr_clr
+
+        called: dict[str, Callable[[mock.Mock], object]] = {
+            "bind_fd": lambda kernel: kernel.mount.call_args.args,
+            "bind_ro_fd": mount_setattr,
+            "tmpfs, mount(2)": lambda kernel: kernel.mount.call_args.args,
+        }
+        flags: dict[str, object] = {
+            "bind_fd": (at, at, None, 4096, None),
+            "bind_ro_fd": (1 | 2 | 4, 0),
+            "tmpfs, mount(2)": (b"tmpfs", at, b"tmpfs", 2 | 4, options.encode()),
+        }
+        for name, route in routes.items():
+            for rc, noted in ((ok, [str(target)]), (refused, [])):
+                with (
+                    self.subTest(route=name, kernel=rc),
+                    mock.patch.object(frostline_mount, "libc") as libc,
+                    mock.patch.object(frostline_mount, "MADE", []),
+                    mock.patch.object(frostline_mount, "IN_HOLDER", True),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(route(libc.return_value, rc), 0 if noted else 32)
+                    self.assertEqual(frostline_mount.MADE, noted)
+                    self.assertEqual(called[name](libc.return_value), flags[name])
+        for rc, noted in ((0, [str(target)]), (32, [])):
+            with (
+                self.subTest(route="tmpfs, mount(8)", rc=rc),
+                mock.patch.object(frostline_mount, "MADE", []),
+                mock.patch.object(frostline_mount, "IN_HOLDER", False),
+                mock.patch.object(
+                    frostline_mount.subprocess,
+                    "run",
+                    return_value=mock.Mock(returncode=rc),
+                ) as run,
+            ):
+                self.assertEqual(
+                    frostline_mount.mount_tmpfs_fd(tfd, 1 << 28, UID, UID), rc
+                )
+                self.assertEqual(frostline_mount.MADE, noted)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[argv.index("-o") + 1], options + ",nosuid,nodev")
+                self.assertEqual(argv[-1], at.decode())
+
+    def test_a_mount_attached_is_noted_by_its_mount_point(self) -> None:
+        """what op_mount undoes for an asker that left: the mount points the verb attached, as the walk names them"""
+        fd = os.open(self.t, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(frostline_mount, "MADE", []):
+            self.assertEqual(frostline_mount.attached(fd), 0)
+            self.assertEqual(frostline_mount.MADE, [str(self.t)])
+
+    def test_an_asker_waits_longer_than_one_walk_ahead_and_its_own(self) -> None:
+        """Every asker of a walk waits longer than one walk ahead may hold the lock and its own walk may take, so a refusal ("busy")
+        reaches it: the shortest asker timeout, read from the code"""
+        tools = Path(N.__file__).parent
+        timeouts: dict[str, float] = {
+            "frostline_nsproto.call": (frostline_nsproto.call.__kwdefaults__ or {})[
+                "timeout"
+            ]
+        }
+        self.assertNotIn(
+            "timeout", frostline_launch.mount_request.__code__.co_varnames
+        )  # the mount asks with call's own
+        for name in (
+            "frostline_launch.py",
+            "frostline_store.py",
+        ):  # every literal timeout of a request to the service there
+            for node in ast.walk(ast.parse((tools / name).read_text())):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("call", "connect")
+                ):
+                    for kw in node.keywords:
+                        if kw.arg == "timeout" and isinstance(kw.value, ast.Constant):
+                            assert isinstance(kw.value.value, (int, float)), node.lineno
+                            timeouts[f"{name}:{node.lineno}"] = kw.value.value
+        go = (
+            tools.parents[2] / "canon" / "go" / "cli" / "arbiter" / "conn.go"
+        ).read_text()
+        found = re.search(r"callTimeout\s*=\s*(\d+)\s*\*\s*time\.Second", go)
+        assert found is not None
+        timeouts["the core's nsd call (Go callTimeout)"] = int(found[1])
+        self.assertGreater(len(timeouts), 3)
+        for where, seconds in timeouts.items():
+            self.assertGreater(seconds, N.WALK_WAIT_S + N.ACCOUNT_FS_S, where)
 
     def test_a_race_waits_as_long_as_its_walks_may_take(self) -> None:
         """Every walk of race() ends within RACE_WALK_S, one after another: the last caller's wait is bounded by all of them. A

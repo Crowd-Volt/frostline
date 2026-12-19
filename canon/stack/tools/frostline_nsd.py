@@ -1269,8 +1269,12 @@ BUILD_S = 30.0  # the longest a first build may take: its walks (bounded each) a
 LOCK_WAIT_S = 60.0  # the longest a request waits for the account's lock: every holder's walks are bounded, so this is never reached in use
 WALK_WAIT_S = (
     BUILD_S + ACCOUNT_FS_S + 5
-)  # the longest a walk waits for the account's walk before it: every walk ends within its own bound
-# (a first build's is the longest, then the wait for its end) unless a FUSE request outlives its kill, which is refused at once (held_walk)
+)  # the longest one walk may hold the account's walk lock while a request waits for it: every walk ends within its own bound (a first
+# build's is the longest, then the wait for its end), so a walk past this is stuck (a FUSE request its kill does not end is refused at
+# once, held_walk). A request whose asker waits for its answer waits for each walk ahead in turn, WALK_WAIT_S each, for as long as the
+# asker waits: the asker's own timeout bounds the queue, and the wait ends ("gone") when it hangs up. A request with no asker waits
+# WALK_WAIT_S in all. An asker's timeout is more than WALK_WAIT_S + ACCOUNT_FS_S, so one stuck walk ahead is answered "busy" before
+# the asker gives up (test_nsd_mount_flags_and_waits pins it)
 ROOT_WAITERS = 4  # root's requests (refresh, down) one account may have waiting on its lock: one account never makes root's socket busy
 FUSECTL = "/sys/fs/fuse/connections"
 _IN_WALK = False  # True in a walk's child: walks it forks are counted with it (they are in its process group)
@@ -1280,6 +1284,22 @@ _WALK_FD = -1  # in a walk's child: the account's walk lock, which it and everyt
 
 def walk_file(uid: int) -> str:
     return os.path.join(account_dir(uid), "walk")
+
+
+def walking_file(uid: int) -> str:
+    """the walk that holds the account's walk lock, as the service recorded it at its fork: "PID START" (root's private folder; a
+    walk, which drops to the account, cannot write it). A waiter's wait for the walk ahead starts again when it names another walk"""
+    return os.path.join(account_dir(uid), "walk.now")
+
+
+ASKER: "tuple[Peer, socket.socket] | None" = None  # in a worker: the asker of the request it serves (handle), whose hang-up ends a
+# walk's wait for the account's walk lock and keeps a walk from starting
+
+
+def asker_gone(seconds: float = 0) -> bool:
+    """the asker of this worker's request has gone (ARB.gone: its process ended or it closed the connection), waiting at most
+    seconds for that; False with no asker"""
+    return ASKER is not None and ARB.gone(ASKER[0], ASKER[1], seconds)
 
 
 def held_file(uid: int) -> str:
@@ -1322,49 +1342,104 @@ def held_walk(uid: int) -> int | None:
     )
 
 
-def walk_fork(uid: int) -> int:
+def walking(uid: int) -> str:
+    """what walking_file names now ("" when it cannot be read)"""
+    try:
+        with open(walking_file(uid)) as f:
+            return f.read(64)
+    except OSError:
+        return ""
+
+
+def note_walking(pid: int, uid: int) -> None:
+    """record walk pid as the walk that holds the account's walk lock (written whole: a waiter reads the old record or the new)"""
+    got = _stat_state(pid)
+    tmp = walking_file(uid) + ".new"
+    with contextlib.suppress(OSError):
+        with open(tmp, "w") as f:
+            f.write(f"{pid} {got[1] if got else 0}\n")
+        os.replace(tmp, walking_file(uid))
+
+
+def walk_fork(
+    uid: int,
+    for_asker: bool = True,
+    keep: list[int] | None = None,
+    held: int | None = None,
+) -> int:
     """os.fork() for a walk into the account's folders. The walk takes the account's walk lock (flock) before the fork and keeps it,
     with everything it forks, until all of them end: the account holds at most one process of the service's that a FUSE file system
     could keep past every kill, however many requests arrive at once. A walk asked for while another runs waits for it (every walk
     ends within its bound: a launch's mount request and a spawn's refresh walk at the same moment, lab 2 and lab 3 12-15); it is
-    refused at once only while a walk its kill could not end holds the lock (held_walk), and after WALK_WAIT_S else."""
+    refused at once while a walk its kill could not end holds the lock (held_walk), when one walk has held it WALK_WAIT_S (with no
+    asker: after WALK_WAIT_S in all), and ("gone") when the request's asker hangs up: a walk never starts for an asker that left.
+    for_asker=False: a walk the service owes whatever the asker does (undoing what a gone asker's walk did). keep: the lock stays
+    held here after the walk ends too, its descriptor appended to keep for the caller to close; held: that descriptor, the lock
+    already taken, for the next walk of the same request (op_mount: no other walk runs between a mount and its undo)."""
     global _IN_WALK, _WALK_FD
     if _IN_WALK:
         return os.fork()
-    fd = os.open(walk_file(uid), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    deadline = time.monotonic() + WALK_WAIT_S
+    fd = (
+        held
+        if held is not None
+        else os.open(walk_file(uid), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    )
+    asked = for_asker and ASKER is not None
+    deadline, ahead = time.monotonic() + WALK_WAIT_S, walking(uid)
     pause = 0.01  # doubled to 0.25 s: a wait for a live walk is short, and many waiters cost little
     try:
-        while True:
+        while held is None:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if (held := held_walk(uid)) is not None:
+                if (stuck := held_walk(uid)) is not None:
                     raise Refused(
-                        f"an earlier walk into the account's folders (pid {held}) is still held past its kill: a FUSE file system "
+                        f"an earlier walk into the account's folders (pid {stuck}) is still held past its kill: a FUSE file system "
                         "there does not answer; its walks go on once that file system answers or is unmounted",
                         "busy",
                     ) from None
+                if (
+                    asked and (now := walking(uid)) != ahead
+                ):  # the walk ahead ended and another took the lock: wait for that one
+                    deadline, ahead = time.monotonic() + WALK_WAIT_S, now
                 if time.monotonic() >= deadline:
                     raise Refused(
                         f"another walk into the account's folders did not end in {WALK_WAIT_S:g} s (a FUSE file system there "
                         "does not answer?)",
                         "busy",
                     ) from None
-                time.sleep(pause)
+                start = time.monotonic()
+                if asked and asker_gone(pause):
+                    raise Refused(
+                        "the asker hung up while it waited for the account's walk",
+                        "gone",
+                    ) from None
+                time.sleep(max(0.0, pause - (time.monotonic() - start)))
                 pause = min(pause * 2, 0.25)
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(held_file(uid))  # whatever it named has ended: the lock is free
+        if asked and asker_gone():
+            raise Refused("the asker hung up before its walk started", "gone")
+        if held is None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(
+                    held_file(uid)
+                )  # whatever it named has ended: the lock is free
         pid = os.fork()
     except BaseException:
-        os.close(fd)
+        if held is None:
+            os.close(fd)
         raise
     if pid == 0:
         _IN_WALK, _WALK_FD = True, fd
         os.setpgid(0, 0)
         return 0
-    os.close(fd)  # the walk's copy holds the lock
+    note_walking(
+        pid, uid
+    )  # before the lock's copy here goes: a waiter that gets in next sees a new walk
+    if keep is not None:
+        keep.append(fd)  # held here past the walk: the caller closes it
+    elif held is None:
+        os.close(fd)  # the walk's copy holds the lock
     with contextlib.suppress(OSError):
         os.setpgid(pid, pid)  # either side may run first
     return pid
@@ -2751,7 +2826,7 @@ def op_selftest(
 
 def op_mount(
     conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
-) -> Reply:
+) -> Reply | None:
     argv = req.get("argv")
     if (
         not isinstance(argv, list)
@@ -2781,9 +2856,79 @@ def op_mount(
         if holder is not None
         else []
     )
+    lock: list[
+        int
+    ] = []  # the account's walk lock, held from the mount until the asker has its answer or the mount is undone
+    try:
+        out = mount_walk(uid, gid, name, argv, views, keep=lock)
+        reply = {"ok": True, "rc": out["rc"], "err": out["err"]}
+        made = out["made"] if undoable(argv) else []
+        if not made:
+            return reply
+        try:  # a mount it made is the asker's only once the asker has its answer: an asker that left has it undone, never left behind
+            if asker_gone():
+                raise BrokenPipeError
+            proto.send_frame(conn, reply)
+        except OSError:
+            for point in (
+                made
+            ):  # each on its own: one that cannot be undone leaves the others to be
+                why = ""
+                try:
+                    undone = mount_walk(
+                        uid,
+                        gid,
+                        name,
+                        ["umount", point],
+                        views,
+                        for_asker=False,
+                        held=lock[0],
+                    )
+                    why = undone["err"] if undone["rc"] else ""
+                except Refused as e:
+                    why = str(e)
+                if why:
+                    print(
+                        f"frostline-nsd: the mount at {point} for an asker that left could not be undone: {why}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+            raise Refused(
+                "the asker hung up: the mount it asked for was undone", "gone"
+            ) from None
+        return None
+    finally:
+        for fd in lock:
+            os.close(fd)
+
+
+def undoable(argv: list[str]) -> bool:
+    """whether what a mount verb attached is its request's own, to undo for an asker that left: a launch's own runtime view and its
+    prefix's tmpfs are. The shared stable view (sr-*) and a shown folder are not: a later walk takes either as already in place and
+    is answered ok, and an undo would pull it from under that launch. mount_verb refuses a target that is not
+    canonical, so a verb that attached anything was given its real path"""
+    if argv[0] == "tmpfs":
+        return True
+    return argv[0] == "mount" and not frostline_mount.SR8.fullmatch(
+        Path(argv[-1]).parent.parent.name
+    )
+
+
+def mount_walk(
+    uid: int,
+    gid: int,
+    name: str,
+    argv: list[str],
+    views: Views,
+    for_asker: bool = True,
+    keep: list[int] | None = None,
+    held: int | None = None,
+) -> dict[str, Any]:
+    """one mount verb run by a walk in the account's namespace, as the account with CAP_SYS_ADMIN: -> {"rc", "err", "made": the mount
+    points it attached}. keep, held: walk_fork's"""
     r, w = os.pipe()
     try:
-        pid = walk_fork(uid)
+        pid = walk_fork(uid, for_asker, keep, held)
     except BaseException:
         os.close(r)
         os.close(w)
@@ -2812,8 +2957,13 @@ def op_mount(
         except BaseException as e:  # noqa: BLE001
             text = f"frostline-nsd: {e}"
         finally:
+            made = list(
+                frostline_mount.MADE
+            )  # on every path: a mount attached before a failure is still named
             try:
-                os.write(w, json.dumps({"rc": code, "err": text}).encode())
+                os.write(
+                    w, json.dumps({"rc": code, "err": text, "made": made}).encode()
+                )
             finally:
                 os._exit(0)
     try:  # its answer (at most a few KB) is written whole before it ends: the pipe holds it until it is read
@@ -2826,7 +2976,7 @@ def op_mount(
     finally:
         os.close(r)
     out = json.loads(data.decode() or '{"rc":2,"err":"the mount worker died"}')
-    return {"ok": True, "rc": out["rc"], "err": out["err"]}
+    return {"rc": out["rc"], "err": out["err"], "made": out.get("made") or []}
 
 
 def op_spawn(
@@ -3255,7 +3405,13 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
             )  # a team box: only its members (hello and team.show excepted); root always
             if fds and not op.fds:
                 raise Refused("this operation takes no descriptors")
-            reply = op.handler(conn, peer, req, fds)
+            global ASKER
+            # a walk's wait ends when this asker hangs up (walk_fork), for this request only
+            ASKER = (peer, conn)
+            try:
+                reply = op.handler(conn, peer, req, fds)
+            finally:
+                ASKER = None
             if reply is not None:
                 proto.send_frame(conn, reply)
         except Refused as e:

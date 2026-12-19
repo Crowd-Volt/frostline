@@ -766,6 +766,9 @@ class MountDrop(unittest.TestCase):
             if os.path.exists(log):
                 with open(log) as handle:
                     events = [json.loads(line) for line in handle]
+            assert (
+                reply is not None
+            )  # an umount attaches nothing: op_mount answers it with its reply
             return reply, events
 
     def test_the_mount_runs_as_the_account_with_only_cap_sys_admin(self) -> None:
