@@ -50,88 +50,184 @@ export function pinned(name, bytes, pins = CANVASKIT_SHA256) {
   return bytes;
 }
 
-let kit = null;
+/** CanvasKit did not come over this link: every try of a piece broke, or the deadline passed (final: the tile keeps to
+ * pictures until the page is loaded again) */
+export class KitLinkError extends Error {
+  constructor(message, final = false) { super(message); this.final = final; }
+}
+/** the server serves no pieces (404 for piece 0, or no X-Frostline-Kit-Gz): only then is the whole file asked for */
+export class NoPieces extends Error {}
+
+export const KIT_TRIES = 4;          // a piece whose connection broke (a reset, a fetch or a body that failed) is asked for
+export const KIT_AGAIN_MS = 500;     // this many times in all, the next try after KIT_AGAIN_MS times the tries so far
+// CanvasKit not in by this long after the page first asked for it: the tile keeps to pictures and says why, instead of
+// waiting on. MEASURED 12-19 at 270 ms / 20 % each way: the transfer took 61-76 s on a cold visit, its longest piece 41 s;
+// this is more than twice the slowest, and a link it cuts short is one on which the scene could not be used anyway
+export const KIT_DEADLINE_MS = 180000;
+export const KIT_SLOW = 'the drawn scene could not load over this link: pictures only';
+
+/** what the tile says when CanvasKit did not load: in plain words when it was the link */
+export const kitFailed = e => (e instanceof KitLinkError && !e.final ? `${KIT_SLOW} (${e.message})` : e.message);
+
+let kit = null, kitBegan = null;
 // CanvasKit compiled once per page (off its thread), for every tile's worker, from bytes checked against the pins on every
-// path. Rejects when this server has none, and with a PinError when what came is not the pinned CanvasKit.
-export function loadCanvasKit(base = KIT, pins = CANVASKIT_SHA256) {   // pins: tests only
+// path. Rejects when this server has none, with a PinError when what came is not the pinned CanvasKit, and with a
+// KitLinkError when the link did not carry it: a final one once KIT_DEADLINE_MS from the page's first ask has passed.
+export function loadCanvasKit(base = KIT, pins = CANVASKIT_SHA256, { fetchFn = fetch, deadline = KIT_DEADLINE_MS } = {}) {   // all but base: tests only
   if (!kit) {
+    if (kitBegan === null) kitBegan = performance.now();
+    const until = new AbortController(), timer = setTimeout(() => until.abort(), Math.max(0, kitBegan + deadline - performance.now()));
+    const late = () => new KitLinkError(`${KIT_SLOW} (CanvasKit not in after ${Math.round(deadline / 1000)} s)`, true);
     kit = (async () => {
       // canvaskit.js into this page's cache now: a worker's importScripts blocks it, and on a slow link a worker that waits
       // seconds for it answers no ping, so its watchdog would end it as one that hangs
-      const script = fetch(kitDir(base, 'canvaskit.js', pins) + 'canvaskit.js').then(r => { if (!r.ok) throw new Error('this server has no CanvasKit'); return r.arrayBuffer(); })
+      const script = fetchFn(kitDir(base, 'canvaskit.js', pins) + 'canvaskit.js', { signal: until.signal })
+        .then(r => { if (!r.ok) throw new Error('this server has no CanvasKit'); return r.arrayBuffer(); })
         .then(b => pinned('canvaskit.js', b, pins));
       script.catch(() => {});
-      const packed = await kitPieces(base, fetch, pins['canvaskit.wasm']).catch(() => null);
-      let wasm = packed && await new Response(packed).arrayBuffer().catch(() => null);
-      if (!wasm) {   // a server without pieces, or pieces that did not inflate: the whole file, on one connection
-        const r = await fetch(kitDir(base, 'canvaskit.wasm', pins) + 'canvaskit.wasm');
+      const pieces = async () => new Response(await kitPieces(base, fetchFn, pins['canvaskit.wasm'], until.signal)).arrayBuffer();
+      let wasm, fromPieces = false;
+      try {
+        wasm = await pieces(); fromPieces = true;
+      } catch (e) {
+        if (until.signal.aborted) throw late();
+        if (!(e instanceof NoPieces)) throw e;   // a link that broke is not mended by one connection for the whole file
+        const r = await fetchFn(kitDir(base, 'canvaskit.wasm', pins) + 'canvaskit.wasm', { signal: until.signal });
         if (!r.ok) throw new Error('this server has no CanvasKit');
         wasm = await r.arrayBuffer();
       }
-      pinned('canvaskit.wasm', wasm, pins);
+      try {
+        pinned('canvaskit.wasm', wasm, pins);
+      } catch (e) {
+        // pieces that joined but are not the pin: the browser's cache may hold every piece of another file under these URLs,
+        // which say they never change, so a page that asked through it again would fail the same way on every visit. Ask
+        // the server once for every piece (cache: 'reload'), which also replaces what the cache held; still not the pin is
+        // refused, and the next call asks the server too
+        if (!(e instanceof PinError) || !fromPieces) throw e;
+        markReload();
+        wasm = await pieces();
+        try { pinned('canvaskit.wasm', wasm, pins); } catch (again) { markReload(); throw again; }
+      }
       const [module] = await Promise.all([WebAssembly.compile(wasm), script]);
       return module;
-    })();
-    kit.catch(e => { if (!(e instanceof PinError)) kit = null; });   // a later tile tries again, unless it was not the pin
+    })().catch(e => { throw until.signal.aborted && !(e instanceof PinError) ? late() : e; })
+      .finally(() => clearTimeout(timer));
+    kit.catch(e => { if (!(e instanceof PinError) && !e.final) kit = null; });   // a later try resumes, unless it is final
   }
   return kit;
 }
+
+// the pieces of the last kitPieces that did not finish because the link broke, for the next to resume from: { pin, tag,
+// size, pieces }. Dropped when the pieces were of another pin, another ETag or size, short, or did not join to the pin.
+let held = null;
+// a load failed because the pieces were of two files (another ETag or size under one pin): the browser's cache may hold
+// pieces of a file the server no longer serves, which it would give again on every try. The next call asks for every piece
+// from the server (cache: 'reload'), and that answer replaces what the cache held.
+let reload = false;
+/** the next kitPieces asks the server for every piece, not the browser's cache */
+export function markReload() { reload = true; }
+export const KIT_MAX_GZ = 64 << 20;   // the most the pieces may claim to be in all (live.py CANVASKIT_MAX)
 
 // canvaskit.wasm.gz in KIT_PIECE pieces on KIT_LANES connections at once, each lane taking the next piece when its last is in:
 // one connection on a lossy link carries little (270 ms losing 5 %: ~25 KB/s), and a slow lane holds back one piece, not a
 // fifth of the file. Piece n is base + <the wasm's pin, 12 hex>/<n>.gz, a URL of its own that the server says never changes:
 // the browser keeps each piece for the next visit (ranges of one URL asked for at once over a slow link are not kept), and a
 // new pin is new URLs. Once no piece is left to ask for, a free lane asks again for the piece out longest, and the first answer
-// wins: a piece whose lane lost a run of packets would otherwise hold up the whole file. The pieces, in order, are inflated as
-// they are joined. Anything unexpected rejects: the caller then fetches the whole file.
-export async function kitPieces(base, fetchFn = fetch, pin = CANVASKIT_SHA256['canvaskit.wasm']) {
+// wins: a piece whose lane lost a run of packets would otherwise hold up the whole file. That second ask goes around the
+// browser's cache (no-store): Chrome holds a second request for a URL whose answer it is still writing to its cache until the
+// first is done, so an ordinary second ask only ever came with the first (MEASURED 12-19 at 270 ms / 20 %, 12 of 12 asks
+// again). The first ask is left to finish when the second wins, so the piece is kept for the next visit.
+// A piece whose connection broke is asked for again, KIT_TRIES times in all; the pieces that came are kept for the next call
+// (held) when the link fails it, so a try after it resumes. What says the server's file is not the one asked for (another
+// ETag or size, a short piece, a status but 200) fails at once; NoPieces says the server has none. until: a signal that ends
+// every ask and rejects. The pieces, in order, are inflated as they are joined.
+export async function kitPieces(base, fetchFn = fetch, pin = CANVASKIT_SHA256['canvaskit.wasm'], until = null) {
   const url = i => `${kitDir(base, 'canvaskit.wasm', { 'canvaskit.wasm': pin })}${i}.gz`;
   const pieces = [], out = new Map();   // out: piece -> { at, aborts } for the pieces asked for and not in yet
-  let size = Infinity, known = false, next = 0, tag = null, failed = null;
+  const all = new Set();   // every ask's AbortController, until it ends: a failure ends them all
+  let size = Infinity, known = false, next = 0, tag = null, failed = null, whole = false, done, stopped, resumed = false;
+  if (held && held.pin === pin) { ({ tag, size } = held); known = resumed = true; held.pieces.forEach((b, i) => { pieces[i] = b; }); }
+  held = null;
+  const fresh = reload;   // every first ask from the server, not from the browser's cache
+  const joined = new Promise(f => { done = f; });   // every piece is in, while a first ask that lost may still be finishing
+  const ended = new Promise(f => { stopped = f; });   // the load failed
+  const changed = m => Object.assign(new Error(m), { drop: true });   // the server's file is not the one the pieces are of
+  const fail = e => { if (!failed) { failed = e; for (const a of all) a.abort(); stopped(); } };
+  const rest = ms => new Promise(f => { const t = setTimeout(f, ms); ended.then(() => { clearTimeout(t); f(); }); });
   const take = async (i, again) => {
-    const from = i * KIT_PIECE, stop = new AbortController();
-    const o = out.get(i) || { at: performance.now(), aborts: [] };
-    o.aborts.push(stop); out.set(i, o);
-    if (again) o.again = true;
+    for (;;) {
+      const stop = new AbortController();
+      const o = out.get(i) || { at: performance.now(), aborts: [], broke: 0 };   // broke: its asks the link broke, both lanes'
+      if (again) { o.aborts.push(stop); o.again = true; }   // only a second ask is ended when the other wins
+      out.set(i, o); all.add(stop);
+      let broke = null;
+      try { await ask(i, i * KIT_PIECE, stop, again, o); } catch (e) { if (!e.link) throw e; broke = e; } finally { all.delete(stop); }
+      if (!broke || pieces[i] || failed) return;
+      if (++o.broke >= KIT_TRIES) throw new KitLinkError(`a CanvasKit piece did not come in ${KIT_TRIES} tries: ${broke.message}`);
+      await rest(KIT_AGAIN_MS * o.broke);
+      if (pieces[i] || failed) return;
+    }
+  };
+  const link = e => Object.assign(new Error(String(e && e.message || e)), { link: true });   // the connection, not the server
+  const ask = async (i, from, stop, again, o) => {
     let r;
     try {
-      r = await fetchFn(url(i), { signal: stop.signal });
-    } catch (e) { if (pieces[i]) return; throw e; }   // the other ask for it won, and this one was let go
+      r = await fetchFn(url(i), again ? { signal: stop.signal, cache: 'no-store' } : fresh ? { signal: stop.signal, cache: 'reload' } : { signal: stop.signal });
+    } catch (e) { if (pieces[i] || stop.signal.aborted) return; throw link(e); }   // the other ask won, or this one was ended
     if (r.status === 404 && i > 0) {   // past a small file's end: no other piece of it may say it goes on
-      if (known && from < size) throw new Error('a CanvasKit piece is missing');
+      if (known && from < size) throw changed('a CanvasKit piece is missing');
       size = Math.min(size, from); out.delete(i); return;
     }
     const total = Number(r.headers.get('X-Frostline-Kit-Gz'));
-    if (r.status !== 200 || !Number.isSafeInteger(total) || total <= from) throw new Error('no CanvasKit pieces here');
-    if (tag === null) tag = r.headers.get('ETag'); else if (r.headers.get('ETag') !== tag) throw new Error('CanvasKit changed');
-    if (total > size || (known && total !== size)) throw new Error('CanvasKit changed');
+    if (i === 0 && (r.status === 404 || (r.status === 200 && !r.headers.has('X-Frostline-Kit-Gz')))) throw new NoPieces('no CanvasKit pieces here');
+    if (r.status !== 200) throw new Error(`a CanvasKit piece came with status ${r.status}`);
+    if (!Number.isSafeInteger(total) || total <= from) throw changed('no CanvasKit pieces here');
+    if (total > KIT_MAX_GZ) throw changed(`CanvasKit pieces said ${total} bytes in all, more than ${KIT_MAX_GZ}`);
+    if (resumed && (r.headers.get('ETag') !== tag || total !== size)) {   // the server's file is another: none of the kept pieces
+      pieces.length = 0; tag = null; size = Infinity; known = false; next = 0;
+    }
+    resumed = false;
+    if (tag === null) tag = r.headers.get('ETag'); else if (r.headers.get('ETag') !== tag) throw changed('CanvasKit changed');
+    if (total > size || (known && total !== size)) throw changed('CanvasKit changed');
     size = total; known = true;
     let body;
-    try { body = new Uint8Array(await r.arrayBuffer()); } catch (e) { if (pieces[i]) return; throw e; }
-    if (body.length !== Math.min(KIT_PIECE, size - from)) throw new Error('a short CanvasKit piece');
+    try { body = new Uint8Array(await r.arrayBuffer()); } catch (e) { if (pieces[i] || stop.signal.aborted) return; throw link(e); }
+    if (body.length !== Math.min(KIT_PIECE, size - from)) throw changed('a short CanvasKit piece');
     if (pieces[i]) return;
     pieces[i] = body; out.delete(i);
     for (const a of o.aborts) if (a !== stop) a.abort();
-    widen();   // a piece came: every lane
+    if (pieces.filter(Boolean).length * KIT_PIECE >= size) { whole = true; done(); } else widen();   // a piece came: every lane
   };
   const lane = async () => {
-    while (!failed) {
-      if (next * KIT_PIECE < size) { await take(next++, false); continue; }
+    while (!failed && !whole) {
+      if (next * KIT_PIECE < size) { const i = next++; if (!pieces[i]) await take(i, false); continue; }
       let oldest = null;   // nothing new to ask for: the piece out longest, if no lane asked for it twice yet
       for (const [i, o] of out) if (!o.again && (oldest === null || o.at < out.get(oldest).at)) oldest = i;
       if (oldest === null) return;
       await take(oldest, true);
     }
   };
+  if (until) {
+    if (until.aborted) fail(new KitLinkError('CanvasKit did not come in time'));
+    else until.addEventListener('abort', () => fail(new KitLinkError('CanvasKit did not come in time')), { once: true });
+  }
   // one lane first, and the rest after KIT_RAMP_MS or once a piece came: the page's stream is asked for at the same moment on
   // the same link, and four lanes at once held its answer back (270 ms / 5 %: 0.5 s more, a cold visit's first picture later)
-  const lanes = [], open = () => lanes.push(lane().catch(e => { failed = failed || e; }));
-  const widen = () => { clearTimeout(ramp); while (lanes.length < KIT_LANES) open(); };
+  const lanes = [], open = () => lanes.push(lane().catch(fail));
+  const widen = () => { clearTimeout(ramp); if (!failed && !whole) while (lanes.length < KIT_LANES) open(); };
   const ramp = setTimeout(widen, KIT_RAMP_MS);
-  open();
-  for (let k = 0; k < lanes.length; k++) await lanes[k];   // lanes grows while the ones in it run
+  if (known && pieces.filter(Boolean).length * KIT_PIECE >= size) { whole = true; done(); } else open();
+  const settled = (async () => { for (let k = 0; k < lanes.length; k++) await lanes[k]; })();   // lanes grows while they run
+  await Promise.race([joined, ended, settled]);
   clearTimeout(ramp);
-  if (failed) { for (const o of out.values()) for (const a of o.aborts) a.abort(); throw failed; }
+  if (failed) {
+    // the link failed it: the next call resumes from what came. What says the file changed keeps nothing, and has the next
+    // call ask the server for every piece; past the deadline there is no next call, so nothing is kept either
+    if (!failed.drop && !(failed instanceof NoPieces) && known && !until?.aborted) held = { pin, tag, size, pieces: pieces.slice() };
+    if (failed.drop) reload = true;
+    throw failed;
+  }
+  reload = false;
   for (let i = 0; !known || i * KIT_PIECE < size; i++) if (!known || !pieces[i]) throw new Error('a CanvasKit piece is missing');
   return new Blob(pieces).stream().pipeThrough(new DecompressionStream('gzip'));
 }
@@ -250,11 +346,16 @@ export function sceneRenderer(device, tile = {}) {
       if (w === worker) { post({ t: 'kit', script: kitDir(base, 'canvaskit.js', pins) + 'canvaskit.js', base: kitDir(base, 'canvaskit.wasm', pins), module }); }
     }, e => {
       if (w !== worker) return;
-      // the server may only be busy; CanvasKit that is not the pin stays refused
-      if (left.length && !(e instanceof PinError)) { retry = setTimeout(() => load(left.slice(1)), left[0]); return; }
+      // the server may only be busy, or the link broke (the next try resumes from the pieces that came); CanvasKit that is
+      // not the pin stays refused, and so does one past its deadline
+      if (left.length && !(e instanceof PinError) && !e.final) { retry = setTimeout(() => load(left.slice(1)), left[0]); return; }
       if (e instanceof PinError) console.error(e.message);
       dead = true; end(false); stats.mode = 'none';
-      if (badge) badge.textContent = e.message;
+      if (badge) {   // said where a person sees it, over the pictures: the corner the counter uses is cut by the phone's frame
+        badge.textContent = kitFailed(e);
+        badge.dataset.kit = 'failed';
+        Object.assign(badge.style, { right: 'auto', left: '50%', bottom: '14%', transform: 'translateX(-50%)', maxWidth: '80%', textAlign: 'center', zIndex: '1' });
+      }
     });
     load(tile.retries || RETRY_MS);
     beat = setInterval(() => { if (dog.tick(performance.now())) end(true); else post({ t: 'ping' }); }, PING_MS);

@@ -29,13 +29,16 @@ import (
 )
 
 const (
-	tcpUserTimeout = 18 // Linux's TCP_USER_TIMEOUT: unanswered for so long, a connection ends
-	maxConns       = 256
-	headLimit      = 64 << 10
-	headWait       = 10 * time.Second // a request's head and body arrive within this, as live.py asks
-	idleWait       = 75 * time.Second
-	streamType     = "application/x-frostline-live"
-	maxPassBody    = 1 << 40
+	// a packet that went unanswered goes again at least this often. Linux doubles the wait after each loss in a row, up to two
+	// minutes: on a 270 ms link losing 20 % each way the edge's connections waited 8 to 30 s between tries (MEASURED 12-19, ss
+	// backoff 5 and 6), and a CanvasKit piece or a page's pictures stood still for that long
+	rtoMax      = time.Second
+	maxConns    = 256
+	headLimit   = 64 << 10
+	headWait    = 10 * time.Second // a request's head and body arrive within this, as live.py asks
+	idleWait    = 75 * time.Second
+	streamType  = "application/x-frostline-live"
+	maxPassBody = 1 << 40
 	// sent and not acknowledged for this long: the browser is gone. On a 270 ms link losing 20 % each way, a connection that is
 	// alive goes 45 s with data unacknowledged often enough (MEASURED 12-18: 2 to 4 times in a 200 s visit) that the kernel ended
 	// the page's stream, the edge then every lane of the page, and the browser saw ERR_CONNECTION_RESET and started over. At
@@ -143,11 +146,11 @@ func (s *server) admit(c net.Conn) bool {
 		_ = victim.Close()
 	}
 	s.conns[c] = &held{since: now}
-	if t, ok := c.(*net.TCPConn); ok { // a browser that went without a word is gone after this long, not after a quarter of an hour
+	// a browser that went without a word is gone after goneAfter, not after a quarter of an hour; and one whose packets are lost
+	// in a row is tried again within a second each time, not after waits that double
+	if t, ok := c.(*net.TCPConn); ok {
 		if raw, err := t.SyscallConn(); err == nil {
-			_ = raw.Control(func(fd uintptr) {
-				_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpUserTimeout, int(goneAfter/time.Millisecond))
-			})
+			_ = raw.Control(tuneBrowserConn) // Linux only (sockopt_linux.go): elsewhere these numbers are other options
 		}
 	}
 	return true

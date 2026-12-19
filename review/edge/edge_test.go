@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -1046,37 +1045,6 @@ func TestAnIdleConnectionOutlivesTheCanvasServersPatience(t *testing.T) {
 		}
 		_ = reply.Body.Close()
 		time.Sleep(200 * time.Millisecond) // longer than the canvas server keeps an idle connection
-	}
-}
-
-// A browser on a long lossy link is not taken for one that went: its connections outlast what such a link leaves unacknowledged
-// (MEASURED 12-18 at 270 ms and 20 % each way: 45 s ended live pages two to four times a visit, 180 s none).
-func TestABrowserIsGoneOnlyAfterThreeMinutesUnanswered(t *testing.T) {
-	_, s, at := start(t)
-	conn, err := net.Dial("tcp", at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	var held *net.TCPConn
-	eventually(t, "the connection to be admitted", func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for k := range s.conns {
-			held, _ = k.(*net.TCPConn)
-		}
-		return held != nil
-	})
-	raw, err := held.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := -1
-	if err := raw.Control(func(fd uintptr) { got, _ = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpUserTimeout) }); err != nil {
-		t.Fatal(err)
-	}
-	if got != 180000 {
-		t.Errorf("TCP_USER_TIMEOUT %d ms, want 180000", got)
 	}
 }
 

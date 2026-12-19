@@ -82,13 +82,14 @@ test('parts of a newer stream that come before its STATUS are held, and an old s
   const f = new Feed(r, () => {});
   f.part(status({ stream: 1, w: 1, h: 1 }));
   f.part(streamPart(1, 0, z1));
-  await settle();
+  await until(() => r.got.seqs.length >= 3);
   f.part(streamPart(2, 0, z2.subarray(0, 40)));      // before its STATUS
   f.part(status({ stream: 2, w: 1, h: 1 }));
   f.part(streamPart(2, 40, z2.subarray(40)));
   f.part(streamPart(1, 0, z1));                      // late, of the old stream
   f.part(status({ off: 'bye', stream: 1 }));         // an old stream's end is ignored
-  await settle();
+  await until(() => r.got.seqs.length >= 6);
+  await settle();                                    // and nothing more comes after
   assert.deepEqual(r.got.seqs, [0, 1, 2, 0, 9, 10]);
   assert.equal(r.got.off, 0);
   f.part(status({ off: 'bye', stream: 2 }));
@@ -107,7 +108,7 @@ test('an image comes whole from parts in any order, once; a broken stream asks a
   assert.equal([...r.got.recs].filter(x => x.img).length, 1);
   f.part(status({ stream: 4, w: 1, h: 1 }));
   f.part(streamPart(4, 0, new Uint8Array([0xff, 0xff, 0xff, 0xff, 0xff])));   // not deflate
-  await settle();
+  await until(() => said.some(s => s.again === 4));
   assert.ok(said.some(s => s.again === 4), JSON.stringify(said));
   f.end();
 });
@@ -260,12 +261,14 @@ test('a new link to the edge starts the feed over: its first stream opens though
   const f = new Feed(r, () => {});
   f.part(status({ stream: 4, w: 1, h: 1 }));
   f.part(streamPart(4, 0, z));
+  await until(() => r.got.seqs.length >= 2);
   await settle();
   assert.deepEqual(r.got.seqs, [0, 1]);
   f.anew();
   assert.equal(r.got.off, 1);   // the tile shows pictures until the new link's stream is whole
   f.part(status({ stream: 1, w: 1, h: 1 }));
   f.part(streamPart(1, 0, z));
+  await until(() => r.got.seqs.length >= 4);
   await settle();
   assert.deepEqual(r.got.seqs, [0, 1, 0, 1]);
   assert.equal(r.got.resyncs, 2);
