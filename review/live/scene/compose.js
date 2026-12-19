@@ -385,7 +385,7 @@ export function boundedBackdrop(b) {
 
 // The guest's two reasons that cost only part of a node (scene_tap_qc.h, "Viewer tiling by reason"; FLS1 5.2 group 24): the
 // node and its subtree draw, and the frame fills what the reason covers. "shadow": the ring outside the bounds. "cornerRadii"
-// (not uniform, so shipped as no radius): the four corner squares. Neither reason says how large, so both are bounded here.
+// (an elliptical or unreadable corner: group 8 keeps the layer's own cornerRadius; circular per-corner radii ship as group 8): the four corner squares. Neither reason says how large, so both are bounded here.
 const PART_CUTS = new Set(['shadow', 'cornerRadii']);
 export const SHADOW_RING = 64;     // points outside the bounds
 export const CORNER_SQUARE = 64;   // points along each edge, at most half the shorter side

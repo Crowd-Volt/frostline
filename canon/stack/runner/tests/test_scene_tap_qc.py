@@ -4,7 +4,7 @@ The reader walks QuartzCore's decoded render tree by pinned offsets. A C driver 
 offsets (layers, extensions, a cornerRadii object, images, a layer-host subclass, a second context) and runs the reader's
 self-check and commits through the tap core. The frames are decoded with test_scene_tap's FLS1 decoder and checked:
 the pins refuse a root that is not the display, every pinned field lands in its FLS1 group, a mask layer becomes a mask
-node outside KIDS, uniform cornerRadii ship as corners and others tile, an image is converted, hashed and sent once
+node outside KIDS, uniform and circular per-corner cornerRadii ship as corners and others tile, an image is converted, hashed and sent once
 before the commit that names it, a host link pulls in the hosted context, and an unchanged context is skipped."""
 import hashlib
 import re
@@ -52,7 +52,7 @@ static void kids(uint8_t *l, uint8_t **k, unsigned n) {
     uint8_t *a = obj(0x18 + 8 * n); U(a, 0x10, n); for (unsigned i = 0; i < n; i++) P(a, 0x18 + 8 * i, (uintptr_t)k[i]);
     P(l, 0x70, (uintptr_t)a);
 }
-static uint8_t *radii(double *r8) { uint8_t *o = obj(0x60); P(o, 0, vt(0x13858)); for (int i = 0; i < 8; i++) D(o, 0x18 + 8 * i, r8[i]); return o; }
+static uint8_t *radii(double *r8) { uint8_t *o = obj(0x60); P(o, 0, vt(0x13858)); U(o, 0x10, 8); for (int i = 0; i < 8; i++) D(o, 0x18 + 8 * i, r8[i]); return o; }
 static uint8_t *image(unsigned fmt, uint32_t w, uint32_t h, uint32_t rb, const uint8_t *px) {
     uint8_t *o = obj(0xc0); P(o, 0, vt(-0x1018)); U(o, 0x10, w); U(o, 0x14, h); o[0xa8] = (uint8_t)fmt; P(o, 0xb0, rb);
     uint8_t *p = obj((size_t)rb * h); memcpy(p, px, (size_t)rb * h); P(o, 0x70, (uintptr_t)p); return o;
@@ -1227,6 +1227,28 @@ int main(int argc, char **argv) {
         T.snapshot = 1; commit(ids, 1, 450.0);
         return 0;
     }
+    if (!strcmp(argv[2], "animradii")) {   /* cornerRadii animations: 4 x (rx, ry) in CACornerRadii's order, sent in FLS1's */
+        enum { N = 6 };
+        uint8_t *root = layer(201, 437, 402, 874), *L[N];
+        for (int i = 0; i < N; i++) L[i] = layer(60, 100 + 60 * i, 80, 44);
+        /* 0 a grouped section's bottom corners opening (BL, BR from 0 to 10; TR, TL stay 10); 1 elliptical; 2 four values;
+           3 a negative radius; 4 past 1e5; 5 sixteen equal values (only n != 8 refuses it: SEC-3491 F1) */
+        double f0[8] = {0, 0, 0, 0, 10, 10, 10, 10}, t0[8] = {10, 10, 10, 10, 10, 10, 10, 10};
+        double el[8] = {4, 5, 4, 4, 4, 4, 4, 4}, four[4] = {1, 2, 3, 4}, neg[8] = {-1, -1, 0, 0, 0, 0, 0, 0}, big[8] = {2e5, 2e5, 0, 0, 0, 0, 0, 0};
+        double sixteen[16]; for (int i = 0; i < 16; i++) sixteen[i] = 5;
+        uint8_t *from[N] = {vec(8, f0), vec(8, el), vec(4, four), vec(8, neg), vec(8, big), vec(16, sixteen)};
+        for (int i = 0; i < N; i++) {
+            uint8_t *a = anim(0x13e68, 5, 0, timing(1, 0.3, 0, 0), kp2(0xa3, 0), 40 + i);
+            P(a, 0x70, (uintptr_t)from[i]); P(a, 0x78, (uintptr_t)vec(8, t0));
+            P(L[i], 0x90, (uintptr_t)arr(0x14220, 1, &a));
+        }
+        kids(root, L, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        return 0;
+    }
     if (!strcmp(argv[2], "animheavy")) {   /* SEC-3257 N2: 50 worst-case nodes; the commit is sent, the nodes past the budget tile */
         enum { N = 50 };
         uint8_t *root = layer(201, 437, 402, 874), *L[N];
@@ -1366,6 +1388,40 @@ int main(int argc, char **argv) {
         P(e3, 0x70, 0);                   /* 3's own meshTransform is cleared */
         commit(ids, 1, 10.5);   /* nothing moved, but 1 asked to be looked at again: both are now drawn */
         commit(ids, 1, 10.6);   /* and then the context is left alone (15 never asks again) */
+        return 0;
+    }
+    if (!strcmp(argv[2], "gradtype")) {   /* SEC-3491 F3: a gradient type the tap does not know stays refused; an axial one ships */
+        uint8_t *root = layer(201, 437, 402, 874), *k[2];
+        for (int i = 0; i < 2; i++) {
+            k[i] = layer(60 + 100 * i, 60, 80, 40);
+            uint8_t *g = obj(0x90); P(g, 0, vt(0x15698));
+            float *vals = (float *)obj(40), *locs = (float *)obj(8);
+            for (unsigned j = 0; j < 2; j++) { float c[5] = {j ? 0.f : 1.f, 0, j ? 1.f : 0.f, 1, 0}; memcpy(vals + 5 * j, c, 20); locs[j] = (float)j; }
+            g[0x1d] = 2; P(g, 0x20, 2); U(g, 0x28, 5); P(g, 0x30, (uintptr_t)vals); P(g, 0x38, (uintptr_t)locs);
+            D(g, 0x48, 0); D(g, 0x50, 0); D(g, 0x58, 1); D(g, 0x60, 1);
+            U(g, 0x68, i == 0 ? 0x123 : 0x3a); F(g, 0x6c, 1);   /* 0: not axial (0x3a), radial (0x24b) or conic (0x80) */
+            P(ext(k[i]), 0, (uintptr_t)g);
+        }
+        kids(root, k, 2); C[0] = (ctx){5, 1, root};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        return 0;
+    }
+    if (!strcmp(argv[2], "radii")) {   /* cornerRadii Vectors: uniform, per corner, elliptical, short, out of range, not a Vector */
+        double u[8] = {9, 9, 9, 9, 9, 9, 9, 9}, top[8] = {0, 0, 0, 0, 12, 12, 12, 12}, four[8] = {1, 1, 2, 2, 3, 3, 4, 4},
+               el[8] = {0, 0, 0, 0, 12, 6, 12, 12}, bad[8] = {0, 0, 0, 0, 12, 12, 1e6, 1e6}, nan_[8] = {0, 0, 0, 0, NAN, NAN, 1, 1},
+               neg[8] = {-1, -1, 0, 0, 0, 0, 0, 0};   /* SEC-3491 F2: the lower bound */
+        double *all[7] = {u, top, four, el, bad, nan_, neg};
+        uint8_t *root = layer(201, 437, 402, 874), *k[9];
+        for (int i = 0; i < 7; i++) { k[i] = layer(20 + 40 * i, 40, 30, 30); P(ext(k[i]), 0x48, (uintptr_t)radii(all[i])); }
+        k[7] = layer(20, 100, 30, 30); uint8_t *sh = radii(four); U(sh, 0x10, 4); P(ext(k[7]), 0x48, (uintptr_t)sh);   /* 4 values only */
+        k[8] = layer(60, 100, 30, 30); uint8_t *nv = radii(four); P(nv, 0, vt(0x40)); P(ext(k[8]), 0x48, (uintptr_t)nv);   /* not a Vector */
+        kids(root, k, 9); C[0] = (ctx){5, 1, root};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        printf("radii per=%llu ellip=%llu\n", (unsigned long long)Q.radii_per, (unsigned long long)Q.radii_ellip);
         return 0;
     }
     if (!strcmp(argv[2], "maskkind")) {   /* the mask's layer becomes a shape layer at the same address: the layer it masks must name the new node */
@@ -1991,7 +2047,7 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(props[k[15]][24], ('border',))                         # a NaN width
         self.assertNotIn(10, props[k[16]]); self.assertNotIn(24, props[k[16]])   # a colour without width
 
-    def test_axial_gradients_ship(self):
+    def test_axial_and_conic_gradients_ship(self):
         props, k = self.fills()
         g = props[k[17]][19]
         self.assertEqual(g['type'], 0)
@@ -2000,7 +2056,9 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(g['points'], (0.0, 0.0, 1.0, 1.0))
         self.assertNotIn(24, props[k[17]])
         self.assertEqual(props[k[18]][24], ('gradient-radial',))
-        self.assertEqual(props[k[19]][24], ('gradient-conic',))
+        conic = props[k[19]][19]   # conic ships as axial does: centre (0, 0), its 0 toward (1, 1)
+        self.assertEqual((conic['type'], conic['points'], len(conic['stops'])), (2, (0.0, 0.0, 1.0, 1.0), 2))
+        self.assertNotIn(24, props[k[19]])
         for i in (20, 21, 22, 23, 24):   # 65 stops, locations going back, functions, an app colour map, an infinite point
             self.assertEqual(props[k[i]][24], ('gradient',), i)
             self.assertEqual(props[k[i]][19]['stops'], (), i)
@@ -2395,6 +2453,24 @@ class SceneTapReader(unittest.TestCase):
             self.assertEqual(props[n[i]][24], ('anim-timing',))
             self.assertNotIn(n[i], anims)
 
+    def test_corner_radii_animations_travel_in_fls1_corner_order(self):
+        # Settings' grouped sections animate cornerRadii (n=8) as rows come and go; the values reach the viewer as group 8 has
+        # them (TL, TR, BR, BL, each rx = ry); elliptical, short and out-of-range values stay refused and tile the node
+        m, out = self.run_driver('animradii')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
+        snap, = [x for x in m if x[0] == 'SNAPSHOT']
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        anims = {op[1]: op[3] for op in snap[4] if op[0] == 'ANIM'}
+        n = kids[ctx[5]]
+        self.assertNotIn(24, props[n[0]])
+        self.assertEqual((anims[n[0]]['kp'], anims[n[0]]['vals']),
+                         ('cornerRadii', ((10.0, 10.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0), (10.0,) * 8)))
+        for i in (1, 2, 3, 4, 5):   # 5: sixteen equal values, refused by the count alone
+            self.assertEqual(props[n[i]][24], ('anim-value',), i)
+            self.assertNotIn(n[i], anims)
+
     def test_animation_budget_tiles_only_the_heavy_nodes(self):
         m, out = self.run_driver('animheavy')
         self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])   # sent, not refused
@@ -2412,6 +2488,40 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(out[3], 'commit 1 skipped=0')
         again = {op[1] for op in nxt[4] if op[0] == 'ANIM'}
         self.assertTrue(again and again <= set(tiled))   # the next commit carries the next ones
+
+    def test_an_unknown_gradient_type_stays_refused(self):
+        # SEC-3491 F3: only axial and conic ship; any other type would make both decoders refuse the whole message
+        m, out = self.run_driver('gradtype')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
+        snap = next(x for x in m if x[0] == 'SNAPSHOT')
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        unknown, axial = kids[ctx[5]]
+        self.assertEqual(props[unknown][24], ('gradient',))
+        self.assertNotEqual(props[unknown].get(19, {'type': 0})['type'], 9)
+        self.assertEqual(props[unknown].get(19, {'stops': ()})['stops'], ())
+        self.assertEqual(props[axial][19]['type'], 0)
+        self.assertNotIn(24, props[axial])
+
+    def test_corner_radii_uniform_and_per_corner_ship_others_tile_their_corners(self):
+        m, out = self.run_driver('radii')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
+        self.assertEqual(out[2], 'radii per=2 ellip=1')
+        snap = next(x for x in m if x[0] == 'SNAPSHOT')
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        u, top, four, el, bad, nan, neg, short, notvec = kids[ctx[5]]
+        self.assertEqual(props[u][8], (0, 9.0, 15, 0))
+        # the Vector holds bottom-left, bottom-right, top-right, top-left; FLS1 wants top-left, top-right, bottom-right, bottom-left
+        self.assertEqual(props[top][8], (1, [(12.0, 12.0), (12.0, 12.0), (0.0, 0.0), (0.0, 0.0)], 15, 0))
+        self.assertEqual(props[four][8], (1, [(4.0, 4.0), (3.0, 3.0), (2.0, 2.0), (1.0, 1.0)], 15, 0))
+        for n in (u, top, four):
+            self.assertNotIn(24, props[n])
+        for n in (el, bad, nan, neg, short, notvec):   # not shipped: group 8 keeps the layer's own cornerRadius (0 here), and the viewer fills the corner squares from the frame
+            self.assertEqual(props[n][24], ('cornerRadii',))
+            self.assertEqual(props[n].get(8, (0, 0.0, 15, 0)), (0, 0.0, 15, 0))   # the default is not sent
 
     def test_a_mask_that_changes_kind_is_named_again(self):
         m, out = self.run_driver('maskkind')
@@ -2532,7 +2642,8 @@ class SceneTapReader(unittest.TestCase):
         self.assertNotIn(24, b)
         self.assertEqual(props[ur][8], (0, 62.0, 15, 0))                   # uniform cornerRadii ship as corners
         self.assertNotIn(24, props[ur])
-        self.assertEqual(props[nr][24], ('cornerRadii',))                  # others tile their corners
+        self.assertEqual(props[nr][8], (1, [(62.0, 62.0), (0.0, 0.0), (62.0, 62.0), (62.0, 62.0)], 15, 0))   # per corner too
+        self.assertNotIn(24, props[nr])
         mask = props[mk][12]
         self.assertTrue(mask and mask in nodes and mask not in kids[root])   # a mask node, not a child
         self.assertNotIn(24, props[mk])

@@ -81,7 +81,7 @@
 typedef struct { uint16_t atom; const char *name; } stq_atom;
 static const stq_atom stq_atoms_23F77[] = {
     {0x21, "anchorPoint"}, {0x3e, "backgroundColor"}, {0x4a, "borderColor"}, {0x4d, "borderWidth"}, {0x52, "bounds"},
-    {0x5b, "center"}, {0x83, "contents"}, {0x86, "contentsCenter"}, {0x96, "contentsRect"}, {0xa4, "cornerRadius"},
+    {0x5b, "center"}, {0x83, "contents"}, {0x86, "contentsCenter"}, {0x96, "contentsRect"}, {0xa3, "cornerRadii"}, {0xa4, "cornerRadius"},
     {0xf6, "fillColor"}, {0x10a, "frame"}, {0x127, "height"}, {0x128, "hidden"}, {0x1e3, "lineWidth"}, {0x21b, "opacity"},
     {0x223, "origin"}, {0x22a, "path"}, {0x239, "position"}, {0x268, "rotation"}, {0x26d, "scale"}, {0x27e, "shadowColor"},
     {0x283, "shadowOffset"}, {0x284, "shadowOpacity"}, {0x287, "shadowRadius"}, {0x28e, "size"}, {0x2b1, "strokeColor"},
@@ -205,6 +205,7 @@ typedef struct {
     int rnd; uint32_t rnd_vis; size_t rnd_dig;
     /* stats */
     uint64_t skipped_ctx, layers, img_new, img_bytes, img_ns, walk_ns, unsupported;
+    uint64_t radii_per, radii_ellip;   /* layers walked with per-corner radii shipped, and with an elliptical corner (tiled) */
     /* IOSurface contents (Surface objects): the host lends a surface read-only. surf_seed says whether it changed without a
      * lock; surf_lock fills its pixels and holds it until surf_unlock. Unset (a host without IOSurface): surfaces are tiled */
     uint32_t (*surf_seed)(uintptr_t ref);
@@ -632,6 +633,13 @@ static inline int stq_aval(const stq *q, uintptr_t v, const char *kp, size_t kpl
         st_u8(b, 2); stq_color(b, (float)f[0], (float)f[1], (float)f[2], (float)f[3]); return 1;
     }
     if (n == 16 && (!strcmp(kp, "transform") || !strcmp(kp, "sublayerTransform"))) { st_u8(b, 3); st_mat(b, f); return 1; }
+    if (!strcmp(kp, "cornerRadii")) {   /* 4 x (rx, ry) as group 8 has them (stq_radii): FLS1's corner order, circular only */
+        if (n != 8) return 0;
+        for (int c = 0; c < 4; c++) if (f[2 * c] != f[2 * c + 1] || !(f[2 * c] >= 0 && f[2 * c] < 1e5)) return 0;
+        st_u8(b, 1); st_u8(b, 8);
+        for (int i = 0; i < 4; i++) { st_f32(b, f[2 * (3 - i)]); st_f32(b, f[2 * (3 - i)]); }
+        return 1;
+    }
     if (n == 1) { st_u8(b, 0); st_f32(b, f[0]); return 1; }
     st_u8(b, 1); st_u8(b, (uint8_t)n); for (uint32_t i = 0; i < n; i++) st_f32(b, f[i]);
     return 1;
@@ -856,6 +864,25 @@ static inline int stq_compositing(const stq *q, uintptr_t f, const char **name) 
     return 0;
 }
 
+/* a cornerRadii Vector (radii_vt): +0x10 count u32 (8), +0x18 4 x (f64 rx, f64 ry), corners in CACornerRadii's order (minXMaxY,
+ * maxXMaxY, maxXMinY, minXMinY: bottom-left, bottom-right, top-right, top-left here, y down). Every value in [0, 1e5) (NaN fails).
+ * All eight equal: uniform, *cr (FLS1 corners mode 0). Else, when every corner is circular (rx == ry), *per = 1 and pc holds them
+ * top-left, top-right, bottom-right, bottom-left (mode 1). An elliptical corner is not shipped: 0, so group 8 keeps the
+ * layer's own cornerRadius (mode 0, *cr untouched) and the viewer fills the four corner squares from the frame ("cornerRadii"),
+ * as it does for a Vector it cannot read. */
+static inline int stq_radii(stq *q, const void *rad, float *cr, float pc[4], int *per) {
+    if (!stq_plausible((uintptr_t)rad) || stq_ptr(rad, 0) != (uintptr_t)((intptr_t)q->layer_vt + q->pins->radii_vt) ||
+        stq_u32(rad, 0x10) != 8) return 0;
+    double v[8];
+    for (int i = 0; i < 8; i++) { v[i] = stq_f64(rad, 0x18 + 8 * (size_t)i); if (!(v[i] >= 0 && v[i] < 1e5)) return 0; }
+    int uniform = 1;
+    for (int i = 1; i < 8; i++) uniform &= v[i] == v[0];
+    if (uniform) { *cr = (float)v[0]; return 1; }
+    for (int c = 0; c < 4; c++) if (v[2 * c] != v[2 * c + 1]) { q->radii_ellip++; return 0; }
+    for (int i = 0; i < 4; i++) pc[i] = (float)v[2 * (3 - i)];   /* top-left is the Vector's last corner, bottom-left its first */
+    *per = 1; q->radii_per++;
+    return 1;
+}
 /* a gradient layer: its subclass object holds a CA::Render::Gradient at +0x10, so (from the object) +0x1d flags (bit 1:
  * locations, bit 2: interpolation functions, bit 3: every stop opaque), +0x20 stops (u64), +0x28 components per stop (5:
  * r g b a, straight, and a fifth that Gradient::set_colors takes from the CGColor apart from its components; 0 on every
@@ -878,10 +905,11 @@ static inline int stq_gradient(const void *g, st_buf *b, const char **why) {
     int arrays = stq_gradient_arrays(g, &n, &vals, &locs);
     uint32_t ty = stq_u32(g, 0x68);
     unsigned type = ty == 0x3a ? 0 : ty == 0x24b ? 1 : ty == 0x80 ? 2 : 9;
-    /* radial and conic: the device's frame and the expected iOS drawing disagree (the fixture's centred radial shows two
-     * blobs, not an ellipse); which is right is open until a Mac twin is run (#3266): tiled, so the picture matches the frame */
+    /* radial: the device's frame and the expected iOS drawing disagree (the fixture's centred radial shows two blobs, not an
+     * ellipse); which is right is open until a Mac twin is run (#3266): tiled, so the picture matches the frame. Conic: centred
+     * on startPoint, its 0 at endPoint's angle, clockwise in this y-down space (the viewer's sweep gradient) */
     *why = type == 1 ? "gradient-radial" : type == 2 ? "gradient-conic" : "gradient";
-    if (type != 0 || !arrays || (fl & 4) || (stq_u8(g, 0xd) & 8) || stq_f32(g, 0x6c) != 1) return 0;
+    if (type == 1 || type > 2 || !arrays || (fl & 4) || (stq_u8(g, 0xd) & 8) || stq_f32(g, 0x6c) != 1) return 0;
     double pt[4];
     for (int k = 0; k < 4; k++) { pt[k] = stq_f64(g, 0x48 + 8 * (size_t)k); if (!(pt[k] >= -1e4 && pt[k] <= 1e4)) return 0; }
     st_u8(b, type); st_u8(b, (uint8_t)n);
@@ -1252,16 +1280,17 @@ static uint32_t stq_layer(stq *q, st_tap *t, uint32_t ctx, const void *l, unsign
         b = st_group(t, ST_G_FLAGS); st_vu(b, flags);
         float cr = ext ? stq_f32((const void *)ext, 0xe8) : 0;
         int radii_ok = 1;
+        float pc[4] = {0};   /* per corner, FLS1's order (top-left, top-right, bottom-right, bottom-left), when not uniform */
+        int per = 0;
         uintptr_t rad = ext ? stq_ptr((const void *)ext, 0x48) : 0;
-        if (rad) {   /* cornerRadii: 4 x (f64 rx, f64 ry) at +0x18; uniform ones ship, others tile their corners */
-            radii_ok = 0;
-            if (stq_plausible(rad) && stq_ptr((const void *)rad, 0) == (uintptr_t)((intptr_t)q->layer_vt + q->pins->radii_vt)) {
-                double r0 = stq_f64((const void *)rad, 0x18); radii_ok = r0 >= 0 && r0 < 1e5;
-                for (int i = 1; i < 8 && radii_ok; i++) radii_ok = stq_f64((const void *)rad, 0x18 + 8 * (size_t)i) == r0;
-                if (radii_ok) cr = (float)r0;
-            }
+        if (rad) {   /* cornerRadii: a Vector of 4 x (f64 rx, f64 ry) at +0x18 in CACornerRadii's order: minXMaxY, maxXMaxY,
+                      * maxXMinY, minXMinY, which in this y-down space are bottom-left, bottom-right, top-right, top-left (stq_radii) */
+            radii_ok = stq_radii(q, (const void *)rad, &cr, pc, &per);
         }
-        b = st_group(t, ST_G_CORNERS); st_u8(b, 0); st_f32(b, cr); st_u8(b, 15); st_u8(b, stq_u8(l, 0x2c) & 1);
+        b = st_group(t, ST_G_CORNERS);
+        if (per) { st_u8(b, 1); for (int i = 0; i < 4; i++) { st_f32(b, pc[i]); st_f32(b, pc[i]); } }
+        else { st_u8(b, 0); st_f32(b, cr); }
+        st_u8(b, 15); st_u8(b, stq_u8(l, 0x2c) & 1);
         if (mask_id) { b = st_group(t, ST_G_MASK); st_vu(b, mask_id); }
         float r = stq_f32(l, 0x10), g = stq_f32(l, 0x14), bl = stq_f32(l, 0x18), a = stq_f32(l, 0x1c);
         b = st_group(t, ST_G_BACKGROUND); stq_color(b, r, g, bl, a);
