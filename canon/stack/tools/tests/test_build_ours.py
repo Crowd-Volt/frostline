@@ -467,6 +467,32 @@ class ThePinnedDownloads(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(work / "t")), ["x"])
 
 
+def elf(
+    dynamic: list[tuple[int, int]] | None, ident: bytes = b"\x7fELF\x02\x01"
+) -> bytes:
+    """A minimal 64-bit little-endian ELF: a header, one program header (PT_DYNAMIC holding DYNAMIC, else PT_LOAD) and the
+    dynamic entries, DT_NULL-terminated."""
+    import struct
+
+    body = b"".join(struct.pack("<qQ", t, v) for t, v in [*(dynamic or []), (0, 0)])
+    hdr = bytearray(64)
+    hdr[:6] = ident
+    struct.pack_into("<Q", hdr, 0x20, 64)  # e_phoff
+    struct.pack_into("<HH", hdr, 0x36, 56, 1)  # e_phentsize, e_phnum
+    ph = struct.pack(
+        "<IIQQQQQQ",
+        2 if dynamic is not None else 1,
+        0,
+        120,
+        0,
+        0,
+        len(body),
+        len(body),
+        8,
+    )
+    return bytes(hdr) + ph + body
+
+
 class TheLavapipeRoute(unittest.TestCase):
     """lavapipe built against shared LLVM 19 (one LLVM per Metal app): Mesa's source, a sysroot of pinned packages, pinned tools"""
 
@@ -554,6 +580,70 @@ class TheLavapipeRoute(unittest.TestCase):
         }
         with self.assertRaisesRegex(BO.Refused, "e.deb"):
             BO.unpack_debs([pin], work, self.top / "w/sysroot2")
+
+    def test_a_built_driver_with_a_search_path_is_refused(self) -> None:
+        # SEC-3478 F1: libLLVM.so.19.1 and libdrm.so.2 come from the host's search path only
+        needed = [(1, 1), (1, 9)]  # DT_NEEDED
+        self.assertEqual(BO.search_path_tags(elf(needed)), [])
+        self.assertEqual(BO.search_path_tags(elf([*needed, (29, 5)])), ["DT_RUNPATH"])
+        self.assertEqual(
+            BO.search_path_tags(elf([(15, 5), *needed, (29, 5)])),
+            ["DT_RPATH", "DT_RUNPATH"],
+        )
+        self.assertEqual(
+            BO.search_path_tags(elf(needed) + elf([(29, 5)])[64 + 56 :]), []
+        )  # after DT_NULL: not read
+        with self.assertRaisesRegex(BO.Refused, "no dynamic segment"):
+            BO.search_path_tags(elf(None))
+        with self.assertRaisesRegex(BO.Refused, "64-bit little-endian"):
+            BO.search_path_tags(elf(needed, b"\x7fELF\x01\x01"))
+        with self.assertRaisesRegex(BO.Refused, "truncated"):
+            BO.search_path_tags(elf([*needed, (29, 5)])[:100])
+
+    def test_the_work_path_is_quoted_for_the_shell_and_for_meson(self) -> None:
+        # SEC-3478 F3: a path with a quote, $ or a backtick is data, not shell or Meson syntax
+        root = self.top / "it's \"$(touch PWNED)` x"
+        real = root / "usr/lib/llvm-19/bin/llvm-config"
+        real.parent.mkdir(parents=True)
+        real.write_text(
+            '#!/bin/sh\necho "--libs $*" /s/usr/lib/llvm-19/lib/libLLVM-19.so -lm\n'
+        )
+        real.chmod(0o755)
+        wrapper = self.top / "llvm-config"
+        wrapper.write_text(BO.llvm_config_wrapper(root))
+        wrapper.chmod(0o755)
+        out = subprocess.run(
+            [str(wrapper), "x"],
+            capture_output=True,
+            text=True,
+            cwd=self.top,
+            check=True,
+        ).stdout
+        self.assertEqual(
+            out, "--libs x -L/s/usr/lib/llvm-19/lib -l:libLLVM-19.so -lm\n"
+        )
+        self.assertFalse((self.top / "PWNED").exists())
+        import ast
+
+        for v in (root, "back\\slash", "plain"):
+            self.assertEqual(ast.literal_eval(BO.meson_str(v)), str(v))
+        ini = BO.native_ini(Path("/t/bin"), root / "llvm-config", "/usr/bin/pkgconf")
+        self.assertIn("llvm-config = " + BO.meson_str(root / "llvm-config") + "\n", ini)
+        self.assertEqual(ini.splitlines()[:2], ["[binaries]", "c = '/t/bin/clang'"])
+
+    def test_a_work_path_meson_would_split_is_refused(self) -> None:
+        from unittest import mock
+
+        work = self.top / "a b"
+        work.mkdir()
+        (work / BO.WORK_MARK).touch()
+        tc = self.top / "tc"
+        tc.mkdir()
+        for t in ("clang", "clang++", "ld.lld", "llvm-ar", "llvm-nm", "llvm-objcopy"):
+            (tc / t).touch()
+        with mock.patch.object(BO, "lavapipe_host", lambda: {}):
+            with self.assertRaisesRegex(BO.Refused, "c_args, which split on spaces"):
+                BO.build_lavapipe(work, tc)
 
     def test_another_python_than_the_wheels_is_refused(self) -> None:
         from unittest import mock

@@ -42,8 +42,11 @@ import hashlib
 import io
 import json
 import os
+import re
+import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -939,6 +942,70 @@ def lavapipe_host() -> dict[str, str]:
     return out
 
 
+# DT_RPATH and DT_RUNPATH: a search path the loader tries before the host's own. The kit's lavapipe takes libLLVM.so.19.1 and
+# libdrm.so.2 from the host's search path only, so a built driver that carries either is refused.
+SEARCH_PATH_TAGS = {15: "DT_RPATH", 29: "DT_RUNPATH"}
+SAFE_WORK_PATH = re.compile(r"[A-Za-z0-9._/+-]+")
+
+
+def search_path_tags(data: bytes) -> list[str]:
+    """The DT_RPATH and DT_RUNPATH entries of DATA's dynamic segment (a 64-bit little-endian ELF, as aarch64 lavapipe is), by
+    name: [] when it has none. An ELF this cannot read, or one with no dynamic segment, is refused."""
+    try:
+        if data[:4] != b"\x7fELF" or data[4:6] != b"\x02\x01":
+            raise Refused("not a 64-bit little-endian ELF")
+        (phoff,) = struct.unpack_from("<Q", data, 0x20)
+        phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+        found, dynamic = [], False
+        for i in range(phnum):
+            p_type, _, p_offset, _, _, p_filesz = struct.unpack_from("<IIQQQQ", data, phoff + i * phentsize)
+            if p_type != 2:  # PT_DYNAMIC
+                continue
+            dynamic = True
+            for off in range(p_offset, p_offset + p_filesz - 15, 16):
+                tag, _ = struct.unpack_from("<qQ", data, off)
+                if tag == 0:  # DT_NULL
+                    break
+                if tag in SEARCH_PATH_TAGS:
+                    found.append(SEARCH_PATH_TAGS[tag])
+    except struct.error as e:
+        raise Refused(f"a truncated ELF ({e})") from None
+    if not dynamic:
+        raise Refused("an ELF with no dynamic segment")
+    return found
+
+
+def llvm_config_wrapper(sysroot: Path) -> str:
+    """The llvm-config Meson runs: the sysroot's, with libLLVM named as -L DIR -l:NAME, not by its absolute path (which Meson
+    would turn into a build rpath). The path is shell-quoted."""
+    real = shlex.quote(f"{sysroot}/usr/lib/llvm-19/bin/llvm-config")
+    return (
+        "#!/bin/sh\n"
+        f'{real} "$@" | '
+        "sed -E 's#(^| )(/[^ ]*)/(libLLVM[^ /]*\\.so)( |$)#\\1-L\\2 -l:\\3\\4#g'\n"
+    )
+
+
+def meson_str(v: object) -> str:
+    """V as a Meson string literal (machine files): backslash and quote escaped."""
+    return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def native_ini(tc_bin: Path, llvm_config: Path, pkgconf: str | None) -> str:
+    """Meson's native file for the lavapipe build: the pinned toolchain, the llvm-config wrapper and the host's pkgconf."""
+    rows = [
+        ("c", tc_bin / "clang"),
+        ("cpp", tc_bin / "clang++"),
+        ("c_ld", "lld"),
+        ("cpp_ld", "lld"),
+        ("ar", tc_bin / "llvm-ar"),
+        ("nm", tc_bin / "llvm-nm"),
+        ("llvm-config", llvm_config),
+        ("pkg-config", pkgconf),
+    ]
+    return "[binaries]\n" + "".join(f"{k} = {meson_str(v)}\n" for k, v in rows)
+
+
 def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
     """libvulkan_lvp.so from lavapipe.lock.json's pins, built in WORK/lavapipe (made new). Every path of the work
     folder is mapped out of what is compiled, and the sysroot is the compiler's own, so Meson leaves no build rpath: the
@@ -951,6 +1018,11 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
                 f"the toolchain has no {t} in {tc_bin}: run build_ours.py toolchain"
             )
     w = fresh(work / "lavapipe")
+    if not SAFE_WORK_PATH.fullmatch(str(w)):
+        raise Refused(
+            f"the work folder {work} has a character outside A-Z a-z 0-9 . _ / + -: the lavapipe build passes its path in "
+            "Meson's c_args, which split on spaces; use a plain path"
+        )
     src, sysroot, tools, py = w / "src", w / "sysroot", w / "tools", w / "py"
     unpack_source(lv["mesa"]["orig"], work, src, 1)
     unpack_source(lv["mesa"]["debian"], work, src, 0)
@@ -985,18 +1057,9 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
     meson.chmod(0o755)
     # llvm-config names libLLVM by absolute path, which Meson would turn into a build rpath: -L DIR -l:NAME instead
     llvm_config = w / "llvm-config"
-    llvm_config.write_text(
-        "#!/bin/sh\n"
-        f'"{sysroot}/usr/lib/llvm-19/bin/llvm-config" "$@" | '
-        "sed -E 's#(^| )(/[^ ]*)/(libLLVM[^ /]*\\.so)( |$)#\\1-L\\2 -l:\\3\\4#g'\n"
-    )
+    llvm_config.write_text(llvm_config_wrapper(sysroot))
     llvm_config.chmod(0o755)
-    (w / "native.ini").write_text(
-        "[binaries]\n"
-        f"c = '{tc_bin / 'clang'}'\ncpp = '{tc_bin / 'clang++'}'\nc_ld = 'lld'\ncpp_ld = 'lld'\n"
-        f"ar = '{tc_bin / 'llvm-ar'}'\nnm = '{tc_bin / 'llvm-nm'}'\nllvm-config = '{llvm_config}'\n"
-        f"pkg-config = '{shutil.which('pkgconf')}'\n"
-    )
+    (w / "native.ini").write_text(native_ini(tc_bin, llvm_config, shutil.which("pkgconf")))
     env = {
         "PATH": f"{bindir}:{tools / 'usr/bin'}:/usr/bin:/bin",
         "HOME": str(w),
@@ -1062,6 +1125,11 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
     )
     if str(w).encode() in read_regular(out):
         raise Refused(f"{out} names the work folder {w}: the build is not reproducible")
+    if tags := search_path_tags(read_regular(out)):
+        raise Refused(
+            f"{out} carries {' and '.join(tags)}: the kit's lavapipe takes libLLVM.so.19.1 and libdrm.so.2 from the host's "
+            "own search path only"
+        )
     rec = {
         "lock_sha256": sha_bytes(read_regular(LAVAPIPE_LOCK)),
         "mesa": {k: lv["mesa"][k]["sha256"] for k in ("orig", "debian")},

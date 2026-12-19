@@ -965,7 +965,7 @@ HOST_TOOLS = (
     ('mksquashfs', ('bin', 'mksquashfs'), 'setup (runtime image route)', 'sudo apt-get install -y squashfs-tools'),
     ('C compiler (gcc)', ('bin', 'gcc', 'cc'), 'launches only when the kit has no prebuilt DNS-SD daemon; exec builds', 'sudo apt-get install -y build-essential'),
     ('clang-19', ('bin', 'clang-19'), 'test (XCTest support files), exec builds', 'sudo apt-get install -y clang-19 llvm-19 llvm-19-dev'),
-    ('LLVM 19 and libdrm (the kit lavapipe links them)', ('lib', 'libLLVM.so.19.1'), 'apps that draw with Metal (games, Flutter, maps)',
+    ('LLVM 19 and libdrm (the kit lavapipe links them)', ('lib', 'libLLVM.so.19.1', 'libdrm.so.2'), 'apps that draw with Metal (games, Flutter, maps)',
      'sudo apt-get install -y libllvm19 libdrm2'),
     ('jq', ('bin', 'jq'), 'the documented examples that filter JSON output', 'sudo apt-get install -y jq'),
 )
@@ -978,11 +978,9 @@ def _have(how):
     if kind == 'py':
         import importlib.util
         return names[0] if importlib.util.find_spec(names[0]) is not None else None
-    for d in ('/usr/lib/aarch64-linux-gnu', '/usr/lib/x86_64-linux-gnu', '/usr/lib', '/usr/local/lib'):
-        for n in names:
-            if os.path.exists(os.path.join(d, n)):
-                return os.path.join(d, n)
-    return None
+    found = [next((os.path.join(d, n) for d in ('/usr/lib/aarch64-linux-gnu', '/usr/lib/x86_64-linux-gnu', '/usr/lib', '/usr/local/lib')
+                   if os.path.exists(os.path.join(d, n))), None) for n in names]
+    return found[0] if all(found) else None   # a 'lib' row needs every library it names (SEC-3478 F7: LLVM 19 and libdrm)
 
 
 def host_tools(have=_have):

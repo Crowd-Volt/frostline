@@ -151,6 +151,18 @@ class Doctor(unittest.TestCase):
         for r in rows:
             self.assertTrue(r['needed_by'] and r['install'].startswith('sudo apt-get install -y '))
 
+    def test_a_lib_row_needs_every_library_it_names(self) -> None:
+        # SEC-3478 F7: a host with LLVM 19 but no libdrm is not ready for the kit's lavapipe
+        how = next(h for _, h, _, _ in GC.HOST_TOOLS if h[0] == 'lib')
+        self.assertEqual(how[1:], ('libLLVM.so.19.1', 'libdrm.so.2'))
+        have = {'/usr/lib/aarch64-linux-gnu/libLLVM.so.19.1', '/usr/lib/libdrm.so.2'}
+        with mock.patch.object(GC.os.path, 'exists', lambda p: p in have):
+            self.assertEqual(GC._have(how), '/usr/lib/aarch64-linux-gnu/libLLVM.so.19.1')
+        with mock.patch.object(GC.os.path, 'exists', lambda p: p in have - {'/usr/lib/libdrm.so.2'}):
+            self.assertIsNone(GC._have(how))
+        rows = GC.host_tools(have=lambda h: None if h is how else '/usr/bin/x')
+        self.assertEqual(GC.install_line(rows), 'sudo apt-get update && sudo apt-get install -y libllvm19 libdrm2')
+
     def test_hostcheck_carries_both(self):
         import frostline_hostcheck as HC
         with mock.patch.object(HC.subprocess, 'run', lambda *a, **k: mock.Mock(returncode=0, stdout='', stderr='')):
