@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 18 Dec 2026 22:41:35 +0000
+Subject: [PATCH] fix(libkqueue): a registration added with EV_VANISHED waits
+ for its owner's delete after close (D372)
+
+What: close() of a descriptor keeps each registration of it that was added with EV_VANISHED|EV_UDATA_SPECIFIC until the
+owner's EV_DELETE, as XNU's knote_fdclose does (KN_REQVANISH). In libkqueue the knote still goes at close
+(kqueue_closed_fd), but its udata is kept as a lab 3 0221 ghost (kevent_fdclose_keep), so the owner's later change of that
+registration succeeds without touching anything, its EV_DELETE forgets it, and an EV_ADD of the number starts afresh. The
+D296 deferred-delete rule still applies to such a ghost. In the workloop shim, a closed note added with EV_VANISHED answers
+its owner's EV_DELETE with 0 (and takes the backend's ghost) instead of ENOENT. A registration added without EV_VANISHED is
+dropped at close as before. No EV_VANISHED event is delivered.
+
+Why: libdispatch adds its read, write, socket and vnode sources with EV_VANISHED and hands a cancelled source's EV_DELETE
+over after the cancel handler has closed the descriptor. Answered ENOENT, libdispatch logs "BUG in libdispatch client:
+kevent delete" for each one (x86Sim and its arm64 fork counted about 75 a boot: geod, cloudd, every Network.framework
+connection).
+
+Evidence: guest probe kevent_vanish_close (plain kqueue and workloop). See the PR for the per-boot counts before and after.
+
+Origin: partly ported from x86sim/darling-libkqueue PR #3 (merge 51d25081, by vintoware) and PR #5 (merge 7e2aae31, by
+designgears), GPL-3.0-or-later. Theirs: the kevent_copyin_one lines that mark a registration added with EV_VANISHED
+(KNFL_REQVANISH, its name and its comment) and two phrases of the comments ("libdispatch adds its read, write, socket and
+vnode sources so," and the ENOENT "BUG in libdispatch client: kevent delete" one). Written for this tree: the udata ghost
+kept at close (kevent_fdclose_keep, on lab 3 0221's ghosts), the kqueue_closed_fd calls and the workloop shim branch, which
+x86Sim's libkqueue does not have.
+---
+ src/external/libkqueue/src/common/kevent.c    | 33 +++++++++++++++++++
+ src/external/libkqueue/src/common/kqueue.c    |  4 +++
+ src/external/libkqueue/src/common/private.h   |  4 +++
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 16 ++++++++-
+ 4 files changed, 56 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index 82e6291..d46501e 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -259,6 +259,36 @@ udata_ghost_add(const struct kqueue *kq, const struct knote *kn)
+     slot->used = 1;
+ }
+ 
++/*
++ * D372 (partly ported from x86sim/darling-libkqueue #3 and #5, GPL-3.0-or-later; credits in NOTICE): what close()
++ * does to a registration of the closed descriptor that was added with EV_VANISHED|EV_UDATA_SPECIFIC. XNU's knote_fdclose
++ * keeps such a knote, detached, until its owner's EV_DELETE. libdispatch adds its read, write, socket and vnode sources so,
++ * and hands a cancelled source's EV_DELETE over after the cancel handler has closed the descriptor; with the registration
++ * gone at close() that delete failed with ENOENT ("BUG in libdispatch client: kevent delete"). The knote itself still goes
++ * at close() (kqueue_closed_fd deletes it, as before); its udata is kept as a ghost, so the owner's later change of that
++ * registration succeeds without touching anything, the EV_DELETE forgets it, and an EV_ADD of the number starts afresh.
++ * The D296 rule stays: a ghost whose event is with a worker answers a bare delete EINPROGRESS until the ack. XNU also
++ * delivers an EV_VANISHED event to an enabled knote; that is not done here. Call with the kqueue locked.
++ */
++void
++kevent_fdclose_keep(struct kqueue *kq, int16_t filter, uint64_t ident)
++{
++    struct filter *filt;
++    struct knote *kn;
++
++    if (filter_lookup(&filt, kq, filter) < 0)
++        return;
++    kn = knote_lookup(filt, ident);
++    if (kn == NULL || !(kn->kn_flags & KNFL_REQVANISH) || !(kn->kev.flags & EV_UDATA_SPECIFIC))
++        return;
++    pthread_mutex_lock(&kq_ghost_mtx);
++    struct kevent64_s query = { .ident = kn->kev.ident, .filter = kn->kev.filter, .udata = kn->kev.udata };
++    if (udata_ghost_find(kq, &query) == NULL)
++        udata_ghost_add(kq, kn);
++    pthread_mutex_unlock(&kq_ghost_mtx);
++    udata_ghost_report("kept at close (EV_VANISHED, D372)", filter, ident);
++}
++
+ int
+ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+ {
+@@ -328,6 +358,9 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+             // this is necessary for now because if we pass back EV_VANISHED, it indicates
+             // the source has vanished. we want to do that once we start properly handling it and checking for it,
+             // but at the moment it just confuses clients
++            // D372: but remember it was asked for, for what close() does (kevent_fdclose_keep)
++            if ((src->flags & (EV_VANISHED | EV_UDATA_SPECIFIC)) == (EV_VANISHED | EV_UDATA_SPECIFIC))
++                kn->kn_flags |= KNFL_REQVANISH;
+             kn->kev.flags &= ~EV_VANISHED;
+ 
+             if (filt->kn_create(filt, kn) < 0) {
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index 3a27e4d..ae153cb 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -361,6 +361,10 @@ kqueue_closed_fd(int fd)
+ 		struct kqueue* kq = context.kqs_to_check[i];
+ 
+ 		kqueue_lock(kq);
++		// D372: a registration added with EV_VANISHED waits for its owner's EV_DELETE (XNU knote_fdclose)
++		kevent_fdclose_keep(kq, EVFILT_READ, fd);
++		kevent_fdclose_keep(kq, EVFILT_WRITE, fd);
++		kevent_fdclose_keep(kq, EVFILT_VNODE, fd);
+ 		// we don't care whether these operations succeed or not
+ 		kevent_copyin_one(kq, &ev[0]);
+ 		kevent_copyin_one(kq, &ev[1]);
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index de3b4c7..ceeaa89 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -76,6 +76,9 @@ struct eventfd {
+ #define KNFL_REGULAR_FILE    (0x02)  /* File descriptor is a regular file */
+ #define KNFL_DEFER_DELETE    (0x04)  /* Defer deletion until re-enabled */
+ #define KNFL_KNOTE_DELETED   (0x10)  /* The knote object is no longer valid */
++/* D372: added with EV_VANISHED|EV_UDATA_SPECIFIC; close() of its descriptor leaves its registration to the owner's EV_DELETE
++   (XNU knote_fdclose, KN_REQVANISH). 0x20 and 0x40 are taken by kevent.c/platform.c and read.c. */
++#define KNFL_REQVANISH       (0x200)
+ 
+ #define EVFILT_DROP 0
+ #define EVFILT_DROP_POSTPROCESS (EVFILT_SYSCOUNT + 1)
+@@ -203,6 +206,7 @@ extern const struct kqueue_vtable kqops;
+ #define kqueue_unlock(kq)   tracing_mutex_unlock(&(kq)->kq_mtx)
+ 
+ int kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src);
++void kevent_fdclose_keep(struct kqueue *kq, int16_t filter, uint64_t ident);   /* D372 */
+ 
+ /*
+  * knote internal API
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index f72861a..ef6298e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1385,7 +1385,21 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     if(slot>=0 && WL_NN(w,slot)->closed) {
+         /* close() already removed the backend knote; only an addition can
+          * register this number again, exactly as after Darwin's fdclose. */
+-        if(!(e->flags&EV_ADD)) {*WL_NN(w,slot)=(struct wl_native_note){0};return ENOENT;}
++        if(!(e->flags&EV_ADD)) {
++            struct wl_native_note gone=*WL_NN(w,slot);
++            *WL_NN(w,slot)=(struct wl_native_note){0};
++            /* D372: but Darwin's knote_fdclose keeps a note added with EV_VANISHED until its owner's EV_DELETE, which
++             * libdispatch hands over after the cancel handler closed the descriptor: that delete succeeds. The backend
++             * kept the registration's udata at close (libkqueue kevent_fdclose_keep); this delete takes it. */
++            if((e->flags&EV_DELETE) && e->udata==gone.udata &&
++               (gone.regflags&(EV_VANISHED|EV_UDATA_SPECIFIC))==(EV_VANISHED|EV_UDATA_SPECIFIC)) {
++                struct kevent64_s in,out;struct timespec zero={0,0};to64(e,&in);
++                in.flags=EV_DELETE|EV_ENABLE|EV_UDATA_SPECIFIC;
++                (void)sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
++                return 0;
++            }
++            return ENOENT;
++        }
+         *WL_NN(w,slot)=(struct wl_native_note){0};
+         if(empty<0)empty=slot;
+         slot=-1;

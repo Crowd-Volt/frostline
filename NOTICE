@@ -55,6 +55,12 @@ Ported from x86sim, by file and commit:
     6b4ac2f (an interrupt keeps its handler's stack), as series D371
   - tests/arm64/intrstack.c: x86sim/x86sim 1a1bcddb, as
     canon/darling/tests/intrstack.c
+Partly ported from x86sim, the rest written for this tree:
+  - libkqueue close() and EV_VANISHED registrations, series D372: the
+    src/common/kevent.c lines that mark a registration added with EV_VANISHED
+    (KNFL_REQVANISH) and two comment phrases are from x86sim/darling-libkqueue
+    PR #3 (merge 51d25081, by vintoware) and PR #5 (merge 7e2aae31, by
+    designgears)
 
 Changes Frostline makes to third-party code stay under the licence of the
 file they change. See LICENSES.md section 1 and THIRD-PARTY-NOTICES.

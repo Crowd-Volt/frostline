@@ -51,6 +51,7 @@ PROBES = (
     "vchroot_frames_miss",
     "workqueue_coop_width",
     "intrstack",
+    "kevent_vanish_close",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"})}
