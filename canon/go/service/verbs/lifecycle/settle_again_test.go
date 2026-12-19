@@ -297,9 +297,8 @@ func TestAStoreThatNeverRecoversKeepsOneWatcherPerDevice(t *testing.T) {
 	defer cancel()
 	settleClaims(ctx, book, records)
 	most := 0
-	for range 20 { // 2 s: the start tried again some ten times, past the window
-		time.Sleep(100 * time.Millisecond)
-		most = max(most, watchers())
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		most = max(most, watchers()) // 2 s: the start tried again some ten times, past the window
 	}
 	if most != 1 {
 		t.Errorf("under a store that never recovers, up to %d watchers of one device ran, want 1", most)

@@ -242,7 +242,10 @@ func settleClaims(ctx context.Context, book *agentsession.Store, records DownSes
 				run.Before = ok && run.ID == started
 				return run, ok
 			}
-			go settleWhenWritten(ctx, book, records, device, since) // a device it settled never waits again: it stays in the set
+			go func() {
+				defer watching.Delete(device) // a device marked waiting again later gets a watcher again
+				settleWhenWritten(ctx, book, records, device, since)
+			}()
 		}
 	}
 	watch(waiting)

@@ -20,6 +20,7 @@ type runs map[string]struct {
 // runs are runs and whose record opens fail while failOpen names the file.
 func claimCore(t *testing.T) (core *Store, devices runs, failOpen *string) {
 	t.Helper()
+	unsettledCleared(t)
 	state := t.TempDir()
 	open := func(scope string) *Store {
 		t.Helper()

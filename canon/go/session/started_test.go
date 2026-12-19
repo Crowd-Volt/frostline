@@ -116,6 +116,7 @@ func TestAnUnsettledClaimHoldsOnlyItsOwnCoresLaunch(t *testing.T) {
 // record, or only the one it had as this core started, waits (the launch can still write its own), and only a final pass drops
 // it. A claim already bound is left as it is.
 func TestACoreThatStartsSettlesTheClaimsAnEndedCoreLeft(t *testing.T) {
+	unsettledCleared(t)
 	store := testStore(t)
 	store.now = func() time.Time { return time.Unix(1_800_000_000, 0) }
 	core := store.WithCurrent(func(string) (string, bool) { return "", false })

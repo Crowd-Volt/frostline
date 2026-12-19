@@ -305,7 +305,7 @@ func TestACoreThatCannotWriteTheSettleKeepsTheDeviceUnreadable(t *testing.T) {
 				}
 				return NewestRun{}, false
 			}
-			settle := core.in(core.base) // the start's settle pass (AccountBook)
+			settle := restartedCore(core).in(core.base) // the start's settle pass (AccountBook) in the new core, with none of the ended core's launches in its memory
 			// sessa's record reads, and cannot be written: a folder where the write puts its new copy (write)
 			blocked := filepath.Join(core.base, ".sessa."+strconv.Itoa(os.Getpid())+".tmp")
 			if err := os.Mkdir(blocked, 0o700); err != nil {
@@ -428,7 +428,7 @@ func TestALaunchAgainSettlesOnlyOnItsOwnRun(t *testing.T) {
 	*failOpen = ""
 	restarted := restartedCore(core)
 	t.Cleanup(func() { endedUnsettled.Store(false) })
-	settle := core.in(core.base)
+	settle := restartedCore(core).in(core.base)    // the new core: none of the ended core's launches in its memory
 	newest := NewestRun{ID: "run-0", Before: true} // the record this core started with: the launch may still write its own
 	at := func(string) (NewestRun, bool) { return newest, true }
 	if _, _, waiting, err := settle.SettleUnbound("", false, at); err != nil || !slices.Equal(waiting, []string{"dev"}) {
@@ -516,7 +516,7 @@ func TestAWatcherPassThatCannotWriteKeepsTheDeviceUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := restartedCore(core)
-	settle := core.in(core.base)
+	settle := restartedCore(core).in(core.base) // the new core: none of the ended core's launches in its memory
 	none := func(string) (NewestRun, bool) { return NewestRun{}, false }
 	if _, _, waiting, err := settle.SettleUnbound("", false, none); err != nil || !slices.Equal(waiting, []string{"dev"}) || endedUnsettled.Load() {
 		t.Fatalf("the start pass: waiting %v, %v", waiting, err)
@@ -590,7 +590,7 @@ func TestAReleaseDuringALaunchAgainKeepsTheClaim(t *testing.T) {
 func TestASettlePassThatCannotListTheScopesIsUnsettled(t *testing.T) {
 	t.Cleanup(func() { endedUnsettled.Store(false) })
 	core, _, _ := claimCore(t)
-	settle := core.in(core.base)
+	settle := restartedCore(core).in(core.base) // the new core: none of the ended core's launches in its memory
 	settle.readDir = func(dir string) ([]os.DirEntry, error) {
 		if filepath.Base(dir) == "scopes" {
 			return nil, &fs.PathError{Op: "open", Path: dir, Err: syscall.EMFILE}
@@ -610,7 +610,7 @@ func TestAFinalPassClearsALaunchAgainThatMadeNoRecord(t *testing.T) {
 	if err := core.ClaimStarted("sessa", &Started{Name: "dev", Ends: EndsSession}); err != nil {
 		t.Fatal(err)
 	}
-	settle := core.in(core.base)
+	settle := restartedCore(core).in(core.base) // the new core: none of the ended core's launches in its memory
 	asStarted := func(string) (NewestRun, bool) { return NewestRun{ID: "run-0", Before: true}, true }
 	if _, dropped, waiting, err := settle.SettleUnbound("dev", true, asStarted); err != nil || dropped != 1 || len(waiting) != 0 {
 		t.Fatalf("the final pass: %d dropped, waiting %v, %v", dropped, waiting, err)
@@ -680,9 +680,10 @@ func TestAnUnsettledClaimIsStillItsSessionsOwn(t *testing.T) {
 	}
 }
 
-// SEC-3424-delta2 F-A (the reviewer's P3): the start's watcher's final pass clears the launch-again token of a launch again this core
-// has under way since (the ended core's T1 replaced by the new launch's T2, then cleared); the launch still holds its new run until
-// Launched names it, and no other session takes it meanwhile.
+// SEC-3424-delta2 F-A (the reviewer's P3), as F-D left it: while the start's pass leaves a device waiting for the ended core's
+// launch again, the device is unreadable, to its own session's next launch too (refused, nothing under way), so the start's final
+// pass never clears the token of a launch this core has under way. Once that pass settles the device, the session's launch again
+// holds its new run until Launched names it, and no other session takes it meanwhile.
 func TestAFinalPassDuringALaunchAgainUnderWayKeepsTheHold(t *testing.T) {
 	t.Cleanup(func() { endedUnsettled.Store(false); settledOn("dev", true) })
 	core, devices, _ := heldFromRun0(t)
@@ -694,10 +695,13 @@ func TestAFinalPassDuringALaunchAgainUnderWayKeepsTheHold(t *testing.T) {
 	if _, _, waiting, err := restarted.SettleUnbound("", false, asStarted); err != nil || !slices.Equal(waiting, []string{"dev"}) {
 		t.Fatalf("the start pass: waiting %v, %v", waiting, err)
 	}
-	if err := restarted.ClaimStarted("sessa", &Started{Name: "dev", Ends: EndsSession}); err != nil { // sessa ups dev again
+	if err := restarted.ClaimStarted("sessa", &Started{Name: "dev", Ends: EndsSession}); !errors.Is(err, ErrUnreadable) || restarted.launchingNow("sessa", "dev") {
+		t.Fatalf("sessa's launch again of dev while it waits = %v (under way %v), want ErrUnreadable and nothing under way", err, restarted.launchingNow("sessa", "dev"))
+	}
+	if _, _, _, err := restarted.SettleUnbound("dev", true, asStarted); err != nil { // the window ends: no record of the ended launch
 		t.Fatal(err)
 	}
-	if _, _, _, err := restarted.SettleUnbound("dev", true, asStarted); err != nil { // the window ends before run-1's record
+	if err := restarted.ClaimStarted("sessa", &Started{Name: "dev", Ends: EndsSession}); err != nil { // sessa ups dev again now
 		t.Fatal(err)
 	}
 	devices.setDev("run-1", true) // the new launch's run, before its Launched

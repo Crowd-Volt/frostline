@@ -1207,12 +1207,16 @@ func (s *Store) SettleUnbound(device string, final bool, newest Newest) (bound, 
 		return 0, 0, nil, err
 	}
 	defer unlock()
-	unsettled := func(d Started) bool { return d.Run == "" && (device == "" || d.Name == device) }
+	// this core's own launches (launching) are never an ended core's to wait on, bind or drop: their Launched settles them
+	mine := func(id ID, d Started) bool { return s.launching.has(id, d.Name) }
+	unsettled := func(id ID, d Started) bool { return d.Run == "" && (device == "" || d.Name == device) && !mine(id, d) }
 	// a claim a session's new launch of a device it held took a token for (claimAgain), whose run the record does not name yet: the
 	// ended core's launch made the device's newest run, and could not write it (Launched's binding, which a core forgets)
-	again := func(d Started) bool { return d.Run != "" && d.Again != "" && (device == "" || d.Name == device) }
+	again := func(id ID, d Started) bool {
+		return d.Run != "" && d.Again != "" && (device == "" || d.Name == device) && !mine(id, d)
+	}
 	walkErr := s.walk(func(dir string, record *Record) {
-		if !slices.ContainsFunc(record.Devices, func(d Started) bool { return unsettled(d) || again(d) }) {
+		if !slices.ContainsFunc(record.Devices, func(d Started) bool { return unsettled(record.ID, d) || again(record.ID, d) }) {
 			return
 		}
 		b, d, w := 0, 0, []string(nil)
@@ -1221,7 +1225,7 @@ func (s *Store) SettleUnbound(device string, final bool, newest Newest) (bound, 
 			kept := r.Devices[:0]
 			for i := range r.Devices {
 				started := r.Devices[i]
-				if again(started) {
+				if again(record.ID, started) {
 					switch settleAgain(&started, newest) {
 					case settleBind:
 						b++
@@ -1236,7 +1240,7 @@ func (s *Store) SettleUnbound(device string, final bool, newest Newest) (bound, 
 						d++
 					}
 				}
-				if unsettled(started) {
+				if unsettled(record.ID, started) {
 					switch settleOne(&started, newest) {
 					case settleBind:
 						b++
@@ -1262,10 +1266,16 @@ func (s *Store) SettleUnbound(device string, final bool, newest Newest) (bound, 
 		}
 		bound, dropped, waiting = bound+b, dropped+d, append(waiting, w...)
 	})
+	// A device left waiting stays unsettled until a pass of it settles it: the ended core's launch can write its record, and its run
+	// go live, before the device's next pass, and the device is never free in between. Marked here, under the claims lock, so no
+	// claim of the device comes between this pass and the mark.
 	if device == "" { // a pass over every device: the ended core's claims are settled only when every record was read and written
+		for _, name := range waiting { // marked first: no reader finds a waiting device free between the two
+			settledOn(name, false)
+		}
 		endedUnsettled.Store(walkErr != nil || err != nil)
-	} else { // a pass of one device: its claims stay unsettled until one of its passes reads and writes them (F2)
-		settledOn(device, walkErr == nil && err == nil)
+	} else { // a pass of one device: its claims stay unsettled until one of its passes reads, writes and settles them (F2)
+		settledOn(device, walkErr == nil && err == nil && len(waiting) == 0)
 	}
 	return bound, dropped, waiting, errors.Join(walkErr, err)
 }

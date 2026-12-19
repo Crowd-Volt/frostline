@@ -35,7 +35,7 @@ func TestAnEndedCoresClaimHoldsUntilAPassReadsEveryRecord(t *testing.T) {
 		}
 		return NewestRun{}, false
 	}
-	settle := core.in(core.base) // the settle pass's own store (AccountBook), with the base folder failing
+	settle := restartedCore(core).in(core.base) // the new core's settle pass (AccountBook), with the base folder failing
 	settle.readDir = func(dir string) ([]os.DirEntry, error) {
 		if filepath.Base(dir) == "sessions" {
 			return nil, &fs.PathError{Op: "open", Path: dir, Err: syscall.EMFILE}
