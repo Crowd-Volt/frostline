@@ -792,7 +792,7 @@ say()  { # say STATUS NAME DETAIL: OK lines only with -v or --check; WARN/FAIL a
   case "$1" in
     OK)   [ "$VERBOSE" = 1 ] || [ "$MODE" = check ] && printf '  %s%s%s %-30s %s%s%s\n' "$G" "$OKM" "$N" "$2" "$D" "${3:-}" "$N"; true ;;
     INFO) [ "$VERBOSE" = 1 ] || [ "$MODE" = check ] && printf '  %s·%s %-30s %s%s%s\n' "$D" "$N" "$2" "$D" "${3:-}" "$N"; true ;;
-    WARN) printf '  %s%s%s %-30s %s\n' "$Y" "$WARNM" "$N" "$2" "${3:-}"; WARNS+=("$2") ;;
+    WARN) printf '  %s%s%s %-30s %s\n' "$Y" "$WARNM" "$N" "$2" "${3:-}"; WARNS+=("$2${3:+: $3}") ;;
     FAIL) printf '  %s%s%s %-30s %s\n' "$R" "$BADM" "$N" "$2" "${3:-}" ;;
     WOULD) printf '  %s→%s %-30s %s%s%s\n' "$D" "$N" "$2" "$D" "${3:-}" "$N" ;;
   esac
@@ -801,6 +801,11 @@ ok()   { say OK "$1" "${2:-}"; }
 bad()  { say FAIL "$1" "${2:-}"; FAIL=$((FAIL+1)); }
 would(){ say WOULD "$1" "${2:-}"; WOULD=$((WOULD+1)); }
 warn() { say WARN "$1" "${2:-}"; }
+warn_summary() { # the install's warnings again at its end: a WARN mid-install scrolls past, and the exit is 0
+  [ "${#WARNS[@]}" -gt 0 ] || return 0
+  echo "  ${Y}${WARNM}${N} ${B}Warnings${N}  ${D}(also in the log: $LOG)${N}"
+  printf '%s\n' "${WARNS[@]}" | awk '!seen[$0]++ { print "      " $0 }'
+}
 PHASE=preflight
 # Founder rule (no silent install step). MEASURED 12-14, fresh VM in a pseudo-terminal: a step printed nothing until it ended
 # (package lists 14 s, the account's views 24 s). On a terminal, the running step's line shows the time spent, redrawn every
@@ -2849,11 +2854,24 @@ readahead_policy /etc/frostline
 # Merged pages are copy-on-write, so a write fault's timing tells a device whether another device holds the same page: a
 # side channel between devices. On a box one person owns that is no secret to keep, so it is on where the admin says so
 # (--single-owner, kept in /etc/frostline/ksm); launch.py's auto mode reads the same file.
-KSM_FILE=/etc/frostline/ksm; KSM_NOW=$(cat "$KSM_FILE" 2>/dev/null || true)
-if [ "$SINGLE_OWNER" = 1 ] || { [ -z "$SINGLE_OWNER" ] && [ "$KSM_NOW" = single-owner ]; }; then  doit "Page merging for devices (single-owner box)" sh -c "printf 'single-owner\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' enable --persist"
-elif [ "$SINGLE_OWNER" = 0 ] && [ "$KSM_NOW" = single-owner ]; then
-  doit "Page merging off (--no-single-owner)" sh -c "printf 'shared\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' disable --no-persist"
-fi
+# ksm_policy DIR KSMROOT: root's DIR/ksm through etc_put, written `single-owner` only once frostline_ksm.py has
+# turned merging on (FU-3). A kernel without KSM (no KSMROOT), or a KSMROOT/run this root cannot write (an unprivileged
+# container's sysfs is the host's, owned by the overflow uid; SEC-3499 F1) is a warning: the install goes on to start the core
+# and release its switch lock, and devices run without page merging; before, enable failed after the core was held and the
+# install stopped. The file is read only when it is a plain file (a link or a FIFO is not followed; SEC-3499 F5).
+ksm_on() { python3 -B "$PREFIX/stack/tools/frostline_ksm.py" enable --persist && etc_put "$1" ksm single-owner; }
+ksm_off() { etc_put "$1" ksm shared && python3 -B "$PREFIX/stack/tools/frostline_ksm.py" disable --no-persist; }
+ksm_policy() {
+  local now=""; if [ -f "$1/ksm" ] && [ ! -L "$1/ksm" ]; then now=$(head -c 32 "$1/ksm" 2>/dev/null || true); fi
+  if [ "$SINGLE_OWNER" = 1 ] || { [ -z "$SINGLE_OWNER" ] && [ "$now" = single-owner ]; }; then
+    if [ ! -d "$2" ]; then warn "page merging" "this kernel has no KSM ($2): devices run without page merging, and the install goes on"
+    elif [ ! -w "$2/run" ]; then warn "page merging" "$2/run is not writable here (a container?): devices run without page merging, and the install goes on"
+    else doit "Page merging for devices (single-owner box)" ksm_on "$1"; fi
+  elif [ "$SINGLE_OWNER" = 0 ] && [ "$now" = single-owner ]; then
+    doit "Page merging off (--no-single-owner)" ksm_off "$1"
+  fi
+}
+ksm_policy /etc/frostline /sys/kernel/mm/ksm
 # Code Mode is on by default (no file); --no-code-mode writes the admin's `off`. The file is root's, and an upgrade keeps it.
 # Both files are among the settings the core's namespace copies when section 7 starts the core, so they are written before it
 # 
@@ -3153,6 +3171,7 @@ newver=$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.g
 echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
 echo "  ${D}$ACCOUNT runs frostline directly; the core is $ACCOUNT's own user service (systemctl --user status frostline-core).${N}"
 [ "$RUN_SETUP" = 1 ] || echo "  ${D}No iOS runtime yet (--no-setup): nothing runs until you run this installer again without it.${N}"
+warn_summary
 cat <<EOF
 
   Next:

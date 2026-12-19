@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -481,52 +482,218 @@ class Kit(unittest.TestCase):
 
 
 class InstallerSingleOwner(unittest.TestCase):
-    """lab 5 r34 (root's ruling): install.sh's page-merging block. It is extracted from kit/install.sh and run with stub
-    doit/warn, the owner file in a temp dir, and SINGLE_OWNER as the argument parser leaves them."""
+    """lab 5 r34 (root's ruling): install.sh's page-merging policy (etc_put, ksm_on, ksm_off, ksm_policy), extracted from
+    kit/install.sh and run under bash as the installer runs them: `set +e` (install.sh's errexit is off from its main body on)
+    and a doit that ends the install on a step's failure; chown and frostline_ksm.py are stubs, /etc/frostline and the
+    kernel's /sys/kernel/mm/ksm are scratch folders, SINGLE_OWNER as the argument parser leaves it."""
 
     INSTALL = TOOLS.parent / "kit" / "install.sh"
 
-    def block(self) -> str:
+    def function(self, name: str) -> str:
         s = self.INSTALL.read_text()
-        i = s.index("# lab 5 r34 (root's ruling on #1183)")
-        j = s.index("\nfi\n", s.index('elif [ "$SINGLE_OWNER" = 0 ]', i)) + 4
+        m = re.search(rf"\n{name}\(\) *\{{", s)
+        assert m, name
+        i = m.start() + 1
+        eol = s.index("\n", i) + 1
+        j = eol if s[i:eol].rstrip().endswith("}") else s.index("\n}\n", i) + 3
         return s[i:j]
 
-    def run_block(self, single: int | str, now: str | None = None) -> str:
+    def run_block(
+        self,
+        single: int | str,
+        now: str | None = None,
+        *,
+        ksm: str = "on",
+        enable_rc: int = 0,
+        disable_rc: int = 0,
+        link: bool = False,
+        link_text: str = "keep\n",
+    ) -> str:
         import subprocess
 
         with tempfile.TemporaryDirectory() as d:
-            f = Path(d) / "ksm"
-            if now is not None:
-                f.write_text(now + "\n")
+            root = Path(d)
+            etc, sysfs, tools, bin_ = (
+                root / "etc",
+                root / "ksm-sysfs",
+                root / "kit/stack/tools",
+                root / "bin",
+            )
+            for x in (etc, tools, bin_):
+                x.mkdir(parents=True)
+            if (
+                ksm != "absent"
+            ):  # "on": the kernel's run file writable; "ro": present, not writable (a container)
+                sysfs.mkdir()
+                (sysfs / "run").write_text("0\n")
+                (sysfs / "run").chmod(0o644 if ksm == "on" else 0o444)
+            if link:
+                (root / "elsewhere").write_text(link_text)
+                (etc / "ksm").symlink_to(root / "elsewhere")
+            elif now is not None:
+                (etc / "ksm").write_text(now + "\n")
+            (tools / "frostline_ksm.py").write_text(
+                "import sys\nprint('KSM', *sys.argv[1:])\n"
+                + f"sys.exit({{'enable': {enable_rc}, 'disable': {disable_rc}}}[sys.argv[1]])\n"
+            )
+            (bin_ / "chown").write_text("#!/bin/sh\nexit 0\n")
+            (bin_ / "chown").chmod(0o755)
             script = (
-                f'doit() {{ echo "DOIT $1"; }}\nwarn() {{ echo "WARN $1"; }}\nSINGLE_OWNER={single}; PREFIX=/x\n'
-                + self.block().replace("/etc/frostline/ksm", str(f))
+                'set +e\ndoit() { echo "DOIT $1"; shift; "$@" || exit 1; }\nwarn() { echo "WARN $1: $2"; }\n'
+                + f"SINGLE_OWNER={single}; PREFIX={root / 'kit'}\n"
+                + "".join(
+                    self.function(n)
+                    for n in ("etc_put", "ksm_on", "ksm_off", "ksm_policy")
+                )
+                + f'ksm_policy {etc} {sysfs}\necho "install goes on"\n'
             )
             out = subprocess.run(
-                ["bash", "-c", script], capture_output=True, text=True, timeout=30
+                ["bash", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env={"PATH": f"{bin_}:/usr/bin:/bin"},
             )
-            self.assertEqual(out.returncode, 0, out.stderr)
-            return out.stdout
+            f = etc / "ksm"
+            state = (
+                "link"
+                if f.is_symlink()
+                else (f.read_text().strip() if f.exists() else "none")
+            )
+            mode = (
+                oct(f.lstat().st_mode & 0o777)
+                if f.exists() and not f.is_symlink()
+                else ""
+            )
+            left = sorted(p.name for p in etc.iterdir())
+            kept = (root / "elsewhere").read_text() if link else ""
+            return f"rc={out.returncode}\n{out.stdout}file={state} {mode}\nleft={left}\nkept={kept!r}\n"
 
-    def test_single_owner_enables(self) -> None:
-        self.assertIn(
-            "DOIT Page merging for devices (single-owner box)", self.run_block(1)
-        )
+    def test_single_owner_enables_then_writes_roots_file(self) -> None:
+        out = self.run_block(1)
+        self.assertIn("DOIT Page merging for devices (single-owner box)", out)
+        self.assertIn("KSM enable --persist", out)
+        self.assertIn("file=single-owner 0o644", out)
+        self.assertIn("left=['ksm']", out)  # etc_put: no .partial left (SEC-3482 FU-1)
+
+    def test_a_failed_enable_leaves_no_single_owner_file(self) -> None:
+        # SEC-3482 FU-3: the file only once merging is on; a real failure still stops, as doit does (SEC-3499 F2: under
+        # the installer's set +e, so the `&&` in ksm_on is what keeps the file unwritten)
+        for now in (None, "shared"):
+            with self.subTest(now=now):
+                out = self.run_block(1, now, enable_rc=1)
+                self.assertIn("rc=1", out)
+                self.assertIn(f"file={now or 'none'} ", out)
+                self.assertNotIn("install goes on", out)
+
+    def test_a_kernel_without_ksm_warns_and_the_install_goes_on(self) -> None:
+        # SEC-3482 FU-3: before, enable raised after hold_core and the install stopped with the core switch lock held; the
+        # lock is released by section 7, which this run now reaches. SEC-3499 F4: root's file is left as it was.
+        for single, now in ((1, None), (1, "shared"), ('""', "single-owner")):
+            with self.subTest(single=single, now=now):
+                out = self.run_block(single, now, ksm="absent")
+                self.assertIn("rc=0", out)
+                self.assertIn("WARN page merging: this kernel has no KSM", out)
+                self.assertIn("install goes on", out)
+                self.assertNotIn("KSM enable", out)
+                self.assertNotIn("DOIT", out)
+                self.assertIn(f"file={now or 'none'} ", out)
+
+    @unittest.skipIf(
+        os.geteuid() == 0,
+        "root writes a 0444 file: the not-writable case needs a non-root test run",
+    )
+    def test_a_ksm_this_root_cannot_write_warns_and_the_install_goes_on(self) -> None:
+        # SEC-3499 F1: an unprivileged container sees the host's /sys/kernel/mm/ksm, owned by the overflow uid
+        for single, now in ((1, None), ('""', "single-owner")):
+            with self.subTest(single=single, now=now):
+                out = self.run_block(single, now, ksm="ro")
+                self.assertIn("rc=0", out)
+                self.assertIn("WARN page merging: ", out)
+                self.assertIn("/run is not writable here", out)
+                self.assertIn("install goes on", out)
+                self.assertNotIn("KSM enable", out)
+                self.assertIn(f"file={now or 'none'} ", out)
 
     def test_default_install_changes_nothing(self) -> None:
-        self.assertEqual(self.run_block('""'), "")
-        self.assertEqual(self.run_block('""', "shared"), "")
+        for now in (None, "shared"):
+            out = self.run_block('""', now)
+            self.assertNotIn("DOIT", out)
+            self.assertNotIn("KSM", out)
 
     def test_upgrade_keeps_the_choice(self) -> None:
-        self.assertIn("single-owner box", self.run_block('""', "single-owner"))
+        out = self.run_block('""', "single-owner")
+        self.assertIn("DOIT Page merging for devices (single-owner box)", out)
+        self.assertIn("file=single-owner 0o644", out)
 
     def test_no_single_owner_turns_it_off(self) -> None:
-        self.assertIn(
-            "DOIT Page merging off (--no-single-owner)",
-            self.run_block(0, "single-owner"),
+        out = self.run_block(0, "single-owner")
+        self.assertIn("DOIT Page merging off (--no-single-owner)", out)
+        self.assertIn("KSM disable --no-persist", out)
+        self.assertIn("file=shared 0o644", out)
+        self.assertNotIn("DOIT", self.run_block(0))
+
+    def test_no_single_owner_writes_shared_before_it_disables(self) -> None:
+        # SEC-3499 F3: a failed disable leaves the file `shared`, so new launches stop marking whatever ksmd still does
+        out = self.run_block(0, "single-owner", disable_rc=1)
+        self.assertIn("rc=1", out)
+        self.assertIn("KSM disable --no-persist", out)
+        self.assertIn("file=shared 0o644", out)
+        self.assertNotIn("install goes on", out)
+
+    def test_warnings_are_repeated_at_the_end(self) -> None:
+        # SEC-3499 F4: the closing block lists each WARN once, with its detail, after "Frostline is installed"
+        import subprocess
+
+        body = "".join(self.function(n) for n in ("say", "warn", "warn_summary"))
+        script = (
+            'WARNS=(); LOG=/x/install.log; Y=; N=; B=; D=; WARNM="!"; log() { :; }\n'
+            + body
+            + 'warn "page merging" "no KSM"; warn "kit" "no kit"; warn "page merging" "no KSM"; echo END; warn_summary\n'
         )
-        self.assertEqual(self.run_block(0), "")
+        out = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, timeout=30
+        ).stdout
+        tail = out.split("END\n", 1)[1]
+        self.assertIn("Warnings", tail)
+        self.assertIn("/x/install.log", tail)
+        self.assertEqual(tail.count("page merging: no KSM"), 1)
+        self.assertIn("kit: no kit", tail)
+        quiet = "WARNS=(); log() { :; }\n" + body + "warn_summary\n"
+        self.assertEqual(
+            subprocess.run(
+                ["bash", "-c", quiet], capture_output=True, text=True, timeout=30
+            ).stdout,
+            "",
+        )
+        s = self.INSTALL.read_text()
+        self.assertEqual(s.count("\nwarn_summary\n"), 1)
+        self.assertLess(s.index("Frostline is installed"), s.index("\nwarn_summary\n"))
+
+    def test_a_link_at_the_path_is_replaced_not_written_through(self) -> None:
+        out = self.run_block(1, link=True)  # SEC-3482 FU-1
+        self.assertIn("file=single-owner 0o644", out)
+        self.assertIn("kept='keep\\n'", out)
+
+    def test_a_link_is_not_read_as_the_admins_choice(self) -> None:
+        # SEC-3499 F5: the read follows no link (nor a FIFO), as readahead_policy's does: an upgrade without a flag changes nothing
+        out = self.run_block('""', link=True, link_text="single-owner\n")
+        self.assertIn("rc=0", out)
+        self.assertNotIn("DOIT", out)
+        self.assertNotIn("KSM", out)
+        self.assertIn("file=link", out)
+
+    def test_the_installer_calls_it_once_before_the_core_starts(self) -> None:
+        s = self.INSTALL.read_text()
+        call = "\nksm_policy /etc/frostline /sys/kernel/mm/ksm\n"
+        self.assertEqual(s.count(call), 1)
+        self.assertLess(s.index(call), s.index("# ---- 7. the account's units"))
+        self.assertLess(
+            s.index("\nhold_core() {"), s.index(call)
+        )  # held here, so a stop would keep the lock
+        self.assertLess(
+            s.index(call), s.index('doit "Release the Frostline core switch lock"')
+        )
 
     def test_tool_ships_in_the_kit(self) -> None:
         self.assertIn(

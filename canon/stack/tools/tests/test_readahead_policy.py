@@ -206,7 +206,7 @@ class Installer(unittest.TestCase):
         start = self.INSTALL.index("user_ctl restart frostline-core.service")
         for name, write in (
             ("readahead", "\nreadahead_policy /etc/frostline\n"),
-            ("ksm", "\nKSM_FILE=/etc/frostline/ksm;"),
+            ("ksm", "\nksm_policy /etc/frostline /sys/kernel/mm/ksm\n"),
             ("run", "etc_put /etc/frostline run off"),
         ):
             with self.subTest(name=name):
