@@ -46,6 +46,7 @@ const host = {
 
 async function kit({ script, base, module }) {   // base: the folder of the pinned canvaskit.wasm (renderer.js kitDir)
   if (!module) { tile.kit(null); return; }
+  postMessage({ t: 'kitting' });   // the kit message is taken: from here to 'scripted' only canvaskit.js, which may come over the link
   try {
     try { importScripts(script); } finally { postMessage({ t: 'scripted' }); }   // the link's part is done
     // the page compiled it once for every tile; each worker has its own memory

@@ -139,11 +139,16 @@ export async function kitPieces(base, fetchFn = fetch, pin = CANVASKIT_SHA256['c
 // tile[AS_READER]: tools only (fls1.js decodeMessage opts.asReader), for a recording made before the reader's filter
 // rules: those lists play tiled. A symbol, so no tile a page builds from JSON can carry it.
 export const AS_READER = Symbol('asReader');
+// tile[KIT_PINS]: tests only, CanvasKit pins other than the kit's (loadCanvasKit's pins). A symbol, as AS_READER.
+export const KIT_PINS = Symbol('kitPins');
 
 // Asks a worker whether it answers. tick() every PING_MS; answer() when it does. A tick that itself came late (the page
 // slept, or its tab was hidden) proves nothing about the worker, and starts the count again. A worker that is starting has
 // START_MS, not PINGS_LOST pings, only while it waits on the link: until it says it is up (its script is still coming, on a
-// slow link seconds), and from kit() until it says canvaskit.js is in. From then (first(now)) starting CanvasKit and the
+// slow link seconds), and from its 'kitting' (it took the kit message: kit(true)) until it says canvaskit.js is in. The page
+// posting the kit message is not that moment: records queued before it are CPU work, with PINGS_LOST
+// (MEASURED 2026-12-19 on a 270 ms / 20 % link: kit to 'scripted' 14-18 ms, canvaskit.js being in the page's cache).
+// From then (first(now)) starting CanvasKit and the
 // first draw have FIRST_DRAW_MS, counted from that moment and once per worker: work the page's machine sets the pace of.
 // The allowance ends at the worker's first word about a draw (drew()) or FIRST_DRAW_MS after first(), whichever comes
 // first, so a stream that never lets the tile draw (no SNAPSHOT, no root) gets no more than FIRST_DRAW_MS (SEC-3489
@@ -159,7 +164,9 @@ export class Watchdog {
     return ++this.asked > most;   // true: it hangs
   }
   answer() { this.asked = 0; this.up = true; }
-  kit(starting) { this.asked = 0; this.starting = starting; }
+  // once the first draw's deadline is set nothing gives START_MS back. Every real draw comes after it; a 'state' before the
+  // kit (a stream can make the tile post one) leaves canvaskit.js its START_MS
+  kit(starting) { this.asked = 0; this.starting = starting && this.since === null; }
   // canvaskit.js is in: CanvasKit's start and the first draw are next. The deadline is set once: a later kit() or first()
   // never moves it, and none comes back after drew()
   first(now) { this.asked = 0; this.starting = false; if (this.since === null && !this.drawn) this.since = now; }
@@ -224,6 +231,7 @@ export function sceneRenderer(device, tile = {}) {
     w.onmessage = ({ data }) => {
       if (w !== worker) return;
       if (data.t === 'pong' || data.t === 'up') dog.answer();
+      else if (data.t === 'kitting') dog.kit(true);
       else if (data.t === 'kit' || data.t === 'scripted') dog.first(performance.now());
       else if (data.t === 'state') { dog.drew(); mode(data.stats); }
       else if (data.t === 'scroller' || data.t === 'scrolled') { if (typeof tile.scroll === 'function') tile.scroll(data); }
@@ -236,9 +244,10 @@ export function sceneRenderer(device, tile = {}) {
     const off = canvas.transferControlToOffscreen();
     post({ t: 'start', canvas: off, jitter: tile.jitter ?? 0.05, asReader: tile[AS_READER] === true }, [off]);
     post({ t: 'size', ...box() });
-    const load = left => loadCanvasKit(tile.canvaskit).then(module => {
+    const pins = tile[KIT_PINS] || CANVASKIT_SHA256;
+    const load = left => loadCanvasKit(tile.canvaskit, pins).then(module => {
       const base = new URL(tile.canvaskit || KIT, location.href).href;
-      if (w === worker) { dog.kit(true); post({ t: 'kit', script: kitDir(base, 'canvaskit.js') + 'canvaskit.js', base: kitDir(base, 'canvaskit.wasm'), module }); }
+      if (w === worker) { post({ t: 'kit', script: kitDir(base, 'canvaskit.js', pins) + 'canvaskit.js', base: kitDir(base, 'canvaskit.wasm', pins), module }); }
     }, e => {
       if (w !== worker) return;
       // the server may only be busy; CanvasKit that is not the pin stays refused

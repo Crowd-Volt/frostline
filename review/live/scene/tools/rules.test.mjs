@@ -879,6 +879,27 @@ test('CanvasKit\'s start and the first draw have FIRST_DRAW_MS, once, from canva
   assert.equal(e.tick(t += PING_MS), true);
 });
 
+test('once the first draw\'s deadline is set, kit(true) gives no START_MS back; a state before the kit does not take it away', () => {
+  let t = 0;
+  const d = new Watchdog();
+  d.answer(); d.kit(true); d.first(t);
+  d.kit(true);                          // a second kit(true) after canvaskit.js is in
+  let beats = 0;
+  while (!d.tick(t += PING_MS)) beats++;
+  assert.equal(t, FIRST_DRAW_MS, 'ended at the deadline, not START_MS');
+  const e = new Watchdog();
+  t = 0;
+  e.answer(); e.kit(true); e.first(t); e.drew();
+  e.kit(true);
+  for (let i = 0; i < PINGS_LOST; i++) assert.equal(e.tick(t += PING_MS), false);
+  assert.equal(e.tick(t += PING_MS), true, 'a drawn worker keeps PINGS_LOST');
+  const f = new Watchdog();               // the tile said 'state' before the kit message was taken
+  t = 0;
+  f.answer(); f.drew(); f.kit(true);
+  while (!f.tick(t += PING_MS));
+  assert.equal(t, START_MS + PING_MS, 'canvaskit.js still has START_MS');
+});
+
 test('the first draw\'s allowance is a deadline: a worker that answers past it without drawing has PINGS_LOST (SEC-3489 FU-1)', () => {
   let t = 0;
   const d = new Watchdog();
