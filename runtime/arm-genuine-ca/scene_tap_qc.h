@@ -149,6 +149,10 @@ typedef struct { int64_t vt; const char *why; } stq_sub;
 static const stq_sub stq_subs_23F77[] = {
     {0x5608, "backdrop"}, {0xc920, "sdf"}, {0xca28, "sdfElement"}, {0x15058, "portal"}, {-0x528, "replicator"},
     {0xc160, "emitter"}, {0x1a90, "media"}, {0x11c18, "gainMap"}, {0x122e8, "distanceField"}, {0xeb78, "cloningTerminator"}};
+/* CA::Render::TransitionAnimation's type and subtype atoms this reader ships (FLS1 5.4 kind 4), named by the static table
+ * above (decoded offline, 23F77). DemoApp's root carries a fade, subtype none, 0 -> 1 (MEASURED 12-19, lab 4) */
+static const stq_atom stq_trans_23F77[] = {{0xf1, "fade"}, {0x20b, "moveIn"}, {0x24a, "push"}, {0x262, "reveal"}};
+static const stq_atom stq_trans_sub_23F77[] = {{0x10f, "fromBottom"}, {0x110, "fromLeft"}, {0x111, "fromRight"}, {0x112, "fromTop"}};
 typedef struct {
     const char *build;
     /* vtable deltas from the layer vtable (stable within one runtime build) */
@@ -163,12 +167,15 @@ typedef struct {
     int64_t handle_vt, portal_vt, match_move_vt, match_prop_vt;   /* glass B: Render::Handle, PortalLayer and the match animations */
     int64_t surface_box_vt;   /* contents that hold a Surface at +0x10 (stq_surf_of); 0: none read */
     int64_t sdf_vt, sdf_element_vt;   /* glass C: SDFLayer and SDFElementLayer, shipped as FLS1 kinds 8 and 9 by the vtable alone */
+    int64_t transition_vt;   /* CA::Render::TransitionAnimation (stq_transition) */
+    const stq_atom *trans; unsigned ntrans; const stq_atom *trans_sub; unsigned ntrans_sub;
 } stq_pins;
 static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
                                         stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8, 0x5608, 0x141b0, 0xbe90,
                                         stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77),
                                         stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203, 0x98f0, 0x15058, 0x10590, 0x10648, 0x14408,
-                                        0xc920, 0xca28};
+                                        0xc920, 0xca28, 0x13d50, stq_trans_23F77, STQ_N(stq_trans_23F77),
+                                        stq_trans_sub_23F77, STQ_N(stq_trans_sub_23F77)};
 
 /* glass B's caps: per commit, at most STQ_RES_LOOKUPS table lookups and STQ_RES_NODES chain
  * nodes read; per lookup, STQ_RES_CHAIN chain nodes and STQ_RES_PROBES probes of the visited map; STQ_RES_REQ sources queued per
@@ -700,12 +707,18 @@ static inline unsigned stq_match_kind(const stq *q, const void *o) {
     uintptr_t vt = stq_ptr(o, 0) - q->layer_vt;
     return vt == (uintptr_t)q->pins->match_move_vt ? 6 : vt == (uintptr_t)q->pins->match_prop_vt ? 5 : 0;
 }
+/* a transition's type or subtype atom -> its name; 0 when this reader does not name it */
+static inline const char *stq_trans_name(const stq_atom *t, unsigned n, uint32_t a) {
+    for (unsigned i = 0; i < n; i++) if (t[i].atom == a) return t[i].name;
+    return 0;
+}
 /* one animation -> FLS1's `anim` bytes in b; 0 with *why when this reader cannot express it (the node is then tiled).
  * src: a match animation's source node as last resolved (stq_resolve); its render id never leaves the process (C19) */
 static inline int stq_anim1(const stq *q, const void *o, uint32_t src, st_buf *b, const char **why) {
     uintptr_t vt = stq_ptr(o, 0) - q->layer_vt;
     unsigned match = stq_match_kind(q, o);
-    unsigned kind = vt == (uintptr_t)q->pins->basic_vt ? 0 : vt == (uintptr_t)q->pins->spring_vt ? 2 : vt == (uintptr_t)q->pins->keyframe_vt ? 1 : match ? match : 9;
+    unsigned kind = vt == (uintptr_t)q->pins->basic_vt ? 0 : vt == (uintptr_t)q->pins->spring_vt ? 2 : vt == (uintptr_t)q->pins->keyframe_vt ? 1 : match ? match :
+                    q->pins->transition_vt && vt == (uintptr_t)q->pins->transition_vt ? 4 : 9;
     if (kind == 9) { *why = "anim-kind"; return 0; }
     uint32_t fl = stq_u32(o, 0xc) >> 8;
     uintptr_t tm = stq_ptr(o, 0x28);
@@ -722,6 +735,21 @@ static inline int stq_anim1(const stq *q, const void *o, uint32_t src, st_buf *b
     if (dur > 1e30) dur = kind == 2 ? -1 : STQ_FOREVER;
     if (!stq_fin(speed) || !(dur >= 0) || !stq_fin(begin) || !stq_fin(off) || !(rc >= 0) || !(rd >= 0)) { *why = "anim-timing"; return 0; }
     char kp[96]; size_t kpl;
+    if (kind == 4) {   /* TransitionAnimation (its decoder, 23F77): +0x60 u32 type atom, +0x64 u32 subtype atom (0: none), +0x68 and
+                        * +0x6c start and end progress (f32), +0x70 a filter, +0x78 an array of filters. No key path: it changes the
+                        * whole layer. Only a named type and subtype, progress within [0, 1] and no filter go: anything else is tiled */
+        const char *ty = stq_trans_name(q->pins->trans, q->pins->ntrans, stq_u32(o, 0x60));
+        uint32_t sa = stq_u32(o, 0x64);
+        const char *sub = sa ? stq_trans_name(q->pins->trans_sub, q->pins->ntrans_sub, sa) : "";
+        if (!ty || !sub) { *why = "anim-transition"; return 0; }
+        if (stq_ptr(o, 0x70) || stq_ptr(o, 0x78)) { *why = "anim-filter"; return 0; }
+        double p0 = stq_f32(o, 0x68), p1 = stq_f32(o, 0x6c);
+        if (!(p0 >= 0 && p0 <= 1) || !(p1 >= 0 && p1 <= 1)) { *why = "anim-value"; return 0; }
+        st_u8(b, 4); st_f64(b, begin); st_f32(b, dur); st_f32(b, speed); st_f64(b, off); st_f32(b, rc); st_f32(b, rd);
+        st_u8(b, (uint8_t)((tf & 1) | (fl & 2) | (fl & 4) | (fl & 8))); st_u8(b, (uint8_t)(tf >> 1 & 3)); st_str(b, "", 0);
+        st_str(b, ty, strlen(ty)); st_str(b, sub, strlen(sub)); st_f32(b, p0); st_f32(b, p1); st_u8(b, 0);
+        return 1;
+    }
     if (match) {   /* +0x60 is not a key path here: the matched key path is at +0x78 (a property's), none in the header */
         kpl = match == 5 ? stq_keypath(q, stq_ptr(o, 0x78), kp, sizeof kp) : 1;
         if (!kpl) { *why = "anim-keypath"; return 0; }

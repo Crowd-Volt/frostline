@@ -330,7 +330,7 @@ def timing(r):
 
 
 def anim(r):
-    """FLS1 5.4 `anim` as a dict (kinds 0 basic, 1 keyframe, 2 spring, 5 match-property, 6 match-move)."""
+    """FLS1 5.4 `anim` as a dict (kinds 0 basic, 1 keyframe, 2 spring, 4 transition, 5 match-property, 6 match-move)."""
     d = dict(kind=r.u8(), begin=r.f64(), dur=r.f32(), speed=r.f32(), off=r.f64(), repeat=r.f32(), repeat_dur=r.f32(),
              flags=r.u8(), fill=r.u8(), kp=r.str())
     if d['kind'] in (0, 2):
@@ -347,6 +347,8 @@ def anim(r):
         d['timings'] = tuple(timing(r) for _ in range(r.vu()))
         d['path'] = r.take(16).hex()
         d['rotation'] = r.u8()
+    elif d['kind'] == 4:
+        d.update(type=r.str(), subtype=r.str(), start=r.f32(), end=r.f32(), filters=r.u8())
     elif d['kind'] == 5:
         d.update(source=r.vu(), source_ctx=r.vu())
         d['keys'] = tuple(r.str() for _ in range(r.u8()))

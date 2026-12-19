@@ -1380,6 +1380,33 @@ int main(int argc, char **argv) {
         U((uint8_t *)stq_ptr(L[2], 0x90), 0x10, 0); C[0].seed = 3; commit(ids, 1, 6338.4);    /* UIKit's animation removed: UNANIM */
         return 0;
     }
+    if (!strcmp(argv[2], "trans")) {   /* CA::Render::TransitionAnimation (FLS1 kind 4): DemoApp's root carries a fade */
+        enum { N = 9 };
+        uint8_t *root = layer(201, 437, 402, 874), *L[N], *a[N];
+        for (int i = 0; i < N; i++) {
+            L[i] = layer(60, 118 + 56 * i, 80, 44);
+            /* 23F77 allocates 0x90 bytes; obj's 0xc0 keeps the reads past them inside (none go there) */
+            a[i] = anim(0x13d50, 0x3d, 0x18, timing(6320.25, 0.25, 0, 0x6), 0, 0x1234 + i);
+            U(a[i], 0x60, 0xf1); U(a[i], 0x64, 0); F(a[i], 0x68, 0); F(a[i], 0x6c, 1);
+        }
+        /* 0 DemoApp's: fade, no subtype, 0 -> 1 */
+        /* 1 push from the left, part of the way */
+        U(a[1], 0x60, 0x24a); U(a[1], 0x64, 0x110); F(a[1], 0x68, 0.25f); F(a[1], 0x6c, 0.75f);
+        U(a[2], 0x60, 0x21b);                                   /* 2 a type this reader does not name (opacity's atom) */
+        U(a[3], 0x64, 0x113);                                   /* 3 a subtype it does not name (fromValue) */
+        P(a[4], 0x70, (uintptr_t)obj(0x30));                    /* 4 a filter */
+        P(a[5], 0x78, (uintptr_t)arr(0x14220, 0, NULL));        /* 5 an array of filters, even an empty one */
+        F(a[6], 0x6c, NAN);                                     /* 6 progress NaN */
+        F(a[7], 0x68, -0.5f);                                   /* 7 progress below 0 */
+        F(a[8], 0x6c, 1.5f);                                    /* 8 progress past 1 */
+        for (int i = 0; i < N; i++) P(L[i], 0x90, (uintptr_t)arr(0x14220, 1, &a[i]));
+        kids(root, L, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 6338.2);
+        return 0;
+    }
     if (!strcmp(argv[2], "mesh")) {   /* meshTransform animations UIKit leaves on a screen container (stq_anim_spent) */
         enum { N = 29 };
         uint8_t *root = layer(201, 437, 402, 874), *L[N], *a[N];
@@ -2717,6 +2744,30 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(sorted(redone), sorted([L[1], L[3], L[15]]))   # 1 asked again; 3 changed (its extension's words); 15's flags
         self.assertEqual([redone[L[i]].get(24, ()) for i in (1, 3, 15)], [(), (), ()])   # all drawn now
         self.assertFalse([op for op in again[4] if op[0] == 'ANIM'])
+
+    def test_transitions_travel_as_kind_4(self):
+        """A TransitionAnimation (DemoApp's root: a fade) goes as FLS1 kind 4 with no key path; a type or subtype this reader
+        does not name, a filter or a progress outside [0, 1] keeps the node tiled."""
+        m, out = self.run_driver('trans')
+        self.assertEqual(out[:2], ['check 1', 'commit 1 skipped=0'])
+        snap, = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
+        kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
+        props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
+        anims = {}
+        for op in snap[4]:
+            if op[0] == 'ANIM':
+                anims.setdefault(op[1], []).append(op[3])
+        L = kids[ctx[5]]
+        (a0,), (a1,) = anims[L[0]], anims[L[1]]
+        self.assertEqual((a0['kind'], a0['kp'], a0['type'], a0['subtype'], a0['start'], a0['end'], a0['filters'], a0['dur'], a0['fill'], a0['flags']),
+                         (4, '', 'fade', '', 0.0, 1.0, 0, 0.25, 3, 8))
+        self.assertEqual((a1['type'], a1['subtype'], a1['start'], a1['end']), ('push', 'fromLeft', 0.25, 0.75))
+        self.assertNotIn(24, props[L[0]])
+        self.assertNotIn(24, props[L[1]])
+        self.assertEqual([props[L[i]].get(24) for i in range(2, 9)],
+                         [('anim-transition',)] * 2 + [('anim-filter',)] * 2 + [('anim-value',)] * 3)
+        self.assertEqual(sorted(anims), sorted([L[0], L[1]]))   # a tiled node carries none
 
     def test_animations_from_the_fixture(self):
         m, out = self.run_driver('anims')
