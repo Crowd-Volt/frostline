@@ -1247,6 +1247,17 @@ class TestFolderKeptOnlyOnACleanScan(Fixture):
         self.assertFalse((self.root / 'out').exists())
         self.assertTrue((self.root / 'out.json').is_file())
 
+    def test_a_replace_ref_never_stands_in_for_an_exported_file(self):
+        # a refs/replace/* twin is not what a push sends, so the export reads the object itself
+        self.write('pub/c.txt', 'the acmeapp launch\n')
+        self.commit('a word')
+        (self.root / 'twin').write_text('a clean line\n')
+        twin = git(self.repo, 'hash-object', '-w', str(self.root / 'twin')).decode().strip()
+        git(self.repo, 'replace', git(self.repo, 'rev-parse', 'HEAD:pub/c.txt').decode().strip(), twin)
+        self.assertEqual(git(self.repo, 'show', 'HEAD:pub/c.txt'), b'a clean line\n')   # what a plain git reads
+        self.assertEqual(self.export('pub/c.txt\n', ['--report']), 0)
+        self.assertEqual(self.report()['scrub'], 'FAIL')
+
     def test_a_secret_hit_removes_the_folder_in_report_mode(self):
         self.write('pub/k.txt', 'key = %s\n' % fake_key())
         self.commit('a key')

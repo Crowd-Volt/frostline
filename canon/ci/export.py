@@ -112,7 +112,8 @@ def say(msg=''):
 # --------------------------------------------------------------------------------------------------------------- git
 
 def gitcmd(git_dir):
-    return ['git'] + (['--git-dir', str(git_dir)] if git_dir else ['-C', str(REPO)])
+    # replace refs never change what is read: a refs/replace/* twin would hide the object a push sends
+    return ['git', '--no-replace-objects'] + (['--git-dir', str(git_dir)] if git_dir else ['-C', str(REPO)])
 
 
 def run(argv, **kw):
@@ -364,7 +365,7 @@ def check_out(out):
     probe = out if out.exists() else out.parent
     if not probe.exists():
         raise Refuse('the parent of --out does not exist: %s' % probe)
-    inside = run(['git', '-C', str(probe), 'rev-parse', '--is-inside-work-tree'])
+    inside = run(['git', '--no-replace-objects', '-C', str(probe), 'rev-parse', '--is-inside-work-tree'])
     if inside.returncode == 0:
         raise Refuse('--out %s is inside a git work tree; use a scratch folder outside every repository' % out)
     if Path(os.path.realpath(out)).is_relative_to(Path(os.path.realpath(REPO))):
@@ -380,7 +381,7 @@ def write_export(git, ref, selected, out):
     got = set()
     for i in range(0, len(paths), 400):
         chunk = paths[i:i + 400]
-        r = run(['git', '--literal-pathspecs'] + git[1:] + ['archive', '--format=tar', ref, '--'] + chunk)
+        r = run(git[:1] + ['--literal-pathspecs'] + git[1:] + ['archive', '--format=tar', ref, '--'] + chunk)
         if r.returncode:
             raise Refuse('git archive failed: ' + r.stderr.decode(errors='replace')[:300])
         with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
@@ -1177,7 +1178,7 @@ def git_init(out, message, env_extra=None):
     env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null', GIT_CONFIG_NOSYSTEM='1', **NEUTRAL)
     env.update(env_extra or {})
     # no automatic gc or maintenance: a detached `git gc --auto` after the commit races the rmtree of the draft repository
-    base = ['git', '-C', str(out), '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
+    base = ['git', '--no-replace-objects', '-C', str(out), '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
     for argv in (['init', '-q', '--template=', '-b', 'main'], ['add', '-A', '-f'],
                  ['-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '-m', message]):
         r = run(base + argv, env=env)
@@ -2035,7 +2036,7 @@ def check_licences(out, env):
 
 def check_repo(out, selected, env, generated=None):
     """The export folder is a fresh repository: one commit, no remote, no alternates, only blobs the whitelist exported."""
-    g = ['git', '-C', str(out)]
+    g = ['git', '--no-replace-objects', '-C', str(out)]
     findings = []
     commits = run(g + ['rev-list', '--all'], env=env).stdout.split()
     if len(commits) != 1:
@@ -2234,12 +2235,12 @@ def main(argv=None):
         else:
             log_dir = Path(str(out) + '.logs')
             results.append(check_pr_check(out, private, a.isolate, log_dir, a.suite))
-            dirt = run(['git', '-C', str(out), 'status', '--porcelain', '--ignored'], env=env).stdout.decode().splitlines()
+            dirt = run(['git', '--no-replace-objects', '-C', str(out), 'status', '--porcelain', '--ignored'], env=env).stdout.decode().splitlines()
             if dirt:
                 results[-1]['findings'].append({'path': '.', 'what': 'pr_check changed the export folder: %d entries (first: %s)' % (len(dirt), dirt[0][3:80])})
                 results[-1]['status'] = 'FAIL'
-                run(['git', '-C', str(out), 'clean', '-fdxq'], env=env)
-                run(['git', '-C', str(out), 'checkout', '-q', '--', '.'], env=env)
+                run(['git', '--no-replace-objects', '-C', str(out), 'clean', '-fdxq'], env=env)
+                run(['git', '--no-replace-objects', '-C', str(out), 'checkout', '-q', '--', '.'], env=env)
         if a.kit:
             results.append(check_kit(a.kit, rows, selected, files))
         # The real one: the final manifest (with the five results) is written FIRST, then the draft repository is thrown away and ONE

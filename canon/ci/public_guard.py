@@ -5,7 +5,11 @@ hook (canon/ci/hooks/pre-push), the gh shim and the sweeper of the ops tree, and
 It runs only from its pinned install (canon/valtools/public-guard/install.py writes it from main's blobs, outside every work
 tree): the code, the word list, the WHITELIST and the reviewed lists it judges by are never the lane's own, so no edit and no
 pushed commit changes what that same push is judged by. A push that changes one of them is refused (`guard-input`) until root
-has read that version (a `<path> <blob>` line in the install's GUARD-CHANGES-REVIEWED).
+has read that version (a `<path> <blob>` line in the install's GUARD-CHANGES-REVIEWED). A live install is root's: every file
+must match the blob id its record names, and no file or folder up to / may be writable by anyone but root (CANNOT RUN
+otherwise). A rehearsal install says REHEARSAL on every run. Git reads objects with no replace refs (a refs/replace/* twin
+is never what a push sends). Lanes reach it through install.py's stubs, <base>/hooks/pre-push and <base>/bin/gh, which
+never move and fail when the install is missing.
 
   public_guard.py [OPTIONS] branch NAME...           branch or tag names
   public_guard.py [OPTIONS] text [--what LABEL] [--title TITLE] [FILE|-]...   PR or issue text, a comment (stdin when no
@@ -181,8 +185,12 @@ def line_of(text, at):
 
 
 def git_env():
-    """the environment for git: nothing a caller set for git (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_*, ...) reaches it"""
-    return {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    """the environment for git: nothing a caller set for git (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_*, ...) reaches it, and no
+    replace ref changes what an object reads as (pack transfer sends the object itself, never its refs/replace/*
+    twin, so the guard reads what is sent)"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env['GIT_NO_REPLACE_OBJECTS'] = '1'
+    return env
 
 
 class Git:
@@ -235,8 +243,20 @@ class Git:
         return out
 
 
+ROOT_UID = 0   # who owns a live install; a test names its own uid
+REHEARSAL = 'PUBLIC GUARD REHEARSAL: a trial install (install.py --rehearsal); it is not the live guard'
+
+
+def blob_id(data, size):
+    """git's object id of DATA as a blob: sha1, or sha256 for a 64-character id"""
+    return (hashlib.sha1 if size == 40 else hashlib.sha256)(b'blob %d\0' % len(data) + data).hexdigest()
+
+
 def require_install(tree):
-    """CANNOT RUN unless TREE is the guard's pinned install: its mark file, and no git work tree around it"""
+    """-> the install's mark. CANNOT RUN unless TREE is the guard's pinned install: its mark, no git work tree around it, every
+    file the mark lists present as a regular file with the blob id the mark records (an edited install is
+    refused, never run), and, unless the mark says rehearsal, every file and every folder up to / owned by root and writable
+    by no one else, so the user who runs the lanes cannot change what judges them."""
     tree = Path(tree)
     if not (tree / INSTALL_MARK).is_file():
         raise CannotRun('the guard runs only from its pinned install, never from a work tree '
@@ -245,6 +265,40 @@ def require_install(tree):
                        timeout=GIT_TIMEOUT)
     if r.returncode == 0 and r.stdout.strip() == b'true':
         raise CannotRun('the pinned install is inside a git work tree')
+    info = install_info(tree)
+    files = info.get('files')
+    if not isinstance(files, dict) or not files:
+        raise CannotRun('the install record lists no files: reinstall (install.py)')
+    checked = [tree / INSTALL_MARK] + ([tree / REVIEWED_CHANGES] if (tree / REVIEWED_CHANGES).exists() else [])
+    for rel, blob in sorted(files.items()):
+        parts = rel.split('/') if isinstance(rel, str) else ['']
+        if not isinstance(blob, str) or not SHA.fullmatch(blob) or any(x in ('', '.', '..') for x in parts):
+            raise CannotRun('the install record is malformed: reinstall (install.py)')
+        f = tree / rel
+        if f.is_symlink() or not f.is_file():
+            raise CannotRun('installed file %s is missing or not a regular file: reinstall (install.py)' % rel)
+        if blob_id(f.read_bytes(), len(blob)) != blob:
+            raise CannotRun('installed file %s differs from the install record: reinstall (install.py), never edit the install' % rel)
+        checked.append(f)
+    if info.get('rehearsal') is True:
+        return info
+    seen = set()
+    for f in checked:
+        for p in [f, *f.parents]:
+            if p in seen:
+                continue
+            seen.add(p)
+            st = os.lstat(p)
+            if st.st_uid != ROOT_UID or st.st_mode & 0o022:
+                raise CannotRun('%s can be changed by someone other than root: a live install is written by root '
+                                '(sudo install.py), with no group or other write' % p)
+    return info
+
+
+def is_rehearsal(info):
+    """the mark says rehearsal, or "public main" is read from anywhere but GitHub"""
+    url = info.get('public_url')
+    return info.get('rehearsal') is not False or (url is not None and not GITHUB_URL.fullmatch(str(url)))
 
 
 def install_info(tree):
@@ -621,6 +675,10 @@ class Guard:
             return []
         is_ops = self.ops_rules()
         tracked = frozenset(p for p in self.git.out('ls-tree', '-r', '-z', '--name-only', head).split('\0') if p)
+        # the files of HEAD's tree the export leaves out (ops). The converge check runs the transform on one file at a time, so
+        # it hands the unpin only these: given every tracked path, the unpin of a recipe (canon/stack/core.json) would drop the
+        # pins of every exported file but the one being judged, and call the recipe not converged
+        left_out = frozenset(p for p in tracked if is_ops(p))
         order = sorted(versions)
         out, scan = [], []
 
@@ -646,7 +704,7 @@ class Guard:
                     out.append(Finding('file:link-or-submodule', name(path)))
                     continue
                 data = self.git.blob(blob)
-                out += self.converged(path, mode, data, tracked, name(path))
+                out += self.converged(path, mode, data, left_out, name(path))
                 out += [Finding('workflow:' + reason(f['what']), '%s line %s' % (name(path), f.get('line', '?')))
                         for f in self.X.check_workflows({path: data})['findings']]
                 fmt = self.X.file_format(data)
@@ -672,10 +730,11 @@ class Guard:
             raise
         return sorted(set(out), key=lambda f: (f.where, f.cls))
 
-    def converged(self, path, mode, data, tracked, shown):
-        """the export transform is the identity on a public file: public text is written clean, never cleaned on the way out"""
+    def converged(self, path, mode, data, left_out, shown):
+        """the export transform is the identity on a public file: public text is written clean, never cleaned on the way out.
+        LEFT_OUT: the tracked files the export leaves out, the only ones whose pins the standing unpin may remove"""
         try:
-            got, _src, _gen, _res = self.X.transform_files({path: (mode, data)}, {}, self.spec, tracked)
+            got, _src, _gen, _res = self.X.transform_files({path: (mode, data)}, {}, self.spec, left_out)
         except self.X.Refuse:
             return [Finding('transform:refused', shown)]
         if list(got) != [path]:
@@ -828,7 +887,8 @@ def main(argv=None):
         argv[argv.index('--text')] = 'text'
     a = ap.parse_args(argv)
     try:
-        require_install(REPO)
+        if is_rehearsal(require_install(REPO)):
+            print(REHEARSAL, file=sys.stderr)
         g = Guard(a.words, REPO, a.scanners if a.scanners is not None else False, a.archive_git, a.public_git, a.ops_git,
                   git_dir_of(Path.cwd()) if a.cmd in ('commits', 'files', 'pre-push') else
                   (a.archive_git or git_dir_of(Path.cwd())))

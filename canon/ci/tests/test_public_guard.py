@@ -106,6 +106,7 @@ class Fixture(unittest.TestCase):
     def install(self, words=True, mark=True):
         """the guard's pinned install as install.py lays it out: a folder of its own, outside every git work tree"""
         tree = self.tmp / 'install'
+        shutil.rmtree(tree, ignore_errors=True)   # a fresh folder each time: nothing a test left (a link) is written through
         for p in COPY:
             dest = tree / 'canon/ci' / p
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -115,13 +116,27 @@ class Fixture(unittest.TestCase):
             (tree / 'canon/valtools/common').mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.words, tree / 'canon/valtools/common/scrub-words.json')
         if mark:
-            (tree / 'PUBLIC-GUARD-INSTALL.json').write_text(json.dumps({'public_url': str(self.pub)}))
+            self.mark(tree)
         return tree
+
+    def mark(self, tree, **extra):
+        """the install record install.py writes: each file's blob id, a rehearsal (owned by the test's user), public main here"""
+        files = {str(f.relative_to(tree)): self.G.blob_id(f.read_bytes(), 40) for f in sorted(tree.rglob('*'))
+                 if f.is_file() and f.name not in ('PUBLIC-GUARD-INSTALL.json', 'GUARD-CHANGES-REVIEWED')
+                 and '__pycache__' not in f.parts}
+        (tree / 'PUBLIC-GUARD-INSTALL.json').write_text(json.dumps(dict({'public_url': str(self.pub), 'rehearsal': True,
+                                                                         'files': files}, **extra)))
+
+    def shown(self, out):
+        """OUT without the rehearsal line, which a test install prints exactly once on every run"""
+        self.assertEqual(out.count(self.G.REHEARSAL + '\n'), 1, out)
+        return out.replace(self.G.REHEARSAL + '\n', '')
 
     def run_guard(self, tree, args, cwd=None, inp=b'', **env):
         r = subprocess.run(['python3', '-I', str(tree / 'canon/ci/public_guard.py'), *args], cwd=cwd or self.repo,
                            env=clean_env(**env), input=inp, capture_output=True)
-        return r.returncode, r.stdout.decode() + r.stderr.decode()
+        out = r.stdout.decode() + r.stderr.decode()
+        return r.returncode, self.shown(out) if self.G.REHEARSAL in out else out
 
     def write(self, path, text, mode=None):
         f = self.repo / path
@@ -166,9 +181,102 @@ class CannotRun(Fixture):
             self.assertEqual(self.G.main(['--words', str(self.words), 'branch', 'x']), 2)
         self.assertIn('pinned install', got.getvalue())
 
+    def test_an_installed_file_that_differs_from_the_record_never_runs(self):
+        # an agent that "fixes" a false positive by editing the install gets CANNOT RUN, never its edit
+        for rel, edit in (('canon/ci/public_guard.py', b'\n# edited\n'), ('canon/valtools/common/scrub-words.json', b' ')):
+            with self.subTest(file=rel):
+                tree = self.install()
+                with open(tree / rel, 'ab') as f:
+                    f.write(edit)
+                rc, out = self.run_guard(tree, ['text'], inp=b'clean\n')
+                self.assertEqual(rc, 2, out)
+                self.assertIn('installed file %s differs from the install record' % rel, out)
+        tree = self.install()
+        (tree / 'canon/ci/export.py').unlink()
+        rc, out = self.run_guard(tree, ['text'], inp=b'clean\n')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('installed file canon/ci/export.py is missing', out)
+        tree = self.install()
+        os.rename(tree / 'canon/ci/export.py', self.tmp / 'export.py')
+        os.symlink(self.tmp / 'export.py', tree / 'canon/ci/export.py')   # the same bytes, through a link: refused
+        rc, out = self.run_guard(tree, ['text'], inp=b'clean\n')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('installed file canon/ci/export.py is missing or not a regular file', out)
+        tree = self.install()
+        good = self.G.blob_id((tree / 'canon/ci/export.py').read_bytes(), 40)
+        for files, why in (({}, 'lists no files'), (None, 'lists no files'), ({'../x': 'a' * 40}, 'malformed'),
+                           ({'canon/ci/export.py': 'zz'}, 'malformed'), ({'/etc/passwd': 'a' * 40}, 'malformed'),
+                           # the right bytes reached by a way out of the install and back in, or by an absolute path
+                           ({'../install/canon/ci/export.py': good}, 'malformed'),
+                           ({str(tree / 'canon/ci/export.py'): good}, 'malformed'),
+                           ({'canon//ci/export.py': good}, 'malformed'), ({'./canon/ci/export.py': good}, 'malformed')):
+            with self.subTest(files=files):
+                tree = self.install()
+                self.mark(tree, files=files)
+                rc, out = self.run_guard(tree, ['text'], inp=b'clean\n')
+                self.assertEqual(rc, 2, out)
+                self.assertIn(why, out)
+
+    def test_a_live_install_is_owned_by_root_and_writable_by_no_one_else(self):
+        tree = self.install()
+        self.mark(tree, rehearsal=False)
+        real = os.lstat
+
+        def lstat(p):   # above the install, a root-owned 0755 folder (the test cannot be root: its own uid stands for root)
+            st = real(p)
+            if Path(p) in tree.parents:
+                return os.stat_result((0o40755, *st[1:4], self.G.ROOT_UID, *st[5:]))
+            return st
+        for p in [tree, *tree.rglob('*')]:
+            p.chmod(0o755 if p.is_dir() else 0o644)
+        with mock.patch.object(self.G, 'ROOT_UID', os.getuid()), mock.patch.object(self.G.os, 'lstat', lstat):
+            self.assertEqual(self.G.require_install(tree)['rehearsal'], False)
+            for p, mode in ((tree / 'canon/ci/public_guard.py', 0o664), (tree / 'canon/ci', 0o775),
+                            (tree / 'PUBLIC-GUARD-INSTALL.json', 0o646), (tree, 0o757)):
+                with self.subTest(path=str(p.relative_to(tree.parent)), mode=oct(mode)):
+                    old = p.stat().st_mode & 0o777
+                    p.chmod(mode)
+                    with self.assertRaisesRegex(self.G.CannotRun, 'can be changed by someone other than root'):
+                        self.G.require_install(tree)
+                    p.chmod(old)
+            (tree / 'GUARD-CHANGES-REVIEWED').write_text('')
+            (tree / 'GUARD-CHANGES-REVIEWED').chmod(0o666)   # root's review lines are part of what judges
+            with self.assertRaises(self.G.CannotRun):
+                self.G.require_install(tree)
+            (tree / 'GUARD-CHANGES-REVIEWED').chmod(0o644)
+            self.G.require_install(tree)
+            for odd in ('yes', 1, None):   # only `true` itself makes a rehearsal: any other value is read as live
+                with self.subTest(rehearsal=odd):
+                    self.mark(tree, rehearsal=odd)
+                    for p in [tree, *tree.rglob('*')]:
+                        p.chmod(0o755 if p.is_dir() else 0o644)
+                    (tree / 'canon/ci').chmod(0o777)
+                    with self.assertRaisesRegex(self.G.CannotRun, 'can be changed by someone other than root'):
+                        self.G.require_install(tree)
+                    (tree / 'canon/ci').chmod(0o755)
+            self.mark(tree, rehearsal=False)
+            (tree / 'PUBLIC-GUARD-INSTALL.json').chmod(0o644)
+        with mock.patch.object(self.G, 'ROOT_UID', os.getuid() + 1), mock.patch.object(self.G.os, 'lstat', lstat):
+            with self.assertRaisesRegex(self.G.CannotRun, 'can be changed by someone other than root'):
+                self.G.require_install(tree)   # owned by the lanes' user, not root
+        with self.assertRaises(self.G.CannotRun):
+            self.G.require_install(tree)   # the real folders above the test install are not root-only
+
+    def test_a_rehearsal_says_so_on_every_run(self):
+        tree = self.install()
+        r = subprocess.run(['python3', '-I', str(tree / 'canon/ci/public_guard.py'), 'text'], cwd=self.repo, env=clean_env(),
+                           input=b'clean\n', capture_output=True)
+        self.assertEqual((r.returncode, r.stdout.decode(), r.stderr.decode()), (0, 'PUBLIC GUARD PASS\n', self.G.REHEARSAL + '\n'))
+        for info, want in (({'rehearsal': True}, True), ({}, True), ({'rehearsal': False}, False),
+                           ({'rehearsal': False, 'public_url': PUBLIC_URL}, False),
+                           ({'rehearsal': False, 'public_url': str(self.pub)}, True),
+                           ({'rehearsal': 'no', 'public_url': PUBLIC_URL}, True)):
+            with self.subTest(info=info):
+                self.assertEqual(self.G.is_rehearsal(info), want)
+
     def test_an_internal_error_is_cannot_run_and_prints_only_its_type(self):
         with contextlib.redirect_stdout(io.StringIO()) as got, \
-                mock.patch.object(self.G, 'require_install', lambda tree: None), \
+                mock.patch.object(self.G, 'require_install', lambda tree: {'rehearsal': False}), \
                 mock.patch.object(self.G.Guard, 'branch', side_effect=IndexError(leak('zorb-box2 <SEC>9'))):
             rc = self.G.main(['--words', str(self.words), '--archive-git', str(self.repo / '.git'), 'branch', 'x'])
         self.assertEqual(rc, 2)
@@ -436,6 +544,26 @@ class Files(Fixture):
         found = self.push(('docs/quuxcorp-notes.md', 'x\n'))
         self.assertTrue(found and all('quuxcorp' not in f.where for f in found))
 
+    def test_a_recipe_the_unpin_covers_is_judged_against_the_whole_export(self):
+        # the transform runs on one file at a time: the standing unpin must still see every other exported file as exported,
+        # or a recipe that pins them (canon/stack/core.json) is called not converged on every push
+        words = json.loads(self.words.read_text())
+        words['unpin'] = [{'file': 'docs/recipe.json', 'roots': {'pins': 'docs/'}, 'why': 'a recipe'}]
+        self.words.write_text(json.dumps(words))
+        self.write('docs/dropped/z.md', 'z\n')   # tracked, and left out by the drop rule
+        self.commit('docs: a dropped file')
+
+        def recipe(**pins):
+            return json.dumps({'pins': {k.replace('__', '/'): hashlib.sha256(v.encode()).hexdigest() for k, v in pins.items()}},
+                              indent=2) + '\n'
+        self.assertEqual(self.push(('docs/b.md', 'b\n'), ('docs/recipe.json', recipe(**{'a.md': 'clean text\n', 'b.md': 'b\n'}))),
+                         [])
+        # a pin of the file the export leaves out: the export removes it, so this recipe is not what the public tree holds
+        found = self.push(('docs/recipe.json', recipe(**{'a.md': 'clean text\n', 'b.md': 'b\n', 'dropped__z.md': 'z\n'})))
+        self.assertEqual([f.cls for f in found], ['transform:text'])
+        # a pin of a file no tree tracks (made before a seal) stays, as in the export
+        self.assertEqual(self.push(('docs/recipe.json', recipe(**{'a.md': 'clean text\n', 'new.md': 'n\n'}))), [])
+
     def test_added_lines_with_private_ids_and_shas(self):
         self.write('docs/c.md', 'old <SEC>1 line kept\n')
         private = self.commit('docs: c')
@@ -559,7 +687,8 @@ class Hook(Fixture):
                        FROSTLINE_EXPORT_SCANNERS=str(self.tmp / 'no-scanners'), XDG_CACHE_HOME=str(self.tmp / 'cache'))
         r = subprocess.run([str(self.tree / 'canon/ci/hooks/pre-push'), 'origin', url], cwd=self.repo, env=clean_env(**hostile),
                            input=''.join(ln + '\n' for ln in lines).encode(), capture_output=True)
-        return r.returncode, r.stdout.decode() + r.stderr.decode()
+        out = r.stdout.decode() + r.stderr.decode()
+        return r.returncode, self.shown(out) if self.G.REHEARSAL in out else out
 
     def line(self, sha, branch='feat/x'):
         return 'refs/heads/%s %s refs/heads/%s %s' % (branch, sha, branch, '0' * 40)
@@ -628,6 +757,28 @@ class Hook(Fixture):
         rc, out = self.run_hook(PUBLIC_URL, [line])
         self.assertEqual(rc, 1, out)
         self.assertIn('private-id:sec commit %s' % old[:12], out)
+
+    def test_a_replace_ref_never_stands_in_for_what_is_pushed(self):
+        # pack transfer sends the object itself, never its refs/replace/* twin, so the guard reads the object
+        bad = self.commit('fix: x\n\nsee <SEC>4242\n', empty=True)
+        self.git('reset', '-q', '--hard', self.base)
+        twin = self.commit('fix: x\n\nclean\n', empty=True)
+        self.git('replace', bad, twin)
+        self.assertEqual(self.git('log', '-1', '--format=%B', bad).strip(), 'fix: x\n\nclean')   # what a plain git shows
+        rc, out = self.run_hook(PUBLIC_URL, [self.line(bad)])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('PUBLIC GUARD FINDING private-id:sec commit %s message line 3' % bad[:12], out)
+        # a whitelisted file's blob, replaced by a clean one
+        self.git('replace', '-d', bad)
+        self.git('reset', '-q', '--hard', self.base)
+        self.write('docs/readme.md', 'see <SEC>55\n')
+        dirty = self.commit('docs: readme')
+        clean = self.git('hash-object', '-w', '--stdin', inp=b'clean\n')
+        self.git('replace', self.git('rev-parse', dirty + ':docs/readme.md'), clean)
+        self.assertEqual(self.git('show', dirty + ':docs/readme.md'), 'clean')
+        rc, out = self.run_hook(PUBLIC_URL, [self.line(dirty)])
+        self.assertIn('PUBLIC GUARD FINDING private-id:sec docs/readme.md line 1', out)
+        self.assertNotEqual(rc, 0, out)
 
     def test_a_malformed_line_or_a_missing_object_is_cannot_run(self):
         for lines in (['refs/heads/x %s refs/heads/x' % self.base], ['refs/heads/x zz refs/heads/x %s' % ('0' * 40)],
