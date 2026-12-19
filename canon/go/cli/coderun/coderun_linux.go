@@ -28,6 +28,7 @@ import (
 	"frostline/codemode/run"
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
+	"frostline/codemode/typecheck"
 	"frostline/session"
 )
 
@@ -38,17 +39,25 @@ type Runner struct {
 	Devices func(ctx context.Context, exec *run.Exec) int
 	pool    *run.Pool
 	checked *run.Checked
-	Kit     string
-	Self    string   // the front binary (fl.each runs `_each` through it)
-	Environ []string // the caller's environment
-	UID     int
+	// prepareCheck starts the session's warm type checker and stopCheck ends it; nil without one.
+	prepareCheck func(context.Context)
+	stopCheck    func()
+	Kit          string
+	Self         string   // the front binary (fl.each runs `_each` through it)
+	Environ      []string // the caller's environment
+	UID          int
 }
 
-// NewRunner is a runner for kit. warm keeps a contained worker ready for the next run (one per MCP session).
+// NewRunner is a runner for kit. warm keeps a contained worker and the type checker ready for the next run (one each per MCP
+// session).
 func NewRunner(kit, self string, front Front, environ []string, uid int, warm bool) *Runner {
-	r := &Runner{Front: front, Environ: environ, Kit: kit, Self: self, UID: uid, Devices: DevicesUp,
-		checked: run.NewChecked(run.NewCheck(kit, withoutKeys(environ, runOnly())))}
-	if warm {
+	r := &Runner{Front: front, Environ: environ, Kit: kit, Self: self, UID: uid, Devices: DevicesUp}
+	if !warm {
+		r.checked = run.NewChecked(run.NewCheck(kit, withoutKeys(environ, runOnly())))
+	} else {
+		var check func(context.Context, *typecheck.Request) ([]byte, error)
+		check, r.prepareCheck, r.stopCheck = run.NewWarmCheck(kit, withoutKeys(environ, runOnly()))
+		r.checked = run.NewChecked(check)
 		r.pool = run.NewPool(Goru(kit))
 		if prelude, err := codemode.KitPrelude(kit); err == nil { // else the first run says why it cannot start
 			r.pool.Fill(prelude)
@@ -60,10 +69,22 @@ func NewRunner(kit, self string, front Front, environ []string, uid int, warm bo
 // Goru is the kit's pinned worker.
 func Goru(kit string) string { return filepath.Join(kit, "stack", "tools", "frostline-goru") }
 
-// Close kills the warm worker.
+// Warm starts an MCP session's warm type checker in the background, with the session's context, so its first new script does
+// not wait for the compiler; the session's warm worker started with the runner. It returns Close, which ends both.
+func (r *Runner) Warm(ctx context.Context) (closer func()) {
+	if r.prepareCheck != nil {
+		go r.prepareCheck(context.WithoutCancel(ctx)) // Close ends the checker, not the context: a check may outlive one call
+	}
+	return r.Close
+}
+
+// Close kills the warm worker and the warm type checker.
 func (r *Runner) Close() {
 	if r.pool != nil {
 		r.pool.Close()
+	}
+	if r.stopCheck != nil {
+		r.stopCheck()
 	}
 }
 

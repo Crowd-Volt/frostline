@@ -138,3 +138,30 @@ func TestWithoutARuntimeFolderTheMarkIsInTheStateFolder(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// SEC-3449 FU-2: an account has checkers warm seats, taken without waiting: past them a session checks cold, and a seat a
+// session frees is the next one's. Without a runtime folder there is none.
+func TestAnAccountHasTwoWarmSeats(t *testing.T) {
+	seat := WarmSeat(t.TempDir())
+	held := make([]func(), 0, checkers)
+	for range checkers {
+		release, ok := seat()
+		if !ok {
+			t.Fatalf("seat %d of %d was not given", len(held)+1, checkers)
+		}
+		held = append(held, release)
+	}
+	if _, ok := seat(); ok {
+		t.Fatal("a seat past the account's checkers")
+	}
+	held[0]()
+	release, ok := seat()
+	if !ok {
+		t.Fatal("a freed seat was not given again")
+	}
+	release()
+	held[1]()
+	if _, ok := WarmSeat("")(); ok {
+		t.Error("a seat without a runtime folder")
+	}
+}

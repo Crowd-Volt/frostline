@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -51,23 +52,10 @@ func (p *Pinned) Run(ctx context.Context, folder string, args []string) (output 
 		return nil, 0, err
 	}
 	defer func() { err = errors.Join(err, compiler.Close()) }()
-	argv := append([]string{p.Self, p.Jail, p.Folder, folder, "/proc/self/fd/3"}, args...)
-	if !p.Unscoped {
-		var unit [8]byte
-		if _, err = rand.Read(unit[:]); err != nil {
-			return nil, 0, fmt.Errorf("name the checker's scope: %w", err)
-		}
-		scope := []string{systemdRun, "--user", "--scope", "--quiet", "--collect", "--unit", "frostline-tc-" + hex.EncodeToString(unit[:])}
-		for _, property := range scopeProperties {
-			scope = append(scope, "-p", property)
-		}
-		argv = append(append(scope, "--"), argv...)
+	command, err := p.command(ctx, compiler, folder, args, scopeProperties)
+	if err != nil {
+		return nil, 0, err
 	}
-	command := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- the front, the kit's compiler and fixed options
-	command.Dir = folder
-	command.Env = p.Env
-	command.ExtraFiles = []*os.File{compiler} // descriptor 3
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = 500 * time.Millisecond
 	stdout, stderr := &capped{limit: maxOutput}, &capped{limit: 4 << 10}
@@ -98,7 +86,39 @@ func (p *Pinned) Run(ctx context.Context, folder string, args []string) (output 
 	return stdout.kept.Bytes(), status, nil
 }
 
-const compilerCPUSeconds = 4
+// command is the verified compiler on args in folder, through the front's jail and, unless Unscoped, in a systemd user scope
+// with properties. It is killed with its process group, and when the thread that starts it ends.
+func (p *Pinned) command(ctx context.Context, compiler *os.File, folder string, args, properties []string) (*exec.Cmd, error) {
+	argv := append([]string{p.Self, p.Jail, p.Folder, folder, "/proc/self/fd/3"}, args...)
+	if !p.Unscoped {
+		var unit [8]byte
+		if _, err := rand.Read(unit[:]); err != nil {
+			return nil, fmt.Errorf("name the checker's scope: %w", err)
+		}
+		scope := []string{systemdRun, "--user", "--scope", "--quiet", "--collect", "--unit", "frostline-tc-" + hex.EncodeToString(unit[:])}
+		for _, property := range properties {
+			scope = append(scope, "-p", property)
+		}
+		argv = append(append(scope, "--"), argv...)
+	}
+	command := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- the front, the kit's compiler and fixed options
+	command.Dir = folder
+	command.Env = p.Env
+	command.ExtraFiles = []*os.File{compiler} // descriptor 3
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	return command, nil
+}
+
+const (
+	// compilerCPUSeconds bounds one cold check's compiler.
+	compilerCPUSeconds = 4
+	// serverCPUSeconds bounds a warm checker over its whole life (Warm): past it the kernel ends it and the next check starts
+	// another. Each of its checks is bounded by Wall as a cold one is.
+	serverCPUSeconds = 120
+)
+
+// ServerArgs are the compiler's arguments as a warm checker: a language server on its standard input and output.
+var ServerArgs = []string{"--lsp", "--stdio"} //nolint:gochecknoglobals // a constant list
 
 // Jail confines this process to the compiler's folder (read and execute) and the check folder (read), with no sockets and,
 // on Landlock ABI 6, no signals or abstract unix sockets outside itself, and becomes the compiler. argv is COMPILER_FOLDER CHECK_FOLDER EXECUTABLE ARG...
@@ -115,7 +135,11 @@ func Jail(argv []string) error {
 	if err := contain(argv[0], argv[1]); err != nil {
 		return err
 	}
-	if err := unix.Setrlimit(unix.RLIMIT_CPU, &unix.Rlimit{Cur: compilerCPUSeconds, Max: compilerCPUSeconds}); err != nil {
+	seconds := uint64(compilerCPUSeconds)
+	if slices.Equal(argv[3:], ServerArgs) {
+		seconds = serverCPUSeconds
+	}
+	if err := unix.Setrlimit(unix.RLIMIT_CPU, &unix.Rlimit{Cur: seconds, Max: seconds}); err != nil {
 		return fmt.Errorf("limit the checker's CPU: %w", err)
 	}
 	environment := []string{"GOMAXPROCS=2", "GOMEMLIMIT=384MiB", "GODEBUG=containermaxprocs=0,updatemaxprocs=0"}

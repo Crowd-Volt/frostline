@@ -105,6 +105,15 @@ const CheckFolderPrefix = "frostline-tc-"
 
 var errStatus = errors.New("the checker's exit status does not match its output")
 
+// scriptFiles are the files a check gives the compiler, in this order. A cold check writes only the script of its language; a
+// warm checker holds both, the other one empty, so a script in one language never sees one in the other.
+var scriptFiles = []string{"fl.check.d.ts", "session.d.ts", "script.js", "script.ts"} //nolint:gochecknoglobals // a constant list
+
+// warmCompiler is a compiler that keeps running between checks (Warm): it is given the files' contents, not a folder.
+type warmCompiler interface {
+	diagnose(ctx context.Context, files map[string]string) ([]finding, error)
+}
+
 func check(ctx context.Context, request *Request, surface *Surface, compiler Compiler) (report Report, err error) {
 	var devices []string
 	known := request.Devices != nil
@@ -112,37 +121,25 @@ func check(ctx context.Context, request *Request, surface *Surface, compiler Com
 		// the names d.on accepts: the run's device, the caller's devices, then those the script creates
 		devices = codemode.DeviceNames([]string{request.Device}, *request.Devices, createdNames(tokenize(request.Script)))
 	}
-	stages, began := StagesOf(ctx), time.Now()
-	folder, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), CheckFolderPrefix+"*")
-	if err != nil {
-		return report, fmt.Errorf("make the check folder: %w", err)
-	}
-	defer func() { err = errors.Join(err, os.RemoveAll(folder)) }()
 	name, javascript := "script.js", []string{"--allowJs", "--checkJs"}
 	if request.Lang == "ts" {
 		name, javascript = "script.ts", []string{}
 	}
-	files := []struct{ name, content string }{
-		{"fl.check.d.ts", surface.Declarations},
-		{"session.d.ts", sessionDeclarations(devices, known)},
-		{name, "async function __flScript() {\n" + request.Script + "\n}\n"},
-	}
-	args := append(slices.Clone(options), javascript...)
-	for _, file := range files {
-		if writeErr := os.WriteFile(filepath.Join(folder, file.name), []byte(file.content), 0o600); writeErr != nil {
-			return report, fmt.Errorf("write the check folder: %w", writeErr)
+	files := map[string]string{"fl.check.d.ts": surface.Declarations, "session.d.ts": sessionDeclarations(devices, known),
+		name: "async function __flScript() {\n" + request.Script + "\n}\n"}
+	if warm, ok := compiler.(warmCompiler); ok {
+		bounded, cancel := context.WithTimeout(ctx, Wall)
+		found, warmErr := warm.diagnose(bounded, files)
+		cancel()
+		if warmErr == nil {
+			return verdict(ctx, request, devices, known, surface, found), nil
 		}
-		args = append(args, file.name)
+		// a check the warm checker could not make is made cold
 	}
-	stages.Since("folder", began)
-	bounded, cancel := context.WithTimeout(ctx, Wall)
-	defer cancel()
-	output, status, err := compiler.Run(bounded, folder, args)
+	output, status, err := runCold(ctx, compiler, files, append(slices.Clone(options), javascript...))
 	if err != nil {
-		return report, fmt.Errorf("run the checker: %w", err)
+		return report, err
 	}
-	began = time.Now()
-	defer stages.Since("classify", began)
 	found, err := parse(string(output))
 	if err != nil {
 		return report, err
@@ -151,12 +148,46 @@ func check(ctx context.Context, request *Request, surface *Surface, compiler Com
 	if status < 0 || status > 2 || (status == 0) != (len(strings.TrimSpace(string(output))) == 0) || status != 0 && len(found) == 0 {
 		return report, fmt.Errorf("%w: status %d", errStatus, status)
 	}
+	return verdict(ctx, request, devices, known, surface, found), nil
+}
+
+// runCold writes files in a new check folder and runs the compiler on them with args.
+func runCold(ctx context.Context, compiler Compiler, files map[string]string, args []string) (output []byte, status int, err error) {
+	stages, began := StagesOf(ctx), time.Now()
+	folder, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), CheckFolderPrefix+"*")
+	if err != nil {
+		return nil, 0, fmt.Errorf("make the check folder: %w", err)
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(folder)) }()
+	for _, name := range scriptFiles {
+		content, given := files[name]
+		if !given {
+			continue
+		}
+		if writeErr := os.WriteFile(filepath.Join(folder, name), []byte(content), 0o600); writeErr != nil {
+			return nil, 0, fmt.Errorf("write the check folder: %w", writeErr)
+		}
+		args = append(args, name)
+	}
+	stages.Since("folder", began)
+	bounded, cancel := context.WithTimeout(ctx, Wall)
+	defer cancel()
+	output, status, err = compiler.Run(bounded, folder, args)
+	if err != nil {
+		return nil, 0, fmt.Errorf("run the checker: %w", err)
+	}
+	return output, status, nil
+}
+
+// verdict classifies what the compiler found.
+func verdict(ctx context.Context, request *Request, devices []string, known bool, surface *Surface, found []finding) Report {
+	defer StagesOf(ctx).Since("classify", time.Now())
 	refusals, warnings := newScript(request.Script, request.Lang, devices, known, surface).classify(found)
-	report = Report{Verdict: Passed, Diagnostics: head(refusals, maxRefusals), Warnings: head(warnings, maxWarnings)}
+	report := Report{Verdict: Passed, Diagnostics: head(refusals, maxRefusals), Warnings: head(warnings, maxWarnings)}
 	if len(refusals) > 0 {
 		report.Verdict = Refused
 	}
-	return report, nil
+	return report
 }
 
 // sessionDeclarations is session.d.ts.

@@ -160,8 +160,8 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	}
 	env := replaceEnv(replaceEnv(os.Environ(), session.Env, string(record.ID)), "FROSTLINE_MCP_CHILD", "1")
 	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, session.PipeAuditEnv+"=") })
-	runner := coderun.NewRunner(kit, app.self(), app.inner, env, app.euid(), true) // the session's warm worker
-	defer runner.Close()
+	runner := coderun.NewRunner(kit, app.self(), app.inner, env, app.euid(), true)
+	defer runner.Warm(ctx)() // warm until it returns
 	invoker := coderun.Invoker{Runner: runner, Else: selfcall.Invoker{Path: app.self(), Env: env, Timeout: mcpInvokeTimeout}}
 	server := &mcp.Server{
 		Report: report, Custody: store.ForeignTo(record.ID),

@@ -285,6 +285,7 @@ func hostReadHelper(file, function string) bool {
 		"session/store.go:write",                                         // host: the caller's own session store
 		"session/store.go:List",                                          // host: the caller's own session store
 		"codemode/brokercmd/account.go:takePlace",                        // host: the lock files of the caller's own runtime folder
+		"codemode/brokercmd/account.go:WarmSeat",                         // host: the warm seat locks of the caller's own runtime folder
 		"codemode/brokercmd/account.go:noteUnchecked",                    // host: looks for its own marker in the caller's runtime or state folder
 		"codemode/pinfile/pinfile_linux.go:Open",                         // host: the installed kit's worker or compiler, and its pin
 		"codemode/pinfile/pinfile_linux.go:readPin",                      // host: the installed kit's program pin, never through a link

@@ -13,6 +13,9 @@ type Runner struct{}
 // NewRunner is a runner that refuses every run here.
 func NewRunner(string, string, Front, []string, int, bool) *Runner { return &Runner{} }
 
+// Warm has nothing to start; it returns Close.
+func (r *Runner) Warm(context.Context) (closer func()) { return r.Close }
+
 // Close has nothing to stop.
 func (*Runner) Close() {}
 

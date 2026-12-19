@@ -259,6 +259,36 @@ func NewCheck(kit string, environ []string) func(context.Context, *typecheck.Req
 	}
 }
 
+// NewWarmCheck is NewCheck for a session that runs many scripts: its compiler stays running between checks
+// (typecheck.Warm). prepare starts it ahead of the session's first new script; stop ends it.
+func NewWarmCheck(kit string, environ []string) (check func(context.Context, *typecheck.Request) ([]byte, error),
+	prepare func(context.Context), stop func()) {
+	self, selfErr := os.Executable()
+	warm := newWarm(kit, self, environ)
+	check = func(ctx context.Context, request *typecheck.Request) ([]byte, error) {
+		if selfErr != nil {
+			return nil, selfErr
+		}
+		return brokercmd.Check(ctx, request, kit, warm)
+	}
+	prepare = func(ctx context.Context) {
+		if selfErr != nil {
+			return
+		}
+		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_ = brokercmd.Prepare(bounded, kit, warm) // a checker that did not start is the first check's to start; it says why
+	}
+	return check, prepare, func() { _ = warm.Close() } // a checker that did not end cleanly is killed with its process group regardless
+}
+
+// newWarm is one session's own warm checker: never shared with another session, whose checks would then find it busy and whose
+// end would end it. It holds one of the account's warm seats while it runs.
+var newWarm = func(kit, self string, environ []string) *typecheck.Warm { //nolint:gochecknoglobals // a test counts the checkers made
+	return &typecheck.Warm{Cold: &typecheck.Pinned{Folder: brokercmd.CompilerFolder(kit), Self: self, Jail: brokercmd.JailCommand, Env: environ},
+		Seat: brokercmd.WarmSeat(os.Getenv("XDG_RUNTIME_DIR"))}
+}
+
 // finished is how a run's worker ended, for its reply.
 type finished struct {
 	started   time.Time

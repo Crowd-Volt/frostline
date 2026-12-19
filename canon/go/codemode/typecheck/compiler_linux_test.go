@@ -28,6 +28,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, Jail(os.Args[2:]))
 		os.Exit(125)
 	}
+	if os.Getenv("GOMEMLIMIT") == "384MiB" && os.Getenv("GODEBUG") == "containermaxprocs=0,updatemaxprocs=0" { // the jail's environment
+		var limit unix.Rlimit
+		if err := unix.Getrlimit(unix.RLIMIT_CPU, &limit); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_, _ = fmt.Fprintln(os.Stdout, limit.Cur, limit.Max) // what the jail left this program, as the compiler it stands for
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 
@@ -117,45 +126,48 @@ type expected struct {
 	line                                  int
 }
 
+// wrongCalls are scripts the check refuses, and what it says of the first wrong line.
+var wrongCalls = []expected{ //nolint:gochecknoglobals // a fixed table, also the warm checker's
+	{name: "misspelled option", script: "d.look();\nd.tap(\"Item 3\", {expct: {visible: \"x\"}});", code: "TS2561", meant: "expect", line: 2},
+	{name: "unknown method", script: "d.tapp(\"x\")", code: "TS2551", meant: "d.tap", accepted: "d.tap(", line: 1},
+	{name: "unknown method with a near name", script: "d.lok()", code: "TS2551", meant: "d.look or d.device.lock", accepted: "d.look(", line: 1},
+	{name: "unknown namespace", script: "const s = d.forward.status()", code: "TS2339", line: 1},
+	{name: "renamed method", script: "d.tapLabel(\"x\")", code: "TS2339", meant: "d.tap", accepted: "d.tap(", line: 1},
+	{name: "a removed namespace names its successor", script: "d.motion.start()", code: "TS2339", meant: "d.record", line: 1},
+	{name: "unknown namespace method", script: "d.net.prob(\"x\")", code: "TS2551", meant: "d.net.probe", accepted: "d.net.probe(", line: 1},
+	{name: "unknown helper", script: "fl.assert_cleen()", code: "TS2551", meant: "fl.assert_clean", line: 1},
+	{name: "option of another method", script: "d.tap(\"x\", {timeout: 3})", code: "TS2353", line: 1},
+	{name: "wrong argument shape", script: "d.test.flow({path: \"x.yaml\"})", code: "TS2353", line: 1},
+	{name: "wrong literal", script: "d.device.appearance(\"blue\")", code: "TS2345", line: 1},
+	{name: "wrong literal option", script: "d.look({only: \"button\"})", code: "TS2820", meant: "\"buttons\"", line: 1},
+	{name: "wrong count", script: "d.autopsy(1, 2)", code: "TS2554", line: 1},
+	{name: "device handle", script: "const b = d.on(\"buyer\");\nb.tap(\"x\", {nope: 1})", code: "TS2353", line: 2},
+	{name: "unknown device", script: "d.on(\"byer\").tap(\"x\")", code: "TS2769", meant: "buyer", says: "not one of your devices (a-1, buyer)", line: 1},
+	{name: "unknown device in a group", script: "d.all([d, \"byer\"]).tap(\"x\")", code: "TS2820", meant: "buyer", says: "not one of your devices (a-1, buyer)", line: 1},
+	{name: "unknown device in a group's options", script: "d.all({devices: [\"byer\"]})", code: "TS2820", meant: "buyer", says: "not one of your devices", line: 1},
+	{name: "unknown group method", script: "d.all().tapp(\"x\")", code: "TS2551", meant: "tap", line: 1},
+	{name: "unknown group namespace method", script: "const g = d.all();\ng.frame.stepp()", code: "TS2551", meant: "step", line: 2},
+	{name: "a device method no group has", script: "d.all().record({during: () => {}})", code: "TS2339", says: "g.members[i].record", line: 1},
+	{name: "wrong group option", script: "const g = d.all([\"buyer\"]);\ng.tap(\"x\", {nope: 1})", code: "TS2353", line: 2},
+	{name: "wrong option on a member", script: "d.all().members[0].tap(\"x\", {nope: 1})", code: "TS2353", line: 1},
+	{name: "wrong option on a bound member", script: "const m = d.all().members; const g = d.all(); const one = g.members[1]; one.tap(\"x\", {nope: 1})", code: "TS2353", line: 1},
+	{name: "a group's predicate wait", script: "d.all().wait(() => true)", code: "TS2345", line: 1},
+	{name: "a read missing member", script: "return {device: d.device.status ? \"y\" : \"n\", status: d.status()}", code: "TS2339", line: 1},
+	{name: "a missing member called in a try", script: "try { d.device.status() } catch (e) {}", code: "TS2339", line: 1},
+	{name: "a missing member read in a try without catch", script: "try { d.device.status } finally { d.look() }", code: "TS2339", line: 1},
+	{name: "a missing member read after a try", script: "try { d.look() } catch (e) {}\nd.device.status", code: "TS2339", line: 2},
+	{name: "a missing member read in a catch", script: "try { d.look() } catch (e) { d.device.status }", code: "TS2339", line: 1},
+	{name: "wrong wait option", script: "d.wait(\"x\", {gonee: true})", code: "TS2769", meant: "gone", line: 1},
+	{name: "search", script: "search({namespac: \"net\"})", code: "TS2561", meant: "namespace", line: 1},
+	{name: "syntax", script: "d.look();\nd.tap(\"x\";", code: "TS1005", line: 2},
+	{name: "types in JavaScript", script: "const n: number = 1", code: "TS8010", line: 1},
+	{name: "wrong call in TypeScript", lang: "ts", script: "const n: number = 1;\nd.tap(\"x\", {scrol: n})", code: "TS2561", meant: "scroll", line: 2},
+	{name: "a UTF-16 column", script: "d.type(\"🙂🙂\", {intoo: \"x\"})", code: "TS2561", meant: "into", line: 1},
+}
+
 func TestWrongCallsRunNothing(t *testing.T) {
 	tsc, surface := compiler(t), kitSurface(t)
-	for _, tc := range []expected{
-		{name: "misspelled option", script: "d.look();\nd.tap(\"Item 3\", {expct: {visible: \"x\"}});", code: "TS2561", meant: "expect", line: 2},
-		{name: "unknown method", script: "d.tapp(\"x\")", code: "TS2551", meant: "d.tap", accepted: "d.tap(", line: 1},
-		{name: "unknown method with a near name", script: "d.lok()", code: "TS2551", meant: "d.look or d.device.lock", accepted: "d.look(", line: 1},
-		{name: "unknown namespace", script: "const s = d.forward.status()", code: "TS2339", line: 1},
-		{name: "renamed method", script: "d.tapLabel(\"x\")", code: "TS2339", meant: "d.tap", accepted: "d.tap(", line: 1},
-		{name: "a removed namespace names its successor", script: "d.motion.start()", code: "TS2339", meant: "d.record", line: 1},
-		{name: "unknown namespace method", script: "d.net.prob(\"x\")", code: "TS2551", meant: "d.net.probe", accepted: "d.net.probe(", line: 1},
-		{name: "unknown helper", script: "fl.assert_cleen()", code: "TS2551", meant: "fl.assert_clean", line: 1},
-		{name: "option of another method", script: "d.tap(\"x\", {timeout: 3})", code: "TS2353", line: 1},
-		{name: "wrong argument shape", script: "d.test.flow({path: \"x.yaml\"})", code: "TS2353", line: 1},
-		{name: "wrong literal", script: "d.device.appearance(\"blue\")", code: "TS2345", line: 1},
-		{name: "wrong literal option", script: "d.look({only: \"button\"})", code: "TS2820", meant: "\"buttons\"", line: 1},
-		{name: "wrong count", script: "d.autopsy(1, 2)", code: "TS2554", line: 1},
-		{name: "device handle", script: "const b = d.on(\"buyer\");\nb.tap(\"x\", {nope: 1})", code: "TS2353", line: 2},
-		{name: "unknown device", script: "d.on(\"byer\").tap(\"x\")", code: "TS2769", meant: "buyer", says: "not one of your devices (a-1, buyer)", line: 1},
-		{name: "unknown device in a group", script: "d.all([d, \"byer\"]).tap(\"x\")", code: "TS2820", meant: "buyer", says: "not one of your devices (a-1, buyer)", line: 1},
-		{name: "unknown device in a group's options", script: "d.all({devices: [\"byer\"]})", code: "TS2820", meant: "buyer", says: "not one of your devices", line: 1},
-		{name: "unknown group method", script: "d.all().tapp(\"x\")", code: "TS2551", meant: "tap", line: 1},
-		{name: "unknown group namespace method", script: "const g = d.all();\ng.frame.stepp()", code: "TS2551", meant: "step", line: 2},
-		{name: "a device method no group has", script: "d.all().record({during: () => {}})", code: "TS2339", says: "g.members[i].record", line: 1},
-		{name: "wrong group option", script: "const g = d.all([\"buyer\"]);\ng.tap(\"x\", {nope: 1})", code: "TS2353", line: 2},
-		{name: "wrong option on a member", script: "d.all().members[0].tap(\"x\", {nope: 1})", code: "TS2353", line: 1},
-		{name: "wrong option on a bound member", script: "const m = d.all().members; const g = d.all(); const one = g.members[1]; one.tap(\"x\", {nope: 1})", code: "TS2353", line: 1},
-		{name: "a group's predicate wait", script: "d.all().wait(() => true)", code: "TS2345", line: 1},
-		{name: "a read missing member", script: "return {device: d.device.status ? \"y\" : \"n\", status: d.status()}", code: "TS2339", line: 1},
-		{name: "a missing member called in a try", script: "try { d.device.status() } catch (e) {}", code: "TS2339", line: 1},
-		{name: "a missing member read in a try without catch", script: "try { d.device.status } finally { d.look() }", code: "TS2339", line: 1},
-		{name: "a missing member read after a try", script: "try { d.look() } catch (e) {}\nd.device.status", code: "TS2339", line: 2},
-		{name: "a missing member read in a catch", script: "try { d.look() } catch (e) { d.device.status }", code: "TS2339", line: 1},
-		{name: "wrong wait option", script: "d.wait(\"x\", {gonee: true})", code: "TS2769", meant: "gone", line: 1},
-		{name: "search", script: "search({namespac: \"net\"})", code: "TS2561", meant: "namespace", line: 1},
-		{name: "syntax", script: "d.look();\nd.tap(\"x\";", code: "TS1005", line: 2},
-		{name: "types in JavaScript", script: "const n: number = 1", code: "TS8010", line: 1},
-		{name: "wrong call in TypeScript", lang: "ts", script: "const n: number = 1;\nd.tap(\"x\", {scrol: n})", code: "TS2561", meant: "scroll", line: 2},
-		{name: "a UTF-16 column", script: "d.type(\"🙂🙂\", {intoo: \"x\"})", code: "TS2561", meant: "into", line: 1},
-	} {
+	for _, tc := range wrongCalls {
 		t.Run(tc.name, func(t *testing.T) {
 			report := checkScript(t, surface, tsc, cmpOr(tc.lang, "js"), tc.script, "buyer")
 			if report.Verdict != Refused || len(report.Diagnostics) == 0 {
@@ -211,23 +223,26 @@ func TestAWrongNameReadsTheSameWithOneDeviceOrNone(t *testing.T) {
 	}
 }
 
+// otherFindings are scripts the check lets run with a warning.
+var otherFindings = []expected{ //nolint:gochecknoglobals // a fixed table, also the warm checker's
+	{name: "a widened literal", script: "for (const s of [\"js\", \"native\"]) d.logs({source: s})"},
+	{name: "a widened argument", script: "let style = \"dark\"; d.device.appearance(style)"},
+	{name: "a reply field", script: "return d.look().nothing"},
+	{name: "an undeclared name", script: "return missing"},
+	{name: "a user's own call", script: "function f(a) { return a } f(1, 2)"},
+	{name: "a user's own object", lang: "ts", script: "const o: {a: number} = {a: 1, b: 2}"},
+	{name: "a statement in a callback", script: "d.record({target: \"x\", during: () => { const n = {a: 1}; n.b.c = 2; }})"},
+	{name: "a member probed in a try", script: "let has = true; try { has = !!d.device.status } catch { has = false }\nreturn has"},
+	{name: "a member read deep in a try", script: "try { if (d.look()) { [1].forEach(() => d.nothing) } } catch (e) { return e.message }"},
+	{name: "a computed list of devices", script: "const names = d.device.list().devices.map(r => r.device); d.all(names).look()"},
+	{name: "a probed helper", script: "const h = fl.help?.(\"run\"); return typeof fl.nothing"},
+	{name: "a computed device name", script: "for (const i of [1, 2]) d.on(`b${i}`).look()"},
+}
+
 // What a script does with replies and plain values is its own: it runs, and the finding is a warning.
 func TestOtherFindingsOnlyWarn(t *testing.T) {
 	tsc, surface := compiler(t), kitSurface(t)
-	for _, tc := range []expected{
-		{name: "a widened literal", script: "for (const s of [\"js\", \"native\"]) d.logs({source: s})"},
-		{name: "a widened argument", script: "let style = \"dark\"; d.device.appearance(style)"},
-		{name: "a reply field", script: "return d.look().nothing"},
-		{name: "an undeclared name", script: "return missing"},
-		{name: "a user's own call", script: "function f(a) { return a } f(1, 2)"},
-		{name: "a user's own object", lang: "ts", script: "const o: {a: number} = {a: 1, b: 2}"},
-		{name: "a statement in a callback", script: "d.record({target: \"x\", during: () => { const n = {a: 1}; n.b.c = 2; }})"},
-		{name: "a member probed in a try", script: "let has = true; try { has = !!d.device.status } catch { has = false }\nreturn has"},
-		{name: "a member read deep in a try", script: "try { if (d.look()) { [1].forEach(() => d.nothing) } } catch (e) { return e.message }"},
-		{name: "a computed list of devices", script: "const names = d.device.list().devices.map(r => r.device); d.all(names).look()"},
-		{name: "a probed helper", script: "const h = fl.help?.(\"run\"); return typeof fl.nothing"},
-		{name: "a computed device name", script: "for (const i of [1, 2]) d.on(`b${i}`).look()"},
-	} {
+	for _, tc := range otherFindings {
 		t.Run(tc.name, func(t *testing.T) {
 			report := checkScript(t, surface, tsc, cmpOr(tc.lang, "js"), tc.script, "buyer")
 			if report.Verdict != Passed {

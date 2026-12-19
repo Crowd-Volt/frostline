@@ -74,6 +74,30 @@ func takePlace(ctx context.Context, folder string, wait time.Duration) (release 
 	}
 }
 
+// WarmSeat takes, without waiting, one of the account's checkers seats for a warm checker's life (typecheck.Warm.Seat): an
+// account keeps at most checkers compilers resident however many sessions it opens, and a session past them checks cold
+// The seats are locks in folder, the account's runtime folder; the lock is this process's, so a session that
+// ends frees its seat with it.
+func WarmSeat(folder string) func() (release func(), ok bool) {
+	return func() (func(), bool) {
+		if folder == "" {
+			return nil, false
+		}
+		for seat := range checkers {
+			file, err := os.OpenFile(filepath.Join(folder, fmt.Sprintf("frostline-typecheck-warm-%d.lock", seat)), // #nosec G304 -- the account's own runtime folder
+				os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
+			if err != nil {
+				return nil, false
+			}
+			if unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil { // #nosec G115 -- a descriptor
+				return func() { _ = file.Close() }, true // closing it releases the lock
+			}
+			_ = file.Close()
+		}
+		return nil, false
+	}
+}
+
 var numbers = regexp.MustCompile(`[0-9]+`)
 
 // sayAgain is how long a logged cause stays unsaid. A runtime folder is cleared sooner, at logout or a reboot.

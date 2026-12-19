@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"frostline/codemode"
@@ -76,18 +78,50 @@ func checkInPlace(ctx context.Context, request *typecheck.Request, surface *type
 	return report
 }
 
-// Check is the type check of one script as the broker reads it ({"refused": ...} or {"reply": ...}), in this process: only the
-// compiler runs in its own jail.
-func Check(ctx context.Context, request *typecheck.Request, kit string, compiler typecheck.Compiler) ([]byte, error) {
-	stages, began := &typecheck.Stages{}, time.Now()
-	ctx = typecheck.WithStages(ctx, stages)
-	loaded, err := codemode.Load(codemode.KitCapabilities(kit))
+// Surface is what the check reads of kit's catalog. The check declarations depend only on the kit's capabilities (the contract
+// is this binary's own), so the last ones are kept: a session's checks do not parse the catalog again (MEASURED 3 ms a check).
+func Surface(kit string) (*typecheck.Surface, error) {
+	capabilities := codemode.KitCapabilities(kit)
+	lastSurface.mu.Lock()
+	defer lastSurface.mu.Unlock()
+	if lastSurface.surface != nil && slices.Equal(lastSurface.capabilities, capabilities) {
+		return lastSurface.surface, nil
+	}
+	loaded, err := codemode.Load(capabilities)
 	if err != nil {
 		return nil, fmt.Errorf("load the catalog: %w", err)
 	}
 	surface, err := typecheck.SurfaceOf(loaded)
 	if err != nil {
 		return nil, fmt.Errorf("render the check declarations: %w", err)
+	}
+	lastSurface.capabilities, lastSurface.surface = slices.Clone(capabilities), surface
+	return surface, nil
+}
+
+// lastSurface is the last check surface rendered, and the capabilities it was rendered for.
+var lastSurface struct { //nolint:gochecknoglobals // one per process, as codemode.KitCapabilities keeps its last kit
+	surface      *typecheck.Surface
+	capabilities []codemode.Capability
+	mu           sync.Mutex
+}
+
+// Check is the type check of one script as the broker reads it ({"refused": ...} or {"reply": ...}), in this process: only the
+// compiler runs in its own jail.
+func Check(ctx context.Context, request *typecheck.Request, kit string, compiler typecheck.Compiler) ([]byte, error) {
+	stages, began := &typecheck.Stages{}, time.Now()
+	ctx = typecheck.WithStages(ctx, stages)
+	if typecheck.Skips(request.Script) { // a script that opted out needs no catalog
+		report := typecheck.Report{Verdict: typecheck.Skipped}
+		answer, err := report.Broker(request.Lang)
+		if err != nil {
+			return nil, fmt.Errorf("answer the type check: %w", err)
+		}
+		return answer, nil
+	}
+	surface, err := Surface(kit)
+	if err != nil {
+		return nil, err
 	}
 	stages.Since("catalog", began)
 	report := checkInPlace(ctx, request, surface, compiler, os.Getenv("XDG_RUNTIME_DIR"))
