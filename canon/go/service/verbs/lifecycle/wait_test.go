@@ -463,3 +463,94 @@ func TestWaitForCacheReadyLooksAgainAfterAFailedRead(t *testing.T) {
 		t.Fatalf("an unknown run: %+v %q %v", o, text, r.asked)
 	}
 }
+
+// bg-idle (12-18, MEASURED lab 8 on 0.1.0): after an install the load-order pass records every recently launched app, about 43 s
+// each; a 600 s background-idle wait timed out saying only "eta_s=None". The timeout names where the pass is and its eta.
+func TestWaitOnALongPassNamesItsProgress(t *testing.T) {
+	t.Parallel()
+	steps := map[string]map[string]json.RawMessage{"background": {
+		"background": json.RawMessage(`{"job":"load-order pass","running":true,"queued":false,"holder_pid":77,"holder_alive":true,` +
+			`"holder_cpu_s":2.6,"eta_s":null,"progress":{"done":12,"total":40,"skipped":2,"app":"Wikipedia.app","began":500}}`),
+		"shared_cache": json.RawMessage(`{"background":"done"}`), "ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	o, obj, text := r.run(t, `{"cond":["background-idle"],"timeout":5}`)
+	msg, _ := obj["message"].(string)
+	// the rig's clock starts at 1000: 10 apps recorded (2 already current) in 500 s since the pass began, 28 to go
+	seen, _ := obj["seen"].(map[string]any)
+	if o.Code != 5 || !strings.Contains(msg, "progress=12 of 40 apps done (2 already current); now Wikipedia.app") ||
+		seen["eta_note"] != "about 50 s an app so far; at most 28 to go" {
+		t.Fatalf("%+v %q", o, text)
+	}
+	if eta, _ := seen["eta_s"].(float64); eta < 1400 || eta > 1400+3*5 { // the wait's own 5 s add a little to each app
+		t.Fatalf("eta %v: %q", seen["eta_s"], text)
+	}
+	setBackground(steps, "background", json.RawMessage(`{"job":"load-order pass","running":true,"queued":false,"holder_pid":77,`+
+		`"holder_alive":true,"eta_s":null,"progress":{"done":0,"total":40,"app":"Bluesky.app","began":990}}`))
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	_, obj, text = r.run(t, `{"cond":["background-idle"],"timeout":5}`)
+	if seen, _ = obj["seen"].(map[string]any); seen["eta_s"] != nil || !strings.Contains(fmt.Sprint(seen["eta_note"]), "about a minute") {
+		t.Fatalf("no app recorded yet: %q", text)
+	}
+}
+
+// SEC-3453 F1/F2: a pass that waits for the account's devices is not busy only while such a device is up now. A stale mark (its
+// clear failed: a full disk) or a kit-internal device (bgls, not in devices_up) keeps it busy.
+func TestWaitHonoursADeferredPassOnlyWhileDevicesAreUp(t *testing.T) {
+	t.Parallel()
+	steps := map[string]map[string]json.RawMessage{"background": {
+		"background": json.RawMessage(`{"job":"load-order pass","running":true,"queued":false,"holder_pid":77,"holder_alive":true,` +
+			`"deferred":"waits for these devices to go down: d1, d2"}`),
+		"shared_cache": json.RawMessage(`{"background":"done"}`), "ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`2`)}}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	o, obj, text := r.run(t, `{"cond":["background-idle"],"timeout":600}`)
+	seen, _ := obj["seen"].(map[string]any)
+	if o.Err != nil || obj["ok"] != true || seen["deferred"] != "waits for these devices to go down: d1, d2" {
+		t.Fatalf("deferred with devices up is not busy: %+v %q", o, text)
+	}
+	setBackground(steps, "devices_up", json.RawMessage(`0`))
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	o, obj, text = r.run(t, `{"cond":["background-idle"],"timeout":5}`)
+	if seen, _ = obj["seen"].(map[string]any); o.Code != 5 || seen["deferred"] != nil {
+		t.Fatalf("a deferred mark with no device up stays busy: %+v %q", o, text)
+	}
+}
+
+// SEC-3453 F3/F4: a damaged progress record is no progress (the job stays busy, the reply still marshals), never idle.
+func TestWaitReadsADamagedPlaceAsBusy(t *testing.T) {
+	t.Parallel()
+	for _, prog := range []string{`"twelve"`, `{"done":"x","total":40,"began":500}`, `{"done":5,"total":1e308,"began":500}`,
+		`{"done":50,"total":40,"began":500}`, `{"done":5,"total":40,"began":1e12}`, `{"done":5,"total":40,"skipped":9,"began":500}`,
+		`{"done":-1,"total":40,"began":500}`, `{"total":40,"began":500}`, `{"done":5,"total":40,"began":1e999}`, `{"done":5,"total":40}`,
+		`{"done":0,"began":500}`} {
+		steps := map[string]map[string]json.RawMessage{"background": {
+			"background": json.RawMessage(`{"job":"load-order pass","running":true,"queued":false,"holder_pid":77,"holder_alive":true,` +
+				`"progress":` + prog + `}`),
+			"shared_cache": json.RawMessage(`{}`), "ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
+		r := newWaitRig(t, nil, os.ErrNotExist, steps)
+		o, obj, text := r.run(t, `{"cond":["background-idle"],"timeout":5}`)
+		if seen, _ := obj["seen"].(map[string]any); o.Code != 5 || seen == nil || seen["progress"] != nil {
+			t.Fatalf("progress %s: %+v %q", prog, o, text)
+		}
+	}
+}
+
+// SEC-3453 F5: a pass that reports its place and stays on one app past stallPlaceS, not waiting for a quiet host, is stalled.
+func TestWaitCallsAPassStuckOnOneAppStalled(t *testing.T) {
+	t.Parallel()
+	bg := func(extra string) json.RawMessage {
+		return json.RawMessage(`{"job":"load-order pass","running":true,"queued":false,"holder_pid":77,"holder_alive":true,` +
+			`"holder_cpu_s":3.0,"progress":{"done":4,"total":40,"app":"Loop.app","began":900}` + extra + `}`)
+	}
+	steps := map[string]map[string]json.RawMessage{"background": {"background": bg(""), "shared_cache": json.RawMessage(`{}`),
+		"ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	o, obj, text := r.run(t, `{"cond":["background-idle"],"timeout":2400}`)
+	if o.Code != 1 || obj["why"] != "stalled" || !strings.Contains(fmt.Sprint(obj["message"]), "has been on Loop.app (4 of 40 apps) for 900 s") {
+		t.Fatalf("%+v %q", o, text)
+	}
+	setBackground(steps, "background", bg(`,"waiting":"a quiet host: load 1.2 per CPU, over 0.75"`))
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	if o, obj, text = r.run(t, `{"cond":["background-idle"],"timeout":2400}`); o.Code != 5 || obj["why"] == "stalled" {
+		t.Fatalf("a pass waiting for a quiet host is no stall: %+v %q", o, text)
+	}
+}

@@ -36,6 +36,13 @@ const (
 	waitStepPeriod = time.Second
 	stallQuietS    = 120.0 // a job that is overdue and used no CPU for this long is reported as stalled
 	stallMinOverS  = 300.0
+	// stallPlaceS (bg-idle, SEC-3453 F5): a pass that reports its place and stays on one app this long, not waiting for a quiet host,
+	// is stalled. One recording is bounded at about 830 s: its `up` 400 s + 120 s, the tracer settle up to 250 s and its tail
+	// (_prewarm_order); a retry is preceded by a quiet-host wait, which resets the clock. MEASURED lab 8: 29.6 to 79.0 s an app.
+	stallPlaceS = 900.0
+	// placeMaxApps bounds a pass's progress numbers: a record outside 0 <= skipped <= done <= total <= this, or with
+	// a start in the future, is damaged and read as no progress (the job stays busy).
+	placeMaxApps = 1e6
 	// readGraceS is how long the device runtime's reads may fail in a row before a sampled wait gives up: the Python client's
 	// RESUME_WAIT_S (frostline_sessions), the same bound for the same store.
 	readGraceS = 120.0
@@ -165,8 +172,9 @@ func (h *quietHold) update(isClear bool, now time.Time) (done bool, held float64
 
 // progress is frostline_wait.Progress: it watches a background job across polls and says why a wait should stop now.
 type progress struct {
-	cpu         *float64
-	tCPU, tGone *time.Time
+	cpu                 *float64
+	tCPU, tGone, tPlace *time.Time
+	place               string
 }
 
 func fnum(m map[string]any, k string) (float64, bool) {
@@ -206,7 +214,19 @@ func (p *progress) stalled(bg map[string]any, now time.Time) string {
 	}
 	p.tGone = nil
 	if waiting, _ := bg["waiting"].(string); waiting != "" { // its turn on the box's one build, or the memory it needs: it uses no CPU by design
-		p.cpu, p.tCPU = nil, nil
+		p.cpu, p.tCPU, p.tPlace = nil, nil, nil
+		return ""
+	}
+	if pl, ok := readPlace(bg, now); ok { // a pass that says where it is: stalled when that place does not move
+		key := fmt.Sprint(pl.done, "/", pl.total, "/", pl.app)
+		if p.tPlace == nil || p.place != key {
+			p.place, p.tPlace = key, &now
+			return ""
+		}
+		if on := now.Sub(*p.tPlace).Seconds(); on >= stallPlaceS {
+			return fmt.Sprintf("the %s (pid %s) has been on %s (%d of %d apps) for %d s, longer than one app's recording takes (%d s)",
+				job, pid, pl.app, int(pl.done), int(pl.total), int(on), int(stallPlaceS))
+		}
 		return ""
 	}
 	cpu, has := fnum(bg, "holder_cpu_s")
@@ -621,15 +641,22 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 		job = j
 	}
 	rep.seen.set("background", job)
+	r.passProgress(rep, bg)
 	rep.seen.set("eta_s", bg["eta_s"])
 	rep.seen.set("shared_cache", sc["background"])
 	rep.seen.set("last_launch", sc["last_launch"])
-	for _, k := range []string{"since_s", "overdue_s", "holder_pid", "holder_alive", "holder_cpu_s", "waiting"} {
+	for _, k := range []string{"eta_note", "since_s", "overdue_s", "holder_pid", "holder_alive", "holder_cpu_s", "waiting"} {
 		if v, ok := bg[k]; ok {
 			rep.seen.set(k, v)
 		}
 	}
 	running, _ := bg["running"].(bool)
+	// bg-idle: a pass that waits for the account's devices to go down is not busy, but only while such a device is
+	// up now (devices_up counts no internal device, no standby): a mark left by a failed write, or a kit-internal device, stays busy
+	if deferred, _ := bg["deferred"].(string); deferred != "" && running && got.DevicesUp > 0 {
+		running, bg["running"] = false, false
+		rep.seen.set("deferred", deferred)
+	}
 	queued, _ := bg["queued"].(bool)
 	if r.cond == "cache-ready" {
 		ready := got.Ready
@@ -715,6 +742,60 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 		rep.done = done
 	}
 	return rep
+}
+
+// place is where a load-order pass is: DONE of TOTAL apps looked at, SKIPPED of them already current, APP the one it is on, BEGAN
+// when the pass started (frostline_core._bg_progress).
+type place struct {
+	app                         string
+	done, total, skipped, began float64
+}
+
+// readPlace reads bg's progress; ok is false for none or a damaged one: numbers missing or out of range, or a start
+// in the future.
+func readPlace(bg map[string]any, now time.Time) (place, bool) {
+	p, ok := bg["progress"].(map[string]any)
+	if !ok {
+		return place{}, false
+	}
+	var pl place
+	var has [4]bool // JSON holds no NaN, and a number past float64 (1e999) is no number to fnum: has is false for it
+	pl.done, has[0] = fnum(p, "done")
+	pl.total, has[1] = fnum(p, "total")
+	pl.began, has[2] = fnum(p, "began")
+	if pl.skipped, has[3] = fnum(p, "skipped"); !has[3] {
+		pl.skipped, has[3] = 0, true
+	}
+	pl.app = pyS(p["app"])
+	nowS := float64(now.UnixNano()) / 1e9
+	if !has[0] || !has[1] || !has[2] || pl.skipped < 0 || pl.skipped > pl.done || pl.done > pl.total || pl.total > placeMaxApps ||
+		pl.began > nowS+60 {
+		return place{}, false
+	}
+	return pl, true
+}
+
+// passProgress (bg-idle, 12-18) names where a load-order pass is, before the rest so a timeout's words carry it, and puts its eta
+// from the pass's own pace into bg. MEASURED lab 8 on 0.1.0 (restore + install): the pass records every recently launched app,
+// about 43 s each, and each 600 s background-idle wait timed out saying only "eta_s=None".
+func (r *waitRun) passProgress(rep *waitReport, bg map[string]any) {
+	pl, ok := readPlace(bg, r.h.now())
+	if !ok {
+		return
+	}
+	text := fmt.Sprintf("%d of %d apps done", int(pl.done), int(pl.total))
+	if pl.skipped > 0 {
+		text += fmt.Sprintf(" (%d already current)", int(pl.skipped))
+	}
+	rep.seen.set("progress", text+"; now "+pl.app)
+	recorded := pl.done - pl.skipped // an app already current takes no time: the pace is the recorded ones'
+	if recorded < 1 {
+		bg["eta_s"], bg["eta_note"] = nil, "no app of this pass recorded yet: one takes about a minute"
+		return
+	}
+	each := max(0, float64(r.h.now().UnixNano())/1e9-pl.began) / recorded
+	bg["eta_s"] = status.Round(each*(pl.total-pl.done), 1)
+	bg["eta_note"] = fmt.Sprintf("about %d s an app so far; at most %d to go", int(each), int(pl.total-pl.done))
 }
 
 // startBuild starts the shared-cache build a cache-ready wait finds neither admitted, running, queued nor failed, once per wait, and

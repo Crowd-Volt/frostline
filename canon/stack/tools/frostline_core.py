@@ -13729,6 +13729,17 @@ def _bg_holder_write(kind, waiting=None):
         os.replace(tmp, BG_HOLDER)
 
 
+def _bg_holder_note(**fields: object) -> None:
+    """bg-idle (12-18): progress, waiting or deferred beside this holder's kind and start (None drops one); its own record only"""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        holder = json.loads(BG_HOLDER.read_text())
+        new = {k: v for k, v in {**holder, **fields}.items() if v is not None}
+        if holder.get('pid') == os.getpid() and new != holder:
+            tmp = BG_HOLDER.with_name(f'bgcache.holder.{os.getpid()}')
+            tmp.write_text(json.dumps(new) + '\n')
+            os.replace(tmp, BG_HOLDER)
+
+
 def _bg_building():
     """canon4.25 (lab 3 v54 item 4): True only while the lock holder is a shared-cache BUILD that is alive. bgcache.json's
     state said 'building' after a build was killed (a kit upgrade, a reboot, down of the background device), and an order-record
@@ -14315,35 +14326,53 @@ def _fg_quiet(since):
     lab 4 L4-0143: and the host's 1-minute load per usable CPU at most REORDER_LOAD_MAX (the bound that made
     `add` keep a provisional record, ORDER_LOAD_MAX). The pass recorded under any CPU load, so beside a looping
     compile it re-recorded the provisional records `add` had just queued: each recording a slow second launch that slowed the
-    next `add`'s warm launch (MEASURED lab 4 turn 44: first frame 15.0 -> 23.0 s at load 8.4) and was then discarded."""
+    next `add`'s warm launch (MEASURED lab 4 turn 44: first frame 15.0 -> 23.0 s at load 8.4) and was then discarded.
+    bg-idle (12-18): the third value says why not: (kind, words), kind 'devices' when only the caller's devices hold the pass."""
     if REORDER_LOAD_MAX > 0:
         try:
-            if os.getloadavg()[0] / max(1, len(os.sched_getaffinity(0))) > REORDER_LOAD_MAX:
-                return False, time.time()
+            if (load := os.getloadavg()[0] / max(1, len(os.sched_getaffinity(0)))) > REORDER_LOAD_MAX:
+                return False, time.time(), ('load', f'a quiet host: load {load:.1f} per CPU, over {REORDER_LOAD_MAX:g}')
         except (OSError, AttributeError):
             pass
-    last = 0.0
+    last, live = 0.0, []
     try:
         sessions = stored_sessions()
     except SS.SessionStoreError:   # no answer is never a quiet host
-        return False, time.time()
+        return False, time.time(), ('store', 'a quiet host: the session store did not answer')
     for s in sessions.values():
         if s.get('device') == BG_DEVICE or _free_standby(s):   # #3334: an unclaimed standby idles (its claim is a foreground start)
             continue
         if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
-            return False, time.time()
+            live.append(str(s.get('device') or 'solo'))
         last = max(last, _session_touched(s))
-    return time.time() - last >= REORDER_QUIET_S, last
+    if live:
+        return False, time.time(), ('devices', 'waits for these devices to go down: ' + ', '.join(sorted(live)[:4]))
+    ago = time.time() - last
+    return ago >= REORDER_QUIET_S, last, ('settle', f'a quiet host: a foreground session changed {ago:.0f} s ago, it needs {REORDER_QUIET_S} s')
 
 
 def _wait_fg_quiet(deadline):
-    while time.time() < deadline:
-        if BG_WANT.exists():   # canon4.24: a queued shared-cache build goes first; this pass stops waiting
-            return False
-        if _fg_quiet(0)[0]:
-            return True
-        time.sleep(2)
-    return False
+    try:
+        while time.time() < deadline:
+            if BG_WANT.exists():   # canon4.24: a queued shared-cache build goes first; this pass stops waiting
+                return False
+            quiet, _, (kind, why) = _fg_quiet(0)
+            if quiet:
+                return True
+            # bg-idle (12-18): held only by the caller's devices, the pass does no work and is not busy (deferred); else it says why
+            _bg_holder_note(deferred=why if kind == 'devices' else None, waiting=None if kind == 'devices' else why)
+            time.sleep(2)
+        return False
+    finally:
+        _bg_holder_note(deferred=None, waiting=None)
+
+
+def _bg_progress(done: int, total: int, app: object, skipped: int = 0) -> None:
+    """bg-idle (12-18): DONE of TOTAL looked at (SKIPPED of them already current), APP now; began (this pass's start): wait's eta"""
+    began = None
+    with contextlib.suppress(OSError, ValueError, LookupError, TypeError):
+        began = done and json.loads(BG_HOLDER.read_text())['progress']['began']
+    _bg_holder_note(progress={'done': done, 'total': total, 'skipped': skipped, 'app': Path(str(app)).name, 'began': began or round(time.time(), 1)})
 
 
 def _cache_reorder_kick():
@@ -14401,6 +14430,7 @@ def _bg_reorder(me, env, gen_key, targets=None):
     try:
         return targets(gen_seeds) if targets else _bg_reorder_apps(me, env, ra, gen_dir, gen_seeds)
     finally:
+        _bg_holder_note(progress=None)
         with contextlib.suppress(OSError):
             gen_rec.unlink()
 
@@ -14418,9 +14448,10 @@ def _bg_reorder_apps(me, env, ra, gen_dir, gen_seeds):
     idle = list(dict.fromkeys(p for p in (str(Path(x['path']).resolve()) for x in apps) if launched is not None and p not in launched and not (
         p in setup and not (ra / (readahead_order_key(p, None) + '.order.marshal')).exists())))
     apps = [x for x in apps if str(Path(x['path']).resolve()) not in idle]
-    deadline = time.time() + REORDER_WAIT_S
-    for app in apps:
+    deadline, skipped = time.time() + REORDER_WAIT_S, 0
+    for i, app in enumerate(apps):
         path = Path(app['path']).resolve()
+        _bg_progress(i, len(apps), path, skipped)
         rp = ra / (readahead_order_key(str(path), None) + '.order.marshal')
         try:
             old = rp.read_bytes()
@@ -14428,6 +14459,7 @@ def _bg_reorder_apps(me, env, ra, gen_dir, gen_seeds):
         except (OSError, EOFError, ValueError, TypeError):
             old, rec = None, {}   # L4-0122: no record (a discarded or failed one before): record it too
         if _maps_gen(rec, gen_dir):
+            skipped += 1
             continue
 
         def recheck(rp=rp):   # L4-0141: recorded meanwhile (prewarm, a foreground re-record)?
@@ -14682,8 +14714,9 @@ def _bg_restale_items(me, env, items, deadline):
 
         def run(gen_seeds, group=group, key=key):
             out = []
-            for it in group:
+            for i, it in enumerate(group):
                 path, variant = Path(it['app']), it.get('variant') or ''
+                _bg_progress(i, len(group), path)
                 rp = ra / (readahead_order_key(str(path), variant or None) + '.order.marshal')
                 if not path.is_dir():
                     out.append({'app': str(path), 'variant': variant, 'dropped': 'app gone'})

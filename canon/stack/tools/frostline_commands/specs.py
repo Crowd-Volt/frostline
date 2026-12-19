@@ -291,7 +291,7 @@ class WaitArgs:
         dest="cond",
         nargs="+",
         metavar="CONDITION",
-        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH",
+        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now; one that waits for your devices to go down is not working)",
     )
     timeout: float | str | None = flag(
         None,
