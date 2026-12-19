@@ -463,7 +463,12 @@ func picture(c color.RGBA, patch image.Rectangle) []byte {
 
 func eventually(t *testing.T, what string, is func() bool) {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	within(t, 5*time.Second, what, is)
+}
+
+func within(t *testing.T, most time.Duration, what string, is func() bool) {
+	t.Helper()
+	for end := time.Now().Add(most); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		if is() {
 			return
 		}
@@ -549,12 +554,25 @@ func TestWhatScrollsIsMoved(t *testing.T) {
 			p := open(t, at)
 			p.loses = loses
 			p.run(true)
+			shown := func() uint32 {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.shown
+			}
 			c.pictures <- part(long, 0)
+			within(t, 30*time.Second, "the first picture", func() bool { return shown() > 0 })
 			time.Sleep(700 * time.Millisecond)
 			thirds := 0
 			for _, by := range []int{7, 40, 90, 160, 200, 170, 120, 100, 81, 62, 47, 31, 22, 13, 8, 5, 2, 1, -50, -80, -31} {
 				thirds += by
+				was := shown()
 				c.pictures <- part(long, thirds)
+				// Only the frames the page shows move cells, and with a packet in five gone a frame comes whole only after
+				// what was lost of it went again: a picture every 60 ms, whatever the page shows, replaced frames before they
+				// came, and on a busy box the page showed none of them until the scroll stopped. The next picture comes once
+				// the page shows this one. A part goes again after up to 2 s (patience), and a part can be lost twice: 30 s is
+				// a hang bound, not a pace.
+				within(t, 30*time.Second, "the page shows the picture", func() bool { return shown() > was })
 				time.Sleep(60 * time.Millisecond)
 			}
 			want, _ := jpeg.Decode(bytes.NewReader(part(long, thirds)))
