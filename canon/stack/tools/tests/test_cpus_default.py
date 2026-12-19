@@ -249,9 +249,7 @@ class UpDefault(unittest.TestCase):
             mock.patch.object(F, "_mem_available_gb", lambda: 3.0),
             mock.patch.object(F, "_holders", lambda: []),
             mock.patch.object(F.FC, "team_box", lambda unreadable=True: False),
-            mock.patch.object(
-                F, "_admit", lambda app=None, hold=False: ("absent", "no core")
-            ),
+            mock.patch.object(F, "_admit", lambda *_a, **_k: ("absent", "no core")),
         ):
             written = []
             host = fake_host(

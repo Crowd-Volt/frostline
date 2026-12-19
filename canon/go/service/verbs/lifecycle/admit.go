@@ -143,6 +143,9 @@ func (h *Admit) want(ctx context.Context, args *schema.InternalAdmitArgs, s *loa
 	if args != nil && args.Bundle != nil && args.Build != nil {
 		key.Bundle, key.Build = *args.Bundle, *args.Build
 	}
+	if args != nil && args.Uncached != nil && *args.Uncached {
+		key.Uncached = true // up says so: an opt-in runtime (up --runtime) has no shared cache
+	}
 	byUnit := map[string]*load.UnitSample{}
 	for i := range s.Units {
 		u := &s.Units[i]

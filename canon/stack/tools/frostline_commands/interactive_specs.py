@@ -303,6 +303,7 @@ class AdmitArgs:
     build: str | None = flag(None, "--build")
     for_device: str | None = flag(None, "--for")
     hold: bool = flag(False, "--hold", action="store_true")
+    uncached: bool = flag(False, "--uncached", action="store_true")
 
 
 # DESIGN-density-6-admission: may one more device start now (the box's load, the device priced by its app). `up` asks it

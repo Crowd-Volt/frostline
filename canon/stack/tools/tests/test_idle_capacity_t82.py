@@ -332,6 +332,14 @@ class CapacityRefusal(_Fl):
         e.__cause__ = cause
         return e
 
+    def test_an_opt_in_runtime_asks_the_core_uncached(self) -> None:
+        # the core prices the device: up --runtime has no shared cache, and only the ask tells the core so
+        with self.admit(None), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(1)):
+            self.FL.capacity_check(evict=False)
+            self.FL.capacity_check(evict=False, uncached=True)
+            self.FL.admit_wait(uncached=True)
+        self.assertEqual([a.get('uncached') for a in self.asked], [None, True, True])
+
     def test_a_reply_that_is_no_decision_stops_the_up(self) -> None:
         """SEC-3049 P1/F3: only `admit: true` starts; a reply without a decision was an admit"""
         for reply in ({}, {'ok': True}, {'ok': True, 'admit': None, 'reason': None}, {'ok': True, 'admit': False}):

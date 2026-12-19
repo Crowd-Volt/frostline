@@ -3304,12 +3304,12 @@ def _unit_gb(s):   # the GB session S's launch unit holds now (anon + shmem: pag
 ADMIT_SEEN = {}   # onboarding-3: the last `_admit` answer's preempt: pause or stop the shared-cache build to start
 
 
-def _admit(app=None, hold=False):
+def _admit(app=None, hold=False, uncached: bool = False):
     """DESIGN-density-6-admission PR 3: the core's `_admit` for this device (priced by APP): None to start, else (reason, why). A
     team box's memory is its arbiter's (frostline_arbiter.inside_room). SEC-3049: only `admit: true` starts (F3); a core that is not
     there is ('absent', ...) and one that gave no answer this time ('unanswered', ...): the caller's floor or line decides (F1). A
     refusal or a reply that is no decision stops the up (lab 8 12-14: a misnamed argument was refused, and admitting on it hid that)."""
-    args = dict({'for_device': DEVICE, **({'hold': True} if hold else {})}, **({'bundle': app['bundle_id'], 'build': app['receipt_sha256']} if app and app.get('receipt_sha256') else {}))
+    args = dict({'for_device': DEVICE, **({'hold': True} if hold else {}), **({'uncached': True} if uncached else {})}, **({'bundle': app['bundle_id'], 'build': app['receipt_sha256']} if app and app.get('receipt_sha256') else {}))
     try:
         r = __import__('frostline_corecall').core_call('_admit', args, 'the load reader', 'admit')
     except OSError as e:
@@ -3322,7 +3322,7 @@ def _admit(app=None, hold=False):
     return None if r['admit'] or (r['reason'] == 'memory' and FC.team_box(unreadable=False)) else (r['reason'], r.get('why'))
 
 
-def _capacity_why(b, held, app=None, hard=False, hold=False, line=False):   # why one more device waits (None: it starts); HARD: only memory and the count; LINE: no answer waits
+def _capacity_why(b, held, app=None, hard=False, hold=False, line=False, uncached: bool = False):   # why one more device waits (None: it starts); HARD: only memory and the count; LINE: no answer waits
     bs = (SS.read(BG_DEVICE) or {}) if INSTALLED and _bg_building() else {}
     booting = [h for h in held if h.get('state') in BOOTING_STATES]
     per = b['device_ram_gb'] if b['device_ram_gb'] == UNCACHED_DEVICE_RAM_GB else CACHED_BOOT_RAM_GB
@@ -3330,7 +3330,7 @@ def _capacity_why(b, held, app=None, hard=False, hold=False, line=False):   # wh
     coming = sum(max(0.0, per - h.get('mem_gb', 0.0)) for h in booting) + build
     if FC.team_box(unreadable=False):   # DESIGN-team-mem F1: MemAvailable is a borrower's while one fills the box; the namespace service decides
         os.environ['FROSTLINE_ADMIT_RESERVE'] = '%d%s' % ((b['ram_needed_gb'] + coming) * 2**30, ':uncached' * (per == UNCACHED_DEVICE_RAM_GB))
-    got = _admit(app, hold)   # HOLD: an admitted up keeps its place in the core until its session is written
+    got = _admit(app, hold, uncached)   # HOLD: an admitted up keeps its place in the core until its session is written
     if got and got[0] in ('absent', 'unanswered') and not (line and got[0] == 'unanswered'):   # SEC-3049 F1: no decision: the box's own memory floor (main's)
         free = None if b['mem_available_gb'] is None or FC.team_box(unreadable=False) else b['mem_available_gb'] - coming
         got = ('devices', "the administrator's FROSTLINE_MAX_DEVICES=%d devices are up (%s)" % (b['max_devices'], got[1])) if b['max_devices'] and len(held) >= b['max_devices'] else \
@@ -3361,12 +3361,12 @@ def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, unca
     if not DEVICE or DEVICE in (BG_DEVICE, LS_DEVICE):
         return None
     b, held = device_budget(uncached), _holders()
-    why = _capacity_why(b, held, app, hard, hold, line)
+    why = _capacity_why(b, held, app, hard, hold, line, uncached)
     if evict and any(h.get('pool') for h in held) and (asked := why or (b.get('admit') or {}).get('why') or _room_why()):   # root 12-13: or a team box's arbiter
         evicted = _pool_evict_for_capacity(asked)   # the standbys yield themselves (their own supervisors); none is stopped here
         if evicted:
             b, held = device_budget(uncached), _holders()
-            why = _capacity_why(b, held, app, hard, hold, line)
+            why = _capacity_why(b, held, app, hard, hold, line, uncached)
             b['pool_yielded'] = evicted   # lab 3 v198 (REVIEW-1266 P1-1/P3): how many, never whose
     if why is None:
         return b

@@ -56,6 +56,46 @@ func TestAdmitPricesTheNewDeviceByItsAppAndCacheState(t *testing.T) {
 	}
 }
 
+// An up --runtime device has no shared cache, so up asks with uncached and the core prices it so when no cache build
+// is live; without the flag the same box prices it cached.
+func TestAdmitPricesAnUncachedAskUncached(t *testing.T) {
+	sessions := loadSessions()
+	delete(sessions, "bgcache") // no cache build live: only the ask can make the device uncached
+	for _, tc := range []struct {
+		args string
+		want bool
+	}{{`{}`, false}, {`{"uncached":false}`, false}, {`{"uncached":true}`, true}} {
+		var priced load.Key
+		obj := admitCall(t, sessions, tc.args,
+			func(_ context.Context, units []load.Unit) (load.Sample, error) { return quietBox(units), nil },
+			func(_ context.Context, k load.Key) load.Prediction {
+				priced = k
+				return load.Prediction{Source: load.FromPrior, DemandCores: 0.7, AnonBytes: 1 << 30}
+			})
+		if obj["admit"] != true || priced.Uncached != tc.want {
+			t.Fatalf("%s: priced uncached=%v (want %v), answer %v", tc.args, priced.Uncached, tc.want, obj)
+		}
+	}
+}
+
+// Priced by the core's own priors: with 2 GiB free over the reserve a cached device (1.5 GiB) starts and an uncached one
+// (2.6 GiB) is refused for memory.
+func TestAdmitRefusesAnUncachedAskTheBoxHasNoRoomFor(t *testing.T) {
+	sessions := loadSessions()
+	delete(sessions, "bgcache")
+	tight := func(_ context.Context, units []load.Unit) (load.Sample, error) {
+		s := quietBox(units)
+		s.Host.MemAvailable = load.MemReserve(s.Host.MemTotal) + 2<<30
+		return s, nil
+	}
+	if obj := admitCall(t, sessions, `{}`, tight, nil); obj["admit"] != true {
+		t.Fatalf("a cached device fits in 2 GiB: %v", obj)
+	}
+	if obj := admitCall(t, sessions, `{"uncached":true}`, tight, nil); obj["admit"] != false || obj["reason"] != "memory" {
+		t.Fatalf("an uncached device does not fit in 2 GiB: %v", obj)
+	}
+}
+
 // The caller's own device is not counted against itself: its record may already exist while `up` asks.
 func TestAdmitLeavesTheCallersOwnDeviceOut(t *testing.T) {
 	var asked []load.Unit
