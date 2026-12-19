@@ -555,6 +555,26 @@ func TestUpStateRefusals(t *testing.T) {
 	}
 }
 
+// SEC-3436 FU-3: the warm-up's name prefix is the core's mark of app add's own launch, so a typed up --name cannot carry it.
+func TestUpRefusesTheAddWarmUpName(t *testing.T) {
+	w := newStateWorld(t)
+	_, reply := stateCall(t, w.up(), "mia-1", `{"target":"Parity","name":"add-warm-1-2"}`, nil)
+	if reply.Err == nil || !strings.Contains(reply.Err.Message, "add-warm-") || !strings.Contains(reply.Err.Message, "--name") {
+		t.Fatalf("up --name add-warm-1-2: %+v", reply.Err)
+	}
+	if w.engine.got != nil || len(w.said()) != 0 {
+		t.Fatalf("the refusal acted: %q", w.said())
+	}
+	// SEC-3477 FU-B: up --state replays its launch through this same verb, so the name is refused there too
+	_, reply = stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success","name":"add-warm-1"}`, nil)
+	if reply.Err == nil || !strings.Contains(reply.Err.Message, "add-warm-") {
+		t.Fatalf("up --state --name add-warm-1: %+v", reply.Err)
+	}
+	if w.engine.got != nil {
+		t.Fatalf("the --state refusal launched: %q", w.said())
+	}
+}
+
 // A device at a flow run's state keeps no prepared devices: a forked first screen is not its state.
 func TestADeviceAtAStateIsNotRefilled(t *testing.T) {
 	w := newPrepWorld()

@@ -301,6 +301,13 @@ func relaunchSpec(a *schema.RelaunchArgs) ports.RelaunchSpec {
 	return ports.RelaunchSpec{App: a.App, ClearState: a.ClearState, Deadline: a.Deadline, Timeout: a.Timeout, Until: a.Until}
 }
 
+// addWarmUp is the session-name prefix of app add's warm-up launch (up_effects.ADD_WARM_UP in the Python core). The warm-up
+// starts through the core's own _runtime step, which no Frostline route a member types reaches; the core reads the prefix to
+// let a plain up take a free device beside it (#3334) and to call a dev client's warm-up ready at its first UI (#3436). So no
+// up typed by a person or an agent may carry it. A member who runs their own core's step from a shell still can, and the
+// effect stays inside their own account.
+const addWarmUp = "add-warm-"
+
 // Handle answers one up call.
 func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
@@ -313,6 +320,10 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	if args.Paused != nil && *args.Paused {
 		return h.refuseUnstarted(c, "up", started, stateUsage("--paused leaves a device paused at a state: it goes with --state RUN:STATE", "")), nil
+	}
+	if strings.HasPrefix(deref(args.Name), addWarmUp) { // SEC-3436 FU-3: the warm-up's name is what marks it (see addWarmUp)
+		return h.refuseUnstarted(c, "up", started, cliFail("usage", "a name starting "+addWarmUp+
+			" is kept for app add's own first launch: pass another --name", nil)), nil
 	}
 	if args.Requires != nil { // before anything starts: a launch that lacks what its test needs never boots
 		if f := h.requiresRefusal(args); f != nil {
