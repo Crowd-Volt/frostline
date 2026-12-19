@@ -1,0 +1,957 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 15 Dec 2026 00:08:29 +0000
+Subject: [PATCH] feat(iridium): pipeline linked functions and function
+ stitching
+
+A function that calls an `extern [[visible]]` function its library does not define (listed in
+!air.visible_function_references) now translates with the functions a pipeline links (MTLLinkedFunctions): a library
+function's bitcode module, linked in under the declaration's name (MTLFunctionDescriptor.specializedName), or a stitched
+function (MTLFunctionStitchingGraph), whose body calls the graph's functions in node order. Indium's Library gains
+newFunction(name, constants, linked), functionBitcode(name) and linkedFunctionReferences(name).
+
+Test: test/linked-functions (hand-written AIR, two libraries); run-air-tests.sh builds a test's further libraries and
+validates every module a test writes.
+---
+ include/indium/library.hpp                    |  33 ++++
+ include/iridium/iridium.hpp                   |  29 +++
+ private-include/indium/library.private.hpp    |   3 +
+ private-include/iridium/air.hpp               |   8 +-
+ private-include/iridium/dynamic-llvm.hpp      |  10 +-
+ src/indium/library.cpp                        |  28 ++-
+ src/iridium/air.cpp                           | 178 +++++++++++++++++-
+ src/iridium/cache.cpp                         |  22 +++
+ src/iridium/iridium.cpp                       |  93 +++++++--
+ test/linked-functions/README.md               |  22 +++
+ test/linked-functions/linked-functions.cpp    | 150 +++++++++++++++
+ .../shadersrc/linked-functions-effects.ll     |  34 ++++
+ .../shadersrc/linked-functions.ll             |  37 ++++
+ test/run-air-tests.sh                         |  27 ++-
+ 14 files changed, 644 insertions(+), 30 deletions(-)
+ create mode 100644 test/linked-functions/README.md
+ create mode 100644 test/linked-functions/linked-functions.cpp
+ create mode 100644 test/linked-functions/shadersrc/linked-functions-effects.ll
+ create mode 100644 test/linked-functions/shadersrc/linked-functions.ll
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index d3b632a..d93c8ae 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -240,6 +240,25 @@ namespace Indium {
+ 		std::vector<uint8_t> bytes;
+ 	};
+ 
++	/**
++	 * Indium 0098: a function a pipeline links (MTLLinkedFunctions), bound by `name` to a function's `extern [[visible]]`
++	 * declaration of that name: a library function's bitcode module (`bitcode`, defining `symbol`), or a stitched function
++	 * (MTLFunctionStitchingGraph) calling `functions` in the order of `nodes`. Mirrors Iridium::LinkedFunction.
++	 */
++	struct StitchedNode {
++		std::string function;
++		std::vector<int64_t> arguments;             // >= 0: that node's result; < 0: the stitched function's argument -1 - a
++		std::vector<size_t> controlDependencies;
++	};
++	struct LinkedFunction {
++		std::string name;
++		std::string symbol;
++		std::vector<uint8_t> bitcode;
++		std::vector<StitchedNode> nodes;
++		int64_t output = -1;
++		std::vector<LinkedFunction> functions;
++	};
++
+ 	class Library {
+ 	public:
+ 		virtual ~Library() = 0;
+@@ -253,6 +272,20 @@ namespace Indium {
+ 		 */
+ 		virtual std::shared_ptr<Function> newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants) { return newFunction(name); }
+ 
++		/**
++		 * Indium 0098: the function `name` with constants and with the functions a pipeline links for its
++		 * `extern [[visible]]` calls. nullptr where the library cannot (SPIR-V given directly).
++		 */
++		virtual std::shared_ptr<Function> newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants, const std::vector<LinkedFunction>& linked) {
++			return linked.empty() ? newFunction(name, constants) : nullptr;
++		}
++
++		// Indium 0098: the function `name`'s bitcode module, to link it into another function (empty: none)
++		virtual std::vector<uint8_t> functionBitcode(const std::string& name) { return {}; }
++
++		// Indium 0098: the names the function `name` calls as `extern [[visible]]` functions: it translates only when a pipeline links them
++		virtual std::vector<std::string> linkedFunctionReferences(const std::string& name) { return {}; }
++
+ 		virtual std::shared_ptr<Device> device() = 0;
+ 	};
+ };
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index 055ca76..c022b6a 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -168,6 +168,34 @@ namespace Iridium {
+ 	 */
+ 	void* translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo);
+ 
++	/**
++	 * Indium 0098 (Frostline): a function a pipeline links (MTLLinkedFunctions). A function that calls an `extern [[visible]]`
++	 * function (a declaration listed in !air.visible_function_references with the name it refers to) is translated with the
++	 * linked function of that name: either a function's own bitcode module (`bitcode`, defining `symbol`), or a stitched
++	 * function (MTLFunctionStitchingGraph) whose body calls `functions` in the order of `nodes`.
++	 */
++	struct StitchedNode {
++		std::string function;                       // the name of one of the stitched function's `functions`
++		std::vector<int64_t> arguments;             // >= 0: the result of that node; < 0: the stitched function's argument -1 - a
++		std::vector<size_t> controlDependencies;    // nodes that run before this one
++	};
++	struct LinkedFunction {
++		std::string name;                     // the name a declaration refers to (MTLFunctionDescriptor.specializedName, else the function's)
++		std::string symbol;                   // the function's own name in `bitcode` (empty: `name`)
++		std::vector<uint8_t> bitcode;         // the function's bitcode module; empty for a stitched function
++		std::vector<StitchedNode> nodes;      // a stitched function: its nodes, each after its arguments and dependencies
++		int64_t output = -1;                  // the node whose result the stitched function returns (-1: none)
++		std::vector<LinkedFunction> functions;   // the functions its nodes call (MTLStitchedLibraryDescriptor.functions)
++	};
++	void* translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants,
++		const std::vector<LinkedFunction>& linked, size_t& outputSize, OutputInfo& outputInfo);
++
++	// the bitcode module of the function `name` of a library (empty if it has none), for a LinkedFunction
++	std::vector<uint8_t> functionBitcode(const void* inputData, size_t inputSize, const std::string& name);
++
++	// the names the function `name` of a library refers to with `extern [[visible]]` declarations: it translates only with them linked
++	std::vector<std::string> linkedFunctionReferences(const void* inputData, size_t inputSize, const std::string& name);
++
+ 	/**
+ 	 * An optional persistent cache of translations, installed by the embedder (one per process; lab 3 v51).
+ 	 *
+@@ -187,4 +215,5 @@ namespace Iridium {
+ 	void* cachedTranslation(const void* inputData, size_t inputSize, const std::string& request, size_t& outputSize, OutputInfo& outputInfo);
+ 	void storeTranslation(const void* inputData, size_t inputSize, const std::string& request, const void* spirv, size_t size, const OutputInfo& outputInfo);
+ 	std::string functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants);
++	std::string functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants, const std::vector<LinkedFunction>& linked);
+ };
+diff --git a/private-include/indium/library.private.hpp b/private-include/indium/library.private.hpp
+index af1eadf..a818b3f 100644
+--- a/private-include/indium/library.private.hpp
++++ b/private-include/indium/library.private.hpp
+@@ -68,6 +68,9 @@ namespace Indium {
+ 
+ 		virtual std::shared_ptr<Function> newFunction(const std::string& name) override;
+ 		virtual std::shared_ptr<Function> newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants) override;
++		virtual std::shared_ptr<Function> newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants, const std::vector<LinkedFunction>& linked) override;
++		virtual std::vector<uint8_t> functionBitcode(const std::string& name) override;
++		virtual std::vector<std::string> linkedFunctionReferences(const std::string& name) override;
+ 		virtual std::shared_ptr<Device> device() override;
+ 
+ 		// the AIR library this one was translated from, kept to specialise functions with constants
+diff --git a/private-include/iridium/air.hpp b/private-include/iridium/air.hpp
+index 14369a3..9257e1b 100644
+--- a/private-include/iridium/air.hpp
++++ b/private-include/iridium/air.hpp
+@@ -23,6 +23,9 @@ namespace Iridium {
+ 		// lab 3 v79 (indium 0036): a visible, extern or unqualified function of the same library, by name and bitcode. A function
+ 		// that calls through a visible function table is given the library's [[visible]] functions of the call's type, and a call
+ 		// to a function it only declares is linked to the library's definition (see air.cpp).
++		// Indium 0098: the names a function's bitcode module refers to with `extern [[visible]]` declarations
++		std::vector<std::string> visibleFunctionReferences(const void* bitcode, size_t size);
++
+ 		struct VisibleFunctionSource {
+ 			std::string name;
+ 			const void* bitcode = nullptr;
+@@ -65,7 +68,7 @@ namespace Iridium {
+ 
+ 		public:
+ 			Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants = nullptr,
+-				const std::vector<VisibleFunctionSource>* visible = nullptr);
++				const std::vector<VisibleFunctionSource>* visible = nullptr, const std::vector<LinkedFunction>* linked = nullptr);
+ 
+ 			void analyze(SPIRV::Builder& builder, OutputInfo& outputInfo);
+ 		};
+@@ -82,8 +85,9 @@ namespace Iridium {
+ 		public:
+ 			// `only`: parse just that function (translating one function does not need the others)
+ 			// `skip`: do not parse these functions (lab 3 v53: the fallback's clean parse leaves out the ones that failed)
++			// `linked`: the functions a pipeline links, for the `extern [[visible]]` declarations of the functions parsed (Indium 0098)
+ 			Library(const void* data, size_t size, const std::vector<FunctionConstant>* constants = nullptr, const std::string* only = nullptr,
+-				const std::vector<std::string>* skip = nullptr);
++				const std::vector<std::string>* skip = nullptr, const std::vector<LinkedFunction>* linked = nullptr);
+ 
+ 			// lab 3 v53: functions the library's header types as neither vertex, fragment nor kernel (visible, extern,
+ 			// intersection, unqualified: CoreImage's libraries hold only these). They are never parsed or translated.
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 29e551a..88ef148 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -222,7 +222,15 @@ namespace Iridium {
+ 			_macro(LLVMArrayType2) \
+ 			_macro(LLVMBuildBinOp) \
+ 			_macro(LLVMBuildCast) \
+-			_macro(LLVMIntTypeInContext)
++			_macro(LLVMIntTypeInContext) \
++			_macro(LLVMCountParams) \
++			_macro(LLVMSetSection) \
++			_macro(LLVMSetValueName2) \
++			_macro(LLVMIsAFunction) \
++			_macro(LLVMVoidTypeInContext) \
++			_macro(LLVMPrintTypeToString) \
++			_macro(LLVMGetFirstGlobal) \
++			_macro(LLVMGetNextGlobal)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+ 			extern DynamicFunction<decltype(_name)> _name;
+diff --git a/src/indium/library.cpp b/src/indium/library.cpp
+index be61a73..931d3de 100644
+--- a/src/indium/library.cpp
++++ b/src/indium/library.cpp
+@@ -205,11 +205,29 @@ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std:
+ 	if (constants.empty() || airData.empty() || (!deferred && _functionInfos.find(name) == _functionInfos.end())) {
+ 		return newFunction(name);
+ 	}
++	return newFunction(name, constants, {});
++};
++
++static Iridium::LinkedFunction toIridium(const Indium::LinkedFunction& f) {
++	Iridium::LinkedFunction out { f.name, f.symbol, f.bitcode, {}, f.output, {} };
++	for (auto& n: f.nodes) out.nodes.push_back({ n.function, n.arguments, n.controlDependencies });
++	for (auto& g: f.functions) out.functions.push_back(toIridium(g));
++	return out;
++}
++
++// Indium 0098: with linked functions the function is translated even when the library left it out (it failed alone: its
++// `extern [[visible]]` calls had nothing to bind to)
++std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants, const std::vector<LinkedFunction>& linked) {
++	if (airData.empty()) {
++		return linked.empty() ? newFunction(name) : nullptr;
++	}
+ 	std::vector<Iridium::FunctionConstant> values;
+ 	for (auto& c: constants) values.push_back({ c.index, c.name, c.bytes });
++	std::vector<Iridium::LinkedFunction> links;
++	for (auto& l: linked) links.push_back(toIridium(l));
+ 	size_t size = 0;
+ 	Iridium::OutputInfo info;
+-	void* spirv = Iridium::translateFunction(airData.data(), airData.size(), name, values, size, info);
++	void* spirv = Iridium::translateFunction(airData.data(), airData.size(), name, values, links, size, info);
+ 	if (!spirv) {
+ 		return nullptr;
+ 	}
+@@ -221,3 +239,11 @@ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std:
+ 	free(spirv);
+ 	return specialised->newFunction(name);
+ };
++
++std::vector<uint8_t> Indium::PrivateLibrary::functionBitcode(const std::string& name) {
++	return airData.empty() ? std::vector<uint8_t>() : Iridium::functionBitcode(airData.data(), airData.size(), name);
++};
++
++std::vector<std::string> Indium::PrivateLibrary::linkedFunctionReferences(const std::string& name) {
++	return airData.empty() ? std::vector<std::string>() : Iridium::linkedFunctionReferences(airData.data(), airData.size(), name);
++};
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 725be27..565b137 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1079,6 +1079,177 @@ static bool onlyCalled(LLVMValueRef value) {
+ 	return true;
+ }
+ 
++// Indium 0098 (Frostline): pipeline linked functions and function stitching. A function may call an `extern [[visible]]`
++// function that its library does not define: the module declares it (section "air.externally_defined") and lists it in
++// !air.visible_function_references with the name it refers to (`custom_fn`). Metal binds it when a pipeline is made, by
++// name, to one of the pipeline's linked functions (MTLLinkedFunctions.functions, named by MTLFunctionDescriptor.specializedName
++// when one was given). That function is either one of a library's functions, whose bitcode module is linked in under the
++// declaration's name, or a stitched function (MTLFunctionStitchingGraph): the declaration then gets a body that calls the
++// graph's functions in node order, each node taking the declaration's arguments or other nodes' results, and returns the
++// output node's result. Either way the definition is then inlined like every other helper. RenderBox draws iOS 26's layered
++// app icons this way (custom_effect_fragment calls a stitched custom_fn over IconRendering's [[stitchable]] functions).
++
++static LLVMModuleRef parseBitcodeModule(const std::vector<uint8_t>& bitcode, const char* what) {
++	auto buffer = DynamicLLVM::LLVMCreateMemoryBufferWithMemoryRange(reinterpret_cast<const char*>(bitcode.data()), bitcode.size(), "", false);
++	LLVMModuleRef module = nullptr;
++	bool failed = !buffer || DynamicLLVM::LLVMParseBitcode2(buffer, &module);
++	if (buffer) DynamicLLVM::LLVMDisposeMemoryBuffer(buffer);
++	if (failed) throw std::runtime_error(std::string("linked function ") + what + ": its bitcode does not parse");
++	return module;
++}
++
++// the declarations listed in !air.visible_function_references, each with the name it refers to
++static std::vector<std::pair<LLVMValueRef, std::string>> visibleReferences(LLVMModuleRef module) {
++	std::vector<std::pair<LLVMValueRef, std::string>> out;
++	unsigned count = DynamicLLVM::LLVMGetNamedMetadataNumOperands(module, "air.visible_function_references");
++	if (!count) return out;
++	std::vector<LLVMValueRef> entries(count);
++	DynamicLLVM::LLVMGetNamedMetadataOperands(module, "air.visible_function_references", entries.data());
++	for (auto entry: entries) {
++		std::vector<LLVMValueRef> ops(DynamicLLVM::LLVMGetMDNodeNumOperands(entry));
++		DynamicLLVM::LLVMGetMDNodeOperands(entry, ops.data());
++		if (ops.size() < 3 || !ops[1] || !ops[2] || !DynamicLLVM::LLVMIsAFunction(ops[1]) || !DynamicLLVM::LLVMIsAMDString(ops[2])) continue;
++		out.emplace_back(ops[1], std::string(llvmMDStringToStringView(ops[2])));
++	}
++	return out;
++}
++
++std::vector<std::string> Iridium::AIR::visibleFunctionReferences(const void* bitcode, size_t size) {
++	auto module = parseBitcodeModule(std::vector<uint8_t>(static_cast<const uint8_t*>(bitcode), static_cast<const uint8_t*>(bitcode) + size), "(reading references)");
++	std::vector<std::string> names;
++	for (auto& [declaration, name]: visibleReferences(module)) {
++		if (DynamicLLVM::LLVMIsDeclaration(declaration) && DynamicLLVM::LLVMGetFirstUse(declaration)) names.push_back(name);
++	}
++	DynamicLLVM::LLVMDisposeModule(module);
++	return names;
++}
++
++static std::string typeText(LLVMTypeRef type) {
++	char* text = DynamicLLVM::LLVMPrintTypeToString(type);
++	std::string out = text ? text : "?";
++	if (text) DynamicLLVM::LLVMDisposeMessage(text);
++	return out;
++}
++
++// links the function `symbol` of `bitcode` into `module` as `as` (a declaration of that name takes its body); returns it
++static LLVMValueRef linkFunctionModule(LLVMModuleRef module, const Iridium::LinkedFunction& function, const std::string& as) {
++	const std::string& symbol = function.symbol.empty() ? function.name : function.symbol;
++	auto other = parseBitcodeModule(function.bitcode, function.name.c_str());
++	auto definition = DynamicLLVM::LLVMGetNamedFunction(other, symbol.c_str());
++	if (!definition || DynamicLLVM::LLVMIsDeclaration(definition)) {
++		DynamicLLVM::LLVMDisposeModule(other);
++		throw std::runtime_error("linked function " + function.name + ": its bitcode defines no function " + symbol);
++	}
++	DynamicLLVM::LLVMSetValueName2(definition, as.data(), as.size());
++	// only that function is wanted: whatever else its module defines is its own (helpers, other functions of a library whose
++	// modules hold several), so two linked modules never define one name twice
++	for (auto f = DynamicLLVM::LLVMGetFirstFunction(other); f; f = DynamicLLVM::LLVMGetNextFunction(f)) {
++		if (f != definition && !DynamicLLVM::LLVMIsDeclaration(f)) DynamicLLVM::LLVMSetLinkage(f, LLVMInternalLinkage);
++	}
++	for (auto g = DynamicLLVM::LLVMGetFirstGlobal(other); g; g = DynamicLLVM::LLVMGetNextGlobal(g)) {
++		if (!DynamicLLVM::LLVMIsDeclaration(g)) DynamicLLVM::LLVMSetLinkage(g, LLVMInternalLinkage);
++	}
++	DynamicLLVM::LLVMSetTarget(other, DynamicLLVM::LLVMGetTarget(module));
++	if (DynamicLLVM::LLVMLinkModules2(module, other)) {   // consumes `other`, also on failure
++		throw std::runtime_error("linked function " + function.name + " could not be linked");
++	}
++	auto linked = DynamicLLVM::LLVMGetNamedFunction(module, as.c_str());
++	if (!linked || DynamicLLVM::LLVMIsDeclaration(linked)) throw std::runtime_error("linked function " + function.name + " could not be linked");
++	DynamicLLVM::LLVMSetLinkage(linked, LLVMInternalLinkage);
++	return linked;
++}
++
++// gives `declaration` the body of the stitched function `stitched`
++static void stitchFunction(LLVMModuleRef module, LLVMValueRef declaration, const Iridium::LinkedFunction& stitched) {
++	size_t length = 0;
++	const char* declared = DynamicLLVM::LLVMGetValueName2(declaration, &length);
++	const std::string name(declared, length), what = "stitched function " + stitched.name;
++	auto context = DynamicLLVM::LLVMGetModuleContext(module);
++	// each function the nodes call, linked once under a name of its own
++	std::unordered_map<std::string, LLVMValueRef> callees;
++	for (auto& node: stitched.nodes) {
++		if (callees.count(node.function)) continue;
++		const Iridium::LinkedFunction* source = nullptr;
++		for (auto& f: stitched.functions) if (f.name == node.function || f.symbol == node.function) { source = &f; break; }
++		if (!source) throw std::runtime_error(what + ": a node calls " + node.function + ", which is not one of its functions");
++		if (source->bitcode.empty()) throw std::runtime_error(what + ": a node calls the stitched function " + node.function);
++		callees[node.function] = linkFunctionModule(module, *source, name + ".stitched." + node.function);
++	}
++	auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++	DynamicLLVM::LLVMPositionBuilderAtEnd(builder, DynamicLLVM::LLVMAppendBasicBlockInContext(context, declaration, ""));
++	const unsigned arguments = DynamicLLVM::LLVMCountParams(declaration);
++	std::vector<LLVMValueRef> results(stitched.nodes.size(), nullptr);
++	std::vector<uint8_t> state(stitched.nodes.size(), 0);   // 0 not built, 1 building, 2 built
++	std::function<LLVMValueRef(size_t)> build = [&](size_t index) -> LLVMValueRef {
++		if (index >= stitched.nodes.size()) throw std::runtime_error(what + ": a node refers to node " + std::to_string(index) + " of " + std::to_string(stitched.nodes.size()));
++		if (state[index] == 2) return results[index];
++		if (state[index] == 1) throw std::runtime_error(what + ": its nodes form a cycle");
++		state[index] = 1;
++		auto& node = stitched.nodes[index];
++		for (auto before: node.controlDependencies) build(before);
++		auto callee = callees[node.function];
++		auto type = DynamicLLVM::LLVMGlobalGetValueType(callee);
++		if (DynamicLLVM::LLVMCountParams(callee) != node.arguments.size()) {
++			throw std::runtime_error(what + ": node " + node.function + " is given " + std::to_string(node.arguments.size()) + " arguments for " +
++				std::to_string(DynamicLLVM::LLVMCountParams(callee)) + " parameters");
++		}
++		std::vector<LLVMValueRef> values;
++		for (size_t k = 0; k < node.arguments.size(); ++k) {
++			int64_t from = node.arguments[k];
++			LLVMValueRef value;
++			if (from >= 0) {
++				value = build(size_t(from));
++				if (!value) throw std::runtime_error(what + ": node " + node.function + " takes the result of a node that returns nothing");
++			} else {
++				uint64_t argument = uint64_t(-1 - from);
++				if (argument >= arguments) throw std::runtime_error(what + ": node " + node.function + " takes argument " + std::to_string(argument) + " of " + std::to_string(arguments));
++				value = DynamicLLVM::LLVMGetParam(declaration, unsigned(argument));
++			}
++			auto wanted = DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetParam(callee, unsigned(k)));
++			if (DynamicLLVM::LLVMTypeOf(value) != wanted) {
++				throw std::runtime_error(what + ": node " + node.function + "'s parameter " + std::to_string(k) + " is " + typeText(wanted) + ", given " +
++					typeText(DynamicLLVM::LLVMTypeOf(value)));
++			}
++			values.push_back(value);
++		}
++		auto call = DynamicLLVM::LLVMBuildCall2(builder, type, callee, values.data(), unsigned(values.size()), "");
++		results[index] = DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMGetReturnType(type)) == LLVMVoidTypeKind ? nullptr : call;
++		state[index] = 2;
++		return results[index];
++	};
++	for (size_t i = 0; i < stitched.nodes.size(); ++i) build(i);
++	auto returnType = DynamicLLVM::LLVMGetReturnType(DynamicLLVM::LLVMGlobalGetValueType(declaration));
++	if (DynamicLLVM::LLVMGetTypeKind(returnType) == LLVMVoidTypeKind) {
++		DynamicLLVM::LLVMBuildRetVoid(builder);
++	} else {
++		LLVMValueRef value = stitched.output >= 0 && size_t(stitched.output) < results.size() ? results[size_t(stitched.output)] : nullptr;
++		if (!value || DynamicLLVM::LLVMTypeOf(value) != returnType) {
++			DynamicLLVM::LLVMDisposeBuilder(builder);
++			throw std::runtime_error(what + ": the caller expects " + typeText(returnType) + ", its output node gives " + (value ? typeText(DynamicLLVM::LLVMTypeOf(value)) : "nothing"));
++		}
++		DynamicLLVM::LLVMBuildRet(builder, value);
++	}
++	DynamicLLVM::LLVMDisposeBuilder(builder);
++	DynamicLLVM::LLVMSetSection(declaration, "");
++	DynamicLLVM::LLVMSetLinkage(declaration, LLVMInternalLinkage);
++}
++
++// binds each `extern [[visible]]` declaration to the linked function of the name it refers to. A declaration with no such
++// function stays: the translation then fails as before ("support actual function calls").
++static void linkPipelineFunctions(LLVMModuleRef module, const std::vector<Iridium::LinkedFunction>* linked) {
++	if (!linked || linked->empty()) return;
++	for (auto& [declaration, referred]: visibleReferences(module)) {
++		if (!DynamicLLVM::LLVMIsDeclaration(declaration)) continue;
++		const Iridium::LinkedFunction* function = nullptr;
++		for (auto& f: *linked) if (f.name == referred) { function = &f; break; }
++		if (!function) continue;
++		size_t length = 0;
++		const char* declared = DynamicLLVM::LLVMGetValueName2(declaration, &length);
++		if (function->bitcode.empty()) stitchFunction(module, declaration, *function);
++		else linkFunctionModule(module, *function, std::string(declared, length));
++	}
++}
++
+ // returns whether the module read a table: its entries then need foldFunctionIDs after the passes
+ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<Iridium::AIR::VisibleFunctionSource>* visible) {
+ 	linkLibraryFunctions(module, visible);
+@@ -1465,7 +1636,7 @@ static void foldFunctionIDs(LLVMValueRef function) {
+ }
+ 
+ Iridium::AIR::Function::Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants,
+-	const std::vector<VisibleFunctionSource>* visible):
++	const std::vector<VisibleFunctionSource>* visible, const std::vector<LinkedFunction>* linked):
+ 	_name(name),
+ 	_type(type)
+ {
+@@ -1522,6 +1693,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// lab 3 v79: before inlining, which then inlines the dispatch. simplifycfg turns the dispatch's if-chain into a switch,
+ 	// and structurizecfg needs switches lowered first: without lower-switch it folded every comparison to false (MEASURED:
+ 	// the probe's lanes all took the fall-through; `br i1 false` in the dumped IR).
++	linkPipelineFunctions(moduleRef, linked);   // Indium 0098
+ 	const bool dispatched = lowerVisibleFunctionTables(moduleRef, visible);
+ 	rebuildMismatchedCalls(moduleRef);
+ 
+@@ -8125,7 +8297,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ };
+ 
+ Iridium::AIR::Library::Library(const void* data, size_t size, const std::vector<FunctionConstant>* constants, const std::string* only,
+-	const std::vector<std::string>* skip) {
++	const std::vector<std::string>* skip, const std::vector<LinkedFunction>* linked) {
+ 	ByteReader reader(data, size);
+ 
+ 	// the header has a minimum length of 88 bytes
+@@ -8235,7 +8407,7 @@ Iridium::AIR::Library::Library(const void* data, size_t size, const std::vector<
+ 	}
+ 	// lab 3 v79: every entry point sees all of the library's visible functions, wherever they sit in the list
+ 	for (auto& p: pending) {
+-		_functions.try_emplace(p.name, p.type, p.name, p.bitcode, p.size, constants, &_visible);
++		_functions.try_emplace(p.name, p.type, p.name, p.bitcode, p.size, constants, &_visible, linked);
+ 	}
+ };
+ 
+diff --git a/src/iridium/cache.cpp b/src/iridium/cache.cpp
+index 84bed60..908891f 100644
+--- a/src/iridium/cache.cpp
++++ b/src/iridium/cache.cpp
+@@ -178,3 +178,25 @@ std::string Iridium::functionRequest(const std::string& name, const std::vector<
+ 	for (const auto& c: constants) { w.u64(c.index); w.str(c.name); w.u64(c.bytes.size()); w.raw(c.bytes.data(), c.bytes.size()); }
+ 	return std::string(w.out.begin(), w.out.end());
+ }
++
++// Indium 0098: the linked functions are part of what was asked: the same function links other bodies into other SPIR-V
++static void writeLinked(Writer& w, const Iridium::LinkedFunction& l) {
++	w.str(l.name); w.str(l.symbol); w.u64(l.bitcode.size()); w.raw(l.bitcode.data(), l.bitcode.size());
++	w.u64(l.nodes.size());
++	for (const auto& n: l.nodes) {
++		w.str(n.function);
++		w.u64(n.arguments.size()); for (auto a: n.arguments) w.u64(uint64_t(a));
++		w.u64(n.controlDependencies.size()); for (auto d: n.controlDependencies) w.u64(d);
++	}
++	w.u64(uint64_t(l.output));
++	w.u64(l.functions.size()); for (const auto& f: l.functions) writeLinked(w, f);
++}
++
++std::string Iridium::functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants, const std::vector<LinkedFunction>& linked) {
++	std::string request = functionRequest(name, constants);
++	if (linked.empty()) return request;
++	Writer w;
++	w.str("linked"); w.u64(linked.size());
++	for (const auto& l: linked) writeLinked(w, l);
++	return request + std::string(w.out.begin(), w.out.end());
++}
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index 1a476b8..72f9b71 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -107,38 +107,88 @@ static bool stubEnabled() {
+ 	return !(v && strcmp(v, "0") == 0);
+ }
+ 
+-// the stage of `name` from the MTLB function list's TYPE tag (no bitcode parsed): 0 vertex, 1 fragment, 2 kernel, -1 unknown
+-static int headerStage(const void* data, size_t size, const std::string& name) {
++// the MTLB function list entry of `name` (no bitcode parsed): its TYPE tag (0 vertex, 1 fragment, 2 kernel, 3 and up the
++// others; -1 none) and its bitcode module. false if the library has no function of that name or its header does not read.
++static bool headerFunction(const void* data, size_t size, const std::string& name, int& type, const uint8_t*& bitcode, size_t& bitcodeSize) {
+ 	const uint8_t* b = static_cast<const uint8_t*>(data);
+ 	auto u16 = [&](size_t o) { uint16_t v; memcpy(&v, b + o, 2); return v; };
+ 	auto u32 = [&](size_t o) { uint32_t v; memcpy(&v, b + o, 4); return v; };
+ 	auto u64 = [&](size_t o) { uint64_t v; memcpy(&v, b + o, 8); return v; };
+-	if (size < 88 || memcmp(b, "MTLB", 4) != 0) return -1;
+-	uint64_t off = u64(24);
+-	if (off + 4 > size) return -1;
++	if (size < 88 || memcmp(b, "MTLB", 4) != 0) return false;
++	uint64_t off = u64(24), bcOffset = u64(72), bcSize = u64(80);
++	if (off + 4 > size || bcOffset > size || bcSize > size - bcOffset) return false;
+ 	uint32_t count = u32(off);
+ 	off += 4;
+ 	for (uint32_t i = 0; i < count; ++i) {
+-		if (off + 4 > size) return -1;
++		if (off + 4 > size) return false;
+ 		uint32_t group = u32(off);
+-		if (group < 4 || off + group > size) return -1;
++		if (group < 4 || off + group > size) return false;
+ 		size_t end = off + group, t = off + 4;
+ 		std::string fname;
+-		int type = -1;
++		int ftype = -1;
++		uint64_t mdsz = 0, fbc = UINT64_MAX;
+ 		while (t + 4 <= end) {
+ 			if (memcmp(b + t, "ENDT", 4) == 0) break;
+-			if (t + 6 > end) return -1;
++			if (t + 6 > end) return false;
+ 			uint16_t len = u16(t + 4);
+ 			size_t v = t + 6;
+-			if (v + len > end) return -1;
++			if (v + len > end) return false;
+ 			if (memcmp(b + t, "NAME", 4) == 0) fname.assign(reinterpret_cast<const char*>(b + v), strnlen(reinterpret_cast<const char*>(b + v), len));
+-			else if (memcmp(b + t, "TYPE", 4) == 0 && len >= 1) type = b[v];
++			else if (memcmp(b + t, "TYPE", 4) == 0 && len >= 1) ftype = b[v];
++			else if (memcmp(b + t, "MDSZ", 4) == 0 && len >= 8) mdsz = u64(v);
++			else if (memcmp(b + t, "OFFT", 4) == 0 && len >= 24) fbc = u64(v + 16);
+ 			t = v + len;
+ 		}
+-		if (fname == name) return (type >= 0 && type <= 2) ? type : -1;
++		if (fname == name) {
++			type = ftype;
++			bitcode = nullptr;
++			bitcodeSize = 0;
++			if (fbc < bcSize) {
++				// as AIR::Library: a function list without MDSZ sizes the module from its bitcode wrapper, else to the section's end
++				const uint8_t* bc = b + bcOffset + fbc;
++				size_t room = bcSize - fbc;
++				if (!mdsz && room >= 20 && bc[0] == 0xde && bc[1] == 0xc0 && bc[2] == 0x17 && bc[3] == 0x0b) mdsz = uint64_t(u32(bcOffset + fbc + 8)) + u32(bcOffset + fbc + 12);
++				if (!mdsz) mdsz = room;
++				if (mdsz <= room) { bitcode = bc; bitcodeSize = mdsz; }
++			}
++			return true;
++		}
+ 		off = end;
+ 	}
+-	return -1;
++	return false;
++}
++
++// the stage of `name` from the MTLB function list's TYPE tag: 0 vertex, 1 fragment, 2 kernel, -1 unknown
++static int headerStage(const void* data, size_t size, const std::string& name) {
++	int type = -1;
++	const uint8_t* bitcode = nullptr;
++	size_t bitcodeSize = 0;
++	if (!headerFunction(data, size, name, type, bitcode, bitcodeSize)) return -1;
++	return (type >= 0 && type <= 2) ? type : -1;
++}
++
++std::vector<uint8_t> Iridium::functionBitcode(const void* inputData, size_t inputSize, const std::string& name) {
++	int type = -1;
++	const uint8_t* bitcode = nullptr;
++	size_t bitcodeSize = 0;
++	if (!headerFunction(inputData, inputSize, name, type, bitcode, bitcodeSize) || !bitcode) return {};
++	return std::vector<uint8_t>(bitcode, bitcode + bitcodeSize);
++}
++
++std::vector<std::string> Iridium::linkedFunctionReferences(const void* inputData, size_t inputSize, const std::string& name) {
++	int type = -1;
++	const uint8_t* bitcode = nullptr;
++	size_t bitcodeSize = 0;
++	if (!headerFunction(inputData, inputSize, name, type, bitcode, bitcodeSize) || !bitcode) return {};
++	std::lock_guard<std::mutex> guard(translationLock());   // LLVM's global context
++	size_t unused = 0;
++	if (!llvmLoaded(unused)) return {};
++	try {
++		return AIR::visibleFunctionReferences(bitcode, bitcodeSize);
++	} catch (const std::exception& e) {
++		fprintf(stderr, "Iridium: reading %s's linked function references failed: %s\n", name.c_str(), e.what());
++		return {};
++	}
+ }
+ 
+ static void* stubFunction(int stage, const std::string& name, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
+@@ -206,12 +256,13 @@ static void reportStub(const std::string& name, int stage) {
+ 		(long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, name.c_str(), stages[stage], why.c_str());
+ }
+ 
+-static void* translateFunctionUncached(const void* inputData, size_t inputSize, const std::string& name, const std::vector<Iridium::FunctionConstant>& constants, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
++static void* translateFunctionUncached(const void* inputData, size_t inputSize, const std::string& name, const std::vector<Iridium::FunctionConstant>& constants,
++	const std::vector<Iridium::LinkedFunction>& linked, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
+ 	using namespace Iridium;
+ 	if (!llvmLoaded(outputSize)) return nullptr;
+ 	try {
+ 		// no values: the function as a whole-library translation gives it (a deferred library's function, L3-0348)
+-		AIR::Library lib(inputData, inputSize, constants.empty() ? nullptr : &constants, &name);
++		AIR::Library lib(inputData, inputSize, constants.empty() ? nullptr : &constants, &name, nullptr, linked.empty() ? nullptr : &linked);
+ 		if (lib.functionNames().empty()) {
+ 			throw std::runtime_error(lib.notEntryPoints().empty() ? "no function named " + name : name + " is not a vertex, fragment or kernel function");
+ 		}
+@@ -219,7 +270,8 @@ static void* translateFunctionUncached(const void* inputData, size_t inputSize,
+ 		lib.buildModule(builder, outputInfo, {});
+ 		return builder.finalize(outputSize);
+ 	} catch (const std::exception& e) {
+-		fprintf(stderr, "Iridium: translating %s%s failed: %s\n", name.c_str(), constants.empty() ? "" : " with function constants", e.what());
++		fprintf(stderr, "Iridium: translating %s%s%s failed: %s\n", name.c_str(), constants.empty() ? "" : " with function constants",
++			linked.empty() ? "" : " with linked functions", e.what());
+ 		lastFailure = e.what();
+ 		outputSize = 0;
+ 		return nullptr;
+@@ -239,10 +291,15 @@ void* Iridium::translate(const void* inputData, size_t inputSize, size_t& output
+ };
+ 
+ void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo) {
+-	const std::string request = functionRequest(name, constants);
++	return translateFunction(inputData, inputSize, name, constants, {}, outputSize, outputInfo);
++};
++
++void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants,
++	const std::vector<LinkedFunction>& linked, size_t& outputSize, OutputInfo& outputInfo) {
++	const std::string request = functionRequest(name, constants, linked);
+ 	std::lock_guard<std::mutex> guard(translationLock());
+ 	if (void* hit = cachedTranslation(inputData, inputSize, request, outputSize, outputInfo)) return hit;
+-	void* out = translateFunctionUncached(inputData, inputSize, name, constants, outputSize, outputInfo);
++	void* out = translateFunctionUncached(inputData, inputSize, name, constants, linked, outputSize, outputInfo);
+ 	if (out) storeTranslation(inputData, inputSize, request, out, outputSize, outputInfo);
+ 	else if (stubEnabled()) {   // lab 3 v148: a stub of the same stage, never cached
+ 		int stage = headerStage(inputData, inputSize, name);
+diff --git a/test/linked-functions/README.md b/test/linked-functions/README.md
+new file mode 100644
+index 0000000..0520f4c
+--- /dev/null
++++ b/test/linked-functions/README.md
+@@ -0,0 +1,22 @@
++# linked-functions
++
++Pipeline linked functions and function stitching (Indium 0098). `call_linked` calls an `extern [[visible]] float
++shade(float x, float t)` that its library does not define; the module declares it (section `air.externally_defined`) and
++names it in `!air.visible_function_references`. Metal binds it when a pipeline is made, by name, to a function in the
++pipeline's `MTLLinkedFunctions`: a library function given that name by `MTLFunctionDescriptor.specializedName`, or a
++stitched function built from an `MTLFunctionStitchingGraph`. RenderBox draws iOS 26's layered app icons this way
++(`custom_effect_fragment` calls a stitched `custom_fn`).
++
++The program checks, through Indium's `Library` API:
++- nothing linked: the library leaves `call_linked` out and `linkedFunctionReferences` names `shade`;
++- `mul_add` of the second library linked as `shade`: every thread writes `x * 3 + t`;
++- a stitched `shade` = `plus(twice(x), t)`, after a node that returns nothing: `2x + t`;
++- a stitched graph whose node is given too few arguments is refused.
++
++Both linked translations are written as `call_linked.<case>.spv` and validated with spirv-val.
++
++## Provenance of the modules
++
++No Metal compiler was used. `shadersrc/linked-functions.ll` and `shadersrc/linked-functions-effects.ll` are hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh linked-functions
+diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
+new file mode 100644
+index 0000000..c82f73a
+--- /dev/null
++++ b/test/linked-functions/linked-functions.cpp
+@@ -0,0 +1,150 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Indium 0098: pipeline linked functions and function stitching, from hand-written AIR (shadersrc/). call_linked calls an
++// `extern [[visible]] float shade(float x, float t)` its library does not define; linked-functions-effects is a second
++// library of visible functions. Checks:
++//   - with nothing linked, the library leaves call_linked out, and names `shade` as the function it needs;
++//   - linked to the library function mul_add under the name `shade` (MTLFunctionDescriptor.specializedName): x * 3 + t;
++//   - linked to a stitched `shade` (MTLFunctionStitchingGraph): plus(twice(x), t) after a node that returns nothing: 2x + t;
++//   - a stitched graph whose node is given the wrong number of arguments is refused.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "linked-functions.h"
++#include "linked-functions-effects.h"
++
++#include <indium/indium.hpp>
++#include <iridium/iridium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <functional>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++constexpr size_t threads = 64;
++
++bool run(Indium::Device& device, Indium::CommandQueue& queue, std::shared_ptr<Indium::Function> function, const char* what, float (*want)(float x, float t)) {
++	auto pipeline = function ? device.newComputePipelineState(function) : nullptr;
++	if (!pipeline) {
++		std::printf("FAIL %s: no pipeline\n", what);
++		return false;
++	}
++	std::vector<float> in(threads), poison(threads, -12345.0f);
++	for (size_t k = 0; k < threads; ++k) in[k] = float(k % 13) + 0.5f;
++	auto inBuffer = device.newBuffer(in.data(), in.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++	auto out = device.newBuffer(poison.data(), poison.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++	auto commandBuffer = queue.commandBuffer();
++	auto encoder = commandBuffer->computeCommandEncoder();
++	encoder->setComputePipelineState(pipeline);
++	encoder->setBuffer(out, 0, 0);
++	encoder->setBuffer(inBuffer, 0, 1);
++	encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++	encoder->endEncoding();
++	commandBuffer->commit();
++	commandBuffer->waitUntilCompleted();
++	std::vector<float> got(threads);
++	std::memcpy(got.data(), out->contents(), got.size() * sizeof(float));
++	for (size_t t = 0; t < threads; ++t) {
++		if (got[t] != want(in[t], float(t))) {
++			std::printf("FAIL %s: thread %zu: got %g, expected %g\n", what, t, got[t], want(in[t], float(t)));
++			return false;
++		}
++	}
++	std::printf("PASS %s\n", what);
++	return true;
++}
++
++// the SPIR-V of call_linked with `linked`, as <name>.<what>.spv for run-air-tests.sh to validate
++void writeSPIRV(const char* what, const std::vector<Indium::LinkedFunction>& linked) {
++	std::function<Iridium::LinkedFunction(const Indium::LinkedFunction&)> convert = [&](const Indium::LinkedFunction& f) {
++		Iridium::LinkedFunction out { f.name, f.symbol, f.bitcode, {}, f.output, {} };
++		for (auto& n: f.nodes) out.nodes.push_back({ n.function, n.arguments, n.controlDependencies });
++		for (auto& g: f.functions) out.functions.push_back(convert(g));
++		return out;
++	};
++	std::vector<Iridium::LinkedFunction> links;
++	for (auto& l: linked) links.push_back(convert(l));
++	size_t size = 0;
++	Iridium::OutputInfo info;
++	void* spirv = Iridium::translateFunction(linked_functions_metallib, linked_functions_metallib_len, "call_linked", {}, links, size, info);
++	if (!spirv) return;
++	if (FILE* f = std::fopen((std::string("call_linked.") + what + ".spv").c_str(), "wb")) { std::fwrite(spirv, 1, size, f); std::fclose(f); }
++	std::free(spirv);
++}
++
++Indium::LinkedFunction libraryFunction(Indium::Library& library, const char* name, const char* as) {
++	Indium::LinkedFunction f;
++	f.name = as;
++	f.symbol = name;
++	f.bitcode = library.functionBitcode(name);
++	return f;
++}
++
++}
++
++int main() {
++	setenv("FROSTLINE_INDIUM_STUB", "0", 1);   // a function that does not translate is nullptr, not a stub that draws nothing
++	Indium::init(nullptr, 0, false);
++	unsigned failures = 0;
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(linked_functions_metallib, linked_functions_metallib_len);
++		auto effects = device->newLibrary(linked_functions_effects_metallib, linked_functions_effects_metallib_len);
++		if (!library || !effects) {
++			std::printf("FAIL a library does not load\n");
++			++failures;
++		} else {
++			auto references = library->linkedFunctionReferences("call_linked");
++			bool unlinked = !library->newFunction("call_linked") && references.size() == 1 && references[0] == "shade";
++			std::printf("%s unlinked: left out, needs `shade`\n", unlinked ? "PASS" : "FAIL");
++			failures += !unlinked;
++
++			auto mulAdd = libraryFunction(*effects, "mul_add", "shade");
++			writeSPIRV("library", { mulAdd });
++			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { mulAdd }), "linked library function",
++				[](float x, float t) { return x * 3.0f + t; });
++
++			Indium::LinkedFunction stitched;
++			stitched.name = "shade";
++			stitched.functions = { libraryFunction(*effects, "twice", "twice"), libraryFunction(*effects, "plus", "plus"), libraryFunction(*effects, "touch", "touch") };
++			stitched.nodes = {
++				{ "twice", { -1 }, {} },        // 0: twice(argument 0)
++				{ "plus", { 0, -2 }, { 2 } },   // 1: plus(node 0, argument 1), after node 2
++				{ "touch", {}, {} },            // 2: returns nothing
++			};
++			stitched.output = 1;
++			writeSPIRV("stitched", { stitched });
++			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { stitched }), "stitched function",
++				[](float x, float t) { return x * 2.0f + t; });
++
++			auto bad = stitched;
++			bad.nodes[1].arguments = { 0 };   // plus takes two
++			bool refused = !library->newFunction("call_linked", {}, { bad });
++			std::printf("%s malformed stitched graph refused\n", refused ? "PASS" : "FAIL");
++			failures += !refused;
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/linked-functions/shadersrc/linked-functions-effects.ll b/test/linked-functions/shadersrc/linked-functions-effects.ll
+new file mode 100644
+index 0000000..ea4f40a
+--- /dev/null
++++ b/test/linked-functions/shadersrc/linked-functions-effects.ll
+@@ -0,0 +1,34 @@
++; Hand-written AIR (no Metal compiler): a second library of visible functions, as [[visible]] / [[stitchable]] functions:
++;   float mul_add(float a, float b) { return a * 3 + b; }   float twice(float x) { return x * 2; }
++;   float plus(float a, float b) { return a + b; }           void touch() { }
++; air-test visible: mul_add
++; air-test visible: twice
++; air-test visible: plus
++; air-test visible: touch
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++define float @mul_add(float %a, float %b) {
++  %m = fmul float %a, 3.000000e+00
++  %r = fadd float %m, %b
++  ret float %r
++}
++
++define float @twice(float %x) {
++  %r = fmul float %x, 2.000000e+00
++  ret float %r
++}
++
++define float @plus(float %a, float %b) {
++  %r = fadd float %a, %b
++  ret float %r
++}
++
++define void @touch() {
++  ret void
++}
++
++!air.version = !{!20}
++!air.language_version = !{!21}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
+diff --git a/test/linked-functions/shadersrc/linked-functions.ll b/test/linked-functions/shadersrc/linked-functions.ll
+new file mode 100644
+index 0000000..dc2191a
+--- /dev/null
++++ b/test/linked-functions/shadersrc/linked-functions.ll
+@@ -0,0 +1,37 @@
++; Hand-written AIR (no Metal compiler): a kernel that calls an `extern [[visible]]` function, the form a Metal compiler emits for
++;   [[visible]] extern float shade(float x, float t);
++;   kernel void call_linked(device float* out, const device float* in, uint tid) { out[tid] = shade(in[tid], float(tid)); }
++; The library does not define `shade`: a pipeline links it (MTLLinkedFunctions), either a library function named `shade`
++; by MTLFunctionDescriptor.specializedName, or a stitched function (MTLFunctionStitchingGraph) of that name.
++; air-test linked-only: call_linked
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++define void @call_linked(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %i = zext i32 %tid to i64
++  %pin = getelementptr inbounds float, ptr addrspace(1) %in, i64 %i
++  %x = load float, ptr addrspace(1) %pin, align 4
++  %t = uitofp i32 %tid to float
++  %r = call float @shade.MTL_VISIBLE_FN_REF(float %x, float %t)
++  %pout = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %pout, align 4
++  ret void
++}
++
++declare float @shade.MTL_VISIBLE_FN_REF(float, float) section "air.externally_defined"
++
++!air.kernel = !{!0}
++!air.version = !{!20}
++!air.language_version = !{!21}
++!air.visible_function_references = !{!30}
++
++!0 = !{ptr @call_linked, !10, !11}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"in"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
++!30 = !{!"air.visible_function_reference", ptr @shade.MTL_VISIBLE_FN_REF, !"shade"}
+diff --git a/test/run-air-tests.sh b/test/run-air-tests.sh
+index 5ff02cf..043c6ec 100755
+--- a/test/run-air-tests.sh
++++ b/test/run-air-tests.sh
+@@ -35,19 +35,36 @@ for t in $tests; do
+ 		python3 "$here/air-ops/make-metallib.py" "$out/$t/$t.air" "$out/$t/$t.metallib" $kernels &&
+ 		(cd "$out/$t" && xxd -i -n "$(echo "${t}_metallib" | tr - _)" "$t.metallib" > "$t.h")
+ 	fi &&
++	# Indium 0098: further libraries of a test (shadersrc/<test>-<name>.ll, e.g. the functions a pipeline links): each its own
++	# metallib and header, its kernels and its "; air-test visible: NAME" functions listed
++	for extra in "$here/$t/shadersrc/$t"-*.ll; do
++		[ -f "$extra" ] || continue
++		x=$(basename "$extra" .ll)
++		xk="$(sed -n 's/^define void @\([A-Za-z0-9_]*\)(.*/kernel:\1 /p' "$extra")$(sed -n 's/^; air-test visible: \([A-Za-z0-9_]*\)$/visible:\1 /p' "$extra")"
++		llvm-as-19 "$extra" -o "$out/$t/$x.air" &&
++		python3 "$here/air-ops/make-metallib.py" "$out/$t/$x.air" "$out/$t/$x.metallib" $xk &&
++		(cd "$out/$t" && xxd -i -n "$(echo "${x}_metallib" | tr - _)" "$x.metallib" > "$x.h") || { echo "$t: BUILD FAILED ($x)"; status=1; continue 2; }
++	done
+ 	clang++-19 -std=c++17 -O1 -I"$out/$t" -I"$here/../include" -I"$here/../private-include" "$here/$t/$t.cpp" "$@" -L"$INDIUM_BUILD" -lindium -liridium -Wl,-rpath,"$INDIUM_BUILD" -lpthread -o "$out/$t/t" ||
+ 	{ echo "$t: BUILD FAILED"; status=1; continue; }
+ 	if (cd "$out/$t" && timeout 120 ./t > run.log 2>&1); then result=ok; else result=FAILED; status=1; fi
+ 	invalid=""
+ 	if [ -n "$validate" ] && [ -n "$names" ]; then
+-		"$validate" "$out/$t/$t.metallib" "$out/$t" $names > "$out/$t/spv.log" 2>&1
+-		for n in $names; do
+-			spirv-val --target-env vulkan1.3 "$out/$t/$n.spv" > "$out/$t/$n.val" 2>&1 ||
+-				{ invalid="$invalid$t: INVALID SPIR-V $n: $(head -1 "$out/$t/$n.val" | cut -c1-200)
++		# Indium 0098: "; air-test linked-only: NAME" kernels translate only with linked functions; the test's own program
++		# writes those translations (<name>.<case>.spv), and every module in the folder is validated
++		alone=""
++		for n in $names; do grep -q "^; air-test linked-only: $n\$" "$ll" || alone="$alone $n"; done
++		[ -n "$alone" ] && "$validate" "$out/$t/$t.metallib" "$out/$t" $alone > "$out/$t/spv.log" 2>&1
++		for n in $alone; do [ -f "$out/$t/$n.spv" ] || { invalid="$invalid$t: NO SPIR-V for $n
++"; result=FAILED; status=1; }; done
++		for spv in "$out/$t"/*.spv; do
++			[ -f "$spv" ] || continue
++			spirv-val --target-env vulkan1.3 "$spv" > "${spv%.spv}.val" 2>&1 ||
++				{ invalid="$invalid$t: INVALID SPIR-V $(basename "$spv" .spv): $(head -1 "${spv%.spv}.val" | cut -c1-200)
+ "; result=FAILED; status=1; }
+ 		done
+ 	fi
+-	echo "$t: $result pass=$(grep -c '^PASS' "$out/$t/run.log") fail=$(grep -c '^FAIL' "$out/$t/run.log")"
++	echo "$t: $result pass=$(grep -c '^PASS' "$out/$t/run.log") fail=$(grep -c '^FAIL' "$out/$t/run.log") spirv-val=$(ls "$out/$t" | grep -c '\.val$')"
+ 	grep '^FAIL\|^SKIP' "$out/$t/run.log" | head -12
+ 	printf '%s' "$invalid"
+ done

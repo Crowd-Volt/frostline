@@ -59,13 +59,17 @@ static void denv_release(struct denv *e) {
     memset(e, 0, sizeof(*e));
 }
 
-/* lab 2 C180: the Indium Metal layer's settings for a UI test's app under test. uind is the job's
- * LINUX_DISPLAY_UITARGET_INDIUM_METAL value (NULL or "" = not this job). The only accepted value is the layer's fixed path.
- * Every FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_<X>=<v> in the base becomes FROSTLINE_INDIUM_<X>=<v>.
+/* The Indium Metal layer's settings for one job: lab 2 C180's UI test app under test, or a hosted daemon that draws with Metal
+ * through the runtime's own frameworks (iconservicesagent: CoreUI renders the layered app icons with a Metal device; without one
+ * it traps and every icon stays a grey tile). uind is the layer path the job asked for (NULL or "" = not this job); the only
+ * accepted value is the layer's fixed path. Every FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_<X>=<v> in the base becomes
+ * FROSTLINE_INDIUM_<X>=<v>. system_images = 1 (a daemon) also sets FROSTLINE_INDIUM_METAL_SCOPE=all: the device goes to the
+ * runtime's frameworks, which are the only Metal callers there (the app's own images are the scope otherwise), and its shader
+ * cache is LINUX_DISPLAY_DAEMON_INDIUM_CACHE (the app's FROSTLINE_INDIUM_CACHE is dropped).
  * 0 (with *added = how many), -1 = refused value, -2 = the vector is full or no memory. The caller releases e on failure. */
 #define DENV_INDIUM_LAYER "/usr/lib/libFrostlineIndiumMetal.dylib"
 #define DENV_CHILD_ENV_PREFIX "FROSTLINE_CHILD_ENV_"
-static int denv_add_uitarget_indium(struct denv *e, const char *uind, int *added) {
+static int denv_add_indium(struct denv *e, const char *uind, int system_images, int *added) {
     *added = 0;
     if (!uind || !*uind) return 0;
     if (strcmp(uind, DENV_INDIUM_LAYER)) return -1;
@@ -76,8 +80,20 @@ static int denv_add_uitarget_indium(struct denv *e, const char *uind, int *added
         const char *eq = strchr(kv + pl, '='); char k[128]; size_t kl = eq ? (size_t)(eq - (kv + pl)) : 0;
         if (!eq || kl >= sizeof(k)) continue;
         memcpy(k, kv + pl, kl); k[kl] = 0;
+        if (system_images && !strcmp(k, "FROSTLINE_INDIUM_CACHE")) continue;   /* SEC-3490 F1: a daemon never takes the app's cache */
         if (denv_set(e, k, eq + 1)) return -2;
         (*added)++;
+    }
+    if (system_images) {
+        if (denv_set(e, "FROSTLINE_INDIUM_METAL_SCOPE", "all")) return -2;
+        (*added)++;
+        /* SEC-3490 F1: its own shader cache, a folder only the device host may write (run.py --daemon-indium-cache), never one an
+         * app generation can: Mesa's entries there are native code the daemon runs. Not set = no cache. */
+        const char *dc = denv_get(e, "LINUX_DISPLAY_DAEMON_INDIUM_CACHE");
+        if (dc && *dc) {
+            if (denv_set(e, "FROSTLINE_INDIUM_CACHE", dc)) return -2;
+            (*added)++;
+        }
     }
     return 0;
 }
@@ -92,6 +108,12 @@ static int denv_tag_listed(const char *list, const char *tag) {
         q = qe ? qe + 1 : NULL;
     }
     return 0;
+}
+
+/* 1 when the job is a hosted daemon named in LINUX_DISPLAY_DAEMON_INDIUM_METAL (an exact tag of the comma list): its Indium layer
+ * (denv_add_indium with system_images = 1). Never an extension job (ext) or a view service (tag vs_*). */
+static int denv_daemon_indium(struct denv *e, const char *tag, int ext) {
+    return !ext && strncmp(tag, "vs_", 3) && denv_tag_listed(denv_get(e, "LINUX_DISPLAY_DAEMON_INDIUM_METAL"), tag);
 }
 
 /* The os_log mode of a hosted job (launcher.c daemon_spawn). Every job runs with OS_ACTIVITY_MODE=disable, as the app child

@@ -951,6 +951,13 @@ class LaunchExecStopPost(unittest.TestCase):
             names = [name for kind, name, dn in shown if kind == 'appdata' and dn == 'dn-12345678']
             self.assertEqual(len(names), len(shown))
             self.assertEqual(sorted(names), ['d1/.com.a.lock', 'd1/.frostline-indium', 'd1/com.a'])
+            self.assertFalse((data / '.frostline-indium-daemon').exists())   # SEC-3490 F1: only a launch with Metal daemons sees theirs
+            shown.clear()
+            ns['tree_grant'](state, argv + ['--daemon-indium-cache', str(data / '.frostline-indium-daemon')], prefix,
+                             state / 'controller-runs/c1', None, None)
+            self.assertIn('d1/.frostline-indium-daemon', [name for kind, name, dn in shown])
+            self.assertTrue((data / '.frostline-indium-daemon').is_dir())
+            shown.clear()
             self.assertLess(names.index('d1/com.a'), names.index('d1/.com.a.lock'))   # a lock is shown beside its shown store
             self.assertFalse([e for e in grant if e['path'].startswith('appdata/')])
             self.assertTrue((data / '.com.a.lock').is_file())

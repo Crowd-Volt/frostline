@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 19 Dec 2026 00:11:16 +0000
+Subject: [PATCH 099/100] feat(iridium): vector function constants take their
+ supplied value
+
+A function constant of vector type (uint4, float2, half3, bool2 ...) now takes the value supplied for it: its elements,
+packed one after another as MTLFunctionConstantValues holds them (bool 1 byte, half 2, float and int 4). Only scalars
+were read before; a vector constant was left at zero as if it were undefined. RenderBox passes one uint4,
+RB::Shader::Constant::_shader_state, and derives its flags from it in air.static_init (has_clip_coverage, has_blend,
+has_tables, gradient buffers): all of them read false, so its colour fragments never read the coverage their stencil
+pass wrote and discarded every pixel. MEASURED: iOS 26's layered Settings icons drew nothing.
+
+An integer constant wider than 64 bits (no Metal type is) is refused and left undefined, never copied past the 64-bit
+scratch value. test/vector-function-constants runs a uint4, a short uint4 and an i128 on the device.
+---
+ src/iridium/air.cpp                           | 40 +++++++--
+ test/vector-function-constants/README.md      | 19 ++++
+ .../shadersrc/vector-function-constants.ll    | 54 ++++++++++++
+ .../vector-function-constants.cpp             | 88 +++++++++++++++++++
+ 4 files changed, 192 insertions(+), 9 deletions(-)
+ create mode 100644 test/vector-function-constants/README.md
+ create mode 100644 test/vector-function-constants/shadersrc/vector-function-constants.ll
+ create mode 100644 test/vector-function-constants/vector-function-constants.cpp
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 565b137..e6be4f8 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -802,16 +802,38 @@ static void specializeFunctionConstants(LLVMModuleRef module, LLVMValueRef entry
+ 			}
+ 			if (supplied) {
+ 				auto type = DynamicLLVM::LLVMGlobalGetValueType(global);
+-				LLVMValueRef value = nullptr;
+ 				const auto& b = supplied->bytes;
+-				switch (DynamicLLVM::LLVMGetTypeKind(type)) {
+-					case LLVMFloatTypeKind: if (b.size() >= 4) { float f; memcpy(&f, b.data(), 4); value = DynamicLLVM::LLVMConstReal(type, f); } break;
+-					case LLVMHalfTypeKind: if (b.size() >= 2) { uint16_t h; memcpy(&h, b.data(), 2); value = DynamicLLVM::LLVMConstReal(type, (double)*reinterpret_cast<const __fp16*>(&h)); } break;
+-					case LLVMIntegerTypeKind: {
+-						size_t width = DynamicLLVM::LLVMGetIntTypeWidth(type), bytes = width <= 8 ? 1 : width / 8;
+-						if (b.size() >= bytes) { uint64_t v = 0; memcpy(&v, b.data(), bytes); value = DynamicLLVM::LLVMConstInt(type, width == 1 ? (v != 0) : v, false); }
+-					} break;
+-					default: break;
++				// one scalar at `at`, as MTLFunctionConstantValues packs it (bool 1 byte, half 2, float/int 4)
++				auto scalar = [&](LLVMTypeRef t, size_t at, size_t& size) -> LLVMValueRef {
++					switch (DynamicLLVM::LLVMGetTypeKind(t)) {
++						case LLVMFloatTypeKind: size = 4; if (b.size() >= at + 4) { float f; memcpy(&f, b.data() + at, 4); return DynamicLLVM::LLVMConstReal(t, f); } break;
++						case LLVMHalfTypeKind: size = 2; if (b.size() >= at + 2) { uint16_t h; memcpy(&h, b.data() + at, 2); return DynamicLLVM::LLVMConstReal(t, (double)*reinterpret_cast<const __fp16*>(&h)); } break;
++						case LLVMIntegerTypeKind: {
++							size_t width = DynamicLLVM::LLVMGetIntTypeWidth(t);
++							if (width > 64) break;   // no Metal type is wider; refused (left undefined), never copied past v
++							size = width <= 8 ? 1 : width / 8;
++							if (b.size() >= at + size) { uint64_t v = 0; memcpy(&v, b.data() + at, size); return DynamicLLVM::LLVMConstInt(t, width == 1 ? (v != 0) : v, false); }
++						} break;
++						default: break;
++					}
++					return nullptr;
++				};
++				LLVMValueRef value = nullptr;
++				size_t size = 0;
++				if (DynamicLLVM::LLVMGetTypeKind(type) == LLVMVectorTypeKind) {
++					// a vector constant (RenderBox's uint4 _shader_state): its elements packed one after another. MEASURED before:
++					// it was left at zero, so every flag RenderBox derives from it read false and its colour fragments never
++					// read their coverage: iOS 26's layered Settings icons drew nothing.
++					auto element = DynamicLLVM::LLVMGetElementType(type);
++					std::vector<LLVMValueRef> elements(DynamicLLVM::LLVMGetVectorSize(type));
++					size_t at = 0;
++					for (auto& e: elements) {
++						if (!(e = scalar(element, at, size))) break;
++						at += size;
++					}
++					if (!elements.empty() && elements.back()) value = DynamicLLVM::LLVMConstVector(elements.data(), (unsigned)elements.size());
++				} else {
++					value = scalar(type, 0, size);
+ 				}
+ 				if (value) {
+ 					DynamicLLVM::LLVMSetInitializer(global, value);
+diff --git a/test/vector-function-constants/README.md b/test/vector-function-constants/README.md
+new file mode 100644
+index 0000000..299d878
+--- /dev/null
++++ b/test/vector-function-constants/README.md
+@@ -0,0 +1,19 @@
++# vector-function-constants
++
++Function constants as the Metal compiler emits them: externally initialised constant globals listed in
++`!air.function_constants`, read by an `air.static_init` function that derives the shader's own globals.
++
++`vector_constants` writes `vc.z`, `vc.w` and the low 32 bits of `wide`:
++
++- **0099:** a `uint4` constant takes the value supplied for it, elements packed one after another as
++  MTLFunctionConstantValues holds them. Before, only scalars were read and a vector stayed at zero. RenderBox derives every
++  flag from one `uint4` this way.
++- **A short vector is refused:** a `uint4` given 8 bytes is refused as a whole (zeros).
++- **Wide integers are refused (SEC-3490 F3):** an `i128` constant is wider than any Metal type. It reads as undefined (zero)
++  and is never copied past the translator's 64-bit scratch value.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/vector-function-constants.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh vector-function-constants
+diff --git a/test/vector-function-constants/shadersrc/vector-function-constants.ll b/test/vector-function-constants/shadersrc/vector-function-constants.ll
+new file mode 100644
+index 0000000..1b706d1
+--- /dev/null
++++ b/test/vector-function-constants/shadersrc/vector-function-constants.ll
+@@ -0,0 +1,54 @@
++; Hand-written AIR (no Metal compiler): function constants as the Metal compiler emits them. Each is an externally initialised
++; constant global listed in !air.function_constants, and an air.static_init function derives the shader's own globals from
++; them before the kernel runs.
++; - a uint4 (index 0): its elements 2 and 3 become two flags (Iridium 0099: a vector constant takes the value supplied for it;
++;   before it was left at zero)
++; - an i128 (index 1): wider than any Metal type, so it is refused and reads as undefined (zero here), never copied past the
++;   translator's 64-bit scratch value (SEC-3490 F3)
++; out[0] = vc.z, out[1] = vc.w, out[2] = (i32) wide
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++@vc_fc_init = internal unnamed_addr addrspace(2) constant <4 x i32> zeroinitializer, section "air.fc_initializer", align 16
++@wide_fc_init = internal unnamed_addr addrspace(2) constant i128 0, section "air.fc_initializer", align 16
++@vc_z = internal unnamed_addr addrspace(2) global i32 0, align 4
++@vc_w = internal unnamed_addr addrspace(2) global i32 0, align 4
++@wide_low = internal unnamed_addr addrspace(2) global i32 0, align 4
++
++define internal void @static_init() section "air.static_init" {
++  %v = load <4 x i32>, ptr addrspace(2) @vc_fc_init, align 16
++  %z = extractelement <4 x i32> %v, i64 2
++  %w = extractelement <4 x i32> %v, i64 3
++  store i32 %z, ptr addrspace(2) @vc_z, align 4
++  store i32 %w, ptr addrspace(2) @vc_w, align 4
++  %x = load i128, ptr addrspace(2) @wide_fc_init, align 16
++  %l = trunc i128 %x to i32
++  store i32 %l, ptr addrspace(2) @wide_low, align 4
++  ret void
++}
++
++define void @vector_constants(ptr addrspace(1) %out, i32 %tid) {
++  %z = load i32, ptr addrspace(2) @vc_z, align 4
++  %w = load i32, ptr addrspace(2) @vc_w, align 4
++  %l = load i32, ptr addrspace(2) @wide_low, align 4
++  store i32 %z, ptr addrspace(1) %out, align 4
++  %o1 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 1
++  store i32 %w, ptr addrspace(1) %o1, align 4
++  %o2 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 2
++  store i32 %l, ptr addrspace(1) %o2, align 4
++  ret void
++}
++
++!air.kernel = !{!0}
++!air.function_constants = !{!30, !31}
++!air.version = !{!20}
++!air.language_version = !{!21}
++!0 = !{ptr @vector_constants, !10, !11}
++!10 = !{}
++!11 = !{!12, !13}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"int", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
++!30 = !{ptr addrspace(2) @vc_fc_init, !"uint4", !"vc", i32 0, i1 true}
++!31 = !{ptr addrspace(2) @wide_fc_init, !"int128", !"wide", i32 1, i1 true}
+diff --git a/test/vector-function-constants/vector-function-constants.cpp b/test/vector-function-constants/vector-function-constants.cpp
+new file mode 100644
+index 0000000..f9ee504
+--- /dev/null
++++ b/test/vector-function-constants/vector-function-constants.cpp
+@@ -0,0 +1,88 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Runs vector_constants in vector-function-constants.metallib (shadersrc/vector-function-constants.ll, hand-written AIR) with
++// function constants: a uint4 at index 0, whose elements 2 and 3 the static initialiser keeps, and an i128 at index 1.
++// - Iridium 0099: the uint4 takes the value supplied for it (before, a vector constant was left at zero).
++// - SEC-3490 F3: an integer constant wider than 64 bits is refused (read as zero here), never copied past the translator's
++//   64-bit scratch value.
++// - A vector given fewer bytes than it holds is refused as a whole.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "vector-function-constants.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++static Indium::FunctionConstantValue constant(size_t index, const void* bytes, size_t size) {
++	Indium::FunctionConstantValue c;
++	c.index = index;
++	c.bytes.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + size);
++	return c;
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	unsigned failures = 0;
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(vector_function_constants_metallib, vector_function_constants_metallib_len);
++		const uint32_t vc[4] = { 11, 22, 33, 44 };
++		uint8_t wide[16];
++		std::memset(wide, 0x7f, sizeof(wide));
++		struct Case {
++			const char* name;
++			std::vector<Indium::FunctionConstantValue> constants;
++			int32_t want[3];
++		} cases[] = {
++			{ "uint4 and a refused i128", { constant(0, vc, sizeof(vc)), constant(1, wide, sizeof(wide)) }, { 33, 44, 0 } },
++			{ "a uint4 given 8 bytes", { constant(0, vc, 8) }, { 0, 0, 0 } },
++		};
++		for (auto& c: cases) {
++			auto function = library ? library->newFunction("vector_constants", c.constants) : nullptr;
++			auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++			if (!pipeline) {
++				std::printf("FAIL %s: no pipeline\n", c.name);
++				++failures;
++				continue;
++			}
++			std::vector<int32_t> poison(3, 12345);
++			auto out = device->newBuffer(poison.data(), poison.size() * sizeof(int32_t), Indium::ResourceOptions::StorageModeShared);
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			encoder->setBuffer(out, 0, 0);
++			encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { 1, 1, 1 });
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++			int32_t got[3];
++			std::memcpy(got, out->contents(), sizeof(got));
++			bool ok = !std::memcmp(got, c.want, sizeof(got));
++			std::printf("%s %s: got %d %d %d, expected %d %d %d\n", ok ? "PASS" : "FAIL", c.name, got[0], got[1], got[2], c.want[0], c.want[1], c.want[2]);
++			failures += !ok;
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}

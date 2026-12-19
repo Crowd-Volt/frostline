@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 14 Dec 2026 23:56:09 +0000
+Subject: [PATCH] feat(iridium): a pointer phi takes an input over a back edge
+
+What: a phi of device or constant pointers (a byte PhysicalStorageBuffer pointer since 0036) whose input comes over a back
+edge, and so is defined after the phi, names that input's cast by an association key (the value's address + 1). The cast
+takes the key when the input is translated, right after its definition, and endFunction fills the operand in, as it does
+for every other value over a back edge.
+
+Why: a pointer stepped in a loop (`for (...) { ... *p ...; p++; }`) was refused ("pointer phi over a back edge") and the
+whole function was left out. RenderBox's path vertex functions (iconservicesagent's layered icons) are one such form.
+
+Test: test/pointer-phi-loop (hand-written AIR, run-air-tests.sh): pointer_walk was left out before; after, it translates,
+validates (spirv-val, vulkan1.3) and sums right on lavapipe. Every other hand-written AIR test kernel's SPIR-V is unchanged.
+---
+ src/iridium/air.cpp                           | 23 ++++--
+ test/pointer-phi-loop/README.md               | 16 ++++
+ test/pointer-phi-loop/pointer-phi-loop.cpp    | 77 +++++++++++++++++++
+ .../shadersrc/pointer-phi-loop.ll             | 43 +++++++++++
+ 4 files changed, 154 insertions(+), 5 deletions(-)
+ create mode 100644 test/pointer-phi-loop/README.md
+ create mode 100644 test/pointer-phi-loop/pointer-phi-loop.cpp
+ create mode 100644 test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index f7e8beb..d004502 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -6541,7 +6541,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	// its result ID up front.
+ 	// lab 3 v79 (indium 0036): a phi of device or constant pointers (RealityKit's fsRealityPbr chooses between two constant
+ 	// structs) is a byte PhysicalStorageBuffer pointer; each incoming value is cast to it right after its definition, which
+-	// dominates the edge. Incoming values over a back edge, null constants and non-buffer pointers are refused by name.
++	// dominates the edge (one over a back edge too: Indium 0095). Constants other than null and non-buffer pointers are refused
++	// by name.
+ 	std::set<LLVMValueRef> pointerPhiInputs, samplerPhiInputs, samplerPhis;
+ 	std::unordered_map<LLVMValueRef, SPIRV::ResultID> pointerPhiCasts;
+ 	SPIRV::ResultID bytePointerType = SPIRV::ResultIDInvalid;
+@@ -6551,6 +6552,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		auto space = DynamicLLVM::LLVMGetPointerAddressSpace(t);
+ 		return (space == 1 || space == 2) && devicePointersEnabled();
+ 	};
++	// Indium 0095: the association key of an input's cast (LLVM values are aligned, so value + 1 is no value's own key)
++	auto pointerPhiCastKey = [](LLVMValueRef value) { return reinterpret_cast<uintptr_t>(value) + 1; };
+ 	auto castToBytePointer = [&](LLVMValueRef value, SPIRV::ResultID id) {
+ 		auto type = builder.reverseLookupType(builder.lookupResultType(id));
+ 		if (!type || type->backingType != SPIRV::Type::BackingType::Pointer || type->pointerStorageClass != SPIRV::StorageClass::PhysicalStorageBuffer) {
+@@ -6559,10 +6562,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			if (text.size() > 120) text.resize(120);
+ 			throw ImpossibleResultID("pointer phi over a pointer that is not a buffer address (" + text + ")");
+ 		}
+-		if (builder.lookupResultType(id) == bytePointerType) { pointerPhiCasts[value] = id; return; }
+-		auto cast = builder.encodeBitcast(bytePointerType, id);
+-		builder.setResultType(cast, bytePointerType);
++		auto cast = id;
++		if (builder.lookupResultType(id) != bytePointerType) {
++			cast = builder.encodeBitcast(bytePointerType, id);
++			builder.setResultType(cast, bytePointerType);
++		}
+ 		pointerPhiCasts[value] = cast;
++		// Indium 0095: a phi emitted before this definition (its input over a back edge) takes the cast by this key
++		builder.associateExistingResultID(cast, pointerPhiCastKey(value));
+ 	};
+ 	// a phi choosing between sampler arguments (RealityKit's fsRealityPbr: dynamicSampler0..7, chained through structurizecfg's
+ 	// flow phis) is a phi of the loaded samplers: a pointer phi is one if any input is a sampler argument or such a phi
+@@ -7878,7 +7885,13 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 								forwardValues.push_back(0);
+ 								continue;
+ 							}
+-							if (forward) throw ImpossibleResultID("pointer phi over a back edge");
++							if (forward) {
++								// Indium 0095: an input over a back edge (a pointer stepped in a loop) is cast right after its
++								// definition, later in this function; endFunction fills the operand in from the cast's key
++								variablesAndBlocks.push_back(std::make_pair(SPIRV::ResultIDInvalid, label));
++								forwardValues.push_back(pointerPhiCastKey(variable));
++								continue;
++							}
+ 						}
+ 						variablesAndBlocks.push_back(std::make_pair(forward ? SPIRV::ResultIDInvalid : llvmValueToResultID(builder, variable), label));
+ 						forwardValues.push_back(forward ? reinterpret_cast<uintptr_t>(variable) : 0);
+diff --git a/test/pointer-phi-loop/README.md b/test/pointer-phi-loop/README.md
+new file mode 100644
+index 0000000..eecbba3
+--- /dev/null
++++ b/test/pointer-phi-loop/README.md
+@@ -0,0 +1,16 @@
++# pointer-phi-loop
++
++A device pointer stepped round a loop: its phi takes the stepped pointer (`p + 1`) over the back edge, which is defined
++after the phi. A pointer phi is a byte PhysicalStorageBuffer pointer whose inputs are cast to it right after their
++definitions (0036); an input over a back edge had no cast yet when the phi was emitted, and Iridium left the function out
++("pointer phi over a back edge"). The phi now names the cast by a key that the cast takes when its definition is
++translated, and the operand is filled in at the end of the function, like any other value over a back edge.
++
++`pointer_walk`: thread t sums `in[4t .. 4t + n - 1]` with `n = (t & 3) + 1` (a run-time trip count, so the loop stays a
++loop). Before: left out. After: translates, spirv-val clean, and every thread's sum is right on lavapipe.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/pointer-phi-loop.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh pointer-phi-loop
+diff --git a/test/pointer-phi-loop/pointer-phi-loop.cpp b/test/pointer-phi-loop/pointer-phi-loop.cpp
+new file mode 100644
+index 0000000..8c5806f
+--- /dev/null
++++ b/test/pointer-phi-loop/pointer-phi-loop.cpp
+@@ -0,0 +1,77 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Runs pointer_walk in pointer-phi-loop.metallib (shadersrc/pointer-phi-loop.ll, hand-written AIR): a device pointer stepped
++// round a loop of a run-time length, so its phi takes the stepped pointer over the back edge. Before, Iridium left the
++// kernel out ("pointer phi over a back edge"). Thread t sums in[4t .. 4t + n - 1] with n = (t & 3) + 1.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "pointer-phi-loop.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	unsigned failures = 0;
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(pointer_phi_loop_metallib, pointer_phi_loop_metallib_len);
++		auto function = library ? library->newFunction("pointer_walk") : nullptr;
++		auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++		if (!pipeline) {
++			std::printf("FAIL pointer_walk: left out of the library\n");
++			++failures;
++		} else {
++			constexpr size_t threads = 64;
++			std::vector<float> in(threads * 4), poison(threads, -12345.0f);
++			for (size_t k = 0; k < in.size(); ++k) in[k] = float(k % 97) + 0.25f;
++			auto inBuffer = device->newBuffer(in.data(), in.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++			auto out = device->newBuffer(poison.data(), poison.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			encoder->setBuffer(out, 0, 0);
++			encoder->setBuffer(inBuffer, 0, 1);
++			encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++			std::vector<float> got(threads);
++			std::memcpy(got.data(), out->contents(), got.size() * sizeof(float));
++			bool ok = true;
++			for (size_t t = 0; t < threads; ++t) {
++				float want = 0;
++				for (size_t j = 0; j < (t & 3) + 1; ++j) want += in[t * 4 + j];
++				if (got[t] != want) {
++					if (ok) std::printf("  pointer_walk: thread %zu: got %g, expected %g\n", t, got[t], want);
++					ok = false;
++				}
++			}
++			std::printf("%s pointer_walk\n", ok ? "PASS" : "FAIL");
++			failures += !ok;
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll b/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
+new file mode 100644
+index 0000000..c8d5f65
+--- /dev/null
++++ b/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
+@@ -0,0 +1,43 @@
++; Hand-written AIR (no Metal compiler): a device pointer carried round a loop, the form a Metal compiler emits for
++;   device const float* p = in + tid * 4; for (j = 0; j < n; j++) { sum += *p; p++; }   with n = (tid & 3) + 1
++; The phi's input over the back edge (p + 1) is defined after the phi. Each thread sums its first n of four inputs.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++define void @pointer_walk(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %base = mul i32 %tid, 4
++  %b64 = zext i32 %base to i64
++  %start = getelementptr inbounds float, ptr addrspace(1) %in, i64 %b64
++  %low = and i32 %tid, 3
++  %n = add i32 %low, 1
++  br label %loop
++loop:
++  %j = phi i32 [ 0, %entry ], [ %jn, %loop ]
++  %p = phi ptr addrspace(1) [ %start, %entry ], [ %pn, %loop ]
++  %sum = phi float [ 0.000000e+00, %entry ], [ %sumn, %loop ]
++  %v = load float, ptr addrspace(1) %p, align 4
++  %sumn = fadd float %sum, %v
++  %pn = getelementptr inbounds float, ptr addrspace(1) %p, i64 1
++  %jn = add i32 %j, 1
++  %more = icmp ult i32 %jn, %n
++  br i1 %more, label %loop, label %exit
++exit:
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %sumn, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++!air.kernel = !{!0}
++!air.version = !{!20}
++!air.language_version = !{!21}
++
++!0 = !{ptr @pointer_walk, !10, !11}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"in"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}

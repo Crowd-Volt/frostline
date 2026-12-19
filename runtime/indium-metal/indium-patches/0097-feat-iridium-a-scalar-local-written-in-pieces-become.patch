@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 14 Dec 2026 23:56:09 +0000
+Subject: [PATCH] feat(iridium): a scalar local written in pieces becomes an
+ integer local
+
+A local written as halves and read as a float (as_type<float>(half2)), or written whole and read in a piece, was
+refused: the translator gives a local one SPIR-V type. After the passes such a local now becomes an integer of its
+size; a store masks its bits in at its byte offset, a load shifts them out, each with a bitcast. A local whose every
+access is its own type at offset 0 is left alone, so other modules translate byte-identically.
+
+Test: test/local-piece-reinterpret (hand-written AIR).
+---
+ private-include/iridium/dynamic-llvm.hpp      |   5 +-
+ src/iridium/air.cpp                           | 120 ++++++++++++++++++
+ test/local-piece-reinterpret/README.md        |  19 +++
+ .../local-piece-reinterpret.cpp               | 112 ++++++++++++++++
+ .../shadersrc/local-piece-reinterpret.ll      |  60 +++++++++
+ 5 files changed, 315 insertions(+), 1 deletion(-)
+ create mode 100644 test/local-piece-reinterpret/README.md
+ create mode 100644 test/local-piece-reinterpret/local-piece-reinterpret.cpp
+ create mode 100644 test/local-piece-reinterpret/shadersrc/local-piece-reinterpret.ll
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 52f56dd..29e551a 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -219,7 +219,10 @@ namespace Iridium {
+ 			_macro(LLVMBuildPtrToInt) \
+ 			_macro(LLVMGetVolatile) \
+ 			_macro(LLVMBuildAlloca) \
+-			_macro(LLVMArrayType2)
++			_macro(LLVMArrayType2) \
++			_macro(LLVMBuildBinOp) \
++			_macro(LLVMBuildCast) \
++			_macro(LLVMIntTypeInContext)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+ 			extern DynamicFunction<decltype(_name)> _name;
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 283928d..725be27 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -616,6 +616,125 @@ static unsigned lowerLocalMemcpys(LLVMModuleRef module, LLVMValueRef function) {
+ 	return lowered;
+ }
+ 
++// Indium 0097 (Frostline): a scalar local written in pieces and read whole, or the reverse (`as_type<float>(half2(a, b))`:
++// two halves stored at bytes 0 and 2 of a float local, then the float loaded; RenderBox's uber and alpha-effect fragments).
++// SROA leaves such a local, and the translator refused the store ("store reinterprets a local object"). The local becomes an
++// integer of its size: a store masks its bits in at its byte offset, a load shifts its bits out, and each converts with a
++// bitcast (Metal is little-endian, as LLVM's byte offsets here). A local whose every access is its own type at offset 0 is
++// left as it is.
++static unsigned lowerPieceWrittenLocals(LLVMModuleRef module, LLVMValueRef function) {
++	auto td = DynamicLLVM::LLVMCreateTargetData(DynamicLLVM::LLVMGetDataLayoutStr(module));
++	auto context = DynamicLLVM::LLVMGetModuleContext(module);
++	auto i8 = DynamicLLVM::LLVMInt8TypeInContext(context);
++	auto i64 = DynamicLLVM::LLVMInt64TypeInContext(context);
++	auto plainBits = [&](LLVMTypeRef t) -> unsigned {   // the bits of a non-pointer scalar or vector stored whole, else 0
++		auto kind = DynamicLLVM::LLVMGetTypeKind(t);
++		if (kind == LLVMVectorTypeKind) {
++			if (DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMGetElementType(t)) == LLVMPointerTypeKind) return 0;
++		} else if (kind == LLVMIntegerTypeKind) {
++			if (DynamicLLVM::LLVMGetIntTypeWidth(t) % 8) return 0;
++		} else if (kind != LLVMHalfTypeKind && kind != LLVMFloatTypeKind && kind != LLVMDoubleTypeKind) {
++			return 0;
++		}
++		return unsigned(DynamicLLVM::LLVMABISizeOfType(td, t) * 8);
++	};
++	std::vector<LLVMValueRef> allocas;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst))
++			if (DynamicLLVM::LLVMGetInstructionOpcode(inst) == LLVMAlloca) allocas.push_back(inst);
++	unsigned lowered = 0;
++	for (auto local: allocas) {
++		auto type = DynamicLLVM::LLVMGetAllocatedType(local);
++		unsigned size = plainBits(type);
++		if (!size || size > 64 || DynamicLLVM::LLVMGetTypeKind(type) == LLVMVectorTypeKind) continue;
++		struct Access { LLVMValueRef inst; unsigned offset; bool store; };
++		std::vector<Access> accesses;
++		std::vector<LLVMValueRef> geps;
++		bool ok = true, pieces = false;
++		// an access through `pointer` at byte `offset`: a load or a store of a plain value that fits
++		auto take = [&](LLVMValueRef user, LLVMValueRef pointer, unsigned offset) {
++			auto op = DynamicLLVM::LLVMGetInstructionOpcode(user);
++			LLVMTypeRef accessed = nullptr;
++			if (op == LLVMLoad) accessed = DynamicLLVM::LLVMTypeOf(user);
++			else if (op == LLVMStore && DynamicLLVM::LLVMGetOperand(user, 1) == pointer) accessed = DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(user, 0));
++			if (!accessed || DynamicLLVM::LLVMGetVolatile(user)) return false;
++			unsigned bits = plainBits(accessed);
++			if (!bits || offset * 8 + bits > size) return false;
++			pieces |= offset != 0 || accessed != type;
++			accesses.push_back(Access { user, offset, op == LLVMStore });
++			return true;
++		};
++		auto isLifetime = [&](LLVMValueRef user) {
++			if (!DynamicLLVM::LLVMIsACallInst(user)) return false;
++			size_t length = 0;
++			const char* name = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(user), &length);
++			return std::string_view(name, length).rfind("llvm.lifetime.", 0) == 0;
++		};
++		for (auto use = DynamicLLVM::LLVMGetFirstUse(local); use && ok; use = DynamicLLVM::LLVMGetNextUse(use)) {
++			auto user = DynamicLLVM::LLVMGetUser(use);
++			if (isLifetime(user)) continue;
++			if (DynamicLLVM::LLVMIsAGetElementPtrInst(user) && DynamicLLVM::LLVMGetGEPSourceElementType(user) == i8 &&
++			    DynamicLLVM::LLVMGetNumOperands(user) == 2 && DynamicLLVM::LLVMIsConstant(DynamicLLVM::LLVMGetOperand(user, 1))) {
++				auto offset = DynamicLLVM::LLVMConstIntGetSExtValue(DynamicLLVM::LLVMGetOperand(user, 1));
++				if (offset < 0 || offset * 8 >= size) { ok = false; break; }
++				geps.push_back(user);
++				for (auto u = DynamicLLVM::LLVMGetFirstUse(user); u && ok; u = DynamicLLVM::LLVMGetNextUse(u)) ok = take(DynamicLLVM::LLVMGetUser(u), user, unsigned(offset));
++				continue;
++			}
++			ok = take(user, local, 0);
++		}
++		if (!ok || !pieces) continue;
++		auto integer = DynamicLLVM::LLVMIntTypeInContext(context, size);
++		auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++		DynamicLLVM::LLVMPositionBuilderBefore(builder, local);
++		auto word = DynamicLLVM::LLVMBuildAlloca(builder, integer, "");
++		DynamicLLVM::LLVMSetAlignment(word, DynamicLLVM::LLVMGetAlignment(local));
++		auto load = [&]() {
++			auto v = DynamicLLVM::LLVMBuildLoad2(builder, integer, word, "");
++			DynamicLLVM::LLVMSetAlignment(v, DynamicLLVM::LLVMGetAlignment(local));
++			return v;
++		};
++		for (auto& access: accesses) {
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, access.inst);
++			unsigned shift = access.offset * 8;
++			if (access.store) {
++				auto value = DynamicLLVM::LLVMGetOperand(access.inst, 0);
++				unsigned bits = plainBits(DynamicLLVM::LLVMTypeOf(value));
++				auto piece = DynamicLLVM::LLVMIntTypeInContext(context, bits);
++				LLVMValueRef v = DynamicLLVM::LLVMTypeOf(value) == piece ? value : DynamicLLVM::LLVMBuildCast(builder, LLVMBitCast, value, piece, "");
++				if (bits < size) v = DynamicLLVM::LLVMBuildCast(builder, LLVMZExt, v, integer, "");
++				if (shift) v = DynamicLLVM::LLVMBuildBinOp(builder, LLVMShl, v, DynamicLLVM::LLVMConstInt(integer, shift, false), "");
++				if (bits < size) {
++					uint64_t field = (bits == 64 ? ~0ull : ((1ull << bits) - 1)) << shift;
++					uint64_t keep = ~field & (size == 64 ? ~0ull : ((1ull << size) - 1));
++					auto kept = DynamicLLVM::LLVMBuildBinOp(builder, LLVMAnd, load(), DynamicLLVM::LLVMConstInt(integer, keep, false), "");
++					v = DynamicLLVM::LLVMBuildBinOp(builder, LLVMOr, kept, v, "");
++				}
++				auto store = DynamicLLVM::LLVMBuildStore(builder, v, word);
++				DynamicLLVM::LLVMSetAlignment(store, DynamicLLVM::LLVMGetAlignment(local));
++			} else {
++				auto wanted = DynamicLLVM::LLVMTypeOf(access.inst);
++				unsigned bits = plainBits(wanted);
++				LLVMValueRef v = load();
++				if (shift) v = DynamicLLVM::LLVMBuildBinOp(builder, LLVMLShr, v, DynamicLLVM::LLVMConstInt(integer, shift, false), "");
++				auto piece = DynamicLLVM::LLVMIntTypeInContext(context, bits);
++				if (bits < size) v = DynamicLLVM::LLVMBuildCast(builder, LLVMTrunc, v, piece, "");
++				if (wanted != piece) v = DynamicLLVM::LLVMBuildCast(builder, LLVMBitCast, v, wanted, "");
++				DynamicLLVM::LLVMReplaceAllUsesWith(access.inst, v);
++			}
++			DynamicLLVM::LLVMInstructionEraseFromParent(access.inst);
++		}
++		DynamicLLVM::LLVMDisposeBuilder(builder);
++		for (auto gep: geps) DynamicLLVM::LLVMInstructionEraseFromParent(gep);
++		DynamicLLVM::LLVMReplaceAllUsesWith(local, word);   // the lifetime markers
++		DynamicLLVM::LLVMInstructionEraseFromParent(local);
++		++lowered;
++	}
++	DynamicLLVM::LLVMDisposeTargetData(td);
++	(void)i64;
++	return lowered;
++}
++
+ static unsigned foldHandleIntegerRoundTrips(LLVMModuleRef module, LLVMValueRef function) {
+ 	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_HANDLE_FOLD"); return !(v && !strcmp(v, "0")); }();
+ 	if (!on || !function) return 0;
+@@ -1447,6 +1566,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	if (dispatched) foldFunctionIDs(_function);   // Indium 0094
+ 	foldHandleIntegerRoundTrips(moduleRef, _function);   // lab 3 v82 (Iridium 0048)
+ 	lowerLocalZeroMemsets(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
++	lowerPieceWrittenLocals(moduleRef, _function);   // Indium 0097
+ 	lowerLocalMemcpys(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
+ 	lowerNullTextureChoices(_function);   // lab 3 v144 (Iridium 0065)
+ 	lowerTexturePointerLoads(_function);   // lab 3 v144 (Iridium 0065)
+diff --git a/test/local-piece-reinterpret/README.md b/test/local-piece-reinterpret/README.md
+new file mode 100644
+index 0000000..fc4bf29
+--- /dev/null
++++ b/test/local-piece-reinterpret/README.md
+@@ -0,0 +1,19 @@
++# local-piece-reinterpret
++
++A scalar local written in pieces and read whole, or written whole and read in a piece: the form a Metal compiler leaves
++for `as_type<float>(half2(a, b))` or `as_type<half2>(f).y` when the local outlives its passes (RenderBox's uber and
++alpha-effect fragments on iOS 26). The translator gives a local one SPIR-V type and refused a store or load of another
++type at a byte offset ("store reinterprets a local object", "getelementptr steps past a local or constant object").
++After the passes such a local now becomes an integer of its size: a store masks its bits in at its byte offset, a load
++shifts its bits out, and each converts with a bitcast. A local whose every access is its own type at offset 0 is left as
++it is.
++
++`piece_write`: two halves stored at bytes 0 and 2 of a float local, the float read. `piece_read`: a float stored, the
++half at byte 2 read. Before: both left out. After: both translate, spirv-val clean, and every output carries exactly the
++input bits on lavapipe.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/local-piece-reinterpret.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh local-piece-reinterpret
+diff --git a/test/local-piece-reinterpret/local-piece-reinterpret.cpp b/test/local-piece-reinterpret/local-piece-reinterpret.cpp
+new file mode 100644
+index 0000000..5356602
+--- /dev/null
++++ b/test/local-piece-reinterpret/local-piece-reinterpret.cpp
+@@ -0,0 +1,112 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Runs local-piece-reinterpret.metallib (shadersrc/local-piece-reinterpret.ll, hand-written AIR): a float local written as
++// two halves and read whole (piece_write), and a float local written whole and read as the half at byte 2 (piece_read).
++// Before, Iridium left both kernels out ("store reinterprets a local object", "getelementptr steps past a local or
++// constant object"). Each output must carry exactly the input bits. Prints SKIP and exits 0 without a Vulkan device.
++
++#include "local-piece-reinterpret.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++namespace {
++
++constexpr size_t threads = 64;
++
++// runs `name` over `in` and returns `out`, or an empty vector if the library left the kernel out
++std::vector<uint8_t> run(Indium::Device& device, Indium::CommandQueue& queue, Indium::Library& library, const char* name,
++                         const std::vector<uint8_t>& in, size_t outBytes) {
++	auto function = library.newFunction(name);
++	auto pipeline = function ? device.newComputePipelineState(function) : nullptr;
++	if (!pipeline) return {};
++	std::vector<uint8_t> poison(outBytes, 0xA5);
++	auto inBuffer = device.newBuffer(in.data(), in.size(), Indium::ResourceOptions::StorageModeShared);
++	auto out = device.newBuffer(poison.data(), poison.size(), Indium::ResourceOptions::StorageModeShared);
++	auto commandBuffer = queue.commandBuffer();
++	auto encoder = commandBuffer->computeCommandEncoder();
++	encoder->setComputePipelineState(pipeline);
++	encoder->setBuffer(out, 0, 0);
++	encoder->setBuffer(inBuffer, 0, 1);
++	encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++	encoder->endEncoding();
++	commandBuffer->commit();
++	commandBuffer->waitUntilCompleted();
++	std::vector<uint8_t> got(outBytes);
++	std::memcpy(got.data(), out->contents(), got.size());
++	return got;
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	unsigned failures = 0;
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(local_piece_reinterpret_metallib, local_piece_reinterpret_metallib_len);
++		if (!library) {
++			std::printf("FAIL the library does not load\n");
++			++failures;
++		} else {
++			// finite, normal halves and floats, so no lane can quiet or flush a bit pattern
++			std::vector<uint16_t> halves(threads * 2);
++			for (size_t k = 0; k < halves.size(); ++k) halves[k] = uint16_t(0x3C00 + k * 37);
++			std::vector<uint8_t> in(halves.size() * 2);
++			std::memcpy(in.data(), halves.data(), in.size());
++
++			auto got = run(*device, *queue, *library, "piece_write", in, threads * 4);
++			bool ok = !got.empty();
++			if (!ok) std::printf("  piece_write: left out of the library\n");
++			for (size_t t = 0; ok && t < threads; ++t) {
++				uint32_t bits;
++				std::memcpy(&bits, got.data() + t * 4, 4);
++				uint32_t want = uint32_t(halves[2 * t]) | uint32_t(halves[2 * t + 1]) << 16;
++				if (bits != want) {
++					std::printf("  piece_write: thread %zu: got %08x, expected %08x\n", t, bits, want);
++					ok = false;
++				}
++			}
++			std::printf("%s piece_write\n", ok ? "PASS" : "FAIL");
++			failures += !ok;
++
++			// as floats, the same bytes: half 2t + 1 is the high half of float t
++			got = run(*device, *queue, *library, "piece_read", in, threads * 2);
++			ok = !got.empty();
++			if (!ok) std::printf("  piece_read: left out of the library\n");
++			for (size_t t = 0; ok && t < threads; ++t) {
++				uint16_t bits;
++				std::memcpy(&bits, got.data() + t * 2, 2);
++				if (bits != halves[2 * t + 1]) {
++					std::printf("  piece_read: thread %zu: got %04x, expected %04x\n", t, bits, halves[2 * t + 1]);
++					ok = false;
++				}
++			}
++			std::printf("%s piece_read\n", ok ? "PASS" : "FAIL");
++			failures += !ok;
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/local-piece-reinterpret/shadersrc/local-piece-reinterpret.ll b/test/local-piece-reinterpret/shadersrc/local-piece-reinterpret.ll
+new file mode 100644
+index 0000000..8cc8f6c
+--- /dev/null
++++ b/test/local-piece-reinterpret/shadersrc/local-piece-reinterpret.ll
+@@ -0,0 +1,60 @@
++; Hand-written AIR (no Metal compiler): a scalar local written in pieces and read whole, and the reverse, the form a
++; Metal compiler leaves for   as_type<float>(half2(a, b))   and   as_type<half2>(f).y   when the local survives its
++; passes. piece_write stores two halves at bytes 0 and 2 of a float local and reads the float; piece_read stores a
++; float and reads the half at byte 2.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++define void @piece_write(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %local = alloca float, align 4
++  %i = zext i32 %tid to i64
++  %two = shl i64 %i, 1
++  %pa = getelementptr inbounds half, ptr addrspace(1) %in, i64 %two
++  %a = load half, ptr addrspace(1) %pa, align 2
++  %pb = getelementptr inbounds half, ptr addrspace(1) %pa, i64 1
++  %b = load half, ptr addrspace(1) %pb, align 2
++  call void @llvm.lifetime.start.p0(i64 4, ptr %local)
++  store half %a, ptr %local, align 4
++  %hi = getelementptr inbounds i8, ptr %local, i64 2
++  store half %b, ptr %hi, align 2
++  %f = load float, ptr %local, align 4
++  call void @llvm.lifetime.end.p0(i64 4, ptr %local)
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %f, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++define void @piece_read(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %local = alloca float, align 4
++  %i = zext i32 %tid to i64
++  %pf = getelementptr inbounds float, ptr addrspace(1) %in, i64 %i
++  %f = load float, ptr addrspace(1) %pf, align 4
++  store float %f, ptr %local, align 4
++  %hi = getelementptr inbounds i8, ptr %local, i64 2
++  %h = load half, ptr %hi, align 2
++  %slot = getelementptr inbounds half, ptr addrspace(1) %out, i64 %i
++  store half %h, ptr addrspace(1) %slot, align 2
++  ret void
++}
++
++declare void @llvm.lifetime.start.p0(i64, ptr)
++declare void @llvm.lifetime.end.p0(i64, ptr)
++
++!air.kernel = !{!0, !1}
++!air.version = !{!20}
++!air.language_version = !{!21}
++
++!0 = !{ptr @piece_write, !10, !11}
++!1 = !{ptr @piece_read, !10, !15}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 2, !"air.arg_type_align_size", i32 2, !"air.arg_type_name", !"half", !"air.arg_name", !"in"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!15 = !{!16, !17, !14}
++!16 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 2, !"air.arg_type_align_size", i32 2, !"air.arg_type_name", !"half", !"air.arg_name", !"out"}
++!17 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"in"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}

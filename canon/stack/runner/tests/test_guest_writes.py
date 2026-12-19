@@ -324,6 +324,22 @@ class TmpGrant(unittest.TestCase):
             elsewhere.mkdir(parents=True, mode=0o700)
             self.assertEqual(runner.indium_cache_grant(self.own, ['FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % elsewhere]), [])
 
+    def test_the_daemon_cache_is_its_own_folder_for_the_device_host_only(self):
+        """SEC-3490 F1: Mesa's entries are native code iconservicesagent runs, so its cache is DEVICE_DATA/.frostline-indium-daemon,
+        granted in the device host's argv only (a generation's never names it) and never the app's .frostline-indium"""
+        daemon = self.own / '.frostline-indium-daemon'
+        grant = lambda path: runner.indium_cache_grant(self.own, None, path and str(path), runner.INDIUM_CACHE + '-daemon')
+        self.assertEqual(grant(daemon), [])   # never made here
+        daemon.mkdir(mode=0o700)
+        self.cache.mkdir(mode=0o700)
+        self.assertEqual(grant(daemon), [str(daemon)])
+        self.assertEqual(grant(self.cache), [])   # the app's cache is not the daemon's
+        self.assertEqual(grant(None), [])
+        self.assertEqual(runner.indium_cache_grant(self.own, ['FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % daemon]), [])
+        src = RUN_PY.read_text()
+        self.assertIn('device_host_start(run, prefix, host_argv, dict(env, LINUX_DISPLAY_DAEMON_INDIUM_CACHE=dcache[0]) if dcache else env', src)
+        self.assertEqual(src.count('args.daemon_indium_cache'), 1)   # read in the device host branch only
+
     def test_the_guest_argv_names_no_r_tmp_root(self):
         src = RUN_PY.read_text()
         self.assertNotIn("['--allow-output', str(workspace.output_root() / 'tmp')]", src)
@@ -365,6 +381,9 @@ class HostMadeDeviceData(unittest.TestCase):
         self.assertIn("cache = private_dir(device_data / '.frostline-indium', 'Indium shader cache')", src)
         self.assertIn("flags += ['--device-data', str(device_data)] if device_data else []", src)
         self.assertIn("'--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % cache", src)
+        # SEC-3490 F1/F2: a Metal daemon never widens the app's grant; it gets its own folder, for the device host only
+        self.assertIn("if device_data and ('indiummetal' in tokens or ut_indium) and 'noshadercache' not in tokens:", src)
+        self.assertIn("private_dir(device_data / '.frostline-indium-daemon', 'Indium daemon shader cache')", src)
         self.assertEqual(self.launch.private_dir(self.state / '.frostline-indium', 'cache'), self.state / '.frostline-indium')
         self.assertEqual(runner.INDIUM_CACHE, '.frostline-indium')
         up = (ROOT / 'canon/stack/tools/frostline_commands/up_effects.py').read_text()   # `up` names the device's own folder

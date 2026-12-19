@@ -159,7 +159,7 @@ def store_lock(store, *, shared=False):
         yield
 
 
-DEVICE_CACHES = ('.frostline-indium',)   # the device's own cache beside its stores (frostline_mount): its Indium shader cache
+DEVICE_CACHES = ('.frostline-indium', '.frostline-indium-daemon')   # the device's own caches beside its stores (frostline_mount): its Indium shader caches (apps', Metal daemons')
 GEO_CACHE = 'geo-cache'   # the app's own map and trust caches inside its store (the runner's --geo-cache-dir; run.py APP_GEO_CACHE)
 
 

@@ -431,10 +431,17 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) 
 @end
 static NSArray *fl_vertex_attributes(id fn);   // lab 3 v64 (L3-0354), below
 @implementation FLIFunction { @public std::shared_ptr<Indium::Function> _f; NSString *_name; MTLFunctionType _type; NSString *_libKey;
-    __weak id _lib; NSArray *_consts; }   // lab 3 v119 (L3-0428): to re-specialise a kernel with its compute stage-in layout
+    __weak id _lib; NSArray *_consts;   // lab 3 v119 (L3-0428): to re-specialise a kernel with its compute stage-in layout
+    // Indium 0098: the name a pipeline links it by (MTLFunctionDescriptor.specializedName), a stitched function's graph, and a
+    // stage function whose `extern [[visible]]` calls a pipeline links (translated when the pipeline is made)
+    NSString *_linkName; std::shared_ptr<Indium::LinkedFunction> _stitched; BOOL _pending; }
+- (FLIFunction *)fl_copy {
+    FLIFunction *c = [FLIFunction new]; c->_f = _f; c->_name = _name; c->_type = _type; c->_libKey = _libKey; c->_lib = _lib; c->_consts = _consts;
+    c->_linkName = _linkName; c->_stitched = _stitched; c->_pending = _pending; return c;
+}
 + (Protocol *)fl_protocol { return @protocol(MTLFunction); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
-- (NSString *)name { return _name; }
+- (NSString *)name { return _linkName ?: _name; }
 - (MTLFunctionType)functionType { return _type; }
 - (MTLFunctionOptions)options { return MTLFunctionOptionNone; }
 - (NSDictionary *)functionConstantsDictionary { return @{}; }
@@ -501,7 +508,85 @@ static void fl_record_constants(void) {
 
 @interface FLILibrary : FLIObject <MTLLibrary>
 @end
-@implementation FLILibrary { @public NSString *_key; std::shared_ptr<Indium::Library> _l; NSArray<NSString *> *_names; NSMutableDictionary *_specialised; NSDictionary<NSString *, NSNumber *> *_types; }
+@implementation FLILibrary { @public NSString *_key; std::shared_ptr<Indium::Library> _l; NSArray<NSString *> *_names; NSMutableDictionary *_specialised; NSDictionary<NSString *, NSNumber *> *_types;
+    NSMutableDictionary<NSString *, NSArray *> *_linkRefs; }   // Indium 0098: the `extern [[visible]]` names each function calls
+// Indium 0098: pipeline linked functions and function stitching. A stage function that calls `extern [[visible]]` functions its
+// library does not define is answered as a pending function, as Metal answers it (it links them when a pipeline is made); the
+// pipeline translates it with its linked functions (MTLLinkedFunctions): library functions, by MTLFunctionDescriptor's
+// specializedName, and stitched functions (newLibraryWithStitchedDescriptor:). RenderBox draws iOS 26's layered app icons
+// this way: custom_effect_fragment calls a stitched custom_fn over IconRendering's [[stitchable]] functions. MEASURED before:
+// iconservicesagent's 102 specialisations of those fragments answered nil and every icon stayed blank.
+static std::vector<Indium::FunctionConstantValue> fl_constant_values(NSArray *consts) {
+    std::vector<Indium::FunctionConstantValue> values;
+    for (NSArray *c in consts) {
+        Indium::FunctionConstantValue cv; NSUInteger i = [c[0] unsignedIntegerValue]; NSData *d = c[2];
+        cv.index = i == NSNotFound ? SIZE_MAX : i; cv.name = [c[1] UTF8String]; cv.bytes.assign((const uint8_t *)d.bytes, (const uint8_t *)d.bytes + d.length);
+        values.push_back(cv);
+    }
+    return values;
+}
+// what a pipeline links for `f`: a stitched function's graph, or a library function's bitcode under its link name
+static bool fl_linked_function(id<MTLFunction> f, Indium::LinkedFunction& out) {
+    if (![(id)f isKindOfClass:[FLIFunction class]]) return false;
+    FLIFunction *fn = (FLIFunction *)f;
+    if (fn->_stitched) { out = *fn->_stitched; if (fn->_linkName) out.name = fn->_linkName.UTF8String; return true; }
+    FLILibrary *lib = fn->_lib;
+    if (!lib || !lib->_l) return false;
+    out.name = (fn->_linkName ?: fn->_name).UTF8String; out.symbol = fn->_name.UTF8String;
+    try { out.bitcode = lib->_l->functionBitcode(out.symbol); } catch (const std::exception& ex) { FLLOG("linked function %s: %s", out.symbol.c_str(), ex.what()); }
+    return !out.bitcode.empty();
+}
+static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf29ce484222325ull) {
+    auto mix = [&](const void *p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= ((const uint8_t *)p)[i]; h *= 0x100000001b3ull; } };
+    auto str = [&](const std::string& t) { uint64_t n = t.size(); mix(&n, 8); mix(t.data(), t.size()); };
+    str(l.name); str(l.symbol); uint64_t n = l.bitcode.size(); mix(&n, 8); mix(l.bitcode.data(), l.bitcode.size());
+    for (auto& node: l.nodes) { str(node.function); for (auto a: node.arguments) mix(&a, 8); mix("|", 1); for (auto d: node.controlDependencies) mix(&d, 8); mix(";", 1); }
+    mix(&l.output, 8);
+    for (auto& g: l.functions) h = fl_link_hash(g, h);
+    return h;
+}
+// a vertex, fragment or kernel function whose `extern [[visible]]` calls only a pipeline can bind: a pending function, else nil
+- (FLIFunction *)fl_pending:(NSString *)name consts:(NSArray *)consts {
+    NSNumber *ty = _types[name];
+    if (!_l || !ty || ty.intValue > 2) return nil;
+    NSArray *refs = nil;
+    @synchronized (self) { refs = _linkRefs[name]; }
+    if (!refs) {
+        std::vector<std::string> r;
+        try { r = _l->linkedFunctionReferences(name.UTF8String); } catch (const std::exception& ex) { FLLOG("references of %s: %s", name.UTF8String, ex.what()); }
+        NSMutableArray *a = [NSMutableArray array]; for (auto& t: r) [a addObject:@(t.c_str())];
+        refs = a;
+        @synchronized (self) { if (!_linkRefs) _linkRefs = [NSMutableDictionary dictionary]; _linkRefs[name] = refs; }
+        if (refs.count) FLLOG("%s calls extern [[visible]] %s: translated when a pipeline links it", name.UTF8String, [refs componentsJoinedByString:@", "].UTF8String);
+    }
+    if (!refs.count) return nil;
+    FLIFunction *fn = [FLIFunction new]; fn->_name = [name copy]; fn->_libKey = _key; fn->_lib = self; fn->_consts = consts; fn->_pending = YES;
+    fn->_type = ty.intValue == 0 ? MTLFunctionTypeVertex : ty.intValue == 1 ? MTLFunctionTypeFragment : MTLFunctionTypeKernel;
+    return fn;
+}
+// the pending function `fn` translated with a pipeline's linked functions (one translation per function, constants and links)
+- (FLIFunction *)fl_link:(FLIFunction *)fn with:(MTLLinkedFunctions *)links {
+    std::vector<Indium::LinkedFunction> linked;
+    NSMutableArray *all = [NSMutableArray array];
+    if (links.functions) [all addObjectsFromArray:links.functions];
+    if (links.privateFunctions) [all addObjectsFromArray:links.privateFunctions];
+    for (id<MTLFunction> f in all) {
+        Indium::LinkedFunction l;
+        if (fl_linked_function(f, l)) linked.push_back(std::move(l));
+        else FLLOG("link %s: %s is not a function this device can link", fn->_name.UTF8String, f.name.UTF8String);
+    }
+    NSMutableString *key = [NSMutableString stringWithFormat:@"%@|linked", fn->_name];
+    for (NSArray *c in fn->_consts) [key appendFormat:@"|%@:%@:%@", c[0], c[1], c[2]];
+    for (auto& l: linked) [key appendFormat:@"|%s:%016llx", l.name.c_str(), (unsigned long long)fl_link_hash(l)];
+    @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; FLIFunction *f = _specialised[key]; if (f) return f; }
+    std::shared_ptr<Indium::Function> lf; double t0 = fl_now_ms();
+    try { lf = _l->newFunction(fn->_name.UTF8String, fl_constant_values(fn->_consts), linked); } catch (const std::exception& ex) { FLLOG("link %s: %s", fn->_name.UTF8String, ex.what()); }
+    FLLOG("linked %s with %zu functions: %s (%.0f ms)", fn->_name.UTF8String, linked.size(), lf ? "translated" : "not translated", fl_now_ms() - t0);
+    if (!lf) return nil;
+    FLIFunction *out = [self fl_wrap:lf name:fn->_name]; out->_consts = fn->_consts;
+    @synchronized (self) { _specialised[key] = out; }
+    return out;
+}
 + (Protocol *)fl_protocol { return @protocol(MTLLibrary); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (NSArray<NSString *> *)functionNames { FLHIT(); return _names; }
@@ -518,10 +603,12 @@ static void fl_record_constants(void) {
         // collects its vertex-fetch functions into an NSArray and threw on the nil (NSInvalidArgumentException). It has no
         // Indium function: pipelines take it only in linkedFunctions, which Iridium resolves by inlining calls within the
         // module (0004). FROSTLINE_INDIUM_VISIBLE=0: nil as before.
+        if (FLIFunction *pending = [self fl_pending:name consts:nil]) return pending;   // Indium 0098
         NSNumber *ty = _types[name]; static int vis = -1; if (vis < 0) { const char *v = getenv("FROSTLINE_INDIUM_VISIBLE"); vis = !(v && !strcmp(v, "0")); }
         if (vis && ty && ty.intValue > 2) {
             static std::atomic<int> nv{0}; if (nv++ < 4 || fl_trace) FLLOG("newFunctionWithName:%s -> visible function (type %d, no stage translation)", name.UTF8String, ty.intValue);
-            FLIFunction *fn = [FLIFunction new]; fn->_name = [name copy]; fn->_type = MTLFunctionTypeVisible; return fn;
+            // Indium 0098: its library, so that a pipeline can link it (linkedFunctions) or a stitched library call it
+            FLIFunction *fn = [FLIFunction new]; fn->_name = [name copy]; fn->_type = MTLFunctionTypeVisible; fn->_lib = self; fn->_libKey = _key; return fn;
         }
         if (fl_trace) FLLOG("newFunctionWithName:%s -> nil (absent or not translated)", name.UTF8String); return nil;
     }
@@ -538,11 +625,8 @@ static void fl_record_constants(void) {
 - (id<MTLFunction>)fl_function:(NSString *)name constants:(NSArray *)consts stageIn:(NSString *)layout {
     std::vector<Indium::FunctionConstantValue> values;
     NSMutableString *key = [NSMutableString stringWithFormat:@"%@|stagein=%@", name, layout];
-    for (NSArray *c in consts) {
-        Indium::FunctionConstantValue cv; NSUInteger i = [c[0] unsignedIntegerValue]; NSData *d = c[2];
-        cv.index = i == NSNotFound ? SIZE_MAX : i; cv.name = [c[1] UTF8String]; cv.bytes.assign((const uint8_t *)d.bytes, (const uint8_t *)d.bytes + d.length);
-        values.push_back(cv); [key appendFormat:@"|%lu:%@:%@", (unsigned long)i, c[1], d];
-    }
+    values = fl_constant_values(consts);
+    for (NSArray *c in consts) [key appendFormat:@"|%lu:%@:%@", (unsigned long)[c[0] unsignedIntegerValue], c[1], c[2]];
     Indium::FunctionConstantValue sv; sv.name = "__frostline_stage_in"; const char *u = layout.UTF8String; sv.bytes.assign(u, u + strlen(u)); values.push_back(sv);
     @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; id f = _specialised[key]; if (f) return f; }
     std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
@@ -567,20 +651,17 @@ static void fl_record_constants(void) {
     NSArray *consts = nil; if (v) @synchronized (v) { consts = [objc_getAssociatedObject(v, kFLConstKey) copy]; }
     id<MTLFunction> f = nil;
     if (consts.count) {
-        std::vector<Indium::FunctionConstantValue> values;
+        std::vector<Indium::FunctionConstantValue> values = fl_constant_values(consts);
         NSMutableString *key = [NSMutableString stringWithString:name];
-        for (NSArray *c in consts) {
-            Indium::FunctionConstantValue cv; NSUInteger i = [c[0] unsignedIntegerValue]; NSData *d = c[2];
-            cv.index = i == NSNotFound ? SIZE_MAX : i; cv.name = [c[1] UTF8String]; cv.bytes.assign((const uint8_t *)d.bytes, (const uint8_t *)d.bytes + d.length);
-            values.push_back(cv); [key appendFormat:@"|%lu:%@:%@", (unsigned long)i, c[1], d];
-        }
+        for (NSArray *c in consts) [key appendFormat:@"|%lu:%@:%@", (unsigned long)[c[0] unsignedIntegerValue], c[1], c[2]];
         @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; f = _specialised[key]; }
         if (!f) {
             std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
             try { sf = _l->newFunction(name.UTF8String, values); } catch (const std::exception& ex) { FLLOG("specialise %s: %s", name.UTF8String, ex.what()); }
             if (sf) { f = [self fl_wrap:sf name:name]; ((FLIFunction *)f)->_consts = consts; @synchronized (self) { _specialised[key] = f; } }
+            else if ((f = [self fl_pending:name consts:consts])) { @synchronized (self) { _specialised[key] = f; } }   // Indium 0098
             if (fl_plog_path) FLLOG("specialised %s: %s", sf ? "ok" : "nil", key.UTF8String);   // lab 3 v147 diagnostic
-            if (fl_trace) FLLOG("specialised %s with %lu constants: %s (%.0f ms)", name.UTF8String, (unsigned long)consts.count, sf ? "ok" : "nil", fl_now_ms() - t0);
+            if (fl_trace) FLLOG("specialised %s with %lu constants: %s (%.0f ms)", name.UTF8String, (unsigned long)consts.count, sf ? "ok" : f ? "pending links" : "nil", fl_now_ms() - t0);
         }
     } else {
         if (v && fl_trace) FLLOG("newFunction %s: constant values with nothing recorded", name.UTF8String);
@@ -594,10 +675,36 @@ static void fl_record_constants(void) {
 }
 - (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)d error:(NSError **)e {
     FLHIT();
-    return [self newFunctionWithName:d.name constantValues:d.constantValues error:e];
+    id<MTLFunction> f = [self newFunctionWithName:d.name constantValues:d.constantValues error:e];
+    // Indium 0098: specializedName is the name a pipeline links the function by (an `extern [[visible]]` declaration's name)
+    NSString *as = d.specializedName;
+    if (f && as.length && ![as isEqualToString:d.name] && [(id)f isKindOfClass:[FLIFunction class]]) {
+        FLIFunction *c = [(FLIFunction *)f fl_copy]; c->_linkName = [as copy]; f = c;
+        if (fl_trace) FLLOG("newFunctionWithDescriptor %s as %s", d.name.UTF8String, as.UTF8String);
+    }
+    return f;
 }
 - (void)newFunctionWithDescriptor:(MTLFunctionDescriptor *)d completionHandler:(void (^)(id<MTLFunction>, NSError *))h {
     NSError *e = nil; id<MTLFunction> f = [self newFunctionWithDescriptor:d error:&e]; h(f, e);
+}
+@end
+
+// Indium 0098: a stitched library (newLibraryWithStitchedDescriptor:). Each function is an MTLFunctionStitchingGraph kept as its
+// nodes and the functions they call; it is a visible function that a pipeline links, and Iridium builds its body then.
+@interface FLIStitchedLibrary : FLILibrary
+@end
+@implementation FLIStitchedLibrary { @public std::unordered_map<std::string, std::shared_ptr<Indium::LinkedFunction>> _graphs; }
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name {
+    FLHIT();
+    auto it = _graphs.find(name.UTF8String ?: "");
+    if (it == _graphs.end()) return nil;
+    FLIFunction *fn = [FLIFunction new]; fn->_name = [name copy]; fn->_type = MTLFunctionTypeVisible; fn->_stitched = it->second; fn->_libKey = _key;
+    return fn;
+}
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)v error:(NSError **)e {
+    id<MTLFunction> f = [self newFunctionWithName:name];
+    if (!f && e) *e = fl_err(MTLLibraryErrorFunctionNotFound, [NSString stringWithFormat:@"no stitched function %@", name]);
+    return f;
 }
 @end
 
@@ -2075,6 +2182,50 @@ static void fl_dump_library(const void *bytes, size_t len);
     (void)map;
     return l;
 }
+// Indium 0098: function stitching. The graphs are kept; a pipeline that links one of their functions has Iridium build it.
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d error:(NSError **)e {
+    FLHIT();
+    std::vector<Indium::LinkedFunction> functions;
+    for (id<MTLFunction> f in d.functions) {
+        Indium::LinkedFunction l;
+        if (fl_linked_function(f, l)) functions.push_back(std::move(l));
+        else FLLOG("stitched library: %s is not a function this device can link", f.name.UTF8String);
+    }
+    FLIStitchedLibrary *lib = [FLIStitchedLibrary new]; NSMutableArray *names = [NSMutableArray array];
+    lib->_key = [NSString stringWithFormat:@"stitched-%p", lib];
+    for (MTLFunctionStitchingGraph *g in d.functionGraphs) {
+        // every function node the graph reaches, in its own order first (an argument, dependency or output it does not list is added)
+        NSMutableArray *nodes = [NSMutableArray arrayWithArray:g.nodes ?: @[]];
+        if (g.outputNode && [nodes indexOfObjectIdenticalTo:g.outputNode] == NSNotFound) [nodes addObject:g.outputNode];
+        for (NSUInteger i = 0; i < nodes.count; ++i) {
+            MTLFunctionStitchingFunctionNode *n = nodes[i];
+            for (id a in n.arguments) if ([a isKindOfClass:[MTLFunctionStitchingFunctionNode class]] && [nodes indexOfObjectIdenticalTo:a] == NSNotFound) [nodes addObject:a];
+            for (id a in n.controlDependencies) if ([nodes indexOfObjectIdenticalTo:a] == NSNotFound) [nodes addObject:a];
+        }
+        auto lf = std::make_shared<Indium::LinkedFunction>();
+        lf->name = g.functionName.UTF8String ?: ""; lf->functions = functions;
+        bool ok = true;
+        for (MTLFunctionStitchingFunctionNode *n in nodes) {
+            Indium::StitchedNode sn; sn.function = n.name.UTF8String ?: "";
+            for (id a in n.arguments) {
+                if ([a isKindOfClass:[MTLFunctionStitchingInputNode class]]) sn.arguments.push_back(-1 - (int64_t)((MTLFunctionStitchingInputNode *)a).argumentIndex);
+                else if ([a isKindOfClass:[MTLFunctionStitchingFunctionNode class]]) sn.arguments.push_back((int64_t)[nodes indexOfObjectIdenticalTo:a]);
+                else { FLLOG("stitched %s: node %s has an argument of class %s", lf->name.c_str(), sn.function.c_str(), class_getName([a class])); ok = false; }
+            }
+            for (id a in n.controlDependencies) sn.controlDependencies.push_back([nodes indexOfObjectIdenticalTo:a]);
+            lf->nodes.push_back(std::move(sn));
+        }
+        lf->output = g.outputNode ? (int64_t)[nodes indexOfObjectIdenticalTo:g.outputNode] : -1;
+        if (!ok) continue;
+        lib->_graphs[lf->name] = lf; [names addObject:g.functionName];
+        if (fl_trace) FLLOG("stitched %s: %zu nodes over %zu functions", lf->name.c_str(), lf->nodes.size(), functions.size());
+    }
+    lib->_names = names;
+    return lib;
+}
+- (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d completionHandler:(MTLNewLibraryCompletionHandler)h {
+    NSError *e = nil; id<MTLLibrary> l = [self newLibraryWithStitchedDescriptor:d error:&e]; h(l, e);
+}
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)u error:(NSError **)e {
     FLHIT(); NSData *d = [NSData dataWithContentsOfURL:u];
     if (!d) { if (e) *e = fl_err(MTLLibraryErrorFileNotFound, u.path ?: @"?"); return nil; }
@@ -2301,11 +2452,18 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
     if (![(id)d.vertexFunction isKindOfClass:[FLIFunction class]] || (d.fragmentFunction && ![(id)d.fragmentFunction isKindOfClass:[FLIFunction class]])) {
         if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"pipeline functions are not from this device"); return nil;
     }
-    if (!((FLIFunction *)d.vertexFunction)->_f || (d.fragmentFunction && !((FLIFunction *)d.fragmentFunction)->_f)) {   // L3-0389: a visible function
+    FLIFunction *vf = (FLIFunction *)d.vertexFunction, *ff = (FLIFunction *)d.fragmentFunction;
+    // Indium 0098: a stage function with `extern [[visible]]` calls is translated now, with the pipeline's linked functions
+    if (vf->_pending) { id lib = vf->_lib; vf = [lib fl_link:vf with:d.vertexLinkedFunctions]; }
+    if (ff && ff->_pending) { id lib = ff->_lib; ff = [lib fl_link:ff with:d.fragmentLinkedFunctions]; }
+    if (!vf || (d.fragmentFunction && !ff)) {
+        if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: a function did not translate with the pipeline's linked functions"); return nil;
+    }
+    if (!vf->_f || (ff && !ff->_f)) {   // L3-0389: a visible function
         if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"a visible function is not a pipeline stage"); return nil;
     }
-    pd.vertexFunction = ((FLIFunction *)d.vertexFunction)->_f;
-    if (d.fragmentFunction) pd.fragmentFunction = ((FLIFunction *)d.fragmentFunction)->_f;
+    pd.vertexFunction = vf->_f;
+    if (ff) pd.fragmentFunction = ff->_f;
     if (MTLVertexDescriptor *vd = d.vertexDescriptor) {
         Indium::VertexDescriptor ivd; bool any = false;
         for (NSUInteger i = 0; i < 31; i++) {
@@ -2396,6 +2554,10 @@ static NSString *fl_stage_in_layout(MTLStageInputOutputDescriptor *sd) {
 }
 static id<MTLFunction> fl_compute_function(MTLComputePipelineDescriptor *d) {
     id<MTLFunction> f = d.computeFunction;
+    if ([(id)f isKindOfClass:[FLIFunction class]] && ((FLIFunction *)f)->_pending) {   // Indium 0098: with the pipeline's linked functions
+        id lib = ((FLIFunction *)f)->_lib;
+        return (lib ? [lib fl_link:(FLIFunction *)f with:d.linkedFunctions] : nil) ?: f;
+    }
     static int on = -1; if (on < 0) { const char *v = getenv("FROSTLINE_INDIUM_STAGE_IN"); on = !(v && !strcmp(v, "0")); }
     NSString *layout = on ? fl_stage_in_layout(d.stageInputDescriptor) : nil;
     if (!layout || ![(id)f isKindOfClass:[FLIFunction class]]) return f;

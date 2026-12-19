@@ -137,5 +137,51 @@ class MetalRefusal(unittest.TestCase):
             self.assertIn('shader compiler: needs clang-19', h['detail'])
 
 
+class DaemonMetalJobs(unittest.TestCase):
+    """daemon_metal_jobs: the runtime daemons that draw with Metal get the layer through the app rule's layer and host check."""
+    ICON = 'com.apple.iconservices.iconservicesagent'
+    READY = (Path('/lib'), {'detail': [], 'missing': [], 'msl': None, 'warm': []})
+
+    def run_with(self, layer, jobs, tokens=frozenset()):
+        old, seen = launch.metal_layer, []
+        launch.metal_layer = lambda recipe, msl=True: seen.append(msl) or (layer() if callable(layer) else layer)
+        try:
+            return launch.daemon_metal_jobs(jobs, {}, set(tokens)), seen
+        finally:
+            launch.metal_layer = old
+
+    def test_icon_agent_gets_the_layer_when_ready(self):
+        (tags, why), seen = self.run_with(self.READY, ['com.apple.lsd', self.ICON])
+        self.assertEqual(tags, ['iconservicesagent'])
+        self.assertEqual(seen, [False])   # a daemon compiles no MSL source: the run-time shader compiler is not asked for
+
+    def test_no_metal_daemon_is_none(self):
+        (tags, why), seen = self.run_with(self.READY, ['com.apple.lsd', 'com.apple.FileCoordination'])
+        self.assertEqual((tags, seen), ([], []))
+        self.assertIn('no Metal daemon', why)
+
+    def test_noindiummetal_is_none(self):
+        self.assertEqual(self.run_with(self.READY, [self.ICON], {'noindiummetal'}), (([], 'noindiummetal'), []))
+
+    def test_host_without_layer_libraries_is_none_with_its_reason(self):
+        (tags, why), _ = self.run_with((Path('/lib'), {'detail': ['libLLVM.so.19.1'], 'missing': ['libllvm19']}), [self.ICON])
+        self.assertEqual((tags, why), ([], 'host lacks libLLVM.so.19.1'))
+
+    def test_failed_probe_is_none(self):
+        def boom():
+            raise OSError('ldd gone')
+        (tags, why), _ = self.run_with(boom, [self.ICON])
+        self.assertEqual(tags, [])
+        self.assertIn('check failed', why)
+
+    def test_kit_without_the_layer(self):
+        """the kit without the layer: the daemon is launched without it, and the app rule says the same"""
+        with tempfile.TemporaryDirectory() as d:
+            additions = Path(d) / 'add'; (additions / 'resources/usr/lib').mkdir(parents=True)
+            recipe = {'additions': {'path': str(additions)}}
+            self.assertIsNone(launch.metal_layer(recipe))
+            self.assertEqual(launch.daemon_metal_jobs([self.ICON], recipe, set()), ([], 'this kit does not provision the Indium Metal layer'))
+
+
 if __name__ == '__main__':
     unittest.main()

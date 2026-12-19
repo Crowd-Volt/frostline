@@ -1,0 +1,856 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 14 Dec 2026 23:56:09 +0000
+Subject: [PATCH] feat(iridium): visible function table entries used as values
+
+What: an entry read from a visible function table may be selected, merged in a phi, kept in a local array, passed to a
+helper or compared with null before it is called. The lookup becomes the entry's 64-bit id, carried as `inttoptr(id)`;
+every indirect call of the module calls the dispatcher of its type (0036's) with the callee's id. After the passes,
+foldFunctionIDs rewrites the pointer chains that are left on the id: ptrtoint, phis, selects, loads, stores, compares
+(null is id 0, an empty slot), and a local array of entries gets i64 elements (same size, same offsets). A lookup that is
+only called is lowered at each call as before, so 0036's form gives the same SPIR-V byte for byte.
+
+Why: RenderBox's default.metallib uses entries as values; Iridium refused it ("a visible function table entry is used
+other than called"), so iconservicesagent got no pipeline and layered app icons stayed grey. Before, one such function
+kept the whole library from loading.
+
+Test: test/vft-values (hand-written AIR, run-air-tests.sh, which now wraps `; air-test visible: NAME` functions as
+[[visible]]; make-metallib.py takes `visible:`): six forms, before the library did not load, after 7/7 on lavapipe and
+spirv-val clean. Every other hand-written AIR test kernel: SPIR-V unchanged (54/54).
+---
+ private-include/iridium/dynamic-llvm.hpp |   6 +-
+ src/iridium/air.cpp                      | 389 +++++++++++++++++++----
+ test/air-ops/make-metallib.py            |   5 +-
+ test/run-air-tests.sh                    |   2 +
+ test/vft-values/README.md                |  33 ++
+ test/vft-values/shadersrc/vft-values.ll  | 159 +++++++++
+ test/vft-values/vft-values.cpp           | 116 +++++++
+ 7 files changed, 652 insertions(+), 58 deletions(-)
+ create mode 100644 test/vft-values/README.md
+ create mode 100644 test/vft-values/shadersrc/vft-values.ll
+ create mode 100644 test/vft-values/vft-values.cpp
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 849a1e5..52f56dd 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -215,7 +215,11 @@ namespace Iridium {
+ 			_macro(LLVMInt8TypeInContext) \
+ 			_macro(LLVMBuildExtractValue) \
+ 			_macro(LLVMGetUndef) \
+-			_macro(LLVMBuildIntToPtr)
++			_macro(LLVMBuildIntToPtr) \
++			_macro(LLVMBuildPtrToInt) \
++			_macro(LLVMGetVolatile) \
++			_macro(LLVMBuildAlloca) \
++			_macro(LLVMArrayType2)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+ 			extern DynamicFunction<decltype(_name)> _name;
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 66788f0..f7e8beb 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -5,6 +5,7 @@
+ #include <set>
+ #include <unordered_map>
+ #include <unordered_set>
++#include <functional>
+ #include <iridium/air.hpp>
+ #include <iridium/bits.hpp>
+ #include <iridium/spirv.hpp>
+@@ -915,7 +916,52 @@ static size_t rebuildMismatchedCalls(LLVMModuleRef module) {
+ 	return rebuilt;
+ }
+ 
+-// returns whether it generated a dispatch (whose if-chain simplifycfg turns into a switch, so the caller must lower switches)
++// Indium 0094 (Frostline): visible function table entries used as values. Metal code reads an entry (`F* f = table[i]`) and
++// then selects, merges, stores, passes or null-checks it before it calls it (RenderBox's library, which iconservicesagent
++// draws app icons with); 0036 took an entry only as the callee of a call. An entry's value is now its 64-bit id, carried as
++// the pointer `inttoptr(id)`, so every form that moves a pointer moves it unchanged, and every indirect call of the module
++// calls the dispatcher of its type with `ptrtoint(callee)`. After the passes, foldFunctionIDs turns the pointer-typed
++// chains that are left (phis, selects, local loads and stores, null compares) into the same chains on the id. A call
++// straight through an entry, the form 0036 took, is lowered to the same IR as before. FROSTLINE_IRIDIUM_VFT=0 refuses all
++// of them, as before.
++
++// the entry `get` (a call of air.get_function_pointer_visible_function_table) reads, built at the builder's position: the
++// table is a buffer of 64-bit ids, written by the embedder
++static LLVMValueRef tableEntryID(LLVMBuilderRef builder, LLVMValueRef get, LLVMTypeRef i64) {
++	auto table = DynamicLLVM::LLVMGetOperand(get, 0);
++	LLVMValueRef index = DynamicLLVM::LLVMGetOperand(get, 1);
++	if (DynamicLLVM::LLVMGetIntTypeWidth(DynamicLLVM::LLVMTypeOf(index)) != 64) {
++		index = DynamicLLVM::LLVMBuildZExt(builder, index, i64, "");
++	}
++	auto slot = DynamicLLVM::LLVMBuildGEP2(builder, i64, table, &index, 1, "");
++	auto id = DynamicLLVM::LLVMBuildLoad2(builder, i64, slot, "");
++	DynamicLLVM::LLVMSetAlignment(id, 8);
++	return id;
++}
++
++static LLVMValueRef throughCasts(LLVMValueRef value) {
++	while (DynamicLLVM::LLVMIsAInstruction(value) && (DynamicLLVM::LLVMGetInstructionOpcode(value) == LLVMBitCast ||
++	       DynamicLLVM::LLVMGetInstructionOpcode(value) == LLVMAddrSpaceCast)) {
++		value = DynamicLLVM::LLVMGetOperand(value, 0);
++	}
++	return value;
++}
++
++// whether every use of `value` (through casts) is as the callee of a call: the form 0036 took
++static bool onlyCalled(LLVMValueRef value) {
++	for (auto use = DynamicLLVM::LLVMGetFirstUse(value); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++		auto user = DynamicLLVM::LLVMGetUser(use);
++		if (DynamicLLVM::LLVMIsABitCastInst(user)) {
++			if (!onlyCalled(user)) return false;
++		} else if (!DynamicLLVM::LLVMIsACallInst(user) || DynamicLLVM::LLVMGetCalledValue(user) != value) {
++			return false;
++		}
++	}
++	return true;
++}
++
++// returns whether the module read a table (its entries then need foldFunctionIDs after the passes) and so may hold a dispatch,
++// whose if-chain simplifycfg turns into a switch: the caller must lower switches
+ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<Iridium::AIR::VisibleFunctionSource>* visible) {
+ 	linkLibraryFunctions(module, visible);
+ 	auto getPointer = DynamicLLVM::LLVMGetNamedFunction(module, "air.get_function_pointer_visible_function_table");
+@@ -925,31 +971,7 @@ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<I
+ 	if (!visibleFunctionTablesEnabled()) {
+ 		throw std::runtime_error("calls through a visible function table (FROSTLINE_IRIDIUM_VFT=0)");
+ 	}
+-	struct Site { LLVMValueRef get; LLVMValueRef call; std::vector<LLVMValueRef> casts; };
+-	std::vector<Site> sites;
+-	for (auto use = DynamicLLVM::LLVMGetFirstUse(getPointer); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
+-		auto get = DynamicLLVM::LLVMGetUser(use);
+-		if (!DynamicLLVM::LLVMIsACallInst(get) || DynamicLLVM::LLVMGetCalledValue(get) != getPointer) {
+-			throw std::runtime_error("air.get_function_pointer_visible_function_table is used other than called");
+-		}
+-		// the pointer may pass through "bitcast ptr to ptr" before the call
+-		std::vector<LLVMValueRef> work { get }, casts;
+-		while (!work.empty()) {
+-			auto value = work.back(); work.pop_back();
+-			for (auto u = DynamicLLVM::LLVMGetFirstUse(value); u; u = DynamicLLVM::LLVMGetNextUse(u)) {
+-				auto user = DynamicLLVM::LLVMGetUser(u);
+-				if (DynamicLLVM::LLVMIsABitCastInst(user)) {
+-					casts.push_back(user);
+-					work.push_back(user);
+-				} else if (DynamicLLVM::LLVMIsACallInst(user) && DynamicLLVM::LLVMGetCalledValue(user) == value) {
+-					sites.push_back(Site { get, user, {} });
+-				} else {
+-					throw std::runtime_error("a visible function table entry is used other than called");
+-				}
+-			}
+-		}
+-		if (!sites.empty() && sites.back().get == get) sites.back().casts = casts;
+-	}
++
+ 	if (!visible || visible->empty()) {
+ 		throw std::runtime_error("calls through a visible function table, and the library defines no visible function");
+ 	}
+@@ -957,6 +979,7 @@ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<I
+ 	auto context = DynamicLLVM::LLVMGetModuleContext(module);
+ 	auto i64 = DynamicLLVM::LLVMInt64TypeInContext(context);
+ 	std::vector<std::pair<LLVMTypeRef, LLVMValueRef>> dispatchers;
++	// the dispatcher over the library's visible functions of `functionType`; nullptr when the library has none of that type
+ 	auto dispatcherFor = [&](LLVMTypeRef functionType) -> LLVMValueRef {
+ 		for (auto& [type, dispatcher]: dispatchers) if (type == functionType) return dispatcher;
+ 		std::vector<std::pair<uint64_t, LLVMValueRef>> candidates;
+@@ -993,7 +1016,7 @@ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<I
+ 			candidates.emplace_back(Iridium::visibleFunctionID(source.name.data(), source.name.size()), linked);
+ 		}
+ 		if (candidates.empty()) {
+-			throw std::runtime_error("calls through a visible function table, and no visible function of the library has the call's type");
++			return nullptr;
+ 		}
+ 		for (size_t a = 0; a < candidates.size(); ++a) for (size_t b = a + 1; b < candidates.size(); ++b) {
+ 			if (candidates[a].first == candidates[b].first) throw std::runtime_error("two visible functions share a table id");
+@@ -1033,39 +1056,294 @@ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<I
+ 		return dispatcher;
+ 	};
+ 
++	// a lookup or an entry that was only called is unused once its calls go to the dispatcher, with the casts it passed through
++	std::function<void(LLVMValueRef)> eraseUnused = [&](LLVMValueRef value) {
++		std::vector<LLVMValueRef> casts;
++		for (auto use = DynamicLLVM::LLVMGetFirstUse(value); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++			auto user = DynamicLLVM::LLVMGetUser(use);
++			if (DynamicLLVM::LLVMIsABitCastInst(user)) casts.push_back(user);
++		}
++		for (auto cast: casts) eraseUnused(cast);
++		if (!DynamicLLVM::LLVMGetFirstUse(value)) DynamicLLVM::LLVMInstructionEraseFromParent(value);
++	};
+ 	auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
+-	for (auto& site: sites) {
+-		auto functionType = DynamicLLVM::LLVMGetCalledFunctionType(site.call);
+-		auto dispatcher = dispatcherFor(functionType);
+-		DynamicLLVM::LLVMPositionBuilderBefore(builder, site.call);
+-		// the table is a buffer of 64-bit ids; the index is the call's operand 1
+-		auto table = DynamicLLVM::LLVMGetOperand(site.get, 0);
+-		LLVMValueRef index = DynamicLLVM::LLVMGetOperand(site.get, 1);
+-		if (DynamicLLVM::LLVMGetIntTypeWidth(DynamicLLVM::LLVMTypeOf(index)) != 64) {
+-			index = DynamicLLVM::LLVMBuildZExt(builder, index, i64, "");
+-		}
+-		auto slot = DynamicLLVM::LLVMBuildGEP2(builder, i64, table, &index, 1, "");
+-		auto id = DynamicLLVM::LLVMBuildLoad2(builder, i64, slot, "");
+-		DynamicLLVM::LLVMSetAlignment(id, 8);
+-		std::vector<LLVMValueRef> args { id };
+-		auto count = DynamicLLVM::LLVMGetNumArgOperands(site.call);
+-		for (unsigned k = 0; k < count; ++k) args.push_back(DynamicLLVM::LLVMGetOperand(site.call, k));
+-		auto dispatcherType = DynamicLLVM::LLVMGlobalGetValueType(dispatcher);
+-		auto replacement = DynamicLLVM::LLVMBuildCall2(builder, dispatcherType, dispatcher, args.data(), args.size(), "");
+-		DynamicLLVM::LLVMReplaceAllUsesWith(site.call, replacement);
+-		DynamicLLVM::LLVMInstructionEraseFromParent(site.call);
++	std::vector<LLVMValueRef> entries;
++	// a linked visible function can read tables and call through them too: repeat until no lookup or indirect call is left
++	for (int round = 0; round < 8; ++round) {
++		// 1. a table lookup used as a value is its entry's id as a pointer; one that is only called is read at each call, as before
++		std::vector<LLVMValueRef> gets, called;
++		getPointer = DynamicLLVM::LLVMGetNamedFunction(module, "air.get_function_pointer_visible_function_table");
++		for (auto use = getPointer ? DynamicLLVM::LLVMGetFirstUse(getPointer) : nullptr; use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++			auto get = DynamicLLVM::LLVMGetUser(use);
++			if (!DynamicLLVM::LLVMIsACallInst(get) || DynamicLLVM::LLVMGetCalledValue(get) != getPointer) {
++				throw std::runtime_error("air.get_function_pointer_visible_function_table is used other than called");
++			}
++			gets.push_back(get);
++		}
++		for (auto get: gets) {
++			if (onlyCalled(get)) {
++				called.push_back(get);
++				continue;
++			}
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, get);
++			auto entry = DynamicLLVM::LLVMBuildIntToPtr(builder, tableEntryID(builder, get, i64), DynamicLLVM::LLVMTypeOf(get), "");
++			DynamicLLVM::LLVMReplaceAllUsesWith(get, entry);
++			DynamicLLVM::LLVMInstructionEraseFromParent(get);
++			entries.push_back(entry);
++		}
++		// 2. an indirect call calls the dispatcher of its type
++		std::vector<LLVMValueRef> calls;
++		for (auto func = DynamicLLVM::LLVMGetFirstFunction(module); func; func = DynamicLLVM::LLVMGetNextFunction(func)) {
++			for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(func); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++				for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++					if (!DynamicLLVM::LLVMIsACallInst(inst)) continue;
++					auto kind = DynamicLLVM::LLVMGetValueKind(DynamicLLVM::LLVMGetCalledValue(inst));
++					if (kind != LLVMFunctionValueKind && kind != LLVMInlineAsmValueKind) calls.push_back(inst);
++				}
++			}
++		}
++		size_t dispatched = 0;
++		for (auto call: calls) {
++			auto callee = DynamicLLVM::LLVMGetCalledValue(call);
++			auto dispatcher = dispatcherFor(DynamicLLVM::LLVMGetCalledFunctionType(call));
++			if (!dispatcher) {
++				throw std::runtime_error("calls through a visible function table, and no visible function of the library has the call's type");
++			}
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, call);
++			auto source = throughCasts(callee);
++			LLVMValueRef id;
++			if (DynamicLLVM::LLVMIsACallInst(source) && DynamicLLVM::LLVMGetCalledValue(source) == getPointer) {
++				id = tableEntryID(builder, source, i64);
++			} else if (DynamicLLVM::LLVMIsAInstruction(source) && DynamicLLVM::LLVMGetInstructionOpcode(source) == LLVMIntToPtr &&
++			           DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(source, 0)) == i64) {
++				id = DynamicLLVM::LLVMGetOperand(source, 0);
++			} else {
++				id = DynamicLLVM::LLVMBuildPtrToInt(builder, callee, i64, "");
++			}
++			std::vector<LLVMValueRef> args { id };
++			auto count = DynamicLLVM::LLVMGetNumArgOperands(call);
++			for (unsigned k = 0; k < count; ++k) args.push_back(DynamicLLVM::LLVMGetOperand(call, k));
++			auto replacement = DynamicLLVM::LLVMBuildCall2(builder, DynamicLLVM::LLVMGlobalGetValueType(dispatcher), dispatcher, args.data(), args.size(), "");
++			DynamicLLVM::LLVMReplaceAllUsesWith(call, replacement);
++			DynamicLLVM::LLVMInstructionEraseFromParent(call);
++			++dispatched;
++		}
++		for (auto get: called) eraseUnused(get);
++		if (gets.empty() && !dispatched) break;
+ 	}
+ 	DynamicLLVM::LLVMDisposeBuilder(builder);
+-	// the table lookups and their casts are now unused
+-	for (auto& site: sites) {
+-		for (auto it = site.casts.rbegin(); it != site.casts.rend(); ++it) {
+-			if (!DynamicLLVM::LLVMGetFirstUse(*it)) DynamicLLVM::LLVMInstructionEraseFromParent(*it);
++	for (auto entry: entries) eraseUnused(entry);   // an entry that was only called
++	return true;
++}
++
++// Indium 0094: after the passes, a function pointer that is still a pointer value (a phi or select of entries, an entry kept
++// in local memory, an entry compared with null) is rewritten on its 64-bit id: SPIR-V has no function pointers. Leaves are
++// inttoptr(id), null (id 0: an empty slot), undef and a function the module defines (its table id); phis, selects, casts and
++// loads carry them. ptrtoint of such a value is its id, a compare of two compares their ids, and a store of one stores its id
++// (a pointer and an id are both 8 bytes, so memory layouts do not change).
++static void foldFunctionIDs(LLVMValueRef function) {
++	auto context = DynamicLLVM::LLVMGetTypeContext(DynamicLLVM::LLVMTypeOf(function));
++	auto i64 = DynamicLLVM::LLVMInt64TypeInContext(context);
++	auto opcode = [](LLVMValueRef v) { return DynamicLLVM::LLVMIsAInstruction(v) ? DynamicLLVM::LLVMGetInstructionOpcode(v) : LLVMOpcode(0); };
++	auto isCodePointer = [&](LLVMValueRef v) {
++		auto t = DynamicLLVM::LLVMTypeOf(v);
++		return DynamicLLVM::LLVMGetTypeKind(t) == LLVMPointerTypeKind && DynamicLLVM::LLVMGetPointerAddressSpace(t) == 0;
++	};
++	// whether v is a function pointer this fold can carry as an id: 1 yes, 0 no
++	std::unordered_map<LLVMValueRef, int> known;
++	std::function<bool(LLVMValueRef)> foldable = [&](LLVMValueRef v) -> bool {
++		if (!isCodePointer(v)) return false;
++		if (auto it = known.find(v); it != known.end()) return it->second != 0;
++		auto kind = DynamicLLVM::LLVMGetValueKind(v);
++		if (kind == LLVMConstantPointerNullValueKind || kind == LLVMUndefValueValueKind || kind == LLVMPoisonValueValueKind || kind == LLVMFunctionValueKind) {
++			return known[v] = 1;
++		}
++		switch (opcode(v)) {
++		case LLVMIntToPtr:
++			return known[v] = DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(v, 0)) == i64;
++		case LLVMBitCast: case LLVMAddrSpaceCast:
++			return known[v] = foldable(DynamicLLVM::LLVMGetOperand(v, 0));
++		case LLVMLoad:
++			return known[v] = !DynamicLLVM::LLVMGetVolatile(v);
++		case LLVMSelect:
++			known[v] = 1;
++			return known[v] = foldable(DynamicLLVM::LLVMGetOperand(v, 1)) && foldable(DynamicLLVM::LLVMGetOperand(v, 2));
++		case LLVMPHI: {
++			known[v] = 1;   // a cycle through this phi
++			bool all = true;
++			for (unsigned k = 0; k < DynamicLLVM::LLVMCountIncoming(v) && all; ++k) all = foldable(DynamicLLVM::LLVMGetIncomingValue(v, k));
++			return known[v] = all;
++		}
++		default:
++			return known[v] = 0;
++		}
++	};
++	std::unordered_map<LLVMValueRef, LLVMValueRef> ids;
++	auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++	std::function<LLVMValueRef(LLVMValueRef)> idOf = [&](LLVMValueRef v) -> LLVMValueRef {
++		if (auto it = ids.find(v); it != ids.end()) return it->second;
++		auto kind = DynamicLLVM::LLVMGetValueKind(v);
++		if (kind == LLVMConstantPointerNullValueKind) return ids[v] = DynamicLLVM::LLVMConstInt(i64, 0, false);
++		if (kind == LLVMUndefValueValueKind || kind == LLVMPoisonValueValueKind) return ids[v] = DynamicLLVM::LLVMGetUndef(i64);
++		if (kind == LLVMFunctionValueKind) {
++			size_t length = 0;
++			const char* name = DynamicLLVM::LLVMGetValueName2(v, &length);
++			return ids[v] = DynamicLLVM::LLVMConstInt(i64, Iridium::visibleFunctionID(name, length), false);
++		}
++		switch (opcode(v)) {
++		case LLVMIntToPtr:
++			return ids[v] = DynamicLLVM::LLVMGetOperand(v, 0);
++		case LLVMBitCast: case LLVMAddrSpaceCast:
++			return ids[v] = idOf(DynamicLLVM::LLVMGetOperand(v, 0));
++		case LLVMLoad: {
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, v);
++			auto load = DynamicLLVM::LLVMBuildLoad2(builder, i64, DynamicLLVM::LLVMGetOperand(v, 0), "");
++			DynamicLLVM::LLVMSetAlignment(load, DynamicLLVM::LLVMGetAlignment(v));
++			return ids[v] = load;
++		}
++		case LLVMSelect: {
++			auto a = idOf(DynamicLLVM::LLVMGetOperand(v, 1));
++			auto b = idOf(DynamicLLVM::LLVMGetOperand(v, 2));
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, v);
++			return ids[v] = DynamicLLVM::LLVMBuildSelect(builder, DynamicLLVM::LLVMGetOperand(v, 0), a, b, "");
++		}
++		case LLVMPHI: {
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, v);   // among the block's phis
++			auto phi = DynamicLLVM::LLVMBuildPhi(builder, i64, "");
++			ids[v] = phi;
++			for (unsigned k = 0; k < DynamicLLVM::LLVMCountIncoming(v); ++k) {
++				auto value = idOf(DynamicLLVM::LLVMGetIncomingValue(v, k));
++				auto block = DynamicLLVM::LLVMGetIncomingBlock(v, k);
++				DynamicLLVM::LLVMAddIncoming(phi, &value, &block, 1);
++			}
++			return phi;
++		}
++		default:
++			return nullptr;   // foldable() said no first
++		}
++	};
++	std::vector<LLVMValueRef> roots, pointers, allocas;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			auto op = DynamicLLVM::LLVMGetInstructionOpcode(inst);
++			if (op == LLVMPtrToInt || op == LLVMICmp || op == LLVMStore) roots.push_back(inst);
++			if (op == LLVMAlloca) allocas.push_back(inst);
++			if (foldable(inst)) pointers.push_back(inst);   // the passes may have folded a chain's uses and left it (an unused inttoptr)
+ 		}
+ 	}
+-	std::vector<LLVMValueRef> gets;
+-	for (auto& site: sites) if (std::find(gets.begin(), gets.end(), site.get) == gets.end()) gets.push_back(site.get);
+-	for (auto get: gets) if (!DynamicLLVM::LLVMGetFirstUse(get)) DynamicLLVM::LLVMInstructionEraseFromParent(get);
+-	return true;
++	std::vector<LLVMValueRef> erase;
++	for (auto inst: roots) {
++		switch (DynamicLLVM::LLVMGetInstructionOpcode(inst)) {
++		case LLVMPtrToInt: {
++			auto p = DynamicLLVM::LLVMGetOperand(inst, 0);
++			if (DynamicLLVM::LLVMTypeOf(inst) != i64 || !foldable(p)) break;
++			DynamicLLVM::LLVMReplaceAllUsesWith(inst, idOf(p));
++			erase.push_back(inst);
++			break;
++		}
++		case LLVMICmp: {
++			auto a = DynamicLLVM::LLVMGetOperand(inst, 0), b = DynamicLLVM::LLVMGetOperand(inst, 1);
++			if (!foldable(a) || !foldable(b)) break;
++			auto ia = idOf(a), ib = idOf(b);
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, inst);
++			DynamicLLVM::LLVMReplaceAllUsesWith(inst, DynamicLLVM::LLVMBuildICmp(builder, DynamicLLVM::LLVMGetICmpPredicate(inst), ia, ib, ""));
++			erase.push_back(inst);
++			break;
++		}
++		case LLVMStore: {
++			auto value = DynamicLLVM::LLVMGetOperand(inst, 0);
++			if (DynamicLLVM::LLVMGetVolatile(inst) || !foldable(value)) break;
++			auto id = idOf(value);
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, inst);
++			auto store = DynamicLLVM::LLVMBuildStore(builder, id, DynamicLLVM::LLVMGetOperand(inst, 1));
++			DynamicLLVM::LLVMSetAlignment(store, DynamicLLVM::LLVMGetAlignment(inst));
++			erase.push_back(inst);
++			break;
++		}
++		default:
++			break;
++		}
++	}
++	DynamicLLVM::LLVMDisposeBuilder(builder);
++	for (auto inst: erase) DynamicLLVM::LLVMInstructionEraseFromParent(inst);
++	// the pointer chains are now unused, apart from chains still used by something this fold left alone (and the values
++	// those use): erase the rest. Phis of a loop keep each other alive, so liveness is computed, not use counts.
++	std::unordered_set<LLVMValueRef> chain(pointers.begin(), pointers.end()), live;
++	for (auto& [v, id]: ids) if (DynamicLLVM::LLVMIsAInstruction(v)) chain.insert(v);
++	std::function<void(LLVMValueRef)> keep = [&](LLVMValueRef v) {
++		if (!chain.count(v) || !live.insert(v).second) return;
++		for (int k = 0; k < DynamicLLVM::LLVMGetNumOperands(v); ++k) keep(DynamicLLVM::LLVMGetOperand(v, k));
++	};
++	for (auto v: chain) {
++		for (auto use = DynamicLLVM::LLVMGetFirstUse(v); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++			if (!chain.count(DynamicLLVM::LLVMGetUser(use))) keep(v);
++		}
++	}
++	for (auto v: chain) {
++		if (live.count(v)) continue;
++		DynamicLLVM::LLVMReplaceAllUsesWith(v, DynamicLLVM::LLVMGetUndef(DynamicLLVM::LLVMTypeOf(v)));
++	}
++	for (auto v: chain) if (!live.count(v)) DynamicLLVM::LLVMInstructionEraseFromParent(v);
++	// a local array that held entries (`F* fs[2]`, read at a run-time index) now holds ids: its element type `ptr` becomes i64
++	// (both 8 bytes, so every offset stays), when every access through it is an i64 load or store or a getelementptr
++	std::function<LLVMTypeRef(LLVMTypeRef)> idTyped = [&](LLVMTypeRef t) -> LLVMTypeRef {
++		auto kind = DynamicLLVM::LLVMGetTypeKind(t);
++		if (kind == LLVMPointerTypeKind && DynamicLLVM::LLVMGetPointerAddressSpace(t) == 0) return i64;
++		if (kind == LLVMArrayTypeKind) {
++			auto element = idTyped(DynamicLLVM::LLVMGetElementType(t));
++			return element ? DynamicLLVM::LLVMArrayType2(element, DynamicLLVM::LLVMGetArrayLength(t)) : nullptr;
++		}
++		return nullptr;
++	};
++	size_t retyped = 0;
++	for (auto alloca: allocas) {
++		auto type = idTyped(DynamicLLVM::LLVMGetAllocatedType(alloca));
++		if (!type) continue;
++		std::vector<LLVMValueRef> geps, work { alloca };
++		bool idsOnly = true;
++		while (!work.empty() && idsOnly) {
++			auto v = work.back(); work.pop_back();
++			for (auto use = DynamicLLVM::LLVMGetFirstUse(v); use && idsOnly; use = DynamicLLVM::LLVMGetNextUse(use)) {
++				auto user = DynamicLLVM::LLVMGetUser(use);
++				auto op = opcode(user);
++				if (op == LLVMGetElementPtr && DynamicLLVM::LLVMGetOperand(user, 0) == v) {
++					geps.push_back(user);
++					work.push_back(user);
++				} else if (op == LLVMLoad) {
++					idsOnly = DynamicLLVM::LLVMTypeOf(user) == i64;
++				} else if (op == LLVMStore) {
++					idsOnly = DynamicLLVM::LLVMGetOperand(user, 1) == v && DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(user, 0)) == i64;
++				} else {
++					idsOnly = false;
++				}
++			}
++		}
++		if (!idsOnly) continue;
++		auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++		DynamicLLVM::LLVMPositionBuilderBefore(builder, alloca);
++		auto replacement = DynamicLLVM::LLVMBuildAlloca(builder, type, "");
++		DynamicLLVM::LLVMSetAlignment(replacement, DynamicLLVM::LLVMGetAlignment(alloca));
++		std::unordered_map<LLVMValueRef, LLVMValueRef> rebuilt { { alloca, replacement } };
++		for (auto gep: geps) {   // in walk order: a gep's base is rebuilt before it
++			auto source = DynamicLLVM::LLVMGetGEPSourceElementType(gep);
++			auto sourceIDs = idTyped(source);
++			std::vector<LLVMValueRef> indices;
++			for (int k = 1; k < DynamicLLVM::LLVMGetNumOperands(gep); ++k) indices.push_back(DynamicLLVM::LLVMGetOperand(gep, k));
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, gep);
++			rebuilt[gep] = DynamicLLVM::LLVMBuildGEP2(builder, sourceIDs ? sourceIDs : source, rebuilt.at(DynamicLLVM::LLVMGetOperand(gep, 0)), indices.data(), indices.size(), "");
++		}
++		DynamicLLVM::LLVMDisposeBuilder(builder);
++		for (auto it = geps.rbegin(); it != geps.rend(); ++it) {
++			DynamicLLVM::LLVMReplaceAllUsesWith(*it, rebuilt.at(*it));
++			DynamicLLVM::LLVMInstructionEraseFromParent(*it);
++		}
++		DynamicLLVM::LLVMReplaceAllUsesWith(alloca, replacement);
++		DynamicLLVM::LLVMInstructionEraseFromParent(alloca);
++		++retyped;
++	}
++	if (getenv("FROSTLINE_IRIDIUM_VFT_TRACE")) {
++		fprintf(stderr, "Iridium: %zu function pointer values carried as table ids, %zu local arrays of them\n", ids.size(), retyped);
++	}
+ }
+ 
+ Iridium::AIR::Function::Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants,
+@@ -1181,6 +1459,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	if (!_function) {
+ 		throw std::runtime_error("Function not found in LLVM module: " + _name);
+ 	}
++	if (dispatched) foldFunctionIDs(_function);   // Indium 0094
+ 	foldHandleIntegerRoundTrips(moduleRef, _function);   // lab 3 v82 (Iridium 0048)
+ 	lowerLocalZeroMemsets(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
+ 	lowerLocalMemcpys(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
+diff --git a/test/air-ops/make-metallib.py b/test/air-ops/make-metallib.py
+index 369248a..2fa6190 100755
+--- a/test/air-ops/make-metallib.py
++++ b/test/air-ops/make-metallib.py
+@@ -8,13 +8,14 @@
+ #
+ #     make-metallib.py <module.air> <output.metallib> <type>:<function> [<type>:<function> ...]
+ #
+-# <type> is vertex, fragment or kernel. Every function entry points at the same module. The
++# <type> is vertex, fragment, kernel or visible (a [[visible]] function, called through a visible
++# function table). Every function entry points at the same module. The
+ # function hashes and the metadata blocks are left empty, since Iridium does not read them.
+ 
+ import struct
+ import sys
+ 
+-FUNCTION_TYPES = { "vertex": 0, "fragment": 1, "kernel": 2 }
++FUNCTION_TYPES = { "vertex": 0, "fragment": 1, "kernel": 2, "visible": 4 }
+ HEADER_SIZE = 0x58
+ 
+ 
+diff --git a/test/run-air-tests.sh b/test/run-air-tests.sh
+index 369033b..5ff02cf 100755
+--- a/test/run-air-tests.sh
++++ b/test/run-air-tests.sh
+@@ -27,6 +27,8 @@ for t in $tests; do
+ 	names=""
+ 	[ -f "$ll" ] && names=$(sed -n 's/^define void @\([A-Za-z0-9_]*\)(.*/\1/p' "$ll")
+ 	kernels=$(for n in $names; do printf 'kernel:%s ' "$n"; done)
++	# [[visible]] functions a test's kernels call through a visible function table: "; air-test visible: NAME" lines
++	[ -f "$ll" ] && kernels="$kernels$(sed -n 's/^; air-test visible: \([A-Za-z0-9_]*\)$/visible:\1 /p' "$ll")"
+ 	mkdir -p "$out/$t"
+ 	if [ -n "$names" ]; then
+ 		llvm-as-19 "$ll" -o "$out/$t/$t.air" &&
+diff --git a/test/vft-values/README.md b/test/vft-values/README.md
+new file mode 100644
+index 0000000..b851e90
+--- /dev/null
++++ b/test/vft-values/README.md
+@@ -0,0 +1,33 @@
++# vft-values
++
++Visible function table entries used as values. Metal code reads an entry (`F* f = table[i]`) and selects, merges, stores,
++passes or null-checks it before it calls it. Iridium took an entry only as the callee of a call and left every other kernel
++out of the library ("a visible function table entry is used other than called"); a library with one such function did not
++load at all.
++
++An entry's value is now its 64-bit id (the table is a buffer of ids, `Iridium::visibleFunctionID`), carried as a pointer
++until the passes are done; every indirect call goes to the dispatcher over the library's visible functions of its type.
++Then the pointer chains that are left become the same chains on the id: phis, selects, loads and stores of a local array,
++compares with null (an empty slot holds id 0).
++
++Each kernel writes `out[tid] = f(float(tid))` for the entry it chose from a table of `vf_double` (slot 0), `vf_plus10`
++(slot 1), an empty slot 2 and `vf_plus10` (slot 3):
++
++| kernel | form |
++|---|---|
++| `vft_select` | `(tid & 1) ? table[0] : table[1]` |
++| `vft_phi` | the same choice on two branches, merged in a phi |
++| `vft_local_array` | `F* fs[2] = { table[0], table[1] }`, read at `fs[tid & 1]` |
++| `vft_helper_arg` | the entry passed to a helper that calls it |
++| `vft_null_check` | `table[2 + (tid & 1)]`, called only when it is not null (slot 2 is empty: -1) |
++| `vft_loop_carry` | `table[0]` on the first of four iterations, `table[1]` after |
++
++Before: the library does not load. After: every kernel translates, validates (spirv-val, vulkan1.3) and writes the
++expected values on lavapipe. A call straight through an entry, the form 0036 took, is lowered to the same SPIR-V as before.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/vft-values.ll` is hand-written AIR; the `; air-test visible: NAME` lines make
++run-air-tests.sh wrap those functions as `[[visible]]` ones.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh vft-values
+diff --git a/test/vft-values/shadersrc/vft-values.ll b/test/vft-values/shadersrc/vft-values.ll
+new file mode 100644
+index 0000000..2ac72c8
+--- /dev/null
++++ b/test/vft-values/shadersrc/vft-values.ll
+@@ -0,0 +1,159 @@
++; Hand-written AIR (no Metal compiler): visible function table entries used as values, the forms a Metal compiler emits for
++;   using F = float(float); F* f = cond ? table[0] : table[1]; ... f(x)
++; Every kernel writes out[tid] = f(float(tid)) for an entry f of `table` chosen per thread. The table holds the 64-bit ids of
++; vf_double (slot 0) and vf_plus10 (slot 1); slot 2 is empty (id 0) and slot 3 holds vf_plus10 again.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++declare ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) nocapture readonly, i32)
++
++; air-test visible: vf_double
++; [[visible]] float vf_double(float x) { return 2 * x; }
++define float @vf_double(float %x) {
++  %r = fmul float %x, 2.000000e+00
++  ret float %r
++}
++
++; air-test visible: vf_plus10
++; [[visible]] float vf_plus10(float x) { return x + 10; }
++define float @vf_plus10(float %x) {
++  %r = fadd float %x, 1.000000e+01
++  ret float %r
++}
++
++; F* f = (tid & 1) ? table[0] : table[1];   (a select of two entries)
++define void @vft_select(ptr addrspace(1) %out, ptr addrspace(1) %table, i32 %tid) {
++entry:
++  %a = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 0)
++  %b = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 1)
++  %bit = and i32 %tid, 1
++  %odd = icmp ne i32 %bit, 0
++  %f = select i1 %odd, ptr %a, ptr %b
++  %x = uitofp i32 %tid to float
++  %r = tail call float %f(float %x)
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++; if (tid & 2) f = table[0]; else f = table[1];   (a phi of two entries)
++define void @vft_phi(ptr addrspace(1) %out, ptr addrspace(1) %table, i32 %tid) {
++entry:
++  %bit = and i32 %tid, 2
++  %set = icmp ne i32 %bit, 0
++  br i1 %set, label %first, label %second
++first:
++  %a = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 0)
++  br label %merge
++second:
++  %b = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 1)
++  br label %merge
++merge:
++  %f = phi ptr [ %a, %first ], [ %b, %second ]
++  %x = uitofp i32 %tid to float
++  %r = tail call float %f(float %x)
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++; F* fs[2] = { table[0], table[1] }; f = fs[tid & 1];   (entries kept in a local array, read at a run-time index)
++define void @vft_local_array(ptr addrspace(1) %out, ptr addrspace(1) %table, i32 %tid) {
++entry:
++  %fs = alloca [2 x ptr], align 8
++  %a = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 0)
++  %b = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 1)
++  store ptr %a, ptr %fs, align 8
++  %second = getelementptr inbounds [2 x ptr], ptr %fs, i64 0, i64 1
++  store ptr %b, ptr %second, align 8
++  %bit = and i32 %tid, 1
++  %k = zext i32 %bit to i64
++  %at = getelementptr inbounds [2 x ptr], ptr %fs, i64 0, i64 %k
++  %f = load ptr, ptr %at, align 8
++  %x = uitofp i32 %tid to float
++  %r = tail call float %f(float %x)
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++; float apply(F* f, float x) { return f(x); }   (an entry passed to a helper, which calls it)
++define internal float @apply(ptr %f, float %x) noinline {
++  %r = tail call float %f(float %x)
++  ret float %r
++}
++
++define void @vft_helper_arg(ptr addrspace(1) %out, ptr addrspace(1) %table, i32 %tid) {
++entry:
++  %bit = and i32 %tid, 1
++  %f = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 %bit)
++  %x = uitofp i32 %tid to float
++  %r = tail call float @apply(ptr %f, float %x)
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++; F* f = table[2 + (tid & 1)]; out = f ? f(x) : -1;   (an entry compared with null; slot 2 is empty)
++define void @vft_null_check(ptr addrspace(1) %out, ptr addrspace(1) %table, i32 %tid) {
++entry:
++  %bit = and i32 %tid, 1
++  %k = add i32 %bit, 2
++  %f = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 %k)
++  %none = icmp eq ptr %f, null
++  br i1 %none, label %done, label %call
++call:
++  %x = uitofp i32 %tid to float
++  %c = tail call float %f(float %x)
++  br label %done
++done:
++  %r = phi float [ -1.000000e+00, %entry ], [ %c, %call ]
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++; F* f = table[0]; for (j = 0; j < 4; j++) { acc = f(acc); f = table[1]; }   (an entry carried round a loop)
++define void @vft_loop_carry(ptr addrspace(1) %out, ptr addrspace(1) %table, i32 %tid) {
++entry:
++  %first = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 0)
++  %x = uitofp i32 %tid to float
++  br label %loop
++loop:
++  %j = phi i32 [ 0, %entry ], [ %jn, %loop ]
++  %f = phi ptr [ %first, %entry ], [ %rest, %loop ]
++  %acc = phi float [ %x, %entry ], [ %accn, %loop ]
++  %accn = tail call float %f(float %acc)
++  %rest = tail call ptr @air.get_function_pointer_visible_function_table(ptr addrspace(1) %table, i32 1)
++  %jn = add i32 %j, 1
++  %more = icmp ult i32 %jn, 4
++  br i1 %more, label %loop, label %exit
++exit:
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %accn, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++!air.kernel = !{!0, !1, !2, !3, !4, !5}
++!air.version = !{!20}
++!air.language_version = !{!21}
++
++!0 = !{ptr @vft_select, !10, !11}
++!1 = !{ptr @vft_phi, !10, !11}
++!2 = !{ptr @vft_local_array, !10, !11}
++!3 = !{ptr @vft_helper_arg, !10, !11}
++!4 = !{ptr @vft_null_check, !10, !11}
++!5 = !{ptr @vft_loop_carry, !10, !11}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.visible_function_table", !"air.location_index", i32 1, i32 1, !"air.read", !"air.arg_type_name", !"visible_function_table", !"air.arg_name", !"table"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
+diff --git a/test/vft-values/vft-values.cpp b/test/vft-values/vft-values.cpp
+new file mode 100644
+index 0000000..19ba967
+--- /dev/null
++++ b/test/vft-values/vft-values.cpp
+@@ -0,0 +1,116 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Runs the kernels in vft-values.metallib (shadersrc/vft-values.ll, hand-written AIR), which use visible function table
++// entries as values: selected, merged in a phi, kept in a local array read at a run-time index, passed to a helper that
++// calls them, compared with null, and carried round a loop. Before, Iridium accepted an entry only as the callee of a call
++// and left these kernels out ("a visible function table entry is used other than called"). Each thread writes
++// f(float(tid)) for the entry it chose; the expected values are computed here.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "vft-values.h"
++
++#include <indium/indium.hpp>
++#include <iridium/iridium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <functional>
++#include <stdexcept>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++constexpr size_t threads = 64;
++
++void report(bool ok, const std::string& what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
++	failures += !ok;
++}
++
++uint64_t id(const char* name) {
++	return Iridium::visibleFunctionID(name, std::strlen(name));
++}
++
++void check(Indium::Device* device, Indium::CommandQueue* queue, Indium::Library* library, std::shared_ptr<Indium::Buffer> table, const char* kernel,
++	const std::function<float(uint32_t)>& want) {
++	try {
++		auto function = library->newFunction(kernel);
++		if (!function) throw std::runtime_error("was left out of the library");
++		auto pipeline = device->newComputePipelineState(function);
++		if (!pipeline) throw std::runtime_error("has no pipeline");
++		std::vector<float> poison(threads, -12345.0f);
++		auto out = device->newBuffer(poison.data(), poison.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++		auto commandBuffer = queue->commandBuffer();
++		auto encoder = commandBuffer->computeCommandEncoder();
++		encoder->setComputePipelineState(pipeline);
++		encoder->setBuffer(out, 0, 0);
++		encoder->setBuffer(table, 0, 1);
++		encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++		encoder->endEncoding();
++		commandBuffer->commit();
++		commandBuffer->waitUntilCompleted();
++		std::vector<float> got(threads);
++		std::memcpy(got.data(), out->contents(), got.size() * sizeof(float));
++		bool ok = true;
++		for (uint32_t t = 0; t < threads; ++t) {
++			if (got[t] != want(t)) {
++				if (ok) std::printf("  %s: thread %u: got %g, expected %g\n", kernel, t, got[t], want(t));
++				ok = false;
++			}
++		}
++		report(ok, kernel);
++	} catch (const std::exception& e) {
++		report(false, std::string(kernel) + ": " + e.what());
++	}
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(vft_values_metallib, vft_values_metallib_len);
++		report(library != nullptr, "the library loads");
++
++		if (library) {
++			// slot 0 vf_double, slot 1 vf_plus10, slot 2 empty, slot 3 vf_plus10 (the embedder writes these ids)
++			std::vector<uint64_t> ids { id("vf_double"), id("vf_plus10"), 0, id("vf_plus10") };
++			auto table = device->newBuffer(ids.data(), ids.size() * sizeof(uint64_t), Indium::ResourceOptions::StorageModeShared);
++			auto twice = [](uint32_t t) { return 2.0f * float(t); };
++			auto plus10 = [](uint32_t t) { return float(t) + 10.0f; };
++			check(device.get(), queue.get(), library.get(), table, "vft_select", [&](uint32_t t) { return (t & 1) ? twice(t) : plus10(t); });
++			check(device.get(), queue.get(), library.get(), table, "vft_phi", [&](uint32_t t) { return (t & 2) ? twice(t) : plus10(t); });
++			check(device.get(), queue.get(), library.get(), table, "vft_local_array", [&](uint32_t t) { return (t & 1) ? plus10(t) : twice(t); });
++			check(device.get(), queue.get(), library.get(), table, "vft_helper_arg", [&](uint32_t t) { return (t & 1) ? plus10(t) : twice(t); });
++			check(device.get(), queue.get(), library.get(), table, "vft_null_check", [&](uint32_t t) { return (t & 1) ? plus10(t) : -1.0f; });
++			check(device.get(), queue.get(), library.get(), table, "vft_loop_carry", [&](uint32_t t) { return twice(t) + 30.0f; });
++		}
++
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++
++	Indium::finit();
++	return failures ? 1 : 0;
++}

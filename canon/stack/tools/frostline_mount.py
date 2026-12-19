@@ -90,7 +90,7 @@ def is_view_target(p, state):
 
 SHOWN = {'apps': 'frostline-apps', 'appdata': 'appdata'}   # a device's own view of these containers: STATE/dn-*/v/<kind>/<name>
 SHOWN_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}')
-DEVICE_CACHES = ('.frostline-indium',)   # appdata.DEVICE_CACHES: a device's own cache beside its stores (an app's are in its store)
+DEVICE_CACHES = ('.frostline-indium', '.frostline-indium-daemon')   # appdata.DEVICE_CACHES: a device's own caches beside its stores (an app's are in its store)
 LOCK_NAME = re.compile(r'\.([A-Za-z0-9][A-Za-z0-9._-]{0,199})\.lock')   # appdata.store_lock's file for the store named in it
 
 

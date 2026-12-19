@@ -368,7 +368,8 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     for flag in ('--device-data', '--app-data-store'):
         path = flag_value(argv, flag)
         parts = Path(path).relative_to(state).parts if path and Path(path).is_relative_to(state / 'appdata') else ()
-        names = ['%s/%s' % (parts[1], c) for c in appdata.DEVICE_CACHES] if len(parts) >= 2 else []
+        names = ['%s/%s' % (parts[1], c) for c in appdata.DEVICE_CACHES   # SEC-3490 F1: the daemons' cache only to their launch
+                 if c != '.frostline-indium-daemon' or '--daemon-indium-cache' in argv] if len(parts) >= 2 else []
         if flag == '--app-data-store' and len(parts) == 3:
             names = appdata.store_shown(state.joinpath(*parts)) + names
         shown += [n for n in names if n not in shown]
@@ -1201,6 +1202,12 @@ def main():
         assert '--runtime-base-layer' in flags, 'launchd jobs need the runtime base layer (an --app launch, or rtbase)'
     for j in jobs:
         flags += ['--launchd-job', j]   # lab 2 L2-LS-0001
+    metal_daemons, why = daemon_metal_jobs(jobs, recipe, tokens)
+    if any(j in METAL_DAEMONS for j in jobs):
+        flags += ['--daemon-indium-metal', ','.join(metal_daemons)] if metal_daemons else []
+        if metal_daemons and device_data and 'noshadercache' not in tokens:   # SEC-3490 F1/F2: the daemons' own cache, device host only
+            flags += ['--daemon-indium-cache', str(private_dir(device_data / '.frostline-indium-daemon', 'Indium daemon shader cache'))]
+        print('frostline launch: indiummetal in daemons %s (%s)' % (','.join(metal_daemons) or '-', why), flush=True)
     if 'location' in tokens:   # lab 2 C50 (demand jobs whatever their plists say: locationd is RunAtLoad/KeepAlive on a device)
         for j in ('com.apple.locationd', 'com.apple.nanoregistryd', 'com.apple.systemstatusd'):
             flags += ['--launchd-demand-job', j]
@@ -1763,6 +1770,16 @@ def metal_host(lib, msl_dir=None, home=None):
     return out
 
 
+def metal_layer(recipe, msl=True):
+    """(the layer's usr/lib, metal_host's answer), or None when an additions tree of the recipe does not provision the layer (run.py
+    refuses such a launch). msl: also check the installed kit's run-time shader compiler."""
+    trees = [recipe[k]['path'] for k in ('additions', 'additions_glass', 'additions_car') if isinstance(recipe.get(k), dict)]
+    libs = [Path(t) / 'resources/usr/lib' for t in trees]   # the dir that holds receipt.json (launch asserts it)
+    if not libs or any(not (l / n).is_file() for l in libs for n in FLUTTER_METAL_NEED):
+        return None
+    return libs[0], metal_host(libs[0], *((FL_HOME / 'frostline/runtime/indium-metal/msl', FL_HOME) if INSTALLED and msl else ()))
+
+
 def flutter_metal_auto(app_directory, recipe, app=None):
     """canon4.22: {'need': bool, 'on': bool, 'why': str}. need = the app draws through Metal: it embeds Flutter.framework, or one
     of its own images imports MTLCreateSystemDefaultDevice/MTLCopyAllDevices or links MapKit/Metal/SceneKit/RealityKit (canon4.24
@@ -1777,13 +1794,11 @@ def flutter_metal_auto(app_directory, recipe, app=None):
         if not flutter and not users:
             return {'need': False, 'on': False, 'why': 'no Metal device use'}
         why = 'Flutter.framework' if flutter else 'imports MTLCreateSystemDefaultDevice or links MapKit/Metal: %s' % ', '.join(users[:3])
-        trees = [recipe[k]['path'] for k in ('additions', 'additions_glass', 'additions_car') if isinstance(recipe.get(k), dict)]
-        libs = [Path(t) / 'resources/usr/lib' for t in trees]   # the dir that holds receipt.json (launch asserts it)
-        if not libs or any(not (l / n).is_file() for l in libs for n in FLUTTER_METAL_NEED):
+        if (layer := metal_layer(recipe)) is None:
             return {'need': True, 'on': False, 'why': why, 'detail': ['this kit does not provision the Indium Metal layer']}
-        host = metal_host(libs[0], *((FL_HOME / 'frostline/runtime/indium-metal/msl', FL_HOME) if INSTALLED else ()))
+        lib, host = layer
         # the host libraries the layer maps (~300 MB: libLLVM 20 for lavapipe, libLLVM 19 for Iridium, ICU data): read ahead
-        return dict(host, need=True, on=not host['detail'], why=why, warm=[str(libs[0] / n) for n in FLUTTER_METAL_NEED] + host['warm'])
+        return dict(host, need=True, on=not host['detail'], why=why, warm=[str(lib / n) for n in FLUTTER_METAL_NEED] + host['warm'])
     except Exception as e:
         return {'need': False, 'on': False, 'why': 'check failed: %r' % e}
 
@@ -1799,6 +1814,27 @@ def metal_refusal(rule, who='this app'):
             'next': 'sudo apt install ' + ' '.join(miss) if miss else 'frostline doctor   (indium_metal)',
             'or': '--variant ' + ('indiummetal (Metal, but what it compiles while running stays blank)' if miss and set(miss) <= set(SHADER_COMPILER_PACKAGES)
                                   else 'noindiummetal (no Metal: its Metal views stay blank)')}
+
+
+# Runtime daemons that draw with Metal inside the runtime's own frameworks (no image of theirs imports it), by launchd job: the
+# launcher's daemon tag. MEASURED lab 13 .47: without a device iconservicesagent looked up com.apple.metal.simulator.iconservicesagent
+# (124), trapped in CoreUI and was relaunched as a crash, so every Settings row icon was a grey tile.
+METAL_DAEMONS = {'com.apple.iconservices.iconservicesagent': 'iconservicesagent'}
+
+
+def daemon_metal_jobs(jobs, recipe, tokens):
+    """(tags for run.py --daemon-indium-metal, why): the METAL_DAEMONS among the jobs when the layer is ready (metal_layer, no
+    run-time shader compiler needed); noindiummetal = none. A failed probe counts as off."""
+    tags = [METAL_DAEMONS[j] for j in jobs if j in METAL_DAEMONS]
+    if not tags or 'noindiummetal' in tokens:
+        return [], 'noindiummetal' if tags else 'no Metal daemon among the jobs'
+    try:
+        layer = metal_layer(recipe, msl=False)
+    except Exception as e:
+        return [], 'check failed: %r' % e
+    if layer is None or layer[1]['detail']:
+        return [], 'host lacks %s' % ', '.join(layer[1]['detail'][:3]) if layer else 'this kit does not provision the Indium Metal layer'
+    return tags, 'the layer is provisioned and the host loads it'
 
 
 def metal_readahead(paths):

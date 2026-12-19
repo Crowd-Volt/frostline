@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 19 Dec 2026 00:37:43 +0000
+Subject: [PATCH 100/100] perf(iridium): linked function references come from
+ the translation cache
+
+Iridium::linkedFunctionReferences (Indium 0098) parsed the function's bitcode with libLLVM on every call, so a process whose
+every translation hit the cache still loaded libLLVM for it. The list now goes through the embedder's translation cache
+under its own request ("references" and the name), as a translation does: a warm cache never loads libLLVM for it.
+MEASURED: a hosted iconservicesagent drawing iOS 26's Settings icons on a warm cache mapped libLLVM 19 only for
+RenderBox's two pending fragments (custom_effect_fragment, primitive_custom_fragment).
+---
+ src/iridium/iridium.cpp | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index 72f9b71..bbcd447 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -180,15 +180,39 @@ std::vector<std::string> Iridium::linkedFunctionReferences(const void* inputData
+ 	const uint8_t* bitcode = nullptr;
+ 	size_t bitcodeSize = 0;
+ 	if (!headerFunction(inputData, inputSize, name, type, bitcode, bitcodeSize) || !bitcode) return {};
++	// the list goes through the translation cache like a translation, so that a warm cache never loads libLLVM for it
++	// (MEASURED: a hosted iconservicesagent whose every translation hit the cache still mapped libLLVM for RenderBox's two
++	// pending fragments). Entry: 'R', then each name and a NUL, padded with NULs to a multiple of 4.
++	const std::string request = std::string("references", sizeof "references") + name;
+ 	std::lock_guard<std::mutex> guard(translationLock());   // LLVM's global context
++	size_t size = 0;
++	OutputInfo unusedInfo;
++	if (void* hit = cachedTranslation(inputData, inputSize, request, size, unusedInfo)) {
++		std::vector<std::string> out;
++		const char* p = static_cast<const char*>(hit);
++		for (size_t at = 1; size && p[0] == 'R' && at < size;) {
++			size_t length = strnlen(p + at, size - at);
++			if (length) out.emplace_back(p + at, length);
++			at += length + 1;
++		}
++		bool valid = size && p[0] == 'R';
++		free(hit);
++		if (valid) return out;
++	}
+ 	size_t unused = 0;
+ 	if (!llvmLoaded(unused)) return {};
++	std::vector<std::string> references;
+ 	try {
+-		return AIR::visibleFunctionReferences(bitcode, bitcodeSize);
++		references = AIR::visibleFunctionReferences(bitcode, bitcodeSize);
+ 	} catch (const std::exception& e) {
+ 		fprintf(stderr, "Iridium: reading %s's linked function references failed: %s\n", name.c_str(), e.what());
+ 		return {};
+ 	}
++	std::string entry("R");
++	for (const auto& r: references) entry.append(r).push_back('\0');
++	entry.resize((entry.size() + 3) / 4 * 4, '\0');
++	storeTranslation(inputData, inputSize, request, entry.data(), entry.size(), OutputInfo());
++	return references;
+ }
+ 
+ static void* stubFunction(int stage, const std::string& name, size_t& outputSize, Iridium::OutputInfo& outputInfo) {

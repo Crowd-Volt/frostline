@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 14 Dec 2026 23:56:09 +0000
+Subject: [PATCH] feat(iridium): switches are always lowered, whatever their
+ number of cases
+
+What: the pass pipeline always runs lower-switch before structurizecfg. The 32-case bound of 0022 and its knobs
+FROSTLINE_IRIDIUM_SWITCH_CASES and FROSTLINE_IRIDIUM_SWITCH_TRACE are deleted.
+
+Why: the translator emits only branches, so a switch that reaches it fails the function. 0022 kept the switches of a module
+with more than 32 cases because Iridium's CFG analysis was set-based then (ImageIO's tables took minutes); since 0026 it
+works from a dominator tree. RenderBox's draw fragments (96 to 220 cases a module; iconservicesagent's layered icons) were
+all left out by the bound and translate in milliseconds without it.
+
+Test: test/switch-many-cases (hand-written AIR, run-air-tests.sh): a 40-case switch was left out before; after, it
+translates, validates and writes the right value in every thread on lavapipe. Every other hand-written AIR test kernel's
+SPIR-V is unchanged.
+---
+ src/iridium/air.cpp                           |  29 +---
+ test/switch-many-cases/README.md              |  15 ++
+ .../shadersrc/switch-many-cases.ll            | 151 ++++++++++++++++++
+ test/switch-many-cases/switch-many-cases.cpp  |  73 +++++++++
+ 4 files changed, 246 insertions(+), 22 deletions(-)
+ create mode 100644 test/switch-many-cases/README.md
+ create mode 100644 test/switch-many-cases/shadersrc/switch-many-cases.ll
+ create mode 100644 test/switch-many-cases/switch-many-cases.cpp
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index d004502..283928d 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -960,8 +960,7 @@ static bool onlyCalled(LLVMValueRef value) {
+ 	return true;
+ }
+ 
+-// returns whether the module read a table (its entries then need foldFunctionIDs after the passes) and so may hold a dispatch,
+-// whose if-chain simplifycfg turns into a switch: the caller must lower switches
++// returns whether the module read a table: its entries then need foldFunctionIDs after the passes
+ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<Iridium::AIR::VisibleFunctionSource>* visible) {
+ 	linkLibraryFunctions(module, visible);
+ 	auto getPointer = DynamicLLVM::LLVMGetNamedFunction(module, "air.get_function_pointer_visible_function_table");
+@@ -1424,26 +1423,12 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 			DynamicLLVM::LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, DynamicLLVM::LLVMCreateEnumAttribute(context, alwaysInline, 0));
+ 		}
+ 	}
+-	// A module whose switches are large (the tone-mapping tables in ImageIO's library) (47-126 cases per function) lowers into thousands of blocks, and
+-	// the CFG analysis below is set-based (quadratic), so such a module keeps its switches and fails as before instead of
+-	// translating for minutes. FROSTLINE_IRIDIUM_SWITCH_CASES overrides the bound (0: never lower).
+-	size_t switchCases = 0;
+-	for (auto func = DynamicLLVM::LLVMGetFirstFunction(moduleRef); func; func = DynamicLLVM::LLVMGetNextFunction(func)) {
+-		for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(func); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
+-			auto term = DynamicLLVM::LLVMGetLastInstruction(bb);
+-			if (term && DynamicLLVM::LLVMGetInstructionOpcode(term) == LLVMSwitch) {
+-				switchCases += DynamicLLVM::LLVMGetNumSuccessors(term);
+-			}
+-		}
+-	}
+-	static const size_t maxSwitchCases = getenv("FROSTLINE_IRIDIUM_SWITCH_CASES") ? strtoul(getenv("FROSTLINE_IRIDIUM_SWITCH_CASES"), nullptr, 10) : 32;
+-	const bool lowerSwitches = (switchCases > 0 && switchCases <= maxSwitchCases) || dispatched;
+-	if (switchCases > 0 && getenv("FROSTLINE_IRIDIUM_SWITCH_TRACE")) {
+-		fprintf(stderr, "Iridium: %s: %zu switch cases, %s\n", _name.c_str(), switchCases, lowerSwitches ? "lowered" : "kept (over the bound)");
+-	}
+-	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef, lowerSwitches ?
+-		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,structurizecfg)" :
+-		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,structurizecfg)", nullptr, passOptions);
++	// Indium 0096: switches are always lowered. The translator emits only branches, so a switch that reaches it fails the
++	// function, and simplifycfg forms switches from if-chains too (a table dispatch's). 0022 kept the switches of a module with
++	// more than 32 cases, because Iridium's CFG analysis was set-based then and ImageIO's tables took minutes; since 0026 it
++	// works from a dominator tree, and RenderBox's fragments (96 to 220 cases a module) translate in milliseconds.
++	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef,
++		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,structurizecfg)", nullptr, passOptions);
+ 	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
+ 
+diff --git a/test/switch-many-cases/README.md b/test/switch-many-cases/README.md
+new file mode 100644
+index 0000000..667bac5
+--- /dev/null
++++ b/test/switch-many-cases/README.md
+@@ -0,0 +1,15 @@
++# switch-many-cases
++
++A switch of 40 cases. The translator emits only branches, so `lower-switch` runs before `structurizecfg` (0022); 0022 kept
++the switches of a module with more than 32 cases, because Iridium's CFG analysis was set-based then and ImageIO's tables
++took minutes, and such a function was left out ("Unhandled instruction opcode: 3"). Since 0026 the analysis works from a
++dominator tree, and switches are now always lowered.
++
++`many_cases`: thread t writes `3 * (t % 64) + 1` for the 40 cases and -1 for the default. Before: left out. After:
++translates, spirv-val clean, and every thread's value is right on lavapipe.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/switch-many-cases.ll` is hand-written AIR (its cases written by a loop).
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh switch-many-cases
+diff --git a/test/switch-many-cases/shadersrc/switch-many-cases.ll b/test/switch-many-cases/shadersrc/switch-many-cases.ll
+new file mode 100644
+index 0000000..4cdc26e
+--- /dev/null
++++ b/test/switch-many-cases/shadersrc/switch-many-cases.ll
+@@ -0,0 +1,151 @@
++; Hand-written AIR (no Metal compiler): a switch of 40 cases, more than the 32 a module could have before Iridium 0096,
++; which kept such a module's switches and so left the function out ("Unhandled instruction opcode: 3").
++; out[tid] = 3 * (tid % 40) + 1 for the cases, -1 for the default (tid % 64 >= 40).
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++define void @many_cases(ptr addrspace(1) %out, i32 %tid) {
++entry:
++  %k = and i32 %tid, 63
++  switch i32 %k, label %default [
++    i32 0, label %case0
++    i32 1, label %case1
++    i32 2, label %case2
++    i32 3, label %case3
++    i32 4, label %case4
++    i32 5, label %case5
++    i32 6, label %case6
++    i32 7, label %case7
++    i32 8, label %case8
++    i32 9, label %case9
++    i32 10, label %case10
++    i32 11, label %case11
++    i32 12, label %case12
++    i32 13, label %case13
++    i32 14, label %case14
++    i32 15, label %case15
++    i32 16, label %case16
++    i32 17, label %case17
++    i32 18, label %case18
++    i32 19, label %case19
++    i32 20, label %case20
++    i32 21, label %case21
++    i32 22, label %case22
++    i32 23, label %case23
++    i32 24, label %case24
++    i32 25, label %case25
++    i32 26, label %case26
++    i32 27, label %case27
++    i32 28, label %case28
++    i32 29, label %case29
++    i32 30, label %case30
++    i32 31, label %case31
++    i32 32, label %case32
++    i32 33, label %case33
++    i32 34, label %case34
++    i32 35, label %case35
++    i32 36, label %case36
++    i32 37, label %case37
++    i32 38, label %case38
++    i32 39, label %case39
++  ]
++case0:
++  br label %done
++case1:
++  br label %done
++case2:
++  br label %done
++case3:
++  br label %done
++case4:
++  br label %done
++case5:
++  br label %done
++case6:
++  br label %done
++case7:
++  br label %done
++case8:
++  br label %done
++case9:
++  br label %done
++case10:
++  br label %done
++case11:
++  br label %done
++case12:
++  br label %done
++case13:
++  br label %done
++case14:
++  br label %done
++case15:
++  br label %done
++case16:
++  br label %done
++case17:
++  br label %done
++case18:
++  br label %done
++case19:
++  br label %done
++case20:
++  br label %done
++case21:
++  br label %done
++case22:
++  br label %done
++case23:
++  br label %done
++case24:
++  br label %done
++case25:
++  br label %done
++case26:
++  br label %done
++case27:
++  br label %done
++case28:
++  br label %done
++case29:
++  br label %done
++case30:
++  br label %done
++case31:
++  br label %done
++case32:
++  br label %done
++case33:
++  br label %done
++case34:
++  br label %done
++case35:
++  br label %done
++case36:
++  br label %done
++case37:
++  br label %done
++case38:
++  br label %done
++case39:
++  br label %done
++default:
++  br label %done
++done:
++  %v = phi i32 [ 1, %case0 ], [ 4, %case1 ], [ 7, %case2 ], [ 10, %case3 ], [ 13, %case4 ], [ 16, %case5 ], [ 19, %case6 ], [ 22, %case7 ], [ 25, %case8 ], [ 28, %case9 ], [ 31, %case10 ], [ 34, %case11 ], [ 37, %case12 ], [ 40, %case13 ], [ 43, %case14 ], [ 46, %case15 ], [ 49, %case16 ], [ 52, %case17 ], [ 55, %case18 ], [ 58, %case19 ], [ 61, %case20 ], [ 64, %case21 ], [ 67, %case22 ], [ 70, %case23 ], [ 73, %case24 ], [ 76, %case25 ], [ 79, %case26 ], [ 82, %case27 ], [ 85, %case28 ], [ 88, %case29 ], [ 91, %case30 ], [ 94, %case31 ], [ 97, %case32 ], [ 100, %case33 ], [ 103, %case34 ], [ 106, %case35 ], [ 109, %case36 ], [ 112, %case37 ], [ 115, %case38 ], [ 118, %case39 ], [ -1, %default ]
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %i
++  store i32 %v, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++!air.kernel = !{!0}
++!air.version = !{!20}
++!air.language_version = !{!21}
++!0 = !{ptr @many_cases, !10, !11}
++!10 = !{}
++!11 = !{!12, !13}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"int", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
+diff --git a/test/switch-many-cases/switch-many-cases.cpp b/test/switch-many-cases/switch-many-cases.cpp
+new file mode 100644
+index 0000000..2eef83b
+--- /dev/null
++++ b/test/switch-many-cases/switch-many-cases.cpp
+@@ -0,0 +1,73 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Runs many_cases in switch-many-cases.metallib (shadersrc/switch-many-cases.ll, hand-written AIR): a switch of 40 cases.
++// Before Iridium 0096 a module with more than 32 switch cases kept its switches and the function was left out. Thread t
++// writes 3 * (t % 64) + 1 when t % 64 < 40, else -1.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "switch-many-cases.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	unsigned failures = 0;
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(switch_many_cases_metallib, switch_many_cases_metallib_len);
++		auto function = library ? library->newFunction("many_cases") : nullptr;
++		auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++		if (!pipeline) {
++			std::printf("FAIL many_cases: left out of the library\n");
++			++failures;
++		} else {
++			constexpr size_t threads = 128;
++			std::vector<int32_t> poison(threads, 12345);
++			auto out = device->newBuffer(poison.data(), poison.size() * sizeof(int32_t), Indium::ResourceOptions::StorageModeShared);
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			encoder->setBuffer(out, 0, 0);
++			encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++			std::vector<int32_t> got(threads);
++			std::memcpy(got.data(), out->contents(), got.size() * sizeof(int32_t));
++			bool ok = true;
++			for (size_t t = 0; t < threads; ++t) {
++				int32_t want = (t % 64) < 40 ? int32_t(3 * (t % 64) + 1) : -1;
++				if (got[t] != want) {
++					if (ok) std::printf("  many_cases: thread %zu: got %d, expected %d\n", t, got[t], want);
++					ok = false;
++				}
++			}
++			std::printf("%s many_cases\n", ok ? "PASS" : "FAIL");
++			failures += !ok;
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}

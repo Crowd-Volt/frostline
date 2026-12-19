@@ -151,6 +151,10 @@ These are known and accepted for 0.1. Each one is a place where Frostline does n
   more than one person uses the box, install it with `--team`, or give each person their own VM.
 - **Devices of one account are not separated from each other.** A device's processes may ask the namespace service for the
   mounts a launch uses, inside the account's namespace. That can affect the account's other devices, never another account's.
+- **An app shares its device's shader cache with later Metal apps.** With the Indium Metal layer on (`indiummetal`), an app may
+  write the device's shader cache (`.frostline-indium` in the device's own folder), and later Metal apps on that device load it,
+  including Mesa's compiled pipeline code. A hostile app can so run its own code in a later app on the same device. Daemons
+  that draw with Metal (iconservicesagent) use their own cache, which apps cannot write.
 - **Some steps run as root on content from outside.** The shared store build decompresses Apple's runtime as root, after the
   pinned size and measurement checks and the per-segment integrity checks, and before the whole-archive hash. 7-Zip and zstd run
   as root when the installer unpacks a download or an export. A few setup downloads have no size limit before their hash is

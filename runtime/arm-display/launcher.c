@@ -399,8 +399,13 @@ static long daemon_spawn(int idx) {
        * extension jobs. FROSTLINE_UITEST_INDIUM=0 (launch.py) = off. */
       const char *uind=(!sp->ext&&strncmp(tag,"vs_",3)&&wkjob&&!strncmp(wkjob,"UIKitApplication:",17))?denv_get(&e,"LINUX_DISPLAY_UITARGET_INDIUM_METAL"):NULL;
       if(uind&&!*uind)uind=NULL;
-      { int ni=0; if(denv_add_uitarget_indium(&e,uind,&ni))goto env_fail;   /* a refused value or a full vector: no spawn */
-        if(uind)fprintf(stderr,"linux-display uitarget-indium tag=%s env=%d\n",tag,ni); }
+      /* A hosted daemon named in LINUX_DISPLAY_DAEMON_INDIUM_METAL (run.py --daemon-indium-metal; launch.py's Metal rule names
+       * the runtime daemons that draw with Metal) takes the same layer, for the runtime's own frameworks (spawn_env.h). Not an
+       * extension or a view service. */
+      int dind=!uind&&denv_daemon_indium(&e,tag,sp->ext);
+      if(dind)uind=DENV_INDIUM_LAYER;
+      { int ni=0; if(denv_add_indium(&e,uind,dind,&ni))goto env_fail;   /* a refused value or a full vector: no spawn */
+        if(uind)fprintf(stderr,"linux-display %s-indium tag=%s env=%d\n",dind?"daemon":"uitarget",tag,ni); }
       /* lab 4 L4-0139: the AX negative connect cache in every provider-spawned job (MEASURED turn 40: with the app and its
        * WebKit helpers covered, iMessageAppsViewService still made 10-99 AXBackBoardServer lookups per iSH launch). It does
        * nothing in a job that never loads AccessibilityUtilities. */

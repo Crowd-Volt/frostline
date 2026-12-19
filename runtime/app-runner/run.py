@@ -89,13 +89,13 @@ APP_RECEIPT = '20890445808f029310d559c0592806deaf43236e344be2036db70fd5ca508716'
 INDIUM_CACHE = '.frostline-indium'   # in the device's own folder (launch.py --device-data); launch.py makes it
 
 
-def indium_cache_grant(device_data, child_env):
+def indium_cache_grant(device_data, child_env, path=None, name=INDIUM_CACHE):
     """SEC-H2: the one folder of the device's own data a guest may write, the Indium shader cache launch.py names and makes
     (FROSTLINE_INDIUM_CACHE = DEVICE_DATA/.frostline-indium), granted only while it is a real directory of this user that others
     cannot write; never made here. R/tmp is no guest write root: the core and the tools stage there (an `app add`, recordings,
-    exec scratch), and every device of the account would reach them."""
-    path = dict(kv.split('=', 1) for kv in child_env or [] if '=' in kv).get('FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE')
-    if not path or device_data is None or Path(path) != Path(device_data) / INDIUM_CACHE:
+    exec scratch), and every device of the account would reach them. SEC-3490 F1: `path`/`name` check the Metal daemons' own one."""
+    path = path or dict(kv.split('=', 1) for kv in child_env or [] if '=' in kv).get('FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE')
+    if not path or device_data is None or Path(path) != Path(device_data) / name:
         return []
     try:
         st = os.lstat(path)
@@ -6085,6 +6085,10 @@ def launch_parser(config):
     ap.add_argument('--uitarget-indium-metal', action='store_true', help='lab 2 C180: the UI test\'s app under test (the uitarget '
                     'UIKitApplication job, launcher.c) loads the Indium Metal layer, as that app launched normally would (launch.py '
                     'applies the layer rule to the target\'s own images). The XCTest runner (the app child) is unchanged.')
+    ap.add_argument('--daemon-indium-cache', help='SEC-3490 F1: DEVICE_DATA/.frostline-indium-daemon (launch.py makes it), the Metal '
+                    'daemons\' shader cache: written by the device host only, never by an app generation')
+    ap.add_argument('--daemon-indium-metal', default=None, help='comma list of hosted daemon tags (launch.py METAL_DAEMONS) that load '
+                    'the Indium Metal layer for the runtime\'s own frameworks (launcher.c, spawn_env.h denv_daemon_indium).')
     ap.add_argument('--msl-cache', help='lab 3 v46 L3-0268: the flmslc cache ($FROSTLINE_STATE/flmsl/<receipt>, host space that '
                     'launch.py made and whose MSL source compiler it runs) for -[MTLDevice newLibraryWithSource:] with indiummetal '
                     'or webgl (WebKit\'s GPU helper, through the WebGL receipt); the device may write only its req/ folder '
@@ -7169,7 +7173,10 @@ def _generations(S):
             if args.standby_claim:
                 profile_exe = str(app_copy / receipt['executable'])
                 host_argv = [STANDBY_UNBOUND if str(arg) == profile_exe else arg for arg in argv]
-            device = device_host_start(run, prefix, host_argv, env, DEVICE_HOST_TAGS, record, SRC,
+            dcache = [] if overlay_mode or '--allow-output' not in host_argv else indium_cache_grant(   # SEC-3490 F1: host only
+                args.device_data, None, args.daemon_indium_cache, INDIUM_CACHE + '-daemon')
+            host_argv = [*host_argv[:host_argv.index('--allow-output')], '--allow-output', *dcache, *host_argv[host_argv.index('--allow-output'):]] if dcache else host_argv
+            device = device_host_start(run, prefix, host_argv, dict(env, LINUX_DISPLAY_DAEMON_INDIUM_CACHE=dcache[0]) if dcache else env, DEVICE_HOST_TAGS, record, SRC,
                                        bind=bool(args.standby_claim and standby_generation_supported(SRC)), standby=bool(args.standby_claim))   # lab 3 v194
             S['device'] = device
             integrity['device_session'] = device.pid
@@ -9881,22 +9888,25 @@ def main(config=DEFAULT_CONFIG):
             env.update(webgl_env)
             if 'indium_metal' in overlay_paths:
                 applied_overlays['indium_metal'] = record['webgl']['layer_sha256']
-        # lab 2 C180: the layer in the UI test's app under test (launcher.c daemon_spawn, top-level UIKitApplication job). The job
-        # takes the app child's FROSTLINE_INDIUM_* settings from their FROSTLINE_CHILD_ENV_ form (inert in the runner, which does
-        # not load the layer). Needs the uitarget job (record uitest_target_job, FROSTLINE_UITEST_TARGET_JOB, a UI test default).
-        if getattr(args, 'uitarget_indium_metal', False) and (record.get('uitest_target_job') or {}).get('tag') == 'uitarget':
+        # lab 2 C180: the layer outside the app child (launcher.c daemon_spawn, spawn_env.h): the UI test's app under test (needs
+        # the uitarget job), and settings-icons: the hosted daemons launch.py's METAL_DAEMONS names. Each job takes the app child's FROSTLINE_INDIUM_*
+        # settings from their FROSTLINE_CHILD_ENV_ form (inert in the runner, which does not load the layer).
+        uind = getattr(args, 'uitarget_indium_metal', False) and (record.get('uitest_target_job') or {}).get('tag') == 'uitarget'
+        assert re.fullmatch(r'([a-z0-9_]+(,[a-z0-9_]+)*)?', args.daemon_indium_metal or ''), args.daemon_indium_metal
+        for key, var, value, scope in ([('uitarget', 'LINUX_DISPLAY_UITARGET_INDIUM_METAL', '/usr/lib/libFrostlineIndiumMetal.dylib',
+                                         "the UI test's app under test (uitarget job), its own images")] if uind else []) + \
+                ([('daemon', 'LINUX_DISPLAY_DAEMON_INDIUM_METAL', args.daemon_indium_metal, "the runtime's frameworks in those daemon jobs")]
+                 if args.daemon_indium_metal else []):
             lib = Path(prefix) / 'runtime-resources/usr/lib'
             need = ['libFrostlineIndiumMetal.dylib'] + ['frostline-vulkan/' + n for n in ('libvulkan.so.1', 'libvulkan_lvp.so', 'lvp_icd.json')]
-            missing = ['/usr/lib/' + n for n in need if not (lib / n).is_file()]
-            if missing:
-                raise SystemExit('uitarget indiummetal: this kit does not provision the Indium Metal layer; the runtime additions lack '
-                                 + ', '.join(missing) + '. Launch with noindiummetal or FROSTLINE_UITEST_INDIUM=0.')
-            env['LINUX_DISPLAY_UITARGET_INDIUM_METAL'] = '/usr/lib/libFrostlineIndiumMetal.dylib'
+            if missing := ['/usr/lib/' + n for n in need if not (lib / n).is_file()]:
+                raise SystemExit('%s indiummetal: this kit does not provision the Indium Metal layer; the runtime additions lack %s. '
+                                 'Launch with noindiummetal or FROSTLINE_UITEST_INDIUM=0.' % (key, ', '.join(missing)))
+            env[var] = value
             env.setdefault('FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_VULKAN_DIR', str(lib / 'frostline-vulkan'))
             if msl_requests:
                 env.setdefault('FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_MSL_CACHE', args.msl_cache)
-            record['uitarget_indium_metal'] = dict({n: sha(lib / n) for n in need}, scope='the UI test\'s app under test (uitarget job), '
-                                                   'its own images', env='LINUX_DISPLAY_UITARGET_INDIUM_METAL (launcher.c)')
+            record[key + '_indium_metal'] = dict({n: sha(lib / n) for n in need}, scope=scope, env=var + ' (launcher.c)')
         guard = Path(prefix) / 'runtime-resources/usr/lib/libFrostlineTLS19.dylib'
         assert guard.is_file(), 'TLS guard must be provisioned by runtime additions + receipt'
         env['LINUX_CHILD_TLS_GUARD'] = '/usr/lib/libFrostlineTLS19.dylib'
