@@ -77,6 +77,7 @@ type liveScreen struct {
 	count    uint64
 	checks   int
 	gone     bool
+	media    float64 // each frame's render time: this, plus a millisecond a present (0: none said)
 }
 
 func (s *liveScreen) Activity(context.Context) (uint64, bool) {
@@ -101,7 +102,11 @@ func (s *liveScreen) Frame(context.Context) (ports.Pixels, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := min(int(s.count), len(s.frames)-1) //nolint:gosec // a test's small count
-	return ports.Pixels{RGBA: s.frames[i], Width: 2, Height: 2}, nil
+	at := s.media
+	if at > 0 {
+		at += float64(s.count) / 1000
+	}
+	return ports.Pixels{RGBA: s.frames[i], Width: 2, Height: 2, Media: at}, nil
 }
 
 func (s *liveScreen) LastChangeAge(context.Context) (time.Duration, bool) {
@@ -168,6 +173,26 @@ func TestTheLivePumpSendsEachChangedFrameOnceWithItsSeq(t *testing.T) {
 	}
 	if !bytes.HasPrefix(bodies[0], []byte{0xff, 0xd8}) || heads[0].W != 2 || heads[0].H != 2 {
 		t.Fatalf("frame 0 is not a 2x2 JPEG: %+v % x", heads[0], bodies[0][:4])
+	}
+	if heads[0].Media != nil || heads[1].Media != nil { // a frame with no render time says none
+		t.Fatalf("media without a capture time: %+v", heads)
+	}
+}
+
+func TestEachLiveFrameSaysWhenItWasRenderedOnTheScenesClock(t *testing.T) {
+	black, white := make([]byte, 16), bytes.Repeat([]byte{255}, 16)
+	screen := &liveScreen{presents: make(chan struct{}), frames: [][]byte{black, white}, media: 700}
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _, _ = pump(ctx, screen, &liveOut{w: &buf}); close(done) }()
+	screen.presents <- struct{}{} // the white frame, one present later
+	screen.presents <- struct{}{} // the same pixels: nothing is sent
+	cancel()
+	<-done
+	heads, _ := records(t, buf.Bytes())
+	if len(heads) != 2 || heads[0].Media == nil || heads[1].Media == nil || *heads[0].Media != 700 || *heads[1].Media != 700.001 {
+		t.Fatalf("records = %+v", heads)
 	}
 }
 

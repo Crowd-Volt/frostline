@@ -155,8 +155,8 @@ export class Watchdog {
 
 export function sceneRenderer(device, tile = {}) {
   let screen = null, picture = null, canvas = null, badge = null, seen = null;
-  let worker = null, dog = null, beat = 0, retry = 0, starts = 0, hung = 0, queued = 0, frameOut = false, frameNext = null;
-  let size = null, mounted = false, latest = null, showing = false, painted = 0;
+  let worker = null, dog = null, beat = 0, retry = 0, starts = 0, hung = 0, queued = 0, frameOut = false, frameNext = null, nextMedia = null;
+  let size = null, mounted = false, latest = null, latestMedia, showing = false, painted = 0;   // latestMedia: its render time
   let stats = { mode: 'frames', drawn: 0, cut: 0, missing: 0 }, lost = 0;   // lost: this worker's losses the page was told of
   let dead = false;   // no worker here, or the last one hung: the scene is ignored until a new HELLO starts another
 
@@ -215,7 +215,7 @@ export function sceneRenderer(device, tile = {}) {
       else if (data.t === 'scroller' || data.t === 'scrolled') { if (typeof tile.scroll === 'function') tile.scroll(data); }
       else if (data.t === 'took') {
         queued -= data.n;
-        if (data.frame) { frameOut = false; if (frameNext) { const b = frameNext; frameNext = null; frame(b); } }
+        if (data.frame) { frameOut = false; if (frameNext) { const b = frameNext; frameNext = null; frame(b, nextMedia); } }
       }
     };
     w.onerror = e => { console.error('the scene worker failed: ' + (e.message || 'it did not load')); if (w === worker) end(true); };
@@ -235,7 +235,7 @@ export function sceneRenderer(device, tile = {}) {
     });
     load(tile.retries || RETRY_MS);
     beat = setInterval(() => { if (dog.tick(performance.now())) end(true); else post({ t: 'ping' }); }, PING_MS);
-    if (latest) frame(latest);
+    if (latest) frame(latest, latestMedia);
   }
 
   // ends the worker, whatever it is doing; the pictures go on
@@ -262,12 +262,14 @@ export function sceneRenderer(device, tile = {}) {
     const own = body ? body.slice() : null;
     post({ t: 'rec', rec, body: own }, own ? [own.buffer] : []);
   }
-  function frame(body) {   // the newest only: one at a time. An ImageBitmap is the page's own picture, given away
+  // the newest only: one at a time. An ImageBitmap is the page's own picture, given away. media: when the device rendered it
+  // (live.py's `media`; undefined from an older core): the worker draws its scene at that moment where the picture shows
+  function frame(body, media) {
     if (!worker) { if (body instanceof ImageBitmap) body.close(); return; }
-    if (frameOut) { if (frameNext instanceof ImageBitmap) frameNext.close(); frameNext = body; return; }
+    if (frameOut) { if (frameNext instanceof ImageBitmap) frameNext.close(); frameNext = body; nextMedia = media; return; }
     frameOut = true;
-    if (body instanceof ImageBitmap) post({ t: 'bitmap', bitmap: body }, [body]);
-    else send({ source: 'frames' }, body);
+    if (body instanceof ImageBitmap) post({ t: 'bitmap', bitmap: body, media }, [body]);
+    else send({ source: 'frames', media }, body);
   }
 
   return {
@@ -291,9 +293,9 @@ export function sceneRenderer(device, tile = {}) {
       if (!rec || !mounted) return;
       if (rec.source === 'frames') {
         if (!body || !body.length) return;
-        latest = body.slice();
+        latest = body.slice(); latestMedia = rec.media;
         if (stats.mode !== 'scene') paint();
-        frame(latest);
+        frame(latest, latestMedia);
       } else if (rec.source === 'scene') {
         if ('scene' in rec) {
           size = { w: +rec.w || 0, h: +rec.h || 0 };
@@ -302,11 +304,12 @@ export function sceneRenderer(device, tile = {}) {
         if (!dead) { start(); send(rec, body); }
       } else if (rec.source === 'status' && rec.scene === 0) send(rec, null);
     },
-    // the page shows its own pictures under the tile (tile.ownPictures): the worker cuts from this bitmap, newest only
-    picture(bm) {
+    // the page shows its own pictures under the tile (tile.ownPictures): the worker cuts from this bitmap, newest only; media:
+    // when the device rendered it, if the page knows (the edge says it with the frame)
+    picture(bm, media) {
       if (!mounted || !bm) { if (bm) bm.close(); return; }
       if (dead && !worker) { bm.close(); return; }
-      frame(bm);
+      frame(bm, media);
     },
     size() { return size && size.w > 0 && size.h > 0 ? { w: size.w, h: size.h } : null; },
     // Local scroll (scroll.js): a finger came down at (x, y), in the device's points. tile.scroll hears {t: 'scroller', id, y,

@@ -545,6 +545,31 @@ func TestGuestShapedResultsAreRefused(t *testing.T) {
 	}
 }
 
+// SEC-3460 F3: render_media is the presented lane's alone (DisplayHost's frame render time); a native capture's answer that
+// says one is refused, whatever the value.
+func TestOnlyAPresentedCaptureMaySayARenderTime(t *testing.T) {
+	answer := func(format, lane string, media any) map[string]any {
+		r := map[string]any{"kind": captureKind, "lane": lane, "scale": 0, "device": "test", "session": "s", "epoch": "e",
+			"generation": 1, "request": 1, "served": 1, "host_unix_ns": 1, "host_mono_ns": 1, "sha256": "00"}
+		if media != nil {
+			r["render_media"] = media
+		}
+		return map[string]any{"width": 1, "height": 1, "format": format, "bytes": 4, "receipt": r}
+	}
+	for _, c := range []struct {
+		format, lane string
+		media        any
+		ok           bool
+	}{
+		{"rgba8", "presented", nil, true}, {"rgba8", "presented", 716.25, true}, {"rgba8", "presented", 4e9, false},
+		{"bgra8", "native", nil, true}, {"bgra8", "native", 716.25, false}, {"bgra8", "native", 1.0, false},
+	} {
+		if err := checkResult("frame.capture", answer(c.format, c.lane, c.media)); (err == nil) != c.ok {
+			t.Fatalf("%s with %v: %v", c.lane, c.media, err)
+		}
+	}
+}
+
 // --- present_wait ends on DisplayHost's display.tick (E0c r2) ---------------------------------------------------------
 
 // tickFixture serves a device whose present page holds count 10 and whose display.tick exists; the sample calls are counted.

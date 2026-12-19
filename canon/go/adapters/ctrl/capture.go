@@ -17,6 +17,11 @@ import (
 	"frostline/internal/strictjson"
 )
 
+// renderMediaMost bounds a receipt's render_media: seconds of CLOCK_MONOTONIC, below a century of uptime. It is the resident
+// worker's bound too, and live.py's and the page's: a lower one here alone would fail every capture of a device whose guest
+// writes a value between the two. canon/ci/tests/test_render_media_bound.py pins all four to one number.
+const renderMediaMost = 3.2e9
+
 // ErrCaptureUnavailable means frame.capture is unsupported by this endpoint.
 var ErrCaptureUnavailable = errors.New("resident frame capture unavailable")
 
@@ -32,6 +37,9 @@ type CaptureReceipt struct {
 	Monotonic  model.MonotonicNS
 	SHA256     [sha256.Size]byte
 	Scale      uint8
+	// RenderMedia is the media time DisplayHost rendered the copied frame for (seconds of the host's CLOCK_MONOTONIC, FLS1's
+	// media clock), as its present record says: guest-reported, 0 when the reply has none.
+	RenderMedia float64
 }
 
 // Capture is the checked pixel reply to frame.capture.
@@ -55,6 +63,7 @@ type captureReply struct {
 		UnixNS      int64             `json:"host_unix_ns"`
 		MonotonicNS model.MonotonicNS `json:"host_mono_ns"`
 		Scale       uint8             `json:"scale"`
+		RenderMedia float64           `json:"render_media"`
 	} `json:"receipt"`
 	Width  int   `json:"width"`
 	Height int   `json:"height"`
@@ -114,7 +123,8 @@ func CaptureFrame(ctx context.Context, exchange CaptureExchange, expected Identi
 func decodeCapture(ctx context.Context, raw []byte, r io.Reader, expected Identity, device model.DeviceID, opts CaptureOptions) (Capture, error) {
 	var reply captureReply
 	if len(raw) > maxReply || strictjson.Validate(raw) != nil || json.Unmarshal(raw, &reply) != nil || reply.Receipt.Kind != "frostline.capture/1" ||
-		reply.Receipt.UnixNS <= 0 || reply.Receipt.MonotonicNS <= 0 || reply.Receipt.Served-reply.Receipt.Request >= 1<<63 {
+		reply.Receipt.UnixNS <= 0 || reply.Receipt.MonotonicNS <= 0 || reply.Receipt.Served-reply.Receipt.Request >= 1<<63 ||
+		reply.Receipt.RenderMedia < 0 || reply.Receipt.RenderMedia >= renderMediaMost || (opts.Native && reply.Receipt.RenderMedia != 0) {
 		return Capture{}, ErrProtocol
 	}
 	if reply.Receipt.Device != device || reply.Receipt.Session != expected.Session || reply.Receipt.Epoch != expected.Epoch ||
@@ -132,7 +142,7 @@ func decodeCapture(ctx context.Context, raw []byte, r io.Reader, expected Identi
 	}
 	capture := Capture{Receipt: CaptureReceipt{
 		CapturedAt: time.Unix(0, reply.Receipt.UnixNS).UTC(), Identity: expected, Device: device,
-		Monotonic: reply.Receipt.MonotonicNS, Scale: reply.Receipt.Scale,
+		Monotonic: reply.Receipt.MonotonicNS, Scale: reply.Receipt.Scale, RenderMedia: reply.Receipt.RenderMedia,
 	}}
 	if len(reply.Receipt.Digest) != hex.EncodedLen(len(capture.Receipt.SHA256)) {
 		return Capture{}, ErrProtocol

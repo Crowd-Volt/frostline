@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -31,6 +32,8 @@ type displayHost struct {
 	tornAct  atomic.Bool   // keep the activity record's seq odd (a writer stuck mid-update)
 	prSeq    atomic.Uint64 // FLPR's seq
 	noPR     atomic.Bool   // publish no FLPR (an older DisplayHost)
+	media    atomic.Uint64 // FLPR's render_media, as float64 bits (0: none said)
+	ownMedia atomic.Bool   // each raster says its own render time, from its pixels: 1000 + the first byte (ownMedia)
 	mu       sync.Mutex    // one writer of display.present at a time
 	stop     chan struct{}
 	wg       sync.WaitGroup
@@ -88,10 +91,11 @@ func (d *displayHost) writePR() {
 	if d.noPR.Load() {
 		return
 	}
-	b := make([]byte, 16)
+	b := make([]byte, 40)
 	binary.LittleEndian.PutUint32(b[0:], presentMagic)
 	binary.LittleEndian.PutUint32(b[4:], 1)
 	binary.LittleEndian.PutUint64(b[8:], d.prSeq.Load())
+	binary.LittleEndian.PutUint64(b[32:], d.media.Load())
 	d.pwritePresent(b, 0)
 }
 
@@ -100,6 +104,9 @@ func (d *displayHost) raster(frame []byte) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.prSeq.Add(1) // odd: a copy is in progress
+	if d.ownMedia.Load() {
+		d.media.Store(math.Float64bits(ownMedia(frame[0]))) // DisplayHost writes render_media inside the odd window
+	}
 	d.writePR()
 	if f, err := os.OpenFile(filepath.Join(d.frames, "display.rgba"), os.O_RDWR, 0); err == nil {
 		_, _ = f.WriteAt(frame, 0)
@@ -109,6 +116,9 @@ func (d *displayHost) raster(frame []byte) {
 	d.writePR()
 	d.rendered.Add(1)
 }
+
+// ownMedia is the render time a frame whose first byte is v says it was rendered at (displayHost.ownMedia).
+func ownMedia(v byte) float64 { return 1000 + float64(v) }
 
 func (d *displayHost) draw(v byte) { d.raster(bytes.Repeat([]byte{v}, int(d.size.Load()))) }
 
@@ -231,6 +241,106 @@ func TestCaptureReturnsAFreshSealedFrameWithItsReceipt(t *testing.T) {
 	if data[0] != byte(req) || !ahead(uint64(rc["served"].(float64)), req) {
 		t.Fatalf("the frame is not the one drawn for request %d (byte %d)", req, data[0])
 	}
+}
+
+// The receipt says when DisplayHost rendered the copied frame (FLPR's render_media, read inside the copy's bracket), and only
+// as a sane number: none, NaN, infinite, negative and past a century of uptime all leave it out.
+func TestTheReceiptSaysWhenTheCopiedFrameWasRendered(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	size := 402 * 874 * 4
+	d := startDisplayHost(t, f.frames, size)
+	p := capParams(t, f, 2000)
+	for i, c := range []struct {
+		media float64
+		want  any
+	}{{716.25, 716.25}, {0, nil}, {math.NaN(), nil}, {math.Inf(1), nil}, {-3, nil}, {4e9, nil}} {
+		d.media.Store(math.Float64bits(c.media))
+		d.mu.Lock()
+		d.writePR()
+		d.mu.Unlock()
+		r, fd := captureCall(t, f, 2+i, p)
+		res, ok := r["result"].(map[string]any)
+		if !ok || fd < 0 {
+			t.Fatalf("%v: %v fd=%d", c.media, r, fd)
+		}
+		_ = syscall.Close(fd)
+		if got := res["receipt"].(map[string]any)["render_media"]; got != c.want {
+			t.Fatalf("render_media %v: receipt says %v", c.media, got)
+		}
+	}
+}
+
+// SEC-3460 F2: the receipt's render_media is the copied frame's own, read inside the copy's bracket: never one read before
+// the frame was requested, nor one read after the bracket closed, when a later raster may have written its own. Each fake
+// raster writes a render time made from its own pixels, so a receipt that pairs a frame with another frame's time shows.
+func TestTheRenderTimeIsTheCopiedFramesOwn(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	size := 402 * 874 * 4
+	d := startDisplayHost(t, f.frames, size)
+	d.ownMedia.Store(true)
+	defer func() { captureHook, closedHook = nil, nil }()
+	p, id := capParams(t, f, 2000), 1
+	check := func(what string, mayTear bool) bool {
+		t.Helper()
+		id++
+		r, fd := captureCall(t, f, id, p)
+		res, ok := r["result"].(map[string]any)
+		if !ok || fd < 0 {
+			if e, refused := r["error"].(map[string]any); mayTear && refused && e["code"] == "device-failed" {
+				if why := e["data"].(map[string]any)["why"]; why == "torn" || why == "changed" { // redrawn while copied
+					return false
+				}
+			}
+			t.Fatalf("%s: %v fd=%d", what, r, fd)
+		}
+		first := make([]byte, 1)
+		_, err := syscall.Pread(fd, first, 0)
+		_ = syscall.Close(fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res["receipt"].(map[string]any)["render_media"]; got != ownMedia(first[0]) {
+			t.Fatalf("%s: frame %d has render_media %v, its own is %v", what, first[0], got, ownMedia(first[0]))
+		}
+		return true
+	}
+	for i := 0; i < 3; i++ { // the time before the frame was asked for is the last frame's
+		check("a requested frame", false)
+	}
+	captureHook = func(attempt int) { // a raster inside the bracket: the copy is redone, with the new frame's time
+		if attempt == 1 {
+			d.raster(bytes.Repeat([]byte{0xee}, size))
+		}
+	}
+	check("a copy redone", false)
+	captureHook = nil
+	closedHook = func(attempt int) { d.raster(bytes.Repeat([]byte{0xdd}, size)) } // after the bracket: not the copy's
+	check("a raster after the bracket closed", false)
+	closedHook = nil
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { // a free-running raster: whatever is delivered carries its own time
+		defer close(done)
+		for v := byte(1); ; v++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(3 * time.Millisecond):
+			}
+			d.raster(bytes.Repeat([]byte{v | 0x80}, size))
+		}
+	}()
+	delivered := 0
+	for i := 0; i < 20; i++ { // a copy that a raster overlapped is refused; one delivered is the copied frame's own
+		if check("a frame under a running raster", true) {
+			delivered++
+		}
+	}
+	close(stop)
+	<-done
+	t.Logf("%d of 20 delivered under a running raster", delivered)
 }
 
 // Freshness: an answer to an older request is never taken for this one; no older pixels are returned.

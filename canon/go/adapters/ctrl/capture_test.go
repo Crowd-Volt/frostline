@@ -46,6 +46,49 @@ func TestCaptureChecksIdentityAndDigest(t *testing.T) {
 	}
 }
 
+func TestAPresentedCaptureCarriesItsFramesRenderTimeOnlyInBounds(t *testing.T) {
+	identity := Identity{Session: "session", Epoch: "a1", Generation: 2, Version: 2}
+	data := []byte{1, 2, 3, 255}
+	digest := sha256.Sum256(data)
+	reply := func(media string) []byte {
+		return []byte(fmt.Sprintf(`{"width":1,"height":1,"format":"rgba8","bytes":4,
+			"receipt":{"kind":"frostline.capture/1","device":"device","session":"session","epoch":"a1",
+			"generation":2,"request":5,"served":5,"lane":"presented","scale":0,"host_unix_ns":123,"host_mono_ns":456%s,"sha256":"%x"}}`,
+			media, digest))
+	}
+	for _, c := range []struct {
+		media string
+		want  float64
+		ok    bool
+	}{{``, 0, true}, {`,"render_media":716.25`, 716.25, true}, {`,"render_media":-1`, 0, false}, {`,"render_media":4e9`, 0, false}} {
+		got, err := decodeCapture(t.Context(), reply(c.media), bytes.NewReader(data), identity, "device", CaptureOptions{})
+		if c.ok != (err == nil) || (err == nil && got.Receipt.RenderMedia != c.want) || (err != nil && !errors.Is(err, ErrProtocol)) {
+			t.Fatalf("%q: %+v, %v", c.media, got.Receipt, err)
+		}
+	}
+}
+
+// SEC-3460 F3: a render time belongs to the presented lane's frame; a native capture is taken on another clock, so a native
+// reply that says one is not believed.
+func TestANativeCaptureThatSaysARenderTimeIsRefused(t *testing.T) {
+	identity := Identity{Session: "session", Epoch: "a1", Generation: 2, Version: 2}
+	data := []byte{3, 2, 1, 255}
+	digest := sha256.Sum256(data)
+	for _, c := range []struct {
+		media string
+		ok    bool
+	}{{``, true}, {`,"render_media":1`, false}} {
+		raw := []byte(fmt.Sprintf(`{"width":1,"height":1,"format":"bgra8","bytes":4,
+			"receipt":{"kind":"frostline.capture/1","device":"device","session":"session","epoch":"a1",
+			"generation":2,"request":7,"served":7,"lane":"native","scale":3,"host_unix_ns":123,"host_mono_ns":456%s,"sha256":"%x"}}`,
+			c.media, digest))
+		_, err := decodeCapture(t.Context(), raw, bytes.NewReader(data), identity, "device", CaptureOptions{Native: true, Scale: 3})
+		if c.ok != (err == nil) || (err != nil && !errors.Is(err, ErrProtocol)) {
+			t.Fatalf("%q: %v", c.media, err)
+		}
+	}
+}
+
 func TestCaptureStubDoesNotClaimAnArtifact(t *testing.T) {
 	for _, raw := range []json.RawMessage{nil, []byte("{}")} {
 		if _, err := decodeCapture(t.Context(), raw, nil, Identity{}, "device", CaptureOptions{}); !errors.Is(err, ErrProtocol) {

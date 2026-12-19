@@ -264,6 +264,22 @@ def read_record(out) -> tuple[dict, bytes] | None:
     return (rec, body) if len(body) == n else None
 
 
+# the most a render time may be: seconds of CLOCK_MONOTONIC, below a century of uptime. The same bound stands in the
+# resident worker and the core (renderMediaMost) and the page (MEDIA_MOST); canon/ci/tests/test_render_media_bound.py pins
+# all four to one number.
+MEDIA_MOST = 3.2e9
+
+
+def frame_media(v):
+    """When a live frame was rendered, in seconds of FLS1's media clock (the host's CLOCK_MONOTONIC), or None: a finite,
+    positive number below MEDIA_MOST, after rounding to the microsecond. The core sends it; an older core does not, and the
+    page then draws its scene as before."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    v = round(float(v), 6)
+    return v if 0 < v < MEDIA_MOST else None
+
+
 class Source:
     """One kind of record for one device, while some browser streams it. emit(head, body) hands a record to the hub."""
     kind = ''
@@ -637,6 +653,11 @@ class Device:
                 head = {'frame': self.seq, 'device_frame': rec.get('frame'), 'w': rec.get('w'), 'h': rec.get('h'),
                         'type': rec.get('type') or 'image/jpeg', 'presented_unix_ms': rec.get('presented_unix_ms'),
                         'read_unix_ms': round(time.time() * 1000, 1)}
+                # when it was rendered, on the scene's media clock: the page pairs them. Only with the scene source on: it
+                # is the box's monotonic clock, which tells a viewer the box's boot time and which devices share a box
+                # without the scene nothing reads it.
+                if 'scene' in SOURCES and (media := frame_media(rec.get('media'))) is not None:
+                    head['media'] = media
                 with self.hub.cond:
                     self.last_frame = (self.hub.tag(self.name, 'frames', head, body), body)
                     self.last_frame_at = time.time()

@@ -7,7 +7,7 @@ import { phase, prepare, progress, sample, spring } from '../anim.js';
 import { DEVICE_TAPS, Drawer, IMAGE_BYTES, Images, deviceTaps, pngSize, reduction, samples, whole as wholeImage } from '../draw.js';
 import { BACKLOG, Clock, INLINE_BYTES, Session } from '../scene.js';
 import { PINGS_LOST, PING_MS, START_MS, Watchdog, sceneRenderer } from '../renderer.js';
-import { BACKOFF_MAX_MS, BACKOFF_MS, Backoff, SLOW_MS, Tile } from '../tile.js';
+import { BACKOFF_MAX_MS, BACKOFF_MS, Backoff, HOLD_MS, MEDIA_MOST, SLOW_MS, Tile, pictureMedia } from '../tile.js';
 import { Budget, COST, DRAW_BUDGET } from '../budget.js';
 import { PAD_BLOCK, PAD_MOST, padded } from '../compose.js';
 
@@ -293,6 +293,75 @@ test('a tile holds early images within its cap, keeps only what a checkpoint nam
   assert.equal(r.stats().off, true);
   r.accept({ source: 'scene', img: 'd' }, body(10));
   assert.equal(r.stats().early, 0);       // ignored from now on
+});
+
+test('while anything is cut, the scene is drawn at the newest picture\'s render time, never back, and not past HOLD_MS (item I)', () => {
+  const r = new Tile(fakeHost());
+  const cut = share => { r.counter.cut = share; };
+  r.accept({ source: 'frames' }, new Uint8Array(4));                 // an older core: no capture time, nothing is held
+  cut(0.3);
+  assert.equal(r.drawTime(10.2), 10.2);
+  assert.equal(r.held, false);
+  r.drawnAt = null;
+  r.accept({ source: 'frames', media: 10.0 }, new Uint8Array(4));
+  assert.equal(r.drawTime(10.2), 10.0);                                // held to the picture
+  assert.equal(r.held, true);
+  r.accept({ source: 'frames', media: 10.1 }, new Uint8Array(4));
+  assert.equal(r.drawTime(10.25), 10.1);                               // and moves on with the next one
+  r.accept({ source: 'frames', media: 9.9 }, new Uint8Array(4));     // an older picture never takes the scene back
+  assert.equal(r.drawTime(10.3), 10.1);
+  r.accept({ source: 'frames', media: 10.2 }, new Uint8Array(4));
+  cut(0);
+  assert.equal(r.drawTime(10.35), 10.35);                              // nothing cut: the scene's own clock
+  assert.equal(r.held, false);
+  cut(0.3);
+  r.accept({ source: 'frames', media: 10.4 }, new Uint8Array(4));
+  assert.equal(r.drawTime(10.4 + HOLD_MS / 1000 + 0.01), 10.4 + HOLD_MS / 1000 + 0.01);   // pictures stopped: no hold
+  r.counter.cut = 0; r.counter.missing = 0.1; r.drawnAt = null;      // an image not here yet is cut from the picture too
+  r.accept({ source: 'frames', media: 20 }, new Uint8Array(4));
+  assert.equal(r.drawTime(20.1), 20);
+});
+
+test('a picture rendered ahead of the scene\'s clock holds nothing: the scene is never drawn past now (SEC-3460 F4)', () => {
+  const r = new Tile(fakeHost());
+  r.counter.cut = 0.3;
+  r.accept({ source: 'frames', media: 10.2 + 1000 }, new Uint8Array(4));
+  assert.equal(r.drawTime(10.2), 10.2);
+  assert.equal(r.held, false);
+  assert.equal(r.drawnAt, 10.2);                                       // and never-go-back is not set past now either
+  r.accept({ source: 'frames', media: 10.25 }, new Uint8Array(4));
+  assert.equal(r.drawTime(10.3), 10.25);
+});
+
+test('a held scene wakes by the hold\'s end, and a new picture while held draws it again (SEC-3460 F4)', () => {
+  const { h, tile } = shownTile();
+  tile.drawer = { draw: () => ({ over: false, waiting: 0, later: false, missing: 0, cut: 0.3, drawn: 1 }) };
+  h.t += 2000; tile.schedule(); h.run();                              // a draw that cut something, 2 s in
+  tile.stamp(tile.session.clock.now() - 0.05);                          // the picture is 50 ms behind the scene
+  h.t += 16; tile.schedule(); h.run();
+  assert.equal(tile.held, true);
+  const timer = h.timers.at(-1);
+  assert.ok(timer && timer.at - h.t > 0 && timer.at - h.t <= HOLD_MS, 'pictures that stop do not stall the held scene');
+  timer.f(); h.run();
+  assert.equal(h.frames.length, 0);
+  h.run();
+  const draws = tile.counter.draws;
+  tile.stamp(tile.session.clock.now() - 0.02);                          // a newer picture while held: drawn at its time
+  assert.equal(tile.dirty || h.frames.length > 0, true);
+  h.run();
+  assert.equal(tile.counter.draws, draws + 1);
+  tile.stamp(tile.frameMedia);                                          // the same time again changes nothing
+  assert.equal(h.frames.length, 0);
+});
+
+test('a picture\'s render time is taken only as a finite positive number', () => {
+  for (const v of [undefined, null, '10', true, -1, 0, NaN, Infinity, 1e300, MEDIA_MOST]) assert.equal(pictureMedia(v), null, String(v));
+  assert.equal(pictureMedia(716.25), 716.25);
+  const r = new Tile(fakeHost());
+  r.bitmap({ close() {} }, 12.5);
+  assert.equal(r.frameMedia, 12.5);
+  r.bitmap({ close() {} });
+  assert.equal(r.frameMedia, null);
 });
 
 // ---- filters and backdrops: the guest reader's rules (SEC-3271 F4, F5) ----------------------------------------------

@@ -256,7 +256,7 @@ func (o observer) Frame(ctx context.Context) (ports.Pixels, error) {
 		return ports.Pixels{}, fmt.Errorf("read the frame: %w", err)
 	}
 	size := pixels.Size()
-	return ports.Pixels{RGBA: raw, Width: size.X, Height: size.Y}, nil
+	return ports.Pixels{RGBA: raw, Width: size.X, Height: size.Y, Media: capture.Receipt.RenderMedia}, nil
 }
 
 func (o observer) PNG(ctx context.Context) ([]byte, error) {

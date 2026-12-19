@@ -88,6 +88,7 @@ type liveRecord struct { //nolint:govet // wire key order
 	Live      *int            `json:"live,omitempty"`
 	Frame     *uint64         `json:"frame,omitempty"`
 	Presented *float64        `json:"presented_unix_ms,omitempty"`
+	Media     *float64        `json:"media,omitempty"` // when the frame was rendered, on FLS1's media clock
 	Input     *int            `json:"input,omitempty"`
 	Call      *int            `json:"call,omitempty"`
 	Row       json.RawMessage `json:"row,omitempty"`
@@ -254,6 +255,10 @@ func pump(ctx context.Context, obs ports.Observer, out *liveOut) (int, error) {
 			return sent, err
 		}
 		head := &liveRecord{Frame: &count, Type: "image/jpeg", W: pixels.Width, H: pixels.Height, Bytes: len(body)}
+		if pixels.Media > 0 { // the page draws its scene at this picture's moment wherever the picture shows through
+			media := pixels.Media
+			head.Media = &media
+		}
 		if age, aged := obs.LastChangeAge(ctx); aged {
 			at := float64(time.Now().Add(-age).UnixMicro()) / 1000
 			head.Presented = &at

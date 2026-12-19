@@ -246,8 +246,15 @@ func checkResult(method string, result map[string]any) error {
 		n, ok3 := result["bytes"].(int)
 		r, ok4 := result["receipt"].(map[string]any)
 		format, lane := result["format"], r["lane"]
+		keys := 12
+		if m, said := r["render_media"]; said { // the presented lane's frame render time (presentRecord's bounds)
+			if v, ok := m.(float64); !ok || lane != "presented" || !(v > 0 && v < renderMediaMost) {
+				return ctrlRefuse("invalid capture result")
+			}
+			keys++
+		}
 		if len(result) != 5 || !ok1 || !ok2 || !ok3 || !ok4 || w < 1 || h < 1 || n != w*h*4 || n > captureMaxBytes ||
-			len(r) != 12 || r["kind"] != captureKind ||
+			len(r) != keys || r["kind"] != captureKind ||
 			((format != "rgba8" || lane != "presented") && (format != "bgra8" || lane != "native")) {
 			return ctrlRefuse("invalid capture result")
 		}

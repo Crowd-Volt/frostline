@@ -349,8 +349,14 @@ pinned frames directory:
 ```
 {"width": W, "height": H, "format": "rgba8", "bytes": W*H*4,
  "receipt": {"kind": "frostline.capture/1", "device": SID, "session": KEY, "epoch": E, "generation": G,
-             "request": R, "served": S, "host_unix_ns": N, "host_mono_ns": M, "sha256": HEX}}
+             "request": R, "served": S, "host_unix_ns": N, "host_mono_ns": M, "sha256": HEX[, "render_media": T]}}
 ```
+
+`render_media` (presented lane only, optional) is when DisplayHost rendered the copied frame, in seconds of the host's
+CLOCK_MONOTONIC (FLS1's media clock). It is read from the present record (FLPR, `display.present` + 32) inside the same
+seq bracket as the copy, so it is that frame's own. The record is guest-written, so this is a guest report, not a host
+fact: it is sent only as a finite number in (0, 3.2e9) and left out otherwise. A live view uses it to draw its scene at
+the picture's moment.
 
 The reply frame carries exactly one descriptor, sent with `SCM_RIGHTS` on its first byte: the sealed memfd holding the
 `bytes` pixels, at file offset 0.

@@ -60,7 +60,7 @@ async function kit({ script, base, module }) {   // base: the folder of the pinn
 }
 
 function take(m) {
-  if (m.t === 'bitmap') { tile.bitmap(m.bitmap); postMessage({ t: 'took', n: 0, frame: true }); }
+  if (m.t === 'bitmap') { tile.bitmap(m.bitmap, m.media); postMessage({ t: 'took', n: 0, frame: true }); }
   else if (m.t === 'rec') { tile.accept(m.rec, m.body); postMessage({ t: 'took', n: m.body ? m.body.length : 0, frame: m.rec.source === 'frames' }); }
   else if (m.t === 'size') tile.resize(m.w, m.h);
   else if (m.t === 'kit') kit(m);

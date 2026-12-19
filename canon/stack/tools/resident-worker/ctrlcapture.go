@@ -38,6 +38,7 @@ var (
 	capturePoke     = 200 * time.Millisecond
 	captureNoRecord = 250 * time.Millisecond
 	captureHook     func(attempt int) // tests: runs after the copy's first bracket read, before the copy
+	closedHook      func(attempt int) // tests: runs right after the bracket's closing read; anything read after it is outside
 )
 
 // captureWaitOver reports whether a capture's wait for DisplayHost (a copy to end, a coherent record, a request's frame, a
@@ -106,32 +107,52 @@ const presentMagic = 0x52504C46
 
 // presentSeq reads FLPR's seq. ok false: no present record (an older DisplayHost, FROSTLINE_PRESENT_RECORD=0, or foreign).
 func presentSeq(fr string) (uint64, bool) {
+	seq, _, ok := presentRecord(fr)
+	return seq, ok
+}
+
+// renderMediaMost bounds a present record's render_media: seconds of CLOCK_MONOTONIC, below a century of uptime. The core,
+// live.py and the page bound it alike; canon/ci/tests/test_render_media_bound.py pins all four to one
+// number.
+const renderMediaMost = 3.2e9
+
+// presentRecord reads FLPR's seq and the media time DisplayHost rendered the bracketed frame for: render_media, at
+// display.present + 32, written inside the odd window with the copy (genuine_ca_output.m cvpres). The record is
+// guest-written: media is 0 unless it is a finite number in (0, renderMediaMost). ok false as presentSeq.
+func presentRecord(fr string) (uint64, float64, bool) {
 	fd, err := openRegular(fr+"/display.present", syscall.O_RDONLY)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	defer func() { _ = syscall.Close(fd) }()
-	raw := make([]byte, 16)
-	if n, err := preadFull(fd, raw, 0); err != nil || n != 16 ||
+	raw := make([]byte, 40)
+	n, err := preadFull(fd, raw, 0)
+	if err != nil || n < 16 ||
 		binary.LittleEndian.Uint32(raw[0:4]) != presentMagic || binary.LittleEndian.Uint32(raw[4:8]) != 1 {
-		return 0, false
+		return 0, 0, false
 	}
-	return binary.LittleEndian.Uint64(raw[8:16]), true
+	media := 0.0
+	if n == 40 {
+		if m := math.Float64frombits(binary.LittleEndian.Uint64(raw[32:40])); m > 0 && m < renderMediaMost {
+			media = m
+		}
+	}
+	return binary.LittleEndian.Uint64(raw[8:16]), media, true
 }
 
 // evenPresentSeq waits (2 ms steps, until the capture's own time is up) for FLPR's seq to be even: no copy into
 // display.rgba in progress. ok false: no present record, or a copy that never ended in that time.
-func evenPresentSeq(fr string, until time.Time, cancelled func() bool) (uint64, bool) {
+func evenPresentSeq(fr string, until time.Time, cancelled func() bool) (uint64, float64, bool) {
 	for {
-		seq, ok := presentSeq(fr)
+		seq, media, ok := presentRecord(fr)
 		if !ok {
-			return 0, false
+			return 0, 0, false
 		}
 		if seq&1 == 0 {
-			return seq, true
+			return seq, media, true
 		}
 		if cancelled() || captureWaitOver(until) {
-			return 0, false
+			return 0, 0, false
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -436,7 +457,7 @@ func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, 
 		// The bracket is DisplayHost's framebuffer seqlock (FLPR, display.present + 0, VERIFY-1434 F2): every copy into
 		// display.rgba, by a request, a lease or a free-running raster, makes it odd and then even again. An even seq
 		// before the copy and the very same seq after it mean no copy into display.rgba overlapped ours.
-		p0, ok := evenPresentSeq(fr, until, cancelled)
+		p0, media, ok := evenPresentSeq(fr, until, cancelled)
 		if !ok {
 			return nil, cfail("device-failed", "DisplayHost publishes no present record to bracket the copy with",
 				map[string]any{"why": "no-present-record"})
@@ -449,6 +470,9 @@ func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, 
 			return nil, err
 		}
 		p1, ok1 := presentSeq(fr)
+		if closedHook != nil {
+			closedHook(attempt)
+		}
 		s1, sok, _ := servedOf(fr)
 		if !d.stillLive(fr) {
 			_ = syscall.Close(mfd)
@@ -463,10 +487,13 @@ func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, 
 		}
 		var mono syscall.Timespec
 		_, _, _ = syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&mono)), 0) // CLOCK_MONOTONIC
-		return map[string]any{"width": w, "height": h, "format": "rgba8", "bytes": size,
-			"receipt": map[string]any{"kind": captureKind, "lane": "presented", "scale": 0, "device": d.sid, "session": d.key, "epoch": d.log.epoch,
-				"generation": gen, "request": req, "served": served, "host_unix_ns": time.Now().UnixNano(),
-				"host_mono_ns": mono.Nano(), "sha256": hex.EncodeToString(sum[:])},
+		receipt := map[string]any{"kind": captureKind, "lane": "presented", "scale": 0, "device": d.sid, "session": d.key, "epoch": d.log.epoch,
+			"generation": gen, "request": req, "served": served, "host_unix_ns": time.Now().UnixNano(),
+			"host_mono_ns": mono.Nano(), "sha256": hex.EncodeToString(sum[:])}
+		if media > 0 { // read with p0, which p1 repeated: the copied frame's own (CTRL-SPEC.md, render_media)
+			receipt["render_media"] = media
+		}
+		return map[string]any{"width": w, "height": h, "format": "rgba8", "bytes": size, "receipt": receipt,
 			"fd": attachedFD{mfd}}, nil
 	}
 	return nil, cfail("internal", "unreachable", nil)

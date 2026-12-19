@@ -15,6 +15,16 @@ export const BACKOFF_MS = 1000;   // the first time off, from the end of the dra
 export const BACKOFF_MAX_MS = 30000;
 const CALM_MS = 10000;            // this long without trouble: the next time off is the first again
 export const EARLY_BYTES = 64 << 20;   // image bytes held for CanvasKit while it loads; past this the tile keeps to its pictures
+export const HOLD_MS = 1000;      // a picture this much older than the scene's clock holds the scene no longer (pictures stopped)
+
+// the most a render time may be (seconds of CLOCK_MONOTONIC, below a century of uptime): live.py's MEDIA_MOST, and the
+// resident worker's and the core's renderMediaMost; canon/ci/tests/test_render_media_bound.py pins all four to one number
+export const MEDIA_MOST = 3.2e9;
+
+// When a picture was rendered, on the scene's media clock (live.py's `media`), or null: an older core says none.
+export function pictureMedia(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v < MEDIA_MOST ? v : null;
+}
 
 // One framed FLS1 message (u32 big-endian length, then the message) -> the decoded message.
 function unframe(body, opts) {
@@ -52,6 +62,8 @@ export class Tile {
     this.scheduled = false; this.dirty = false; this.timer = null; this.live = false; this.shown = false; this.began = null;
     this.early = new Map(); this.earlyBytes = 0;   // images that came before CanvasKit loaded
     this.lastFrame = null;                         // and the latest frame
+    this.frameMedia = null;   // when the latest frame was rendered (pictureMedia), null when it did not say
+    this.drawnAt = null; this.held = false;   // the media time last drawn; whether it was held back to the picture's
     this.off = false;   // no CanvasKit, or more early images than EARLY_BYTES: scene records are ignored, pictures only
     this.backoff = new Backoff();
     this.track = null;   // the layer a finger scrolls on the page {id, y}: its bounds origin goes back to the page as it changes
@@ -63,7 +75,7 @@ export class Tile {
 
   reset() {
     this.session = new Session({ clock: new Clock({ jitter: this.jitter, now: () => this.host.now() / 1000 }) });
-    this.live = false;
+    this.live = false; this.drawnAt = null; this.held = false;
   }
 
   // CanvasKit, or null when there is none: the pictures stay
@@ -131,7 +143,7 @@ export class Tile {
       this.wake(this.backoff.until - start);
       return;
     }
-    const t = this.session.clock.now() ?? 0, [w, h] = this.target, scene = this.session.scene;
+    const now = this.session.clock.now() ?? 0, t = this.drawTime(now), [w, h] = this.target, scene = this.session.scene;
     this.session.drain(t);
     if (this.session.lost) { this.lose(); return; }
     const list = compose(scene, t, { scale: w / this.size.w, size: [w, h], shift: this.shift });
@@ -148,9 +160,23 @@ export class Tile {
     // image that has not come (the verb holds a layer that keeps changing until it rests) is cut from the frame until it does
     if (n.over) this.shown = false;
     else if (n.missing === 0) this.shown = true;
-    if (list.moving || n.later || this.session.pending.length) this.schedule();
+    if (this.held) this.wake((this.frameMedia + HOLD_MS / 1000 - now) * 1000);   // the next picture, or the hold's end
+    else if (list.moving || n.later || this.session.pending.length) this.schedule();
     else if (list.next < Infinity) this.wake((list.next - t) * 1000);
     if (this.surface.done()) this.settle(); else this.next();
+  }
+
+  // Item I: a cut cell shows the device's picture, so the scene beside it is drawn at that picture's moment, or a scroll shows
+  // rows twice (Settings, MEASURED: a picture 100 ms behind its scene puts the fling's p90 at 10 %, 0 ms at 2 %). While the
+  // last draw cut anything, the scene's time is held at the newest picture's render time; it never goes back, and a picture
+  // older than HOLD_MS holds nothing. With no cut, or a picture with no time (an older core), the scene runs on its own clock.
+  drawTime(now) {
+    const m = this.frameMedia, cut = this.counter.cut + this.counter.missing > 0;
+    let t = m !== null && cut && now - m < HOLD_MS / 1000 ? Math.min(now, m) : now;
+    if (this.drawnAt !== null && t < this.drawnAt) t = Math.min(now, this.drawnAt);
+    this.held = t < now;
+    this.drawnAt = t;
+    return t;
   }
 
   // the last draw is through the GPU: its time is known, and only now may the page show it
@@ -206,7 +232,7 @@ export class Tile {
 
   accept(rec, body) {
     if (rec.source === 'scene') this.record(rec, body);
-    else if (rec.source === 'frames') this.frame(body);
+    else if (rec.source === 'frames') this.frame(body, rec.media);
     else if (rec.source === 'status' && rec.scene === 0) { this.live = false; this.keep([]); this.schedule(); }   // the session ended
   }
 
@@ -250,17 +276,25 @@ export class Tile {
   }
 
   // the frame as a bitmap the page composed (behind the edge the page has tiles, not an encoded picture)
-  bitmap(bm) {
+  bitmap(bm, media) {
     if (!bm || this.off) { if (bm) bm.close(); return; }
     this.counter.frames++;
+    this.stamp(media);
     if (!this.images) { if (this.lastFrame && !(this.lastFrame instanceof Uint8Array)) this.lastFrame.close(); this.lastFrame = bm; }
     else if (this.images.setFrameBitmap(bm)) this.schedule();
   }
 
-  frame(body) {
+  frame(body, media) {
     if (!body || this.off) return;
     this.counter.frames++;
+    this.stamp(media);
     if (!this.images) this.lastFrame = body;
     else if (this.images.setFrame(body)) this.schedule();
+  }
+
+  // the newest picture's render time: a held scene moves on to it
+  stamp(media) {
+    const m = pictureMedia(media);
+    if (m !== this.frameMedia) { this.frameMedia = m; if (this.held) this.schedule(); }
   }
 }
