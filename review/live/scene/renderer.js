@@ -26,6 +26,10 @@ export const PING_MS = 500;        // the watchdog asks this often
 export const kitDir = (base, name, pins = CANVASKIT_SHA256) => `${base}${String(pins[name]).slice(0, 12)}/`;
 export const PINGS_LOST = 4;       // this many asked in a row with no answer: the worker hangs
 export const START_MS = 60000;     // a worker's script, and its canvaskit.js, may take this long: they come over the page's link
+// CanvasKit's start and the first draw after it may take this long: shaders, the first images on the GPU, on a software GL
+// the first frame read back. MEASURED 2026-12-19, headless Chrome on a loaded 16-CPU box: 1.5-2.4 s, which PINGS_LOST
+// ended for good in 3 of 6 cold loads
+export const FIRST_DRAW_MS = 10000;
 export const STARTS = 3;           // workers one tile may start; each after the first needs a new HELLO
 export const QUEUED_BYTES = 96 << 20;   // sent to a worker and not taken yet; past this it is ended as one that hangs
 
@@ -139,18 +143,23 @@ export const AS_READER = Symbol('asReader');
 // Asks a worker whether it answers. tick() every PING_MS; answer() when it does. A tick that itself came late (the page
 // slept, or its tab was hidden) proves nothing about the worker, and starts the count again. A worker that is starting has
 // START_MS, not PINGS_LOST pings, only while it waits on the link: until it says it is up (its script is still coming, on a
-// slow link seconds), and from kit() until it says canvaskit.js is in. CPU work (starting CanvasKit, drawing what came
-// while it loaded) has PINGS_LOST like any other: a record that hangs a starting worker ends it in 2 s.
+// slow link seconds), and from kit() until it says canvaskit.js is in. From then (first()) until the worker says what its
+// first draw showed (drew()), starting CanvasKit and that draw have FIRST_DRAW_MS: work the page's machine sets the pace of,
+// once. Every other draw, and every record, has PINGS_LOST like any other: a record that hangs a worker that has drawn
+// ends it in 2 s, and one that hangs its first draw in FIRST_DRAW_MS.
 export class Watchdog {
-  constructor() { this.asked = 0; this.last = null; this.up = false; this.starting = false; }
+  constructor() { this.asked = 0; this.last = null; this.up = false; this.starting = false; this.drawing = false; this.drawn = false; }
   tick(now) {
     const late = this.last !== null && now - this.last > 3 * PING_MS;
     this.last = now;
     if (late) this.asked = 0;
-    return ++this.asked > (this.up && !this.starting ? PINGS_LOST : START_MS / PING_MS);   // true: it hangs
+    const most = !this.up || this.starting ? START_MS / PING_MS : this.drawing ? FIRST_DRAW_MS / PING_MS : PINGS_LOST;
+    return ++this.asked > most;   // true: it hangs
   }
   answer() { this.asked = 0; this.up = true; }
   kit(starting) { this.asked = 0; this.starting = starting; }
+  first() { this.asked = 0; this.starting = false; this.drawing = !this.drawn; }   // canvaskit.js is in: the first draw is next
+  drew() { this.asked = 0; this.drawing = false; this.drawn = true; }
 }
 
 export function sceneRenderer(device, tile = {}) {
@@ -210,8 +219,8 @@ export function sceneRenderer(device, tile = {}) {
     w.onmessage = ({ data }) => {
       if (w !== worker) return;
       if (data.t === 'pong' || data.t === 'up') dog.answer();
-      else if (data.t === 'kit' || data.t === 'scripted') dog.kit(false);
-      else if (data.t === 'state') mode(data.stats);
+      else if (data.t === 'kit' || data.t === 'scripted') dog.first();
+      else if (data.t === 'state') { dog.drew(); mode(data.stats); }
       else if (data.t === 'scroller' || data.t === 'scrolled') { if (typeof tile.scroll === 'function') tile.scroll(data); }
       else if (data.t === 'took') {
         queued -= data.n;

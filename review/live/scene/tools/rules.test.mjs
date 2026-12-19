@@ -6,7 +6,7 @@ import { ANIM_KIND, CALC, FILL, FormatError, GRAVITY, IMG_FORMAT, OP, TAG, decod
 import { phase, prepare, progress, sample, spring } from '../anim.js';
 import { DEVICE_TAPS, Drawer, IMAGE_BYTES, Images, deviceTaps, pngSize, reduction, samples, whole as wholeImage } from '../draw.js';
 import { BACKLOG, Clock, INLINE_BYTES, Session } from '../scene.js';
-import { PINGS_LOST, PING_MS, START_MS, Watchdog, sceneRenderer } from '../renderer.js';
+import { FIRST_DRAW_MS, PINGS_LOST, PING_MS, START_MS, Watchdog, sceneRenderer } from '../renderer.js';
 import { BACKOFF_MAX_MS, BACKOFF_MS, Backoff, HOLD_MS, MEDIA_MOST, SLOW_MS, Tile, pictureMedia } from '../tile.js';
 import { Budget, COST, DRAW_BUDGET } from '../budget.js';
 import { PAD_BLOCK, PAD_MOST, padded } from '../compose.js';
@@ -859,6 +859,25 @@ test('the watchdog ends a worker that does not answer, and never one whose page 
   assert.equal(k.tick(t += PING_MS), true);   // up: the usual count again
 });
 
+test('CanvasKit\'s start and the first draw have FIRST_DRAW_MS, once; every draw after the first has PINGS_LOST', () => {
+  let t = 0;
+  const d = new Watchdog();
+  d.answer(); d.kit(true); d.first();   // canvaskit.js is in ('scripted'): CanvasKit starts, then the first draw
+  for (let i = 0; i < FIRST_DRAW_MS / PING_MS; i++) assert.equal(d.tick(t += PING_MS), false, `${i}`);
+  assert.equal(d.tick(t += PING_MS), true, 'a first draw that never ends is ended once FIRST_DRAW_MS is up');
+  const e = new Watchdog();
+  e.answer(); e.kit(true); e.first();
+  for (let i = 0; i < 2 * PINGS_LOST; i++) assert.equal(e.tick(t += PING_MS), false);   // 4 s on a slow machine: still drawing
+  e.first();                            // 'kit' after 'scripted': not a second allowance past what it has
+  e.drew();                             // its first 'state': drawn
+  for (let i = 0; i < PINGS_LOST; i++) assert.equal(e.tick(t += PING_MS), false);
+  assert.equal(e.tick(t += PING_MS), true);   // the usual count again
+  e.answer(); e.first();                // a late 'kit' never gives a drawn worker the first draw's allowance again
+  for (let i = 0; i < PINGS_LOST; i++) assert.equal(e.tick(t += PING_MS), false);
+  assert.equal(e.tick(t += PING_MS), true);
+  assert.ok(FIRST_DRAW_MS < START_MS && FIRST_DRAW_MS >= 4000);
+});
+
 test('the tile says scene once CanvasKit is here and the stream is applied, with what has not come cut from the frame', () => {
   const h = fakeHost(), tile = new Tile(h), framed = m => encodeMessage(m);
   const drawn = { over: false, waiting: 0, later: false, missing: 0, cut: 0, drawn: 1 };
@@ -1013,6 +1032,42 @@ test('the page is told of each loss once, by each worker it starts', () => {
     session();
     state(1);
     assert.equal(lost, 3);
+  } finally {
+    r.unmount();
+    console.error = error;
+    for (const [k, d] of Object.entries(had)) if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k];
+  }
+});
+
+test('a first draw that takes seconds keeps its worker; a draw after it that stops answering ends it', () => {
+  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ width: 10, height: 20 }),
+    transferControlToOffscreen: () => ({}) });
+  let now = 0, beat = null;
+  const fakes = { document: { createElement: el }, window: {}, location: { href: 'http://x/' }, getComputedStyle: () => ({ position: 'relative' }),
+    OffscreenCanvas: class {}, ResizeObserver: class { observe() {} disconnect() {} }, fetch: () => new Promise(() => {}),
+    performance: { now: () => now }, setInterval: fn => { beat = fn; return 1; }, clearInterval: () => {},
+    Worker: class { constructor() { fakes.last = this; this.ended = false; } postMessage() {} terminate() { this.ended = true; } } };
+  const had = Object.fromEntries(Object.keys(fakes).map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const [k, value] of Object.entries(fakes)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  const error = console.error;
+  console.error = () => {};
+  const r = sceneRenderer('d', { retries: [1e6] });
+  const silent = ms => { for (let t = 0; t < ms; t += PING_MS) { now += PING_MS; beat(); } };
+  try {
+    r.mount(el());
+    r.accept({ source: 'scene', scene: 1, w: 10, h: 20 }, null);
+    const w = fakes.last, say = data => w.onmessage({ data });
+    say({ t: 'up' });
+    say({ t: 'scripted' });
+    say({ t: 'kit' });
+    silent(FIRST_DRAW_MS - 2 * PING_MS);   // MEASURED first draws of 1.5-2.4 s on a loaded box: 4 lost pings ended them
+    assert.equal(w.ended, false);
+    say({ t: 'state', stats: { mode: 'scene', drawn: 1, cut: 0, missing: 0 } });
+    silent((PINGS_LOST - 1) * PING_MS);
+    assert.equal(w.ended, false);
+    silent(2 * PING_MS);
+    assert.equal(w.ended, true);
+    assert.equal(r.stats().hung, 1);
   } finally {
     r.unmount();
     console.error = error;
