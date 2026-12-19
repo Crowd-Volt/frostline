@@ -159,11 +159,14 @@ class CustodyCheckTests(unittest.TestCase):
         self.assertEqual(rec['identities'], blc._custody_identities(self.layer))
         blc._store(cpath, dict(rec, established=time.time()))
         with mock.patch.object(blc, '_verdicts_module', return_value=fake_verdicts), \
-                mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_RECHECK_S': '0.25', 'FROSTLINE_CUSTODY_CHECK_DELAY_S': '0'}):
+                mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_RECHECK_S': '3', 'FROSTLINE_CUSTODY_CHECK_DELAY_S': '0'}):
             _, info2 = blc.custody_verify(None, mod_path, self.layer, digest, cache_dir, verdict_dir, [], revoke=self.revoked.append)
             bg = info2['background']
-            self.assertEqual(bg['state'], 'deferred')
-            deadline = time.monotonic() + 15
+            # deferred to the end of the cooldown: the fresh record's branch says so in what only it writes. Its state is the
+            # thread's from now on, which wakes at the end of the cooldown and may be running before this line is read
+            self.assertIn('fresh_age_s', bg)
+            self.assertGreater(bg['delay_s'], 0)
+            deadline = time.monotonic() + 30
             while not bg.get('done') and time.monotonic() < deadline:
                 time.sleep(0.05)
         self.assertTrue(bg.get('done'), bg)
