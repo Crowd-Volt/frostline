@@ -61,6 +61,9 @@ Partly ported from x86sim, the rest written for this tree:
     (KNFL_REQVANISH) and two comment phrases are from x86sim/darling-libkqueue
     PR #3 (merge 51d25081, by vintoware) and PR #5 (merge 7e2aae31, by
     designgears)
+The motion sensors apps read (runtime/linux-ui-observer/motion_sim.m and
+fl_motion_sample.h) are ported from x86sim's host/simmotion/simmotion.m
+at commit 629d26c87fa292bdafedea2974c3fece9ad1e837 (GPL-3.0-or-later).
 
 Changes Frostline makes to third-party code stay under the licence of the
 file they change. See LICENSES.md section 1 and THIRD-PARTY-NOTICES.

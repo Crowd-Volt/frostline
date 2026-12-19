@@ -365,6 +365,11 @@ def build_parser(
             help="shake the device (UIKit's shake motion)",
             **ex("frostline device shake   (a development build opens its dev menu)"),
         )
+        CU.catalog_parser(
+            group,
+            "device motion",
+            "hold the device at an attitude, or move it, for the app's motion sensors",
+        )
         home = group.add_parser(
             "home",
             help="send the app to the background, as the Home button does (--for S brings it back)",

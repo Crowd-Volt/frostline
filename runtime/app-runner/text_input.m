@@ -3443,6 +3443,11 @@ static void pasteboard_write(NSMutableDictionary *result, NSString *argument) {
  * own motion event: subtype shake, shake state 1 then 0, each sent with -sendEvent: (motionBegan, then motionEnded, down the
  * responder chain to the key window, where RN's dev menu and shake-to-report SDKs listen). MEASURED lab 7: with text typed in a
  * field it raised UIKit's own "Undo Typing" alert. */
+#if !FROSTLINE_HOSTED_TREE
+/* device motion (linux-ui-observer/motion_sim.m, linked into the same observer): the host's sensor sample, rest or status */
+void fl_motion_command(NSString *argument, NSMutableDictionary *result);
+#endif
+
 static void shake(NSMutableDictionary *result) {
     UIApplication *app = UIApplication.sharedApplication;
     SEL eventSel = sel_registerName("_motionEvent"), subtypeSel = sel_registerName("_setSubtype:"), stateSel = sel_registerName("setShakeState:");
@@ -3644,6 +3649,13 @@ static void run_command_now(int n, NSString *verb, NSString *argument, uint64_t 
             return;
         }
 #if !FROSTLINE_HOSTED_TREE
+        if ([verb isEqualToString:@"sensor-motion"]) {   /* steal-shims: frostline device motion */
+            fl_motion_command(argument, result);
+            result[@"run_ms"] = @(ms_since(start));
+            fprintf(stderr, "frostline-text-cmd n=%d verb=sensor-motion status=%s\n", n, [result[@"status"] UTF8String]);
+            write_result(n, result);
+            return;
+        }
         if ([verb isEqualToString:@"motion"]) {   /* lab 4 L4-0196: the per-frame layer export (motion_into) */
             motion_into(result, argument);
             result[@"run_ms"] = @(ms_since(start));

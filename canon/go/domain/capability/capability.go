@@ -113,6 +113,10 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "metal-runtime-shaders", Title: "Metal shaders compiled at run time", Status: Supported,
 		Detail: "apps that compile Metal shader source while running (React Native Skia, MapLibre)", Fact: FactShaderTools,
 		Off: []string{"noindiummetal"}},
+	{Name: "motion", Title: "Motion sensors (Core Motion)", Status: Supported,
+		Detail: "accelerometer, gyro, magnetometer and device motion in apps that are not Apple's: face up and still until " +
+			"frostline device motion set moves the device",
+		Next: "frostline device motion set --attitude 0,90,0"},
 	{Name: "pasteboard", Title: "Copy and paste", Status: Supported, Services: []string{"com.apple.pasteboard.pasted"},
 		Off: []string{"nopaste", "noservices"}},
 	{Name: "photo-library", Title: "Photo library (PhotoKit)", Status: Supported,

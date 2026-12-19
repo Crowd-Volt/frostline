@@ -209,6 +209,7 @@ only while it draws with Metal.
 | go Home, and come back | `frostline device home`, `frostline device foreground` |
 | lock and unlock | `frostline device lock`, `frostline device unlock` |
 | shake | `frostline device shake` |
+| tilt or move the device (motion sensors) | `frostline device motion set --attitude 0,90,0` |
 | pause the whole device | `frostline device pause`, `frostline device resume` |
 | use another app's keyboard | `frostline device keyboard add KEYBOARD-ID` |
 | trust your own root certificate | `frostline device trust ca.pem` |

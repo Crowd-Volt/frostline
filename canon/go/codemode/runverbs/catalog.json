@@ -42,6 +42,7 @@
   "device location",
   "device privacy",
   "device shake",
+  "device motion",
   "device pause",
   "device resume",
   "device home",
@@ -352,6 +353,7 @@
   "device-list": "device list",
   "device-location": "device location",
   "device-lock": "device lock",
+  "device-motion": "device motion",
   "device-pause": "device pause",
   "device-posture": "device posture",
   "device-privacy": "device privacy",
@@ -571,6 +573,29 @@
    ],
    "flags": {},
    "pos": [],
+   "scope": "drive"
+  },
+  "device-motion": {
+   "choices": [
+    [
+     "set",
+     "rest",
+     "status"
+    ]
+   ],
+   "cli": [
+    "device",
+    "motion"
+   ],
+   "flags": {
+    "--attitude": "T",
+    "--rotation": "T",
+    "--user-accel": "T"
+   },
+   "min_pos": 1,
+   "pos": [
+    "W"
+   ],
    "scope": "drive"
   },
   "device-pause": {

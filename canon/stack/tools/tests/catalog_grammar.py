@@ -124,6 +124,12 @@ REACHES = {
     },
     "device privacy": {"change": "none", "bundle": "none", "service": "none"},
     "device location": {"change": "none", "points": "none", "speed": "none"},
+    "device motion": {
+        "change": "none",
+        "attitude": "none",
+        "user_accel": "none",
+        "rotation": "none",
+    },
     "device keyboard": {"change": "none", "id": "none"},
     "device media": {"change": "none", "files": "none"},
     "device home": {"seconds": "none"},

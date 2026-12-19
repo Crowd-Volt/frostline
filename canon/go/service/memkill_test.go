@@ -120,7 +120,7 @@ func TestTheMemoryKillGateOverTheCatalog(t *testing.T) {
 		}
 	}
 	want := []string{"device appearance", "device clipboard", "device foreground", "device home", "device keyboard", "device location",
-		"device lock", "device media", "device open-url", "device posture", "device privacy", "device push", "device rotate", "device shake", "device unlock", "expect", "frame",
+		"device lock", "device media", "device motion", "device open-url", "device posture", "device privacy", "device push", "device rotate", "device shake", "device unlock", "expect", "frame",
 		"gesture", "key", "live", "look", "record", "scene",
 		"swipe", "tap", "type", "wait"}
 	if !slices.Equal(applies, want) {

@@ -16,6 +16,7 @@ type EventName = "alert" | "screen" | "log" | "crash";
 type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
 type LocationAction = "set" | "route" | "clear";
+type MotionAction = "set" | "rest" | "status";
 type KeyboardAction = "add" | "remove" | "list";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -99,6 +100,7 @@ interface FrostlinePause extends FrostlineResult { device: string | null; paused
 interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number; fetch?: "sent" | "not-running" | "unsupported" | "failed"; fetch_answered?: boolean; fetch_ms?: number | null; why?: string; next?: string }
 interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
+interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
@@ -335,6 +337,13 @@ interface FrostlineDeviceNamespace {
   shake(): FrostlineShake;
   shake(): FrostlineShake;
   /**
+   * Move the device: the app's Core Motion readers (accelerometer, gyro, magnetometer, device motion, and the app libraries built on them) get this sample until the next call. d.device.motion("set", {attitude: "0,90,0"}) holds the phone upright in portrait (roll, pitch, yaw in degrees: 0,0,0 lies face up), userAccel: "X,Y,Z" adds a push in g and rotation: "X,Y,Z" a turn in radians a second, all in the device's axes; gravity, the accelerometer and the magnetic field follow from the attitude. d.device.motion("rest") lays it face up and still again, which is also where an app starts. d.device.motion("status") changes nothing. The reply's sensors say what the app read: starts, samples delivered to its handlers, and pulled reads. The sample lives in the app: a relaunched app starts at rest. Apple's own apps keep the simulator's no-sensor behaviour.
+   * Example: d.device.motion("set", {attitude: "0,90,0"})
+   * Example: d.device.motion("status")
+   */
+  motion(options: { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string }): FrostlineMotion;
+  motion(change: MotionAction, options?: { attitude?: string; userAccel?: string; rotation?: string }): FrostlineMotion;
+  /**
    * Pause the device: all of its processes (the app, its display and daemons) stop where they are, through systemd's freezer. Memory and the device's slot are kept, and the session's --minutes bound keeps running. While paused, calls that need the device running (look, tap, relaunch, up and the like) are refused with the resume line; status, logs, device list and down still answer. d.device.resume() starts it again where it stopped.
    * Example: d.device.pause()
    */
@@ -513,6 +522,8 @@ interface FrostlineDeviceGroup {
   privacy(options: { change: PrivacyAction; bundle: string; service: PrivacyService }): FrostlineGroupResult<FrostlinePrivacy>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   shake(): FrostlineGroupResult<FrostlineShake>;
+  motion(options: { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
+  motion(change: MotionAction, options?: { attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
   pause(): FrostlineGroupResult<FrostlinePause>;
   pause(): FrostlineGroupResult<FrostlinePause>;
   resume(): FrostlineGroupResult<FrostlinePause>;

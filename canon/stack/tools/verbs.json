@@ -302,6 +302,7 @@
     "EventHandler": "(e: FrostlineEvent) => void",
     "Appearance": ["\"light\"", "\"dark\""],
     "LocationAction": ["\"set\"", "\"route\"", "\"clear\""],
+    "MotionAction": ["\"set\"", "\"rest\"", "\"status\""],
     "KeyboardAction": ["\"add\"", "\"remove\"", "\"list\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
@@ -361,6 +362,7 @@
     "interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: \"offered\" | \"banner\" | \"not-authorized\" | \"silent\"; foreground: boolean; id: string | null; bytes: number; fetch?: \"sent\" | \"not-running\" | \"unsupported\" | \"failed\"; fetch_answered?: boolean; fetch_ms?: number | null; why?: string; next?: string }",
     "interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }",
     "interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }",
+    "interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: \"set\" | \"rest\"; attitude?: number[]; acceleration?: number[]; sensors: Record<\"accelerometer\" | \"gyro\" | \"magnetometer\" | \"device_motion\", { starts: number; delivered: number; pulled: number }> }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
     "interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }",
@@ -7992,6 +7994,157 @@
    "routes": {"device-shake": {"cli": ["device", "shake"], "scope": "drive", "pos": [], "flags": {}}},
    "guesses": [{"words": ["shake", "devmenu"], "call": "d.device.shake()"}]
   },
+  "device motion": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device motion", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["set", "rest", "status"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "set (hold the device this way), rest (face up and still) or status (what the app read)",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "attitude",
+     "flags": ["--attitude"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "set: roll, pitch and yaw in degrees (default 0,0,0: face up; 0,90,0: upright in portrait)",
+     "metavar": "ROLL,PITCH,YAW",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "user_accel",
+     "flags": ["--user-accel"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "set: acceleration the user gives the device, in g along its x, y and z axes (default 0,0,0)",
+     "metavar": "X,Y,Z",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "rotation",
+     "flags": ["--rotation"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "set: rotation rate in radians a second about the device's x, y and z axes (default 0,0,0)",
+     "metavar": "X,Y,Z",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device motion",
+    "description": null,
+    "epilog": "examples:\n  frostline device motion set --attitude 0,90,0   (upright in portrait)\n  frostline device motion set --attitude -- -30,10,0   (a negative angle: -- first)\n  frostline device motion set --user-accel 0,0.5,0 --rotation 0,0,1.5\n  frostline device motion status   (what the app read)\n  frostline device motion rest",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.motion",
+    "examples": ["d.device.motion(\"set\", {attitude: \"0,90,0\"})", "d.device.motion(\"status\")"],
+    "fanout": true,
+    "doc": "Move the device: the app's Core Motion readers (accelerometer, gyro, magnetometer, device motion, and the app libraries built on them) get this sample until the next call. d.device.motion(\"set\", {attitude: \"0,90,0\"}) holds the phone upright in portrait (roll, pitch, yaw in degrees: 0,0,0 lies face up), userAccel: \"X,Y,Z\" adds a push in g and rotation: \"X,Y,Z\" a turn in radians a second, all in the device's axes; gravity, the accelerometer and the magnetic field follow from the attitude. d.device.motion(\"rest\") lays it face up and still again, which is also where an app starts. d.device.motion(\"status\") changes nothing. The reply's sensors say what the app read: starts, samples delivered to its handlers, and pulled reads. The sample lives in the app: a relaunched app starts at rest. Apple's own apps keep the simulator's no-sensor behaviour.",
+    "keywords": "motion accelerometer gyro gyroscope magnetometer compass sensor sensors tilt orientation attitude coremotion",
+    "args": {"change": "MotionAction", "attitude?": "string", "userAccel?": "string", "rotation?": "string"},
+    "reply": "FrostlineMotion",
+    "route": "device-motion",
+    "positionals": ["change"],
+    "options": {"attitude": "attitude", "userAccel": "user-accel", "rotation": "rotation"},
+    "overloads": ["change: MotionAction, options?: { attitude?: string; userAccel?: string; rotation?: string }"]
+   },
+   "routes": {
+    "device-motion": {
+     "cli": ["device", "motion"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--attitude": "T", "--user-accel": "T", "--rotation": "T"},
+     "choices": [["set", "rest", "status"]],
+     "min_pos": 1
+    }
+   },
+   "guesses": [
+    {
+     "words": ["motion", "accelerometer", "gyro", "sensor", "tilt"],
+     "call": "d.device.motion(\"set\", {attitude: \"0,90,0\"})"
+    }
+   ]
+  },
   "device pause": {
    "exposure": "namespace",
    "site": "box",
@@ -11010,7 +11163,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "media", "shake", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "media", "shake", "motion", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -11057,6 +11210,7 @@
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
       {"name": "media", "help": "add photos, videos and contacts", "metavar": "media"},
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
+      {"name": "motion", "help": "hold the device at an attitude, or move it, for the app's motion sensors", "metavar": "motion"},
       {"name": "home", "help": "send the app to the background, as the Home button does (--for S brings it back)", "metavar": "home"},
       {"name": "foreground", "help": "bring the app back from device home", "metavar": "foreground"},
       {"name": "lock", "help": "lock the device, as the side button does (device unlock ends it)", "metavar": "lock"},

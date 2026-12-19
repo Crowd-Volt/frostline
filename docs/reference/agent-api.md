@@ -453,6 +453,16 @@ d.device.shake(): FrostlineShake
 Shake the device: the app gets UIKit's shake motion (motionBegan, then motionEnded). A development build opens its dev menu, shake-to-undo offers Undo, shake-to-report SDKs open their report. Check what opened with d.look().
 Example: d.device.shake()
 
+### `d.device.motion`
+
+```ts
+d.device.motion(options: { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string }): FrostlineMotion
+```
+
+Move the device: the app's Core Motion readers (accelerometer, gyro, magnetometer, device motion, and the app libraries built on them) get this sample until the next call. d.device.motion("set", {attitude: "0,90,0"}) holds the phone upright in portrait (roll, pitch, yaw in degrees: 0,0,0 lies face up), userAccel: "X,Y,Z" adds a push in g and rotation: "X,Y,Z" a turn in radians a second, all in the device's axes; gravity, the accelerometer and the magnetic field follow from the attitude. d.device.motion("rest") lays it face up and still again, which is also where an app starts. d.device.motion("status") changes nothing. The reply's sensors say what the app read: starts, samples delivered to its handlers, and pulled reads. The sample lives in the app: a relaunched app starts at rest. Apple's own apps keep the simulator's no-sensor behaviour.
+Example: d.device.motion("set", {attitude: "0,90,0"})
+Example: d.device.motion("status")
+
 ### `d.device.pause`
 
 ```ts

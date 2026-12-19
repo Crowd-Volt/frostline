@@ -19,7 +19,7 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 
 - supported: audio, background-transfers, contacts, contacts-seeding, deep-links, files, files-recents, keyboard,
   keyboard-extensions, keychain, live-activities, local-notifications, location, maps,
-  metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box), pasteboard, photo-library, photo-seeding,
+  metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box), motion (`frostline device motion set` moves the device), pasteboard, photo-library, photo-seeding,
   privacy-prompts, safari-view, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
 - partial: metal, push (`frostline device push APP payload.json` delivers a simulated APNs payload, and content-available wakes the app; no notification service extension yet),
   universal-links (an https link the app's `applinks:` entitlement claims opens in the app; no apple-app-site-association fetch),

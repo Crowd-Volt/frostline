@@ -3,6 +3,7 @@ type EventName = "alert" | "screen" | "log" | "crash";
 type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
 type LocationAction = "set" | "route" | "clear";
+type MotionAction = "set" | "rest" | "status";
 type KeyboardAction = "add" | "remove" | "list";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -86,6 +87,7 @@ interface FrostlinePause extends FrostlineResult { device: string | null; paused
 interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number; fetch?: "sent" | "not-running" | "unsupported" | "failed"; fetch_answered?: boolean; fetch_ms?: number | null; why?: string; next?: string }
 interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
+interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
@@ -147,6 +149,8 @@ type DeviceKeyboardOptions = { id?: string };
 type DeviceLocationArguments = { change: LocationAction; points?: string; speed?: number };
 type DeviceLocationOptions = { points?: string; speed?: number };
 type DevicePrivacyOptions = { change: PrivacyAction; bundle: string; service: PrivacyService };
+type DeviceMotionArguments = { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string };
+type DeviceMotionOptions = { attitude?: string; userAccel?: string; rotation?: string };
 type DeviceHomeOptions = { for?: number };
 type DeviceAskArguments = { why: string; wait?: number };
 type DeviceAskOptions = { wait?: number };
@@ -193,6 +197,8 @@ type GroupDeviceKeyboardOptions = { id?: string };
 type GroupDeviceLocationArguments = { change: LocationAction; points?: string; speed?: number };
 type GroupDeviceLocationOptions = { points?: string; speed?: number };
 type GroupDevicePrivacyOptions = { change: PrivacyAction; bundle: string; service: PrivacyService };
+type GroupDeviceMotionArguments = { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string };
+type GroupDeviceMotionOptions = { attitude?: string; userAccel?: string; rotation?: string };
 type GroupDeviceHomeOptions = { for?: number };
 
 interface FrostlineDevice {
@@ -272,6 +278,7 @@ interface FrostlineDeviceNamespace {
   location(change: DeviceLocationArguments | LocationAction, options?: DeviceLocationOptions): FrostlineLocation;
   privacy(options: DevicePrivacyOptions): FrostlinePrivacy;
   shake(options?: Record<string, never>): FrostlineShake;
+  motion(change: DeviceMotionArguments | MotionAction, options?: DeviceMotionOptions): FrostlineMotion;
   pause(options?: Record<string, never>): FrostlinePause;
   resume(options?: Record<string, never>): FrostlinePause;
   home(options?: DeviceHomeOptions): FrostlineScene;
@@ -350,6 +357,7 @@ interface FrostlineDeviceGroup {
   location(change: GroupDeviceLocationArguments | LocationAction, options?: GroupDeviceLocationOptions): FrostlineGroupResult<FrostlineLocation>;
   privacy(options: GroupDevicePrivacyOptions): FrostlineGroupResult<FrostlinePrivacy>;
   shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
+  motion(change: GroupDeviceMotionArguments | MotionAction, options?: GroupDeviceMotionOptions): FrostlineGroupResult<FrostlineMotion>;
   pause(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
   resume(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
   home(options?: GroupDeviceHomeOptions): FrostlineGroupResult<FrostlineScene>;

@@ -319,6 +319,7 @@ Commands
   keyboard    use another app's keyboard
   media       add photos, videos or contacts
   shake       shake the device
+  motion      hold the device at an attitude, or move it, for the app's motion sensors
   home        send the app to the background
   foreground  bring the app back
   lock        lock the device
