@@ -19,6 +19,7 @@ type fakeSystemd struct {
 	state string
 	fails error
 	calls []string
+	stuck bool // a thaw is answered but changes nothing
 }
 
 func pauserFor(t *testing.T, sd *fakeSystemd, unit string) (*Pauser, string) {
@@ -37,6 +38,9 @@ func pauserFor(t *testing.T, sd *fakeSystemd, unit string) (*Pauser, string) {
 			sd.calls = append(sd.calls, verb+" "+name)
 			if sd.fails != nil {
 				return sd.fails
+			}
+			if verb == "thaw" && sd.stuck {
+				return nil
 			}
 			value := map[string]string{"freeze": "1", "thaw": "0"}[verb]
 			sd.state = map[string]string{"freeze": systemdFrozen, "thaw": systemdRunning}[verb]

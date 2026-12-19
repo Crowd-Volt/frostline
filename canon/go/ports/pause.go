@@ -27,3 +27,12 @@ type ErrPause struct {
 }
 
 func (e *ErrPause) Error() string { return e.Why }
+
+// StandbyFreezer holds a free warm-pool standby still while it waits (hostfacts.StandbyFreezer). The session store's merge
+// drives it: Watch once a record is a free standby (lifecycle.FreeStandby), Release once it is not (claimed, expiring, asked to
+// stop, replaced). Release returns only when the standby's unit runs again, so what the merge's writer does next (a claim's
+// request, an expiry's marker) reaches running processes; an error when it could not be thawed (a claim is then refused).
+type StandbyFreezer interface {
+	Watch(key, unit string)
+	Release(ctx context.Context, key, unit string) error
+}

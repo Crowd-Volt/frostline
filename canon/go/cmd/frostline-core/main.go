@@ -380,13 +380,15 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	}
 	runtime := pyruntime.Runtime{CLI: bridge.r, Jobs: bridge.r}
 	boost := hostfacts.NewShareBoost(ctx, store, uid, slots.BoostLease(""))
+	pauser := hostfacts.NewPauser(state, uid, bridge.owners)
+	freezer := hostfacts.NewStandbyFreezer(pauser, hostfacts.FreeStandbyAt(store))
 	deps := &lv.Deps{
 		Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), uid),
 		Store:  appstore.NewStore(ctx, state, store),
 		Warm:   lv.WarmThrough(runtime),
 		Budget: archiveReservation(bridge, state),
 		Down: &lv.Down{
-			Sessions: &lv.Session{Store: store, State: state},
+			Sessions: &lv.Session{Store: store, State: state, Freezer: freezer},
 			Claim:    hostfacts.StandbyClaimer(state),
 			Exit:     hostfacts.WaitExit,
 		},
@@ -418,7 +420,8 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	deps.Down.Stopper, deps.AfterUp = stopper, stopper
 	deps.Reads.TrustedRoots, deps.Reads.WebGL = hostfacts.TrustedRoots(state), hostfacts.WebGLApps{State: state, UID: uid}
 	deps.Fork, deps.Sessions = hostfacts.NewForkSource(state, uid, bridge.owners), sessionVerb(store, state, boost)
-	deps.Pause, deps.PauseGate = hostfacts.NewPauser(state, uid, bridge.owners), &bridge.pause
+	deps.Sessions.Freezer = freezer
+	deps.Pause, deps.PauseGate = pauser, &bridge.pause
 	deps.Observe = hostfacts.OpenObserver(state, uid, bridge.owners)
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),

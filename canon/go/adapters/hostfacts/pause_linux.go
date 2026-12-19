@@ -111,31 +111,41 @@ func (p *Pauser) Pause(ctx context.Context, device model.DeviceID) (bool, error)
 	default:
 		return false, &ports.ErrPause{Why: "systemd holds the device's unit " + state + ": it cannot be paused now"}
 	}
+	return false, p.freezeOutsideFrames(ctx, dir, name)
+}
+
+// freezeOutsideFrames freezes the unit (cgroup folder dir, systemd name) through systemd and keeps it frozen only outside a frame:
+// frozen while a process holds its render watchdog, it is thawed, the frame let end, and frozen again, at most safePauseTries times.
+// The caller holds lockUnit(dir). nil: frozen. A cancel of ctx ends only the waits between steps: a systemctl call under way
+// is never cut off (each is bounded by pauseWait), since systemd can still act on a call whose client was killed, after the
+// caller has read the unit as running.
+func (p *Pauser) freezeOutsideFrames(ctx context.Context, dir, name string) error {
+	call := context.WithoutCancel(ctx)
 	for try := 1; ; try++ {
-		if err := p.run(ctx, "freeze", name); err != nil {
-			return false, err
+		if err := p.run(call, "freeze", name); err != nil {
+			return err
 		}
-		if state := p.Fork.systemdState(ctx, name); state != systemdFrozen && (state != systemdUnknown || !cgroupFrozen(dir)) {
-			return false, &ports.ErrPause{Why: "systemd did not report the device's unit frozen (FreezerState " + state + ")", Acted: true}
+		if state := p.Fork.systemdState(call, name); state != systemdFrozen && (state != systemdUnknown || !cgroupFrozen(dir)) {
+			return &ports.ErrPause{Why: "systemd did not report the device's unit frozen (FreezerState " + state + ")", Acted: true}
 		}
 		if !p.killArmed(dir) {
-			return false, nil
+			return nil
 		}
 		// frozen inside a frame: its watchdog would kill the device during the pause. Thaw, let the frame end, freeze again.
-		if err := p.run(ctx, "thaw", name); err != nil {
-			return false, err
+		if err := p.run(call, "thaw", name); err != nil {
+			return err
 		}
-		if state := p.Fork.systemdState(ctx, name); state != systemdRunning {
-			return false, &ports.ErrPause{Why: "systemd did not report the device's unit running again after a pause inside a frame (FreezerState " +
+		if state := p.Fork.systemdState(call, name); state != systemdRunning {
+			return &ports.ErrPause{Why: "systemd did not report the device's unit running again after a pause inside a frame (FreezerState " +
 				state + ")", Acted: true}
 		}
 		if try == safePauseTries {
-			return false, &ports.ErrPause{Why: "the device was drawing a frame each time it was frozen (" + strconv.Itoa(try) +
+			return &ports.ErrPause{Why: "the device was drawing a frame each time it was frozen (" + strconv.Itoa(try) +
 				" tries), and a device frozen mid-frame is killed by its render watchdog; it was left running: try again in a few seconds"}
 		}
 		for waited := time.Duration(0); waited < safePauseWait && p.killArmed(dir); waited += safePausePoll {
 			if err := sleepCtx(ctx, safePausePoll); err != nil {
-				return false, err
+				return err
 			}
 		}
 	}

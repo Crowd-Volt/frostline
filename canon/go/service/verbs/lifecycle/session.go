@@ -70,7 +70,11 @@ type Session struct {
 	Gone func(stored []byte) bool
 	// Boost is the share launch boost (nil: none): told of the device whose warm-pool standby a merge claims (claimPublished).
 	Boost ports.LaunchBoost
-	lists map[string]*pendingList // the unsent pages of lists in progress, by cursor
+	// Freezer holds a free warm-pool standby still while it waits (nil: none): a write that makes a record a free standby
+	// starts its watch, and one that makes it not free (a claim, an expiry, a stop, a new record) thaws it before the write is
+	// answered (standbyWrite).
+	Freezer ports.StandbyFreezer
+	lists   map[string]*pendingList // the unsent pages of lists in progress, by cursor
 	// Prepared keeps the devices' prepared devices (prepared-take, prepared-refill); nil refuses them (a core that cannot fork
 	// or pause devices).
 	Prepared *Prepared
@@ -205,10 +209,12 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 			return nil, noteErr
 		}
 		doc = kept
+		before, _ := h.freeStandby(ctx, key, nil)
 		rev, err := store.PutSession(ctx, key, doc, h.Gone, own...)
 		if err != nil {
 			return nil, err
 		}
+		h.standbyWrite(ctx, key, before)
 		h.keepRunCopy(ctx, doc)
 		return map[string]any{"wrote": true, "rev": rev}, nil
 	case "merge":
@@ -409,6 +415,27 @@ func (h *Session) Changed(key string) <-chan struct{} { return h.Store.SessionsC
 
 // merge is a compare-and-set merge of the record at key, projected to its run folder when it wrote.
 func (h *Session) merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage, own []lifecycle.BoxState) (bool, int64, error) {
+	before, stored := h.freeStandby(ctx, key, fields)
+	if before != "" && standbyClaimed(stored, doc, fields, before) {
+		// SEC-3471 F2: a claim of a free standby thaws it, confirmed, before it writes. A thaw that fails refuses the claim
+		// (not written: the claimer reads "the standby is no longer free" and launches cold), so no claim's request is ever
+		// published to a frozen runner.
+		if rerr := h.Freezer.Release(ctx, key, before); rerr != nil {
+			slog.Warn("standby claim refused: its thaw failed", "device", key, "unit", before, "why", rerr.Error())
+			return false, 0, nil
+		}
+		wrote, rev, err := h.Store.MergeSession(ctx, key, doc, fields, expect, own...)
+		if err == nil && wrote {
+			if merged, _, found, gerr := h.Store.Session(ctx, key); gerr == nil && found {
+				h.keepRunCopy(ctx, merged)
+			}
+		}
+		h.standbyWrite(ctx, key, "") // released already; a claim that did not land leaves it free, watched again
+		if err != nil {
+			return false, 0, err
+		}
+		return wrote, rev, nil
+	}
 	wrote, rev, err := h.Store.MergeSession(ctx, key, doc, fields, expect, own...)
 	if err != nil {
 		return false, 0, err
@@ -417,8 +444,80 @@ func (h *Session) merge(ctx context.Context, key string, doc []byte, fields []st
 		if merged, _, found, gerr := h.Store.Session(ctx, key); gerr == nil && found {
 			h.keepRunCopy(ctx, merged)
 		}
+		if before != "" || slices.ContainsFunc(fields, standbyField) {
+			h.standbyWrite(ctx, key, before)
+		}
 	}
 	return wrote, rev, nil
+}
+
+// standbyField is a record field whose write can make a record a free warm-pool standby or end one (lifecycle.FreeStandby).
+func standbyField(field string) bool {
+	return field == "state" || field == "standby" || field == "stop_by" || field == "unit"
+}
+
+// freeStandby is the unit of the free standby the record at key holds before a write of fields (nil: the whole record), or "",
+// and the record as read.
+func (h *Session) freeStandby(ctx context.Context, key string, fields []string) (string, []byte) {
+	if h.Freezer == nil || fields != nil && !slices.ContainsFunc(fields, standbyField) {
+		return "", nil
+	}
+	stored, _, found, err := h.Store.Session(ctx, key)
+	if err != nil || !found {
+		return "", nil
+	}
+	unit, _ := lifecycle.FreeStandby(stored)
+	return unit, stored
+}
+
+// standbyClaimed says whether copying doc's fields into stored (MergeSession's rule: a field doc has, stop_by only over none)
+// claims the free standby on unit: the record is then no longer free there, and its standby carries a claimed_at.
+func standbyClaimed(stored, doc []byte, fields []string, unit string) bool {
+	var cur, in map[string]json.RawMessage
+	if json.Unmarshal(stored, &cur) != nil || json.Unmarshal(doc, &in) != nil || cur == nil {
+		return false
+	}
+	for _, k := range fields {
+		if v, ok := in[k]; ok && (k != "stop_by" || isNullField(cur[k])) {
+			cur[k] = v
+		}
+	}
+	merged, err := json.Marshal(cur)
+	if err != nil {
+		return false
+	}
+	if got, free := lifecycle.FreeStandby(merged); free && got == unit {
+		return false
+	}
+	var rec struct {
+		Standby *struct {
+			ClaimedAt float64 `json:"claimed_at"`
+		} `json:"standby"`
+	}
+	return json.Unmarshal(merged, &rec) == nil && rec.Standby != nil && rec.Standby.ClaimedAt != 0
+}
+
+func isNullField(v json.RawMessage) bool {
+	t := strings.TrimSpace(string(v))
+	return t == "" || t == "null"
+}
+
+// standbyWrite tells the freezer what a write made of the record at key that held the free standby on before ("" none): one no
+// longer free there is released (thawed) before the write is answered, and a free one is watched.
+func (h *Session) standbyWrite(ctx context.Context, key, before string) {
+	if h.Freezer == nil {
+		return
+	}
+	unit, free := "", false
+	if stored, _, found, err := h.Store.Session(ctx, key); err == nil && found {
+		unit, free = lifecycle.FreeStandby(stored)
+	}
+	if before != "" && (!free || unit != before) {
+		_ = h.Freezer.Release(ctx, key, before) // not a claim (thawed before its write): an expiry or a stop goes on, logged
+	}
+	if free {
+		h.Freezer.Watch(key, unit)
+	}
 }
 
 // Merge is the core's own write of fields of a session record (down's `stop_by` and `ended`): as the service, projected as a
