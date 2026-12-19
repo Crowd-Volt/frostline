@@ -45,7 +45,7 @@ export function shapePath(CK, rect, radii, smooth) {
   return b.detachAndDelete();
 }
 
-const CURVE = cornerCurve(8);
+export const CURVE = cornerCurve(8);
 
 function addShape(CK, p, rect, radii, smooth) {
   const [x, y, w, h] = rect;
@@ -56,9 +56,14 @@ function addShape(CK, p, rect, radii, smooth) {
     return;
   }
   // continuous corners: the device's corner curve (radius 1, top-left, from the top edge to the left edge) per corner,
-  // each cut at the rect's midlines; clockwise from the top-right corner
+  // each cut at the rect's midlines; clockwise from the top-right corner. compose clamps each radius to half the rect and
+  // drops empty or non-finite rects; the shape does not rely on that: a rect with no room is a plain rect, a
+  // radius that is not a positive number is a square corner, and one past half is half
+  const half = Math.min(w, h) / 2;
+  if (!(half > 0)) { p.addRect(CK.XYWHRect(x, y, w, h)); return; }
   const pts = [];
-  const corner = (r, ox, oy, sx, sy, reverse) => {
+  const corner = (r0, ox, oy, sx, sy, reverse) => {
+    const r = r0 > 0 ? Math.min(r0, half) : 0;
     if (r <= 0) { pts.push([ox, oy]); return; }
     const c = clipCorner(CURVE, r, w / 2, h / 2);
     if (reverse) c.reverse();
@@ -69,6 +74,7 @@ function addShape(CK, p, rect, radii, smooth) {
   corner(br, x + w, y + h, -1, -1, true);
   corner(bl, x, y + h, 1, -1, false);
   corner(tl, x, y, 1, 1, true);
+  if (pts.length < 3) { p.addRect(CK.XYWHRect(x, y, w, h)); return; }
   p.moveTo(pts[0][0], pts[0][1]);
   for (let i = 1; i < pts.length; i++) p.lineTo(pts[i][0], pts[i][1]);
   p.close();
@@ -465,6 +471,13 @@ export class Drawer {
   // below + (M(below) - below) x coverage, clamped as the matrix filter clamps.
   group({ inst, box: b, items, mask, fx }) {
     const CK = this.CK, c = this.canvas, made = [];
+    // a plusD group on a build whose blender did not compile is cut from the frame
+    if (fx && fx.blend === 'PlusDarker' && !this.plusDarker()) {
+      const H = Array.from(inst.subarray(I.H, I.H + 9)), rect = Array.from(inst.subarray(I.RECT, I.RECT + 4));
+      this.cuts.push({ f: inst, H, rect, radii: Array.from(inst.subarray(I.RADII, I.RADII + 4)), smooth: inst[I.SMOOTH] });
+      this.mark(inst, H, rect, this.images.frame ? 1 : 2);
+      return;
+    }
     c.save();
     this.clip(inst);
     const p = new CK.Paint();
@@ -815,18 +828,20 @@ export class Drawer {
     for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) { const k = j * this.cols + i; if (this.grid[k] !== 1) this.grid[k] = v; }
   }
 
-  // plusD's blender, made once (compose BLENDS)
+  // plusD's blender, made once (compose BLENDS). A build without runtime effects, or one that refuses the SkSL (CanvasKit
+  // logs and returns null), gives null, and that stays: the drawer never compiles it again
   plusDarker() {
-    if (!this.plusD) {
-      const fx = this.CK.RuntimeEffect.MakeForBlender(PLUS_DARKER);
-      this.plusD = fx.makeBlender([]);
-      fx.delete();
+    if (this.plusD === undefined) {
+      const RE = this.CK.RuntimeEffect, fx = RE && typeof RE.MakeForBlender === 'function' ? RE.MakeForBlender(PLUS_DARKER) : null;
+      this.plusD = fx ? fx.makeBlender([]) || null : null;
+      if (fx) fx.delete();
     }
     return this.plusD;
   }
 
   delete() {
     this.paint.delete(); for (const img of this.masks.values()) img.delete(); this.masks.clear();
-    if (this.plusD) { this.plusD.delete(); this.plusD = null; }
+    if (this.plusD) this.plusD.delete();
+    this.plusD = null;
   }
 }

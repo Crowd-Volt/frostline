@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ANIM_KIND, KIND, LIMITS, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
 import { BACKDROP_SCALE_SIGMA, BLENDS, FILL, I, PORTAL, PORTAL_REPLAYS, compose, filterFx } from '../compose.js';
-import { Budget } from '../budget.js';
+import { Budget, COST } from '../budget.js';
 import { Drawer, PLUS_DARKER } from '../draw.js';
 import { MATCH_KEYS, Scene } from '../scene.js';
 
@@ -155,6 +155,42 @@ test('the drawer: plusD draws back through one plus-darker blender, made once an
   assert.equal([...CK.live].filter(o => o.what === 'effect').length, 0, 'the effect is freed once the blender is made');
   d.delete();
   assert.equal([...CK.live].filter(o => o.what !== 'paint').length, 0);
+});
+
+test('the drawer: a plusD blender that does not compile is asked for once, and its groups are cut from the frame (SEC-3462 FU-1)', () => {
+  const s = scene([node(2, [100, 300, 200, 100], { background: red, compositingFilter: [{ type: 'plusD', params: {} }] })], { 1: [2] });
+  const g = flat(compose(s, 0).items).find(i => i.t === 'group' && i.fx && i.fx.blend);
+  const builds = {
+    'a compile that fails (CanvasKit logs it and gives null)': CK => { CK.RuntimeEffect = { MakeForBlender: () => { CK.asked++; return null; } }; },
+    'a blender that is not made': CK => { CK.RuntimeEffect = { MakeForBlender: () => { CK.asked++; return { makeBlender: () => null, delete() {} }; } }; },
+    'a build without runtime effects': CK => { delete CK.RuntimeEffect; CK.asked = 1; },
+  };
+  for (const [why, make] of Object.entries(builds)) {
+    const { CK, canvas } = recordingCK();
+    CK.asked = 0;
+    make(CK);
+    const d = drawer(CK, canvas);
+    for (let k = 0; k < 3; k++) assert.doesNotThrow(() => d.group({ ...g, items: [] }), why);
+    assert.equal(CK.asked, 1, `${why}: compiled once, never again`);
+    assert.deepEqual(CK.log, [], `${why}: nothing drawn, no save left open`);
+    assert.equal(d.cuts.length, 3, why);
+    assert.ok(d.grid.some(x => x === 1), `${why}: its cells count as cut`);
+    assert.equal([...CK.live].filter(o => o.what !== 'paint').length, 0, `${why}: nothing kept`);
+    assert.equal([...CK.live].length, 0, `${why}: no paint leaked`);
+    d.delete();
+  }
+});
+
+test('the budget charges a plusD group one pass over its box more than a destIn group (SEC-3462 FU-2)', () => {
+  const work = type => {
+    const list = compose(scene([node(2, [100, 300, 200, 100], { background: red, compositingFilter: [{ type, params: {} }] })], { 1: [2] }), 0);
+    return { work: list.stats.work, box: flat(list.items).find(i => i.t === 'group' && i.fx && i.fx.blend).box };
+  };
+  const plusD = work('plusD'), destIn = work('destIn');
+  assert.deepEqual(plusD.box, destIn.box);
+  const [x0, y0, x1, y1] = plusD.box;
+  const extra = plusD.work - destIn.work, pass = (x1 - x0) * (y1 - y0) * COST.LAYER_PIXEL;
+  assert.ok(pass > 0 && Math.abs(extra - pass) < 1e-9 * pass, `${extra} vs ${pass}`);
 });
 
 test('the drawer: a backdrop in a group samples the surface through snap, and without snap is cut from the frame', () => {

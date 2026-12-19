@@ -354,8 +354,9 @@ function drawNodeBody(st, node, parentCtx, parentKind) {
   const inst = instance(parentCtx, ident, ident, [box[0], box[1], box[2] - box[0], box[3] - box[1]], [0, 0, 0, 0], -1,
     masked ? FILL.GROUP_MASKED : FILL.GROUP, opacity, { color: [1, 1, 1, 1], uv: [0, 0, 1, 1] });
   if (!finite(inst)) { list.stats.nonfinite++; giveUp(st, 'a number that is none'); return; }
-  // each filter step and the vibrant matrix's backdrop layer is one more pass over the box
-  const passes = fx ? fx.steps.length + (fx.vibrant ? 2 : 0) : 0;
+  // each filter step and the vibrant matrix's backdrop layer is one more pass over the box; so is plusD's blender, which reads
+  // what is below it (on WebGL a copy of the box; SEC-3462 FU-2)
+  const passes = fx ? fx.steps.length + (fx.vibrant ? 2 : 0) + (fx.blend === 'plusD' ? 1 : 0) : 0;
   if (spend(st, (COST.GROUP + area(box) * COST.LAYER_PIXEL) * (masked ? 2 : 1) + area(box) * COST.LAYER_PIXEL * passes +
     COST.CLIP * parentCtx.clips.length)) return;
   list.stats.groups++;
