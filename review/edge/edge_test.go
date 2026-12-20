@@ -29,22 +29,66 @@ const token = "a-token-of-a-page" //nolint:gosec // the stand-in server's
 type canvas struct {
 	t        *testing.T
 	pictures chan []byte
-	lines    chan string // records without a picture
+	framed   chan framedPicture // a picture with what its record says of when it was rendered
+	lines    chan string        // records without a picture
 	revoke   chan struct{}
 	given    []string
 	heads    []http.Header
 	hosts    []string
 	refuse   string // an input that holds this is refused
-	most     int    // streams open at once, as live.py allows a token (STREAMS_PER_GRANT); 0: any number
-	streams  int    // under counted, not mu: a test holds mu to stall inputs
+	addr     string // its own address: the Host it is given
+	seen     []http.Header
+	seenHost []string
+	seenFrom []string // the connection each came on
+	seenURI  []string
+	proves   string // the host token it answers proof requests with, as live.py does; "": it answers them 401
+	squat    bool   // it answers proof requests as a process that took its address would: for live.py's own address
+	replay   bool   // it keeps its first proof and answers every later proof request with it, as a process that recorded one would
+	kept     string // that first proof
+	unmarked bool   // its stream's reply does not say that the token was good
+	seenMu   sync.Mutex
+	most     int // streams open at once, as live.py allows a token (STREAMS_PER_GRANT); 0: any number
+	streams  int // under counted, not mu: a test holds mu to stall inputs
 	counted  sync.Mutex
 	mu       sync.Mutex
 }
 
+// ServeHTTP answers as live.py does: its files to anyone, with no token looked at; /v1 only with the token, and a reply to a
+// request whose token was good says so (authedField).
 func (c *canvas) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.seenMu.Lock()
+	c.seen, c.seenHost = append(c.seen, r.Header.Clone()), append(c.seenHost, r.Host)
+	c.seenFrom, c.seenURI = append(c.seenFrom, r.RemoteAddr), append(c.seenURI, r.URL.RequestURI())
+	unmarked, proves, squat, replay := c.unmarked, c.proves, c.squat, c.replay
+	c.seenMu.Unlock()
+	if r.URL.Path == "/v1/proof" && proves != "" {
+		host := strings.ToLower(r.Host)
+		if squat { // it can only pass the request on to live.py, which answers its own name
+			host = "127.0.0.1:7447"
+		}
+		proof := hmacHex(proves, "frostline-view proof "+host+" "+r.URL.Query().Get("n"))
+		if replay {
+			c.seenMu.Lock()
+			if c.kept == "" {
+				c.kept = proof
+			} else {
+				proof = c.kept
+			}
+			c.seenMu.Unlock()
+		}
+		_, _ = fmt.Fprintf(w, `{"proof":%q}`, proof)
+		return
+	}
+	if !strings.HasPrefix(r.URL.Path, "/v1/") {
+		_, _ = io.WriteString(w, "a file of the page")
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer "+token {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
+	}
+	if !unmarked || !strings.HasPrefix(r.URL.Path, "/v1/stream") {
+		w.Header().Set(authedField, "1")
 	}
 	if r.Method == http.MethodPost {
 		body, _ := io.ReadAll(r.Body)
@@ -81,6 +125,13 @@ func (c *canvas) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case p := <-c.pictures:
 			_, _ = fmt.Fprintf(w, "{\"device\":\"phone\",\"source\":\"frames\",\"frame\":%d,\"type\":\"image/jpeg\",\"bytes\":%d}\n%s", n, len(p), p)
 			flush.Flush()
+		case f := <-c.framed:
+			media := ""
+			if f.media != "" {
+				media = `,"media":` + f.media
+			}
+			_, _ = fmt.Fprintf(w, "{\"device\":\"phone\",\"source\":\"frames\",\"frame\":%d,\"type\":\"image/jpeg\",\"bytes\":%d%s}\n%s", n, len(f.body), media, f.body)
+			flush.Flush()
 		case line := <-c.lines:
 			_, _ = io.WriteString(w, line+"\n")
 			flush.Flush()
@@ -100,21 +151,23 @@ func start(t *testing.T) (*canvas, *server, string) {
 // startWith is start, with the stand-in and the edge set up by with before either serves.
 func startWith(t *testing.T, with func(*canvas, *server)) (*canvas, *server, string) {
 	t.Helper()
-	c := &canvas{t: t, pictures: make(chan []byte, 64), lines: make(chan string), revoke: make(chan struct{})}
+	c := &canvas{t: t, pictures: make(chan []byte, 64), framed: make(chan framedPicture, 64), lines: make(chan string), revoke: make(chan struct{})}
 	up, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.addr = up.Addr().String()
 	behind := &http.Server{Handler: c, ReadHeaderTimeout: time.Second, IdleTimeout: 80 * time.Millisecond, ErrorLog: nil}
 	go func() { _ = behind.Serve(up) }()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &server{lanes: 2, conns: map[net.Conn]*held{}, upstream: func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", up.Addr().String())
-	}}
+	s := &server{lanes: 2, conns: map[net.Conn]*held{}, hosts: allowedHosts(l.Addr().String(), nil), upstreamHost: c.addr,
+		upstream: func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", up.Addr().String())
+		}}
 	with(c, s)
 	ctx, stop := context.WithCancel(t.Context())
 	go s.serve(ctx, l)
@@ -130,6 +183,7 @@ type page struct {
 	in       *bufio.Reader
 	hello    edgeHello
 	words    chan map[string]any
+	media    chan map[string]any // what the edge said of when frames were rendered (media.go)
 	screen   *image.RGBA
 	sessions []string // that a screen of the device was of, in turn
 	seq      []uint32
@@ -183,7 +237,7 @@ func try(t *testing.T, at string) (*page, int) {
 	if reply.StatusCode != http.StatusOK {
 		return nil, reply.StatusCode
 	}
-	p := &page{t: t, at: at, stream: reply, in: bufio.NewReader(reply.Body), words: make(chan map[string]any, 256), drawn: map[uint32]bool{}, frames: map[uint32]map[uint16][]byte{}}
+	p := &page{t: t, at: at, stream: reply, in: bufio.NewReader(reply.Body), words: make(chan map[string]any, 256), media: make(chan map[string]any, 256), drawn: map[uint32]bool{}, frames: map[uint32]map[uint16][]byte{}}
 	line, err := p.in.ReadBytes('\n')
 	if err != nil || json.Unmarshal(line, &p.hello) != nil || p.hello.Viewer == "" {
 		t.Fatalf("no hello of the edge: %s %v", line, err)
@@ -280,8 +334,11 @@ func (p *page) run(answer bool) {
 			if _, err := io.ReadFull(p.in, body); err != nil {
 				return
 			}
-			if g.Source == "tiles" {
+			switch g.Source {
+			case "tiles":
 				p.draw(body)
+			case "media":
+				p.heardMedia(line)
 			}
 		}
 	}()
@@ -292,19 +349,37 @@ func (p *page) run(answer bool) {
 				if err != nil {
 					return
 				}
-				if body[0] == kindWords {
+				switch {
+				case body[0] == kindMedia:
+					p.heardMedia(body[1:])
+				case body[0] == kindWords:
 					var w map[string]any
 					_ = json.Unmarshal(body[1:], &w)
 					select {
 					case p.words <- w:
 					default:
 					}
-				} else if (p.loses == 0 || rand.IntN(p.loses) != 0) && p.draw(body) && answer {
+				case (p.loses == 0 || rand.IntN(p.loses) != 0) && p.draw(body) && answer:
 					p.receipt(talk)
 				}
 			}
 		}()
 	}
+}
+
+func (p *page) heardMedia(line []byte) {
+	var m map[string]any
+	if json.Unmarshal(line, &m) != nil {
+		p.t.Errorf("a media record that is none: %q", line)
+		return
+	}
+	p.media <- m
+}
+
+// framedPicture is a picture and the `media` its frames record says, as JSON; "" says none.
+type framedPicture struct {
+	media string
+	body  []byte
 }
 
 func (p *page) receipt(k *socket) {
@@ -736,7 +811,7 @@ func noise() []byte {
 	return out.Bytes()
 }
 
-// SEC-scene-delta3 W3: one device whose whole screen changes all the time, and one with a small change now and then.
+// One device whose whole screen changes all the time, and one with a small change now and then.
 func TestABusyDeviceLeavesTheOthersTheirShare(t *testing.T) {
 	now := time.Now()
 	busy, calm := &grid{}, &grid{}
@@ -1009,8 +1084,8 @@ func TestInputsGoOnceInOrderAndAreJudgedByTheCanvasServer(t *testing.T) {
 		t.Errorf("the canvas server was given %v", c.given)
 	}
 	for i := range c.heads {
-		if c.heads[i].Get("Authorization") != "Bearer "+token || c.hosts[i] != at {
-			t.Errorf("an input without the page's own token and host: %v %v", c.heads[i], c.hosts[i])
+		if c.heads[i].Get("Authorization") != "Bearer "+token || c.hosts[i] != c.addr {
+			t.Errorf("an input without the page's own token, or not to the canvas server's own name: %v %v", c.heads[i], c.hosts[i])
 		}
 	}
 }
@@ -1038,7 +1113,7 @@ func TestAnIdleConnectionOutlivesTheCanvasServersPatience(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	from := bufio.NewReader(conn)
 	for range 3 {
-		_, _ = fmt.Fprintf(conn, "POST /v1/d/phone/lease HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: 2\r\n\r\n{}", token)
+		_, _ = fmt.Fprintf(conn, "POST /v1/d/phone/lease HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Length: 2\r\n\r\n{}", at, token)
 		reply, err := http.ReadResponse(from, nil)
 		if err != nil || reply.StatusCode != http.StatusAccepted {
 			t.Fatalf("after a pause: %v %v", reply, err)
@@ -1166,7 +1241,7 @@ func TestAPageIsSentPicturesCallsAndScenesOnly(t *testing.T) {
 	}
 }
 
-// #3370: when the connections beside the stream end, the rest of a frame goes over the stream. What went before over them may
+// When the connections beside the stream end, the rest of a frame goes over the stream. What went before over them may
 // never have come, so the frame is whole on the page only once every part of it came over the stream.
 func TestOverTheStreamAFrameIsShownOnceAllOfItCameThere(t *testing.T) {
 	now := time.Now()
@@ -1252,7 +1327,7 @@ func TestOverTheStreamAFrameIsShownOnceAllOfItCameThere(t *testing.T) {
 	}
 }
 
-// #3370: a coarse tile at the screen's right or bottom edge stands for cells past it. Left black, that part of the tile bled
+// A coarse tile at the screen's right or bottom edge stands for cells past it. Left black, that part of the tile bled
 // into the cells the page draws from it (one 240 red came out 218 at x 387 of a 402 wide screen).
 func TestACoarseTileAtTheEdgeIsTheScreenAllOver(t *testing.T) {
 	g := &grid{}
@@ -1281,7 +1356,7 @@ func TestACoarseTileAtTheEdgeIsTheScreenAllOver(t *testing.T) {
 	}
 }
 
-// SEC-3391: parts lost after the screen changed size are of the screen before: their tiles are of its cells, and none goes again.
+// Parts lost after the screen changed size are of the screen before: their tiles are of its cells, and none goes again.
 func TestALostPartOfTheScreenBeforeGoesNoMore(t *testing.T) {
 	now := time.Now()
 	g := &grid{}

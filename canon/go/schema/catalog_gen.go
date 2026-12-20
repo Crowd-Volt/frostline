@@ -1757,6 +1757,7 @@ var operationWords = map[string]bool{
 	"up":              true,
 	"update":          true,
 	"version":         true,
+	"view":            true,
 	"wait":            true,
 	"when":            true,
 }

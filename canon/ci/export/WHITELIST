@@ -24,6 +24,7 @@ docs/react-native.md
 docs/reference/agent-api.md
 docs/reference/cli.md
 docs/review.md
+docs/view.md
 docs/team.md
 # the one-line installer the README starts with
 get.sh
@@ -45,6 +46,29 @@ review/capture.py
 review/pack.py
 # the scene verb's golden output, written by canon/go/service/verbs/input/scene_golden_test.go from fixed records (G1 2026-12-18: the Go test reads it)
 review/tests/testdata/scene-verb.rec
+# the browser view (`frostline view`, docs/view.md): the canvas server the kit ships as stack/review/live, the page it serves
+# (its build, which the kit ships as stack/review/canvas/dist, and the source and lockfile it is built from), the drawn
+# renderer the page's build holds, the edge, and their tests. serve.py, takeover_lab.py, flows/, statediff/ and canvas/dev/
+# stay private: nothing here imports them.
+review/README.md
+review/live/live.py
+review/live/appfiles.py
+review/live/scene/
+review/canvas/src/
+review/canvas/tests/
+review/canvas/dist/
+review/canvas/README.md
+review/canvas/index.html
+review/canvas/package.json
+review/canvas/package-lock.json
+review/canvas/tsconfig.json
+review/canvas/vite.config.ts
+review/edge/
+review/tests/test_live.py
+review/tests/test_edge.py
+review/tests/test_boundary.py
+review/tests/live_smoke.py
+review/tests/link/
 .github/workflows/pr-check.yml
 # the public repository's secret guard (gitleaks on the commits each pull request or push adds; skipped in a private repository)
 # and its rules; the export's own secrets check never reads this .gitleaks.toml (run_gitleaks passes gitleaks' default rules)

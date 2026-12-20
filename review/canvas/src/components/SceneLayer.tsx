@@ -4,7 +4,7 @@
 import { useEffect, useRef } from 'react'
 // @ts-expect-error plain JS, the page's half of the scene feed
 import { Feed } from '../../../live/scene/feed.js'
-// @ts-expect-error plain JS, the drawn renderer (#3265)
+// @ts-expect-error plain JS, the drawn renderer
 import { loadCanvasKit, sceneRenderer } from '../../../live/scene/renderer.js'
 import { type Host, type Picture, probing } from '../lib/host'
 import type { SceneHeard } from '../lib/localscroll'
@@ -16,7 +16,8 @@ interface Renderer {
   mount(el: HTMLElement): void
   unmount(): void
   accept(rec: object, body: Uint8Array | null): void
-  picture(bm: ImageBitmap): void
+  /** media: when the device rendered the picture (lib/media.ts), undefined when no one said */
+  picture(bm: ImageBitmap, media?: number): void
   stats(): { mode: string; drawn: number; cut: number; missing: number }
   pick(x: number, y: number): void
   scrollBy(id: number, dx: number, dy: number): void
@@ -72,8 +73,10 @@ function drawScene(el: HTMLElement, host: Host, device: string): () => void {
     }
     busy = true
     last = performance.now()
+    // read with the picture, before anything else can draw on it: the frame on the screen as the bitmap is made of it
+    const media = host.pictureMedia(device)
     try {
-      r.picture(await createImageBitmap(p))
+      r.picture(await createImageBitmap(p), media)
     } catch {
       // a picture of no size yet
     } finally {

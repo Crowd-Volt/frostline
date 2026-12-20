@@ -115,7 +115,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/extension_linux.go":          4463,
 	"cmd/frostline/forward_context.go":          11563, // +236: the hidden forward daemon refuses a restricted caller, as `net forward` does
 	"cmd/frostline/keeper.go":                   1072,
-	"cmd/frostline/main.go":                     21027, // +120: `frostline appium` routed to cli/appium beside agent-device; -7: version answers JSON only when asked (argparse Options.AskedJSON), a comment shortened; +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser; +123: the hidden `frostline _device-hub` routed to cli/devicehub beside agent-device
+	"cmd/frostline/main.go":                     21129, // +120: `frostline appium` routed to cli/appium beside agent-device; -7: version answers JSON only when asked (argparse Options.AskedJSON), a comment shortened; +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser; +123: the hidden `frostline _device-hub` routed to cli/devicehub beside agent-device; +102: `frostline view` routed to cli/view beside agent-device
 	"cmd/frostline/mcp.go":                      10732, // -1: `mcp install` on the box writes its own agents' `frostline mcp` entry (mcpinstall.OnBox)
 	"cmd/frostline/mcp_remote.go":               2821,  // +180: a connected box's ssh master ends with the agent's session
 	"cmd/frostline/mcpbroker_linux.go":          568,   // +38: the caller's origin wired into the unit host, so `_team-enroll` tells the core who asks
@@ -131,6 +131,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/serve_linux.go":              2838,
 	"cmd/frostline/serve_other.go":              266,
 	"cmd/frostline/tty.go":                      2110,
+	"cmd/frostline/view.go":                     2622, // `frostline view`: its refusals (a context, root, an agent's call) and the link it prints, handed to cli/view
 	"cmd/frostline/tty_darwin.go":               104,
 	"cmd/frostline/tty_linux.go":                100,
 	"cmd/frostline/update.go":                   9523, // +182: a self-update, and a box's own update, need a direct shell (T-14)

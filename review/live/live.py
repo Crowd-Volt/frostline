@@ -2,13 +2,16 @@
 """The live canvas of a Frostline host: every device in one browser page, each drivable, with the calls made on it. Built only on
 the public `frostline` CLI (no kit or core files).
 
-  live.py [--listen 127.0.0.1:7447] [--token-file FILE] [--origin http://dev-box:8486] [--review URL] [--cli frostline]
+  live.py [--listen 127.0.0.1:7447] [--token-file FILE] [--origin http://HOST:PORT] [--review URL] [--cli frostline]
 
-In our setup the review server (serve.py --lab) runs it on the lab and forwards it to the tailnet; a take-over is a grant of it.
+`frostline view` runs it as the account's systemd user unit (canon/go/cli/view). A review server may run it on the device's
+machine and forward it; a take-over is a grant of it.
 
-One command, off until run. It binds to loopback, the tailnet (100.64.0.0/10) or an RFC 1918 address, never another, and
-answers only a Host header naming its own address or an --allow-host. Every /v1 call needs `Authorization: Bearer TOKEN`. The
-host token is read from --token-file (minted mode 600 when missing), and it is never printed. It can mint a grant: a token for
+One command, off until run. It binds to loopback or the tailnet (100.64.0.0/10), never another (the page, its token and every
+screen go over plain HTTP, which a tailnet encrypts and a LAN does not), and answers only a Host header naming its own address
+or an --allow-host. Every /v1 call but /v1/proof needs `Authorization: Bearer TOKEN`. The host token is read from --token-file
+(32 random bytes, minted mode 600 when missing), and it is never printed. Before a page sends a token it asks /v1/proof, which
+answers only a server that holds that token: a process that took this server's port while it was down gets nothing. It can mint a grant: a token for
 one device's current session, for a while, which is what a take-over link carries. A grant ends at its time, when the host
 revokes it, or when its device's session ends or changes (a later device of the same name is not its device). A grant may drive
 the device (the default) or only watch it ("drive": false). Revoking a grant also ends the lease it held.
@@ -28,6 +31,22 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
 
   GET    /                       the app (review/canvas's build; the token travels in the URL fragment, never to this server)
   GET    /canvas/...             the app's files (hashed assets: immutable)
+  GET    /v1/proof?k=KEY&n=NONCE  no token: the proof that this server holds the page's token, before the page sends it.
+                                 KEY is the token's key id, the first 16 hex of HMAC-SHA256(token, "frostline-view id"); NONCE
+                                 32 hex the page chose. -> {"proof": HMAC-SHA256(token, "frostline-view proof HOST NONCE")} in
+                                 hex, HOST the request's Host header (one this server answers), for the host token or a live
+                                 grant whose key id is KEY; 401 for none. Behind review/edge (run with -token-file), which gives
+                                 this server its own name as Host: X-Frostline-Front names the Host the page asked the edge, and
+                                 X-Frostline-Front-Proof is HMAC-SHA256(host token, "frostline-view front FRONT UPSTREAM NONCE")
+                                 in hex, UPSTREAM the Host the edge gave (this request's own, so a mark the edge made for another
+                                 address does not check here); when it checks, HOST is FRONT; a front that does not check is
+                                 refused (403), never signed. At most PROOFS_PER_CONNECTION on one connection and PROOF_BURST per
+                                 address at once (the front check counts within them), refilled at PROOF_RATE a second: past
+                                 that, 429. The edge proves each new connection to this server before it sends anything on it:
+                                 its proof request for the host token's KEY carries X-Frostline-Edge-Check, HMAC-SHA256(host
+                                 token, "frostline-view check HOST NONCE"); one that checks is counted in a budget of its own
+                                 (EDGE_CHECK_BURST, EDGE_CHECK_RATE), so the pages' proofs never starve the edge, and one that
+                                 does not is refused (403) within the pages' budget
   GET    /v1/devices             the host's devices (`frostline device list`), less the core's internal ones; a grant sees its own,
                                  and its own id as "grant".
                                  Each row: driven ("you" when a lease named in X-Frostline-Lease holds it, "other" for another
@@ -85,6 +104,7 @@ Records of one device reach the browser in the order they were emitted, whatever
 from __future__ import annotations
 
 import argparse
+import errno
 import gzip
 import hashlib
 import hmac
@@ -111,7 +131,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import appfiles  # noqa: E402  (beside this file, here and on a lab)
 
-DIST = HERE.parent / 'canvas' / 'dist'   # the browser app (review/canvas); on a lab, serve.py puts it beside bin/
+DIST = HERE.parent / 'canvas' / 'dist'   # the browser app (review/canvas): the kit ships it as stack/review/canvas/dist
 LEASE_S = 45          # a lease lapses this long after the browser's last call
 TAP_HOLD_MS = 16      # the browser's press already happened: the device's touch is one display frame long
 IDLE_S = 15           # a device's live session ends this long after its last watcher and lease
@@ -181,7 +201,21 @@ CANVASKIT_PIECE = 128 << 10   # renderer.js KIT_PIECE
 # Group 1 the pin; group 2 a whole file, or group 3 a piece of the wasm's gzip
 CANVASKIT_PATH = re.compile(r'/canvaskit/([0-9a-f]{12})/(?:(canvaskit\.js|canvaskit\.wasm)|(0|[1-9][0-9]{0,5})\.gz)')
 CANVASKIT_KEEP = 'public, max-age=31536000, immutable'
-PRIVATE = tuple(ipaddress.ip_network(n) for n in ('100.64.0.0/10', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+TAILNET = ipaddress.ip_network('100.64.0.0/10')   # a tailnet's addresses: WireGuard encrypts what goes between two machines
+TOKEN_BYTES = 32      # a host token's and a grant's randomness; a token file of an older server (24 bytes) is still read
+PROOF_NONCE = re.compile(r'[0-9a-f]{32}')
+PROOF_KEY = re.compile(r'[0-9a-f]{16}')
+PROOF_FRONT = re.compile(r'[a-z0-9.:\[\]-]{1,262}')   # a Host the edge answers, lowercase: NAME:PORT, ADDRESS:PORT, [V6]:PORT
+PROOF_MARK = re.compile(r'[0-9a-f]{64}')
+FRONT_FIELD, FRONT_MARK_FIELD = 'X-Frostline-Front', 'X-Frostline-Front-Proof'
+EDGE_CHECK_FIELD = 'X-Frostline-Edge-Check'
+EDGE_CHECK_BURST = 512   # an edge's checks of new connections to this server at once, refilled at EDGE_CHECK_RATE a second
+EDGE_CHECK_RATE = 128.0
+TOKEN_FILE_MAX = 4096   # a token file is tens of bytes
+PROOFS_PER_CONNECTION = 16   # proofs one connection asks for; past it the connection ends
+PROOF_BURST = 64      # proofs one address may ask for at once, refilled at PROOF_RATE a second (a page asks a few a minute)
+PROOF_RATE = 8.0
+PROOF_ADDRESSES = 1024   # addresses whose proof budget is kept; past it the fullest are forgotten (they are full anyway)
 LAND_S = 90           # a take or give-back answers once the person's line being sent has landed (the core waits up to 60 s)
 REFUSED = {'no-session': 'the live session ended', 'full': 'earlier input is still on its way',
            'given-back': 'the controls were given back before it was sent'}
@@ -189,6 +223,7 @@ HOLD_S = 60           # the core's hold of a leased device lapses this long afte
 AGENT_RECENT_S = 10   # an agent call this recent: the device is "driven" by the agent
 MINE_S = 30           # a page's CLI input whose calls row has not come this long after it ended never will
 MAX_NOTE = 500
+STILL_WORDS = ('the device this link is for has ended', 'the device did not answer in 20 s', 'the device has no picture now')
 NEEDS_POLL_S = 2      # how often the device list is read for agents' asks while some browser streams
 
 
@@ -198,6 +233,35 @@ def _trusted(st: os.stat_result, what: str) -> None:
         raise ValueError('%s is owned by uid %d, not this account or root' % (what, st.st_uid))
     if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
         raise ValueError('%s is writable by its group or by others (mode %o)' % (what, stat.S_IMODE(st.st_mode)))
+
+
+def key_id(token: str) -> str:
+    """the id a page names its token by in /v1/proof, without sending it: the first 16 hex of HMAC-SHA256(token, "frostline-view
+    id"). Nothing about the token can be had from it"""
+    return hmac.new(token.encode(), b'frostline-view id', hashlib.sha256).hexdigest()[:16]
+
+
+def proof_of(token: str, host: str, nonce: str) -> str:
+    """what /v1/proof answers: HMAC-SHA256(token, "frostline-view proof HOST NONCE") in hex. HOST is the Host header the page
+    sent, so a server that answers another address's Host cannot pass the proof of one on (a process on this server's port
+    that asks this server, which listens elsewhere now, is answered 421)"""
+    return hmac.new(token.encode(), ('frostline-view proof %s %s' % (host, nonce)).encode(), hashlib.sha256).hexdigest()
+
+
+def front_of(token: str, front: str, upstream: str, nonce: str) -> str:
+    """the mark review/edge puts on a proof request it passes on: HMAC-SHA256(host token, "frostline-view front FRONT UPSTREAM
+    NONCE") in hex. FRONT is the Host the page asked the edge, which the edge answers; the edge gives this server its own name as
+    Host, so without the mark the proof would name this server's address and the page would refuse it. UPSTREAM is the Host the
+    edge gave (its -upstream-host): checked against this request's own Host, so a process that took the edge's upstream address
+    cannot carry the mark to this server, which answers only its own names. Only a holder of the host token can make it, and it
+    holds for that one nonce"""
+    return hmac.new(token.encode(), ('frostline-view front %s %s %s' % (front, upstream, nonce)).encode(), hashlib.sha256).hexdigest()
+
+
+def check_of(token: str, host: str, nonce: str) -> str:
+    """the mark of review/edge's own proof request on a new connection to this server: HMAC-SHA256(host token, "frostline-view
+    check HOST NONCE") in hex, HOST the Host it gave. It only puts the request in the edge's own proof budget"""
+    return hmac.new(token.encode(), ('frostline-view check %s %s' % (host, nonce)).encode(), hashlib.sha256).hexdigest()
 
 
 def load_canvaskit(folder: Path, pins: dict[str, str] = CANVASKIT_SHA256) -> dict[str, bytes]:
@@ -455,8 +519,9 @@ class SceneSource(Source):
                 with hub.cond:
                     self.proc = None
                     self.reset()
-                why = 'scene-too-large' if too_large else why or 'the scene session ended'
-                hub.emit(self.dev.name, 'status', {'scene': 0, 'why': why})
+                fixed = 'scene-too-large' if too_large else 'the scene session ended'
+                hub.emit(self.dev.name, 'status', {'scene': 0, 'why': fixed if too_large else why or fixed},
+                         told={'scene': 0, 'why': fixed})
             if hub.stopped.wait(SCENE_TOO_LARGE_S if too_large else SCENE_RETRY_S):
                 return
 
@@ -545,8 +610,8 @@ SOURCES: dict[str, type[Source]] = {'frames': FramesSource, 'calls': CallsSource
 
 
 def enable_scene():
-    """the drawn renderer's source (`scene`): off unless the server is started with --scene. Until the page is wired to the
-    renderer and that wiring has had its security read, no stream may ask for a device's scene."""
+    """the drawn renderer's source (`scene`): off unless the server is started with --scene (frostline view does, unless
+    --no-scene). Without it no stream may ask for a device's scene, and the page shows pictures."""
     SOURCES['scene'] = SceneSource
     BIG_LANE.update({'scene': 'scene', 'status scene': 'scene'})
 
@@ -589,7 +654,7 @@ class Device:
                                              # so a late one of an earlier lease never ends a later person's hold
         self.take_lock = threading.Lock()    # the core's hold of this device changes under it, one CLI call at a time: a take,
                                              # a renewal and a give-back never cross (a late renewal of an earlier lease
-                                             # cannot take the hold back from the next person: SEC-3263 R1)
+                                             # cannot take the hold back from the next person)
         self.last_agent_call = 0.0  # when the calls source last carried a call no browser of ours made (monotonic)
         self.thread: threading.Thread | None = None
         self.wlock = threading.Lock()
@@ -629,7 +694,7 @@ class Device:
                 if why not in ('', 'stdin ended'):     # this server did not end it
                     print('live: %s: the live session ended: %s' % (self.name, why), file=sys.stderr, flush=True)
                 with self.hub.cond:
-                    self.proc, self.session, self.last_frame = None, None, None   # its picture ends with it (SEC-scene-delta3 M1)
+                    self.proc, self.session, self.last_frame = None, None, None   # its picture ends with it
                     held, self.screen = self.screen, 'shown'
                     self.takes = frozenset()
                     lost, self.sent = list(self.sent.values()), {}
@@ -638,7 +703,8 @@ class Device:
                     self.refused(what, grant, 'the live session ended before it was sent')
                 if held != 'shown':
                     self.hub.emit(self.name, 'status', {'screen': 'shown'})
-                self.hub.emit(self.name, 'status', {'live': 0, 'why': why or 'the live session ended'})
+                self.hub.emit(self.name, 'status', {'live': 0, 'why': why or 'the live session ended'},
+                              told={'live': 0, 'why': 'the live session ended'})
             if self.hub.stopped.wait(1.0):
                 return
 
@@ -677,7 +743,7 @@ class Device:
                     if sid is None or any(s != sid for s, _ in self.recent_calls):
                         self.recent_calls.clear()     # another session's calls: a reused name is another device
                     if sid is None or sid != self.session:
-                        self.last_frame = None        # and another session's picture (SEC-scene-delta3 M1)
+                        self.last_frame = None        # and another session's picture
                     self.session = sid
                     self.screen = 'shown'         # a session starts with its screen shown: a hold says so itself
                     kinds = rec.get('inputs')     # a core from before typing on the live session does not say
@@ -1093,11 +1159,14 @@ class Hub:
         self.stills: dict[str, tuple] = {}   # name -> (body, type, unix, taken (monotonic; posted: inf), a look's session)
         self.queue_of: dict[int, list[int]] = {}      # id of a queued record -> [how many queues hold it, its bytes]
         self.queued = 0                             # the bytes of them, each record once
-        self.queued_for: dict[str, int] = {}        # and of each device (SEC-scene-delta3 L1)
+        self.queued_for: dict[str, int] = {}        # and of each device
         self.stats = {'sessions': 0, 'frames': 0, 'frame_bytes': 0, 'inputs': 0, 'input_ms': [], 'input_errors': 0,
                       'streams': 0, 'records': 0, 'resyncs': 0, 'ended': None, 'scene_sessions': 0,
                       'scene_held_peak': 0, 'scene_short': 0, 'queued_peak': 0}
         self.needs: dict[str, dict | None] = {}     # the agents' asks last told to the streams, by device
+        self.key = key_id(token)
+        self.proof_budget: dict[str, tuple[float, float]] = {}   # address -> (proofs it may still ask now, when that was)
+        self.edge_budget: dict[str, tuple[float, float]] = {}    # the same, for an edge's checked proofs (EDGE_CHECK_BURST)
         threading.Thread(target=self._check_grants, name='grants', daemon=True).start()
         threading.Thread(target=self._watch_needs, name='needs', daemon=True).start()
 
@@ -1283,10 +1352,13 @@ class Hub:
     def line(self, name: str, kind: str, head: dict) -> bytes:
         return self.tag(name, kind, head, b'')
 
-    def emit(self, name: str, kind: str, head: dict, body: bytes = b'', session: str | None = None):
+    def emit(self, name: str, kind: str, head: dict, body: bytes = b'', session: str | None = None, told: dict | None = None):
         """give the record to every stream that wants it. A grant's hears its own device session only: session, else the one the
-        device's live session serves (none is running: its ends and refusals are still said)"""
+        device's live session serves (none is running: its ends and refusals are still said). told: what a grant's streams
+        get instead of head, when head carries the CLI's own words (a grant's holder may be outside the account: they get
+        fixed words, the host's own streams the details)"""
         rec = (self.tag(name, kind, head, body), body)
+        grants_rec = (self.tag(name, kind, told, body), body) if told is not None else rec
         slot = 'status ' + next(iter(head)) if kind == 'status' else kind    # a newer status takes the place of one about the same
         src = SOURCES.get(kind)
         lossless = kind in ALWAYS and kind != 'status' or bool(src and src.lossless)
@@ -1298,7 +1370,7 @@ class Hub:
                 if kinds is not None and (kind in kinds or kind in ALWAYS) and (s.hears(of) or of is None and kind not in SOURCES):
                     if 'live' in head:
                         s.drop(name, 'frames')       # of the live session before: never after this
-                    s.offer(name, slot, rec, lossless)
+                    s.offer(name, slot, rec if s.session is None else grants_rec, lossless)
             self.shed()
             self.cond.notify_all()
 
@@ -1338,9 +1410,9 @@ class Hub:
                 others = [g['id'] for g in self.grants.values() if g['device'] == device]
             for gid in others:
                 self.revoke(gid)
-        tok = secrets.token_urlsafe(24)
+        tok = secrets.token_urlsafe(TOKEN_BYTES)
         g = {'id': secrets.token_hex(8), 'device': device, 'session': sessions[device], 'drive': drive,
-             'until': time.monotonic() + minutes * 60}
+             'until': time.monotonic() + minutes * 60, 'key': key_id(tok)}
         with self.cond:
             self.grants = {t: v for t, v in self.grants.items() if v['until'] > time.monotonic()}
             self.grants[tok] = g
@@ -1359,7 +1431,7 @@ class Hub:
                 return False
         if d:
             with d.take_lock:                      # a take running now hands its lease out first, and loses it here
-                owner = d.drop_lease()             # first: nothing below keeps the lease (SEC-3290 F1)
+                owner = d.drop_lease()             # first: nothing below keeps the lease
             d.drain()
             if owner is not None:
                 threading.Thread(target=self.give_back, args=(d, owner, None, 'grant'), daemon=True).start()
@@ -1379,6 +1451,58 @@ class Hub:
                 if hmac.compare_digest(got, t.encode()) and g['until'] > time.monotonic():
                     return 'grant', g['device'], g['drive'], g['id']
         return None
+
+    def may_prove(self, address: str, edge: bool = False) -> bool:
+        """one more proof for address, if its budget has one: PROOF_BURST at once, refilled at PROOF_RATE a second. edge: an
+        edge's checked proof of a new connection, from a budget of the edge's own (EDGE_CHECK_BURST, EDGE_CHECK_RATE)"""
+        now = time.monotonic()
+        burst, rate, budget = (EDGE_CHECK_BURST, EDGE_CHECK_RATE, self.edge_budget) if edge else (PROOF_BURST, PROOF_RATE, self.proof_budget)
+        with self.cond:
+            def left(a):
+                level, at = budget[a]
+                return min(burst, level + (now - at) * rate)
+            if address not in budget and len(budget) >= PROOF_ADDRESSES:
+                for a in [a for a in budget if left(a) >= burst]:
+                    del budget[a]          # full again: forgetting it changes nothing
+                if len(budget) >= PROOF_ADDRESSES:
+                    del budget[min(budget, key=lambda a: budget[a][1])]
+            level = left(address) if address in budget else burst
+            if level < 1:
+                budget[address] = (level, now)
+                return False
+            budget[address] = (level - 1, now)
+            return True
+
+    def prove(self, key: str, host: str, nonce: str) -> str | None:
+        """the proof that this server holds the token whose key id is key (the host token, or a grant's while it lasts), for
+        host and nonce; None when it holds none"""
+        with self.cond:
+            now = time.monotonic()
+            tokens = [self.token] if hmac.compare_digest(key, self.key) else []
+            tokens += [t for t, g in self.grants.items() if g['until'] > now and hmac.compare_digest(key, g['key'])]
+        return proof_of(tokens[0], host, nonce) if tokens else None
+
+    def vouched(self, front: str, upstream: str, nonce: str, got: str) -> bool:
+        """whether got is the front mark of front, upstream (the request's own Host) and nonce under the host token (never a
+        grant's: a grant's holder is no edge of this account), compared in constant time"""
+        return hmac.compare_digest(front_of(self.token, front, upstream, nonce).encode(), got.encode())
+
+    def checked(self, key: str, host: str, nonce: str, got: str) -> bool:
+        """whether got is an edge's check mark of host and nonce under the host token, on a proof request for the host token"""
+        return hmac.compare_digest(key, self.key) & hmac.compare_digest(check_of(self.token, host, nonce).encode(), got.encode())
+
+    def current(self, dev: Device, session: str | None, fresh: bool = True) -> bool:
+        """whether session is dev's session now, as `device list` names it. A grant is for one device session: a later device
+        of the same name is another device, which it never holds or drives. fresh False (a touch, which goes down the live
+        session and so reaches only the session that serves): the session the running live session serves, when one runs"""
+        if not session:
+            return False
+        with self.cond:
+            p, serving = dev.proc, dev.session
+        if not fresh and p is not None and p.poll() is None and serving is not None:
+            return serving == session
+        ok, sessions = self.sessions()
+        return ok and sessions.get(dev.name) == session
 
     def session_of(self, who) -> str | None:
         """the device session a grant is for ('' once it has ended: no session's); None for the host"""
@@ -1442,15 +1566,15 @@ class Hub:
         try:
             ok, sessions = self.sessions()        # before the look: a look is never named after a session newer than it
             if session is not None and session != sessions.get(name):
-                return None, 'the device this link is for has ended'
+                return None, STILL_WORDS[0]
             r = subprocess.run([*self.cli, *device_argv(name), 'look', '--now', '--out', '-'], capture_output=True, timeout=20,
                                stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
-            return None, 'the device did not answer in 20 s'
+            return None, STILL_WORDS[1]
         finally:
             dev.procs.release()
         if r.returncode or not r.stdout.startswith(b'\x89PNG'):
-            return None, (r.stderr.decode(errors='replace').strip() or 'the device has no picture now')[-300:]
+            return None, (r.stderr.decode(errors='replace').strip() or STILL_WORDS[-1])[-300:]
         got = (r.stdout, 'image/png', time.time())
         with self.cond:   # kept only while the screen is shown: a hold that came while it was taken may follow the picture
             if ok and dev.screen == 'shown':      # a look whose session is not known is not kept
@@ -1706,6 +1830,7 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
 
         def handle_one_request(self):
             self._unread = 0
+            self._authed = False                      # set by _who: this request's token was found good
             self._mark(reading=True, auth=False, gid=None, until=time.monotonic() + HEADER_S)   # its head and body: HEADER_S
             super().handle_one_request()
             if self._unread:
@@ -1714,7 +1839,7 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
         def parse_request(self):
             ok = super().parse_request()
             if ok and self.request_version == 'HTTP/0.9':   # no version on the line, or 0.9: no reply can carry headers, so
-                self.close_connection = True                 # none is sent, and the connection ends (SEC-3400 F2, #3401)
+                self.close_connection = True                 # none is sent, and the connection ends
                 ok = False
             got = (self.headers.get('Content-Length') or '0').strip() if ok else '0'
             self._unread = int(got) if got.isdigit() and got.isascii() else 1
@@ -1725,7 +1850,7 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
         def send_error(self, code, message=None, explain=None):
             if self.request_version == 'HTTP/0.9':   # a line stdlib could not read (no or a bad version, the HTTP/2
                 self.close_connection = True         # preface, one word): its error would be a bare body with none of the
-                return                               # headers; like a 0.9 request, it ends with nothing sent (SEC-3407 FU-1)
+                return                               # headers; like a 0.9 request, it ends with nothing sent
             super().send_error(code, message, explain)
 
         def _read_body(self, n: int, deadline: float | None = None) -> bytes:
@@ -1769,6 +1894,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE')
                 self.send_header('Access-Control-Max-Age', '600')
             self.send_header('Vary', 'Origin')
+            if getattr(self, '_authed', False):   # the edge (review/edge) trusts a connection by this alone, and strips it
+                self.send_header('X-Frostline-Authed', '1')
 
         def do_OPTIONS(self):
             if self._host_ok():
@@ -1818,9 +1945,52 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
             self.close_connection = True
             return self._send(200, canvaskit[name], CANVASKIT_FILES[name], {'Cache-Control': CANVASKIT_KEEP, 'Connection': 'close'})
 
+        def _proof(self, query: str):
+            """GET /v1/proof?k=KEY&n=NONCE: the proof that this server holds the token whose key id is KEY (key_id), for this
+            request's Host and NONCE, so a page sends its token only to a server that holds it. No token comes or goes: the
+            asker learns only a keyed hash of its own nonce, under a key of 256 bits, and whether KEY is one this server holds
+            (64 bits: not to be guessed within the budget). The Host check has run (do_GET). Behind review/edge the proof is for
+            the Host the page asked the edge, when the edge's front mark checks (front_of); it is counted within the same budget.
+            An edge's check of a new connection (check_of) is counted in the edge's own budget"""
+            address = self.client_address[0] if self.client_address else ''
+            q = parse_qs(query, keep_blank_values=True)
+            k, n = q.get('k') or [], q.get('n') or []
+            host = (self.headers.get('Host') or '').strip().lower()
+            asked = set(q) == {'k', 'n'} and len(k) == 1 and len(n) == 1 and bool(PROOF_KEY.fullmatch(k[0])) and \
+                bool(PROOF_NONCE.fullmatch(n[0])) and bool(host)
+            checks = self.headers.get_all(EDGE_CHECK_FIELD) or []
+            edge = asked and len(checks) == 1 and bool(PROOF_MARK.fullmatch(checks[0].strip())) and \
+                hub.checked(k[0], host, n[0], checks[0].strip())
+            if edge:
+                if not hub.may_prove(address, edge=True):
+                    return self._send(429, {'error': 'busy', 'message': 'Too many checks; try again.'}, extra={'Retry-After': '1'})
+            else:
+                self._proofs = getattr(self, '_proofs', 0) + 1
+                if self._proofs > PROOFS_PER_CONNECTION:
+                    self.close_connection = True
+                    return self._send(429, {'error': 'busy', 'message': 'Too many proofs on one connection.'}, extra={'Connection': 'close'})
+                if not hub.may_prove(address):
+                    return self._send(429, {'error': 'busy', 'message': 'Too many proofs asked; try again.'}, extra={'Retry-After': '1'})
+            if not asked:
+                return self._send(400, {'error': 'usage', 'message': 'ask /v1/proof?k=16 hex&n=32 hex, with a Host header'})
+            if checks and not edge:
+                return self._send(403, {'error': 'check', 'message': 'That check is not this server\'s edge\'s.'})
+            fronts, marks = self.headers.get_all(FRONT_FIELD) or [], self.headers.get_all(FRONT_MARK_FIELD) or []
+            if fronts or marks:   # the edge vouches for the Host the page asked it; anything else that says so is refused
+                front = fronts[0].strip().lower() if len(fronts) == 1 else ''
+                mark = marks[0].strip() if len(marks) == 1 else ''
+                if not PROOF_FRONT.fullmatch(front) or not PROOF_MARK.fullmatch(mark) or not hub.vouched(front, host, n[0], mark):
+                    return self._send(403, {'error': 'front', 'message': 'The relay in front of this server did not prove it.'})
+                host = front
+            got = hub.prove(k[0], host, n[0])
+            if got is None:
+                return self._send(401, {'error': 'token', 'message': 'This server holds no such link.'})
+            return self._send(200, {'proof': got})
+
         def _who(self):
             got = self.headers.get('Authorization', '')
             who = hub.who(got[7:].strip()) if got.startswith('Bearer ') else None
+            self._authed = who is not None
             if who is None:
                 self._send(401, {'error': 'token', 'message': 'This link has no valid token.'})
             elif not getattr(self.server, 'admit', lambda *_: True)(self.connection, who):
@@ -1902,6 +2072,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
             if u.path.startswith(CANVASKIT_PREFIX):   # no token: the kit's public files, each at exactly its URL: a query (bare `?`
                 # too), ;params or a #fragment would make another cache key for the same bytes, so they are refused
                 return self._canvaskit('' if any(c in self.path for c in '?;#') else urlsplit(self.path).path)
+            if u.path == '/v1/proof':
+                return self._proof(u.query)
             who = self._who()
             if not who:
                 return
@@ -1911,7 +2083,7 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 if who[0] == 'grant':
                     rows = [r for r in rows if r['name'] == who[1]]
                 return self._send(200, {'devices': rows, 'scope': who[0], 'device': who[1], 'grant': who[3] or None,
-                                        'review': hub.review})
+                                        'review': hub.review, 'scene': 'scene' in SOURCES})
             if u.path == '/v1/apps':
                 return self._host(who) and self._send(200, {'apps': hub.list_apps()})
             if u.path == '/v1/jobs':
@@ -1927,8 +2099,9 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 got, why = hub.still(name, hub.session_of(who))
                 if why == 'busy':
                     return self._send(429, {'error': 'busy', 'message': 'The device is busy; try again.'}, extra={'Retry-After': '1'})
-                if not got:
-                    return self._send(404, {'error': 'no-still', 'message': why})
+                if not got:   # a grant gets the server's own words only, never the CLI's
+                    return self._send(404, {'error': 'no-still', 'message': why if who[0] == 'host' or why in STILL_WORDS
+                                            else STILL_WORDS[-1]})
                 body, ctype, at = got
                 return self._send(200, body, ctype, {'X-Taken-Unix-Ms': '%d' % (at * 1000)})
             if u.path == '/v1/stats':
@@ -2050,12 +2223,21 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 g = hub.grant(dev, float(minutes), drive, exclusive)
                 return self._send(200, g) if g else self._send(404, {'error': 'not-found', 'message': 'No such device up now.'})
             dev = hub.device(name)
+            if who[0] == 'grant' and rest in ('/lease', '/input'):
+                # the name may run another device now (a restart under the same name): the grant was never for it. A lease
+                # holds the device by its name, and so does an input run as a CLI call: those ask `device list`
+                try:
+                    how = hub.command(dev, body)[0] if rest == '/input' else 'cli'
+                except ValueError:
+                    how = 'cli'
+                if not hub.current(dev, hub.session_of(who), fresh=how != 'touch'):
+                    return self._send(403, {'error': 'ended', 'message': 'The device this link is for has ended.'})
             if rest == '/lease':
                 lease, why = dev.take_lease(body.get('lease'))
                 if why == 'in-use':
                     return self._send(409, {'error': 'in-use', 'message': 'Someone else is driving this device.'})
                 if not lease:
-                    return self._send(502, {'error': 'hold', 'message': why})
+                    return self._send(502, {'error': 'hold', 'message': why if who[0] == 'host' else 'The device could not be held.'})
                 return self._send(200, {'lease': lease, 'seconds': LEASE_S})
             if rest == '/input':
                 if not dev.holds(body.get('lease')):
@@ -2104,7 +2286,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                     return self._send(409, {'error': 'no-lease', 'message': 'This page does not hold the controls.'})
                 done = hub.give_back(dev, owner, note or None, 'host' if who[0] == 'host' else 'grant')
                 if done.get('error'):              # the controls are given back here; the core's hold lapses on its own
-                    return self._send(502, {'error': 'release', 'message': done['error'], 'answered': False})
+                    return self._send(502, {'error': 'release', 'answered': False,
+                                            'message': done['error'] if who[0] == 'host' else 'The device could not be released.'})
                 if done.get('held_by_other'):
                     return self._send(409, {'error': 'held-by-other', 'answered': False,
                                             'message': 'Someone else took the controls first: your note did not reach the agent.'})
@@ -2232,13 +2415,14 @@ class Server(ThreadingHTTPServer):
 
 
 def check_listen(host: str) -> str | None:
-    """why this address may not be listened on, or None: loopback, the tailnet (100.64.0.0/10) or RFC 1918 only"""
+    """why this address may not be listened on, or None: IPv4 loopback or the tailnet (100.64.0.0/10) only. The page, its
+    token and every screen go over plain HTTP: on a LAN (RFC 1918) anyone on it would read them, so that is refused too"""
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return '--listen takes an address, not a name'
-    if not (ip.version == 4 and (ip.is_loopback or any(ip in n for n in PRIVATE))):
-        return 'listen on loopback, the tailnet (100.64.0.0/10) or an RFC 1918 address, never another'
+    if not (ip.version == 4 and (ip.is_loopback or ip in TAILNET)):
+        return 'listen on loopback or the tailnet (100.64.0.0/10), never another: this server speaks plain HTTP'
     return None
 
 
@@ -2252,36 +2436,85 @@ def allowed_hosts(listen_host: str, port: str, extra: list[str]) -> frozenset[st
 
 
 def read_token(tf: Path) -> str:
-    """the host token: minted into a new mode-600 file when missing; a file others can read is refused"""
-    if not tf.is_file():
+    """the host token: minted into a new mode-600 file when there is nothing at its name. Read as `frostline view` and review/edge
+    read it: the file is no link (O_NOFOLLOW) and no FIFO or device, it is this account's, nobody else may read or write it (no
+    group or other bits), and it is at most TOKEN_FILE_MAX bytes; anything else stops the server"""
+    if not os.path.lexists(tf):
         tf.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(tf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.write(fd, secrets.token_urlsafe(24).encode())
+        fd = os.open(tf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.write(fd, secrets.token_urlsafe(TOKEN_BYTES).encode())
         os.close(fd)
-    if tf.stat().st_mode & 0o077:
-        raise SystemExit('%s is readable by others: chmod 600 it' % tf)
-    token = tf.read_text().strip()
+    try:
+        fd = os.open(tf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as e:
+        raise SystemExit('%s is a link: name the file itself' % tf if e.errno == errno.ELOOP else '%s: %s' % (tf, e.strerror)) from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SystemExit('%s is not a regular file' % tf)
+        if st.st_uid != os.getuid():
+            raise SystemExit('%s is not this account\'s (uid %d)' % (tf, st.st_uid))
+        if st.st_mode & 0o077:
+            raise SystemExit('%s is open to its group or others (mode %o): chmod 600 it' % (tf, stat.S_IMODE(st.st_mode)))
+        raw = b''
+        while len(raw) <= TOKEN_FILE_MAX and (more := os.read(fd, TOKEN_FILE_MAX + 1 - len(raw))):
+            raw += more
+    finally:
+        os.close(fd)
+    if len(raw) > TOKEN_FILE_MAX:
+        raise SystemExit('%s is larger than a token file (%d bytes at most)' % (tf, TOKEN_FILE_MAX))
+    token = raw.decode('utf-8', 'replace').strip()
     if len(token) < 24:
         raise SystemExit('%s holds no token of 24 characters or more' % tf)
     return token
 
 
+def write_ready(path: Path, listen: str, scene: bool) -> None:
+    """says this process holds listen: {pid, listen, scene}, written once the port is bound, so whoever started it (frostline
+    view) knows the port is this server's before it shows a link. The folder is this account's and nobody else's (mode 700),
+    the file mode 600 and swapped in whole, so no other account can forge it or read it half written."""
+    folder = path.parent
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    st = os.lstat(folder)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise SystemExit('%s must be a folder of this account that nobody else can open (mode 700)' % folder)
+    tmp = folder / ('.%s.%d' % (path.name, os.getpid()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump({'pid': os.getpid(), 'listen': listen, 'scene': scene}, f)
+    os.replace(tmp, path)
+
+
+def notify_ready() -> None:
+    """tells systemd this server is up (a Type=notify unit: frostline view's systemd-run returns only then, or fails when this
+    process ends first); nothing without NOTIFY_SOCKET"""
+    where = os.environ.pop('NOTIFY_SOCKET', '')   # popped: the CLI processes this server runs are not this unit's main process
+    if not where:
+        return
+    if where.startswith('@'):
+        where = '\0' + where[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as s:
+        s.sendto(b'READY=1', where)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--listen', default='127.0.0.1:7447', help='loopback, a tailnet or a private address')
+    ap.add_argument('--listen', default='127.0.0.1:7447', help='loopback or a tailnet address (100.64.0.0/10)')
     ap.add_argument('--token-file', default=str(Path.home() / '.config' / 'frostline-canvas' / 'token'))
     ap.add_argument('--origin', help='the review page origin allowed to frame this view')
-    ap.add_argument('--review', help='the review server\'s address, linked from the page (e.g. http://dev-box:8486/)')
+    ap.add_argument('--review', help='the review server\'s address, linked from the page (e.g. http://HOST:PORT/)')
     ap.add_argument('--public-host', help='the name browsers use, in the printed link (default: the listen address)')
     ap.add_argument('--allow-host', action='append', default=[],
                     help='another HOST:PORT browsers reach this server as (a forward): its Host header is answered')
     ap.add_argument('--cli', default=os.environ.get('FROSTLINE_CLI') or 'frostline')
     ap.add_argument('--scene', action='store_true',
-                    help='serve the `scene` source and CanvasKit for the drawn renderer (off: no page is wired to it yet)')
+                    help='serve the `scene` source and CanvasKit for the drawn renderer, which the page draws by default '
+                         '(off: tiles show pictures only)')
     ap.add_argument('--canvaskit', default=os.environ.get('FROSTLINE_CANVASKIT'),
                     help='the folder holding canvaskit.js and canvaskit.wasm (the kit fetches them, pinned, at build time); '
                          'checked against the pin at start (no links, nobody else can write them), and anything else stops the '
                          'server; without it drawn tiles show the frames')
+    ap.add_argument('--ready-file', help='once the port is held, write {pid, listen, scene} here (port 0: the one the kernel gave)')
     ap.add_argument('--until-stdin-ends', action='store_true',
                     help='stop when stdin ends: run over ssh by the review server, it ends with that connection')
     a = ap.parse_args()
@@ -2302,11 +2535,19 @@ def main() -> int:
     hub = Hub(a.cli, token)
     hub.review = a.review
     shown = a.public_host or host
+    if not port.isdigit() or int(port) > 65535:
+        ap.error('--listen takes HOST:PORT, PORT 0 for any free one')
+    # bound first, so port 0 names the port the kernel gave; the handler, with the Host headers that port makes, is set before
+    # the first request is taken
+    srv = Server((host, int(port)), make_handler(hub, a.origin, hosts=frozenset({'unbound'}), canvaskit=canvaskit), hub=hub)
+    port = str(srv.server_address[1])
     hosts = allowed_hosts(host, port, [*a.allow_host, *(['%s:%s' % (a.public_host, port)] if a.public_host else [])])
-    srv = Server((host, int(port)), make_handler(hub, a.origin, hosts=hosts, canvaskit=canvaskit),
-                 hub=hub)
-    # the token is never printed (a terminal keeps it in its scrollback): the link names the file it is in
+    srv.RequestHandlerClass = make_handler(hub, a.origin, hosts=hosts, canvaskit=canvaskit)
+    if a.ready_file:
+        write_ready(Path(a.ready_file), '%s:%s' % (host, port), a.scene)
+    # the token is never printed (a terminal or a journal keeps what it is shown): the link names the file it is in
     print('Frostline canvas on http://%s:%s/ (open it with #t=TOKEN; the token is in %s)' % (shown, port, tf), flush=True)
+    notify_ready()
     if a.until_stdin_ends:
         def held():
             while sys.stdin.buffer.read(4096):

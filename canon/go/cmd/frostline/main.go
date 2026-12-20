@@ -216,6 +216,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if code, handled := app.routeAgentDevice(ctx, tokens, jsonMode, contextName, explicitDevice); handled {
 			return code
 		}
+		if code, handled := app.routeView(ctx, tokens, jsonMode, contextName); handled {
+			return code
+		}
 		if code, handled := app.routeDeviceHub(ctx, tokens, jsonMode, contextName, explicitDevice); handled {
 			return code
 		}

@@ -30,12 +30,13 @@ const (
 )
 
 type socket struct {
-	conn net.Conn
-	from *bufio.Reader
-	link *link
-	said func() // told of each frame the page sends, a pong too: it is there
-	buf  []byte
-	mu   sync.Mutex
+	conn  net.Conn
+	from  *bufio.Reader
+	link  *link
+	heard func() // each frame the page sends, a pong too: its stream is not idle
+	said  func() // told of each frame the page sends, a pong too: it is there
+	buf   []byte
+	mu    sync.Mutex
 }
 
 var (
@@ -88,6 +89,9 @@ func (s *socket) next() ([]byte, error) {
 		raw := make([]byte, 4+size)
 		if _, err := io.ReadFull(s.from, raw); err != nil {
 			return nil, err
+		}
+		if s.heard != nil {
+			s.heard()
 		}
 		body := raw[4:]
 		for i := range body {

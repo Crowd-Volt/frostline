@@ -1,7 +1,7 @@
-"""The browser app's files (review/canvas: `npm run build` writes dist/), served the same way by live.py and serve.py.
+"""The browser app's files (review/canvas: `npm run build` writes dist/), served the same way by live.py and by a review server.
 
 The build's base is /canvas/: its files are /canvas/<name> and /canvas/assets/<hashed name> (immutable). The page itself is
-dist/index.html, which each server answers at its own page paths (live.py at /, serve.py at /r/<run>/).
+dist/index.html, which each server answers at its own page paths (live.py at /, a review server at /r/<run>/).
 """
 from __future__ import annotations
 

@@ -3,7 +3,7 @@
   "title": "run iOS simulator apps on Linux",
   "groups": [
     {"title": "Start", "verbs": ["setup", "app", "up", "relaunch", "down", "device", "state"]},
-    {"title": "Look and touch", "verbs": ["look", "tap", "type", "key", "swipe", "gesture"]},
+    {"title": "Look and touch", "verbs": ["look", "tap", "type", "key", "swipe", "gesture", "view"]},
     {"title": "Wait and check", "verbs": ["wait", "expect", "record"]},
     {"title": "When things go wrong", "verbs": ["doctor", "logs", "autopsy", "report", "status", "gc"]},
     {"title": "Tests and agents", "verbs": ["test", "run", "mcp"]},
@@ -118,6 +118,7 @@
     "up": "start a device with an app",
     "update": "change or roll back the kit",
     "version": "this kit's release and sources",
+    "view": "your devices in a browser",
     "wait": "wait for a label or stillness"
   },
   "see_also": {

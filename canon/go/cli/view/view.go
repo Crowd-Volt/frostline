@@ -1,0 +1,342 @@
+// Package view is `frostline view`: a browser page of this account's devices, each drivable, served by the kit's live.py
+// (stack/review/live) as the account's own systemd user unit. The verb starts the server when none runs, and prints its link
+// only once the server it started holds its port.
+//
+// Every account on a box has its own server, port, token and unit. The port is the one this account had last time when it is
+// still free, else any free one the kernel gives (port 0), so a second account never meets a taken 7447. What separates
+// accounts on loopback is the token (mode 0600, sent only in the URL fragment and then in Authorization) and the Host check.
+package view
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// Said follows the link on the person's terminal.
+const Said = "Open it in a browser here. The link holds your token: keep it like an ssh key. frostline view --stop ends it."
+
+// Unit is the systemd user unit the server runs as.
+const Unit = "frostline-view.service"
+
+// Options are the verb's words.
+type Options struct {
+	Listen   string // HOST:PORT; empty: loopback, on this account's port
+	NoScene  bool   // pictures only: no drawn renderer, no CanvasKit
+	NewToken bool   // a new token: every open page and link ends
+	Stop     bool   // stop the server
+}
+
+// ParseArgs reads the words after `view`; problem is set for anything else.
+func ParseArgs(words []string) (Options, string) {
+	var o Options
+	for i := 0; i < len(words); i++ {
+		word := words[i]
+		switch {
+		case word == "--no-scene":
+			o.NoScene = true
+		case word == "--new-token":
+			o.NewToken = true
+		case word == "--stop":
+			o.Stop = true
+		case word == "--listen" && i+1 < len(words):
+			i++
+			o.Listen = words[i]
+		case strings.HasPrefix(word, "--listen="):
+			o.Listen = strings.TrimPrefix(word, "--listen=")
+		default:
+			return o, fmt.Sprintf("view takes --listen HOST:PORT, --no-scene, --new-token and --stop, not %q", word)
+		}
+	}
+	if o.Stop && (o.Listen != "" || o.NoScene || o.NewToken) {
+		return o, "--stop takes no other option"
+	}
+	if o.Listen != "" {
+		host, port, err := net.SplitHostPort(o.Listen)
+		if n, perr := strconv.Atoi(port); err != nil || net.ParseIP(host) == nil || perr != nil || n < 0 || n > 65535 {
+			return o, "--listen takes an address and a port, as 127.0.0.1:7447 (port 0: any free one)"
+		}
+		if !Listenable(host) {
+			return o, "--listen takes a loopback or tailnet (100.64.0.0/10) address: the page and its token travel in clear, " +
+				"so a LAN or public address is refused"
+		}
+	}
+	return o, ""
+}
+
+// tailnet is the CGNAT range tailnets use: their traffic is WireGuard-encrypted between the two machines.
+var tailnet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
+
+// Listenable is whether the server may listen on host, an address written as IPv4: loopback or the tailnet only. The page,
+// its token and every screen go over plain HTTP, so an address on a LAN (RFC 1918) or the internet is never one; live.py
+// refuses the same ones.
+func Listenable(host string) bool {
+	v4 := net.ParseIP(host).To4()
+	return v4 != nil && !strings.Contains(host, ":") && (v4.IsLoopback() || tailnet.Contains(v4))
+}
+
+// Units is the account's user manager, as far as the server's unit goes.
+type Units interface {
+	// MainPID is the unit's main process, 0 when it is not running.
+	MainPID(ctx context.Context) (int, error)
+	// Start runs argv as the unit and returns once it said it is ready (it holds its port), or with why it did not.
+	Start(ctx context.Context, argv []string) error
+	// Stop stops the unit; one that is not running is no error.
+	Stop(ctx context.Context) error
+}
+
+// Env is where the verb runs.
+type Env struct {
+	Units Units
+	Kit   string // the kit folder: stack/review/live/live.py and stack/canvaskit
+	CLI   string // the frostline the server runs for each device call
+	State string // the account's state folder (local.StateDir): view/ holds the ready file and the remembered port
+	Home  string // the account's home: ~/.config/frostline-canvas/token
+}
+
+// Link is what a running server answers on.
+type Link struct {
+	URL    string `json:"url"` // holds the token, in the fragment
+	Listen string `json:"listen"`
+	Scene  bool   `json:"scene"`
+}
+
+// Refusal is a reason the verb did nothing, with what to do instead.
+type Refusal struct {
+	Message string
+	Next    string
+}
+
+func (r *Refusal) Error() string { return r.Message }
+
+func (e *Env) live() string      { return filepath.Join(e.Kit, "stack", "review", "live", "live.py") }
+func (e *Env) canvaskit() string { return filepath.Join(e.Kit, "stack", "canvaskit") }
+func (e *Env) folder() string    { return filepath.Join(e.State, "view") }
+func (e *Env) ready() string     { return filepath.Join(e.folder(), "ready.json") }
+func (e *Env) portFile() string  { return filepath.Join(e.folder(), "port") }
+
+// TokenFile is the account's host token, as live.py reads it (minted there, mode 0600, when missing).
+func (e *Env) TokenFile() string {
+	return filepath.Join(e.Home, ".config", "frostline-canvas", "token")
+}
+
+// ready is live.py's ready file: written by the process that holds listen, after it bound it.
+type ready struct {
+	Listen string `json:"listen"`
+	PID    int    `json:"pid"`
+	Scene  bool   `json:"scene"`
+}
+
+// Stop ends the server.
+func Stop(ctx context.Context, e *Env) error {
+	if err := e.Units.Stop(ctx); err != nil {
+		return err
+	}
+	if err := os.Remove(e.ready()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Run answers the link of this account's server, starting one first when none runs or the one running was started with
+// other options.
+func Run(ctx context.Context, o *Options, e *Env) (Link, error) {
+	if _, err := os.Stat(e.live()); err != nil {
+		return Link{}, &Refusal{Message: "this kit has no browser view (" + e.live() + ")", Next: "frostline update"}
+	}
+	scene := !o.NoScene
+	if scene {
+		if _, err := os.Stat(filepath.Join(e.canvaskit(), "canvaskit.wasm")); err != nil {
+			return Link{}, &Refusal{Message: "this kit has no CanvasKit for the drawn view (" + e.canvaskit() + ")",
+				Next: "frostline view --no-scene   (pictures only)"}
+		}
+	}
+	if o.NewToken {
+		if err := Stop(ctx, e); err != nil {
+			return Link{}, err
+		}
+		if err := removeToken(e.TokenFile()); err != nil {
+			return Link{}, err
+		}
+	}
+	r, running, err := e.running(ctx)
+	if err != nil {
+		return Link{}, err
+	}
+	if running && fits(o, scene, &r) {
+		return e.link(&r)
+	}
+	// started with other options, or a unit whose process wrote no ready file of its own: either way not the server asked for
+	if pid, pidErr := e.Units.MainPID(ctx); pidErr != nil {
+		return Link{}, pidErr
+	} else if pid > 0 {
+		if stopErr := Stop(ctx, e); stopErr != nil {
+			return Link{}, stopErr
+		}
+	}
+	if rmErr := os.Remove(e.ready()); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+		return Link{}, rmErr
+	}
+	listen, remembered := e.listen(ctx, o)
+	err = e.Units.Start(ctx, e.argv(listen, scene))
+	if err != nil && remembered { // the port it had last time was taken since: any free one
+		listen = "127.0.0.1:0"
+		err = e.Units.Start(ctx, e.argv(listen, scene))
+	}
+	if err != nil {
+		return Link{}, err
+	}
+	r, running, err = e.running(ctx)
+	if err != nil {
+		return Link{}, err
+	}
+	if !running {
+		return Link{}, errors.New("the view server said it was ready, but its ready file does not name the unit's process")
+	}
+	if o.Listen == "" {
+		if _, port, splitErr := net.SplitHostPort(r.Listen); splitErr == nil {
+			_ = os.WriteFile(e.portFile(), []byte(port+"\n"), 0o600) // the next start asks for it again
+		}
+	}
+	return e.link(&r)
+}
+
+// running is the ready file of the unit's main process: a ready file another process wrote, or one left by a server that
+// ended, is not this account's running server.
+func (e *Env) running(ctx context.Context) (ready, bool, error) {
+	pid, err := e.Units.MainPID(ctx)
+	if err != nil || pid <= 0 {
+		return ready{}, false, err
+	}
+	data, readErr := readPrivate(e.ready(), 4096)
+	if readErr != nil { // no ready file of its own (none yet, or one that is not this account's): not running
+		return ready{}, false, nil //nolint:nilerr // a missing or foreign ready file is an answer, not an error
+	}
+	var r ready
+	if json.Unmarshal(data, &r) != nil || r.PID != pid {
+		return ready{}, false, nil //nolint:nilerr // a ready file that does not parse, or names another process: not running
+	}
+	return r, true, nil
+}
+
+func fits(o *Options, scene bool, r *ready) bool {
+	if r.Scene != scene {
+		return false
+	}
+	if o.Listen == "" {
+		host, _, err := net.SplitHostPort(r.Listen)
+		return err == nil && host == "127.0.0.1"
+	}
+	if _, port, _ := net.SplitHostPort(o.Listen); port == "0" {
+		host, _, _ := net.SplitHostPort(o.Listen)
+		got, _, _ := net.SplitHostPort(r.Listen)
+		return host == got
+	}
+	return r.Listen == o.Listen
+}
+
+// listen is the address to start on: the one asked, else loopback on the port this account had last time while it is
+// free, else port 0 (any free one). remembered says the port came from last time, so a refusal tries port 0.
+func (e *Env) listen(ctx context.Context, o *Options) (string, bool) {
+	if o.Listen != "" {
+		return o.Listen, false
+	}
+	data, err := readPrivate(e.portFile(), 16)
+	if err != nil {
+		return "127.0.0.1:0", false
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || port < 1024 || port > 65535 {
+		return "127.0.0.1:0", false
+	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	var lc net.ListenConfig
+	probe, err := lc.Listen(ctx, "tcp", address)
+	if err != nil {
+		return "127.0.0.1:0", false
+	}
+	_ = probe.Close()
+	return address, true
+}
+
+func (e *Env) argv(listen string, scene bool) []string {
+	argv := []string{"/usr/bin/python3", "-I", "-B", e.live(), "--listen", listen, "--token-file", e.TokenFile(),
+		"--cli", e.CLI, "--ready-file", e.ready()}
+	if scene {
+		argv = append(argv, "--scene", "--canvaskit", e.canvaskit())
+	}
+	return argv
+}
+
+func (e *Env) link(r *ready) (Link, error) {
+	// the link holds the token: it is shown only for a port the unit's own process holds, as this account. Another
+	// account's process listening there (a member's server that took the port while this one was down) never gets it
+	if err := heldBy(procRoot, r.Listen, r.PID, os.Getuid()); err != nil {
+		return Link{}, &Refusal{Message: "no link: " + err.Error(),
+			Next: "frostline view --stop, then frostline view (it starts on a port of its own)"}
+	}
+	data, err := readPrivate(e.TokenFile(), 4096)
+	if err != nil {
+		return Link{}, fmt.Errorf("the view's token: %w", err)
+	}
+	token := strings.TrimSpace(string(data))
+	if len(token) < 24 || strings.ContainsAny(token, " \t\r\n#/?&") {
+		return Link{}, errors.New("the view's token file holds no token: frostline view --new-token makes one")
+	}
+	return Link{URL: "http://" + r.Listen + "/#t=" + token, Listen: r.Listen, Scene: r.Scene}, nil
+}
+
+// readPrivate reads a regular file of this account that nobody else can read, at most limit bytes, through no link.
+func readPrivate(path string, limit int) ([]byte, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	switch {
+	case !st.Mode().IsRegular():
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	case !ok || int(sys.Uid) != os.Getuid():
+		return nil, fmt.Errorf("%s is not this account's", path)
+	case st.Mode().Perm()&0o077 != 0:
+		return nil, fmt.Errorf("%s is readable by others: chmod 600 it", path)
+	}
+	data := make([]byte, limit+1)
+	n, err := f.Read(data)
+	if err != nil && n == 0 {
+		return nil, err
+	}
+	if n > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, limit)
+	}
+	return data[:n], nil
+}
+
+// removeToken removes the host token file (a regular file, or nothing), so the next start mints another.
+func removeToken(path string) error {
+	st, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	return os.Remove(path)
+}

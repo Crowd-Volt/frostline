@@ -48,7 +48,7 @@ func staticServer(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &server{lanes: 2, conns: map[net.Conn]*held{}, upstream: func(ctx context.Context) (net.Conn, error) {
+	s := &server{lanes: 2, conns: map[net.Conn]*held{}, hosts: allowedHosts(l.Addr().String(), nil), upstreamHost: up.Addr().String(), upstream: func(ctx context.Context) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", up.Addr().String())
 	}}
@@ -155,7 +155,7 @@ func TestASqueezedBodyIsKeptOnce(t *testing.T) {
 	}
 }
 
-// SEC-3337 L4: pages asking for the same file at once share one gzip, not one each.
+// Pages asking for the same file at once share one gzip, not one each.
 func TestPagesAskingAtOnceShareOneSqueeze(t *testing.T) {
 	var z squeezer
 	body := make([]byte, 4<<20)

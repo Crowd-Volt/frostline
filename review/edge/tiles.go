@@ -113,6 +113,10 @@ type grid struct {
 	streamed map[uint16]bool
 	// the last picture of the screen before this one (another size): no part of it goes again, its tiles are of the old screen
 	since uint32
+
+	media     float64 // when the device rendered the picture in now (media.go); 0: it did not say
+	sentMedia float64 // that of the newest frame that went, or goes
+	told      uint32  // the frame the page was told that of
 }
 
 var errNoPicture = errors.New("a picture this cannot read")
@@ -263,7 +267,7 @@ func (g *grid) lost(p *parcel) {
 
 // read says the page has the strip: it came over the stream. The newest frame is whole on the page once every part of it came
 // so. A part that went over a connection beside the stream may never have come: when those connections end, the rest of the
-// frame goes over the stream, and the page still lacks what went before (#3370). An older frame's part says nothing of the
+// frame goes over the stream, and the page still lacks what went before. An older frame's part says nothing of the
 // newest frame.
 func (s *strip) read() {
 	g := s.grid
@@ -300,7 +304,7 @@ func (g *grid) frame(limit int, budget float64) {
 		}
 	}
 	moved := g.moves(was, now, changed)
-	g.sent = g.seq
+	g.sent, g.sentMedia = g.seq, g.media
 	for try := 0; ; try++ {
 		level, keep := g.fit(len(changed)-len(moved), budget, moved)
 		if g.cut(limit, budget, level, changed, keep, try == 3) {

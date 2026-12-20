@@ -5,6 +5,8 @@ import { Sessions } from './sessions'
 import { LocalScroll, waitFor } from './localscroll'
 import type { CallRow, DeviceRow, DevicesReply, InputBody, Kind, StreamRecord } from './contract'
 import { type Edge, type LinkWords, Tiles } from './tiles'
+import { pictureMedia } from './media'
+import { Proof, type Proven, Unproven } from './proof'
 
 /** a device's screen as it is now: something a canvas can draw */
 export type Picture = ImageBitmap | HTMLCanvasElement
@@ -29,6 +31,8 @@ interface Live {
   /** the device session the picture is of: a later device with the same name is another one */
   session: string | null
   bitmap: Picture | null
+  /** when the device rendered that picture, as live.py said (lib/media.ts); behind the edge the edge says it */
+  media?: number
   behind: number
   drawDue: boolean
   seq: number
@@ -67,7 +71,9 @@ function withDisplay(x: DeviceRow, names: Map<string, string>): DeviceRow {
 
 export class Host {
   readonly origin: string
-  token: string
+  private readonly token: string
+  /** every request with the token goes through it: none before the server proved it holds the token (lib/proof.ts) */
+  private readonly proof: Proof
   devices: DeviceRow[] = []
   scope: 'host' | 'grant' = 'host'
   grantDevice: string | null = null
@@ -77,7 +83,8 @@ export class Host {
   private told = new Map<string, string>() // a give-back's note, until its call row comes
   private gaveBack = new Map<string, number>() // the ask (its start) a give-back answers: hidden from the click on, also in a list read before it ended
   replay = false
-  status: 'connecting' | 'ok' | 'token' | 'offline' = 'connecting'
+  /** foreign: the server on this address could not show it holds this page's token, so the page sent it nothing */
+  status: 'connecting' | 'ok' | 'token' | 'offline' | 'foreign' = 'connecting'
   version = 0
 
   private live = new Map<string, Live>()
@@ -85,7 +92,7 @@ export class Host {
   private sessions = new Sessions()
   private scrolls = new Map<string, LocalScroll>()
   private sceneSubs = new Map<string, Set<(part: Uint8Array) => void>>()
-  // the newest scene stream a tile opened for each name, on this link to the edge: a tile made later asks for it again (#3383)
+  // the newest scene stream a tile opened for each name, on this link to the edge: a tile made later asks for it again
   private sceneStreams = new Map<string, number>()
   private sceneLinkSubs = new Set<() => void>()
   /** the page draws devices from their scene where it can (#scene=1): a picture stays under it, and is cut from where not */
@@ -113,6 +120,24 @@ export class Host {
   constructor(origin = '', token = '') {
     this.origin = origin
     this.token = token
+    this.proof = new Proof(origin, token)
+  }
+
+  /** the server was not proven to hold the token: nothing was sent, and the page says why. A server that does not know the
+   *  token is not trusted to make the tab forget it either */
+  private unproven(why: Exclude<Proven, 'ok'>) {
+    this.status = why === 'foreign' ? 'foreign' : why === 'token' ? 'token' : 'offline'
+    this.bump()
+  }
+
+  /** a request with the token, to a proven server only (lib/proof.ts); throws Unproven, having said why, when it is not */
+  private async authed(path: string, init: RequestInit = {}): Promise<Response> {
+    try {
+      return await this.proof.request(path, init)
+    } catch (e) {
+      if (e instanceof Unproven) this.unproven(e.why)
+      throw e
+    }
   }
 
   /** the host refused the token: the tab forgets it too, so a reload asks for a new one. Only the page's own
@@ -174,7 +199,7 @@ export class Host {
       return
     }
     try {
-      const r = await fetch(this.origin + '/v1/devices', { headers: this.auth(), cache: 'no-store' })
+      const r = await this.authed('/v1/devices', { cache: 'no-store' })
       if (r.status === 401) {
         this.refused()
       } else if (r.ok) {
@@ -195,8 +220,8 @@ export class Host {
         }
         for (const name of [...this.stopping]) if (!this.devices.some((x) => x.name === name)) this.stopping.delete(name)
       } else this.status = 'offline'
-    } catch {
-      this.status = 'offline'
+    } catch (e) {
+      if (!(e instanceof Unproven)) this.status = 'offline'
     }
     this.bump()
   }
@@ -208,7 +233,7 @@ export class Host {
   private async loadApps() {
     this.appsAsked = true
     try {
-      const r = await fetch(this.origin + '/v1/apps', { headers: this.auth(), cache: 'no-store' })
+      const r = await this.authed('/v1/apps', { cache: 'no-store' })
       const j = r.ok ? await r.json() : { apps: [] }
       this.apps = [...(j.apps || [])].sort((a: { up: string; name: string }, b: { up: string; name: string }) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.up.localeCompare(b.up))
     } catch {
@@ -224,9 +249,9 @@ export class Host {
   async startDevice(app: { up: string; name: string }, name: string): Promise<{ ok: true } | { ok: false; why: string }> {
     let r: Response
     try {
-      r = await fetch(this.origin + '/v1/devices', {
+      r = await this.authed('/v1/devices', {
         method: 'POST',
-        headers: { ...this.auth(), 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ app: app.up, name }),
       })
     } catch {
@@ -252,7 +277,7 @@ export class Host {
       if (!this.starting.length) return
       let jobs: { id: string; state: string; why?: string }[] = []
       try {
-        const r = await fetch(this.origin + '/v1/jobs', { headers: this.auth(), cache: 'no-store' })
+        const r = await this.authed('/v1/jobs', { cache: 'no-store' })
         if (r.ok) jobs = (await r.json()).jobs || []
       } catch {
         /* the next tick asks again */
@@ -322,17 +347,20 @@ export class Host {
   }
 
   private async read(key: string, ac: AbortController) {
-    const r = await fetch(`${this.origin}/v1/stream?d=${key}&tiles=1`, { headers: this.auth(), signal: ac.signal, cache: 'no-store' })
+    const r = await this.authed(`/v1/stream?d=${key}&tiles=1`, { signal: ac.signal, cache: 'no-store' })
     if (r.status === 401) {
       this.refused()
       this.bump()
       return
     }
     if (!r.ok || !r.body) throw new Error('stream ' + r.status)
+    // the proof holds while this stream is open; once it ends, whatever listens there next proves itself first
+    const ended = this.proof.hold()
     ac.signal.addEventListener('abort', () => this.untile())
     try {
       await this.records(r.body.getReader())
     } finally {
+      ended()
       if (this.streamAbort === ac) this.untile()
     }
   }
@@ -391,7 +419,7 @@ export class Host {
         // a new link: the edge's scene streams for this page count from the start again
         this.sceneStreams.clear()
         this.sceneLinkSubs.forEach((fn) => fn())
-        this.tiles = new Tiles(this.origin || location.origin, this.token, rec as unknown as Edge, (name, c) => this.show(name, c), (w) => this.linkWords(w), (name, m) => {
+        this.tiles = new Tiles(this.origin || location.origin, this.proof, rec as unknown as Edge, (name, c) => this.show(name, c), (w) => this.linkWords(w), (name, m) => {
           const l = this.local(name)
           if (m.anew) l.changed()
           l.frame(m.seq, m.base, m.by, m.area, performance.now())
@@ -409,6 +437,9 @@ export class Host {
         return true
       case 'link':
         this.tiles?.words(rec as unknown as LinkWords)
+        return true
+      case 'media': // when the device rendered a frame, over the stream while no connection beside it is up
+        this.tiles?.media(rec)
         return true
       default:
         return false
@@ -493,6 +524,7 @@ export class Host {
             s.seq = seq
             const old = s.bitmap
             s.bitmap = bmp
+            s.media = pictureMedia(r.media)
             for (const fn of this.frameSubs.get(rec.device) || []) fn(bmp)
             if (old instanceof ImageBitmap) old.close()
           })
@@ -583,6 +615,10 @@ export class Host {
   lastFrame(name: string): Picture | null {
     return this.live.get(name)?.bitmap || null
   }
+  /** when the device rendered the picture lastFrame gives now, or undefined when no one said */
+  pictureMedia(name: string): number | undefined {
+    return this.tiles ? this.tiles.mediaOf(name) : this.live.get(name)?.media
+  }
   size(name: string): { w: number; h: number } | null {
     const s = this.live.get(name)?.size
     if (s) return s
@@ -622,9 +658,9 @@ export class Host {
   async claim(name: string): Promise<LeaseResult> {
     const mine = this.leases.get(name)
     try {
-      const r = await fetch(`${this.origin}/v1/d/${encodeURIComponent(name)}/lease`, {
+      const r = await this.authed(`/v1/d/${encodeURIComponent(name)}/lease`, {
         method: 'POST',
-        headers: { ...this.auth(), 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lease: mine?.id ?? null }),
       })
       const j = await r.json().catch(() => ({}))
@@ -654,7 +690,7 @@ export class Host {
   /** stop a device: your control of it first, then the device. Its tile says "Stopping…" until the host drops it. */
   async stop(name: string): Promise<boolean> {
     await this.release(name)
-    const r = await fetch(`${this.origin}/v1/d/${encodeURIComponent(name)}`, { method: 'DELETE', headers: this.auth() }).catch(() => null)
+    const r = await this.authed(`/v1/d/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(() => null)
     if (!r || !(r.status === 202 || r.ok)) return false
     this.stopping.add(name)
     this.bump()
@@ -675,9 +711,9 @@ export class Host {
     if (ask?.since) this.gaveBack.set(name, ask.since)
     this.devices = this.devices.map((x) => this.withAsk(x))
     this.bump()
-    const r = await fetch(`${this.origin}/v1/d/${encodeURIComponent(name)}/lease`, {
+    const r = await this.authed(`/v1/d/${encodeURIComponent(name)}/lease`, {
       method: 'DELETE',
-      headers: { ...this.auth(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(note ? { lease: mine.id, note } : { lease: mine.id }),
       keepalive: beacon,
     }).catch(() => null)
@@ -717,15 +753,22 @@ export class Host {
       const a = await this.tiles.input(name, body)
       return a.status ? { ok: a.status < 300, status: a.status, retry: 0 } : null
     }
-    const r = await fetch(`${this.origin}/v1/d/${encodeURIComponent(name)}/input`, {
+    const r = await this.authed(`/v1/d/${encodeURIComponent(name)}/input`, {
       method: 'POST',
-      headers: { ...this.auth(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }).catch(() => null)
     return r && { ok: r.ok, status: r.status, retry: Number(r.headers.get('Retry-After')) || 0 }
   }
 
-  private auth(): Record<string, string> {
-    return { Authorization: 'Bearer ' + this.token }
+  /** a link to one device for an hour ("Share access"): the grant's link, or null when the host gave none */
+  async share(name: string): Promise<string | null> {
+    const r = await this.authed('/v1/grants', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device: name, minutes: 60 }),
+    }).catch(() => null)
+    const j = r && r.ok ? await r.json().catch(() => null) : null
+    return typeof j?.token === 'string' ? `${location.origin}${location.pathname}#t=${j.token}&d=${encodeURIComponent(name)}` : null
   }
 }

@@ -4,6 +4,15 @@
 // by one. This also carries the person's input, on a connection no picture uses.
 
 import { RoundTrip } from './localscroll'
+import { FrameMedia, mediaRecord } from './media'
+
+/** how a picture connection gets the token for its first message (lib/proof.ts): only from a server proven to hold it */
+export interface Gate {
+  /** the token once the server is proven, else null: the connection then ends with nothing sent */
+  token(): Promise<string | null>
+  /** a connection closed: the next one may reach another listener, so the server proves itself again first */
+  lost(): void
+}
 
 export interface Edge {
   source: 'edge'
@@ -27,6 +36,7 @@ export interface LinkWords {
 const TILES = 1
 const WORDS = 2
 const SCENE = 3 // a part of a device's scene (review/edge/feedwire.go): [3, number, clock, index, part]
+const MEDIA = 4 // when the device rendered a frame (review/edge/media.go): [4, its media record as JSON]
 const PACKET_HEAD = 9
 const STRIP_HEAD = 15
 const TILE_HEAD = 4
@@ -47,6 +57,7 @@ interface Screen {
   sharper: Strip[] // for a frame that is not on the screen yet
   kept: Map<number, HTMLCanvasElement> // what frames showed that one on its way may start from
   spare: HTMLCanvasElement[]
+  media: FrameMedia // when the device rendered the frame on the screen
 }
 
 interface Strip {
@@ -113,7 +124,7 @@ export class Tiles {
 
   constructor(
     private base: string,
-    private token: string,
+    private gate: Gate,
     private edge: Edge,
     private onPicture: (device: string, c: HTMLCanvasElement) => void,
     private onWords: (w: LinkWords) => void,
@@ -146,19 +157,26 @@ export class Tiles {
     ws.binaryType = 'arraybuffer'
     let up = false
     ws.onopen = () => {
-      up = true
-      ws.send(JSON.stringify({ viewer: this.edge.viewer, token: this.token, talk: i === 0 }))
-      this.lanes[i] = ws
+      // the token goes only to a server that proved it holds it: a reconnect may reach a new listener on this port
+      this.gate.token().then((token) => {
+        if (!token || this.closed || ws.readyState !== WebSocket.OPEN) return ws.close()
+        up = true
+        ws.send(JSON.stringify({ viewer: this.edge.viewer, token, talk: i === 0 }))
+        this.lanes[i] = ws
+      })
     }
     ws.onmessage = (e) => {
       const bytes = new Uint8Array(e.data as ArrayBuffer)
       if (bytes[0] === TILES) this.packet(bytes)
       else if (bytes[0] === SCENE) this.scene(bytes)
+      else if (bytes[0] === MEDIA) this.mediaSaid(bytes.subarray(1))
       else if (bytes[0] === WORDS) this.words(JSON.parse(decoder.decode(bytes.subarray(1))))
     }
     ws.onclose = () => {
       this.lanes[i] = null
-      if (!this.closed) setTimeout(() => !this.closed && this.open(i), up ? 300 : 3000)
+      if (this.closed) return
+      if (up) this.gate.lost()
+      setTimeout(() => !this.closed && this.open(i), up ? 300 : 3000)
     }
   }
 
@@ -176,7 +194,7 @@ export class Tiles {
     const n = Math.ceil(w / this.edge.cell) * Math.ceil(h / this.edge.cell)
     this.screens.set(index, {
       device, canvas, ink: canvas.getContext('2d')!, cols: Math.ceil(w / this.edge.cell), seq: new Uint32Array(n), level: new Uint8Array(n).fill(255),
-      shown: 0, frames: new Map(), sharper: [], small: new Map(), kept: new Map(), spare: [],
+      shown: 0, frames: new Map(), sharper: [], small: new Map(), kept: new Map(), spare: [], media: new FrameMedia(),
     })
     const early = this.early
     this.early = []
@@ -224,6 +242,26 @@ export class Tiles {
       for (const n of this.drawn) if (n + 2 * WINDOW < number) this.drawn.delete(n)
     }
     this.receipt()
+  }
+
+  /** the edge's media record, over the stream or the connection for talk: a frame's render time, kept with the frame */
+  media(rec: unknown) {
+    const m = mediaRecord(rec)
+    if (m) this.screens.get(m.index)?.media.heard(m.seq, m.media)
+  }
+
+  private mediaSaid(line: Uint8Array) {
+    try {
+      this.media(JSON.parse(decoder.decode(line)))
+    } catch {
+      // not JSON: the frame shows without it
+    }
+  }
+
+  /** when the device rendered the frame its screen shows, if the edge said */
+  mediaOf(device: string): number | undefined {
+    for (const s of this.screens.values()) if (s.device === device) return s.media.shown
+    return undefined
   }
 
   /** what a device's scene tile says to its feed on the edge: [3, index, at most 1 KB] */
@@ -309,6 +347,7 @@ export class Tiles {
     const drawn = tiles.length ? this.draw(s, tiles, false) : 0
     this.onMoved(s.device, { seq, base: f.base, by: most.by, area: most.area, anew: !most.cells && drawn > s.seq.length / 2 })
     s.shown = seq
+    s.media.showing(seq)
     for (const [n, old] of s.kept) {
       if (n >= f.base) continue
       s.kept.delete(n)

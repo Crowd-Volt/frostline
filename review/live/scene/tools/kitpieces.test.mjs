@@ -83,7 +83,7 @@ test('a piece that is not a 200, or says no size, rejects', async () => {
   await assert.rejects(kitPieces('/canvaskit/', nosize, PIN), /no CanvasKit pieces/);
 });
 
-test('the page takes CanvasKit only when its bytes are the pinned ones (SEC-3357 F3)', () => {
+test('the page takes CanvasKit only when its bytes are the pinned ones', () => {
   const pins = { 'canvaskit.wasm': createHash('sha256').update(wasm).digest('hex') };
   assert.equal(pinned('canvaskit.wasm', wasm, pins), wasm);
   const other = wasm.slice(); other[1000] ^= 1;
@@ -168,7 +168,7 @@ test('one lane first; every lane once a piece came or after KIT_RAMP_MS, whichev
   }
 });
 
-test('once kitPieces is done, on the pieces or on a failure, no ramp timer is left and nothing more is asked for (SEC-3406 FU-1)', async () => {
+test('once kitPieces is done, on the pieces or on a failure, no ramp timer is left and nothing more is asked for', async () => {
   const packed = gzipSync(wasm, { level: 9 });
   const set = globalThis.setTimeout, clear = globalThis.clearTimeout, ramps = new Set();
   globalThis.setTimeout = (f, ms, ...a) => {

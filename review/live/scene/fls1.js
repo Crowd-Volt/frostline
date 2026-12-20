@@ -1,4 +1,4 @@
-// FLS1 v1.0: the scene stream's wire format, decoded from untrusted bytes.
+// FLS1 v1.0: the scene stream's wire format (docs/scene/FLS1.md), decoded from untrusted bytes.
 //
 // The stream starts in DisplayHost, a guest process, so every byte is hostile: each read is bounds-checked, every size and
 // count has a hard cap (LIMITS), numbers must be finite, and a bad message throws FormatError without touching the scene.

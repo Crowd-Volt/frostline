@@ -179,6 +179,18 @@ def apple_sourced_in_kit(files, apple):
                   if h in apple['sha256'] or (n.startswith('stack/setup/') and n[len('stack/setup/'):] in apple['files']))
 
 
+# the review tree's ops tools: the review-bundle server, the lab take-over, the state differ (and its committed binary), the
+# page's replay server and its data, the flows, the tests and the renderer's own tools. Nothing in the browser view needs
+# them, and they are never public: a kit that would carry one is not made
+REVIEW_OPS = __import__('re').compile(
+    r'(?:^|/)review/(?:(?:serve|takeover_lab)\.py$|statediff/|canvas/dev/|flows/|tests/|live/scene/tools/)')
+
+
+def review_ops_in_kit(files):
+    """the kit paths of FILES (KIT-FILES.json's list) that are one of the review tree's ops tools (REVIEW_OPS)"""
+    return sorted(n for n in files if REVIEW_OPS.search(n))
+
+
 def stage_setup_vendor(setup, include_ipsw=False):
     vendor = setup / 'vendor'
     ipsw = vendor / 'ipsw/ipsw'
@@ -649,6 +661,14 @@ _canvaskit = _fetch_canvaskit.canvaskit_dir(CACHE)
 for _n in sorted(_fetch_canvaskit.FILES):
     put('stack/canvaskit/' + _n, _canvaskit / _n)
 put('stack/canvaskit/NOTICES.txt', Path(__file__).resolve().parent / 'canvaskit-NOTICES.txt')
+# the browser view (`frostline view`, canon/go/cli/view runs it): the canvas server and the page it serves, the page built from
+# review/canvas/src (canon/ci/canvas_build_gate.py holds dist to a rebuild of it). The drawn renderer is in the page's build.
+_review = C.parent / 'review'
+for _n in ('live.py', 'appfiles.py'):
+    put('stack/review/live/' + _n, _review / 'live' / _n)
+for _p in sorted((_review / 'canvas/dist').rglob('*')):
+    if _p.is_file():
+        put('stack/review/canvas/dist/' + _p.relative_to(_review / 'canvas/dist').as_posix(), _p)
 put('bin/frostline', text='#!/bin/sh\n# frostline CLI (installed kit). FROSTLINE_HOME defaults to this kit.\n'
     'HERE=$(cd "$(dirname "$0")/.." && pwd)\nexport FROSTLINE_HOME="${FROSTLINE_HOME:-$HERE}"\n'
     'export FROSTLINE_STATE="${FROSTLINE_STATE:-$HOME/.local/state/frostline}"\n'
@@ -983,6 +1003,9 @@ for p in sorted(STAGE.rglob('*')):
 _apple = apple_sourced_in_kit(files, apple_sourced(S / 'setup'))
 if _apple:
     raise SystemExit('make_kit: Apple files never ship in a kit (frostline setup fetches them): %s' % ', '.join(_apple))
+_ops = review_ops_in_kit(files)
+if _ops:
+    raise SystemExit('make_kit: the review tree\'s ops tools never ship in a kit (the browser view needs none): %s' % ', '.join(_ops))
 content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 kit['kit'] = {'recipe_content_sha256': content, 'frostline_overlay_version': content, 'files': len(files)}
 put('stack/core.json', text=json.dumps(kit, indent=1, sort_keys=True) + '\n')

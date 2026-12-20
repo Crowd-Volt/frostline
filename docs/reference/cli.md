@@ -7,7 +7,7 @@ piped or with `--json`, and take `--device NAME` to pick a device. [What you can
 with examples.
 
 - [Start](#start): setup, app, up, relaunch, down, device, state
-- [Look and touch](#look-and-touch): look, tap, type, key, swipe, gesture
+- [Look and touch](#look-and-touch): look, tap, type, key, swipe, gesture, view
 - [Wait and check](#wait-and-check): wait, expect, record
 - [When things go wrong](#when-things-go-wrong): doctor, logs, autopsy, report, status, gc
 - [Tests and agents](#tests-and-agents): test, run, mcp
@@ -1179,6 +1179,46 @@ See also
   frostline swipe
   frostline tap
   frostline gesture --help-all (every flag in full)
+```
+
+### `frostline view`
+
+```text
+Your devices in a browser
+
+Starts this account's browser view, if it is not running, and prints its link. The page shows
+every device of this account, drawn live, with the calls an agent makes on it. Take over a device
+to drive it with the mouse and keyboard, and give it back with a note for the agent. The server is
+the kit's live.py, run as your systemd user unit frostline-view. It listens on loopback, on a port
+of this account's own, and keeps it until --stop.
+
+Usage
+  frostline view [--listen ADDR:PORT] [--no-scene] [--new-token] [--json]
+  frostline view --stop
+
+Examples
+  frostline view
+  frostline view --json
+  frostline view --stop
+
+Flags
+  --listen ADDR:PORT  listen here instead: loopback or the tailnet (100.64.0.0/10) only, since the
+                      page is plain HTTP (a LAN address is refused); PORT 0 takes any free one
+  --no-scene          pictures only: no drawn view
+  --new-token         make a new token; every open page and every link given out ends
+  --stop              stop the server
+  --json              print {url, listen, scene}
+
+The link
+  The link holds your token, after #, so the browser never sends it in a request line. Anyone with
+  the link can see and drive your devices: keep it like an ssh key. The browser's history may keep
+  it too. It is printed to this terminal only, never to the server's journal, and only once this
+  account's own server holds the port; the page sends the token only to a server that first proves
+  it holds it. From a laptop, forward the port: ssh -N -L PORT:127.0.0.1:PORT you@BOX, then open
+  the link there. Share one device for an hour from the page itself (Share access).
+
+See also
+  frostline help look
 ```
 
 ## Wait and check

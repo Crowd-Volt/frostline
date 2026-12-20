@@ -38,7 +38,7 @@ test('a duration of forever (an infinite one on the device) holds the start valu
     assert.ok(progress(held, t).p < 1e-30);
   }
   assert.deepEqual(phase(held, 400), { moving: false, next: 447.79 });   // before it begins: its start is the next change
-  // a repeatDuration short of forever still ends it: the page wakes at its end (SEC-3399 FU1), and then it is gone
+  // a repeatDuration short of forever still ends it: the page wakes at its end, and then it is gone
   const bounded = decodeAnim({ ...base, kind: ANIM_KIND.BASIC, begin: 100, duration: 1e38, repeatDuration: 2, from: [0.5], to: [1], tf: null, fill: FILL.NONE, flags: 0 });
   assert.deepEqual(phase(bounded, 101), { moving: false, next: 102 });
   assert.equal(progress(bounded, 103), null);
@@ -185,12 +185,12 @@ test('an A8 image keeps the area reduction: image() passes its format on to area
   assert.deepEqual(seen, [true, false]);
 });
 
-// a seeded source for the hostile cases below (SEC-3382): the same cases on every run
+// a seeded source for the hostile cases below: the same cases on every run
 function seeded(seed) { return () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 test('the device taps stay inside the texels read, weigh 1 in all, and take at most DEVICE_TAPS samples whatever the ratio', () => {
   const rand = seeded(3382), rnd = (a, b) => a + rand() * (b - a);
-  for (let it = 0; it < 20000; it++) {   // as areaReduced calls it (SEC-3382's fuzz, seeded)
+  for (let it = 0; it < 20000; it++) {   // as areaReduced calls it (a seeded fuzz)
     const W = Math.floor(rnd(1, 3000)), u0 = rand() < .3 ? 0 : rnd(0, W - 1), u1 = rand() < .3 ? W : rnd(u0 + 1e-3, W);
     const dw = (u1 - u0) / rnd(1.25, 3.5), ox = rand(), sx = (u1 - u0) / dw;
     const c0 = Math.floor(rnd(-5, dw + 5)), c1 = c0 + Math.floor(rnd(1, 70));
@@ -220,7 +220,7 @@ test('areaReduced refuses the device kind out of its range and never reads past 
   assert.ok(im.areaReduced('big', [0, 0, 400, 4], 4, 4, 0, 0, [0, 0, 4, 4], budget, 'area'));
   const rand = seeded(1218), rnd = (a, b) => a + rand() * (b - a);
   const bad = [NaN, Infinity, -Infinity, -0, 0, -1, 1e-300, 1e300, Number.MIN_VALUE], cases = [];
-  for (let it = 0; it < 1500; it++) {   // hostile parts, sizes, phases and columns (SEC-3382's, seeded)
+  for (let it = 0; it < 1500; it++) {   // hostile parts, sizes, phases and columns (seeded)
     const W = Math.floor(rnd(1, 600)), H = Math.floor(rnd(1, 600)), u0 = rnd(-50, W + 50), v0 = rnd(-50, H + 50);
     const c0 = Math.floor(rnd(-70, 300)), r0 = Math.floor(rnd(-70, 300));
     cases.push([W, H, [u0, v0, u0 + rnd(-5, W), v0 + rnd(-5, H)], rnd(-2, 300), rnd(-2, 300), rnd(-0.5, 1.5), rnd(-0.5, 1.5),
@@ -605,7 +605,7 @@ test('a shadow draws under its layer: the rounded rect moved by the offset, its 
   assert.deepEqual(draw({ background: red, shadow: shadow(NOPATH, 0) }).map(x => x.kind), [FILLS.SOLID, FILLS.SOLID]);
 });
 
-test('a shadow is charged as an offscreen pass, and its blur is at most SHADOW_SIGMA_PX_MAX device pixels at any scale (SEC-3365 F4, F5)', () => {
+test('a shadow is charged as an offscreen pass, and its blur is at most SHADOW_SIGMA_PX_MAX device pixels at any scale', () => {
   const red = { space: 0, r: 1, g: 0, b: 0, a: 1 };
   const path = { hash: 'ef'.repeat(16), verbs: new Uint8Array([0, 1, 1, 1, 4]), coords: new Float32Array([0, 0, 20, 0, 20, 10, 0, 10]) };
   const shadow = p => ({ color: { space: 0, r: 0, g: 0, b: 0, a: 1 }, opacity: 0.5, radius: 10, offset: [0, 2], path: p });
@@ -633,7 +633,7 @@ test('a shadow is charged as an offscreen pass, and its blur is at most SHADOW_S
   assert.equal(p.sigma, SHADOW_SIGMA_PX_MAX);
 });
 
-// ---- what a scene may ask of the page: compose's budget, and numbers that are none (SEC-scene-delta2 D2, N6) --------------
+// ---- what a scene may ask of the page: compose's budget, and numbers that are none --------------
 const box = (id, ctx, w, h, more = {}, kind = KIND.LAYER) => [{ op: OP.NODE, id, kind, ctx }, { op: OP.PROPS, id, props: {
   bounds: [0, 0, w, h], position: [w / 2, h / 2], anchor: [0.5, 0.5], background: { space: 0, r: 1, g: 0, b: 0, a: 1 }, ...more } }];
 const sceneOf = ops => {
@@ -753,7 +753,7 @@ test('an image a float32 rounding off the pixel grid is drawn 1:1', () => {
   assert.equal(draw(244.5).ok, false);                                      // between texels: filtered
 });
 
-// SEC-scene-delta3 W1: k was round(image width / drawn width) with no limit, and each reduced pixel reads k x k: a 183-byte
+// k was once round(image width / drawn width) with no limit, and each reduced pixel reads k x k: a 183-byte
 // scene with a 100x100 image in a layer 1e-18 pt wide hung the page
 test('an image is reduced by 2 to 8 and no more', () => {
   const tried = size => {
@@ -768,7 +768,7 @@ test('an image is reduced by 2 to 8 and no more', () => {
   for (const size of [100 / 9, 1, 1 / 256, 1e-18, 1e-300, 0]) assert.equal(tried(size), 0, `${size} pt`);
 });
 
-// ---- one budget, charged before the work (SEC-scene-delta3 W2) ------------------------------------------------------------
+// ---- one budget, charged before the work ------------------------------------------------------------
 const many = (n, f, more = []) => {   // n children of the root, 16000 to a group
   const ops = [], tops = [];
   for (let k = 0, id = 2; k < n;) {

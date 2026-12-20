@@ -218,7 +218,7 @@ test('the drawer: a backdrop in a group samples the surface through snap, and wi
   d2.backdrop(b);
   assert.equal(d2.cuts.length, 1);
   assert.ok(d2.grid.some(x => x === 1), 'its cells count as cut');
-  // SEC-3389 FU2: snap there, but no snapshot of the box (off the surface): cut the same way, nothing drawn
+  // Snap there, but no snapshot of the box (off the surface): cut the same way, nothing drawn
   const { CK: ck4, canvas: c4 } = recordingCK();
   const d4 = drawer(ck4, c4, () => null);
   d4.backdrop(b);

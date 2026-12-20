@@ -10,7 +10,7 @@
   },
   {
    "path": "canon/darling/base_replay.py",
-   "sha256": "e52b4aaa51f1476f5f2ea376e03658e532d4cffd44f51501da42cd286c743a96"
+   "sha256": "9086c8cec3f617ddeadd0df2b749c2da4429f43f682c479901ce692ffb745878"
   },
   {
    "path": "canon/darling/core_public.py",
@@ -1389,6 +1389,34 @@
    "sha256": "0458c42727dbbd31ba909db00037c5d15d00161fde01bacc7aaa1d5b84f92312"
   },
   {
+   "path": "canon/darling/series/0349-D369-darlingserver-handles-throws-where-they-run.patch",
+   "sha256": "bd7d9eb1fe83aeb5842dbb996bf7b18d3d340e1970be2ec96595b67aafccf621"
+  },
+  {
+   "path": "canon/darling/series/0350-D370-a-kernelsync-callbacks-throw-reaches-its-caller.patch",
+   "sha256": "997713db5e93895ce7f906198b5d04f027ca5f01956e2d7be516f4ab98c1a0e6"
+  },
+  {
+   "path": "canon/darling/series/0351-D371-an-interrupt-keeps-its-handlers-stack-while-the-interrupted-call-waits-again.patch",
+   "sha256": "3816cadf242778d106ee0ca24c90727309681229e2438f7cb3ddbf4a128d96a0"
+  },
+  {
+   "path": "canon/darling/series/0352-D372-a-registration-added-with-ev-vanished-waits-for-its-owners-delete-after-close.patch",
+   "sha256": "a70ee2aa85ff99b2f87654ec71e1bdfbdbcd7e69386b46f1a21883f6a182a7ac"
+  },
+  {
+   "path": "canon/darling/series/0353-D373-no-throw-crosses-into-the-duct-tape-and-the-worker-kills-by-pidfd.patch",
+   "sha256": "5cdb7e107bb340d7a30d091856420b425df7fd63cff0a43c7be13bbd2a41ac6c"
+  },
+  {
+   "path": "canon/darling/series/0354-D374-no-call-is-taken-while-an-interrupt-is-entered.patch",
+   "sha256": "645b644dec6cb7aac8b435d0d03a05c873e826ca7a404e3dbe25fd6895a8a414"
+  },
+  {
+   "path": "canon/darling/series/0355-D375-kept-at-close-ghosts-go-first-from-a-full-table.patch",
+   "sha256": "c81f2ca3bd349caca9396c2122f92bc23ad281cb04a77ecb22122cf49d38442a"
+  },
+  {
    "path": "canon/darling/superseded.json",
    "sha256": "613068de7cb30a3ed7548e3e97c25a4f939c0983a017ccdbbbaad31e47390c2a"
   },
@@ -1413,6 +1441,6 @@
    "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
   }
  ],
- "private_commit": "688dffd2e1aa838a12be5a2aff7e90b0c4819be0",
- "release": "4.38.47"
+ "private_commit": "4a68d167865934717657b30d9c58d1bee39b41b9",
+ "release": "4.38.48"
 }

@@ -139,8 +139,11 @@ func hostReadHelper(file, function string) bool {
 		"cli/agentdevice/admit_linux.go:socketHolders",                   // host: the /proc entries of the account's own processes, to find who holds a loopback socket
 		"cli/agentdevice/admit_linux.go:holdsSocket",                     // host: /proc/PID/fd links of one of those processes
 		"cli/agentdevice/admit_linux.go:readCmdline",                     // host: /proc/PID/cmdline of a process holding an adapter connection, for the leaked secret
+		"cli/view/held_linux.go:listeners",                               // host: /proc/net/tcp and tcp6 of the account's own view unit, the kernel's listening sockets
+		"cli/view/held_linux.go:socketsOf",                               // host: /proc/PID/fd links of the view unit's main process, to see that it holds the listener
 		"cli/agentdevice/run.go:privateDir",                              // host: lstat of the caller's own runtime or --config-out folder, owner and mode checked
 		"cli/agentdevice/run.go:writeConfig",                             // host: creates the standalone remote config, O_EXCL|O_NOFOLLOW, 0600, in that checked folder
+		"cli/view/view.go:readPrivate",                                   // host: the account's own view token and ready file, O_NOFOLLOW, regular, its own, mode 600
 		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
 		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder

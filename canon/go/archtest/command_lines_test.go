@@ -35,6 +35,7 @@ var hostPrograms = map[string]string{
 	"cli/agentdevice/run.go":                 "the caller's own agent-device client, as typed after --",
 	"cli/lforward/owner_darwin.go":           "lsof",
 	"cli/local/call.go":                      "systemctl",
+	"cli/view/units_linux.go":                "systemctl and systemd-run: the account's own user manager, for the view's unit",
 	"cli/rn/proxy_peer.go":                   "systemctl",
 	"adapters/hostfacts/fork_linux.go":       "systemctl (show FreezerState)",
 	"adapters/hostfacts/pause_linux.go":      "systemctl (freeze, thaw: device pause and device resume)",

@@ -11,7 +11,7 @@
 //   feed.anew()       // the page's link to the edge is a new one: its streams count from the start again
 //   feed.end()        // the tile goes away
 //
-// A tile can be made while its device's scene already streams (the grid's tile gives way to the focused one, #3383): that
+// A tile can be made while its device's scene already streams (the grid's tile gives way to the focused one): that
 // stream's STATUS went before it was there, so `known` (the newest stream the page opened for the device, which onStream
 // hears) is asked for again at once, and the edge starts a stream of its own from the base.
 

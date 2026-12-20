@@ -41,7 +41,8 @@ type tileLink struct {
 	end     context.CancelFunc
 	id      string
 	auth    string // the Authorization its stream was opened with: the canvas server judged it, and judges each input by it
-	host    string
+	host    string // the Host its stream was opened with: its other connections name the same
+	stream  net.Conn
 	mu      sync.Mutex
 	sockets []*socket // the first is the one for talk
 	talk    *socket
@@ -111,7 +112,8 @@ func (s *server) pictures(c net.Conn, from *bufio.Reader, request *head) error {
 		return errSocket
 	}
 	defer t.leave(k)
-	s.trust(c)
+	s.trust(c, t.auth)
+	k.heard = func() { s.touch(c, t.stream) } // a page at rest still answers pings: its stream is not idle
 	k.said = func() { t.spoke.Store(time.Now().UnixNano()) }
 	k.said()
 	stop := context.AfterFunc(t.ctx, func() { drop(c) })
@@ -208,7 +210,7 @@ func (t *tileLink) relay(ctx context.Context) {
 	waiting := map[int64]input{}
 	next, failed := int64(1), int64(-1)
 	client := &http.Client{Transport: &http.Transport{IdleConnTimeout: 20 * time.Second,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return t.server.upstream(ctx) }}}
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return t.server.dial(ctx) }}} // proven first
 	defer client.CloseIdleConnections()
 	for {
 		select {
@@ -254,7 +256,7 @@ func (t *tileLink) post(ctx context.Context, client *http.Client, in *input) ans
 		if err != nil {
 			return answer{ID: in.ID, Status: 400}
 		}
-		request.Host = t.host
+		request.Host = t.server.upstreamHost
 		request.Header.Set("Authorization", t.auth)
 		request.Header.Set("Content-Type", "application/json")
 		reply, err := client.Do(request)
@@ -307,14 +309,14 @@ func (s *server) endSilent(auth string, now time.Time) {
 }
 
 // page serves one page until its stream ends.
-func (s *server) page(ctx context.Context, v *viewer, l *link, out *chunks, request *head) error {
+func (s *server) page(ctx context.Context, c net.Conn, v *viewer, l *link, out *chunks, request *head) error {
 	raw := make([]byte, 18)
 	if _, err := rand.Read(raw); err != nil {
 		return err
 	}
 	ctx, end := context.WithCancel(ctx)
 	defer end()
-	t := &tileLink{server: s, ctx: ctx, end: end, id: hex.EncodeToString(raw), auth: request.fields.Get("Authorization"), host: request.fields.Get("Host"),
+	t := &tileLink{server: s, ctx: ctx, end: end, id: hex.EncodeToString(raw), auth: request.fields.Get("Authorization"), host: request.fields.Get("Host"), stream: c,
 		heard: make(chan []byte, 64), sceneHeard: make(chan []byte, 64), inputs: make(chan input, 16), answers: map[int64]answer{}, wake: v.wake}
 	s.viewers.Store(t.id, t)
 	defer s.viewers.Delete(t.id)

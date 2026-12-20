@@ -144,6 +144,7 @@ export function DevicesPage({ host }: { host: Host }) {
 
   let body: ReactNode
   if (host.status === 'token') body = <NeedsLink />
+  else if (host.status === 'foreign') body = <NotYours />
   else if (host.status === 'connecting') body = null
   else if (host.status === 'offline' && !devices.length) body = <Offline />
   else if (!devices.length && !host.starting.length)
@@ -592,14 +593,9 @@ function DeviceMenu({ host, d, grantOnly, replay, onStopped }: { host: Host; d: 
     notify('Link copied. It opens this device for anyone signed in to this host.')
   }
   const share = async () => {
-    const r = await fetch('/v1/grants', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + host.token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device: d.name, minutes: 60 }),
-    }).catch(() => null)
-    const j = r && r.ok ? await r.json() : null
-    if (!j?.token) return notify('Sharing isn’t available here.')
-    await navigator.clipboard.writeText(`${location.origin}${location.pathname}#t=${j.token}&d=${encodeURIComponent(d.name)}`).catch(() => {})
+    const link = await host.share(d.name)
+    if (!link) return notify('Sharing isn’t available here.')
+    await navigator.clipboard.writeText(link).catch(() => {})
     notify('Link copied. It reaches this device only, for an hour.')
   }
   const stop = async () => {
@@ -830,6 +826,21 @@ function NeedsLink() {
         <h1 className="text-body font-semibold text-fg">This page needs its link</h1>
         <p className="mt-2 text-ui text-fg-2">
           Open the address the host printed when it started. It ends in <code className="font-mono text-fg">#t=…</code>, which signs this tab in.
+        </p>
+      </div>
+    </Centered>
+  )
+}
+
+function NotYours() {
+  return (
+    <Centered>
+      <div className="max-w-[420px] text-center">
+        <h1 className="text-body font-semibold text-fg">This server is not yours</h1>
+        <p className="mt-2 text-ui text-fg-2">
+          Whatever answers on this address could not show it holds your link’s token, so the page sent it nothing. Your own
+          server may have stopped and another account taken its port. Run <code className="font-mono text-fg">frostline view</code> again
+          and open the link it prints.
         </p>
       </div>
     </Centered>

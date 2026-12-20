@@ -34,7 +34,7 @@ const (
 	againEvery  = 6 * time.Second // then one more each this long
 )
 
-// againBudget is what a page's asks may restart across all the feeds of its link (#3383): a page that makes tiles anew in a
+// againBudget is what a page's asks may restart across all the feeds of its link: a page that makes tiles anew in a
 // loop, or asks for every device's stream, restarts no more than againBurst at once and one each againEvery after, whatever
 // each feed's own floor allows. An ask past it waits its turn; none is dropped. nil: no budget (a feed made alone, in tests).
 type againBudget struct {
@@ -530,7 +530,7 @@ func (f *sceneFeed) hear(raw []byte) {
 	}
 	if s.Covers != nil && s.Stream != nil {
 		// a page on another stream covers nothing: an older stream's, or a tile made anew that has none yet (-1), whose
-		// pictures must come at once (#3383)
+		// pictures must come at once
 		f.covered = *s.Covers && *s.Stream == int64(f.stream) && f.z != nil
 	}
 	if s.Drawn != nil && *s.Drawn >= 0 && *s.Drawn <= 1 {

@@ -879,7 +879,7 @@ function portalReason(st, node, ctx) {
   if (p.flags & ~PORTAL_KNOWN) return 'portal flags';
   if (!(p.flags & PORTAL.MATCHES_POSITION)) return 'portal position';
   if (!(p.flags & PORTAL.MATCHES_TRANSFORM)) return 'portal transform';
-  // SEC-glassB-prenote C13 (cycles, tap and page): a source in another context can host this portal's context again, a
+  // Cycles across contexts (in the tap and on the page): a source in another context can host this portal's context again, a
   // cycle the tap cannot see. So no portal draws inside a portal's replay (replay depth 1), a source on the stack is a
   // cycle, the replays are capped at PORTAL_REPLAYS, and each replayed node is charged to the budget as any other
   if (ctx.portal) return 'portal in portal';

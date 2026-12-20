@@ -29,9 +29,11 @@ type record struct {
 	Session string `json:"session,omitempty"`
 	Live    *int   `json:"live,omitempty"` // a status: the device's live session started or ended
 	Bytes   int    `json:"bytes,omitempty"`
-	line    []byte
-	body    []byte
-	at      time.Time
+	// a picture's: when the device rendered it (media.go). Kept as it came, so no value of it stops the stream
+	Media json.RawMessage `json:"media,omitempty"`
+	line  []byte
+	body  []byte
+	at    time.Time
 }
 
 // viewer is one browser's stream: the newest picture of each device, and every other record in order.
@@ -172,7 +174,7 @@ func (s *server) stream(ctx context.Context, c net.Conn, from io.Reader, up net.
 		_ = v.read(ctx, back)
 		stop()
 	}()
-	return s.page(ctx, v, newLink(c), &chunks{w: c}, request)
+	return s.page(ctx, c, v, newLink(c), &chunks{w: c}, request)
 }
 
 // chunks writes records as one chunk each.

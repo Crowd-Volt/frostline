@@ -18157,6 +18157,13 @@
    "site": "caller",
    "impl": "front",
    "doc": "Run WebDriverAgent on a device so Appium's XCUITest driver drives it through appium:webDriverAgentUrl."
+   },
+  "view": {
+   "cli_only": "starts a server for a person's browser and prints a link that holds their token; a script has d.look",
+   "exposure": "cli-only",
+   "site": "caller",
+   "impl": "front",
+   "doc": "Start this account's browser view of its devices (a systemd user unit) and print its link."
   },
   "record analyze": {
    "cli_only": "reads a kept take on the person's machine; d.record({analyze}) returns the same analysis in a script",

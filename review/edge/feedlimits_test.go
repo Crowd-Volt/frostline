@@ -33,9 +33,9 @@ func secImg(f *sceneFeed, body []byte) error {
 	return f.put(&record{line: []byte(line), body: body})
 }
 
-// SEC-3337 M1: a feed that is dropped (forget on a session end, page gone) while many reductions finish must not keep the
+// a feed that is dropped (forget on a session end, page gone) while many reductions finish must not keep the
 // global reduce slots: another feed's photos are still made smaller.
-func TestSEC3337ReduceSlotsWedge(t *testing.T) {
+func TestReduceSlotsWedge(t *testing.T) {
 	a := newSceneFeed(0)
 	for i := range 70 {
 		p := secNoisePNG(t, int64(i))
@@ -85,9 +85,9 @@ func secStart(t *testing.T, f *sceneFeed) {
 	}
 }
 
-// SEC-3337 M2: a page still on an older feed's stream says covers with no stream, or with its own: neither rests the new
+// a page still on an older feed's stream says covers with no stream, or with its own: neither rests the new
 // session's pictures. Covers for the feed's own stream does.
-func TestSEC3337NewSessionFeedCovers(t *testing.T) {
+func TestNewSessionFeedCovers(t *testing.T) {
 	f := newSceneFeed(0)
 	secStart(t, f)
 	f.hear([]byte(`{"covers":true,"drawn":1}`))
@@ -104,8 +104,8 @@ func TestSEC3337NewSessionFeedCovers(t *testing.T) {
 	}
 }
 
-// SEC-3337 M2: a feed made after a name's earlier session counts on from that session's last stream.
-func TestSEC3337AFeedCountsOnFromItsStart(t *testing.T) {
+// a feed made after a name's earlier session counts on from that session's last stream.
+func TestAFeedCountsOnFromItsStart(t *testing.T) {
 	f := newSceneFeed(5)
 	secStart(t, f)
 	if f.stream != 6 {
@@ -113,9 +113,9 @@ func TestSEC3337AFeedCountsOnFromItsStart(t *testing.T) {
 	}
 }
 
-// SEC-3337 L2: what a feed keeps is counted as it comes and goes, and past feedHolds the feed ends: the page keeps its
+// what a feed keeps is counted as it comes and goes, and past feedHolds the feed ends: the page keeps its
 // pictures.
-func TestSEC3337AFeedsMemoryIsCapped(t *testing.T) {
+func TestAFeedsMemoryIsCapped(t *testing.T) {
 	f := newSceneFeed(0)
 	secStart(t, f)
 	body := bytes.Repeat([]byte{7}, 8<<20)
@@ -140,8 +140,8 @@ func TestSEC3337AFeedsMemoryIsCapped(t *testing.T) {
 	}
 }
 
-// SEC-3337 L3: a page that asks for its stream again and again restarts it at most once in againFloor.
-func TestSEC3337AgainRestartsAtMostOncePerFloor(t *testing.T) {
+// a page that asks for its stream again and again restarts it at most once in againFloor.
+func TestAgainRestartsAtMostOncePerFloor(t *testing.T) {
 	f := newSceneFeed(0)
 	secStart(t, f)
 	now := time.Unix(1000, 0)
@@ -170,7 +170,7 @@ func TestSEC3337AgainRestartsAtMostOncePerFloor(t *testing.T) {
 }
 
 // N1: photos waiting to be made smaller that the scene stops naming are let go at once, so the cap sees all a feed keeps.
-func TestSEC3337DroppedPhotosLeaveTheReduceQueue(t *testing.T) {
+func TestDroppedPhotosLeaveTheReduceQueue(t *testing.T) {
 	for range reducers { // every reducer busy with other feeds' photos: this feed's turns stay taken
 		reduceSlots <- struct{}{}
 	}
@@ -207,7 +207,7 @@ func statusBytes(f *sceneFeed) (n int) {
 }
 
 // N2: a feed that ends on "too much" lets go of what it held, and still says why.
-func TestSEC3337AnEndedFeedLetsGo(t *testing.T) {
+func TestAnEndedFeedLetsGo(t *testing.T) {
 	f := newSceneFeed(0)
 	secStart(t, f)
 	body := bytes.Repeat([]byte{7}, 8<<20)

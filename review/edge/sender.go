@@ -133,7 +133,12 @@ func (w *sender) absorb() error {
 			w.devices = append(w.devices, d)
 		}
 		g := d.grid
-		if fresh, err := g.show(p.body, p.at); err != nil || !fresh {
+		was := g.seq
+		fresh, err := g.show(p.body, p.at)
+		if err == nil && g.seq != was { // a picture that looks as the last one keeps that one's time
+			g.media = frameMedia(p.Media)
+		}
+		if err != nil || !fresh {
 			continue
 		}
 		for taken := true; taken; { // not one that a device on the page has
@@ -337,6 +342,7 @@ func (w *sender) spread(now time.Time, lanes []*socket, acted bool) time.Duratio
 			}
 			return wait
 		}
+		w.tellMedia(mediaLine(next))
 		packet := w.packet(next, now)
 		w.seen.sent(&sentPacket{parcel: next, number: w.seen.number, at: now, by: l.k, raw: packet})
 		took := 1 + len(packet)/(packetLimit+1)
@@ -482,6 +488,11 @@ func (w *sender) overStream(now time.Time, unsent int) (busy bool, err error) {
 	next := w.gather(room{now, min(max(int(budget/2), packetLimit), 32<<10), budget, 1 << 10}, true)
 	if next == nil {
 		return false, nil
+	}
+	if line := mediaLine(next); line != nil {
+		if err := w.out.write(line, nil); err != nil {
+			return false, err
+		}
 	}
 	packet := w.packet(next, now)
 	if err := w.out.write(fmt.Appendf(nil, "{\"source\":\"tiles\",\"bytes\":%d}\n", len(packet)), packet); err != nil {

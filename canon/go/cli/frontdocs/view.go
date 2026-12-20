@@ -1,0 +1,29 @@
+package frontdocs
+
+import "frostline/cli/argparse"
+
+// ViewPage is `frostline view --help` and `frostline help view` (cli/view).
+var ViewPage = argparse.Page{
+	Summary: "Your devices in a browser",
+	Body: "Starts this account's browser view, if it is not running, and prints its link. The page shows every device of this " +
+		"account, drawn live, with the calls an agent makes on it. Take over a device to drive it with the mouse and keyboard, " +
+		"and give it back with a note for the agent. The server is the kit's live.py, run as your systemd user unit " +
+		"frostline-view. It listens on loopback, on a port of this account's own, and keeps it until --stop.",
+	Usage: []string{"frostline view [--listen ADDR:PORT] [--no-scene] [--new-token] [--json]", "frostline view --stop"},
+	Sections: []argparse.Section{
+		{Title: "Flags", Rows: []argparse.Row{
+			{Label: "--listen ADDR:PORT", Text: "listen here instead: loopback or the tailnet (100.64.0.0/10) only, since the page is plain HTTP (a LAN address is refused); PORT 0 takes any free one"},
+			{Label: "--no-scene", Text: "pictures only: no drawn view"},
+			{Label: "--new-token", Text: "make a new token; every open page and every link given out ends"},
+			{Label: "--stop", Text: "stop the server"},
+			{Label: "--json", Text: "print {url, listen, scene}"},
+		}},
+		{Title: "The link", Text: "The link holds your token, after #, so the browser never sends it in a request line. Anyone " +
+			"with the link can see and drive your devices: keep it like an ssh key. The browser's history may keep it too. It is " +
+			"printed to this terminal only, never to the server's journal, and only once this account's own server holds the " +
+			"port; the page sends the token only to a server that first proves it holds it. From a laptop, forward the port: ssh -N -L PORT:127.0.0.1:PORT you@BOX, then open the " +
+			"link there. Share one device for an hour from the page itself (Share access)."},
+	},
+	Examples: []string{"frostline view", "frostline view --json", "frostline view --stop"},
+	SeeAlso:  []string{"frostline help look"},
+}

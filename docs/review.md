@@ -50,9 +50,10 @@ Evidence that should be there and is not is listed under `missing`. The whole fo
 **Limits.** A bundle holds pictures and the text on your screens: anyone who can read the workflow run can download it,
 so use test accounts. The action's `review-url` input is for the preview below.
 
-## Preview: not in a release yet
+## Preview: opening a bundle in the page
 
-We are building a browser page that opens a bundle and flips between its states. From a state you can press **Take over
-from here** and get a live device at that exact state. No release includes the page or its server today.
+The live page ships: `frostline view` shows every device of your account in a browser, to watch and take over
+([view.md](view.md)). Opening a bundle in that page, flipping between its states and pressing **Take over from here** to
+get a live device at that exact state is not in a release yet.
 
 ![Review states, then take over a state on a live device](assets/review-takeover.gif)

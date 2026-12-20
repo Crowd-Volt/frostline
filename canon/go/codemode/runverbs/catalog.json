@@ -135,6 +135,7 @@
   "agent-device",
   "_device-hub",
   "appium",
+  "view",
   "record analyze",
   "team",
   "serve"

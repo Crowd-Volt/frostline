@@ -113,7 +113,7 @@ test('an image comes whole from parts in any order, once; a broken stream asks a
   f.end();
 });
 
-test('unfinished images give their room back once no part has come for long (SEC-3337 L1)', () => {
+test('unfinished images give their room back once no part has come for long', () => {
   let t = 0;
   const r = fakeRenderer(), f = new Feed(r, () => {}, { now: () => t });
   const big = IMAGE_BYTES / 4, part = new Uint8Array(1000), hash = i => new Uint8Array(16).fill(i);
@@ -130,7 +130,7 @@ test('unfinished images give their room back once no part has come for long (SEC
   f.end();
 });
 
-test('an image half sent when the stream restarts is finished by the rest of its parts (SEC-3337 N3)', () => {
+test('an image half sent when the stream restarts is finished by the rest of its parts', () => {
   const r = fakeRenderer(), f = new Feed(r, () => {});
   const hash = new Uint8Array(16).fill(9), whole = new Uint8Array(3000).map((_, i) => i & 255);
   f.part(status({ stream: 1, w: 1, h: 1 }));
@@ -143,7 +143,7 @@ test('an image half sent when the stream restarts is finished by the rest of its
   f.end();
 });
 
-test('the page says which stream its coverage is of (SEC-3337 M2)', async () => {
+test('the page says which stream its coverage is of', async () => {
   const r = fakeRenderer(), said = [];
   const f = new Feed(r, b => said.push(JSON.parse(new TextDecoder().decode(b))));
   f.part(status({ stream: 3, w: 1, h: 1 }));
@@ -154,7 +154,7 @@ test('the page says which stream its coverage is of (SEC-3337 M2)', async () => 
   f.end();
 });
 
-// #3383: the grid's tile gives way to the focused one while the device's scene streams. The new tile's feed never sees that
+// The grid's tile gives way to the focused one while the device's scene streams. The new tile's feed never sees that
 // stream's STATUS: it asks for the stream again at once, and says it draws nothing, so the edge sends pictures meanwhile.
 test('a tile made while its scene streams asks for that stream again at once, then each JOIN_MS until one opens', () => {
   mock.timers.enable({ apis: ['setTimeout'] });
@@ -241,7 +241,7 @@ test('a remounted tile draws the scene within a JOIN_MS of its ask, from a strea
   edge.tiles.push(first);
   first.part(status({ stream: 2, w: 402, h: 874 }));
   first.part(streamPart(2, 0, z));
-  await settle();
+  await until(() => known === 2);
   first.end();   // the grid's tile goes, the focused one comes
   edge.tiles = [];
   const r = fakeRenderer(), t0 = performance.now();

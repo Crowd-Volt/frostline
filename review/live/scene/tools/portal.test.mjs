@@ -1,4 +1,4 @@
-// Portals, cycles and hostile scenes (SEC-3389 FU1, FU4 and its fuzz probe). This file imports only what main's compose.js
+// Portals, cycles and hostile scenes, with a fuzz probe. This file imports only what main's compose.js
 // exported before glass B part 2b, so each test runs on main too and fails there for what it checks, not for an import.
 // node --test review/live/scene/tools/portal.test.mjs
 import { test } from 'node:test';
@@ -45,7 +45,7 @@ test('a portal naming itself is cut, and the rest of the tile draws', () => {
   assert.deepEqual([reasons(hid), hid.stats.unsupported['portal source hidden'], hid.over, reds(hid).length], [[], 1, false, 1]);
 });
 
-test('a cycle in the kids lists gives the tile up to the frame (SEC-3389 FU1)', () => {
+test('a cycle in the kids lists gives the tile up to the frame', () => {
   const l = compose(scene([node(2, [0, 0, 100, 100], { background: red }), node(3, [0, 0, 50, 50], { background: red })],
     { 1: [2], 2: [3], 3: [2] }), 0);
   assert.equal(l.over, true);
@@ -68,7 +68,7 @@ test('a portal whose source holds a portal back to the first one\'s place: each 
   assert.equal(reds(l).length, 1);
 });
 
-test('portals whose source no drawn node places: each is cut, and the cuts cap ends the walks (SEC-3389 probe)', () => {
+test('portals whose source no drawn node places: each is cut, and the cuts cap ends the walks', () => {
   const N = 2000, CH = 510, nodes = [], kids = {}, pids = [];
   for (let i = 0; i < CH; i++) { nodes.push(node(100000 + i, [0, 0, 1, 1])); if (i) kids[100000 + i - 1] = [100000 + i]; }
   for (let i = 0; i < N; i++) { nodes.push(node(2 + i, [0, 0, 1, 1], {}, KIND.PORTAL)); pids.push(2 + i); }
@@ -81,7 +81,7 @@ test('portals whose source no drawn node places: each is cut, and the cuts cap e
   }
 });
 
-test('fuzz: 300 hostile scenes (kid cycles, any portal source and flags, filters, backdrops, blends) never throw (SEC-3389 probe)', () => {
+test('fuzz: 300 hostile scenes (kid cycles, any portal source and flags, filters, backdrops, blends) never throw', () => {
   let seed = 3389;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
   const pick = a => a[Math.floor(rnd() * a.length)];

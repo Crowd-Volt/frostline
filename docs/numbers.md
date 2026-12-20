@@ -71,7 +71,7 @@ hour at list price), kit 4.38.41 plus the change named in each row. N is the num
 | New device to the app's UI (`up`, the host already warm) | 8.4 s (3 of 3 runs, 8.42 to 8.53 s) | kit 4.38.41 |
 | One idle device | 0.015 cores, 410 to 445 MB (the device's cgroup) | kit 4.38.41; 20 idle devices used 0.33 cores in all |
 | 16 busy devices on one VM, each doing 20 verified taps, 2 rounds | 0 of 320 steps failed; step p50 1.16 to 1.19 s | kit 4.38.41; at 20 devices, 72 to 79 of 400 steps failed |
-| Take over a reviewed state live (from the browser's request to a live device; a preview, [not in a release yet](review.md#preview-not-in-a-release-yet)) | p50 403 ms, p95 625 ms (N=24) | kit 4.38.41 with `frostline live`; a frozen copy of the state thawed |
+| Take over a reviewed state live (from the browser's request to a live device; a preview, [not in a release yet](review.md#preview-opening-a-bundle-in-the-page)) | p50 403 ms, p95 625 ms (N=24) | kit 4.38.41 with `frostline live`; a frozen copy of the state thawed |
 | Browser input to the first changed pixel | p50 88 ms, p95 131 ms (N=20) | Chrome over an ssh forward to the VM, same region |
 
 ## Install

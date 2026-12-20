@@ -71,7 +71,7 @@ export type By = 'agent' | 'person'
 
 export type StreamRecord =
   | { source: 'status'; device: string; live?: 0 | 1; session?: string | null; w?: number; h?: number; why?: string; needs?: Needs | null; screen?: string }
-  | { source: 'frames'; device: string; frame: number; w: number; h: number; type: string; bytes: number }
+  | { source: 'frames'; device: string; frame: number; w: number; h: number; type: string; bytes: number; media?: number }
   | { source: 'calls'; device: string; call: number; row: CallRow; by?: By | null; grant?: string; status?: 'held' }
   | { source: 'calls'; device: string; resync: 'calls' }
   | { source: 'input'; device: string; input: number; kind: string; ok: boolean; sent_ms?: number; error?: string; by?: By; grant?: string; t?: number; name?: string; x?: number; y?: number; x1?: number; y1?: number; x2?: number; y2?: number }

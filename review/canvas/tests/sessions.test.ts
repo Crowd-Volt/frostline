@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { perSession, Sessions } from '../src/lib/sessions.ts'
 
-test('a tile hears when its name serves another session, not when the first is seen (SEC-3337 M2)', () => {
+test('a tile hears when its name serves another session, not when the first is seen', () => {
   const s = new Sessions()
   const heard: string[] = []
   const off = s.onChange('phone', () => heard.push('phone'))
@@ -24,7 +24,7 @@ test('a tile hears when its name serves another session, not when the first is s
   assert.deepEqual(heard, ['phone', 'phone', 'phone'])
 })
 
-test("a tile's scene starts over when its name serves another session, and stops with the tile (SEC-3337 M2)", () => {
+test("a tile's scene starts over when its name serves another session, and stops with the tile", () => {
   const s = new Sessions()
   const log: string[] = []
   let n = 0
@@ -47,7 +47,7 @@ test("a tile's scene starts over when its name serves another session, and stops
   assert.deepEqual(log, ['start 1', 'stop 1', 'start 2', 'stop 2'])
 })
 
-test('SceneLayer draws each session through perSession (SEC-3337 M2)', () => {
+test('SceneLayer draws each session through perSession', () => {
   const src = readFileSync(new URL('../src/components/SceneLayer.tsx', import.meta.url), 'utf8')
   assert.match(src, /return perSession\(\(fn\) => host\.onSessionChange\(device, fn\), \(\) => drawScene\(el, host, device\)\)/)
 })

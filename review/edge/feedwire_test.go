@@ -122,7 +122,7 @@ func TestThePageSaysLittleToAFeed(t *testing.T) {
 	}
 }
 
-// SEC-3337 M2: a device whose session ends and comes back under its name goes on with the stream numbers it had, so the
+// A device whose session ends and comes back under its name goes on with the stream numbers it had, so the
 // page's newest stream is never older than one the feed sends again.
 func TestStreamsCountOnAcrossSessions(t *testing.T) {
 	w := &sender{seen: newReceipts(time.Now())}
@@ -142,7 +142,7 @@ func TestStreamsCountOnAcrossSessions(t *testing.T) {
 	}
 }
 
-// #3383: a tile made anew on a page (the grid's tile gave way to the focused one) has no stream of a scene that already
+// A tile made anew on a page (the grid's tile gave way to the focused one) has no stream of a scene that already
 // streams. What it says gets the device's pictures going at once, though the tile before it covered the screen, and its ask
 // for the stream it knows of gets it a stream of its own, from the base, within againFloor.
 func TestATileMadeAnewGetsPicturesAtOnceAndItsSceneWithinAFloor(t *testing.T) {
@@ -194,7 +194,7 @@ func TestATileMadeAnewGetsPicturesAtOnceAndItsSceneWithinAFloor(t *testing.T) {
 	}
 }
 
-// #3383: a stream that starts again starts uncovered: the page covers nothing of it until it says so for that stream.
+// A stream that starts again starts uncovered: the page covers nothing of it until it says so for that stream.
 func TestARestartedStreamIsNotCoveredUntilThePageSaysSo(t *testing.T) {
 	f := newSceneFeed(0)
 	secStart(t, f)
@@ -212,7 +212,7 @@ func TestARestartedStreamIsNotCoveredUntilThePageSaysSo(t *testing.T) {
 	}
 }
 
-// #3383: what a page's asks restart is capped for its whole link, not only for each feed: a page that asks for every one of its
+// What a page's asks restart is capped for its whole link, not only for each feed: a page that asks for every one of its
 // devices' streams again and again, as tiles made anew in a loop would, restarts at most againBurst at once and one each
 // againEvery after. An ask after a quiet while is answered at once.
 func TestAPagesAsksRestartFewStreamsAcrossItsLink(t *testing.T) {

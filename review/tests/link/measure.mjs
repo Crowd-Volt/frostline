@@ -1,7 +1,16 @@
 // measure.mjs [--json]: a person's clicks and keys in a real browser, to the pixels that answer them. Run it under rig.sh.
 // Reads the stamps the stand-in device draws (device.py): when each picture was drawn, and the taps and keys in it.
 import { createRequire } from 'node:module'
-const { chromium } = createRequire(process.env.PLAYWRIGHT_MODULES || '/home/user/frostline-orch/showcase/composition/node_modules/')('playwright-core')
+// PLAYWRIGHT_MODULES is the node_modules folder that holds playwright-core; there is no default
+function need(name) {
+  const value = process.env[name]
+  if (!value) {
+    console.error(`${name} is not set: the node_modules folder that holds playwright-core`)
+    process.exit(2)
+  }
+  return value
+}
+const { chromium } = createRequire(need('PLAYWRIGHT_MODULES'))('playwright-core')
 const TAPS = Number(process.env.LINK_TAPS || 20), KEYS = Number(process.env.LINK_KEYS || 12)
 const sleep = (ms) => new Promise((f) => setTimeout(f, ms))
 const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] })
