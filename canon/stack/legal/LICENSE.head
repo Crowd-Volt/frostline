@@ -51,7 +51,7 @@ clearance yet (see NOTICE in the source repository).
 
    Where it is offered: beside the object code. Every release that ships these binaries carries the archive as a
    release asset next to the kit, frostline-darling-source-<id>.tar.xz, on that release's page of this repository
-   (for example the release tagged v0.1.0), and the rest of the release's source is this repository at the same tag.
+   (for example the release tagged v0.2.0), and the rest of the release's source is this repository at the same tag.
    CrowdVolt Corp. makes this offer. The source is in the same place as the binaries, at no charge (GPL version 3,
    section 6(d)), so nobody has to ask for it in writing.
 

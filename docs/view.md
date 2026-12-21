@@ -4,6 +4,8 @@ One page shows every device on your Frostline machine, live. It draws each scree
 zoom. Beside each device are the calls your agent made on it. Click a device to take it over from the agent, then give it
 back with a note.
 
+`frostline view` is newer than release 0.2.0 and is not in it.
+
 ## Open it
 
 On the Frostline machine:

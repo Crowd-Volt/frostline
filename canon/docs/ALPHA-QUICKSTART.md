@@ -1,4 +1,4 @@
-# Frostline quickstart (0.1.0)
+# Frostline quickstart (0.2.0)
 
 Frostline runs arm64 iOS **simulator** builds on an arm64 Linux box. You, or your agent, drive them with one command:
 `frostline`. It is the same program on the box and on your laptop. On the box it talks to the box's service directly; on a
@@ -218,7 +218,8 @@ then the install line again; for a kit you choose and for rollback see `ALPHA-UP
 
 ## Limits
 
-- Apps run in software on Linux. Some frameworks draw wrong or not at all; there is no camera.
+- Apps run in software on Linux. Some frameworks draw wrong or not at all. The camera shows a still picture, a QR code or
+  a test pattern (`frostline device camera set`), not video.
 - WebGL in web views (three.js, 3D product viewers) starts off. When an app asks for it, `look` says so: run
   `frostline relaunch`, which restarts the device with WebGL on (with a live `net forward` or a recording it says to run
   `down` and `up` yourself), and the app starts with it from then on. `up APP --variant webgl` turns it on from the
