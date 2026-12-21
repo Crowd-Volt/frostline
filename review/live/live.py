@@ -79,10 +79,11 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
   POST   /v1/d/NAME/still        a PNG/JPEG body: the still to show while nothing streams it (take-over posts each frozen
                                  state's picture just before its pause)                                            host token only
   GET    /v1/stats               sessions, frames, inputs and stream timings, bytes sent by source (measurement)   host token only
-  POST   /v1/stream/ID/pictures  {"device", "on": bool}: whether stream ID (its X-Frostline-Stream header) is sent that device's
-                                 pictures. A page that draws the whole screen from the scene turns them off, and on again
-                                 when it has something it cannot draw: the device's newest picture comes at once. Only the
-                                 token that opened the stream may; a stream starts with them on
+  POST   /v1/stream/ID/pictures  {"device", "on": bool, "slow"?: bool}: whether stream ID (its X-Frostline-Stream header) is
+                                 sent that device's pictures: all, at most one each SLOW_PICTURE_S (slow), or none (on
+                                 false). A page that draws the whole screen from the scene turns them off, slow while it
+                                 cuts only a sliver, and on again when it cuts more: the newest picture comes at once.
+                                 Only the token that opened the stream may; a stream starts with them on
 
 The stream is the record format of `frostline live` itself: a JSON line, and when it has "bytes": N, exactly N bytes after it.
 Every record names its "device" and "source". Sources, per device:
@@ -175,6 +176,7 @@ GRANT_CONNECTIONS = 8  # requests and streams one grant holds at once
 EVICT_AFTER_S = 1.0    # a connection younger than this is never ended for a new one: a host's has time to show its token
 STILL_BODY_S = 60      # a posted still's body arrives within this (others: HEADER_S for the head and body together)
 STREAMS_PER_GRANT = 4
+SLOW_PICTURE_S = 2.0   # a stream whose page draws all but a sliver of the screen gets at most one picture this often
 STREAMS_PER_HOST = 16
 PROCS_PER_DEVICE = 2   # CLI processes one device's input and stills may run at once
 MAX_JOBS = 4           # starts and stops running at once
@@ -970,6 +972,8 @@ class Stream:
         self.id = secrets.token_hex(8)       # the page names its stream by this (X-Frostline-Stream) to turn pictures off
         self.owner = owner                   # the token that opened it (a grant's id, or 'host'): only it may
         self.paused: set[str] = set()        # devices whose pictures this browser draws from their scene instead
+        self.slow: dict[str, float] = {}     # devices it gets a picture of each SLOW_PICTURE_S: when the last went
+        self.held: dict[str, tuple] = {}     # of those, the newest picture not sent yet (it goes when its time comes)
         self.session = session               # a grant's: it hears this device session only. None: the host's, which hears all
         self.queues: dict[str, deque] = {d: deque() for d in wants}    # (kind, record, whether it is a big catch-up's)
         self.qbytes: dict[str, int] = dict.fromkeys(wants, 0)          # queued and being written, without the catch-ups'
@@ -1039,22 +1043,34 @@ class Stream:
             return                           # covered by the snapshot this device's sources start again from
         if kind == 'frames' and name in self.paused:
             return                           # the page draws this device from its scene: no pictures until it asks again
+        if kind == 'frames' and name in self.slow:
+            if time.monotonic() - self.slow[name] < SLOW_PICTURE_S:
+                self.held[name] = rec        # latest wins; next() sends it when its time comes
+                return
+            self.slow[name] = time.monotonic()
+            self.held.pop(name, None)
         if not lossless:                     # latest wins: an unsent record of the same kind is dropped, the new one goes last
             self.drop(name, kind)
         self.put(name, kind, rec)
         if self.qbytes[name] > QUEUE_BYTES or self.bytes > VIEWER_BYTES + QUEUE_BYTES:
             self.resync(name)
 
-    def pictures(self, name: str, on: bool):
-        """under hub.cond: send name's pictures to this browser (on), or none (the page draws its whole screen from the scene).
-        Turned on again, the newest picture goes at once: the page needs it for what it could not draw"""
+    def pictures(self, name: str, on: bool, slow: bool = False):
+        """under hub.cond: send name's pictures to this browser (on), one each SLOW_PICTURE_S (slow), or none (the page draws
+        its whole screen from the scene). Turned on again, the newest picture goes at once: the page needs it for what it
+        could not draw"""
+        self.held.pop(name, None)
         if not on:
+            self.slow.pop(name, None)
             self.paused.add(name)
             self.drop(name, 'frames')
             return
-        if name not in self.paused:
-            return
+        was_off = name in self.paused
         self.paused.discard(name)
+        if slow:
+            self.slow.setdefault(name, 0.0)
+        elif self.slow.pop(name, None) is None and not was_off:
+            return
         dev = self.hub.devices.get(name)
         if dev and dev.last_frame and dev.session and self.hears(dev.session):
             self.offer(name, 'frames', dev.last_frame, False)
@@ -1131,6 +1147,10 @@ class Stream:
             if name in self.stale and not self.ahead[name]:
                 self._restart(name)
         now = time.monotonic()
+        for name in [n for n in self.held if now - self.slow.get(n, 0.0) >= SLOW_PICTURE_S]:
+            self.slow[name] = now
+            self.drop(name, 'frames')
+            self.put(name, 'frames', self.held.pop(name))
         for name in [n for n, at in self.short.items() if at <= now]:
             dev = self.hub.devices.get(name)
             for kind in sorted(self.wants[name]):
@@ -1419,13 +1439,13 @@ class Hub:
                         s.put(name, 'status screen', (self.line(name, 'status', {'screen': dev.screen}), b''))
         return s
 
-    def stream_pictures(self, sid: str, owner: str, name: str, on: bool) -> bool:
-        """stream sid's pictures of name on or off; False when no open stream of owner's has that id and device"""
+    def stream_pictures(self, sid: str, owner: str, name: str, on: bool, slow: bool = False) -> bool:
+        """stream sid's pictures of name on, slow or off; False when no open stream of owner's has that id and device"""
         with self.cond:
             s = next((x for x in self.streams if x.id == sid and x.owner == owner and name in x.wants), None)
             if s is None:
                 return False
-            s.pictures(name, on)
+            s.pictures(name, on, slow)
             self.cond.notify_all()
             return True
 
@@ -2307,12 +2327,12 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 body = self._body()
             except ValueError as e:
                 return self._send(400, {'error': 'usage', 'message': str(e)})
-            name, on = body.get('device'), body.get('on')
-            if not isinstance(name, str) or not isinstance(on, bool):
-                return self._send(400, {'error': 'usage', 'message': 'send {"device": NAME, "on": true|false}'})
-            if not hub.stream_pictures(sid, who[3] or 'host', name, on):
+            name, on, slow = body.get('device'), body.get('on'), body.get('slow', False)
+            if not isinstance(name, str) or not isinstance(on, bool) or not isinstance(slow, bool):
+                return self._send(400, {'error': 'usage', 'message': 'send {"device": NAME, "on": true|false, "slow"?: true|false}'})
+            if not hub.stream_pictures(sid, who[3] or 'host', name, on, slow):
                 return self._send(404, {'error': 'not-found', 'message': 'No such stream of this link streams that device.'})
-            return self._send(200, {'ok': True, 'device': name, 'pictures': on})
+            return self._send(200, {'ok': True, 'device': name, 'pictures': ('slow' if slow else True) if on else False})
 
         def do_DELETE(self):
             if not self._host_ok():

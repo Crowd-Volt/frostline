@@ -444,6 +444,37 @@ class LiveTests(unittest.TestCase):
         self.assertGreater(sent['frames'], 0)
         self.assertGreater(sent['calls'], 0)
 
+    def test_a_page_that_cuts_only_a_sliver_gets_a_picture_now_and_then(self):
+        self.addCleanup(setattr, live, 'SLOW_PICTURE_S', live.SLOW_PICTURE_S)
+        live.SLOW_PICTURE_S = 1.0
+        req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=10)
+        self.addCleanup(r.close)
+        sid = r.headers['X-Frostline-Stream']
+
+        def until(f):
+            got = []
+            while not f(got):
+                head = json.loads(r.readline())
+                got.append((time.monotonic(), head))
+                if head.get('bytes'):
+                    r.read(head['bytes'])
+            return got
+        until(lambda g: any(h.get('source') == 'frames' for _, h in g))
+        code, _, body = self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': True, 'slow': True})
+        self.assertEqual((code, json.loads(body)['pictures']), (200, 'slow'))
+        until(lambda g: any(h.get('source') == 'frames' for _, h in g))       # the newest picture, at once
+        lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
+        sent = time.monotonic()
+        for _ in range(3):                                                      # three pictures inside one interval
+            self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, 'kind': 'tap', 'x': 1, 'y': 2})[0], 202)
+        got = until(lambda g: sum(h.get('source') == 'calls' and h['row']['argv'] == ['tap', 'Save'] for _, h in g) == 3
+                    and any(h.get('source') == 'frames' for _, h in g))
+        frames = [(t, h) for t, h in got if h.get('source') == 'frames']
+        self.assertEqual(len(frames), 1)                                        # only the newest, and only when its time came
+        self.assertEqual(frames[0][1]['frame'], 4)
+        self.assertGreaterEqual(frames[0][0] - sent, 0.5)
+
     def test_a_frame_says_when_it_was_rendered_when_the_core_does(self):
         scene_on(self)
         (self.tmp / 'live-media').write_text('716.25')

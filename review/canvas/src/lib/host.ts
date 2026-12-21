@@ -52,6 +52,9 @@ export interface Starting {
 export type StartEvent = { name: string; app: string; ok: true } | { name: string; app: string; ok: false; why: string }
 
 const KEEP_CALLS = 400
+/** how a stream carries a device's pictures (Host.pictures) */
+export type Pictures = 'all' | 'slow' | 'none'
+
 /** the link asks for the probes' hooks on globalThis (#probe=1): never in an ordinary page, where any script of the origin
  *  could reach the renderer through them */
 export const probing = typeof location !== 'undefined' && new URLSearchParams(location.hash.slice(1)).get('probe') === '1'
@@ -94,9 +97,9 @@ export class Host {
   private sceneSubs = new Map<string, Set<(part: Uint8Array) => void>>()
   // the scene's own records, as live.py sends them when no edge stands between (the edge sends parts instead: sceneSubs)
   private sceneRecSubs = new Map<string, Set<(rec: StreamRecord, body: Uint8Array | null) => void>>()
-  // the stream the page reads now (live.py's X-Frostline-Stream), and the devices whose pictures it has turned off on it
+  // the stream the page reads now (live.py's X-Frostline-Stream), and how each device's pictures are on it, when not 'all'
   private streamId: string | null = null
-  private picturesOff = new Set<string>()
+  private picturesSet = new Map<string, Pictures>()
   // the newest scene stream a tile opened for each name, on this link to the edge: a tile made later asks for it again
   private sceneStreams = new Map<string, number>()
   private sceneLinkSubs = new Set<() => void>()
@@ -361,7 +364,7 @@ export class Host {
     if (!r.ok || !r.body) throw new Error('stream ' + r.status)
     // a new stream starts with every picture on
     this.streamId = r.headers.get('X-Frostline-Stream')
-    this.picturesOff.clear()
+    this.picturesSet.clear()
     // the proof holds while this stream is open; once it ends, whatever listens there next proves itself first
     const ended = this.proof.hold()
     ac.signal.addEventListener('abort', () => this.untile())
@@ -608,24 +611,28 @@ export class Host {
   private toScene(name: string, rec: StreamRecord, body: Uint8Array | null) {
     for (const fn of this.sceneRecSubs.get(name) || []) fn(rec, body)
   }
-  /** whether the page's stream carries the device's pictures. A tile that draws the whole screen from the scene turns them
-   *  off (they are most of a busy device's bytes), and on as soon as it has something to cut from a picture. Only on a
-   *  stream live.py serves itself: the edge's tiles take pictures their own way */
-  pictures(name: string, on: boolean) {
+  /** how the page's stream carries the device's pictures: all, slow (one every 2 s) or none. A tile that draws the whole
+   *  screen from the scene turns them off (they are most of a busy device's bytes), slow while it cuts only a sliver, and
+   *  all as soon as it cuts more. Only on a stream live.py serves itself: the edge's tiles take pictures their own way */
+  pictures(name: string, want: Pictures) {
     const sid = this.streamId
-    if (!sid || this.tiles || on === !this.picturesOff.has(name)) return
-    if (on) this.picturesOff.delete(name)
-    else this.picturesOff.add(name)
+    const was = this.picturesSet.get(name) ?? 'all'
+    if (!sid || this.tiles || want === was) return
+    this.picturesSet.set(name, want)
     this.authed(`/v1/stream/${sid}/pictures`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device: name, on }),
+      body: JSON.stringify({ device: name, on: want !== 'none', slow: want === 'slow' }),
     })
       .then((r) => {
-        // a stream that has ended, or a server without the switch: the pictures stay as they are on it
-        if (!r.ok && this.streamId === sid) on ? this.picturesOff.add(name) : this.picturesOff.delete(name)
+        // a stream that has ended, or a server without the switch: the pictures stay as they were on it
+        if (!r.ok && this.streamId === sid) this.picturesSet.set(name, was)
       })
       .catch(() => {})
+  }
+  /** what pictures(name) last set: a picture that comes once in a while is not the moment the scene is drawn at */
+  picturesOf(name: string): Pictures {
+    return this.picturesSet.get(name) ?? 'all'
   }
   /** the newest scene stream a tile opened for the name on this link, or -1 */
   sceneStream(name: string): number {

@@ -6,12 +6,13 @@ import { useEffect, useRef } from 'react'
 import { Feed } from '../../../live/scene/feed.js'
 // @ts-expect-error plain JS, the drawn renderer
 import { loadCanvasKit, sceneRenderer } from '../../../live/scene/renderer.js'
-import { type Host, type Picture, probing } from '../lib/host'
+import { type Host, type Picture, type Pictures, probing } from '../lib/host'
 import type { SceneHeard } from '../lib/localscroll'
 import { perSession } from '../lib/sessions'
 
 const PICTURES_MS = 100 // the renderer is given a new picture at most this often: it cuts only what it cannot draw
-const WHOLE_MS = 1000 // the renderer drew the whole screen for this long: the page asks for no more pictures
+const WHOLE_MS = 1000 // the renderer drew the whole screen (or all but a sliver) for this long: fewer pictures, or none
+const SLIVER = 0.05 // a share of the screen cut from pictures this small needs only a picture every 2 s
 const LOOK_MS = 250 // how often the page reads the renderer's counter
 
 interface Renderer {
@@ -65,16 +66,16 @@ function drawScene(el: HTMLElement, host: Host, device: string): () => void {
   const unwatch = host.watch(device, ['scene'])
   // pictures only while the renderer needs them: once it draws the whole screen (nothing cut from a picture, nothing missing)
   // for WHOLE_MS they stop, and they come back at once when anything is cut or the scene stops
-  let wholeSince = 0
+  let since = 0
+  let was: Pictures = 'all'
   const look = window.setInterval(() => {
     const s = r.stats()
-    const whole = s.mode === 'scene' && s.cut === 0 && s.missing === 0
+    const want: Pictures = s.mode !== 'scene' || s.missing > 0 || s.cut > SLIVER ? 'all' : s.cut === 0 ? 'none' : 'slow'
     const now = performance.now()
-    if (!whole) {
-      wholeSince = 0
-      host.pictures(device, true)
-    } else if (!wholeSince) wholeSince = now
-    else if (now - wholeSince >= WHOLE_MS) host.pictures(device, false)
+    if (want === 'all') host.pictures(device, 'all') // at once: something shows that only a picture has
+    else if (want !== was) since = now
+    else if (now - since >= WHOLE_MS) host.pictures(device, want)
+    was = want
   }, LOOK_MS)
   // the newest picture, as a bitmap, not more often than PICTURES_MS
   let last = 0
@@ -91,7 +92,8 @@ function drawScene(el: HTMLElement, host: Host, device: string): () => void {
     busy = true
     last = performance.now()
     // read with the picture, before anything else can draw on it: the frame on the screen as the bitmap is made of it
-    const media = host.pictureMedia(device)
+    // a picture that comes once in a while (slow) says nothing of when the scene is: the scene runs on its own clock
+    const media = host.picturesOf(device) === 'all' ? host.pictureMedia(device) : undefined
     try {
       r.picture(await createImageBitmap(p), media)
     } catch {
@@ -105,7 +107,7 @@ function drawScene(el: HTMLElement, host: Host, device: string): () => void {
   return () => {
     clearTimeout(due)
     clearInterval(look)
-    host.pictures(device, true)
+    host.pictures(device, 'all')
     offFrames()
     offRecs()
     offParts()

@@ -70,7 +70,15 @@ def body_rows(rows: list) -> list[dict]:
     return out
 
 
-def under(rows: list[dict], x: float, y: float, f_of=None) -> dict | None:
+def frame_of(r: dict) -> list | None:
+    """a row's frame in points, from the size look's labels gave it (the crawl keeps it on the row)"""
+    if isinstance(r.get('size'), list) and len(r['size']) == 2:
+        w, h = r['size']
+        return [r['c'][0] - w / 2, r['c'][1] - h / 2, w, h]
+    return None
+
+
+def under(rows: list[dict], x: float, y: float, f_of=frame_of) -> dict | None:
     """the row a tap at (x, y) lands on: the smallest whose frame holds the point (frames from f_of(row), else a 44 pt box
     round the centre, the least a control is), controls before text"""
     best = None
