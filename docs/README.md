@@ -16,13 +16,14 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 |---|---|
 | [What you can do](features.md) | what Frostline does, by task, with an example and the limits |
 | [Agents](agents.md) | MCP for Claude Code, Codex and Cursor; Code Mode scripts; the skill |
-| [Watch and drive in a browser](view.md) | `frostline view`: every device live in one page; take one over from the agent and give it back |
+| [Watch and drive in a browser](view.md) | `frostline view`: every device live in one page; take one over from the agent and give it back (newer than release 0.2.0) |
 | [Command reference](reference/cli.md) | every command's `--help` page, generated from the CLI |
 | [Agent API reference](reference/agent-api.md) | every `d.*` call a script can make, with its type |
 | [CI](ci.md) | the GitHub Action, building on macOS, caching, a self-hosted runner |
 | [Review a run](review.md) | keep a CI run as named states: pictures, accessibility trees and clips |
 | [Pull request previews](previews.md) | run the base and the head of a pull request, and see which screens changed |
 | [Testing](../canon/docs/TESTING.md) | XCTest and XCUITest bundles, Maestro flows |
+| [Appium](../canon/docs/APPIUM.md) | drive a device from an Appium or WebdriverIO suite |
 | [Slow motion](../canon/docs/TIME-SCALE.md) | recording and tests under a slowed clock |
 | [React Native and Expo](react-native.md) | edit JavaScript and reload: your Metro and backends, carried to the device; release builds with no Mac (0.1.0) |
 | [The Frostline laptop client](laptop.md) | drive a box from your Mac or Linux laptop: install, routes, agents, login, updates |

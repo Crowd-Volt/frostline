@@ -7,6 +7,7 @@ Thank you for contributing to Frostline. These guidelines apply equally to human
 1. Open a small, single-purpose pull request against `main`.
 2. Run the local lint and unit-test suite (`canon/ci/pr_check.py`) before pushing and include its result in your PR description.
 3. Some checks need an ARM64 Linux box with the installed kit (device runs, install and upgrade checks, native builds against an Apple simulator SDK). You cannot run these from a plain clone.  State clearly in your PR what you tested locally and what still needs device or native verification, and a maintainer will run the rest.
+4. Maintainers and their agents run device checks on the dev box itself, in its capped device slice ([canon/docs/DEV-BOX.md](canon/docs/DEV-BOX.md)): `frostline up`, the change's own steps, `frostline down`. A lab is only for density work (many devices on one host) and hosted try-it sessions.
 
 ## Build and Run the Checks From a Fresh Clone
 
@@ -27,6 +28,7 @@ python3 canon/ci/pr_check.py --local --suite canon/stack/tools --only test_look
 
 - **Requirements:** Python 3.12, `uv`, `zstd`, `python3-pil` and `python3-numpy`. The CLI quality checks use Ruff and ty from `uv.lock`. No Apple files, kit tarball, or ARM64 device are needed.
 - **CLI quality baseline:** New files under `canon/stack/tools` must pass Ruff lint, Ruff format and ty. As you clear findings on existing files, run `python3 canon/ci/cli_quality.py --prune` to lower their allowances.
+- **Memory:** each run is its own scope with a `MemoryMax` (3 GB by default; the first `PR-CHECK budget` line says so), so a check cannot end devices or agents beside it. On the dev box, run any other heavy command the same way: `systemd-run --user --scope -p MemoryMax=16G CMD`.
 - **Duration and queueing:** A full run takes roughly 5–6 minutes on a quiet machine. `--wait` queues behind other runs on the same machine and writes the output to `--log FILE`. Start it once and wait rather than launching duplicates.
 - **Output and flaky tests:** The final line prints `PR-CHECK PASS`, `FAIL`, or `CANNOT RUN`; a FAIL line names the suite and the command that repeats it. If a test fails once and passes when retried alone, `pr_check.py` prints `RERUN-PASSED` with the test name. Do **not** rerun the suite to hide `RERUN-PASSED` lines; include them in your PR description.
 - **Ratchets:** the lint step runs the PORT ratchet (`python3 canon/ci/port_loc.py --check`), then prints the size, switch, state-string, waiver and repo ledgers (`port_loc.py --ledgers`; its docstring describes them). A number that grew is printed; lower a ledger with `--ledgers --fix` when your change shrinks it.

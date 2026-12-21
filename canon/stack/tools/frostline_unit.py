@@ -50,6 +50,10 @@ def helper_scope(unit: str, helper: str) -> str:
     return f"frostline-helper-{unit.removeprefix(PREFIX)}-{helper}.scope"
 
 
+# The account's device slice (runner/launch.py DEVICE_SLICE): a launch's helpers are bounded with its devices.
+DEVICE_SLICE = "app-frostline.slice"
+
+
 def in_helper_scope(unit: str, helper: str, argv: list[str]) -> list[str]:
     """ARGV as started in a scope of the launch's own. systemd-run makes the scope and then executes ARGV itself, so the pid,
     the process group, the environment and the descriptors stay the caller's. The bounds are those of the core's unit, where
@@ -60,6 +64,7 @@ def in_helper_scope(unit: str, helper: str, argv: list[str]) -> list[str]:
         "--collect",
         "--quiet",
         f"--unit={helper_scope(unit, helper)}",
+        f"--slice={DEVICE_SLICE}",
     ]
     return [
         "systemd-run",

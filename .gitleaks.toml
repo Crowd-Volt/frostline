@@ -259,8 +259,8 @@ paths = ['''^canon/stack/tools/tests/test_scrub_pem_linear\.py$''']
 # Pinned lines: a file path (which may contain "secret" or "token") mapped to
 # its hash, or a runtime's key. Each file is named, and only lines of the pin's
 # own shape are relaxed (condition AND): a new key elsewhere in the file still
-# fails. EXPORT-MANIFEST.json is written at the root of the public tree by the
-# export; public_append.sh proves each value it flags there.
+# fails. EXPORT-MANIFEST.json, at the root of the tree, is the manifest the
+# last export from the private tree wrote (12-21); nothing rewrites it now.
 [[allowlists]]
 description = "Runtime key line: canon/stack/core.json"
 targetRules = ["generic-api-key"]

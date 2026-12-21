@@ -3,7 +3,8 @@
  "public": {
   "go_lint_modules": [
    "stack/tools/resident-worker",
-   "stack/tools/goru-worker"
+   "stack/tools/goru-worker",
+   "../review/edge"
   ],
   "lint_roots": [
    "canon/stack",

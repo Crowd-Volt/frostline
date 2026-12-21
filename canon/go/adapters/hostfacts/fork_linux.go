@@ -21,6 +21,7 @@ import (
 	"frostline/adapters/guest"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/internal/devicecg"
 	"frostline/internal/events"
 	"frostline/internal/sampler"
 	"frostline/ports"
@@ -165,8 +166,7 @@ func (f *ForkSource) unitDir(session *ControlSession) (string, error) {
 
 // appSlice is the cgroup folder of one of the account's app units.
 func (f *ForkSource) appSlice(unit string) string {
-	id := strconv.FormatUint(uint64(f.UID), 10)
-	return filepath.Join(f.roots.cgroup, "user.slice", "user-"+id+".slice", "user@"+id+".service", "app.slice", unit)
+	return devicecg.UnitDir(devicecg.ManagerDir(f.roots.cgroup, uint64(f.UID)), unit)
 }
 
 // Recover implements ports.ForkSource: every unit a hold of an earlier core noted and no core thawed (that core ended during the

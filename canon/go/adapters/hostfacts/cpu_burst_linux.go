@@ -14,6 +14,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"frostline/internal/devicecg"
 )
 
 // The core splits the host into one CPU block per device (stack/tools/frostline_core.py allocate_cpus). An input verb that
@@ -153,8 +155,7 @@ func burstTarget(_ context.Context, roots burstRoots, session *ControlSession, u
 	if !ok {
 		return nil, "", ErrNoCPUBurst
 	}
-	id := strconv.FormatUint(uint64(uid), 10)
-	dir := filepath.Join(roots.cgroup, "user.slice", "user-"+id+".slice", "user@"+id+".service", "app.slice", name)
+	dir := devicecg.UnitDir(devicecg.ManagerDir(roots.cgroup, uint64(uid)), name)
 	if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
 		return nil, "", ErrNoCPUBurst
 	}

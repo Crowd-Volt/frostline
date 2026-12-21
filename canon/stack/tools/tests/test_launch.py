@@ -165,8 +165,15 @@ class Proxy(unittest.TestCase):
 
     def run_proxy(self, script: Script, args: list[str]) -> tuple[int, FakeService]:
         svc = FakeService(script)
+        # a caller in a user session, as on a box: one outside it (a CI runner's job, 0::/system.slice/hosted-compute-agent.service)
+        # makes `enter` run itself again as a user unit (from_a_user_session), and that process dials the real socket, not svc's
         try:
-            return L.main(args), svc
+            with mock.patch.object(
+                L,
+                "own_cgroup",
+                return_value="/user.slice/user-1000.slice/session-1.scope",
+            ):
+                return L.main(args), svc
         finally:
             svc.close()
 
