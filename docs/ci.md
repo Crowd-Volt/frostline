@@ -14,12 +14,13 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 
 ## The smallest workflow
 
-You already have an arm64 simulator build of your app (`MyApp.app`) and Maestro flows in your repository:
+You already have an arm64 simulator build of your app (`MyApp.app`) and Maestro flows in your repository. No build yet?
+Each release has `frostline-sample-paritylab-canon<build>.tar.gz` (for 0.2.0, `frostline-sample-paritylab-canon4.38.48.tar.gz`), a sample app with its flow, to try this workflow first.
 
 ```yaml
 # .github/workflows/ios.yml
 name: iOS
-on: [pull_request]
+on: [pull_request, workflow_dispatch]   # workflow_dispatch: run it by hand from the Actions tab
 permissions:
   contents: read
   pull-requests: write        # the results comment
@@ -95,6 +96,12 @@ Every hosted job starts on a new machine, so each one installs Frostline: about 
 after the first run) and Apple's 8.5 GB runtime (from Apple every time; caching it measured slower than downloading
 it). MEASURED 2026-12-16 on a private repository's 2-vCPU, 7.7 GiB `ubuntu-24.04-arm` runner, kit 4.38.41, the sample
 app and its 10-step flow on one device:
+
+MEASURED 2026-12-21 on a public repository's 4-vCPU, 16 GiB `ubuntu-24.04-arm` runner, Frostline 0.2.0, the same
+workflow as above with the sample app: the flow passed 5 min 51 s after the runner started (kit not cached) and
+4 min 15 s (kit cached); the whole job took 6 min 37 s and 4 min 47 s. Most of the difference came from Apple's
+download speed (2 min 14 s and 1 min 31 s) and the first launch (1 min 41 s and 1 min 03 s); the kit cache saved about
+a second. The older numbers below are from a smaller private runner on an earlier build.
 
 | | First run (kit not cached) | Second run (kit cached) |
 |---|---|---|
