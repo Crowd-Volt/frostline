@@ -1,6 +1,9 @@
-# The exported manual workflow uses GitHub-hosted runners. The local pr_check.py run is the check of record.
+# The pull-request check of record: lint and the CLI unit tests on GitHub's arm64 runner, for every pull request and push to main.
 name: PR check
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 defaults:
   run:
@@ -13,8 +16,8 @@ concurrency:
 jobs:
   check:
     name: lint + CLI unit tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -28,10 +31,12 @@ jobs:
       - name: Install check dependencies
         if: steps.has.outputs.run == '1'
         run: |
-          packages="zstd python3-pil python3-numpy"
+          packages="zstd python3-pil python3-numpy bubblewrap strace"
           sudo apt-get install -y -q --no-install-recommends $packages || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $packages; }
           pipx install ruff==0.17.5
           pipx install uv==0.11.32
+          # Ubuntu 24.04 stops unprivileged user namespaces by AppArmor; the sandboxed tests need them (bwrap).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Lint
         if: steps.has.outputs.run == '1'
         run: /usr/bin/python3 canon/ci/pr_check.py --lint
