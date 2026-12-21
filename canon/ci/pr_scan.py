@@ -7,8 +7,10 @@
 It scans what the pull request adds, base..head (from their merge base):
   1. gitleaks over the commits (rules: --gitleaks-config, the base commit's .gitleaks.toml);
   2. trufflehog over the same commits, every result counted (--no-verification: no found value is sent anywhere to check it);
-  3. the scrub word list (canon/ci/scrub_check.py --gate --redact) over every file the head holds that the range changed, the
-     commits' messages, and --text (the pull request's title and body). The list is private; the workflow
+  3. the scrub word list (canon/ci/scrub_check.py --gate --redact) over the lines the range adds to each text file (a
+     binary file is scanned whole), the commits' messages, and --text (the pull request's title and body). Lines the base
+     already had are not the pull request's to answer for. --own-repo OWNER/NAME masks this repository's own path (its
+     owner and name joined by a slash, any case) before the scan: the path is public wherever the repository is. The list is private; the workflow
      gives it from a repository secret. Without one (--no-words-why says why: a fork's pull request gets no secrets) this step
      is skipped and says so; the two secret scanners still run.
 gitleaks and trufflehog are the builds canon/ci/export/SCANNERS.json pins (version, tarball sha256 and binary sha256 for this
@@ -24,6 +26,7 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tarfile
@@ -132,13 +135,38 @@ def run_trufflehog(binary: Path, since: str, head: str) -> bool:
     return found
 
 
-def changed_tar(since: str, head: str, out: Path, text: Path | None) -> int:
-    """a tar of what the range brings: each changed file as the head holds it, the commits' messages, and TEXT"""
+def added_lines(since: str, head: str, name: str) -> bytes | None:
+    """the lines the range adds to NAME, one per line, or None for a binary file (git shows no lines for it)"""
+    out = git('diff', '--no-renames', '--no-color', '--no-ext-diff', '--unified=0', since, head, '--', name)
+    lines, binary = [], False
+    for line in out.split(b'\n'):
+        if line.startswith(b'Binary files ') or line.startswith(b'GIT binary patch'):
+            binary = True
+        elif line.startswith(b'+') and not line.startswith(b'+++ '):
+            lines.append(line[1:])
+    return None if binary else b'\n'.join(lines) + b'\n'
+
+
+def own_repo_mask(own_repo: str | None):
+    """a function that blanks OWNER/NAME (any case) in bytes, or one that changes nothing"""
+    if not own_repo:
+        return lambda data: data
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', own_repo):
+        raise CannotRun('--own-repo %r is not OWNER/NAME' % own_repo)
+    rx = re.compile(re.escape(own_repo.encode()), re.IGNORECASE)
+    return lambda data: rx.sub(b'OWNER/REPO', data)
+
+
+def changed_tar(since: str, head: str, out: Path, text: Path | None, own_repo: str | None = None) -> int:
+    """a tar of what the range brings: the lines it adds to each text file (a binary file whole, as the head holds it), the
+    commits' messages, and TEXT, with this repository's own OWNER/NAME masked"""
     names = [n for n in git('diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', since, head).decode('utf-8', 'surrogateescape').split('\0') if n]
     log = git('log', '--format=%B%n', since + '..' + head)   # messages only: authors are the published identities (public_guard)
+    mask = own_repo_mask(own_repo)
     n = 0
     with tarfile.open(out, 'w') as t:
         def add(name: str, data: bytes) -> None:
+            data = mask(data)
             info = tarfile.TarInfo('./' + name)
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
@@ -152,7 +180,8 @@ def changed_tar(since: str, head: str, out: Path, text: Path | None) -> int:
             if len(header) < 3 or header[1] != b'blob':   # a submodule or a missing object: no bytes to read
                 continue
             size = int(header[2])
-            add(name, bytes(view[pos:pos + size]))
+            added = added_lines(since, head, name)
+            add(name, bytes(view[pos:pos + size]) if added is None else added)
             pos += size + 1
             n += 1
         add('.pr-scan/COMMITS.txt', log)
@@ -161,9 +190,9 @@ def changed_tar(since: str, head: str, out: Path, text: Path | None) -> int:
     return n
 
 
-def run_scrub(scrub: Path, words: Path, since: str, head: str, work: Path, text: Path | None) -> bool:
+def run_scrub(scrub: Path, words: Path, since: str, head: str, work: Path, text: Path | None, own_repo: str | None = None) -> bool:
     tar = work / 'pr-scan-changes.tar'
-    n = changed_tar(since, head, tar, text)
+    n = changed_tar(since, head, tar, text, own_repo)
     p = subprocess.run([sys.executable, '-B', '-I', str(scrub), '--gate', '--redact', '--kit', str(tar), '--words', str(words), '--top', '50'],
                        capture_output=True, text=True, timeout=1800, check=False)
     print(p.stdout.rstrip())
@@ -185,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--words', type=Path)
     ap.add_argument('--no-words-why', default='')
     ap.add_argument('--text', type=Path)
+    ap.add_argument('--own-repo', help='this repository as OWNER/NAME: masked before the scrub (it is public wherever the repository is)')
     a = ap.parse_args(argv)
     try:
         since = git('merge-base', a.base, a.head).decode().strip()
@@ -196,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         if run_trufflehog(bins['trufflehog'], since, a.head):
             found.append('trufflehog')
         if a.words is not None and a.words.is_file() and a.words.stat().st_size:
-            if run_scrub(a.scrub, a.words, since, a.head, a.tools, a.text):
+            if run_scrub(a.scrub, a.words, since, a.head, a.tools, a.text, a.own_repo):
                 found.append('scrub')
         elif a.no_words_why:
             print('PR-SCAN scrub SKIPPED: %s' % a.no_words_why, flush=True)
