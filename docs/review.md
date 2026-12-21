@@ -50,6 +50,11 @@ Evidence that should be there and is not is listed under `missing`. The whole fo
 **Limits.** A bundle holds pictures and the text on your screens: anyone who can read the workflow run can download it,
 so use test accounts. The action's `review-url` input is for the preview below.
 
+## Compare a pull request with its base
+
+[Pull request previews](previews.md) run the flow at the base commit and at the head, each as a bundle, and publish a
+page of the states that were added, removed or changed.
+
 ## Preview: opening a bundle in the page
 
 `frostline view` shows every device of your account in a browser, to watch and take over ([view.md](view.md)). It is newer

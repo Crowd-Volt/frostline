@@ -1,0 +1,221 @@
+name: Frostline pull request preview
+description: Run the app at a pull request's base and head on an Arm64 Linux runner, compare their screens state by state, and publish a static page of what changed.
+inputs:
+  version:
+    description: Exact kit release tag. Defaults to the action tag for versioned releases.
+    required: false
+    default: ''
+  base-app:
+    description: A native app's simulator build (.app folder) of the base commit
+    required: false
+    default: ''
+  head-app:
+    description: A native app's simulator build (.app folder) of the pull request's head
+    required: false
+    default: ''
+  rn-shell:
+    description: Instead of base-app and head-app, one React Native release build for the arm64 simulator, made on a Mac once. Each commit's JavaScript goes into it on Linux (frostline rn push); a native change since that build stops the job
+    required: false
+    default: ''
+  base-project:
+    description: With rn-shell, the base commit's React Native project folder, its dependencies installed
+    required: false
+    default: ''
+  head-project:
+    description: With rn-shell, the head's React Native project folder, its dependencies installed
+    required: false
+    default: ''
+  rn-entry-file:
+    description: With rn-shell, the JavaScript entry the build used (default the exporter's own)
+    required: false
+    default: ''
+  rn-hermesc:
+    description: With rn-shell, a Hermes compiler for this runner; on an arm64 runner the default runs React Native's x86-64 compiler under qemu-user
+    required: false
+    default: ''
+  base-flow:
+    description: The base commit's Maestro flow file; each takeScreenshot step names a state. Default a smoke flow (the first screen)
+    required: false
+    default: ''
+  head-flow:
+    description: The head's Maestro flow file (usually the same path in the head checkout). Default a smoke flow
+    required: false
+    default: ''
+  base-revision:
+    description: The base commit
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+  head-revision:
+    description: The head commit
+    required: false
+    default: ${{ github.event.pull_request.head.sha || github.sha }}
+  ignore:
+    description: Regular expressions, one per line, for text the app changes by itself (beyond clock times, dates, timestamps, relative times and ids, which the diff already ignores)
+    required: false
+    default: ''
+  artifact:
+    description: The name of the page's artifact, before -JOB-ATTEMPT
+    required: false
+    default: frostline-preview
+  comment:
+    description: Post (and update) one summary comment on the pull request. A fork's pull request has a read-only token, so its summary stays in the job summary and the page artifact
+    required: false
+    default: 'true'
+  fail-on-broken:
+    description: Fail the job when the head's flow breaks
+    required: false
+    default: 'true'
+  install:
+    description: Install Frostline; false uses the one already set up on a self-hosted runner
+    required: false
+    default: 'true'
+  cache:
+    description: Keep the downloaded kit in the actions cache
+    required: false
+    default: 'true'
+  make-room:
+    description: On a GitHub-hosted runner, delete preinstalled SDKs the install does not use until it has the room it asks for
+    required: false
+    default: 'true'
+  kit-repository:
+    description: The repository whose releases hold the kit
+    required: false
+    default: crowd-volt/frostline
+  token:
+    description: Read-only GitHub token for release downloads
+    required: false
+    default: ${{ github.token }}
+  github-token:
+    description: Token for the pull request comment (needs pull-requests write; a fork's read-only token posts nothing)
+    required: false
+    default: ${{ github.token }}
+outputs:
+  verdict:
+    description: clean (no state changed), changed, or broken (the head's flow broke)
+    value: ${{ steps.run.outputs.verdict }}
+  sentence:
+    description: The result in one line
+    value: ${{ steps.run.outputs.sentence }}
+  page-url:
+    description: Link to the page's artifact (index.html, assets/, diff.json, summary.md)
+    value: ${{ steps.page.outputs.artifact-url }}
+  bundles-url:
+    description: Link to the two review bundles' artifact
+    value: ${{ steps.bundles.outputs.artifact-url }}
+runs:
+  using: composite
+  steps:
+    - name: Check the runner
+      id: pre
+      shell: bash
+      env:
+        FL_ACTION_REF: ${{ github.action_ref }}
+        FL_TAG: ${{ inputs.version }}
+        FL_INSTALL: ${{ inputs.install }}
+        FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
+        FL_OUT: ${{ runner.temp }}/frostline-preview
+      run: |
+        echo "started=$(date +%s.%N)" >> "$GITHUB_OUTPUT"
+        bash "$GITHUB_ACTION_PATH/../canon/ci/action/install.sh" preflight
+    - name: Restore the kit
+      if: inputs.install == 'true' && inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/frostline-kit
+        key: frostline-kit-${{ steps.pre.outputs.tag }}-${{ inputs.kit-repository }}
+    - name: Install Frostline
+      id: install
+      if: inputs.install == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        FL_TAG: ${{ steps.pre.outputs.tag }}
+        FL_REPOSITORY: ${{ inputs.kit-repository }}
+        FL_KIT_DIR: ${{ runner.temp }}/frostline-kit
+        FL_MAKE_ROOM: ${{ inputs.make-room }}
+        FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
+      run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/install.sh" install
+    - name: Run the base and the head, and compare them
+      id: run
+      shell: bash
+      env:
+        FL_OUT: ${{ runner.temp }}/frostline-preview
+        FL_WORK: ${{ runner.temp }}/frostline-preview-work
+        FL_INSTALL_STARTED: ${{ inputs.install == 'true' && steps.pre.outputs.started || '' }}
+        FL_BASE_APP: ${{ inputs.base-app }}
+        FL_HEAD_APP: ${{ inputs.head-app }}
+        FL_RN_SHELL: ${{ inputs.rn-shell }}
+        FL_BASE_PROJECT: ${{ inputs.base-project }}
+        FL_HEAD_PROJECT: ${{ inputs.head-project }}
+        FL_RN_ENTRY_FILE: ${{ inputs.rn-entry-file }}
+        FL_RN_HERMESC: ${{ inputs.rn-hermesc }}
+        FL_BASE_FLOW: ${{ inputs.base-flow }}
+        FL_HEAD_FLOW: ${{ inputs.head-flow }}
+        FL_BASE_REV: ${{ inputs.base-revision }}
+        FL_HEAD_REV: ${{ inputs.head-revision }}
+        FL_IGNORE: ${{ inputs.ignore }}
+        FL_PR_URL: ${{ github.event.pull_request.html_url }}
+        FL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
+      run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/preview.sh"
+    - name: Upload the page
+      id: page
+      if: always() && steps.run.outputs.page != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ steps.run.outputs.page }}
+        retention-days: 30
+    - name: Upload the bundles
+      id: bundles
+      if: always() && steps.run.outputs.bundles != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}-bundles-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ steps.run.outputs.bundles }}
+        retention-days: 14
+    - name: Comment on the pull request
+      # a fork's pull request gets a read-only token and no secrets: its summary stays in the job summary and the artifact
+      if: >-
+        always() && inputs.comment == 'true' && steps.run.outputs.verdict != '' && github.event.pull_request.number &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        FL_SUMMARY: ${{ runner.temp }}/frostline-preview/page/summary.md
+        FL_PAGE_URL: ${{ steps.page.outputs.artifact-url }}
+        FL_JOB: ${{ github.job }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+          const marker = `<!-- frostline-preview:${process.env.FL_JOB} -->`;
+          const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+          const links = [];
+          if (/^https:\/\/[^\s()<>]+$/.test(process.env.FL_PAGE_URL || '')) links.push(`[Diff page (download, open index.html)](${process.env.FL_PAGE_URL})`);
+          links.push(`[Run](${run})`);
+          const tail = `\n${links.join(' · ')}\n`;
+          const cut = '\n\n_Summary truncated: the page has the rest._\n';
+          let summary = fs.readFileSync(process.env.FL_SUMMARY, 'utf8');
+          const room = 65000 - marker.length - tail.length - cut.length;
+          if (summary.length > room) summary = summary.slice(0, Math.max(0, summary.lastIndexOf('\n', room))) + cut;
+          const body = `${marker}\n${summary}${tail}`;
+          const issue_number = context.payload.pull_request.number;
+          const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number });
+          const mine = comments.find((c) => c.body.startsWith(marker));
+          if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
+          else await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+    - name: Write the job summary
+      if: always()
+      shell: bash
+      env:
+        FL_OUT: ${{ runner.temp }}/frostline-preview/page
+        FL_RESULTS_URL: ${{ steps.page.outputs.artifact-url }}
+        FL_OUTCOME_PRE: ${{ steps.pre.outcome }}
+        FL_OUTCOME_INSTALL: ${{ steps.install.outcome }}
+        FL_OUTCOME_RUN: ${{ steps.run.outcome }}
+        FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
+      run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/summary.sh"
+    - name: Fail on a broken flow
+      if: inputs.fail-on-broken == 'true' && steps.run.outputs.verdict == 'broken'
+      shell: bash
+      run: echo "::error::The head's flow broke; see the job summary and the page" && exit 1
