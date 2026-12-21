@@ -144,9 +144,18 @@ state names, escaped again. That workflow is not part of this release.
 MEASURED 2026-12-21 on GitHub's free `ubuntu-24.04-arm` runner (public repository: 4 vCPU, 16 GiB), Frostline 0.2.0, the
 Ignite Expo boilerplate (Expo 55, React Native 0.83) and a 3-state flow:
 
-| Phase | Time |
-| --- | --- |
-| Whole job, first run | TBD |
+| | Run 1 | Run 2 | Run 3 (this release's code) |
+| --- | --- | --- | --- |
+| Checkout, `npm ci` of both commits, the shell's download | 39 s | 22 s | 22 s |
+| Install Frostline (make room, kit, Apple's runtime) | 231 s | 186 s | 166 s |
+| Base: `rn push`, first `up`, flow | 175 s (39 + 100 + 32) | 203 s (28 + 62 + 111, broke) | 118 s (29 + 63 + 24) |
+| Head: `rn push`, `up`, flow | 73 s (20 + 21 + 29) | 55 s (25 + 9 + 19) | 63 s (25 + 13 + 23) |
+| Diff and page | 0.1 s | 0.0 s | 0.0 s |
+| **Whole job** | **8 min 48 s** | **7 min 55 s** | **6 min 19 s** |
+
+The base's first `up` and flow carry the runner's one-time work on its first launch, 60 to 100 s. In run 2 that work fell
+inside the flow, and its 60 s wait for the first screen ran out. The action now runs a broken side once more, and the page
+says so. Runs 1 and 3 found the same result: the welcome screen changed and the other 2 states kept their keys.
 
 ## Limits
 
