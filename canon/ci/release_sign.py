@@ -3,8 +3,8 @@
 
   release_sign.py check    the vault's public key is canon/ci/release-key.pub, without signing anything
 
-Only release.py promote signs (sign_sums), after every check passed, and only the SHA256SUMS bytes whose digest the green
-canary and --expect-sums anchor: there is no command that signs a file by hand (SEC-oss-repo HIGH-1).
+Only release_cut.py --go signs (sign_sums), after every check passed, and only the SHA256SUMS bytes it checked, whose
+sha256 the operator retyped as --expect-sums: there is no command that signs a file by hand.
 
 The key is an ECDSA P-256 key in a Premium vault's HSM (EC-HSM, not exportable, operations sign and verify only):
 the vault FROSTLINE_RELEASE_VAULT names, KEY below. Its vault uses Azure RBAC with purge protection; the one identity that may sign is the release

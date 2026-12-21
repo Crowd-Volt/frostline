@@ -144,7 +144,18 @@ else
   # (seal.py: WORK/recipe/core.json); the committed stack/core.json is a lab's and is not read
   PROVIDER=$(cd "$CANON/.." && pwd)
   clean "the checkout" "$PROVIDER"
-  if [ -n "$RELEASE" ]; then claim=(--release "$RELEASE"); else claim=(--not-a-release); fi
+  if [ -n "$RELEASE" ]; then
+    # a release builds from a checkout with nothing changed or untracked, and the kit records the commit it found clean
+    # (stack/KIT-RELEASE.json build_commit, build_tree_clean: release_cut.py refuses a kit without them)
+    dirty=$(git -C "$PROVIDER" status --porcelain --untracked-files=all) || { echo "the checkout $PROVIDER is no git checkout"; exit 3; }
+    [ -z "$dirty" ] || { echo "--release builds from a clean checkout: $PROVIDER has changed or untracked files (git status --untracked-files=all)"; exit 3; }
+    FROSTLINE_KIT_TREE_CLEAN=$(git -C "$PROVIDER" rev-parse --verify 'HEAD^{commit}') || exit 3
+    export FROSTLINE_KIT_TREE_CLEAN
+    claim=(--release "$RELEASE")
+  else
+    unset FROSTLINE_KIT_TREE_CLEAN
+    claim=(--not-a-release)
+  fi
   python3 -B "$CANON/stack/seal.py" seal --inputs "$INPUTS" "${claim[@]}" || exit 3
 fi
 EPOCH=$(git -C "$PROVIDER" log -1 --format=%ct)

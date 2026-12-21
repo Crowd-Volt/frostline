@@ -230,6 +230,17 @@ def release_fields(series, release):
     return {'release': None, 'not_a_release': series.get('not_a_release') or 'not a release: the seal made no release claim'}
 
 
+def build_fields(series, head, clean_at):
+    """what the kit says about the tree it was built from, beside its release mark in stack/KIT-RELEASE.json: a release seal's
+    kit (SERIES with a `release`) names the provider commit HEAD and build_tree_clean true only when build.sh --release found
+    the checkout clean (git status --porcelain --untracked-files=all empty) at that same commit (FROSTLINE_KIT_TREE_CLEAN,
+    CLEAN_AT). release_cut.py refuses a kit that does not name the commit it releases, built clean. Every other kit says
+    nothing here."""
+    if not isinstance(series, dict) or not series.get('release'):
+        return {}
+    return {'build_commit': head, 'build_tree_clean': bool(head) and clean_at == head}
+
+
 def kit_darling_tree(digest, series, darling_tree):
     """the kit recipe's darling_tree, from the sealed recipe's fields: its core entry's series DIGEST, the one the seal
     computed from the tree it sealed (both routes: core_public.py parity compares a public build of a release series with
@@ -995,7 +1006,7 @@ kit = {
     'provider_head': head, 'metro_bundle_sha256': recipe_lab.get('metro_bundle_sha256'),
 }
 # the release mark inside the content digest: editing a pin file alone never removes it (release_check.py reads both)
-put('stack/KIT-RELEASE.json', text=json.dumps(release_fields(SERIES, RELEASE), sort_keys=True) + '\n')
+put('stack/KIT-RELEASE.json', text=json.dumps(dict(release_fields(SERIES, RELEASE), **build_fields(SERIES, head, os.environ.get('FROSTLINE_KIT_TREE_CLEAN'))), sort_keys=True) + '\n')
 files = {}
 for p in sorted(STAGE.rglob('*')):
     if p.is_file():

@@ -1008,7 +1008,7 @@ class KitMark(unittest.TestCase):
         """F5: make_kit writes stack/KIT-RELEASE.json before it lists the files the content digest covers, and it is no pin
         file, so one edit of KIT-VERSION.json, KIT-FILES.json or core.json never removes the mark"""
         text = (REPO / 'canon/stack/kit/make_kit412.py').read_text()
-        mark = text.index("put('stack/KIT-RELEASE.json', text=json.dumps(release_fields(SERIES, RELEASE)")
+        mark = text.index("put('stack/KIT-RELEASE.json', text=json.dumps(dict(release_fields(SERIES, RELEASE)")
         listed = text.index("files = {}\nfor p in sorted(STAGE.rglob('*')):")
         self.assertLess(mark, listed)
         pins = ast.literal_eval((REPO / 'canon/stack/kit/kit_variant.py').read_text().split('PIN_FILES = ', 1)[1].split('\n', 1)[0])
