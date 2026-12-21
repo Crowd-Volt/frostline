@@ -274,9 +274,14 @@ frostline down --all --wait                            # stop devices and verify
 To run your own app, build it for the **ARM64 iOS Simulator** (`-sdk iphonesimulator -arch arm64`), copy the `.app` (or `.zip` / `.tar.gz`) to the machine, then:
 
 ```sh
-frostline app add MyApp.app
-frostline up MyApp
+frostline up ./MyApp.app        # adds the app and starts it, in one step
 ```
+
+`frostline up ./MyApp.app` is the same as `frostline app add MyApp.app` then `frostline up MyApp`. Use the two-step
+form when you want to add an app once and start it by name later.
+
+The first `frostline up` after an install may print `launching uncached ... Fix: frostline wait --for cache-ready`.
+It is a note, not an error: the device starts anyway, a little slower, while the shared cache finishes building.
 
 A device build also runs: an `.ipa` or `.xcarchive` from an Xcode archive or export (development, ad hoc
 or enterprise). `app add` converts it for the simulator ([INSTALL-CONTRACT.md §1f](../canon/docs/INSTALL-CONTRACT.md)). App Store
