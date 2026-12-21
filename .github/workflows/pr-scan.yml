@@ -1,7 +1,8 @@
 # Private names and secrets: every pull request's commits are scanned before it can merge (canon/ci/pr_scan.py).
 # - gitleaks and trufflehog, the builds canon/ci/export/SCANNERS.json pins (version, tarball and binary sha256);
 # - the private scrub word list (canon/ci/scrub_check.py --gate --redact) over every file the pull request changes, its commit
-#   messages and its title and body. The list comes from the repository secret SCRUB_WORDS_B64 and is never printed. Without
+#   messages and its title and body. The list comes from the repository secret SCRUB_WORDS_B64 (gzip, then base64: the plain
+#   list's base64 is over GitHub's 48 KB secret limit) and is never printed. Without
 #   it (a fork's pull request gets no secrets, or the secret is not set) this one step is skipped with a warning.
 # The scan code, the pins, the gitleaks rules and the scrub gate are read from the base commit, never from the pull request:
 # a pull request cannot loosen its own scan. Any finding fails the job.
@@ -49,13 +50,13 @@ jobs:
           args=()
           if [ -n "$WORDS_B64" ]; then
             umask 077
-            printf '%s' "$WORDS_B64" | base64 -d > "$t/words.json"
+            printf '%s' "$WORDS_B64" | base64 -d | gzip -dc > "$t/words.json"
             args+=(--words "$t/words.json")
           elif [ "$FORK" = true ]; then
             args+=(--no-words-why "a pull request from a fork gets no repository secrets; a maintainer scans it before merging")
           else
             echo "::warning::the repository secret SCRUB_WORDS_B64 is not set: the private-name step is skipped (gitleaks and trufflehog still run)"
-            args+=(--no-words-why "the repository secret SCRUB_WORDS_B64 is not set (base64 of the private scrub word list)")
+            args+=(--no-words-why "the repository secret SCRUB_WORDS_B64 is not set (gzip, then base64, of the private scrub word list)")
           fi
           python3 -I "$t/base/pr_scan.py" --base "$BASE" --head "$HEAD" --tools "$t/tools" \
             --scanners "$t/base/export/SCANNERS.json" --gitleaks-config "$t/gitleaks.toml" \
