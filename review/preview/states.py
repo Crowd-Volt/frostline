@@ -12,9 +12,10 @@ The diff never asks which source a set came from. A state has a `key` (the tree 
 id; a crawled node may have none), its tree rows, its picture and the inputs that reached it.
 
 Normalising a tree drops what changes on its own between two runs of one build: the status bar (clock, radios, battery), the
-system keyboard's keys (one row says it is shown), clock
+system keyboard's keys (one row says it is shown), a list's scroll indicator (shown for a moment after a scroll), clock
 times, dates and timestamps, relative times ("5 min ago"), long hex and UUID ids, and whatever the caller's `ignore` patterns
-match. Positions are rounded to a grid, so a sub-point shift is not a change but a moved row is. Stdlib only.
+match. Positions are rounded to a grid, so a sub-point shift is not a change but a moved row is. A row whose label had a token put
+in keeps its line but not its centre across or its width: the text that changed on its own changed its width too. Stdlib only.
 """
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ NOISE = [
 # the radios and the battery: never a state's content, wherever they sit
 STATUS_LABEL = re.compile(r'(\bWi-?Fi bars?\b|\bcellular\b|\bsignal\b|\bbattery\b|\bbars\b|\bcharging\b)', re.I)
 SPACES = re.compile(r'[\s\u00a0\u202f\u2009]+')
+# a list's scroll indicator: in the tree for a second or two after any scroll ("Vertical scroll bar, 2 pages", value "0%")
+SCROLL_BAR = re.compile(r'^(Vertical|Horizontal) scroll bar\b', re.I)
 
 
 def norm_text(text, ignore: list[re.Pattern] = ()) -> str:
@@ -76,14 +79,19 @@ def norm_rows(rows: list, ignore: list[re.Pattern] = (), status_bar_pt: float = 
             continue
         if STATUS_LABEL.search(label) and (c is None or c[1] < status_bar_pt * 2):
             continue
+        if SCROLL_BAR.match(label):
+            continue
         row = {'role': str(r.get('role') or ''), 'label': norm_text(label, ignore)}
         if isinstance(r.get('value'), str) and r['value'].strip():
             row['value'] = norm_text(r['value'], ignore)
+        # text that changed on its own changes its own width ("#9" and "#10"): a row with a token in its label keeps its line,
+        # not its centre across or its width
+        holed = row['label'] != SPACES.sub(' ', label).strip()
         if c is not None:
-            row['at'] = [_grid(c[0]), _grid(c[1])]
+            row['at'] = [None if holed else _grid(c[0]), _grid(c[1])]
         f = r.get('f')
         if isinstance(f, list) and len(f) == 4:
-            row['size'] = [_grid(f[2]), _grid(f[3])]
+            row['size'] = [None if holed else _grid(f[2]), _grid(f[3])]
         out.append(row)
     if keyboard:
         out.append({'role': 'keyboard', 'label': 'shown'})   # whether it is up is the state's; its layout is not

@@ -84,6 +84,9 @@ a mode you're stuck in:
 - If drawing stops (the drawing stopped answering, or CanvasKit did not load), the device shows pictures, and the page asks for
   the drawing again after 3, 10, 30, then every 60 seconds.
 - Add `&scene=0` to the link, or start the server with `--no-scene`, to see pictures only.
+- When the page draws the whole screen (nothing filled in from a picture) for a second, it asks the server to stop sending
+  that device's pictures. When all but a sliver is drawn (5 % of the screen or less), it asks for one picture every 2 s
+  for that sliver. The moment more can't be drawn, it asks for every picture again, and the newest comes at once.
 
 ## Not supported yet
 
