@@ -493,7 +493,11 @@ func (s *supervisor) unitOOM() bool {
 	if s.appUnit != "" {
 		uid := os.Getuid()
 		mgr := filepath.Join(cgroupFS, "user.slice", fmt.Sprintf("user-%d.slice", uid), fmt.Sprintf("user@%d.service", uid))
-		dir := filepath.Join(mgr, "app.slice", s.appUnit+".service")
+		// in app.slice/app-frostline.slice (devicecg.Slice) since the kit launched devices there; directly in app.slice before
+		dir := filepath.Join(mgr, "app.slice", "app-frostline.slice", s.appUnit+".service")
+		if _, err := os.Stat(dir); err != nil {
+			dir = filepath.Join(mgr, "app.slice", s.appUnit+".service")
+		}
 		b, err := os.ReadFile(filepath.Join(dir, "memory.events"))
 		switch {
 		case err == nil:
