@@ -73,6 +73,8 @@ review/tests/link/
 # the public repository's secret guard (gitleaks on the commits each pull request or push adds; skipped in a private repository)
 # and its rules; the export's own secrets check never reads this .gitleaks.toml (run_gitleaks passes gitleaks' default rules)
 .github/workflows/secret-scan.yml
+# the release signer: checks the box's unsigned draft again, signs SHA256SUMS through Azure Key Vault (GitHub OIDC), publishes
+.github/workflows/release-sign.yml
 # the public repository's issue forms: a bug report, an app-compatibility report, and links that send security reports to a private advisory
 .github/ISSUE_TEMPLATE/bug.yml
 .github/ISSUE_TEMPLATE/compatibility.yml
@@ -98,7 +100,10 @@ canon/ci/public_guard.py
 canon/ci/scrub_check.py
 # a release cut from public main on the signing box (canon/ci/RELEASE.md)
 canon/ci/RELEASE.md
+canon/ci/release_checks.py
 canon/ci/release_cut.py
+canon/ci/release_proof.py
+canon/ci/release_publish.py
 canon/ci/release_sign.py
 canon/ci/test_tools.py
 # canon/ci/tests: one line per test file; a test of a private canon/ci module (canary, pr_proof, rename_gate, ...) stays private with it
@@ -134,7 +139,10 @@ canon/ci/tests/test_pr_check_runner.py
 canon/ci/tests/test_pr_check_shard.py
 canon/ci/tests/test_pr_check_tools.py
 canon/ci/tests/test_pr_check_wait.py
+canon/ci/tests/release_fixtures.py
+canon/ci/tests/test_release_checks.py
 canon/ci/tests/test_release_cut.py
+canon/ci/tests/test_release_publish.py
 canon/ci/tests/test_release_sign.py
 canon/ci/tests/test_action.py
 canon/ci/tests/test_suites_file.py

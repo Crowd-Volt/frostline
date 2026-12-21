@@ -1732,6 +1732,35 @@ def check_formats(files, allowed):
 
 HOSTED_LABEL = re.compile(r'^(ubuntu-(latest|\d\d\.\d\d)(-arm)?|windows-(latest|\d{4})|macos-(latest|\d+)(-(large|xlarge|intel))?)$')
 ALLOWED_PERMISSIONS = {'contents', 'pull-requests'}      # and only as `read` (or `none`)
+# the one workflow that may write: the release signer (canon/ci/RELEASE.md). These two write permissions pass in this file
+# alone, and only while it has the shape sign_workflow_shape checks.
+SIGN_WORKFLOW = '.github/workflows/release-sign.yml'
+SIGN_PERMISSIONS = {('id-token', 'write'), ('contents', 'write')}
+
+
+def sign_workflow_shape(lines):
+    """why the release signer's text may not hold its write permissions, or None: it runs on workflow_dispatch alone, has one
+    job, that job runs in the protected `release` environment, and the workflow-level permissions are {}"""
+    top = [line for line in lines if line and not line[0].isspace()]
+    on = next((i for i, line in enumerate(lines) if re.match(r'^(on|"on"|\'on\'):\s*$', line)), None)
+    if on is None:
+        return 'its trigger is not a block holding workflow_dispatch alone'
+    triggers = []
+    for later in lines[on + 1:]:
+        if later.strip() and not later[0].isspace():
+            break
+        m = re.match(r'^  ([\w-]+):', later)
+        if m:
+            triggers.append(m.group(1))
+    if triggers != ['workflow_dispatch']:
+        return 'it runs on %s, not on workflow_dispatch alone' % (', '.join(triggers) or 'nothing')
+    if 'permissions: {}' not in top:
+        return 'its workflow-level permissions are not {}'
+    if sum(1 for line in lines if re.match(r'^\s+runs-on:', line)) != 1:
+        return 'it has more than one job'
+    if sum(1 for line in lines if re.fullmatch(r'    environment:\s*release', line)) != 1:
+        return 'its job does not run in the protected `release` environment (environment: release)'
+    return None
 
 
 def _yaml_text(data):
@@ -1746,7 +1775,8 @@ def check_workflows(files):
     """Check 6: no exported workflow can reach a self-hosted runner or hand a fork more than read access. Conservative: what it cannot
     prove safe it refuses. Refused: a runner that is not a plain GitHub-hosted label (self-hosted, a custom label, a runner group, an
     expression), the triggers pull_request_target and workflow_run, no workflow-level `permissions`, and any permission beyond `read`
-    on contents and pull-requests (write, write-all, read-all, another scope)."""
+    on contents and pull-requests (write, write-all, read-all, another scope). The one exception: SIGN_WORKFLOW may hold id-token
+    and contents write, while sign_workflow_shape finds it dispatch-only, one job, in the `release` environment."""
     findings, n = [], 0
     for path, data in sorted(files.items()):
         if data is None or not re.match(r'^\.github/(workflows|actions)/.*\.ya?ml$', path):
@@ -1754,6 +1784,7 @@ def check_workflows(files):
         n += 1
         lines = _yaml_text(data)
         has_top_permissions = False
+        sign_shape = sign_workflow_shape(lines) if path == SIGN_WORKFLOW else 'it is not ' + SIGN_WORKFLOW
         for i, line in enumerate(lines, 1):
             def bad(what):
                 findings.append({'path': path, 'line': i, 'what': what})
@@ -1788,7 +1819,10 @@ def check_workflows(files):
                     if later.strip() and len(later) - len(later.lstrip()) <= indent:
                         break
                     kv = re.match(r'^\s*([\w-]+):\s*([\w-]+)\s*$', later)
-                    if kv and not (kv.group(1) in ALLOWED_PERMISSIONS and kv.group(2) in ('read', 'none')):
+                    if kv and (kv.group(1), kv.group(2)) in SIGN_PERMISSIONS:
+                        if sign_shape:
+                            bad('permission %s: %s is allowed in the release signer alone, and %s' % (kv.group(1), kv.group(2), sign_shape))
+                    elif kv and not (kv.group(1) in ALLOWED_PERMISSIONS and kv.group(2) in ('read', 'none')):
                         bad('permission %s: %s is broader than read access to contents and pull-requests' % (kv.group(1), kv.group(2)))
         if not has_top_permissions:
             findings.append({'path': path, 'line': 1, 'what': 'no workflow-level `permissions:` (the token default may be broad)'})

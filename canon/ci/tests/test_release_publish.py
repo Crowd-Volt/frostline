@@ -1,0 +1,232 @@
+"""release_publish.py, the release-sign workflow's script: it checks the box's unsigned draft again from scratch (the pinned
+repository, the tag, a draft prerelease on a commit of main, GitHub's digests against the downloaded bytes, every
+release_checks check and the receipt), signs SHA256SUMS last, and withdraws the signature on any later failure. gh, git and
+the vault are fakes; openssl is the real one."""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_fixtures as F  # noqa: E402
+
+P = F.load('release_publish', 'release_publish.py')
+C = P.C
+TITLE = 'Frostline 1.2.3 (alpha)'
+
+
+class Publish(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.keydir = tempfile.TemporaryDirectory()
+        cls.key = F.Key(Path(cls.keydir.name))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.keydir.cleanup()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.assets = F.Assets(self.tmp / 'ASSETS', C)
+        self.words = self.tmp / 'WORDS.json'
+        self.words.write_text('[]')
+        self.world = F.World(C, self.key)
+        self.world.releases[F.TAG] = {'tag': F.TAG, 'isDraft': True, 'isPrerelease': True, 'targetCommitish': F.COMMIT,
+                                      'name': TITLE, 'body': 'notes\n',
+                                      'files': {p.name: p.read_bytes() for p in self.assets.dir.iterdir()}}
+        self.signed: list[bytes] = []
+        self.sign_with = self.key.sign
+        self.scrubbed: list = []
+
+        def sign(sums: bytes, expect: str) -> bytes:
+            self.world.calls.append(('SIGN',))
+            self.signed.append(sums)
+            return self.sign_with(sums)
+        for target, name, value in ((C, 'run', self.world), (C, 'RELEASE_KEY', self.key.pub), (C, 'LOCKED', None),
+                                    (C, 'scrub', lambda paths, notes, title, words, work: self.scrubbed.append((paths, notes, title))),
+                                    (P, 'sign', sign)):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        env = patch.dict(os.environ, F.scrubbed_env(), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    @property
+    def draft(self) -> dict:
+        return self.world.releases[F.TAG]
+
+    def publish(self, expect: str | None = None) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = P.main(['--repo', F.REPO, '--tag', F.TAG, '--expect-sums', expect or self.assets.sums, '--words', str(self.words)])
+        return rc, out.getvalue().strip().splitlines()[-1]
+
+    def refused(self, why: str, **kw) -> None:
+        rc, line = self.publish(**kw)
+        self.assertEqual(rc, 1, line)
+        self.assertTrue(line.startswith('RELEASE-PUBLISH REFUSE'), line)
+        self.assertIn(why, line)
+        self.assertEqual(self.signed, [], 'nothing is signed after a refusal')
+        self.assertNotIn(C.SIGNATURE, self.draft['files'])
+        self.assertTrue(self.draft['isDraft'])
+
+    def test_a_checked_draft_is_signed_last_published_and_read_back(self) -> None:
+        rc, line = self.publish()
+        self.assertEqual(rc, 0, line)
+        self.assertTrue(line.startswith('RELEASE-PUBLISH PUBLISHED v1.2.3'), line)
+        self.assertEqual(self.signed, [(self.assets.dir / 'SHA256SUMS').read_bytes()])
+        self.assertFalse(self.draft['isDraft'])
+        self.assertIn(C.SIGNATURE, self.draft['files'])
+        self.assertEqual(self.scrubbed[0][1:], (b'notes\n', TITLE))
+
+    def test_signing_is_after_every_check_and_before_the_upload(self) -> None:
+        self.publish()
+        calls = self.world.calls
+        sign = calls.index(('SIGN',))
+        tag_checks = [i for i, c in enumerate(calls) if c[0] == C.GH and c[1] == 'api' and '/git/ref/tags/' in c[2]]
+        before = [c for c in calls[:sign] if c[0] == C.GH and c[1] == 'release']
+        self.assertLess(tag_checks[-2], sign, 'the tag is checked free right before signing')
+        self.assertEqual([c[2] for c in before], ['view', 'download'], 'nothing is uploaded or edited before the signature')
+        after = [c[2] for c in calls[sign:] if c[0] == C.GH and c[1] == 'release']
+        self.assertEqual(after[:3], ['upload', 'view', 'edit'])
+        self.assertTrue(any(c[0] == C.GIT and c[3] == 'show' and c[4].endswith('series-at.json') for c in calls[:sign]))
+        self.assertTrue(self.scrubbed, 'the scrub ran before signing')
+
+    def test_a_tag_made_before_signing_stops_it_unsigned(self) -> None:
+        self.world.tag_answer = [F.done(1, err=F.NOT_FOUND), F.done(0, out=b'{}')]
+        self.refused('the tag v1.2.3 exists')
+
+    def test_the_lock_refuses_before_anything_runs(self) -> None:
+        with patch.object(C, 'LOCKED', 'release_check.py is not ported'):
+            self.refused('signing is locked')
+        self.assertEqual(self.world.calls, [])
+
+    def test_only_a_draft_prerelease_on_a_commit_of_main(self) -> None:
+        for change, why in (({'isDraft': False}, 'not a draft prerelease'), ({'isPrerelease': False}, 'not a draft prerelease'),
+                            ({'targetCommitish': 'main'}, 'not a full commit'), ({'name': 'Frostline 9 (alpha)'}, 'is titled')):
+            with self.subTest(change=change):
+                saved = dict(self.draft)
+                self.draft.update(change)
+                try:
+                    rc, line = self.publish()
+                    self.assertEqual((rc, line.startswith('RELEASE-PUBLISH REFUSE')), (1, True), line)
+                    self.assertIn(why, line)
+                    self.assertEqual(self.signed, [])
+                finally:
+                    self.world.releases[F.TAG] = saved
+        del self.world.releases[F.TAG]
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('there is no draft release', line)
+
+    def test_a_draft_already_signed_is_refused(self) -> None:
+        self.draft['files'][C.SIGNATURE] = b'sig'
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('already has a SHA256SUMS.sig', line)
+        self.assertEqual(self.signed, [])
+
+    def test_every_box_check_runs_again_on_the_downloaded_draft(self) -> None:
+        self.refused('not --expect-sums', expect='0' * 64)
+        receipt = self.draft['files'].pop(C.RECEIPT)
+        self.refused('there is no PROOF-RECEIPT.json')
+        self.draft['files'][C.RECEIPT] = F.receipt_bytes('d' * 40, self.assets.sums)
+        self.refused('is for dddd')
+        self.draft['files'][C.RECEIPT] = receipt
+        self.world.series = {'release': '1.2.3', 'private_commit': 'b' * 40}
+        self.refused("not the series-at.json")
+
+    def test_a_forged_kit_in_the_draft_is_refused(self) -> None:
+        members = F.kit_members(self.assets.tree, self.assets.mark)
+        self.assets.write_kit(data=F.tar_of(members + [F.info('./bin/late', b'x')]))
+        self.assets.write_sums()
+        self.world.releases[F.TAG]['files'] = {p.name: p.read_bytes() for p in self.assets.dir.iterdir()}
+        self.refused('not what KIT-FILES.json lists')
+
+    def test_downloaded_bytes_must_be_github_s_digests(self) -> None:
+        real = self.world.gh
+
+        def gh(a):
+            p = real(a)
+            if a[:2] == ('release', 'download'):
+                kit = Path(a[a.index('-D') + 1]) / 'frostline-sample-paritylab-1.2.3.tar.gz'
+                kit.write_bytes(b'swapped in transit')
+            return p
+        self.world.gh = gh
+        self.refused('not the draft GitHub lists')
+
+    def test_a_signature_that_does_not_check_is_a_signing_failure_and_never_uploaded(self) -> None:
+        self.sign_with = lambda data: self.key.sign(data + b'other')
+        rc, line = self.publish()
+        self.assertEqual(rc, 2, line)
+        self.assertIn('signing failed', line)
+        self.assertNotIn(C.SIGNATURE, self.draft['files'])
+        self.assertTrue(self.draft['isDraft'])
+
+    def test_a_vault_refusal_is_a_signing_failure(self) -> None:
+        def refuse(data):
+            raise P.SignFailed('the vault answered 403')
+        self.sign_with = refuse
+        rc, line = self.publish()
+        self.assertEqual(rc, 2, line)
+        self.assertIn('signing failed (the vault answered 403)', line)
+        self.assertNotIn(C.SIGNATURE, self.draft['files'])
+
+    def test_a_failed_publish_withdraws_the_signature(self) -> None:
+        self.world.fail.add('publish')
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('the signature was deleted', line)
+        self.assertNotIn(C.SIGNATURE, self.draft['files'])
+        self.assertTrue(self.draft['isDraft'])
+
+    def test_a_wrong_read_back_after_publishing_withdraws_it(self) -> None:
+        self.world.tamper_after_publish = True
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('a draft again', line)
+        self.assertTrue(self.draft['isDraft'])
+        self.assertNotIn(C.SIGNATURE, self.draft['files'])
+
+    def test_a_failed_withdrawal_is_loud(self) -> None:
+        self.world.tamper_after_publish = True
+        self.world.fail.update({'unpublish', 'delete-asset'})
+        rc, line = self.publish()
+        self.assertEqual(rc, 2, line)
+        self.assertIn('take it down by hand', line)
+
+    def test_a_failed_upload_leaves_an_unsigned_draft(self) -> None:
+        self.world.fail.add('upload')
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('could not upload', line)
+        self.assertTrue(self.draft['isDraft'])
+        self.assertNotIn(C.SIGNATURE, self.draft['files'])
+
+
+class Workflow(unittest.TestCase):
+    """the workflow runs this script, from main, in the release environment, with no secret in a command line"""
+    def test_the_workflow_runs_the_script_isolated_from_main_in_the_release_environment(self) -> None:
+        text = (C.ROOT / '.github/workflows/release-sign.yml').read_text()
+        self.assertIn('/usr/bin/python3 -I -B canon/ci/release_publish.py', text)
+        self.assertIn("github.ref == 'refs/heads/main'", text)
+        self.assertIn('    environment: release\n', text)
+        self.assertIn('persist-credentials: false', text)
+        self.assertNotIn('client-secret', text)
+        self.assertNotIn('${{ inputs.', text.split('run: |', 1)[1], 'inputs reach the script through env, never the shell text')
+        for line in text.splitlines():
+            if line.strip().startswith('- uses:'):
+                self.assertRegex(line, r'@[0-9a-f]{40} # v', 'actions are pinned by commit')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,8 +1,11 @@
-"""release_sign.py: the vault's ES256 answer becomes the DER signature users verify with `openssl dgst -sha256 -verify`."""
+"""release_sign.py: the vault's ES256 answer becomes the DER signature users verify with `openssl dgst -sha256 -verify`; the
+token is the Azure CLI's (the workflow's OIDC login), TLS trusts the system CA bundle alone, and only the expected bytes are
+signed."""
 
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,6 +16,8 @@ from unittest.mock import patch
 CI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI))
 import release_sign  # noqa: E402
+
+TOKEN = release_sign.token   # the real one, before a test replaces it
 
 
 def b64url(data: bytes) -> str:
@@ -43,6 +48,9 @@ class ReleaseSignTest(unittest.TestCase):
         env = patch.dict('os.environ', {release_sign.VAULT_ENV: 'example-vault-1'})
         env.start()
         self.addCleanup(env.stop)
+        tok = patch.object(release_sign, 'token', lambda: 'token-for-the-test')
+        tok.start()
+        self.addCleanup(tok.stop)
 
     def verify(self, sig: bytes, data: Path) -> int:
         (self.dir / 'sig').write_bytes(sig)
@@ -53,9 +61,6 @@ class ReleaseSignTest(unittest.TestCase):
         """a fake vault: it signs the digest it is sent with the test key and answers r||s, as Key Vault's ES256 does"""
         def answer(request):
             calls.append(request.full_url)
-            if 'metadata/identity' in request.full_url:
-                self.assertEqual(request.get_header('Metadata'), 'true')
-                return {'access_token': 'token-for-the-test'}
             self.assertEqual(request.get_header('Authorization'), 'Bearer token-for-the-test')
             body = json.loads(request.data)
             self.assertEqual(body['alg'], 'ES256')
@@ -69,10 +74,9 @@ class ReleaseSignTest(unittest.TestCase):
     def test_the_vault_signature_verifies_with_openssl(self) -> None:
         calls = []
         with patch.object(release_sign, '_json', self.vault(calls)):
-            sig = release_sign.sign_sums(self.sums.read_bytes())
+            sig = release_sign.sign_sums(self.sums.read_bytes(), hashlib.sha256(self.sums.read_bytes()).hexdigest())
         self.assertEqual(self.verify(sig, self.sums), 0)
-        self.assertTrue(calls[0].startswith(release_sign.IMDS))
-        self.assertEqual(calls[1], 'https://example-vault-1.vault.azure.net/keys/frostline-release-sums/sign?api-version=7.4')
+        self.assertEqual(calls[0], 'https://example-vault-1.vault.azure.net/keys/frostline-release-sums/sign?api-version=7.4')
         other = self.dir / 'other'
         other.write_text('other\n')
         self.assertNotEqual(self.verify(sig, other), 0)
@@ -94,10 +98,42 @@ class ReleaseSignTest(unittest.TestCase):
         with self.assertRaises(release_sign.SignError):
             release_sign.public_pem(dict(jwk, crv='P-384'))
 
-    def test_a_refusing_vault_or_no_identity_is_a_sign_error(self) -> None:
+    def test_only_the_expected_bytes_are_signed(self) -> None:
+        calls = []
+        with patch.object(release_sign, '_json', self.vault(calls)):
+            with self.assertRaisesRegex(release_sign.SignError, 'not the expected'):
+                release_sign.sign_sums(self.sums.read_bytes(), '0' * 64)
+        self.assertEqual(calls, [], 'the vault is not asked')
+
+    def test_a_refusing_vault_is_a_sign_error(self) -> None:
         with patch.object(release_sign, '_json', lambda request: {}):
-            with self.assertRaisesRegex(release_sign.SignError, 'no token'):
-                release_sign.sign_sums(self.sums.read_bytes())
+            with self.assertRaisesRegex(release_sign.SignError, '0-byte signature'):
+                release_sign.sign_sums(self.sums.read_bytes(), hashlib.sha256(self.sums.read_bytes()).hexdigest())
+
+    def test_the_token_is_the_azure_cli_s_with_an_allowlisted_environment(self) -> None:
+        seen = {}
+
+        def az(cmd, **kw):
+            seen.update(cmd=cmd, env=kw['env'])
+            return subprocess.CompletedProcess(cmd, 0, 'tok\n', '')
+        with patch.dict('os.environ', {'LD_PRELOAD': '/x.so', 'AZURE_CONFIG_DIR': '/home/runner/.azure', 'HOME': '/home/runner'}), \
+                patch.object(release_sign.subprocess, 'run', az):
+            self.assertEqual(TOKEN(), 'tok')
+        self.assertEqual(seen['cmd'][:3], ['/usr/bin/az', 'account', 'get-access-token'])
+        self.assertEqual(seen['env'], {'PATH': '/usr/bin:/bin', 'HOME': '/home/runner', 'AZURE_CONFIG_DIR': '/home/runner/.azure'})
+        with patch.object(release_sign.subprocess, 'run', lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, '', 'not logged in')):
+            with self.assertRaisesRegex(release_sign.SignError, 'no vault token'):
+                TOKEN()
+
+    def test_tls_trusts_the_system_bundle_and_ignores_ssl_cert_variables(self) -> None:
+        with patch.dict('os.environ', {'SSL_CERT_FILE': '/nonexistent/ca.pem', 'SSL_CERT_DIR': '/nonexistent'}):
+            ctx = release_sign._tls()
+        self.assertTrue(ctx.get_ca_certs(), 'the system bundle was not loaded')
+        self.assertTrue(ctx.check_hostname)
+        self.assertEqual(ctx.verify_mode, release_sign.ssl.CERT_REQUIRED)
+        opener = release_sign._opener()
+        https = [h for h in opener.handlers if isinstance(h, release_sign.urllib.request.HTTPSHandler)]
+        self.assertEqual(len(https), 1)
 
     def test_no_proxy_no_redirect_and_no_hand_signing(self) -> None:
         """SEC-oss-repo LOW-4: the token never goes through an environment proxy or follows a redirect; HIGH-1: no sign verb"""
@@ -105,8 +141,9 @@ class ReleaseSignTest(unittest.TestCase):
             opener = release_sign._opener()
         self.assertFalse([h for h in opener.handlers if isinstance(h, release_sign.urllib.request.ProxyHandler) and h.proxies])
         self.assertTrue(any(isinstance(h, release_sign._NoRedirect) for h in opener.handlers))
-        with self.assertRaises(SystemExit):
-            release_sign.main(['sign', str(self.sums), '--out', str(self.dir / 'x.sig')])
+        for argv in (['sign', str(self.sums), '--out', str(self.dir / 'x.sig')], ['sign']):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit), patch('sys.stderr'):
+                release_sign.main(argv)
 
     def test_the_vault_comes_from_the_signing_box_and_must_be_a_vault_name(self) -> None:
         for bad in ('', 'x', 'evil.example/keys', 'a' * 30, 'kv_name'):

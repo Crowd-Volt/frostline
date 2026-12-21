@@ -177,5 +177,43 @@ jobs:
         self.assertEqual(audit_workflow('w.yml', wf), [])
 
 
+class TestReleaseSignWorkflow(unittest.TestCase):
+    """check 6 lets id-token and contents write through in the release signer alone, and only in its reviewed shape"""
+    PATH = '.github/workflows/release-sign.yml'
+
+    def setUp(self):
+        self.text = (REPO / self.PATH).read_bytes()
+
+    def findings(self, text, path=None):
+        return ex.check_workflows({path or self.PATH: text})['findings']
+
+    def test_the_release_signer_passes(self):
+        self.assertEqual(self.findings(self.text), [])
+        self.assertIn(b'      id-token: write\n      contents: write\n', self.text)
+
+    def test_its_permissions_anywhere_else_are_refused(self):
+        whats = [f['what'] for f in self.findings(self.text, '.github/workflows/other.yml')]
+        self.assertEqual(len(whats), 2, whats)
+        self.assertTrue(all('release signer alone' in w for w in whats), whats)
+
+    def test_without_the_environment_or_with_another_trigger_or_job_it_is_refused(self):
+        for change, why in (((b'    environment: release\n', b''), 'environment'),
+                            ((b'    environment: release\n', b'    environment: other\n'), 'environment'),
+                            ((b'  workflow_dispatch:\n', b'  push:\n  workflow_dispatch:\n'), 'workflow_dispatch alone'),
+                            ((b'permissions: {}\n', b'permissions:\n  contents: read\n'), 'are not {}'),
+                            ((b'jobs:\n', b'jobs:\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n'), 'one job')):
+            with self.subTest(why=why):
+                text = self.text.replace(*change)
+                self.assertNotEqual(text, self.text)
+                whats = [f['what'] for f in self.findings(text)]
+                self.assertTrue(whats and all(why in w for w in whats), whats)
+
+    def test_a_broader_permission_is_refused_even_there(self):
+        text = self.text.replace(b'      contents: write\n', b'      contents: write\n      packages: write\n')
+        whats = [f['what'] for f in self.findings(text)]
+        self.assertEqual(len(whats), 1, whats)
+        self.assertIn('packages', whats[0])
+
+
 if __name__ == '__main__':
     unittest.main()

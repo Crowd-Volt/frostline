@@ -230,15 +230,22 @@ def release_fields(series, release):
     return {'release': None, 'not_a_release': series.get('not_a_release') or 'not a release: the seal made no release claim'}
 
 
-def build_fields(series, head, clean_at):
+def build_fields(series, head, clean_at, status_now):
     """what the kit says about the tree it was built from, beside its release mark in stack/KIT-RELEASE.json: a release seal's
-    kit (SERIES with a `release`) names the provider commit HEAD and build_tree_clean true only when build.sh --release found
-    the checkout clean (git status --porcelain --untracked-files=all empty) at that same commit (FROSTLINE_KIT_TREE_CLEAN,
-    CLEAN_AT). release_cut.py refuses a kit that does not name the commit it releases, built clean. Every other kit says
-    nothing here."""
+    kit (SERIES with a `release`) names the provider commit HEAD, and build_tree_clean is true only when build.sh --release
+    found the checkout clean at that same commit (FROSTLINE_KIT_TREE_CLEAN, CLEAN_AT) AND this script found it clean again
+    itself when it wrote the mark (STATUS_NOW, the output of `git status --porcelain --untracked-files=all`, '' when clean,
+    None when git failed). The environment alone never makes a kit clean. release_cut.py refuses a kit that does not name
+    the commit it releases, built clean. Every other kit says nothing here."""
     if not isinstance(series, dict) or not series.get('release'):
         return {}
-    return {'build_commit': head, 'build_tree_clean': bool(head) and clean_at == head}
+    return {'build_commit': head, 'build_tree_clean': bool(head) and clean_at == head and status_now == ''}
+
+
+def tree_status(provider):
+    """`git status --porcelain --untracked-files=all` of PROVIDER now ('' when clean), None when git cannot tell"""
+    p = subprocess.run(['git', '-C', str(provider), 'status', '--porcelain', '--untracked-files=all'], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else None
 
 
 def kit_darling_tree(digest, series, darling_tree):
@@ -1006,7 +1013,11 @@ kit = {
     'provider_head': head, 'metro_bundle_sha256': recipe_lab.get('metro_bundle_sha256'),
 }
 # the release mark inside the content digest: editing a pin file alone never removes it (release_check.py reads both)
-put('stack/KIT-RELEASE.json', text=json.dumps(dict(release_fields(SERIES, RELEASE), **build_fields(SERIES, head, os.environ.get('FROSTLINE_KIT_TREE_CLEAN'))), sort_keys=True) + '\n')
+_build = build_fields(SERIES, head, os.environ.get('FROSTLINE_KIT_TREE_CLEAN'), tree_status(PROVIDER))
+if _build and not _build['build_tree_clean']:
+    raise SystemExit('make_kit: a release kit builds from a clean checkout at the commit build.sh found clean: %s is not '
+                     '(git status --porcelain --untracked-files=all, HEAD %s)' % (PROVIDER, head[:12]))
+put('stack/KIT-RELEASE.json', text=json.dumps(dict(release_fields(SERIES, RELEASE), **_build), sort_keys=True) + '\n')
 files = {}
 for p in sorted(STAGE.rglob('*')):
     if p.is_file():

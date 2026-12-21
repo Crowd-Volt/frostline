@@ -132,6 +132,12 @@ clean() {   # clean NAME DIR: DIR is a git checkout with nothing uncommitted (a 
   local out; out=$(git -C "$2" status --porcelain) || { echo "$1 $2 is no git checkout"; exit 3; }
   [ -z "$out" ] || { echo "$1 $2 has uncommitted changes"; exit 3; }
 }
+release_tree_same() {   # release_tree_same STEP: after STEP, the release checkout is still clean at the commit it was found clean at
+  local now; now=$(git -C "$PROVIDER" status --porcelain --untracked-files=all) || { echo "after $1: $PROVIDER is no git checkout"; exit 3; }
+  [ -z "$now" ] || { echo "after $1: $PROVIDER has changed or untracked files: a release kit builds from a clean checkout"; exit 3; }
+  [ "$(git -C "$PROVIDER" rev-parse --verify 'HEAD^{commit}')" = "$FROSTLINE_KIT_TREE_CLEAN" ] ||
+    { echo "after $1: $PROVIDER is no longer at $FROSTLINE_KIT_TREE_CLEAN"; exit 3; }
+}
 if python3 -B "$HERE/kit_inputs.py" get "$INPUTS" infra > /dev/null 2>&1; then
   # a lab (the inputs' infra): its tree holds the Darling and provider checkouts and the recipe it sealed
   [ -z "$RELEASE" ] || { echo "--release seals a tree build: a lab build reads the recipe its lab sealed (seal.py seal)"; exit 2; }
@@ -157,6 +163,7 @@ else
     claim=(--not-a-release)
   fi
   python3 -B "$CANON/stack/seal.py" seal --inputs "$INPUTS" "${claim[@]}" || exit 3
+  [ -z "$RELEASE" ] || release_tree_same "the seal"
 fi
 EPOCH=$(git -C "$PROVIDER" log -1 --format=%ct)
 mkdir -p "$OUT"
@@ -182,6 +189,7 @@ build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list th
 CPUS_ALL=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0)))))')
 CPUS_HALF=$(python3 -c 'import os; c = sorted(os.sched_getaffinity(0)); print(",".join(map(str, c[:max(1, len(c) // 2)])))')
 build_once "$OUT/stage" "$KIT" "$CPUS_ALL"
+[ -z "$RELEASE" ] || release_tree_same "the kit build"
 sha256sum "$KIT" | tee "$KIT.sha256"
 cp "$HERE/install.sh" "$OUT/install.sh"; chmod 0755 "$OUT/install.sh"
 if [ "$TWICE" = 1 ]; then

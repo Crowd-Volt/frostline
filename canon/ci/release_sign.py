@@ -3,38 +3,43 @@
 
   release_sign.py check    the vault's public key is canon/ci/release-key.pub, without signing anything
 
-Only release_cut.py --go signs (sign_sums), after every check passed, and only the SHA256SUMS bytes it checked, whose
-sha256 the operator retyped as --expect-sums: there is no command that signs a file by hand.
+Only the release-sign workflow signs (release_publish.py calls sign_sums), as the last step, after every check passed,
+and only the SHA256SUMS bytes it checked, whose sha256 the operator gave the workflow. There is no command that signs a
+file by name.
 
-The key is an ECDSA P-256 key in a Premium vault's HSM (EC-HSM, not exportable, operations sign and verify only):
-the vault FROSTLINE_RELEASE_VAULT names, KEY below. Its vault uses Azure RBAC with purge protection; the one identity that may sign is the release
-controller VM's managed identity ("Key Vault Crypto User" on this key alone). The token comes from that VM's instance
-metadata service, so no credential is stored anywhere: on another machine, or for another identity, the vault refuses.
-Requests go straight to the metadata service and the vault: no proxy from the environment, and no redirect is followed
-(a redirect would carry the bearer token to another host).
+The key is an ECDSA P-256 key in a Premium vault's HSM (EC-HSM, not exportable, operations sign and verify only): KEY
+in the vault FROSTLINE_RELEASE_VAULT names (the release environment's variable, not the repository's). Its vault uses
+Azure RBAC. The one identity that may sign holds "Key Vault Crypto User" on this key alone, and only a GitHub Actions
+run in the protected `release` environment of this repository can act as it (a federated credential, no client secret:
+canon/ci/RELEASE.md). The token comes from the Azure CLI that azure/login signed in with OIDC.
 
-The vault signs the SHA-256 digest of the file (ES256) and answers r||s; this writes the DER form OpenSSL reads, so a user
-verifies with `openssl dgst -sha256 -verify release-key.pub -signature SHA256SUMS.sig SHA256SUMS` (OpenSSL 1.1, 3 and
-LibreSSL alike). canon/ci/RELEASE.md has the whole flow. Nothing here prints a token."""
+Requests go straight to the vault: no proxy from the environment, no redirect followed (a redirect would carry the bearer
+token to another host), and TLS trusts only the system CA bundle SYSTEM_CA (SSL_CERT_FILE and SSL_CERT_DIR are never
+read). The vault signs the SHA-256 digest of the file (ES256) and answers r||s; this writes the DER form OpenSSL reads, so a
+user verifies with `openssl dgst -sha256 -verify release-key.pub -signature SHA256SUMS.sig SHA256SUMS` (OpenSSL 1.1, 3 and
+LibreSSL alike). Nothing here prints a token."""
 import argparse
 import base64
 import hashlib
 import json
 import os
 import re
+import ssl
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-# The vault's name is the signing box's setting, not the repository's: FROSTLINE_RELEASE_VAULT (canon/ci/RELEASE.md).
+# The vault's name is the release environment's setting, not the repository's: FROSTLINE_RELEASE_VAULT (canon/ci/RELEASE.md).
 VAULT_ENV = 'FROSTLINE_RELEASE_VAULT'
 KEY = 'frostline-release-sums'
 API = '7.4'
-IMDS = 'http://169.254.169.254/metadata/identity/oauth2/token'
 RESOURCE = 'https://vault.azure.net'
+AZ = '/usr/bin/az'
 RELEASE_KEY = Path(__file__).resolve().parent / 'release-key.pub'
+SYSTEM_CA = '/etc/ssl/certs/ca-certificates.crt'   # the only trust anchors
 # SubjectPublicKeyInfo of a P-256 key up to the uncompressed point (id-ecPublicKey, prime256v1, BIT STRING, 0x04)
 P256_SPKI = bytes.fromhex('3059301306072a8648ce3d020106082a8648ce3d030107034200') + b'\x04'
 TIMEOUT = 30
@@ -58,9 +63,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
                                      headers, fp)
 
 
-# no proxy (the token would pass through it) and no redirect (the Authorization header would follow it)
+def _tls() -> ssl.SSLContext:
+    """TLS that verifies the vault against the system CA bundle alone: no environment variable adds a trust anchor"""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)   # hostname checked, certificate required
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_verify_locations(cafile=SYSTEM_CA)
+    return ctx
+
+
+# no proxy (the token would pass through it), no redirect (the Authorization header would follow it), pinned trust anchors
 def _opener():
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), urllib.request.HTTPSHandler(context=_tls()))
 
 
 def _json(request) -> dict:
@@ -79,20 +92,25 @@ def _json(request) -> dict:
 
 
 def token() -> str:
-    """An access token for the vault from this VM's managed identity (FROSTLINE_SIGNER_CLIENT_ID picks one of several)."""
-    query = {'api-version': '2018-02-01', 'resource': RESOURCE}
-    if os.environ.get('FROSTLINE_SIGNER_CLIENT_ID'):
-        query['client_id'] = os.environ['FROSTLINE_SIGNER_CLIENT_ID']
-    answer = _json(urllib.request.Request(IMDS + '?' + urllib.parse.urlencode(query), headers={'Metadata': 'true'}))
-    if not answer.get('access_token'):
-        raise SignError('the instance metadata service gave no token: this is not the release controller VM')
-    return answer['access_token']
+    """an access token for the vault from the Azure CLI session azure/login made with the workflow's OIDC token"""
+    env = {'PATH': '/usr/bin:/bin', 'HOME': os.environ.get('HOME') or '/nonexistent'}
+    if os.environ.get('AZURE_CONFIG_DIR'):
+        env['AZURE_CONFIG_DIR'] = os.environ['AZURE_CONFIG_DIR']
+    try:
+        p = subprocess.run([AZ, 'account', 'get-access-token', '--resource', RESOURCE, '--query', 'accessToken', '-o', 'tsv'],
+                           capture_output=True, text=True, timeout=120, check=False, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SignError('%s cannot run: %s' % (AZ, e)) from None
+    if p.returncode or not p.stdout.strip():
+        raise SignError('the Azure CLI gave no vault token (is azure/login done in the release environment?): %s'
+                        % p.stderr.strip()[-200:])
+    return p.stdout.strip()
 
 
 def vault() -> str:
     name = os.environ.get(VAULT_ENV, '')
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]', name):   # Key Vault's own name rule: 3-24 letters, digits, -
-        raise SignError('%s names no key vault: set it on the signing box (canon/ci/RELEASE.md)' % VAULT_ENV)
+        raise SignError('%s names no key vault: set it on the release environment (canon/ci/RELEASE.md)' % VAULT_ENV)
     return name
 
 
@@ -129,10 +147,13 @@ def public_pem(jwk: dict) -> str:
     return '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' % '\n'.join(b64[i:i + 64] for i in range(0, len(b64), 64))
 
 
-def sign_sums(sums: bytes) -> bytes:
-    """The DER signature of the SHA256SUMS bytes SUMS by the vault's release key (ES256 over their SHA-256 digest)."""
-    digest = hashlib.sha256(sums).digest()
-    answer = _vault('/sign', {'alg': 'ES256', 'value': _b64url(digest)})
+def sign_sums(sums: bytes, expect: str) -> bytes:
+    """the DER signature of the SHA256SUMS bytes SUMS, whose sha256 must be EXPECT, by the vault's release key (ES256 over
+    their SHA-256 digest)"""
+    digest = hashlib.sha256(sums)
+    if digest.hexdigest() != expect:
+        raise SignError('the bytes to sign are %s, not the expected %s' % (digest.hexdigest()[:16], expect[:16]))
+    answer = _vault('/sign', {'alg': 'ES256', 'value': _b64url(digest.digest())})
     try:
         return der_signature(_unb64url(answer.get('value', '')))
     except (ValueError, TypeError) as e:

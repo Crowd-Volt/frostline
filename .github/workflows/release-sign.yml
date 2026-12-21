@@ -1,0 +1,62 @@
+# Signs and publishes a release that release_cut.py uploaded from the box as an unsigned draft
+# (canon/ci/RELEASE.md). It runs only by hand, from main, in the protected `release` environment, whose
+# required reviewer approves each run. canon/ci/release_publish.py checks the draft again from scratch,
+# signs SHA256SUMS last (Azure Key Vault, through an OIDC login with no client secret), uploads the
+# signature, publishes, and reads the release back. export.py check 6 allows this file's id-token and
+# contents write only with the environment set and this trigger alone.
+name: release-sign
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The draft release's tag, vX.Y.Z
+        required: true
+        type: string
+      sums_sha256:
+        description: The sha256 of its SHA256SUMS, as release_cut.py printed it
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-sign
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: check, sign and publish
+    if: ${{ github.ref == 'refs/heads/main' && !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check the draft, sign SHA256SUMS last, publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SUMS: ${{ inputs.sums_sha256 }}
+          FROSTLINE_RELEASE_VAULT: ${{ vars.FROSTLINE_RELEASE_VAULT }}
+          WORDS: ${{ secrets.RELEASE_SCRUB_WORDS }}
+        run: |
+          umask 077
+          words="$RUNNER_TEMP/scrub-words.json"
+          printf '%s' "$WORDS" > "$words"
+          unset WORDS
+          /usr/bin/python3 -I -B canon/ci/release_publish.py \
+            --repo "$GITHUB_REPOSITORY" --tag "$TAG" --expect-sums "$SUMS" --words "$words"
