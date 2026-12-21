@@ -45,6 +45,7 @@ from play import FIELD, CONTROLS, MapPlay, Place, body_rows, key_of, states, tar
 FORMAT = 'frostline.map/1'
 QUIET_S = 0.8           # a transition ends after this long without a scene commit
 TRANSITION_CAP_S = 6.0  # or after this long, for a screen that never settles (its edge says so)
+SETTLE_AGAIN_S = 1.0    # a re-crawl looks again this much later before it calls a screen changed
 BACK_CAP_S = 1.2        # the back key's: on a screen with no back it changes nothing, and an animated screen never settles
 RETURN = re.compile(r'(^|[^a-z])(home|back|close|done|cancel|dismiss)([^a-z]|$)', re.I)   # an app's own way back
 SWEEP_MOST = 12         # drags down one list, at most
@@ -698,8 +699,12 @@ class Crawl:
                     return
                 self.replay(inp)
                 tree, k = self.look()
+                if k != kid:            # with no scene session nothing waited for the screen to settle: once more, later
+                    time.sleep(SETTLE_AGAIN_S)
+                    tree, k = self.look()
                 if k == kid:
                     self.keep(kid, tree)
+                    self.log('%s kept' % kid[:8])
                     visit(kid)
                 elif (p := self.model().locate(tree['rows'])) is None or p.node not in self.nodes:
                     self.changed(node, kid, inp)
@@ -718,6 +723,10 @@ class Crawl:
             return
         t, end, settled = self.replay(inp)
         tree, _ = self.look()
+        if key_of(tree['rows'], self.ignore) == kid:   # the same screen after all: kept, not crawled again
+            self.stats['nodes_changed'] -= 1
+            self.keep(kid, tree)
+            return
         nk, new = self.record_node(tree, self.nodes[node]['path'] + [inp])
         self.stats['edges_replayed'] += 1
         self.record_edge(node, inp, t, end, settled, nk)
