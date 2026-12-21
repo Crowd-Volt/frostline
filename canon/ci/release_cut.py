@@ -82,7 +82,7 @@ def on_main(commit: str) -> None:
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise Refused('give the full commit id: %s' % commit)
     if run(GIT, '-C', str(ROOT), 'fetch', '-q', '--no-tags', 'https://github.com/%s.git' % REPO, '+refs/heads/main:' + MAIN_REF).returncode:
-        raise Refused('could not fetch main from %s' % GITHUB)
+        raise Refused('could not fetch main from %s' % REPO)
     if run(GIT, '-C', str(ROOT), 'merge-base', '--is-ancestor', commit, MAIN_REF).returncode:
         raise Refused('%s is not on %s main' % (commit[:12], REPO))
 
