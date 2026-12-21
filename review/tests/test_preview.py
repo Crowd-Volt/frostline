@@ -69,6 +69,15 @@ class Normalise(unittest.TestCase):
         self.assertEqual(a[-1], {'role': 'keyboard', 'label': 'shown'})
         self.assertNotEqual(S.tree_hash(a), S.tree_hash(S.norm_rows(LOGIN)))   # a keyboard that came up is a change
 
+    def test_text_that_changes_by_itself_moves_its_own_centre_and_keeps_the_key(self):
+        ig = [__import__('re').compile(r'#\d+')]
+        a = S.norm_rows([row('route=tabs#9', 88, x=346.2)], ig)
+        b = S.norm_rows([row('route=tabs#10', 88, x=342.1)], ig)   # right-aligned: one more digit, 4 points to the left
+        self.assertEqual(S.tree_hash(a), S.tree_hash(b))
+        self.assertNotEqual(S.tree_hash(a), S.tree_hash(S.norm_rows([row('route=tabs#9', 120, x=346.2)], ig)))   # another line
+        self.assertEqual(S.tree_hash(S.norm_rows([row('Updated 9:41 AM', 300, x=180.4)])),
+                         S.tree_hash(S.norm_rows([row('Updated 12:05 PM', 300, x=186.9)])))
+
     def test_caller_patterns_are_ignored(self):
         a = S.norm_rows([row('Order #48213', 200)], [__import__('re').compile(r'#\d+')])
         self.assertEqual(a[0]['label'], 'Order <ignored>')

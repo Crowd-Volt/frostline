@@ -45,7 +45,7 @@ from play import FIELD, CONTROLS, MapPlay, Place, body_rows, key_of, states, tar
 FORMAT = 'frostline.map/1'
 QUIET_S = 0.8           # a transition ends after this long without a scene commit
 TRANSITION_CAP_S = 6.0  # or after this long, for a screen that never settles (its edge says so)
-BACK_CAP_S = 2.0        # the back key's: on a screen with no back it changes nothing, and an animated screen never settles
+BACK_CAP_S = 1.2        # the back key's: on a screen with no back it changes nothing, and an animated screen never settles
 RETURN = re.compile(r'(^|[^a-z])(home|back|close|done|cancel|dismiss)([^a-z]|$)', re.I)   # an app's own way back
 SWEEP_MOST = 12         # drags down one list, at most
 DRAG_PT = 300           # how far one drag moves the finger

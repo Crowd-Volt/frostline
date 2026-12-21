@@ -23,7 +23,9 @@ named it) and the inputs that reached it. Its **key** is the first 16 hex digits
 - **Replaced by a token:** clock times (`4:29 PM`), dates (`2026-12-21`, `Dec 3, 2026`, `3/12/26`), weekdays, ISO
   timestamps, relative times (`5 min ago`, `yesterday`), UUIDs and hex ids of 12 or more digits, and what each `--ignore`
   pattern matches.
-- **Rounded to a 4 pt grid:** each row's centre and size. Smaller jitter keeps the key, but a moved row changes it.
+- **Rounded to a 4 pt grid:** each row's centre and size. Smaller jitter keeps the key, but a moved row changes it. A row
+  whose label had a token put in keeps only its line: the text that changed by itself also changed its width, so its centre
+  across and its width are left out (`route=tabs#9` and `route=tabs#10`, right-aligned, sit 4 pt apart).
 - **Kept, in reading order:** role, label, value and position.
 
 Two runs of one build give one key per state. A text or layout change gives another key.
