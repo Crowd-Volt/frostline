@@ -123,6 +123,45 @@ class ChangedTar(unittest.TestCase):
         self.assertNotIn(b'base', got['./.pr-scan/COMMITS.txt'])
         self.assertEqual(got['./.pr-scan/PULL-REQUEST.txt'], b'title\nbody\n')
 
+    def test_only_added_lines_are_scanned_binaries_whole_and_the_own_repo_path_masked(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / 'r'
+            repo.mkdir()
+            env = {**os.environ, 'GIT_AUTHOR_NAME': 'A', 'GIT_AUTHOR_EMAIL': 'a@example.com', 'GIT_COMMITTER_NAME': 'A',
+                   'GIT_COMMITTER_EMAIL': 'a@example.com', 'GIT_CONFIG_GLOBAL': '/dev/null'}
+
+            def run(*args: str) -> str:
+                return subprocess.run(['git', *args], cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
+            run('init', '-q', '-b', 'main')
+            (repo / 'doc.md').write_text('line the base had\nunchanged\n')
+            (repo / 'pic.bin').write_bytes(b'\x00\x01old')
+            run('add', '.')
+            run('commit', '-qm', 'base')
+            base = run('rev-parse', 'HEAD')
+            (repo / 'doc.md').write_text('line the base had\nunchanged\nuses: Some-Org/proj@v1 and some-org/PROJ\n')
+            (repo / 'pic.bin').write_bytes(b'\x00\x01new')
+            run('add', '-A')
+            run('commit', '-qm', 'see Some-Org/proj')
+            head = run('rev-parse', 'HEAD')
+            out = Path(d) / 'x.tar'
+            cwd = os.getcwd()
+            os.chdir(repo)
+            try:
+                S.changed_tar(base, head, out, None, 'Some-Org/proj')
+            finally:
+                os.chdir(cwd)
+            with tarfile.open(out) as t:
+                got = {m.name: t.extractfile(m).read() for m in t.getmembers()}   # type: ignore[union-attr]
+        self.assertEqual(got['./doc.md'], b'uses: OWNER/REPO@v1 and OWNER/REPO\n')
+        self.assertEqual(got['./pic.bin'], b'\x00\x01new')
+        self.assertIn(b'see OWNER/REPO', got['./.pr-scan/COMMITS.txt'])
+
+    def test_own_repo_must_be_owner_slash_name(self) -> None:
+        with self.assertRaises(S.CannotRun):
+            S.own_repo_mask('no slash here')
+        self.assertEqual(S.own_repo_mask(None)(b'Some-Org/proj'), b'Some-Org/proj')
+        self.assertEqual(S.own_repo_mask('Some-Org/proj')(b'x some-org/proj y Some-Org other'), b'x OWNER/REPO y Some-Org other')
+
 
 if __name__ == '__main__':
     unittest.main()

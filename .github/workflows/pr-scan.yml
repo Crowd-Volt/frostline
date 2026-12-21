@@ -58,6 +58,8 @@ jobs:
             echo "::warning::the repository secret SCRUB_WORDS_B64 is not set: the private-name step is skipped (gitleaks and trufflehog still run)"
             args+=(--no-words-why "the repository secret SCRUB_WORDS_B64 is not set (gzip, then base64, of the private scrub word list)")
           fi
+          # the base's scan decides; it masks this repository's own path when it knows how
+          if grep -q -- "--own-repo" "$t/base/pr_scan.py"; then args+=(--own-repo "$GITHUB_REPOSITORY"); fi
           python3 -I "$t/base/pr_scan.py" --base "$BASE" --head "$HEAD" --tools "$t/tools" \
             --scanners "$t/base/export/SCANNERS.json" --gitleaks-config "$t/gitleaks.toml" \
             --scrub "$t/base/scrub_check.py" --text "$t/pr.txt" "${args[@]}"
