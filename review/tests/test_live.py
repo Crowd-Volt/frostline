@@ -412,6 +412,23 @@ class LiveTests(unittest.TestCase):
         self.assertIn(['--device', 'alpha', 'live'], live_calls)
         self.assertIn(['--device', 'a-f00d', 'live'], live_calls)
 
+    def test_a_browser_gone_before_its_streams_headers_leaves_no_stream(self):
+        handler = self.srv.RequestHandlerClass
+        ends, sent = handler.end_headers, threading.Event()
+
+        def gone(h):
+            if h.path.startswith('/v1/stream?'):
+                h._headers_buffer = []
+                sent.set()
+                raise BrokenPipeError('the browser went')
+            ends(h)
+        with mock.patch.object(handler, 'end_headers', gone):
+            with self.assertRaises((OSError, http.client.HTTPException)):
+                self.call('GET', '/v1/stream?d=alpha:frames')
+        self.assertTrue(sent.is_set())
+        self.wait_for(lambda: not self.hub.streams, 'the stream to close')      # else its device is watched for good
+        self.assertEqual(self.hub.streams_of, {})
+
     def test_a_page_that_draws_the_scene_turns_its_streams_pictures_off_and_on(self):
         req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
         r = urllib.request.urlopen(req, timeout=10)

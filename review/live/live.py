@@ -2198,21 +2198,17 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
 
         def _stream(self, wants, who):
             s = hub.open_stream(wants, hub.session_of(who), who[3] or 'host')
-            try:
+            try:   # from here on: a browser gone before its headers went would leave its device watched for good
                 self.send_response(200)
                 self._cors()
                 self.send_header('X-Frostline-Stream', s.id)
-            except OSError:
-                hub.close_stream(s)
-                raise
-            self.send_header('Content-Type', 'application/x-frostline-live')
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('Content-Security-Policy', csp)
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Transfer-Encoding', 'chunked')
-            self.end_headers()
-            last = time.monotonic()
-            try:
+                self.send_header('Content-Type', 'application/x-frostline-live')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Security-Policy', csp)
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                last = time.monotonic()
                 while not hub.stopped.is_set():
                     if who[0] == 'grant' and hub.who(self.headers.get('Authorization', '')[7:].strip()) is None:
                         return                       # the grant ended: so does its stream
