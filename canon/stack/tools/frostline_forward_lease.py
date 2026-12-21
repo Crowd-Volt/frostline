@@ -22,6 +22,7 @@ ARBITER.md) and uses this module's Firewall.
 
 import fcntl
 import glob
+import itertools
 import json
 import os
 import re
@@ -54,6 +55,7 @@ class Refused(Exception):
 
 CG_ROOT = '/sys/fs/cgroup'
 APP_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/*.service'
+DEVICE_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/app-frostline.slice/*.service'   # launch.py DEVICE_SLICE
 
 
 def check_cgroup(cgroup: str, uid: int, root: str = CG_ROOT) -> tuple[str, int]:
@@ -267,7 +269,7 @@ class Firewall:
             return []
 
         # only device app units carry a redirect (frostline_fwlease.unit_cgroup_dir); never a walk of members' own subtrees
-        for path in glob.iglob(APP_UNITS):
+        for path in itertools.chain(glob.iglob(DEVICE_UNITS), glob.iglob(APP_UNITS)):
             pending.discard(FWD.cgroup_id(path))
             if not pending:
                 break

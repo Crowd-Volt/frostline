@@ -379,7 +379,7 @@ move_runner_state() {   # move_runner_state check|move
 # device unit (ios-linux-app-*, a parked device's runner included) or helper scope under its user manager, read as root.
 member_units_up() {   # member_units_up UID: 0 when one of the account's device units or helper scopes holds a process
   local c
-  for c in "/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service/app.slice/"{ios-linux-app-,frostline-helper-}*; do
+  for c in "/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service/app.slice/"{,app-frostline.slice/}{ios-linux-app-,frostline-helper-}*; do
     [ -e "$c/cgroup.events" ] || continue
     grep -qx 'populated 0' "$c/cgroup.events" || return 0
   done

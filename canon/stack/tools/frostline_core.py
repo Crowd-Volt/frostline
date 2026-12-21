@@ -2266,7 +2266,7 @@ def unit_pids(unit, cgroup_root=Path('/sys/fs/cgroup')):
     import glob
     manager = cgroup_root / ('user.slice/user-%d.slice/user@%d.service' % (os.getuid(), os.getuid()))
     out = set()
-    for top in manager.glob('*/' + glob.escape(unit)):
+    for top in [*manager.glob('*/' + glob.escape(unit)), *manager.glob('app.slice/app-frostline.slice/' + glob.escape(unit))]:   # launch.py DEVICE_SLICE
         for here, _dirs, _files in os.walk(top):
             with contextlib.suppress(OSError, ValueError):
                 out.update(int(x) for x in Path(here, 'cgroup.procs').read_text().split())

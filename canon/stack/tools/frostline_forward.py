@@ -266,9 +266,10 @@ def cgroup_id(path):
 def unit_cgroup(unit, uid=None):
     """the cgroup folder of a device's app unit under this user's systemd manager"""
     uid = os.getuid() if uid is None else uid
-    p = '/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice/%s' % (uid, uid, unit)
-    if os.path.isdir(p):
-        return p
+    app = '/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice' % (uid, uid)
+    for p in (f'{app}/app-frostline.slice/{unit}', f'{app}/{unit}'):   # launch.py DEVICE_SLICE, then a unit an older kit launched
+        if os.path.isdir(p):
+            return p
     try:
         import subprocess
         cg = subprocess.run(['systemctl', '--user', 'show', unit, '-p', 'ControlGroup', '--value'], capture_output=True,

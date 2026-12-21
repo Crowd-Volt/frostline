@@ -1062,7 +1062,11 @@ def unit_oom(s, update) -> bool:
     import frostline_launch as FLA
     found, module, unit, uid = FLA.controller_json(FLA.state_root(), launch_unit(s), 'unit-cgroup.json'), _cgroup_module(), launch_unit(s), os.getuid()
     # the unit's own count while its cgroup is there: systemd can SIGKILL the hook that writes the record (lab 12-10)
-    live = _own_file((cg := f'{CGROUP_FS}/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}.service') + '/memory.events', 4096) if unit else None
+    app = f'{CGROUP_FS}/user.slice/user-{uid}.slice/user@{uid}.service/app.slice'
+    cg = f'{app}/app-frostline.slice/{unit}.service'   # launch.py DEVICE_SLICE
+    if unit and not os.path.isdir(cg) and os.path.isdir(f'{app}/{unit}.service'):
+        cg = f'{app}/{unit}.service'   # a unit an older kit launched
+    live = _own_file(cg + '/memory.events', 4096) if unit else None
     try:
         rec = found if isinstance(found, dict) else {}
         cg_rec = {'files': {'memory.events': live.decode()}} if live else rec.get('cgroup')
