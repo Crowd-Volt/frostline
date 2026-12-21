@@ -16,7 +16,9 @@ A state is one screen of the app: its accessibility tree, its picture, its name 
 named it) and the inputs that reached it. Its **key** is the first 16 hex digits of the SHA-256 of its *normalised* tree
 (`states.py`):
 
-- **Left out:** the status bar (rows whose centre is above 59 pt) and the radio and battery rows.
+- **Left out:** the status bar (rows whose centre is above 59 pt) and the radio and battery rows. The system keyboard's
+  keys become one row, `keyboard "shown"`: whether a keyboard is up counts, but its keys vary by machine (one runner shows
+  a Dictate key, another does not).
 - **Replaced by a token:** clock times (`4:29 PM`), dates (`2026-12-21`, `Dec 3, 2026`, `3/12/26`), weekdays, ISO
   timestamps, relative times (`5 min ago`, `yesterday`), UUIDs and hex ids of 12 or more digits, and what each `--ignore`
   pattern matches.

@@ -11,7 +11,8 @@ Two sources make one today and one more later:
 The diff never asks which source a set came from. A state has a `key` (the tree hash), an optional `name` (a flow's checkpoint
 id; a crawled node may have none), its tree rows, its picture and the inputs that reached it.
 
-Normalising a tree drops what changes on its own between two runs of one build: the status bar (clock, radios, battery), clock
+Normalising a tree drops what changes on its own between two runs of one build: the status bar (clock, radios, battery), the
+system keyboard's keys (one row says it is shown), clock
 times, dates and timestamps, relative times ("5 min ago"), long hex and UUID ids, and whatever the caller's `ignore` patterns
 match. Positions are rounded to a grid, so a sub-point shift is not a change but a moved row is. Stdlib only.
 """
@@ -62,8 +63,12 @@ def _grid(v) -> int | None:
 def norm_rows(rows: list, ignore: list[re.Pattern] = (), status_bar_pt: float = STATUS_BAR_PT) -> list[dict]:
     """The tree as the diff sees it: reading order kept, the status bar dropped, text and positions normalised."""
     out = []
+    keyboard = False
     for r in rows if isinstance(rows, list) else []:
         if not isinstance(r, dict):
+            continue
+        if r.get('keyboard') is True:   # the system keyboard: its keys vary by machine (a Dictate key on one, not another)
+            keyboard = True
             continue
         c = r.get('c') if isinstance(r.get('c'), list) and len(r.get('c')) == 2 else None
         label = r.get('label') if isinstance(r.get('label'), str) else ''
@@ -80,6 +85,8 @@ def norm_rows(rows: list, ignore: list[re.Pattern] = (), status_bar_pt: float = 
         if isinstance(f, list) and len(f) == 4:
             row['size'] = [_grid(f[2]), _grid(f[3])]
         out.append(row)
+    if keyboard:
+        out.append({'role': 'keyboard', 'label': 'shown'})   # whether it is up is the state's; its layout is not
     return out
 
 

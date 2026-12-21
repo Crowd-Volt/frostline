@@ -62,6 +62,13 @@ class Normalise(unittest.TestCase):
         jitter = WELCOME[:2] + [row('Your app, almost ready for launch!', 377.9)] + WELCOME[3:]
         self.assertEqual(base, S.tree_hash(S.norm_rows(jitter)))   # under the grid: the same state
 
+    def test_the_system_keyboard_is_one_row_whatever_its_keys(self):
+        keys = [dict(row('return', 779, 'button'), keyboard=True), dict(row('Dictate', 840, 'button'), keyboard=True)]
+        a, b = S.norm_rows(LOGIN + keys), S.norm_rows(LOGIN + keys[:1])
+        self.assertEqual(S.tree_hash(a), S.tree_hash(b))
+        self.assertEqual(a[-1], {'role': 'keyboard', 'label': 'shown'})
+        self.assertNotEqual(S.tree_hash(a), S.tree_hash(S.norm_rows(LOGIN)))   # a keyboard that came up is a change
+
     def test_caller_patterns_are_ignored(self):
         a = S.norm_rows([row('Order #48213', 200)], [__import__('re').compile(r'#\d+')])
         self.assertEqual(a[0]['label'], 'Order <ignored>')
