@@ -92,7 +92,7 @@ MAX_COMMITS = 5000       # commits one push may bring past public main: more is 
 MSG_PATH = 'COMMIT_MSG.md'   # what text is scanned as: a .md is comment text throughout
 ZERO = re.compile(r'0{40}|0{64}')
 
-# The addresses and trailers the export's history rules publish. export_history.py reads these same objects.
+# The addresses and trailers the export's history rules publish.
 NOREPLY = re.compile(r'(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com')
 # a contributor's GitHub noreply address in its current form, `<id>+<login>@users.noreply.github.com`: a co-author may be named
 # under it (the account id ties it to one account; the old form without an id does not)
