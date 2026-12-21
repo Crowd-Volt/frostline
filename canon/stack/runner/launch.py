@@ -2263,7 +2263,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree'] + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]
                 + ['--', worker_script, *worker_args])
     run_unit = lambda extra: subprocess.run(
-        ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
+        ['systemd-run', '--user', '--unit=' + unit, '--slice=' + DEVICE_SLICE, '--collect', '--service-type=exec',
          '--property=RuntimeMaxSec=%d' % (max(1620, args.app_seconds + 240) + queue), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
          '--property=TasksMax=4096', '--property=OOMPolicy=kill'] + unit_paths + cgroup_post + extra + unit_cmd,
         capture_output=True, text=True, timeout=30, env=uenv)
@@ -2273,6 +2273,11 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     if q.returncode:
         raise SystemExit('systemd-run --user failed (is lingering enabled for this user?): ' + (q.stderr or q.stdout)[-600:])
     print(json.dumps({'controller': str(ctl), 'unit': unit, 'installed': True, 'cpus': cpus, 'core_sha256': core_sha}), flush=True)
+
+
+# Every device unit runs in the account's slice app-frostline.slice (cgroup app.slice/app-frostline.slice; devicecg.Slice): one
+# place a box bounds all of its devices at once (canon/docs/DEV-BOX.md). The slice has no bound of its own.
+DEVICE_SLICE = 'app-frostline.slice'
 
 
 def box_setting_word(path, owner_uid=0):

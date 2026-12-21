@@ -919,6 +919,8 @@ class TestAllowScope(unittest.TestCase):
         with self.assertRaises(sc.CannotRun):   # an allow for every file needs no member names: one is a mistake
             sc.allow_rules({'allow': [{'literal': 'acme corp', 'kit_paths': ['LICENSE']}]})
 
+    @unittest.skipUnless((HERE.parent.parent / 'valtools/common/scrub-words.json').is_file(),
+                         'the scrub word list is private: no public checkout has it')
     def test_the_kit_licence_passes_the_gate_and_the_holder_elsewhere_does_not(self) -> None:
         import tarfile
         holder = 'Copyright (C) 2026 ' + 'Crowd' + 'Volt Corp. and the Frostline contributors\n'

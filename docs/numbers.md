@@ -1,7 +1,7 @@
 # Numbers
 
 Every number here was measured, and each says on what. Kits change fast: a number names the kit (build) it was measured
-on. Release 0.1.0 is build 4.38.47.
+on. Release 0.1.0 is build 4.38.47, and 0.2.0 is build 4.38.48.
 How close the screens come to a Mac is on [compatibility.md](compatibility.md).
 
 ## Density on Frostline 0.1.0

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"frostline/domain/load"
+	"frostline/internal/devicecg"
 	"frostline/internal/sampler"
 )
 
@@ -106,8 +107,7 @@ func (l *LoadReader) host(cpu0, cpu1 boxStat, window float64) load.Host {
 }
 
 func (l *LoadReader) unitDir(unit string) string {
-	id := strconv.FormatUint(uint64(l.UID), 10)
-	return filepath.Join(l.Roots.Cgroup, "user.slice", "user-"+id+".slice", "user@"+id+".service", "app.slice", unit+".service")
+	return devicecg.UnitDir(devicecg.ManagerDir(l.Roots.Cgroup, uint64(l.UID)), unit+".service")
 }
 
 // unitUsage is each unit's cpu.stat usage_usec at the window's start.

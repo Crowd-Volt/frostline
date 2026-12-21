@@ -17,6 +17,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/internal/devicecg"
 	"frostline/internal/sampler"
 )
 
@@ -475,8 +476,7 @@ func (b *ShareBoost) unitDir(unit string) (string, bool) {
 	if unit == "" || !unitRE.MatchString(name) || strings.Contains(name, "..") {
 		return "", false
 	}
-	id := strconv.FormatUint(uint64(b.uid), 10)
-	dir := filepath.Join(b.roots.cgroup, "user.slice", "user-"+id+".slice", "user@"+id+".service", "app.slice", name)
+	dir := devicecg.UnitDir(devicecg.ManagerDir(b.roots.cgroup, uint64(b.uid)), name)
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return "", false
 	}

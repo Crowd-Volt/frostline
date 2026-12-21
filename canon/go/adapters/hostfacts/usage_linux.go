@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/internal/devicecg"
 )
 
 // launchUnitName is the name the supervisor gives a device's launch unit (frostline_unit.NAME); nothing else is read as one.
@@ -75,8 +76,7 @@ func ptr[T any](v T) *T { return &v }
 
 // liveFiles reads the counters of a running launch unit; nil when it is not running.
 func (u *Usage) liveFiles(unit string) map[string]string {
-	id := strconv.FormatUint(uint64(u.UID), 10)
-	dir := filepath.Join(u.cgroup, "user.slice", "user-"+id+".slice", "user@"+id+".service", "app.slice", unit+".service")
+	dir := devicecg.UnitDir(devicecg.ManagerDir(u.cgroup, uint64(u.UID)), unit+".service")
 	out := map[string]string{}
 	for _, name := range []string{"cpu.stat", "memory.current", "memory.peak", "cpu.pressure"} {
 		if b, err := readCapped(filepath.Join(dir, name), usageFileLimit); err == nil {

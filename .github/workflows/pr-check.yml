@@ -31,12 +31,17 @@ jobs:
       - name: Install check dependencies
         if: steps.has.outputs.run == '1'
         run: |
-          packages="zstd python3-pil python3-numpy bubblewrap strace"
+          # clang-19 and llvm-19: the flmsl compile worker's tools (runtime/indium-metal/msl/flmslc.py); its tests run the real
+          # preprocessor (test_flmsl_trust.HostileClang, PrecompiledPrelude). Without them the worker answers "transient".
+          packages="zstd python3-pil python3-numpy bubblewrap strace clang-19 llvm-19"
           sudo apt-get install -y -q --no-install-recommends $packages || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $packages; }
           pipx install ruff==0.17.5
           pipx install uv==0.11.32
           # Ubuntu 24.04 stops unprivileged user namespaces by AppArmor; the sandboxed tests need them (bwrap).
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The runner image leaves /opt mode 0777; a box's is root's 0755. The installer refuses a kit prefix whose parents others
+          # can write (install.sh prefix_parents_ok), and its tests install to /opt/frostline-kit-fixture as on a box.
+          sudo chmod go-w /opt
       - name: Lint
         if: steps.has.outputs.run == '1'
         run: /usr/bin/python3 canon/ci/pr_check.py --lint

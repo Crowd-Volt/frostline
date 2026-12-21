@@ -7,11 +7,12 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"frostline/internal/devicecg"
 )
 
 // PeerSock is what the kernel's sock_diag says of the socket at the other end of a loopback TCP connection.
@@ -132,8 +133,7 @@ func UnitCgroup(ctx context.Context, unit string, uid int) (string, bool) {
 	if uid < 0 {
 		uid = os.Getuid()
 	}
-	u := strconv.Itoa(uid)
-	p := "/sys/fs/cgroup/user.slice/user-" + u + ".slice/user@" + u + ".service/app.slice/" + unit
+	p := devicecg.UnitDir(devicecg.ManagerDir("/sys/fs/cgroup", uint64(uid)), unit) //nolint:gosec // uid >= 0 here
 	if isDir(p) {
 		return p, true
 	}

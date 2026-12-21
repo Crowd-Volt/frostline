@@ -210,6 +210,9 @@ def _bytes(text):
     return int(t)
 
 
+DEVICE_SLICE = 'app-frostline.slice'   # runner/launch.py's: the slice every launch unit runs in
+
+
 def _unit_cgroup_dir() -> Path | None:
     """The cgroup a launch unit is created under: `systemd-run --user` puts it in the caller's user manager (app.slice),
     beside the core's own unit, not inside the cgroup of the process that asked. The core's unit has its own MemoryMax (3 GiB,
@@ -217,7 +220,8 @@ def _unit_cgroup_dir() -> Path | None:
     4 GiB floor, which a shared-cache build for a new key outgrew (lab 2, 12-01: mldr killed at 4 GiB, install red)."""
     uid = os.geteuid()
     manager = CGROUP_ROOT / f'user.slice/user-{uid}.slice/user@{uid}.service/app.slice'
-    return manager if manager.is_dir() else _cgroup_dir()
+    devices = manager / DEVICE_SLICE   # launch.py DEVICE_SLICE: a bound the box set on the account's devices counts
+    return devices if devices.is_dir() else manager if manager.is_dir() else _cgroup_dir()
 
 
 def memory():

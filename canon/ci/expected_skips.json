@@ -75,6 +75,11 @@
    "reason": "the public tree holds no private part",
    "why": "an export, or a public clone without its ops side, lacks the private files and suites these tests read (pr_check.PUBLIC_ONLY); they run in every private or overlay checkout. G1 2026-12-18: 4 tests (test_pr_check_tools 3, test_export 1)",
    "max": 4
+  },
+  {
+   "reason": "the scrub word list is private",
+   "why": "no public checkout has canon/valtools/common/scrub-words.json; the kit licence gate test runs where the list is (a maintainer's box)",
+   "max": 1
   }
  ]
 }

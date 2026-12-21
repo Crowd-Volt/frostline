@@ -1032,7 +1032,7 @@ def transform(out, selected, generated, spec, tracked=frozenset()):
 
 
 class TransformCache:
-    """What transform_files may reuse between the trees of one history (export_history.py): a file's rewrite by (path, bytes),
+    """What transform_files may reuse between the trees of one history: a file's rewrite by (path, bytes),
     and the 64-hex windows of a text (the re-pin's candidates). Results are the same with or without it."""
 
     def __init__(self):
