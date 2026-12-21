@@ -1,0 +1,88 @@
+# preview: a pull request's states against its base's, by tree hash
+
+`diff.py` compares two **state sets** and writes a static page of what changed. The preview action
+([docs/previews.md](../../docs/previews.md)) runs it on the review bundles of a pull request's base and head. It reads files
+only, runs on any machine with Python 3, and never needs a device.
+
+```
+diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--title T] [--pr-url URL] [--run-url URL]
+```
+
+`OUT` gets `index.html` (one page, no script, nothing from the network), `assets/` (its pictures), `diff.json` and `summary.md`.
+
+## A state and its key
+
+A state is one screen of the app: its accessibility tree, its picture, its name (the flow's `takeScreenshot` id, when a flow
+named it) and the inputs that reached it. Its **key** is the first 16 hex digits of the SHA-256 of its *normalised* tree
+(`states.py`):
+
+- **Left out:** the status bar (rows whose centre is above 59 pt) and the radio and battery rows.
+- **Replaced by a token:** clock times (`4:29 PM`), dates (`2026-12-21`, `Dec 3, 2026`, `3/12/26`), weekdays, ISO
+  timestamps, relative times (`5 min ago`, `yesterday`), UUIDs and hex ids of 12 or more digits, and what each `--ignore`
+  pattern matches.
+- **Rounded to a 4 pt grid:** each row's centre and size. Smaller jitter keeps the key, but a moved row changes it.
+- **Kept, in reading order:** role, label, value and position.
+
+Two runs of one build give one key per state. A text or layout change gives another key.
+
+## How two sets are compared
+
+States pair up, in this order:
+
+1. By name: the same checkpoint id in both flows.
+2. By key: the same tree under another name, or two unnamed (crawled) states.
+3. By the most rows in common (role and text, not position): at least half of the larger tree. Two named states with
+   different names never pair this way.
+
+| class | when |
+|---|---|
+| `unchanged` | a pair with one key |
+| `changed` | a pair with two keys: the page shows both pictures and the diff of the normalised trees |
+| `added` | only the head has it |
+| `removed` | only the base has it, and the head's flow no longer declares it |
+| `not-reached` | the base has it, the head's flow declares it, and the head's run broke first |
+| `not-reached-base` | the head has it, and the base's run broke before it |
+
+A head flow that broke is listed first, with its step, command, target, error and the screen it left, and the verdict is
+`broken`. A base that broke while the head passes is `fixed`.
+
+## `diff.json` (`frostline.preview-diff/1`)
+
+```json
+{"format": "frostline.preview-diff/1", "verdict": "changed", "sentence": "Changes 1 screen. 2 unchanged.",
+ "summary": {"added": 0, "removed": 0, "changed": 1, "unchanged": 2, "not-reached": 0, "not-reached-base": 0},
+ "base": {"source": "bundle", "revision": "…", "states": 3}, "head": {"source": "bundle", "revision": "…", "states": 3},
+ "normalise": {"status_bar_pt": 59, "grid_pt": 4, "tokens": ["ago", "date", "id", "time", "timestamp", "weekday"], "ignore": []},
+ "broken": [],
+ "states": [{"class": "changed", "label": "Welcome",
+             "base": {"name": "welcome", "key": "a021c29f8989fd5e", "step": "15", "into": ["tap Tap to log in!"], "rows": 7},
+             "head": {"name": "welcome", "key": "5e0c…", "…": "…"},
+             "similarity": 0.857, "text": {"added": ["…"], "removed": ["…"]}, "tree_diff": ["@@ -1,4 +1,4 @@", "-text \"…\" @200,376", "+…"]}]}
+```
+
+## The state-map seam
+
+A crawler (`frostline map crawl`, not built yet) can stand in for the flow on either side. `states.load` takes a folder that
+holds `map.json` instead of `bundle.json`:
+
+```
+map/
+  map.json
+  nodes/<key>.tree.json     {"w": 402, "h": 874, "rows": [...]}: the rows of FORMAT.md's tree
+  nodes/<key>.jpg           the node's picture
+```
+
+```json
+{"format": "frostline.map/1", "app": "HelloWorld", "revision": "9c7da19…",
+ "nodes": [{"key": "fb84c7fb54acac23", "name": "login", "tree": "nodes/fb84c7fb54acac23.tree.json", "view": "nodes/fb84c7fb54acac23.jpg"}],
+ "edges": [{"from": "fb84c7fb54acac23", "to": "a021c29f8989fd5e", "input": {"verb": "tap", "target": {"label": "Tap to log in!"}, "point": [201, 600]},
+            "ok": true}]}
+```
+
+- A node's `key` names it in `edges` and in its file names. `diff.py` recomputes each key from the node's tree with
+  `states.norm_rows` and `states.tree_hash`. A crawler that calls the same two functions writes the same keys, so a map and
+  a flow bundle of one build agree.
+- `name` is optional: a crawled node with no name pairs by key, then by rows in common.
+- `input` takes the action fields of FORMAT.md (`verb`, `target`, `point`, `text`). An edge with `ok: false` failed on
+  replay, and the diff lists it as a broken step.
+- A map against a map, a map against a bundle, or a bundle against a bundle: the diff is the same code.

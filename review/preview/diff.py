@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""A pull request preview: the head commit's app states against the base commit's, state by state.
+
+  diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--pr-url URL] [--run-url URL] [--title T]
+
+DIR is a review bundle (bundle.json) or a state map (map.json); states.py reads either. OUT gets:
+
+  diff.json     the result (format frostline.preview-diff/1, README.md)
+  index.html    one static page: the states added, removed and changed, before and after pictures, the tree diff, and the
+                steps that broke. Open it from the folder; it loads nothing from the network.
+  assets/       the pictures it shows
+  summary.md    the result as markdown, for a job summary or a pull request comment
+
+States pair up by name (a flow's checkpoint id), then by an equal tree hash, then by the most rows in common (at least half).
+A pair with one tree hash is unchanged. Every bundle and map is untrusted: the pull request's code wrote its labels, so the
+page and the markdown show them as text. Exits 0 when the diff was written, whatever it found; 2 on bad input. Stdlib only.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import difflib
+import html
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import states as S   # noqa: E402
+
+FORMAT = 'frostline.preview-diff/1'
+MATCH_MIN = 0.5
+SAFE_ID = re.compile(r'[^a-z0-9-]+')
+
+
+def pair_states(base: S.StateSet, head: S.StateSet) -> tuple[list[tuple[S.State, S.State]], list[S.State], list[S.State]]:
+    """(pairs, head only, base only)"""
+    pairs: list[tuple[S.State, S.State]] = []
+    b_left = list(base.states)
+    h_left = list(head.states)
+    bn = base.by_name()
+    for h in list(h_left):   # 1. the same name
+        b = bn.get(h.name) if h.name else None
+        if b is not None and b in b_left:
+            pairs.append((b, h))
+            b_left.remove(b)
+            h_left.remove(h)
+    for h in list(h_left):   # 2. the same tree: a state the flow renamed, or a crawled node
+        b = next((x for x in b_left if x.key == h.key), None)
+        if b is not None:
+            pairs.append((b, h))
+            b_left.remove(b)
+            h_left.remove(h)
+    # 3. the most rows in common, best first; two named states with different names are never paired here, since a flow
+    # that names both sides means them as different states
+    cand = sorted(((S.similarity(b.rows, h.rows), bi, hi) for bi, b in enumerate(b_left) for hi, h in enumerate(h_left)
+                   if not (b.name and h.name)), key=lambda x: (-x[0], x[1], x[2]))
+    used_b, used_h = set(), set()
+    for score, bi, hi in cand:
+        if score < MATCH_MIN or bi in used_b or hi in used_h:
+            continue
+        used_b.add(bi)
+        used_h.add(hi)
+        pairs.append((b_left[bi], h_left[hi]))
+    h_only = [h for i, h in enumerate(h_left) if i not in used_h]
+    b_only = [b for i, b in enumerate(b_left) if i not in used_b]
+    return pairs, h_only, b_only
+
+
+def texts(rows: list[dict]) -> list[str]:
+    return [r['label'] for r in rows if r.get('label')] + [r['value'] for r in rows if r.get('value')]
+
+
+def text_change(a: list[dict], b: list[dict]) -> dict:
+    pool: dict[str, int] = {}
+    for t in texts(a):
+        pool[t] = pool.get(t, 0) + 1
+    added = []
+    for t in texts(b):
+        if pool.get(t, 0) > 0:
+            pool[t] -= 1
+        else:
+            added.append(t)
+    removed = [t for t, n in pool.items() for _ in range(n)]
+    return {'added': added, 'removed': removed}
+
+
+def tree_diff(a: list[dict], b: list[dict]) -> list[str]:
+    return [line for line in difflib.unified_diff([S.row_line(r) for r in a], [S.row_line(r) for r in b], 'base', 'head',
+                                                  n=2, lineterm='')][2:]
+
+
+def side(s: S.State | None) -> dict | None:
+    if s is None:
+        return None
+    return {'name': s.name, 'label': s.label, 'key': s.key, 'step': s.step, 'into': s.into, 'rows': len(s.rows)}
+
+
+def diff(base: S.StateSet, head: S.StateSet) -> dict:
+    pairs, h_only, b_only = pair_states(base, head)
+    out = []
+    for b, h in pairs:
+        if b.key == h.key:
+            out.append({'class': 'unchanged', 'base': b, 'head': h})
+        else:
+            out.append({'class': 'changed', 'base': b, 'head': h, 'similarity': round(S.similarity(b.rows, h.rows), 3),
+                        'text': text_change(b.rows, h.rows), 'tree_diff': tree_diff(b.rows, h.rows)})
+    for h in h_only:
+        not_reached = bool(h.name and base.broken and base.declared and h.name in base.declared)
+        out.append({'class': 'not-reached-base' if not_reached else 'added', 'base': None, 'head': h})
+    for b in b_only:
+        # removed only when the head flow no longer declares it; a broken head run just did not get there
+        declared = head.declared if head.declared is not None else None
+        not_reached = bool(b.name and ((declared and b.name in declared) or (declared is None and head.broken)))
+        out.append({'class': 'not-reached' if not_reached else 'removed', 'base': b, 'head': None})
+    rank = {s.name or s.key: s.order for s in head.states}
+    out.sort(key=lambda e: (rank.get((e['head'] or e['base']).name or (e['head'] or e['base']).key, 10_000 + (e['base'] or e['head']).order)))
+    broken = []
+    if head.broken:
+        broken.append({'side': 'head', **{k: v for k, v in head.broken.items() if k != 'image_path'}})
+    if base.broken and not head.broken:
+        broken.append({'side': 'base', 'fixed': True, **{k: v for k, v in base.broken.items() if k != 'image_path'}})
+    return {'entries': out, 'broken': broken}
+
+
+def counts(entries: list[dict]) -> dict:
+    c = {k: 0 for k in ('added', 'removed', 'changed', 'unchanged', 'not-reached', 'not-reached-base')}
+    for e in entries:
+        c[e['class']] += 1
+    return c
+
+
+def verdict(result: dict) -> str:
+    if any(b['side'] == 'head' for b in result['broken']):
+        return 'broken'
+    c = counts(result['entries'])
+    return 'changed' if c['added'] or c['removed'] or c['changed'] or result['broken'] else 'clean'
+
+
+def sentence(result: dict) -> str:
+    c = counts(result['entries'])
+    parts = []
+    for b in result['broken']:
+        if b['side'] == 'head':
+            parts.append('The flow broke at step %s%s.' % (b.get('step', '?'), ': %s' % b['error'] if b.get('error') else ''))
+        else:
+            parts.append('Fixes the flow: the base broke at step %s, the head passes.' % b.get('step', '?'))
+    verbs = [('Adds', c['added']), ('changes', c['changed']), ('removes', c['removed'])]
+    nz = [(v, n) for v, n in verbs if n]
+    if nz:
+        words = ['%s %d %s' % (nz[0][0].capitalize(), nz[0][1], 'screen' if nz[0][1] == 1 else 'screens')]
+        words += ['%s %d' % (v.lower(), n) for v, n in nz[1:]]
+        parts.append(', '.join(words) + '.')
+    elif not result['broken']:
+        parts.append('No change in %d %s.' % (len(result['entries']), 'state' if len(result['entries']) == 1 else 'states'))
+    tail = []
+    if c['unchanged'] and (nz or result['broken']):
+        tail.append('%d unchanged' % c['unchanged'])
+    if c['not-reached']:
+        tail.append('%d not reached' % c['not-reached'])
+    if tail:
+        parts.append(' · '.join(tail) + '.')
+    return ' '.join(parts)
+
+
+# --- markdown (untrusted text shown as typed: every ASCII punctuation escaped, as canon/ci/action/md.sh does) ---------
+def md(t) -> str:
+    t = re.sub(r'[\r\n\t]', ' ', str(t))
+    t = re.sub(r'([!-/:-@\[-`{-~])', r'\\\1', t)
+    return t.replace('@', '@&#8203;')
+
+
+def clip(t: str, n: int = 80) -> str:
+    return t if len(t) <= n else t[:n - 1] + '…'
+
+
+def summary_md(result: dict, meta: dict) -> str:
+    v = verdict(result)
+    icon = {'broken': '❌', 'changed': '🔶', 'clean': '✅'}[v]
+    lines = ['### %s Frostline preview: %s' % (icon, md(sentence(result))), '']
+    c = counts(result['entries'])
+    lines.append('| State | Base | Head | What changed |')
+    lines.append('| --- | --- | --- | --- |')
+    for e in result['entries']:
+        s = e['head'] or e['base']
+        what = {'unchanged': 'nothing', 'added': 'new state', 'removed': 'gone from the flow',
+                'not-reached': 'the head run did not reach it', 'not-reached-base': 'the base run did not reach it'}.get(e['class'], '')
+        if e['class'] == 'changed':
+            t = e['text']
+            bits = []
+            if t['removed']:
+                bits.append('− ' + ', '.join('“%s”' % md(clip(x, 40)) for x in t['removed'][:3]))
+            if t['added']:
+                bits.append('+ ' + ', '.join('“%s”' % md(clip(x, 40)) for x in t['added'][:3]))
+            what = '; '.join(bits) if bits else 'layout (%d tree lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
+        else:
+            what = md(what)
+        lines.append('| %s | %s | %s | %s |' % (md(s.label), '`' + e['base'].key + '`' if e['base'] else '—',
+                                                '`' + e['head'].key + '`' if e['head'] else '—', what))
+    for b in result['broken']:
+        lines += ['', '**%s** at step %s: %s %s — %s' % ('Broke' if b['side'] == 'head' else 'Fixed (the base broke)',
+                                                       md(b.get('step', '?')), md(b.get('cmd') or ''), md(clip(str(b.get('target') or ''), 60)),
+                                                       md(clip(str(b.get('error') or ''), 200)))]
+    lines += ['', '%d changed · %d added · %d removed · %d unchanged. Base `%s`, head `%s`.' % (
+        c['changed'], c['added'], c['removed'], c['unchanged'], md(str(meta.get('base_rev') or '?')[:12]),
+        md(str(meta.get('head_rev') or '?')[:12]))]
+    return '\n'.join(lines) + '\n'
+
+
+# --- the page ------------------------------------------------------------------------------------------------------
+CSS = '''
+:root{--bg:#f7f7f5;--card:#fff;--ink:#1b1c1e;--mute:#62656b;--line:#e4e4e0;--add:#1f7a3d;--add-bg:#e5f4ea;
+--del:#b3261e;--del-bg:#fbe9e7;--chg:#9a5b00;--chg-bg:#fdf1dc;--code:#f1f1ee}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121315;--card:#1b1d20;--ink:#ececea;--mute:#a2a5ab;
+--line:#2c2f33;--add:#6fd08e;--add-bg:#173022;--del:#ff8a80;--del-bg:#3a1a18;--chg:#f0b45a;--chg-bg:#33270f;--code:#22252a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 64px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0}
+.sub{color:var(--mute);margin:0 0 20px}.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 24px}
+.chip{border-radius:999px;padding:3px 12px;background:var(--card);font-size:13px}
+.added{color:var(--add);background:var(--add-bg)}.removed{color:var(--del);background:var(--del-bg)}.changed{color:var(--chg);background:var(--chg-bg)}
+section.state{background:var(--card);border-radius:14px;padding:16px;margin:0 0 16px}
+.head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 12px}.tag{font-size:12px;border-radius:6px;padding:1px 8px}
+.key{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}
+.pics{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,280px));gap:16px}
+figure{margin:0}figure img{width:100%;border-radius:10px;display:block;background:var(--code)}
+figcaption{font-size:13px;color:var(--mute);margin:4px 0 0}.none{aspect-ratio:9/19.5;border-radius:10px;background:var(--code);
+display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:13px}
+pre{background:var(--code);border-radius:10px;padding:10px 12px;overflow-x:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;margin:12px 0 0}
+pre .p{color:var(--add)}pre .m{color:var(--del)}.into{font-size:13px;color:var(--mute);margin:8px 0 0}
+details{margin:8px 0 0}summary{cursor:pointer;color:var(--mute);font-size:13px}.unch{display:flex;flex-wrap:wrap;gap:12px}
+.unch figure{width:120px}.broke{border-left:4px solid var(--del)}
+'''
+
+
+def _copy(img: Path | None, assets: Path, name: str) -> str | None:
+    if img is None:
+        return None
+    dest = assets / (name + img.suffix.lower())
+    shutil.copyfile(img, dest)
+    return 'assets/' + dest.name
+
+
+def _fig(src: str | None, cap: str) -> str:
+    if not src:
+        return '<figure><div class="none">no picture</div><figcaption>%s</figcaption></figure>' % html.escape(cap)
+    return '<figure><img src="%s" alt="%s" loading="lazy"><figcaption>%s</figcaption></figure>' % (
+        html.escape(src), html.escape(cap), html.escape(cap))
+
+
+def page(result: dict, meta: dict, out: Path) -> None:
+    assets = out / 'assets'
+    assets.mkdir(parents=True, exist_ok=True)
+    e = html.escape
+    c = counts(result['entries'])
+    body = ['<h1>%s</h1>' % e(meta.get('title') or 'Preview'),
+            '<p class="sub">%s</p>' % e(sentence(result))]
+    links = []
+    for k, label in (('pr_url', 'Pull request'), ('run_url', 'Workflow run')):
+        if isinstance(meta.get(k), str) and re.match(r'^https://[^\s"<>]+$', meta[k]):
+            links.append('<a href="%s">%s</a>' % (e(meta[k]), label))
+    body.append('<p class="sub">Base <span class="key">%s</span> · head <span class="key">%s</span>%s</p>' % (
+        e(str(meta.get('base_rev') or '?')[:12]), e(str(meta.get('head_rev') or '?')[:12]), (' · ' + ' · '.join(links)) if links else ''))
+    body.append('<div class="chips">%s</div>' % ''.join(
+        '<span class="chip %s">%d %s</span>' % (cls, c[k], k.replace('-', ' ')) for k, cls in
+        (('changed', 'changed'), ('added', 'added'), ('removed', 'removed'), ('unchanged', ''), ('not-reached', '')) if c[k] or k == 'changed'))
+    for i, b in enumerate(result['broken']):
+        img = _copy(b.get('_image'), assets, 'broke-%d' % i)
+        body.append('<section class="state broke"><div class="head"><h2>%s at step %s</h2></div><p>%s %s</p><p>%s</p>%s</section>' % (
+            'The flow broke' if b['side'] == 'head' else 'Fixed: the base broke', e(str(b.get('step', '?'))), e(str(b.get('cmd') or '')),
+            e(str(b.get('target') or '')), e(str(b.get('error') or '')),
+            ('<div class="pics">%s</div>' % _fig(img, 'the screen it left')) if img else ''))
+    unchanged = []
+    for n, en in enumerate(result['entries']):
+        s = en['head'] or en['base']
+        fid = SAFE_ID.sub('-', (s.name or s.key).lower())[:40] + '-%d' % n
+        if en['class'] == 'unchanged':
+            unchanged.append(_fig(_copy(en['head'].image, assets, 'same-' + fid), s.label))
+            continue
+        cls = {'changed': 'changed', 'added': 'added', 'removed': 'removed'}.get(en['class'], '')
+        word = {'not-reached': 'not reached by the head', 'not-reached-base': 'not reached by the base'}.get(en['class'], en['class'])
+        keys = ' → '.join(x.key for x in (en['base'], en['head']) if x)
+        parts = ['<section class="state" id="%s"><div class="head"><h2>%s</h2><span class="tag %s">%s</span><span class="key">%s</span></div>' % (
+            e(fid), e(s.label), cls, e(word), e(keys))]
+        parts.append('<div class="pics">%s%s</div>' % (
+            _fig(_copy(en['base'].image, assets, 'base-' + fid) if en['base'] else None, 'before (base)'),
+            _fig(_copy(en['head'].image, assets, 'head-' + fid) if en['head'] else None, 'after (head)')))
+        if s.into:
+            parts.append('<p class="into">Reached by: %s</p>' % e(' → '.join(s.into)))
+        if en['class'] == 'changed':
+            lines = []
+            for ln in en['tree_diff']:
+                k = 'p' if ln.startswith('+') else 'm' if ln.startswith('-') else ''
+                lines.append('<span class="%s">%s</span>' % (k, e(ln)) if k else e(ln))
+            parts.append('<details open><summary>Accessibility tree diff (normalised)</summary><pre>%s</pre></details>' % '\n'.join(lines))
+        parts.append('</section>')
+        body.append(''.join(parts))
+    if unchanged:
+        body.append('<section class="state"><div class="head"><h2>Unchanged</h2><span class="key">the same tree hash in both runs</span></div>'
+                    '<div class="unch">%s</div></section>' % ''.join(unchanged))
+    doc = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+           '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src \'self\' data:; style-src \'unsafe-inline\'">'
+           '<title>Preview diff</title><style>%s</style></head><body><main>%s</main></body></html>\n') % (CSS, '\n'.join(body))
+    (out / 'index.html').write_text(doc)
+
+
+def to_json(result: dict, meta: dict) -> dict:
+    states = []
+    for en in result['entries']:
+        d = {'class': en['class'], 'label': (en['head'] or en['base']).label, 'base': side(en['base']), 'head': side(en['head'])}
+        for k in ('similarity', 'text', 'tree_diff'):
+            if k in en:
+                d[k] = en[k]
+        states.append(d)
+    return {'format': FORMAT, 'created': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'verdict': verdict(result), 'sentence': sentence(result), 'summary': counts(result['entries']),
+            'base': meta.get('base'), 'head': meta.get('head'), 'normalise': meta.get('normalise'),
+            'broken': [{k: v for k, v in b.items() if k != '_image'} for b in result['broken']], 'states': states}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--base', type=Path, required=True, help='the base commit: a review bundle or a state map folder')
+    ap.add_argument('--head', type=Path, required=True, help='the head commit: a review bundle or a state map folder')
+    ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--ignore', action='append', default=[], help='a regular expression for text the app changes by itself')
+    ap.add_argument('--title', default='')
+    ap.add_argument('--pr-url', default='')
+    ap.add_argument('--run-url', default='')
+    a = ap.parse_args(argv)
+    try:
+        ignore = [re.compile(p) for p in a.ignore]
+    except re.error as err:
+        print('diff.py: --ignore is not a regular expression: %s' % err, file=sys.stderr)
+        return 2
+    try:
+        base, head = S.load(a.base, ignore), S.load(a.head, ignore)
+    except (OSError, ValueError) as err:
+        print('diff.py: %s' % err, file=sys.stderr)
+        return 2
+    result = diff(base, head)
+    for b in result['broken']:
+        b['_image'] = (head.broken if b['side'] == 'head' else base.broken or {}).get('image_path')
+    meta = {'title': a.title or 'Preview: %s' % (head.meta.get('app') or head.meta.get('title') or 'app'),
+            'base_rev': base.meta.get('revision'), 'head_rev': head.meta.get('revision'), 'pr_url': a.pr_url, 'run_url': a.run_url,
+            'base': {'source': base.source, **base.meta, 'states': len(base.states)},
+            'head': {'source': head.source, **head.meta, 'states': len(head.states)},
+            'normalise': {'status_bar_pt': S.STATUS_BAR_PT, 'grid_pt': S.GRID_PT, 'tokens': sorted({t for t, _ in S.NOISE}),
+                          'ignore': a.ignore}}
+    a.out.mkdir(parents=True, exist_ok=True)
+    page(result, meta, a.out)
+    (a.out / 'diff.json').write_text(json.dumps(to_json(result, meta), indent=1, ensure_ascii=False) + '\n')
+    (a.out / 'summary.md').write_text(summary_md(result, meta))
+    print(json.dumps({'verdict': verdict(result), 'sentence': sentence(result), 'summary': counts(result['entries'])}))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

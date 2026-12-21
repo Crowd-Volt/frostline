@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# The preview action's run half (preview/action.yml): the app at the base commit, then at the pull request's head, each on a
+# device with its flow captured as a review bundle (review/capture.py and pack.py), then review/preview/diff.py over the two
+# bundles. Writes FL_OUT/page (index.html, assets/, diff.json, summary.md), FL_OUT/bundles/{base,head}, FL_OUT/timings.json,
+# and the step outputs verdict, page, bundles and sentence. Exits 0 when the diff was written, whatever it found: the
+# action's last step fails the job on a broken head flow, after the page is uploaded.
+#
+# Each side's app is one of:
+#   FL_BASE_APP / FL_HEAD_APP           a simulator .app each (a native app: the pull request's own CI built them)
+#   FL_RN_SHELL + FL_BASE_PROJECT / FL_HEAD_PROJECT
+#                                       one React Native release build, with each commit's JavaScript put in on Linux
+#                                       (frostline rn push, canon/ci/action/rn-push.sh)
+# Each side's flow is FL_BASE_FLOW / FL_HEAD_FLOW (a Maestro flow file whose takeScreenshot steps name the states), or the
+# default smoke flow: launch the app, let it settle, one state named launch.
+set -uo pipefail
+. "${BASH_SOURCE[0]%/*}/md.sh"
+HERE=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
+ROOT=$(cd "$HERE/../../.." && pwd)    # the action's checkout: review/ sits here
+
+fail() {
+  echo "::error::$1" >&2
+  if [[ ${FL_ERRORS:-} == /* && ! -L $FL_ERRORS && ( ! -e $FL_ERRORS || -f $FL_ERRORS ) ]]; then
+    mkdir -p -- "${FL_ERRORS%/*}" && printf '%s\n' "$1" >> "$FL_ERRORS"
+  fi
+  exit 1
+}
+out() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+now() { date +%s.%N; }
+since() { python3 -c 'import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 1))' "$1" "$(now)"; }
+
+[[ ${FL_OUT:-} == /* ]] || fail "FL_OUT must be an absolute path."
+work=${FL_WORK:-${RUNNER_TEMP:-/tmp}/frostline-preview-work}
+[[ $work == /* ]] || fail "FL_WORK must be an absolute path."
+mode=
+if [[ -n ${FL_RN_SHELL:-} ]]; then
+  [[ -z ${FL_BASE_APP:-}${FL_HEAD_APP:-} ]] || fail "Set base-app and head-app, or rn-shell with base-project and head-project: not both."
+  [[ -n ${FL_BASE_PROJECT:-} && -n ${FL_HEAD_PROJECT:-} ]] || fail "rn-shell needs base-project and head-project: the two checkouts, dependencies installed."
+  mode=rn
+else
+  [[ -n ${FL_BASE_APP:-} && -n ${FL_HEAD_APP:-} ]] || fail "Set base-app and head-app (simulator .app folders), or rn-shell with base-project and head-project."
+  mode=app
+fi
+for f in "${FL_BASE_FLOW:-}" "${FL_HEAD_FLOW:-}"; do
+  [[ -z $f || -f $f ]] || fail "A flow must be one Maestro flow file: $f is not a file."
+done
+mkdir -p "$FL_OUT" "$work"
+rm -rf -- "$FL_OUT/page" "$FL_OUT/bundles"
+mkdir -p "$FL_OUT/bundles"
+started=$(now)
+# install: from the action's first step to this one, when the action marks it
+install_s=null
+[[ -z ${FL_INSTALL_STARTED:-} ]] || install_s=$(since "$FL_INSTALL_STARTED")
+declare -A took=()
+
+# pack.py makes the pictures' display copies with ffmpeg, which GitHub's runner images do not ship
+if ! command -v ffmpeg > /dev/null; then
+  t=$(now)
+  sudo -n apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null 2>&1 ||
+    { sudo -n apt-get update -qq > /dev/null 2>&1 && sudo -n apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null 2>&1; } ||
+    fail "ffmpeg is missing and could not be installed: the review bundles need it."
+  took[ffmpeg]=$(since "$t")
+fi
+
+# the bundle id from the app's Info.plist (binary or XML), for the smoke flow's appId
+bundle_id() {
+  python3 -I -c 'import plistlib, sys
+with open(sys.argv[1] + "/Info.plist", "rb") as f:
+    print(plistlib.load(f)["CFBundleIdentifier"])' "$1"
+}
+smoke_flow() {   # APP DEST
+  local id
+  id=$(bundle_id "$1") || fail "The app has no CFBundleIdentifier in $1/Info.plist."
+  [[ $id =~ ^[A-Za-z0-9.-]+$ ]] || fail "The app's bundle id is not a plain bundle id: $(md_text "$id")"
+  cat > "$2" << EOF
+# the preview's default flow: the app's first screen once it settles
+appId: $id
+name: Launch
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd:
+    timeout: 15000
+- takeScreenshot: launch
+EOF
+}
+
+rn_shell=${FL_RN_SHELL:-}
+device=pv-$(printf '%s' "${RUNNER_NAME:-runner}-${GITHUB_JOB:-job}" | sha1sum | cut -c1-10)
+side() {   # base|head: make the app, capture its flow, pack the bundle; prints nothing, sets bundle_<side>
+  local s=$1 app project flow rev t answer bid
+  t=$(now)
+  if [[ $mode == rn ]]; then
+    project=$([[ $s == base ]] && echo "$FL_BASE_PROJECT" || echo "$FL_HEAD_PROJECT")
+    answer=$(mktemp)
+    # the action's own rn push step, once per side; it writes its app to a step-output file of our own
+    FL_APP='' FL_RN_SHELL=$rn_shell FL_RN_PROJECT=$project FL_RN_OUT="$work/rn-$s" GITHUB_OUTPUT=$answer \
+      FL_RN_ENTRY_FILE=${FL_RN_ENTRY_FILE:-} FL_RN_HERMESC=${FL_RN_HERMESC:-} bash "$HERE/rn-push.sh" ||
+      fail "The $s commit's JavaScript did not go into rn-shell (rn push above). A native change needs a new shell from a Mac."
+    app=$(sed -n 's/^app=//p' "$answer" | tail -1)
+    rm -f -- "$answer"
+    # the base's app records the native code it fits: as the head's shell, a native change in the pull request stops the push
+    [[ $s != base ]] || rn_shell=$app
+    took[rn_push_$s]=$(since "$t")
+  else
+    app=$([[ $s == base ]] && echo "$FL_BASE_APP" || echo "$FL_HEAD_APP")
+  fi
+  app=${app%/}
+  [[ -d $app && $app == *.app ]] || fail "The $s app must be a simulator .app folder: $app"
+  frostline app add "$app" --name "preview-$s" --no-warm > "$work/add-$s.json" || fail "frostline app add refused the $s app ($app)."
+  flow=$([[ $s == base ]] && echo "${FL_BASE_FLOW:-}" || echo "${FL_HEAD_FLOW:-}")
+  if [[ -z $flow ]]; then
+    flow="$work/smoke-$s.yaml"
+    smoke_flow "$app" "$flow"
+  fi
+  rev=$([[ $s == base ]] && echo "${FL_BASE_REV:-}" || echo "${FL_HEAD_REV:-}")
+  local t2
+  t2=$(now)
+  FROSTLINE_DEVICE=$device frostline up "preview-$s" > "$work/up-$s.json" ||
+    fail "frostline up for the $s app failed: $(grep -o '"message":"[^"]*"' "$work/up-$s.json" | head -1 | cut -d'"' -f4)"
+  took[up_$s]=$(since "$t2")
+  t2=$(now)
+  rm -rf -- "$work/capture-$s"
+  # no clips: the page shows states, and a take costs memory on a small runner
+  FROSTLINE_DEVICE=$device python3 -I "$ROOT/review/capture.py" "$flow" --out "$work/capture-$s" --no-record
+  local rc=$?
+  took[flow_$s]=$(since "$t2")
+  bid=$(python3 -I "$ROOT/review/pack.py" "$work/capture-$s" --into "$work/store" --app-name "preview-$s" \
+      --revision "${rev:-unknown}" --repo "${GITHUB_REPOSITORY:-}" --label "$s" --host "github-${RUNNER_ARCH:-}" --app "$app") ||
+    fail "review/pack.py could not make the $s bundle (its error is above; the flow needs a takeScreenshot step)."
+  FROSTLINE_DEVICE=$device frostline down --wait > /dev/null || true
+  cp -a -- "$work/store/$bid" "$FL_OUT/bundles/$s"
+  printf -v "bundle_$s" '%s' "$FL_OUT/bundles/$s"
+  printf -v "rc_$s" '%s' "$rc"
+  took[$s]=$(since "$t")
+}
+
+side base
+side head
+
+t=$(now)
+ignore=()
+while IFS= read -r re; do [[ -z $re ]] || ignore+=(--ignore "$re"); done <<< "${FL_IGNORE:-}"
+answer=$(python3 -I "$ROOT/review/preview/diff.py" --base "$bundle_base" --head "$bundle_head" --out "$FL_OUT/page" \
+  "${ignore[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}") || fail "review/preview/diff.py could not compare the two bundles."
+took[diff]=$(since "$t")
+read_answer() { python3 -I -c 'import json, sys; print(json.loads(sys.stdin.read())[sys.argv[1]])' "$1" <<< "$answer"; }
+
+{
+  printf '{"install_s": %s, "preview_s": %s' "$install_s" "$(since "$started")"
+  for k in "${!took[@]}"; do printf ', "%s_s": %s' "$k" "${took[$k]}"; done
+  printf '}\n'
+} > "$FL_OUT/timings.json"
+python3 -I -c 'import json, sys
+t = json.load(open(sys.argv[1]))
+rows = [("Install", "install_s"), ("Base: rn push", "rn_push_base_s"), ("Base: up", "up_base_s"), ("Base: flow", "flow_base_s"),
+        ("Base, all", "base_s"), ("Head: rn push", "rn_push_head_s"), ("Head: up", "up_head_s"), ("Head: flow", "flow_head_s"),
+        ("Head, all", "head_s"), ("Diff", "diff_s")]
+print("\n<details><summary>Timings</summary>\n\n| Phase | Seconds |\n| --- | --- |")
+for name, k in rows:
+    if t.get(k) is not None:
+        print("| %s | %s |" % (name, t[k]))
+print("\n</details>")' "$FL_OUT/timings.json" >> "$FL_OUT/page/summary.md"
+cat "$FL_OUT/timings.json"
+
+out verdict "$(read_answer verdict)"
+out sentence "$(read_answer sentence | tr '\r\n' '  ')"
+out page "$FL_OUT/page"
+out bundles "$FL_OUT/bundles"

@@ -12,6 +12,7 @@ INSTALL = 'canon/ci/action/install.sh'
 RUN = 'canon/ci/action/run.sh'
 RN_PUSH = 'canon/ci/action/rn-push.sh'
 SUMMARY = 'canon/ci/action/summary.sh'
+PREVIEW = 'canon/ci/action/preview.sh'
 N2 = 'Features\t: fp asimd atomics asimdrdm jscvt fcma lrcpc sha3 asimddp ilrcpc flagm sb\nCPU part\t: 0xd49\n'
 N1 = 'Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\nCPU part\t: 0xd0c\n'
 # the fake frostline: `test` writes the JUnit file FAKE_JUNIT names (or none) and exits FAKE_RC; record writes a video
@@ -210,6 +211,13 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         for bad in (self.root / 'main', self.root / '_actions/crowd-volt/frostline/main'):
             self.assertNotEqual(self.install('preflight', FL_TAG='', FL_ACTION_REF='', GITHUB_ACTION_PATH=str(bad)).returncode, 0)
 
+    def test_the_preview_action_names_its_release_by_the_checkout_above_it(self):
+        # crowd-volt/frostline/preview@REF runs from the folder preview/ of the checkout at REF
+        path = str(self.root / '_actions/crowd-volt/frostline/v0.3.0/preview')
+        result = self.install('preflight', FL_TAG='', FL_ACTION_REF='', GITHUB_ACTION_PATH=path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('tag=v0.3.0', (self.root / 'output').read_text())
+
     def test_the_cpu_must_have_the_m1_feature_level(self):
         result = self.install('preflight')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -359,6 +367,56 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
                      dict(FL_XCT_PRODUCTS='p', FL_RECORD_SECONDS='ten'), dict(FL_XCT_PRODUCTS='p', FL_OUT='rel')):
             with self.subTest(case=case):
                 self.assertNotEqual(self.run_tests(**case).returncode, 0)
+
+    def preview(self, **updates):
+        updates = {'FL_OUT': str(self.root / 'preview'), 'FL_WORK': str(self.root / 'preview-work'), **updates}
+        return subprocess.run(['bash', str(ROOT / PREVIEW)], env=self.env(**updates), text=True, capture_output=True)
+
+    def test_preview_metadata_names_its_steps(self):
+        text = (ROOT / 'preview/action.yml').read_text()
+        for step in ('preflight', 'install'):
+            self.assertIn(f'bash "$GITHUB_ACTION_PATH/../{INSTALL}" {step}', text)
+        self.assertIn(f'bash "$GITHUB_ACTION_PATH/../{PREVIEW}"', text)
+        # a fork's pull request: never pull_request_target, never a secret, and the comment only for this repository's branches
+        self.assertNotIn('secrets.', text)
+        self.assertIn('github.event.pull_request.head.repo.full_name == github.repository', text)
+
+    def test_preview_refuses_bad_inputs(self):
+        app = self.root / 'A.app'
+        app.mkdir()
+        for case in (dict(), dict(FL_BASE_APP=str(app)), dict(FL_RN_SHELL=str(app), FL_BASE_PROJECT='.'),
+                     dict(FL_RN_SHELL=str(app), FL_BASE_APP=str(app), FL_BASE_PROJECT='.', FL_HEAD_PROJECT='.'),
+                     dict(FL_BASE_APP=str(app), FL_HEAD_APP=str(app), FL_BASE_FLOW=str(self.root / 'none.yaml')),
+                     dict(FL_BASE_APP=str(app), FL_HEAD_APP=str(app), FL_OUT='rel')):
+            with self.subTest(case=case):
+                result = self.preview(**case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('::error::', result.stderr)
+
+    def test_preview_writes_its_smoke_flow_from_the_apps_bundle_id(self):
+        import plistlib
+        apps = []
+        for side in ('base', 'head'):
+            app = self.root / side / 'My App.app'
+            app.mkdir(parents=True)
+            with open(app / 'Info.plist', 'wb') as f:
+                plistlib.dump({'CFBundleIdentifier': 'com.example.app'}, f, fmt=plistlib.FMT_BINARY)
+            apps.append(app)
+        # the fake device runs no flow: each side is a bundle of a run that broke before its first state, and the diff says so
+        result = self.preview(FL_BASE_APP=str(apps[0]), FL_HEAD_APP=str(apps[1]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        flow = (self.root / 'preview-work/smoke-base.yaml').read_text()
+        self.assertIn('appId: com.example.app', flow)
+        self.assertIn('- takeScreenshot: launch', flow)
+        log = (self.root / 'log').read_text()
+        self.assertIn('app add %s --name preview-base --no-warm' % apps[0], log)
+        self.assertRegex(log, r'\[pv-[0-9a-f]{10}\] up preview-head')
+        out = self.outputs()
+        self.assertEqual(out['verdict'], 'broken')
+        for f in ('index.html', 'diff.json', 'summary.md'):
+            self.assertTrue((Path(out['page']) / f).is_file(), f)
+        self.assertTrue((Path(out['bundles']) / 'head/bundle.json').is_file())
+        self.assertIn('"preview_s"', (self.root / 'preview/timings.json').read_text())
 
     def summarize(self, **updates):
         """summary.sh as the action's always() step runs it; the job summary file's text"""
