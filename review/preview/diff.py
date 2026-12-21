@@ -203,6 +203,8 @@ def summary_md(result: dict, meta: dict) -> str:
         lines += ['', '**%s** at step %s: %s %s — %s' % ('Broke' if b['side'] == 'head' else 'Fixed (the base broke)',
                                                        md(b.get('step', '?')), md(b.get('cmd') or ''), md(clip(str(b.get('target') or ''), 60)),
                                                        md(clip(str(b.get('error') or ''), 200)))]
+    for n in meta.get('notes') or []:
+        lines += ['', '_%s_' % md(n)]
     lines += ['', '%d changed · %d added · %d removed · %d unchanged. Base `%s`, head `%s`.' % (
         c['changed'], c['added'], c['removed'], c['unchanged'], md(str(meta.get('base_rev') or '?')[:12]),
         md(str(meta.get('head_rev') or '?')[:12]))]
@@ -262,6 +264,8 @@ def page(result: dict, meta: dict, out: Path) -> None:
             links.append('<a href="%s">%s</a>' % (e(meta[k]), label))
     body.append('<p class="sub">Base <span class="key">%s</span> · head <span class="key">%s</span>%s</p>' % (
         e(str(meta.get('base_rev') or '?')[:12]), e(str(meta.get('head_rev') or '?')[:12]), (' · ' + ' · '.join(links)) if links else ''))
+    for n in meta.get('notes') or []:
+        body.append('<p class="sub">%s</p>' % e(n))
     body.append('<div class="chips">%s</div>' % ''.join(
         '<span class="chip %s">%d %s</span>' % (cls, c[k], k.replace('-', ' ')) for k, cls in
         (('changed', 'changed'), ('added', 'added'), ('removed', 'removed'), ('unchanged', ''), ('not-reached', '')) if c[k] or k == 'changed'))
@@ -315,7 +319,7 @@ def to_json(result: dict, meta: dict) -> dict:
         states.append(d)
     return {'format': FORMAT, 'created': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
             'verdict': verdict(result), 'sentence': sentence(result), 'summary': counts(result['entries']),
-            'base': meta.get('base'), 'head': meta.get('head'), 'normalise': meta.get('normalise'),
+            'base': meta.get('base'), 'head': meta.get('head'), 'normalise': meta.get('normalise'), 'notes': meta.get('notes') or [],
             'broken': [{k: v for k, v in b.items() if k != '_image'} for b in result['broken']], 'states': states}
 
 
@@ -325,6 +329,7 @@ def main(argv=None) -> int:
     ap.add_argument('--head', type=Path, required=True, help='the head commit: a review bundle or a state map folder')
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--ignore', action='append', default=[], help='a regular expression for text the app changes by itself')
+    ap.add_argument('--note', action='append', default=[], help='a line the page and the summary show, such as a retried run')
     ap.add_argument('--title', default='')
     ap.add_argument('--pr-url', default='')
     ap.add_argument('--run-url', default='')
@@ -342,7 +347,7 @@ def main(argv=None) -> int:
     result = diff(base, head)
     for b in result['broken']:
         b['_image'] = (head.broken if b['side'] == 'head' else base.broken or {}).get('image_path')
-    meta = {'title': a.title or 'Preview: %s' % (head.meta.get('app') or head.meta.get('title') or 'app'),
+    meta = {'notes': a.note, 'title': a.title or 'Preview: %s' % (head.meta.get('app') or head.meta.get('title') or 'app'),
             'base_rev': base.meta.get('revision'), 'head_rev': head.meta.get('revision'), 'pr_url': a.pr_url, 'run_url': a.run_url,
             'base': {'source': base.source, **base.meta, 'states': len(base.states)},
             'head': {'source': head.source, **head.meta, 'states': len(head.states)},

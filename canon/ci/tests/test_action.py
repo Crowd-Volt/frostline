@@ -411,6 +411,11 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         log = (self.root / 'log').read_text()
         self.assertIn('app add %s --name preview-base --no-warm' % apps[0], log)
         self.assertRegex(log, r'\[pv-[0-9a-f]{10}\] up preview-head')
+        # a broken run goes once more, and the page says so
+        self.assertEqual(len(re.findall(r'\] up preview-base\n', log)), 2)
+        self.assertIn('the base flow broke on its first run', result.stdout)
+        self.assertIn('was run once more', (Path(self.outputs()['page']) / 'summary.md').read_text())
+        self.assertIn('"tries_head_s": 2', (self.root / 'preview/timings.json').read_text())
         out = self.outputs()
         self.assertEqual(out['verdict'], 'broken')
         for f in ('index.html', 'diff.json', 'summary.md'):

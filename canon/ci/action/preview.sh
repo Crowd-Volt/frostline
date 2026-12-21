@@ -85,6 +85,13 @@ EOF
 }
 
 rn_shell=${FL_RN_SHELL:-}
+notes=()
+broken() { python3 -I -c 'import json, sys; sys.exit(0 if (json.load(open(sys.argv[1]))).get("flow", {}).get("result") == "broken" else 1)' "$1/bundle.json"; }
+broke_line() {
+  python3 -I -c 'import json, sys
+b = json.load(open(sys.argv[1])).get("flow", {}).get("broke_at") or {}
+print(("step %s %s: %s" % (b.get("step", "?"), b.get("cmd") or "", b.get("error") or ""))[:200])' "$1/bundle.json"
+}
 device=pv-$(printf '%s' "${RUNNER_NAME:-runner}-${GITHUB_JOB:-job}" | sha1sum | cut -c1-10)
 side() {   # base|head: make the app, capture its flow, pack the bundle; prints nothing, sets bundle_<side>
   local s=$1 app project flow rev t answer bid
@@ -113,24 +120,35 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
     smoke_flow "$app" "$flow"
   fi
   rev=$([[ $s == base ]] && echo "${FL_BASE_REV:-}" || echo "${FL_HEAD_REV:-}")
-  local t2
-  t2=$(now)
-  FROSTLINE_DEVICE=$device frostline up "preview-$s" > "$work/up-$s.json" ||
-    fail "frostline up for the $s app failed: $(grep -o '"message":"[^"]*"' "$work/up-$s.json" | head -1 | cut -d'"' -f4)"
-  took[up_$s]=$(since "$t2")
-  t2=$(now)
-  rm -rf -- "$work/capture-$s"
-  # no clips: the page shows states, and a take costs memory on a small runner
-  FROSTLINE_DEVICE=$device python3 -I "$ROOT/review/capture.py" "$flow" --out "$work/capture-$s" --no-record
-  local rc=$?
-  took[flow_$s]=$(since "$t2")
-  bid=$(python3 -I "$ROOT/review/pack.py" "$work/capture-$s" --into "$work/store" --app-name "preview-$s" \
-      --revision "${rev:-unknown}" --repo "${GITHUB_REPOSITORY:-}" --label "$s" --host "github-${RUNNER_ARCH:-}" --app "$app") ||
-    fail "review/pack.py could not make the $s bundle (its error is above; the flow needs a takeScreenshot step)."
-  FROSTLINE_DEVICE=$device frostline down --wait > /dev/null || true
+  # a run that broke goes once more: the first launch on a new runner does one-time work, and a flow's first wait can run
+  # out during it (MEASURED 12-21: the base's first flow took 110 s and its 60 s wait for the first screen broke). The page
+  # says when a side needed its second run.
+  local try t2 rc
+  for try in 1 2; do
+    t2=$(now)
+    FROSTLINE_DEVICE=$device frostline up "preview-$s" > "$work/up-$s.json" ||
+      fail "frostline up for the $s app failed: $(grep -o '"message":"[^"]*"' "$work/up-$s.json" | head -1 | cut -d'"' -f4)"
+    took[up_$s]=$(since "$t2")
+    t2=$(now)
+    rm -rf -- "$work/capture-$s"
+    # no clips: the page shows states, and a take costs memory on a small runner
+    FROSTLINE_DEVICE=$device python3 -I "$ROOT/review/capture.py" "$flow" --out "$work/capture-$s" --no-record
+    rc=$?
+    took[flow_$s]=$(since "$t2")
+    bid=$(python3 -I "$ROOT/review/pack.py" "$work/capture-$s" --into "$work/store" --app-name "preview-$s" \
+        --revision "${rev:-unknown}" --repo "${GITHUB_REPOSITORY:-}" --label "$s" --host "github-${RUNNER_ARCH:-}" --app "$app") ||
+      fail "review/pack.py could not make the $s bundle (its error is above; the flow needs a takeScreenshot step)."
+    FROSTLINE_DEVICE=$device frostline down --wait > /dev/null || true
+    broken "$work/store/$bid" || break
+    if (( try == 1 )); then
+      notes+=(--note "The $s flow broke on its first run ($(broke_line "$work/store/$bid")) and was run once more.")
+      echo "::warning::the $s flow broke on its first run; running it once more"
+    fi
+  done
   cp -a -- "$work/store/$bid" "$FL_OUT/bundles/$s"
   printf -v "bundle_$s" '%s' "$FL_OUT/bundles/$s"
   printf -v "rc_$s" '%s' "$rc"
+  took[tries_$s]=$try
   took[$s]=$(since "$t")
 }
 
@@ -141,7 +159,7 @@ t=$(now)
 ignore=()
 while IFS= read -r re; do [[ -z $re ]] || ignore+=(--ignore "$re"); done <<< "${FL_IGNORE:-}"
 answer=$(python3 -I "$ROOT/review/preview/diff.py" --base "$bundle_base" --head "$bundle_head" --out "$FL_OUT/page" \
-  "${ignore[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}") || fail "review/preview/diff.py could not compare the two bundles."
+  "${ignore[@]}" "${notes[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}") || fail "review/preview/diff.py could not compare the two bundles."
 took[diff]=$(since "$t")
 read_answer() { python3 -I -c 'import json, sys; print(json.loads(sys.stdin.read())[sys.argv[1]])' "$1" <<< "$answer"; }
 

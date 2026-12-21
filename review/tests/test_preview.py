@@ -107,8 +107,11 @@ class Diff(unittest.TestCase):
         base = bundle(self.root / 'b', {'login': LOGIN, 'welcome': WELCOME})
         head = bundle(self.root / 'h', {'login': LOGIN}, declared=['login', 'welcome'],
                       broke={'step': 7, 'cmd': 'tapOn', 'target': 'Tap to log in!', 'error': 'no visible element'})
-        d = self.run_diff(base, head)
+        d = self.run_diff(base, head, '--note', 'The head flow broke on its first run and was run once more.')
         self.assertEqual({s['label']: s['class'] for s in d['states']}, {'Login': 'unchanged', 'Welcome': 'not-reached'})
+        self.assertEqual(d['notes'], ['The head flow broke on its first run and was run once more.'])
+        self.assertIn('run once more', (self.root / 'out/index.html').read_text())
+        self.assertIn('_The head flow broke on its first run and was run once more\\._', (self.root / 'out/summary.md').read_text())
         self.assertEqual(d['verdict'], 'broken')
         self.assertEqual(d['broken'][0]['step'], 7)
         self.assertTrue(d['sentence'].startswith('The flow broke at step 7: no visible element.'))
