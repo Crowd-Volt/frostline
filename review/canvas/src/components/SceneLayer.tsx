@@ -11,6 +11,8 @@ import type { SceneHeard } from '../lib/localscroll'
 import { perSession } from '../lib/sessions'
 
 const PICTURES_MS = 100 // the renderer is given a new picture at most this often: it cuts only what it cannot draw
+const WHOLE_MS = 1000 // the renderer drew the whole screen for this long: the page asks for no more pictures
+const LOOK_MS = 250 // how often the page reads the renderer's counter
 
 interface Renderer {
   mount(el: HTMLElement): void
@@ -18,7 +20,7 @@ interface Renderer {
   accept(rec: object, body: Uint8Array | null): void
   /** media: when the device rendered the picture (lib/media.ts), undefined when no one said */
   picture(bm: ImageBitmap, media?: number): void
-  stats(): { mode: string; drawn: number; cut: number; missing: number }
+  stats(): { mode: string; drawn: number; cut: number; missing: number; worker?: boolean }
   pick(x: number, y: number): void
   scrollBy(id: number, dx: number, dy: number): void
   settle(id: number): void
@@ -58,7 +60,22 @@ function drawScene(el: HTMLElement, host: Host, device: string): () => void {
   if (probing) (globalThis as { frostlineSceneFeed?: unknown }).frostlineSceneFeed = feed
   const offParts = host.onScene(device, (part) => feed?.part(part))
   const offLink = host.onSceneLink(() => feed?.anew())
+  // live.py's own records, when the page reads it with no edge between: the renderer takes them as they come
+  const offRecs = host.onSceneRecord(device, (rec, body) => r.accept(rec, body))
   const unwatch = host.watch(device, ['scene'])
+  // pictures only while the renderer needs them: once it draws the whole screen (nothing cut from a picture, nothing missing)
+  // for WHOLE_MS they stop, and they come back at once when anything is cut or the scene stops
+  let wholeSince = 0
+  const look = window.setInterval(() => {
+    const s = r.stats()
+    const whole = s.mode === 'scene' && s.cut === 0 && s.missing === 0
+    const now = performance.now()
+    if (!whole) {
+      wholeSince = 0
+      host.pictures(device, true)
+    } else if (!wholeSince) wholeSince = now
+    else if (now - wholeSince >= WHOLE_MS) host.pictures(device, false)
+  }, LOOK_MS)
   // the newest picture, as a bitmap, not more often than PICTURES_MS
   let last = 0
   let due = 0
@@ -87,7 +104,10 @@ function drawScene(el: HTMLElement, host: Host, device: string): () => void {
   const offFrames = host.onFrame(device, give)
   return () => {
     clearTimeout(due)
+    clearInterval(look)
+    host.pictures(device, true)
     offFrames()
+    offRecs()
     offParts()
     offLink()
     unwatch()

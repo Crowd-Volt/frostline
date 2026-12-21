@@ -412,6 +412,38 @@ class LiveTests(unittest.TestCase):
         self.assertIn(['--device', 'alpha', 'live'], live_calls)
         self.assertIn(['--device', 'a-f00d', 'live'], live_calls)
 
+    def test_a_page_that_draws_the_scene_turns_its_streams_pictures_off_and_on(self):
+        req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=10)
+        self.addCleanup(r.close)
+        sid = r.headers['X-Frostline-Stream']
+        self.assertRegex(sid, '^[0-9a-f]{16}$')
+
+        def until(f):
+            got = []
+            while not f(got):
+                head = json.loads(r.readline())
+                got.append((head, r.read(head['bytes']) if head.get('bytes') else b''))
+            return got
+        until(lambda g: any(h.get('source') == 'frames' for h, _ in g))
+        code, _, body = self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': False})
+        self.assertEqual((code, json.loads(body)['pictures']), (200, False))
+        lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
+        self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, 'kind': 'tap', 'x': 1, 'y': 2})[0], 202)
+        got = until(lambda g: any(h.get('source') == 'calls' and h['row']['argv'] == ['tap', 'Save'] for h, _ in g))
+        self.assertFalse([h for h, _ in got if h.get('source') == 'frames'])    # the tap's picture was not sent
+        self.assertEqual(self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': True})[0], 200)
+        got = until(lambda g: any(h.get('source') == 'frames' for h, _ in g))  # the newest picture, at once
+        self.assertEqual([b for h, b in got if h.get('source') == 'frames'], [b'\xff\xd8alphaB'])
+        # only the token that opened it; a device it does not stream; a body that says neither
+        tok = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])['token']
+        self.assertEqual(self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': False}, token=tok)[0], 404)
+        self.assertEqual(self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'beta', 'on': False})[0], 404)
+        self.assertEqual(self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': 'no'})[0], 400)
+        sent = json.loads(self.call('GET', '/v1/stats')[2])['sent']
+        self.assertGreater(sent['frames'], 0)
+        self.assertGreater(sent['calls'], 0)
+
     def test_a_frame_says_when_it_was_rendered_when_the_core_does(self):
         scene_on(self)
         (self.tmp / 'live-media').write_text('716.25')
