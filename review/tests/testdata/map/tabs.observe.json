@@ -1,0 +1,167 @@
+{
+"h": 874,
+"rows": [
+{
+"c": [
+73.7,
+32.2
+],
+"label": "8:53\u202fPM",
+"role": "text"
+},
+{
+"c": [
+308.5,
+31.3
+],
+"label": "3 of 3 Wi-Fi bars",
+"role": "text",
+"value": "SSID, 3 of 3 Wi-Fi bars"
+},
+{
+"c": [
+46.8,
+87.2
+],
+"label": "Home",
+"role": "button"
+},
+{
+"c": [
+127.3,
+87.2
+],
+"label": "Reset",
+"role": "button"
+},
+{
+"c": [
+345.3,
+87.2
+],
+"label": "route=tabs#1",
+"role": "text"
+},
+{
+"c": [
+201.0,
+127.8
+],
+"label": "tab=feed|switches=0|badges=inbox:3,prefs:1",
+"role": "text"
+},
+{
+"c": [
+201.0,
+452.0
+],
+"label": "Feed Pane",
+"role": "text"
+},
+{
+"c": [
+201.0,
+486.2
+],
+"label": "Deterministic tab 1 content",
+"role": "text"
+},
+{
+"c": [
+218.5,
+806.2
+],
+"label": "3",
+"role": "text"
+},
+{
+"c": [
+305.2,
+806.2
+],
+"label": "1",
+"role": "text"
+},
+{
+"c": [
+114.7,
+815.0
+],
+"label": "home",
+"role": "text"
+},
+{
+"c": [
+201.2,
+815.0
+],
+"label": "notifications",
+"role": "text"
+},
+{
+"c": [
+287.0,
+815.0
+],
+"label": "gearshape.fill",
+"role": "text"
+},
+{
+"c": [
+115.0,
+822.0
+],
+"label": "Feed",
+"role": "tab"
+},
+{
+"c": [
+201.0,
+822.0
+],
+"label": "Inbox",
+"role": "tab"
+},
+{
+"c": [
+287.0,
+822.0
+],
+"label": "Prefs",
+"role": "tab"
+},
+{
+"c": [
+115.2,
+836.0
+],
+"label": "Feed",
+"role": "text"
+},
+{
+"c": [
+201.0,
+832.5
+],
+"label": "Tab Bar",
+"role": "text"
+},
+{
+"c": [
+201.5,
+836.0
+],
+"label": "Inbox",
+"role": "text"
+},
+{
+"c": [
+287.0,
+836.0
+],
+"label": "Prefs",
+"role": "text"
+}
+],
+"w": 402
+}

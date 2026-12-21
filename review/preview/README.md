@@ -16,7 +16,8 @@ A state is one screen of the app: its accessibility tree, its picture, its name 
 named it) and the inputs that reached it. Its **key** is the first 16 hex digits of the SHA-256 of its *normalised* tree
 (`states.py`):
 
-- **Left out:** the status bar (rows whose centre is above 59 pt) and the radio and battery rows. The system keyboard's
+- **Left out:** the status bar (rows whose centre is above 59 pt), the radio and battery rows, and a list's scroll
+  indicator (`Vertical scroll bar, 2 pages`: in the tree for a second or two after any scroll). The system keyboard's
   keys become one row, `keyboard "shown"`: whether a keyboard is up counts, but its keys vary by machine (one runner shows
   a Dictate key, another does not).
 - **Replaced by a token:** clock times (`4:29 PM`), dates (`2026-12-21`, `Dec 3, 2026`, `3/12/26`), weekdays, ISO
@@ -64,8 +65,9 @@ A head flow that broke is listed first, with its step, command, target, error an
 
 ## The state-map seam
 
-A crawler (`frostline map crawl`, not built yet) can stand in for the flow on either side. `states.load` takes a folder that
-holds `map.json` instead of `bundle.json`:
+The crawler (`review/map/map.py crawl`, its format in [../map/MAP-FORMAT.md](../map/MAP-FORMAT.md)) can stand in for the
+flow on either side. `states.load` takes a folder that holds `map.json` instead of `bundle.json`. The crawler's nodes carry
+more than this reader needs (scenes, scroll, edges' transitions); the part it reads:
 
 ```
 map/
@@ -88,3 +90,4 @@ map/
 - `input` takes the action fields of FORMAT.md (`verb`, `target`, `point`, `text`). An edge with `ok: false` failed on
   replay, and the diff lists it as a broken step.
 - A map against a map, a map against a bundle, or a bundle against a bundle: the diff is the same code.
+- A map crawled with `--ignore` patterns lists them in `map.json` (`key.ignore`); give `diff.py` the same `--ignore`.
