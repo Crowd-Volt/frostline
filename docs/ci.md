@@ -66,7 +66,8 @@ A native change since the build (a native package, its version, a config plugin,
 records what it fits on its first push: keep the `rn-app` output and pass it as `rn-shell` in later runs. On an arm64
 runner the action installs `qemu-user-static` to run React Native's x86-64 Hermes compiler, unless you pass `rn-hermesc`.
 
-For live work against Metro, see [React Native](react-native.md).
+For live work against Metro, see [React Native](react-native.md). To see which screens a pull request changed, run the
+base and the head with the [preview action](previews.md).
 
 ## Inputs and outputs
 

@@ -168,7 +168,7 @@ def sentence(result: dict) -> str:
 # --- markdown (untrusted text shown as typed: every ASCII punctuation escaped, as canon/ci/action/md.sh does) ---------
 def md(t) -> str:
     t = re.sub(r'[\r\n\t]', ' ', str(t))
-    t = re.sub(r'([!-/:-@\[-`{-~])', r'\\\1', t)
+    t = re.sub(r'([!-/:-?\[-`{-~])', r'\\\1', t)
     return t.replace('@', '@&#8203;')
 
 

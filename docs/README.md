@@ -21,6 +21,7 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 | [Agent API reference](reference/agent-api.md) | every `d.*` call a script can make, with its type |
 | [CI](ci.md) | the GitHub Action, building on macOS, caching, a self-hosted runner |
 | [Review a run](review.md) | keep a CI run as named states: pictures, accessibility trees and clips |
+| [Pull request previews](previews.md) | run the base and the head of a pull request, and see which screens changed |
 | [Testing](../canon/docs/TESTING.md) | XCTest and XCUITest bundles, Maestro flows |
 | [Slow motion](../canon/docs/TIME-SCALE.md) | recording and tests under a slowed clock |
 | [React Native and Expo](react-native.md) | edit JavaScript and reload: your Metro and backends, carried to the device; release builds with no Mac (0.1.0) |

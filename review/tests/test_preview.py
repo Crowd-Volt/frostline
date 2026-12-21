@@ -112,7 +112,7 @@ class Diff(unittest.TestCase):
         self.assertEqual(d['sentence'], 'No change in 1 state.')
 
     def test_untrusted_labels_are_text_on_the_page_and_in_the_markdown(self):
-        evil = '<img src=x onerror=alert(1)> [link](https://example.com) @someone'
+        evil = '@someone <img src=x onerror=alert(1)> [link](https://example.com)'
         base = bundle(self.root / 'b', {'login': LOGIN})
         head = bundle(self.root / 'h', {'login': LOGIN[:2] + [row(evil, 120)] + LOGIN[3:]})
         self.run_diff(base, head)
