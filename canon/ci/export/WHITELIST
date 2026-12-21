@@ -96,6 +96,10 @@ canon/ci/port_loc.py
 canon/ci/pr_check.py
 canon/ci/public_guard.py
 canon/ci/scrub_check.py
+# a release cut from public main on the signing box (canon/ci/RELEASE.md)
+canon/ci/RELEASE.md
+canon/ci/release_cut.py
+canon/ci/release_sign.py
 canon/ci/test_tools.py
 # canon/ci/tests: one line per test file; a test of a private canon/ci module (canary, pr_proof, rename_gate, ...) stays private with it
 canon/ci/tests/test_base_replay.py
@@ -130,6 +134,8 @@ canon/ci/tests/test_pr_check_runner.py
 canon/ci/tests/test_pr_check_shard.py
 canon/ci/tests/test_pr_check_tools.py
 canon/ci/tests/test_pr_check_wait.py
+canon/ci/tests/test_release_cut.py
+canon/ci/tests/test_release_sign.py
 canon/ci/tests/test_action.py
 canon/ci/tests/test_suites_file.py
 canon/ci/tests/test_workflows.py
