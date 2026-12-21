@@ -2,7 +2,7 @@
 """scrub_check.py: how far is the tree (and a kit) from publishable? Counts by class. REPORT ONLY: it exits 0 with hits.
 
   scrub_check.py [--ref REF] [--git-dir DIR] [--kit KIT.tar] [--words FILE] [--json] [--top N]
-  scrub_check.py --gate --kit FILE [--words FILE] [--top N]
+  scrub_check.py --gate --kit FILE [--words FILE] [--top N] [--redact]
 
 --gate (2026-12-14, root: the kit-output sweep is a gate) reads only the kit and refuses it (exit 1) when any word of any kind
 is in an entry's header (its name, a link's target, owner names, pax values) or its bytes, text or binary alike, and in every
@@ -14,6 +14,9 @@ it would publish (SEC pre-flip sweep row 21), the notes and the title, and a pub
 cut into pieces every CPU scans at once (one 240 MB setup manifest on one worker took over 600 s, MEASURED 12-15 on the 4.38.40
 kit); a worker that dies is CANNOT RUN, never a hang. The 4.38.39 kit had 143 files with a home path, 213 with the runner's
 old folder name, 34 with the handle and 27 with a lab host name, most of them in lab-built products the export never held.
+
+--redact (2026-12-21, the public pull-request check): a FAIL names each entry and the kinds and counts of what it carries, never
+a word it matched, and an entry whose own path carries a word only by its place in the kit. Its output is safe in a public log.
 
 It reads the files of REF (default HEAD) straight from the object store, so a work tree is not needed and an edited or
 untracked file is never counted. Step 0 of a private note: a later release makes it a gate; until then
@@ -649,7 +652,7 @@ def _gate_piece(item):
     return path, found
 
 
-def gate(kit, cfg, kinds, top, jobs=None):
+def gate(kit, cfg, kinds, top, jobs=None, redact=False):
     """0 when no entry KIT holds names a word of the list in its header or bytes; 1 with the entries that do, most hits first.
     A worker that dies (killed, out of memory) breaks the pool: BrokenProcessPool, which main() reports as CANNOT RUN."""
     names, rx = kinds
@@ -687,7 +690,11 @@ def gate(kit, cfg, kinds, top, jobs=None):
     print('SCRUB-GATE FAIL %s: %d of %d entries carry a word of the list (%s)' % (
         label, len(hits), files, ', '.join('%s %d' % kv for kv in kinds_total.most_common())))
     ranked = sorted(hits.items(), key=lambda kv: (-sum(sum(w.values()) for w in kv[1].values()), kv[0]))
-    for path, found in ranked[:top]:
+    for n, (path, found) in enumerate(ranked[:top], 1):
+        if redact:   # no matched word, and no path that carries one: the line goes to a public log
+            shown = '(entry %d: its own path carries a word)' % n if rx.search(os.fsencode(path)) else path
+            print('  %s: %s' % (shown, '; '.join('%s %d' % (kind, sum(words.values())) for kind, words in sorted(found.items()))))
+            continue
         print('  %s: %s' % (path, '; '.join('%s %s' % (kind, ', '.join('%s x%d' % wn for wn in words.most_common(3)))
                                             for kind, words in sorted(found.items()))))
     if len(ranked) > top:
@@ -725,13 +732,14 @@ def main(argv=None):
     ap.add_argument('--top', type=int, default=6, help='folders to list per class (files, with --gate)')
     ap.add_argument('--gate', action='store_true',
                     help='refuse the --kit (exit 1, any release file) when any word is in it; the tree is not read')
+    ap.add_argument('--redact', action='store_true', help='with --gate: never print a matched word or a path that carries one')
     a = ap.parse_args(argv)
     if a.gate and not a.kit:
         ap.error('--gate needs --kit')
     try:
         cfg, kinds = load_words(a.words)
         if a.gate:
-            return gate(a.kit, cfg, kinds, max(a.top, 1))
+            return gate(a.kit, cfg, kinds, max(a.top, 1), redact=a.redact)
         out = {}
         rows, gen = tree_files(a.ref, a.git_dir)
         scoped = [r for r in rows if file_class(r[1], cfg) is not None]
