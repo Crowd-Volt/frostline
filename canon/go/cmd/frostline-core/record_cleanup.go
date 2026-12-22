@@ -15,11 +15,13 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/adapters/hostfacts"
+	"frostline/adapters/workspace"
+	"frostline/domain/room"
 	"frostline/internal/lockwait"
 	"frostline/internal/strictjson"
 )
 
-const recordCleanupPrefix = "cleanup-"
+const recordCleanupPrefix = workspace.TakeRetired
 
 func (d *recordDirectory) discard(ctx context.Context) error {
 	worker, err := d.take.OpenFile("worker.lock", os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -69,7 +71,7 @@ func removeRetiredTake(path string) error {
 }
 
 // sweepRecordings resumes interrupted deletion and retires takes that have lost
-// their source session. A worker with a held lock keeps the take intact.
+// their source session, and those no recorder ever began. A worker with a held lock keeps the take intact.
 func sweepRecordings(ctx context.Context, state string, sessions hostfacts.SessionBook) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -112,24 +114,69 @@ func sweepRecordings(ctx context.Context, state string, sessions hostfacts.Sessi
 	return nil
 }
 
-func sweepTake(ctx context.Context, state string, sessions hostfacts.SessionBook, root *os.Root, key string) error {
+// idleTake is a take no call has open, locked against one; nil when a call has it.
+func idleTake(state string, root *os.Root, key string) (*recordDirectory, error) {
 	take, err := openTake(root, key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	d := &recordDirectory{take: take, path: filepath.Join(state, "core-io", key)}
-	defer d.Close()
-	identity, err := openRecordIdentity(take)
-	if err != nil {
-		return fmt.Errorf("open recording identity for sweep: %w", err)
+	if d.lock, err = openRecordIdentity(take); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("open recording identity for sweep: %w", err)
 	}
-	d.lock = identity
-	if lockErr := syscall.Flock(int(identity.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lockErr != nil {
+	if lockErr := syscall.Flock(int(d.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lockErr != nil {
+		d.Close()
 		if errors.Is(lockErr, syscall.EWOULDBLOCK) {
-			return nil
+			return nil, nil //nolint:nilnil // a take a call has open is no error and no idle take
 		}
-		return fmt.Errorf("lock recording for sweep: %w", lockErr)
+		return nil, fmt.Errorf("lock recording for sweep: %w", lockErr)
 	}
+	return d, nil
+}
+
+// yieldTakes removes the recordings use.Yield lets go for a call that would be refused: copies of what the caller has, that no call
+// has open. It is called under the admission mutex.
+func yieldTakes(ctx context.Context, state string, use *room.Use, limits *room.Limits) error {
+	root, err := os.OpenRoot(filepath.Join(state, "core-io"))
+	if err != nil {
+		return fmt.Errorf("pin the recordings: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	idle := map[string]*recordDirectory{}
+	defer func() {
+		for _, d := range idle {
+			d.Close()
+		}
+	}()
+	for i := range use.Recordings {
+		t := &use.Recordings[i]
+		if t.Collected.IsZero() {
+			continue
+		}
+		if d, openErr := idleTake(state, root, t.Key); openErr == nil && d != nil {
+			idle[t.Key] = d
+		} else {
+			t.Collected = time.Time{}
+		}
+	}
+	for _, t := range use.Yield(limits) {
+		if d := idle[t.Key]; d != nil {
+			if err := d.discard(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func sweepTake(ctx context.Context, state string, sessions hostfacts.SessionBook, root *os.Root, key string) error {
+	d, err := idleTake(state, root, key)
+	if err != nil || d == nil {
+		return err
+	}
+	defer d.Close()
+	take, identity := d.take, d.lock
 	info, err := identity.Stat()
 	if err != nil || !privateTakeMode(info, 0o600) || info.Size() > 4096 {
 		return errRecordDirectory
@@ -154,7 +201,7 @@ func sweepTake(ctx context.Context, state string, sessions hostfacts.SessionBook
 		(session.State == "ended" || session.State == "failed") && !hostfacts.EndedTakeKept(take) {
 		return d.discard(ctx)
 	}
-	if _, cancelErr := take.Lstat("cancelled"); cancelErr == nil {
+	if _, cancelErr := take.Lstat("cancelled"); cancelErr == nil || workspace.TakeNeverBegan(d.path) {
 		return d.discard(ctx)
 	} else if !errors.Is(cancelErr, os.ErrNotExist) {
 		return fmt.Errorf("inspect cancellation marker: %w", cancelErr)

@@ -3,6 +3,7 @@ package room
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -18,10 +19,14 @@ func TestSizeTake(t *testing.T) {
 		ask  TakeAsk
 	}{
 		"nothing is asked":         {func(got Take) bool { return got == atCap }, TakeAsk{}}, // no seconds: unreadable or none
-		"ten seconds at default":   {func(got Take) bool { return got.MB > 64 && got.MB < 2000 && got.Frames > 600 && got.Frames < 800 }, TakeAsk{Seconds: 10}},
+		"ten seconds at default":   {func(got Take) bool { return got.MB > 64 && got.MB < 2000 && got.Frames > 1200 && got.Frames < 1400 }, TakeAsk{Seconds: 10}},
 		"fps and seconds":          {func(got Take) bool { return got.MB < 1500 && got.Frames < 400 }, TakeAsk{Seconds: 60, FPS: 5}},
-		"native frames are bigger": {func(got Take) bool { return got.MB > 9000 || got == atCap }, TakeAsk{Seconds: 10, Native: true}},
+		"native frames are bigger": {func(got Take) bool { return got.MB == capMB && got.Frames < 1400 }, TakeAsk{Seconds: 10, Native: true}},
 		"max-mb":                   {func(got Take) bool { return got.MB == 100 && got.Frames == capFrames }, TakeAsk{MaxMB: 100, Seconds: 1200}},
+		"max-mb and seconds":       {func(got Take) bool { return got.MB == 512 && got.Frames > 25*120 && got.Frames < 3300 }, TakeAsk{MaxMB: 512, Seconds: 25}},
+		"max-mb and the layers":    {func(got Take) bool { return got.MB == 512+64 }, TakeAsk{MaxMB: 512, Seconds: 25, Layers: true}},
+		"max-mb, no length":        {func(got Take) bool { return got.MB == 512 && got.Frames == capFrames }, TakeAsk{MaxMB: 512, Native: true, NoLength: true}},
+		"layers stay in the cap":   {func(got Take) bool { return got == atCap }, TakeAsk{MaxMB: capMB, Seconds: 1200, Layers: true}},
 		"max-mb under the floor":   {func(got Take) bool { return got.MB == 64 }, TakeAsk{MaxMB: 1}},
 		"max-mb over the cap":      {func(got Take) bool { return got == atCap }, TakeAsk{MaxMB: 1 << 30}},
 		"a native take no length":  {func(got Take) bool { return got == atCap }, TakeAsk{Native: true, NoLength: true}},
@@ -44,6 +49,20 @@ func TestTakeReserve(t *testing.T) {
 	got := Take{MB: 100, Frames: 10}.Reserve(4096)
 	if want := (Usage{Bytes: 100<<20 + 26*4096, Inodes: 26}); got != want {
 		t.Fatalf("reserve %+v, want %+v", got, want)
+	}
+	// A block over 64 KiB is a record: small files do not fill one, and large ones are rounded up by less than themselves.
+	for name, tc := range map[string]struct {
+		take        Take
+		block, want uint64
+	}{
+		"64 KiB blocks are blocks":      {Take{MB: 100, Frames: 10_000}, 64 << 10, 100<<20 + 10_016*64<<10},
+		"few files, a record each":      {Take{MB: 100, Frames: 10}, 128 << 10, 100<<20 + 26*128<<10},
+		"many files, their own sectors": {Take{MB: 100, Frames: 10_000}, 128 << 10, 2*100<<20 + 10_016*16<<10},
+		"a volume of 1 MiB records":     {Take{MB: 100, Frames: 10_000}, 1 << 20, 2*100<<20 + 10_016*16<<10},
+	} {
+		if got := tc.take.Reserve(tc.block); got.Bytes != tc.want || got.Inodes != tc.take.Frames+16 {
+			t.Errorf("%s: reserve %+v, want %d bytes", name, got, tc.want)
+		}
 	}
 	if got, want := TarReserve(10<<20, 30, 4096), (Usage{Bytes: 10<<20 + 30*1024 + 1024 + 4096, Inodes: 1}); got != want {
 		t.Fatalf("tar reserve %+v, want %+v", got, want)
@@ -89,7 +108,53 @@ func TestARefusalByRecordingsSaysStopOne(t *testing.T) {
 	use := &Use{Free: Usage{Bytes: 1 << 50, Inodes: 1 << 40}, Takes: Usage{Bytes: 18 << 30, Inodes: 100}, Incoming: Usage{Bytes: 3 << 30, Inodes: 50}}
 	refused := Judge(use, limits, nil, ErrNoRoom)
 	if refused == nil || !strings.Contains(refused.What, "20.0 GiB share") || !strings.Contains(refused.What, "recordings 18.0 GiB") ||
-		!strings.Contains(refused.What, "this call 3.0 GiB") || refused.Next != TakesNext {
+		!strings.Contains(refused.What, "this call 3.0 GiB") || refused.Next != TakesNext { // none of them is named here
+		t.Fatalf("%+v", refused)
+	}
+}
+
+// What the caller already has makes room, the oldest first, and only when that is enough; the rest is named with a command that works.
+func TestYieldAndTheNamesInARefusal(t *testing.T) {
+	limits := &Limits{Floor: Usage{Bytes: 1 << 30, Inodes: 1000}, UID: Usage{Bytes: 20 << 30, Inodes: 200000}, Box: Usage{Bytes: 80 << 30, Inodes: 800000}}
+	day := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
+	held := []HeldTake{
+		{Key: "a", Out: "/t/newer", Use: Usage{Bytes: 4 << 30, Inodes: 9}, Collected: day.Add(time.Hour)},
+		{Key: "b", Out: "/t/older", Use: Usage{Bytes: 3 << 30, Inodes: 9}, Collected: day},
+		{Key: "c", Out: "/t/it's mine", Device: "d1", Use: Usage{Bytes: 5 << 30, Inodes: 9}, Running: true},
+		{Key: "d", Use: Usage{Bytes: 6 << 30, Inodes: 9}},
+	}
+	use := func(incoming uint64) *Use {
+		return &Use{Free: Usage{Bytes: 1 << 40, Inodes: 1 << 40}, Installed: Usage{Bytes: 18 << 30, Inodes: 36}, Takes: Usage{Bytes: 18 << 30, Inodes: 36},
+			Recordings: held, Incoming: Usage{Bytes: incoming << 30, Inodes: 9}}
+	}
+	for _, tc := range []struct {
+		want     string
+		incoming uint64
+	}{{"", 2}, {"b", 4}, {"b a", 8}, {"", 10}} {
+		u := use(tc.incoming)
+		var gone []string
+		for _, h := range u.Yield(limits) {
+			gone = append(gone, h.Key)
+		}
+		refused := Judge(u, limits, nil, ErrNoRoom)
+		if strings.Join(gone, " ") != tc.want || (refused != nil) != (tc.incoming == 10) {
+			t.Errorf("a call of %d GiB let go %v, want %q; refused: %v", tc.incoming, gone, tc.want, refused)
+		}
+	}
+	u := use(10)
+	u.Yield(limits)
+	u.Incoming.Bytes = 9<<30 + 1<<29
+	refused := Judge(u, limits, nil, ErrNoRoom)
+	if refused == nil || !strings.Contains(refused.What, `2 recordings hold room; the biggest: a recording 6.0 GiB, '/t/it'"'"'s mine' on device d1 5.0 GiB (still recording)`) ||
+		!strings.HasPrefix(refused.Next, `frostline record --stop '/t/it'"'"'s mine' --device d1   (`) {
+		t.Fatalf("%+v", refused)
+	}
+	u.Recordings[0].InCall = true // a foreground take cannot be stopped from outside: with nothing else to stop, it is waited for
+	if refused = Judge(u, limits, nil, ErrNoRoom); refused == nil || refused.Next != "wait for your recordings in progress to end, then repeat" && !strings.Contains(refused.Next, "DIR") {
+		t.Fatalf("%+v", refused)
+	}
+	u.Stopping = "c" // the one being stopped is neither named nor told to stop
+	if refused = Judge(u, limits, nil, ErrNoRoom); refused == nil || strings.Contains(refused.Error(), "mine") {
 		t.Fatalf("%+v", refused)
 	}
 }

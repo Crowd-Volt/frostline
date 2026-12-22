@@ -2237,12 +2237,12 @@
  },
  {
   "name": "record/custody/json",
-  "stdout": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads.\"}\n",
+  "stdout": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote until you stop it, in your share of the box with your apps and uploads. One you have stopped makes room by itself.\"}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "there is no room for another recording of yours",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads.\"}",
+  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote until you stop it, in your share of the box with your apps and uploads. One you have stopped makes room by itself.\"}",
   "wire_data": {
    "cmd": "record",
    "error": "disk",
@@ -2250,7 +2250,7 @@
    "ms": 1.2,
    "next": "frostline gc --dry-run   (what old run records would free)",
    "ok": false,
-   "why": "A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads."
+   "why": "A recording holds the room its folder may reach while it records, then what it wrote until you stop it, in your share of the box with your apps and uploads. One you have stopped makes room by itself."
   },
   "exit": 9,
   "started": true
@@ -2258,11 +2258,11 @@
  {
   "name": "record/custody/human",
   "stdout": "",
-  "stderr": "✗ There is no room for another recording of yours.\n  A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads.\n  Next:  frostline gc --dry-run   (what old run records would free)\n",
+  "stderr": "✗ There is no room for another recording of yours.\n  A recording holds the room its folder may reach while it records, then what it wrote until you stop it, in your share of the box with your apps and uploads. One you have stopped makes room by itself.\n  Next:  frostline gc --dry-run   (what old run records would free)\n",
   "wire_code": "device_failure",
   "wire_message": "there is no room for another recording of yours",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads.\"}",
+  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote until you stop it, in your share of the box with your apps and uploads. One you have stopped makes room by itself.\"}",
   "wire_data": {
    "cmd": "record",
    "error": "disk",
@@ -2270,7 +2270,7 @@
    "ms": 1.2,
    "next": "frostline gc --dry-run   (what old run records would free)",
    "ok": false,
-   "why": "A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads."
+   "why": "A recording holds the room its folder may reach while it records, then what it wrote until you stop it, in your share of the box with your apps and uploads. One you have stopped makes room by itself."
   },
   "exit": 9,
   "started": true

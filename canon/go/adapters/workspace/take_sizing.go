@@ -3,10 +3,8 @@ package workspace
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -48,16 +46,8 @@ func PublishTake(base, staged, key string, take *os.Root, mb, frames uint64, tak
 // ReadTakeSizing is a take's sizing note: ok is false when the note is missing, is not the take's own private file or cannot be read,
 // and the take is then held at the cap.
 func ReadTakeSizing(take string, maxMB, maxFrames uint64) (mb, frames uint64, ok bool) {
-	path := filepath.Join(take, TakeSizingFile)
-	st, err := os.Lstat(path)
-	if err != nil || st.Mode() != 0o600 || st.Size() > 64 {
-		return 0, 0, false
-	}
-	if sys, isStat := st.Sys().(*syscall.Stat_t); !isStat || int(sys.Uid) != os.Geteuid() || sys.Nlink != 1 {
-		return 0, 0, false
-	}
-	raw, err := os.ReadFile(path) //nolint:gosec // the take's own private folder
-	if err != nil {
+	raw, read := readNote(take, TakeSizingFile)
+	if !read {
 		return 0, 0, false
 	}
 	fields := strings.Fields(string(raw))
