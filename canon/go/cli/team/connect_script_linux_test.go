@@ -151,3 +151,20 @@ func TestConnectScriptRefusesHostileWords(t *testing.T) {
 		t.Fatalf("a kit with no client builds: code %d %s", code, errs)
 	}
 }
+
+// `connect client TARGET` answers the kit's own build, byte for byte, and nothing for a system the kit has none for.
+func TestConnectClientWritesTheKitsBuild(t *testing.T) {
+	env, _, out, errs := newEnv(t, 1000)
+	env.Kit = scriptKit(t)
+	if code := connectClient(env, "linux-arm64"); code != 0 || out.String() != fakeClient {
+		t.Fatalf("exit %d, %d bytes written, want the %d of the build; %s", code, out.Len(), len(fakeClient), errs)
+	}
+	out.Reset()
+	if code := connectClient(env, "plan9-mips"); code != 2 || out.Len() != 0 {
+		t.Fatalf("a system with no build: exit %d, wrote %q", code, out)
+	}
+	env.Kit = t.TempDir()
+	if code := connectClient(env, "linux-arm64"); code != 1 || out.Len() != 0 {
+		t.Fatalf("a kit with no builds: exit %d, wrote %q", code, out)
+	}
+}

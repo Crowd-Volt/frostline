@@ -208,6 +208,9 @@ func TestTapReportsStages(t *testing.T) {
 			t.Fatalf("stage %q is negative: %d", stage, stages[stage])
 		}
 	}
+	if late, ok := stages["late_draw"]; ok {
+		t.Fatalf("a tap whose screen drew in time has a late_draw stage: %d", late)
+	}
 	// A tap that waits for the screen holds the CPU once, and lets it go.
 	if started != 1 || released != 1 {
 		t.Fatalf("a tap that waits held the CPU: started %d, released %d", started, released)
