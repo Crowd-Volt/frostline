@@ -190,7 +190,8 @@ services again with it (the display host and the jobs behind it, about 0.8 s mor
 reply says which in `replaced` (`app`, `services`, or `device` for a restart that turns WebGL on or off) and the reason in `why`.
 The services start again when:
 
-- the build differs in what they were set up from: Info.plist, the entitlements, or any file of an app extension;
+- the build differs in what they were set up from: Info.plist or a translation of it (`InfoPlist.strings`), the entitlements,
+  or any file of an app extension;
 - `--clear-state` was given;
 - the app was not running, or the session has no device host;
 - in this launch a permission was changed, the screen was turned or its regions were changed, or the frames are frozen or

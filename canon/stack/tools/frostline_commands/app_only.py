@@ -11,7 +11,8 @@ import os
 import plistlib
 import re
 import struct
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +74,7 @@ def why_not(
 
 
 PARTS = {
-    "info": "Info.plist changed",
+    "info": "Info.plist or a translation of it changed",
     "extensions": "an app extension changed",
     "entitlements": "the entitlements changed",
 }
@@ -83,13 +84,14 @@ def setup(app: Path) -> dict[str, str] | str:
     """what a device's services are set up from in a build of an app: its bundle id, and a digest of each of PARTS. Or why it
     cannot be read"""
     try:
-        info = (app / "Info.plist").read_bytes()
-        keys = plistlib.loads(info)
+        keys = plistlib.loads((app / "Info.plist").read_bytes())
         rights = b"\0".join(entitlements(app / keys["CFBundleExecutable"]))
         files = json.dumps(sorted(extension_files(app).items())).encode()
         return {
             "bundle": str(keys.get("CFBundleIdentifier")),
-            "info": hashlib.sha256(info).hexdigest(),
+            "info": hashlib.sha256(
+                json.dumps(sorted(info_files(app).items())).encode()
+            ).hexdigest(),
             "extensions": hashlib.sha256(files).hexdigest(),
             "entitlements": hashlib.sha256(rights).hexdigest(),
         }
@@ -174,10 +176,28 @@ def changed(was: dict[str, str] | str, new: dict[str, str] | str) -> str | None:
     return next((said for k, said in PARTS.items() if was.get(k) != new[k]), None)
 
 
+def info_files(root: Path) -> dict[str, str]:
+    """Info.plist and its translations with their digests: the app's name and the text of a permission prompt come from them"""
+    return digests(
+        root,
+        chain(
+            [root / "Info.plist", root / "InfoPlist.loctable"],
+            root.glob("*.lproj/InfoPlist.strings"),
+        ),
+    )
+
+
 def extension_files(root: Path) -> dict[str, str]:
-    """every file of the app's extensions with its digest (a link: where it points)"""
+    """every file of the app's extensions with its digest"""
+    return digests(
+        root, (f for folder in EXTENSIONS for f in (root / folder).rglob("*"))
+    )
+
+
+def digests(root: Path, files: Iterable[Path]) -> dict[str, str]:
+    """the FILES that exist below ROOT, each with its digest (a link: where it points)"""
     found = {}
-    for f in (f for folder in EXTENSIONS for f in (root / folder).rglob("*")):
+    for f in files:
         if f.is_symlink():
             found[str(f.relative_to(root))] = "-> " + os.readlink(f)
         elif f.is_file():

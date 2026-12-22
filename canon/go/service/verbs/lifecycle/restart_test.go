@@ -603,8 +603,8 @@ func TestARelaunchSaysWhatItReplaced(t *testing.T) {
 	}{
 		{map[string]any{"relaunch_s": 2.0}, " Relaunched  (2 s)"},
 		{map[string]any{"relaunch_s": 2.0, "replaced": "app", "why": "same"}, " Relaunched the app  (2 s)"},
-		{map[string]any{"relaunch_s": 2.0, "replaced": "services", "why": "Info.plist changed"},
-			" Relaunched the app and the device's services  (2 s)\n  Info.plist changed"},
+		{map[string]any{"relaunch_s": 2.0, "replaced": "services", "why": "Info.plist or a translation of it changed"},
+			" Relaunched the app and the device's services  (2 s)\n  Info.plist or a translation of it changed"},
 		{map[string]any{"relaunch_s": 9.0, "replaced": "device", "restarted": true, "why": "WebGL"}, " Restarted the device  (9 s)"},
 	} {
 		if got := strings.Join(relaunchLines(status.Marks{}, c.answer), "\n"); got != c.want {

@@ -137,11 +137,34 @@ class WhatNeedsTheDevice(unittest.TestCase):
             (build(self.d / "id", bundle="a.c"), "another bundle id (a.b -> a.c)"),
             (build(self.d / "rights", rights=b"two"), "the entitlements changed"),
             (widget, "an app extension changed"),
-            (info, "Info.plist changed"),
+            (info, "Info.plist or a translation of it changed"),
             (broken, "the build could not be read"),
         ):
             with self.subTest(said):
                 self.assertIn(said, self.why(app) or "")
+
+    def test_a_translation_of_info_plist_counts_and_other_translations_do_not(
+        self,
+    ) -> None:
+        was = build(self.d / "was")
+        (was / "de.lproj").mkdir()
+        (was / "de.lproj" / "InfoPlist.strings").write_bytes(b"camera: old text")
+        self.assertIsNone(app_only.changed(app_only.setup(was), app_only.setup(was)))
+        for name, text, counts in (
+            ("de.lproj/InfoPlist.strings", b"camera: new text", True),
+            ("fr.lproj/InfoPlist.strings", b"camera: a new language", True),
+            ("InfoPlist.loctable", b"camera: all languages", True),
+            ("de.lproj/Localizable.strings", b"a button", False),
+        ):
+            with self.subTest(name):
+                new = Path(shutil.copytree(was, self.d / name.replace("/", "-")))
+                (new / name).parent.mkdir(exist_ok=True)
+                (new / name).write_bytes(text)
+                said = app_only.changed(app_only.setup(was), app_only.setup(new))
+                self.assertEqual(
+                    said,
+                    "Info.plist or a translation of it changed" if counts else None,
+                )
 
     def test_a_relaunch_that_was_stopped_after_its_build_was_staged(self) -> None:
         """the folder holds another build then than the services were started from"""
@@ -158,7 +181,8 @@ class WhatNeedsTheDevice(unittest.TestCase):
             first  # what a relaunch writes down first
         )
         self.assertEqual(
-            app_only.changed(app_only.running(self.session), new), "Info.plist changed"
+            app_only.changed(app_only.running(self.session), new),
+            "Info.plist or a translation of it changed",
         )
 
     def test_an_app_that_is_not_in_front_needs_the_device(self) -> None:
