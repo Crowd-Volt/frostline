@@ -1,9 +1,12 @@
 """run_device.py against a scripted device: what it sends, what it reads, and what it refuses to call a pass."""
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -59,6 +62,37 @@ class Receipts(unittest.TestCase):
         mac = [{'id': 'parity.x', 'label': 'L', 'frame': [26, 263.3333333333333, 193.33333333333331, 18]}, {'id': 'other', 'frame': [0, 0, 1, 1]}]
         device = [node('parity.x', 'L', (26, 263.3, 193.3, 18))]
         self.assertEqual(rd.tree_receipt(mac), rd.tree_receipt(device))
+
+
+    def test_the_route_counter_is_not_part_of_a_screen(self):
+        self.assertEqual(rd.tree_receipt([node('parity.route.current', 'route=tabs#2')]), {'parity.route.current.label': 'route=tabs'})
+
+
+class Command(unittest.TestCase):
+    def main(self, folder, refuse):
+        calls = []
+
+        def call(_self, *args, timeout=90):
+            calls.append(args[0])
+            if args[0] == refuse:
+                raise rd.StepError(refuse + ': busy')
+            return {'ok': True, 'nodes': [node(rd.CATALOG_ID)]}
+
+        steps = Path(folder) / 'steps.json'
+        steps.write_text('{"steps": [{"name": "s", "probe": "p", "do": "tap_any"}]}')
+        with mock.patch.object(rd.Device, 'call', call), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            code = rd.main(['--app', 'A', '--device', 'd', '--out', folder + '/out', '--steps', str(steps)])
+        return code, calls
+
+    def test_a_refused_start_stops_no_device(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.main(folder, 'up'), (2, ['up']))
+
+    def test_a_device_it_started_is_stopped_whatever_happens(self):
+        for refuse, code in (('look', 2), (None, 0)):
+            with tempfile.TemporaryDirectory() as folder:
+                got, calls = self.main(folder, refuse)
+                self.assertEqual((got, calls[-1]), (code, 'down'))
 
 
 class Steps(unittest.TestCase):

@@ -101,6 +101,10 @@ def tree_receipt(nodes: list[dict]) -> dict[str, Any]:
     for ident in sorted({str(node.get("id", "")) for node in nodes}):
         if ident.startswith("parity."):
             node = find(nodes, ident) or {}
+            if ident == "parity.route.current":
+                # its label ends in #N, the screens opened so far, and is as wide as N: that says what ran before
+                fields[ident + ".label"] = node.get("label", "").partition("#")[0]
+                continue
             fields[ident + ".frame"] = [round(float(value), 1) + 0.0 for value in node.get("f") or node.get("frame") or []]
             fields[ident + ".label"] = node.get("label", "")
     return fields
@@ -375,7 +379,6 @@ class Runner:
     def up(self) -> dict:
         reply = self.device.call("up", self.app, "--clear-state", "--status-bar-941", "--language", "en-US", "--locale", "en_US",
                                  "--timezone", "UTC", "--appearance", "light", *self.up_args, timeout=600)
-        self.wait_for(CATALOG_ID, timeout=30)
         return reply
 
     def recover(self) -> bool:
@@ -472,6 +475,12 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     try:
         runner.up()
+    except StepError as exc:
+        # nothing to stop: a refused start (`busy`) means the device is someone else's
+        print(f"ParityLab CANNOT RUN: {exc}", file=sys.stderr)
+        return 2
+    try:
+        runner.wait_for(CATALOG_ID, timeout=30)
         boot = round(time.monotonic() - started, 1)
         print(f"device {args.device} up in {boot:.1f}s", flush=True)
         summary = run_flow(runner, probes, capture, log=lambda line: print(line, flush=True))

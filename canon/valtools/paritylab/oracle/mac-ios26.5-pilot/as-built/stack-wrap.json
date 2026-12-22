@@ -23,13 +23,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       256.3,
-       80.0,
-       133.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=stack-wrap#1",
+      "parity.route.current.label": "route=stack-wrap",
       "parity.stackwrap.metrics.frame": [
        16.0,
        325.3,
@@ -122,13 +116,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       256.3,
-       80.0,
-       133.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=stack-wrap#1",
+      "parity.route.current.label": "route=stack-wrap",
       "parity.stackwrap.metrics.frame": [
        16.0,
        407.3,
@@ -227,13 +215,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       256.3,
-       80.0,
-       133.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=stack-wrap#1",
+      "parity.route.current.label": "route=stack-wrap",
       "parity.stackwrap.metrics.frame": [
        16.0,
        325.3,
@@ -326,13 +308,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       256.3,
-       80.0,
-       133.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=stack-wrap#1",
+      "parity.route.current.label": "route=stack-wrap",
       "parity.stackwrap.metrics.frame": [
        16.0,
        407.3,
@@ -431,13 +407,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       256.3,
-       80.0,
-       133.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=stack-wrap#1",
+      "parity.route.current.label": "route=stack-wrap",
       "parity.stackwrap.metrics.frame": [
        16.0,
        325.3,
@@ -530,13 +500,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       256.3,
-       80.0,
-       133.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=stack-wrap#1",
+      "parity.route.current.label": "route=stack-wrap",
       "parity.stackwrap.metrics.frame": [
        16.0,
        407.3,

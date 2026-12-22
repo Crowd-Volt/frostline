@@ -47,12 +47,16 @@ class Floor(unittest.TestCase):
         got = floor(mac(a=1, b=1, c=1), ran(a=2, b=1, c=1), ran(a=2, b=3, c=1))['gated']['p']
         self.assertEqual(got, {'fields': 1, 'gaps': {'p-1': ['a', 'b']}, 'noisy': ['p-1: b']})
 
+    def test_a_probe_left_out_by_hand_says_why(self):
+        got = gate.make_floor(mac(a=1), [(ran(a=1), {})] * 2, 'kit', 30, {'p': 'breaks the next one'})
+        self.assertEqual((got['gated'], got['ungated']), ({}, {'p': 'breaks the next one'}))
+
     def test_one_run_is_refused(self):
         with self.assertRaises(SchemaError):
             floor(mac(a=1), ran(a=1))
 
-    def test_slow_undriven_and_mac_failing_probes_stay_out(self):
-        self.assertIn('too slow', floor(mac(a=1), ran(a=1, seconds=31), ran(a=1))['ungated']['p'])
+    def test_undriven_mac_failing_and_over_budget_probes_stay_out(self):
+        self.assertEqual(floor(mac(a=1), ran(a=1, seconds=31), ran(a=1))['ungated']['p'], 'holds, left out for time: 31 s')
         undriven = gate.make_floor(mac(a=1), [({}, {'p': 'tap_any'})] * 2, 'kit', 30)
         self.assertIn('tap_any', undriven['ungated']['p'])
         oracle = mac(a=1)
@@ -83,6 +87,10 @@ class Judge(unittest.TestCase):
     def test_a_closed_gap_is_reported_and_passes(self):
         got = self.judge(ran(a=1, b=1))
         self.assertEqual((got['regressions'], got['closed']), ([], ['p-1: b']))
+
+    def test_a_noisy_field_that_matches_this_time_closes_nothing(self):
+        noisy = floor(self.mac, ran(a=1, b=2), ran(a=1, b=1))
+        self.assertEqual(gate.judge(noisy, self.mac, ran(a=1, b=1))['p']['closed'], [])
 
     def test_a_rerun_that_passes_is_named_and_one_that_fails_fails(self):
         bad, good = {'p': self.judge(ran(a=9, b=2))}, {'p': self.judge(ran(a=1, b=2))}
@@ -135,6 +143,20 @@ class Command(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(gate.main(['check', '--app', 'x', '--device', 'd', '--out', folder + '/out']), 2)
         self.assertIn('CANNOT RUN', err.getvalue())
+
+
+    def test_a_few_regressions_run_again_and_many_do_not(self):
+        for count, drives in ((1, 2), (gate.RERUN_MAX + 1, 1)):
+            names = [f'p{n}' for n in range(count)]
+            oracle = {name: {'pass': True, 'fields': {'s': {'a': 1}}} for name in names}
+            wrong = {name: {'seconds': 1, 'steps': {'s': {'ok': True, 'receipt': {'a': 2}}}} for name in names}
+            held = {'gated': {name: {'fields': 1} for name in names}, 'ungated': {}, 'label': 'kit'}
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, 'load_mac', return_value=oracle), \
+                    mock.patch.object(gate, 'drive', return_value=wrong) as drive, contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(gate.os.environ, {'GITHUB_STEP_SUMMARY': ''}):
+                (Path(folder) / 'floor.json').write_text(json.dumps(held))
+                code = gate.main(['check', '--app', 'x', '--device', 'd', '--out', folder + '/out', '--floor', folder + '/floor.json'])
+            self.assertEqual((code, drive.call_count), (1, drives))
 
 
 if __name__ == '__main__':

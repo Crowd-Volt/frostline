@@ -58,13 +58,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-00-enter",
      "step_ms": 2529
@@ -122,13 +116,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       644.0,
-       18.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-01-rotate-left",
      "step_ms": 1396
@@ -186,13 +174,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       644.0,
-       18.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-02-tap-leading",
      "step_ms": 2014
@@ -250,13 +232,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-03-portrait",
      "step_ms": 1579
@@ -320,13 +296,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-00-enter",
      "step_ms": 2543
@@ -384,13 +354,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       644.0,
-       18.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-01-rotate-left",
      "step_ms": 1686
@@ -448,13 +412,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       644.0,
-       18.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-02-tap-leading",
      "step_ms": 2022
@@ -512,13 +470,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-03-portrait",
      "step_ms": 1544
@@ -582,13 +534,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-00-enter",
      "step_ms": 2481
@@ -646,13 +592,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       644.0,
-       18.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-01-rotate-left",
      "step_ms": 3374
@@ -710,13 +650,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       644.0,
-       18.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-02-tap-leading",
      "step_ms": 1990
@@ -774,13 +708,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=landscape-hit#4"
+      "parity.route.current.label": "route=landscape-hit"
      },
      "step": "landscape-hit-03-portrait",
      "step_ms": 1576

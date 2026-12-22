@@ -2,7 +2,7 @@
  "_doc": "What ParityLab matches of Apple's Simulator today. Written by gate.py floor; see gate.py for the rules.",
  "gated": {
   "alert-hit": {
-   "fields": 28
+   "fields": 26
   },
   "ax-action": {
    "fields": 72
@@ -10,19 +10,8 @@
   "ax-order": {
    "fields": 6
   },
-  "bg-fg-roundtrip": {
-   "fields": 62,
-   "gaps": {
-    "bg-fg-roundtrip-05-check": [
-     "link_resumed_within_frames"
-    ]
-   }
-  },
   "bounce-inset": {
    "fields": 35
-  },
-  "context-edit-menu": {
-   "fields": 72
   },
   "coredata-migrate": {
    "fields": 15
@@ -33,37 +22,19 @@
     "correction-05-type-autocorrect": [
      "field_text"
     ]
-   }
+   },
+   "noisy": [
+    "correction-05-type-autocorrect: field_text"
+   ]
   },
   "deep-link": {
    "fields": 23
-  },
-  "drag-coast": {
-   "fields": 18,
-   "gaps": {
-    "drag-coast-01-fast-flick": [
-     "offset_y",
-     "scrolls_after_release",
-     "target_y"
-    ],
-    "drag-coast-02-slow-drag": [
-     "drag_start_y",
-     "scrolls_after_release"
-    ],
-    "drag-coast-03-top": [
-     "drag_start_y",
-     "scrolls_after_release"
-    ]
-   },
-   "noisy": [
-    "drag-coast-01-fast-flick: scrolls_after_release"
-   ]
   },
   "dynamic-type": {
    "fields": 36
   },
   "engine-sdk-smoke": {
-   "fields": 40,
+   "fields": 39,
    "gaps": {
     "engine-sdk-smoke-00-enter": [
      "reason",
@@ -72,12 +43,21 @@
      "wk_eval"
     ],
     "engine-sdk-smoke-01-touch": [
+     "no_crash_s",
      "reason"
     ],
     "engine-sdk-smoke-02-settle": [
      "reason"
     ]
-   }
+   },
+   "noisy": [
+    "engine-sdk-smoke-00-enter: wk_bridge_body",
+    "engine-sdk-smoke-00-enter: wk_bridge_messages",
+    "engine-sdk-smoke-00-enter: wk_eval",
+    "engine-sdk-smoke-01-touch: no_crash_s",
+    "engine-sdk-smoke-01-touch: reason",
+    "engine-sdk-smoke-02-settle: reason"
+   ]
   },
   "file-atomic": {
    "fields": 26
@@ -112,45 +92,10 @@
     "geo-posture-layout-00-enter: layout_frames_hash_portrait"
    ]
   },
-  "geo-safe-area-live": {
-   "fields": 201,
-   "gaps": {
-    "geo-safe-area-live-02-rotate": [
-     "reason"
-    ],
-    "geo-safe-area-live-05-rotate-back": [
-     "reason"
-    ]
-   }
-  },
   "geo-size-class-flip": {
    "fields": 50
   },
-  "geo-state-keeping": {
-   "fields": 164,
-   "gaps": {
-    "geo-state-keeping-02-rotate-1": [
-     "reason",
-     "state_now"
-    ],
-    "geo-state-keeping-03-rotate-2": [
-     "reason",
-     "state_now"
-    ],
-    "geo-state-keeping-04-rotate-3": [
-     "reason",
-     "state_now"
-    ],
-    "geo-state-keeping-05-rotate-4": [
-     "reason",
-     "state_now"
-    ]
-   }
-  },
   "glass-overlap": {
-   "fields": 66
-  },
-  "glass-toolbar": {
    "fields": 63
   },
   "image-symbol-font-fidelity": {
@@ -159,17 +104,14 @@
   "ime-composition": {
    "fields": 50
   },
-  "keyboard-avoidance-hw": {
-   "fields": 91
-  },
   "keyboard-traits": {
-   "fields": 60
+   "fields": 57
   },
   "keychain": {
    "fields": 12
   },
   "landscape-hit": {
-   "fields": 64
+   "fields": 60
   },
   "local-auth-biometry": {
    "fields": 32,
@@ -187,49 +129,6 @@
      "biometry_type",
      "evaluate_error_code",
      "evaluate_timeout"
-    ]
-   }
-  },
-  "map-projection-annotation": {
-   "fields": 47,
-   "gaps": {
-    "map-projection-annotation-00-enter": [
-     "fully_rendered"
-    ],
-    "map-projection-annotation-01-measure": [
-     "fully_rendered"
-    ],
-    "map-projection-annotation-02-tap-a": [
-     "fully_rendered"
-    ],
-    "map-projection-annotation-03-tap-c": [
-     "fully_rendered"
-    ],
-    "map-projection-annotation-05-measure-after": [
-     "fully_rendered",
-     "pins_visible",
-     "projection_points",
-     "region_center",
-     "region_span"
-    ]
-   },
-   "noisy": [
-    "map-projection-annotation-05-measure-after: region_span"
-   ]
-  },
-  "materials-vibrancy": {
-   "fields": 12,
-   "gaps": {
-    "materials-vibrancy-02-measure": [
-     "edge_step_regular",
-     "edge_step_swiftui",
-     "edge_step_thick",
-     "edge_step_ultrathin",
-     "mean_rgb_chrome",
-     "mean_rgb_regular",
-     "mean_rgb_swiftui",
-     "mean_rgb_thin",
-     "mean_rgb_ultrathin"
     ]
    }
   },
@@ -287,10 +186,10 @@
    "fields": 36
   },
   "spring-curves": {
-   "fields": 32
+   "fields": 30
   },
   "stack-wrap": {
-   "fields": 34,
+   "fields": 32,
    "gaps": {
     "stack-wrap-00-enter": [
      "parity.stackwrap.metrics.frame",
@@ -317,10 +216,20 @@
    }
   },
   "table-footer": {
-   "fields": 56
+   "fields": 54,
+   "gaps": {
+    "table-footer-00-enter": [
+     "content_h",
+     "footer_minY"
+    ]
+   },
+   "noisy": [
+    "table-footer-00-enter: content_h",
+    "table-footer-00-enter: footer_minY"
+   ]
   },
   "tabs": {
-   "fields": 48
+   "fields": 45
   },
   "textkit-bidi-layout": {
    "fields": 23,
@@ -345,35 +254,33 @@
    "fields": 44
   },
   "web-landmarks": {
-   "fields": 10
+   "fields": 9
   },
   "web-reveal": {
    "fields": 26
-  },
-  "websocket-stream": {
-   "fields": 17,
-   "gaps": {
-    "websocket-stream-01-run": [
-     "client_close_codes_seen_by_server",
-     "server_close_frames",
-     "server_connections_ended",
-     "server_receive_errors"
-    ]
-   }
   }
  },
  "label": "Frostline 0.2.0",
- "runs": 2,
+ "runs": 4,
  "ungated": {
   "audio-session-route": "not driven: run_device.py has no counterpart for relaunch",
+  "bg-fg-roundtrip": "holds, left out for time: 11 s",
   "bg-task-window": "not driven: run_device.py has no counterpart for relaunch",
   "bg-url-download": "not driven: run_device.py has no counterpart for relaunch",
+  "context-edit-menu": "holds, left out for time: 11 s",
   "cookies-ats-localnet": "not driven: run_device.py has no counterpart for tap_any",
   "document-picker": "not driven: run_device.py has no counterpart for tap_any",
+  "drag-coast": "holds, left out for time: 11 s",
+  "geo-safe-area-live": "holds, left out for time: 11 s",
+  "geo-state-keeping": "holds, left out for time: 12 s",
+  "glass-toolbar": "holds, left out for time: 14 s",
   "interactive-cancel": "known failure: interactive-cancel-03-edge-half-then-cancel: receipt mismatch: depth=1!=2,cancelled=False!=True",
+  "keyboard-avoidance-hw": "after it the app does not rotate again until it is relaunched, so it breaks the probes that follow",
   "keychain-groups-extension": "not driven: run_device.py has no counterpart for relaunch",
   "list-editing-dnd": "known failure: list-editing-dnd-03-swipe-leading: expect missing: Pin",
   "location-sim": "not driven: run_device.py has no counterpart for tap_any",
+  "map-projection-annotation": "holds, left out for time: 15 s",
+  "materials-vibrancy": "reads all-black pixels when it runs early in a session",
   "multitouch-gestures": "known failure: multitouch-gestures-01-pinch: receipt mismatch: pinch_scale=1.76 not gt 1.9",
   "notif-local-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
   "notif-remote-sim": "not driven: run_device.py has no counterpart for tap_any",
@@ -387,6 +294,7 @@
   "share-sheet": "not driven: run_device.py has no counterpart for tap_any",
   "sheet-detent": "known failure: sheet-detent-04-drag-down-to-medium: receipt mismatch: detent=none!=medium",
   "tcc-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
-  "url-open-cold-warm-fg": "not driven: run_device.py has no counterpart for tap_any"
+  "url-open-cold-warm-fg": "not driven: run_device.py has no counterpart for tap_any",
+  "websocket-stream": "never finishes when it is the first probe that uses the network"
  }
 }

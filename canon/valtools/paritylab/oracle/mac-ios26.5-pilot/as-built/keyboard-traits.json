@@ -72,13 +72,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-00-enter",
      "step_ms": 2834
@@ -150,13 +144,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-01-name",
      "step_ms": 6217
@@ -228,13 +216,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-02-email",
      "step_ms": 5740
@@ -312,13 +294,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-00-enter",
      "step_ms": 2851
@@ -390,13 +366,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-01-name",
      "step_ms": 5935
@@ -468,13 +438,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-02-email",
      "step_ms": 5750
@@ -552,13 +516,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-00-enter",
      "step_ms": 2843
@@ -630,13 +588,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-01-name",
      "step_ms": 5928
@@ -708,13 +660,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       219.3,
-       80.0,
-       170.7,
-       14.3
-      ],
-      "parity.route.current.label": "route=keyboard-traits#3"
+      "parity.route.current.label": "route=keyboard-traits"
      },
      "step": "keyboard-traits-02-email",
      "step_ms": 5723

@@ -79,13 +79,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-00-enter",
      "step_ms": 2518
@@ -164,13 +158,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-01-morph-step",
      "step_ms": 2245
@@ -249,13 +237,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-02-reduce-transparency",
      "step_ms": 2266
@@ -340,13 +322,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-00-enter",
      "step_ms": 2589
@@ -425,13 +401,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-01-morph-step",
      "step_ms": 2240
@@ -510,13 +480,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-02-reduce-transparency",
      "step_ms": 2288
@@ -601,13 +565,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-00-enter",
      "step_ms": 2526
@@ -686,13 +644,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-01-morph-step",
      "step_ms": 2255
@@ -771,13 +723,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=glass-overlap#8"
+      "parity.route.current.label": "route=glass-overlap"
      },
      "step": "glass-overlap-02-reduce-transparency",
      "step_ms": 2270

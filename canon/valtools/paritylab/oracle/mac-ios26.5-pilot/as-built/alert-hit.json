@@ -51,13 +51,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       263.7,
-       80.0,
-       126.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=alert-hit#7"
+      "parity.route.current.label": "route=alert-hit"
      },
      "step": "alert-hit-00-enter",
      "step_ms": 2463
@@ -115,13 +109,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       263.7,
-       80.0,
-       126.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=alert-hit#7"
+      "parity.route.current.label": "route=alert-hit"
      },
      "step": "alert-hit-02-cancel",
      "step_ms": 2247
@@ -178,13 +166,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       263.7,
-       80.0,
-       126.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=alert-hit#7"
+      "parity.route.current.label": "route=alert-hit"
      },
      "step": "alert-hit-00-enter",
      "step_ms": 2483
@@ -242,13 +224,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       263.7,
-       80.0,
-       126.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=alert-hit#7"
+      "parity.route.current.label": "route=alert-hit"
      },
      "step": "alert-hit-02-cancel",
      "step_ms": 2282
@@ -305,13 +281,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       263.7,
-       80.0,
-       126.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=alert-hit#7"
+      "parity.route.current.label": "route=alert-hit"
      },
      "step": "alert-hit-00-enter",
      "step_ms": 2489
@@ -369,13 +339,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       263.7,
-       80.0,
-       126.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=alert-hit#7"
+      "parity.route.current.label": "route=alert-hit"
      },
      "step": "alert-hit-02-cancel",
      "step_ms": 2229

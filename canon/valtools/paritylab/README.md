@@ -29,7 +29,10 @@ python3 canon/valtools/paritylab/gate.py check --app ParityLab.app --device par1
 - **The floor** (`floor.json`) is what holds today. A `gated` probe must pass its steps, and every field must equal the Mac's
   except its listed `gaps`. The check fails when that gets worse. An old gap does not fail it.
 - **Noise is never gated.** The floor is measured from repeated runs of one kit. A probe whose outcome differed between them is
-  `ungated` with the reason; a field that differed is listed in `gaps` and in `noisy`.
+  `ungated` with the reason; a field that differed is listed in `gaps` and in `noisy`. Measure with one run in `--reverse`
+  order: a probe that only passes after another one is noise too.
+- **Time.** The quickest probes that hold are gated until they add up to the floor's `--budget`. The others are `ungated` with
+  "holds, left out for time".
 - **A regression counts when it happens twice.** The probe runs again on a new device. If it passes then, the output says
   `RERUN-PASSED` and names it.
 - Exit 0 is a pass, 1 a regression, 2 "could not run". A run that did not happen is never a pass.

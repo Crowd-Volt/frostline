@@ -23,13 +23,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.feed.frame": [
        151.2,
        438.8,
@@ -87,13 +81,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.inbox.frame": [
        149.0,
        438.8,
@@ -151,13 +139,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.prefs.frame": [
        150.3,
        438.8,
@@ -221,13 +203,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.feed.frame": [
        151.2,
        438.8,
@@ -285,13 +261,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.inbox.frame": [
        149.0,
        438.8,
@@ -349,13 +319,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.prefs.frame": [
        150.3,
        438.8,
@@ -419,13 +383,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.feed.frame": [
        151.2,
        438.8,
@@ -483,13 +441,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.inbox.frame": [
        149.0,
        438.8,
@@ -547,13 +499,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       300.7,
-       80.0,
-       89.3,
-       14.3
-      ],
-      "parity.route.current.label": "route=tabs#2",
+      "parity.route.current.label": "route=tabs",
       "parity.tabs.content.prefs.frame": [
        150.3,
        438.8,

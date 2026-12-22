@@ -58,13 +58,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=spring-curves#5"
+      "parity.route.current.label": "route=spring-curves"
      },
      "step": "spring-curves-00-enter",
      "step_ms": 2475
@@ -122,13 +116,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=spring-curves#5"
+      "parity.route.current.label": "route=spring-curves"
      },
      "step": "spring-curves-01-animate",
      "step_ms": 2410
@@ -192,13 +180,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=spring-curves#5"
+      "parity.route.current.label": "route=spring-curves"
      },
      "step": "spring-curves-00-enter",
      "step_ms": 2523
@@ -256,13 +238,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=spring-curves#5"
+      "parity.route.current.label": "route=spring-curves"
      },
      "step": "spring-curves-01-animate",
      "step_ms": 2452
@@ -326,13 +302,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=spring-curves#5"
+      "parity.route.current.label": "route=spring-curves"
      },
      "step": "spring-curves-00-enter",
      "step_ms": 2509
@@ -390,13 +360,7 @@
        34.3
       ],
       "parity.nav.reset.label": "Reset",
-      "parity.route.current.frame": [
-       234.0,
-       80.0,
-       156.0,
-       14.3
-      ],
-      "parity.route.current.label": "route=spring-curves#5"
+      "parity.route.current.label": "route=spring-curves"
      },
      "step": "spring-curves-01-animate",
      "step_ms": 2492

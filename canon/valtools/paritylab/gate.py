@@ -15,7 +15,7 @@ cannot be a gate. `ungated` probes carry the reason. The check fails when a gate
 gaps stops matching. An old gap does not fail it; a gap that closed is printed so the floor can be tightened.
 
 A probe that regressed runs once more on a new device. It fails the check only if it regresses again; if not, the output says
-RERUN-PASSED with its name.
+RERUN-PASSED with its name. When more than 8 regress at once that is no noise, and they fail without a second run.
 
 Exit codes: 0 pass, 1 a regression, 2 the check could not run.
 """
@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import statistics
 import subprocess
 import sys
 from pathlib import Path
@@ -40,6 +41,8 @@ HERE = Path(__file__).resolve().parent
 FLOOR = HERE / "floor.json"
 STEPS = [HERE / "steps" / name for name in ("pilot_v1.json", "wave2_v1.json", "wave3_v1.json", "wave3_p1_v1.json")]
 ORACLES = [HERE / "oracle" / name for name in ("mac-ios26.5-pilot", "mac-ios26.5", "mac-ios26.5-wave3/p0", "mac-ios26.5-wave3/p1")]
+
+RERUN_MAX = 8  # more regressions than this at once are not noise: they fail without a second run
 
 Fields = dict[str, dict[str, Any]]  # step -> field -> value
 
@@ -111,17 +114,24 @@ def judge(floor: dict, mac: dict[str, dict], run: dict[str, dict]) -> dict[str, 
             bad += [f"{step}: {key} is {json.dumps(have)}, the Mac has {json.dumps(want)}"
                     for key, (have, want) in fields.items() if key not in gaps.get(step, set())]
         closed = [f"{step}: {key}" for step, keys in gaps.items() for key in sorted(keys) if key not in wrong.get(step, {})]
+        closed = [what for what in closed if what not in entry.get("noisy", [])]  # a noisy field that matched once closed nothing
         out[name] = {"regressions": bad, "closed": closed, "seconds": run[name]["seconds"]}
     return out
 
 
-def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, max_seconds: float) -> dict:
-    """The floor from repeated runs of one kit. Any disagreement between the runs takes the probe out of the gate."""
+def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, budget: float,
+               left_out: dict[str, str] | None = None) -> dict:
+    """The floor from repeated runs of one kit. Any disagreement between the runs takes the probe out of the gate. Of the
+    probes that hold, the quickest are gated until their time adds up to BUDGET seconds: a pull request waits for all of them."""
     if len(runs) < 2:
         raise SchemaError("a floor needs at least two runs of the same kit: one run cannot show what is noise")
     gated: dict[str, dict] = {}
     ungated: dict[str, str] = {}
+    seconds: dict[str, float] = {}
     for name in sorted(mac):
+        if name in (left_out or {}):
+            ungated[name] = left_out[name]
+            continue
         skipped = next((why[name] for _, why in runs if name in why), None)
         took = [run[name] for run, _ in runs if name in run]
         if skipped or len(took) < 2:
@@ -136,8 +146,6 @@ def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, 
             ungated[name] = "known failure: " + failed[0][0][:240]
         elif any(failed):
             ungated[name] = f"differs between runs of the same kit: failed {sum(map(bool, failed))} of {len(failed)}: " + next(f for f in failed if f)[0][:200]
-        elif max(probe["seconds"] for probe in took) > max_seconds:
-            ungated[name] = f"too slow for a pull request check: over {max_seconds:.0f} s"
         else:
             # a field that matched in one run and not in another is noise: it is listed as a gap, so it is never compared
             gaps: dict[str, list[str]] = {}
@@ -149,6 +157,13 @@ def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, 
             noisy = sorted(f"{step}: {key}" for step, key in set().union(*keys) - set.intersection(*keys))
             if noisy:
                 gated[name]["noisy"] = noisy
+            seconds[name] = statistics.median(probe["seconds"] for probe in took)
+    spent = 0.0
+    for name in sorted(gated, key=lambda key: (seconds[key], key)):
+        spent += seconds[name]
+        if spent > budget:
+            del gated[name]
+            ungated[name] = f"holds, left out for time: {seconds[name]:.0f} s"
     return {"_doc": "What ParityLab matches of Apple's Simulator today. Written by gate.py floor; see gate.py for the rules.",
             "label": label, "runs": len(runs), "gated": gated, "ungated": ungated}
 
@@ -208,13 +223,17 @@ def main(argv: list[str] | None = None) -> int:
     make = commands.add_parser("floor", help="write the floor from repeated runs of one kit")
     make.add_argument("--run", type=Path, action="append", required=True)
     make.add_argument("--label", required=True, help="the kit the runs used")
-    make.add_argument("--max-seconds", type=float, default=30, help="leave a slower probe out of the gate")
+    make.add_argument("--budget", type=float, default=240, help="seconds of probes a pull request may cost, measured by the runs")
+    make.add_argument("--leave-out", action="append", default=[], metavar="PROBE=WHY", help="never gate this probe, and say why")
     make.add_argument("--out", type=Path, default=FLOOR)
     args = parser.parse_args(argv)
     try:
         mac = load_mac()
         if args.command == "floor":
-            floor = make_floor(mac, [load_run(run) for run in args.run], args.label, args.max_seconds)
+            left_out = dict(item.split("=", 1) for item in args.leave_out)
+            if left_out.keys() - mac.keys():
+                raise SchemaError(f"--leave-out names no probe: {sorted(left_out.keys() - mac.keys())}")
+            floor = make_floor(mac, [load_run(run) for run in args.run], args.label, args.budget, left_out)
             args.out.write_text(json.dumps(floor, indent=1, sort_keys=True) + "\n", encoding="utf-8")
             print(f"{args.out}: {len(floor['gated'])} gated, {len(floor['ungated'])} not")
             return 0
@@ -229,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out.mkdir(parents=True)
             verdicts = judge(floor, mac, drive(args, args.out / "run1", sorted(floor["gated"])))
             again = [name for name, verdict in verdicts.items() if verdict["regressions"]]
-            if again:
+            if 0 < len(again) <= RERUN_MAX:
                 print(f"again, on a new device: {', '.join(again)}", flush=True)
                 reruns = judge({**floor, "gated": {name: floor["gated"][name] for name in again}}, mac, drive(args, args.out / "run2", again))
         passed, lines = report(floor, verdicts, reruns)

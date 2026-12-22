@@ -7,7 +7,8 @@ Thank you for contributing to Frostline. These guidelines apply equally to human
 1. Open a small, single-purpose pull request against `main`.
 2. Run the local lint and unit-test suite (`canon/ci/pr_check.py`) before pushing and include its result in your PR description.
 3. Some checks need an ARM64 Linux box with the installed kit (device runs, install and upgrade checks, native builds against an Apple simulator SDK). You cannot run these from a plain clone.  State clearly in your PR what you tested locally and what still needs device or native verification, and a maintainer will run the rest.
-4. Maintainers and their agents run device checks on the dev box itself, in its capped device slice ([canon/docs/DEV-BOX.md](canon/docs/DEV-BOX.md)): `frostline up`, the change's own steps, `frostline down`. A lab is only for density work (many devices on one host) and hosted try-it sessions.
+4. A pull request that touches the runtime, the launcher or Go code also runs ParityLab on a device in GitHub Actions and compares it with Apple's Simulator. It cannot build native sources, and says so when you change them ([canon/valtools/paritylab/README.md](canon/valtools/paritylab/README.md)).
+5. Maintainers and their agents run device checks on the dev box itself, in its capped device slice ([canon/docs/DEV-BOX.md](canon/docs/DEV-BOX.md)): `frostline up`, the change's own steps, `frostline down`. A lab is only for density work (many devices on one host) and hosted try-it sessions.
 
 ## Build and Run the Checks From a Fresh Clone
 
@@ -18,7 +19,7 @@ umask 002
 python3 canon/ci/pr_check.py --local
 ```
 
-The suites that ship (`public` in `canon/ci/suites.json`) are `canon/stack/tools`, `canon/stack/scoreboard/tools`, `canon/stack/runner` and `canon/ci`. How tests are written and run on a device is in [canon/docs/TESTING.md](canon/docs/TESTING.md). `python3 canon/ci/pr_check.py --help` lists every option.
+The suites that ship (`public` in `canon/ci/suites.json`) are `canon/stack/tools`, `canon/stack/scoreboard/tools`, `canon/stack/runner`, `canon/ci` and `canon/valtools/paritylab`. How tests are written and run on a device is in [canon/docs/TESTING.md](canon/docs/TESTING.md). `python3 canon/ci/pr_check.py --help` lists every option.
 
 While iterating on a single test file (faster, takes no slot, **not** the check of record):
 
