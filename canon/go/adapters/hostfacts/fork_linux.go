@@ -109,14 +109,33 @@ func (f *ForkSource) Hold(ctx context.Context, device model.DeviceID, maxHold ti
 		return nil, &ports.ErrForkSource{Why: "the device's session record names no prefix"}
 	}
 	defer lockUnit(unit)()
-	if frozen, readErr := os.ReadFile(filepath.Join(unit, "cgroup.freeze")); readErr != nil || strings.TrimSpace(string(frozen)) != "0" { //nolint:gosec // the unit's own cgroup file
+	h, err := f.freeze(ctx, unit, maxHold)
+	if err != nil {
+		return nil, err
+	}
+	go h.noteReflects(f) //nolint:contextcheck // read beside the copy, on the hold's own context (h.bg)
+	// The home is picked while the unit is frozen: no process of it can start another, so the pid read stays the process it
+	// names until the root it opened is pinned.
+	h.root, err = f.liveHome(unit, session.Prefix)
+	if err != nil {
+		_, _, _ = h.Release() //nolint:contextcheck // the thaw's retry is the hold's (h.bg), not this call's
+		return nil, err
+	}
+	h.home = "/proc/self/fd/" + strconv.Itoa(int(h.root.Fd())) + "/."
+	return h, nil
+}
+
+// freeze begins a hold of unit (its cgroup folder), which ends at its Release or after maxHold. The caller holds lockUnit(unit).
+func (f *ForkSource) freeze(ctx context.Context, unit string, maxHold time.Duration) (*held, error) {
+	if frozen, readErr := readFreeze(unit); readErr != nil || frozen != "0" {
 		return nil, &ports.ErrForkSource{Why: "the device is held still by something else (a freeze that is not this fork's): it cannot be forked now"}
 	}
 	systemd := f.systemdState(ctx, filepath.Base(unit)) // REVIEW-2028b H2: what systemd says of the unit before the hold
 	if systemd != systemdRunning && systemd != systemdUnknown {
 		return nil, &ports.ErrForkSource{Why: "systemd holds the device's unit " + systemd + ": it cannot be forked now"}
 	}
-	h := &held{unit: unit, bg: context.WithoutCancel(ctx), state: f.State, uid: f.UID, fork: f}
+	h := &held{unit: unit, bg: context.WithoutCancel(ctx), state: f.State, uid: f.UID, fork: f, ended: make(chan struct{})}
+	var err error
 	if h.note, err = writeHoldNote(f.State, f.UID, unit, systemd); err != nil { // no note, no freeze: a core that died now would leave it frozen for good
 		return nil, fmt.Errorf("note the hold: %w", err)
 	}
@@ -127,15 +146,6 @@ func (f *ForkSource) Hold(ctx context.Context, device model.DeviceID, maxHold ti
 		return nil, err
 	}
 	h.timer = time.AfterFunc(maxHold, h.expire)
-	go h.noteReflects(f) //nolint:contextcheck // read beside the copy, on the hold's own context (h.bg)
-	// The home is picked while the unit is frozen: no process of it can start another, so the pid read stays the process it
-	// names until the root it opened is pinned.
-	h.root, err = f.liveHome(unit, session.Prefix)
-	if err != nil {
-		_, _, _ = h.Release() //nolint:contextcheck // the thaw's retry is the hold's (h.bg), not this call's
-		return nil, err
-	}
-	h.home = "/proc/self/fd/" + strconv.Itoa(int(h.root.Fd())) + "/."
 	return h, nil
 }
 
@@ -464,8 +474,9 @@ type held struct {
 	bg      context.Context // the hold's call, without its end: a thaw retried after the call returns
 	err     error
 	timer   *time.Timer
-	root    *os.File    // the pinned live home the copy reads through; nil before it is open
-	fork    *ForkSource // asks systemd whether a pause owns the unit's freeze now (a thaw retried in the background)
+	ended   chan struct{} // closed once the unit is no longer the fork's to hold (thaw)
+	root    *os.File      // the pinned live home the copy reads through; nil before it is open
+	fork    *ForkSource   // asks systemd whether a pause owns the unit's freeze now (a thaw retried in the background)
 	// reflects is whether systemd showed this hold's own raw freeze (noteReflects): nil before it was asked or when it could not say
 	reflects *bool
 	unit     string
@@ -514,7 +525,11 @@ func (h *held) expire() {
 // in the background, apart from the copy and its caller, and the note stays until one is confirmed (a core that ends first
 // thaws the unit at its next start).
 func (h *held) thaw() error {
-	defer liveHolds.CompareAndDelete(h.unit, h) // the hold ends here: a unit still frozen after this try is no longer the fork's
+	defer func() { // the hold ends here: a unit still frozen after this try is no longer the fork's, and a resume waiting for it goes on
+		if liveHolds.CompareAndDelete(h.unit, h) {
+			close(h.ended)
+		}
+	}()
 	err := freezeUnit(h.unit, false)
 	if err == nil {
 		dropHoldNote(h.state, h.uid, h.note)

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"frostline/domain/model"
@@ -74,9 +75,9 @@ func TestPauseAndResumeAreSystemdsFreezerOnTheSessionsUnit(t *testing.T) {
 	}
 }
 
-// A device whose unit a live fork hold of this core holds still (cgroup.freeze set, systemd running) is not paused over the hold,
-// and a resume leaves the hold to the fork; a unit systemd is changing, or holds in another state, is refused; a device with no
-// session is not paused.
+// A device whose unit a live fork hold of this core holds still (cgroup.freeze set, systemd running) is not paused over the hold (a
+// resume waits for it: TestAResumeWaitsForAForksCopy); a unit systemd is changing, or holds in another state, is refused; a device
+// with no session is not paused.
 func TestPauseRefusesWhatItDoesNotOwn(t *testing.T) {
 	ctx := t.Context()
 	sd := &fakeSystemd{state: systemdRunning}
@@ -90,9 +91,6 @@ func TestPauseRefusesWhatItDoesNotOwn(t *testing.T) {
 	var refused *ports.ErrPause
 	if _, err := p.Pause(ctx, "d1"); !errors.As(err, &refused) || !strings.Contains(refused.Why, "a fork is copying") {
 		t.Fatalf("pause over a fork hold: %v", err)
-	}
-	if already, err := p.Resume(ctx, "d1"); err != nil || !already || freezeValue(t, dir) != "1" {
-		t.Fatalf("resume over a fork hold: %v %v %s", already, err, freezeValue(t, dir))
 	}
 	if paused, _ := p.Paused(ctx, "d1"); paused {
 		t.Fatal("a fork hold reads as a pause")
@@ -115,6 +113,144 @@ func TestPauseRefusesWhatItDoesNotOwn(t *testing.T) {
 	}
 	if _, err := p.Pause(ctx, "none"); err == nil {
 		t.Fatal("a device with no session was paused")
+	}
+}
+
+// forkHold begins a real hold of the pauser's unit, as a fork's copy does.
+func forkHold(t *testing.T, p *Pauser, dir string) *held {
+	t.Helper()
+	p.Fork.State = t.TempDir()
+	defer lockUnit(dir)()
+	hold, err := p.Fork.freeze(t.Context(), dir, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _, _ = hold.Release() })
+	return hold
+}
+
+// A thaw during a fork's copy lets the app write while its data is copied, so a resume leaves the device held until the copy is over,
+// whatever systemd says of the unit (a raw freeze shows as "running", a busy systemd as "unknown", a pause's late freeze as "frozen" or
+// "freezing"), and then sends its thaw: a pause from before the fork is not left behind.
+func TestAResumeWaitsForAForksCopy(t *testing.T) {
+	for state, wasRunning := range map[string]bool{systemdRunning: true, systemdUnknown: true, systemdFrozen: false, systemdFreezing: false} {
+		t.Run(state, func(t *testing.T) {
+			sd := &fakeSystemd{state: systemdRunning}
+			p, dir := pauserFor(t, sd, "ios-linux-app-h85-I-g")
+			hold := forkHold(t, p, dir)
+			sd.state = state
+			type answer struct {
+				err     error
+				already bool
+			}
+			done := make(chan answer, 1)
+			go func() {
+				already, err := p.Resume(t.Context(), "d1")
+				done <- answer{err, already}
+			}()
+			select {
+			case got := <-done:
+				t.Fatalf("a resume answered during the copy: %+v, cgroup.freeze %s", got, freezeValue(t, dir))
+			case <-time.After(100 * time.Millisecond):
+			}
+			if freezeValue(t, dir) != "1" {
+				t.Fatal("the device was thawed under the copy")
+			}
+			if _, intact, err := hold.Release(); err != nil || !intact {
+				t.Fatalf("the copy: intact %v, %v", intact, err)
+			}
+			if got := <-done; got.err != nil || got.already != wasRunning || freezeValue(t, dir) != "0" {
+				t.Fatalf("after the copy: %+v, want already %v, cgroup.freeze %s", got, wasRunning, freezeValue(t, dir))
+			}
+			if want := "thaw ios-linux-app-h85-I-g.service"; strings.Join(sd.calls, ",") != want {
+				t.Fatalf("systemctl calls %v", sd.calls)
+			}
+		})
+	}
+}
+
+// A resume that cannot wait for the copy says so while its call can still answer, and touches nothing. The clock is the test's own.
+func TestAResumeThatCannotWaitForACopyIsRefused(t *testing.T) {
+	for name, bound := range map[string]time.Duration{"a call with no deadline": 0, "a call with a short one": time.Second} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sd := &fakeSystemd{state: systemdUnknown}
+				p, dir := pauserFor(t, sd, "ios-linux-app-h85-I-h")
+				if err := os.WriteFile(filepath.Join(dir, "cgroup.freeze"), []byte("1"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				hold := &held{unit: dir, ended: make(chan struct{})}
+				liveHolds.Store(dir, hold)
+				defer liveHolds.CompareAndDelete(dir, hold)
+				ctx := t.Context()
+				if bound > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, bound)
+					defer cancel()
+				}
+				var refused *ports.ErrPause
+				if _, err := p.Resume(ctx, "d1"); !errors.As(err, &refused) || refused.Acted ||
+					!strings.Contains(refused.Why, "a fork is copying") || !strings.Contains(refused.Why, "try again") {
+					t.Fatalf("resume: %v", err)
+				}
+				if ctx.Err() != nil {
+					t.Fatal("the call was over before its answer: the server answers for it that it may have taken effect")
+				}
+				if freezeValue(t, dir) != "1" || len(sd.calls) != 0 {
+					t.Fatalf("cgroup.freeze %s, systemctl calls %v", freezeValue(t, dir), sd.calls)
+				}
+			})
+		})
+	}
+}
+
+// systemd too busy to say how the unit is: once it has done the thaw, the kernel's own state says whether the device runs and whether it
+// was paused.
+func TestAResumeGoesByTheKernelWhenSystemdCannotSay(t *testing.T) {
+	sd := &fakeSystemd{state: systemdUnknown}
+	p, dir := pauserFor(t, sd, "ios-linux-app-h85-I-i")
+	p.Fork.freezerState = func(string) string { return systemdUnknown }
+	if already, err := p.Resume(t.Context(), "d1"); err != nil || !already {
+		t.Fatalf("resume of a running device: already %v, %v", already, err)
+	}
+	if err := freezeUnit(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if already, err := p.Resume(t.Context(), "d1"); err != nil || already || freezeValue(t, dir) != "0" {
+		t.Fatalf("resume of a paused device: already %v, %v, cgroup.freeze %s", already, err, freezeValue(t, dir))
+	}
+}
+
+// systemd refuses to freeze or thaw a unit it is ending ("Unit has a pending job"). The person is told that the device is stopping,
+// not that it may be paused. The systemctl here is a script.
+func TestAPauseOrResumeOfADeviceThatIsStoppingSaysSo(t *testing.T) {
+	const pending = "Failed to thaw unit: Unit has a pending job."
+	for _, c := range []struct {
+		active, says, why string
+		acted             bool
+	}{
+		{"deactivating", pending, "it is stopping", false},
+		{"deactivating", "Unit is inactive.", "it is stopping", false}, // its program ended by itself: no job, and systemd cleans up after it
+		{"inactive", "Unit ios-linux-app-h85-I-j.service not loaded.", "it has stopped", false},
+		{"failed", pending, "it has stopped", false},
+		{"", pending, "starting or stopping", false}, // systemd could not say which job
+		{"active", "Access denied", "Access denied", true},
+	} {
+		sd := &fakeSystemd{state: systemdRunning}
+		p, _ := pauserFor(t, sd, "ios-linux-app-h85-I-j")
+		p.systemctl = nil
+		bin := t.TempDir()
+		script := "#!/bin/sh\nif [ \"$2\" = show ]; then echo '" + c.active + "'; exit 0; fi\necho '" + c.says + "' >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o700); err != nil { //nolint:gosec // a script the test runs
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+":/usr/bin:/bin")
+		for verb, call := range map[string]func(context.Context, model.DeviceID) (bool, error){"pause": p.Pause, "resume": p.Resume} {
+			var refused *ports.ErrPause
+			if _, err := call(t.Context(), "d1"); !errors.As(err, &refused) || !strings.Contains(refused.Why, c.why) || refused.Acted != c.acted {
+				t.Errorf("%s, systemd %q and %q: %+v, want %q, acted %v", verb, c.active, c.says, err, c.why, c.acted)
+			}
+		}
 	}
 }
 
