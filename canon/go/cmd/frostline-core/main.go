@@ -379,7 +379,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges}
 	}
 	runtime := pyruntime.Runtime{CLI: bridge.r, Jobs: bridge.r}
-	boost := hostfacts.NewShareBoost(ctx, store, uid, slots.BoostLease(""))
+	boost := hostfacts.NewShareBoost(store, uid, slots.BoostLease(""))
 	pauser := hostfacts.NewPauser(state, uid, bridge.owners)
 	freezer := hostfacts.NewStandbyFreezer(pauser, hostfacts.FreeStandbyAt(store))
 	deps := &lv.Deps{
@@ -424,7 +424,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	deps.Pause, deps.PauseGate = pauser, &bridge.pause
 	deps.Observe = hostfacts.OpenObserver(state, uid, bridge.owners)
 	families := []service.Family{
-		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
+		{Name: "internal", Start: boost.Start, Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
 			internal("_session", deps.Sessions.Handle), internal("_enroll", enrollHandler(store, member, sign))}},
 		observations(bridge, home, state, uid, deps),
 		deps.Family(),
