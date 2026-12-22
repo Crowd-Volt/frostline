@@ -382,6 +382,49 @@ func TestAnAgentsDeviceListUsageIsItsOwn(t *testing.T) {
 	}
 }
 
+// Eight agents with one device each: an agent's list shows its own row and says how many devices the account has up, as a number
+// only (what the account's run limit is set by, coderun.DevicesUp). Ended, orphaned and background devices do not count, and a
+// person's list, which has every row, does not carry the number.
+func TestAnAgentsDeviceListCountsTheAccountsDevicesUp(t *testing.T) {
+	rows := map[string]string{
+		"gone":   `{"id":"s-gone","device":"gone","state":"ended"}`,
+		"lost":   `{"id":"s-lost","device":"lost","state":"ready","prefix":"/s/dn-aaaaaa/p","supervisor_pid":99,"supervisor_t":1}`,
+		bgDevice: `{"id":"s-bg","device":"` + bgDevice + `","state":"ready","prefix":"/s/dn-aaaaaa/p","supervisor_pid":4242,"supervisor_t":1099.5}`,
+	}
+	for k := range 8 {
+		d := fmt.Sprintf("a-sess%d", k)
+		rows[d] = `{"id":"s-` + d + `","device":"` + d + `","state":"ready","prefix":"/s/dn-aaaaaa/p","supervisor_pid":4242,"supervisor_t":1099.5}`
+	}
+	list := func(agent bool) map[string]any {
+		reads := psReads(t, rows)
+		reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+		reads.HostCPUs = func() []int { return []int{0} }
+		var buf bytes.Buffer
+		c := call(&buf)
+		c.Args = decoded(t, "device list", `{}`)
+		c.SetCustody(holdingA, nil, nil, nil)
+		c.RunOwnerOnly = agent
+		if agent {
+			c.Session = "sess3"
+		}
+		if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
+			t.Fatalf("%v %v", err, out.Err)
+		}
+		var reply map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+			t.Fatalf("%v %s", err, buf.String())
+		}
+		return reply
+	}
+	mine := list(true)
+	if listed, _ := mine["devices"].([]any); len(listed) != 1 || mine["live"] != 1.0 || mine["account_live"] != 8.0 {
+		t.Fatalf("the agent's list: %d rows, live %v, account_live %v; want 1, 1, 8", len(listed), mine["live"], mine["account_live"])
+	}
+	if person := list(false); person["live"] != 8.0 || person["account_live"] != nil {
+		t.Fatalf("a person's list: live %v, account_live %v; want 8 and none", person["live"], person["account_live"])
+	}
+}
+
 // Every launch marks used the sessions it starts something of, before the launch and whoever calls: a person's up of an a-ID
 // too, which an agent session that ran no tool would otherwise end without a teardown (session.Store.MarkUsed). An agent's
 // launch whose session cannot be marked does not launch; a person's goes on.

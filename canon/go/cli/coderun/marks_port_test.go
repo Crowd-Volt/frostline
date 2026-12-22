@@ -5,6 +5,7 @@ package coderun
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/user"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/cli/arbiter"
 	"frostline/codemode/run"
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
@@ -161,4 +163,44 @@ func TestBkRunWordsKeepTheWait(t *testing.T) {
 	if o == nil || o.wait != "7" || o.timeout != "5" || o.lang == nil || *o.lang != "js" {
 		t.Fatalf("parse: %+v %q", o, problem)
 	}
+}
+
+// Eight agents with one phone each: an agent's list shows its own device only, and the account's eight scripts run at once. Before
+// account_live each of them counted one device, so the account's third script was refused with eight devices up.
+func TestEightAgentsWithADeviceEachRunAtOnce(t *testing.T) {
+	if reply, err := (&arbiter.Client{}).Call(t.Context(), "slot.status", nil); err == nil {
+		if _, named := slotsOf(reply.Fields); named {
+			t.Skip("a team box answers this account's slots first")
+		}
+	}
+	state := t.TempDir()
+	start := func(device, extra string) (*run.Locks, *run.Busy) {
+		front := &bkFront{reply: `{"ok": true, "devices": [{"device": "` + device + `", "owner": null, "state": "ready"}], "live": 1` + extra + `}`}
+		exec := &run.Exec{Front: front.call}
+		exec.Start(time.Now().Add(time.Minute), "r-"+device)
+		return run.Acquire(context.Background(), &run.Admission{State: state, Device: device, RunID: "r-" + device,
+			DevicesUp: func() int { return DevicesUp(context.Background(), exec) }})
+	}
+	for k := range 8 {
+		locks, busy := start(fmt.Sprintf("phone-%d", k), `, "account_live": 8`)
+		if locks == nil {
+			t.Fatalf("agent %d of 8 was refused: %+v", k+1, busy)
+		}
+		t.Cleanup(locks.Release)
+	}
+	// one more than the devices up, as for one agent with eight devices; the tenth is refused, with the limit it met
+	ninth, busy := start("phone-8", `, "account_live": 8`)
+	if ninth == nil {
+		t.Fatalf("the ninth: %+v", busy)
+	}
+	t.Cleanup(ninth.Release)
+	if tenth, busy := start("phone-9", `, "account_live": 8`); tenth != nil || busy == nil || busy.Ceiling != 9 {
+		t.Fatalf("the tenth: %v %+v", tenth, busy)
+	}
+	// a phone that comes up later raises the limit at once: the count is asked anew by every script
+	later, busy := start("phone-9", `, "account_live": 9`)
+	if later == nil {
+		t.Fatalf("after another device came up: %+v", busy)
+	}
+	later.Release()
 }
