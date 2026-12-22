@@ -3,6 +3,8 @@ package typecheck
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -489,5 +491,58 @@ func TestClosingOneWarmCheckerLeavesTheOther(t *testing.T) {
 	}
 	if report := checkScript(t, surface, other, "js", "d.look()"); report.Verdict != Passed || other.cold.Load() != 0 {
 		t.Errorf("the other session: %s %s, %d cold", report.Verdict, report.Reason, other.cold.Load())
+	}
+}
+
+// Close ends a checker that is only starting: its first answer may be long in coming (a systemd slow to give it its scope), and a
+// session that ends does not wait for it. Nothing of the checker stays, and none starts after. Needs no compiler: the checker is a
+// script that never answers.
+func TestCloseDoesNotWaitForACheckerThatIsStarting(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	folder, pid := filepath.Join(root, "tsc"), filepath.Join(root, "pid")
+	sum := sha256.Sum256([]byte("a compiler"))
+	for name, content := range map[string]string{filepath.Join(folder, "tsc"): "a compiler", folder + ".sha256": hex.EncodeToString(sum[:]) + "\n",
+		filepath.Join(root, "silent"): "#!/bin/sh\necho $$ > " + pid + ".new && mv " + pid + ".new " + pid + "\nsleep 60\n"} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o700), os.WriteFile(name, []byte(content), 0o700)); err != nil { //nolint:gosec // a test executable
+			t.Fatal(err)
+		}
+	}
+	warm := &Warm{Cold: &Pinned{Folder: folder, Self: filepath.Join(root, "silent"), Jail: jailArgument, Unscoped: true}}
+	prepared := make(chan error, 1)
+	go func() { prepared <- warm.Prepare(t.Context(), &Surface{}) }()
+	var started []byte
+	for deadline := time.Now().Add(10 * time.Second); len(started) == 0; time.Sleep(5 * time.Millisecond) {
+		select {
+		case err := <-prepared:
+			t.Fatalf("the checker did not start: %v", err)
+		default:
+		}
+		if started, _ = os.ReadFile(pid); time.Now().After(deadline) { //nolint:gosec // the test's own file
+			t.Fatal("the checker did not start")
+		}
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- warm.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waits for a checker that has not answered yet")
+	}
+	if err := <-prepared; !errors.Is(err, context.Canceled) {
+		t.Errorf("the start says %v, want that it was ended", err)
+	}
+	process, err := strconv.Atoi(strings.TrimSpace(string(started)))
+	if err != nil || unix.Kill(process, 0) == nil {
+		t.Errorf("the checker %q still runs (%v)", started, err)
+	}
+	if left, err := os.ReadDir(os.Getenv("XDG_RUNTIME_DIR")); err != nil || len(left) != 0 {
+		t.Errorf("the checker's folder stays: %v %v", left, err)
+	}
+	if err := warm.Prepare(t.Context(), &Surface{}); !errors.Is(err, errClosed) {
+		t.Errorf("a checker started after Close: %v", err)
 	}
 }
