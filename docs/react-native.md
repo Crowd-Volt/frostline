@@ -68,7 +68,8 @@ The commands on this page are the same for both.
 ## Before the first run
 
 **1. Register one development build.** That is a Debug build for the arm64 iOS simulator. Xcode makes it, on a Mac or a macOS CI
-runner. In your Expo project there:
+runner. `prebuild` asks for a bundle identifier; a run with nobody to ask needs it in `app.json` first:
+`"ios": {"bundleIdentifier": "com.example.myapp"}`, inside `"expo"`. In your Expo project there:
 
 ```sh
 npx expo install expo-dev-client                   # once: the development client
@@ -78,7 +79,8 @@ xcodebuild build -workspace ios/MyApp.xcworkspace -scheme MyApp -configuration D
 scp -r build/Build/Products/Debug-iphonesimulator/MyApp.app you@BOX:
 ```
 
-`MyApp` is your app's name as `prebuild` writes it under `ios/`. Then, on the box:
+`MyApp` is your app's name as `prebuild` writes it under `ios/`. MEASURED 2026-12-22: a new Expo SDK 55 project, built this
+way with Xcode 27.3, runs on the iOS 26.5 device. Then, on the box:
 
 ```sh
 frostline app add MyApp.app --name MyApp
