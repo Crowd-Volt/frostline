@@ -53,10 +53,14 @@ func TestCallerRefusalBeforeSocket(t *testing.T) {
 				t.Fatalf("status %d, stderr %s", status, stderr.String())
 			}
 			var reply struct {
-				Kind string `json:"error"`
+				Kind    string `json:"error"`
+				Message string `json:"message"`
 			}
 			if err := json.Unmarshal(stdout.Bytes(), &reply); err != nil || reply.Kind != test.kind {
 				t.Fatalf("expected %s, got %s (%v)", test.kind, stdout.String(), err)
+			}
+			if test.name == "dev overlay" && reply.Message != "--dev-overlay is not offered by the installed command" {
+				t.Fatalf("the refusal holds for every caller and names no user ID: %s", reply.Message)
 			}
 		})
 	}
