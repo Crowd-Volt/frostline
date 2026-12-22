@@ -300,8 +300,13 @@ PIDFD_INFO = struct.Struct(
 LAUNCH_UNIT = re.compile(r"ios-linux-app-[A-Za-z0-9_.@-]+\.service")
 # The rule is "a process of the account in the core's cgroup". The namespace service starts no device tree there (op_spawn
 # refuses a `tree` from the core's cgroup or a child of it; the real asker is the supervisor's child in a launch unit). The
-# account can move its own processes into that cgroup, which gains it nothing: the core is its own (a device cannot: read-only).
+# account can move its own processes into that cgroup, which gains it nothing: the core is its own. A device cannot: its cgroup
+# mount is read-only, and its system-call filter refuses clone3, which could start a child there through a read-only mount
+# (CLONE_INTO_CGROUP; frostline_seccomp.py). This check rests on both.
 CORE_UNIT = "frostline-core.service"
+DEVICE_SLICE = (
+    "app-frostline.slice"  # runner/launch.py's: the slice every launch unit runs in
+)
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 NO_PIDFD_INFO = (
     "this kernel lacks PIDFD_GET_INFO (Linux 6.13+), which the headless listener needs to know its caller: "
@@ -309,9 +314,11 @@ NO_PIDFD_INFO = (
 )
 
 
-def core_cgroup(own: str) -> int:
-    """the cgroup id (its directory's inode) of the account's frostline-core.service: the sibling of the launch unit this
-    listener runs in. OWN is /proc/self/cgroup, which a process can always read."""
+def core_cgroups(own: str) -> frozenset[int]:
+    """the cgroup ids (their directories' inodes) of the account's frostline-core.service. It has two places and no other: beside
+    the launch unit this listener runs in, and, when that unit is in DEVICE_SLICE, beside the slice, where an install puts it
+    (docs/DEV-BOX.md moves it into the slice). Both can exist: the core's workers stay in the old one when it moves. One must.
+    OWN is /proc/self/cgroup, which a process can always read."""
     line = next((line for line in own.splitlines() if line.startswith("0::/")), None)
     if line is None:
         raise ValueError("the listener is not in a cgroup v2 hierarchy")
@@ -323,10 +330,21 @@ def core_cgroup(own: str) -> int:
     )
     if unit is None:
         raise ValueError("the listener is not in a launch unit")
-    info = os.stat(CGROUP_ROOT / unit.parent.relative_to("/") / CORE_UNIT)
-    if not stat.S_ISDIR(info.st_mode):
-        raise ValueError("the account's core cgroup is not a directory")
-    return info.st_ino
+    places = [unit.parent]
+    if unit.parent.name == DEVICE_SLICE:
+        places.append(unit.parent.parent)
+    found = set()
+    for place in places:
+        try:
+            info = os.stat(CGROUP_ROOT / place.relative_to("/") / CORE_UNIT)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("the account's core cgroup is not a directory")
+        found.add(info.st_ino)
+    if not found:
+        raise ValueError(f"no {CORE_UNIT} in {' or '.join(map(str, places))}")
+    return frozenset(found)
 
 
 def pidfd_info(pidfd: int) -> tuple[int, int, tuple[int, ...]]:
@@ -356,10 +374,10 @@ def refusal(conn: socket.socket) -> str | None:
         if not mask & PIDFD_INFO_CREDS or any(i != uid for i in ids):
             return "the caller is not this account"
         try:
-            core = core_cgroup(Path("/proc/self/cgroup").read_text())
+            cores = core_cgroups(Path("/proc/self/cgroup").read_text())
         except (OSError, ValueError) as error:
             return f"the account's core cannot be found ({error})"
-        if not mask & PIDFD_INFO_CGROUPID or cgroupid != core:
+        if not mask & PIDFD_INFO_CGROUPID or cgroupid not in cores:
             return "the caller is not this account's core"
         # the answer is of a live caller: a pidfd polls readable once its process has exited
         poll = select.poll()
