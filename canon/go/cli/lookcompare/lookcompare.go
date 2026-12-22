@@ -4,19 +4,18 @@
 package lookcompare
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"frostline/cli/lookcall"
 	"frostline/cli/lookdiff"
 	"frostline/schema"
 )
@@ -29,33 +28,17 @@ const (
 )
 
 const (
-	usageKind   = "usage"
-	noScreen    = "publication"
+	noScreen    = lookcall.NoScreen
 	saveNext    = "save the baseline with frostline look --out BASELINE.png (add --scale native for 3x)"
 	compareNext = "frostline help look"
 )
 
 // Front is what a compare needs from the command that runs it.
-type Front struct {
-	// Look runs one look with args, writing to stdout and stderr, and returns its exit code.
-	Look func(ctx context.Context, args schema.RawArgs, stdout, stderr io.Writer) int
-	// Refuse writes an error the way every command does and returns code.
-	Refuse func(kind, message, next string, code int) int
-	Stdout io.Writer
-	Stderr io.Writer
-	Home   string
-	JSON   bool
-}
+type Front = lookcall.Front
 
-// failure ends a compare that has no result to report.
-type failure struct {
-	kind, message, next string
-	code                int
-}
+type failure = lookcall.Failure
 
-func usage(next, format string, a ...any) *failure {
-	return &failure{kind: usageKind, message: fmt.Sprintf(format, a...), next: next, code: 2}
-}
+func usage(next, format string, a ...any) *failure { return lookcall.Usage(next, format, a...) }
 
 type request struct {
 	baseline, diffOut string
@@ -83,14 +66,10 @@ type report struct {
 // failed) when more pixels differ than the threshold allows.
 func Run(ctx context.Context, args schema.RawArgs, front *Front) int {
 	result, problem := compare(ctx, args, front)
-	switch {
-	case problem == nil:
-		return write(front, &result)
-	case problem.kind == "":
-		return problem.code // interrupted: nothing to say
-	default:
-		return front.Refuse(problem.kind, problem.message, problem.next, problem.code)
+	if problem != nil {
+		return problem.End(front)
 	}
+	return write(front, &result)
 }
 
 func compare(ctx context.Context, args schema.RawArgs, front *Front) (result report, _ *failure) {
@@ -129,8 +108,8 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 	}
 	screen, err := lookdiff.DecodePNG(data)
 	if err != nil {
-		return result, &failure{kind: noScreen, message: fmt.Sprintf("the screen's PNG cannot be compared (%d bytes): %v", len(data), err),
-			next: "frostline look --out PATH", code: 125}
+		return result, &failure{Kind: noScreen, Message: fmt.Sprintf("the screen's PNG cannot be compared (%d bytes): %v", len(data), err),
+			Next: "frostline look --out PATH", Code: 125}
 	}
 	if screen.W != baseline.W || screen.H != baseline.H {
 		return result, usage("rotate the device back, or save a new baseline with frostline look --out",
@@ -150,7 +129,7 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 	if asked.diffOut != "" {
 		// #nosec G306 -- a picture the caller asked for, readable like one `look --out` writes
 		if err := os.WriteFile(asked.diffOut, found.picture(screen), 0o644); err != nil {
-			return result, &failure{kind: noScreen, message: "could not write the diff: " + err.Error(), next: "check the --diff-out path", code: 125}
+			return result, &failure{Kind: noScreen, Message: "could not write the diff: " + err.Error(), Next: "check the --diff-out path", Code: 125}
 		}
 		result.Diff = &asked.diffOut
 	}
@@ -171,7 +150,8 @@ func parse(args schema.RawArgs, home string) (asked request, _ *failure) {
 		return asked, usage("frostline look --compare BASELINE.png",
 			"--tolerance, --threshold, --mask, --mask-label and --diff-out are options of --compare")
 	}
-	if given := otherReads(&typed); given != "" {
+	if given := lookcall.OtherReads(&typed); given != "" {
+		given = strings.Replace(given, "--scale", "--scale (the baseline's size picks it)", 1)
 		return asked, usage(compareNext, "look --compare compares the pixels and reads nothing else: leave out %s", given)
 	}
 	for _, own := range options() {
@@ -273,28 +253,6 @@ func readMaskLabels(asked *request, typed *schema.LookArgs, _ string) *failure {
 	return nil
 }
 
-// otherReads names the arguments of a look that ask for something a compare does not give.
-func otherReads(a *schema.LookArgs) string {
-	on := func(v *bool) bool { return v != nil && *v }
-	var given []string
-	for _, c := range []struct {
-		flag string
-		set  bool
-	}{
-		{"--out", a.Out != nil}, {"--scale (the baseline's size picks it)", a.Scale != nil}, {"--image", on(a.Image)}, {"--zoom", a.Zoom != nil},
-		{"--only", a.Only != nil}, {"--raw", on(a.Raw)}, {"--diff", on(a.Diff)}, {"--all-labels", on(a.AllLabels)},
-		{"--labels", a.Labels != nil && *a.Labels != defaultLabels},
-	} {
-		if c.set {
-			given = append(given, c.flag)
-		}
-	}
-	return strings.Join(given, ", ")
-}
-
-// defaultLabels is the grammar's own --labels value, which the parser fills in for a look that names none.
-const defaultLabels = 50
-
 func expand(path, home string) string {
 	if home != "" && (path == "~" || strings.HasPrefix(path, "~/")) {
 		return filepath.Join(home, strings.TrimPrefix(path, "~"))
@@ -374,52 +332,7 @@ func diffDestination(path, baseline string) *failure {
 
 // look runs one look of the same call with the compare's options taken out and set put in, and returns what it wrote to stdout.
 func look(ctx context.Context, front *Front, args schema.RawArgs, set map[string]any) ([]byte, *failure) {
-	plain := maps.Clone(args)
-	for _, own := range options() {
-		delete(plain, own.name)
-	}
-	for name, value := range set {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return nil, usage(compareNext, "invalid look arguments: %v", err)
-		}
-		plain[name] = raw
-	}
-	var stdout, stderr bytes.Buffer
-	code := front.Look(ctx, plain, &stdout, &stderr)
-	switch {
-	case code == 130:
-		return nil, &failure{code: code}
-	case code == 0 && stdout.Len() > 0:
-		return stdout.Bytes(), nil
-	}
-	return nil, lookFailure(code, stdout.Bytes(), stderr.Bytes())
-}
-
-// lookFailure keeps the look's own error, class and exit code.
-func lookFailure(code int, stdout, stderr []byte) *failure {
-	var answer struct {
-		Error   string `json:"error"`
-		Message string `json:"message"`
-		Next    string `json:"next"`
-	}
-	last := bytes.TrimSpace(stdout)
-	if index := bytes.LastIndexByte(last, '\n'); index != -1 {
-		last = last[index+1:]
-	}
-	if code != 0 && json.Unmarshal(last, &answer) == nil && answer.Error != "" {
-		if answer.Next == "" {
-			answer.Next = "frostline status"
-		}
-		return &failure{kind: answer.Error, message: answer.Message, next: answer.Next, code: code}
-	}
-	message := strings.TrimPrefix(strings.TrimSpace(string(stderr)), "frostline: ")
-	if code == 0 {
-		code, message = 125, "the service returned no screen"
-	} else if message == "" {
-		message = "the look failed with exit " + strconv.Itoa(code)
-	}
-	return &failure{kind: noScreen, message: message, next: "frostline status", code: code}
+	return lookcall.Look(ctx, front, args, Handles(), set)
 }
 
 func percent(part, whole int) float64 { return float64(part*100) / float64(whole) }

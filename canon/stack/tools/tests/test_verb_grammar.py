@@ -86,7 +86,15 @@ class VerbGrammar(unittest.TestCase):
         front = {arg["name"] for arg in look if arg.get("front")}
         self.assertEqual(
             front,
-            {"compare", "tolerance", "threshold", "mask", "mask_label", "diff_out"},
+            {
+                "audit",
+                "compare",
+                "tolerance",
+                "threshold",
+                "mask",
+                "mask_label",
+                "diff_out",
+            },
         )
         self.assertEqual(front & {field.name for field in fields(LookArgs)}, set())
         parser = argparse.ArgumentParser()
@@ -96,6 +104,8 @@ class VerbGrammar(unittest.TestCase):
         parsed = parser.parse_args(
             ["look", "--mask=a", "--mask=b", "--tolerance=3", "--threshold=0.5"]
         )
+        self.assertFalse(parsed.audit)
+        self.assertTrue(parser.parse_args(["look", "--audit"]).audit)
         self.assertEqual(
             (parsed.mask, parsed.tolerance, parsed.threshold), (["a", "b"], 3, 0.5)
         )

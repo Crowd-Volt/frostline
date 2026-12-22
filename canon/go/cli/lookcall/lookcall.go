@@ -1,0 +1,124 @@
+// Package lookcall is what the looks that work on the caller's side share (`look --compare`, `look --audit`): they run ordinary looks
+// of the same call and work on what those write, so the core opens no caller path and answers nothing new.
+package lookcall
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"strconv"
+	"strings"
+
+	"frostline/schema"
+)
+
+// NoScreen is the class of a failure to get the screen, or to write what was made of it.
+const NoScreen = "publication"
+
+const usageKind = "usage"
+
+// Front is what such a look needs from the command that runs it.
+type Front struct {
+	// Look runs one look with args, writing to stdout and stderr, and returns its exit code.
+	Look func(ctx context.Context, args schema.RawArgs, stdout, stderr io.Writer) int
+	// Refuse writes an error the way every command does and returns code.
+	Refuse func(kind, message, next string, code int) int
+	Stdout io.Writer
+	Stderr io.Writer
+	Home   string
+	JSON   bool
+}
+
+// Failure ends a call that has no result to report. One with no Kind was interrupted: there is nothing to say.
+type Failure struct {
+	Kind, Message, Next string
+	Code                int
+}
+
+// Usage is a failure of the call's own words.
+func Usage(next, format string, a ...any) *Failure {
+	return &Failure{Kind: usageKind, Message: fmt.Sprintf(format, a...), Next: next, Code: 2}
+}
+
+// End reports a failure and returns its exit code.
+func (f *Failure) End(front *Front) int {
+	if f.Kind == "" {
+		return f.Code
+	}
+	return front.Refuse(f.Kind, f.Message, f.Next, f.Code)
+}
+
+// Look runs one look of the same call with the arguments in own taken out and set put in, and returns what it wrote to stdout.
+func Look(ctx context.Context, front *Front, args schema.RawArgs, own []string, set map[string]any) ([]byte, *Failure) {
+	plain := maps.Clone(args)
+	for _, name := range own {
+		delete(plain, name)
+	}
+	for name, value := range set {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, Usage("frostline help look", "invalid look arguments: %v", err)
+		}
+		plain[name] = raw
+	}
+	var stdout, stderr bytes.Buffer
+	code := front.Look(ctx, plain, &stdout, &stderr)
+	switch {
+	case code == 130:
+		return nil, &Failure{Code: code}
+	case code == 0 && stdout.Len() > 0:
+		return stdout.Bytes(), nil
+	}
+	return nil, lookFailure(code, stdout.Bytes(), stderr.Bytes())
+}
+
+// OtherReads names the arguments of a look that ask for something a look on the caller's side does not give.
+func OtherReads(a *schema.LookArgs) string {
+	on := func(v *bool) bool { return v != nil && *v }
+	var given []string
+	for _, c := range []struct {
+		flag string
+		set  bool
+	}{
+		{"--out", a.Out != nil}, {"--scale", a.Scale != nil}, {"--image", on(a.Image)}, {"--zoom", a.Zoom != nil},
+		{"--only", a.Only != nil}, {"--raw", on(a.Raw)}, {"--diff", on(a.Diff)}, {"--all-labels", on(a.AllLabels)},
+		{"--labels", a.Labels != nil && *a.Labels != defaultLabels},
+	} {
+		if c.set {
+			given = append(given, c.flag)
+		}
+	}
+	return strings.Join(given, ", ")
+}
+
+// defaultLabels is the grammar's own --labels value, which the parser fills in for a look that names none.
+const defaultLabels = 50
+
+// lookFailure keeps the look's own error, class and exit code.
+func lookFailure(code int, stdout, stderr []byte) *Failure {
+	var answer struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+		Next    string `json:"next"`
+	}
+	last := bytes.TrimSpace(stdout)
+	if index := bytes.LastIndexByte(last, '\n'); index != -1 {
+		last = last[index+1:]
+	}
+	if code != 0 && json.Unmarshal(last, &answer) == nil && answer.Error != "" {
+		if answer.Next == "" {
+			answer.Next = "frostline status"
+		}
+		return &Failure{Kind: answer.Error, Message: answer.Message, Next: answer.Next, Code: code}
+	}
+	message := strings.TrimPrefix(strings.TrimSpace(string(stderr)), "frostline: ")
+	if code == 0 {
+		code, message = 125, "the service returned no screen"
+	} else if message == "" {
+		message = "the look failed with exit " + strconv.Itoa(code)
+	}
+	return &Failure{Kind: NoScreen, Message: message, Next: "frostline status", Code: code}
+}
