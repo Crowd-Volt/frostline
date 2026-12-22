@@ -765,7 +765,7 @@ def _relaunch(
     phase["app_spawn"] = round(host.time.time() - t0, 2)
     out["pid"] = new
     first = None
-    out.update(replaced="app" if alone else "device", why=why or SAME_SETUP)
+    out.update(replaced="app" if alone else "services", why=why or SAME_SETUP)
     watch = (
         early
         if alone

@@ -39,10 +39,10 @@ const webglNote = "relaunch restarted the device (down, then up) to turn WebGL o
 // Code Mode keeps only named fields of a lifecycle reply: what the core says of WebGL must be among them, or d.relaunch() cannot
 // say it restarted the device and d.status() cannot say a launch lacks it.
 func TestWebGLRestartReachesTheScript(t *testing.T) {
-	reply := map[string]any{"ok": true, "restarted": true, "session": "s2", "relaunch_s": 14.2,
+	reply := map[string]any{"ok": true, "restarted": true, "replaced": "device", "why": "WebGL", "session": "s2", "relaunch_s": 14.2,
 		"webgl": map[string]any{"on": true, "by": "learned", "path": "/s/x"}, "webgl_note": webglNote}
 	out := deviceReply("relaunch", reply)
-	if out["restarted"] != true || out["session"] != "s2" || out["webgl_note"] != webglNote ||
+	if out["replaced"] != "device" || out["why"] != "WebGL" || out["restarted"] != true || out["session"] != "s2" || out["webgl_note"] != webglNote ||
 		!reflect.DeepEqual(out["webgl"], map[string]any{"on": true, "by": "learned"}) {
 		t.Fatalf("relaunch reply %v", out)
 	}

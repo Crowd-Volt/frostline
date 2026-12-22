@@ -145,7 +145,7 @@ class RelaunchReplacesTheApp(TRI.RelaunchCase):
         (self.d / "home").write_text("")
         out, err = child.communicate(timeout=30)
         self.assertEqual(child.returncode, 0, (out, err))
-        self.assertEqual(self.last(), ("device", "the device could not replace its app alone", 2, NEW))
+        self.assertEqual(self.last(), ("services", "the device could not replace its app alone", 2, NEW))
         self.assertFalse((self.d / "counter-plan").exists())
 
     def test_a_new_app_that_crashes_is_reported_at_once(self) -> None:

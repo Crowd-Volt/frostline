@@ -21,7 +21,7 @@
                                                            tap visible text: a ui-tree label first, else OCR of the frame (L4-0109)
   frostline key back                                       tap the visible back control (+ edge swipe if the pop stalls)
   frostline test flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
-  frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
+  frostline relaunch [--clear-state] [--timeout S]                         relaunch the app: its process alone, or with the device's services when they must change
                                                            (--clear-state erases the app's saved data, not the running device's map and trust caches)
   frostline mcp                                            MCP server on stdio (the Go front; docs/agent/SKILL.md)
   frostline doctor                                         check this machine (the kit, namespace service, systemd --user, CPUs, disk)
