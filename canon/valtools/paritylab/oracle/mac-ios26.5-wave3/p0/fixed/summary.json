@@ -1,0 +1,194 @@
+{
+ "bg-fg-roundtrip": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   19329,
+   19573,
+   19305
+  ]
+ },
+ "bg-url-download": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   19606,
+   19570,
+   19553
+  ]
+ },
+ "engine-sdk-smoke": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   11386,
+   10996,
+   10995
+  ]
+ },
+ "geo-live-resize": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   14178,
+   11627,
+   14147
+  ]
+ },
+ "geo-safe-area-live": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   20857,
+   19426,
+   22549
+  ]
+ },
+ "geo-size-class-flip": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   19212,
+   21087,
+   20350
+  ]
+ },
+ "geo-state-keeping": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   22330,
+   22720,
+   22799
+  ]
+ },
+ "image-symbol-font-fidelity": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   12590,
+   12530,
+   12589
+  ]
+ },
+ "memory-warning": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   7528,
+   7570,
+   7498
+  ]
+ },
+ "metal-capabilities": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   7937,
+   7842,
+   7902
+  ]
+ },
+ "notif-local-roundtrip": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   17565,
+   17525,
+   17280
+  ]
+ },
+ "restore": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   11247,
+   11251,
+   11231
+  ]
+ },
+ "scroll-indicator-refresh": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   51324,
+   51393,
+   53047
+  ]
+ },
+ "share-sheet": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   27851,
+   28042,
+   27739
+  ]
+ },
+ "url-open-cold-warm-fg": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   31388,
+   31586,
+   31343
+  ]
+ },
+ "url-replay": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   8371,
+   8347,
+   8379
+  ]
+ }
+}

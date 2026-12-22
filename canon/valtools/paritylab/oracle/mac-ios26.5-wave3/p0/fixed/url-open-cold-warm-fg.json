@@ -1,0 +1,533 @@
+{
+ "probe": "url-open-cold-warm-fg",
+ "runs": [
+  {
+   "final_receipt": {
+    "app_state": "active",
+    "dup_deliveries": 0,
+    "finish_launching_events": 1,
+    "launch_options_url": "",
+    "legacy_open_count": 0,
+    "on_open_url_count": 1,
+    "order": "finish_launching>onOpenURL",
+    "pid": 66957,
+    "reason": "enter",
+    "state_at_delivery": "active",
+    "urls": "paritylab://route/url-open-cold-warm-fg?mode=cold"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 1,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 0,
+      "order": "finish_launching",
+      "pid": 66584,
+      "reason": "enter",
+      "state_at_delivery": "",
+      "urls": ""
+     },
+     "settle_ms": 473,
+     "step": "url-open-cold-warm-fg-00-enter",
+     "step_ms": 5493
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 0,
+      "order": "",
+      "pid": 66584,
+      "reason": "event",
+      "state_at_delivery": "",
+      "urls": ""
+     },
+     "settle_ms": 458,
+     "step": "url-open-cold-warm-fg-01-clear",
+     "step_ms": 1899
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 479,
+     "step": "url-open-cold-warm-fg-02-open-fg",
+     "step_ms": 1310
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 473,
+     "step": "url-open-cold-warm-fg-02b-allow",
+     "step_ms": 2660
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 1,
+      "order": "onOpenURL",
+      "pid": 66584,
+      "reason": "event",
+      "state_at_delivery": "active",
+      "urls": "paritylab://probe/echo?mode=fg"
+     },
+     "settle_ms": 466,
+     "step": "url-open-cold-warm-fg-02c-check-fg",
+     "step_ms": 899
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 461,
+     "step": "url-open-cold-warm-fg-03-home",
+     "step_ms": 2154
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 458,
+     "step": "url-open-cold-warm-fg-03b-open-bg",
+     "step_ms": 1354
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 471,
+     "step": "url-open-cold-warm-fg-03c-allow",
+     "step_ms": 2598
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 2,
+      "order": "onOpenURL>onOpenURL",
+      "pid": 66584,
+      "reason": "active",
+      "state_at_delivery": "active,inactive",
+      "urls": "paritylab://probe/echo?mode=fg paritylab://probe/echo?mode=bg"
+     },
+     "settle_ms": 460,
+     "step": "url-open-cold-warm-fg-03d-check-bg",
+     "step_ms": 793
+    },
+    {
+     "do": "terminate",
+     "ok": true,
+     "settle_ms": 4081,
+     "step": "url-open-cold-warm-fg-04-terminate",
+     "step_ms": 5165
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 503,
+     "step": "url-open-cold-warm-fg-04b-open-cold",
+     "step_ms": 2619
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 457,
+     "step": "url-open-cold-warm-fg-04c-allow",
+     "step_ms": 2625
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 1,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 1,
+      "order": "finish_launching>onOpenURL",
+      "pid": 66957,
+      "reason": "enter",
+      "state_at_delivery": "active",
+      "urls": "paritylab://route/url-open-cold-warm-fg?mode=cold"
+     },
+     "settle_ms": 446,
+     "step": "url-open-cold-warm-fg-04d-check-cold",
+     "step_ms": 1819
+    }
+   ],
+   "total_step_ms": 31388
+  },
+  {
+   "final_receipt": {
+    "app_state": "active",
+    "dup_deliveries": 0,
+    "finish_launching_events": 1,
+    "launch_options_url": "",
+    "legacy_open_count": 0,
+    "on_open_url_count": 1,
+    "order": "finish_launching>onOpenURL",
+    "pid": 71857,
+    "reason": "enter",
+    "state_at_delivery": "active",
+    "urls": "paritylab://route/url-open-cold-warm-fg?mode=cold"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 1,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 0,
+      "order": "finish_launching",
+      "pid": 71454,
+      "reason": "enter",
+      "state_at_delivery": "",
+      "urls": ""
+     },
+     "settle_ms": 473,
+     "step": "url-open-cold-warm-fg-00-enter",
+     "step_ms": 5649
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 0,
+      "order": "",
+      "pid": 71454,
+      "reason": "event",
+      "state_at_delivery": "",
+      "urls": ""
+     },
+     "settle_ms": 479,
+     "step": "url-open-cold-warm-fg-01-clear",
+     "step_ms": 1915
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 476,
+     "step": "url-open-cold-warm-fg-02-open-fg",
+     "step_ms": 1306
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 468,
+     "step": "url-open-cold-warm-fg-02b-allow",
+     "step_ms": 2665
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 1,
+      "order": "onOpenURL",
+      "pid": 71454,
+      "reason": "event",
+      "state_at_delivery": "active",
+      "urls": "paritylab://probe/echo?mode=fg"
+     },
+     "settle_ms": 476,
+     "step": "url-open-cold-warm-fg-02c-check-fg",
+     "step_ms": 914
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 478,
+     "step": "url-open-cold-warm-fg-03-home",
+     "step_ms": 2164
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 465,
+     "step": "url-open-cold-warm-fg-03b-open-bg",
+     "step_ms": 1366
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 458,
+     "step": "url-open-cold-warm-fg-03c-allow",
+     "step_ms": 2610
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 2,
+      "order": "onOpenURL>onOpenURL",
+      "pid": 71454,
+      "reason": "active",
+      "state_at_delivery": "active,inactive",
+      "urls": "paritylab://probe/echo?mode=fg paritylab://probe/echo?mode=bg"
+     },
+     "settle_ms": 459,
+     "step": "url-open-cold-warm-fg-03d-check-bg",
+     "step_ms": 800
+    },
+    {
+     "do": "terminate",
+     "ok": true,
+     "settle_ms": 4065,
+     "step": "url-open-cold-warm-fg-04-terminate",
+     "step_ms": 5145
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 475,
+     "step": "url-open-cold-warm-fg-04b-open-cold",
+     "step_ms": 2597
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 457,
+     "step": "url-open-cold-warm-fg-04c-allow",
+     "step_ms": 2638
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 1,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 1,
+      "order": "finish_launching>onOpenURL",
+      "pid": 71857,
+      "reason": "enter",
+      "state_at_delivery": "active",
+      "urls": "paritylab://route/url-open-cold-warm-fg?mode=cold"
+     },
+     "settle_ms": 455,
+     "step": "url-open-cold-warm-fg-04d-check-cold",
+     "step_ms": 1817
+    }
+   ],
+   "total_step_ms": 31586
+  },
+  {
+   "final_receipt": {
+    "app_state": "active",
+    "dup_deliveries": 0,
+    "finish_launching_events": 1,
+    "launch_options_url": "",
+    "legacy_open_count": 0,
+    "on_open_url_count": 1,
+    "order": "finish_launching>onOpenURL",
+    "pid": 76842,
+    "reason": "enter",
+    "state_at_delivery": "inactive",
+    "urls": "paritylab://route/url-open-cold-warm-fg?mode=cold"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 1,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 0,
+      "order": "finish_launching",
+      "pid": 76461,
+      "reason": "enter",
+      "state_at_delivery": "",
+      "urls": ""
+     },
+     "settle_ms": 468,
+     "step": "url-open-cold-warm-fg-00-enter",
+     "step_ms": 5462
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 0,
+      "order": "",
+      "pid": 76461,
+      "reason": "event",
+      "state_at_delivery": "",
+      "urls": ""
+     },
+     "settle_ms": 457,
+     "step": "url-open-cold-warm-fg-01-clear",
+     "step_ms": 1910
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 480,
+     "step": "url-open-cold-warm-fg-02-open-fg",
+     "step_ms": 1308
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 455,
+     "step": "url-open-cold-warm-fg-02b-allow",
+     "step_ms": 2653
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 1,
+      "order": "onOpenURL",
+      "pid": 76461,
+      "reason": "event",
+      "state_at_delivery": "active",
+      "urls": "paritylab://probe/echo?mode=fg"
+     },
+     "settle_ms": 466,
+     "step": "url-open-cold-warm-fg-02c-check-fg",
+     "step_ms": 902
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 456,
+     "step": "url-open-cold-warm-fg-03-home",
+     "step_ms": 2145
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 461,
+     "step": "url-open-cold-warm-fg-03b-open-bg",
+     "step_ms": 1343
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 468,
+     "step": "url-open-cold-warm-fg-03c-allow",
+     "step_ms": 2622
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 0,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 2,
+      "order": "onOpenURL>onOpenURL",
+      "pid": 76461,
+      "reason": "active",
+      "state_at_delivery": "active,inactive",
+      "urls": "paritylab://probe/echo?mode=fg paritylab://probe/echo?mode=bg"
+     },
+     "settle_ms": 458,
+     "step": "url-open-cold-warm-fg-03d-check-bg",
+     "step_ms": 801
+    },
+    {
+     "do": "terminate",
+     "ok": true,
+     "settle_ms": 4079,
+     "step": "url-open-cold-warm-fg-04-terminate",
+     "step_ms": 5163
+    },
+    {
+     "do": "open_url",
+     "ok": true,
+     "settle_ms": 486,
+     "step": "url-open-cold-warm-fg-04b-open-cold",
+     "step_ms": 2569
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 456,
+     "step": "url-open-cold-warm-fg-04c-allow",
+     "step_ms": 2600
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "dup_deliveries": 0,
+      "finish_launching_events": 1,
+      "launch_options_url": "",
+      "legacy_open_count": 0,
+      "on_open_url_count": 1,
+      "order": "finish_launching>onOpenURL",
+      "pid": 76842,
+      "reason": "enter",
+      "state_at_delivery": "inactive",
+      "urls": "paritylab://route/url-open-cold-warm-fg?mode=cold"
+     },
+     "settle_ms": 495,
+     "step": "url-open-cold-warm-fg-04d-check-cold",
+     "step_ms": 1865
+    }
+   ],
+   "total_step_ms": 31343
+  }
+ ]
+}

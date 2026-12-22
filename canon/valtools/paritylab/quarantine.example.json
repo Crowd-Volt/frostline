@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "probe": "glass-overlap",
+      "owner": "lab2",
+      "issue": "#1105",
+      "signature": "glass_mae_rgb>4.0:moving-stripe-backdrop",
+      "receipt_path": "parity-store/ios26.5-23F77/pilot-v1/glass-overlap.receipt.json",
+      "created_utc": "2026-11-21T12:00:00Z",
+      "expires_utc": "2026-11-28T12:00:00Z",
+      "created_release": "4.37.10",
+      "expires_release": "4.37.11"
+    }
+  ]
+}

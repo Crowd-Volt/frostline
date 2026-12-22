@@ -1,0 +1,416 @@
+{
+ "probe": "bg-url-download",
+ "runs": [
+  {
+   "final_receipt": {
+    "did_finish_downloading": 0,
+    "finish_events_called": 0,
+    "handle_events_calls": 0,
+    "persisted_task_id": 1,
+    "phase": "idle",
+    "reattached_task_ids": "",
+    "session_created": true,
+    "task_id_stable": false
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "task_id_stable": false
+     },
+     "settle_ms": 455,
+     "step": "bg-url-download-00-enter",
+     "step_ms": 5325
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "started": true,
+      "state": "started",
+      "task_id_stable": false,
+      "task_identifier": 1
+     },
+     "settle_ms": 456,
+     "step": "bg-url-download-01-start",
+     "step_ms": 1841
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 489,
+     "step": "bg-url-download-02-home",
+     "step_ms": 2179
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 493,
+     "step": "bg-url-download-03-wait",
+     "step_ms": 3004
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "receipt": {
+      "bytes": 131072,
+      "complete_error": "none",
+      "did_finish_downloading": 1,
+      "file_sha": "2af5d3dffc8442daccee445639ed726c2148eb693ee20407214076bc65c14fc3",
+      "finish_events_called": 0,
+      "finished_in_state": "background",
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "started": true,
+      "state": "finished",
+      "task_id_stable": false,
+      "task_identifier": 1,
+      "task_identifier_at_finish": 1
+     },
+     "settle_ms": 435,
+     "step": "bg-url-download-04-activate",
+     "step_ms": 595
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bytes": 131072,
+      "complete_error": "none",
+      "did_finish_downloading": 1,
+      "file_sha": "2af5d3dffc8442daccee445639ed726c2148eb693ee20407214076bc65c14fc3",
+      "finish_events_called": 0,
+      "finished_in_state": "background",
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "resume_data_bytes": 7700,
+      "resume_data_present": true,
+      "session_created": true,
+      "started": true,
+      "state": "finished",
+      "task_id_stable": false,
+      "task_identifier": 1,
+      "task_identifier_at_finish": 1
+     },
+     "settle_ms": 443,
+     "step": "bg-url-download-05-resume",
+     "step_ms": 2144
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 1,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "task_id_stable": false
+     },
+     "settle_ms": 467,
+     "step": "bg-url-download-06-relaunch",
+     "step_ms": 4547
+    }
+   ],
+   "total_step_ms": 19635
+  },
+  {
+   "final_receipt": {
+    "did_finish_downloading": 0,
+    "finish_events_called": 0,
+    "handle_events_calls": 0,
+    "persisted_task_id": 1,
+    "phase": "idle",
+    "reattached_task_ids": "",
+    "session_created": true,
+    "task_id_stable": false
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "task_id_stable": false
+     },
+     "settle_ms": 443,
+     "step": "bg-url-download-00-enter",
+     "step_ms": 5309
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "started": true,
+      "state": "started",
+      "task_id_stable": false,
+      "task_identifier": 1
+     },
+     "settle_ms": 465,
+     "step": "bg-url-download-01-start",
+     "step_ms": 1843
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 491,
+     "step": "bg-url-download-02-home",
+     "step_ms": 2185
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 499,
+     "step": "bg-url-download-03-wait",
+     "step_ms": 3001
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "receipt": {
+      "bytes": 131072,
+      "complete_error": "none",
+      "did_finish_downloading": 1,
+      "file_sha": "2af5d3dffc8442daccee445639ed726c2148eb693ee20407214076bc65c14fc3",
+      "finish_events_called": 0,
+      "finished_in_state": "background",
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "started": true,
+      "state": "finished",
+      "task_id_stable": false,
+      "task_identifier": 1,
+      "task_identifier_at_finish": 1
+     },
+     "settle_ms": 432,
+     "step": "bg-url-download-04-activate",
+     "step_ms": 584
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bytes": 131072,
+      "complete_error": "none",
+      "did_finish_downloading": 1,
+      "file_sha": "2af5d3dffc8442daccee445639ed726c2148eb693ee20407214076bc65c14fc3",
+      "finish_events_called": 0,
+      "finished_in_state": "background",
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "resume_data_bytes": 7700,
+      "resume_data_present": true,
+      "session_created": true,
+      "started": true,
+      "state": "finished",
+      "task_id_stable": false,
+      "task_identifier": 1,
+      "task_identifier_at_finish": 1
+     },
+     "settle_ms": 465,
+     "step": "bg-url-download-05-resume",
+     "step_ms": 2148
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 1,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "task_id_stable": false
+     },
+     "settle_ms": 465,
+     "step": "bg-url-download-06-relaunch",
+     "step_ms": 4477
+    }
+   ],
+   "total_step_ms": 19547
+  },
+  {
+   "final_receipt": {
+    "did_finish_downloading": 0,
+    "finish_events_called": 0,
+    "handle_events_calls": 0,
+    "persisted_task_id": 1,
+    "phase": "idle",
+    "reattached_task_ids": "",
+    "session_created": true,
+    "task_id_stable": false
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "task_id_stable": false
+     },
+     "settle_ms": 456,
+     "step": "bg-url-download-00-enter",
+     "step_ms": 5367
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "started": true,
+      "state": "started",
+      "task_id_stable": false,
+      "task_identifier": 1
+     },
+     "settle_ms": 456,
+     "step": "bg-url-download-01-start",
+     "step_ms": 1845
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 480,
+     "step": "bg-url-download-02-home",
+     "step_ms": 2165
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 468,
+     "step": "bg-url-download-03-wait",
+     "step_ms": 2979
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "receipt": {
+      "bytes": 131072,
+      "complete_error": "none",
+      "did_finish_downloading": 1,
+      "file_sha": "2af5d3dffc8442daccee445639ed726c2148eb693ee20407214076bc65c14fc3",
+      "finish_events_called": 0,
+      "finished_in_state": "background",
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "started": true,
+      "state": "finished",
+      "task_id_stable": false,
+      "task_identifier": 1,
+      "task_identifier_at_finish": 1
+     },
+     "settle_ms": 445,
+     "step": "bg-url-download-04-activate",
+     "step_ms": 738
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bytes": 131072,
+      "complete_error": "none",
+      "did_finish_downloading": 1,
+      "file_sha": "2af5d3dffc8442daccee445639ed726c2148eb693ee20407214076bc65c14fc3",
+      "finish_events_called": 0,
+      "finished_in_state": "background",
+      "handle_events_calls": 0,
+      "persisted_task_id": 0,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "resume_data_bytes": 7700,
+      "resume_data_present": true,
+      "session_created": true,
+      "started": true,
+      "state": "finished",
+      "task_id_stable": false,
+      "task_identifier": 1,
+      "task_identifier_at_finish": 1
+     },
+     "settle_ms": 450,
+     "step": "bg-url-download-05-resume",
+     "step_ms": 2210
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "did_finish_downloading": 0,
+      "finish_events_called": 0,
+      "handle_events_calls": 0,
+      "persisted_task_id": 1,
+      "phase": "idle",
+      "reattached_task_ids": "",
+      "session_created": true,
+      "task_id_stable": false
+     },
+     "settle_ms": 458,
+     "step": "bg-url-download-06-relaunch",
+     "step_ms": 4589
+    }
+   ],
+   "total_step_ms": 19893
+  }
+ ]
+}

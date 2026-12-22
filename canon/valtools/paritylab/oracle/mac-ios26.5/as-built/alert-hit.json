@@ -1,0 +1,92 @@
+{
+ "probe": "alert-hit",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 457,
+     "step": "alert-hit-00-enter",
+     "step_ms": 2420
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 507,
+     "step": "alert-hit-01-show",
+     "step_ms": 2308
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 453,
+     "step": "alert-hit-02-cancel",
+     "step_ms": 2237
+    }
+   ],
+   "total_step_ms": 6965
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 451,
+     "step": "alert-hit-00-enter",
+     "step_ms": 2503
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 505,
+     "step": "alert-hit-01-show",
+     "step_ms": 2275
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "alert-hit-02-cancel",
+     "step_ms": 2291
+    }
+   ],
+   "total_step_ms": 7069
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 469,
+     "step": "alert-hit-00-enter",
+     "step_ms": 2396
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 508,
+     "step": "alert-hit-01-show",
+     "step_ms": 2282
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "alert-hit-02-cancel",
+     "step_ms": 2259
+    }
+   ],
+   "total_step_ms": 6937
+  }
+ ]
+}

@@ -9,13 +9,15 @@
   "lint_roots": [
    "canon/stack",
    "canon/ci",
-   "runtime/app-runner"
+   "runtime/app-runner",
+   "canon/valtools/paritylab"
   ],
   "suites": [
    "canon/stack/tools",
    "canon/stack/scoreboard/tools",
    "canon/stack/runner",
-   "canon/ci"
+   "canon/ci",
+   "canon/valtools/paritylab"
   ]
  }
 }

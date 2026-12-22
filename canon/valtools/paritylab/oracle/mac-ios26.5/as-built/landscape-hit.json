@@ -1,0 +1,113 @@
+{
+ "probe": "landscape-hit",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 458,
+     "step": "landscape-hit-00-enter",
+     "step_ms": 2554
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 2727,
+     "step": "landscape-hit-01-rotate-left",
+     "step_ms": 3174
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 460,
+     "step": "landscape-hit-02-tap-leading",
+     "step_ms": 2012
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 1521,
+     "step": "landscape-hit-03-portrait",
+     "step_ms": 1618
+    }
+   ],
+   "total_step_ms": 9358
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 460,
+     "step": "landscape-hit-00-enter",
+     "step_ms": 2442
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 2492,
+     "step": "landscape-hit-01-rotate-left",
+     "step_ms": 2892
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 466,
+     "step": "landscape-hit-02-tap-leading",
+     "step_ms": 2012
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 1273,
+     "step": "landscape-hit-03-portrait",
+     "step_ms": 1667
+    }
+   ],
+   "total_step_ms": 9013
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 473,
+     "step": "landscape-hit-00-enter",
+     "step_ms": 2459
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 1000,
+     "step": "landscape-hit-01-rotate-left",
+     "step_ms": 1399
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 465,
+     "step": "landscape-hit-02-tap-leading",
+     "step_ms": 2018
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 1002,
+     "step": "landscape-hit-03-portrait",
+     "step_ms": 1410
+    }
+   ],
+   "total_step_ms": 7286
+  }
+ ]
+}

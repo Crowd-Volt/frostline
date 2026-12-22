@@ -1,0 +1,419 @@
+{
+ "probe": "multitouch-gestures",
+ "runs": [
+  {
+   "final_receipt": {
+    "edge_pan_started": true,
+    "hold_drag_point": [
+     196,
+     196
+    ],
+    "hold_fired": true,
+    "pinch_scale": 1.94,
+    "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended,edge:began,edge:changed,edge:ended",
+    "rotation_rad": 1.23,
+    "two_finger_pan": [
+     0,
+     0
+    ],
+    "two_finger_pan_driveable": false
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1,
+      "recognizer_states_order": "",
+      "rotation_rad": 0,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 459,
+     "step": "multitouch-gestures-00-enter",
+     "step_ms": 5599
+    },
+    {
+     "do": "pinch",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended",
+      "rotation_rad": 0,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 452,
+     "step": "multitouch-gestures-01-pinch",
+     "step_ms": 4024
+    },
+    {
+     "do": "rotate_gesture",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended",
+      "rotation_rad": 1.23,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 460,
+     "step": "multitouch-gestures-02-rotate",
+     "step_ms": 2847
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       196,
+       196
+      ],
+      "hold_fired": true,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended",
+      "rotation_rad": 1.23,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 466,
+     "step": "multitouch-gestures-03-hold-drag",
+     "step_ms": 3338
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": true,
+      "hold_drag_point": [
+       196,
+       196
+      ],
+      "hold_fired": true,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended,edge:began,edge:changed,edge:ended",
+      "rotation_rad": 1.23,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 453,
+     "step": "multitouch-gestures-04-edge",
+     "step_ms": 2859
+    }
+   ],
+   "total_step_ms": 18667
+  },
+  {
+   "final_receipt": {
+    "edge_pan_started": true,
+    "hold_drag_point": [
+     196,
+     196
+    ],
+    "hold_fired": true,
+    "pinch_scale": 1.94,
+    "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended,edge:began,edge:changed,edge:ended",
+    "rotation_rad": 1.02,
+    "two_finger_pan": [
+     0,
+     0
+    ],
+    "two_finger_pan_driveable": false
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1,
+      "recognizer_states_order": "",
+      "rotation_rad": 0,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 467,
+     "step": "multitouch-gestures-00-enter",
+     "step_ms": 5584
+    },
+    {
+     "do": "pinch",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended",
+      "rotation_rad": 0,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 449,
+     "step": "multitouch-gestures-01-pinch",
+     "step_ms": 4017
+    },
+    {
+     "do": "rotate_gesture",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended",
+      "rotation_rad": 1.02,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 451,
+     "step": "multitouch-gestures-02-rotate",
+     "step_ms": 2859
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       196,
+       196
+      ],
+      "hold_fired": true,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended",
+      "rotation_rad": 1.02,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 459,
+     "step": "multitouch-gestures-03-hold-drag",
+     "step_ms": 3308
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": true,
+      "hold_drag_point": [
+       196,
+       196
+      ],
+      "hold_fired": true,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended,edge:began,edge:changed,edge:ended",
+      "rotation_rad": 1.02,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 454,
+     "step": "multitouch-gestures-04-edge",
+     "step_ms": 2858
+    }
+   ],
+   "total_step_ms": 18626
+  },
+  {
+   "final_receipt": {
+    "edge_pan_started": true,
+    "hold_drag_point": [
+     196,
+     196
+    ],
+    "hold_fired": true,
+    "pinch_scale": 1.94,
+    "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended,edge:began,edge:changed,edge:ended",
+    "rotation_rad": 1.23,
+    "two_finger_pan": [
+     0,
+     0
+    ],
+    "two_finger_pan_driveable": false
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1,
+      "recognizer_states_order": "",
+      "rotation_rad": 0,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 460,
+     "step": "multitouch-gestures-00-enter",
+     "step_ms": 5665
+    },
+    {
+     "do": "pinch",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended",
+      "rotation_rad": 0,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 445,
+     "step": "multitouch-gestures-01-pinch",
+     "step_ms": 3994
+    },
+    {
+     "do": "rotate_gesture",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       0,
+       0
+      ],
+      "hold_fired": false,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended",
+      "rotation_rad": 1.23,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 449,
+     "step": "multitouch-gestures-02-rotate",
+     "step_ms": 2852
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": false,
+      "hold_drag_point": [
+       196,
+       196
+      ],
+      "hold_fired": true,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended",
+      "rotation_rad": 1.23,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 459,
+     "step": "multitouch-gestures-03-hold-drag",
+     "step_ms": 3321
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "edge_pan_started": true,
+      "hold_drag_point": [
+       196,
+       196
+      ],
+      "hold_fired": true,
+      "pinch_scale": 1.94,
+      "recognizer_states_order": "pinch:began,pinch:changed,pinch:ended,rotate:began,rotate:changed,rotate:ended,hold:began,hold:changed,hold:ended,edge:began,edge:changed,edge:ended",
+      "rotation_rad": 1.23,
+      "two_finger_pan": [
+       0,
+       0
+      ],
+      "two_finger_pan_driveable": false
+     },
+     "settle_ms": 458,
+     "step": "multitouch-gestures-04-edge",
+     "step_ms": 2868
+    }
+   ],
+   "total_step_ms": 18700
+  }
+ ]
+}

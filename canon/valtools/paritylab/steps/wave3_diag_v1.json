@@ -1,0 +1,94 @@
+{
+ "app": "paritylab",
+ "bundle": "dev.frostline.parity.lab",
+ "tz": "UTC",
+ "single_launch_routed": true,
+ "wave": 3,
+ "note": "Diagnostic only (not in the manifest): which ways bring a backgrounded app forward when app.activate() cannot (Frostline sweep 1).",
+ "steps": [
+  {
+   "name": "00-launch-home",
+   "do": "launch",
+   "budget_s": 0,
+   "expect": [
+    "parity.route.bg-fg-roundtrip"
+   ]
+  },
+  {
+   "name": "diag-00-enter",
+   "probe": "bg-fg-roundtrip",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.bg-fg-roundtrip",
+   "expect": [
+    "parity.bgfg.receipt",
+    "parity.bgfg.arm"
+   ]
+  },
+  {
+   "name": "diag-01-arm",
+   "probe": "bg-fg-roundtrip",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.bgfg.arm",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgfg.receipt",
+    "equals": {
+     "armed": true
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "diag-02-home",
+   "probe": "bg-fg-roundtrip",
+   "do": "home",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "diag-03-activate-icon",
+   "probe": "bg-fg-roundtrip",
+   "do": "activate_icon",
+   "budget_s": 1.5,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgfg.receipt",
+    "equals": {
+     "did_enter_background": 1,
+     "will_enter_foreground": 1,
+     "did_become_active": 1,
+     "app_order_ok": true
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "diag-04-home",
+   "probe": "bg-fg-roundtrip",
+   "do": "home",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "diag-05-activate-by-url",
+   "probe": "bg-fg-roundtrip",
+   "do": "open_url",
+   "budget_s": 1.5,
+   "url": "paritylab://probe/echo?mode=reactivate",
+   "seconds": 1.5,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgfg.receipt",
+    "equals": {
+     "did_enter_background": 2,
+     "will_enter_foreground": 2,
+     "did_become_active": 2,
+     "app_order_ok": true
+    },
+    "timeout": 4
+   }
+  }
+ ]
+}

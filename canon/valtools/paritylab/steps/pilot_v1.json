@@ -1,0 +1,196 @@
+{
+  "app": "paritylab",
+  "bundle": "dev.frostline.parity.lab",
+  "tz": "UTC",
+  "single_launch_routed": true,
+  "steps": [
+    {
+      "name": "00-launch-home",
+      "do": "launch",
+      "capture": false,
+      "expect": ["parity.route.stack-wrap", "parity.route.tabs", "parity.route.glass-overlap"]
+    },
+    {
+      "name": "stack-wrap-00-enter",
+      "probe": "stack-wrap",
+      "do": "route",
+      "route_id": "parity.route.stack-wrap",
+      "expect": ["parity.stackwrap.toggle", "parity.stackwrap.metrics"]
+    },
+    {
+      "name": "stack-wrap-01-long",
+      "probe": "stack-wrap",
+      "do": "tap",
+      "id": "parity.stackwrap.toggle",
+      "expect": ["parity.stackwrap.uikit.0", "parity.stackwrap.swiftui.0"]
+    },
+    {
+      "name": "tabs-00-enter",
+      "probe": "tabs",
+      "do": "route",
+      "route_id": "parity.route.tabs",
+      "expect": ["parity.tabs.content.feed", "parity.tabs.echo"]
+    },
+    {
+      "name": "tabs-01-inbox",
+      "probe": "tabs",
+      "do": "tap",
+      "label": "Inbox",
+      "expect": ["parity.tabs.content.inbox"]
+    },
+    {
+      "name": "tabs-02-prefs",
+      "probe": "tabs",
+      "do": "tap",
+      "label": "Prefs",
+      "expect": ["parity.tabs.content.prefs"]
+    },
+    {
+      "name": "keyboard-traits-00-enter",
+      "probe": "keyboard-traits",
+      "do": "route",
+      "route_id": "parity.route.keyboard-traits",
+      "expect": ["parity.kb.name", "parity.kb.echo"]
+    },
+    {
+      "name": "keyboard-traits-01-name",
+      "probe": "keyboard-traits",
+      "do": "type",
+      "into": "parity.kb.name",
+      "text": "Frostline 123",
+      "expect_values": {"parity.kb.name": "Frostline 123"}
+    },
+    {
+      "name": "keyboard-traits-02-email",
+      "probe": "keyboard-traits",
+      "do": "type",
+      "into": "parity.kb.email",
+      "text": "a@b.co",
+      "expect_values": {"parity.kb.email": "a@b.co"}
+    },
+    {
+      "name": "landscape-hit-00-enter",
+      "probe": "landscape-hit",
+      "do": "route",
+      "route_id": "parity.route.landscape-hit",
+      "expect": ["parity.landscape.target.leading", "parity.landscape.env"]
+    },
+    {
+      "name": "landscape-hit-01-rotate-left",
+      "probe": "landscape-hit",
+      "do": "rotate",
+      "to": "landscapeLeft",
+      "settle_max": 3
+    },
+    {
+      "name": "landscape-hit-02-tap-leading",
+      "probe": "landscape-hit",
+      "do": "tap",
+      "id": "parity.landscape.target.leading",
+      "expect": ["hits=L1|T0|B0"]
+    },
+    {
+      "name": "landscape-hit-03-portrait",
+      "probe": "landscape-hit",
+      "do": "rotate",
+      "to": "portrait",
+      "settle_max": 3
+    },
+    {
+      "name": "spring-curves-00-enter",
+      "channels": ["behavior_ax", "geometry_pixels"],
+      "probe": "spring-curves",
+      "do": "route",
+      "route_id": "parity.route.spring-curves",
+      "expect": ["parity.motion.spring", "parity.motion.trigger"]
+    },
+    {
+      "name": "spring-curves-01-animate",
+      "channels": ["behavior_ax", "geometry_pixels", "motion"],
+      "capture_motion": true,
+      "probe": "spring-curves",
+      "do": "tap",
+      "id": "parity.motion.trigger",
+      "expect": ["moved=true|count=1"]
+    },
+    {
+      "name": "web-landmarks-00-enter",
+      "probe": "web-landmarks",
+      "do": "route",
+      "route_id": "parity.route.web-landmarks",
+      "expect_timeout": 5,
+      "expect": ["parity.web.webview", "web=loaded:landmarks"]
+    },
+    {
+      "name": "alert-hit-00-enter",
+      "probe": "alert-hit",
+      "do": "route",
+      "route_id": "parity.route.alert-hit",
+      "expect": ["parity.alert.show", "parity.alert.underneath"]
+    },
+    {
+      "name": "alert-hit-01-show",
+      "probe": "alert-hit",
+      "do": "tap",
+      "id": "parity.alert.show",
+      "expect": ["Parity Hosted Alert"]
+    },
+    {
+      "name": "alert-hit-02-cancel",
+      "probe": "alert-hit",
+      "do": "tap",
+      "label": "Cancel",
+      "expect": ["result=Cancel", "underneath_taps=0"]
+    },
+    {
+      "name": "glass-overlap-00-enter",
+      "channels": ["behavior_ax", "geometry_pixels"],
+      "probe": "glass-overlap",
+      "do": "route",
+      "route_id": "parity.route.glass-overlap",
+      "expect": ["parity.glass.pill.a", "parity.glass.pill.b"]
+    },
+    {
+      "name": "glass-overlap-01-morph-step",
+      "channels": ["behavior_ax", "geometry_pixels", "motion"],
+      "capture_motion": true,
+      "probe": "glass-overlap",
+      "do": "tap",
+      "id": "parity.glass.morph",
+      "expect": ["phase=0|morphed=true|bg=light|rt=false"]
+    },
+    {
+      "name": "glass-overlap-02-reduce-transparency",
+      "channels": ["behavior_ax", "geometry_pixels"],
+      "probe": "glass-overlap",
+      "do": "tap",
+      "id": "parity.glass.reduce_transparency",
+      "expect": ["phase=0|morphed=true|bg=light|rt=true"]
+    },
+    {
+      "name": "safari-service-00-enter",
+      "probe": "safari-service",
+      "do": "route",
+      "route_id": "parity.route.safari-service",
+      "expect_timeout": 3,
+      "expect": ["parity.safari.open", "listener=true|presenting=false|loaded=false|served=0"]
+    },
+    {
+      "name": "safari-service-01-open",
+      "probe": "safari-service",
+      "do": "tap",
+      "id": "parity.safari.open",
+      "expect_timeout": 5,
+      "expect_in": "safari-service",
+      "expect": ["Safari Service Fixture"]
+    },
+    {
+      "name": "safari-service-02-dismiss",
+      "probe": "safari-service",
+      "do": "tap",
+      "in": "safari-service",
+      "expect_timeout": 3,
+      "expect": ["dismiss=1", "listener=true|presenting=false|loaded=true|served=1"]
+    }
+  ]
+}

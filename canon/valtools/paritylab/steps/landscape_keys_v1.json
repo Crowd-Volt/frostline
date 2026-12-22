@@ -1,0 +1,135 @@
+{
+ "app": "paritylab",
+ "bundle": "dev.frostline.parity.lab",
+ "tz": "UTC",
+ "single_launch_routed": true,
+ "about": "Regression flow: in a rotated app, an XCUITest tap at a keyboard key's point types that key. Landscape taps are points in the app's interface coordinates (the Mac board's form), so the flow tests input routing alone. Only on-screen keys (no typeText: on Frostline a typeText leaves the keys labelled for shift). The field capitalises the first letter, so the first key is X. Portrait first (the control, label taps), then two keys in landscapeLeft and two in landscapeRight. Fails on alpha-4.38.33, passes with #2269.",
+ "steps": [
+  {
+   "name": "00-launch-home",
+   "do": "launch",
+   "budget_s": 0,
+   "expect": [
+    "parity.route.geo-safe-area-live"
+   ]
+  },
+  {
+   "name": "landscape-keys-00-enter",
+   "probe": "landscape-keys",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.geo-safe-area-live",
+   "expect": [
+    "parity.geosafe.field"
+   ]
+  },
+  {
+   "name": "landscape-keys-01-focus",
+   "probe": "landscape-keys",
+   "do": "tap",
+   "id": "parity.geosafe.field",
+   "budget_s": 1.5,
+   "capture": false
+  },
+  {
+   "name": "landscape-keys-02-portrait-tap-X",
+   "probe": "landscape-keys",
+   "do": "tap",
+   "label": "X",
+   "budget_s": 0.8,
+   "capture": false,
+   "expect_values": {
+    "parity.geosafe.field": "X"
+   }
+  },
+  {
+   "name": "landscape-keys-03-portrait-tap-j",
+   "probe": "landscape-keys",
+   "do": "tap",
+   "label": "j",
+   "budget_s": 0.8,
+   "capture": false,
+   "expect_values": {
+    "parity.geosafe.field": "Xj"
+   }
+  },
+  {
+   "name": "landscape-keys-04-rotate-ll",
+   "probe": "landscape-keys",
+   "do": "rotate",
+   "to": "landscapeLeft",
+   "budget_s": 1.5,
+   "capture": false
+  },
+  {
+   "name": "landscape-keys-05-ll-tap-k",
+   "probe": "landscape-keys",
+   "do": "tap",
+   "point": [
+    654.7,
+    296.0
+   ],
+   "key": "k",
+   "budget_s": 0.8,
+   "capture": false
+  },
+  {
+   "name": "landscape-keys-06-ll-tap-l",
+   "probe": "landscape-keys",
+   "do": "tap",
+   "point": [
+    726.8,
+    296.0
+   ],
+   "key": "l",
+   "budget_s": 0.8,
+   "capture": false,
+   "expect_values": {
+    "parity.geosafe.field": "Xjkl"
+   }
+  },
+  {
+   "name": "landscape-keys-07-rotate-lr",
+   "probe": "landscape-keys",
+   "do": "rotate",
+   "to": "landscapeRight",
+   "budget_s": 1.5,
+   "capture": false
+  },
+  {
+   "name": "landscape-keys-08-lr-tap-u",
+   "probe": "landscape-keys",
+   "do": "tap",
+   "point": [
+    546.3,
+    260.7
+   ],
+   "key": "u",
+   "budget_s": 0.8,
+   "capture": false
+  },
+  {
+   "name": "landscape-keys-09-lr-tap-i",
+   "probe": "landscape-keys",
+   "do": "tap",
+   "point": [
+    618.5,
+    260.7
+   ],
+   "key": "i",
+   "budget_s": 0.8,
+   "capture": false,
+   "expect_values": {
+    "parity.geosafe.field": "Xjklui"
+   }
+  },
+  {
+   "name": "landscape-keys-10-rotate-portrait",
+   "probe": "landscape-keys",
+   "do": "rotate",
+   "to": "portrait",
+   "budget_s": 1.5,
+   "capture": false
+  }
+ ]
+}

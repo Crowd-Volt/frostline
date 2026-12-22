@@ -1,0 +1,320 @@
+{
+ "probe": "reduced-motion",
+ "runs": [
+  {
+   "final_receipt": {
+    "bold_text": false,
+    "branch": "reduced",
+    "duration_s": 0,
+    "env_reduce_motion": false,
+    "forced": true,
+    "moved": false,
+    "prefers_crossfade": false,
+    "reason": "animate",
+    "reduce_motion": false,
+    "reduce_transparency": false,
+    "runs": 2,
+    "status_changes": 0
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "full",
+      "duration_s": 0.4,
+      "env_reduce_motion": false,
+      "forced": false,
+      "moved": false,
+      "prefers_crossfade": false,
+      "reason": "appear",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 0,
+      "status_changes": 0
+     },
+     "settle_ms": 682,
+     "step": "reduced-motion-00-enter",
+     "step_ms": 2711
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "full",
+      "duration_s": 0.4,
+      "env_reduce_motion": false,
+      "forced": false,
+      "moved": true,
+      "prefers_crossfade": false,
+      "reason": "animate",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 1,
+      "status_changes": 0
+     },
+     "settle_ms": 915,
+     "step": "reduced-motion-01-animate-full",
+     "step_ms": 2593
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "reduced",
+      "duration_s": 0,
+      "env_reduce_motion": false,
+      "forced": true,
+      "moved": true,
+      "prefers_crossfade": false,
+      "reason": "force",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 1,
+      "status_changes": 0
+     },
+     "settle_ms": 900,
+     "step": "reduced-motion-02-force-reduced",
+     "step_ms": 2548
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "reduced",
+      "duration_s": 0,
+      "env_reduce_motion": false,
+      "forced": true,
+      "moved": false,
+      "prefers_crossfade": false,
+      "reason": "animate",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 2,
+      "status_changes": 0
+     },
+     "settle_ms": 460,
+     "step": "reduced-motion-03-animate-reduced",
+     "step_ms": 1995
+    }
+   ],
+   "total_step_ms": 9847
+  },
+  {
+   "final_receipt": {
+    "bold_text": false,
+    "branch": "reduced",
+    "duration_s": 0,
+    "env_reduce_motion": false,
+    "forced": true,
+    "moved": false,
+    "prefers_crossfade": false,
+    "reason": "animate",
+    "reduce_motion": false,
+    "reduce_transparency": false,
+    "runs": 2,
+    "status_changes": 0
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "full",
+      "duration_s": 0.4,
+      "env_reduce_motion": false,
+      "forced": false,
+      "moved": false,
+      "prefers_crossfade": false,
+      "reason": "appear",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 0,
+      "status_changes": 0
+     },
+     "settle_ms": 689,
+     "step": "reduced-motion-00-enter",
+     "step_ms": 2707
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "full",
+      "duration_s": 0.4,
+      "env_reduce_motion": false,
+      "forced": false,
+      "moved": true,
+      "prefers_crossfade": false,
+      "reason": "animate",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 1,
+      "status_changes": 0
+     },
+     "settle_ms": 911,
+     "step": "reduced-motion-01-animate-full",
+     "step_ms": 2449
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "reduced",
+      "duration_s": 0,
+      "env_reduce_motion": false,
+      "forced": true,
+      "moved": true,
+      "prefers_crossfade": false,
+      "reason": "force",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 1,
+      "status_changes": 0
+     },
+     "settle_ms": 686,
+     "step": "reduced-motion-02-force-reduced",
+     "step_ms": 2244
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "reduced",
+      "duration_s": 0,
+      "env_reduce_motion": false,
+      "forced": true,
+      "moved": false,
+      "prefers_crossfade": false,
+      "reason": "animate",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 2,
+      "status_changes": 0
+     },
+     "settle_ms": 464,
+     "step": "reduced-motion-03-animate-reduced",
+     "step_ms": 2018
+    }
+   ],
+   "total_step_ms": 9418
+  },
+  {
+   "final_receipt": {
+    "bold_text": false,
+    "branch": "reduced",
+    "duration_s": 0,
+    "env_reduce_motion": false,
+    "forced": true,
+    "moved": false,
+    "prefers_crossfade": false,
+    "reason": "animate",
+    "reduce_motion": false,
+    "reduce_transparency": false,
+    "runs": 2,
+    "status_changes": 0
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "full",
+      "duration_s": 0.4,
+      "env_reduce_motion": false,
+      "forced": false,
+      "moved": false,
+      "prefers_crossfade": false,
+      "reason": "appear",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 0,
+      "status_changes": 0
+     },
+     "settle_ms": 686,
+     "step": "reduced-motion-00-enter",
+     "step_ms": 2704
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "full",
+      "duration_s": 0.4,
+      "env_reduce_motion": false,
+      "forced": false,
+      "moved": true,
+      "prefers_crossfade": false,
+      "reason": "animate",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 1,
+      "status_changes": 0
+     },
+     "settle_ms": 697,
+     "step": "reduced-motion-01-animate-full",
+     "step_ms": 2256
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "reduced",
+      "duration_s": 0,
+      "env_reduce_motion": false,
+      "forced": true,
+      "moved": true,
+      "prefers_crossfade": false,
+      "reason": "force",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 1,
+      "status_changes": 0
+     },
+     "settle_ms": 673,
+     "step": "reduced-motion-02-force-reduced",
+     "step_ms": 2215
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bold_text": false,
+      "branch": "reduced",
+      "duration_s": 0,
+      "env_reduce_motion": false,
+      "forced": true,
+      "moved": false,
+      "prefers_crossfade": false,
+      "reason": "animate",
+      "reduce_motion": false,
+      "reduce_transparency": false,
+      "runs": 2,
+      "status_changes": 0
+     },
+     "settle_ms": 466,
+     "step": "reduced-motion-03-animate-reduced",
+     "step_ms": 2027
+    }
+   ],
+   "total_step_ms": 9202
+  }
+ ]
+}

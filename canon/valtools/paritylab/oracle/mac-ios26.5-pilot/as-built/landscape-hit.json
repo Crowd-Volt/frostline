@@ -1,0 +1,791 @@
+{
+ "probe": "landscape-hit",
+ "runs": [
+  {
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       78.5,
+       446.8,
+       245.0,
+       28.7
+      ],
+      "parity.landscape.env.label": "ori=1|scale=3.0|view=402.0x727.3|safe=62.0,0.0,34.0,0.0",
+      "parity.landscape.receipt.frame": [
+       152.7,
+       487.5,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L0|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       115.7,
+       801.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       4.0,
+       112.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       275.7,
+       112.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-00-enter",
+     "step_ms": 2529
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       229.2,
+       194.0,
+       415.7,
+       14.3
+      ],
+      "parity.landscape.env.label": "ori=3|scale=3.0|view=750.0x331.3|safe=0.0,62.0,20.0,62.0",
+      "parity.landscape.receipt.frame": [
+       388.7,
+       220.3,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L0|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       351.7,
+       343.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       66.0,
+       50.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       685.7,
+       50.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       74.0,
+       8.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       155.7,
+       8.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       644.0,
+       18.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-01-rotate-left",
+     "step_ms": 1396
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       229.2,
+       194.0,
+       415.7,
+       14.3
+      ],
+      "parity.landscape.env.label": "ori=3|scale=3.0|view=750.0x331.3|safe=0.0,62.0,20.0,62.0",
+      "parity.landscape.receipt.frame": [
+       388.7,
+       220.3,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L1|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       351.7,
+       343.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       66.0,
+       50.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       685.7,
+       50.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       74.0,
+       8.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       155.7,
+       8.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       644.0,
+       18.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-02-tap-leading",
+     "step_ms": 2014
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       78.5,
+       446.8,
+       245.0,
+       28.7
+      ],
+      "parity.landscape.env.label": "ori=1|scale=3.0|view=402.0x727.3|safe=62.0,0.0,34.0,0.0",
+      "parity.landscape.receipt.frame": [
+       152.7,
+       487.5,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L1|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       115.7,
+       801.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       4.0,
+       112.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       275.7,
+       112.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-03-portrait",
+     "step_ms": 1579
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       78.5,
+       446.8,
+       245.0,
+       28.7
+      ],
+      "parity.landscape.env.label": "ori=1|scale=3.0|view=402.0x727.3|safe=62.0,0.0,34.0,0.0",
+      "parity.landscape.receipt.frame": [
+       152.7,
+       487.5,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L0|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       115.7,
+       801.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       4.0,
+       112.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       275.7,
+       112.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-00-enter",
+     "step_ms": 2543
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       229.2,
+       194.0,
+       415.7,
+       14.3
+      ],
+      "parity.landscape.env.label": "ori=3|scale=3.0|view=750.0x331.3|safe=0.0,62.0,20.0,62.0",
+      "parity.landscape.receipt.frame": [
+       388.7,
+       220.3,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L0|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       351.7,
+       343.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       66.0,
+       50.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       685.7,
+       50.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       74.0,
+       8.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       155.7,
+       8.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       644.0,
+       18.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-01-rotate-left",
+     "step_ms": 1686
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       229.2,
+       194.0,
+       415.7,
+       14.3
+      ],
+      "parity.landscape.env.label": "ori=3|scale=3.0|view=750.0x331.3|safe=0.0,62.0,20.0,62.0",
+      "parity.landscape.receipt.frame": [
+       388.7,
+       220.3,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L1|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       351.7,
+       343.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       66.0,
+       50.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       685.7,
+       50.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       74.0,
+       8.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       155.7,
+       8.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       644.0,
+       18.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-02-tap-leading",
+     "step_ms": 2022
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       78.5,
+       446.8,
+       245.0,
+       28.7
+      ],
+      "parity.landscape.env.label": "ori=1|scale=3.0|view=402.0x727.3|safe=62.0,0.0,34.0,0.0",
+      "parity.landscape.receipt.frame": [
+       152.7,
+       487.5,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L1|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       115.7,
+       801.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       4.0,
+       112.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       275.7,
+       112.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-03-portrait",
+     "step_ms": 1544
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       78.5,
+       446.8,
+       245.0,
+       28.7
+      ],
+      "parity.landscape.env.label": "ori=1|scale=3.0|view=402.0x727.3|safe=62.0,0.0,34.0,0.0",
+      "parity.landscape.receipt.frame": [
+       152.7,
+       487.5,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L0|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       115.7,
+       801.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       4.0,
+       112.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       275.7,
+       112.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-00-enter",
+     "step_ms": 2481
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       229.2,
+       194.0,
+       415.7,
+       14.3
+      ],
+      "parity.landscape.env.label": "ori=3|scale=3.0|view=750.0x331.3|safe=0.0,62.0,20.0,62.0",
+      "parity.landscape.receipt.frame": [
+       388.7,
+       220.3,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L0|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       351.7,
+       343.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       66.0,
+       50.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       685.7,
+       50.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       74.0,
+       8.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       155.7,
+       8.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       644.0,
+       18.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-01-rotate-left",
+     "step_ms": 3374
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       229.2,
+       194.0,
+       415.7,
+       14.3
+      ],
+      "parity.landscape.env.label": "ori=3|scale=3.0|view=750.0x331.3|safe=0.0,62.0,20.0,62.0",
+      "parity.landscape.receipt.frame": [
+       388.7,
+       220.3,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L1|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       351.7,
+       343.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       66.0,
+       50.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       685.7,
+       50.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       74.0,
+       8.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       155.7,
+       8.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       644.0,
+       18.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-02-tap-leading",
+     "step_ms": 1990
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "parity.landscape.env.frame": [
+       78.5,
+       446.8,
+       245.0,
+       28.7
+      ],
+      "parity.landscape.env.label": "ori=1|scale=3.0|view=402.0x727.3|safe=62.0,0.0,34.0,0.0",
+      "parity.landscape.receipt.frame": [
+       152.7,
+       487.5,
+       96.7,
+       14.3
+      ],
+      "parity.landscape.receipt.label": "hits=L1|T0|B0",
+      "parity.landscape.target.bottom.frame": [
+       115.7,
+       801.7,
+       170.7,
+       34.3
+      ],
+      "parity.landscape.target.bottom.label": "Bottom Safe Target",
+      "parity.landscape.target.leading.frame": [
+       4.0,
+       112.7,
+       127.7,
+       34.3
+      ],
+      "parity.landscape.target.leading.label": "Leading Edge",
+      "parity.landscape.target.trailing.frame": [
+       275.7,
+       112.7,
+       122.3,
+       34.3
+      ],
+      "parity.landscape.target.trailing.label": "Trailing Edge",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=landscape-hit#4"
+     },
+     "step": "landscape-hit-03-portrait",
+     "step_ms": 1576
+    }
+   ]
+  }
+ ]
+}

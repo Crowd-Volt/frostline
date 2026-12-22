@@ -1,0 +1,185 @@
+{
+ "probe": "nested-pan",
+ "runs": [
+  {
+   "final_receipt": {
+    "events": "h-begin,h-end,v-begin,v-end",
+    "h_x": 300,
+    "page": 1,
+    "reason": "settled",
+    "v_scrolled": true,
+    "v_y": 672.33
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "events": "",
+      "h_x": 0,
+      "page": 0,
+      "reason": "appear",
+      "v_scrolled": false,
+      "v_y": 0
+     },
+     "settle_ms": 488,
+     "step": "nested-pan-00-enter",
+     "step_ms": 2462
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "events": "h-begin,h-end",
+      "h_x": 300,
+      "page": 1,
+      "reason": "settled",
+      "v_scrolled": false,
+      "v_y": 0
+     },
+     "settle_ms": 493,
+     "step": "nested-pan-01-carousel-page",
+     "step_ms": 2245
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "events": "h-begin,h-end,v-begin,v-end",
+      "h_x": 300,
+      "page": 1,
+      "reason": "settled",
+      "v_scrolled": true,
+      "v_y": 672.33
+     },
+     "settle_ms": 490,
+     "step": "nested-pan-02-vertical-from-carousel",
+     "step_ms": 4229
+    }
+   ],
+   "total_step_ms": 8936
+  },
+  {
+   "final_receipt": {
+    "events": "h-begin,h-end,v-begin,v-end",
+    "h_x": 300,
+    "page": 1,
+    "reason": "settled",
+    "v_scrolled": true,
+    "v_y": 655.67
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "events": "",
+      "h_x": 0,
+      "page": 0,
+      "reason": "appear",
+      "v_scrolled": false,
+      "v_y": 0
+     },
+     "settle_ms": 494,
+     "step": "nested-pan-00-enter",
+     "step_ms": 2495
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "events": "h-begin,h-end",
+      "h_x": 300,
+      "page": 1,
+      "reason": "settled",
+      "v_scrolled": false,
+      "v_y": 0
+     },
+     "settle_ms": 476,
+     "step": "nested-pan-01-carousel-page",
+     "step_ms": 2213
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "events": "h-begin,h-end,v-begin,v-end",
+      "h_x": 300,
+      "page": 1,
+      "reason": "settled",
+      "v_scrolled": true,
+      "v_y": 655.67
+     },
+     "settle_ms": 491,
+     "step": "nested-pan-02-vertical-from-carousel",
+     "step_ms": 4255
+    }
+   ],
+   "total_step_ms": 8963
+  },
+  {
+   "final_receipt": {
+    "events": "h-begin,h-end,v-begin,v-end",
+    "h_x": 300,
+    "page": 1,
+    "reason": "settled",
+    "v_scrolled": true,
+    "v_y": 672.33
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "events": "",
+      "h_x": 0,
+      "page": 0,
+      "reason": "appear",
+      "v_scrolled": false,
+      "v_y": 0
+     },
+     "settle_ms": 474,
+     "step": "nested-pan-00-enter",
+     "step_ms": 2428
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "events": "h-begin,h-end",
+      "h_x": 300,
+      "page": 1,
+      "reason": "settled",
+      "v_scrolled": false,
+      "v_y": 0
+     },
+     "settle_ms": 474,
+     "step": "nested-pan-01-carousel-page",
+     "step_ms": 2199
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "events": "h-begin,h-end,v-begin,v-end",
+      "h_x": 300,
+      "page": 1,
+      "reason": "settled",
+      "v_scrolled": true,
+      "v_y": 672.33
+     },
+     "settle_ms": 492,
+     "step": "nested-pan-02-vertical-from-carousel",
+     "step_ms": 4235
+    }
+   ],
+   "total_step_ms": 8862
+  }
+ ]
+}

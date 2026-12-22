@@ -1,0 +1,470 @@
+{
+ "probe": "map-projection-annotation",
+ "runs": [
+  {
+   "final_receipt": {
+    "annotation_hit_order": "A,C",
+    "fully_rendered": true,
+    "map_frame": [
+     0,
+     148.67,
+     402,
+     420
+    ],
+    "measured": true,
+    "overlay_added": true,
+    "pan_moved": true,
+    "pins": 4,
+    "pins_visible": 2,
+    "projection_points": "201.0,368.0;267.79,284.0;301.18,452.0;134.21,493.99",
+    "region_center": "37.34242,-122.00900",
+    "region_span": "0.02000,0.02408",
+    "tile_requests_positive": true,
+    "tile_server": true
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "fully_rendered": true,
+      "measured": false,
+      "overlay_added": true,
+      "pins": 4,
+      "tile_server": true
+     },
+     "settle_ms": 1357,
+     "step": "map-projection-annotation-00-enter",
+     "step_ms": 6542
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 453,
+     "step": "map-projection-annotation-01-measure",
+     "step_ms": 2084
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 964,
+     "step": "map-projection-annotation-02-tap-a",
+     "step_ms": 2477
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A,C",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 984,
+     "step": "map-projection-annotation-03-tap-c",
+     "step_ms": 2466
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "settle_ms": 488,
+     "step": "map-projection-annotation-04-pan",
+     "step_ms": 2732
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A,C",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": true,
+      "pins": 4,
+      "pins_visible": 2,
+      "projection_points": "201.0,368.0;267.79,284.0;301.18,452.0;134.21,493.99",
+      "region_center": "37.34242,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 457,
+     "step": "map-projection-annotation-05-measure-after",
+     "step_ms": 2103
+    }
+   ],
+   "total_step_ms": 18404
+  },
+  {
+   "final_receipt": {
+    "annotation_hit_order": "A,C",
+    "fully_rendered": true,
+    "map_frame": [
+     0,
+     148.67,
+     402,
+     420
+    ],
+    "measured": true,
+    "overlay_added": true,
+    "pan_moved": true,
+    "pins": 4,
+    "pins_visible": 2,
+    "projection_points": "201.0,368.0;267.79,284.0;301.18,452.0;134.21,493.99",
+    "region_center": "37.34242,-122.00900",
+    "region_span": "0.02000,0.02408",
+    "tile_requests_positive": true,
+    "tile_server": true
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "fully_rendered": true,
+      "measured": false,
+      "overlay_added": true,
+      "pins": 4,
+      "tile_server": true
+     },
+     "settle_ms": 1152,
+     "step": "map-projection-annotation-00-enter",
+     "step_ms": 6389
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 484,
+     "step": "map-projection-annotation-01-measure",
+     "step_ms": 2125
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 925,
+     "step": "map-projection-annotation-02-tap-a",
+     "step_ms": 2425
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A,C",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 978,
+     "step": "map-projection-annotation-03-tap-c",
+     "step_ms": 2470
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "settle_ms": 715,
+     "step": "map-projection-annotation-04-pan",
+     "step_ms": 2942
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A,C",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": true,
+      "pins": 4,
+      "pins_visible": 2,
+      "projection_points": "201.0,368.0;267.79,284.0;301.18,452.0;134.21,493.99",
+      "region_center": "37.34242,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 470,
+     "step": "map-projection-annotation-05-measure-after",
+     "step_ms": 2104
+    }
+   ],
+   "total_step_ms": 18455
+  },
+  {
+   "final_receipt": {
+    "annotation_hit_order": "A,C",
+    "fully_rendered": true,
+    "map_frame": [
+     0,
+     148.67,
+     402,
+     420
+    ],
+    "measured": true,
+    "overlay_added": true,
+    "pan_moved": true,
+    "pins": 4,
+    "pins_visible": 2,
+    "projection_points": "201.0,368.0;267.79,284.0;301.18,452.0;134.21,493.99",
+    "region_center": "37.34242,-122.00900",
+    "region_span": "0.02000,0.02408",
+    "tile_requests_positive": true,
+    "tile_server": true
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "fully_rendered": true,
+      "measured": false,
+      "overlay_added": true,
+      "pins": 4,
+      "tile_server": true
+     },
+     "settle_ms": 1115,
+     "step": "map-projection-annotation-00-enter",
+     "step_ms": 6325
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 481,
+     "step": "map-projection-annotation-01-measure",
+     "step_ms": 2128
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 927,
+     "step": "map-projection-annotation-02-tap-a",
+     "step_ms": 2428
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A,C",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": false,
+      "pins": 4,
+      "pins_visible": 4,
+      "projection_points": "201.0,210.0;267.79,126.0;301.18,294.0;134.21,335.99",
+      "region_center": "37.33490,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 949,
+     "step": "map-projection-annotation-03-tap-c",
+     "step_ms": 2447
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "settle_ms": 711,
+     "step": "map-projection-annotation-04-pan",
+     "step_ms": 2950
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "annotation_hit_order": "A,C",
+      "fully_rendered": true,
+      "map_frame": [
+       0,
+       148.67,
+       402,
+       420
+      ],
+      "measured": true,
+      "overlay_added": true,
+      "pan_moved": true,
+      "pins": 4,
+      "pins_visible": 2,
+      "projection_points": "201.0,368.0;267.79,284.0;301.18,452.0;134.21,493.99",
+      "region_center": "37.34242,-122.00900",
+      "region_span": "0.02000,0.02408",
+      "tile_requests_positive": true,
+      "tile_server": true
+     },
+     "settle_ms": 441,
+     "step": "map-projection-annotation-05-measure-after",
+     "step_ms": 2074
+    }
+   ],
+   "total_step_ms": 18352
+  }
+ ]
+}

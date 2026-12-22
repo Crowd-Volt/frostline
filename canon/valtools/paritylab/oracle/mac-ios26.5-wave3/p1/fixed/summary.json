@@ -1,0 +1,254 @@
+{
+ "audio-session-route": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   20935,
+   20975,
+   20947
+  ]
+ },
+ "bg-task-window": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   18114,
+   18471,
+   18601
+  ]
+ },
+ "context-edit-menu": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   23122,
+   23188,
+   23072
+  ]
+ },
+ "cookies-ats-localnet": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   27683,
+   27506,
+   27536
+  ]
+ },
+ "document-picker": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   32926,
+   32895,
+   32356
+  ]
+ },
+ "geo-posture-layout": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   12950,
+   15499,
+   14008
+  ]
+ },
+ "keyboard-avoidance-hw": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   30297,
+   30167,
+   30426
+  ]
+ },
+ "keychain-groups-extension": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   16573,
+   16355,
+   16422
+  ]
+ },
+ "list-editing-dnd": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   31973,
+   32062,
+   32285
+  ]
+ },
+ "local-auth-biometry": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   17036,
+   17243,
+   17282
+  ]
+ },
+ "location-sim": {
+  "pass": [
+   false,
+   false,
+   false
+  ],
+  "total_step_ms": [
+   19978,
+   20235,
+   19726
+  ]
+ },
+ "map-projection-annotation": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   18404,
+   18455,
+   18352
+  ]
+ },
+ "materials-vibrancy": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   9158,
+   9211,
+   9233
+  ]
+ },
+ "multitouch-gestures": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   18667,
+   18626,
+   18700
+  ]
+ },
+ "notif-remote-sim": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   16518,
+   16628,
+   16505
+  ]
+ },
+ "photo-picker": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   25163,
+   25237,
+   25254
+  ]
+ },
+ "player-fullscreen-pip-captions": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   16421,
+   16503,
+   16719
+  ]
+ },
+ "rtl-mirroring": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   19186,
+   19075,
+   19065
+  ]
+ },
+ "textkit-bidi-layout": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   7503,
+   7516,
+   7529
+  ]
+ },
+ "video-scrub": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   8220,
+   8154,
+   8315
+  ]
+ },
+ "websocket-stream": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   11571,
+   11595,
+   11450
+  ]
+ }
+}

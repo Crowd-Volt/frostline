@@ -1,0 +1,374 @@
+{
+ "probe": "share-sheet",
+ "runs": [
+  {
+   "final_receipt": {
+    "activity_type": "none",
+    "completed": false,
+    "completion_calls": 2,
+    "error": "none",
+    "pasteboard_text": "",
+    "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+    "presented_count": 2,
+    "reason": "completed"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "<unread>",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 0,
+      "reason": "enter"
+     },
+     "settle_ms": 467,
+     "step": "share-sheet-00-enter",
+     "step_ms": 5506
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIActivityViewController",
+      "presented_count": 1,
+      "reason": "presented"
+     },
+     "settle_ms": 535,
+     "step": "share-sheet-01-present",
+     "step_ms": 3264
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+      "completed": true,
+      "completion_calls": 1,
+      "error": "none",
+      "pasteboard_text": "frostline-share-fixture-20261121",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 1,
+      "reason": "completed"
+     },
+     "settle_ms": 466,
+     "step": "share-sheet-02-copy",
+     "step_ms": 3267,
+     "tapped_chain": [
+      "Copy"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 528,
+     "step": "share-sheet-03-present-again",
+     "step_ms": 3491
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 550,
+     "step": "share-sheet-04-cancel",
+     "step_ms": 2188
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 2,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 2,
+      "reason": "completed"
+     },
+     "settle_ms": 476,
+     "step": "share-sheet-04b-dismiss-region",
+     "step_ms": 2313
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 527,
+     "step": "share-sheet-05-sharelink",
+     "step_ms": 3426
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 553,
+     "step": "share-sheet-06-sharelink-close",
+     "step_ms": 2137
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "settle_ms": 467,
+     "step": "share-sheet-06b-dismiss-region",
+     "step_ms": 2259
+    }
+   ],
+   "total_step_ms": 27851
+  },
+  {
+   "final_receipt": {
+    "activity_type": "none",
+    "completed": false,
+    "completion_calls": 2,
+    "error": "none",
+    "pasteboard_text": "",
+    "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+    "presented_count": 2,
+    "reason": "completed"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "<unread>",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 0,
+      "reason": "enter"
+     },
+     "settle_ms": 466,
+     "step": "share-sheet-00-enter",
+     "step_ms": 5564
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIActivityViewController",
+      "presented_count": 1,
+      "reason": "presented"
+     },
+     "settle_ms": 528,
+     "step": "share-sheet-01-present",
+     "step_ms": 3286
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+      "completed": true,
+      "completion_calls": 1,
+      "error": "none",
+      "pasteboard_text": "frostline-share-fixture-20261121",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 1,
+      "reason": "completed"
+     },
+     "settle_ms": 460,
+     "step": "share-sheet-02-copy",
+     "step_ms": 3527,
+     "tapped_chain": [
+      "Copy"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 502,
+     "step": "share-sheet-03-present-again",
+     "step_ms": 3452
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 513,
+     "step": "share-sheet-04-cancel",
+     "step_ms": 2144
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 2,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 2,
+      "reason": "completed"
+     },
+     "settle_ms": 462,
+     "step": "share-sheet-04b-dismiss-region",
+     "step_ms": 2292
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 522,
+     "step": "share-sheet-05-sharelink",
+     "step_ms": 3404
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 523,
+     "step": "share-sheet-06-sharelink-close",
+     "step_ms": 2121
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "settle_ms": 457,
+     "step": "share-sheet-06b-dismiss-region",
+     "step_ms": 2252
+    }
+   ],
+   "total_step_ms": 28042
+  },
+  {
+   "final_receipt": {
+    "activity_type": "none",
+    "completed": false,
+    "completion_calls": 2,
+    "error": "none",
+    "pasteboard_text": "",
+    "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+    "presented_count": 2,
+    "reason": "completed"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "<unread>",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 0,
+      "reason": "enter"
+     },
+     "settle_ms": 460,
+     "step": "share-sheet-00-enter",
+     "step_ms": 5429
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIActivityViewController",
+      "presented_count": 1,
+      "reason": "presented"
+     },
+     "settle_ms": 527,
+     "step": "share-sheet-01-present",
+     "step_ms": 3177
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+      "completed": true,
+      "completion_calls": 1,
+      "error": "none",
+      "pasteboard_text": "frostline-share-fixture-20261121",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 1,
+      "reason": "completed"
+     },
+     "settle_ms": 463,
+     "step": "share-sheet-02-copy",
+     "step_ms": 3522,
+     "tapped_chain": [
+      "Copy"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 531,
+     "step": "share-sheet-03-present-again",
+     "step_ms": 3435
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 552,
+     "step": "share-sheet-04-cancel",
+     "step_ms": 2160
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 2,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 2,
+      "reason": "completed"
+     },
+     "settle_ms": 460,
+     "step": "share-sheet-04b-dismiss-region",
+     "step_ms": 2257
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 506,
+     "step": "share-sheet-05-sharelink",
+     "step_ms": 3375
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 552,
+     "step": "share-sheet-06-sharelink-close",
+     "step_ms": 2176
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "settle_ms": 455,
+     "step": "share-sheet-06b-dismiss-region",
+     "step_ms": 2208
+    }
+   ],
+   "total_step_ms": 27739
+  }
+ ]
+}

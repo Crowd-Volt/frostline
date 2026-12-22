@@ -1,0 +1,80 @@
+# A real device in the pull request check: ParityLab, our fixture app, runs on the release kit with this pull request's scripts
+# and Go in it, and what the app reports is compared with recordings from Apple's own Simulator on a Mac
+# (canon/valtools/paritylab/gate.py). It fails when a probe that matches the Mac today stops matching.
+#
+# The runner builds no native code: that needs Apple's simulator SDK. A pull request that changes native sources gets a second,
+# failing job that says so, so a green device job is not read as a test of code that did not run.
+# No secrets are used, so it runs the same for a fork's pull request.
+name: ParityLab
+on:
+  pull_request:
+    paths:
+      - runtime/**
+      - canon/darling/**
+      - canon/go/**
+      - canon/stack/**
+      - canon/valtools/paritylab/**
+      - canon/ci/action/**
+      - action.yml
+      - .github/workflows/paritylab.yml
+  workflow_dispatch:
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: paritylab-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  FL_RELEASE: v0.2.0   # the kit and the sample app floor.json was measured with; move them together
+jobs:
+  device:
+    name: ParityLab on a device, against the Mac
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    outputs:
+      not_covered: ${{ steps.kit.outputs.not_covered }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Start the Go builds
+        run: canon/ci/action/paritylab.sh build
+      - name: Install the release kit
+        # the repository's own action: with no flows and no XCTest products it only installs (the kit from the actions cache)
+        uses: ./
+        with:
+          version: ${{ env.FL_RELEASE }}
+          comment: 'false'
+      - name: Put this pull request into the kit
+        id: kit
+        env:
+          FL_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: canon/ci/action/paritylab.sh kit
+      - name: Run ParityLab and compare it with the Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: canon/ci/action/paritylab.sh check
+      - name: Keep what the app reported (JSON only, no pictures)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paritylab-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paritylab/results
+          retention-days: 14
+          if-no-files-found: ignore
+  native:
+    name: Native sources not tested here
+    needs: device
+    if: always() && needs.device.outputs.not_covered != '' && needs.device.outputs.not_covered != '0'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Say what did not run
+        env:
+          COUNT: ${{ needs.device.outputs.not_covered }}
+        run: |
+          echo "::error::$COUNT native source files changed and did not run on a device here (the device job's summary lists them). Run gate.py on a kit built from this pull request: canon/valtools/paritylab/README.md"
+          exit 1

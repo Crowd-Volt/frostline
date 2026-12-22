@@ -1,0 +1,362 @@
+{
+ "probe": "audio-session-route",
+ "runs": [
+  {
+   "final_receipt": {
+    "configured": false,
+    "engine_running": false,
+    "persisted_engine_running_in_background": true,
+    "persisted_present": true,
+    "persisted_state_in_background": "background"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "configured": false,
+      "engine_running": false,
+      "persisted_present": false
+     },
+     "settle_ms": 460,
+     "step": "audio-session-route-00-enter",
+     "step_ms": 5538
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "configure_error": "none",
+      "configured": true,
+      "engine_running": false,
+      "mode": "AVAudioSessionModeDefault",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 452,
+     "step": "audio-session-route-01-configure",
+     "step_ms": 1906
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "configure_error": "none",
+      "configured": true,
+      "engine_error": "none",
+      "engine_running": true,
+      "mode": "AVAudioSessionModeDefault",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "player_playing": true,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 451,
+     "step": "audio-session-route-02-play",
+     "step_ms": 1875
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "commands_registered": "play,pause",
+      "configure_error": "none",
+      "configured": true,
+      "engine_error": "none",
+      "engine_running": true,
+      "mode": "AVAudioSessionModeDefault",
+      "now_playing_key_count": 4,
+      "now_playing_keys": "MPNowPlayingInfoPropertyElapsedPlaybackTime,MPNowPlayingInfoPropertyPlaybackRate,playbackDuration,title",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "play_command_enabled": true,
+      "playback_state": "playing",
+      "player_playing": true,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 423,
+     "step": "audio-session-route-03-nowplaying",
+     "step_ms": 1876
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "audio-session-route-04-home",
+     "step_ms": 5164
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "configured": false,
+      "engine_running": false,
+      "persisted_engine_running_in_background": true,
+      "persisted_present": true,
+      "persisted_state_in_background": "background"
+     },
+     "settle_ms": 469,
+     "step": "audio-session-route-05-relaunch",
+     "step_ms": 4542
+    }
+   ],
+   "total_step_ms": 20901
+  },
+  {
+   "final_receipt": {
+    "configured": false,
+    "engine_running": false,
+    "persisted_engine_running_in_background": true,
+    "persisted_present": true,
+    "persisted_state_in_background": "background"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "configured": false,
+      "engine_running": false,
+      "persisted_present": false
+     },
+     "settle_ms": 463,
+     "step": "audio-session-route-00-enter",
+     "step_ms": 5573
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "configure_error": "none",
+      "configured": true,
+      "engine_running": false,
+      "mode": "AVAudioSessionModeDefault",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 450,
+     "step": "audio-session-route-01-configure",
+     "step_ms": 1923
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "configure_error": "none",
+      "configured": true,
+      "engine_error": "none",
+      "engine_running": true,
+      "mode": "AVAudioSessionModeDefault",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "player_playing": true,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 444,
+     "step": "audio-session-route-02-play",
+     "step_ms": 1874
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "commands_registered": "play,pause",
+      "configure_error": "none",
+      "configured": true,
+      "engine_error": "none",
+      "engine_running": true,
+      "mode": "AVAudioSessionModeDefault",
+      "now_playing_key_count": 4,
+      "now_playing_keys": "MPNowPlayingInfoPropertyElapsedPlaybackTime,MPNowPlayingInfoPropertyPlaybackRate,playbackDuration,title",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "play_command_enabled": true,
+      "playback_state": "playing",
+      "player_playing": true,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 432,
+     "step": "audio-session-route-03-nowplaying",
+     "step_ms": 1866
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 462,
+     "step": "audio-session-route-04-home",
+     "step_ms": 5166
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "configured": false,
+      "engine_running": false,
+      "persisted_engine_running_in_background": true,
+      "persisted_present": true,
+      "persisted_state_in_background": "background"
+     },
+     "settle_ms": 470,
+     "step": "audio-session-route-05-relaunch",
+     "step_ms": 4572
+    }
+   ],
+   "total_step_ms": 20974
+  },
+  {
+   "final_receipt": {
+    "configured": false,
+    "engine_running": false,
+    "persisted_engine_running_in_background": true,
+    "persisted_present": true,
+    "persisted_state_in_background": "background"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "configured": false,
+      "engine_running": false,
+      "persisted_present": false
+     },
+     "settle_ms": 457,
+     "step": "audio-session-route-00-enter",
+     "step_ms": 5551
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "configure_error": "none",
+      "configured": true,
+      "engine_running": false,
+      "mode": "AVAudioSessionModeDefault",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 450,
+     "step": "audio-session-route-01-configure",
+     "step_ms": 1931
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "configure_error": "none",
+      "configured": true,
+      "engine_error": "none",
+      "engine_running": true,
+      "mode": "AVAudioSessionModeDefault",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "player_playing": true,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 463,
+     "step": "audio-session-route-02-play",
+     "step_ms": 1901
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "category": "AVAudioSessionCategoryPlayback",
+      "category_options": 0,
+      "commands_registered": "play,pause",
+      "configure_error": "none",
+      "configured": true,
+      "engine_error": "none",
+      "engine_running": true,
+      "mode": "AVAudioSessionModeDefault",
+      "now_playing_key_count": 4,
+      "now_playing_keys": "MPNowPlayingInfoPropertyElapsedPlaybackTime,MPNowPlayingInfoPropertyPlaybackRate,playbackDuration,title",
+      "other_audio_playing": false,
+      "output_channels_positive": true,
+      "output_port_count": 1,
+      "output_ports": "Speaker",
+      "persisted_present": false,
+      "play_command_enabled": true,
+      "playback_state": "playing",
+      "player_playing": true,
+      "sample_rate_positive": true
+     },
+     "settle_ms": 430,
+     "step": "audio-session-route-03-nowplaying",
+     "step_ms": 1843
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 459,
+     "step": "audio-session-route-04-home",
+     "step_ms": 5130
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "configured": false,
+      "engine_running": false,
+      "persisted_engine_running_in_background": true,
+      "persisted_present": true,
+      "persisted_state_in_background": "background"
+     },
+     "settle_ms": 446,
+     "step": "audio-session-route-05-relaunch",
+     "step_ms": 4510
+    }
+   ],
+   "total_step_ms": 20866
+  }
+ ]
+}

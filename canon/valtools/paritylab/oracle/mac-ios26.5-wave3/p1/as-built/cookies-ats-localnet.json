@@ -1,0 +1,512 @@
+{
+ "probe": "cookies-ats-localnet",
+ "runs": [
+  {
+   "final_receipt": {
+    "cookie_count_at_enter": 1,
+    "echo_cookie_header": "paritycookie=v1",
+    "echo_error": "none",
+    "ready": true,
+    "server_with_cookie": 1,
+    "server_without_cookie": 0
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cookie_count_at_enter": 0,
+      "ready": true
+     },
+     "settle_ms": 462,
+     "step": "cookies-ats-localnet-00-enter",
+     "step_ms": 5542
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "ready": true
+     },
+     "settle_ms": 463,
+     "step": "cookies-ats-localnet-01-ats",
+     "step_ms": 1906
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 458,
+     "step": "cookies-ats-localnet-02-set",
+     "step_ms": 1935
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 466,
+     "step": "cookies-ats-localnet-03-echo",
+     "step_ms": 1912
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "bonjour_done": true,
+      "bonjour_result_count": 1,
+      "bonjour_results": "parity-bonjour",
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 462,
+     "step": "cookies-ats-localnet-04-bonjour",
+     "step_ms": 4155
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "bonjour_done": true,
+      "bonjour_result_count": 1,
+      "bonjour_results": "parity-bonjour",
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200,
+      "wk_cookie_names": "",
+      "wk_sees_urlsession_cookie": false
+     },
+     "settle_ms": 450,
+     "step": "cookies-ats-localnet-06-webkit",
+     "step_ms": 1878
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 468,
+     "step": "cookies-ats-localnet-04b-allow",
+     "step_ms": 1780
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 464,
+     "step": "cookies-ats-localnet-07-home",
+     "step_ms": 2150
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 472,
+     "step": "cookies-ats-localnet-08-relaunch",
+     "step_ms": 4628
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cookie_count_at_enter": 1,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0
+     },
+     "settle_ms": 481,
+     "step": "cookies-ats-localnet-09-echo-after",
+     "step_ms": 1919
+    }
+   ],
+   "total_step_ms": 27805
+  },
+  {
+   "final_receipt": {
+    "cookie_count_at_enter": 1,
+    "echo_cookie_header": "paritycookie=v1",
+    "echo_error": "none",
+    "ready": true,
+    "server_with_cookie": 1,
+    "server_without_cookie": 0
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cookie_count_at_enter": 0,
+      "ready": true
+     },
+     "settle_ms": 458,
+     "step": "cookies-ats-localnet-00-enter",
+     "step_ms": 5570
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "ready": true
+     },
+     "settle_ms": 466,
+     "step": "cookies-ats-localnet-01-ats",
+     "step_ms": 1927
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 471,
+     "step": "cookies-ats-localnet-02-set",
+     "step_ms": 1960
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 464,
+     "step": "cookies-ats-localnet-03-echo",
+     "step_ms": 1922
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "bonjour_done": true,
+      "bonjour_result_count": 1,
+      "bonjour_results": "parity-bonjour",
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 459,
+     "step": "cookies-ats-localnet-04-bonjour",
+     "step_ms": 4121
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "bonjour_done": true,
+      "bonjour_result_count": 1,
+      "bonjour_results": "parity-bonjour",
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200,
+      "wk_cookie_names": "",
+      "wk_sees_urlsession_cookie": false
+     },
+     "settle_ms": 457,
+     "step": "cookies-ats-localnet-06-webkit",
+     "step_ms": 1853
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 465,
+     "step": "cookies-ats-localnet-04b-allow",
+     "step_ms": 1468
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 466,
+     "step": "cookies-ats-localnet-07-home",
+     "step_ms": 2170
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 466,
+     "step": "cookies-ats-localnet-08-relaunch",
+     "step_ms": 4609
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cookie_count_at_enter": 1,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0
+     },
+     "settle_ms": 474,
+     "step": "cookies-ats-localnet-09-echo-after",
+     "step_ms": 1902
+    }
+   ],
+   "total_step_ms": 27502
+  },
+  {
+   "final_receipt": {
+    "cookie_count_at_enter": 1,
+    "echo_cookie_header": "paritycookie=v1",
+    "echo_error": "none",
+    "ready": true,
+    "server_with_cookie": 1,
+    "server_without_cookie": 0
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cookie_count_at_enter": 0,
+      "ready": true
+     },
+     "settle_ms": 472,
+     "step": "cookies-ats-localnet-00-enter",
+     "step_ms": 5597
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "ready": true
+     },
+     "settle_ms": 440,
+     "step": "cookies-ats-localnet-01-ats",
+     "step_ms": 1898
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 478,
+     "step": "cookies-ats-localnet-02-set",
+     "step_ms": 1972
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 462,
+     "step": "cookies-ats-localnet-03-echo",
+     "step_ms": 1875
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "bonjour_done": true,
+      "bonjour_result_count": 1,
+      "bonjour_results": "parity-bonjour",
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200
+     },
+     "settle_ms": 467,
+     "step": "cookies-ats-localnet-04-bonjour",
+     "step_ms": 4136
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ats_blocked_domain": "NSURLErrorDomain",
+      "ats_blocked_error_code": -1022,
+      "ats_exception_error_code": -1003,
+      "ats_exception_passed_ats": true,
+      "bonjour_done": true,
+      "bonjour_result_count": 1,
+      "bonjour_results": "parity-bonjour",
+      "cookie_count_at_enter": 0,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "jar_cookie_names": "paritycookie",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0,
+      "set_error": "none",
+      "set_status": 200,
+      "wk_cookie_names": "",
+      "wk_sees_urlsession_cookie": false
+     },
+     "settle_ms": 451,
+     "step": "cookies-ats-localnet-06-webkit",
+     "step_ms": 1881
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 465,
+     "step": "cookies-ats-localnet-04b-allow",
+     "step_ms": 1492
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 454,
+     "step": "cookies-ats-localnet-07-home",
+     "step_ms": 2147
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 472,
+     "step": "cookies-ats-localnet-08-relaunch",
+     "step_ms": 4575
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cookie_count_at_enter": 1,
+      "echo_cookie_header": "paritycookie=v1",
+      "echo_error": "none",
+      "ready": true,
+      "server_with_cookie": 1,
+      "server_without_cookie": 0
+     },
+     "settle_ms": 468,
+     "step": "cookies-ats-localnet-09-echo-after",
+     "step_ms": 1920
+    }
+   ],
+   "total_step_ms": 27493
+  }
+ ]
+}

@@ -1,0 +1,1781 @@
+{
+ "probe": "geo-safe-area-live",
+ "runs": [
+  {
+   "final_receipt": {
+    "adjusted_content_inset": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "adjusted_matches_safe_area": true,
+    "edge_frame": [
+     0,
+     462.33,
+     402,
+     44
+    ],
+    "edge_taps": 2,
+    "idiom": "phone",
+    "inset_bottom": 34,
+    "inset_left": 0,
+    "inset_right": 0,
+    "inset_top": 62,
+    "kb_pinned_gap": 0,
+    "keyboard_guide_height": 367.67,
+    "launches_in_process": 1,
+    "layout_settled_frames": 4,
+    "orientation": "portrait",
+    "pid": 53905,
+    "pid_unchanged": true,
+    "pinned_bottom_ok": true,
+    "pinned_top_frame": [
+     0,
+     147,
+     402,
+     24
+    ],
+    "pinned_top_ok": true,
+    "reason": "layout",
+    "safe_area_insets": [
+     62,
+     0,
+     34,
+     0
+    ],
+    "scale": 3,
+    "scene_bounds": [
+     0,
+     0,
+     402,
+     874
+    ],
+    "size_class_tuple": "compact/regular",
+    "status_bar_hidden": true,
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+    "transition_calls": 2,
+    "transition_sizes": "874x402>402x874",
+    "view_safe_area": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "window_bounds": [
+     0,
+     0,
+     402,
+     874
+    ]
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       764.33,
+       402,
+       44
+      ],
+      "edge_taps": 0,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 65.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "orientation": "portrait",
+      "pid": 53905,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "layout",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": false,
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 480,
+     "step": "geo-safe-area-live-00-enter",
+     "step_ms": 5428
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       764.33,
+       402,
+       44
+      ],
+      "edge_taps": 1,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 65.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "orientation": "portrait",
+      "pid": 53905,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "edge_tap",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": false,
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 491,
+     "step": "geo-safe-area-live-01-edge",
+     "step_ms": 2165
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 1,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 53905,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": false,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 2949,
+     "step": "geo-safe-area-live-02-rotate",
+     "step_ms": 3062
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 53905,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "edge_tap",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": false,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 481,
+     "step": "geo-safe-area-live-03-edge-after",
+     "step_ms": 2209
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 53905,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "refresh",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 935,
+     "step": "geo-safe-area-live-04-status-bar",
+     "step_ms": 2364
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       763.33,
+       402,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 66.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "portrait",
+      "pid": 53905,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1254,
+     "step": "geo-safe-area-live-05-rotate-back",
+     "step_ms": 1609
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       462.33,
+       402,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 367.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "portrait",
+      "pid": 53905,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "layout",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 569,
+     "step": "geo-safe-area-live-06-keyboard",
+     "step_ms": 4747
+    }
+   ],
+   "total_step_ms": 21584
+  },
+  {
+   "final_receipt": {
+    "adjusted_content_inset": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "adjusted_matches_safe_area": true,
+    "edge_frame": [
+     0,
+     462.33,
+     402,
+     44
+    ],
+    "edge_taps": 2,
+    "idiom": "phone",
+    "inset_bottom": 34,
+    "inset_left": 0,
+    "inset_right": 0,
+    "inset_top": 62,
+    "kb_pinned_gap": 0,
+    "keyboard_guide_height": 367.67,
+    "launches_in_process": 1,
+    "layout_settled_frames": 4,
+    "orientation": "portrait",
+    "pid": 69485,
+    "pid_unchanged": true,
+    "pinned_bottom_ok": true,
+    "pinned_top_frame": [
+     0,
+     147,
+     402,
+     24
+    ],
+    "pinned_top_ok": true,
+    "reason": "layout",
+    "safe_area_insets": [
+     62,
+     0,
+     34,
+     0
+    ],
+    "scale": 3,
+    "scene_bounds": [
+     0,
+     0,
+     402,
+     874
+    ],
+    "size_class_tuple": "compact/regular",
+    "status_bar_hidden": true,
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+    "transition_calls": 2,
+    "transition_sizes": "874x402>402x874",
+    "view_safe_area": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "window_bounds": [
+     0,
+     0,
+     402,
+     874
+    ]
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       764.33,
+       402,
+       44
+      ],
+      "edge_taps": 0,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 65.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "orientation": "portrait",
+      "pid": 69485,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "layout",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": false,
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 482,
+     "step": "geo-safe-area-live-00-enter",
+     "step_ms": 5405
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       764.33,
+       402,
+       44
+      ],
+      "edge_taps": 1,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 65.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "orientation": "portrait",
+      "pid": 69485,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "edge_tap",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": false,
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 476,
+     "step": "geo-safe-area-live-01-edge",
+     "step_ms": 2181
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 1,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 69485,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": false,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 2959,
+     "step": "geo-safe-area-live-02-rotate",
+     "step_ms": 3079
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 69485,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "edge_tap",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": false,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 497,
+     "step": "geo-safe-area-live-03-edge-after",
+     "step_ms": 2238
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 69485,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "refresh",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 944,
+     "step": "geo-safe-area-live-04-status-bar",
+     "step_ms": 2367
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       763.33,
+       402,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 66.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "portrait",
+      "pid": 69485,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1517,
+     "step": "geo-safe-area-live-05-rotate-back",
+     "step_ms": 1557
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       462.33,
+       402,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 367.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "portrait",
+      "pid": 69485,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "layout",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 544,
+     "step": "geo-safe-area-live-06-keyboard",
+     "step_ms": 4363
+    }
+   ],
+   "total_step_ms": 21190
+  },
+  {
+   "final_receipt": {
+    "adjusted_content_inset": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "adjusted_matches_safe_area": true,
+    "edge_frame": [
+     0,
+     462.33,
+     402,
+     44
+    ],
+    "edge_taps": 2,
+    "idiom": "phone",
+    "inset_bottom": 34,
+    "inset_left": 0,
+    "inset_right": 0,
+    "inset_top": 62,
+    "kb_pinned_gap": 0,
+    "keyboard_guide_height": 367.67,
+    "launches_in_process": 1,
+    "layout_settled_frames": 4,
+    "orientation": "portrait",
+    "pid": 86024,
+    "pid_unchanged": true,
+    "pinned_bottom_ok": true,
+    "pinned_top_frame": [
+     0,
+     147,
+     402,
+     24
+    ],
+    "pinned_top_ok": true,
+    "reason": "layout",
+    "safe_area_insets": [
+     62,
+     0,
+     34,
+     0
+    ],
+    "scale": 3,
+    "scene_bounds": [
+     0,
+     0,
+     402,
+     874
+    ],
+    "size_class_tuple": "compact/regular",
+    "status_bar_hidden": true,
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+    "transition_calls": 2,
+    "transition_sizes": "874x402>402x874",
+    "view_safe_area": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "window_bounds": [
+     0,
+     0,
+     402,
+     874
+    ]
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       764.33,
+       402,
+       44
+      ],
+      "edge_taps": 0,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 65.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "orientation": "portrait",
+      "pid": 86024,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "layout",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": false,
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 466,
+     "step": "geo-safe-area-live-00-enter",
+     "step_ms": 5454
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       764.33,
+       402,
+       44
+      ],
+      "edge_taps": 1,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 65.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "orientation": "portrait",
+      "pid": 86024,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "edge_tap",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": false,
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 465,
+     "step": "geo-safe-area-live-01-edge",
+     "step_ms": 2149
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 1,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 86024,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": false,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 1754,
+     "step": "geo-safe-area-live-02-rotate",
+     "step_ms": 1898
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 86024,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "edge_tap",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": false,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 478,
+     "step": "geo-safe-area-live-03-edge-after",
+     "step_ms": 2198
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       62,
+       306.33,
+       750,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 20,
+      "inset_left": 62,
+      "inset_right": 62,
+      "inset_top": 0,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 51.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "landscapeRight",
+      "pid": 86024,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       62,
+       85,
+       750,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "refresh",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "size_class_tuple": "compact/compact",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 909,
+     "step": "geo-safe-area-live-04-status-bar",
+     "step_ms": 2451
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       763.33,
+       402,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 66.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "portrait",
+      "pid": 86024,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1267,
+     "step": "geo-safe-area-live-05-rotate-back",
+     "step_ms": 1647
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_content_inset": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "adjusted_matches_safe_area": true,
+      "edge_frame": [
+       0,
+       462.33,
+       402,
+       44
+      ],
+      "edge_taps": 2,
+      "idiom": "phone",
+      "inset_bottom": 34,
+      "inset_left": 0,
+      "inset_right": 0,
+      "inset_top": 62,
+      "kb_pinned_gap": 0,
+      "keyboard_guide_height": 367.67,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "orientation": "portrait",
+      "pid": 86024,
+      "pid_unchanged": true,
+      "pinned_bottom_ok": true,
+      "pinned_top_frame": [
+       0,
+       147,
+       402,
+       24
+      ],
+      "pinned_top_ok": true,
+      "reason": "layout",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "status_bar_hidden": true,
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "view_safe_area": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 524,
+     "step": "geo-safe-area-live-06-keyboard",
+     "step_ms": 4535
+    }
+   ],
+   "total_step_ms": 20332
+  }
+ ]
+}

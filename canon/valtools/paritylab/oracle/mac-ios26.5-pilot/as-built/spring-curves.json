@@ -1,0 +1,407 @@
+{
+ "probe": "spring-curves",
+ "runs": [
+  {
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.motion.ease.frame": [
+       81.3,
+       224.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.ease.label": "Ease Box",
+      "parity.motion.fade.frame": [
+       81.3,
+       316.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.fade.label": "Fade Box",
+      "parity.motion.spring.frame": [
+       81.3,
+       132.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.spring.label": "Spring Box",
+      "parity.motion.state.frame": [
+       179.8,
+       418.7,
+       141.0,
+       14.3
+      ],
+      "parity.motion.state.label": "moved=false|count=0",
+      "parity.motion.trigger.frame": [
+       81.3,
+       408.7,
+       86.7,
+       34.3
+      ],
+      "parity.motion.trigger.label": "Animate",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=spring-curves#5"
+     },
+     "step": "spring-curves-00-enter",
+     "step_ms": 2475
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.motion.ease.frame": [
+       285.0,
+       224.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.ease.label": "Ease Box",
+      "parity.motion.fade.frame": [
+       85.0,
+       316.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.fade.label": "Fade Box",
+      "parity.motion.spring.frame": [
+       285.0,
+       132.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.spring.label": "Spring Box",
+      "parity.motion.state.frame": [
+       183.5,
+       418.7,
+       133.7,
+       14.3
+      ],
+      "parity.motion.state.label": "moved=true|count=1",
+      "parity.motion.trigger.frame": [
+       85.0,
+       408.7,
+       86.7,
+       34.3
+      ],
+      "parity.motion.trigger.label": "Animate",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=spring-curves#5"
+     },
+     "step": "spring-curves-01-animate",
+     "step_ms": 2410
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.motion.ease.frame": [
+       81.3,
+       224.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.ease.label": "Ease Box",
+      "parity.motion.fade.frame": [
+       81.3,
+       316.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.fade.label": "Fade Box",
+      "parity.motion.spring.frame": [
+       81.3,
+       132.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.spring.label": "Spring Box",
+      "parity.motion.state.frame": [
+       179.8,
+       418.7,
+       141.0,
+       14.3
+      ],
+      "parity.motion.state.label": "moved=false|count=0",
+      "parity.motion.trigger.frame": [
+       81.3,
+       408.7,
+       86.7,
+       34.3
+      ],
+      "parity.motion.trigger.label": "Animate",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=spring-curves#5"
+     },
+     "step": "spring-curves-00-enter",
+     "step_ms": 2523
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.motion.ease.frame": [
+       285.0,
+       224.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.ease.label": "Ease Box",
+      "parity.motion.fade.frame": [
+       85.0,
+       316.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.fade.label": "Fade Box",
+      "parity.motion.spring.frame": [
+       285.0,
+       132.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.spring.label": "Spring Box",
+      "parity.motion.state.frame": [
+       183.5,
+       418.7,
+       133.7,
+       14.3
+      ],
+      "parity.motion.state.label": "moved=true|count=1",
+      "parity.motion.trigger.frame": [
+       85.0,
+       408.7,
+       86.7,
+       34.3
+      ],
+      "parity.motion.trigger.label": "Animate",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=spring-curves#5"
+     },
+     "step": "spring-curves-01-animate",
+     "step_ms": 2452
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.motion.ease.frame": [
+       81.3,
+       224.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.ease.label": "Ease Box",
+      "parity.motion.fade.frame": [
+       81.3,
+       316.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.fade.label": "Fade Box",
+      "parity.motion.spring.frame": [
+       81.3,
+       132.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.spring.label": "Spring Box",
+      "parity.motion.state.frame": [
+       179.8,
+       418.7,
+       141.0,
+       14.3
+      ],
+      "parity.motion.state.label": "moved=false|count=0",
+      "parity.motion.trigger.frame": [
+       81.3,
+       408.7,
+       86.7,
+       34.3
+      ],
+      "parity.motion.trigger.label": "Animate",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=spring-curves#5"
+     },
+     "step": "spring-curves-00-enter",
+     "step_ms": 2509
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.motion.ease.frame": [
+       285.0,
+       224.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.ease.label": "Ease Box",
+      "parity.motion.fade.frame": [
+       85.0,
+       316.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.fade.label": "Fade Box",
+      "parity.motion.spring.frame": [
+       285.0,
+       132.7,
+       72.0,
+       72.0
+      ],
+      "parity.motion.spring.label": "Spring Box",
+      "parity.motion.state.frame": [
+       183.5,
+       418.7,
+       133.7,
+       14.3
+      ],
+      "parity.motion.state.label": "moved=true|count=1",
+      "parity.motion.trigger.frame": [
+       85.0,
+       408.7,
+       86.7,
+       34.3
+      ],
+      "parity.motion.trigger.label": "Animate",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.frame": [
+       234.0,
+       80.0,
+       156.0,
+       14.3
+      ],
+      "parity.route.current.label": "route=spring-curves#5"
+     },
+     "step": "spring-curves-01-animate",
+     "step_ms": 2492
+    }
+   ]
+  }
+ ]
+}

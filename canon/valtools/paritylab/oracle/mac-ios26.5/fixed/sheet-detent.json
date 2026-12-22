@@ -1,0 +1,401 @@
+{
+ "probe": "sheet-detent",
+ "runs": [
+  {
+   "final_receipt": {
+    "detent": "none",
+    "detent_changes": 1,
+    "dismiss_events": 0,
+    "presented": false,
+    "reason": "close",
+    "sheet_frame": [],
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "appear",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 467,
+     "step": "sheet-detent-00-enter",
+     "step_ms": 2440
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 953,
+     "step": "sheet-detent-01-present",
+     "step_ms": 2920
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "trap",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 500,
+     "step": "sheet-detent-02-trap-through-undimmed",
+     "step_ms": 2204
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 472,
+     "step": "sheet-detent-03-to-large",
+     "step_ms": 2435
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 1,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "detent_changed",
+      "sheet_frame": [
+       8,
+       631.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 495,
+     "step": "sheet-detent-04-drag-down-to-medium",
+     "step_ms": 3607
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 1,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "close",
+      "sheet_frame": [],
+      "trap_taps": 1
+     },
+     "settle_ms": 919,
+     "step": "sheet-detent-05-close",
+     "step_ms": 2910
+    }
+   ],
+   "total_step_ms": 16516
+  },
+  {
+   "final_receipt": {
+    "detent": "none",
+    "detent_changes": 1,
+    "dismiss_events": 0,
+    "presented": false,
+    "reason": "close",
+    "sheet_frame": [],
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "appear",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 468,
+     "step": "sheet-detent-00-enter",
+     "step_ms": 2445
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 964,
+     "step": "sheet-detent-01-present",
+     "step_ms": 2945
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "trap",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 503,
+     "step": "sheet-detent-02-trap-through-undimmed",
+     "step_ms": 2251
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 461,
+     "step": "sheet-detent-03-to-large",
+     "step_ms": 2383
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 1,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "detent_changed",
+      "sheet_frame": [
+       8,
+       631.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 492,
+     "step": "sheet-detent-04-drag-down-to-medium",
+     "step_ms": 3607
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 1,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "close",
+      "sheet_frame": [],
+      "trap_taps": 1
+     },
+     "settle_ms": 934,
+     "step": "sheet-detent-05-close",
+     "step_ms": 2877
+    }
+   ],
+   "total_step_ms": 16508
+  },
+  {
+   "final_receipt": {
+    "detent": "none",
+    "detent_changes": 1,
+    "dismiss_events": 0,
+    "presented": false,
+    "reason": "close",
+    "sheet_frame": [],
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "appear",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 468,
+     "step": "sheet-detent-00-enter",
+     "step_ms": 2480
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 942,
+     "step": "sheet-detent-01-present",
+     "step_ms": 2912
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "trap",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 492,
+     "step": "sheet-detent-02-trap-through-undimmed",
+     "step_ms": 2224
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 464,
+     "step": "sheet-detent-03-to-large",
+     "step_ms": 2435
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 1,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "detent_changed",
+      "sheet_frame": [
+       8,
+       631.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 1
+     },
+     "settle_ms": 490,
+     "step": "sheet-detent-04-drag-down-to-medium",
+     "step_ms": 3628
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 1,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "close",
+      "sheet_frame": [],
+      "trap_taps": 1
+     },
+     "settle_ms": 904,
+     "step": "sheet-detent-05-close",
+     "step_ms": 2842
+    }
+   ],
+   "total_step_ms": 16521
+  }
+ ]
+}

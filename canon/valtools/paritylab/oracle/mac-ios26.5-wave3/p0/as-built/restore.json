@@ -1,0 +1,242 @@
+{
+ "probe": "restore",
+ "runs": [
+  {
+   "final_receipt": {
+    "first_live_frame_ms": 148,
+    "launches_since_seed": 1,
+    "pid": 52762,
+    "reason": "enter",
+    "restored_route": "restore-seeded",
+    "restored_token": "frostline-restore-20261121",
+    "scene_storage_value": "scene-A7",
+    "seeded": false,
+    "user_activity_restored": false
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 33194,
+      "launches_since_seed": 1,
+      "pid": 51191,
+      "reason": "enter",
+      "restored_route": "",
+      "restored_token": "",
+      "scene_storage_value": "",
+      "seeded": false,
+      "user_activity_restored": false
+     },
+     "settle_ms": 447,
+     "step": "restore-00-enter",
+     "step_ms": 2574
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 33194,
+      "launches_since_seed": 0,
+      "pid": 51191,
+      "reason": "seeded",
+      "restored_route": "",
+      "restored_token": "",
+      "scene_storage_value": "",
+      "seeded": true,
+      "user_activity_restored": false
+     },
+     "settle_ms": 467,
+     "step": "restore-01-seed",
+     "step_ms": 1889
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 467,
+     "step": "restore-02-home",
+     "step_ms": 2141
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 148,
+      "launches_since_seed": 1,
+      "pid": 52762,
+      "reason": "enter",
+      "restored_route": "restore-seeded",
+      "restored_token": "frostline-restore-20261121",
+      "scene_storage_value": "scene-A7",
+      "seeded": false,
+      "user_activity_restored": false
+     },
+     "settle_ms": 471,
+     "step": "restore-03-relaunch",
+     "step_ms": 4567
+    }
+   ],
+   "total_step_ms": 11171
+  },
+  {
+   "final_receipt": {
+    "first_live_frame_ms": 139,
+    "launches_since_seed": 1,
+    "pid": 68651,
+    "reason": "enter",
+    "restored_route": "restore-seeded",
+    "restored_token": "frostline-restore-20261121",
+    "scene_storage_value": "scene-A7",
+    "seeded": false,
+    "user_activity_restored": false
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 33831,
+      "launches_since_seed": 1,
+      "pid": 67227,
+      "reason": "enter",
+      "restored_route": "",
+      "restored_token": "",
+      "scene_storage_value": "",
+      "seeded": false,
+      "user_activity_restored": false
+     },
+     "settle_ms": 449,
+     "step": "restore-00-enter",
+     "step_ms": 2575
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 33831,
+      "launches_since_seed": 0,
+      "pid": 67227,
+      "reason": "seeded",
+      "restored_route": "",
+      "restored_token": "",
+      "scene_storage_value": "",
+      "seeded": true,
+      "user_activity_restored": false
+     },
+     "settle_ms": 468,
+     "step": "restore-01-seed",
+     "step_ms": 1912
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 474,
+     "step": "restore-02-home",
+     "step_ms": 2157
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 139,
+      "launches_since_seed": 1,
+      "pid": 68651,
+      "reason": "enter",
+      "restored_route": "restore-seeded",
+      "restored_token": "frostline-restore-20261121",
+      "scene_storage_value": "scene-A7",
+      "seeded": false,
+      "user_activity_restored": false
+     },
+     "settle_ms": 463,
+     "step": "restore-03-relaunch",
+     "step_ms": 4546
+    }
+   ],
+   "total_step_ms": 11190
+  },
+  {
+   "final_receipt": {
+    "first_live_frame_ms": 270,
+    "launches_since_seed": 1,
+    "pid": 85027,
+    "reason": "enter",
+    "restored_route": "restore-seeded",
+    "restored_token": "frostline-restore-20261121",
+    "scene_storage_value": "scene-A7",
+    "seeded": false,
+    "user_activity_restored": false
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 37380,
+      "launches_since_seed": 1,
+      "pid": 83560,
+      "reason": "enter",
+      "restored_route": "",
+      "restored_token": "",
+      "scene_storage_value": "",
+      "seeded": false,
+      "user_activity_restored": false
+     },
+     "settle_ms": 464,
+     "step": "restore-00-enter",
+     "step_ms": 2910
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 37380,
+      "launches_since_seed": 0,
+      "pid": 83560,
+      "reason": "seeded",
+      "restored_route": "",
+      "restored_token": "",
+      "scene_storage_value": "",
+      "seeded": true,
+      "user_activity_restored": false
+     },
+     "settle_ms": 466,
+     "step": "restore-01-seed",
+     "step_ms": 2016
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 478,
+     "step": "restore-02-home",
+     "step_ms": 2366
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "first_live_frame_ms": 270,
+      "launches_since_seed": 1,
+      "pid": 85027,
+      "reason": "enter",
+      "restored_route": "restore-seeded",
+      "restored_token": "frostline-restore-20261121",
+      "scene_storage_value": "scene-A7",
+      "seeded": false,
+      "user_activity_restored": false
+     },
+     "settle_ms": 496,
+     "step": "restore-03-relaunch",
+     "step_ms": 7430
+    }
+   ],
+   "total_step_ms": 14722
+  }
+ ]
+}

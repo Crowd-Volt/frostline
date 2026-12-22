@@ -1,0 +1,434 @@
+{
+ "alert-hit": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   6965,
+   7069,
+   6937
+  ]
+ },
+ "ax-action": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   13238,
+   13229,
+   13217
+  ]
+ },
+ "ax-order": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   3413,
+   3496,
+   3382
+  ]
+ },
+ "bounce-inset": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   11357,
+   11458,
+   11326
+  ]
+ },
+ "coredata-migrate": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   4508,
+   4651,
+   4501
+  ]
+ },
+ "correction": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   26316,
+   26342,
+   26340
+  ]
+ },
+ "deep-link": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   6568,
+   6617,
+   6528
+  ]
+ },
+ "drag-coast": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   14840,
+   14981,
+   14846
+  ]
+ },
+ "dynamic-type": {
+  "pass": [
+   false,
+   false,
+   false
+  ],
+  "total_step_ms": [
+   11068,
+   10904,
+   10918
+  ]
+ },
+ "file-atomic": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   4535,
+   4482,
+   4475
+  ]
+ },
+ "glass-overlap": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   6984,
+   8157,
+   6900
+  ]
+ },
+ "glass-toolbar": {
+  "pass": [
+   false,
+   false,
+   false
+  ],
+  "total_step_ms": [
+   22164,
+   22059,
+   22144
+  ]
+ },
+ "ime-composition": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   20686,
+   20749,
+   20646
+  ]
+ },
+ "interactive-cancel": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   15842,
+   15771,
+   15874
+  ]
+ },
+ "keyboard-traits": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   15443,
+   14337,
+   14698
+  ]
+ },
+ "keychain": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   4493,
+   4520,
+   4498
+  ]
+ },
+ "landscape-hit": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   9358,
+   9013,
+   7286
+  ]
+ },
+ "nested-pan": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   8936,
+   8963,
+   8862
+  ]
+ },
+ "nw-loopback": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   4489,
+   4507,
+   4504
+  ]
+ },
+ "pasteboard": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   13967,
+   13751,
+   13768
+  ]
+ },
+ "popover-dismiss": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   11504,
+   11450,
+   11449
+  ]
+ },
+ "push-pop": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   25386,
+   25406,
+   27695
+  ]
+ },
+ "reduced-motion": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   9847,
+   9418,
+   9202
+  ]
+ },
+ "safari-service": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   13900,
+   13561,
+   12431
+  ]
+ },
+ "scroll-under-load": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   362673,
+   363151,
+   358061
+  ]
+ },
+ "secure-field": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   10463,
+   10593,
+   10545
+  ]
+ },
+ "sheet-detent": {
+  "pass": [
+   false,
+   false,
+   false
+  ],
+  "total_step_ms": [
+   18686,
+   18671,
+   18664
+  ]
+ },
+ "spring-curves": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   4855,
+   4785,
+   4805
+  ]
+ },
+ "stack-wrap": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   4375,
+   4374,
+   4398
+  ]
+ },
+ "table-footer": {
+  "pass": [
+   false,
+   false,
+   false
+  ],
+  "total_step_ms": [
+   27283,
+   28632,
+   24837
+  ]
+ },
+ "tabs": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   9545,
+   9534,
+   9388
+  ]
+ },
+ "tcc-roundtrip": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   11016,
+   10809,
+   10916
+  ]
+ },
+ "tls-trust": {
+  "pass": [
+   false,
+   false,
+   false
+  ],
+  "total_step_ms": [
+   10600,
+   10544,
+   10509
+  ]
+ },
+ "web-frame-message": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   10734,
+   11062,
+   10716
+  ]
+ },
+ "web-landmarks": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   4745,
+   4657,
+   4650
+  ]
+ },
+ "web-reveal": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   12993,
+   13255,
+   12895
+  ]
+ }
+}

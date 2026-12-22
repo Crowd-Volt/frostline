@@ -1,0 +1,482 @@
+{
+ "probe": "document-picker",
+ "runs": [
+  {
+   "final_receipt": {
+    "cancel_calls": 1,
+    "export_presented": 1,
+    "import_presented": 1,
+    "last_kind": "import",
+    "pick_calls": 0,
+    "ql_current_index": 0,
+    "ql_dismissed": 1,
+    "ql_item_count": 1,
+    "ql_presented": 1,
+    "ql_still_presented": false,
+    "restored_ui_home_present": true,
+    "sample_pdf_present": true,
+    "sample_text_bytes": 26
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 0,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 455,
+     "step": "document-picker-00-enter",
+     "step_ms": 5660
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 1,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 430,
+     "step": "document-picker-01-import",
+     "step_ms": 2176
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 0,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 460,
+     "step": "document-picker-02-import-cancel",
+     "step_ms": 4273,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 457,
+     "step": "document-picker-02b-settle",
+     "step_ms": 3462
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 1669,
+     "step": "document-picker-03-export",
+     "step_ms": 3153
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 551,
+     "step": "document-picker-04-export-safety-dismiss",
+     "step_ms": 5085
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 422,
+     "step": "document-picker-05-quicklook",
+     "step_ms": 2029
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 461,
+     "step": "document-picker-06-ql-done",
+     "step_ms": 5152,
+     "tapped_chain": [
+      "close"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_current_index": 0,
+      "ql_dismissed": 1,
+      "ql_item_count": 1,
+      "ql_presented": 1,
+      "ql_still_presented": false,
+      "restored_ui_home_present": true,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 469,
+     "step": "document-picker-07-read",
+     "step_ms": 1936
+    }
+   ],
+   "total_step_ms": 32926
+  },
+  {
+   "final_receipt": {
+    "cancel_calls": 1,
+    "export_presented": 1,
+    "import_presented": 1,
+    "last_kind": "import",
+    "pick_calls": 0,
+    "ql_current_index": 0,
+    "ql_dismissed": 1,
+    "ql_item_count": 1,
+    "ql_presented": 1,
+    "ql_still_presented": false,
+    "restored_ui_home_present": true,
+    "sample_pdf_present": true,
+    "sample_text_bytes": 26
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 0,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 459,
+     "step": "document-picker-00-enter",
+     "step_ms": 5591
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 1,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 432,
+     "step": "document-picker-01-import",
+     "step_ms": 2380
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 0,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 461,
+     "step": "document-picker-02-import-cancel",
+     "step_ms": 4031,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 455,
+     "step": "document-picker-02b-settle",
+     "step_ms": 3461
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 1634,
+     "step": "document-picker-03-export",
+     "step_ms": 3107
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 562,
+     "step": "document-picker-04-export-safety-dismiss",
+     "step_ms": 5102
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 423,
+     "step": "document-picker-05-quicklook",
+     "step_ms": 2046
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 466,
+     "step": "document-picker-06-ql-done",
+     "step_ms": 5247,
+     "tapped_chain": [
+      "close"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_current_index": 0,
+      "ql_dismissed": 1,
+      "ql_item_count": 1,
+      "ql_presented": 1,
+      "ql_still_presented": false,
+      "restored_ui_home_present": true,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 469,
+     "step": "document-picker-07-read",
+     "step_ms": 1930
+    }
+   ],
+   "total_step_ms": 32895
+  },
+  {
+   "final_receipt": {
+    "cancel_calls": 1,
+    "export_presented": 1,
+    "import_presented": 1,
+    "last_kind": "import",
+    "pick_calls": 0,
+    "ql_current_index": 0,
+    "ql_dismissed": 1,
+    "ql_item_count": 1,
+    "ql_presented": 1,
+    "ql_still_presented": false,
+    "restored_ui_home_present": true,
+    "sample_pdf_present": true,
+    "sample_text_bytes": 26
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 0,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 459,
+     "step": "document-picker-00-enter",
+     "step_ms": 5557
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 1,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 444,
+     "step": "document-picker-01-import",
+     "step_ms": 2085
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 0,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 476,
+     "step": "document-picker-02-import-cancel",
+     "step_ms": 3957,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 459,
+     "step": "document-picker-02b-settle",
+     "step_ms": 3469
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 1625,
+     "step": "document-picker-03-export",
+     "step_ms": 3112
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 559,
+     "step": "document-picker-04-export-safety-dismiss",
+     "step_ms": 5091
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 423,
+     "step": "document-picker-05-quicklook",
+     "step_ms": 2000
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "document-picker-06-ql-done",
+     "step_ms": 5162,
+     "tapped_chain": [
+      "close"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_current_index": 0,
+      "ql_dismissed": 1,
+      "ql_item_count": 1,
+      "ql_presented": 1,
+      "ql_still_presented": false,
+      "restored_ui_home_present": true,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 460,
+     "step": "document-picker-07-read",
+     "step_ms": 1923
+    }
+   ],
+   "total_step_ms": 32356
+  }
+ ]
+}

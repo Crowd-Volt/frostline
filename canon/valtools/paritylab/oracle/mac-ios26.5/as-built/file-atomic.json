@@ -1,0 +1,269 @@
+{
+ "probe": "file-atomic",
+ "runs": [
+  {
+   "final_receipt": {
+    "atomic_write": "v1",
+    "done": "complete",
+    "error": "none",
+    "excl_errno": 17,
+    "excl_rc": -1,
+    "fsync_rc": 0,
+    "fullfsync_rc": 0,
+    "hardlink_refcount": 2,
+    "hardlink_text": "swap-b",
+    "listing": [
+     "a.txt",
+     "b.txt",
+     "hard.txt",
+     "sym.txt"
+    ],
+    "mtime_epoch": 1767272700,
+    "rename_rc": 0,
+    "rename_text": "v3",
+    "replace_item_returned_dest": "a.txt",
+    "replace_item_text": "v2",
+    "replace_temp_gone": true,
+    "swap_a": "swap-b",
+    "swap_b": "swap-a",
+    "swap_errno": 0,
+    "swap_rc": 0,
+    "symlink_dest": "a.txt",
+    "xattr_list_has_name": true,
+    "xattr_read_len": 11,
+    "xattr_set_rc": 0,
+    "xattr_value": "xattr-value"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 461,
+     "step": "file-atomic-00-enter",
+     "step_ms": 2508
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "atomic_write": "v1",
+      "done": "complete",
+      "error": "none",
+      "excl_errno": 17,
+      "excl_rc": -1,
+      "fsync_rc": 0,
+      "fullfsync_rc": 0,
+      "hardlink_refcount": 2,
+      "hardlink_text": "swap-b",
+      "listing": [
+       "a.txt",
+       "b.txt",
+       "hard.txt",
+       "sym.txt"
+      ],
+      "mtime_epoch": 1767272700,
+      "rename_rc": 0,
+      "rename_text": "v3",
+      "replace_item_returned_dest": "a.txt",
+      "replace_item_text": "v2",
+      "replace_temp_gone": true,
+      "swap_a": "swap-b",
+      "swap_b": "swap-a",
+      "swap_errno": 0,
+      "swap_rc": 0,
+      "symlink_dest": "a.txt",
+      "xattr_list_has_name": true,
+      "xattr_read_len": 11,
+      "xattr_set_rc": 0,
+      "xattr_value": "xattr-value"
+     },
+     "settle_ms": 473,
+     "step": "file-atomic-01-run",
+     "step_ms": 2027
+    }
+   ],
+   "total_step_ms": 4535
+  },
+  {
+   "final_receipt": {
+    "atomic_write": "v1",
+    "done": "complete",
+    "error": "none",
+    "excl_errno": 17,
+    "excl_rc": -1,
+    "fsync_rc": 0,
+    "fullfsync_rc": 0,
+    "hardlink_refcount": 2,
+    "hardlink_text": "swap-b",
+    "listing": [
+     "a.txt",
+     "b.txt",
+     "hard.txt",
+     "sym.txt"
+    ],
+    "mtime_epoch": 1767272700,
+    "rename_rc": 0,
+    "rename_text": "v3",
+    "replace_item_returned_dest": "a.txt",
+    "replace_item_text": "v2",
+    "replace_temp_gone": true,
+    "swap_a": "swap-b",
+    "swap_b": "swap-a",
+    "swap_errno": 0,
+    "swap_rc": 0,
+    "symlink_dest": "a.txt",
+    "xattr_list_has_name": true,
+    "xattr_read_len": 11,
+    "xattr_set_rc": 0,
+    "xattr_value": "xattr-value"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 460,
+     "step": "file-atomic-00-enter",
+     "step_ms": 2508
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "atomic_write": "v1",
+      "done": "complete",
+      "error": "none",
+      "excl_errno": 17,
+      "excl_rc": -1,
+      "fsync_rc": 0,
+      "fullfsync_rc": 0,
+      "hardlink_refcount": 2,
+      "hardlink_text": "swap-b",
+      "listing": [
+       "a.txt",
+       "b.txt",
+       "hard.txt",
+       "sym.txt"
+      ],
+      "mtime_epoch": 1767272700,
+      "rename_rc": 0,
+      "rename_text": "v3",
+      "replace_item_returned_dest": "a.txt",
+      "replace_item_text": "v2",
+      "replace_temp_gone": true,
+      "swap_a": "swap-b",
+      "swap_b": "swap-a",
+      "swap_errno": 0,
+      "swap_rc": 0,
+      "symlink_dest": "a.txt",
+      "xattr_list_has_name": true,
+      "xattr_read_len": 11,
+      "xattr_set_rc": 0,
+      "xattr_value": "xattr-value"
+     },
+     "settle_ms": 447,
+     "step": "file-atomic-01-run",
+     "step_ms": 1974
+    }
+   ],
+   "total_step_ms": 4482
+  },
+  {
+   "final_receipt": {
+    "atomic_write": "v1",
+    "done": "complete",
+    "error": "none",
+    "excl_errno": 17,
+    "excl_rc": -1,
+    "fsync_rc": 0,
+    "fullfsync_rc": 0,
+    "hardlink_refcount": 2,
+    "hardlink_text": "swap-b",
+    "listing": [
+     "a.txt",
+     "b.txt",
+     "hard.txt",
+     "sym.txt"
+    ],
+    "mtime_epoch": 1767272700,
+    "rename_rc": 0,
+    "rename_text": "v3",
+    "replace_item_returned_dest": "a.txt",
+    "replace_item_text": "v2",
+    "replace_temp_gone": true,
+    "swap_a": "swap-b",
+    "swap_b": "swap-a",
+    "swap_errno": 0,
+    "swap_rc": 0,
+    "symlink_dest": "a.txt",
+    "xattr_list_has_name": true,
+    "xattr_read_len": 11,
+    "xattr_set_rc": 0,
+    "xattr_value": "xattr-value"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 461,
+     "step": "file-atomic-00-enter",
+     "step_ms": 2466
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "atomic_write": "v1",
+      "done": "complete",
+      "error": "none",
+      "excl_errno": 17,
+      "excl_rc": -1,
+      "fsync_rc": 0,
+      "fullfsync_rc": 0,
+      "hardlink_refcount": 2,
+      "hardlink_text": "swap-b",
+      "listing": [
+       "a.txt",
+       "b.txt",
+       "hard.txt",
+       "sym.txt"
+      ],
+      "mtime_epoch": 1767272700,
+      "rename_rc": 0,
+      "rename_text": "v3",
+      "replace_item_returned_dest": "a.txt",
+      "replace_item_text": "v2",
+      "replace_temp_gone": true,
+      "swap_a": "swap-b",
+      "swap_b": "swap-a",
+      "swap_errno": 0,
+      "swap_rc": 0,
+      "symlink_dest": "a.txt",
+      "xattr_list_has_name": true,
+      "xattr_read_len": 11,
+      "xattr_set_rc": 0,
+      "xattr_value": "xattr-value"
+     },
+     "settle_ms": 467,
+     "step": "file-atomic-01-run",
+     "step_ms": 2009
+    }
+   ],
+   "total_step_ms": 4475
+  }
+ ]
+}

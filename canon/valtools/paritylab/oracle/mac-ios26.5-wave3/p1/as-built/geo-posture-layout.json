@@ -1,0 +1,383 @@
+{
+ "probe": "geo-posture-layout",
+ "runs": [
+  {
+   "final_receipt": {
+    "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+    "cards_inside_safe_area": true,
+    "hinge_api_present": false,
+    "layout_frames_hash_landscape": "36fb213d723dcc0e",
+    "layout_frames_hash_portrait": "9bfeafd109497fe5",
+    "no_content_under_reserved_region": true,
+    "pid_unchanged": true,
+    "posture_log": "portrait,landscape,portrait,landscape,portrait",
+    "provider": "rotate",
+    "relayout_both_ways": true,
+    "reserved_regions": "",
+    "size_classes": "compact/regular"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "none",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 897,
+     "step": "geo-posture-layout-00-enter",
+     "step_ms": 6158
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "70.00,58.67,363.00,112.33;441.00,58.67,363.00,112.33;70.00,179.00,363.00,112.33;441.00,179.00,363.00,112.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/compact"
+     },
+     "settle_ms": 1253,
+     "step": "geo-posture-layout-01-rotate-landscape",
+     "step_ms": 1632
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait",
+      "provider": "rotate",
+      "relayout_both_ways": true,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 1513,
+     "step": "geo-posture-layout-02-rotate-portrait",
+     "step_ms": 1576
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "70.00,58.67,363.00,112.33;441.00,58.67,363.00,112.33;70.00,179.00,363.00,112.33;441.00,179.00,363.00,112.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait,landscape",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/compact"
+     },
+     "settle_ms": 1034,
+     "step": "geo-posture-layout-03-rotate-landscape-right",
+     "step_ms": 1377
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait,landscape,portrait",
+      "provider": "rotate",
+      "relayout_both_ways": true,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 2997,
+     "step": "geo-posture-layout-04-rotate-home",
+     "step_ms": 3032
+    }
+   ],
+   "total_step_ms": 13775
+  },
+  {
+   "final_receipt": {
+    "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+    "cards_inside_safe_area": true,
+    "hinge_api_present": false,
+    "layout_frames_hash_landscape": "36fb213d723dcc0e",
+    "layout_frames_hash_portrait": "9bfeafd109497fe5",
+    "no_content_under_reserved_region": true,
+    "pid_unchanged": true,
+    "posture_log": "portrait,landscape,portrait,landscape,portrait",
+    "provider": "rotate",
+    "relayout_both_ways": true,
+    "reserved_regions": "",
+    "size_classes": "compact/regular"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "none",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 1339,
+     "step": "geo-posture-layout-00-enter",
+     "step_ms": 6450
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "70.00,58.67,363.00,112.33;441.00,58.67,363.00,112.33;70.00,179.00,363.00,112.33;441.00,179.00,363.00,112.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/compact"
+     },
+     "settle_ms": 2943,
+     "step": "geo-posture-layout-01-rotate-landscape",
+     "step_ms": 3015
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait",
+      "provider": "rotate",
+      "relayout_both_ways": true,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 1273,
+     "step": "geo-posture-layout-02-rotate-portrait",
+     "step_ms": 1646
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "70.00,58.67,363.00,112.33;441.00,58.67,363.00,112.33;70.00,179.00,363.00,112.33;441.00,179.00,363.00,112.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait,landscape",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/compact"
+     },
+     "settle_ms": 1022,
+     "step": "geo-posture-layout-03-rotate-landscape-right",
+     "step_ms": 1369
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait,landscape,portrait",
+      "provider": "rotate",
+      "relayout_both_ways": true,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 999,
+     "step": "geo-posture-layout-04-rotate-home",
+     "step_ms": 1345
+    }
+   ],
+   "total_step_ms": 13825
+  },
+  {
+   "final_receipt": {
+    "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+    "cards_inside_safe_area": true,
+    "hinge_api_present": false,
+    "layout_frames_hash_landscape": "36fb213d723dcc0e",
+    "layout_frames_hash_portrait": "9bfeafd109497fe5",
+    "no_content_under_reserved_region": true,
+    "pid_unchanged": true,
+    "posture_log": "portrait,landscape,portrait,landscape,portrait",
+    "provider": "rotate",
+    "relayout_both_ways": true,
+    "reserved_regions": "",
+    "size_classes": "compact/regular"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "none",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 891,
+     "step": "geo-posture-layout-00-enter",
+     "step_ms": 6007
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "70.00,58.67,363.00,112.33;441.00,58.67,363.00,112.33;70.00,179.00,363.00,112.33;441.00,179.00,363.00,112.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/compact"
+     },
+     "settle_ms": 1485,
+     "step": "geo-posture-layout-01-rotate-landscape",
+     "step_ms": 1558
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait",
+      "provider": "rotate",
+      "relayout_both_ways": true,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 1268,
+     "step": "geo-posture-layout-02-rotate-portrait",
+     "step_ms": 1640
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "70.00,58.67,363.00,112.33;441.00,58.67,363.00,112.33;70.00,179.00,363.00,112.33;441.00,179.00,363.00,112.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait,landscape",
+      "provider": "rotate",
+      "relayout_both_ways": false,
+      "reserved_regions": "",
+      "size_classes": "compact/compact"
+     },
+     "settle_ms": 1034,
+     "step": "geo-posture-layout-03-rotate-landscape-right",
+     "step_ms": 1380
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "card_frames": "8.00,120.67,189.00,310.33;205.00,120.67,189.00,310.33;8.00,439.00,189.00,310.33;205.00,439.00,189.00,310.33",
+      "cards_inside_safe_area": true,
+      "hinge_api_present": false,
+      "layout_frames_hash_landscape": "36fb213d723dcc0e",
+      "layout_frames_hash_portrait": "9bfeafd109497fe5",
+      "no_content_under_reserved_region": true,
+      "pid_unchanged": true,
+      "posture_log": "portrait,landscape,portrait,landscape,portrait",
+      "provider": "rotate",
+      "relayout_both_ways": true,
+      "reserved_regions": "",
+      "size_classes": "compact/regular"
+     },
+     "settle_ms": 2477,
+     "step": "geo-posture-layout-04-rotate-home",
+     "step_ms": 2824
+    }
+   ],
+   "total_step_ms": 13409
+  }
+ ]
+}

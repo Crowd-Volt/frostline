@@ -1,0 +1,249 @@
+{
+ "app": "paritylab",
+ "bundle": "dev.frostline.parity.lab",
+ "tz": "UTC",
+ "single_launch_routed": true,
+ "about": "Regression flow: XCUITest pinch(withScale: 2) and rotate(1 rad) on the multitouch canvas in portrait (the control), landscapeLeft and landscapeRight. Each orientation enters the probe fresh, so every receipt is that gesture's own: the pinch must reach scale > 1.9 with |rotation| < 0.1, and the rotate (UIRotationGestureRecognizer.rotation restarts at 0 per gesture) must reach > 0.8 rad. The Mac: pinch 1.94 / 0.00, rotate 1.02-1.23 (oracle mac-ios26.5-wave3 p1).",
+ "steps": [
+  {
+   "name": "00-launch-home",
+   "do": "launch",
+   "budget_s": 0,
+   "expect": [
+    "parity.route.bg-task-window",
+    "parity.route.keyboard-avoidance-hw",
+    "parity.route.rtl-mirroring"
+   ]
+  },
+  {
+   "name": "multitouch-pt-00-enter",
+   "probe": "multitouch-gestures",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.multitouch-gestures",
+   "expect": [
+    "parity.multitouch.receipt",
+    "parity.mt.canvas"
+   ],
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "equals": {
+     "recognizer_states_order": "",
+     "hold_fired": false,
+     "edge_pan_started": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "multitouch-pt-02-pinch",
+   "probe": "multitouch-gestures",
+   "do": "pinch",
+   "budget_s": 1.5,
+   "id": "parity.mt.canvas",
+   "scale": 2.0,
+   "rate": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "has": [
+     "recognizer_states_order"
+    ],
+    "gt": {
+     "pinch_scale": 1.9,
+     "rotation_rad": -0.1
+    },
+    "lt": {
+     "rotation_rad": 0.1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-pt-03-rotate-gesture",
+   "probe": "multitouch-gestures",
+   "do": "rotate_gesture",
+   "budget_s": 1.5,
+   "id": "parity.mt.canvas",
+   "radians": 1.0,
+   "rate": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "has": [
+     "recognizer_states_order"
+    ],
+    "gt": {
+     "rotation_rad": 0.8
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-ll-00-enter",
+   "probe": "multitouch-gestures",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.multitouch-gestures",
+   "expect": [
+    "parity.multitouch.receipt",
+    "parity.mt.canvas"
+   ],
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "equals": {
+     "recognizer_states_order": "",
+     "hold_fired": false,
+     "edge_pan_started": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "multitouch-ll-01-rotate",
+   "probe": "multitouch-gestures",
+   "do": "rotate",
+   "to": "landscapeLeft",
+   "budget_s": 2.5,
+   "capture": false,
+   "expect": [
+    "parity.mt.canvas"
+   ]
+  },
+  {
+   "name": "multitouch-ll-02-pinch",
+   "probe": "multitouch-gestures",
+   "do": "pinch",
+   "budget_s": 1.5,
+   "id": "parity.mt.canvas",
+   "scale": 2.0,
+   "rate": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "has": [
+     "recognizer_states_order"
+    ],
+    "gt": {
+     "pinch_scale": 1.9,
+     "rotation_rad": -0.1
+    },
+    "lt": {
+     "rotation_rad": 0.1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-ll-03-rotate-gesture",
+   "probe": "multitouch-gestures",
+   "do": "rotate_gesture",
+   "budget_s": 1.5,
+   "id": "parity.mt.canvas",
+   "radians": 1.0,
+   "rate": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "has": [
+     "recognizer_states_order"
+    ],
+    "gt": {
+     "rotation_rad": 0.8
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-ll-04-portrait",
+   "probe": "multitouch-gestures",
+   "do": "rotate",
+   "to": "portrait",
+   "budget_s": 2.5,
+   "capture": false
+  },
+  {
+   "name": "multitouch-lr-00-enter",
+   "probe": "multitouch-gestures",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.multitouch-gestures",
+   "expect": [
+    "parity.multitouch.receipt",
+    "parity.mt.canvas"
+   ],
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "equals": {
+     "recognizer_states_order": "",
+     "hold_fired": false,
+     "edge_pan_started": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "multitouch-lr-01-rotate",
+   "probe": "multitouch-gestures",
+   "do": "rotate",
+   "to": "landscapeRight",
+   "budget_s": 2.5,
+   "capture": false,
+   "expect": [
+    "parity.mt.canvas"
+   ]
+  },
+  {
+   "name": "multitouch-lr-02-pinch",
+   "probe": "multitouch-gestures",
+   "do": "pinch",
+   "budget_s": 1.5,
+   "id": "parity.mt.canvas",
+   "scale": 2.0,
+   "rate": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "has": [
+     "recognizer_states_order"
+    ],
+    "gt": {
+     "pinch_scale": 1.9,
+     "rotation_rad": -0.1
+    },
+    "lt": {
+     "rotation_rad": 0.1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-lr-03-rotate-gesture",
+   "probe": "multitouch-gestures",
+   "do": "rotate_gesture",
+   "budget_s": 1.5,
+   "id": "parity.mt.canvas",
+   "radians": 1.0,
+   "rate": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "has": [
+     "recognizer_states_order"
+    ],
+    "gt": {
+     "rotation_rad": 0.8
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-lr-04-portrait",
+   "probe": "multitouch-gestures",
+   "do": "rotate",
+   "to": "portrait",
+   "budget_s": 2.5,
+   "capture": false
+  }
+ ]
+}

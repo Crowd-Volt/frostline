@@ -1,0 +1,611 @@
+{
+ "probe": "bg-fg-roundtrip",
+ "runs": [
+  {
+   "final_receipt": {
+    "app_log": "will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active",
+    "app_order_ok": true,
+    "armed": true,
+    "did_become_active": 3,
+    "did_enter_background": 3,
+    "field_text": "frostline",
+    "link_resume_ms": [
+     7,
+     9,
+     12,
+     11,
+     2
+    ],
+    "link_resumed_within_frames": 1,
+    "reason": "settled",
+    "responder_id": "parity.bgfg.field",
+    "scene_did_activate": 3,
+    "scene_did_enter_background": 3,
+    "scene_log": "will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate",
+    "scene_order_ok": true,
+    "scroll_offset": 240,
+    "selection_range": [
+     3,
+     3
+    ],
+    "state": "active",
+    "timer_drift_ms": 197,
+    "timer_resume_ms": [
+     23,
+     42,
+     60,
+     17,
+     85
+    ],
+    "timer_ticks_gt0": true,
+    "will_enter_foreground": 3,
+    "will_resign_active": 3
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "app_log": "will_enter_foreground>did_become_active",
+      "app_order_ok": false,
+      "armed": false,
+      "did_become_active": 1,
+      "did_enter_background": 0,
+      "field_text": "",
+      "link_resume_ms": [],
+      "link_resumed_within_frames": 0,
+      "reason": "enter",
+      "responder_id": "none",
+      "scene_did_activate": 1,
+      "scene_did_enter_background": 0,
+      "scene_log": "will_enter_foreground>did_activate",
+      "scene_order_ok": false,
+      "scroll_offset": 0,
+      "selection_range": [
+       0,
+       0
+      ],
+      "state": "active",
+      "timer_drift_ms": 0,
+      "timer_resume_ms": [],
+      "timer_ticks_gt0": false,
+      "will_enter_foreground": 1,
+      "will_resign_active": 0
+     },
+     "settle_ms": 468,
+     "step": "bg-fg-roundtrip-00-enter",
+     "step_ms": 2493
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_log": "",
+      "app_order_ok": false,
+      "armed": true,
+      "did_become_active": 0,
+      "did_enter_background": 0,
+      "field_text": "frostline",
+      "link_resume_ms": [],
+      "link_resumed_within_frames": 0,
+      "reason": "armed",
+      "responder_id": "parity.bgfg.field",
+      "scene_did_activate": 0,
+      "scene_did_enter_background": 0,
+      "scene_log": "",
+      "scene_order_ok": false,
+      "scroll_offset": 240,
+      "selection_range": [
+       3,
+       3
+      ],
+      "state": "active",
+      "timer_drift_ms": 0,
+      "timer_resume_ms": [],
+      "timer_ticks_gt0": false,
+      "will_enter_foreground": 0,
+      "will_resign_active": 0
+     },
+     "settle_ms": 764,
+     "step": "bg-fg-roundtrip-01-arm",
+     "step_ms": 2415
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 504,
+     "step": "bg-fg-roundtrip-02-home1",
+     "step_ms": 2212
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1198,
+     "step": "bg-fg-roundtrip-02b-activate1",
+     "step_ms": 1297
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 461,
+     "step": "bg-fg-roundtrip-03-home2",
+     "step_ms": 2169
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1272,
+     "step": "bg-fg-roundtrip-03b-activate2",
+     "step_ms": 1364
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 505,
+     "step": "bg-fg-roundtrip-04-home3",
+     "step_ms": 2206
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1289,
+     "step": "bg-fg-roundtrip-04b-activate3",
+     "step_ms": 3745
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_log": "will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active",
+      "app_order_ok": true,
+      "armed": true,
+      "did_become_active": 3,
+      "did_enter_background": 3,
+      "field_text": "frostline",
+      "link_resume_ms": [
+       7,
+       9,
+       12,
+       11,
+       2
+      ],
+      "link_resumed_within_frames": 1,
+      "reason": "settled",
+      "responder_id": "parity.bgfg.field",
+      "scene_did_activate": 3,
+      "scene_did_enter_background": 3,
+      "scene_log": "will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate",
+      "scene_order_ok": true,
+      "scroll_offset": 240,
+      "selection_range": [
+       3,
+       3
+      ],
+      "state": "active",
+      "timer_drift_ms": 197,
+      "timer_resume_ms": [
+       23,
+       42,
+       60,
+       17,
+       85
+      ],
+      "timer_ticks_gt0": true,
+      "will_enter_foreground": 3,
+      "will_resign_active": 3
+     },
+     "settle_ms": 575,
+     "step": "bg-fg-roundtrip-05-check",
+     "step_ms": 1428
+    }
+   ],
+   "total_step_ms": 19329
+  },
+  {
+   "final_receipt": {
+    "app_log": "will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active",
+    "app_order_ok": true,
+    "armed": true,
+    "did_become_active": 3,
+    "did_enter_background": 3,
+    "field_text": "frostline",
+    "link_resume_ms": [
+     12,
+     9,
+     0,
+     10,
+     2
+    ],
+    "link_resumed_within_frames": 1,
+    "reason": "settled",
+    "responder_id": "parity.bgfg.field",
+    "scene_did_activate": 3,
+    "scene_did_enter_background": 3,
+    "scene_log": "will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate",
+    "scene_order_ok": true,
+    "scroll_offset": 240,
+    "selection_range": [
+     3,
+     3
+    ],
+    "state": "active",
+    "timer_drift_ms": 198,
+    "timer_resume_ms": [
+     40,
+     9,
+     80,
+     69,
+     62
+    ],
+    "timer_ticks_gt0": true,
+    "will_enter_foreground": 3,
+    "will_resign_active": 3
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "app_log": "will_enter_foreground>did_become_active",
+      "app_order_ok": false,
+      "armed": false,
+      "did_become_active": 1,
+      "did_enter_background": 0,
+      "field_text": "",
+      "link_resume_ms": [],
+      "link_resumed_within_frames": 0,
+      "reason": "enter",
+      "responder_id": "none",
+      "scene_did_activate": 1,
+      "scene_did_enter_background": 0,
+      "scene_log": "will_enter_foreground>did_activate",
+      "scene_order_ok": false,
+      "scroll_offset": 0,
+      "selection_range": [
+       0,
+       0
+      ],
+      "state": "active",
+      "timer_drift_ms": 0,
+      "timer_resume_ms": [],
+      "timer_ticks_gt0": false,
+      "will_enter_foreground": 1,
+      "will_resign_active": 0
+     },
+     "settle_ms": 471,
+     "step": "bg-fg-roundtrip-00-enter",
+     "step_ms": 2527
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_log": "",
+      "app_order_ok": false,
+      "armed": true,
+      "did_become_active": 0,
+      "did_enter_background": 0,
+      "field_text": "frostline",
+      "link_resume_ms": [],
+      "link_resumed_within_frames": 0,
+      "reason": "armed",
+      "responder_id": "parity.bgfg.field",
+      "scene_did_activate": 0,
+      "scene_did_enter_background": 0,
+      "scene_log": "",
+      "scene_order_ok": false,
+      "scroll_offset": 240,
+      "selection_range": [
+       3,
+       3
+      ],
+      "state": "active",
+      "timer_drift_ms": 0,
+      "timer_resume_ms": [],
+      "timer_ticks_gt0": false,
+      "will_enter_foreground": 0,
+      "will_resign_active": 0
+     },
+     "settle_ms": 756,
+     "step": "bg-fg-roundtrip-01-arm",
+     "step_ms": 2357
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 498,
+     "step": "bg-fg-roundtrip-02-home1",
+     "step_ms": 2208
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1247,
+     "step": "bg-fg-roundtrip-02b-activate1",
+     "step_ms": 1341
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 508,
+     "step": "bg-fg-roundtrip-03-home2",
+     "step_ms": 2215
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1306,
+     "step": "bg-fg-roundtrip-03b-activate2",
+     "step_ms": 1513
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 503,
+     "step": "bg-fg-roundtrip-04-home3",
+     "step_ms": 2199
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1305,
+     "step": "bg-fg-roundtrip-04b-activate3",
+     "step_ms": 3788
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_log": "will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active",
+      "app_order_ok": true,
+      "armed": true,
+      "did_become_active": 3,
+      "did_enter_background": 3,
+      "field_text": "frostline",
+      "link_resume_ms": [
+       12,
+       9,
+       0,
+       10,
+       2
+      ],
+      "link_resumed_within_frames": 1,
+      "reason": "settled",
+      "responder_id": "parity.bgfg.field",
+      "scene_did_activate": 3,
+      "scene_did_enter_background": 3,
+      "scene_log": "will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate",
+      "scene_order_ok": true,
+      "scroll_offset": 240,
+      "selection_range": [
+       3,
+       3
+      ],
+      "state": "active",
+      "timer_drift_ms": 198,
+      "timer_resume_ms": [
+       40,
+       9,
+       80,
+       69,
+       62
+      ],
+      "timer_ticks_gt0": true,
+      "will_enter_foreground": 3,
+      "will_resign_active": 3
+     },
+     "settle_ms": 574,
+     "step": "bg-fg-roundtrip-05-check",
+     "step_ms": 1425
+    }
+   ],
+   "total_step_ms": 19573
+  },
+  {
+   "final_receipt": {
+    "app_log": "will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active",
+    "app_order_ok": true,
+    "armed": true,
+    "did_become_active": 3,
+    "did_enter_background": 3,
+    "field_text": "frostline",
+    "link_resume_ms": [
+     9,
+     11,
+     8,
+     12,
+     10
+    ],
+    "link_resumed_within_frames": 1,
+    "reason": "settled",
+    "responder_id": "parity.bgfg.field",
+    "scene_did_activate": 3,
+    "scene_did_enter_background": 3,
+    "scene_log": "will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate",
+    "scene_order_ok": true,
+    "scroll_offset": 240,
+    "selection_range": [
+     3,
+     3
+    ],
+    "state": "active",
+    "timer_drift_ms": 152,
+    "timer_resume_ms": [
+     75,
+     52,
+     49,
+     52,
+     58
+    ],
+    "timer_ticks_gt0": true,
+    "will_enter_foreground": 3,
+    "will_resign_active": 3
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "app_log": "will_enter_foreground>did_become_active",
+      "app_order_ok": false,
+      "armed": false,
+      "did_become_active": 1,
+      "did_enter_background": 0,
+      "field_text": "",
+      "link_resume_ms": [],
+      "link_resumed_within_frames": 0,
+      "reason": "enter",
+      "responder_id": "none",
+      "scene_did_activate": 1,
+      "scene_did_enter_background": 0,
+      "scene_log": "will_enter_foreground>did_activate",
+      "scene_order_ok": false,
+      "scroll_offset": 0,
+      "selection_range": [
+       0,
+       0
+      ],
+      "state": "active",
+      "timer_drift_ms": 0,
+      "timer_resume_ms": [],
+      "timer_ticks_gt0": false,
+      "will_enter_foreground": 1,
+      "will_resign_active": 0
+     },
+     "settle_ms": 467,
+     "step": "bg-fg-roundtrip-00-enter",
+     "step_ms": 2494
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_log": "",
+      "app_order_ok": false,
+      "armed": true,
+      "did_become_active": 0,
+      "did_enter_background": 0,
+      "field_text": "frostline",
+      "link_resume_ms": [],
+      "link_resumed_within_frames": 0,
+      "reason": "armed",
+      "responder_id": "parity.bgfg.field",
+      "scene_did_activate": 0,
+      "scene_did_enter_background": 0,
+      "scene_log": "",
+      "scene_order_ok": false,
+      "scroll_offset": 240,
+      "selection_range": [
+       3,
+       3
+      ],
+      "state": "active",
+      "timer_drift_ms": 0,
+      "timer_resume_ms": [],
+      "timer_ticks_gt0": false,
+      "will_enter_foreground": 0,
+      "will_resign_active": 0
+     },
+     "settle_ms": 747,
+     "step": "bg-fg-roundtrip-01-arm",
+     "step_ms": 2341
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 499,
+     "step": "bg-fg-roundtrip-02-home1",
+     "step_ms": 2192
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1223,
+     "step": "bg-fg-roundtrip-02b-activate1",
+     "step_ms": 1318
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 496,
+     "step": "bg-fg-roundtrip-03-home2",
+     "step_ms": 2196
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1295,
+     "step": "bg-fg-roundtrip-03b-activate2",
+     "step_ms": 1393
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 499,
+     "step": "bg-fg-roundtrip-04-home3",
+     "step_ms": 2205
+    },
+    {
+     "do": "activate",
+     "ok": true,
+     "settle_ms": 1293,
+     "step": "bg-fg-roundtrip-04b-activate3",
+     "step_ms": 3743
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "app_log": "will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active>will_resign_active>did_enter_background>will_enter_foreground>did_become_active",
+      "app_order_ok": true,
+      "armed": true,
+      "did_become_active": 3,
+      "did_enter_background": 3,
+      "field_text": "frostline",
+      "link_resume_ms": [
+       9,
+       11,
+       8,
+       12,
+       10
+      ],
+      "link_resumed_within_frames": 1,
+      "reason": "settled",
+      "responder_id": "parity.bgfg.field",
+      "scene_did_activate": 3,
+      "scene_did_enter_background": 3,
+      "scene_log": "will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate>will_deactivate>did_enter_background>will_enter_foreground>did_activate",
+      "scene_order_ok": true,
+      "scroll_offset": 240,
+      "selection_range": [
+       3,
+       3
+      ],
+      "state": "active",
+      "timer_drift_ms": 152,
+      "timer_resume_ms": [
+       75,
+       52,
+       49,
+       52,
+       58
+      ],
+      "timer_ticks_gt0": true,
+      "will_enter_foreground": 3,
+      "will_resign_active": 3
+     },
+     "settle_ms": 571,
+     "step": "bg-fg-roundtrip-05-check",
+     "step_ms": 1423
+    }
+   ],
+   "total_step_ms": 19305
+  }
+ ]
+}

@@ -1,0 +1,92 @@
+{
+ "probe": "keyboard-traits",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 537,
+     "step": "keyboard-traits-00-enter",
+     "step_ms": 2788
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "settle_ms": 568,
+     "step": "keyboard-traits-01-name",
+     "step_ms": 5900
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "settle_ms": 577,
+     "step": "keyboard-traits-02-email",
+     "step_ms": 6755
+    }
+   ],
+   "total_step_ms": 15443
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 550,
+     "step": "keyboard-traits-00-enter",
+     "step_ms": 2780
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "settle_ms": 590,
+     "step": "keyboard-traits-01-name",
+     "step_ms": 5866
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "settle_ms": 582,
+     "step": "keyboard-traits-02-email",
+     "step_ms": 5691
+    }
+   ],
+   "total_step_ms": 14337
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 496,
+     "step": "keyboard-traits-00-enter",
+     "step_ms": 2695
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "settle_ms": 596,
+     "step": "keyboard-traits-01-name",
+     "step_ms": 6240
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "settle_ms": 582,
+     "step": "keyboard-traits-02-email",
+     "step_ms": 5763
+    }
+   ],
+   "total_step_ms": 14698
+  }
+ ]
+}

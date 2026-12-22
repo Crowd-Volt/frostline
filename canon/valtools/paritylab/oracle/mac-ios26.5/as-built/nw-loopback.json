@@ -1,0 +1,194 @@
+{
+ "probe": "nw-loopback",
+ "runs": [
+  {
+   "final_receipt": {
+    "bytes_in": 13,
+    "client": "ready",
+    "client_error": "none",
+    "client_send_error": "none",
+    "client_sent": 1,
+    "done": "roundtrip",
+    "listener": "cancelled",
+    "path_is_loopback": true,
+    "path_status": "satisfied",
+    "payload": "ping:20261121",
+    "port_assigned": true,
+    "reply": "pong:20261121",
+    "run": 1,
+    "server_error": "none",
+    "server_got": "ping:20261121",
+    "server_send_error": "none",
+    "server_sent": 13
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle",
+      "run": 0
+     },
+     "settle_ms": 460,
+     "step": "nw-loopback-00-enter",
+     "step_ms": 2477
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bytes_in": 13,
+      "client": "ready",
+      "client_error": "none",
+      "client_send_error": "none",
+      "client_sent": 1,
+      "done": "roundtrip",
+      "listener": "cancelled",
+      "path_is_loopback": true,
+      "path_status": "satisfied",
+      "payload": "ping:20261121",
+      "port_assigned": true,
+      "reply": "pong:20261121",
+      "run": 1,
+      "server_error": "none",
+      "server_got": "ping:20261121",
+      "server_send_error": "none",
+      "server_sent": 13
+     },
+     "settle_ms": 469,
+     "step": "nw-loopback-01-run",
+     "step_ms": 2012
+    }
+   ],
+   "total_step_ms": 4489
+  },
+  {
+   "final_receipt": {
+    "bytes_in": 13,
+    "client": "ready",
+    "client_error": "none",
+    "client_send_error": "none",
+    "client_sent": 1,
+    "done": "roundtrip",
+    "listener": "cancelled",
+    "path_is_loopback": true,
+    "path_status": "satisfied",
+    "payload": "ping:20261121",
+    "port_assigned": true,
+    "reply": "pong:20261121",
+    "run": 1,
+    "server_error": "none",
+    "server_got": "ping:20261121",
+    "server_send_error": "none",
+    "server_sent": 13
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle",
+      "run": 0
+     },
+     "settle_ms": 460,
+     "step": "nw-loopback-00-enter",
+     "step_ms": 2507
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bytes_in": 13,
+      "client": "ready",
+      "client_error": "none",
+      "client_send_error": "none",
+      "client_sent": 1,
+      "done": "roundtrip",
+      "listener": "cancelled",
+      "path_is_loopback": true,
+      "path_status": "satisfied",
+      "payload": "ping:20261121",
+      "port_assigned": true,
+      "reply": "pong:20261121",
+      "run": 1,
+      "server_error": "none",
+      "server_got": "ping:20261121",
+      "server_send_error": "none",
+      "server_sent": 13
+     },
+     "settle_ms": 463,
+     "step": "nw-loopback-01-run",
+     "step_ms": 2000
+    }
+   ],
+   "total_step_ms": 4507
+  },
+  {
+   "final_receipt": {
+    "bytes_in": 13,
+    "client": "ready",
+    "client_error": "none",
+    "client_send_error": "none",
+    "client_sent": 1,
+    "done": "roundtrip",
+    "listener": "cancelled",
+    "path_is_loopback": true,
+    "path_status": "satisfied",
+    "payload": "ping:20261121",
+    "port_assigned": true,
+    "reply": "pong:20261121",
+    "run": 1,
+    "server_error": "none",
+    "server_got": "ping:20261121",
+    "server_send_error": "none",
+    "server_sent": 13
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle",
+      "run": 0
+     },
+     "settle_ms": 464,
+     "step": "nw-loopback-00-enter",
+     "step_ms": 2491
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bytes_in": 13,
+      "client": "ready",
+      "client_error": "none",
+      "client_send_error": "none",
+      "client_sent": 1,
+      "done": "roundtrip",
+      "listener": "cancelled",
+      "path_is_loopback": true,
+      "path_status": "satisfied",
+      "payload": "ping:20261121",
+      "port_assigned": true,
+      "reply": "pong:20261121",
+      "run": 1,
+      "server_error": "none",
+      "server_got": "ping:20261121",
+      "server_send_error": "none",
+      "server_sent": 13
+     },
+     "settle_ms": 470,
+     "step": "nw-loopback-01-run",
+     "step_ms": 2013
+    }
+   ],
+   "total_step_ms": 4504
+  }
+ ]
+}

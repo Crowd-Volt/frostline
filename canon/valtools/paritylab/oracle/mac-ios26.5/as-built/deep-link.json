@@ -1,0 +1,221 @@
+{
+ "probe": "deep-link",
+ "runs": [
+  {
+   "final_receipt": {
+    "last_host": "",
+    "last_path": "",
+    "last_query": {},
+    "last_scheme": "",
+    "last_source": "",
+    "open_result": "none",
+    "opens": 0,
+    "reason": "event",
+    "received": 0
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "last_host": "",
+      "last_path": "",
+      "open_result": "none",
+      "reason": "appear",
+      "received": 0
+     },
+     "settle_ms": 453,
+     "step": "deep-link-00-enter",
+     "step_ms": 2564
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "last_host": "probe",
+      "last_path": "/echo",
+      "last_query": {
+       "a": "1",
+       "b": "two",
+       "seed": "20261121"
+      },
+      "last_scheme": "paritylab",
+      "last_source": "onOpenURL",
+      "open_result": "ok",
+      "opens": 1,
+      "reason": "event",
+      "received": 1
+     },
+     "settle_ms": 457,
+     "step": "deep-link-01-open-self-url",
+     "step_ms": 1992
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "last_host": "",
+      "last_path": "",
+      "last_query": {},
+      "last_scheme": "",
+      "last_source": "",
+      "open_result": "none",
+      "opens": 0,
+      "reason": "event",
+      "received": 0
+     },
+     "settle_ms": 461,
+     "step": "deep-link-02-clear",
+     "step_ms": 2012
+    }
+   ],
+   "total_step_ms": 6568
+  },
+  {
+   "final_receipt": {
+    "last_host": "",
+    "last_path": "",
+    "last_query": {},
+    "last_scheme": "",
+    "last_source": "",
+    "open_result": "none",
+    "opens": 0,
+    "reason": "event",
+    "received": 0
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "last_host": "",
+      "last_path": "",
+      "open_result": "none",
+      "reason": "appear",
+      "received": 0
+     },
+     "settle_ms": 456,
+     "step": "deep-link-00-enter",
+     "step_ms": 2566
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "last_host": "probe",
+      "last_path": "/echo",
+      "last_query": {
+       "a": "1",
+       "b": "two",
+       "seed": "20261121"
+      },
+      "last_scheme": "paritylab",
+      "last_source": "onOpenURL",
+      "open_result": "ok",
+      "opens": 1,
+      "reason": "event",
+      "received": 1
+     },
+     "settle_ms": 447,
+     "step": "deep-link-01-open-self-url",
+     "step_ms": 1999
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "last_host": "",
+      "last_path": "",
+      "last_query": {},
+      "last_scheme": "",
+      "last_source": "",
+      "open_result": "none",
+      "opens": 0,
+      "reason": "event",
+      "received": 0
+     },
+     "settle_ms": 453,
+     "step": "deep-link-02-clear",
+     "step_ms": 2052
+    }
+   ],
+   "total_step_ms": 6617
+  },
+  {
+   "final_receipt": {
+    "last_host": "",
+    "last_path": "",
+    "last_query": {},
+    "last_scheme": "",
+    "last_source": "",
+    "open_result": "none",
+    "opens": 0,
+    "reason": "event",
+    "received": 0
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "last_host": "",
+      "last_path": "",
+      "open_result": "none",
+      "reason": "appear",
+      "received": 0
+     },
+     "settle_ms": 455,
+     "step": "deep-link-00-enter",
+     "step_ms": 2514
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "last_host": "probe",
+      "last_path": "/echo",
+      "last_query": {
+       "a": "1",
+       "b": "two",
+       "seed": "20261121"
+      },
+      "last_scheme": "paritylab",
+      "last_source": "onOpenURL",
+      "open_result": "ok",
+      "opens": 1,
+      "reason": "event",
+      "received": 1
+     },
+     "settle_ms": 469,
+     "step": "deep-link-01-open-self-url",
+     "step_ms": 2005
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "last_host": "",
+      "last_path": "",
+      "last_query": {},
+      "last_scheme": "",
+      "last_source": "",
+      "open_result": "none",
+      "opens": 0,
+      "reason": "event",
+      "received": 0
+     },
+     "settle_ms": 466,
+     "step": "deep-link-02-clear",
+     "step_ms": 2009
+    }
+   ],
+   "total_step_ms": 6528
+  }
+ ]
+}

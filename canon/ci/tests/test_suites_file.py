@@ -56,8 +56,9 @@ class SuitesFile(unittest.TestCase):
         self.assertEqual(len(roots), len(set(roots)))
 
     def test_the_public_section_names_nothing_that_is_lab_tooling(self):
+        # ParityLab is the one public folder there: the fixture app, and the pull request check that runs it (paritylab.yml)
         for p in suites_file()['public']['suites'] + suites_file()['public']['lint_roots']:
-            self.assertFalse(p.startswith('canon/valtools'), p)
+            self.assertFalse(p.startswith('canon/valtools') and p != 'canon/valtools/paritylab', p)
 
 
 class Loader(unittest.TestCase):

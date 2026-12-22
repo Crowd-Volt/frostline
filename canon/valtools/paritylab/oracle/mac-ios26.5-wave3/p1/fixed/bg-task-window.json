@@ -1,0 +1,287 @@
+{
+ "probe": "bg-task-window",
+ "runs": [
+  {
+   "final_receipt": {
+    "began": false,
+    "persisted_bytes": 65536,
+    "persisted_end_calls": 1,
+    "persisted_expired": 0,
+    "persisted_file_size": 65536,
+    "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+    "persisted_present": true,
+    "persisted_protection": "none",
+    "persisted_remaining_finite": false,
+    "persisted_remaining_samples": "max,max,max,max,max,max,max,max,max",
+    "register_ok": true
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_present": false,
+      "register_ok": true
+     },
+     "settle_ms": 441,
+     "step": "bg-task-window-00-enter",
+     "step_ms": 5290
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 457,
+     "step": "bg-task-window-01-submit",
+     "step_ms": 1896
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "began": true,
+      "fg_remaining_unlimited": true,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "task_valid": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 458,
+     "step": "bg-task-window-02-begin",
+     "step_ms": 1903
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 432,
+     "step": "bg-task-window-03-home",
+     "step_ms": 4515
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_bytes": 65536,
+      "persisted_end_calls": 1,
+      "persisted_expired": 0,
+      "persisted_file_size": 65536,
+      "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+      "persisted_present": true,
+      "persisted_protection": "none",
+      "persisted_remaining_finite": false,
+      "persisted_remaining_samples": "max,max,max,max,max,max,max,max,max",
+      "register_ok": true
+     },
+     "settle_ms": 466,
+     "step": "bg-task-window-04-relaunch",
+     "step_ms": 4510
+    }
+   ],
+   "total_step_ms": 18114
+  },
+  {
+   "final_receipt": {
+    "began": false,
+    "persisted_bytes": 65536,
+    "persisted_end_calls": 1,
+    "persisted_expired": 0,
+    "persisted_file_size": 65536,
+    "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+    "persisted_present": true,
+    "persisted_protection": "none",
+    "persisted_remaining_finite": false,
+    "persisted_remaining_samples": "max,max,max,max,max,max,max,max,max",
+    "register_ok": true
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_present": false,
+      "register_ok": true
+     },
+     "settle_ms": 434,
+     "step": "bg-task-window-00-enter",
+     "step_ms": 5363
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 461,
+     "step": "bg-task-window-01-submit",
+     "step_ms": 1932
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "began": true,
+      "fg_remaining_unlimited": true,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "task_valid": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 473,
+     "step": "bg-task-window-02-begin",
+     "step_ms": 1964
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 472,
+     "step": "bg-task-window-03-home",
+     "step_ms": 4568
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_bytes": 65536,
+      "persisted_end_calls": 1,
+      "persisted_expired": 0,
+      "persisted_file_size": 65536,
+      "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+      "persisted_present": true,
+      "persisted_protection": "none",
+      "persisted_remaining_finite": false,
+      "persisted_remaining_samples": "max,max,max,max,max,max,max,max,max",
+      "register_ok": true
+     },
+     "settle_ms": 464,
+     "step": "bg-task-window-04-relaunch",
+     "step_ms": 4644
+    }
+   ],
+   "total_step_ms": 18471
+  },
+  {
+   "final_receipt": {
+    "began": false,
+    "persisted_bytes": 65536,
+    "persisted_end_calls": 1,
+    "persisted_expired": 0,
+    "persisted_file_size": 65536,
+    "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+    "persisted_present": true,
+    "persisted_protection": "none",
+    "persisted_remaining_finite": false,
+    "persisted_remaining_samples": "max,max,max,max,max,max,max,max,max",
+    "register_ok": true
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_present": false,
+      "register_ok": true
+     },
+     "settle_ms": 437,
+     "step": "bg-task-window-00-enter",
+     "step_ms": 5490
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 463,
+     "step": "bg-task-window-01-submit",
+     "step_ms": 1947
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "began": true,
+      "fg_remaining_unlimited": true,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "task_valid": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 469,
+     "step": "bg-task-window-02-begin",
+     "step_ms": 1969
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 470,
+     "step": "bg-task-window-03-home",
+     "step_ms": 4572
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_bytes": 65536,
+      "persisted_end_calls": 1,
+      "persisted_expired": 0,
+      "persisted_file_size": 65536,
+      "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+      "persisted_present": true,
+      "persisted_protection": "none",
+      "persisted_remaining_finite": false,
+      "persisted_remaining_samples": "max,max,max,max,max,max,max,max,max",
+      "register_ok": true
+     },
+     "settle_ms": 468,
+     "step": "bg-task-window-04-relaunch",
+     "step_ms": 4623
+    }
+   ],
+   "total_step_ms": 18601
+  }
+ ]
+}

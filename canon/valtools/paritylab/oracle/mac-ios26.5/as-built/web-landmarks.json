@@ -1,0 +1,50 @@
+{
+ "probe": "web-landmarks",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 541,
+     "step": "web-landmarks-00-enter",
+     "step_ms": 4745
+    }
+   ],
+   "total_step_ms": 4745
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 553,
+     "step": "web-landmarks-00-enter",
+     "step_ms": 4657
+    }
+   ],
+   "total_step_ms": 4657
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 540,
+     "step": "web-landmarks-00-enter",
+     "step_ms": 4650
+    }
+   ],
+   "total_step_ms": 4650
+  }
+ ]
+}

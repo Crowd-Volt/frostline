@@ -1,0 +1,2166 @@
+{
+ "app": "paritylab",
+ "bundle": "dev.frostline.parity.lab",
+ "tz": "UTC",
+ "single_launch_routed": true,
+ "wave": 3,
+ "tier": "P1",
+ "steps": [
+  {
+   "name": "00-launch-home",
+   "do": "launch",
+   "budget_s": 0,
+   "expect": [
+    "parity.route.bg-task-window",
+    "parity.route.keyboard-avoidance-hw",
+    "parity.route.rtl-mirroring"
+   ]
+  },
+  {
+   "name": "bg-task-window-00-enter",
+   "probe": "bg-task-window",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.bg-task-window",
+   "expect": [
+    "parity.bgtask.receipt",
+    "parity.bgtask.begin"
+   ],
+   "expect_receipt": {
+    "id": "parity.bgtask.receipt",
+    "equals": {
+     "began": false
+    },
+    "has": [
+     "register_ok",
+     "persisted_present"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "bg-task-window-01-submit",
+   "probe": "bg-task-window",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.bgtask.submit",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgtask.receipt",
+    "equals": {
+     "register_ok": true,
+     "permitted_ids": 2
+    },
+    "has": [
+     "refresh_submit_error",
+     "processing_submit_error",
+     "unknown_id_submit_error"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "bg-task-window-02-begin",
+   "probe": "bg-task-window",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.bgtask.begin",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgtask.receipt",
+    "equals": {
+     "began": true,
+     "task_valid": true,
+     "fg_remaining_unlimited": true,
+     "app_state": "active"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "bg-task-window-03-home",
+   "probe": "bg-task-window",
+   "do": "home",
+   "budget_s": 3.2,
+   "seconds": 3.0,
+   "capture": false
+  },
+  {
+   "name": "bg-task-window-04-relaunch",
+   "probe": "bg-task-window",
+   "do": "relaunch",
+   "budget_s": 2.0,
+   "env": {
+    "PARITY_ROUTE": "bg-task-window"
+   },
+   "expect": [
+    "parity.bgtask.receipt"
+   ],
+   "expect_timeout": 6,
+   "expect_receipt": {
+    "id": "parity.bgtask.receipt",
+    "equals": {
+     "persisted_present": true,
+     "persisted_end_calls": 1,
+     "persisted_expired": 0,
+     "persisted_bytes": 65536,
+     "persisted_file_size": 65536,
+     "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end"
+    },
+    "has": [
+     "persisted_protection",
+     "persisted_remaining_finite",
+     "persisted_remaining_samples"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "geo-posture-layout-00-enter",
+   "probe": "geo-posture-layout",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.geo-posture-layout",
+   "expect": [
+    "parity.geoposture.receipt",
+    "parity.geoposture.card.A"
+   ],
+   "expect_receipt": {
+    "id": "parity.geoposture.receipt",
+    "equals": {
+     "hinge_api_present": false,
+     "reserved_regions": "",
+     "pid_unchanged": true
+    },
+    "has": [
+     "posture_log"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "geo-posture-layout-01-rotate-landscape",
+   "probe": "geo-posture-layout",
+   "do": "rotate",
+   "budget_s": 2.5,
+   "to": "landscapeLeft",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.geoposture.receipt",
+    "equals": {
+     "posture_log": "portrait,landscape",
+     "cards_inside_safe_area": true,
+     "no_content_under_reserved_region": true,
+     "pid_unchanged": true
+    },
+    "has": [
+     "layout_frames_hash_landscape",
+     "card_frames",
+     "size_classes"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-posture-layout-02-rotate-portrait",
+   "probe": "geo-posture-layout",
+   "do": "rotate",
+   "budget_s": 2.5,
+   "to": "portrait",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.geoposture.receipt",
+    "equals": {
+     "posture_log": "portrait,landscape,portrait",
+     "relayout_both_ways": true,
+     "cards_inside_safe_area": true,
+     "hinge_api_present": false,
+     "provider": "rotate",
+     "pid_unchanged": true
+    },
+    "has": [
+     "layout_frames_hash_portrait",
+     "layout_frames_hash_landscape"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-posture-layout-03-rotate-landscape-right",
+   "probe": "geo-posture-layout",
+   "do": "rotate",
+   "budget_s": 2.5,
+   "to": "landscapeRight",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geoposture.receipt",
+    "equals": {
+     "posture_log": "portrait,landscape,portrait,landscape",
+     "cards_inside_safe_area": true
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-posture-layout-04-rotate-home",
+   "probe": "geo-posture-layout",
+   "do": "rotate",
+   "budget_s": 2.0,
+   "to": "portrait",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geoposture.receipt",
+    "equals": {
+     "posture_log": "portrait,landscape,portrait,landscape,portrait",
+     "relayout_both_ways": true
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "websocket-stream-00-enter",
+   "probe": "websocket-stream",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.websocket-stream",
+   "expect": [
+    "parity.wsstream.receipt",
+    "parity.wsstream.run"
+   ],
+   "expect_receipt": {
+    "id": "parity.wsstream.receipt",
+    "equals": {
+     "done": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "websocket-stream-01-run",
+   "probe": "websocket-stream",
+   "do": "tap",
+   "budget_s": 7.5,
+   "id": "parity.wsstream.run",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.wsstream.receipt",
+    "equals": {
+     "server_ready": true,
+     "messages": "echo:hello,echo:world",
+     "script_failure": "none",
+     "ping_ok": true,
+     "server_close_info": "4001:bye",
+     "server_connections": 2,
+     "sse_content_type": "text/event-stream",
+     "sse_events_before_cancel": 3,
+     "sse_server_closed_early": 1,
+     "done": true
+    },
+    "has": [
+     "client_close_codes_seen_by_server",
+     "server_connections_ended",
+     "server_close_frames",
+     "server_receive_errors",
+     "ws_open_count",
+     "receive_error_after_server_close",
+     "task_close_code",
+     "server_text_frames",
+     "sse_server_completed"
+    ],
+    "timeout": 12
+   }
+  },
+  {
+   "name": "cookies-ats-localnet-00-enter",
+   "probe": "cookies-ats-localnet",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.cookies-ats-localnet",
+   "expect": [
+    "parity.cookies.receipt",
+    "parity.cookies.set"
+   ],
+   "expect_receipt": {
+    "id": "parity.cookies.receipt",
+    "equals": {
+     "ready": true
+    },
+    "has": [
+     "cookie_count_at_enter"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "cookies-ats-localnet-01-ats",
+   "probe": "cookies-ats-localnet",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.cookies.ats",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.cookies.receipt",
+    "equals": {
+     "ats_blocked_error_code": -1022,
+     "ats_exception_passed_ats": true
+    },
+    "has": [
+     "ats_blocked_domain",
+     "ats_exception_error_code"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "cookies-ats-localnet-02-set",
+   "probe": "cookies-ats-localnet",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.cookies.set",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.cookies.receipt",
+    "equals": {
+     "set_status": 200,
+     "set_error": "none",
+     "jar_cookie_names": "paritycookie"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "cookies-ats-localnet-03-echo",
+   "probe": "cookies-ats-localnet",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.cookies.echo",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.cookies.receipt",
+    "equals": {
+     "echo_cookie_header": "paritycookie=v1",
+     "server_with_cookie": 1,
+     "server_without_cookie": 0
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "cookies-ats-localnet-04-bonjour",
+   "probe": "cookies-ats-localnet",
+   "do": "tap",
+   "budget_s": 2.5,
+   "id": "parity.cookies.bonjour",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.cookies.receipt",
+    "equals": {
+     "bonjour_done": true
+    },
+    "has": [
+     "bonjour_results",
+     "bonjour_result_count"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "cookies-ats-localnet-06-webkit",
+   "probe": "cookies-ats-localnet",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.cookies.webkit",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.cookies.receipt",
+    "has": [
+     "wk_cookie_names",
+     "wk_sees_urlsession_cookie"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "cookies-ats-localnet-04b-allow",
+   "probe": "cookies-ats-localnet",
+   "do": "tap_any",
+   "budget_s": 0.3,
+   "labels": [
+    "Allow",
+    "OK"
+   ],
+   "in": "springboard",
+   "optional": true,
+   "prompt_timeout": 1,
+   "capture": false
+  },
+  {
+   "name": "cookies-ats-localnet-07-home",
+   "probe": "cookies-ats-localnet",
+   "do": "home",
+   "budget_s": 0.6,
+   "seconds": 0.6,
+   "capture": false
+  },
+  {
+   "name": "cookies-ats-localnet-08-relaunch",
+   "probe": "cookies-ats-localnet",
+   "do": "relaunch",
+   "budget_s": 1.4,
+   "env": {
+    "PARITY_ROUTE": "cookies-ats-localnet"
+   },
+   "expect": [
+    "parity.cookies.echo"
+   ],
+   "expect_timeout": 6
+  },
+  {
+   "name": "cookies-ats-localnet-09-echo-after",
+   "probe": "cookies-ats-localnet",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.cookies.echo",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.cookies.receipt",
+    "equals": {
+     "echo_cookie_header": "paritycookie=v1"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "audio-session-route-00-enter",
+   "probe": "audio-session-route",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.audio-session-route",
+   "expect": [
+    "parity.audiosession.receipt",
+    "parity.audiosession.configure"
+   ],
+   "expect_receipt": {
+    "id": "parity.audiosession.receipt",
+    "equals": {
+     "configured": false,
+     "engine_running": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "audio-session-route-01-configure",
+   "probe": "audio-session-route",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.audiosession.configure",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.audiosession.receipt",
+    "equals": {
+     "configured": true,
+     "configure_error": "none",
+     "category": "AVAudioSessionCategoryPlayback",
+     "mode": "AVAudioSessionModeDefault",
+     "sample_rate_positive": true,
+     "output_channels_positive": true
+    },
+    "has": [
+     "output_ports",
+     "output_port_count",
+     "category_options",
+     "other_audio_playing"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "audio-session-route-02-play",
+   "probe": "audio-session-route",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.audiosession.play",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.audiosession.receipt",
+    "equals": {
+     "engine_error": "none",
+     "engine_running": true,
+     "player_playing": true
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "audio-session-route-03-nowplaying",
+   "probe": "audio-session-route",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.audiosession.nowplaying",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.audiosession.receipt",
+    "equals": {
+     "playback_state": "playing",
+     "commands_registered": "play,pause",
+     "play_command_enabled": true,
+     "now_playing_key_count": 4
+    },
+    "has": [
+     "now_playing_keys"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "audio-session-route-04-home",
+   "probe": "audio-session-route",
+   "do": "home",
+   "budget_s": 3.2,
+   "seconds": 3.0,
+   "capture": false
+  },
+  {
+   "name": "audio-session-route-05-relaunch",
+   "probe": "audio-session-route",
+   "do": "relaunch",
+   "budget_s": 1.8,
+   "env": {
+    "PARITY_ROUTE": "audio-session-route"
+   },
+   "expect": [
+    "parity.audiosession.receipt"
+   ],
+   "expect_timeout": 6,
+   "expect_receipt": {
+    "id": "parity.audiosession.receipt",
+    "equals": {
+     "persisted_present": true,
+     "persisted_engine_running_in_background": true,
+     "persisted_state_in_background": "background"
+    },
+    "timeout": 5
+   }
+  },
+  {
+   "name": "video-scrub-00-enter",
+   "probe": "video-scrub",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.video-scrub",
+   "expect": [
+    "parity.videoscrub.receipt",
+    "parity.videoscrub.run"
+   ],
+   "expect_receipt": {
+    "id": "parity.videoscrub.receipt",
+    "equals": {
+     "generated": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "video-scrub-01-run",
+   "probe": "video-scrub",
+   "do": "tap",
+   "budget_s": 5.5,
+   "id": "parity.videoscrub.run",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.videoscrub.receipt",
+    "equals": {
+     "generated": true,
+     "writer_error": "none",
+     "clip_source": "asset_writer",
+     "video_tracks": 1,
+     "natural_size": "160x90",
+     "reader_frames": 12,
+     "pts_monotonic": true,
+     "generator_colors_ok": "1,1,1,1",
+     "generator_errors": 0,
+     "presented_frame_index": "6,2,9,0",
+     "seek_error_frames": 0,
+     "done": true
+    },
+    "has": [
+     "duration_s"
+    ],
+    "timeout": 9
+   }
+  },
+  {
+   "name": "player-fullscreen-pip-captions-00-enter",
+   "probe": "player-fullscreen-pip-captions",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.player-fullscreen-pip-captions",
+   "expect": [
+    "parity.playerpip.receipt",
+    "parity.playerpip.present"
+   ],
+   "expect_receipt": {
+    "id": "parity.playerpip.receipt",
+    "equals": {
+     "presented_count": 0,
+     "dismissed_count": 0
+    },
+    "has": [
+     "pip_supported",
+     "caption_display_type",
+     "caption_foreground_opacity",
+     "caption_font_scale"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "player-fullscreen-pip-captions-01-present",
+   "probe": "player-fullscreen-pip-captions",
+   "do": "tap",
+   "budget_s": 2.0,
+   "id": "parity.playerpip.present",
+   "capture": true
+  },
+  {
+   "name": "player-fullscreen-pip-captions-02-controls",
+   "probe": "player-fullscreen-pip-captions",
+   "do": "tap_at",
+   "budget_s": 0.6,
+   "at": [
+    0.5,
+    0.5
+   ],
+   "capture": false
+  },
+  {
+   "name": "player-fullscreen-pip-captions-03-done",
+   "probe": "player-fullscreen-pip-captions",
+   "do": "tap_any",
+   "budget_s": 1.5,
+   "labels": [
+    "Done",
+    "Close"
+   ],
+   "prompt_timeout": 3,
+   "capture": false
+  },
+  {
+   "name": "player-fullscreen-pip-captions-04-sync",
+   "probe": "player-fullscreen-pip-captions",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.playerpip.sync",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.playerpip.receipt",
+    "equals": {
+     "presented_count": 1,
+     "allows_pip": true,
+     "legible_group_present": false,
+     "legible_options": 0,
+     "audible_group_present": false,
+     "still_presented": false
+    },
+    "has": [
+     "presented_class",
+     "selected_option_after_set"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "photo-picker-00-enter",
+   "probe": "photo-picker",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.photo-picker",
+   "expect": [
+    "parity.photopicker.receipt",
+    "parity.photopicker.present"
+   ],
+   "expect_receipt": {
+    "id": "parity.photopicker.receipt",
+    "equals": {
+     "presented_count": 0,
+     "finished_calls": 0,
+     "swiftui_presented": 0
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "photo-picker-01-present",
+   "probe": "photo-picker",
+   "do": "tap",
+   "budget_s": 2.0,
+   "id": "parity.photopicker.present",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.photopicker.receipt",
+    "equals": {
+     "presented_count": 1,
+     "config_limit": 3,
+     "config_filter": "images"
+    },
+    "has": [
+     "presented_class"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "photo-picker-02-cancel",
+   "probe": "photo-picker",
+   "do": "tap_any",
+   "budget_s": 1.5,
+   "labels": [
+    "Cancel"
+   ],
+   "prompt_timeout": 4,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.photopicker.receipt",
+    "equals": {
+     "finished_calls": 1,
+     "selection_count": 0,
+     "cancel_path": "didFinish_empty"
+    },
+    "has": [
+     "library_authorization",
+     "item_provider_types"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "photo-picker-03-swiftui",
+   "probe": "photo-picker",
+   "do": "tap",
+   "budget_s": 1.5,
+   "id": "parity.photopicker.swiftui",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.photopicker.receipt",
+    "equals": {
+     "swiftui_presented": 1
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "photo-picker-04-swiftui-cancel",
+   "probe": "photo-picker",
+   "do": "tap_any",
+   "budget_s": 1.5,
+   "labels": [
+    "Cancel"
+   ],
+   "prompt_timeout": 4,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.photopicker.receipt",
+    "equals": {
+     "swiftui_dismissed": 1
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "document-picker-00-enter",
+   "probe": "document-picker",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.document-picker",
+   "expect": [
+    "parity.docpicker.receipt",
+    "parity.docpicker.import"
+   ],
+   "expect_receipt": {
+    "id": "parity.docpicker.receipt",
+    "equals": {
+     "import_presented": 0,
+     "sample_pdf_present": true,
+     "pick_calls": 0,
+     "cancel_calls": 0
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "document-picker-01-import",
+   "probe": "document-picker",
+   "do": "tap",
+   "budget_s": 1.2,
+   "id": "parity.docpicker.import",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.docpicker.receipt",
+    "equals": {
+     "import_presented": 1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "document-picker-02-import-cancel",
+   "probe": "document-picker",
+   "do": "tap_any",
+   "budget_s": 1.0,
+   "labels": [
+    "Cancel"
+   ],
+   "prompt_timeout": 4,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.docpicker.receipt",
+    "equals": {
+     "cancel_calls": 1,
+     "pick_calls": 0,
+     "last_kind": "import"
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "document-picker-02b-settle",
+   "probe": "document-picker",
+   "do": "wait",
+   "budget_s": 0.6,
+   "seconds": 3.0,
+   "capture": false
+  },
+  {
+   "name": "document-picker-03-export",
+   "probe": "document-picker",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.docpicker.export",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.docpicker.receipt",
+    "equals": {
+     "export_presented": 1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "document-picker-04-export-safety-dismiss",
+   "probe": "document-picker",
+   "do": "wait",
+   "budget_s": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.docpicker.receipt",
+    "equals": {
+     "export_presented": 1,
+     "pick_calls": 0
+    },
+    "has": [
+     "cancel_calls"
+    ],
+    "timeout": 2
+   },
+   "seconds": 4.5
+  },
+  {
+   "name": "document-picker-05-quicklook",
+   "probe": "document-picker",
+   "do": "tap",
+   "budget_s": 1.2,
+   "id": "parity.docpicker.quicklook",
+   "capture": true
+  },
+  {
+   "name": "document-picker-06-ql-done",
+   "probe": "document-picker",
+   "do": "tap_any",
+   "budget_s": 1.0,
+   "labels": [
+    "Done",
+    "Close",
+    "close"
+   ],
+   "prompt_timeout": 3,
+   "capture": false
+  },
+  {
+   "name": "document-picker-07-read",
+   "probe": "document-picker",
+   "do": "tap",
+   "budget_s": 0.5,
+   "id": "parity.docpicker.read",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.docpicker.receipt",
+    "equals": {
+     "ql_presented": 1,
+     "ql_item_count": 1,
+     "ql_current_index": 0,
+     "ql_still_presented": false,
+     "ql_dismissed": 1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "context-edit-menu-00-enter",
+   "probe": "context-edit-menu",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.context-edit-menu",
+   "expect": [
+    "parity.ctxmenu.receipt",
+    "parity.ctx.card",
+    "parity.ctx.edit"
+   ],
+   "expect_receipt": {
+    "id": "parity.ctxmenu.receipt",
+    "equals": {
+     "provider_calls": 0,
+     "menu_displays": 0,
+     "menu_ends": 0,
+     "edit_displays": 0
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "context-edit-menu-01-hold",
+   "probe": "context-edit-menu",
+   "do": "long_press",
+   "budget_s": 1.8,
+   "id": "parity.ctx.card",
+   "duration": 1.2,
+   "capture": true,
+   "expect": [
+    "Pin"
+   ],
+   "expect_timeout": 3,
+   "expect_receipt": {
+    "id": "parity.ctxmenu.receipt",
+    "equals": {
+     "provider_calls": 1,
+     "menu_displays": 1,
+     "menu_items_in_order": "Copy,Pin,Delete"
+    },
+    "has": [
+     "preview_frame"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "context-edit-menu-02-pin",
+   "probe": "context-edit-menu",
+   "do": "tap_text",
+   "budget_s": 1.0,
+   "label": "Pin",
+   "exact": true,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.ctxmenu.receipt",
+    "equals": {
+     "action_receipts": "pin",
+     "menu_ends": 1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "context-edit-menu-03-edit",
+   "probe": "context-edit-menu",
+   "do": "tap",
+   "budget_s": 1.2,
+   "id": "parity.ctx.edit",
+   "capture": true,
+   "expect": [
+    "Copy"
+   ],
+   "expect_timeout": 3,
+   "expect_receipt": {
+    "id": "parity.ctxmenu.receipt",
+    "equals": {
+     "edit_displays": 1,
+     "edit_items_in_order": "Copy,Look Up,Share"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "context-edit-menu-04-copy",
+   "probe": "context-edit-menu",
+   "do": "tap_text",
+   "budget_s": 1.0,
+   "label": "Copy",
+   "exact": true,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.ctxmenu.receipt",
+    "equals": {
+     "edit_action_receipts": "copy",
+     "pasteboard_text": "frostline-edit-menu",
+     "edit_dismissals": 1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "context-edit-menu-05-edit-again",
+   "probe": "context-edit-menu",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.ctx.edit",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.ctxmenu.receipt",
+    "equals": {
+     "edit_displays": 2
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "context-edit-menu-06-dismiss",
+   "probe": "context-edit-menu",
+   "do": "tap_at",
+   "budget_s": 0.8,
+   "id": "parity.ctx.card",
+   "at": [
+    0.5,
+    3.5
+   ],
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.ctxmenu.receipt",
+    "equals": {
+     "edit_dismissals": 2
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "notif-remote-sim-00-enter",
+   "probe": "notif-remote-sim",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.notif-remote-sim",
+   "expect": [
+    "parity.notifremote.receipt",
+    "parity.notifremote.auth"
+   ],
+   "expect_receipt": {
+    "id": "parity.notifremote.receipt",
+    "equals": {
+     "wake_count": 0,
+     "handler_calls": 0,
+     "simulated_wakes": 0,
+     "external_wake_count": 0
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "notif-remote-sim-01-auth",
+   "probe": "notif-remote-sim",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.notifremote.auth",
+   "capture": false
+  },
+  {
+   "name": "notif-remote-sim-01b-allow",
+   "probe": "notif-remote-sim",
+   "do": "tap_any",
+   "budget_s": 1.5,
+   "labels": [
+    "Allow",
+    "Allow Notifications"
+   ],
+   "in": "springboard",
+   "optional": true,
+   "prompt_timeout": 3,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.notifremote.receipt",
+    "equals": {
+     "auth": "granted"
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "notif-remote-sim-02-register",
+   "probe": "notif-remote-sim",
+   "do": "tap",
+   "budget_s": 2.5,
+   "id": "parity.notifremote.register",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.notifremote.receipt",
+    "equals": {
+     "register_requested": true
+    },
+    "has": [
+     "token_length",
+     "register_error"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "notif-remote-sim-03-simulate",
+   "probe": "notif-remote-sim",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.notifremote.simulate",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.notifremote.receipt",
+    "equals": {
+     "simulated_wakes": 1,
+     "handler_calls": 1,
+     "handler_result": "newData",
+     "wake_count": 1,
+     "external_wake_count": 0,
+     "category_registered": true
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "notif-remote-sim-04-badge",
+   "probe": "notif-remote-sim",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.notifremote.badge",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.notifremote.receipt",
+    "equals": {
+     "badge_error": "none"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "location-sim-00-enter",
+   "probe": "location-sim",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.location-sim",
+   "expect": [
+    "parity.locsim.receipt",
+    "parity.locsim.auth"
+   ],
+   "expect_receipt": {
+    "id": "parity.locsim.receipt",
+    "equals": {
+     "auth_status": "notDetermined"
+    },
+    "has": [
+     "location_services_enabled",
+     "region_monitoring_available",
+     "significant_available"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "location-sim-01-auth",
+   "probe": "location-sim",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.locsim.auth",
+   "capture": false
+  },
+  {
+   "name": "location-sim-01b-allow",
+   "probe": "location-sim",
+   "do": "tap_any",
+   "budget_s": 1.5,
+   "labels": [
+    "Allow While Using App",
+    "Allow Once",
+    "Allow"
+   ],
+   "in": "springboard",
+   "prompt_timeout": 4,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.locsim.receipt",
+    "equals": {
+     "auth_status": "authorizedWhenInUse"
+    },
+    "has": [
+     "auth_log",
+     "accuracy_authorization"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "location-sim-02-once",
+   "probe": "location-sim",
+   "do": "tap",
+   "budget_s": 2.5,
+   "id": "parity.locsim.once",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.locsim.receipt",
+    "equals": {
+     "once_resolved": true
+    },
+    "has": [
+     "updates",
+     "failures",
+     "coordinates"
+    ],
+    "timeout": 16
+   }
+  },
+  {
+   "name": "location-sim-03-region",
+   "probe": "location-sim",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.locsim.region",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.locsim.receipt",
+    "has": [
+     "region_monitoring_available",
+     "significant_available",
+     "region_events"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "map-projection-annotation-00-enter",
+   "probe": "map-projection-annotation",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.map-projection-annotation",
+   "expect": [
+    "parity.mapproj.receipt",
+    "parity.map.view",
+    "parity.map.measure"
+   ],
+   "expect_receipt": {
+    "id": "parity.mapproj.receipt",
+    "equals": {
+     "measured": false,
+     "pins": 4
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "map-projection-annotation-01-measure",
+   "probe": "map-projection-annotation",
+   "do": "tap",
+   "budget_s": 2.0,
+   "id": "parity.map.measure",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.mapproj.receipt",
+    "equals": {
+     "measured": true,
+     "pins_visible": 4,
+     "tile_server": true,
+     "tile_requests_positive": true
+    },
+    "has": [
+     "projection_points",
+     "region_center",
+     "region_span",
+     "map_frame",
+     "overlay_added"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "map-projection-annotation-02-tap-a",
+   "probe": "map-projection-annotation",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.map.pin.A",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.mapproj.receipt",
+    "equals": {
+     "annotation_hit_order": "A"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "map-projection-annotation-03-tap-c",
+   "probe": "map-projection-annotation",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.map.pin.C",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.mapproj.receipt",
+    "equals": {
+     "annotation_hit_order": "A,C"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "map-projection-annotation-04-pan",
+   "probe": "map-projection-annotation",
+   "do": "drag",
+   "budget_s": 1.2,
+   "id": "parity.map.view",
+   "from": [
+    0.5,
+    0.3
+   ],
+   "to": [
+    0.5,
+    0.7
+   ],
+   "velocity": "slow",
+   "press": 0.1,
+   "capture": false
+  },
+  {
+   "name": "map-projection-annotation-05-measure-after",
+   "probe": "map-projection-annotation",
+   "do": "tap",
+   "budget_s": 0.6,
+   "id": "parity.map.measure",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.mapproj.receipt",
+    "equals": {
+     "pan_moved": true
+    },
+    "has": [
+     "projection_points",
+     "region_center"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "local-auth-biometry-00-enter",
+   "probe": "local-auth-biometry",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.local-auth-biometry",
+   "expect": [
+    "parity.localauth.receipt",
+    "parity.localauth.check"
+   ],
+   "expect_receipt": {
+    "id": "parity.localauth.receipt",
+    "equals": {
+     "checked": false,
+     "evaluate_called": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "local-auth-biometry-01-check",
+   "probe": "local-auth-biometry",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.localauth.check",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.localauth.receipt",
+    "equals": {
+     "checked": true,
+     "policy_result_consistent": true,
+     "can_biometry": false
+    },
+    "has": [
+     "biometry_error_code",
+     "biometry_type",
+     "can_passcode",
+     "passcode_error_code",
+     "error_domain"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "local-auth-biometry-02-keychain",
+   "probe": "local-auth-biometry",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.localauth.keychain",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.localauth.receipt",
+    "equals": {
+     "acl_created": true
+    },
+    "has": [
+     "keychain_add_status",
+     "keychain_read_status",
+     "item_readable"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "local-auth-biometry-03-evaluate",
+   "probe": "local-auth-biometry",
+   "do": "tap",
+   "budget_s": 1.5,
+   "id": "parity.localauth.evaluate",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.localauth.receipt",
+    "equals": {
+     "evaluate_called": true
+    },
+    "has": [
+     "evaluate_result",
+     "evaluate_error_code"
+    ],
+    "timeout": 8
+   }
+  },
+  {
+   "name": "keychain-groups-extension-00-enter",
+   "probe": "keychain-groups-extension",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.keychain-groups-extension",
+   "expect": [
+    "parity.keygroups.receipt",
+    "parity.keygroups.write"
+   ],
+   "expect_receipt": {
+    "id": "parity.keygroups.receipt",
+    "equals": {
+     "extension_present": false,
+     "wrote": false
+    },
+    "has": [
+     "start_suite_value",
+     "start_keychain_status"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "keychain-groups-extension-01-write",
+   "probe": "keychain-groups-extension",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.keygroups.write",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.keygroups.receipt",
+    "equals": {
+     "wrote": true,
+     "suite_nonnil": true,
+     "keychain_add_status": 0,
+     "keychain_attr_status": 0,
+     "after_write_suite_value": "frostline-group-20261121",
+     "after_write_keychain_status": 0,
+     "after_write_keychain_value": "frostline-group-20261121"
+    },
+    "has": [
+     "explicit_group_status",
+     "assigned_group_has_bundle_id",
+     "group_container_present"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "keychain-groups-extension-02-home",
+   "probe": "keychain-groups-extension",
+   "do": "home",
+   "budget_s": 3.0,
+   "seconds": 2.5,
+   "capture": false
+  },
+  {
+   "name": "keychain-groups-extension-03-relaunch",
+   "probe": "keychain-groups-extension",
+   "do": "relaunch",
+   "budget_s": 2.0,
+   "env": {
+    "PARITY_ROUTE": "keychain-groups-extension"
+   },
+   "expect": [
+    "parity.keygroups.receipt"
+   ],
+   "expect_timeout": 6,
+   "expect_receipt": {
+    "id": "parity.keygroups.receipt",
+    "equals": {
+     "wrote": false,
+     "start_suite_value": "frostline-group-20261121",
+     "start_keychain_status": 0,
+     "start_keychain_value": "frostline-group-20261121"
+    },
+    "timeout": 5
+   }
+  },
+  {
+   "name": "textkit-bidi-layout-00-enter",
+   "probe": "textkit-bidi-layout",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.textkit-bidi-layout",
+   "expect": [
+    "parity.textkit.receipt",
+    "parity.textkit.measure"
+   ],
+   "expect_receipt": {
+    "id": "parity.textkit.receipt",
+    "equals": {
+     "done": false,
+     "strings": 6
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "textkit-bidi-layout-01-measure",
+   "probe": "textkit-bidi-layout",
+   "do": "tap",
+   "budget_s": 3.0,
+   "id": "parity.textkit.measure",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.textkit.receipt",
+    "equals": {
+     "done": true,
+     "lines_monotone_ok": true
+    },
+    "has": [
+     "layout_sf_200",
+     "layout_sf_280",
+     "layout_sf_360",
+     "layout_ny_200",
+     "layout_ny_280",
+     "layout_ny_360",
+     "layout_mono_200",
+     "layout_mono_280",
+     "layout_mono_360",
+     "layout_emoji_200",
+     "layout_emoji_280",
+     "layout_emoji_360",
+     "layout_cjk_200",
+     "layout_cjk_280",
+     "layout_cjk_360",
+     "layout_bidi_200",
+     "layout_bidi_280",
+     "layout_bidi_360"
+    ],
+    "gt": {
+     "bidi_rtl_runs": 0
+    },
+    "timeout": 6
+   }
+  },
+  {
+   "name": "materials-vibrancy-00-enter",
+   "probe": "materials-vibrancy",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.materials-vibrancy",
+   "expect": [
+    "parity.materials.receipt",
+    "parity.materials.measure",
+    "parity.materials.canvas"
+   ],
+   "expect_receipt": {
+    "id": "parity.materials.receipt",
+    "equals": {
+     "measured": false
+    },
+    "has": [
+     "reduce_transparency"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "materials-vibrancy-01-settle",
+   "probe": "materials-vibrancy",
+   "do": "wait",
+   "budget_s": 1.0,
+   "seconds": 0.8,
+   "capture": true
+  },
+  {
+   "name": "materials-vibrancy-02-measure",
+   "probe": "materials-vibrancy",
+   "do": "tap",
+   "budget_s": 2.0,
+   "id": "parity.materials.measure",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.materials.receipt",
+    "equals": {
+     "measured": true,
+     "draw_hierarchy_ok": true,
+     "control_edge_sharp": true,
+     "blur_softens_all": true
+    },
+    "has": [
+     "mean_rgb_control",
+     "mean_rgb_ultrathin",
+     "mean_rgb_thin",
+     "mean_rgb_regular",
+     "mean_rgb_thick",
+     "mean_rgb_chrome",
+     "mean_rgb_swiftui",
+     "edge_step_control",
+     "edge_step_ultrathin",
+     "edge_step_thin",
+     "edge_step_regular",
+     "edge_step_thick",
+     "edge_step_chrome",
+     "edge_step_swiftui"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "multitouch-gestures-00-enter",
+   "probe": "multitouch-gestures",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.multitouch-gestures",
+   "expect": [
+    "parity.multitouch.receipt",
+    "parity.mt.canvas"
+   ],
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "equals": {
+     "recognizer_states_order": "",
+     "hold_fired": false,
+     "edge_pan_started": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "multitouch-gestures-01-pinch",
+   "probe": "multitouch-gestures",
+   "do": "pinch",
+   "budget_s": 1.5,
+   "id": "parity.mt.canvas",
+   "scale": 2.0,
+   "rate": 1.0,
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "has": [
+     "recognizer_states_order"
+    ],
+    "gt": {
+     "pinch_scale": 1.9,
+     "rotation_rad": -0.1
+    },
+    "lt": {
+     "rotation_rad": 0.1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-gestures-02-rotate",
+   "probe": "multitouch-gestures",
+   "do": "rotate_gesture",
+   "budget_s": 1.5,
+   "id": "parity.mt.canvas",
+   "radians": 1.0,
+   "rate": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "has": [
+     "recognizer_states_order"
+    ],
+    "gt": {
+     "rotation_rad": 0.8
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-gestures-03-hold-drag",
+   "probe": "multitouch-gestures",
+   "do": "drag",
+   "budget_s": 1.8,
+   "id": "parity.mt.canvas",
+   "from": [
+    0.3,
+    0.3
+   ],
+   "to": [
+    0.7,
+    0.7
+   ],
+   "press": 0.8,
+   "velocity": "slow",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "equals": {
+     "hold_fired": true
+    },
+    "has": [
+     "hold_drag_point"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "multitouch-gestures-04-edge",
+   "probe": "multitouch-gestures",
+   "do": "drag",
+   "budget_s": 1.5,
+   "from": [
+    0.0,
+    0.5
+   ],
+   "to": [
+    0.6,
+    0.5
+   ],
+   "press": 0.05,
+   "velocity": "slow",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.multitouch.receipt",
+    "equals": {
+     "edge_pan_started": true
+    },
+    "has": [
+     "two_finger_pan"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "list-editing-dnd-00-enter",
+   "probe": "list-editing-dnd",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.list-editing-dnd",
+   "expect": [
+    "parity.listedit.receipt",
+    "parity.listedit.table",
+    "parity.listedit.edit"
+   ],
+   "expect_receipt": {
+    "id": "parity.listedit.receipt",
+    "equals": {
+     "final_order": "0,1,2,3,4,5",
+     "editing": false,
+     "action_receipts": ""
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "list-editing-dnd-01-swipe-trailing",
+   "probe": "list-editing-dnd",
+   "do": "swipe",
+   "budget_s": 1.0,
+   "id": "parity.listedit.row.2",
+   "direction": "left",
+   "velocity": "slow",
+   "capture": true,
+   "expect": [
+    "Flag"
+   ],
+   "expect_timeout": 2
+  },
+  {
+   "name": "list-editing-dnd-02-flag",
+   "probe": "list-editing-dnd",
+   "do": "tap_text",
+   "budget_s": 0.8,
+   "label": "Flag",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.listedit.receipt",
+    "equals": {
+     "action_receipts": "trailing:flag:2"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "list-editing-dnd-03-swipe-leading",
+   "probe": "list-editing-dnd",
+   "do": "swipe",
+   "budget_s": 1.0,
+   "id": "parity.listedit.row.3",
+   "direction": "right",
+   "velocity": "slow",
+   "capture": false,
+   "expect": [
+    "Pin"
+   ],
+   "expect_timeout": 2
+  },
+  {
+   "name": "list-editing-dnd-04-pin",
+   "probe": "list-editing-dnd",
+   "do": "tap_text",
+   "budget_s": 0.8,
+   "label": "Pin",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.listedit.receipt",
+    "equals": {
+     "action_receipts": "trailing:flag:2,leading:pin:3"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "list-editing-dnd-05-edit",
+   "probe": "list-editing-dnd",
+   "do": "tap",
+   "budget_s": 0.6,
+   "id": "parity.listedit.edit",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.listedit.receipt",
+    "equals": {
+     "editing": true
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "list-editing-dnd-06-reorder",
+   "probe": "list-editing-dnd",
+   "do": "drag",
+   "budget_s": 1.5,
+   "id": "parity.listedit.row.4",
+   "from": [
+    0.95,
+    0.5
+   ],
+   "to": [
+    0.95,
+    -2.5
+   ],
+   "press": 0.4,
+   "velocity": "slow",
+   "hold": 0.3,
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.listedit.receipt",
+    "equals": {
+     "edit_moves": 1,
+     "final_order": "0,4,1,2,3,5"
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "list-editing-dnd-07-edit-off",
+   "probe": "list-editing-dnd",
+   "do": "tap",
+   "budget_s": 0.6,
+   "id": "parity.listedit.edit",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.listedit.receipt",
+    "equals": {
+     "editing": false
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "list-editing-dnd-08-dnd",
+   "probe": "list-editing-dnd",
+   "do": "drag",
+   "budget_s": 2.0,
+   "id": "parity.listedit.row.5",
+   "from": [
+    0.5,
+    0.5
+   ],
+   "to": [
+    0.5,
+    -4.5
+   ],
+   "press": 0.9,
+   "velocity": "slow",
+   "hold": 0.3,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.listedit.receipt",
+    "equals": {
+     "drag_starts": 1,
+     "edit_moves": 2,
+     "final_order": "5,0,4,1,2,3"
+    },
+    "has": [
+     "drop_proposal_ops",
+     "drop_performed"
+    ],
+    "gt": {
+     "drop_proposals": 0
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "keyboard-avoidance-hw-00-enter",
+   "probe": "keyboard-avoidance-hw",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.keyboard-avoidance-hw",
+   "expect": [
+    "parity.kbavoid.receipt",
+    "parity.kbavoid.inline",
+    "parity.kbavoid.pinned",
+    "parity.kbavoid.scroll"
+   ],
+   "expect_receipt": {
+    "id": "parity.kbavoid.receipt",
+    "equals": {
+     "keyboard_visible": false
+    },
+    "has": [
+     "key_commands",
+     "hardware_keyboard_present"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "keyboard-avoidance-hw-01-focus-inline",
+   "probe": "keyboard-avoidance-hw",
+   "do": "tap",
+   "budget_s": 1.2,
+   "id": "parity.kbavoid.inline",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.kbavoid.receipt",
+    "equals": {
+     "keyboard_visible": true,
+     "inline_above_keyboard": true,
+     "accessory_inside_keyboard_frame": true,
+     "first_responder": "inline"
+    },
+    "has": [
+     "keyboard_frame",
+     "accessory_frame"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "keyboard-avoidance-hw-02-type",
+   "probe": "keyboard-avoidance-hw",
+   "do": "type",
+   "budget_s": 0.8,
+   "into": "parity.kbavoid.inline",
+   "text": "ab",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.kbavoid.receipt",
+    "equals": {
+     "inline_text": "ab",
+     "inline_above_keyboard": true
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "keyboard-avoidance-hw-03-commands",
+   "probe": "keyboard-avoidance-hw",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.kbavoid.perform",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.kbavoid.receipt",
+    "equals": {
+     "command_receipts": "cmd+k,down,tab"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "keyboard-avoidance-hw-04-interactive-dismiss",
+   "probe": "keyboard-avoidance-hw",
+   "do": "drag",
+   "budget_s": 1.4,
+   "from": [
+    0.5,
+    0.3
+   ],
+   "to": [
+    0.5,
+    0.97
+   ],
+   "press": 0.05,
+   "velocity": "slow",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.kbavoid.receipt",
+    "equals": {
+     "keyboard_visible": false
+    },
+    "timeout": 4
+   },
+   "why": "app-relative: the scroll view shrinks above the keyboard, so the drag must end inside the keyboard to dismiss it"
+  },
+  {
+   "name": "keyboard-avoidance-hw-05-focus-pinned",
+   "probe": "keyboard-avoidance-hw",
+   "do": "tap",
+   "budget_s": 1.2,
+   "id": "parity.kbavoid.pinned",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.kbavoid.receipt",
+    "equals": {
+     "keyboard_visible": true,
+     "first_responder": "pinned",
+     "pinned_above_keyboard": true
+    },
+    "has": [
+     "pinned_gap"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "keyboard-avoidance-hw-06-dismiss",
+   "probe": "keyboard-avoidance-hw",
+   "do": "drag",
+   "budget_s": 1.2,
+   "from": [
+    0.5,
+    0.3
+   ],
+   "to": [
+    0.5,
+    0.97
+   ],
+   "press": 0.05,
+   "velocity": "slow",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.kbavoid.receipt",
+    "equals": {
+     "keyboard_visible": false
+    },
+    "timeout": 4
+   },
+   "why": "app-relative: the scroll view shrinks above the keyboard, so the drag must end inside the keyboard to dismiss it"
+  },
+  {
+   "name": "rtl-mirroring-00-enter",
+   "probe": "rtl-mirroring",
+   "do": "route",
+   "budget_s": 0.8,
+   "route_id": "parity.route.rtl-mirroring",
+   "expect": [
+    "parity.rtlmirror.receipt",
+    "parity.rtl.measure"
+   ],
+   "expect_receipt": {
+    "id": "parity.rtlmirror.receipt",
+    "equals": {
+     "measured": false
+    },
+    "has": [
+     "locale",
+     "language"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "rtl-mirroring-01-relaunch-ar",
+   "probe": "rtl-mirroring",
+   "do": "relaunch",
+   "budget_s": 2.2,
+   "env": {
+    "PARITY_ROUTE": "rtl-mirroring"
+   },
+   "args": [
+    "-AppleLanguages",
+    "(ar)",
+    "-AppleLocale",
+    "ar_SA"
+   ],
+   "expect": [
+    "parity.rtl.measure"
+   ],
+   "expect_timeout": 6
+  },
+  {
+   "name": "rtl-mirroring-02-measure",
+   "probe": "rtl-mirroring",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.rtl.measure",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.rtlmirror.receipt",
+    "equals": {
+     "measured": true,
+     "layout_direction": "rtl",
+     "swiftui_layout_direction": "rtl",
+     "table_accessory_side": "left",
+     "text_alignment_side": "right",
+     "forced_ltr_not_mirrored": true
+    },
+    "has": [
+     "number_string",
+     "date_string",
+     "calendar",
+     "locale",
+     "language"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "rtl-mirroring-03-push",
+   "probe": "rtl-mirroring",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.rtl.push",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.rtlmirror.receipt",
+    "equals": {
+     "back_button_side": "right"
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "rtl-mirroring-04-relaunch-default",
+   "probe": "rtl-mirroring",
+   "do": "relaunch",
+   "budget_s": 2.2,
+   "capture": false
+  }
+ ]
+}

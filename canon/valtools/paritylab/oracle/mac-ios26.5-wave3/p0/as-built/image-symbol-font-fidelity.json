@@ -1,0 +1,81 @@
+{
+ "probe": "image-symbol-font-fidelity",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.fidelity.receipt",
+      "parity.fidelity.run",
+      "receipt:parity.fidelity.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 527,
+     "step": "image-symbol-font-fidelity-00-enter",
+     "step_ms": 8137,
+     "why": "route target missing or not hittable: parity.route.image-symbol-font-fidelity; expect missing: parity.fidelity.receipt; expect missing: parity.fidelity.run; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.fidelity.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 500,
+     "step": "image-symbol-font-fidelity-01-run",
+     "step_ms": 10931,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 19068
+  },
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.fidelity.receipt",
+      "parity.fidelity.run",
+      "receipt:parity.fidelity.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 524,
+     "step": "image-symbol-font-fidelity-00-enter",
+     "step_ms": 8142,
+     "why": "route target missing or not hittable: parity.route.image-symbol-font-fidelity; expect missing: parity.fidelity.receipt; expect missing: parity.fidelity.run; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.fidelity.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 525,
+     "step": "image-symbol-font-fidelity-01-run",
+     "step_ms": 10965,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 19107
+  }
+ ]
+}

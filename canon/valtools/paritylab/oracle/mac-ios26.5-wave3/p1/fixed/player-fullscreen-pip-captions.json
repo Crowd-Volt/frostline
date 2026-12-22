@@ -1,0 +1,260 @@
+{
+ "probe": "player-fullscreen-pip-captions",
+ "runs": [
+  {
+   "final_receipt": {
+    "allows_pip": true,
+    "audible_group_present": false,
+    "audible_options": 0,
+    "caption_display_type": 1,
+    "caption_font_scale": 1,
+    "caption_foreground_opacity": 1,
+    "dismissed_count": 1,
+    "legible_group_present": false,
+    "legible_options": 0,
+    "pip_supported": false,
+    "presented_class": "AVPlayerViewController",
+    "presented_count": 1,
+    "selected_option_after_set": "none",
+    "still_presented": false
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "caption_display_type": 1,
+      "caption_font_scale": 1,
+      "caption_foreground_opacity": 1,
+      "dismissed_count": 0,
+      "pip_supported": false,
+      "presented_count": 0
+     },
+     "settle_ms": 459,
+     "step": "player-fullscreen-pip-captions-00-enter",
+     "step_ms": 5485
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 761,
+     "step": "player-fullscreen-pip-captions-01-present",
+     "step_ms": 2570
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 703,
+     "step": "player-fullscreen-pip-captions-02-controls",
+     "step_ms": 2723
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 422,
+     "step": "player-fullscreen-pip-captions-03-done",
+     "step_ms": 3705,
+     "tapped_chain": [
+      "Close"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "allows_pip": true,
+      "audible_group_present": false,
+      "audible_options": 0,
+      "caption_display_type": 1,
+      "caption_font_scale": 1,
+      "caption_foreground_opacity": 1,
+      "dismissed_count": 1,
+      "legible_group_present": false,
+      "legible_options": 0,
+      "pip_supported": false,
+      "presented_class": "AVPlayerViewController",
+      "presented_count": 1,
+      "selected_option_after_set": "none",
+      "still_presented": false
+     },
+     "settle_ms": 456,
+     "step": "player-fullscreen-pip-captions-04-sync",
+     "step_ms": 1938
+    }
+   ],
+   "total_step_ms": 16421
+  },
+  {
+   "final_receipt": {
+    "allows_pip": true,
+    "audible_group_present": false,
+    "audible_options": 0,
+    "caption_display_type": 1,
+    "caption_font_scale": 1,
+    "caption_foreground_opacity": 1,
+    "dismissed_count": 1,
+    "legible_group_present": false,
+    "legible_options": 0,
+    "pip_supported": false,
+    "presented_class": "AVPlayerViewController",
+    "presented_count": 1,
+    "selected_option_after_set": "none",
+    "still_presented": false
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "caption_display_type": 1,
+      "caption_font_scale": 1,
+      "caption_foreground_opacity": 1,
+      "dismissed_count": 0,
+      "pip_supported": false,
+      "presented_count": 0
+     },
+     "settle_ms": 455,
+     "step": "player-fullscreen-pip-captions-00-enter",
+     "step_ms": 5544
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 754,
+     "step": "player-fullscreen-pip-captions-01-present",
+     "step_ms": 2564
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 670,
+     "step": "player-fullscreen-pip-captions-02-controls",
+     "step_ms": 2691
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 460,
+     "step": "player-fullscreen-pip-captions-03-done",
+     "step_ms": 3761,
+     "tapped_chain": [
+      "Close"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "allows_pip": true,
+      "audible_group_present": false,
+      "audible_options": 0,
+      "caption_display_type": 1,
+      "caption_font_scale": 1,
+      "caption_foreground_opacity": 1,
+      "dismissed_count": 1,
+      "legible_group_present": false,
+      "legible_options": 0,
+      "pip_supported": false,
+      "presented_class": "AVPlayerViewController",
+      "presented_count": 1,
+      "selected_option_after_set": "none",
+      "still_presented": false
+     },
+     "settle_ms": 456,
+     "step": "player-fullscreen-pip-captions-04-sync",
+     "step_ms": 1943
+    }
+   ],
+   "total_step_ms": 16503
+  },
+  {
+   "final_receipt": {
+    "allows_pip": true,
+    "audible_group_present": false,
+    "audible_options": 0,
+    "caption_display_type": 1,
+    "caption_font_scale": 1,
+    "caption_foreground_opacity": 1,
+    "dismissed_count": 1,
+    "legible_group_present": false,
+    "legible_options": 0,
+    "pip_supported": false,
+    "presented_class": "AVPlayerViewController",
+    "presented_count": 1,
+    "selected_option_after_set": "none",
+    "still_presented": false
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "caption_display_type": 1,
+      "caption_font_scale": 1,
+      "caption_foreground_opacity": 1,
+      "dismissed_count": 0,
+      "pip_supported": false,
+      "presented_count": 0
+     },
+     "settle_ms": 446,
+     "step": "player-fullscreen-pip-captions-00-enter",
+     "step_ms": 5612
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 755,
+     "step": "player-fullscreen-pip-captions-01-present",
+     "step_ms": 2573
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 723,
+     "step": "player-fullscreen-pip-captions-02-controls",
+     "step_ms": 2755
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 478,
+     "step": "player-fullscreen-pip-captions-03-done",
+     "step_ms": 3858,
+     "tapped_chain": [
+      "Close"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "allows_pip": true,
+      "audible_group_present": false,
+      "audible_options": 0,
+      "caption_display_type": 1,
+      "caption_font_scale": 1,
+      "caption_foreground_opacity": 1,
+      "dismissed_count": 1,
+      "legible_group_present": false,
+      "legible_options": 0,
+      "pip_supported": false,
+      "presented_class": "AVPlayerViewController",
+      "presented_count": 1,
+      "selected_option_after_set": "none",
+      "still_presented": false
+     },
+     "settle_ms": 463,
+     "step": "player-fullscreen-pip-captions-04-sync",
+     "step_ms": 1921
+    }
+   ],
+   "total_step_ms": 16719
+  }
+ ]
+}

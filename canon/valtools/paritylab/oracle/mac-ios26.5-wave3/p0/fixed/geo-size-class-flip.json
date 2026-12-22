@@ -1,0 +1,476 @@
+{
+ "probe": "geo-size-class-flip",
+ "runs": [
+  {
+   "final_receipt": {
+    "detail_title": "Detail C",
+    "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+    "orientation": "landscapeRight",
+    "pid": 66957,
+    "reason": "trait",
+    "regular_width_reachable": false,
+    "scene_bounds": [
+     0,
+     0,
+     874,
+     402
+    ],
+    "selected_item": "C",
+    "size_class_tuple": "compact/compact",
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+    "trait_flips": 3
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detail_title": "No selection",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 66957,
+      "reason": "visibility",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "none",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "",
+      "trait_flips": 0
+     },
+     "settle_ms": 521,
+     "step": "geo-size-class-flip-00-enter",
+     "step_ms": 5461
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 66957,
+      "reason": "selection",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "",
+      "trait_flips": 0
+     },
+     "settle_ms": 493,
+     "step": "geo-size-class-flip-01-select-c",
+     "step_ms": 3897
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "landscapeRight",
+      "pid": 66957,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/compact",
+      "trait_change_log": "compact/regular>compact/compact",
+      "trait_flips": 1
+     },
+     "settle_ms": 693,
+     "step": "geo-size-class-flip-02-rotate-landscapeLeft",
+     "step_ms": 2617
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 66957,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "trait_flips": 2
+     },
+     "settle_ms": 695,
+     "step": "geo-size-class-flip-03-rotate-portrait",
+     "step_ms": 2748
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "landscapeRight",
+      "pid": 66957,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/compact",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+      "trait_flips": 3
+     },
+     "settle_ms": 708,
+     "step": "geo-size-class-flip-04-rotate-landscapeLeft",
+     "step_ms": 2796
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 712,
+     "step": "geo-size-class-flip-05-rotate-home",
+     "step_ms": 1693
+    }
+   ],
+   "total_step_ms": 19212
+  },
+  {
+   "final_receipt": {
+    "detail_title": "Detail C",
+    "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+    "orientation": "landscapeRight",
+    "pid": 71857,
+    "reason": "trait",
+    "regular_width_reachable": false,
+    "scene_bounds": [
+     0,
+     0,
+     874,
+     402
+    ],
+    "selected_item": "C",
+    "size_class_tuple": "compact/compact",
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+    "trait_flips": 3
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detail_title": "No selection",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 71857,
+      "reason": "visibility",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "none",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "",
+      "trait_flips": 0
+     },
+     "settle_ms": 513,
+     "step": "geo-size-class-flip-00-enter",
+     "step_ms": 5530
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 71857,
+      "reason": "selection",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "",
+      "trait_flips": 0
+     },
+     "settle_ms": 511,
+     "step": "geo-size-class-flip-01-select-c",
+     "step_ms": 3880
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "landscapeRight",
+      "pid": 71857,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/compact",
+      "trait_change_log": "compact/regular>compact/compact",
+      "trait_flips": 1
+     },
+     "settle_ms": 946,
+     "step": "geo-size-class-flip-02-rotate-landscapeLeft",
+     "step_ms": 3022
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 71857,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "trait_flips": 2
+     },
+     "settle_ms": 698,
+     "step": "geo-size-class-flip-03-rotate-portrait",
+     "step_ms": 2728
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "landscapeRight",
+      "pid": 71857,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/compact",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+      "trait_flips": 3
+     },
+     "settle_ms": 992,
+     "step": "geo-size-class-flip-04-rotate-landscapeLeft",
+     "step_ms": 3097
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 1924,
+     "step": "geo-size-class-flip-05-rotate-home",
+     "step_ms": 2830
+    }
+   ],
+   "total_step_ms": 21087
+  },
+  {
+   "final_receipt": {
+    "detail_title": "Detail C",
+    "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+    "orientation": "landscapeRight",
+    "pid": 76842,
+    "reason": "trait",
+    "regular_width_reachable": false,
+    "scene_bounds": [
+     0,
+     0,
+     874,
+     402
+    ],
+    "selected_item": "C",
+    "size_class_tuple": "compact/compact",
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+    "trait_flips": 3
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detail_title": "No selection",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 76842,
+      "reason": "visibility",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "none",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "",
+      "trait_flips": 0
+     },
+     "settle_ms": 512,
+     "step": "geo-size-class-flip-00-enter",
+     "step_ms": 5404
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 76842,
+      "reason": "selection",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "",
+      "trait_flips": 0
+     },
+     "settle_ms": 499,
+     "step": "geo-size-class-flip-01-select-c",
+     "step_ms": 3822
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "landscapeRight",
+      "pid": 76842,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/compact",
+      "trait_change_log": "compact/regular>compact/compact",
+      "trait_flips": 1
+     },
+     "settle_ms": 690,
+     "step": "geo-size-class-flip-02-rotate-landscapeLeft",
+     "step_ms": 2775
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "portrait",
+      "pid": 76842,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/regular",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "trait_flips": 2
+     },
+     "settle_ms": 981,
+     "step": "geo-size-class-flip-03-rotate-portrait",
+     "step_ms": 3033
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "detail_title": "Detail C",
+      "nav_columns_visible": "NavigationSplitViewVisibility(kind: SwiftUI.NavigationSplitViewVisibility.Kind.all, isAutomatic: false)",
+      "orientation": "landscapeRight",
+      "pid": 76842,
+      "reason": "trait",
+      "regular_width_reachable": false,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "selected_item": "C",
+      "size_class_tuple": "compact/compact",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+      "trait_flips": 3
+     },
+     "settle_ms": 696,
+     "step": "geo-size-class-flip-04-rotate-landscapeLeft",
+     "step_ms": 2756
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "settle_ms": 1592,
+     "step": "geo-size-class-flip-05-rotate-home",
+     "step_ms": 2560
+    }
+   ],
+   "total_step_ms": 20350
+  }
+ ]
+}

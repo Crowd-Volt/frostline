@@ -1,0 +1,74 @@
+{
+ "dynamic-type": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   8894,
+   8858,
+   8602
+  ]
+ },
+ "glass-toolbar": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   19731,
+   20343,
+   20079
+  ]
+ },
+ "sheet-detent": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   16516,
+   16508,
+   16521
+  ]
+ },
+ "table-footer": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   20155,
+   25559,
+   20348
+  ]
+ },
+ "tcc-roundtrip": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   10890,
+   11034,
+   11019
+  ]
+ },
+ "tls-trust": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   4386,
+   4444,
+   4392
+  ]
+ }
+}

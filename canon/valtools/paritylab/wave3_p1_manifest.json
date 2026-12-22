@@ -1,0 +1,537 @@
+{
+ "schema_version": 1,
+ "catalog_version": "1.0.0",
+ "wave": 3,
+ "tier": "P1",
+ "source": "the 2026-11-22 probe census, 21 P1 probes, lifecycle areas first",
+ "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+ "note": "Wave 3 P1 rows that are NOT in manifest.json (the v1 catalog stays closed at 68 probes and its validator is unchanged). The combined catalog does not fit the v1 dimension and shard rules: `proposed_budgets` states the numbers a combined budget needs (root decides; nothing here edits manifest.json budgets).",
+ "v1_catalog_rows": [
+  "video-scrub",
+  "document-picker"
+ ],
+ "approved_budgets": {
+  "why": "v1 rules: shard_probe_cap_max_s 200, dimension_probe_cap_max_s 42. v1 + P0 + P1 = 101 probes, 861 probe-seconds.",
+  "new_shards": [
+   "phone-d"
+  ],
+  "shard_probe_cap_s": {
+   "ipad": 142,
+   "phone-a": 187,
+   "phone-b": 169,
+   "phone-compact": 170,
+   "phone-d": 193
+  },
+  "dimension_probe_total_s": {
+   "accessibility": 21,
+   "alerts-permissions": 72,
+   "app-lifecycle-services": 81,
+   "audio-video": 52,
+   "layout-glass": 51,
+   "locale-geometry": 97,
+   "mapkit": 29,
+   "metal-sprite-scene": 44,
+   "navigation-motion": 29,
+   "networking": 64,
+   "notifications-activities": 58,
+   "performance": 35,
+   "persistence-files": 52,
+   "scroll-gestures": 61,
+   "text-input": 50,
+   "webkit": 30,
+   "xctest": 35
+  },
+  "dimension_probe_cap_max_s_by_dimension": {
+   "accessibility": 42,
+   "alerts-permissions": 80,
+   "app-lifecycle-services": 90,
+   "audio-video": 60,
+   "layout-glass": 60,
+   "locale-geometry": 100,
+   "mapkit": 42,
+   "metal-sprite-scene": 50,
+   "navigation-motion": 42,
+   "networking": 70,
+   "notifications-activities": 60,
+   "performance": 42,
+   "persistence-files": 60,
+   "scroll-gestures": 70,
+   "text-input": 50,
+   "webkit": 42,
+   "xctest": 42
+  },
+  "dimensions_over_v1_cap": {
+   "alerts-permissions": 72,
+   "app-lifecycle-services": 81,
+   "audio-video": 52,
+   "layout-glass": 51,
+   "locale-geometry": 97,
+   "metal-sprite-scene": 44,
+   "networking": 64,
+   "notifications-activities": 58,
+   "persistence-files": 52,
+   "scroll-gestures": 61,
+   "text-input": 50
+  },
+  "p1_probe_seconds": 204,
+  "p1_new_rows_probe_seconds": 187,
+  "merged_planned_v1_rows_still_reserved": {
+   "background-task": 10,
+   "map-projection": 6,
+   "map-annotation": 7
+  },
+  "approved": "2026-11-22: the fifth shard phone-d and the raised per-dimension caps; P0 slices over 42 s re-sliced",
+  "new_shard_profiles": {
+   "phone-d": {
+    "profile": "standard-phone-3x",
+    "scale": 3,
+    "points": [
+     402,
+     874
+    ],
+    "description": "Standard 3x phone shard D: the Wave 3 P1 rows and re-sliced P0 rows"
+   }
+  },
+  "dimension_shard_slice_cap_s": 42,
+  "resliced_p0": {
+   "bg-fg-roundtrip": {
+    "from": "phone-compact",
+    "to": "phone-b"
+   },
+   "bg-url-download": {
+    "from": "phone-b",
+    "to": "phone-d"
+   },
+   "geo-safe-area-live": {
+    "from": "ipad",
+    "to": "phone-a"
+   },
+   "geo-state-keeping": {
+    "from": "ipad",
+    "to": "phone-compact"
+   },
+   "memory-warning": {
+    "from": "phone-compact",
+    "to": "phone-b"
+   },
+   "metal-capabilities": {
+    "from": "ipad",
+    "to": "phone-compact"
+   },
+   "notif-local-roundtrip": {
+    "from": "phone-b",
+    "to": "ipad"
+   },
+   "share-sheet": {
+    "from": "phone-b",
+    "to": "phone-d"
+   },
+   "url-open-cold-warm-fg": {
+    "from": "phone-compact",
+    "to": "phone-b"
+   }
+  },
+  "why_resliced": "per (dimension, shard) slice cap 42 s: P0 left app-lifecycle-services/phone-compact 71 s, locale-geometry/ipad 65 s, metal-sprite-scene/ipad 44 s, alerts-permissions/phone-b 43 s, networking/phone-b 45 s and notifications-activities/phone-b 46 s; no Mac oracle exists for the moved rows yet"
+ },
+ "probes": [
+  {
+   "id": "bg-task-window",
+   "dimension": "app-lifecycle-services",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.bg-task-window",
+   "receipt_id": "parity.bgtask.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "cat"
+  },
+  {
+   "id": "geo-posture-layout",
+   "dimension": "locale-geometry",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 14,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.geo-posture-layout",
+   "receipt_id": "parity.geoposture.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac+device (gated for hinge)",
+   "origin": "new"
+  },
+  {
+   "id": "websocket-stream",
+   "dimension": "networking",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 9,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.websocket-stream",
+   "receipt_id": "parity.wsstream.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "cookies-ats-localnet",
+   "dimension": "networking",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.cookies-ats-localnet",
+   "receipt_id": "parity.cookies.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "audio-session-route",
+   "dimension": "audio-video",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.audio-session-route",
+   "receipt_id": "parity.audiosession.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac+device (route/BT only)",
+   "origin": "new"
+  },
+  {
+   "id": "player-fullscreen-pip-captions",
+   "dimension": "audio-video",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 9,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.player-fullscreen-pip-captions",
+   "receipt_id": "parity.playerpip.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "photo-picker",
+   "dimension": "alerts-permissions",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.photo-picker",
+   "receipt_id": "parity.photopicker.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "context-edit-menu",
+   "dimension": "alerts-permissions",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 9,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.context-edit-menu",
+   "receipt_id": "parity.ctxmenu.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "notif-remote-sim",
+   "dimension": "notifications-activities",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 12,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.notif-remote-sim",
+   "receipt_id": "parity.notifremote.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "location-sim",
+   "dimension": "alerts-permissions",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.location-sim",
+   "receipt_id": "parity.locsim.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "map-projection-annotation",
+   "dimension": "mapkit",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-a",
+   "cap_s": 7,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.map-projection-annotation",
+   "receipt_id": "parity.mapproj.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "cat"
+  },
+  {
+   "id": "local-auth-biometry",
+   "dimension": "persistence-files",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.local-auth-biometry",
+   "receipt_id": "parity.localauth.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "keychain-groups-extension",
+   "dimension": "persistence-files",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 12,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.keychain-groups-extension",
+   "receipt_id": "parity.keygroups.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "textkit-bidi-layout",
+   "dimension": "text-input",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-b",
+   "cap_s": 8,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.textkit-bidi-layout",
+   "receipt_id": "parity.textkit.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "rtl-mirroring",
+   "dimension": "locale-geometry",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 8,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.rtl-mirroring",
+   "receipt_id": "parity.rtlmirror.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "materials-vibrancy",
+   "dimension": "layout-glass",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 9,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.materials-vibrancy",
+   "receipt_id": "parity.materials.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "multitouch-gestures",
+   "dimension": "scroll-gestures",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.multitouch-gestures",
+   "receipt_id": "parity.multitouch.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "list-editing-dnd",
+   "dimension": "scroll-gestures",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.list-editing-dnd",
+   "receipt_id": "parity.listedit.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  },
+  {
+   "id": "keyboard-avoidance-hw",
+   "dimension": "text-input",
+   "owner": "paritylab-w3-p1",
+   "shard": "phone-d",
+   "cap_s": 10,
+   "hard": false,
+   "status": "active",
+   "wave": 3,
+   "tier": "P1",
+   "steps": "canon/valtools/paritylab/steps/wave3_p1_v1.json",
+   "route_id": "parity.route.keyboard-avoidance-hw",
+   "receipt_id": "parity.kbavoid.receipt",
+   "required_channels": [
+    "behavior_ax",
+    "data_media"
+   ],
+   "tolerances": {},
+   "oracle": "mac",
+   "origin": "new"
+  }
+ ]
+}

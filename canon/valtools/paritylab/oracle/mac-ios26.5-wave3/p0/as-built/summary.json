@@ -1,0 +1,182 @@
+{
+ "bg-fg-roundtrip": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   19120,
+   19463,
+   20636
+  ]
+ },
+ "bg-url-download": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   19635,
+   19547,
+   19893
+  ]
+ },
+ "engine-sdk-smoke": {
+  "pass": [
+   false,
+   false
+  ],
+  "total_step_ms": [
+   24288,
+   24214
+  ]
+ },
+ "geo-live-resize": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   15503,
+   14519,
+   12744
+  ]
+ },
+ "geo-safe-area-live": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   21584,
+   21190,
+   20332
+  ]
+ },
+ "geo-size-class-flip": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   20832,
+   21184,
+   20947
+  ]
+ },
+ "geo-state-keeping": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   22902,
+   23102,
+   23805
+  ]
+ },
+ "image-symbol-font-fidelity": {
+  "pass": [
+   false,
+   false
+  ],
+  "total_step_ms": [
+   19068,
+   19107
+  ]
+ },
+ "memory-warning": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   7441,
+   7637,
+   7720
+  ]
+ },
+ "metal-capabilities": {
+  "pass": [
+   false,
+   false
+  ],
+  "total_step_ms": [
+   22203,
+   22296
+  ]
+ },
+ "notif-local-roundtrip": {
+  "pass": [
+   false,
+   false
+  ],
+  "total_step_ms": [
+   43956,
+   43819
+  ]
+ },
+ "restore": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   11171,
+   11190,
+   14722
+  ]
+ },
+ "scroll-indicator-refresh": {
+  "pass": [
+   false,
+   false
+  ],
+  "total_step_ms": [
+   69779,
+   69657
+  ]
+ },
+ "share-sheet": {
+  "pass": [
+   false,
+   false
+  ],
+  "total_step_ms": [
+   30238,
+   30494
+  ]
+ },
+ "url-open-cold-warm-fg": {
+  "pass": [
+   false,
+   false,
+   false
+  ],
+  "total_step_ms": [
+   35249,
+   35357,
+   36804
+  ]
+ },
+ "url-replay": {
+  "pass": [
+   true,
+   true,
+   true
+  ],
+  "total_step_ms": [
+   8318,
+   8393,
+   8460
+  ]
+ }
+}

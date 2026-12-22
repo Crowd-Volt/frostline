@@ -1,0 +1,71 @@
+{
+ "probe": "stack-wrap",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 467,
+     "step": "stack-wrap-00-enter",
+     "step_ms": 2110
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 702,
+     "step": "stack-wrap-01-long",
+     "step_ms": 2265
+    }
+   ],
+   "total_step_ms": 4375
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 472,
+     "step": "stack-wrap-00-enter",
+     "step_ms": 2083
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 714,
+     "step": "stack-wrap-01-long",
+     "step_ms": 2291
+    }
+   ],
+   "total_step_ms": 4374
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 477,
+     "step": "stack-wrap-00-enter",
+     "step_ms": 2105
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 721,
+     "step": "stack-wrap-01-long",
+     "step_ms": 2293
+    }
+   ],
+   "total_step_ms": 4398
+  }
+ ]
+}

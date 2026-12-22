@@ -1,0 +1,497 @@
+{
+ "probe": "table-footer",
+ "runs": [
+  {
+   "final_receipt": {
+    "adjusted_top": 0,
+    "content_h": 3372,
+    "first_visible": "2.8",
+    "footer_h": 88,
+    "footer_minY": 3284,
+    "inset_bottom": 24,
+    "offset_y": 2734.33,
+    "pinned_section": -1,
+    "reason": "scroll_end",
+    "rows": 42,
+    "scale": 3,
+    "tapped": "0.1",
+    "taps": 1,
+    "visible_heights": [
+     107.33,
+     107.33,
+     63.33,
+     85.33,
+     85.33,
+     107.33
+    ]
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.0",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 0,
+      "pinned_section": -1,
+      "reason": "appear",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "none",
+      "taps": 0,
+      "visible_heights": [
+       41.33,
+       107.33,
+       41.33,
+       63.33,
+       41.33,
+       63.33
+      ]
+     },
+     "settle_ms": 914,
+     "step": "table-footer-00-enter",
+     "step_ms": 4195
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.0",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 0,
+      "pinned_section": -1,
+      "reason": "tap",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       41.33,
+       107.33,
+       41.33,
+       63.33,
+       41.33,
+       63.33
+      ]
+     },
+     "settle_ms": 651,
+     "step": "table-footer-01-tap-row",
+     "step_ms": 3811
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.table.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.8",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 600,
+      "pinned_section": -1,
+      "reason": "scroll_mid",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       107.33,
+       107.33,
+       63.33,
+       41.33,
+       41.33,
+       85.33
+      ]
+     },
+     "receipt_mismatch": [
+      "pinned_section!>-1"
+     ],
+     "settle_ms": 4089,
+     "step": "table-footer-02-scroll-mid",
+     "step_ms": 9544,
+     "why": "receipt mismatch: pinned_section!>-1"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.table.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "2.8",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 2734.33,
+      "pinned_section": -1,
+      "reason": "scroll_end",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       107.33,
+       107.33,
+       63.33,
+       85.33,
+       85.33,
+       107.33
+      ]
+     },
+     "receipt_mismatch": [
+      "pinned_section=-1!=2"
+     ],
+     "settle_ms": 4100,
+     "step": "table-footer-03-scroll-end",
+     "step_ms": 9733,
+     "why": "receipt mismatch: pinned_section=-1!=2"
+    }
+   ],
+   "total_step_ms": 27283
+  },
+  {
+   "final_receipt": {
+    "adjusted_top": 0,
+    "content_h": 3372,
+    "first_visible": "2.8",
+    "footer_h": 88,
+    "footer_minY": 3284,
+    "inset_bottom": 24,
+    "offset_y": 2734.33,
+    "pinned_section": -1,
+    "reason": "scroll_end",
+    "rows": 42,
+    "scale": 3,
+    "tapped": "0.1",
+    "taps": 1,
+    "visible_heights": [
+     107.33,
+     107.33,
+     63.33,
+     85.33,
+     85.33,
+     107.33
+    ]
+   },
+   "pass": false,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.0",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 0,
+      "pinned_section": -1,
+      "reason": "appear",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "none",
+      "taps": 0,
+      "visible_heights": [
+       41.33,
+       107.33,
+       41.33,
+       63.33,
+       41.33,
+       63.33
+      ]
+     },
+     "settle_ms": 942,
+     "step": "table-footer-00-enter",
+     "step_ms": 4720
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.0",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 0,
+      "pinned_section": -1,
+      "reason": "tap",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       41.33,
+       107.33,
+       41.33,
+       63.33,
+       41.33,
+       63.33
+      ]
+     },
+     "settle_ms": 650,
+     "step": "table-footer-01-tap-row",
+     "step_ms": 4483
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.table.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.8",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 600,
+      "pinned_section": -1,
+      "reason": "scroll_mid",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       107.33,
+       107.33,
+       63.33,
+       41.33,
+       41.33,
+       85.33
+      ]
+     },
+     "receipt_mismatch": [
+      "pinned_section!>-1"
+     ],
+     "settle_ms": 4127,
+     "step": "table-footer-02-scroll-mid",
+     "step_ms": 9758,
+     "why": "receipt mismatch: pinned_section!>-1"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.table.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "2.8",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 2734.33,
+      "pinned_section": -1,
+      "reason": "scroll_end",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       107.33,
+       107.33,
+       63.33,
+       85.33,
+       85.33,
+       107.33
+      ]
+     },
+     "receipt_mismatch": [
+      "pinned_section=-1!=2"
+     ],
+     "settle_ms": 4139,
+     "step": "table-footer-03-scroll-end",
+     "step_ms": 9671,
+     "why": "receipt mismatch: pinned_section=-1!=2"
+    }
+   ],
+   "total_step_ms": 28632
+  },
+  {
+   "final_receipt": {
+    "adjusted_top": 0,
+    "content_h": 3372,
+    "first_visible": "2.8",
+    "footer_h": 88,
+    "footer_minY": 3284,
+    "inset_bottom": 24,
+    "offset_y": 2734.33,
+    "pinned_section": -1,
+    "reason": "scroll_end",
+    "rows": 42,
+    "scale": 3,
+    "tapped": "0.1",
+    "taps": 1,
+    "visible_heights": [
+     107.33,
+     107.33,
+     63.33,
+     85.33,
+     85.33,
+     107.33
+    ]
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.0",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 0,
+      "pinned_section": -1,
+      "reason": "appear",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "none",
+      "taps": 0,
+      "visible_heights": [
+       41.33,
+       107.33,
+       41.33,
+       63.33,
+       41.33,
+       63.33
+      ]
+     },
+     "settle_ms": 941,
+     "step": "table-footer-00-enter",
+     "step_ms": 4434
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.0",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 0,
+      "pinned_section": -1,
+      "reason": "tap",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       41.33,
+       107.33,
+       41.33,
+       63.33,
+       41.33,
+       63.33
+      ]
+     },
+     "settle_ms": 652,
+     "step": "table-footer-01-tap-row",
+     "step_ms": 4029
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.table.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "0.8",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 600,
+      "pinned_section": -1,
+      "reason": "scroll_mid",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       107.33,
+       107.33,
+       63.33,
+       41.33,
+       41.33,
+       85.33
+      ]
+     },
+     "receipt_mismatch": [
+      "pinned_section!>-1"
+     ],
+     "settle_ms": 4162,
+     "step": "table-footer-02-scroll-mid",
+     "step_ms": 9892,
+     "why": "receipt mismatch: pinned_section!>-1"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.table.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "adjusted_top": 0,
+      "content_h": 3372,
+      "first_visible": "2.8",
+      "footer_h": 88,
+      "footer_minY": 3284,
+      "inset_bottom": 24,
+      "offset_y": 2734.33,
+      "pinned_section": -1,
+      "reason": "scroll_end",
+      "rows": 42,
+      "scale": 3,
+      "tapped": "0.1",
+      "taps": 1,
+      "visible_heights": [
+       107.33,
+       107.33,
+       63.33,
+       85.33,
+       85.33,
+       107.33
+      ]
+     },
+     "receipt_mismatch": [
+      "pinned_section=-1!=2"
+     ],
+     "settle_ms": 982,
+     "step": "table-footer-03-scroll-end",
+     "step_ms": 6482,
+     "why": "receipt mismatch: pinned_section=-1!=2"
+    }
+   ],
+   "total_step_ms": 24837
+  }
+ ]
+}
