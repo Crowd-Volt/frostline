@@ -6284,7 +6284,7 @@ def _cache_tools_problem():
     return None
 
 
-def _cache_apart():
+def _cache_apart() -> str | None:
     """issue #3: why no shared cache built here can be used (the runtime and the launch views on two file systems), or None"""
     return _bb().apart(R / 'machine.json', CFG.protected) if INSTALLED and not _cache_tools_problem() else None   # tools first: a runtime image has none
 
@@ -6466,7 +6466,7 @@ def _shared_cache_state(s=None):
             out.update(reason=_cache_failure(rec), next=_cache_fix(rec))
             out['note'] = 'the shared cache is admitted, but its build failed (%s): its load-order and keyboard passes did not run' % out['reason']
     elif two := _cache_apart():
-        out.update(background='failed', uncached=True, reason=two, note='launches run without the shared cache (slower, and about four times the memory): %s' % two,
+        out.update(background='failed', uncached=True, reason=two, note=f'launches run without the shared cache (slower, and about four times the memory): {two}',
                    next=_bb().ONE_FILE_SYSTEM)
     elif rec.get('state') in ('failed', 'unavailable'):
         result = rec.get('result') or {}
