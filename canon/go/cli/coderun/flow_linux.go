@@ -138,8 +138,10 @@ func slotsOf(fields arbiter.Fields) (slots int, named bool) {
 	return 0, false
 }
 
-// DevicesUp is the base of the account's run ceiling: a team member's device slots, else the devices it has up; at least one.
-// It is asked only past the account's first run.
+// DevicesUp is the base of the account's run ceiling: a team member's device slots, else the devices the account has up; at least
+// one. An agent's list shows its own session's devices only, and the account's agents share the ceiling, so the reply's count of
+// them all is read (account_live). A reply without it (a token pinned to a device) counts its rows. It is asked only past the
+// account's first run.
 func DevicesUp(ctx context.Context, exec *run.Exec) int {
 	asked, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -153,6 +155,9 @@ func DevicesUp(ctx context.Context, exec *run.Exec) int {
 		account = me.Username
 	}
 	listing, _ := exec.Call(ctx, []string{"--json", "device", "list"}, run.CallOptions{MaxSeconds: 10}).(map[string]any)
+	if up, given := runjson.Number(listing["account_live"]); given {
+		return max(1, int(up))
+	}
 	count := 0
 	rows, _ := listing["devices"].([]any)
 	for _, raw := range rows {
