@@ -153,6 +153,9 @@ static struct {
     int settleMs,settleFull,clippedSinceFull; uint64_t lastChangeNS,settles;
     int boxTop,animShape,postWanted,postValid; int32_t post[4];
     uint64_t animClipped,postGrown; void (*dtor)(void *);
+    /* The function these islands sit in also draws what an app asks for: snapshotView's copies, captures. ask = the target of our
+     * own render while it is in flight, own = the update that render prepared, others = updates of somebody else (cvdmg_own) */
+    _Atomic uint64_t ask; void *_Atomic own; _Atomic unsigned others,othersNew;
 } cvdmg;
 static void cvdmg_rect_union(int32_t a[4],const int32_t b[4]) {   /* a |= b (x,y,w,h; empty = w or h <= 0) */
     if(b[2]<=0 || b[3]<=0)return;
@@ -169,7 +172,22 @@ static void cvdmg_rect_clamp(int32_t r[4],int32_t margin,int32_t w,int32_t h) { 
     r[0]=(int32_t)x0;r[1]=(int32_t)y0;r[2]=(int32_t)(x1-x0);r[3]=(int32_t)(y1-y0);
 }
 static int cvdmg_contains(const int32_t o[4],const int32_t i[4]);
+/* cvdmg-own-begin (compiled by canon/stack/runner/tests/test_view_copies.py) */
+/* Is this update our render? Ours is in flight and has our target's size. Every other one keeps QuartzCore's own area: with our clip box a
+ * copy of a view was filled for the 402 px of our 1x target and the rows our last frame had needed, the rest stayed empty (MEASURED: a
+ * 600x390 px copy came out 402x114 after a change in rows 90 to 110, whole after a full render). */
+static int cvdmg_own(void *upd,const void *fullShape) {
+    uint64_t ask=atomic_load(&cvdmg.ask);int32_t b[4]={0};
+    if(ask && fullShape)cvdmg.shapeBounds(fullShape,b);
+    if(ask && b[2]==(int32_t)(ask>>32) && b[3]==(int32_t)(uint32_t)ask){atomic_store(&cvdmg.own,upd);return 1;}
+    atomic_store(&cvdmg.own,NULL);   /* updates live on the server's stack: the next one can have the address of our last */
+    unsigned n=atomic_fetch_add(&cvdmg.others,1);atomic_store(&cvdmg.othersNew,1);
+    if(n<8)fprintf(stderr,"frostline-damage-other n=%u target=%d,%d,%d,%d asked=%ux%u\n",n+1,b[0],b[1],b[2],b[3],(unsigned)(ask>>32),(unsigned)ask);
+    return 0;
+}
+/* cvdmg-own-end */
 static void cvdmg_union(void *slot,const void *fullShape) {
+    if(!cvdmg_own((char *)slot-0x10,fullShape)){cvdmg.unite(slot,fullShape);return;}
     /* L4-0085: the snapshot update's own damage, before the forced full union (top-down display pixels, like the query) */
     int32_t pb[4]={0};const void *sh=*(const void *const *)slot;if(sh)cvdmg.shapeBounds(sh,pb);
     cvdmg_rect_clamp(pb,0,cvdmg.tw,cvdmg.th);cvdmg.preValid=1;
@@ -240,6 +258,8 @@ static void cvPublishAnimationPending(void) {
     if(wrote==2 && rename("/frames/animation-pending.tmp","/frames/animation-pending")==0)published=pending;
 }
 static void cvdmg_post(void *upd) {
+    void *own=upd;   /* not our frame: its next time is not our clock's */
+    if(atomic_load(&cvdmg.hooked) && !atomic_compare_exchange_strong(&cvdmg.own,&own,NULL)){cvdmg.dtor(upd);return;}
     if(cvdmg.postWanted){cvdmg.postWanted=0;int32_t b[4]={0};const void *sh=*(const void *const *)((char *)upd+0x10);
         if(sh)cvdmg.shapeBounds(sh,b);cvdmg_rect_clamp(b,0,cvdmg.tw,cvdmg.th);memcpy(cvdmg.post,b,16);cvdmg.postValid=1;}
     if(cvclk.on){double nt=cvclk.nextTime(upd);cvclk.next=nt==nt && nt<1e300?nt:HUGE_VAL;cvclk.media=*(const double *)((const char *)upd+0x50);cvclk.hits++;}
@@ -369,7 +389,7 @@ static int cvDemandOwed(void) {return cvDemand.st.seen!=cvDemand.st.served;}   /
 
 static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
                           uint32_t flags, uint32_t options) {
-    if(cvDemand.armed) {
+    if(cvDemand.armed && (!atomic_load(&cvdmg.hooked) || atomic_load(&cvdmg.own)==update)) {   /* only our own frame may go undrawn */
         cvDemand.skipped=1;
         return 1;  /* let QuartzCore finish and destroy its prepared update */
     }
@@ -2164,6 +2184,8 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(dmgOk && cvclk.due && (dmgBox[2]<=0 || dmgBox[3]<=0)){dmgBox[0]=0;dmgBox[1]=0;dmgBox[2]=(int32_t)_width;dmgBox[3]=1;cvclk.forced++;}
     /* L4-0081: render only the damage (padded), keep the presented pixels elsewhere. Needs a presented baseline; after a
      * fallback (a native shot, a render the island did not see) the next frame renders in full. */
+    /* somebody else's update may have consumed damage of the contexts it drew (see preValid above): the next frame is full */
+    if(atomic_exchange(&cvdmg.othersNew,0) && cvdmg.fallback<1)cvdmg.fallback=1;
     /* L4-0089 settle refresh (diagnostic, FROSTLINE_DAMAGE_SETTLE_MS, default 0 = off): once nothing has changed on screen
      * for that long after a clipped frame was presented, one frame is rendered in full. Clips that start at row 0 (the
      * island) made clipped renders exact, so this is off by default. */
@@ -2220,9 +2242,12 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     BOOL testFail=!_previous && testFailFirst>0 && testFailFirst--;
     cvDemand.armed=suppress && !testFail;
     cvDemand.skipped=0;
-    if(testFail || ![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
-        !_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
-            0,0,&CATransform3DIdentity,0.0,0)) {
+    atomic_store(&cvdmg.ask,(uint64_t)_width<<32|(uint32_t)_height);
+    BOOL drawn=!testFail && [displayName isEqual:_geometry[@"name"]] && [(id)_context layer]==root &&
+        _renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
+            0,0,&CATransform3DIdentity,0.0,0);
+    atomic_store(&cvdmg.ask,0);
+    if(!drawn) {
         /* lab 3 L3-0315: before the first copy, a failed render is the server not having the hosted context yet (the app's
          * first client-settings diff can name its layer before its first commit reached the server). It was EIO, which ended
          * the first-frame state for good: every later diff was refused and the display never rendered while the app was
@@ -2411,7 +2436,9 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     static void (*glassScale)(int);static int glassLooked;
     if(!glassLooked){glassLooked=1;*(void **)&glassScale=dlsym(RTLD_DEFAULT,"frostline_glass_render_scale");}
     if(glassScale)glassScale((int)n);
+    atomic_store(&cvdmg.ask,(uint64_t)W<<32|H);
     BOOL ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
+    atomic_store(&cvdmg.ask,0);
     if(glassScale)glassScale(1);
     if(!ok)*why="render failed";
     return ok;
