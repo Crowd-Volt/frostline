@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -219,7 +220,7 @@ func conditionsAnswer(now *ports.ConditionsNow) *object {
 	}
 	out := newObject().set("ok", true)
 	if now.Preset == nil {
-		out.set("conditions", nil).set("outside", []string{})
+		out.set("conditions", nil).set("outside", []string{}).set("refused", []conditions.Refused{})
 		if now.Ended != "" {
 			out.set("ended", now.Ended)
 		}
@@ -229,16 +230,38 @@ func conditionsAnswer(now *ports.ConditionsNow) *object {
 	if now.CPUPercent > 0 {
 		out.set("cpu_percent", math.Round(now.CPUPercent*10)/10)
 	}
-	out.set("outside", outside[:min(len(outside), outsideShown)])
+	out.set("outside", outside[:min(len(outside), outsideShown)]).set("refused", append([]conditions.Refused{}, now.Refused...))
 	if now.Preset.Network != nil {
 		n := now.Carried
-		out.set("carried", newObject().set("connections", n.Connections).set("open", n.Open).set("bytes_down", n.BytesDown).
+		out.set("ports", now.Ports).set("carried", newObject().set("connections", n.Connections).set("open", n.Open).set("bytes_down", n.BytesDown).
 			set("bytes_up", n.BytesUp).set("packets", n.Packets).set("lost", n.Lost).set("refused", n.Refused).set("lookups", n.Lookups))
 	}
-	if len(outside) > 0 {
+	switch {
+	case slices.ContainsFunc(now.Refused, func(r conditions.Refused) bool { return !r.Carried }):
+		out.set("next", "frostline device conditions off   (the app cannot reach the servers in refused under these conditions)")
+	case len(now.Refused) > 0:
+		out.set("next", "Try the request again: the ports in refused are open now")
+	case len(outside) > 0:
 		out.set("next", "frostline relaunch   (the connections in outside were opened before or go past the conditions, and run at full speed)")
 	}
 	return out
+}
+
+// refusedLine says what a refused connection was, so that a person does not look for the fault in their app or their server.
+func refusedLine(r *conditions.Refused, ports []int) string {
+	at := r.Host + ":" + strconv.Itoa(r.Port)
+	switch {
+	case r.Carried:
+		return "  " + at + " was refused, because these conditions did not carry port " + strconv.Itoa(r.Port) + " yet. They do now: try again"
+	case r.Port != 0:
+		return "  " + at + " is refused by these conditions, not by the server: " + r.Why
+	}
+	carried := make([]string, len(ports))
+	for i, p := range ports {
+		carried[i] = strconv.Itoa(p)
+	}
+	return "  " + r.Host + " was refused at a port these conditions do not carry (they carry " + strings.Join(carried, ", ") +
+		"). Turn them off, let the app connect, and turn them on: they then carry the port it uses"
 }
 
 func conditionsFailure(err error) *service.Failure {
@@ -264,8 +287,10 @@ func conditionsHuman(reply *object) string {
 	var presets []shown
 	var now *shown
 	var outside []string
+	var refused []conditions.Refused
+	var carried []int
 	var ended, saved, removed string
-	for key, into := range map[string]any{"presets": &presets, "conditions": &now, "outside": &outside, "ended": &ended, "saved": &saved, "removed": &removed} {
+	for key, into := range map[string]any{"presets": &presets, "conditions": &now, "outside": &outside, "refused": &refused, "ports": &carried, "ended": &ended, "saved": &saved, "removed": &removed} {
 		_ = json.Unmarshal(reply.values[key], into)
 	}
 	switch {
@@ -294,6 +319,9 @@ func conditionsHuman(reply *object) string {
 	lines := []string{"✓ " + now.Name + ": " + now.Line}
 	if saved != "" {
 		lines = append(lines, "  Saved as "+saved)
+	}
+	for i := range refused {
+		lines = append(lines, refusedLine(&refused[i], carried))
 	}
 	if len(outside) > 0 {
 		lines = append(lines, "  At full speed all the same: "+strings.Join(outside, ", "), "  frostline relaunch ends the ones that were open before")

@@ -18,6 +18,9 @@ type ConditionsNow struct {
 	Ended string
 	// Outside are connections of the device that do not go through its conditions and run at full speed.
 	Outside []string
+	// Refused are the servers it could not connect to because the conditions did not carry their port, and Ports the ones they carry.
+	Refused []conditions.Refused
+	Ports   []int
 	Carried ConditionsCarried
 	Seed    uint64
 	// CPUPercent is the cap the kernel enforces on the device now, in percent of one CPU (0: none).

@@ -6,6 +6,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,8 +22,10 @@ import (
 type bench struct {
 	refuse error
 	*keeper
+	at   string // the device's address
 	caps []float64
 	want Want
+	mu   sync.Mutex // guards refuse
 }
 
 func newBench(t *testing.T) *bench {
@@ -43,7 +47,7 @@ func newBench(t *testing.T) *bench {
 	if err := os.Mkdir(cgroup, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	b := &bench{keeper: newKeeper(filepath.Join(state, "conditions", "x"))}
+	b := &bench{keeper: newKeeper(filepath.Join(state, "conditions", "x")), at: ownAddress(t)}
 	b.want = Want{ID: "1", Unit: unit, Cgroup: cgroup, Space: space, Names: lock}
 	b.setCap = func(_ context.Context, _, _ string, percent float64) error {
 		b.caps = append(b.caps, percent)
@@ -54,15 +58,21 @@ func newBench(t *testing.T) *bench {
 		return os.WriteFile(filepath.Join(cgroup, "cpu.max"), []byte(text), 0o600)
 	}
 	b.lease = func(ctx context.Context, _, _ string, port int) (*arbiter.Lease, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
 		if b.refuse != nil {
 			return nil, b.refuse
 		}
-		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+		at := port
+		if port < 1024 {
+			at = 0 // not for this account to take
+		}
+		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort(b.at, strconv.Itoa(at)))
 		if err != nil {
 			return nil, err //nolint:wrapcheck // a test's
 		}
 		t.Cleanup(func() { _ = l.Close() })
-		return arbiter.HeldLease(l, "127.0.0.1", port), nil
+		return arbiter.HeldLease(l, b.at, port), nil
 	}
 	return b
 }
@@ -89,6 +99,18 @@ func (b *bench) ask(t *testing.T, id, preset string) Now {
 	return now
 }
 
+// lookUp asks for api.example.test as the device does while the keeper runs, and waits for the answer.
+func (b *bench) lookUp(t *testing.T) {
+	t.Helper()
+	c := dialDevice(t, deviceFolder(b.folder, b.want.Space))
+	_, _ = c.Write(ask(opAddrInfo, 1, false, "api.example.test", 1))
+	in := &framed{conn: c}
+	_, _ = in.read(4)
+	if _, _, _, addr := readRecord(t, in); addr != b.at {
+		t.Fatalf("the name leads to %q", addr)
+	}
+}
+
 func (b *bench) deviceSees(t *testing.T) string {
 	t.Helper()
 	c := dialDevice(t, b.device())
@@ -106,7 +128,7 @@ func TestTheKeeperGoesFromPresetToPresetAndBackToNormal(t *testing.T) {
 	if now := b.ask(t, "1", "3G"); now.Preset == nil || now.Preset.Name != "3G" || now.CPUPercent != 0 || len(b.caps) != 0 {
 		t.Errorf("3G: %+v, caps %v", now, b.caps)
 	}
-	if got := b.deviceSees(t); got != "127.0.0.1" {
+	if got := b.deviceSees(t); got != b.at {
 		t.Errorf("under 3G a name leads to %q, not the relay", got)
 	}
 	if now := b.ask(t, "2", "Old phone"); now.CPUPercent != 25 || now.Preset.Name != "Old phone" {

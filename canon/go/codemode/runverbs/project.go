@@ -180,6 +180,7 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"code": "bool", "code_drawn": "bool", "app": "five known count names, each a non-negative integer from the guest"},
 	"device-conditions": {"conditions": "the preset in force: its name and numbers, the caller's own or the kit's", "since": "a time",
 		"seed": "number", "cpu_percent": "number", "outside": "far ends (address and port) of the device's own connections",
+		"refused": "host names the device looked up, plain by hostText, and ports", "ports": "ports of the relay",
 		"carried": "counters of the relay", "ended": "fixed words", "presets": "the kit's presets and the account's own", "saved": "the script's own name",
 		"removed": "the script's own name"},
 	"device-bluetooth": {"change": "the script's own change word", "answered": "bool",

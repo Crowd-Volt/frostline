@@ -78,12 +78,18 @@ func (l *link) roundTrip() time.Duration {
 	return wait
 }
 
+// question is a name the device looked up.
+type question struct {
+	name string
+	at   time.Time
+}
+
 // Relay carries a device's connections to their hosts as its conditions say.
 type Relay struct {
 	dial   func(ctx context.Context, host string, port int) (net.Conn, error)
 	conns  map[net.Conn]struct{}
 	link   atomic.Pointer[link]
-	asked  atomic.Pointer[string] // the name the device looked up last, for a connection that names no host
+	asked  atomic.Pointer[question] // what the device looked up last, for a connection that names no host
 	counts struct{ connections, open, down, up, packets, lost, refused, lookups atomic.Int64 }
 	mu     sync.Mutex
 }
@@ -121,6 +127,14 @@ func abort(c net.Conn) {
 		_ = tcp.SetLinger(0)
 	}
 	_ = c.Close()
+}
+
+// lastAsked is the name the device looked up last ("": none).
+func (r *Relay) lastAsked() (string, time.Time) {
+	if q := r.asked.Load(); q != nil {
+		return q.name, q.at
+	}
+	return "", time.Time{}
 }
 
 // Counts reads the counters.
@@ -219,8 +233,8 @@ func (r *Relay) carry(ctx context.Context, device net.Conn, port int) {
 		}
 	}
 	_ = device.SetReadDeadline(time.Time{})
-	if name := r.asked.Load(); host == "" && name != nil {
-		host = *name
+	if host == "" {
+		host, _ = r.lastAsked()
 	}
 	if host == "" || len(first) == 0 {
 		return

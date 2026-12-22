@@ -328,7 +328,7 @@ func closeFDs(fds []int) {
 
 // pass sends a whole message on, its descriptors on the last byte as the client library sends them.
 func pass(to *net.UnixConn, data []byte, fds []int) error {
-	if len(fds) == 0 {
+	if len(fds) == 0 || len(data) == 0 {
 		_, err := to.Write(data)
 		return err //nolint:wrapcheck // the pipe's own
 	}

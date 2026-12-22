@@ -14,14 +14,17 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"frostline/adapters/hostfacts"
 	"frostline/cli/arbiter"
 	"frostline/domain/conditions"
+	"frostline/domain/model"
 	"frostline/internal/events"
 	"frostline/internal/sampler"
 )
@@ -45,7 +48,7 @@ const (
 	linger = 3 * answerTTL * time.Second
 )
 
-// carriedPorts are what the relay has leases for: what an app reaches a server by.
+// carriedPorts are what the relay has leases for from the start: what an app mostly reaches a server by.
 var carriedPorts = []int{443, 80} //nolint:gochecknoglobals // a fixed list
 
 // Want is what a device is asked to run under, written by the core.
@@ -76,9 +79,13 @@ type Now struct {
 	Ended string `json:"ended,omitempty"`
 	// Outside are the connections that do not go through the relay and run at full speed.
 	Outside []string `json:"outside"`
-	Carried Counts   `json:"carried"`
-	Seed    uint64   `json:"seed"`
-	PID     int      `json:"pid"`
+	// Refused are the servers the device could not connect to, because the relay had no lease for their port.
+	Refused []conditions.Refused `json:"refused"`
+	// Ports are the ones the relay has leases for.
+	Ports   []int  `json:"ports"`
+	Carried Counts `json:"carried"`
+	Seed    uint64 `json:"seed"`
+	PID     int    `json:"pid"`
 	// CPUPercent is the cap in force, in percent of one CPU (0: none).
 	CPUPercent float64 `json:"cpu_percent,omitempty"`
 }
@@ -139,13 +146,16 @@ func (w *Want) check() error {
 	return w.Preset.Check() //nolint:wrapcheck // words for a person
 }
 
+// beginning is enough of a command's output to say what went wrong.
+func beginning(out []byte) string { return strings.TrimSpace(fmt.Sprintf("%.200s", out)) }
+
 // system is systemctl on the account's own manager.
-func system(ctx context.Context, args ...string) error {
+func system(ctx context.Context, verb string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, systemWait)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput() // #nosec G204 -- a unit name checked by unitNames
+	out, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user", verb}, args...)...).CombinedOutput() // #nosec G204 -- a unit name checked by unitNames
 	if err != nil {
-		return fmt.Errorf("systemctl %s: %w: %s", args[0], err, strings.TrimSpace(string(out[:min(len(out), 200)])))
+		return fmt.Errorf("systemctl %s: %w: %s", verb, err, beginning(out))
 	}
 	return nil
 }
@@ -208,15 +218,21 @@ type keeper struct {
 	setCap func(ctx context.Context, unit, cgroup string, percent float64) error
 	relay  *Relay
 	names  *Names
+	log    *appLog
+	deaf   context.CancelFunc // ends hear
 	lost   chan struct{}
-	freed  time.Time // when the network conditions ended
+	missed chan server // what hear heard
+	freed  time.Time   // when the network conditions ended
 	folder string
 	addr   string
 	leases []*arbiter.Lease
-	want   Want
-	now    Now
-	linger time.Duration
-	capped bool
+	// refused are the servers the device could not connect to since the last request.
+	refused  []conditions.Refused
+	want     Want
+	now      Now
+	linger   time.Duration
+	nameWait time.Duration
+	capped   bool
 }
 
 // deviceFolder is the device's own folder STATE/SPACE/p, STATE being what holds the conditions folders.
@@ -227,7 +243,7 @@ func deviceFolder(folder, space string) string {
 func (k *keeper) device() string { return deviceFolder(k.folder, k.want.Space) }
 
 func newKeeper(folder string) *keeper {
-	return &keeper{folder: folder, linger: linger, lost: make(chan struct{}, 8), lease: (&arbiter.Client{}).Lease, setCap: capCPU}
+	return &keeper{folder: folder, linger: linger, nameWait: nameWait, lost: make(chan struct{}, maxPorts), missed: make(chan server), lease: (&arbiter.Client{}).Lease, setCap: capCPU}
 }
 
 // Main is `frostline-core conditions keep|release FOLDER`: what the kit's conditions tool becomes inside a device's conditions unit, in
@@ -286,6 +302,8 @@ func (k *keeper) run(ctx context.Context) error {
 			k.dropNetwork()
 			k.end(ctx, "the forward lease ended")
 			return nil
+		case s := <-k.missed:
+			k.wasRefused(ctx, s)
 		case <-looks:
 		}
 		if cgroupID(k.want.Cgroup) == 0 {
@@ -320,7 +338,7 @@ func (k *keeper) apply(ctx context.Context) {
 		k.write()
 		return
 	}
-	k.want = want
+	k.want, k.refused = want, nil
 	k.now = Now{ID: want.ID, Since: time.Now().UTC(), Seed: want.Seed, PID: os.Getpid(), Outside: []string{}}
 	if want.Off {
 		k.undo(ctx)
@@ -365,12 +383,13 @@ func (k *keeper) network(ctx context.Context) error {
 	if k.relay == nil {
 		k.relay = NewRelay()
 	}
-	if k.names == nil {
-		if len(k.leases) == 0 {
-			if err := k.listen(ctx); err != nil {
-				return err
-			}
+	if len(k.leases) == 0 {
+		if err := k.listen(ctx); err != nil {
+			return err
 		}
+	}
+	k.openKnown(ctx)
+	if k.names == nil {
 		if err := k.holdNames(ctx); err != nil {
 			return err
 		}
@@ -379,24 +398,47 @@ func (k *keeper) network(ctx context.Context) error {
 	return nil
 }
 
-// listen takes the leases: from then on the device's address answers at those ports.
+// listen takes the first leases, and hears from then on what the device's address refuses.
 func (k *keeper) listen(ctx context.Context) error {
-	cgroup := k.want.Cgroup
 	for _, port := range carriedPorts {
-		lease, err := k.lease(ctx, k.want.Device, "conditions-"+strconv.Itoa(port), port)
-		if err != nil {
+		if err := k.openPort(ctx, port); err != nil {
 			return fmt.Errorf("the relay needs port %d of the device's address: %w", port, err)
 		}
-		k.leases, k.addr = append(k.leases, lease), lease.Addr
-		go func() {
-			lease.Wait()
-			k.lost <- struct{}{}
-		}()
-		go k.relay.Serve(context.WithoutCancel(ctx), lease.Listener, port, func(c net.Conn) bool {
-			uid, from, ok := peerOf(c, port)
-			return ok && int(uid) == os.Getuid() && from == cgroupID(cgroup)
-		})
 	}
+	k.log = &appLog{logs: &hostfacts.LogReads{State: filepath.Dir(filepath.Dir(k.folder)), UID: uint32(os.Getuid())}, //nolint:gosec // an account
+		frames: model.NewGuestPath(filepath.Join(k.device(), "frames"))}
+	hearing, deaf := context.WithCancel(context.WithoutCancel(ctx))
+	k.deaf = deaf
+	k.hear(hearing)
+	return nil
+}
+
+func (k *keeper) carries(port int) bool {
+	return slices.ContainsFunc(k.leases, func(l *arbiter.Lease) bool { return l.Port == port })
+}
+
+// openPort takes a lease: from then on the device's address answers at port, and the relay carries what connects.
+func (k *keeper) openPort(ctx context.Context, port int) error {
+	if k.carries(port) {
+		return nil
+	}
+	if len(k.leases) >= maxPorts {
+		return errPortsFull
+	}
+	lease, err := k.lease(ctx, k.want.Device, "conditions-"+strconv.Itoa(port), port)
+	if err != nil {
+		return err
+	}
+	k.leases, k.addr = append(k.leases, lease), lease.Addr
+	go func() {
+		lease.Wait()
+		k.lost <- struct{}{}
+	}()
+	cgroup := k.want.Cgroup
+	go k.relay.Serve(context.WithoutCancel(ctx), lease.Listener, port, func(c net.Conn) bool {
+		uid, from, ok := peerOf(c, port)
+		return ok && int(uid) == os.Getuid() && from == cgroupID(cgroup)
+	})
 	return nil
 }
 
@@ -404,8 +446,8 @@ func (k *keeper) holdNames(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx) // a lookup lives as long as the names are held
 	relay, addr := k.relay, k.addr
 	names, err := HoldNames(k.device(), k.want.Names, func(name string) (func() string, bool) { //nolint:contextcheck // it holds them until Close
-		if !strings.Contains(name, ".") || strings.HasSuffix(name, ".local") || strings.HasSuffix(name, ".arpa") {
-			return nil, true // this machine, the local network, an address's name
+		if !relayed(name) {
+			return nil, true
 		}
 		return func() string { return relay.lookup(ctx, name, addr) }, false
 	})
@@ -423,7 +465,7 @@ func (r *Relay) lookup(ctx context.Context, name, addr string) string {
 	if l.network.Offline {
 		return ""
 	}
-	r.asked.Store(&name)
+	r.asked.Store(&question{name, time.Now()})
 	r.holdUntil(ctx, time.Now().Add(l.roundTrip()))
 	if r.link.Load().network.Offline {
 		return ""
@@ -445,6 +487,9 @@ func (k *keeper) freeNetwork() {
 
 func (k *keeper) dropNetwork() {
 	k.freeNetwork()
+	if k.deaf != nil {
+		k.deaf()
+	}
 	for _, l := range k.leases {
 		l.Close()
 	}
@@ -468,10 +513,14 @@ func (k *keeper) look() {
 		k.now.Carried = k.relay.Counts()
 	}
 	k.now.CPUPercent = capRead(k.want.Cgroup).percent
+	k.now.Outside, k.now.Refused, k.now.Ports = []string{}, []conditions.Refused{}, []int{}
 	if k.now.Preset != nil && k.now.Preset.Network != nil {
 		k.now.Outside = outside(cgroupID(k.want.Cgroup))
-	} else {
-		k.now.Outside = []string{}
+		k.now.Refused = append(k.now.Refused, k.refused...)
+		for _, l := range k.leases {
+			k.now.Ports = append(k.now.Ports, l.Port)
+		}
+		slices.Sort(k.now.Ports)
 	}
 	k.write()
 }
@@ -510,6 +559,7 @@ func release(ctx context.Context, folder string, setCap func(context.Context, st
 	now, readErr := readDoc[Now](folder, nowFile)
 	if readErr == nil && now.Preset != nil {
 		now.Preset, now.Outside, now.CPUPercent = nil, []string{}, capRead(want.Cgroup).percent
+		now.Refused, now.Ports = []conditions.Refused{}, []int{}
 		now.Ended = "the process that kept the conditions ended; the device runs as normal again"
 		if err != nil {
 			now.Error = err.Error()

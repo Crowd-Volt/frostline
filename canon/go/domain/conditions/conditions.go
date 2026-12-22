@@ -44,6 +44,18 @@ type Preset struct {
 	Own bool `json:"own,omitempty"`
 }
 
+// Refused is a server a device could not connect to because its conditions did not carry the port.
+type Refused struct {
+	Host string `json:"host"`
+	// Why says why the port is still not carried.
+	Why string `json:"why,omitempty"`
+	// Port is 0 when nothing said which it was.
+	Port  int `json:"port"`
+	Times int `json:"times"`
+	// Carried says the port was opened since: the next connection gets through.
+	Carried bool `json:"carried"`
+}
+
 // The bounds of a preset.
 const (
 	maxDelayMS   = 10_000

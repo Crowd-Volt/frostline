@@ -42,8 +42,13 @@ quiet. Nobody has compared it with a real iPhone. A preset that slows the CPU an
 
 ## What it reaches, and what it does not
 
-- **HTTP and HTTPS by name** (ports 80 and 443), from any library that looks names up through iOS, web views included. Your own
-  other ports by name, such as `api.example.com:8443`, are refused while a network condition is on.
+- **HTTP and HTTPS by name**, from any library that looks names up through iOS, web views included.
+- **Any port by name, such as `api.example.com:8443`.** Ports 443 and 80 are carried from the start, and so is each port the app
+  already used when you turned the conditions on. The first connection to another port is refused, and that opens the port: the
+  next try gets through. The answer and `status` list it in `refused` with its host and port, and say when a port could not be
+  opened and why. The most is six ports for one device.
+- For an app that is not React Native, a refused connection made by iOS's own networking is listed with its host but without its
+  port, and the port is not opened. Turn the conditions off, let the app connect, and turn them on again.
 - **Not: connections opened before**, connections to an IP address, and UDP. They run at full speed, and the answer lists them in
   `outside`. `frostline relaunch` ends the ones the app had open.
 - All names share one address, so an app may put two hosts on one HTTP/2 connection where it would normally use two.
@@ -74,9 +79,12 @@ One keeper process for each device under conditions, in a systemd user unit (`fr
 device's launch unit.
 
 - **Network.** The keeper sits on the device's own DNS socket, as a forward with a name does, and answers host names with the device's
-  forward address. There it holds two forward leases (443 and 80; they count toward the account's eight), reads the host from the
+  forward address. There it holds a forward lease for each port (443, 80 and up to four more; they count toward the account's eight), reads the host from the
   TLS or HTTP request, and relays through one modelled line. The relay takes connections from the device's own cgroup only, and
   reaches no metadata address.
+- **Ports.** The kernel tells any account when a TCP socket goes away, whether it was ever connected, and mostly its port. For the
+  connections it gives no port for, the keeper reads the request that failed from the log the runtime keeps of a React Native app's
+  requests. That log also says which servers the app has reached, so their ports are open before the first request.
 - **CPU.** `CPUQuota` on the device's unit: 100/N percent of one CPU, and 5 for the device's upkeep, in periods of 20 ms with one
   period's burst.
 - **When the keeper ends**, however it ends, systemd runs `frostline_conditions.py release`: the cap goes and the device's DNS daemon

@@ -71,14 +71,14 @@ func (h *Host) Now(ctx context.Context, device model.DeviceID) (ports.Conditions
 	out := answer(&now)
 	out.CPUPercent = capRead(found.Cgroup).percent
 	if now.Preset != nil && !active(ctx, folder) {
-		out.Preset, out.Outside = nil, nil
+		out.Preset, out.Outside, out.Refused, out.Ports = nil, nil, nil, nil
 		out.Ended = "the process that kept the conditions ended"
 	}
 	return out, nil
 }
 
 func answer(now *Now) ports.ConditionsNow {
-	return ports.ConditionsNow{Since: now.Since, Preset: now.Preset, Ended: now.Ended, Outside: now.Outside,
+	return ports.ConditionsNow{Since: now.Since, Preset: now.Preset, Ended: now.Ended, Outside: now.Outside, Refused: now.Refused, Ports: now.Ports,
 		Carried: ports.ConditionsCarried(now.Carried), Seed: now.Seed, CPUPercent: now.CPUPercent}
 }
 
@@ -168,7 +168,7 @@ func (h *Host) start(ctx context.Context, folder, unit string) error {
 	command := exec.CommandContext(ctx, "/usr/bin/systemd-run", append(append(args, tool...), "keep", folder)...) // #nosec G204 -- the kit's own tool on the account's own folder
 	command.Env = append(os.Environ(), "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(int(h.UID)))
 	if out, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w: systemd-run: %w: %s", ports.ErrNoConditions, err, strings.TrimSpace(string(out[:min(len(out), 200)])))
+		return fmt.Errorf("%w: systemd-run: %w: %s", ports.ErrNoConditions, err, beginning(out))
 	}
 	return nil
 }

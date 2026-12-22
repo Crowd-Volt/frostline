@@ -44,6 +44,9 @@ var (
 	// ConditionsKept: what a device's conditions keeper looks at each second: the device's own connections, and whether its cgroup and
 	// its DNS socket are still there. The kernel announces none of them to an account without rights over the network.
 	ConditionsKept = Reason{"conditions-kept", "a device's connections, its cgroup's end and its DNS daemon's new socket have no event here"}
+	// RefusalNamed: the app writes the URL it could not connect to into its log just after the kernel said that a connection was
+	// refused. A watch on the log's folder would wake for every frame the device draws there.
+	RefusalNamed = Reason{"refusal-named", "a watch on the device's frames folder wakes for every frame"}
 	// Descriptors: accept failed for want of a descriptor or memory; the kernel does not say when one is free again.
 	Descriptors = Reason{"descriptors", "nothing announces that a descriptor is free again"}
 	// WriteBehind: state written to a file at most every period, so that a burst of changes is one write.
