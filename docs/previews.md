@@ -7,6 +7,7 @@ changed screen, and the steps that broke.
 - [How it works](#how-it-works)
 - [React Native and Expo: no Mac per pull request](#react-native-and-expo-no-mac-per-pull-request)
 - [Native apps](#native-apps)
+- [An app with a backend](#an-app-with-a-backend)
 - [Inputs and outputs](#inputs-and-outputs)
 - [What counts as a change](#what-counts-as-a-change)
 - [Fork pull requests and the comment](#fork-pull-requests-and-the-comment)
@@ -94,6 +95,26 @@ passes them as `base-app` and `head-app`:
           head-flow: head/flows/preview.yaml
 ```
 
+## An app with a backend
+
+Live data makes every screen look changed. Run the backend, or a mock of it, on the runner, and give both commits the same data:
+
+```yaml
+      - run: (cd head/mock-server && npm start > "$RUNNER_TEMP/mock.log" 2>&1 &)      # listens on 127.0.0.1:3000
+      - uses: crowd-volt/frostline/preview@SHA
+        with:
+          forward: 3000                        # the app's own http://localhost:3000 reaches the runner's port 3000
+          before-flow: node head/seed.mjs      # the same data before each run of a flow
+          # ... the app and the flows, as above
+```
+
+- **`forward`** is needed because a device has its own `localhost`. The app's requests to `localhost:PORT` go to `127.0.0.1:PORT` on
+  the runner, for each port you name. The job starts the servers before the action. **Kit 0.2.0 cannot map the app's
+  `localhost`.** With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
+  the app must be built to ask there.
+- **`before-flow`** runs before each run of a flow: the base's, the head's, and a second try of either. Without it, what the base's
+  run did (a notification it read, a post it sent) is still there when the head runs, and shows as a change.
+
 ## Inputs and outputs
 
 | Input | Default | What it does |
@@ -102,6 +123,8 @@ passes them as `base-app` and `head-app`:
 | `rn-entry-file`, `rn-hermesc` | | as in the [CI action](ci.md#inputs-and-outputs) |
 | `base-app`, `head-app` | | instead of `rn-shell`: a native app's two simulator builds |
 | `base-flow`, `head-flow` | a smoke flow | the Maestro flow each commit runs. The smoke flow launches the app, waits for it to settle and names one state, `launch` |
+| `forward` | | ports of servers on this runner that the app reaches at its own `localhost`: `3000`, or `3000,4000` |
+| `before-flow` | | a bash command run before each run of a flow, to put the backend back to one known state |
 | `ignore` | | regular expressions, one per line, for more text the app changes by itself |
 | `comment` | `true` | post and update one summary comment (only on a pull request from this repository's own branch) |
 | `fail-on-broken` | `true` | fail the job when the head's flow breaks |
@@ -163,7 +186,8 @@ says so. Runs 1 and 3 found the same result: the welcome screen changed and the 
 - **Flows name the states.** Without a flow, the preview compares only the first screen. A screen your flow does not
   visit is not compared.
 - **The tree, not the pixels.** A colour, an image or a font change that leaves the accessibility tree alone is not
-  reported. An app that varies its own labels (random content, live data) needs `ignore` patterns or a fixed backend.
+  reported. An app that varies its own labels (random content, live data) needs `ignore` patterns or
+  [a fixed backend](#an-app-with-a-backend).
 - **Flake.** A flow step that times out on a slow runner breaks that side's run. The page then shows the broken step, and
   the states after it are *not reached*. Re-run the job.
 - **Fork pull requests get no comment** ([above](#fork-pull-requests-and-the-comment)).
