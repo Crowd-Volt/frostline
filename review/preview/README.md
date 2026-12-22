@@ -21,7 +21,8 @@ named it) and the inputs that reached it. Its **key** is the first 16 hex digits
   keys become one row, `keyboard "shown"`: whether a keyboard is up counts, but its keys vary by machine (one runner shows
   a Dictate key, another does not).
 - **Replaced by a token:** clock times (`4:29 PM`), dates (`2026-12-21`, `Dec 3, 2026`, `3/12/26`), weekdays, ISO
-  timestamps, relative times (`5 min ago`, `yesterday`), UUIDs and hex ids of 12 or more digits, and what each `--ignore`
+  timestamps, relative times (`5 min ago`, `yesterday`, and a feed's `22s`, `3m`, `1h` or `now` when it is the whole
+  label or a whole piece between dots), UUIDs and hex ids of 12 or more digits, and what each `--ignore`
   pattern matches.
 - **Rounded to a 4 pt grid:** each row's centre and size. Smaller jitter keeps the key, but a moved row changes it. A row
   whose label had a token put in keeps only its line: the text that changed by itself also changed its width, so its centre
