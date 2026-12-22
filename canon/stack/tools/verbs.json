@@ -8699,7 +8699,7 @@
     "route": "device-conditions",
     "positionals": ["preset"],
     "options": {"delay": "delay", "jitter": "jitter", "down": "down", "up": "up", "loss": "loss", "drops": "drops", "offline": "offline", "slower": "slower", "seed": "seed", "save": "save", "remove": "remove"},
-    "overloads": ["preset?: string, options?: { delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }"]
+    "overloads": ["preset: string, options?: { delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }", "options?: { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }"]
    },
    "routes": {
     "device-conditions": {

@@ -371,7 +371,8 @@ interface FrostlineDeviceNamespace {
    * Example: d.device.conditions("off")
    */
   conditions(options: { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineConditions;
-  conditions(preset?: string, options?: { delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineConditions;
+  conditions(preset: string, options?: { delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineConditions;
+  conditions(options?: { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineConditions;
   /**
    * Pause the device: all of its processes (the app, its display and daemons) stop where they are, through systemd's freezer. Memory and the device's slot are kept, and the session's --minutes bound keeps running. While paused, calls that need the device running (look, tap, relaunch, up and the like) are refused with the resume line; status, logs, device list and down still answer. d.device.resume() starts it again where it stopped.
    * Example: d.device.pause()
@@ -558,7 +559,8 @@ interface FrostlineDeviceGroup {
   bluetooth(options: { change: BluetoothAction; peripherals?: string; peripheral?: string; characteristic?: string; value?: string }): FrostlineGroupResult<FrostlineBluetooth>;
   bluetooth(change: BluetoothAction, options?: { peripherals?: string; peripheral?: string; characteristic?: string; value?: string }): FrostlineGroupResult<FrostlineBluetooth>;
   conditions(options: { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineGroupResult<FrostlineConditions>;
-  conditions(preset?: string, options?: { delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineGroupResult<FrostlineConditions>;
+  conditions(preset: string, options?: { delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineGroupResult<FrostlineConditions>;
+  conditions(options?: { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineGroupResult<FrostlineConditions>;
   pause(): FrostlineGroupResult<FrostlinePause>;
   pause(): FrostlineGroupResult<FrostlinePause>;
   resume(): FrostlineGroupResult<FrostlinePause>;
