@@ -126,7 +126,7 @@ func inspect(p *Peer, pidfd int, hidden Hidden) error {
 		nnp, cgroup = f.NoNewPrivs, "0::"+f.Cgroup+"\n"
 	}
 	p.NoNewPrivs, p.Cgroup = nnp, cgroup
-	p.DeviceCgroup = devicecg.InText(p.Cgroup)
+	p.DeviceCgroup = devicecg.ActsForDevice(p.Cgroup)
 	p.Alive = !exited(pidfd)
 	return nil
 }

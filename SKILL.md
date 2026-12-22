@@ -20,6 +20,17 @@ You need `aarch64`, a kernel 6.12 or newer (cloud images have one; the stock Ubu
 disk, and `sudo ok`. If any is missing, stop and tell the person what is missing. Frostline does not run on a Mac, on x86, or in a
 container. If they have an arm64 Linux box elsewhere, it can be installed there and reached over ssh (step 6).
 
+**Then look for the app, before you install anything.** If the person wants to run an app of their own, Frostline needs its
+arm64 iOS **simulator** build, a `.app` folder. Only Xcode makes one, on a Mac or a macOS CI runner; this machine cannot.
+
+```sh
+find ~ -name '*.app' -type d -not -path '*/node_modules/*' -prune 2>/dev/null | head
+```
+
+No build? Say so now: the install downloads 9 GB and does not help with that. Tell the person how to make one (React Native and
+Expo: https://github.com/crowd-volt/frostline/blob/main/docs/react-native.md#before-the-first-run, a Swift app: step 6), and ask
+whether to install meanwhile and try the sample app.
+
 If `sudo` asks for a password, ask the person to run the install line in step 2 in their own terminal, then go on at step 3.
 
 ## 2. Install

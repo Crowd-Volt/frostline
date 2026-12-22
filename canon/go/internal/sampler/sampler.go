@@ -41,6 +41,12 @@ var (
 	ForeignServer = Reason{"foreign-server", "a server we did not start has no event for being healthy"}
 	// Keepalive: a ping that keeps an idle connection open and finds a dead one: the period is the point, nothing is polled.
 	Keepalive = Reason{"keepalive", "a keepalive's period is the time itself: the peer announces nothing when it is merely idle"}
+	// ConditionsKept: what a device's conditions keeper looks at each second: the device's own connections, whether its cgroup and its
+	// DNS socket are still there, and what its app's log says. Nothing announces the first three to an account without rights over the
+	// network, and a watch on the log's folder would wake for every frame the device draws there.
+	ConditionsKept = Reason{"conditions-kept", "a device's connections, its cgroup's end and its DNS daemon's new socket have no event here"}
+	// Descriptors: accept failed for want of a descriptor or memory; the kernel does not say when one is free again.
+	Descriptors = Reason{"descriptors", "nothing announces that a descriptor is free again"}
 	// WriteBehind: state written to a file at most every period, so that a burst of changes is one write.
 	WriteBehind = Reason{"write-behind", "changes are coalesced into one write per period; nothing waits for anything"}
 	// Watchdog: systemd's liveness ping while the process runs.

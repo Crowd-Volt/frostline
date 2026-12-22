@@ -476,6 +476,16 @@ class _LiveClock:
     ts_n: int
     ts_epoch: int | None
     ts_app: int | None
+    # `device conditions` (a slower network or CPU): what the device ran under during the take, one entry per change, None for as normal
+    conditions: "Callable[[], dict[str, Any] | None] | None" = None
+    conditions_seen: "list[dict[str, Any] | None] | None" = None
+
+    def see_conditions(self) -> None:
+        now = self.conditions() if self.conditions else None
+        if self.conditions_seen is None:
+            self.conditions_seen = []
+        if not self.conditions_seen or self.conditions_seen[-1] != now:
+            self.conditions_seen.append(now)
 
     def refresh_clock(self, force: bool = False) -> None:
         if self.clock_source is None:
@@ -484,6 +494,7 @@ class _LiveClock:
         if not force and now - self._clock_read < CLOCK_REREAD_S:
             return
         self._clock_read = now
+        self.see_conditions()
         try:
             kind, value = self.clock_source()
         except Exception:   # noqa: BLE001 - the recording goes on with the last mapping
@@ -502,7 +513,9 @@ class Recorder(_LiveClock):
     def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
                  log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value, start_on_motion=False,
                  motion_timeout=MOTION_TIMEOUT, progress=None, ended=lambda: None, interval_ms=None, authorize=lambda: None,
-                 control_out=None, byte_limit: int | None = None, clock: "Callable[[], tuple[str, Any]] | None" = None):
+                 control_out=None, byte_limit: int | None = None, clock: "Callable[[], tuple[str, Any]] | None" = None,
+                 conditions: "Callable[[], dict[str, Any] | None] | None" = None):
+        self.conditions = conditions
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None   # --fps / --every: at most one kept frame per interval (app time)
         self.capped, self.last_kept_ns = 0, None
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -945,6 +958,8 @@ class Recorder(_LiveClock):
         if self.session_ended:
             summary['ended_by'] = 'session-ended'
             summary['session_ended'] = self.session_ended
+        self.see_conditions()
+        summary['conditions'] = self.conditions_seen
         summary = self.redact(summary)
         meta = dict(summary, frames=rows, origin_ns=origin)
         (self.out / 'frames.json').write_text(json.dumps(meta))
@@ -1686,8 +1701,9 @@ class NativeRecorder(_LiveClock):
     def __init__(self, frames_dir, host_dir, out, seconds, scale=0, raw=False, max_mb=4096, time_scale=None,
                  redact=lambda value: value, first_frame=None, start_on_motion=False, motion_timeout=MOTION_TIMEOUT,
                  progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True, tree_changed=None,
-                 authorize=lambda: None, control_out=None, clock: "Callable[[], tuple[str, Any]] | None" = None):
-        self.watchdog = watchdog
+                 authorize=lambda: None, control_out=None, clock: "Callable[[], tuple[str, Any]] | None" = None,
+                 conditions: "Callable[[], dict[str, Any] | None] | None" = None):
+        self.watchdog, self.conditions = watchdog, conditions
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -2106,6 +2122,8 @@ class NativeRecorder(_LiveClock):
         if self.ts_n > 1:
             summary['time_scale'] = {'n': self.ts_n, 'wall': 'wall = app x n (per frame: wall_ms)',
                                      'epoch_known': self.clock_known}
+        self.see_conditions()
+        summary['conditions'] = self.conditions_seen
         summary = self.redact(summary)
         (out / 'frames.json').write_text(json.dumps(dict(summary, frames=frames, origin_ns=origin)))
         (out / 'timestamps.txt').write_text('# timestamp format v2\n' + ''.join('%.3f\n' % r['t_ms'] for r in frames))
