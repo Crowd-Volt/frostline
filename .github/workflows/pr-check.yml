@@ -105,3 +105,39 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: /usr/bin/python3 canon/ci/pr_check.py --verdict "$NEEDS"
+  changed-lines:
+    # A report, never a gate: it breaks each Go line the pull request adds and lists the breaks no test notices (canon/ci/changed_lines.py).
+    name: changed Go lines (report)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Did a Go line change?
+        id: go
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          if [ -f canon/ci/changed_lines.py ] && ! git diff --quiet "$BASE...HEAD" -- '*.go'; then echo "changed=1" >> "$GITHUB_OUTPUT"; else
+            echo "::notice::no Go line changed, or this tree has no canon/ci/changed_lines.py; nothing to break"; fi
+      - name: Install what the Go tests run
+        if: steps.go.outputs.changed == '1'
+        continue-on-error: true   # the job's own keeps the run green, but the job would still show red
+        run: |
+          # As the check above installs it: the tests that need a tool skip or fail without it, and a break they would notice is missed.
+          packages="zstd python3-pil python3-numpy bubblewrap strace clang-19 llvm-19"
+          sudo apt-get install -y -q --no-install-recommends $packages || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $packages; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo chmod go-w /opt
+      - name: Break each changed line
+        if: steps.go.outputs.changed == '1'
+        continue-on-error: true
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          umask 002
+          /usr/bin/python3 canon/ci/changed_lines.py --base "$BASE" --seconds 180
