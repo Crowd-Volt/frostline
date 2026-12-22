@@ -211,7 +211,7 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	use := &room.Use{Free: free.room(), Installed: total.plus(takes.complete).plus(blobs.complete).room(),
 		Peak: b.held.plus(takes.active).plus(blobs.active).room(), Apps: apps.room(), Saved: room.Usage(data),
 		Takes: takes.owner.room(), Uploads: blobs.owner.room(), Held: b.book.Sum(uid, archiveUsage.plus).room(), Incoming: reserve.room(),
-		Calls: b.book.CountIf(uid, func(h archiveUsage) bool { return h != archiveUsage{} })}
+		Calls: b.book.CountIf(uid, func(h archiveUsage) bool { return h != archiveUsage{} }), Recordings: takes.held}
 	if refused := room.Judge(use, limits, saved, errArchiveSpace); refused != nil {
 		return refused
 	}

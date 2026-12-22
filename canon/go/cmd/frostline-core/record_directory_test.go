@@ -371,8 +371,8 @@ func TestPublishTakeCannotReplaceAnEmptyDirectory(t *testing.T) {
 // A take is held by what its call can write, not by the artifact's whole cap: four recordings of one account that ask for a few
 // seconds at 5 frames a second are in progress together inside its 20 GiB share (the contract suite's `record --fps 5` was refused
 // "there is no room for another recording" while three background takes of the same account ran). A take that may be as big as the
-// artifact is still held at the cap of its folder (not of its tar too, #3010), so three of those fit beside them, and a fourth passes
-// the share's 200000 files and folders.
+// artifact is still held at the cap of its folder (not of its tar too, #3010), so four of those fit beside them, and a fifth passes the
+// share's bytes. Each is held at the files its ten seconds can write: at the 50,000 of any take, the fourth passed the share's 200000.
 func TestConcurrentShortTakesFitTheAccountShare(t *testing.T) {
 	const block = 4096
 	state := t.TempDir()
@@ -410,7 +410,7 @@ func TestConcurrentShortTakesFitTheAccountShare(t *testing.T) {
 		}
 	}()
 	fits := 0
-	for i := range 4 {
+	for i := range 6 {
 		path, mb := fmt.Sprintf("/caller/big%d", i), int64(lifecycleverbs.TakeCapMB)
 		d, err := b.beginRecording(t.Context(), state, alice, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes, MaxMb: &mb})
 		if err != nil {
@@ -422,8 +422,8 @@ func TestConcurrentShortTakesFitTheAccountShare(t *testing.T) {
 		biggest = append(biggest, d)
 		fits++
 	}
-	if fits != 3 {
-		t.Fatalf("%d takes of the artifact's full cap fit beside four short ones in a 20 GiB share, want 3", fits)
+	if fits != 4 {
+		t.Fatalf("%d takes of the artifact's full cap fit beside four short ones in a 20 GiB share, want 4", fits)
 	}
 }
 
