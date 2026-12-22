@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"frostline/domain/domaintest"
+	"frostline/domain/locator"
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/ports"
@@ -37,6 +38,8 @@ type labelScreens struct { //nolint:govet // read order
 	reads  int
 	// still is how long ago the display last changed; negative: it cannot be told, and the wait for the target's tiles runs.
 	still time.Duration
+	// app, when set, is the app's own tree of every read.
+	app ports.AppTree
 	// bar is the status bar's height in points.
 	bar     float64
 	pending bool
@@ -75,7 +78,7 @@ func (l *labelScreens) nodes() []observe.Node {
 }
 
 func (l *labelScreens) screen() ports.Screen {
-	return ports.Screen{Nodes: l.nodes(), Orientation: model.Portrait, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}
+	return ports.Screen{Nodes: l.nodes(), App: l.app, Orientation: model.Portrait, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}
 }
 
 func (l *labelScreens) Read(context.Context, bool) (ports.Screen, error) { return l.screen(), nil }
@@ -356,10 +359,14 @@ func TestTapLabelTapsATargetThatStaysStillWhileTheRestOfTheScreenDraws(t *testin
 }
 
 // While the display draws, a tap by label reads the tiles before it looks for the label. A target whose cells hold from that read on
-// stood still while the look read the tree: the tap takes the look's view of it and reads the tree no second time.
+// stood still while the look read the tree: the tap takes the look's view of it and reads the tree no second time. The read is a drawn
+// frame, so it is made only where the last tap needed pixels: here the app never says whether its nodes are at rest.
 func TestTapLabelTrustsItsLookWhenTheTargetHeldFromBeforeIt(t *testing.T) {
 	b, l := labelBox(t, []observe.Node{button(1, "Reset cart", 100, 600)})
 	l.still, l.elsewhere, l.drawing = 10*time.Millisecond, &[4]float64{80, 590, 40, 20}, &[4]float64{0, 300, 402, 60}
+	b.keep = true
+	has(t, b.run("first", "tap", "Reset cart"), `"tap":[100,600]`)
+	l.seeks = nil
 	got := b.run("a", "tap", "Reset cart")
 	has(t, got, `"tap":[100,600]`)
 	if settle, _ := got.reply["settle"].(map[string]any); settle["stable"] != true {
@@ -370,7 +377,10 @@ func TestTapLabelTrustsItsLookWhenTheTargetHeldFromBeforeIt(t *testing.T) {
 	}
 	// the target's cells changed after the read before the look: the look may show it where it was, so the tap looks again
 	b2, l2 := labelBox(t, []observe.Node{button(1, "Reset cart", 100, 600)})
-	l2.still, l2.elsewhere, l2.stillFrom, l2.drawing = 10*time.Millisecond, &[4]float64{80, 590, 40, 20}, 2, &[4]float64{0, 300, 402, 60}
+	l2.still, l2.elsewhere, l2.drawing = 10*time.Millisecond, &[4]float64{80, 590, 40, 20}, &[4]float64{0, 300, 402, 60}
+	b2.keep = true
+	has(t, b2.run("first", "tap", "Reset cart"), `"tap":[100,600]`)
+	l2.seeks, l2.stillFrom = nil, l2.tileReads+2
 	got = b2.run("a", "tap", "Reset cart")
 	has(t, got, `"tap":[100,600]`)
 	if len(l2.seeks) != 2 {
@@ -404,14 +414,26 @@ func TestTapLabelAsksTheAppWhetherItsTargetIsAtRest(t *testing.T) {
 	b, l := drawingBox(t, ports.Hit{Hit: yes(), Rest: yes()}, time.Second)
 	got := b.run("a", "tap", "Feed")
 	has(t, got, `"tap":[100,600]`)
-	if ms := waited(got); ms > 5 || l.tileReads != 0 || len(l.seeks) != 1 {
-		t.Fatalf("waited %v ms, read the pixels %d times, looked %d times: want no wait, no pixels, one look", ms, l.tileReads, len(l.seeks))
+	if ms := waited(got); ms > 5 || l.tileReads != 0 || len(l.seeks) != 1 || l.hitReads != 1 {
+		t.Fatalf("waited %v ms, read the pixels %d times, looked %d times, asked %d times: want no wait, no pixels, one look, one question",
+			ms, l.tileReads, len(l.seeks), l.hitReads)
+	}
+
+	// the display has just changed: a device whose app answers for its views draws no frame before the look either
+	b, l = drawingBox(t, ports.Hit{Hit: yes(), Rest: yes()}, time.Second)
+	b.keep, l.still = true, 10*time.Millisecond
+	for _, call := range []string{"a", "b"} {
+		has(t, b.run(call, "tap", map[string]string{"a": "Feed", "b": "Inbox"}[call]), `"tap":[`)
+	}
+	if l.tileReads != 0 {
+		t.Fatalf("read the pixels %d times on a device whose app answers", l.tileReads)
 	}
 
 	// at rest for 10 ms only: asked again when three frames have passed, still without pixels
-	b, l = drawingBox(t, ports.Hit{Hit: yes(), Rest: yes()}, 0, 10*time.Millisecond, 51*time.Millisecond)
-	if ms := waited(b.run("a", "tap", "Feed")); ms < 40 || ms > 50 || l.tileReads != 0 {
-		t.Fatalf("waited %v ms, read the pixels %d times: want the 40 ms that are left, no pixels", ms, l.tileReads)
+	b, l = drawingBox(t, ports.Hit{Hit: yes(), Rest: yes()}, 10*time.Millisecond, 51*time.Millisecond)
+	if ms := waited(b.run("a", "tap", "Feed")); ms < 40 || ms > 50 || l.tileReads != 0 || l.hitReads != 2 {
+		t.Fatalf("waited %v ms, read the pixels %d times, asked %d times: want the 40 ms that are left, no pixels, one more question",
+			ms, l.tileReads, l.hitReads)
 	}
 
 	for _, c := range []struct {
@@ -537,4 +559,39 @@ func TestTapLabelNeverPressesAControlWhoseNameOnlyContainsTheLabel(t *testing.T)
 	}
 	b2, _ := labelBox(t, []observe.Node{button(1, "SyncPlay", 361, 84), button(2, "Play button", 63, 148)})
 	has(t, b2.run("a", "tap", "Play"), `"tap":[63,148]`)
+}
+
+// appTree is the app's own tree of a look, by its signature.
+type appTree byte
+
+func (a appTree) LocatorNodes() []locator.Node { return nil }
+func (a appTree) Named() []locator.Named       { return []locator.Named{{Name: "Feed", Class: "UIButton"}} }
+func (a appTree) Signature() [32]byte          { return [32]byte{byte(a)} }
+
+// The screen before the input is the one the target was picked from: the tree is read once more only after the input, and the effect
+// compares the two.
+func TestTapLabelComparesItsEffectWithTheScreenItPickedFrom(t *testing.T) {
+	b, l := labelBox(t, []observe.Node{button(1, "Feed", 100, 600)})
+	l.app = appTree(1)
+	got := b.run("a", "tap", "Feed", "--settle")
+	has(t, got, `"tap":[100,600]`)
+	if b.screenReads != 1 {
+		t.Fatalf("read the tree %d times, want once: after the input", b.screenReads)
+	}
+	if effect, _ := got.reply["effect"].(map[string]any); effect["tree_changed"] != true {
+		t.Fatalf("the tree after the input is another than the look's: effect %v", effect)
+	}
+}
+
+// A look that is old by the time of the tap is not what the effect compares with: what the app changed by itself since then would be
+// told as the tap's effect. The tree is read again before the input.
+func TestTapLabelReadsTheScreenAgainWhenItsLookIsOld(t *testing.T) {
+	b, l := labelBox(t, []observe.Node{button(1, "Feed", 100, 600)})
+	b.scale = 10 // the wait for three frames of rest is 500 ms of the host's clock
+	l.app, l.still, l.pending = appTree(1), -1, true
+	l.hits, l.holds = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: yes()}}, []time.Duration{0, time.Second}
+	has(t, b.run("a", "tap", "Feed", "--settle"), `"tap":[100,600]`)
+	if len(l.seeks) != 1 || b.screenReads != 2 {
+		t.Fatalf("looked %d times and read the tree %d times, want one look, and a read before the input and after it", len(l.seeks), b.screenReads)
+	}
 }

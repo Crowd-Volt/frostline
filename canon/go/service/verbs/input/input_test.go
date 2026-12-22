@@ -99,6 +99,9 @@ type box struct { //nolint:govet // read order
 	// labels is the app `tap-label` looks at, and gesture the file `multitouch` plays.
 	labels  *labelScreens
 	gesture *os.File
+	// verbs are the last call's: with keep, the next call is the same core's, and it still knows what the earlier ones left.
+	verbs *inputverbs.Verbs
+	keep  bool
 	// beforeInject is the target's step before an input, resolve the point a ref resolves to, and screenReads how often the
 	// effect's screen was read.
 	beforeInject func(context.Context) error
@@ -199,7 +202,7 @@ func (b *box) run(id string, argv ...string) *answer {
 		b.app.sent = func() int { return len(b.sent) }
 		return b.app, nil
 	}
-	verbs := inputverbs.New(tap.New(journal.New(b.store, b.clock), b.clock), func(context.Context, *service.Request) (inputverbs.Device, error) {
+	fresh := inputverbs.New(tap.New(journal.New(b.store, b.clock), b.clock), func(context.Context, *service.Request) (inputverbs.Device, error) {
 		b.opened++
 		admitted := inputverbs.Device{Held: b.held, Waiting: b.waiting, Keys: &b.keys, Outdated: b.outdated,
 			Call: tap.Call{Device: device, Owner: snap.Owner, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
@@ -222,7 +225,7 @@ func (b *box) run(id string, argv ...string) *answer {
 				return *b.resolve, nil
 			}
 		}
-		if b.field != nil {
+		if b.field != nil || b.labels != nil && b.labels.app != nil {
 			admitted.Call.Screen = func(context.Context, model.Point) (tap.Screen, error) {
 				b.screenReads++
 				return tap.Screen{}, nil
@@ -230,6 +233,11 @@ func (b *box) run(id string, argv ...string) *answer {
 		}
 		return admitted, nil
 	}, screens, b.judge)
+	verbs := b.verbs
+	if verbs == nil || !b.keep {
+		verbs = fresh
+	}
+	b.verbs = verbs
 	verbs.Pace(20 * time.Microsecond) // back's own waits fifty times shorter
 	if b.pace != 0 {
 		verbs.Pace(b.pace)
@@ -241,6 +249,7 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	if b.labels != nil {
 		verbs.Virtual()
+		verbs.NoDisplay()
 		verbs.WithLabels(b.labels, func(context.Context, model.DeviceID) float64 { return b.labels.bar })
 	}
 	var handler inputverbs.Handler = verbs.Swipe()

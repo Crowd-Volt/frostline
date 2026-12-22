@@ -77,6 +77,15 @@ func arrived(watched *Watched) {
 	effect.ScreenMayBeStale, effect.Note, effect.Check = false, "", ""
 }
 
+// screenBefore is the screen before the input: the one the target was just picked from, when the verb kept it, else a read.
+func screenBefore(ctx context.Context, device *tapservice.Call) *tapservice.Screen {
+	if kept := device.Before; kept != nil {
+		device.Before = nil
+		return kept
+	}
+	return readScreen(ctx, device)
+}
+
 // armSettle readies an admitted input that waits for the screen: it reads the screen before the input, sets the settle's
 // windows and takes the baseline observation. The screen is nil when the tree cannot be read; the effect then says
 // "unknown". It returns what the reads cost the device.
@@ -87,7 +96,7 @@ func armSettle(ctx context.Context, device *tapservice.Call) (*tapservice.Screen
 	}
 	// The tree and the display baseline are read at once: they are different reads of the resident, and each is about 20-30 ms.
 	screen := make(chan *tapservice.Screen, 1)
-	go func() { screen <- readScreen(ctx, device) }()
+	go func() { screen <- screenBefore(ctx, device) }()
 	probe := ports.EvidenceRequest{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,
 		Channels: ports.ChannelSet(ports.ChannelActivity, ports.ChannelLayerHash), Render: device.Render}
 	if evidence, err := device.Device.Observe(ctx, probe, device.Budget); err == nil {

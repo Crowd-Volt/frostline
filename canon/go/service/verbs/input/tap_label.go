@@ -188,7 +188,8 @@ type labelRun struct { //nolint:govet // read order
 	shown      uint64
 	shownKnown bool
 	// early is the screen's tiles read before the first look when the display was drawing then: a target whose cells hold from
-	// it through the frames after the look stood still while the look read the tree, so that tree's view of it stands.
+	// it through the frames after the look stood still while the look read the tree, so that tree's view of it stands. They cost
+	// a drawn frame, so they are read only on a device whose last tap by label needed pixels (Verbs.byPixels).
 	early earlyTiles
 }
 
@@ -204,11 +205,14 @@ type earlyTiles struct {
 // look finds the label on the screen now: waiting wait app seconds, scrolling pages when it is not there.
 func (r *labelRun) look(ctx context.Context, wait float64, pages int64) (service.Found, *labelView, error) {
 	q := service.SeekQuery{Label: r.label, Contains: r.contains, Wait: wait, Scroll: pages, ScrollDir: "down"}
+	began := r.verbs.now()
 	found, failed := r.verbs.finder.Seek(ctx, r.o.request.Call, r.obs, q)
 	if failed != nil {
 		return found, nil, seekFailure(failed)
 	}
-	return found, viewOf(&found.Screen), nil
+	view := viewOf(&found.Screen)
+	view.at = began
+	return found, view, nil
 }
 
 // waitFor is --wait, in app seconds, spelled as Python echoes it: the default "0", a number as a float.
@@ -241,7 +245,8 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	r.obs = obs
 	r.o.request.Call.Stages.Mark()
 	r.shown, r.shownKnown = obs.Activity(ctx)
-	if age, told := obs.LastChangeAge(ctx); r.shownKnown && told && age.Seconds() < labelQuiet {
+	_, byPixels := r.verbs.byPixels.Load(r.o.request.Call.Device)
+	if age, told := obs.LastChangeAge(ctx); byPixels && r.shownKnown && told && age.Seconds() < labelQuiet {
 		if hashes, grid, tilesErr := obs.Tiles(ctx, false); tilesErr == nil {
 			r.early = earlyTiles{at: r.verbs.now(), hashes: hashes, grid: grid, count: r.shown, ok: true}
 		}
@@ -489,9 +494,17 @@ func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays 
 		return restUnknown
 	}
 	id := w.up[node].ID
+	h := w.hit[id] // the look has just asked the same question to pick the node
+	ask := w.restTaken || h.Rest == nil
+	w.restTaken = true
 	for range 2 {
-		hits, err := r.obs.Hits(ctx, []observe.NodeID{id})
-		h := hits[id]
+		var err error
+		if ask {
+			var hits map[observe.NodeID]ports.Hit
+			hits, err = r.obs.Hits(ctx, []observe.NodeID{id})
+			h = hits[id]
+		}
+		ask = true
 		switch {
 		case err != nil || h.Rest == nil || h.Hit == nil || !*h.Hit:
 			return restUnknown
@@ -538,6 +551,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 	for {
 		said := r.atRest(ctx, w, node)
 		if said == restStill {
+			r.verbs.byPixels.Delete(r.o.request.Call.Device)
 			yes := true
 			out.Settle = settleInfo{WaitedMS: r.wallMS(began), Stable: &yes}
 			r.o.request.Call.Stages.Lap("still")
@@ -553,6 +567,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 			return Reply{}, err
 		}
 	}
+	r.verbs.byPixels.Store(r.o.request.Call.Device, true)
 	s := r.holdStill(ctx, w, node, began)
 	out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
 	out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
