@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Break each Go line a change adds, one break at a time, and say which breaks no test notices.
 
-    python3 canon/ci/changed_lines.py [--base REF] [--seconds 180] [--jobs N]
+    python3 canon/ci/changed_lines.py [--base REF] [--seconds 180] [--jobs N]      (in CI only)
 
 A test that runs a line and does not look at what it does passes whatever the line says. This finds such lines in canon/go among
 those the change adds: it turns `==` into `!=`, `&&` into `||`, `return true` into `return false` (RULES), and runs the tests that
-could tell. It is a report. It always exits 0 once it has read the change, and it never edits the tree: a broken file exists only in
+could tell. It is a report: whatever goes wrong is a note in it, and it exits 0. It never edits the tree: a broken file exists only in
 a scratch folder, named to the compiler by `go build -overlay`.
+
+It runs on CI's throwaway machine and refuses any other: broken code runs as whoever starts it, with their home folder and their systemd
+session (one break of a device's pause called the real `systemctl --user freeze`).
 
 How it stays inside --seconds:
  1. The changed package's tests run once each, alone and unbroken, with coverage: which test reaches which line.
@@ -31,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
@@ -53,6 +57,10 @@ ANNOTATIONS = 10           # what GitHub shows of one step's warnings
 
 class OutOfTime(Exception):
     """--seconds are over."""
+
+
+class NotListed(Exception):
+    """`go list` failed, as on an import that is not vendored."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -83,6 +91,7 @@ class Report:
     unnoticed: dict[Break, str] = dataclasses.field(default_factory=dict)     # break -> what was asked
     skipped: dict[Break, str] = dataclasses.field(default_factory=dict)       # break -> why it was not tried
     notes: list[str] = dataclasses.field(default_factory=list)
+    failed: bool = False                                                      # it could not be made; a note says why
 
 
 def git(*args: str) -> str:
@@ -204,7 +213,7 @@ class Go:
     def packages(self) -> dict[str, Package]:
         code, out = self.call(['go', 'list', '-f', LIST, './...'], self.root)
         if code:
-            raise SystemExit(f'go list failed: {out[-2000:]}')
+            raise NotListed(' '.join(out[-2000:].split()))
         found = {}
         for line in out.splitlines():
             folder, path, files, tests, imports = line.split('\t')
@@ -328,7 +337,15 @@ class Check:
         return self.together(package, breaks[:middle], tests) | self.together(package, breaks[middle:], tests)
 
     def run(self, breaks: Sequence[Break]) -> Report:
-        packages = self.go.packages()
+        try:
+            packages = self.go.packages()
+        except OutOfTime:
+            self.report.skipped = dict.fromkeys(breaks, 'out of time')
+            return self.report
+        except NotListed as e:
+            self.report.skipped = dict.fromkeys(breaks, 'go list failed')
+            self.report.notes.append(f'`go list` failed, so nothing was tried: {e}')
+            return self.report
         by_package: dict[str, list[Break]] = defaultdict(list)
         for b in breaks:
             path = f'{MODULE}/{Path(b.file).parent.as_posix()}'
@@ -425,7 +442,12 @@ def bound(b: Break) -> bool:
 
 def words(report: Report, breaks: int, took: float, others: Sequence[str]) -> str:
     """The report as Markdown."""
-    out = [f'### Changed Go lines: {len(report.unnoticed)} of {breaks} breaks went unnoticed', '',
+    came_to = f'{len(report.unnoticed)} of {breaks} breaks went unnoticed'
+    if report.failed:
+        came_to = 'the report could not be made'
+    elif breaks and not report.noticed and not report.unnoticed:
+        came_to = f'none of {breaks} breaks was tried'
+    out = [f'### Changed Go lines: {came_to}', '',
            'Each line of `canon/go` this change adds was broken in one place at a time (`==` to `!=`, `&&` to `||`, `return true` to '
            '`return false`), and the tests that could notice were run. This is a report: it fails nothing.', '',
            f'{len(report.noticed)} noticed, {len(report.unnoticed)} unnoticed, {len(report.skipped)} not tried, in {took:.0f} s.', '']
@@ -471,24 +493,40 @@ def changed(base: str) -> tuple[list[Break], list[str]]:
     return breaks, others
 
 
+def try_all(breaks: Sequence[Break], seconds: float, jobs: int) -> Report:
+    """The breaks tried with the gate's own toolchain; what it takes to get that is part of the seconds."""
+    end = time.monotonic() + seconds
+    check = gate()
+    cache = check.cache_dir(os.environ)
+    env = check.go_env(check.toolchain(cache))
+    env['FROSTLINE_TEST_TSC'] = str(check.typescript_compiler(cache, check.host_name()))
+    with tempfile.TemporaryDirectory(prefix='flcl-') as scratch:
+        go = Go(REPO / GO_ROOT, env, end - time.monotonic(), Path(scratch))
+        return Check(go, jobs, lambda text: print(text, flush=True)).run(breaks)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or '').split('\n', 1)[0])
     ap.add_argument('--base', default='origin/main', help='compare with the merge base of this ref (default origin/main)')
     ap.add_argument('--seconds', type=float, default=180, help='stop trying breaks after this long (default 180)')
     ap.add_argument('--jobs', type=int, default=len(os.sched_getaffinity(0)), help='builds and test binaries at once (default: the CPUs)')
     args = ap.parse_args(argv)
+    if os.environ.get('GITHUB_ACTIONS') != 'true':
+        ap.error('this runs deliberately broken code with your own home folder and systemd session, so it runs in CI only: '
+                 'read the report of the pull request')
     began = time.monotonic()
-    breaks, others = changed(args.base)
-    if breaks:
-        check = gate()
-        cache = check.cache_dir(os.environ)
-        env = check.go_env(check.toolchain(cache))
-        env['FROSTLINE_TEST_TSC'] = str(check.typescript_compiler(cache, check.host_name()))
-        with tempfile.TemporaryDirectory(prefix='flcl-') as scratch:
-            go = Go(REPO / GO_ROOT, env, args.seconds - (time.monotonic() - began), Path(scratch))
-            report = Check(go, args.jobs, lambda text: print(text, flush=True)).run(breaks)
-    else:
-        report = Report(notes=['No line of Go code this can break was added.'])
+    breaks: list[Break] = []
+    others: list[str] = []
+    try:
+        breaks, others = changed(args.base)
+        if breaks:
+            report = try_all(breaks, args.seconds - (time.monotonic() - began), args.jobs)
+        else:
+            report = Report(notes=['No line of Go code this can break was added.'])
+    except (Exception, SystemExit) as e:   # a report is never why a pull request is red
+        traceback.print_exc()
+        report = Report(skipped=dict.fromkeys(breaks, 'the report could not be made'), failed=True,
+                        notes=[f'{type(e).__name__}: {e}'.replace('\n', ' ')])
     text = words(report, len(breaks), time.monotonic() - began, others)
     print(text)
     if summary := os.environ.get('GITHUB_STEP_SUMMARY'):

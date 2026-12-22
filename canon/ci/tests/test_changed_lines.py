@@ -14,6 +14,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -182,6 +183,21 @@ MODULE = {
 }
 
 
+def run_main(ci: bool = True, **doubles: object) -> str:
+    """What main prints, on CI's machine or a person's. It must exit 0."""
+    out = io.StringIO()
+    with mock.patch.multiple(C, **doubles), mock.patch.dict(os.environ, clear=False), contextlib.redirect_stdout(out), \
+            contextlib.redirect_stderr(out if ci else sys.stderr):
+        for name in ('GITHUB_STEP_SUMMARY', 'GITHUB_ACTIONS'):
+            os.environ.pop(name, None)
+        if ci:
+            os.environ['GITHUB_ACTIONS'] = 'true'
+        code = C.main([])
+    if code != 0:
+        raise AssertionError(f'main answered {code}: {out.getvalue()}')
+    return out.getvalue()
+
+
 class OnAModule(unittest.TestCase):
     """The whole check over MODULE, with every line of low.go taken for a change. Go is the caller's, else the gate's pinned one."""
 
@@ -232,6 +248,27 @@ class OnAModule(unittest.TestCase):
         for b in breaks:
             self.assertIn(f'canon/go/{b.file}:{b.line}', text)
 
+    def test_a_setup_that_used_up_the_time_leaves_every_break_not_tried(self) -> None:
+        report, _, breaks = self.check(-1, 'low/low.go')
+        self.assertEqual(report.skipped, dict.fromkeys(breaks, 'out of time'))
+        self.assertIn(f'none of {len(breaks)} breaks was tried', C.words(report, len(breaks), 1, []))
+
+    def test_a_module_go_cannot_list_is_a_note(self) -> None:
+        (self.root / 'low/more.go').write_text('package low\n\nimport _ "example.com/not/vendored"\n')
+        self.env.update(GOFLAGS='-mod=mod', GOPROXY='off')
+        report, _, breaks = self.check(300, 'low/low.go')
+        self.assertEqual(report.skipped, dict.fromkeys(breaks, 'go list failed'))
+        self.assertEqual(len(report.notes), 1)
+        self.assertIn('example.com/not/vendored', report.notes[0])
+
+    def test_main_tries_the_breaks_with_the_gates_toolchain(self) -> None:
+        breaks = C.breaks_of('low/low.go', (self.root / 'low/low.go').read_text(), range(1, 7))
+        gate = SimpleNamespace(cache_dir=mock.Mock(), toolchain=mock.Mock(), typescript_compiler=mock.Mock(return_value='tsc'), host_name=mock.Mock(),
+                               go_env=lambda _go: self.env)
+        out = run_main(REPO=self.root.parents[1], changed=mock.Mock(return_value=(breaks, [])), gate=mock.Mock(return_value=gate))
+        self.assertIn('0 of 1 breaks went unnoticed', out)
+        self.assertIn('1 noticed', out)
+
     def late(self) -> tuple[object, dict[int, str], list]:
         """The check with no time left once the packages are listed."""
         listed = C.Go.packages
@@ -256,12 +293,33 @@ class Words(unittest.TestCase):
         self.assertIn('2 of 2 breaks went unnoticed', text)
 
     def test_no_go_line_needs_no_toolchain(self) -> None:
-        out = io.StringIO()
-        with mock.patch.object(C, 'changed', return_value=([], [])), mock.patch.object(C, 'gate', side_effect=AssertionError('asked for the toolchain')), \
-                mock.patch.dict(os.environ, clear=False), contextlib.redirect_stdout(out):
-            os.environ.pop('GITHUB_STEP_SUMMARY', None)
-            self.assertEqual(C.main([]), 0)
-        self.assertIn('No line of Go code this can break was added.', out.getvalue())
+        out = run_main(changed=mock.Mock(return_value=([], [])), gate=mock.Mock(side_effect=AssertionError('asked for the toolchain')))
+        self.assertIn('No line of Go code this can break was added.', out)
+
+    def test_a_report_that_cannot_be_made_is_a_note_and_never_red(self) -> None:
+        out = run_main(changed=mock.Mock(side_effect=subprocess.CalledProcessError(128, ['git', 'merge-base'])))
+        self.assertIn('### Changed Go lines: the report could not be made', out)
+        self.assertIn('merge-base', out)
+        breaks = C.breaks_of('x.go', 'if a == b {', {1})
+        out = run_main(changed=mock.Mock(return_value=(breaks, [])), gate=mock.Mock(side_effect=OSError('no toolchain')))
+        self.assertIn('### Changed Go lines: the report could not be made', out)
+        self.assertIn('canon/go/x.go:1', out)
+        self.assertIn('no toolchain', out)
+
+    def test_no_step_of_its_job_marks_a_pull_request_red(self) -> None:
+        job = (HERE.parents[2] / '.github/workflows/pr-check.yml').read_text().split('\n  changed-lines:\n')[1]
+        steps = [step for step in job.split('\n      - ')[1:] if "if: steps.go.outputs.changed == '1'" in step]
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            self.assertIn('\n        continue-on-error: true', step)
+
+    def test_a_persons_own_machine_runs_no_broken_code(self) -> None:
+        asked, said = mock.Mock(side_effect=AssertionError('read the change')), io.StringIO()
+        with contextlib.redirect_stderr(said), self.assertRaises(SystemExit) as refused:
+            run_main(ci=False, changed=asked)
+        self.assertEqual(refused.exception.code, 2)
+        self.assertIn('home folder', said.getvalue())
+        asked.assert_not_called()
 
     def test_a_change_is_read_from_git(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
