@@ -77,6 +77,9 @@ xcodebuild build -scheme MyApp -destination 'generic/platform=iOS Simulator' ARC
 scp -r dd/Build/Products/Debug-iphonesimulator/MyApp.app you@box:
 ```
 
+An Expo project has no Xcode project until `npx expo prebuild --platform ios` writes one. Its commands, for editing JavaScript
+live or for a build with the JavaScript inside: [React Native and Expo](react-native.md#before-the-first-run).
+
 On the box:
 
 ```sh
