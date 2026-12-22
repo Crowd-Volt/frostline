@@ -178,7 +178,7 @@ static int cvdmg_contains(const int32_t o[4],const int32_t i[4]);
  * 600x390 px copy came out 402x114 after a change in rows 90 to 110, whole after a full render). */
 static int cvdmg_own(void *upd,const void *fullShape) {
     uint64_t ask=atomic_load(&cvdmg.ask);int32_t b[4]={0};
-    if(ask && fullShape)cvdmg.shapeBounds(fullShape,b);
+    if(fullShape)cvdmg.shapeBounds(fullShape,b);
     if(ask && b[2]==(int32_t)(ask>>32) && b[3]==(int32_t)(uint32_t)ask){atomic_store(&cvdmg.own,upd);return 1;}
     atomic_store(&cvdmg.own,NULL);   /* updates live on the server's stack: the next one can have the address of our last */
     unsigned n=atomic_fetch_add(&cvdmg.others,1);atomic_store(&cvdmg.othersNew,1);
