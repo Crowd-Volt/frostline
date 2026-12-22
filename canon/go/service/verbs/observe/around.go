@@ -32,7 +32,7 @@ func (v *Verbs) prepare(ctx context.Context, c *service.Request, r *run, want *s
 	}
 	geometry := obs.Geometry()
 	e = &expectation{run: r, obs: obs, visible: want.Visible, gone: want.Gone, contains: want.Contains, change: want.Change,
-		navigated: want.Navigated, step: "step", width: int(geometry.Width), height: int(geometry.Height)}
+		navigated: want.Navigated, allowUnread: want.AllowUnread, step: "step", width: int(geometry.Width), height: int(geometry.Height)}
 	if want.Step != nil && *want.Step != "" {
 		e.step = *want.Step
 	}

@@ -932,7 +932,8 @@ static void app_only_archive(unsigned cycle) {
  while((e=readdir(d))) {
   const char *n=e->d_name;
   if(strncmp(n,"uis-initialization-",19)&&strcmp(n,"uis-independent-audit.msg")&&strcmp(n,"frostline-uis-counts.json")&&
-     strncmp(n,"frostline-text-cmd-",19)&&strncmp(n,"frostline-text-result-",22)&&strcmp(n,"frostline-ui-ready"))continue;
+     strncmp(n,"frostline-text-cmd-",19)&&strncmp(n,"frostline-text-result-",22)&&strcmp(n,"frostline-ui-ready")&&
+     strcmp(n,"render-pending"))continue;   /* the app's own Metal record: `wait --still` would wait for the old app's work */
   char from[320],to[384];snprintf(from,sizeof(from),"/frames/%s",n);snprintf(to,sizeof(to),"%s/%s",dir,n);
   if(!rename(from,to))moved++;
  }

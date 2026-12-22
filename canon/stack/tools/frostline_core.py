@@ -21,7 +21,7 @@
                                                            tap visible text: a ui-tree label first, else OCR of the frame (L4-0109)
   frostline key back                                       tap the visible back control (+ edge swipe if the pop stalls)
   frostline test flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
-  frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
+  frostline relaunch [--clear-state] [--timeout S]                         relaunch the app: its process alone, or with the device's services when they must change
                                                            (--clear-state erases the app's saved data, not the running device's map and trust caches)
   frostline mcp                                            MCP server on stdio (the Go front; docs/agent/SKILL.md)
   frostline doctor                                         check this machine (the kit, namespace service, systemd --user, CPUs, disk)
@@ -952,6 +952,7 @@ class ReadyWatch:
         self.alert = None   # lab 5 r9: (time, title) of a system alert shown before the app reported ui-ready
         self.frame_wait = self.ready_wait_ms = None
         self.previous_context = previous_context
+        self.replaced, self.old_screen = False, None   # app_replaced
         self.hold_config = None
         self.hold_started = self.hold_sampled = self.hold_changed_at = 0.0
         self.hold_first = self.hold_last = self.hold_detail = None
@@ -1136,11 +1137,34 @@ class ReadyWatch:
 
     def _screen_context(self):
         context = context_id(frames(self.s))
-        return context if context != self.previous_context else None
+        if context == self.previous_context:
+            return None
+        if self.old_screen is not None:
+            if present_count(self.s) == self.old_screen:
+                return None
+            self.old_screen = None
+        return context
+
+    def app_replaced(self, cycle: int | None = None) -> None:
+        """DisplayHost replaced the app and nothing else: its last picture stays on the screen until the new app draws, also after
+        the new app has its context (MEASURED: 0.15-0.3 s). Only a frame drawn from now on is the new app's, and the first one is
+        the launch frame that deferred content is told apart from (no blank screen comes before it). What the old app wrote in the
+        log is in front of DisplayHost's own line about swap CYCLE (launcher.c), and the log is read from behind that line."""
+        self.replaced, self.old_screen = True, present_count(self.s)
+        if self._find():
+            data, end = _milestone_lines(self.path, self.offset)
+            line = data.find(b'linux-display app-only cycle=%d old=' % (cycle or 0))
+            stop = data.find(b'\n', line) + 1 if line >= 0 else 0
+            self.offset = self.offset + stop if stop else end
+
+    def _said_ready(self) -> bool:
+        """the replaced app's own ui-ready: on a still screen its only frame can be drawn before old_screen was read"""
+        return self.replaced and self._find() is not None and \
+            b'frostline-milestone name=ui-ready ' in _milestone_lines(self.path, self.offset)[0]
 
     def poll_first(self):
         """Check first UI without waiting for the app's ready milestone."""
-        if self.first_ui is None and self._screen_context() is not None:
+        if self.first_ui is None and (self._screen_context() is not None or self._said_ready()):
             raw = frame_bytes(self.s)
             sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
             body = raw[STATUS_ROWS * sw * 4:] if raw else b''
@@ -1171,6 +1195,8 @@ class ReadyWatch:
         content = bool(body) and body != body[:4] * (len(body) // 4)
         if content and self.first_ui is None:
             self.first_ui = time.time()
+            if self.replaced and self.deferred_candidate is None:
+                self.deferred_launch_body = body
         labels, sample_baseline_labels = None, False
         if sample_deferred:
             self.deferred_sample_at = now + self.DEFERRED_FRAME_S
@@ -7496,15 +7522,16 @@ def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[st
 
 
 def expectation_message(step: str | None, wanted: Sequence[str], timeout: float, unmet: Sequence[str],
-                        visible: Sequence[str], labels: Sequence[str]) -> str:
+                        visible: Sequence[str], labels: Sequence[str], unread: str = '') -> str:
     """what an unmet expectation wanted, what the screen had nearest to each missing label, and the screen itself"""
     shown = []
     for item in unmet:
         missing = next((v for v in visible if item == f'visible {v!r}'), None)
         if missing is not None:
             near = closest_labels(missing, labels)
-            item += f" (closest on screen: {', '.join(repr(n) for n in near)})" if near else ' (nothing close on screen)'
-        elif item.startswith('gone '):
+            item += (f" (closest on screen: {', '.join(repr(n) for n in near)}{'; ' + unread if unread else ''})" if near else
+                     f' (not found, and {unread})' if unread else ' (nothing close on screen)')
+        elif item.startswith('gone ') and ' (not proven: ' not in item:
             item += ' (still on screen)'
         shown.append(item)
     more = f' (+{len(labels) - 8} more)' if len(labels) > 8 else ''
@@ -8753,7 +8780,8 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float
     out = []
     for (pid, proc), r in zip(jobs, answers):
         if r and r.get('status') == 'ok' and r.get('nodes'):
-            out.append({'pid': pid, 'process': proc, 'nodes': r['nodes'], 'windows': r.get('windows'), 'run_ms': r.get('run_ms')})
+            out.append({'pid': pid, 'process': proc, 'nodes': r['nodes'], 'windows': r.get('windows'), 'run_ms': r.get('run_ms'),
+                        **({'unread': why} if (why := H.unread(r)) else {})})
     return out
 
 
@@ -8917,6 +8945,7 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
             m['p'] = -1 if int(n.get('p', -1)) < 0 else base + int(n['p'])
             m.update({'synthetic': 'hosted', 'process': h['process'], 'pid': h['pid']})
             nodes.append(m)
+        r.update({'hosted_unread': h['unread']} if h.get('unread') else {})
         r.setdefault('hosted', []).append({'process': h['process'], 'pid': h['pid'], 'nodes': len(h['nodes']), 'run_ms': h.get('run_ms')})
     if r.get('hosted'):
         with _tree_phase('hosted-placement', deadline):
@@ -9750,6 +9779,10 @@ def pixel_look(raw, spec, size=None):
     return is_colour == spec['want'], seen
 
 
+UNREAD_NEXT = ('frostline expect --gone {} --timeout 40   (a slow part is left out for 30 s, then read again); '
+                    'if this part is never read, --allow-unread accepts it unread')
+
+
 class Expect:
     def __init__(self, s, visible=(), gone=(), change=False, navigated=False, timeout=None, step=None, contains=False, pixel=()):
         self.size = screen_size(s)
@@ -9791,7 +9824,7 @@ class Expect:
             self.base_nodes = get_tree(self.s).get('nodes', [])
         return self
 
-    def _unmet(self, nodes):
+    def _unmet(self, nodes, unread: str = ''):
         out = []
         for v in self.visible:
             if not (match(nodes, v, self.contains) or (not self.contains and len(fold_label(v)) >= SUBSTRING_MIN and match(nodes, v, True))):
@@ -9799,6 +9832,8 @@ class Expect:
         for g in self.gone:
             if match(nodes, g, self.contains):
                 out.append('gone %r' % g)
+            elif unread:   # it may be in the part that was not read: a check that is not sure must not pass
+                out.append(f'gone {g!r} (not proven: {unread})')
         return out
 
     def check(self):
@@ -9807,16 +9842,17 @@ class Expect:
         deadline = t0 + self.timeout * self.n
         need_tree = bool(self.visible or self.gone or self.navigated)
         changed, nodes, unmet, seen = not self.change, [], [], {}
-        baseline = self.base_nodes
+        baseline, unread = self.base_nodes, ''
         while True:
             if not changed and self.base_sha is not None:
                 changed = self.base_sha.feed(time.monotonic()).changed
             unmet = []
             if need_tree:
-                nodes = get_tree(self.s).get('nodes', [])
+                tree = get_tree(self.s)
+                nodes, unread = tree.get('nodes', []), H.unread(tree)
                 if baseline is None:
                     baseline = nodes
-                unmet = self._unmet(nodes)
+                unmet = self._unmet(nodes, unread)
             if self.pixels:
                 raw = frame_bytes(self.s)
                 for p in self.pixels:
@@ -9858,7 +9894,9 @@ class Expect:
             ev['forward_down'] = indicators
             unmet.extend(indicators)
         raise Fail('expectation', expectation_message(self.step, self.wanted(), self.timeout, unmet, self.visible,
-                                                      screen['labels']),
+                                                      screen['labels'], unread),
+            **({'truncated': True, 'next': UNREAD_NEXT.format(json.dumps(g))} if (g := next(
+                (g for g in self.gone if any(u.startswith(f'gone {g!r} (not proven: ') for u in unmet)), None)) is not None else {}),
             step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,
             waited_app_ms=round(self.timeout * 1000),
             waited_wall_ms=round((time.time() - t0) * 1000), time_scale=self.n, **ev)
@@ -10263,12 +10301,16 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     rec = {'generation': _generation(fr), 't0': t0, 'relaunch_s': round(first_ui - t0, 2), 'phases': phase, 'pid': new,
            'clear_state': out['clear_state'], 'until': until, 'first_ui_s': round(first_ui - t0, 2)}
     cur = read_session() or s
-    cur.update(state='ready', generation=_generation(fr))
+    # the new app's context, or none yet (the next input then looks for it): with the old app's, that input says ok and is lost
+    ctx = context_id(fr)
+    cur.update(state='ready', generation=_generation(fr), context=ctx)
     cur['relaunches'] = [*cur.get('relaunches', []), rec][-20:]
-    if not write_session(cur, fields=('state', 'generation', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
+    if not write_session(cur, fields=('state', 'generation', 'context', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
         raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
                    next='frostline status')   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
     counter_set(cur, 'reload', first_ui)
+    if ctx:
+        counter_set(cur, 'context', ctx)
     with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
         f.write(json.dumps(rec) + '\n')
     extra = _relaunch_after(s, staged) if staged else {}
@@ -10522,7 +10564,7 @@ COMMAND_KEYS = {
     'takeScreenshot': {'path', 'label', 'optional'},
     # lab 5 r7, a Frostline extension: a colour test for screens without labels (frostline expect --pixel), usable in retry
     'assertPixel': {'pixel', 'timeout', 'label', 'optional'},
-    'extendedWaitUntil': {'visible', 'notVisible', 'timeout', 'appearWithin', 'label', 'optional'},
+    'extendedWaitUntil': {'visible', 'notVisible', 'timeout', 'appearWithin', 'allowUnread', 'label', 'optional'},
     # lab 4 L4-0220: Maestro control flow and the rest of the commands the founder's 42 flows use
     'runFlow': {'file', 'commands', 'env', 'when', 'label', 'optional'},
     'retry': {'maxRetries', 'commands', 'file', 'env', 'label', 'optional'},
@@ -10571,7 +10613,7 @@ def _selector(cmd, value, where, depth: int = 0):
         return {'text': str(value)}
     if not isinstance(value, dict):
         raise FlowSpecError('%s: %s needs a text or a selector map' % (where, cmd))
-    bad = set(value) - SELECTOR_KEYS
+    bad = set(value) - SELECTOR_KEYS - ({'allowUnread'} if cmd == 'assertNotVisible' and not depth else set())
     if bad:
         raise FlowSpecError('%s: %s selector key(s) %s not supported by frostline test flow (supported: %s)'
                             % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(SELECTOR_KEYS))))
@@ -12626,7 +12668,8 @@ def _flow_step(s, st, out_dir, state):
             if key != trace['last']:   # p-flow-tap-2: when the matches changed (app s; the first 7 and the latest), for a failure's detail
                 trace['changes'][7:], trace['last'] = [dict(describe(hits[0]) if hits else {}, t=round((time.time() - started) / scale, 2), n=len(hits))], key
             seen = seen or bool(hits)
-            ok, was_forced, force = bool(hits) == want and (appear_by is None or seen), force, False
+            unread = '' if want or hits or arg.get('allowUnread') is True else H.unread(tree)   # it may be in the part that was not read
+            ok, was_forced, force = bool(hits) == want and not unread and (appear_by is None or seen), force, False
             if confirm:   # a tree TreeWait hands back again (no present, the deadline's last()) is no second read
                 stable = ok and prev is not None and tree is not prev_tree and not (want and _frame_moved(prev, hits[0]))
                 prev, prev_tree, reread, ok = (hits[0] if want else {}) if ok else None, tree, ok and not stable, ok and stable
@@ -12641,6 +12684,10 @@ def _flow_step(s, st, out_dir, state):
             if appear_by is not None and not seen and time.time() >= appear_by:
                 target = flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')})
                 raise StepFailed('extendedWaitUntil %s did not appear within %.1f app s' % (target, (appear_by - started) / scale))
+            if time.time() >= deadline and unread:
+                target = flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')})
+                raise StepFailed(f'{cmd}: cannot say that {target} is gone after {timeout:.1f} s: {unread} (a slow part is left out for 30 s, '
+                                 'then read again: extendedWaitUntil notVisible with timeout 40000; allowUnread: true accepts it unread)')
             if time.time() >= deadline:
                 raise StepFailed('%s %s still %s after %.1f s' % (cmd, flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')}),
                                                                   'not visible' if want else 'visible', timeout),

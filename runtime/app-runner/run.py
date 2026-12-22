@@ -7581,6 +7581,9 @@ def _generations(S):
                         err.write(('frostline-app-only cycle=%s old=%s new=%s request=%s\n' % (
                             done.get('cycle'), done.get('old'), done.get('new'), relaunch['request'])).encode())
                         err.flush()
+                        if isinstance(done.get('cycle'), int):   # the evidence of the last three replaced apps stays
+                            with contextlib.suppress(OSError):
+                                guest_rmtree(guest_root(prefix), Path(prefix) / ('frames/app-only.%d' % (done['cycle'] - 3)))
                         save()
                         relaunch = None
                         time.sleep(0.05)

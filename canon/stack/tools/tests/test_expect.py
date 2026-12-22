@@ -269,6 +269,28 @@ class Expectations(unittest.TestCase):
                 "already changing" in e.check().get("note", ""), flagged, age
             )
 
+    def test_gone_needs_the_whole_screen(self) -> None:
+        """a label that was not seen may be in the part that was not read: not sure must not pass"""
+        d = self.device()
+        marks: dict[str, object] = {"ax_skipped": 1, "ax_slow": ["Shop.List"]}
+        tree = {"nodes": [node(0, "Home")], **marks}
+        part = "part of the app was not read: Shop.List answered too slowly"
+        with mock.patch.object(fl, "get_tree", side_effect=lambda *a, **k: dict(tree)):
+            with self.assertRaises(fl.Fail) as x:
+                fl.Expect({"run": d.run}, gone=["Loading"], timeout=2).arm().check()
+            self.assertEqual(
+                x.exception.extra["unmet"], [f"gone 'Loading' (not proven: {part})"]
+            )
+            self.assertNotIn("still on screen", x.exception.message)
+            self.assertIn('--gone "Loading" --timeout 40', x.exception.extra["next"])
+            self.assertIn("--allow-unread", x.exception.extra["next"])
+            with self.assertRaises(fl.Fail) as x:
+                fl.Expect({"run": d.run}, visible=["Buy"], timeout=1).arm().check()
+            self.assertIn(f"visible 'Buy' (not found, and {part})", x.exception.message)
+            for mark in marks:
+                tree.pop(mark)
+            fl.Expect({"run": d.run}, gone=["Loading"], timeout=1).arm().check()
+
     def test_gone_and_navigated(self):
         d = self.device()
         d.events.append((d.t + 1.0, ["Event", "Buy", "Sell", "Tickets"], b"B"))

@@ -100,6 +100,14 @@
       "before_sha256": "4b52e74b5e8530a284018c2f6c78e98ab368460628da6d5871d25eb31c5d505a",
       "after_sha256": "8faf4364b65b8a85fb122c44946f4054d3c4ea72e930a1aedd42f4a8df2ab306",
       "reason": "Darwin DNSServiceGetAddrInfo routes localhost through mDNSResponder, while the POSIX daemon has no /etc/hosts loader. Register the RFC 6761 IPv4 loopback address as an internal LocalOnly record so localhost never leaves the resolver or reaches unicast DNS."
+    },
+    {
+      "file": "patches/0004-skip-an-interface-that-went-away.patch",
+      "sha256": "e238051c0ce4a383f86723c87f9f78727e53d8203c64b9382e365a19b76ddc5d",
+      "source": "mDNSPosix/mDNSPosix.c",
+      "before_sha256": "ccb70323c7e1409127f58adfd65b56a7c7402ab401a1774ceac148383380de84",
+      "after_sha256": "0f22a643c81812e74cc8a882373f7edf9af0444e0de5664a15af1936c5604b85",
+      "reason": "Upstream's walk over getifaddrs() repeats the same entry for ever when that interface went away before its index was read (a container's veth that ended): the daemon uses half a CPU and never answers a client again. Step to the next entry."
     }
   ]
 }

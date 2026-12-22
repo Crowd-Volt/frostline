@@ -214,7 +214,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 		if len(hits) != 0 && !w.gone {
 			return w.found(candidates, hits, &screen, polls), nil
 		}
-		if haveScreen && w.gone && len(hits) == 0 {
+		if haveScreen && w.gone && len(hits) == 0 && (screen.Cut == nil || flag(w.args.AllowUnread)) {
 			return w.goneAnswer(&screen, seen, polls), nil
 		}
 		if !clock.Now().Before(deadline) {
@@ -354,10 +354,14 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 		if note != "" {
 			note += "; "
 		}
-		answer.set("truncated", true).set("note", note+"the tree was cut, so the label may be in the part that was not listed and gone is not proven: "+
-			"check with frostline look")
+		answer.set("truncated", true).set("note", note+acceptedUnread(screen.Cut))
 	}
 	return answer
+}
+
+// acceptedUnread is what an answer that a label is gone says when a part of the screen was not read and the caller accepted that.
+func acceptedUnread(cut *observe.TreeCut) string {
+	return cut.Unread() + ", so the label may still be there (" + observe.AllowUnread + " accepts that)"
 }
 
 // timedOut is the failure of a wait whose time ran out.
@@ -368,12 +372,10 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	if len(alerts) != 0 || len(appeared) != 0 {
 		more.set("alerts", orEmpty(alerts)).set("appeared", appeared)
 	}
-	if stall == nil && cut != nil {
-		note, _ := cut.Words()
-		if line != "" {
-			line += "; "
-		}
-		line += note
+	if stall != nil {
+		cut = nil // the read that did not answer is the reason
+	}
+	if cut != nil {
 		more.set("truncated", true)
 	}
 	if stall != nil {
@@ -390,10 +392,20 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	}
 	longer := int(math.Max(2*timeout, 10))
 	if w.gone {
+		what := observe.PyRepr(w.label) + " is still on screen"
+		if read && len(observe.MatchNodes(nodes, w.label, w.contains)) == 0 {
+			what = "cannot say that " + observe.PyRepr(w.label) + " is gone"
+			if cut != nil {
+				suffix = "; " + cut.Unread() + suffix
+			}
+			if cut != nil && next == "" {
+				next = cut.GoneNext("frostline wait " + quote(w.label) + " --gone" + containsFlag(w.contains))
+			}
+		}
 		if next == "" {
 			next = fmt.Sprintf("frostline wait %s --gone --timeout %d   (longer), or frostline look --out PATH to see why", quote(w.label), longer)
 		}
-		out := fail("timeout", fmt.Sprintf("%s is still on screen after %.1f s%s", observe.PyRepr(w.label), timeout, suffix)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
+		out := fail("timeout", fmt.Sprintf("%s after %.1f s%s", what, timeout, suffix)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		copyFields(out, more)
 		return out.With("next", encode(next))
 	}
@@ -406,6 +418,9 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	var hintNext string
 	if w.evidence == nil && next == "" {
 		near, hintNext = observe.LabelHints(nodes, w.label, w.contains)
+	}
+	if next == "" && cut != nil {
+		next = cut.SearchNext(quote(w.label))
 	}
 	if next == "" {
 		next = hintNext
@@ -424,7 +439,7 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	if timeout == 0 && stall == nil && read {
 		kind, after = "not-found", "" // --timeout 0 asks the screen once: it was read and has no such node
 	}
-	out := fail(kind, fmt.Sprintf("%s %s%s%s%s", missing, observe.PyRepr(w.label), after, suffix, didYouMean)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
+	out := fail(kind, fmt.Sprintf("%s %s%s%s%s%s", missing, observe.PyRepr(w.label), after, cut.But(), suffix, didYouMean)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
 	copyFields(out, more)
 	if len(near) != 0 {
 		out.Set("near_matches", encode(near))

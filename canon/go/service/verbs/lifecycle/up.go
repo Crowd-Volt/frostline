@@ -728,11 +728,20 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 // relaunchLines is frostline_human.RENDER.relaunch (no colour).
 func relaunchLines(m status.Marks, o map[string]any) []string {
 	took, _ := o["relaunch_s"].(float64)
-	did := " Relaunched  ("
+	did, why := " Relaunched  (", ""
+	switch o["replaced"] {
+	case "app":
+		did = " Relaunched the app  ("
+	case "services":
+		did, why = " Relaunched the app and the device's services  (", str(o, "why")
+	}
 	if o["restarted"] == true {
-		did = " Restarted the device  ("
+		did, why = " Restarted the device  (", "" // the WebGL line says why
 	}
 	lines := []string{m.OK + did + status.HumanTime(took) + ")"}
+	if why != "" {
+		lines = append(lines, "  "+why)
+	}
 	if line := webglLine(o); line != "" {
 		lines = append(lines, line)
 	}

@@ -229,6 +229,16 @@ func notTyped(kind string, class service.Class, next, format string, args ...any
 	return &typeFailure{kind: kind, class: class, next: next, message: fmt.Sprintf(format, args...)}
 }
 
+// searched adds to the failure of a label that was not found what the screen it was looked for in left out.
+func (e *typeFailure) searched(cut *observe.TreeCut, label string) *typeFailure {
+	if cut != nil {
+		e.message += cut.But()
+		e.next = cut.SearchNext(quoted(label))
+		e.extra = append(e.extra, member{"truncated", true})
+	}
+	return e
+}
+
 // hidden is what a reply shows in place of a text it must not say.
 func hidden(text string) string {
 	return fmt.Sprintf("<secret: %d chars>", utf8.RuneCountInString(text))

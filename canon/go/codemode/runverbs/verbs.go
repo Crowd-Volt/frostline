@@ -796,7 +796,8 @@ func Rename(args runjson.Object, names map[string]string) runjson.Object {
 	return out
 }
 
-// ConditionFlags are an expect object's flags: visible and gone as lists, timeout in seconds ("5s"), each key with prefix.
+// ConditionFlags are an expect object's flags: visible and gone as lists, timeout in seconds ("5s"), each key with prefix and
+// written as the command line's.
 func ConditionFlags(args runjson.Object, prefix string) runjson.Object {
 	flags := runjson.Object{}
 	for key, value := range args {
@@ -805,6 +806,9 @@ func ConditionFlags(args runjson.Object, prefix string) runjson.Object {
 		}
 		if key == "timeout" {
 			value = pyStr(value) + "s"
+		}
+		if key == "allowUnread" {
+			key = "allow-unread"
 		}
 		flags[prefix+key] = value
 	}

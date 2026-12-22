@@ -317,6 +317,7 @@
     "-h",
     "--help",
     "--gone",
+    "--allow-unread",
     "--contains",
     "--new",
     "--still",
@@ -824,6 +825,7 @@
     "expect"
    ],
    "flags": {
+    "--allow-unread": "F",
     "--change": "F",
     "--contains": "F",
     "--gone": "T+",
@@ -1479,6 +1481,7 @@
     "wait"
    ],
    "flags": {
+    "--allow-unread": "F",
     "--contains": "F",
     "--for": "COND",
     "--gone": "F",
