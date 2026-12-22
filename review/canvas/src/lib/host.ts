@@ -59,6 +59,8 @@ export type Pictures = 'all' | 'slow' | 'none'
  *  could reach the renderer through them */
 export const probing = typeof location !== 'undefined' && new URLSearchParams(location.hash.slice(1)).get('probe') === '1'
 
+const REST_MS = 20_000 // a hidden page keeps its streams this long: a look at another tab costs nothing
+
 const TOKEN_KEY = 'frostline.token'   // sessionStorage: this tab only
 
 function readHash(): URLSearchParams {
@@ -113,6 +115,8 @@ export class Host {
   private tiles: Tiles | null = null
   private heardAt = 0 // when the link last said how old the pictures are
   private restreamTimer = 0
+  private restTimer = 0
+  private resting = false // nobody has seen the page for a while: it streams only what it drives
   private pollTimer = 0
   private bumpQueued = false
   private leases = new Map<string, { id: string; since: number; renew: number }>()
@@ -192,9 +196,21 @@ export class Host {
       this.pollTimer = window.setTimeout(loop, document.hidden ? 10000 : 3000)
     }
     loop()
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) this.refresh()
-    })
+    const seen = () => {
+      clearTimeout(this.restTimer)
+      if (document.hidden) {
+        this.restTimer = window.setTimeout(() => {
+          this.resting = true
+          this.restream()
+        }, REST_MS)
+        return
+      }
+      this.resting = false
+      this.restream()
+      this.refresh()
+    }
+    document.addEventListener('visibilitychange', seen)
+    if (document.hidden) seen()
     addEventListener('pagehide', () => {
       for (const name of [...this.leases.keys()]) this.release(name, undefined, true)
     })
@@ -321,6 +337,7 @@ export class Host {
   private wanted(): string {
     const m = new Map<string, Set<Kind>>()
     for (const { name, kinds } of this.interest.values()) {
+      if (this.resting && !this.leases.has(name)) continue
       const s = m.get(name) || new Set<Kind>()
       kinds.forEach((k) => s.add(k))
       m.set(name, s)

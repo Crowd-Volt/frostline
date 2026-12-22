@@ -30,7 +30,7 @@ func deviceReplyFields(op string) ([]string, bool) {
 	fields, ok := map[string][]string{
 		"up":                {"state", "session", "device", "ready_by", "ui", "already"},
 		"down":              {"state", "session", "stopped", "cleanup_verified"},
-		"relaunch":          {"generation", "relaunch_s", "home_by", "restarted", "session"},
+		"relaunch":          {"generation", "relaunch_s", "home_by", "restarted", "replaced", "why", "session"},
 		"device_rotate":     {"device", "interface", "interface_before", "followed"},
 		"device_appearance": {"appearance", "applied_scenes", "settled"},
 		"inspect":           {"session", "state", "device", "ready_by", "remaining_s", "app_alive", "supervisor_alive", "profile", "standby"},

@@ -21,7 +21,7 @@
                                                            tap visible text: a ui-tree label first, else OCR of the frame (L4-0109)
   frostline key back                                       tap the visible back control (+ edge swipe if the pop stalls)
   frostline test flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
-  frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
+  frostline relaunch [--clear-state] [--timeout S]                         relaunch the app: its process alone, or with the device's services when they must change
                                                            (--clear-state erases the app's saved data, not the running device's map and trust caches)
   frostline mcp                                            MCP server on stdio (the Go front; docs/agent/SKILL.md)
   frostline doctor                                         check this machine (the kit, namespace service, systemd --user, CPUs, disk)
@@ -952,6 +952,7 @@ class ReadyWatch:
         self.alert = None   # lab 5 r9: (time, title) of a system alert shown before the app reported ui-ready
         self.frame_wait = self.ready_wait_ms = None
         self.previous_context = previous_context
+        self.replaced, self.old_screen = False, None   # app_replaced
         self.hold_config = None
         self.hold_started = self.hold_sampled = self.hold_changed_at = 0.0
         self.hold_first = self.hold_last = self.hold_detail = None
@@ -1136,11 +1137,34 @@ class ReadyWatch:
 
     def _screen_context(self):
         context = context_id(frames(self.s))
-        return context if context != self.previous_context else None
+        if context == self.previous_context:
+            return None
+        if self.old_screen is not None:
+            if present_count(self.s) == self.old_screen:
+                return None
+            self.old_screen = None
+        return context
+
+    def app_replaced(self, cycle: int | None = None) -> None:
+        """DisplayHost replaced the app and nothing else: its last picture stays on the screen until the new app draws, also after
+        the new app has its context (MEASURED: 0.15-0.3 s). Only a frame drawn from now on is the new app's, and the first one is
+        the launch frame that deferred content is told apart from (no blank screen comes before it). What the old app wrote in the
+        log is in front of DisplayHost's own line about swap CYCLE (launcher.c), and the log is read from behind that line."""
+        self.replaced, self.old_screen = True, present_count(self.s)
+        if self._find():
+            data, end = _milestone_lines(self.path, self.offset)
+            line = data.find(b'linux-display app-only cycle=%d old=' % (cycle or 0))
+            stop = data.find(b'\n', line) + 1 if line >= 0 else 0
+            self.offset = self.offset + stop if stop else end
+
+    def _said_ready(self) -> bool:
+        """the replaced app's own ui-ready: on a still screen its only frame can be drawn before old_screen was read"""
+        return self.replaced and self._find() is not None and \
+            b'frostline-milestone name=ui-ready ' in _milestone_lines(self.path, self.offset)[0]
 
     def poll_first(self):
         """Check first UI without waiting for the app's ready milestone."""
-        if self.first_ui is None and self._screen_context() is not None:
+        if self.first_ui is None and (self._screen_context() is not None or self._said_ready()):
             raw = frame_bytes(self.s)
             sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
             body = raw[STATUS_ROWS * sw * 4:] if raw else b''
@@ -1171,6 +1195,8 @@ class ReadyWatch:
         content = bool(body) and body != body[:4] * (len(body) // 4)
         if content and self.first_ui is None:
             self.first_ui = time.time()
+            if self.replaced and self.deferred_candidate is None:
+                self.deferred_launch_body = body
         labels, sample_baseline_labels = None, False
         if sample_deferred:
             self.deferred_sample_at = now + self.DEFERRED_FRAME_S
@@ -7055,6 +7081,12 @@ def _record_time_scale(s):
     return _launch_time_scale(s)
 
 
+def device_conditions(s: "LegacySession") -> "dict[str, Any] | None":
+    """the slower network or CPU this device runs under now (`device conditions`), for a recording's summary"""
+    import frostline_conditions
+    return frostline_conditions.device_conditions(R, DEVICE, s.get('unit'))
+
+
 def _record_clock(s: "LegacySession") -> "tuple[str, Any]":
     """("map", _record_time_scale's value), ("held", the device time it stands at) or ("unknown", None): what a recorder
     re-reads while it records, and what status must not guess"""
@@ -10267,12 +10299,16 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     rec = {'generation': _generation(fr), 't0': t0, 'relaunch_s': round(first_ui - t0, 2), 'phases': phase, 'pid': new,
            'clear_state': out['clear_state'], 'until': until, 'first_ui_s': round(first_ui - t0, 2)}
     cur = read_session() or s
-    cur.update(state='ready', generation=_generation(fr))
+    # the new app's context, or none yet (the next input then looks for it): with the old app's, that input says ok and is lost
+    ctx = context_id(fr)
+    cur.update(state='ready', generation=_generation(fr), context=ctx)
     cur['relaunches'] = [*cur.get('relaunches', []), rec][-20:]
-    if not write_session(cur, fields=('state', 'generation', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
+    if not write_session(cur, fields=('state', 'generation', 'context', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
         raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
                    next='frostline status')   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
     counter_set(cur, 'reload', first_ui)
+    if ctx:
+        counter_set(cur, 'context', ctx)
     with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
         f.write(json.dumps(rec) + '\n')
     extra = _relaunch_after(s, staged) if staged else {}
@@ -15649,7 +15685,7 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb, 'device clipboard': core_only_verb, 'device push': core_only_verb, 'device privacy': core_only_verb, 'device location': core_only_verb, 'device posture': core_only_verb, 'device keyboard': core_only_verb, 'device media': core_only_verb, 'device shake': core_only_verb, 'device motion': core_only_verb, 'device camera': core_only_verb, 'device bluetooth': core_only_verb, 'device pause': core_only_verb, 'device resume': core_only_verb, 'device home': core_only_verb, 'device foreground': core_only_verb, 'device lock': core_only_verb, 'device unlock': core_only_verb, 'device hold': core_only_verb, 'device release': core_only_verb, 'device ask': core_only_verb, 'device spawn': core_only_verb,
+            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb, 'device clipboard': core_only_verb, 'device push': core_only_verb, 'device privacy': core_only_verb, 'device location': core_only_verb, 'device posture': core_only_verb, 'device keyboard': core_only_verb, 'device media': core_only_verb, 'device shake': core_only_verb, 'device motion': core_only_verb, 'device camera': core_only_verb, 'device bluetooth': core_only_verb, 'device conditions': core_only_verb, 'device pause': core_only_verb, 'device resume': core_only_verb, 'device home': core_only_verb, 'device foreground': core_only_verb, 'device lock': core_only_verb, 'device unlock': core_only_verb, 'device hold': core_only_verb, 'device release': core_only_verb, 'device ask': core_only_verb, 'device spawn': core_only_verb,
                   'frame': core_only_verb,
                   '_ocr': cmd_ocr,
                   '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,

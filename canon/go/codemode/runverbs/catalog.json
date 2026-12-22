@@ -45,6 +45,7 @@
   "device motion",
   "device camera",
   "device bluetooth",
+  "device conditions",
   "device pause",
   "device resume",
   "device home",
@@ -352,6 +353,7 @@
   "device-bluetooth": "device bluetooth",
   "device-camera": "device camera",
   "device-clipboard": "device clipboard",
+  "device-conditions": "device conditions",
   "device-foreground": "device foreground",
   "device-home": "device home",
   "device-keyboard": "device keyboard",
@@ -544,6 +546,31 @@
     "--set": "T"
    },
    "pos": [],
+   "scope": "drive"
+  },
+  "device-conditions": {
+   "cli": [
+    "device",
+    "conditions"
+   ],
+   "flags": {
+    "--delay": "N",
+    "--down": "N",
+    "--drops": "T",
+    "--jitter": "N",
+    "--loss": "N",
+    "--offline": "F",
+    "--port": "N+",
+    "--remove": "T",
+    "--save": "T",
+    "--seed": "N",
+    "--slower": "N",
+    "--up": "N"
+   },
+   "min_pos": 0,
+   "pos": [
+    "T"
+   ],
    "scope": "drive"
   },
   "device-foreground": {

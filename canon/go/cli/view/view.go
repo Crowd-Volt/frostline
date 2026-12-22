@@ -21,8 +21,24 @@ import (
 	"syscall"
 )
 
-// Said follows the link on the person's terminal.
-const Said = "Open it in a browser here. The link holds your token: keep it like an ssh key. frostline view --stop ends it."
+const keepLink = "The link holds your token: keep it like an ssh key. frostline view --stop ends it."
+
+// said is what follows the link on the person's terminal. Over ssh their browser is on another machine, where the box's loopback
+// address opens nothing: they get the line that carries the port there.
+func said(listen string, overSSH bool, user string) string {
+	host, port, err := net.SplitHostPort(listen)
+	switch ip := net.ParseIP(host); {
+	case !overSSH:
+		return "Open it in a browser here. " + keepLink
+	case err != nil || !ip.IsLoopback():
+		return "Open it in a browser that can reach this address. " + keepLink
+	}
+	if user == "" {
+		user = "you"
+	}
+	return "You are here over ssh. On your own machine, run this and leave it open, then open the link there (BOX: what you ssh to):\n" +
+		"  ssh -N -L " + port + ":" + listen + " " + user + "@BOX\n" + keepLink
+}
 
 // Unit is the systemd user unit the server runs as.
 const Unit = "frostline-view.service"
@@ -106,6 +122,7 @@ type Env struct {
 type Link struct {
 	URL    string `json:"url"` // holds the token, in the fragment
 	Listen string `json:"listen"`
+	Said   string `json:"-"` // what a person reads under the link: how to open it from where they are
 	Scene  bool   `json:"scene"`
 }
 
@@ -291,7 +308,8 @@ func (e *Env) link(r *ready) (Link, error) {
 	if len(token) < 24 || strings.ContainsAny(token, " \t\r\n#/?&") {
 		return Link{}, errors.New("the view's token file holds no token: frostline view --new-token makes one")
 	}
-	return Link{URL: "http://" + r.Listen + "/#t=" + token, Listen: r.Listen, Scene: r.Scene}, nil
+	return Link{URL: "http://" + r.Listen + "/#t=" + token, Listen: r.Listen, Scene: r.Scene,
+		Said: said(r.Listen, os.Getenv("SSH_CONNECTION") != "", os.Getenv("USER"))}, nil
 }
 
 // readPrivate reads a regular file of this account that nobody else can read, at most limit bytes, through no link.

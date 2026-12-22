@@ -487,7 +487,7 @@ func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, 
 		}
 		var mono syscall.Timespec
 		_, _, _ = syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&mono)), 0) // CLOCK_MONOTONIC
-		receipt := map[string]any{"kind": captureKind, "lane": "presented", "scale": 0, "device": d.sid, "session": d.key, "epoch": d.log.epoch,
+		receipt := map[string]any{"kind": captureKind, "lane": "presented", "scale": 0, "device": d.sid, "session": d.key, "epoch": d.log.current(),
 			"generation": gen, "request": req, "served": served, "host_unix_ns": time.Now().UnixNano(),
 			"host_mono_ns": mono.Nano(), "sha256": hex.EncodeToString(sum[:])}
 		if media > 0 { // read with p0, which p1 repeated: the copied frame's own (CTRL-SPEC.md, render_media)
@@ -581,7 +581,7 @@ func (d *ctrlDevice) captureNative(fr string, gen, scale int, wait time.Duration
 		_, _, _ = syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&mono)), 0) // CLOCK_MONOTONIC
 		out = map[string]any{"width": int(w), "height": int(h), "format": "bgra8", "bytes": size,
 			"receipt": map[string]any{"kind": captureKind, "lane": "native", "scale": scale, "device": d.sid, "session": d.key,
-				"epoch": d.log.epoch, "generation": gen, "request": nonce, "served": nonce, "host_unix_ns": time.Now().UnixNano(),
+				"epoch": d.log.current(), "generation": gen, "request": nonce, "served": nonce, "host_unix_ns": time.Now().UnixNano(),
 				"host_mono_ns": mono.Nano(), "sha256": hex.EncodeToString(sum[:])},
 			"fd": attachedFD{mfd}}
 		return nil

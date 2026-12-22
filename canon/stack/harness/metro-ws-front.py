@@ -188,6 +188,7 @@ NETLINK_SOCK_DIAG = 4
 SOCK_DIAG_BY_FAMILY = 20
 INET_DIAG_CGROUP_ID = 21
 DEVICE_UNIT_PREFIX = 'ios-linux-app-'   # every device tree runs in a unit whose cgroup component starts so (devicecg.Prefix)
+KEEPER_UNIT_PREFIX = 'frostline-conditions-'   # it dials for a device from outside its unit (devicecg.KeeperPrefix)
 DEVICE_UNIT_RE = re.compile(r'ios-linux-app-[0-9A-Za-z_.@-]{1,200}')
 DEVICE_UNIT = ''        # main(): this launch's device unit (FROSTLINE_LAUNCH_UNIT); '' admits no device process
 CGROUP_ROOT = '/sys/fs/cgroup'
@@ -271,7 +272,7 @@ def cgroup_path(cgid):
 
 def peer_refusal(uid, cg_path, unit, my_uid):
     """why a peer socket of uid in cgroup cg_path may not use the front, or None when it may: it must be this account's
-    (my_uid), in this launch's device unit or outside every device unit"""
+    (my_uid), in this launch's device unit or outside every device unit and every conditions keeper's"""
     if uid is None:
         return 'the kernel does not name the peer socket'
     if uid != my_uid:
@@ -283,6 +284,8 @@ def peer_refusal(uid, cg_path, unit, my_uid):
             if unit and part in (unit, unit + '.service', unit + '.scope'):
                 return None
             return 'the peer socket is in device unit %s, not this launch\'s (%s)' % (part, unit or 'none named')
+        if part.startswith(KEEPER_UNIT_PREFIX):
+            return 'the peer socket is of %s, which dials for a device' % part
     return None
 
 

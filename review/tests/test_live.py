@@ -1801,6 +1801,43 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.post(base, '/v1/d/rvabc-0/lease', {}, g['token'])[0], 403)
         self.assertIsNone(hub.device('rvabc-0').lease)
 
+    # ---- a device that shows nothing is not asked for ever ------------------------------------------------------------
+    def test_a_device_that_shows_nothing_is_asked_less_and_less(self):
+        (self.tmp / 'live-fails').write_text('')
+        dev, waits = self.hub.device('alpha'), []
+        with mock.patch.object(live, 'IDLE_S', 1e9), mock.patch.object(dev, '_rest', lambda s: waits.append(s) or len(waits) < 10):
+            dev.want_session()
+            dev.thread.join(20)
+        self.assertEqual(waits, [1, 1, 2, 4, 8, 15, 30, 30, 30, 30])
+
+    def test_one_picture_and_the_next_wait_is_short_again(self):
+        (self.tmp / 'live-fails').write_text('')
+        dev, waits = self.hub.device('alpha'), []
+
+        def rest(seconds):
+            waits.append(seconds)
+            if len(waits) == 5:
+                (self.tmp / 'live-fails').unlink()                    # the device is back
+                threading.Thread(target=self._end_after_a_picture, args=(dev,), daemon=True).start()
+            return len(waits) < 6
+        with mock.patch.object(live, 'IDLE_S', 1e9), mock.patch.object(dev, '_rest', rest):
+            dev.want_session()
+            dev.thread.join(20)
+        self.assertEqual(waits, [1, 1, 2, 4, 8, 1])
+
+    def _end_after_a_picture(self, dev):
+        self.wait_for(lambda: dev.last_frame, 'a picture')
+        dev.cut()
+
+    def test_somebody_who_comes_or_holds_the_device_does_not_wait(self):
+        dev = self.hub.device('alpha')
+        for how in ('asked', 'lease'):
+            dev.asked, dev.lease = how == 'asked', 'x' if how == 'lease' else None
+            dev.lease_until = time.monotonic() + 60
+            t = time.monotonic()
+            self.assertTrue(dev._rest(30), how)
+            self.assertLess(time.monotonic() - t, 5, how)
+
     # ---- each copy of the lease check holds on its own ----------------------------------------------------------------
     def test_the_input_route_checks_the_lease_itself(self):
         dev = self.hub.device('alpha')

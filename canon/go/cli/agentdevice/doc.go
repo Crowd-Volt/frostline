@@ -11,7 +11,7 @@
 //   - it binds the literal 127.0.0.1 on a kernel-chosen port, never SO_REUSEPORT, and every URL it writes says 127.0.0.1;
 //   - every accepted connection is admitted the way the core admits a caller (api/local.Admission): the peer socket is found
 //     by its exact 4-tuple (sock_diag, rn.PeerSocket), and its uid, the cgroup it was made in and every process holding it
-//     must pass; a process of a device, a NoNewPrivs process or a peer the kernel cannot name is refused before a byte is
+//     must pass; a process of a device or of its conditions keeper, a NoNewPrivs process or a peer the kernel cannot name is refused before a byte is
 //     read. On a box this admission, not the secret, is the boundary against apps under test;
 //   - a 256-bit secret made per launch is required on every route; it lives in memory, in the child's environment (the
 //     `-- CMD` form) or in one 0600 file under $XDG_RUNTIME_DIR, never on stdout or a command line, and a peer whose command

@@ -367,6 +367,10 @@ func jsonWrites(file *ast.File, known map[string]bool) int {
 
 // jsonState is every .json write outside the packages that may make one, with what replaces it. The number may only shrink.
 var jsonState = map[string]int{
+	// the request and the answer of a device's conditions keeper, a process of its own that must read and write them when the core is
+	// down, and presets.json, which a person may edit
+	"adapters/conditions/host_linux.go":   3,
+	"adapters/conditions/keeper_linux.go": 3,
 	// TODO(E1 JSON->SQLite): a saved store's receipt (meta.json) travels with its data: the runtime's `up --from` and the saved-data
 	// save still read it; it becomes a row of the store when `up` reads saved data through Go.
 	"adapters/saveddata/saveddata_linux.go": 1,
@@ -409,7 +413,6 @@ func TestNoJSONStateOutsideArtifactsRuntimeAndClients(t *testing.T) {
 // readOnlyOpen reports an Openat or OpenFile whose flags argument (Openat's third, OpenFile's second) is O_RDONLY OR-ed only with flags
 // that neither write nor create, each named as itself from os, unix or syscall: a read, not a write. Anything else there (a variable,
 // a literal, a call, another operator, the same name from any other package or value) is no proof, so the call stays counted
-// 
 func readOnlyOpen(callee string, call *ast.CallExpr) bool {
 	flagPackages := map[string]bool{"os": true, "unix": true, "syscall": true}
 	at := map[string]int{"Openat": 2, "openat": 2, "OpenFile": 1, "openFile": 1}

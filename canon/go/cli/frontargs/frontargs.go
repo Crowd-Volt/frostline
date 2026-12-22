@@ -5,14 +5,17 @@ package frontargs
 
 import (
 	"context"
+	"slices"
 
 	"frostline/cli/argparse"
+	"frostline/cli/lookaudit"
+	"frostline/cli/lookcall"
 	"frostline/cli/lookcompare"
 	"frostline/schema"
 )
 
 // Front is what a handler needs from the command that runs it.
-type Front = lookcompare.Front
+type Front = lookcall.Front
 
 // Run runs one call in the frostline command and returns its exit code.
 type Run func(ctx context.Context, args schema.RawArgs, front *Front) int
@@ -23,16 +26,22 @@ type handler struct {
 }
 
 // handlers is the command's own code, by the parser whose front arguments it consumes: a verb, a path verb (`state clear`) or a
-// subcommand (`net probe`), as catalog.Parser names it.
-func handlers() map[string]handler {
-	return map[string]handler{"look": {handles: lookcompare.Handles, run: lookcompare.Run}}
+// subcommand (`net probe`), as catalog.Parser names it. A parser with more than one asks them in order: a call that names the
+// arguments of two goes to the first, which refuses the other's.
+func handlers() map[string][]handler {
+	return map[string][]handler{"look": {
+		{handles: lookaudit.Handles, run: lookaudit.Run},
+		{handles: lookcompare.Handles, run: lookcompare.Run},
+	}}
 }
 
 // Handles lists, by parser, the arguments the frostline command consumes.
 func Handles() map[string][]string {
 	out := map[string][]string{}
-	for verb, h := range handlers() {
-		out[verb] = h.handles()
+	for verb, each := range handlers() {
+		for _, h := range each {
+			out[verb] = append(out[verb], h.handles()...)
+		}
 	}
 	return out
 }
@@ -45,10 +54,16 @@ func For(catalog *schema.Catalog, parsed argparse.Result) Run {
 	return forIn(handlers(), catalog, parsed.Verb, parsed.Args)
 }
 
-func forIn(hs map[string]handler, catalog *schema.Catalog, parser string, args schema.RawArgs) Run {
+func forIn(hs map[string][]handler, catalog *schema.Catalog, parser string, args schema.RawArgs) Run {
 	grammar := catalog.Parser(parser)
-	if grammar == nil || len(grammar.FrontGiven(args)) == 0 {
+	if grammar == nil {
 		return nil
 	}
-	return hs[parser].run
+	given := grammar.FrontGiven(args)
+	for _, h := range hs[parser] {
+		if slices.ContainsFunc(given, func(a *schema.Argument) bool { return slices.Contains(h.handles(), a.Name) }) {
+			return h.run
+		}
+	}
+	return nil
 }

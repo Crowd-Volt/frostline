@@ -70,7 +70,7 @@ interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mount
 interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
 interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: "run" | "session"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: "first-screen" | "url"; matches_parent: boolean; missing?: string[]; error?: string } }[] }
 interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }
-interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: "copy" | "replay"; ms: number; copy?: string; fallback?: string; paused?: boolean; [key: string]: unknown } }
+interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: "app" | "services" | "device"; why?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: "copy" | "replay"; ms: number; copy?: string; fallback?: string; paused?: boolean; [key: string]: unknown } }
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
 interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: "hidden" | "none" | "unknown"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
@@ -92,6 +92,8 @@ interface FrostlineLocation extends FrostlineResult { change: LocationAction; la
 interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
 interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
 interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
+interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }
+interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePreset | null; outside: string[]; refused: { host?: string; port: number; times: number; why: string }[]; ports?: number[]; since?: string; seed?: number; cpu_percent?: number; carried?: { connections: number; open: number; bytes_down: number; bytes_up: number; packets: number; lost: number; refused: number; lookups: number }; ended?: string; presets?: FrostlinePreset[]; saved?: string; removed?: string; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
@@ -159,6 +161,8 @@ type DeviceCameraArguments = { change: CameraAction; code?: string };
 type DeviceCameraOptions = { code?: string };
 type DeviceBluetoothArguments = { change: BluetoothAction; peripherals?: string; peripheral?: string; characteristic?: string; value?: string };
 type DeviceBluetoothOptions = { peripherals?: string; peripheral?: string; characteristic?: string; value?: string };
+type DeviceConditionsArguments = { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; port?: number | number[]; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string };
+type DeviceConditionsOptions = { delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; port?: number | number[]; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string };
 type DeviceHomeOptions = { for?: number };
 type DeviceAskArguments = { why: string; wait?: number };
 type DeviceAskOptions = { wait?: number };
@@ -211,6 +215,8 @@ type GroupDeviceCameraArguments = { change: CameraAction; code?: string };
 type GroupDeviceCameraOptions = { code?: string };
 type GroupDeviceBluetoothArguments = { change: BluetoothAction; peripherals?: string; peripheral?: string; characteristic?: string; value?: string };
 type GroupDeviceBluetoothOptions = { peripherals?: string; peripheral?: string; characteristic?: string; value?: string };
+type GroupDeviceConditionsArguments = { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; port?: number | number[]; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string };
+type GroupDeviceConditionsOptions = { delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; port?: number | number[]; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string };
 type GroupDeviceHomeOptions = { for?: number };
 
 interface FrostlineDevice {
@@ -293,6 +299,7 @@ interface FrostlineDeviceNamespace {
   motion(change: DeviceMotionArguments | MotionAction, options?: DeviceMotionOptions): FrostlineMotion;
   camera(change: DeviceCameraArguments | CameraAction, options?: DeviceCameraOptions): FrostlineCamera;
   bluetooth(change: DeviceBluetoothArguments | BluetoothAction, options?: DeviceBluetoothOptions): FrostlineBluetooth;
+  conditions(preset?: DeviceConditionsArguments | string, options?: DeviceConditionsOptions): FrostlineConditions;
   pause(options?: Record<string, never>): FrostlinePause;
   resume(options?: Record<string, never>): FrostlinePause;
   home(options?: DeviceHomeOptions): FrostlineScene;
@@ -374,6 +381,7 @@ interface FrostlineDeviceGroup {
   motion(change: GroupDeviceMotionArguments | MotionAction, options?: GroupDeviceMotionOptions): FrostlineGroupResult<FrostlineMotion>;
   camera(change: GroupDeviceCameraArguments | CameraAction, options?: GroupDeviceCameraOptions): FrostlineGroupResult<FrostlineCamera>;
   bluetooth(change: GroupDeviceBluetoothArguments | BluetoothAction, options?: GroupDeviceBluetoothOptions): FrostlineGroupResult<FrostlineBluetooth>;
+  conditions(preset?: GroupDeviceConditionsArguments | string, options?: GroupDeviceConditionsOptions): FrostlineGroupResult<FrostlineConditions>;
   pause(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
   resume(options?: Record<string, never>): FrostlineGroupResult<FrostlinePause>;
   home(options?: GroupDeviceHomeOptions): FrostlineGroupResult<FrostlineScene>;

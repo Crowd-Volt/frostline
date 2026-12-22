@@ -140,6 +140,8 @@ DIST = HERE.parent / 'canvas' / 'dist'   # the browser app (review/canvas): the 
 LEASE_S = 45          # a lease lapses this long after the browser's last call
 TAP_HOLD_MS = 16      # the browser's press already happened: the device's touch is one display frame long
 IDLE_S = 15           # a device's live session ends this long after its last watcher and lease
+RETRY_S = (1, 1, 1, 2, 4, 8, 15, 30)   # the wait before the next live session, by how many in a row showed nothing: a device
+                      # that relaunches is back within the first ones; one that stays away costs the core a call each half minute
 MAX_TEXT = 200
 MAX_FRAME = 16 << 20
 MAX_LINE = 1 << 20
@@ -653,6 +655,7 @@ class Device:
         self.inputs: queue.Queue = queue.Queue(INPUT_QUEUE)         # inputs waiting for a CLI one, sent one at a time, in order
         self.waiting = 0           # how many of those are queued or running: while any is, a touch queues behind it
         self.last_words = ''       # why the live session says it ended
+        self.asked = False         # somebody came to watch or drive since the last live session began
         self.takes: frozenset[str] = frozenset()   # the kinds the live session's stdin takes, as its first record says
         self.worker: threading.Thread | None = None
         self.held_until = 0.0      # when the core's hold of this device lapses, as last renewed (monotonic)
@@ -668,7 +671,7 @@ class Device:
     # the live session
     def want_session(self):
         with self.hub.cond:
-            self.wanted = time.monotonic()
+            self.wanted, self.asked = time.monotonic(), True
             if self.thread and self.thread.is_alive():
                 return
             self.thread = threading.Thread(target=self._sessions, name='live-' + self.name, daemon=True)
@@ -683,12 +686,13 @@ class Device:
             return not self.hub.stopped.is_set() and time.monotonic() - self.wanted < IDLE_S
 
     def _sessions(self):
+        empty = 0                                 # how many sessions in a row showed nothing
         while self.needed():
             p = subprocess.Popen([*self.hub.cli, *device_argv(self.name), 'live'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE)
             with self.hub.cond:
                 self.proc = p
-                self.sent, self.sent_n, self.last_words = {}, 0, ''
+                self.sent, self.sent_n, self.last_words, self.asked = {}, 0, '', False
                 self.hub.stats['sessions'] += 1
             threading.Thread(target=self._idle, args=(p,), daemon=True).start()
             why = ''
@@ -700,6 +704,7 @@ class Device:
                 if why not in ('', 'stdin ended'):     # this server did not end it
                     print('live: %s: the live session ended: %s' % (self.name, why), file=sys.stderr, flush=True)
                 with self.hub.cond:
+                    empty = 0 if self.last_frame or self.screen != 'shown' else empty + 1
                     self.proc, self.session, self.last_frame = None, None, None   # its picture ends with it
                     held, self.screen = self.screen, 'shown'
                     self.takes = frozenset()
@@ -711,8 +716,19 @@ class Device:
                     self.hub.emit(self.name, 'status', {'screen': 'shown'})
                 self.hub.emit(self.name, 'status', {'live': 0, 'why': why or 'the live session ended'},
                               told={'live': 0, 'why': 'the live session ended'})
-            if self.hub.stopped.wait(1.0):
+            if not self._rest(RETRY_S[min(empty, len(RETRY_S) - 1)]):
                 return
+
+    def _rest(self, seconds: int) -> bool:
+        """wait before the next live session, not past the moment somebody comes to watch or holds the device; False: the
+        server stops"""
+        for _ in range(seconds):
+            if self.hub.stopped.wait(1.0):
+                return False
+            with self.hub.cond:
+                if self.asked or self.lease_live():
+                    return True
+        return True
 
     def _idle(self, p: subprocess.Popen):
         while p.poll() is None:

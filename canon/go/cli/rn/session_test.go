@@ -51,6 +51,9 @@ func fakeFront(args []string) int {
 				`UDP/5353 still held by this user: | UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:((\"node\",pid=142413,fd=59))",` +
 				`"next":"frostline report --run agent-1 --out ."}`)
 		}
+		if _, err := os.Stat(filepath.Join(dir, "up-baked")); err == nil { // an app with main.jsbundle inside
+			return say(`{"ok":true,"session":"s-1","app":{"embedded_js_bundle":true}}`)
+		}
 		return say(`{"ok":true,"session":"s-1"}`)
 	case "wait":
 		if os.Remove(filepath.Join(dir, "wait-once")) == nil { // the label is there for this one look only
@@ -125,7 +128,11 @@ func fakeAgent(dir string, args []string) int {
 	}
 	request := "ping"
 	if os.Getenv("RN_FAKE_METRO") == port {
-		request = "GET /status HTTP/1.0\r\n\r\n"
+		path := "/status"
+		if asks := os.Getenv("RN_FAKE_ASKS"); asks != "" {
+			path = asks
+		}
+		request = "GET " + path + " HTTP/1.0\r\n\r\n"
 	}
 	if os.Getenv("RN_FAKE_PROBE") == "1" {
 		_ = mux.Send(lforward.FrameOpen, 1, []byte(`{"id":"rn-`+port+`"}`))
@@ -538,6 +545,42 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 	}
 	if down, code := box.run(t, "down"); code != 0 || down["rn_session"] != "ended" {
 		t.Fatalf("down %v", down)
+	}
+}
+
+// A release build shows the JavaScript inside it: "ready" would promise edits that never come (tried as a newcomer, 2026-12-22:
+// the edit never showed, and the reload failed with an empty error). A debug build may carry a bundle too; it asks Metro.
+func TestAReleaseBuildIsNotReadyForEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name, asks string
+		ready      bool
+	}{
+		{"asks Metro for nothing", "", false},
+		{"carries a bundle and asks Metro", "/index.bundle?platform=ios&dev=true", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := newFakeBox(t, true)
+			if tc.asks != "" {
+				box.env.CLI.Env = append(box.env.CLI.Env, "RN_FAKE_ASKS="+tc.asks)
+			}
+			if err := os.WriteFile(filepath.Join(box.dir, "up-baked"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP), "--wait-for", "Home")
+			defer box.run(t, "down") // not a Cleanup: the test's context, which ends the keeper, is over by then
+			if tc.ready {
+				if code != 0 || !ok(result) || result["keeper_pid"] == nil {
+					t.Fatalf("a build that asks Metro was refused: %v (%d)", result, code)
+				}
+				return
+			}
+			if code == 0 || ok(result) || result["error"] != "unsupported" || result["keeper_pid"] != nil {
+				t.Fatalf("a release build was called ready: %v (%d)", result, code)
+			}
+			if next := text(result, "next"); !strings.Contains(next, "frostline rn push MyApp") || !strings.Contains(next, "frostline rn down") {
+				t.Fatalf("next: %q", next)
+			}
+		})
 	}
 }
 

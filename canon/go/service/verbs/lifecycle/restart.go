@@ -344,6 +344,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	}
 	took := h.now().Sub(started).Seconds()
 	answer["restarted"] = true
+	answer["replaced"], answer["why"] = "device", "WebGL is turned "+state+" for this app, which a launch takes only at its `up`"
 	answer["relaunch_s"] = round1(took)
 	answer["webgl"] = map[string]any{"on": plan.on, "by": plan.by}
 	answer["webgl_note"] = "relaunch restarted the device (down, then up) to turn WebGL " + state + " for this app, which a launch " +
