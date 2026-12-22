@@ -12,6 +12,8 @@
 #                                       (frostline rn push, canon/ci/action/rn-push.sh)
 # Each side's flow is FL_BASE_FLOW / FL_HEAD_FLOW (a Maestro flow file whose takeScreenshot steps name the states), or the
 # default smoke flow: launch the app, let it settle, one state named launch.
+# FL_FORWARD names ports of servers on this runner that the app reaches while the device is up (forward.py); FL_BEFORE_FLOW is
+# a command run before each run of a flow, to put the app's backend back to one known state.
 set -uo pipefail
 . "${BASH_SOURCE[0]%/*}/md.sh"
 HERE=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
@@ -42,6 +44,10 @@ else
 fi
 for f in "${FL_BASE_FLOW:-}" "${FL_HEAD_FLOW:-}"; do
   [[ -z $f || -f $f ]] || fail "A flow must be one Maestro flow file: $f is not a file."
+done
+read -r -a forward <<< "$(tr ',\n' '  ' <<< "${FL_FORWARD:-}")"
+for f in "${forward[@]}"; do
+  [[ $f =~ ^[1-9][0-9]{0,4}$ ]] && (( f <= 65535 )) || fail "forward takes port numbers, like 3000 or 3000,4000: not $(md_text "$f")"
 done
 mkdir -p "$FL_OUT" "$work"
 rm -rf -- "$FL_OUT/page" "$FL_OUT/bundles"
@@ -83,6 +89,33 @@ name: Launch
 - takeScreenshot: launch
 EOF
 }
+
+# the app's own localhost:PORT, or the device's address where the kit cannot map that, carried to this runner (forward.py)
+forward_pid=
+forward_said=
+forward_up() {
+  (( ${#forward[@]} )) || return 0
+  rm -f -- "$work/forward.json"
+  python3 -I "$HERE/forward.py" --device "$device" --ready "$work/forward.json" "${forward[@]}" > "$work/forward.log" 2>&1 &
+  forward_pid=$!
+  until [[ -s $work/forward.json ]]; do
+    kill -0 "$forward_pid" 2> /dev/null || break
+    sleep 0.2
+  done
+  grep -q '"ok": true' "$work/forward.json" 2> /dev/null || { cat "$work/forward.log" >&2; fail "The app cannot reach this runner's servers (forward: ${forward[*]}); forward.py's words are above."; }
+  if [[ -z $forward_said ]] && grep -q '"localhost": false' "$work/forward.json"; then
+    forward_said=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["address"])' "$work/forward.json")
+    printf '\n'   # an annotation starts its line, and before-flow's output may have left one open
+    echo "::notice::This kit cannot map the app's own localhost: the app reaches this runner's ports ${forward[*]} at $forward_said."
+  fi
+}
+forward_down() {
+  [[ -n $forward_pid ]] || return 0
+  kill "$forward_pid" 2> /dev/null
+  wait "$forward_pid" 2> /dev/null
+  forward_pid=
+}
+trap forward_down EXIT
 
 rn_shell=${FL_RN_SHELL:-}
 notes=()
@@ -155,6 +188,11 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
   warmed
   local try t2 rc refused
   for try in 1 2; do
+    if [[ -n ${FL_BEFORE_FLOW:-} ]]; then
+      t2=$(now)
+      FL_SIDE=$s bash -eo pipefail -c "$FL_BEFORE_FLOW" || fail "before-flow failed before the $s flow (its output is above)."
+      took[before_$s]=$(since "$t2")
+    fi
     t2=$(now)
     if ! FROSTLINE_DEVICE=$device frostline up "preview-$s" > "$work/up-$s.json"; then
       refused=$(grep -o '"message":"[^"]*"' "$work/up-$s.json" | head -1 | cut -d'"' -f4)
@@ -166,6 +204,7 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
       break
     fi
     took[up_$s]=$(since "$t2")
+    forward_up
     t2=$(now)
     rm -rf -- "$work/capture-$s"
     # no clips: the page shows states, and a take costs memory on a small runner
@@ -175,6 +214,11 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
     bid=$(python3 -I "$ROOT/review/pack.py" "$work/capture-$s" --into "$work/store" --app-name "preview-$s" \
         --revision "${rev:-unknown}" --repo "${GITHUB_REPOSITORY:-}" --label "$s" --host "github-${RUNNER_ARCH:-}" --app "$app") ||
       fail "review/pack.py could not make the $s bundle (its error is above; the flow needs a takeScreenshot step)."
+    if [[ -n $forward_pid ]] && ! kill -0 "$forward_pid" 2> /dev/null; then
+      notes+=(--note "The app lost this runner's servers during the $s flow: $(tail -1 "$work/forward.log" | cut -c1-200).")
+      echo "::warning::the app lost this runner's servers during the $s flow: $(tail -1 "$work/forward.log" | cut -c1-200)"
+    fi
+    forward_down
     FROSTLINE_DEVICE=$device frostline down --wait > /dev/null || true
     broken "$work/store/$bid" || break
     if (( try == 1 )); then
