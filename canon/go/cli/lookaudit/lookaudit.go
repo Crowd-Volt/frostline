@@ -51,8 +51,9 @@ func audit(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (res
 	if problem := refuse(args); problem != nil {
 		return result, problem
 	}
+	yes, toStdout, native := true, "-", "native"
 	// The default look comes first: a slow part of the app that it met is left out of the tree too, and only the tree says so.
-	reply, problem := lookcall.Look(ctx, front, args, Handles(), map[string]any{"all_labels": true})
+	reply, problem := lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{AllLabels: &yes})
 	if problem != nil {
 		return result, problem
 	}
@@ -60,7 +61,7 @@ func audit(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (res
 	if err := json.Unmarshal(reply, &seen); err != nil {
 		return result, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the look cannot be read: " + err.Error(), Next: "frostline look --all-labels --json", Code: 125}
 	}
-	reply, problem = lookcall.Look(ctx, front, args, Handles(), map[string]any{"raw": true})
+	reply, problem = lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{Raw: &yes})
 	if problem != nil {
 		return result, problem
 	}
@@ -68,7 +69,7 @@ func audit(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (res
 	if err := json.Unmarshal(reply, &read); err != nil || read.Screen[0] <= 0 || read.Screen[1] <= 0 {
 		return result, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the accessibility tree cannot be read", Next: "frostline look --raw --json", Code: 125}
 	}
-	data, problem := lookcall.Look(ctx, front, args, Handles(), map[string]any{"out": "-", "scale": "native"})
+	data, problem := lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{Out: &toStdout, Scale: &native})
 	if problem != nil {
 		return result, problem
 	}
@@ -101,14 +102,14 @@ func refuse(args schema.RawArgs) *lookcall.Failure {
 		err = json.Unmarshal(data, &typed)
 	}
 	if err != nil {
-		return lookcall.Usage(helpNext, "invalid look arguments: %v", err)
+		return lookcall.Usage(helpNext, "invalid look arguments: "+err.Error())
 	}
 	given := lookcall.OtherReads(&typed)
 	if typed.Compare != nil || typed.DiffOut != nil || typed.Tolerance != nil || typed.Threshold != nil || typed.Mask != nil || typed.MaskLabel != nil {
 		given = strings.TrimPrefix(given+", --compare and its options", ", ")
 	}
 	if given != "" {
-		return lookcall.Usage(helpNext, "look --audit reads the tree and the pixels itself: leave out %s", given)
+		return lookcall.Usage(helpNext, "look --audit reads the tree and the pixels itself: leave out "+given)
 	}
 	return nil
 }

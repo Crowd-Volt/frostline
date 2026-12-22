@@ -38,7 +38,9 @@ type Front = lookcall.Front
 
 type failure = lookcall.Failure
 
-func usage(next, format string, a ...any) *failure { return lookcall.Usage(next, format, a...) }
+func usage(next, format string, a ...any) *failure {
+	return lookcall.Usage(next, fmt.Sprintf(format, a...))
+}
 
 type request struct {
 	baseline, diffOut string
@@ -88,7 +90,8 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 	}
 	masks := append([]Mask{}, asked.rects...)
 	if len(asked.labels) > 0 {
-		tree, failed := look(ctx, front, args, map[string]any{"raw": true})
+		raw := true
+		tree, failed := look(ctx, front, args, &schema.LookArgs{Raw: &raw})
 		if failed != nil {
 			return result, failed
 		}
@@ -98,9 +101,10 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 		}
 		masks = append(masks, found...)
 	}
-	set := map[string]any{"out": "-"}
+	toStdout, native := "-", "native"
+	set := &schema.LookArgs{Out: &toStdout}
 	if scale == nativeScale {
-		set["scale"] = "native"
+		set.Scale = &native
 	}
 	data, problem := look(ctx, front, args, set)
 	if problem != nil {
@@ -331,7 +335,7 @@ func diffDestination(path, baseline string) *failure {
 }
 
 // look runs one look of the same call with the compare's options taken out and set put in, and returns what it wrote to stdout.
-func look(ctx context.Context, front *Front, args schema.RawArgs, set map[string]any) ([]byte, *failure) {
+func look(ctx context.Context, front *Front, args schema.RawArgs, set *schema.LookArgs) ([]byte, *failure) {
 	return lookcall.Look(ctx, front, args, Handles(), set)
 }
 

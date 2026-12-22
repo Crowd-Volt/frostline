@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"strconv"
@@ -39,8 +38,8 @@ type Failure struct {
 }
 
 // Usage is a failure of the call's own words.
-func Usage(next, format string, a ...any) *Failure {
-	return &Failure{Kind: usageKind, Message: fmt.Sprintf(format, a...), Next: next, Code: 2}
+func Usage(next, message string) *Failure {
+	return &Failure{Kind: usageKind, Message: message, Next: next, Code: 2}
 }
 
 // End reports a failure and returns its exit code.
@@ -51,18 +50,18 @@ func (f *Failure) End(front *Front) int {
 	return front.Refuse(f.Kind, f.Message, f.Next, f.Code)
 }
 
-// Look runs one look of the same call with the arguments in own taken out and set put in, and returns what it wrote to stdout.
-func Look(ctx context.Context, front *Front, args schema.RawArgs, own []string, set map[string]any) ([]byte, *Failure) {
+// Look runs one look of the same call with the arguments in own taken out and those of set put in, and returns what it wrote to stdout.
+func Look(ctx context.Context, front *Front, args schema.RawArgs, own []string, set *schema.LookArgs) ([]byte, *Failure) {
 	plain := maps.Clone(args)
 	for _, name := range own {
 		delete(plain, name)
 	}
-	for name, value := range set {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return nil, Usage("frostline help look", "invalid look arguments: %v", err)
-		}
-		plain[name] = raw
+	given, err := json.Marshal(set) // only what set names: its fields are omitempty
+	if err == nil {
+		err = json.Unmarshal(given, &plain)
+	}
+	if err != nil {
+		return nil, Usage("frostline help look", "invalid look arguments: "+err.Error())
 	}
 	var stdout, stderr bytes.Buffer
 	code := front.Look(ctx, plain, &stdout, &stderr)
