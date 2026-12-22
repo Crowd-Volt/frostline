@@ -34,7 +34,10 @@ type AppStage struct {
 	// Grow asks for room for bytes about to be unpacked from an archive file, on top of what the caller's input already holds:
 	// the unpacked size counts against the caller's share, the box's and the disk floor, as the file's own size does (nil:
 	// nothing is counted). It answers ErrNoRoom when they do not fit.
-	Grow  func(bytes int64) error
+	Grow func(bytes int64) error
+	// Admit is told how many files, folders and links a folder's tar makes (the folders its paths only imply included) before any
+	// of them is written: an error of its own refuses the folder and is what Stage answers (nil: nobody asks).
+	Admit func(entries int) error
 	Root  string
 	Shown string
 	Tree  bool

@@ -187,6 +187,15 @@ func (s Store) unpack(ctx context.Context, in ports.AppStage, work string, space
 	if root == "" || root == "." || root == ".." || strings.ContainsRune(root, '/') || strings.ContainsRune(root, 0) {
 		return "", stageFailure()
 	}
+	if in.Admit != nil {
+		entries, countErr := countTree(quarantined, size)
+		if countErr != nil {
+			return "", stageFailure()
+		}
+		if admitErr := in.Admit(entries); admitErr != nil {
+			return "", fmt.Errorf("make room for the folder: %w", admitErr)
+		}
+	}
 	tree := filepath.Join(dst, root)
 	if mkErr := os.Mkdir(tree, dirMode); mkErr != nil {
 		return "", fmt.Errorf("make the unpack folder: %w", mkErr)

@@ -182,3 +182,28 @@ func TestATreeUploadIsNotCountedTwice(t *testing.T) {
 		t.Fatalf("%d requests", l.calls)
 	}
 }
+
+// A folder's files, folders and links are told before one of them is written, and a refusal there is Stage's own answer.
+func TestAFoldersEntriesAreAdmittedBeforeItIsWritten(t *testing.T) {
+	s := testStore(t)
+	full := errors.New("full")
+	asked, written := 0, []string(nil)
+	stage := func(answer error) (ports.StagedApp, error) {
+		return s.Stage(t.Context(), ports.AppStage{Copy: copyOf(tarOf(t, goodApp())), Root: "Demo.app", Shown: "Demo.app", Tree: true, Admit: func(entries int) error {
+			asked = entries
+			written, _ = filepath.Glob(filepath.Join(s.State, "tmp", "*", "in", "*"))
+			return answer
+		}})
+	}
+	if _, err := stage(full); !errors.Is(err, full) || asked != 4 || len(written) != 0 { // Info.plist, Demo, Res, Res/a.txt
+		t.Fatalf("got %v, asked for %d entries with %v written", err, asked, written)
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.State, "tmp", "*")); len(left) != 0 {
+		t.Fatalf("a refused folder left %v", left)
+	}
+	st, err := stage(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+}
