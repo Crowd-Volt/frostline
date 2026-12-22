@@ -18,6 +18,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import frostline_core as core  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 import test_relaunch_interrupted as TRI  # noqa: E402
 from frostline_commands import app_only  # noqa: E402
@@ -161,6 +162,39 @@ class WhatNeedsTheDevice(unittest.TestCase):
         self.host._device_host = lambda s: True
         (self.d / "frames" / app_only.READY).unlink()
         self.assertIn("cannot replace", self.why() or "")
+
+
+class TheOldPictureIsNotTheNewApps(unittest.TestCase):
+    """after the swap the old app's picture stays until the new app draws, also once the new app has its context"""
+
+    def test_only_a_frame_drawn_after_the_swap_counts(self) -> None:
+        size = core.SCREEN_W * core.SCREEN_H
+        old, new = (
+            bytes([shade, 0, 0, 255]) * (size - 1) + b"\1\2\3\4" for shade in (10, 20)
+        )
+        now = {"context": 1, "count": 7, "screen": old}
+        with (
+            mock.patch.object(core, "frames", lambda s: Path("/nonexistent")),
+            mock.patch.object(core, "context_id", lambda fr: now["context"]),
+            mock.patch.object(core, "present_count", lambda s: now["count"]),
+            mock.patch.object(core, "frame_bytes", lambda s, **k: now["screen"]),
+            mock.patch.object(
+                core, "screen_size", lambda s, raw=None: (core.SCREEN_W, core.SCREEN_H)
+            ),
+            mock.patch.object(core.ReadyWatch, "_find", lambda watch: None),
+        ):
+            watch = core.ReadyWatch({}, from_end=True, previous_context=1)
+            watch.app_replaced()
+            watch.poll()
+            now["context"] = 2
+            watch.poll()
+            self.assertIsNone(watch.first_ui)
+            now.update(count=8, screen=new)
+            watch.poll()
+        self.assertIsNotNone(watch.first_ui)
+        self.assertEqual(
+            watch.deferred_launch_body, new[core.STATUS_ROWS * core.SCREEN_W * 4 :]
+        )
 
 
 class RelaunchReplacesTheApp(TRI.RelaunchCase):

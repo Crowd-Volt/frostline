@@ -732,6 +732,8 @@ def _relaunch(
             done = app_only.replaced(fr)
             if done.get("cycle") != last and done.get("old") == old:
                 phase["replace_us"] = done.get("replace_us")
+                if early is not None:
+                    early.app_replaced()
                 break
         if not host.supervisor_alive(s):
             fail("gone", "the session ended during the relaunch")

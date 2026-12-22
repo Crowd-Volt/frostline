@@ -952,6 +952,7 @@ class ReadyWatch:
         self.alert = None   # lab 5 r9: (time, title) of a system alert shown before the app reported ui-ready
         self.frame_wait = self.ready_wait_ms = None
         self.previous_context = previous_context
+        self.replaced, self.old_screen = False, None   # app_replaced
         self.hold_config = None
         self.hold_started = self.hold_sampled = self.hold_changed_at = 0.0
         self.hold_first = self.hold_last = self.hold_detail = None
@@ -1136,7 +1137,19 @@ class ReadyWatch:
 
     def _screen_context(self):
         context = context_id(frames(self.s))
-        return context if context != self.previous_context else None
+        if context == self.previous_context:
+            return None
+        if self.old_screen is not None:
+            if present_count(self.s) == self.old_screen:
+                return None
+            self.old_screen = None
+        return context
+
+    def app_replaced(self):
+        """DisplayHost replaced the app and nothing else: its last picture stays on the screen until the new app draws, also after
+        the new app has its context (MEASURED: 0.15-0.3 s). Only a frame drawn from now on is the new app's, and the first one is
+        the launch frame that deferred content is told apart from (no blank screen comes before it)."""
+        self.replaced, self.old_screen = True, present_count(self.s)
 
     def poll_first(self):
         """Check first UI without waiting for the app's ready milestone."""
@@ -1171,6 +1184,8 @@ class ReadyWatch:
         content = bool(body) and body != body[:4] * (len(body) // 4)
         if content and self.first_ui is None:
             self.first_ui = time.time()
+            if self.replaced and self.deferred_candidate is None:
+                self.deferred_launch_body = body
         labels, sample_baseline_labels = None, False
         if sample_deferred:
             self.deferred_sample_at = now + self.DEFERRED_FRAME_S

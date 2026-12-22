@@ -86,6 +86,9 @@ class Watch:   # the new generation reaches home only when the test says so (a `
     def _find(self):
         pass
 
+    def app_replaced(self):
+        pass
+
     def ready(self):
         return time.time() if (d / 'home').exists() else None
 
