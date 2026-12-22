@@ -394,6 +394,20 @@ def size_take(a: argparse.Namespace, interval_ms: float | None, frame_mb: Callab
     return interval_ms
 
 
+HELD_BESIDE_FRAMES = 64   # the entries of a take's hold that are not frames (canon/go/domain/room frameEntriesSlop)
+
+
+def held_frames(work: str | None) -> int:
+    """the frames the core holds room for in a take's private folder WORK (its `sizing` note, "MB ENTRIES BESIDE"), at most MAX_FRAMES.
+    A take that is not the core's, or has no note that reads, has the recorder's own bound."""
+    try:
+        with open(Path(work or '') / 'sizing', encoding='ascii') as note:
+            entries = int(note.read(64).split()[1])
+    except (OSError, ValueError, IndexError):
+        return MAX_FRAMES
+    return max(1, min(MAX_FRAMES, entries - HELD_BESIDE_FRAMES))
+
+
 def _free_mb(path: Path, *, strict: bool = False) -> int:
     try:
         st = os.statvfs(str(_existing_parent(path)))
@@ -695,7 +709,10 @@ class Recorder(_LiveClock):
                     if now - t0 >= self.motion_timeout * self.ts_n:
                         self.motion_wait_ms = round(self.motion_timeout * 1000.0, 3)
                         break
-                elif now - t0 >= min(self.seconds * self.ts_n, MAX_SECONDS) or len(self.rows) >= self.max_frames:   # --seconds: app time
+                elif now - t0 >= min(self.seconds * self.ts_n, MAX_SECONDS):   # --seconds: app time
+                    break
+                if len(self.rows) >= self.max_frames:   # the files the take was given room for
+                    self.err = f'stopped at {self.max_frames:d} frames, the most this take has room for'
                     break
                 if now - tcheck > 0.1:
                     self.authorize()

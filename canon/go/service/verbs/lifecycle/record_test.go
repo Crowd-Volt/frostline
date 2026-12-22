@@ -428,30 +428,55 @@ func TestTheCustodyRefusalsAreTheCLIsWords(t *testing.T) {
 	}
 }
 
+// The capture step does not count the app's layer export against --max-mb, so a take that keeps one (--layers, and what implies them)
+// has room for it in its hold.
+func TestATakeThatKeepsItsLayersHoldsRoomForThem(t *testing.T) {
+	mb, yes, some, slow := int64(512), true, "0,0,10,10", int64(4)
+	plain := room.SizeTake(TakeAsk(&schema.RecordArgs{MaxMb: &mb}), TakeCapMB, TakeCapFrames)
+	for name, args := range map[string]*schema.RecordArgs{
+		"--layers":  {MaxMb: &mb, Layers: &yes},
+		"--slowmo":  {MaxMb: &mb, Slowmo: &slow},
+		"--element": {MaxMb: &mb, Element: &some},
+		"--rect":    {MaxMb: &mb, Rect: &some},
+	} {
+		if got := room.SizeTake(TakeAsk(args), TakeCapMB, TakeCapFrames); plain.MB != 512 || got.MB <= plain.MB {
+			t.Errorf("%s is held at %d MB, a take without layers at %d", name, got.MB, plain.MB)
+		}
+	}
+}
+
 // #3010: a take refused room says which limit it would pass, what holds the room and this call's ask, in the budget's words, with a
 // way out a recording has (not an upload's "fewer --same-path folders") and why the disk need not be full. A stop refused room for
-// the take's tar keeps the take, to stop again.
+// the take's tar keeps the take, to stop again, and is not told to record less: it is recorded.
 func TestARecordingRefusedRoomNamesTheShareItsUseAndTheAsk(t *testing.T) {
 	share := &room.Refusal{Cause: errors.New("archive would exceed caller or box storage limits"), Next: room.SmallerNext,
 		What: "your account would hold more than its 20.0 GiB share of the box: recordings 18.0 GiB, this call 2.6 GiB"}
+	const pack = "frostline app remove NAME   (frostline app list names them; a new start of another device frees room too: it removes the " +
+		"recordings of that device's last session), then stop this recording again"
+	device := *share // the budget's way out could remove the very recording that is being stopped
+	device.Next, device.Removes = "frostline down --device d1, then frostline up APP --device d1", true
 	for name, tc := range map[string]struct {
-		set         func(h *recordHarness, err error)
-		body, words string
+		set               func(h *recordHarness, err error)
+		refused           *room.Refusal
+		body, words, next string
 	}{
-		"start": {func(h *recordHarness, err error) { h.takes.beginErr = err },
-			`{"out":"` + callerPath + `","background":true}`, "there is no room for another recording of yours: your account would hold"},
-		"stop": {func(h *recordHarness, err error) { h.takes.take.sendErr = err },
-			`{"out":"` + callerPath + `","seconds":2}`, "there is no room to pack the stopped recording for you (it is kept"},
+		"start": {func(h *recordHarness, err error) { h.takes.beginErr = err }, share,
+			`{"out":"` + callerPath + `","background":true}`, "there is no room for another recording of yours: your account would hold",
+			"a take that holds less: --seconds N or --max-mb MB"},
+		"stop": {func(h *recordHarness, err error) { h.takes.take.sendErr = err }, share,
+			`{"out":"` + callerPath + `","seconds":2}`, "there is no room to pack the stopped recording for you (it is kept", pack},
+		"stop, the room is in recordings that ended": {func(h *recordHarness, err error) { h.takes.take.sendErr = err }, &device,
+			`{"out":"` + callerPath + `","seconds":2}`, "there is no room to pack the stopped recording for you (it is kept", pack},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newRecord(t, liveDocs())
 			h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 1})
-			tc.set(h, fmt.Errorf("%w: %w", ErrTakeSpace, share))
+			tc.set(h, fmt.Errorf("%w: %w", ErrTakeSpace, tc.refused))
 			reply, _, _, obj := h.call(tc.body, wire.OutputJSON)
 			message := answerText(obj["message"])
 			if reply.Code != 9 || obj["error"] != "disk" || !strings.Contains(message, tc.words) ||
 				!strings.Contains(message, "recordings 18.0 GiB, this call 2.6 GiB") || strings.Contains(message, "on this box") ||
-				obj["next"] != "a take that holds less: --seconds N or --max-mb MB" || obj["why"] != recordRoomWhy {
+				obj["next"] != tc.next || obj["why"] != recordRoomWhy {
 				t.Fatalf("exit %d: %v", reply.Code, obj)
 			}
 			if h.takes.discarded != 0 {

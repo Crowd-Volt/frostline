@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -96,7 +95,7 @@ func createTake(root *os.Root, base, key string, identity *takeIdentity, size ro
 		d.Close()
 		return nil, bindErr
 	}
-	if publishErr := workspace.PublishTake(base, name, key, d.take, size.MB, size.Frames, errRecordDirectory); publishErr != nil {
+	if publishErr := workspace.PublishTake(base, name, key, d.take, size, errRecordDirectory); publishErr != nil {
 		d.Close()
 		return nil, publishErr
 	}
@@ -110,9 +109,10 @@ func takeSize(args *schema.RecordArgs) room.Take {
 }
 
 func holding(t room.Take, block uint64) archiveUsage {
-	u := t.Reserve(block)
-	return archiveUsage{bytes: u.Bytes, inodes: u.Inodes}
+	return usageIn(t.Reserve(block))
 }
+
+func usageIn(u room.Usage) archiveUsage { return archiveUsage{u.Bytes, u.Inodes, u.Beside} }
 
 // beginRecording reserves a take, sized by its call, before creating a
 // directory. Every archive upload shares the same admission mutex.
@@ -145,8 +145,7 @@ func (b *archiveBudget) reserveTar(ctx context.Context, state string, p principa
 	if err != nil {
 		return 0, err
 	}
-	t := room.TarReserve(out.bytes, out.inodes, block)
-	need := archiveUsage{bytes: t.Bytes, inodes: t.Inodes}
+	need := usageIn(room.TarReserve(out.bytes, out.inodes, block))
 	if err = b.checkSpace(ctx, state, p.Account, p.UID, block, need, false); err != nil {
 		if errors.Is(err, errArchiveSpace) {
 			err = fmt.Errorf("%w: %w", lifecycleverbs.ErrTakeSpace, err)
@@ -162,80 +161,34 @@ func takeReservation(block uint64) archiveUsage {
 	return archiveUsage{bytes: 2*maxRecordArtifact + inodes*block, inodes: inodes}
 }
 
+// recordingCharges is what the recordings hold: complete is on the disk, active what running ones may still write, and owner both for
+// the caller's own, which held lists.
 type recordingCharges struct {
+	held     []room.HeldTake
 	owner    archiveUsage
 	complete archiveUsage
 	active   archiveUsage
 }
 
 func recordingUsage(ctx context.Context, state string, uid uint32, block uint64) (recordingCharges, error) {
-	var charges recordingCharges
 	root := filepath.Join(state, "core-io")
 	info, err := os.Lstat(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return charges, nil
+		return recordingCharges{}, nil
 	}
 	if err != nil || !privateTakeMode(info, os.ModeDir|0o700) {
-		return charges, errRecordDirectory
+		return recordingCharges{}, errRecordDirectory
 	}
-	entries, err := os.ReadDir(root)
+	sum, err := workspace.CountTakes(ctx, root, uid, &workspace.TakeBounds{Block: block, Whole: takeReservation(block).room(),
+		Cap: room.Take{MB: lifecycleverbs.TakeCapMB, Frames: lifecycleverbs.TakeCapFrames}}, errRecordDirectory)
 	if err != nil {
-		return charges, fmt.Errorf("list committed recording reservations: %w", err)
+		return recordingCharges{}, fmt.Errorf("account for recordings: %w", err)
 	}
-	prefix := "take-" + strconv.FormatUint(uint64(uid), 10) + "-"
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return charges, fmt.Errorf("account for recordings: %w", err)
-		}
-		key := strings.TrimPrefix(entry.Name(), recordCleanupPrefix)
-		retired := key != entry.Name()
-		if !strings.HasPrefix(key, "take-") {
-			continue
-		}
-		if !entry.IsDir() {
-			return charges, errRecordDirectory
-		}
-		take := filepath.Join(root, entry.Name())
-		usage := takeReservation(block)
-		if retired {
-			// A partially removed tree may no longer be enumerable.
-			// Retain its full reservation until deletion completes.
-			charges.complete = charges.complete.plus(usage)
-		} else {
-			finished, finishErr := finishedRecording(take)
-			if finishErr != nil {
-				return charges, finishErr
-			}
-			if finished {
-				_, actual, usageErr := installedUsage(ctx, nil, take, "", block, archiveBoxBytes)
-				if usageErr != nil {
-					return charges, usageErr
-				}
-				usage = actual
-				charges.complete = charges.complete.plus(usage)
-			} else {
-				if mb, frames, ok := workspace.ReadTakeSizing(take, lifecycleverbs.TakeCapMB, lifecycleverbs.TakeCapFrames); ok {
-					usage = holding(room.Take{MB: mb, Frames: frames}, block)
-				}
-				charges.active = charges.active.plus(usage)
-			}
-		}
-		if strings.HasPrefix(key, prefix) {
-			charges.owner = charges.owner.plus(usage)
-		}
-	}
-	return charges, nil
+	return recordingCharges{held: sum.Held, owner: usageIn(sum.Owner), complete: usageIn(sum.Kept), active: usageIn(sum.Coming)}, nil
 }
 
 func finishedRecording(path string) (bool, error) {
-	st, err := os.Lstat(filepath.Join(path, "exported"))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil || !privateTakeMode(st, 0o600) || st.Size() != 0 {
-		return false, errRecordDirectory
-	}
-	return true, nil
+	return workspace.TakeMarked(path, workspace.TakeExported, errRecordDirectory) //nolint:wrapcheck // the custody's own sentinel
 }
 
 func (d *recordDirectory) markExported() error {

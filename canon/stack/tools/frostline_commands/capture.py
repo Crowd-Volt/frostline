@@ -428,6 +428,7 @@ def _record(
             interval_ms=interval_ms,
             authorize=authorize,
             byte_limit=a.max_mb * 1_000_000 if core_work else None,
+            max_frames=REC.held_frames(core_work),
             **({"control_out": out} if crop else {}),
         )
     old = host.signal.signal(host.signal.SIGTERM, lambda *x: setattr(rec, "stop", True))

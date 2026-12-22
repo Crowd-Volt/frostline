@@ -27,16 +27,19 @@ var errArchiveSpace = errors.New("archive would exceed caller or box storage lim
 type archiveUsage struct {
 	bytes  uint64
 	inodes uint64
+	beside uint64 // room.Usage.Beside
 }
 
-func (a archiveUsage) room() room.Usage { return room.Usage{Bytes: a.bytes, Inodes: a.inodes} }
+func (a archiveUsage) room() room.Usage {
+	return room.Usage{Bytes: a.bytes, Inodes: a.inodes, Beside: a.beside}
+}
 
 func (a archiveUsage) plus(b archiveUsage) archiveUsage {
-	return archiveUsage{bytes: a.bytes + b.bytes, inodes: a.inodes + b.inodes}
+	return archiveUsage{a.bytes + b.bytes, a.inodes + b.inodes, a.beside + b.beside}
 }
 
 func (a archiveUsage) minus(b archiveUsage) archiveUsage {
-	return archiveUsage{bytes: a.bytes - b.bytes, inodes: a.inodes - b.inodes}
+	return archiveUsage{a.bytes - b.bytes, a.inodes - b.inodes, a.beside - b.beside}
 }
 
 type archiveBudget struct {
@@ -209,9 +212,9 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 		return err
 	}
 	use := &room.Use{Free: free.room(), Installed: total.plus(takes.complete).plus(blobs.complete).room(),
-		Peak: b.held.plus(takes.active).plus(blobs.active).room(), Apps: apps.room(), Saved: room.Usage(data),
+		Peak: b.held.plus(takes.active).plus(blobs.active).room(), Apps: apps.room(), Saved: room.Usage{Bytes: data.Bytes, Inodes: data.Inodes},
 		Takes: takes.owner.room(), Uploads: blobs.owner.room(), Held: b.book.Sum(uid, archiveUsage.plus).room(), Incoming: reserve.room(),
-		Calls: b.book.CountIf(uid, func(h archiveUsage) bool { return h != archiveUsage{} })}
+		Calls: b.book.CountIf(uid, func(h archiveUsage) bool { return h != archiveUsage{} }), Recordings: takes.held}
 	if refused := room.Judge(use, limits, saved, errArchiveSpace); refused != nil {
 		return refused
 	}

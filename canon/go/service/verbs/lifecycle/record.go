@@ -263,7 +263,7 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	case errors.Is(err, ErrTakeExists):
 		return r.refuse(cliFail("ownership", "recording evidence already exists; use a new output directory", nil))
 	case errors.Is(err, ErrTakeSpace):
-		return r.refuse(takeSpaceFailure(err, "there is no room for another recording of yours"))
+		return r.refuse(takeSpaceFailure(err, "there is no room for another recording of yours", "a take that holds less: --seconds N or --max-mb MB"))
 	case errors.Is(err, ErrTakeSession):
 		return r.refuse(cliFail("session", "the recording's source session changed or is not running", nil))
 	}
@@ -273,20 +273,22 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	return r.refuse(cliFail("publication", "the recording could not be prepared on the box", nil))
 }
 
-// recordRoomWhy is why a take may be refused room with the disk far from full: it is held for what its folder may reach until it is
-// stopped, in the account's share of the box beside its apps and uploads.
-const recordRoomWhy = "A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads."
+// recordRoomWhy is why a take may be refused room with the disk far from full: it is held for what its folder may reach while it is
+// recorded, in the account's share of the box beside its apps and uploads.
+const recordRoomWhy = "A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your " +
+	"apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended."
 
 // takeSpaceFailure is a take refused room (ErrTakeSpace), in the words of the budget's refusal: which limit, what holds the room
-// (the recordings in progress among it) and this call's ask. Error `disk` is the CLI's kind for it.
-func takeSpaceFailure(err error, message string) *service.Failure {
+// (the recordings among it) and this call's ask. smaller is what to do when this call asks for the most. Error `disk` is the CLI's
+// kind for it.
+func takeSpaceFailure(err error, message, smaller string) *service.Failure {
 	next := "frostline gc --dry-run   (what old run records would free)"
 	var refused *room.Refusal
 	if errors.As(err, &refused) {
 		message += ": " + refused.What
 		next = refused.Next
 		if next == room.SmallerNext { // the words of an upload: a take holds less by its length or its stop
-			next = "a take that holds less: --seconds N or --max-mb MB"
+			next = smaller
 		}
 	}
 	return cliFail("disk", message, map[string]any{"next": next, "why": recordRoomWhy})
@@ -451,7 +453,13 @@ func (r *recordCall) unmasked(f *service.Failure, take Take) *service.Failure {
 func (r *recordCall) deliver(ctx context.Context, take Take) *service.Reply {
 	if err := take.Send(ctx, r.c); err != nil {
 		if errors.Is(err, ErrTakeSpace) { // the take is kept as it was: a stop after room is freed packs it
-			f := takeSpaceFailure(err, "there is no room to pack the stopped recording for you (it is kept: free room, then stop it again)")
+			var refused *room.Refusal
+			if errors.As(err, &refused) && refused.Removes { // it could remove this very recording
+				refused.Next = room.SmallerNext
+			}
+			f := takeSpaceFailure(err, "there is no room to pack the stopped recording for you (it is kept: free room, then stop it again)",
+				"frostline app remove NAME   (frostline app list names them; a new start of another device frees room too: it removes the "+
+					"recordings of that device's last session), then stop this recording again")
 			reply := r.refuse(f)
 			return &reply
 		}

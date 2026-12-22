@@ -15,11 +15,12 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/adapters/hostfacts"
+	"frostline/adapters/workspace"
 	"frostline/internal/lockwait"
 	"frostline/internal/strictjson"
 )
 
-const recordCleanupPrefix = "cleanup-"
+const recordCleanupPrefix = workspace.TakeRetired
 
 func (d *recordDirectory) discard(ctx context.Context) error {
 	worker, err := d.take.OpenFile("worker.lock", os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -69,7 +70,7 @@ func removeRetiredTake(path string) error {
 }
 
 // sweepRecordings resumes interrupted deletion and retires takes that have lost
-// their source session. A worker with a held lock keeps the take intact.
+// their source session, or that no recorder began. A worker with a held lock keeps the take intact.
 func sweepRecordings(ctx context.Context, state string, sessions hostfacts.SessionBook) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -154,7 +155,7 @@ func sweepTake(ctx context.Context, state string, sessions hostfacts.SessionBook
 		(session.State == "ended" || session.State == "failed") && !hostfacts.EndedTakeKept(take) {
 		return d.discard(ctx)
 	}
-	if _, cancelErr := take.Lstat("cancelled"); cancelErr == nil {
+	if _, cancelErr := take.Lstat("cancelled"); cancelErr == nil || workspace.TakeNeverBegan(d.path) {
 		return d.discard(ctx)
 	} else if !errors.Is(cancelErr, os.ErrNotExist) {
 		return fmt.Errorf("inspect cancellation marker: %w", cancelErr)

@@ -127,7 +127,10 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned device root, or a device's io/ the core made, to remove what a stopped core left
 		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
 		"adapters/workspace/workspace.go:sweepStaging",                   // host: lists the state folder for the devices' own folders (names only); each io/ is checked the core's own (0700, no link) before sweepFolders lists it
-		"adapters/workspace/take_sizing.go:ReadTakeSizing",               // host: a take's own sizing note in the core-owned private folder
+		"adapters/workspace/take_room.go:CountTakes",                     // host: lists the core-owned private folder for its takes
+		"adapters/workspace/take_room.go:takeUse",                        // host: walks a take of the core-owned private folder for sizes, opens nothing
+		"adapters/workspace/take_room.go:recorderGone",                   // host: the core's own lock file in a take, O_NOFOLLOW|O_NONBLOCK
+		"adapters/workspace/take_room.go:readNote",                       // host: the core's own notes in a take of the core-owned private folder
 		"adapters/workspace/take_sizing.go:PublishTake",                  // host: syncs the staged take folder the core owns before it is published
 		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself
 		"service/verbs/lifecycle/test.go:globRuns",                       // host: the .xctestrun files of the core's own copy of a caller's products
