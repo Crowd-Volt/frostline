@@ -144,14 +144,15 @@ func TestEveryOrderOfPauseAndResume(t *testing.T) {
 		}
 	}
 	walk(nil)
-	// KNOWN GAP, not fixed here: a resume that finds systemd's record "running" sends no thaw, so a pause's freeze that ran out of time and
-	// lands after it leaves the device stopped behind an answer that said it runs (and a pause that finds the unit frozen sends no
-	// freeze, so a late thaw undoes it). StandbyFreezer.thaw sends its thaw whenever a freeze was tried, for this reason (SEC-3471-delta D2).
-	// When Pause and Resume do too, both counts are 0 and this must go.
-	if stopped == 0 || running == 0 {
-		t.Fatalf("the known gap has closed (%d orders leave a resumed device stopped, %d a paused one running): drop it from this test", stopped, running)
+	if stopped != 0 {
+		t.Fatalf("%d of %d orders leave a device stopped behind a resume that said it runs", stopped, orders)
 	}
-	t.Logf("%d orders; the known gap: %d leave a resumed device stopped, %d a paused one running", orders, stopped, running)
+	// KNOWN GAP: a pause that finds the unit frozen sends no freeze, so an earlier resume's thaw that ran out of time and lands later undoes
+	// it: the device runs, and nothing is stranded. When Pause closes it too, this must go.
+	if running == 0 {
+		t.Fatal("no late thaw undoes a pause any more: drop the known gap from this test")
+	}
+	t.Logf("%d orders; the known gap: %d leave a paused device running", orders, running)
 }
 
 func TestEveryOrderOfAStandbysFreezeAndItsClaim(t *testing.T) {

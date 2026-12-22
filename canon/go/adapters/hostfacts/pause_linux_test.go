@@ -69,7 +69,7 @@ func TestPauseAndResumeAreSystemdsFreezerOnTheSessionsUnit(t *testing.T) {
 	if already, err := p.Resume(ctx, "d1"); err != nil || !already {
 		t.Fatalf("a second resume: %v %v", already, err)
 	}
-	if want := []string{"freeze ios-linux-app-h85-I-a.service", "thaw ios-linux-app-h85-I-a.service"}; strings.Join(sd.calls, ",") != strings.Join(want, ",") {
+	if want := []string{"freeze ios-linux-app-h85-I-a.service", "thaw ios-linux-app-h85-I-a.service", "thaw ios-linux-app-h85-I-a.service"}; strings.Join(sd.calls, ",") != strings.Join(want, ",") {
 		t.Fatalf("systemctl calls %v", sd.calls)
 	}
 }
@@ -138,9 +138,10 @@ func TestTheKernelsFreezeDecidesWhenSystemdDisagrees(t *testing.T) {
 	if already, err := p.Resume(ctx, "d1"); err != nil || already || freezeValue(t, dir) != "0" {
 		t.Fatalf("resume of a stray freeze: %v %v %s", already, err, freezeValue(t, dir))
 	}
-	if len(sd.calls) != 0 {
-		t.Fatalf("systemctl was run for a stray freeze: %v", sd.calls)
+	if want := "thaw ios-linux-app-h85-I-d.service"; strings.Join(sd.calls, ",") != want { // a resume always sends its thaw
+		t.Fatalf("systemctl calls for a stray freeze: %v", sd.calls)
 	}
+	sd.calls = nil
 	sd.state = systemdFrozen // a raw thaw under a pause: systemd still says frozen, the kernel runs the unit
 	if paused, _ := p.Paused(ctx, "d1"); paused {
 		t.Fatal("a running unit reads as paused")

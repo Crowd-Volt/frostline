@@ -217,17 +217,20 @@ func (p *Pauser) Resume(ctx context.Context, device model.DeviceID) (bool, error
 		return false, err
 	}
 	defer lockUnit(dir)()
+	before, beforeErr := readFreeze(dir) // what the unit was, for the answer: the thaw below is sent to a running one too
 	acted := false
-	switch state := p.Fork.systemdState(ctx, name); state {
-	case systemdRunning:
-	case systemdFrozen, systemdFreezing, systemdUnknown:
+	switch state := p.Fork.systemdState(ctx, name); {
+	case state == systemdRunning && heldByFork(dir): // the freeze is the fork's: a thaw would let the device run under its copy
+	case state == systemdRunning, state == systemdFrozen, state == systemdFreezing, state == systemdUnknown:
+		// The thaw is sent to a unit systemd says runs, too: a pause's freeze whose call ran out of time can still land after this read,
+		// and systemd orders the thaw after it (as StandbyFreezer.thaw, SEC-3471-delta D2). A thaw of a running unit changes nothing.
 		if err := p.run(ctx, "thaw", name); err != nil {
 			return false, err
 		}
 		if after := p.Fork.systemdState(ctx, name); after != systemdRunning {
 			return false, &ports.ErrPause{Why: "systemd did not report the device's unit running again (FreezerState " + after + ")", Acted: true}
 		}
-		acted = true
+		acted = state != systemdRunning || beforeErr == nil && before != "0"
 	default:
 		return false, &ports.ErrPause{Why: "systemd is " + state + " the device's unit now: try again in a few seconds"}
 	}
