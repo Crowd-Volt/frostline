@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,24 +270,236 @@ func TestAFolderTheDeviceSwappedIsRefused(t *testing.T) {
 	}
 }
 
-// The device's DNS daemon started again, or the conditions end: what holds a lookup back must not hold up the rest.
-func TestClosingEndsTheWaitOfTheLookupsOnTheirWay(t *testing.T) {
-	prefix, lock := prefixWithDaemon(t)
-	waits := make(chan struct{})
-	n, err := HoldNames(t.Context(), prefix, lock, func(string, bool) (func(context.Context) string, bool) {
-		return func(ctx context.Context) string { close(waits); <-ctx.Done(); return "" }, false
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := dialDevice(t, prefix)
-	_, _ = c.Write(ask(opAddrInfo, 1, false, "api.example.test", 1))
-	<-waits
+// closes has the names end: what an app does must not hold that up.
+func closes(t *testing.T, n *Names) {
+	t.Helper()
 	closed := make(chan struct{})
 	go func() { n.Close(); close(closed) }()
 	select {
 	case <-closed:
 	case <-time.After(20 * time.Second):
-		t.Fatal("the lookup is waited for")
+		t.Fatal("it does not end")
+	}
+}
+
+// waitingNames holds lookups back until the names end, and counts them.
+func waitingNames(t *testing.T) (n *Names, prefix string, begun, ended *atomic.Int64) {
+	t.Helper()
+	prefix, lock := prefixWithDaemon(t)
+	begun, ended = new(atomic.Int64), new(atomic.Int64)
+	n, err := HoldNames(t.Context(), prefix, lock, func(string, bool) (func(context.Context) string, bool) {
+		return func(ctx context.Context) string { begun.Add(1); <-ctx.Done(); ended.Add(1); return "" }, false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n, prefix, begun, ended
+}
+
+func reaches(t *testing.T, count *atomic.Int64, want int64) {
+	t.Helper()
+	for began := time.Now(); count.Load() < want; time.Sleep(time.Millisecond) {
+		if time.Since(began) > 20*time.Second {
+			t.Fatalf("%d of %d", count.Load(), want)
+		}
+	}
+}
+
+// The device's DNS daemon started again, or the conditions end: what holds a lookup back must not hold up the rest.
+func TestClosingEndsTheWaitOfTheLookupsOnTheirWay(t *testing.T) {
+	n, prefix, begun, ended := waitingNames(t)
+	_, _ = dialDevice(t, prefix).Write(ask(opAddrInfo, 1, false, "api.example.test", 1))
+	reaches(t, begun, 1)
+	closes(t, n)
+	reaches(t, ended, 1)
+}
+
+// fill writes until to takes no more.
+func fill(to interface {
+	io.Writer
+	SetWriteDeadline(t time.Time) error
+},
+) {
+	_ = to.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+	for full := false; !full; {
+		_, err := to.Write(make([]byte, 64<<10))
+		full = err != nil
+	}
+}
+
+// sharedAsk asks for a name on a shared connection, with f for the error word.
+func sharedAsk(t *testing.T, prefix string, f *os.File) *framed {
+	t.Helper()
+	c := dialDevice(t, prefix)
+	open := head{version: 1, op: opConnection}
+	_, _ = c.Write(open.bytes())
+	in := &framed{conn: c}
+	readRecord(t, in) // the stand-in daemon's
+	fd := int(f.Fd())
+	if err := errors.Join(unix.SetNonblock(fd, false), pass(c, ask(opAddrInfo, 1, true, "api.example.test", 1), []int{fd})); err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+func TestAnAppsFullPipeDoesNotHoldItsAnswer(t *testing.T) {
+	prefix, lock := prefixWithDaemon(t)
+	n := held(t, prefix, lock)
+	defer n.Close()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = r.Close(), w.Close() }()
+	fill(w)
+	if _, _, _, addr := readRecord(t, sharedAsk(t, prefix, w)); addr != "127.100.1.2" {
+		t.Errorf("%q", addr)
+	}
+}
+
+// The last copy of a socket that lingers takes an hour to close, and an app can leave that one here.
+func TestClosingDoesNotWaitForAnAppsDescriptor(t *testing.T) {
+	n, prefix, begun, _ := waitingNames(t)
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill(c)
+	tcp := c.(*net.TCPConn) //nolint:forcetypeassert // a TCP listener's
+	f, err := tcp.File()
+	if err = errors.Join(err, tcp.SetLinger(3600), tcp.Close()); err != nil {
+		t.Fatal(err)
+	}
+	sharedAsk(t, prefix, f)
+	reaches(t, begun, 1)
+	_ = f.Close()
+	closes(t, n)
+}
+
+func TestAHalfSentRequestHoldsAFewDescriptorsAtMost(t *testing.T) {
+	t.Chdir(t.TempDir())
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: "s", Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	app, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: "s", Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := l.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() int {
+		all, _ := os.ReadDir("/proc/self/fd")
+		return len(all)
+	}
+	in, before := &framed{conn: c}, open()
+	for range 50 {
+		if err := pass(app, []byte("x"), []int{0, 0, 0, 0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 50 {
+		if !in.fill() {
+			break
+		}
+	}
+	if held := open() - before; held > 3*fdsMax { // what other tests started comes and goes
+		t.Errorf("%d descriptors are held", held)
+	}
+	in.drop()
+}
+
+// many is count lookups on one shared connection, none of them cancelled.
+func many(count int) []byte {
+	open := head{version: 1, op: opConnection}
+	out := open.bytes()
+	for i := range count {
+		one := ask(opAddrInfo, 1, true, "api.example.test", 1)
+		binary.BigEndian.PutUint32(one[16:], uint32(i+1)) //nolint:gosec // a small number
+		out = append(out, one...)
+	}
+	return out
+}
+
+func TestTheLookupsOnTheirWayAreBounded(t *testing.T) {
+	n, prefix, begun, _ := waitingNames(t)
+	for range 3 {
+		_, _ = dialDevice(t, prefix).Write(many(lookupsMax / 2))
+	}
+	reaches(t, begun, lookupsMax)
+	time.Sleep(100 * time.Millisecond)
+	if got := begun.Load(); got != lookupsMax {
+		t.Errorf("%d lookups are on their way", got)
+	}
+	closes(t, n)
+}
+
+func TestWhatOneConnectionLeavesBehindIsBounded(t *testing.T) {
+	prefix, lock := prefixWithDaemon(t)
+	n := held(t, prefix, lock)
+	defer n.Close()
+	c := dialDevice(t, prefix)
+	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+	_, _ = c.Write(many(lookupsMax + 1))
+	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("lookups that are never cancelled are remembered without end")
+	}
+}
+
+func TestTheConnectionsForLookupsAreBounded(t *testing.T) {
+	n, prefix, _, _ := waitingNames(t)
+	defer closes(t, n)
+	for range namesMax {
+		dialDevice(t, prefix)
+	}
+	if _, err := dialDevice(t, prefix).Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("more than %d connections are kept", namesMax)
+	}
+}
+
+// A lookup's name is kept, and what the app sent behind it is not.
+func TestANameHoldsNoMoreThanItsText(t *testing.T) {
+	prefix, lock := prefixWithDaemon(t)
+	const lookups = 100
+	kept := make(chan string, lookups)
+	n, err := HoldNames(t.Context(), prefix, lock, func(name string, _ bool) (func(context.Context) string, bool) {
+		kept <- name
+		return func(context.Context) string { return "" }, false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	padded := func(size int) *framed {
+		message := append(ask(opAddrInfo, 1, false, "api.example.test", 1), make([]byte, size)...)
+		binary.BigEndian.PutUint32(message[4:], uint32(len(message)-headSize)) //nolint:gosec // a small number
+		c := dialDevice(t, prefix)
+		_, _ = c.Write(message)
+		return &framed{conn: c}
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for range lookups {
+		in := padded(100 << 10)
+		_, _ = in.read(4)
+		readRecord(t, in)
+		_ = in.conn.Close()
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if grown := int(after.HeapAlloc) - int(before.HeapAlloc); len(kept) != lookups || grown > 3<<20 { //nolint:gosec // a heap's size
+		t.Errorf("%d names hold %d KB", len(kept), grown>>10)
+	}
+	if _, _, _, addr := readRecord(t, padded(messageMax)); addr != "9.9.9.9" { // no lookup is so long: the daemon's to answer
+		t.Errorf("a request over the limit was read whole: %q", addr)
 	}
 }

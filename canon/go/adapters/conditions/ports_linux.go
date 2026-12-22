@@ -18,8 +18,8 @@ import (
 )
 
 // A host name leads the device to its own address, where the relay answers at the ports it has leases for and the box's guard refuses
-// every other. A lease is the root service's work, so only a request of a person's takes one: for 443 and 80, for the ports it names, and
-// once for what the app is seen to use at that moment. Nothing the app does later opens a port. The answer names what it could not reach.
+// every other. A lease is the root service's work, so only a request of a person's takes one: for 443 and 80, and for the ports it names.
+// Nothing the app does opens a port. The answer names what it could not reach.
 
 const (
 	// maxPorts bounds the ports of one device; each takes one of the account's eight forward leases.
@@ -41,10 +41,11 @@ type server struct {
 	port int
 }
 
-// relayed says whether a name leads to the relay: not an address, this machine's own, the local network's, or an address's name.
+// relayed says whether a name leads to the relay: not an address, this machine's own, the local network's, an address's name, or longer
+// than a name can be.
 func relayed(name string) bool {
 	_, err := netip.ParseAddr(name)
-	return err != nil && strings.Contains(name, ".") && !strings.HasSuffix(name, ".localhost") && !strings.HasSuffix(name, ".local") &&
+	return err != nil && len(name) <= 253 && strings.Contains(name, ".") && !strings.HasSuffix(name, ".localhost") && !strings.HasSuffix(name, ".local") &&
 		!strings.HasSuffix(name, ".arpa")
 }
 
@@ -63,30 +64,23 @@ func serverOf(text string) (server, bool) {
 	return server{host, port}, known && port > 0 && port <= 65535 && relayed(host) && hostText.MatchString(host)
 }
 
-// serversIn reads lines of the app's log: the servers that answered the app, and the ones it could not connect to.
-func serversIn(text []byte) (reached, missed []server) {
+// missedIn reads lines of the app's log: the servers it could not connect to.
+func missedIn(text []byte) []server {
+	var missed []server
 	for line := range strings.Lines(string(text)) {
 		var row struct {
-			Kind   string `json:"kind"`
-			Origin string `json:"origin"`
-			URL    string `json:"url"`
-			Code   int    `json:"code"`
+			Kind string `json:"kind"`
+			URL  string `json:"url"`
+			Code int    `json:"code"`
 		}
-		if json.Unmarshal([]byte(line), &row) != nil {
+		if json.Unmarshal([]byte(line), &row) != nil || row.Kind != "http-failure" || row.Code != cannotConnect {
 			continue
 		}
-		switch {
-		case row.Kind == "http-origin":
-			if s, ok := serverOf(row.Origin); ok {
-				reached = append(reached, s)
-			}
-		case row.Kind == "http-failure" && row.Code == cannotConnect:
-			if s, ok := serverOf(row.URL); ok {
-				missed = append(missed, s)
-			}
+		if s, ok := serverOf(row.URL); ok {
+			missed = append(missed, s)
 		}
 	}
-	return reached, missed
+	return missed
 }
 
 // appLog reads what is new in the app's log.
@@ -134,43 +128,15 @@ func (k *keeper) room(p *conditions.Preset) bool {
 	return p.Network == nil || held <= maxPorts
 }
 
-// openPorts has the relay carry 443, 80 and the ports the person named, all of them or none, and while there is room the ones the app uses.
+// openPorts has the relay carry 443, 80 and the ports the person named, all of them or none.
 func (k *keeper) openPorts(ctx context.Context) error {
 	for _, port := range wanted(&k.want.Preset) {
 		if err := k.openPort(ctx, port); err != nil {
 			return fmt.Errorf("port %d of the device's address could not be carried: %w", port, err)
 		}
 	}
-	if k.want.Preset.Network.Offline {
-		return nil
-	}
-	for _, port := range k.used(ctx) {
-		if len(k.leases) < maxPorts {
-			_ = k.openPort(ctx, port) // it may be another's: the app's next try is then in the answer
-		}
-	}
+	k.log.unread(ctx) // what the app could not reach before is not these conditions' doing
 	return nil
-}
-
-// used are the ports the app is seen to use: of the connections the device holds, and of the servers that answered, by the app's log, the
-// last ones first. An app can write any number of them there, so only a few are tried.
-func (k *keeper) used(ctx context.Context) []int {
-	var out []int
-	add := func(port int) {
-		if !k.carries(port) && !slices.Contains(out, port) && len(out) < 2*conditions.MaxPorts {
-			out = append(out, port)
-		}
-	}
-	for _, far := range outside(cgroupID(k.want.Cgroup), k.relays) {
-		if at, err := netip.ParseAddrPort(far); err == nil && !at.Addr().IsLoopback() { // UDP's has a suffix; localhost is no name's
-			add(int(at.Port()))
-		}
-	}
-	reached, _ := serversIn(k.log.unread(ctx))
-	for _, s := range slices.Backward(reached) {
-		add(s.port)
-	}
-	return out
 }
 
 // nameRefused adds to the answer what the app's log says it could not connect to since the last look, at a port the relay does not carry.
@@ -178,8 +144,7 @@ func (k *keeper) nameRefused(ctx context.Context) {
 	if k.now.Preset == nil || k.now.Preset.Network == nil || k.now.Preset.Network.Offline {
 		return
 	}
-	_, missed := serversIn(k.log.unread(ctx))
-	for _, s := range missed {
+	for _, s := range missedIn(k.log.unread(ctx)) {
 		if !k.carries(s.port) {
 			k.relay.note(s.host, s.port, "these conditions do not carry port "+strconv.Itoa(s.port))
 		}

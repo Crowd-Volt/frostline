@@ -23,11 +23,15 @@ type heldConditions struct {
 	own    []conditions.Preset
 	now    ports.ConditionsNow
 	sets   int
+	late   bool // no answer comes in time
 }
 
 func (h *heldConditions) Set(_ context.Context, device model.DeviceID, p *conditions.Preset, seed uint64) (ports.ConditionsNow, error) {
 	h.sets++
 	h.device = device
+	if h.late {
+		return ports.ConditionsNow{}, ports.ErrConditionsUnknown
+	}
 	if h.why != "" {
 		return ports.ConditionsNow{}, &ports.ErrConditionsNotMet{Why: h.why}
 	}
@@ -205,6 +209,17 @@ func TestABrokenFileOfPresetsStopsOnlyWhatNeedsIt(t *testing.T) {
 	}
 	if held.now.Preset != nil {
 		t.Error("off did not reach the device")
+	}
+}
+
+func TestNoAnswerInTimeIsNotCalledNormal(t *testing.T) {
+	t.Parallel()
+	for _, call := range []string{`{"preset":"3G"}`, `{"preset":"off"}`} {
+		got := conditionsRig(&heldConditions{late: true}).serve(t, "device conditions", call)
+		if message := got.str("message"); got.flag("ok") || strings.Contains(message, "normal") || !strings.Contains(message, "not known yet") ||
+			got.str("next") != "frostline device conditions" {
+			t.Errorf("%s: %s", call, got.stdout)
+		}
 	}
 }
 

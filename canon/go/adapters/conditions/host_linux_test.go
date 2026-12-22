@@ -16,6 +16,7 @@ import (
 
 	"frostline/adapters/hostfacts"
 	"frostline/domain/conditions"
+	"frostline/ports"
 )
 
 // bookkeeper is the account's manager with one unit: a keeper on the stand-in device. After the keeper ends its stop hook runs for a
@@ -78,6 +79,17 @@ func TestAPresetRightAfterOffIsTaken(t *testing.T) {
 	}
 	if units.starts != 3 {
 		t.Errorf("%d keepers were started for three presets", units.starts)
+	}
+}
+
+func TestARequestWithNoAnswerInTimeMayBeMetYet(t *testing.T) {
+	b := newBench(t)
+	h := &Host{units: &bookkeeper{keep: func() { <-t.Context().Done() }}, State: t.TempDir(), Kit: "/kit"}
+	device := &hostfacts.ConditionedDevice{Unit: b.want.Unit, Cgroup: b.want.Cgroup, Space: b.want.Space, Names: b.want.Names, Scale: 1}
+	ctx, end := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer end()
+	if _, err := h.put(ctx, b.folder, device, "cond", &conditions.Preset{Name: "x", Slower: 4}, 1); !errors.Is(err, ports.ErrConditionsUnknown) {
+		t.Errorf("%v", err)
 	}
 }
 

@@ -308,6 +308,8 @@ func conditionsFailure(err error) *service.Failure {
 	switch {
 	case errors.As(err, &unmet):
 		return fail("device-failed", "The device runs as normal: "+unmet.Why+".").With("next", encode("frostline net status"))
+	case errors.Is(err, ports.ErrConditionsUnknown):
+		return fail("timeout", "What the device runs under is not known yet: "+err.Error()+".").With("next", encode("frostline device conditions"))
 	case errors.Is(err, ports.ErrNoConditions):
 		return fail("unsupported", "This box cannot hold conditions: they need the account's systemd user manager ("+err.Error()+").").
 			With("next", encode("frostline doctor"))

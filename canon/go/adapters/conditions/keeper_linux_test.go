@@ -161,13 +161,12 @@ func TestWhatCannotBeMetLeavesTheDeviceNormalAndSaysWhy(t *testing.T) {
 
 func TestARequestAfterOneThatWasHalfMet(t *testing.T) {
 	b := newBench(t)
-	b.log(t, origin(8443))
 	b.taken = []int{80} // 443 was had
 	if now := b.ask(t, "1", "3G"); now.Preset != nil || !strings.Contains(now.Error, "port 80") {
 		t.Errorf("%+v", now)
 	}
 	b.taken = nil
-	if now := b.ask(t, "2", "3G"); now.Preset == nil || !slices.Equal(now.Ports, []int{80, 443, 8443}) {
+	if now := b.ask(t, "2", "3G"); now.Preset == nil || !slices.Equal(now.Ports, []int{80, 443}) {
 		t.Errorf("%+v", now)
 	}
 }

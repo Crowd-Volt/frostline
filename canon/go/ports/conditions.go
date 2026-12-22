@@ -37,12 +37,16 @@ type ErrConditionsNotMet struct{ Why string }
 
 func (e *ErrConditionsNotMet) Error() string { return e.Why }
 
+// ErrConditionsUnknown says that no answer came in time: the request may be met yet.
+var ErrConditionsUnknown = errors.New("the process that keeps the conditions did not answer in time")
+
 // ErrNoConditions says this box cannot hold conditions (no systemd user manager).
 var ErrNoConditions = errors.New("conditions are not available on this box")
 
 // DeviceConditions puts a running device under conditions and gives it back. They end with the device.
 type DeviceConditions interface {
 	// Set puts preset in force (nil: as normal) and returns once it is, or once it could not be (*ErrConditionsNotMet).
+	// ErrConditionsUnknown is neither.
 	Set(ctx context.Context, device model.DeviceID, preset *conditions.Preset, seed uint64) (ConditionsNow, error)
 	Now(ctx context.Context, device model.DeviceID) (ConditionsNow, error)
 	// Own is the presets this account added, by name; Save adds or replaces one, Remove takes one away (false: there was none).

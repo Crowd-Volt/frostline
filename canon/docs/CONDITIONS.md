@@ -52,8 +52,8 @@ starting shares the cap with its own start-up: let it settle before you measure.
 
 - **HTTP and HTTPS by name**, from any library that looks names up through iOS, web views included.
 - **Ports 80 and 443, and the ones you name:** `--port 8443` (repeatable, at most 4; `--save` keeps them). `--port 8443` alone adds it to
-  the conditions in force. When you turn conditions on, the ports the app is using at that moment are carried too, within the same 4:
-  the ones you name come first.
+  the conditions in force. Nothing else opens a port, whatever the app does. When the 4 give way to others, the process that carries
+  them starts anew, and every connection the app has open through it ends.
 - **A name at any other port is refused, and `--port` carries it.** For a React Native app the answer and `status` list the server in
   `refused` with its host and port, within a second or two, and `next` is the command. For any other app nothing can name it: a request
   that fails only under conditions, to a server at an unusual port, needs `--port`.
@@ -101,9 +101,8 @@ device's launch unit.
   forward address. There it holds a forward lease for each port it carries, at most six, reads the host from the TLS or HTTP request, and
   relays through one modelled line. The leases count toward the account's eight and go back when the keeper ends, so a preset without a
   network that follows one with a network still holds them.
-- **Ports.** Only your request takes a lease; nothing the app does under the conditions opens a port. The ports in use come from the
-  kernel's table of the device's connections and from the log the runtime keeps of a React Native app's requests. The keeper reads what is
-  new in that log once a second for what the app could not connect to.
+- **Ports.** Only your request takes a lease. Once a second the keeper reads what is new in the log the runtime keeps of a React Native
+  app's requests, for what the app could not connect to.
 - **What the relay lets through.** Connections from the device's own cgroup only, to hosts the device looked up, never to a metadata
   address. It dials from outside the device, so what keeps devices out on this machine (`agent-device`, the device hub, `frostline serve`,
   the core's socket, the Metro front) refuses a `frostline-conditions-*` unit as it refuses a device (`devicecg.ActsForDevice`).

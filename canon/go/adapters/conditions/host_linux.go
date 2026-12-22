@@ -211,7 +211,7 @@ func (h *Host) wait(ctx context.Context, folder string, want *Want, watch *event
 		return false, h.manager().run(ctx, h.start(folder, want.Unit))
 	})
 	if errors.Is(err, context.DeadlineExceeded) {
-		return out, &ports.ErrConditionsNotMet{Why: "the process that keeps the conditions did not answer in time"}
+		return out, ports.ErrConditionsUnknown
 	}
 	return out, err //nolint:wrapcheck // one of the two above, or the start's own
 }

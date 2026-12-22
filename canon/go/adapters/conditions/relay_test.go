@@ -159,6 +159,9 @@ func TestTheRateIsSharedByEveryConnection(t *testing.T) {
 		}
 		return time.Since(began)
 	})
+	for began := time.Now(); relay.Counts().BytesDown < 200_000 && time.Since(began) < 20*time.Second; { // the client has a piece before it is counted
+		time.Sleep(time.Millisecond)
+	}
 	if c := relay.Counts(); c.BytesDown < 200_000 || c.Connections < 2 {
 		t.Errorf("%+v", c)
 	}
@@ -203,19 +206,32 @@ func TestOfflineResetsWhatIsOpenAndRefusesTheRest(t *testing.T) {
 	}
 }
 
-func TestAnotherProcessIsRefused(t *testing.T) {
+func TestAnotherProcessIsRefused(t *testing.T) { refuses(t, NewRelay(), false) }
+
+func TestOneConnectionTooManyIsRefused(t *testing.T) {
 	relay := NewRelay()
+	relay.counts.open.Store(maxOpen)
+	refuses(t, relay, true)
+}
+
+func refuses(t *testing.T, relay *Relay, own bool) {
+	t.Helper()
+	relay.ask("a")
+	relay.dial = func(context.Context, string, int) (net.Conn, error) {
+		t.Error("the connection went on")
+		return nil, errors.New("far enough")
+	}
 	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = l.Close() }()
-	go relay.Serve(t.Context(), l, 80, func(net.Conn) bool { return false })
+	go relay.Serve(t.Context(), l, 80, func(net.Conn) bool { return own })
 	if c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", l.Addr().String()); err == nil { // else it was reset at once
 		defer func() { _ = c.Close() }()
 		_, _ = fmt.Fprint(c, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
 		if _, err := c.Read(make([]byte, 1)); err == nil {
-			t.Error("a connection that is not the device's was served")
+			t.Error("the connection was served")
 		}
 	}
 	if relay.Counts().Refused != 1 {
@@ -243,6 +259,30 @@ func TestTheRelayReachesNoMetadataService(t *testing.T) {
 	}
 	if blockedAddr(netip.MustParseAddr("93.184.216.34")) || !strings.Contains(errBlocked.Error(), "device") {
 		t.Error("an ordinary address is blocked")
+	}
+}
+
+// A name may lead elsewhere the next time it is asked for: what is dialled is the address that was checked.
+func TestTheAddressThatWasCheckedIsTheOneDialled(t *testing.T) {
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	relay, asked := NewRelay(), 0
+	relay.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
+		if asked++; asked == 1 {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+	}
+	c, err := relay.dialHost(t.Context(), "rebinding.invalid", l.Addr().(*net.TCPAddr).Port) //nolint:forcetypeassert // a TCP listener's
+	if err != nil || asked != 1 {
+		t.Fatalf("the checked address was not the one dialled: %v, looked up %d times", err, asked)
+	}
+	_ = c.Close()
+	if _, err := relay.dialHost(t.Context(), "rebinding.invalid", 80); !errors.Is(err, errBlocked) {
+		t.Errorf("the next answer was not checked: %v", err)
 	}
 }
 
@@ -332,7 +372,7 @@ func TestOnlyANameTheDeviceLookedUpIsReached(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"localhost", "app.localhost", "127.0.0.1", "::1", "printer.local", "1.0.0.127.in-addr.arpa"} {
+	for _, name := range []string{"localhost", "app.localhost", "127.0.0.1", "::1", "printer.local", "1.0.0.127.in-addr.arpa", strings.Repeat("a", 250) + ".test"} {
 		if relayed(name) { // else a lookup of it would do
 			t.Errorf("%s leads to the relay", name)
 		}
@@ -403,6 +443,15 @@ func TestACancelledDownloadLeavesNothingOpen(t *testing.T) {
 		if time.Since(began) > 15*time.Second {
 			t.Fatalf("%d of %d cancelled downloads are still open", relay.Counts().Open, downloads)
 		}
+	}
+}
+
+// An app that fills all it can must not end its own conditions. MEASURED 2026-12-22, 512 connections and 400 for lookups, all full: at most
+// 352 MB under Fast 4G and Crowded venue, the kernel's socket buffers (130 MB) and Go's garbage included.
+func TestAnAppCannotFillTheKeepersMemory(t *testing.T) {
+	const most = 2*maxOpen*(queued+chunkMax) + namesMax*messageMax + askedMax*253
+	if keeperMemory != "512M" || most > 320<<20 {
+		t.Errorf("an app can fill %d MB of the keeper's %s", most>>20, keeperMemory)
 	}
 }
 

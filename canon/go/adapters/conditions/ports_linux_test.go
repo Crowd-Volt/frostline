@@ -44,12 +44,8 @@ func failure(port int) string {
 	return `{"code":-1004,"kind":"http-failure","url":"https:\/\/api.example.test:` + strconv.Itoa(port) + `\/v1"}` + "\n"
 }
 
-func TestTheAppsLogNamesTheServersItReachedAndTheOnesItCouldNot(t *testing.T) {
-	reached, missed := serversIn([]byte(requests))
-	if want := []server{{"api.example.test", 8443}, {"www.example.test", 443}}; !slices.Equal(reached, want) {
-		t.Errorf("reached %v", reached)
-	}
-	if want := []server{{"api.example.test", 9443}}; !slices.Equal(missed, want) {
+func TestTheAppsLogNamesTheServersItCouldNotReach(t *testing.T) {
+	if missed := missedIn([]byte(requests)); !slices.Equal(missed, []server{{"api.example.test", 9443}}) {
 		t.Errorf("missed %v", missed)
 	}
 }
@@ -77,20 +73,14 @@ func (b *bench) ticks() Now {
 	return b.now
 }
 
-func TestAPortTheAppAlreadyUsesIsCarriedAtItsFirstRequest(t *testing.T) {
+func TestAPersonsPortsAreCarriedWholeAndNoOthers(t *testing.T) {
 	b := newBench(t)
-	b.log(t, requests+origin(3000))
-	b.taken = []int{3000} // by a forward: it does not hide the other
-	if now := b.ask(t, "1", "3G"); !slices.Equal(now.Ports, []int{80, 443, 8443}) || len(now.Refused) != 0 {
-		t.Errorf("%+v", now)
+	b.log(t, requests+origin(7001)) // what the app reached, or says so, is not the person's word
+	if now := b.ask(t, "1", "3G"); !slices.Equal(now.Ports, []int{80, 443}) || b.asked != 2 {
+		t.Errorf("nobody named a port: %+v, %d leases asked for", now, b.asked)
 	}
-}
-
-func TestAPersonsPortsComeFirstAndAreMetWhole(t *testing.T) {
-	b := newBench(t)
-	b.log(t, origin(7001)+origin(7002)+origin(7003))
 	b.carry = []int{8443, 9000}
-	if now := b.ask(t, "1", "3G"); !slices.Equal(now.Ports, []int{80, 443, 7002, 7003, 8443, 9000}) { // the last used ones fill the rest
+	if now := b.ask(t, "2", "3G"); !slices.Equal(now.Ports, []int{80, 443, 8443, 9000}) {
 		t.Errorf("%+v", now)
 	}
 	b = newBench(t)
@@ -143,24 +133,9 @@ func TestNothingIsNamedOrOpenedOfflineOrAfterOff(t *testing.T) {
 	}
 }
 
-func TestAnAppsLogAsksForAFewLeasesAtMost(t *testing.T) {
+func TestAnAnswerNamesAFewRefusalsAtMost(t *testing.T) {
 	b := newBench(t)
-	var text strings.Builder
-	for port := 7000; port < 7100; port++ {
-		text.WriteString(origin(port))
-	}
-	b.log(t, text.String())
-	if now := b.ask(t, "1", "3G"); len(now.Ports) != maxPorts {
-		t.Errorf("%d ports are open: %v", len(now.Ports), now.Ports)
-	}
-	b = newBench(t)
-	b.log(t, text.String())
-	for port := 7000; port < 7100; port++ {
-		b.taken = append(b.taken, port)
-	}
-	if b.ask(t, "1", "3G"); b.asked > 2+2*conditions.MaxPorts {
-		t.Errorf("one request asked for %d leases", b.asked)
-	}
+	b.ask(t, "1", "3G")
 	for port := 7200; port < 7300; port++ {
 		b.log(t, failure(port))
 	}
@@ -172,8 +147,7 @@ func TestAnAppsLogAsksForAFewLeasesAtMost(t *testing.T) {
 // A lease goes back when its process ends, so a keeper whose ports leave no room for the ones named now makes way for the next one.
 func TestAKeeperWithoutRoomForANamedPortMakesWay(t *testing.T) {
 	b := newBench(t)
-	b.log(t, origin(7001)+origin(7002)+origin(7003)+origin(7004))
-	b.want.ID, b.want.Preset = "1", conditions.Preset{Name: "x", Network: &conditions.Network{DelayMS: 1}}
+	b.want.ID, b.want.Preset = "1", conditions.Preset{Name: "x", Network: &conditions.Network{DelayMS: 1}, Ports: []int{7001, 7002, 7003, 7004}}
 	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +166,7 @@ func TestAKeeperWithoutRoomForANamedPortMakesWay(t *testing.T) {
 	next := b.again()
 	next.apply(t.Context())
 	defer next.dropNetwork()
-	if now := next.now; !slices.Equal(now.Ports, []int{80, 443, 7002, 7003, 7004, 8443}) {
+	if now := next.now; !slices.Equal(now.Ports, []int{80, 443, 8443}) {
 		t.Errorf("%+v", now)
 	}
 }

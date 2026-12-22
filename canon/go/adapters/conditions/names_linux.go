@@ -39,9 +39,11 @@ const (
 	typeA, typeAAAA                             = 1, 28
 
 	headSize    = 28
-	messageMax  = 1 << 20
-	answerTTL   = 2 // seconds: how soon the app asks again once the conditions end
-	namesMax    = 256
+	messageMax  = 128 << 10 // a record holds at most 64 KB
+	answerTTL   = 2         // seconds: how soon the app asks again once the conditions end
+	namesMax    = 256       // connections
+	lookupsMax  = 1024      // lookups on their way, of all connections; and the ones an app has not cancelled, of one
+	fdsMax      = 8         // descriptors not yet taken, of one connection: a request brings one or two
 	requestWait = 5 * time.Second
 )
 
@@ -68,6 +70,7 @@ type Names struct {
 	lock     *os.File
 	listener *net.UnixListener
 	open     map[*lookups]struct{}
+	waiting  chan struct{}  // one for each lookup on its way
 	busy     sync.WaitGroup // the open connections and what they started: the folder's descriptor outlives them
 	dev      uint64
 	ours     uint64
@@ -98,7 +101,7 @@ func HoldNames(ctx context.Context, prefix string, lockPath string, answer answe
 		return nil, err //nolint:wrapcheck // the door's own words
 	}
 	ctx, stop := context.WithCancel(ctx)
-	n := &Names{folder: folder, dev: dev, answer: answer, stop: stop, open: map[*lookups]struct{}{}}
+	n := &Names{folder: folder, dev: dev, answer: answer, stop: stop, open: map[*lookups]struct{}{}, waiting: make(chan struct{}, lookupsMax)}
 	if n.lock, err = lockNames(lockPath); err == nil {
 		err = n.install()
 	}
@@ -166,12 +169,13 @@ func (n *Names) release() {
 		s.close()
 	}
 	n.mu.Unlock()
-	n.busy.Wait()
-	for _, f := range []*os.File{n.lock, n.folder} {
-		if f != nil {
-			_ = f.Close()
-		}
+	if n.lock != nil {
+		_ = n.lock.Close()
 	}
+	go func() { // off does not wait for it: a descriptor of the app's may take hours to close (SO_LINGER)
+		n.busy.Wait()
+		_ = n.folder.Close()
+	}()
 }
 
 // RepairNames gives a device its daemon back after a holder that died: its dead socket would leave the device without names. It does
@@ -286,7 +290,7 @@ func (f *framed) fill() bool {
 			}
 		}
 	}
-	if err != nil || n == 0 {
+	if err != nil || n == 0 || len(f.fds) > fdsMax { // an app could have them all, and the keeper could not open its next request
 		return false
 	}
 	f.buf = append(f.buf, data[:n]...)
@@ -377,6 +381,7 @@ func (s *lookups) behind() (*net.UnixConn, error) {
 		defer s.names.busy.Done()
 		defer func() { _ = s.client.Close() }()
 		in := &framed{conn: d}
+		defer in.drop()
 		for {
 			word, err := in.read(4)
 			if err != nil {
@@ -411,7 +416,7 @@ func (s *lookups) serve(ctx context.Context) {
 	defer s.close()
 	in := &framed{conn: s.client}
 	defer in.drop()
-	for {
+	for len(s.mine) <= lookupsMax {
 		_ = s.client.SetReadDeadline(time.Time{}) // an open subscription may idle
 		if len(in.buf) == 0 && !in.fill() {
 			return
@@ -463,10 +468,16 @@ func (s *lookups) request(ctx context.Context, h *head, message, body []byte, fd
 			s.write.Lock()
 			s.mine[h.context] = true
 			s.write.Unlock()
+			select { // with too many on their way the app waits to ask for one more
+			case s.names.waiting <- struct{}{}:
+			case <-ctx.Done():
+				closeFDs(fds)
+				return false
+			}
 			answered := make(chan bool, 1)
 			s.names.busy.Add(1)
 			go func() {
-				defer s.names.busy.Done()
+				defer func() { <-s.names.waiting; s.names.busy.Done() }()
 				reply, toDaemon := s.names.answer(strings.ToLower(strings.TrimSuffix(name, ".")), h.op == opAddrInfo || leads(kind))
 				if toDaemon {
 					answered <- false
@@ -531,6 +542,7 @@ func (s *lookups) answer(h *head, name string, kind uint16, addr string, fds []i
 	s.write.Unlock()
 	if s.shared {
 		for _, fd := range fds[:min(len(fds), 1)] {
+			_ = unix.SetNonblock(fd, true) // it is the app's, and may be full
 			_, _ = unix.Write(fd, good)
 		}
 		if !wanted {
@@ -562,6 +574,7 @@ func (s *lookups) name(h *head, body []byte) (name string, rrtype uint16, ok boo
 	if !found {
 		return "", 0, false
 	}
+	text = strings.Clone(text) // the relay remembers it, and not what the app sent behind it
 	if h.op == opAddrInfo {
 		return text, uint16(binary.BigEndian.Uint32(body[8:]) & 3), true //nolint:gosec // two bits
 	}

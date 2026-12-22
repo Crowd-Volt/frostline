@@ -28,7 +28,7 @@ const (
 	// maxOpen bounds the device's connections through the relay; one more is reset.
 	maxOpen = 512
 	// queued bounds the bytes on their way in one direction of one connection, and queuedPieces how many pieces they are.
-	queued       = 1 << 20
+	queued       = 256 << 10
 	queuedPieces = 512
 	// askedMax bounds the names the relay remembers, and refusedMax the refusals an answer names.
 	askedMax   = 1024
