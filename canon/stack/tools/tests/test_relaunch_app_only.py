@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -19,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import session_store_fake as SSF  # noqa: E402
 import test_relaunch_interrupted as TRI  # noqa: E402
 from frostline_commands import app_only  # noqa: E402
+from frostline_commands.host import Host  # noqa: E402
 
 OLD, NEW = 4242, 5555
 
@@ -64,14 +66,15 @@ class WhatNeedsTheDevice(unittest.TestCase):
         self.held = None
         self.host = SimpleNamespace(
             _device_host=lambda s: True,
-            _resolve_caller_app=lambda a, name: name,
             _frame_cli=lambda: None,
             FRAME=SimpleNamespace(frame_step_hold=lambda cli, s: self.held),
         )
 
     def why(self, app: Path | None = None, *, old: int | None = OLD, clear_state: bool = False) -> str | None:
-        words = SimpleNamespace(app=str(app) if app else None, clear_state=clear_state)
-        return app_only.why_not(self.host, self.session, words, self.d / "frames", old)  # type: ignore[arg-type]
+        words = SimpleNamespace(clear_state=clear_state)
+        host = cast(Host, self.host)
+        why = app_only.why_not(host, self.session, words, self.d / "frames", old)
+        return why if why or not app else app_only.changed(app_only.running(self.session), app_only.setup(app))
 
     def test_new_code_and_the_same_build_need_the_app_alone(self) -> None:
         self.assertIsNone(self.why())
@@ -89,7 +92,7 @@ class WhatNeedsTheDevice(unittest.TestCase):
             (build(self.d / "rights", rights=b"two"), "the entitlements changed"),
             (widget, "an app extension changed"),
             (info, "Info.plist changed"),
-            (broken, "the two builds could not be compared"),
+            (broken, "the build could not be read"),
         ):
             with self.subTest(said):
                 self.assertIn(said, self.why(app) or "")

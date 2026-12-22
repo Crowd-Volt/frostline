@@ -627,11 +627,14 @@ def _relaunch(
     old = host.app_pid(s)
     t0 = host.time.time()
     end = _relaunch_budget_end(host, a)
-    why = app_only.why_not(host, s, a, fr, old)  # before the stage, which replaces the build it compares with
-    alone = why is None
-    last = app_only.replaced(fr).get("cycle") if alone else None
+    why = app_only.why_not(host, s, a, fr, old)
+    was = app_only.running(s) if getattr(a, "app", None) and why is None else None
     # lab 4 L4-0140: restage (and refuse) before the session is marked relaunching
     staged = host._relaunch_stage(s, a) if getattr(a, "app", None) else None
+    if staged and was is not None:  # the staged copy: the caller's folder can still be written
+        why = app_only.changed(was, app_only.setup(Path(staged["app"])))
+    alone = why is None
+    last = app_only.replaced(fr).get("cycle") if alone else None
     cfd, ctl = host.control_dir(
         app_run
     )  # lab 3 v163: requests go to the host-owned control folder, never to the run folder

@@ -7,6 +7,7 @@ import plistlib
 import re
 import struct
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +23,8 @@ READY, DONE = "app-only.ready", "app-only.done"  # DisplayHost's (launcher.c); b
 
 
 def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | None:
-    """why this relaunch must restart the device's services with the app, or None when replacing the app's process alone gives
-    the same result: the app data is kept, and what DisplayHost, the FrontBoard host and the generation's jobs were set up
-    from (the bundle id, the Info.plists, the entitlements, the app extensions) is unchanged. Asked before the new build is
-    staged: the stage puts it where the running build is, which it is compared with."""
+    """why this call, or the device as it is now, needs the device's services started again with the app; None when replacing the
+    app's process alone gives the same result, as long as a new build has the same Setup"""
     if getattr(a, "clear_state", False):
         return "--clear-state starts from an empty device state"
     if not old:
@@ -50,16 +49,37 @@ def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | Non
     sent = inputs(fr)
     if sent > 0.75 * INPUTS:
         return f"{sent:d} of the {INPUTS:d} inputs a device takes in one launch are used"
-    if not getattr(a, "app", None):
-        return None  # the same build again
+    return None
+
+
+@dataclass(frozen=True)
+class Setup:
+    """what a device's services are set up from in a build of an app"""
+
+    bundle: str | None
+    info: bytes
+    extensions: dict[str, str]
+    entitlements: list[bytes]
+
+
+def setup(app: Path) -> Setup | str:
+    """APP's, or why it cannot be read"""
+    try:
+        info = (app / "Info.plist").read_bytes()
+        keys = plistlib.loads(info)
+        return Setup(
+            keys.get("CFBundleIdentifier"), info, extension_files(app), entitlements(app / keys["CFBundleExecutable"])
+        )
+    except (OSError, ValueError, KeyError, struct.error) as e:
+        return f"the build could not be read ({e})"
+
+
+def running(s: dict) -> Setup | str:
+    """that of the build session S runs. Read before a new build is staged, which takes its place"""
     now = s.get("app") or {}
     if not now.get("dir") or not now.get("app_name"):
         return "the session does not name the build it runs"
-    was = Path(now["dir"]) / "expanded" / now["app_name"]
-    try:
-        return changed(was, Path(host._resolve_caller_app(a, a.app) or a.app))
-    except (OSError, ValueError, KeyError, struct.error) as e:
-        return f"the two builds could not be compared ({e})"
+    return setup(Path(now["dir"]) / "expanded" / now["app_name"])
 
 
 def turned(fr: Path) -> bool:
@@ -82,20 +102,17 @@ def inputs(fr: Path) -> int:
         os.close(folder)
 
 
-def changed(was: Path, new: Path) -> str | None:
-    """what differs between two builds of an app that a device's services are set up from, or None"""
-    old_info, new_info = ((root / "Info.plist").read_bytes() for root in (was, new))
-    old_keys, new_keys = plistlib.loads(old_info), plistlib.loads(new_info)
-    ids = old_keys.get("CFBundleIdentifier"), new_keys.get("CFBundleIdentifier")
-    if ids[0] != ids[1]:
-        return f"another bundle id ({ids[0]} -> {ids[1]})"
-    if old_info != new_info:
+def changed(was: Setup | str, new: Setup | str) -> str | None:
+    """what differs between two builds that a device's services are set up from, or None"""
+    if isinstance(was, str) or isinstance(new, str):
+        return was if isinstance(was, str) else str(new)
+    if was.bundle != new.bundle:
+        return f"another bundle id ({was.bundle} -> {new.bundle})"
+    if was.info != new.info:
         return "Info.plist changed"
-    if extension_files(was) != extension_files(new):
+    if was.extensions != new.extensions:
         return "an app extension changed"
-    if entitlements(was / old_keys["CFBundleExecutable"]) != entitlements(new / new_keys["CFBundleExecutable"]):
-        return "the entitlements changed"
-    return None
+    return "the entitlements changed" if was.entitlements != new.entitlements else None
 
 
 def extension_files(root: Path) -> dict[str, str]:
