@@ -211,6 +211,7 @@ Flags
   --status-bar-941              a tidy status bar: 9:41, full bars and battery
   --status-bar-time H:MM        show this time in the status bar, e.g. 9:41
   --auto-allow-alerts           answer permission alerts with Allow (CI)
+  --instant-navigation          pushes, pops and zooms land at once; not for motion
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only
   --take-over-data SESSION      end the session that holds the app's data, then start

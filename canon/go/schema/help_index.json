@@ -159,6 +159,7 @@
     "up --status-bar-941": "a tidy status bar: 9:41, full bars and battery",
     "up --status-bar-time": "show this time in the status bar, e.g. 9:41",
     "up --auto-allow-alerts": "answer permission alerts with Allow (CI)",
+    "up --instant-navigation": "pushes, pops and zooms land at once; not for motion",
     "up --from": "start with a named app-data snapshot",
     "up --label": "a name shown beside the device, this session only",
     "up --take-over-data": "end the session that holds the app's data, then start",

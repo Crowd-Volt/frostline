@@ -261,8 +261,25 @@ func (r *reply) write(w io.Writer) error {
 	return err
 }
 
+// navigation names a take of a device that lands its pushes at once, as the take's summary.json does.
+func (r *reply) navigation(path string) {
+	var take struct{ Navigation string }
+	raw, err := os.ReadFile(filepath.Join(path, "summary.json")) //nolint:gosec // the caller's own take, read as the caller
+	if err == nil && json.Unmarshal(raw, &take) == nil && take.Navigation != "" {
+		r.set("navigation", take.Navigation)
+	}
+}
+
 // run answers the call.
 func run(o *options) (*reply, *refusal) {
+	r, problem := answer(o)
+	if r != nil {
+		r.navigation(o.Path)
+	}
+	return r, problem
+}
+
+func answer(o *options) (*reply, *refusal) {
 	mo, dir, err := load(o.Path)
 	if err != nil {
 		return nil, refused(err)

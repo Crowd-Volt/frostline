@@ -64,6 +64,25 @@ func TestTheTakeTheFolderAndTheFileAreOneExport(t *testing.T) {
 	}
 }
 
+// A take of a device whose pushes land at once says so in every analysis of it: its summary.json does.
+func TestATakeOfInstantNavigationIsNamed(t *testing.T) {
+	take := t.TempDir()
+	if err := os.Symlink(fixtureDir(t), filepath.Join(take, "motion")); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"kept":3}`, `{"kept":3,"navigation":"instant: x"}`} {
+		if err := os.WriteFile(filepath.Join(take, "summary.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, words := range [][]string{{take}, {take, "--stutter"}, {take, "--element", "Box"}} {
+			_, reply, refused := call(t, words...)
+			if named := reply["navigation"] == "instant: x"; refused != "" || named != strings.Contains(body, "navigation") {
+				t.Errorf("%s %v: %s %v", body, words, refused, reply["navigation"])
+			}
+		}
+	}
+}
+
 // The listing is `motion stop`'s moved list (top N), with the next call named; --element answers the moves the oracle holds.
 func TestListingThenElementAnswersLikeTheOracle(t *testing.T) {
 	want := oracle(t)

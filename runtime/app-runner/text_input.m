@@ -3613,7 +3613,7 @@ static void lock_state(NSMutableDictionary *result, NSString *argument) {
         if (s == NOTIFY_STATUS_OK) s = notify_post(names[i]);
         if (s != NOTIFY_STATUS_OK) failed++;
     }
-    if (fl_backlight_set(locked ? 0 : FL_BACKLIGHT_ON) != NOTIFY_STATUS_OK) failed++;
+    if (fl_backlight_set(locked ? 0 : fl_backlight_on()) != NOTIFY_STATUS_OK) failed++;
     if (locked && notify_post("com.apple.springboard.lockcomplete") != NOTIFY_STATUS_OK) failed++;
     result[@"locked"] = @(locked);
     result[@"status"] = failed ? @"notify-failed" : @"ok";

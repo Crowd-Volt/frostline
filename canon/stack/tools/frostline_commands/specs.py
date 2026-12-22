@@ -2048,6 +2048,12 @@ class UpArgs:
         action="store_true",
         help="answer permission alerts with Allow at once (CI); default: they appear and wait for a tap, as on the Mac",
     )
+    instant_navigation: bool = flag(
+        False,
+        "--instant-navigation",
+        action="store_true",
+        help="pushes, pops and zooms land at once, for runs that only want the result; not for judging motion (this launch only; sheets still move)",
+    )
     keychain: bool = flag(
         False,
         "--keychain",

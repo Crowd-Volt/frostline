@@ -23,7 +23,9 @@ class Fail(Exception):
     pass
 
 
-def reply(session_variant: str, runtime: str | None) -> dict[str, object]:
+def reply(
+    session_variant: str, runtime: str | None, instant: bool = False
+) -> dict[str, object]:
     host = mock.Mock(DEVICE="d1", Fail=lambda cls, msg, **kw: Fail(cls, msg))
     host.read_session.return_value = {
         "id": "s1",
@@ -36,7 +38,8 @@ def reply(session_variant: str, runtime: str | None) -> dict[str, object]:
     host._resolve_caller_app.return_value = None
     host.H.norm = str.lower
     got = up_effects.running_app_reply(
-        argparse.Namespace(target="Demo", runtime=runtime), host
+        argparse.Namespace(target="Demo", runtime=runtime, instant_navigation=instant),
+        host,
     )
     assert got is not None
     return dict(got)
@@ -56,6 +59,13 @@ class AlreadyComparesTheRuntime(unittest.TestCase):
             reply("lean+runtime." + KEY, None)
         with self.assertRaisesRegex(Fail, "frostline down first"):
             reply("runtime." + KEY, "ios-98.0-98Z98-arm64")
+
+    def test_instant_navigation_is_never_assumed_and_always_named(self) -> None:
+        with self.assertRaisesRegex(Fail, "up with sliding pushes"):
+            reply("lean", None, instant=True)
+        self.assertTrue(reply("lean+instantnav", None, instant=True)["already"])
+        self.assertIn("instant: ", str(reply("instantnav", None)["navigation"]))
+        self.assertNotIn("navigation", reply("lean", None))
 
 
 if __name__ == "__main__":
