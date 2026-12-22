@@ -1031,7 +1031,9 @@ class ListenerPeer(unittest.TestCase):
 
         with (
             mock.patch.object(
-                tree, "core_cgroup", return_value=self.cgroup if core is None else core
+                tree,
+                "core_cgroups",
+                return_value=frozenset({self.cgroup if core is None else core}),
             ),
             mock.patch.object(
                 tree.Path, "read_text", autospec=True, side_effect=hidden
@@ -1123,7 +1125,7 @@ class ListenerPeer(unittest.TestCase):
         with (
             mock.patch.object(
                 tree,
-                "core_cgroup",
+                "core_cgroups",
                 side_effect=ValueError("the listener is not in a launch unit"),
             ),
             mock.patch.object(tree.Path, "read_text", return_value="0::/x\n"),
@@ -1196,51 +1198,90 @@ class ListenerPeer(unittest.TestCase):
 
 
 class CoreCgroup(unittest.TestCase):
-    """the core's cgroup is the launch unit's sibling frostline-core.service, found from /proc/self/cgroup alone"""
+    """the core's cgroup is found from /proc/self/cgroup alone, in two places: beside the launch unit, and beside the slice of the
+    launch units"""
+
+    APP = "user.slice/user-1000.slice/user@1000.service/app.slice"
+    UNIT = "ios-linux-app-h85-I-x.service"
 
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="cg", dir="/tmp"))
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.slice = (
-            self.root / "user.slice/user-1000.slice/user@1000.service/app.slice"
-        )
-        (self.slice / "ios-linux-app-h85-I-x.service/ios-linux-app-y.service").mkdir(
-            parents=True
-        )
-        (self.slice / "frostline-core.service").mkdir()
-        self.core = (self.slice / "frostline-core.service").stat().st_ino
         patch = mock.patch.object(tree, "CGROUP_ROOT", self.root)
         patch.start()
         self.addCleanup(patch.stop)
 
-    def own(self, rest: str) -> str:
-        return (
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/" + rest + "\n"
-        )
+    def make(self, rest: str) -> int:
+        folder = self.root / self.APP / rest
+        folder.mkdir(parents=True)
+        return folder.stat().st_ino
 
-    def test_the_units_sibling_is_the_core(self) -> None:
-        self.assertEqual(
-            tree.core_cgroup(self.own("ios-linux-app-h85-I-x.service")), self.core
-        )
+    def cores(self, rest: str) -> frozenset[int]:
+        return tree.core_cgroups(f"0::/{self.APP}/{rest}\n")
 
-    def test_a_lookalike_child_cgroup_counts_as_its_unit(self) -> None:
-        (self.slice / "ios-linux-app-h85-I-x.service/frostline-core.service").mkdir()
-        got = tree.core_cgroup(
-            self.own("ios-linux-app-h85-I-x.service/ios-linux-app-y.service")
+    def test_the_slice_is_the_launchers(self) -> None:
+        launch = (Path(tree.__file__).parents[1] / "runner/launch.py").read_text()
+        self.assertIn(f"DEVICE_SLICE = '{tree.DEVICE_SLICE}'", launch)
+
+    def test_an_installs_core_is_beside_the_slice_of_the_units(self) -> None:
+        self.make(f"{tree.DEVICE_SLICE}/{self.UNIT}")
+        core = self.make("frostline-core.service")
+        self.assertEqual(self.cores(f"{tree.DEVICE_SLICE}/{self.UNIT}"), {core})
+
+    def test_a_dev_boxs_core_is_beside_the_unit(self) -> None:
+        core = self.make(f"{tree.DEVICE_SLICE}/frostline-core.service")
+        self.assertEqual(self.cores(f"{tree.DEVICE_SLICE}/{self.UNIT}"), {core})
+
+    def test_a_core_that_moved_is_in_both(self) -> None:
+        both = {
+            self.make("frostline-core.service"),
+            self.make(f"{tree.DEVICE_SLICE}/frostline-core.service"),
+        }
+        self.assertEqual(self.cores(f"{tree.DEVICE_SLICE}/{self.UNIT}"), both)
+
+    def test_an_older_kits_unit_has_the_core_beside_it(self) -> None:
+        core = self.make("frostline-core.service")
+        self.assertEqual(self.cores(self.UNIT), {core})
+
+    def test_a_lookalike_inside_a_unit_is_not_the_core(self) -> None:
+        unit = f"{tree.DEVICE_SLICE}/{self.UNIT}"
+        self.make(f"{unit}/frostline-core.service")
+        child = f"{unit}/ios-linux-app-y.service"
+        self.make(child)
+        with self.assertRaises(ValueError):
+            self.cores(child)
+        core = self.make("frostline-core.service")
+        self.assertEqual(self.cores(child), {core})
+
+    def test_a_slice_of_another_name_is_not_looked_above(self) -> None:
+        self.make("frostline-core.service")
+        for name in (
+            "app-other.slice",
+            "app-frostline.slice.d",
+            f"{tree.DEVICE_SLICE}/deeper.slice",
+        ):
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.cores(f"{name}/{self.UNIT}")
+
+    def test_the_search_goes_no_further_up(self) -> None:
+        (self.root / self.APP).parent.joinpath("frostline-core.service").mkdir(
+            parents=True
         )
-        self.assertEqual(got, self.core)
+        with self.assertRaises(ValueError):
+            self.cores(f"{tree.DEVICE_SLICE}/{self.UNIT}")
 
     def test_no_launch_unit_no_v2_line_or_no_core_dir_refuses(self) -> None:
+        unit = f"{tree.DEVICE_SLICE}/{self.UNIT}"
         with self.assertRaises(ValueError):
-            tree.core_cgroup(self.own("frostline-core.service"))
+            self.cores(unit)
+        self.make("other.service")
+        (self.root / self.APP / "frostline-core.service").write_text("")
         with self.assertRaises(ValueError):
-            tree.core_cgroup("1:name=systemd:/x\n")
-        (self.slice / "frostline-core.service").rmdir()
-        with self.assertRaises(FileNotFoundError):
-            tree.core_cgroup(self.own("ios-linux-app-h85-I-x.service"))
-        (self.slice / "frostline-core.service").write_text("")
+            self.cores(unit)
         with self.assertRaises(ValueError):
-            tree.core_cgroup(self.own("ios-linux-app-h85-I-x.service"))
+            self.cores("frostline-core.service")
+        with self.assertRaises(ValueError):
+            tree.core_cgroups("1:name=systemd:/x\n")
 
 
 class KernelMounts(tree.ViewMounts):
