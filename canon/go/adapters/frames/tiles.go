@@ -1,9 +1,11 @@
 package frames
 
 import (
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"sync"
 
 	"frostline/adapters/guest/validated"
 	"frostline/domain/model"
@@ -22,6 +24,24 @@ type Tiles struct {
 	cells         []uint32
 	width, height int
 	hashes        [tileColumns * tileRows]uint32
+}
+
+// tileBuffers keeps the pixel buffers readTiles hashes from. A tap reads the tiles of tens of frames of 1.4 MB, and a fresh buffer
+// for each, grown by io.ReadAll, was most of what the core's garbage collector ran for.
+var tileBuffers sync.Pool
+
+// readPixels fills body from r. whole is false when r holds fewer or more bytes than body.
+func readPixels(r io.Reader, body []byte) (whole bool, err error) {
+	if _, err = io.ReadFull(r, body); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return false, nil
+	} else if err != nil {
+		return false, err //nolint:wrapcheck // the caller names what it read
+	}
+	var more [1]byte
+	if _, err = io.ReadFull(r, more[:]); errors.Is(err, io.EOF) {
+		return true, nil
+	}
+	return false, err //nolint:wrapcheck // the caller names what it read
 }
 
 // ReadTiles computes the same content grid and row subsampling as the legacy settle watch: no status rows, no scroll bar edge.
@@ -52,11 +72,20 @@ func readTiles(capture *validated.Validated[validated.RGBA], geometry model.Geom
 		size.X < tileColumns || size.Y < statusRows+tileRows {
 		return Tiles{}, &model.InvalidValue{Field: "settle pixel dimensions"}
 	}
-	body, err := io.ReadAll(pixels.Reader())
-	if err != nil {
-		return Tiles{}, fmt.Errorf("read settle pixels: %w", err)
+	buffer, _ := tileBuffers.Get().(*[]byte)
+	if buffer == nil {
+		buffer = new([]byte)
 	}
-	if len(body) != size.X*size.Y*4 {
+	defer tileBuffers.Put(buffer) // only the hashes outlive the call
+	if need := size.X * size.Y * 4; cap(*buffer) < need {
+		*buffer = make([]byte, need)
+	} else {
+		*buffer = (*buffer)[:need]
+	}
+	body := *buffer
+	if whole, err := readPixels(pixels.Reader(), body); err != nil {
+		return Tiles{}, fmt.Errorf("read settle pixels: %w", err)
+	} else if !whole {
 		return Tiles{}, &model.InvalidValue{Field: "settle pixel size"}
 	}
 	tiles := Tiles{width: size.X, height: size.Y}

@@ -3,7 +3,6 @@ package frames
 import (
 	"bytes"
 	"fmt"
-	"io"
 
 	"frostline/adapters/guest/validated"
 	"frostline/domain/model"
@@ -24,11 +23,10 @@ func ReadContent(capture *validated.Validated[validated.RGBA], geometry model.Ge
 	if !ok || int64(size.X) != geometry.Width || int64(size.Y) != geometry.Height || size.X < 1 || size.Y <= statusRows {
 		return Content{}, &model.InvalidValue{Field: "content pixel dimensions"}
 	}
-	body, err := io.ReadAll(pixels.Reader())
-	if err != nil {
+	body := make([]byte, size.X*size.Y*4)
+	if whole, err := readPixels(pixels.Reader(), body); err != nil {
 		return Content{}, fmt.Errorf("read content pixels: %w", err)
-	}
-	if len(body) != size.X*size.Y*4 {
+	} else if !whole {
 		return Content{}, &model.InvalidValue{Field: "content pixel size"}
 	}
 	return Content{width: size.X, height: size.Y, rows: body[statusRows*size.X*4:]}, nil
