@@ -621,8 +621,7 @@ class Agent:
             self.localhost_why = 'the box supervisor did not attach localhost'
         finally:
             if not retry:
-                self.local_control = None
-                control.close()
+                self.local_control = None   # asked once; the channel stays open: lease_tick reads the service's end on it
         if self.hello_sent and not retry:
             self.event({'event': 'localhost', 'mapped': self.localhost_mapped, 'why': self.localhost_why})
             self.write_state()

@@ -383,9 +383,11 @@ func TestMCPPipeReaps(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			pids, keeper := filepath.Join(t.TempDir(), "pids"), filepath.Join(t.TempDir(), "keeper")
-			// The keeper carries its own mark; it is a child of the front when the session ends.
-			script := "FROSTLINE_SERVE_PIPE=keeper setsid sleep 60 </dev/null >/dev/null 2>&1 &\necho \"$!\" > " + keeper + "\n" +
-				strings.ReplaceAll(c.script, "P", pids)
+			// The keeper carries its own mark; it is a child of the front when the session ends. It says itself that it runs, and the
+			// front goes on only then: a process the shell has just forked still carries the front's mark, and is rightly ended with it.
+			script := "FROSTLINE_SERVE_PIPE=keeper setsid sh -c 'echo $$ > K.new && mv K.new K; exec sleep 60' </dev/null >/dev/null 2>&1 &\n" +
+				"while [ ! -e K ]; do sleep 0.01; done\n"
+			script = strings.ReplaceAll(script, "K", keeper) + strings.ReplaceAll(c.script, "P", pids)
 			b, pipe := pipeBox(t, script)
 			s := openSession(t, b.token(t, "admin", nil, ScopeAdmin))
 			t.Cleanup(pipe.Wait)

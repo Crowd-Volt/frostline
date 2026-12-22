@@ -128,7 +128,11 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	prog := h.progress(ctx, c, src)
 	defer prog.done()
 	prog.at(stepCopy)
-	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }, Grow: hold.grow, Root: filepath.Base(src), Shown: filepath.Base(src), Tree: c.InputKind == wire.FDInDir})
+	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) },
+		Grow: hold.grow, Admit: hold.admit, Root: filepath.Base(src), Shown: filepath.Base(src), Tree: c.InputKind == wire.FDInDir})
+	if errors.Is(err, ports.ErrNoRoom) {
+		return h.refuse(c, started, stageRoomRefusal(err))
+	}
 	if err != nil {
 		return h.cliFail(c, started, err)
 	}
@@ -166,9 +170,9 @@ func (h *Add) progress(ctx context.Context, c *service.Request, src string) *add
 }
 
 // hold is one add's room in the archive budget: the input file's own size when it is taken, then everything an archive file
-// expands to as it is unpacked (the review of #1783, B2). The budget gives one caller one hold at a time and the hold has a
-// handle of its own: widening it is one step that keeps the narrower hold when the wider one does not fit (the add is then
-// refused, never run on), and ending it frees this hold only (the second review, B3).
+// expands to as it is unpacked (the review of #1783, B2). A caller's calls run side by side and each hold has a handle of its
+// own: widening it is one step that keeps the narrower hold when the wider one does not fit (the add is then refused, never
+// run on), and ending it frees this hold only (the second review, B3).
 type hold struct {
 	h        *Add
 	ctx      context.Context
@@ -176,15 +180,27 @@ type hold struct {
 	handle   uint64
 	file     int64
 	unpacked int64
+	// entries is how many files, folders and links the staged app takes, and stageEntries more; -1 for an archive file, whose
+	// entries are not known before it is unpacked, so the budget holds the most its size allows.
+	entries int
 }
+
+// stageEntries is what staging takes besides the app's own files: the call's folder, the private copy of the input, the folder it
+// is written out into, the app's own, and the file a conversion writes beside the one it replaces.
+const stageEntries = 8
 
 func (h *Add) reserve(ctx context.Context, c *service.Request) (*hold, error) {
 	st, err := c.InputFile.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat the input: %w", err)
 	}
-	k := &hold{h: h, ctx: ctx, account: c.Principal.Account, file: st.Size()}
-	handle, err := h.Budget.Reserve(ctx, k.account, c.Principal.UID, k.file, -1)
+	k := &hold{h: h, ctx: ctx, account: c.Principal.Account, file: st.Size(), entries: -1}
+	if c.InputKind == wire.FDInDir {
+		// A folder's entries are counted before one is written (admit). Until then it holds what staging itself takes: at the worst
+		// its size allows (50,016 files from 800 KB up) an account could not start four devices at once from a small app's folder.
+		k.entries = stageEntries
+	}
+	handle, err := h.Budget.Reserve(ctx, k.account, c.Principal.UID, k.file, k.entries)
 	if err != nil {
 		return nil, fmt.Errorf("reserve staging room: %w", err)
 	}
@@ -198,7 +214,24 @@ func (k *hold) release() { k.h.Budget.Release(k.handle) }
 // the input and everything unpacked so far, and never for less than the input alone.
 func (k *hold) grow(bytes int64) error {
 	k.unpacked += bytes
-	if err := k.h.Budget.Resize(k.ctx, k.account, k.handle, max(k.file, (k.file+k.unpacked+1)/2)); err != nil {
+	return k.widen()
+}
+
+// admit widens the hold to the entries a folder has, counted before any is written. A later grow keeps the count.
+func (k *hold) admit(entries int) error {
+	k.entries = entries + stageEntries
+	return k.widen()
+}
+
+func (k *hold) widen() error {
+	size := max(k.file, (k.file+k.unpacked+1)/2)
+	var err error
+	if k.entries < 0 {
+		err = k.h.Budget.Resize(k.ctx, k.account, k.handle, size)
+	} else {
+		err = k.h.Budget.Fit(k.ctx, k.account, k.handle, size, k.entries)
+	}
+	if err != nil {
 		if ctxErr := k.ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("make room to unpack the archive: %w", ctxErr)
 		}

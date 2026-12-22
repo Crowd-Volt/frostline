@@ -139,7 +139,7 @@ The page loads nothing from the network.
 ## What counts as a change
 
 Two states are the same when their normalised accessibility trees hash the same. The diff drops the status bar. It replaces
-clock times, dates, weekdays, timestamps, relative times ("5 min ago"), UUIDs and long hex ids with tokens, plus whatever your
+clock times, dates, weekdays, timestamps, relative times ("5 min ago", a feed's "· 22s"), UUIDs and long hex ids with tokens, plus whatever your
 `ignore` patterns match. It rounds every position to 4 points. A changed label, a new or missing element, and an element
 that moved by more than about 2 points all count. A colour, a font or an image's pixels do not count: the tree does not
 carry them. [review/preview/README.md](../review/preview/README.md) has the full rules and the `diff.json` format.

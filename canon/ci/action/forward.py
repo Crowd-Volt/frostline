@@ -36,7 +36,7 @@ class Forward:
 
     def __init__(self, port, argv):
         self.localhost, self.address = '--localhost' in argv, None
-        self.port, self.socks, self.lock = port, {}, threading.Lock()
+        self.port, self.socks, self.half, self.lock = port, {}, set(), threading.Lock()
         self.mapped, self.why, self.settled, self.ended = False, None, threading.Event(), threading.Event()
         self.bye = 'ended'
         self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
@@ -110,6 +110,7 @@ class Forward:
             while data := sock.recv(CHUNK):
                 self.send(DATA, conn, data)
             self.send(EOF, conn)
+            self.end_half(conn)
         except (OSError, ValueError):
             self.drop(conn)
 
@@ -122,15 +123,30 @@ class Forward:
                 sock.sendall(payload)
             elif typ == EOF:
                 sock.shutdown(socket.SHUT_WR)
+                self.end_half(conn)
             else:
                 self.drop(conn)
         except OSError:
             self.drop(conn)
 
+    def end_half(self, conn):
+        """one side has finished sending; when both have, the connection is over"""
+        with self.lock:
+            over = conn in self.half
+            self.half.add(conn)
+        if over:
+            self.drop(conn)
+
     def drop(self, conn):
         sock = self.socks.pop(conn, None)
-        if sock is not None:
-            sock.close()
+        self.half.discard(conn)
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)   # close alone leaves the connection up while carry() waits in recv
+        except OSError:
+            pass
+        sock.close()
 
     def stop(self):
         try:

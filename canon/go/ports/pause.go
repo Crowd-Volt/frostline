@@ -13,7 +13,7 @@ type DevicePauser interface {
 	// its processes holds a timer that would kill it (DisplayHost's render watchdog, armed for each frame): such a freeze is
 	// undone and made again after the frame, and a device that is mid-frame at every try is left running and refused.
 	Pause(ctx context.Context, device model.DeviceID) (already bool, err error)
-	// Resume thaws the device's unit; already says it was not paused.
+	// Resume thaws the device's unit, once a fork that is copying the device has let go of it; already says it was not paused.
 	Resume(ctx context.Context, device model.DeviceID) (already bool, err error)
 	// Paused says whether the device's unit is paused now. A device with no running unit is not paused.
 	Paused(ctx context.Context, device model.DeviceID) (bool, error)

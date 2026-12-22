@@ -13,7 +13,7 @@ id; a crawled node may have none), its tree rows, its picture and the inputs tha
 
 Normalising a tree drops what changes on its own between two runs of one build: the status bar (clock, radios, battery), the
 system keyboard's keys (one row says it is shown), a list's scroll indicator (shown for a moment after a scroll), clock
-times, dates and timestamps, relative times ("5 min ago"), long hex and UUID ids, and whatever the caller's `ignore` patterns
+times, dates and timestamps, relative times ("5 min ago", a feed's "· 22s"), long hex and UUID ids, and whatever the caller's `ignore` patterns
 match. Positions are rounded to a grid, so a sub-point shift is not a change but a moved row is. A row whose label had a token put
 in keeps its line but not its centre across or its width: the text that changed on its own changed its width too. Stdlib only.
 """
@@ -38,6 +38,8 @@ NOISE = [
     ('time', re.compile(r'\b\d{1,2}:\d{2}(:\d{2})?(\s?[AaPp]\.?[Mm]\.?)?(?!\d)')),
     ('ago', re.compile(r'\b\d+\s*(s|sec|second|m|min|minute|h|hr|hour|d|day|w|wk|week|mo|month|y|yr|year)s?\.?\s+ago\b', re.I)),
     ('ago', re.compile(r'\b(just now|yesterday|today|tomorrow)\b', re.I)),
+    # a feed's short age: "22s", "3m", "1h" or "now" as the whole label, or as a whole piece between dots ("Bob · 3m · Edited")
+    ('ago', re.compile(r'(?:^|(?<=[·•]))\s*(?:now|\d{1,3}\s?[smh])(?=\s*(?:$|[·•]))')),
     ('id', re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', re.I)),
     ('id', re.compile(r'\b[0-9a-f]{12,}\b', re.I)),
 ]

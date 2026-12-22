@@ -703,10 +703,11 @@ func TestProxyHealthLoopDropsTheHoldWhenMetroStopsAnswering(t *testing.T) {
 	for range 3 {
 		<-checks
 	}
+	held, ready := f.ManifestsPublic(), f.readyState() // read while the loop runs: its end must not be what drops the hold
 	cancel()
 	<-ended
-	if len(f.ManifestsPublic()) != 0 || f.readyState() != "waiting" {
-		t.Fatalf("held = %v, ready = %s", f.ManifestsPublic(), f.readyState())
+	if len(held) != 0 || ready != "waiting" {
+		t.Fatalf("held = %v, ready = %s", held, ready)
 	}
 	if !strings.Contains(pxRead(t, filepath.Join(dir, "events.jsonl")), "stopped answering (a restarted Metro may serve a different project)") {
 		t.Fatal("no drop event")

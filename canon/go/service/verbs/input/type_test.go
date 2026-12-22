@@ -82,9 +82,9 @@ type testField struct { //nolint:govet // read order
 	dripping []rune
 	// pauseAt: after this many characters dripped, the next lands only six reads (1.5 s) later.
 	pauseAt, dripped, paused int
-	// slowBackspaces: backspaces land one per tree read (a starved app).
-	slowBackspaces bool
-	backspacing    int
+	// slowBackspaces: backspaces land one per tree read (a starved app); keepsText: the app ignores them.
+	slowBackspaces, keepsText bool
+	backspacing               int
 	// animating is how many more times the display says an animation runs.
 	animating int
 	// holder, when set, is the view that has focus now (0: no first responder; below 0: a first responder that no input's
@@ -148,6 +148,9 @@ func (f *testField) backspace() {
 		if len(f.next) > 0 {
 			f.next = f.next[:len(f.next)-1]
 		}
+		return
+	}
+	if f.keepsText {
 		return
 	}
 	if f.start == f.end && f.start > 0 {
@@ -829,6 +832,21 @@ func TestLostKeysAreRetypedAndOnlyTheyAreDeleted(t *testing.T) {
 		has(t, got, `"check":"ok after 1 retype"`)
 		has(t, got, `"retype_gap_ms":120`)
 		holds(t, f, c.want, 4)
+	}
+}
+
+// A field that does not give its characters back is never typed into again: the text would stand there twice.
+func TestAFieldThatCannotBeClearedIsNotTypedAgain(t *testing.T) {
+	for _, earlier := range []string{"", "old "} {
+		f := field(earlier)
+		f.keepsText = true
+		f.mangle = func(_ int, text []rune) []rune { return text[:max(1, len(text)-2)] }
+		got := typeBox(t, f).run("one", "type", "appear")
+		has(t, got, `"ok":false`)
+		has(t, got, `characters and could not be cleared`)
+		if again := strings.Count(string(f.text), "a"); again > 2 || len(f.text) > len(earlier)+len("appear") {
+			t.Errorf("over %q the field holds %q: the text was typed again", earlier, string(f.text))
+		}
 	}
 }
 

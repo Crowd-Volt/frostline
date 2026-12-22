@@ -84,6 +84,11 @@ func (o observer) Hits(ctx context.Context, ids []observe.NodeID) (map[observe.N
 	if err != nil {
 		return nil, fmt.Errorf("ask the hit test: %w", err)
 	}
+	return decodeHits(reply)
+}
+
+// decodeHits reads the observer's answer to the hit test (hitnodes, runtime/app-runner/text_input.m).
+func decodeHits(reply []byte) (map[observe.NodeID]ports.Hit, error) {
 	var answer struct {
 		Hits   map[string]json.RawMessage `json:"hits"`
 		Status string                     `json:"status"`
@@ -97,11 +102,13 @@ func (o observer) Hits(ctx context.Context, ids []observe.NodeID) (map[observe.N
 		var hit struct {
 			Hit   *bool  `json:"hit"`
 			By    *int64 `json:"hit_by"`
+			Rest  *bool  `json:"rest"`
 			ByCls string `json:"hit_by_cls"`
+			Held  int64  `json:"held_ms"`
 		}
 		if convErr == nil && json.Unmarshal(raw, &hit) == nil {
 			out[observe.NodeID(id)] = //nolint:gosec // a node index of one tree
-				ports.Hit{Hit: hit.Hit, By: hit.By, ByCls: hit.ByCls}
+				ports.Hit{Hit: hit.Hit, By: hit.By, ByCls: hit.ByCls, Rest: hit.Rest, Held: time.Duration(max(hit.Held, 0)) * time.Millisecond}
 		}
 	}
 	return out, nil
