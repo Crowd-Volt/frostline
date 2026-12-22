@@ -86,8 +86,8 @@ func (l *link) roundTrip() time.Duration {
 
 // question is a name the device looked up.
 type question struct {
-	name string
 	at   time.Time
+	name string
 }
 
 // Relay carries a device's connections to their hosts as its conditions say.
@@ -144,7 +144,7 @@ func (r *Relay) ask(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = slices.DeleteFunc(r.asked, func(q question) bool { return q.name == name })
-	r.asked = append(r.asked[max(0, len(r.asked)-askedMax+1):], question{name, time.Now()})
+	r.asked = append(r.asked[max(0, len(r.asked)-askedMax+1):], question{time.Now(), name})
 }
 
 // askedWithin are the names the device looked up at most so long ago, the last one last.

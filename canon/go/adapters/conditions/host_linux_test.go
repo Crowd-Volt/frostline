@@ -140,12 +140,12 @@ func TestAConnectionToThisMachineIsListed(t *testing.T) {
 		if err != nil {
 			continue // no IPv6 here
 		}
-		defer func() { _ = l.Close() }()
+		t.Cleanup(func() { _ = l.Close() })
 		c, err := (&net.Dialer{}).DialContext(t.Context(), network, l.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = c.Close() }()
+		t.Cleanup(func() { _ = c.Close() })
 		want, family := ends{at(c.LocalAddr().String()), at(l.Addr().String())}, uint8(unix.AF_INET)
 		if network == "tcp6" {
 			family = unix.AF_INET6

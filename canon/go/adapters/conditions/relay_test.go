@@ -305,8 +305,8 @@ func TestACancelledDownloadLeavesNothingOpen(t *testing.T) {
 	defer func() { _ = source.Close() }()
 	go func() { // a reply: small pieces first, then as fast as it goes
 		for {
-			c, err := source.Accept()
-			if err != nil {
+			c, ended := source.Accept()
+			if ended != nil {
 				return
 			}
 			go func() {
@@ -317,7 +317,7 @@ func TestACancelledDownloadLeavesNothingOpen(t *testing.T) {
 						size = 500
 						time.Sleep(3 * time.Millisecond)
 					}
-					if _, err := c.Write(make([]byte, size)); err != nil {
+					if _, cancelled := c.Write(make([]byte, size)); cancelled != nil {
 						return
 					}
 				}

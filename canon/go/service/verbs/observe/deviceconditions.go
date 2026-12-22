@@ -194,8 +194,8 @@ func (v *Verbs) setConditions(ctx context.Context, c *service.Request, r *run, p
 	out := conditionsAnswer(&now)
 	if save {
 		if err := v.Conditions.Save(ctx, preset); err != nil { // the device keeps the conditions: say so
-			return r.failed(fail("internal", strconv.Quote(preset.Name)+" is in force on the device, but it was not saved: "+err.Error()).
-				With("next", encode(conditionsHelp))), nil //nolint:nilerr // the refusal is the answer
+			why := strconv.Quote(preset.Name) + " is in force on the device, but it was not saved: " + err.Error()
+			return r.failed(fail("internal", why).With("next", encode(conditionsHelp))), nil //nolint:nilerr // the refusal is the answer
 		}
 		out.set("saved", preset.Name)
 	}

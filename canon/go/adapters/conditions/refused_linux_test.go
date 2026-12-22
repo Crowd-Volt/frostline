@@ -94,7 +94,7 @@ func (b *bench) log(t *testing.T, text string) {
 	if err := os.MkdirAll(frames, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.OpenFile(filepath.Join(frames, consoleLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(frames, consoleLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- a test's own folder
 	if err == nil {
 		_, err = f.WriteString(text)
 		err = errors.Join(err, f.Close())

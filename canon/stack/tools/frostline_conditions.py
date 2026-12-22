@@ -14,7 +14,7 @@ from typing import Any
 
 
 def device_conditions(
-    state: str | os.PathLike[str], device: str | None, unit: str | None
+    state: str | os.PathLike[str], device: str | None, unit: object
 ) -> dict[str, Any] | None:
     """what the device runs under now (go/adapters/conditions: Folder, Want and Now), for a recording's summary; None: as normal. unit is
     its session's: a record left by an earlier device of the same name says nothing about this one."""
