@@ -54,7 +54,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   its shaders are compiled on the host. `frostline up APP --variant webgl` turns it on from the first launch and
   `--variant nowebgl` turns it off: either is saved for the app (by bundle id), and every later `up` follows it, also
   with `--no-recipe`, until you give the other one. An app set off is not noticed again. `frostline status` and
-  `frostline app list` show the setting and whether it was learned (the app asked) or set. `up --clear-state` forgets a
+  `frostline app list` show the setting and whether it was learned (the app asked) or set. In a launch without iOS's shared
+  cache WebGL is off all the same: `status`, `up` and `doctor` say so. `up --clear-state` forgets a
   learned setting (a set one stays). Not noticed: a request made
   only in a Web Worker or in a web sign-in sheet, and one in a session that ends with neither a `look` nor a `down`
   after it. With it on, WebGL draws on the CPU: the first shader

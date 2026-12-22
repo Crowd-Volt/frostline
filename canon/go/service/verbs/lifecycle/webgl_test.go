@@ -24,7 +24,10 @@ type savedWebGL struct {
 	err  error
 	rows map[string]bool
 	runs map[string]bool // a run folder's launch: whether it has WebGL; a run not here cannot be read
+	bare string          // the unit of a launch without iOS's shared cache
 }
+
+func (s *savedWebGL) LaunchUncached(unit string) bool { return s.bare != "" && unit == s.bare }
 
 func (s *savedWebGL) WebGLSetting(id string) (lifecycle.WebGLSetting, bool) {
 	on, found := s.rows[id]
@@ -190,6 +193,50 @@ func TestStatusSaysWebGLIsOnOnlyForALaunchThatHasIt(t *testing.T) {
 		if !strings.Contains(string(body), c.json) || !strings.HasPrefix(line, c.line) {
 			t.Fatalf("%s: %s %q", name, body, line)
 		}
+	}
+}
+
+// A launch that was started with WebGL and runs without iOS's shared cache has none: status says off, why and what to do, and
+// relaunch does not start the device again for it.
+func TestStatusSaysWebGLIsOffInALaunchWithoutTheSharedCache(t *testing.T) {
+	t.Parallel()
+	record := strings.Replace(learnedRecord, `"run"`, `"unit":"u1","run"`, 1)
+	for name, c := range map[string]struct {
+		bare, json, line string
+		note             bool
+	}{
+		"with the cache":    {"", `"webgl":{"on":true,"by":"set"}`, "on at every up of this app", false},
+		"another launch":    {"u2", `"webgl":{"on":true,"by":"set"}`, "on at every up of this app", false},
+		"without the cache": {"u1", `"webgl":{"on":false,"by":"set","refused":"no-shared-cache"}`, "off in this launch: iOS runs without its shared cache", true},
+	} {
+		reads := Reads{WebGL: &savedWebGL{rows: map[string]bool{"com.example.a": true}, runs: map[string]bool{"/s/runs/r1": true}, bare: c.bare}}
+		body, line := (&Status{Reads: reads}).withWebGL([]byte(`{}`), []byte(record))
+		if !strings.Contains(string(body), c.json) || !strings.HasPrefix(line, c.line) || strings.Contains(string(body), `"webgl_note"`) != c.note {
+			t.Errorf("%s: %s %q", name, body, line)
+		}
+		if _, gl, _ := reads.webglOf([]byte(record)); gl.Missing() {
+			t.Errorf("%s: a relaunch would start the device again", name)
+		}
+	}
+}
+
+func TestUpSaysWebGLIsOffInALaunchWithoutTheSharedCache(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		phases map[string]any
+		off    bool
+	}{
+		"without the cache": {map[string]any{"cache_admitted": false}, true},
+		"with the cache":    {map[string]any{"cache_admitted": true}, false},
+		"not known":         {map[string]any{"cache_admitted": nil}, false},
+	} {
+		answer := sayRefusedWebGL(map[string]any{"webgl": map[string]any{"on": true, "by": "set"}, "phases": c.phases})
+		if line := webglLine(answer); strings.Contains(line, "off in this launch: iOS runs without") != c.off || strings.Contains(line, "on, saved") == c.off {
+			t.Errorf("%s: %q", name, line)
+		}
+	}
+	if answer := sayRefusedWebGL(map[string]any{"phases": map[string]any{"cache_admitted": false}}); answer["webgl"] != nil {
+		t.Errorf("an app without WebGL: %v", answer)
 	}
 }
 

@@ -6498,6 +6498,9 @@ def _shared_cache_state(s=None):
     return out
 
 
+NO_CACHE_NO_WEBGL = 'WebGL in web views is off in them'   # FLIndiumMetal.mm fl_webgl_init: Metal's entry must lie in the shared cache
+
+
 def _doctor_shared_cache() -> dict | None:
     sc = _shared_cache_state()
     if not sc.get('uncached') or _cache_disabled():
@@ -6511,7 +6514,7 @@ def _doctor_shared_cache() -> dict | None:
     else:
         pending = None
     if pending:
-        note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted.'
+        note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted; {NO_CACHE_NO_WEBGL}.'
         return dict(sc, note=note, next='frostline status', check_status='warn')
     missing = _cache_tools_problem()
     failed = sc.get('background') in ('failed', 'interrupted')
@@ -6524,6 +6527,7 @@ def _doctor_shared_cache() -> dict | None:
             wrapper = os.environ.get('FROSTLINE_WRAPPER', '/usr/local/bin/frostline')
             fix = shlex.join([wrapper, '_warm-wait', '--timeout', str(TEAM_CACHE_WARM_TIMEOUT_S), '--json'])
     note = 'cache: failed (%s), launches are uncached' % reason if failed else sc['note']
+    note += '; ' + NO_CACHE_NO_WEBGL
     return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
 
 

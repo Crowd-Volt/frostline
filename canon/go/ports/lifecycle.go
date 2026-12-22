@@ -59,6 +59,9 @@ type WebGLSettings interface {
 	// LaunchWebGL says whether the launch whose run folder is run started with WebGL on; known is false when its record
 	// cannot be read.
 	LaunchWebGL(run string) (on, known bool)
+	// LaunchUncached says that the launch in the systemd unit unit runs without iOS's shared cache; false when its record cannot
+	// be read.
+	LaunchUncached(unit string) bool
 	// SetWebGL saves the setting a caller's `up` gave, over whatever the app had.
 	SetWebGL(bundleID string, on bool) error
 }
