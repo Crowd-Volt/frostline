@@ -1,0 +1,269 @@
+{
+ "probe": "bounce-inset",
+ "runs": [
+  {
+   "final_receipt": {
+    "adjusted_bottom": 60,
+    "adjusted_top": 40,
+    "at_rest": true,
+    "inset_top": 40,
+    "max_over": 90.67,
+    "min_y": -130.67,
+    "offset_y": 802.33,
+    "overscrolled": true,
+    "reason": "settled",
+    "rest_bottom_y": 802.33,
+    "rest_top_y": -40,
+    "safe_top": 0,
+    "scale": 3
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 0,
+      "min_y": -40,
+      "offset_y": -40,
+      "overscrolled": false,
+      "reason": "appear",
+      "rest_bottom_y": 790.67,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 502,
+     "step": "bounce-inset-00-enter",
+     "step_ms": 2513
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 90.67,
+      "min_y": -130.67,
+      "offset_y": -40,
+      "overscrolled": true,
+      "reason": "settled",
+      "rest_bottom_y": 802.33,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 502,
+     "step": "bounce-inset-01-pull-down-overscroll",
+     "step_ms": 2614
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 90.67,
+      "min_y": -130.67,
+      "offset_y": 802.33,
+      "overscrolled": true,
+      "reason": "settled",
+      "rest_bottom_y": 802.33,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 506,
+     "step": "bounce-inset-02-fling-to-bottom",
+     "step_ms": 6230
+    }
+   ],
+   "total_step_ms": 11357
+  },
+  {
+   "final_receipt": {
+    "adjusted_bottom": 60,
+    "adjusted_top": 40,
+    "at_rest": true,
+    "inset_top": 40,
+    "max_over": 90.67,
+    "min_y": -130.67,
+    "offset_y": 802.33,
+    "overscrolled": true,
+    "reason": "settled",
+    "rest_bottom_y": 802.33,
+    "rest_top_y": -40,
+    "safe_top": 0,
+    "scale": 3
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 0,
+      "min_y": -40,
+      "offset_y": -40,
+      "overscrolled": false,
+      "reason": "appear",
+      "rest_bottom_y": 790.67,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 502,
+     "step": "bounce-inset-00-enter",
+     "step_ms": 2524
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 90.67,
+      "min_y": -130.67,
+      "offset_y": -40,
+      "overscrolled": true,
+      "reason": "settled",
+      "rest_bottom_y": 802.33,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 503,
+     "step": "bounce-inset-01-pull-down-overscroll",
+     "step_ms": 2625
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 90.67,
+      "min_y": -130.67,
+      "offset_y": 802.33,
+      "overscrolled": true,
+      "reason": "settled",
+      "rest_bottom_y": 802.33,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 485,
+     "step": "bounce-inset-02-fling-to-bottom",
+     "step_ms": 6309
+    }
+   ],
+   "total_step_ms": 11458
+  },
+  {
+   "final_receipt": {
+    "adjusted_bottom": 60,
+    "adjusted_top": 40,
+    "at_rest": true,
+    "inset_top": 40,
+    "max_over": 84.33,
+    "min_y": -124,
+    "offset_y": 802.33,
+    "overscrolled": true,
+    "reason": "settled",
+    "rest_bottom_y": 802.33,
+    "rest_top_y": -40,
+    "safe_top": 0,
+    "scale": 3
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 0,
+      "min_y": -40,
+      "offset_y": -40,
+      "overscrolled": false,
+      "reason": "appear",
+      "rest_bottom_y": 790.67,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 505,
+     "step": "bounce-inset-00-enter",
+     "step_ms": 2511
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 84,
+      "min_y": -124,
+      "offset_y": -40,
+      "overscrolled": true,
+      "reason": "settled",
+      "rest_bottom_y": 802.33,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 520,
+     "step": "bounce-inset-01-pull-down-overscroll",
+     "step_ms": 2654
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "adjusted_bottom": 60,
+      "adjusted_top": 40,
+      "at_rest": true,
+      "inset_top": 40,
+      "max_over": 84.33,
+      "min_y": -124,
+      "offset_y": 802.33,
+      "overscrolled": true,
+      "reason": "settled",
+      "rest_bottom_y": 802.33,
+      "rest_top_y": -40,
+      "safe_top": 0,
+      "scale": 3
+     },
+     "settle_ms": 479,
+     "step": "bounce-inset-02-fling-to-bottom",
+     "step_ms": 6161
+    }
+   ],
+   "total_step_ms": 11326
+  }
+ ]
+}

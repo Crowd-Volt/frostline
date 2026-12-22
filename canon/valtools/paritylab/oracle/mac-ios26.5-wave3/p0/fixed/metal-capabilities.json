@@ -1,0 +1,329 @@
+{
+ "probe": "metal-capabilities",
+ "runs": [
+  {
+   "final_receipt": {
+    "argument_buffers_tier": 0,
+    "atomic_count": 64,
+    "binary_archive_ok": true,
+    "clear_readback": [
+     255,
+     128,
+     0,
+     255
+    ],
+    "clear_readback_ok": true,
+    "compute_readback_ok": true,
+    "device_name": "Apple iOS simulator GPU",
+    "device_present": true,
+    "draw_readback": [
+     0,
+     0,
+     255,
+     255
+    ],
+    "draw_readback_ok": true,
+    "errors": "",
+    "families": "apple1,apple2,common1",
+    "has_unified_memory": false,
+    "library_ok": true,
+    "max_buffer_length_ok": true,
+    "max_threadgroup_memory": 16384,
+    "max_threads_per_threadgroup": [
+     512,
+     512,
+     512
+    ],
+    "memoryless_attempted": false,
+    "queries_answered": 14,
+    "queue_ok": true,
+    "read_write_texture_tier": 0,
+    "run": 1,
+    "supports_32bit_float_filtering": false,
+    "supports_dynamic_libraries": false,
+    "supports_function_pointers": false,
+    "supports_pull_model_interpolation": false
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "run": 0
+     },
+     "settle_ms": 438,
+     "step": "metal-capabilities-00-enter",
+     "step_ms": 5375
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "argument_buffers_tier": 0,
+      "atomic_count": 64,
+      "binary_archive_ok": true,
+      "clear_readback": [
+       255,
+       128,
+       0,
+       255
+      ],
+      "clear_readback_ok": true,
+      "compute_readback_ok": true,
+      "device_name": "Apple iOS simulator GPU",
+      "device_present": true,
+      "draw_readback": [
+       0,
+       0,
+       255,
+       255
+      ],
+      "draw_readback_ok": true,
+      "errors": "",
+      "families": "apple1,apple2,common1",
+      "has_unified_memory": false,
+      "library_ok": true,
+      "max_buffer_length_ok": true,
+      "max_threadgroup_memory": 16384,
+      "max_threads_per_threadgroup": [
+       512,
+       512,
+       512
+      ],
+      "memoryless_attempted": false,
+      "queries_answered": 14,
+      "queue_ok": true,
+      "read_write_texture_tier": 0,
+      "run": 1,
+      "supports_32bit_float_filtering": false,
+      "supports_dynamic_libraries": false,
+      "supports_function_pointers": false,
+      "supports_pull_model_interpolation": false
+     },
+     "settle_ms": 455,
+     "step": "metal-capabilities-01-run",
+     "step_ms": 2562
+    }
+   ],
+   "total_step_ms": 7937
+  },
+  {
+   "final_receipt": {
+    "argument_buffers_tier": 0,
+    "atomic_count": 64,
+    "binary_archive_ok": true,
+    "clear_readback": [
+     255,
+     128,
+     0,
+     255
+    ],
+    "clear_readback_ok": true,
+    "compute_readback_ok": true,
+    "device_name": "Apple iOS simulator GPU",
+    "device_present": true,
+    "draw_readback": [
+     0,
+     0,
+     255,
+     255
+    ],
+    "draw_readback_ok": true,
+    "errors": "",
+    "families": "apple1,apple2,common1",
+    "has_unified_memory": false,
+    "library_ok": true,
+    "max_buffer_length_ok": true,
+    "max_threadgroup_memory": 16384,
+    "max_threads_per_threadgroup": [
+     512,
+     512,
+     512
+    ],
+    "memoryless_attempted": false,
+    "queries_answered": 14,
+    "queue_ok": true,
+    "read_write_texture_tier": 0,
+    "run": 1,
+    "supports_32bit_float_filtering": false,
+    "supports_dynamic_libraries": false,
+    "supports_function_pointers": false,
+    "supports_pull_model_interpolation": false
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "run": 0
+     },
+     "settle_ms": 450,
+     "step": "metal-capabilities-00-enter",
+     "step_ms": 5543
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "argument_buffers_tier": 0,
+      "atomic_count": 64,
+      "binary_archive_ok": true,
+      "clear_readback": [
+       255,
+       128,
+       0,
+       255
+      ],
+      "clear_readback_ok": true,
+      "compute_readback_ok": true,
+      "device_name": "Apple iOS simulator GPU",
+      "device_present": true,
+      "draw_readback": [
+       0,
+       0,
+       255,
+       255
+      ],
+      "draw_readback_ok": true,
+      "errors": "",
+      "families": "apple1,apple2,common1",
+      "has_unified_memory": false,
+      "library_ok": true,
+      "max_buffer_length_ok": true,
+      "max_threadgroup_memory": 16384,
+      "max_threads_per_threadgroup": [
+       512,
+       512,
+       512
+      ],
+      "memoryless_attempted": false,
+      "queries_answered": 14,
+      "queue_ok": true,
+      "read_write_texture_tier": 0,
+      "run": 1,
+      "supports_32bit_float_filtering": false,
+      "supports_dynamic_libraries": false,
+      "supports_function_pointers": false,
+      "supports_pull_model_interpolation": false
+     },
+     "settle_ms": 442,
+     "step": "metal-capabilities-01-run",
+     "step_ms": 2299
+    }
+   ],
+   "total_step_ms": 7842
+  },
+  {
+   "final_receipt": {
+    "argument_buffers_tier": 0,
+    "atomic_count": 64,
+    "binary_archive_ok": true,
+    "clear_readback": [
+     255,
+     128,
+     0,
+     255
+    ],
+    "clear_readback_ok": true,
+    "compute_readback_ok": true,
+    "device_name": "Apple iOS simulator GPU",
+    "device_present": true,
+    "draw_readback": [
+     0,
+     0,
+     255,
+     255
+    ],
+    "draw_readback_ok": true,
+    "errors": "",
+    "families": "apple1,apple2,common1",
+    "has_unified_memory": false,
+    "library_ok": true,
+    "max_buffer_length_ok": true,
+    "max_threadgroup_memory": 16384,
+    "max_threads_per_threadgroup": [
+     512,
+     512,
+     512
+    ],
+    "memoryless_attempted": false,
+    "queries_answered": 14,
+    "queue_ok": true,
+    "read_write_texture_tier": 0,
+    "run": 1,
+    "supports_32bit_float_filtering": false,
+    "supports_dynamic_libraries": false,
+    "supports_function_pointers": false,
+    "supports_pull_model_interpolation": false
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "run": 0
+     },
+     "settle_ms": 449,
+     "step": "metal-capabilities-00-enter",
+     "step_ms": 5595
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "argument_buffers_tier": 0,
+      "atomic_count": 64,
+      "binary_archive_ok": true,
+      "clear_readback": [
+       255,
+       128,
+       0,
+       255
+      ],
+      "clear_readback_ok": true,
+      "compute_readback_ok": true,
+      "device_name": "Apple iOS simulator GPU",
+      "device_present": true,
+      "draw_readback": [
+       0,
+       0,
+       255,
+       255
+      ],
+      "draw_readback_ok": true,
+      "errors": "",
+      "families": "apple1,apple2,common1",
+      "has_unified_memory": false,
+      "library_ok": true,
+      "max_buffer_length_ok": true,
+      "max_threadgroup_memory": 16384,
+      "max_threads_per_threadgroup": [
+       512,
+       512,
+       512
+      ],
+      "memoryless_attempted": false,
+      "queries_answered": 14,
+      "queue_ok": true,
+      "read_write_texture_tier": 0,
+      "run": 1,
+      "supports_32bit_float_filtering": false,
+      "supports_dynamic_libraries": false,
+      "supports_function_pointers": false,
+      "supports_pull_model_interpolation": false
+     },
+     "settle_ms": 443,
+     "step": "metal-capabilities-01-run",
+     "step_ms": 2307
+    }
+   ],
+   "total_step_ms": 7902
+  }
+ ]
+}

@@ -1,0 +1,368 @@
+{
+ "probe": "photo-picker",
+ "runs": [
+  {
+   "final_receipt": {
+    "cancel_path": "didFinish_empty",
+    "config_filter": "images",
+    "config_limit": 3,
+    "finished_calls": 1,
+    "identifiers_count": 0,
+    "item_provider_types": "",
+    "library_authorization": 0,
+    "presented_class": "PHPickerViewController",
+    "presented_count": 1,
+    "selection_count": 0,
+    "swiftui_dismissed": 1,
+    "swiftui_presented": 1
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "finished_calls": 0,
+      "presented_count": 0,
+      "selection_count": -1,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 450,
+     "step": "photo-picker-00-enter",
+     "step_ms": 5611
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": -1,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 419,
+     "step": "photo-picker-01-present",
+     "step_ms": 9807
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 451,
+     "step": "photo-picker-02-cancel",
+     "step_ms": 3946,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 1
+     },
+     "settle_ms": 783,
+     "step": "photo-picker-03-swiftui",
+     "step_ms": 2612
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 1,
+      "swiftui_presented": 1
+     },
+     "settle_ms": 453,
+     "step": "photo-picker-04-swiftui-cancel",
+     "step_ms": 3955,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    }
+   ],
+   "total_step_ms": 25931
+  },
+  {
+   "final_receipt": {
+    "cancel_path": "didFinish_empty",
+    "config_filter": "images",
+    "config_limit": 3,
+    "finished_calls": 1,
+    "identifiers_count": 0,
+    "item_provider_types": "",
+    "library_authorization": 0,
+    "presented_class": "PHPickerViewController",
+    "presented_count": 1,
+    "selection_count": 0,
+    "swiftui_dismissed": 1,
+    "swiftui_presented": 1
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "finished_calls": 0,
+      "presented_count": 0,
+      "selection_count": -1,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 455,
+     "step": "photo-picker-00-enter",
+     "step_ms": 5603
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": -1,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 421,
+     "step": "photo-picker-01-present",
+     "step_ms": 9241
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 459,
+     "step": "photo-picker-02-cancel",
+     "step_ms": 3952,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 1
+     },
+     "settle_ms": 825,
+     "step": "photo-picker-03-swiftui",
+     "step_ms": 2620
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 1,
+      "swiftui_presented": 1
+     },
+     "settle_ms": 456,
+     "step": "photo-picker-04-swiftui-cancel",
+     "step_ms": 3933,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    }
+   ],
+   "total_step_ms": 25349
+  },
+  {
+   "final_receipt": {
+    "cancel_path": "didFinish_empty",
+    "config_filter": "images",
+    "config_limit": 3,
+    "finished_calls": 1,
+    "identifiers_count": 0,
+    "item_provider_types": "",
+    "library_authorization": 0,
+    "presented_class": "PHPickerViewController",
+    "presented_count": 1,
+    "selection_count": 0,
+    "swiftui_dismissed": 1,
+    "swiftui_presented": 1
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "finished_calls": 0,
+      "presented_count": 0,
+      "selection_count": -1,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 443,
+     "step": "photo-picker-00-enter",
+     "step_ms": 5501
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": -1,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 425,
+     "step": "photo-picker-01-present",
+     "step_ms": 9225
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 0
+     },
+     "settle_ms": 445,
+     "step": "photo-picker-02-cancel",
+     "step_ms": 3936,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 0,
+      "swiftui_presented": 1
+     },
+     "settle_ms": 808,
+     "step": "photo-picker-03-swiftui",
+     "step_ms": 2590
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_path": "didFinish_empty",
+      "config_filter": "images",
+      "config_limit": 3,
+      "finished_calls": 1,
+      "identifiers_count": 0,
+      "item_provider_types": "",
+      "library_authorization": 0,
+      "presented_class": "PHPickerViewController",
+      "presented_count": 1,
+      "selection_count": 0,
+      "swiftui_dismissed": 1,
+      "swiftui_presented": 1
+     },
+     "settle_ms": 462,
+     "step": "photo-picker-04-swiftui-cancel",
+     "step_ms": 3979,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    }
+   ],
+   "total_step_ms": 25231
+  }
+ ]
+}

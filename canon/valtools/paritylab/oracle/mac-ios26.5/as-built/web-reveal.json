@@ -1,0 +1,275 @@
+{
+ "probe": "web-reveal",
+ "runs": [
+  {
+   "final_receipt": {
+    "input_above_keyboard": true,
+    "input_visible": true,
+    "input_window_bottom": 323,
+    "js_focused": true,
+    "js_input_bottom": 164,
+    "js_input_top": 119,
+    "js_scroll_y": 845,
+    "js_vv_h": 282,
+    "keyboard_frame": [
+     0,
+     471,
+     402,
+     403
+    ],
+    "keyboard_shown": true,
+    "loaded": true,
+    "native_scroll_y": 845.33,
+    "reason": "keyboard_shown"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "input_above_keyboard": true,
+      "input_visible": false,
+      "input_window_bottom": 1168,
+      "js_focused": false,
+      "js_input_bottom": 1009,
+      "js_input_top": 964,
+      "js_scroll_y": 0,
+      "js_vv_h": 663,
+      "keyboard_frame": [],
+      "keyboard_shown": false,
+      "loaded": true,
+      "native_scroll_y": 0,
+      "reason": "did_finish"
+     },
+     "settle_ms": 685,
+     "step": "web-reveal-00-enter",
+     "step_ms": 2743
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 510,
+     "step": "web-reveal-01-scroll-to-input",
+     "step_ms": 3198
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "input_above_keyboard": true,
+      "input_visible": true,
+      "input_window_bottom": 323,
+      "js_focused": true,
+      "js_input_bottom": 164,
+      "js_input_top": 119,
+      "js_scroll_y": 845,
+      "js_vv_h": 282,
+      "keyboard_frame": [
+       0,
+       471,
+       402,
+       403
+      ],
+      "keyboard_shown": true,
+      "loaded": true,
+      "native_scroll_y": 845.33,
+      "reason": "keyboard_shown"
+     },
+     "settle_ms": 527,
+     "step": "web-reveal-02-focus-input",
+     "step_ms": 4846
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 509,
+     "step": "web-reveal-03-dismiss",
+     "step_ms": 2206
+    }
+   ],
+   "total_step_ms": 12993
+  },
+  {
+   "final_receipt": {
+    "input_above_keyboard": true,
+    "input_visible": true,
+    "input_window_bottom": 323,
+    "js_focused": true,
+    "js_input_bottom": 164,
+    "js_input_top": 119,
+    "js_scroll_y": 845,
+    "js_vv_h": 282,
+    "keyboard_frame": [
+     0,
+     471,
+     402,
+     403
+    ],
+    "keyboard_shown": true,
+    "loaded": true,
+    "native_scroll_y": 845.33,
+    "reason": "keyboard_shown"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "input_above_keyboard": true,
+      "input_visible": false,
+      "input_window_bottom": 1168,
+      "js_focused": false,
+      "js_input_bottom": 1009,
+      "js_input_top": 964,
+      "js_scroll_y": 0,
+      "js_vv_h": 663,
+      "keyboard_frame": [],
+      "keyboard_shown": false,
+      "loaded": true,
+      "native_scroll_y": 0,
+      "reason": "did_finish"
+     },
+     "settle_ms": 815,
+     "step": "web-reveal-00-enter",
+     "step_ms": 2905
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 502,
+     "step": "web-reveal-01-scroll-to-input",
+     "step_ms": 3129
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "input_above_keyboard": true,
+      "input_visible": true,
+      "input_window_bottom": 323,
+      "js_focused": true,
+      "js_input_bottom": 164,
+      "js_input_top": 119,
+      "js_scroll_y": 845,
+      "js_vv_h": 282,
+      "keyboard_frame": [
+       0,
+       471,
+       402,
+       403
+      ],
+      "keyboard_shown": true,
+      "loaded": true,
+      "native_scroll_y": 845.33,
+      "reason": "keyboard_shown"
+     },
+     "settle_ms": 602,
+     "step": "web-reveal-02-focus-input",
+     "step_ms": 4982
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 511,
+     "step": "web-reveal-03-dismiss",
+     "step_ms": 2239
+    }
+   ],
+   "total_step_ms": 13255
+  },
+  {
+   "final_receipt": {
+    "input_above_keyboard": true,
+    "input_visible": true,
+    "input_window_bottom": 323,
+    "js_focused": true,
+    "js_input_bottom": 164,
+    "js_input_top": 119,
+    "js_scroll_y": 845,
+    "js_vv_h": 282,
+    "keyboard_frame": [
+     0,
+     471,
+     402,
+     403
+    ],
+    "keyboard_shown": true,
+    "loaded": true,
+    "native_scroll_y": 845.33,
+    "reason": "keyboard_shown"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "input_above_keyboard": true,
+      "input_visible": false,
+      "input_window_bottom": 1168,
+      "js_focused": false,
+      "js_input_bottom": 1009,
+      "js_input_top": 964,
+      "js_scroll_y": 0,
+      "js_vv_h": 663,
+      "keyboard_frame": [],
+      "keyboard_shown": false,
+      "loaded": true,
+      "native_scroll_y": 0,
+      "reason": "did_finish"
+     },
+     "settle_ms": 703,
+     "step": "web-reveal-00-enter",
+     "step_ms": 2754
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 506,
+     "step": "web-reveal-01-scroll-to-input",
+     "step_ms": 3074
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "input_above_keyboard": true,
+      "input_visible": true,
+      "input_window_bottom": 323,
+      "js_focused": true,
+      "js_input_bottom": 164,
+      "js_input_top": 119,
+      "js_scroll_y": 845,
+      "js_vv_h": 282,
+      "keyboard_frame": [
+       0,
+       471,
+       402,
+       403
+      ],
+      "keyboard_shown": true,
+      "loaded": true,
+      "native_scroll_y": 845.33,
+      "reason": "keyboard_shown"
+     },
+     "settle_ms": 587,
+     "step": "web-reveal-02-focus-input",
+     "step_ms": 4862
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 515,
+     "step": "web-reveal-03-dismiss",
+     "step_ms": 2205
+    }
+   ],
+   "total_step_ms": 12895
+  }
+ ]
+}

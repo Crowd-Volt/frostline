@@ -1,0 +1,500 @@
+{
+ "probe": "document-picker",
+ "runs": [
+  {
+   "final_receipt": {
+    "cancel_calls": 1,
+    "export_presented": 1,
+    "import_presented": 1,
+    "last_kind": "import",
+    "pick_calls": 0,
+    "ql_current_index": 0,
+    "ql_dismissed": 1,
+    "ql_item_count": 1,
+    "ql_presented": 1,
+    "ql_still_presented": false,
+    "restored_ui_home_present": true,
+    "sample_pdf_present": true,
+    "sample_text_bytes": 26
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 0,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 477,
+     "step": "document-picker-00-enter",
+     "step_ms": 5542
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 1,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 445,
+     "step": "document-picker-01-import",
+     "step_ms": 2027
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 0,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 449,
+     "step": "document-picker-02-import-cancel",
+     "step_ms": 4120,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 459,
+     "step": "document-picker-02b-settle",
+     "step_ms": 970
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 1770,
+     "step": "document-picker-03-export",
+     "step_ms": 3214
+    },
+    {
+     "do": "tap_any",
+     "expect_false": [
+      "receipt:parity.docpicker.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "receipt_mismatch": [
+      "last_kind=import!=export",
+      "cancel_calls=1!=2"
+     ],
+     "settle_ms": 557,
+     "step": "document-picker-04-export-cancel",
+     "step_ms": 8771,
+     "why": "no button or cell matched labels [\"Cancel\"]; receipt mismatch: last_kind=import!=export,cancel_calls=1!=2"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 423,
+     "step": "document-picker-05-quicklook",
+     "step_ms": 2011
+    },
+    {
+     "do": "tap_any",
+     "ok": false,
+     "settle_ms": 838,
+     "step": "document-picker-06-ql-done",
+     "step_ms": 3992,
+     "why": "no button or cell matched labels [\"Done\", \"Close\"]"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_current_index": 0,
+      "ql_dismissed": 1,
+      "ql_item_count": 1,
+      "ql_presented": 1,
+      "ql_still_presented": false,
+      "restored_ui_home_present": true,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 475,
+     "step": "document-picker-07-read",
+     "step_ms": 4993
+    }
+   ],
+   "total_step_ms": 35640
+  },
+  {
+   "final_receipt": {
+    "cancel_calls": 1,
+    "export_presented": 1,
+    "import_presented": 1,
+    "last_kind": "import",
+    "pick_calls": 0,
+    "ql_current_index": 0,
+    "ql_dismissed": 1,
+    "ql_item_count": 1,
+    "ql_presented": 1,
+    "ql_still_presented": false,
+    "restored_ui_home_present": true,
+    "sample_pdf_present": true,
+    "sample_text_bytes": 26
+   },
+   "pass": false,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 0,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 453,
+     "step": "document-picker-00-enter",
+     "step_ms": 5632
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 1,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 439,
+     "step": "document-picker-01-import",
+     "step_ms": 2092
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 0,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 467,
+     "step": "document-picker-02-import-cancel",
+     "step_ms": 4080,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 449,
+     "step": "document-picker-02b-settle",
+     "step_ms": 955
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 1589,
+     "step": "document-picker-03-export",
+     "step_ms": 3056
+    },
+    {
+     "do": "tap_any",
+     "expect_false": [
+      "receipt:parity.docpicker.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "receipt_mismatch": [
+      "cancel_calls=1!=2",
+      "last_kind=import!=export"
+     ],
+     "settle_ms": 549,
+     "step": "document-picker-04-export-cancel",
+     "step_ms": 8867,
+     "why": "no button or cell matched labels [\"Cancel\"]; receipt mismatch: cancel_calls=1!=2,last_kind=import!=export"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 428,
+     "step": "document-picker-05-quicklook",
+     "step_ms": 2315
+    },
+    {
+     "do": "tap_any",
+     "ok": false,
+     "settle_ms": 578,
+     "step": "document-picker-06-ql-done",
+     "step_ms": 3763,
+     "why": "no button or cell matched labels [\"Done\", \"Close\"]"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_current_index": 0,
+      "ql_dismissed": 1,
+      "ql_item_count": 1,
+      "ql_presented": 1,
+      "ql_still_presented": false,
+      "restored_ui_home_present": true,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 466,
+     "step": "document-picker-07-read",
+     "step_ms": 5004
+    }
+   ],
+   "total_step_ms": 35764
+  },
+  {
+   "final_receipt": {
+    "cancel_calls": 1,
+    "export_presented": 1,
+    "import_presented": 1,
+    "last_kind": "import",
+    "pick_calls": 0,
+    "ql_current_index": 0,
+    "ql_dismissed": 1,
+    "ql_item_count": 1,
+    "ql_presented": 1,
+    "ql_still_presented": false,
+    "restored_ui_home_present": true,
+    "sample_pdf_present": true,
+    "sample_text_bytes": 26
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 0,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 455,
+     "step": "document-picker-00-enter",
+     "step_ms": 5582
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 0,
+      "export_presented": 0,
+      "import_presented": 1,
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 433,
+     "step": "document-picker-01-import",
+     "step_ms": 2345
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 0,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 465,
+     "step": "document-picker-02-import-cancel",
+     "step_ms": 3778,
+     "tapped_chain": [
+      "Cancel"
+     ]
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 468,
+     "step": "document-picker-02b-settle",
+     "step_ms": 971
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 1501,
+     "step": "document-picker-03-export",
+     "step_ms": 2936
+    },
+    {
+     "do": "tap_any",
+     "expect_false": [
+      "receipt:parity.docpicker.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_dismissed": 0,
+      "ql_presented": 0,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "receipt_mismatch": [
+      "cancel_calls=1!=2",
+      "last_kind=import!=export"
+     ],
+     "settle_ms": 546,
+     "step": "document-picker-04-export-cancel",
+     "step_ms": 8765,
+     "why": "no button or cell matched labels [\"Cancel\"]; receipt mismatch: cancel_calls=1!=2,last_kind=import!=export"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 433,
+     "step": "document-picker-05-quicklook",
+     "step_ms": 2035
+    },
+    {
+     "do": "tap_any",
+     "ok": false,
+     "settle_ms": 834,
+     "step": "document-picker-06-ql-done",
+     "step_ms": 3957,
+     "why": "no button or cell matched labels [\"Done\", \"Close\"]"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "cancel_calls": 1,
+      "export_presented": 1,
+      "import_presented": 1,
+      "last_kind": "import",
+      "pick_calls": 0,
+      "ql_current_index": 0,
+      "ql_dismissed": 1,
+      "ql_item_count": 1,
+      "ql_presented": 1,
+      "ql_still_presented": false,
+      "restored_ui_home_present": true,
+      "sample_pdf_present": true,
+      "sample_text_bytes": 26
+     },
+     "settle_ms": 462,
+     "step": "document-picker-07-read",
+     "step_ms": 4981
+    }
+   ],
+   "total_step_ms": 35350
+  }
+ ]
+}

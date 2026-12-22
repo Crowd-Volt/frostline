@@ -1,0 +1,380 @@
+{
+ "probe": "scroll-indicator-refresh",
+ "runs": [
+  {
+   "final_receipt": {
+    "mode": "list",
+    "swiftui_refresh_calls": 1,
+    "swiftui_top_id": 0
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "content_h": 0,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "enter",
+      "refresh_calls": 0,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 968,
+     "step": "scroll-indicator-refresh-00-enter",
+     "step_ms": 13033
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "decelerated",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 1337,
+     "step": "scroll-indicator-refresh-01-pull",
+     "step_ms": 7977
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0.11,
+      "mode": "table",
+      "offset_y": 526,
+      "reason": "decelerated",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 11
+     },
+     "settle_ms": 953,
+     "step": "scroll-indicator-refresh-02-scroll",
+     "step_ms": 11659
+    },
+    {
+     "do": "tap_status_bar",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "scrolls_to_top",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 1,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 2422,
+     "step": "scroll-indicator-refresh-03-status-tap",
+     "step_ms": 3180
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "scroll-indicator-refresh-04-mode-paging",
+     "step_ms": 2942
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "mode": "paging",
+      "offset_x": 804,
+      "page_index": 2,
+      "page_width": 402,
+      "reason": "decelerated",
+      "swiftui_refresh_calls": 0
+     },
+     "settle_ms": 477,
+     "step": "scroll-indicator-refresh-05-page",
+     "step_ms": 2880
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 519,
+     "step": "scroll-indicator-refresh-06-mode-list",
+     "step_ms": 2975
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "mode": "list",
+      "swiftui_refresh_calls": 1,
+      "swiftui_top_id": 0
+     },
+     "settle_ms": 515,
+     "step": "scroll-indicator-refresh-07-list-pull",
+     "step_ms": 6678
+    }
+   ],
+   "total_step_ms": 51324
+  },
+  {
+   "final_receipt": {
+    "mode": "list",
+    "swiftui_refresh_calls": 1,
+    "swiftui_top_id": 0
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "content_h": 0,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "enter",
+      "refresh_calls": 0,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 957,
+     "step": "scroll-indicator-refresh-00-enter",
+     "step_ms": 13031
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "decelerated",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 1314,
+     "step": "scroll-indicator-refresh-01-pull",
+     "step_ms": 7948
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0.11,
+      "mode": "table",
+      "offset_y": 527.67,
+      "reason": "decelerated",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 11
+     },
+     "settle_ms": 946,
+     "step": "scroll-indicator-refresh-02-scroll",
+     "step_ms": 11782
+    },
+    {
+     "do": "tap_status_bar",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "scrolls_to_top",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 1,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 2402,
+     "step": "scroll-indicator-refresh-03-status-tap",
+     "step_ms": 3172
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "scroll-indicator-refresh-04-mode-paging",
+     "step_ms": 2948
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "mode": "paging",
+      "offset_x": 804,
+      "page_index": 2,
+      "page_width": 402,
+      "reason": "decelerated",
+      "swiftui_refresh_calls": 0
+     },
+     "settle_ms": 469,
+     "step": "scroll-indicator-refresh-05-page",
+     "step_ms": 2858
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 511,
+     "step": "scroll-indicator-refresh-06-mode-list",
+     "step_ms": 2994
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "mode": "list",
+      "swiftui_refresh_calls": 1,
+      "swiftui_top_id": 0
+     },
+     "settle_ms": 496,
+     "step": "scroll-indicator-refresh-07-list-pull",
+     "step_ms": 6660
+    }
+   ],
+   "total_step_ms": 51393
+  },
+  {
+   "final_receipt": {
+    "mode": "list",
+    "swiftui_refresh_calls": 1,
+    "swiftui_top_id": 0
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "content_h": 0,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "enter",
+      "refresh_calls": 0,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 949,
+     "step": "scroll-indicator-refresh-00-enter",
+     "step_ms": 13046
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "decelerated",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 1334,
+     "step": "scroll-indicator-refresh-01-pull",
+     "step_ms": 7924
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0.11,
+      "mode": "table",
+      "offset_y": 515.33,
+      "reason": "decelerated",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 0,
+      "scrolls_to_top_enabled": true,
+      "top_row": 11
+     },
+     "settle_ms": 954,
+     "step": "scroll-indicator-refresh-02-scroll",
+     "step_ms": 11793
+    },
+    {
+     "do": "tap_status_bar",
+     "ok": true,
+     "receipt": {
+      "content_h": 5280,
+      "indicator_fraction_expected": 0,
+      "mode": "table",
+      "offset_y": 0,
+      "reason": "scrolls_to_top",
+      "refresh_calls": 1,
+      "scrolls_to_top_calls": 1,
+      "scrolls_to_top_enabled": true,
+      "top_row": 0
+     },
+     "settle_ms": 4091,
+     "step": "scroll-indicator-refresh-03-status-tap",
+     "step_ms": 4880
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 462,
+     "step": "scroll-indicator-refresh-04-mode-paging",
+     "step_ms": 2926
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "mode": "paging",
+      "offset_x": 804,
+      "page_index": 2,
+      "page_width": 402,
+      "reason": "decelerated",
+      "swiftui_refresh_calls": 0
+     },
+     "settle_ms": 470,
+     "step": "scroll-indicator-refresh-05-page",
+     "step_ms": 2857
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 514,
+     "step": "scroll-indicator-refresh-06-mode-list",
+     "step_ms": 2964
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "mode": "list",
+      "swiftui_refresh_calls": 1,
+      "swiftui_top_id": 0
+     },
+     "settle_ms": 525,
+     "step": "scroll-indicator-refresh-07-list-pull",
+     "step_ms": 6657
+    }
+   ],
+   "total_step_ms": 53047
+  }
+ ]
+}

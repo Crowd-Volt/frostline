@@ -1,0 +1,233 @@
+{
+ "probe": "textkit-bidi-layout",
+ "runs": [
+  {
+   "final_receipt": {
+    "bidi_rtl_runs": 7,
+    "done": true,
+    "layout_bidi_200": "3|1420cd07e0d1cee2|e1b7a4bdf3328a8a|52+16|80b25ca17ec9896d",
+    "layout_bidi_280": "2|12a81b488c465ccb|bf11fa6cf10181ab|none|1629cd971b3cdf77",
+    "layout_bidi_360": "2|a27f22c1e81f480f|bf11fa6cf10181ab|none|6c8240d244065240",
+    "layout_cjk_200": "3|84aa4d1a7dc7d139|64e6a5a5a02e661d|22+11|ea4d3a468221fec0",
+    "layout_cjk_280": "2|8ceb822d43270178|0371faeb94b44c53|none|65af169aeb7161a5",
+    "layout_cjk_360": "2|adb75c0844252728|0371faeb94b44c53|none|78b17aacfac56a4c",
+    "layout_emoji_200": "3|c7351b1a92504df1|11ab4f2606a9e042|52+10|6cc1c3df94103a18",
+    "layout_emoji_280": "2|db5144bb09222be6|615e2fe37a1bfc8c|none|ef4d9e38850de710",
+    "layout_emoji_360": "2|aa6edccf94a44ed8|615e2fe37a1bfc8c|none|ab52f363fb3319ec",
+    "layout_mono_200": "4|1e083d03428abf6b|946a4e5f14067a32|41+28|50eac42a9ddb76d2",
+    "layout_mono_280": "3|fd64a8d07e34b479|338ae9eb6d5cfa03|59+10|a7b35df1c17b75d6",
+    "layout_mono_360": "2|ee60564c30236aaf|cc828881c50d545e|none|7e365dad8eeb06a8",
+    "layout_ny_200": "4|9cb6e3d21f44d240|ad53cecad117c64b|47+40|3adf144fad54cf8a",
+    "layout_ny_280": "3|0587962c135e14e9|64e6a5a5a02e661d|65+22|64e378ff088f9a46",
+    "layout_ny_360": "2|66344099bd32b910|0371faeb94b44c53|none|775f14ea952f9de6",
+    "layout_sf_200": "4|26f636d2ab76cfca|ad53cecad117c64b|47+40|fa43d24392ad181d",
+    "layout_sf_280": "3|6ec250039358b65c|64e6a5a5a02e661d|67+20|5ccf22097f2bd46f",
+    "layout_sf_360": "2|2e9b44740edbbe51|0371faeb94b44c53|none|b6685851f1115802",
+    "lines_monotone_ok": true,
+    "strings": 6,
+    "widths": "200,280,360"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": false,
+      "strings": 6,
+      "widths": "200,280,360"
+     },
+     "settle_ms": 453,
+     "step": "textkit-bidi-layout-00-enter",
+     "step_ms": 5590
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bidi_rtl_runs": 7,
+      "done": true,
+      "layout_bidi_200": "3|1420cd07e0d1cee2|e1b7a4bdf3328a8a|52+16|80b25ca17ec9896d",
+      "layout_bidi_280": "2|12a81b488c465ccb|bf11fa6cf10181ab|none|1629cd971b3cdf77",
+      "layout_bidi_360": "2|a27f22c1e81f480f|bf11fa6cf10181ab|none|6c8240d244065240",
+      "layout_cjk_200": "3|84aa4d1a7dc7d139|64e6a5a5a02e661d|22+11|ea4d3a468221fec0",
+      "layout_cjk_280": "2|8ceb822d43270178|0371faeb94b44c53|none|65af169aeb7161a5",
+      "layout_cjk_360": "2|adb75c0844252728|0371faeb94b44c53|none|78b17aacfac56a4c",
+      "layout_emoji_200": "3|c7351b1a92504df1|11ab4f2606a9e042|52+10|6cc1c3df94103a18",
+      "layout_emoji_280": "2|db5144bb09222be6|615e2fe37a1bfc8c|none|ef4d9e38850de710",
+      "layout_emoji_360": "2|aa6edccf94a44ed8|615e2fe37a1bfc8c|none|ab52f363fb3319ec",
+      "layout_mono_200": "4|1e083d03428abf6b|946a4e5f14067a32|41+28|50eac42a9ddb76d2",
+      "layout_mono_280": "3|fd64a8d07e34b479|338ae9eb6d5cfa03|59+10|a7b35df1c17b75d6",
+      "layout_mono_360": "2|ee60564c30236aaf|cc828881c50d545e|none|7e365dad8eeb06a8",
+      "layout_ny_200": "4|9cb6e3d21f44d240|ad53cecad117c64b|47+40|3adf144fad54cf8a",
+      "layout_ny_280": "3|0587962c135e14e9|64e6a5a5a02e661d|65+22|64e378ff088f9a46",
+      "layout_ny_360": "2|66344099bd32b910|0371faeb94b44c53|none|775f14ea952f9de6",
+      "layout_sf_200": "4|26f636d2ab76cfca|ad53cecad117c64b|47+40|fa43d24392ad181d",
+      "layout_sf_280": "3|6ec250039358b65c|64e6a5a5a02e661d|67+20|5ccf22097f2bd46f",
+      "layout_sf_360": "2|2e9b44740edbbe51|0371faeb94b44c53|none|b6685851f1115802",
+      "lines_monotone_ok": true,
+      "strings": 6,
+      "widths": "200,280,360"
+     },
+     "settle_ms": 453,
+     "step": "textkit-bidi-layout-01-measure",
+     "step_ms": 1999
+    }
+   ],
+   "total_step_ms": 7589
+  },
+  {
+   "final_receipt": {
+    "bidi_rtl_runs": 7,
+    "done": true,
+    "layout_bidi_200": "3|1420cd07e0d1cee2|e1b7a4bdf3328a8a|52+16|80b25ca17ec9896d",
+    "layout_bidi_280": "2|12a81b488c465ccb|bf11fa6cf10181ab|none|1629cd971b3cdf77",
+    "layout_bidi_360": "2|a27f22c1e81f480f|bf11fa6cf10181ab|none|6c8240d244065240",
+    "layout_cjk_200": "3|84aa4d1a7dc7d139|64e6a5a5a02e661d|22+11|ea4d3a468221fec0",
+    "layout_cjk_280": "2|8ceb822d43270178|0371faeb94b44c53|none|65af169aeb7161a5",
+    "layout_cjk_360": "2|adb75c0844252728|0371faeb94b44c53|none|78b17aacfac56a4c",
+    "layout_emoji_200": "3|c7351b1a92504df1|11ab4f2606a9e042|52+10|6cc1c3df94103a18",
+    "layout_emoji_280": "2|db5144bb09222be6|615e2fe37a1bfc8c|none|ef4d9e38850de710",
+    "layout_emoji_360": "2|aa6edccf94a44ed8|615e2fe37a1bfc8c|none|ab52f363fb3319ec",
+    "layout_mono_200": "4|1e083d03428abf6b|946a4e5f14067a32|41+28|50eac42a9ddb76d2",
+    "layout_mono_280": "3|fd64a8d07e34b479|338ae9eb6d5cfa03|59+10|a7b35df1c17b75d6",
+    "layout_mono_360": "2|ee60564c30236aaf|cc828881c50d545e|none|7e365dad8eeb06a8",
+    "layout_ny_200": "4|9cb6e3d21f44d240|ad53cecad117c64b|47+40|3adf144fad54cf8a",
+    "layout_ny_280": "3|0587962c135e14e9|64e6a5a5a02e661d|65+22|64e378ff088f9a46",
+    "layout_ny_360": "2|66344099bd32b910|0371faeb94b44c53|none|775f14ea952f9de6",
+    "layout_sf_200": "4|26f636d2ab76cfca|ad53cecad117c64b|47+40|fa43d24392ad181d",
+    "layout_sf_280": "3|6ec250039358b65c|64e6a5a5a02e661d|67+20|5ccf22097f2bd46f",
+    "layout_sf_360": "2|2e9b44740edbbe51|0371faeb94b44c53|none|b6685851f1115802",
+    "lines_monotone_ok": true,
+    "strings": 6,
+    "widths": "200,280,360"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": false,
+      "strings": 6,
+      "widths": "200,280,360"
+     },
+     "settle_ms": 456,
+     "step": "textkit-bidi-layout-00-enter",
+     "step_ms": 5555
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bidi_rtl_runs": 7,
+      "done": true,
+      "layout_bidi_200": "3|1420cd07e0d1cee2|e1b7a4bdf3328a8a|52+16|80b25ca17ec9896d",
+      "layout_bidi_280": "2|12a81b488c465ccb|bf11fa6cf10181ab|none|1629cd971b3cdf77",
+      "layout_bidi_360": "2|a27f22c1e81f480f|bf11fa6cf10181ab|none|6c8240d244065240",
+      "layout_cjk_200": "3|84aa4d1a7dc7d139|64e6a5a5a02e661d|22+11|ea4d3a468221fec0",
+      "layout_cjk_280": "2|8ceb822d43270178|0371faeb94b44c53|none|65af169aeb7161a5",
+      "layout_cjk_360": "2|adb75c0844252728|0371faeb94b44c53|none|78b17aacfac56a4c",
+      "layout_emoji_200": "3|c7351b1a92504df1|11ab4f2606a9e042|52+10|6cc1c3df94103a18",
+      "layout_emoji_280": "2|db5144bb09222be6|615e2fe37a1bfc8c|none|ef4d9e38850de710",
+      "layout_emoji_360": "2|aa6edccf94a44ed8|615e2fe37a1bfc8c|none|ab52f363fb3319ec",
+      "layout_mono_200": "4|1e083d03428abf6b|946a4e5f14067a32|41+28|50eac42a9ddb76d2",
+      "layout_mono_280": "3|fd64a8d07e34b479|338ae9eb6d5cfa03|59+10|a7b35df1c17b75d6",
+      "layout_mono_360": "2|ee60564c30236aaf|cc828881c50d545e|none|7e365dad8eeb06a8",
+      "layout_ny_200": "4|9cb6e3d21f44d240|ad53cecad117c64b|47+40|3adf144fad54cf8a",
+      "layout_ny_280": "3|0587962c135e14e9|64e6a5a5a02e661d|65+22|64e378ff088f9a46",
+      "layout_ny_360": "2|66344099bd32b910|0371faeb94b44c53|none|775f14ea952f9de6",
+      "layout_sf_200": "4|26f636d2ab76cfca|ad53cecad117c64b|47+40|fa43d24392ad181d",
+      "layout_sf_280": "3|6ec250039358b65c|64e6a5a5a02e661d|67+20|5ccf22097f2bd46f",
+      "layout_sf_360": "2|2e9b44740edbbe51|0371faeb94b44c53|none|b6685851f1115802",
+      "lines_monotone_ok": true,
+      "strings": 6,
+      "widths": "200,280,360"
+     },
+     "settle_ms": 456,
+     "step": "textkit-bidi-layout-01-measure",
+     "step_ms": 1998
+    }
+   ],
+   "total_step_ms": 7553
+  },
+  {
+   "final_receipt": {
+    "bidi_rtl_runs": 7,
+    "done": true,
+    "layout_bidi_200": "3|1420cd07e0d1cee2|e1b7a4bdf3328a8a|52+16|80b25ca17ec9896d",
+    "layout_bidi_280": "2|12a81b488c465ccb|bf11fa6cf10181ab|none|1629cd971b3cdf77",
+    "layout_bidi_360": "2|a27f22c1e81f480f|bf11fa6cf10181ab|none|6c8240d244065240",
+    "layout_cjk_200": "3|84aa4d1a7dc7d139|64e6a5a5a02e661d|22+11|ea4d3a468221fec0",
+    "layout_cjk_280": "2|8ceb822d43270178|0371faeb94b44c53|none|65af169aeb7161a5",
+    "layout_cjk_360": "2|adb75c0844252728|0371faeb94b44c53|none|78b17aacfac56a4c",
+    "layout_emoji_200": "3|c7351b1a92504df1|11ab4f2606a9e042|52+10|6cc1c3df94103a18",
+    "layout_emoji_280": "2|db5144bb09222be6|615e2fe37a1bfc8c|none|ef4d9e38850de710",
+    "layout_emoji_360": "2|aa6edccf94a44ed8|615e2fe37a1bfc8c|none|ab52f363fb3319ec",
+    "layout_mono_200": "4|1e083d03428abf6b|946a4e5f14067a32|41+28|50eac42a9ddb76d2",
+    "layout_mono_280": "3|fd64a8d07e34b479|338ae9eb6d5cfa03|59+10|a7b35df1c17b75d6",
+    "layout_mono_360": "2|ee60564c30236aaf|cc828881c50d545e|none|7e365dad8eeb06a8",
+    "layout_ny_200": "4|9cb6e3d21f44d240|ad53cecad117c64b|47+40|3adf144fad54cf8a",
+    "layout_ny_280": "3|0587962c135e14e9|64e6a5a5a02e661d|65+22|64e378ff088f9a46",
+    "layout_ny_360": "2|66344099bd32b910|0371faeb94b44c53|none|775f14ea952f9de6",
+    "layout_sf_200": "4|26f636d2ab76cfca|ad53cecad117c64b|47+40|fa43d24392ad181d",
+    "layout_sf_280": "3|6ec250039358b65c|64e6a5a5a02e661d|67+20|5ccf22097f2bd46f",
+    "layout_sf_360": "2|2e9b44740edbbe51|0371faeb94b44c53|none|b6685851f1115802",
+    "lines_monotone_ok": true,
+    "strings": 6,
+    "widths": "200,280,360"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": false,
+      "strings": 6,
+      "widths": "200,280,360"
+     },
+     "settle_ms": 449,
+     "step": "textkit-bidi-layout-00-enter",
+     "step_ms": 5617
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "bidi_rtl_runs": 7,
+      "done": true,
+      "layout_bidi_200": "3|1420cd07e0d1cee2|e1b7a4bdf3328a8a|52+16|80b25ca17ec9896d",
+      "layout_bidi_280": "2|12a81b488c465ccb|bf11fa6cf10181ab|none|1629cd971b3cdf77",
+      "layout_bidi_360": "2|a27f22c1e81f480f|bf11fa6cf10181ab|none|6c8240d244065240",
+      "layout_cjk_200": "3|84aa4d1a7dc7d139|64e6a5a5a02e661d|22+11|ea4d3a468221fec0",
+      "layout_cjk_280": "2|8ceb822d43270178|0371faeb94b44c53|none|65af169aeb7161a5",
+      "layout_cjk_360": "2|adb75c0844252728|0371faeb94b44c53|none|78b17aacfac56a4c",
+      "layout_emoji_200": "3|c7351b1a92504df1|11ab4f2606a9e042|52+10|6cc1c3df94103a18",
+      "layout_emoji_280": "2|db5144bb09222be6|615e2fe37a1bfc8c|none|ef4d9e38850de710",
+      "layout_emoji_360": "2|aa6edccf94a44ed8|615e2fe37a1bfc8c|none|ab52f363fb3319ec",
+      "layout_mono_200": "4|1e083d03428abf6b|946a4e5f14067a32|41+28|50eac42a9ddb76d2",
+      "layout_mono_280": "3|fd64a8d07e34b479|338ae9eb6d5cfa03|59+10|a7b35df1c17b75d6",
+      "layout_mono_360": "2|ee60564c30236aaf|cc828881c50d545e|none|7e365dad8eeb06a8",
+      "layout_ny_200": "4|9cb6e3d21f44d240|ad53cecad117c64b|47+40|3adf144fad54cf8a",
+      "layout_ny_280": "3|0587962c135e14e9|64e6a5a5a02e661d|65+22|64e378ff088f9a46",
+      "layout_ny_360": "2|66344099bd32b910|0371faeb94b44c53|none|775f14ea952f9de6",
+      "layout_sf_200": "4|26f636d2ab76cfca|ad53cecad117c64b|47+40|fa43d24392ad181d",
+      "layout_sf_280": "3|6ec250039358b65c|64e6a5a5a02e661d|67+20|5ccf22097f2bd46f",
+      "layout_sf_360": "2|2e9b44740edbbe51|0371faeb94b44c53|none|b6685851f1115802",
+      "lines_monotone_ok": true,
+      "strings": 6,
+      "widths": "200,280,360"
+     },
+     "settle_ms": 450,
+     "step": "textkit-bidi-layout-01-measure",
+     "step_ms": 1990
+    }
+   ],
+   "total_step_ms": 7607
+  }
+ ]
+}

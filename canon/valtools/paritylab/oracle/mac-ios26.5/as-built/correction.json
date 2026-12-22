@@ -1,0 +1,467 @@
+{
+ "probe": "correction",
+ "runs": [
+  {
+   "final_receipt": {
+    "autocorrect": 2,
+    "can_redo": false,
+    "can_undo": true,
+    "field_changes": 4,
+    "field_focus": true,
+    "field_text": "teh ",
+    "last_replacement": "Earth",
+    "reason": "field_change",
+    "sel_len": 0,
+    "sel_loc": 11,
+    "view_changes": 3,
+    "view_focus": false,
+    "view_text": "hello Earth again"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "",
+      "reason": "appear",
+      "sel_len": 0,
+      "sel_loc": 17,
+      "view_changes": 0,
+      "view_focus": false,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 482,
+     "step": "correction-00-enter",
+     "step_ms": 2535
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "",
+      "reason": "select",
+      "sel_len": 5,
+      "sel_loc": 6,
+      "view_changes": 0,
+      "view_focus": true,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 772,
+     "step": "correction-01-select",
+     "step_ms": 4834
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "replace",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 1,
+      "view_focus": true,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 566,
+     "step": "correction-02-replace",
+     "step_ms": 4561
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": true,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "undo",
+      "sel_len": 5,
+      "sel_loc": 6,
+      "view_changes": 2,
+      "view_focus": true,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 565,
+     "step": "correction-03-undo",
+     "step_ms": 4617
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "redo",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 3,
+      "view_focus": true,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 513,
+     "step": "correction-04-redo",
+     "step_ms": 4555
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 4,
+      "field_focus": true,
+      "field_text": "teh ",
+      "last_replacement": "Earth",
+      "reason": "field_change",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 3,
+      "view_focus": false,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 558,
+     "step": "correction-05-type-autocorrect",
+     "step_ms": 5214
+    }
+   ],
+   "total_step_ms": 26316
+  },
+  {
+   "final_receipt": {
+    "autocorrect": 2,
+    "can_redo": false,
+    "can_undo": true,
+    "field_changes": 4,
+    "field_focus": true,
+    "field_text": "teh ",
+    "last_replacement": "Earth",
+    "reason": "field_change",
+    "sel_len": 0,
+    "sel_loc": 11,
+    "view_changes": 3,
+    "view_focus": false,
+    "view_text": "hello Earth again"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "",
+      "reason": "appear",
+      "sel_len": 0,
+      "sel_loc": 17,
+      "view_changes": 0,
+      "view_focus": false,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 490,
+     "step": "correction-00-enter",
+     "step_ms": 2551
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "",
+      "reason": "select",
+      "sel_len": 5,
+      "sel_loc": 6,
+      "view_changes": 0,
+      "view_focus": true,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 787,
+     "step": "correction-01-select",
+     "step_ms": 4761
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "replace",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 1,
+      "view_focus": true,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 569,
+     "step": "correction-02-replace",
+     "step_ms": 4581
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": true,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "undo",
+      "sel_len": 5,
+      "sel_loc": 6,
+      "view_changes": 2,
+      "view_focus": true,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 560,
+     "step": "correction-03-undo",
+     "step_ms": 4671
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "redo",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 3,
+      "view_focus": true,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 568,
+     "step": "correction-04-redo",
+     "step_ms": 4608
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 4,
+      "field_focus": true,
+      "field_text": "teh ",
+      "last_replacement": "Earth",
+      "reason": "field_change",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 3,
+      "view_focus": false,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 558,
+     "step": "correction-05-type-autocorrect",
+     "step_ms": 5170
+    }
+   ],
+   "total_step_ms": 26342
+  },
+  {
+   "final_receipt": {
+    "autocorrect": 2,
+    "can_redo": false,
+    "can_undo": true,
+    "field_changes": 4,
+    "field_focus": true,
+    "field_text": "teh ",
+    "last_replacement": "Earth",
+    "reason": "field_change",
+    "sel_len": 0,
+    "sel_loc": 11,
+    "view_changes": 3,
+    "view_focus": false,
+    "view_text": "hello Earth again"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "",
+      "reason": "appear",
+      "sel_len": 0,
+      "sel_loc": 17,
+      "view_changes": 0,
+      "view_focus": false,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 497,
+     "step": "correction-00-enter",
+     "step_ms": 2518
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "",
+      "reason": "select",
+      "sel_len": 5,
+      "sel_loc": 6,
+      "view_changes": 0,
+      "view_focus": true,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 556,
+     "step": "correction-01-select",
+     "step_ms": 4835
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "replace",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 1,
+      "view_focus": true,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 558,
+     "step": "correction-02-replace",
+     "step_ms": 4574
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": true,
+      "can_undo": false,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "undo",
+      "sel_len": 5,
+      "sel_loc": 6,
+      "view_changes": 2,
+      "view_focus": true,
+      "view_text": "hello world again"
+     },
+     "settle_ms": 566,
+     "step": "correction-03-undo",
+     "step_ms": 4666
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 0,
+      "field_focus": false,
+      "field_text": "",
+      "last_replacement": "Earth",
+      "reason": "redo",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 3,
+      "view_focus": true,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 558,
+     "step": "correction-04-redo",
+     "step_ms": 4587
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "autocorrect": 2,
+      "can_redo": false,
+      "can_undo": true,
+      "field_changes": 4,
+      "field_focus": true,
+      "field_text": "teh ",
+      "last_replacement": "Earth",
+      "reason": "field_change",
+      "sel_len": 0,
+      "sel_loc": 11,
+      "view_changes": 3,
+      "view_focus": false,
+      "view_text": "hello Earth again"
+     },
+     "settle_ms": 556,
+     "step": "correction-05-type-autocorrect",
+     "step_ms": 5160
+    }
+   ],
+   "total_step_ms": 26340
+  }
+ ]
+}

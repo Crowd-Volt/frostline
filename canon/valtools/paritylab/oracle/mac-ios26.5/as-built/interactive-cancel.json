@@ -1,0 +1,338 @@
+{
+ "probe": "interactive-cancel",
+ "runs": [
+  {
+   "final_receipt": {
+    "cancelled": false,
+    "count": 0,
+    "depth": 1,
+    "detail_in_window": true,
+    "did_disappear": 0,
+    "gesture_enabled": true,
+    "reason": "event",
+    "toggle_on": true,
+    "top": "Root",
+    "will_appear": 2,
+    "will_disappear": 2
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "gesture_enabled": true,
+      "reason": "appear",
+      "top": "Root"
+     },
+     "settle_ms": 703,
+     "step": "interactive-cancel-00-enter",
+     "step_ms": 2679
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": false,
+      "top": "Detail",
+      "will_appear": 1,
+      "will_disappear": 0
+     },
+     "settle_ms": 525,
+     "step": "interactive-cancel-01-push",
+     "step_ms": 2940
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Detail",
+      "will_appear": 1,
+      "will_disappear": 0
+     },
+     "settle_ms": 509,
+     "step": "interactive-cancel-02-toggle",
+     "step_ms": 3361
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "cancelled": true,
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Detail",
+      "will_appear": 2,
+      "will_disappear": 1
+     },
+     "settle_ms": 501,
+     "step": "interactive-cancel-03-edge-half-then-cancel",
+     "step_ms": 3414
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "cancelled": false,
+      "count": 0,
+      "depth": 1,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Root",
+      "will_appear": 2,
+      "will_disappear": 2
+     },
+     "settle_ms": 481,
+     "step": "interactive-cancel-04-edge-full-pop",
+     "step_ms": 3448
+    }
+   ],
+   "total_step_ms": 15842
+  },
+  {
+   "final_receipt": {
+    "cancelled": false,
+    "count": 0,
+    "depth": 1,
+    "detail_in_window": true,
+    "did_disappear": 0,
+    "gesture_enabled": true,
+    "reason": "event",
+    "toggle_on": true,
+    "top": "Root",
+    "will_appear": 2,
+    "will_disappear": 2
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "gesture_enabled": true,
+      "reason": "appear",
+      "top": "Root"
+     },
+     "settle_ms": 706,
+     "step": "interactive-cancel-00-enter",
+     "step_ms": 2691
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": false,
+      "top": "Detail",
+      "will_appear": 1,
+      "will_disappear": 0
+     },
+     "settle_ms": 504,
+     "step": "interactive-cancel-01-push",
+     "step_ms": 2900
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Detail",
+      "will_appear": 1,
+      "will_disappear": 0
+     },
+     "settle_ms": 509,
+     "step": "interactive-cancel-02-toggle",
+     "step_ms": 3384
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "cancelled": true,
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Detail",
+      "will_appear": 2,
+      "will_disappear": 1
+     },
+     "settle_ms": 517,
+     "step": "interactive-cancel-03-edge-half-then-cancel",
+     "step_ms": 3360
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "cancelled": false,
+      "count": 0,
+      "depth": 1,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Root",
+      "will_appear": 2,
+      "will_disappear": 2
+     },
+     "settle_ms": 485,
+     "step": "interactive-cancel-04-edge-full-pop",
+     "step_ms": 3436
+    }
+   ],
+   "total_step_ms": 15771
+  },
+  {
+   "final_receipt": {
+    "cancelled": false,
+    "count": 0,
+    "depth": 1,
+    "detail_in_window": true,
+    "did_disappear": 0,
+    "gesture_enabled": true,
+    "reason": "event",
+    "toggle_on": true,
+    "top": "Root",
+    "will_appear": 2,
+    "will_disappear": 2
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "gesture_enabled": true,
+      "reason": "appear",
+      "top": "Root"
+     },
+     "settle_ms": 711,
+     "step": "interactive-cancel-00-enter",
+     "step_ms": 2695
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": false,
+      "top": "Detail",
+      "will_appear": 1,
+      "will_disappear": 0
+     },
+     "settle_ms": 520,
+     "step": "interactive-cancel-01-push",
+     "step_ms": 2957
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Detail",
+      "will_appear": 1,
+      "will_disappear": 0
+     },
+     "settle_ms": 511,
+     "step": "interactive-cancel-02-toggle",
+     "step_ms": 3374
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "cancelled": true,
+      "count": 0,
+      "depth": 2,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Detail",
+      "will_appear": 2,
+      "will_disappear": 1
+     },
+     "settle_ms": 515,
+     "step": "interactive-cancel-03-edge-half-then-cancel",
+     "step_ms": 3381
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "cancelled": false,
+      "count": 0,
+      "depth": 1,
+      "detail_in_window": true,
+      "did_disappear": 0,
+      "gesture_enabled": true,
+      "reason": "event",
+      "toggle_on": true,
+      "top": "Root",
+      "will_appear": 2,
+      "will_disappear": 2
+     },
+     "settle_ms": 502,
+     "step": "interactive-cancel-04-edge-full-pop",
+     "step_ms": 3467
+    }
+   ],
+   "total_step_ms": 15874
+  }
+ ]
+}

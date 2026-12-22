@@ -1,0 +1,206 @@
+{
+ "probe": "websocket-stream",
+ "runs": [
+  {
+   "final_receipt": {
+    "client_close_codes_seen_by_server": "1001",
+    "done": true,
+    "messages": "echo:hello,echo:world",
+    "ping_ok": true,
+    "receive_error_after_server_close": "NSPOSIXErrorDomain#57",
+    "script_failure": "none",
+    "server_close_frames": 1,
+    "server_close_info": "4001:bye",
+    "server_connections": 2,
+    "server_connections_ended": 1,
+    "server_ready": true,
+    "server_receive_errors": 0,
+    "server_text_frames": 4,
+    "sse_content_type": "text/event-stream",
+    "sse_events_before_cancel": 3,
+    "sse_server_closed_early": 1,
+    "sse_server_completed": 0,
+    "task_close_code": 4001,
+    "ws_open_count": 1
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": false,
+      "server_ready": false
+     },
+     "settle_ms": 470,
+     "step": "websocket-stream-00-enter",
+     "step_ms": 5689
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "client_close_codes_seen_by_server": "1001",
+      "done": true,
+      "messages": "echo:hello,echo:world",
+      "ping_ok": true,
+      "receive_error_after_server_close": "NSPOSIXErrorDomain#57",
+      "script_failure": "none",
+      "server_close_frames": 1,
+      "server_close_info": "4001:bye",
+      "server_connections": 2,
+      "server_connections_ended": 1,
+      "server_ready": true,
+      "server_receive_errors": 0,
+      "server_text_frames": 4,
+      "sse_content_type": "text/event-stream",
+      "sse_events_before_cancel": 3,
+      "sse_server_closed_early": 1,
+      "sse_server_completed": 0,
+      "task_close_code": 4001,
+      "ws_open_count": 1
+     },
+     "settle_ms": 1140,
+     "step": "websocket-stream-01-run",
+     "step_ms": 5889
+    }
+   ],
+   "total_step_ms": 11578
+  },
+  {
+   "final_receipt": {
+    "client_close_codes_seen_by_server": "1001",
+    "done": true,
+    "messages": "echo:hello,echo:world",
+    "ping_ok": true,
+    "receive_error_after_server_close": "NSPOSIXErrorDomain#57",
+    "script_failure": "none",
+    "server_close_frames": 1,
+    "server_close_info": "4001:bye",
+    "server_connections": 2,
+    "server_connections_ended": 1,
+    "server_ready": true,
+    "server_receive_errors": 0,
+    "server_text_frames": 4,
+    "sse_content_type": "text/event-stream",
+    "sse_events_before_cancel": 3,
+    "sse_server_closed_early": 1,
+    "sse_server_completed": 0,
+    "task_close_code": 4001,
+    "ws_open_count": 1
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": false,
+      "server_ready": false
+     },
+     "settle_ms": 466,
+     "step": "websocket-stream-00-enter",
+     "step_ms": 5571
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "client_close_codes_seen_by_server": "1001",
+      "done": true,
+      "messages": "echo:hello,echo:world",
+      "ping_ok": true,
+      "receive_error_after_server_close": "NSPOSIXErrorDomain#57",
+      "script_failure": "none",
+      "server_close_frames": 1,
+      "server_close_info": "4001:bye",
+      "server_connections": 2,
+      "server_connections_ended": 1,
+      "server_ready": true,
+      "server_receive_errors": 0,
+      "server_text_frames": 4,
+      "sse_content_type": "text/event-stream",
+      "sse_events_before_cancel": 3,
+      "sse_server_closed_early": 1,
+      "sse_server_completed": 0,
+      "task_close_code": 4001,
+      "ws_open_count": 1
+     },
+     "settle_ms": 1137,
+     "step": "websocket-stream-01-run",
+     "step_ms": 5901
+    }
+   ],
+   "total_step_ms": 11472
+  },
+  {
+   "final_receipt": {
+    "client_close_codes_seen_by_server": "1001",
+    "done": true,
+    "messages": "echo:hello,echo:world",
+    "ping_ok": true,
+    "receive_error_after_server_close": "NSPOSIXErrorDomain#57",
+    "script_failure": "none",
+    "server_close_frames": 1,
+    "server_close_info": "4001:bye",
+    "server_connections": 2,
+    "server_connections_ended": 1,
+    "server_ready": true,
+    "server_receive_errors": 0,
+    "server_text_frames": 4,
+    "sse_content_type": "text/event-stream",
+    "sse_events_before_cancel": 3,
+    "sse_server_closed_early": 1,
+    "sse_server_completed": 0,
+    "task_close_code": 4001,
+    "ws_open_count": 1
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": false,
+      "server_ready": false
+     },
+     "settle_ms": 455,
+     "step": "websocket-stream-00-enter",
+     "step_ms": 5552
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "client_close_codes_seen_by_server": "1001",
+      "done": true,
+      "messages": "echo:hello,echo:world",
+      "ping_ok": true,
+      "receive_error_after_server_close": "NSPOSIXErrorDomain#57",
+      "script_failure": "none",
+      "server_close_frames": 1,
+      "server_close_info": "4001:bye",
+      "server_connections": 2,
+      "server_connections_ended": 1,
+      "server_ready": true,
+      "server_receive_errors": 0,
+      "server_text_frames": 4,
+      "sse_content_type": "text/event-stream",
+      "sse_events_before_cancel": 3,
+      "sse_server_closed_early": 1,
+      "sse_server_completed": 0,
+      "task_close_code": 4001,
+      "ws_open_count": 1
+     },
+     "settle_ms": 1136,
+     "step": "websocket-stream-01-run",
+     "step_ms": 5945
+    }
+   ],
+   "total_step_ms": 11497
+  }
+ ]
+}

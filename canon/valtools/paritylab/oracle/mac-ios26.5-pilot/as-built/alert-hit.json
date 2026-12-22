@@ -1,0 +1,350 @@
+{
+ "probe": "alert-hit",
+ "runs": [
+  {
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.alert.result.frame": [
+       160.2,
+       191.0,
+       81.7,
+       14.3
+      ],
+      "parity.alert.result.label": "result=none",
+      "parity.alert.show.frame": [
+       118.0,
+       132.7,
+       166.0,
+       34.3
+      ],
+      "parity.alert.show.label": "Show Hosted Alert",
+      "parity.alert.underneath.frame": [
+       98.3,
+       751.0,
+       205.7,
+       34.3
+      ],
+      "parity.alert.underneath.label": "Underlying Trap Control",
+      "parity.alert.underneath_taps.frame": [
+       137.8,
+       229.3,
+       126.3,
+       14.3
+      ],
+      "parity.alert.underneath_taps.label": "underneath_taps=0",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=alert-hit"
+     },
+     "step": "alert-hit-00-enter",
+     "step_ms": 2463
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {},
+     "step": "alert-hit-01-show",
+     "step_ms": 2234
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.alert.result.frame": [
+       152.7,
+       191.0,
+       96.7,
+       14.3
+      ],
+      "parity.alert.result.label": "result=Cancel",
+      "parity.alert.show.frame": [
+       118.0,
+       132.7,
+       166.0,
+       34.3
+      ],
+      "parity.alert.show.label": "Show Hosted Alert",
+      "parity.alert.underneath.frame": [
+       98.3,
+       751.0,
+       205.7,
+       34.3
+      ],
+      "parity.alert.underneath.label": "Underlying Trap Control",
+      "parity.alert.underneath_taps.frame": [
+       137.8,
+       229.3,
+       126.3,
+       14.3
+      ],
+      "parity.alert.underneath_taps.label": "underneath_taps=0",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=alert-hit"
+     },
+     "step": "alert-hit-02-cancel",
+     "step_ms": 2247
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.alert.result.frame": [
+       160.2,
+       191.0,
+       81.7,
+       14.3
+      ],
+      "parity.alert.result.label": "result=none",
+      "parity.alert.show.frame": [
+       118.0,
+       132.7,
+       166.0,
+       34.3
+      ],
+      "parity.alert.show.label": "Show Hosted Alert",
+      "parity.alert.underneath.frame": [
+       98.3,
+       751.0,
+       205.7,
+       34.3
+      ],
+      "parity.alert.underneath.label": "Underlying Trap Control",
+      "parity.alert.underneath_taps.frame": [
+       137.8,
+       229.3,
+       126.3,
+       14.3
+      ],
+      "parity.alert.underneath_taps.label": "underneath_taps=0",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=alert-hit"
+     },
+     "step": "alert-hit-00-enter",
+     "step_ms": 2483
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {},
+     "step": "alert-hit-01-show",
+     "step_ms": 2278
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.alert.result.frame": [
+       152.7,
+       191.0,
+       96.7,
+       14.3
+      ],
+      "parity.alert.result.label": "result=Cancel",
+      "parity.alert.show.frame": [
+       118.0,
+       132.7,
+       166.0,
+       34.3
+      ],
+      "parity.alert.show.label": "Show Hosted Alert",
+      "parity.alert.underneath.frame": [
+       98.3,
+       751.0,
+       205.7,
+       34.3
+      ],
+      "parity.alert.underneath.label": "Underlying Trap Control",
+      "parity.alert.underneath_taps.frame": [
+       137.8,
+       229.3,
+       126.3,
+       14.3
+      ],
+      "parity.alert.underneath_taps.label": "underneath_taps=0",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=alert-hit"
+     },
+     "step": "alert-hit-02-cancel",
+     "step_ms": 2282
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.alert.result.frame": [
+       160.2,
+       191.0,
+       81.7,
+       14.3
+      ],
+      "parity.alert.result.label": "result=none",
+      "parity.alert.show.frame": [
+       118.0,
+       132.7,
+       166.0,
+       34.3
+      ],
+      "parity.alert.show.label": "Show Hosted Alert",
+      "parity.alert.underneath.frame": [
+       98.3,
+       751.0,
+       205.7,
+       34.3
+      ],
+      "parity.alert.underneath.label": "Underlying Trap Control",
+      "parity.alert.underneath_taps.frame": [
+       137.8,
+       229.3,
+       126.3,
+       14.3
+      ],
+      "parity.alert.underneath_taps.label": "underneath_taps=0",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=alert-hit"
+     },
+     "step": "alert-hit-00-enter",
+     "step_ms": 2489
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {},
+     "step": "alert-hit-01-show",
+     "step_ms": 2263
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.alert.result.frame": [
+       152.7,
+       191.0,
+       96.7,
+       14.3
+      ],
+      "parity.alert.result.label": "result=Cancel",
+      "parity.alert.show.frame": [
+       118.0,
+       132.7,
+       166.0,
+       34.3
+      ],
+      "parity.alert.show.label": "Show Hosted Alert",
+      "parity.alert.underneath.frame": [
+       98.3,
+       751.0,
+       205.7,
+       34.3
+      ],
+      "parity.alert.underneath.label": "Underlying Trap Control",
+      "parity.alert.underneath_taps.frame": [
+       137.8,
+       229.3,
+       126.3,
+       14.3
+      ],
+      "parity.alert.underneath_taps.label": "underneath_taps=0",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=alert-hit"
+     },
+     "step": "alert-hit-02-cancel",
+     "step_ms": 2229
+    }
+   ]
+  }
+ ]
+}

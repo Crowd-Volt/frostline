@@ -1,0 +1,134 @@
+{
+ "probe": "web-landmarks",
+ "runs": [
+  {
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=web-landmarks",
+      "parity.web.status.frame": [
+       126.7,
+       120.7,
+       148.7,
+       14.3
+      ],
+      "parity.web.status.label": "web=loaded:landmarks",
+      "parity.web.webview.frame": [
+       0.0,
+       143.0,
+       402.0,
+       697.0
+      ],
+      "parity.web.webview.label": ""
+     },
+     "step": "web-landmarks-00-enter",
+     "step_ms": 4730
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=web-landmarks",
+      "parity.web.status.frame": [
+       126.7,
+       120.7,
+       148.7,
+       14.3
+      ],
+      "parity.web.status.label": "web=loaded:landmarks",
+      "parity.web.webview.frame": [
+       0.0,
+       143.0,
+       402.0,
+       697.0
+      ],
+      "parity.web.webview.label": ""
+     },
+     "step": "web-landmarks-00-enter",
+     "step_ms": 4710
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=web-landmarks",
+      "parity.web.status.frame": [
+       126.7,
+       120.7,
+       148.7,
+       14.3
+      ],
+      "parity.web.status.label": "web=loaded:landmarks",
+      "parity.web.webview.frame": [
+       0.0,
+       143.0,
+       402.0,
+       697.0
+      ],
+      "parity.web.webview.label": ""
+     },
+     "step": "web-landmarks-00-enter",
+     "step_ms": 4797
+    }
+   ]
+  }
+ ]
+}

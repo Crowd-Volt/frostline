@@ -1,0 +1,277 @@
+{
+ "_doc": "What ParityLab matches of Apple's Simulator today. Written by gate.py floor; see gate.py for the rules.",
+ "gated": {
+  "alert-hit": {
+   "fields": 26
+  },
+  "ax-order": {
+   "fields": 6
+  },
+  "coredata-migrate": {
+   "fields": 15
+  },
+  "deep-link": {
+   "fields": 23
+  },
+  "dynamic-type": {
+   "fields": 36
+  },
+  "file-atomic": {
+   "fields": 26
+  },
+  "glass-overlap": {
+   "fields": 63
+  },
+  "image-symbol-font-fidelity": {
+   "fields": 40
+  },
+  "ime-composition": {
+   "fields": 50
+  },
+  "keychain": {
+   "fields": 12
+  },
+  "landscape-hit": {
+   "fields": 60
+  },
+  "metal-capabilities": {
+   "fields": 27,
+   "gaps": {
+    "metal-capabilities-01-run": {
+     "binary_archive_ok": false,
+     "device_name": "Frostline Indium (llvmpipe (LLVM 20.1.2, 128 bits))",
+     "errors": "binary_archive:0",
+     "families": "apple2,common1",
+     "has_unified_memory": true,
+     "max_threadgroup_memory": 32768,
+     "max_threads_per_threadgroup": [
+      256,
+      256,
+      64
+     ],
+     "supports_32bit_float_filtering": true
+    }
+   }
+  },
+  "nested-pan": {
+   "fields": 17
+  },
+  "nw-loopback": {
+   "fields": 19
+  },
+  "pasteboard": {
+   "fields": 36
+  },
+  "reduced-motion": {
+   "fields": 48
+  },
+  "secure-field": {
+   "fields": 36
+  },
+  "spring-curves": {
+   "fields": 30
+  },
+  "stack-wrap": {
+   "fields": 50,
+   "gaps": {
+    "stack-wrap-00-enter": {
+     "parity.stackwrap.metrics.frame": [
+      16.0,
+      411.7,
+      267.3,
+      14.3
+     ],
+     "parity.stackwrap.swiftui.0.frame": [
+      26.0,
+      303.3,
+      225.7,
+      20.3
+     ],
+     "parity.stackwrap.swiftui.1.frame": [
+      26.0,
+      327.7,
+      191.0,
+      18.0
+     ],
+     "parity.stackwrap.swiftui.2.frame": [
+      26.0,
+      349.7,
+      193.3,
+      18.0
+     ],
+     "parity.stackwrap.swiftui.3.frame": [
+      26.0,
+      371.7,
+      193.7,
+      18.0
+     ],
+     "parity.stackwrap.uikit.0.frame": [
+      26.0,
+      185.0,
+      350.0,
+      20.3
+     ],
+     "parity.stackwrap.uikit.1.frame": [
+      26.0,
+      209.3,
+      350.0,
+      18.0
+     ],
+     "parity.stackwrap.uikit.2.frame": [
+      26.0,
+      231.3,
+      350.0,
+      18.0
+     ],
+     "parity.stackwrap.uikit.3.frame": [
+      26.0,
+      253.3,
+      350.0,
+      18.0
+     ]
+    },
+    "stack-wrap-01-long": {
+     "parity.stackwrap.metrics.frame": [
+      16.0,
+      575.7,
+      259.7,
+      14.3
+     ],
+     "parity.stackwrap.swiftui.0.frame": [
+      26.0,
+      385.3,
+      347.7,
+      42.3
+     ],
+     "parity.stackwrap.swiftui.1.frame": [
+      26.0,
+      431.7,
+      343.3,
+      38.0
+     ],
+     "parity.stackwrap.swiftui.2.frame": [
+      26.0,
+      473.7,
+      343.3,
+      38.0
+     ],
+     "parity.stackwrap.swiftui.3.frame": [
+      26.0,
+      515.7,
+      343.3,
+      38.0
+     ],
+     "parity.stackwrap.uikit.0.frame": [
+      26.0,
+      185.0,
+      350.0,
+      42.3
+     ],
+     "parity.stackwrap.uikit.1.frame": [
+      26.0,
+      231.3,
+      350.0,
+      38.0
+     ],
+     "parity.stackwrap.uikit.2.frame": [
+      26.0,
+      273.3,
+      350.0,
+      38.0
+     ],
+     "parity.stackwrap.uikit.3.frame": [
+      26.0,
+      315.3,
+      350.0,
+      38.0
+     ]
+    }
+   }
+  },
+  "table-footer": {
+   "fields": 54,
+   "noisy": {
+    "table-footer-00-enter": [
+     "content_h",
+     "footer_minY"
+    ]
+   }
+  },
+  "tabs": {
+   "fields": 45
+  },
+  "textkit-bidi-layout": {
+   "fields": 26,
+   "gaps": {
+    "textkit-bidi-layout-01-measure": {
+     "layout_cjk_200": "3|84e3ce4a17490900|64e6a5a5a02e661d|22+11|ea4d3a468221fec0",
+     "layout_cjk_280": "2|cb3793db62c5d4c5|0371faeb94b44c53|none|811c3698b6ff8bea",
+     "layout_cjk_360": "2|69aed756c3db145d|0371faeb94b44c53|none|78b17aacfac56a4c"
+    }
+   }
+  },
+  "tls-trust": {
+   "fields": 17
+  },
+  "url-replay": {
+   "fields": 25
+  },
+  "video-scrub": {
+   "fields": 16
+  },
+  "web-landmarks": {
+   "fields": 9
+  }
+ },
+ "label": "Frostline 0.2.0",
+ "runs": 7,
+ "ungated": {
+  "audio-session-route": "not driven: run_device.py has no counterpart for relaunch",
+  "ax-action": "holds, left out for time: 8 s",
+  "bg-fg-roundtrip": "holds, left out for time: 11 s",
+  "bg-task-window": "not driven: run_device.py has no counterpart for relaunch",
+  "bg-url-download": "not driven: run_device.py has no counterpart for relaunch",
+  "bounce-inset": "holds, left out for time: 9 s",
+  "context-edit-menu": "holds, left out for time: 11 s",
+  "cookies-ats-localnet": "not driven: run_device.py has no counterpart for tap_any",
+  "correction": "holds, left out for time: 10 s",
+  "document-picker": "not driven: run_device.py has no counterpart for tap_any",
+  "drag-coast": "holds, left out for time: 11 s",
+  "engine-sdk-smoke": "differs between runs of the same kit: the WebKit bridge answers at a different step from run to run",
+  "geo-live-resize": "holds, left out for time: 7 s",
+  "geo-posture-layout": "holds, left out for time: 9 s",
+  "geo-safe-area-live": "holds, left out for time: 11 s",
+  "geo-size-class-flip": "holds, left out for time: 9 s",
+  "geo-state-keeping": "holds, left out for time: 12 s",
+  "glass-toolbar": "holds, left out for time: 14 s",
+  "interactive-cancel": "known failure: interactive-cancel-03-edge-half-then-cancel: receipt mismatch: depth=1!=2,cancelled=False!=True",
+  "keyboard-avoidance-hw": "after it the app does not rotate again until it is relaunched, so it breaks the probes that follow",
+  "keyboard-traits": "holds, left out for time: 10 s",
+  "keychain-groups-extension": "not driven: run_device.py has no counterpart for relaunch",
+  "list-editing-dnd": "known failure: list-editing-dnd-03-swipe-leading: expect missing: Pin",
+  "local-auth-biometry": "holds, left out for time: 7 s",
+  "location-sim": "not driven: run_device.py has no counterpart for tap_any",
+  "map-projection-annotation": "holds, left out for time: 14 s",
+  "materials-vibrancy": "differs between runs of the same kit: all-black pixels in 1 of 5 runs, when it ran second",
+  "memory-warning": "holds, left out for time: 7 s",
+  "multitouch-gestures": "known failure: multitouch-gestures-01-pinch: receipt mismatch: pinch_scale=1.76 not gt 1.9",
+  "notif-local-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
+  "notif-remote-sim": "not driven: run_device.py has no counterpart for tap_any",
+  "photo-picker": "not driven: run_device.py has no counterpart for tap_any",
+  "player-fullscreen-pip-captions": "not driven: run_device.py has no counterpart for tap_any",
+  "popover-dismiss": "holds, left out for time: 7 s",
+  "push-pop": "holds, left out for time: 9 s",
+  "restore": "not driven: run_device.py has no counterpart for relaunch",
+  "rtl-mirroring": "not driven: run_device.py has no counterpart for relaunch",
+  "safari-service": "not driven: run_device.py has no counterpart for tap in safari-service",
+  "scroll-indicator-refresh": "not driven: run_device.py has no counterpart for tap_status_bar",
+  "scroll-under-load": "known failure: scroll-under-load-01-fast-scroll: receipt mismatch: receipt element missing",
+  "share-sheet": "not driven: run_device.py has no counterpart for tap_any",
+  "sheet-detent": "known failure: sheet-detent-04-drag-down-to-medium: receipt mismatch: detent=none!=medium",
+  "tcc-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
+  "url-open-cold-warm-fg": "not driven: run_device.py has no counterpart for tap_any",
+  "web-frame-message": "holds, left out for time: 7 s",
+  "web-reveal": "holds, left out for time: 8 s",
+  "websocket-stream": "differs between runs of the same kit: the socket never finished in 3 of 8 runs, cause not known"
+ }
+}

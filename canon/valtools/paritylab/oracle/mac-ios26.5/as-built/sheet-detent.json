@@ -1,0 +1,443 @@
+{
+ "probe": "sheet-detent",
+ "runs": [
+  {
+   "final_receipt": {
+    "detent": "none",
+    "detent_changes": 0,
+    "dismiss_events": 0,
+    "presented": false,
+    "reason": "close",
+    "sheet_frame": [],
+    "trap_taps": 0
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "appear",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 466,
+     "step": "sheet-detent-00-enter",
+     "step_ms": 2459
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 963,
+     "step": "sheet-detent-01-present",
+     "step_ms": 2931
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.sheet.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "receipt_mismatch": [
+      "trap_taps=0!=1"
+     ],
+     "settle_ms": 477,
+     "step": "sheet-detent-02-trap-through-undimmed",
+     "step_ms": 3956,
+     "why": "target exists, not hittable; receipt mismatch: trap_taps=0!=1"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 469,
+     "step": "sheet-detent-03-to-large",
+     "step_ms": 2433
+    },
+    {
+     "do": "swipe",
+     "expect_false": [
+      "receipt:parity.sheet.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 0
+     },
+     "receipt_mismatch": [
+      "detent=large!=medium"
+     ],
+     "settle_ms": 471,
+     "step": "sheet-detent-04-drag-down-to-medium",
+     "step_ms": 4069,
+     "why": "receipt mismatch: detent=large!=medium"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "close",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 912,
+     "step": "sheet-detent-05-close",
+     "step_ms": 2838
+    }
+   ],
+   "total_step_ms": 18686
+  },
+  {
+   "final_receipt": {
+    "detent": "none",
+    "detent_changes": 0,
+    "dismiss_events": 0,
+    "presented": false,
+    "reason": "close",
+    "sheet_frame": [],
+    "trap_taps": 0
+   },
+   "pass": false,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "appear",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 471,
+     "step": "sheet-detent-00-enter",
+     "step_ms": 2472
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 963,
+     "step": "sheet-detent-01-present",
+     "step_ms": 2935
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.sheet.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "receipt_mismatch": [
+      "trap_taps=0!=1"
+     ],
+     "settle_ms": 483,
+     "step": "sheet-detent-02-trap-through-undimmed",
+     "step_ms": 3957,
+     "why": "target exists, not hittable; receipt mismatch: trap_taps=0!=1"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 462,
+     "step": "sheet-detent-03-to-large",
+     "step_ms": 2381
+    },
+    {
+     "do": "swipe",
+     "expect_false": [
+      "receipt:parity.sheet.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 0
+     },
+     "receipt_mismatch": [
+      "detent=large!=medium"
+     ],
+     "settle_ms": 469,
+     "step": "sheet-detent-04-drag-down-to-medium",
+     "step_ms": 4086,
+     "why": "receipt mismatch: detent=large!=medium"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "close",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 904,
+     "step": "sheet-detent-05-close",
+     "step_ms": 2840
+    }
+   ],
+   "total_step_ms": 18671
+  },
+  {
+   "final_receipt": {
+    "detent": "none",
+    "detent_changes": 0,
+    "dismiss_events": 0,
+    "presented": false,
+    "reason": "close",
+    "sheet_frame": [],
+    "trap_taps": 0
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "appear",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 465,
+     "step": "sheet-detent-00-enter",
+     "step_ms": 2499
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 939,
+     "step": "sheet-detent-01-present",
+     "step_ms": 2899
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.sheet.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "detent": "medium",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "present",
+      "sheet_frame": [
+       8,
+       415.03,
+       386,
+       450.97
+      ],
+      "trap_taps": 0
+     },
+     "receipt_mismatch": [
+      "trap_taps=0!=1"
+     ],
+     "settle_ms": 477,
+     "step": "sheet-detent-02-trap-through-undimmed",
+     "step_ms": 3951,
+     "why": "target exists, not hittable; receipt mismatch: trap_taps=0!=1"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 0
+     },
+     "settle_ms": 469,
+     "step": "sheet-detent-03-to-large",
+     "step_ms": 2430
+    },
+    {
+     "do": "swipe",
+     "expect_false": [
+      "receipt:parity.sheet.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "detent": "large",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": true,
+      "reason": "to_large",
+      "sheet_frame": [
+       0,
+       62,
+       402,
+       812
+      ],
+      "trap_taps": 0
+     },
+     "receipt_mismatch": [
+      "detent=large!=medium"
+     ],
+     "settle_ms": 469,
+     "step": "sheet-detent-04-drag-down-to-medium",
+     "step_ms": 4062,
+     "why": "receipt mismatch: detent=large!=medium"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "detent": "none",
+      "detent_changes": 0,
+      "dismiss_events": 0,
+      "presented": false,
+      "reason": "close",
+      "sheet_frame": [],
+      "trap_taps": 0
+     },
+     "settle_ms": 915,
+     "step": "sheet-detent-05-close",
+     "step_ms": 2823
+    }
+   ],
+   "total_step_ms": 18664
+  }
+ ]
+}

@@ -1,0 +1,347 @@
+{
+ "probe": "ime-composition",
+ "runs": [
+  {
+   "final_receipt": {
+    "change_events": 4,
+    "changes_while_marked": 3,
+    "focus": true,
+    "marked": false,
+    "marked_text": "",
+    "reason": "commit",
+    "sel_len": 0,
+    "sel_loc": 4,
+    "stage": "committed",
+    "text": "ab\u65e5\u672c"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "change_events": 0,
+      "changes_while_marked": 0,
+      "focus": false,
+      "marked": false,
+      "marked_text": "",
+      "reason": "appear",
+      "sel_len": 0,
+      "sel_loc": 2,
+      "stage": "idle",
+      "text": "ab"
+     },
+     "settle_ms": 466,
+     "step": "ime-composition-00-enter",
+     "step_ms": 2482
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 1,
+      "changes_while_marked": 1,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u306b",
+      "reason": "stage1",
+      "sel_len": 0,
+      "sel_loc": 3,
+      "stage": "stage1",
+      "text": "ab\u306b"
+     },
+     "settle_ms": 549,
+     "step": "ime-composition-01-stage1",
+     "step_ms": 4688
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 2,
+      "changes_while_marked": 2,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u306b\u307b",
+      "reason": "stage2",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "stage2",
+      "text": "ab\u306b\u307b"
+     },
+     "settle_ms": 551,
+     "step": "ime-composition-02-stage2",
+     "step_ms": 4492
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 3,
+      "changes_while_marked": 3,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u65e5\u672c",
+      "reason": "stage3",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "stage3",
+      "text": "ab\u65e5\u672c"
+     },
+     "settle_ms": 551,
+     "step": "ime-composition-03-stage3",
+     "step_ms": 4526
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 4,
+      "changes_while_marked": 3,
+      "focus": true,
+      "marked": false,
+      "marked_text": "",
+      "reason": "commit",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "committed",
+      "text": "ab\u65e5\u672c"
+     },
+     "settle_ms": 558,
+     "step": "ime-composition-04-commit",
+     "step_ms": 4498
+    }
+   ],
+   "total_step_ms": 20686
+  },
+  {
+   "final_receipt": {
+    "change_events": 4,
+    "changes_while_marked": 3,
+    "focus": true,
+    "marked": false,
+    "marked_text": "",
+    "reason": "commit",
+    "sel_len": 0,
+    "sel_loc": 4,
+    "stage": "committed",
+    "text": "ab\u65e5\u672c"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "change_events": 0,
+      "changes_while_marked": 0,
+      "focus": false,
+      "marked": false,
+      "marked_text": "",
+      "reason": "appear",
+      "sel_len": 0,
+      "sel_loc": 2,
+      "stage": "idle",
+      "text": "ab"
+     },
+     "settle_ms": 472,
+     "step": "ime-composition-00-enter",
+     "step_ms": 2497
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 1,
+      "changes_while_marked": 1,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u306b",
+      "reason": "stage1",
+      "sel_len": 0,
+      "sel_loc": 3,
+      "stage": "stage1",
+      "text": "ab\u306b"
+     },
+     "settle_ms": 552,
+     "step": "ime-composition-01-stage1",
+     "step_ms": 4623
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 2,
+      "changes_while_marked": 2,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u306b\u307b",
+      "reason": "stage2",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "stage2",
+      "text": "ab\u306b\u307b"
+     },
+     "settle_ms": 534,
+     "step": "ime-composition-02-stage2",
+     "step_ms": 4573
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 3,
+      "changes_while_marked": 3,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u65e5\u672c",
+      "reason": "stage3",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "stage3",
+      "text": "ab\u65e5\u672c"
+     },
+     "settle_ms": 546,
+     "step": "ime-composition-03-stage3",
+     "step_ms": 4546
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 4,
+      "changes_while_marked": 3,
+      "focus": true,
+      "marked": false,
+      "marked_text": "",
+      "reason": "commit",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "committed",
+      "text": "ab\u65e5\u672c"
+     },
+     "settle_ms": 554,
+     "step": "ime-composition-04-commit",
+     "step_ms": 4510
+    }
+   ],
+   "total_step_ms": 20749
+  },
+  {
+   "final_receipt": {
+    "change_events": 4,
+    "changes_while_marked": 3,
+    "focus": true,
+    "marked": false,
+    "marked_text": "",
+    "reason": "commit",
+    "sel_len": 0,
+    "sel_loc": 4,
+    "stage": "committed",
+    "text": "ab\u65e5\u672c"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "change_events": 0,
+      "changes_while_marked": 0,
+      "focus": false,
+      "marked": false,
+      "marked_text": "",
+      "reason": "appear",
+      "sel_len": 0,
+      "sel_loc": 2,
+      "stage": "idle",
+      "text": "ab"
+     },
+     "settle_ms": 486,
+     "step": "ime-composition-00-enter",
+     "step_ms": 2498
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 1,
+      "changes_while_marked": 1,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u306b",
+      "reason": "stage1",
+      "sel_len": 0,
+      "sel_loc": 3,
+      "stage": "stage1",
+      "text": "ab\u306b"
+     },
+     "settle_ms": 526,
+     "step": "ime-composition-01-stage1",
+     "step_ms": 4593
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 2,
+      "changes_while_marked": 2,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u306b\u307b",
+      "reason": "stage2",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "stage2",
+      "text": "ab\u306b\u307b"
+     },
+     "settle_ms": 553,
+     "step": "ime-composition-02-stage2",
+     "step_ms": 4485
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 3,
+      "changes_while_marked": 3,
+      "focus": true,
+      "marked": true,
+      "marked_text": "\u65e5\u672c",
+      "reason": "stage3",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "stage3",
+      "text": "ab\u65e5\u672c"
+     },
+     "settle_ms": 558,
+     "step": "ime-composition-03-stage3",
+     "step_ms": 4555
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_events": 4,
+      "changes_while_marked": 3,
+      "focus": true,
+      "marked": false,
+      "marked_text": "",
+      "reason": "commit",
+      "sel_len": 0,
+      "sel_loc": 4,
+      "stage": "committed",
+      "text": "ab\u65e5\u672c"
+     },
+     "settle_ms": 560,
+     "step": "ime-composition-04-commit",
+     "step_ms": 4515
+    }
+   ],
+   "total_step_ms": 20646
+  }
+ ]
+}

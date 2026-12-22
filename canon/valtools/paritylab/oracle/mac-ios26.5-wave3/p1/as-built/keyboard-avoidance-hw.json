@@ -1,0 +1,773 @@
+{
+ "probe": "keyboard-avoidance-hw",
+ "runs": [
+  {
+   "final_receipt": {
+    "accessory_frame": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "accessory_inside_keyboard_frame": true,
+    "command_receipts": "cmd+k,down,tab",
+    "first_responder": "none",
+    "hardware_keyboard_present": true,
+    "inline_above_keyboard": true,
+    "inline_text": "ab",
+    "key_commands": "k,down,tab",
+    "keyboard_frame": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "keyboard_visible": false,
+    "pinned_above_keyboard": true,
+    "pinned_gap": 71.67,
+    "pinned_text": ""
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 490,
+     "step": "keyboard-avoidance-hw-00-enter",
+     "step_ms": 5684
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 1029,
+     "step": "keyboard-avoidance-hw-01-focus-inline",
+     "step_ms": 5093
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 569,
+     "step": "keyboard-avoidance-hw-02-type",
+     "step_ms": 3311
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 561,
+     "step": "keyboard-avoidance-hw-03-commands",
+     "step_ms": 2165
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 480,
+     "step": "keyboard-avoidance-hw-04-interactive-dismiss",
+     "step_ms": 4650
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "pinned",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       539,
+       402,
+       335
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 557,
+     "step": "keyboard-avoidance-hw-05-focus-pinned",
+     "step_ms": 4724
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 490,
+     "step": "keyboard-avoidance-hw-06-dismiss",
+     "step_ms": 4649
+    }
+   ],
+   "total_step_ms": 30276
+  },
+  {
+   "final_receipt": {
+    "accessory_frame": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "accessory_inside_keyboard_frame": true,
+    "command_receipts": "cmd+k,down,tab",
+    "first_responder": "none",
+    "hardware_keyboard_present": true,
+    "inline_above_keyboard": true,
+    "inline_text": "ab",
+    "key_commands": "k,down,tab",
+    "keyboard_frame": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "keyboard_visible": false,
+    "pinned_above_keyboard": true,
+    "pinned_gap": 71.67,
+    "pinned_text": ""
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 487,
+     "step": "keyboard-avoidance-hw-00-enter",
+     "step_ms": 5714
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 1058,
+     "step": "keyboard-avoidance-hw-01-focus-inline",
+     "step_ms": 5023
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 563,
+     "step": "keyboard-avoidance-hw-02-type",
+     "step_ms": 3258
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 552,
+     "step": "keyboard-avoidance-hw-03-commands",
+     "step_ms": 2183
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 491,
+     "step": "keyboard-avoidance-hw-04-interactive-dismiss",
+     "step_ms": 4674
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "pinned",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       539,
+       402,
+       335
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 541,
+     "step": "keyboard-avoidance-hw-05-focus-pinned",
+     "step_ms": 4677
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 498,
+     "step": "keyboard-avoidance-hw-06-dismiss",
+     "step_ms": 4662
+    }
+   ],
+   "total_step_ms": 30191
+  },
+  {
+   "final_receipt": {
+    "accessory_frame": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "accessory_inside_keyboard_frame": true,
+    "command_receipts": "cmd+k,down,tab",
+    "first_responder": "none",
+    "hardware_keyboard_present": true,
+    "inline_above_keyboard": true,
+    "inline_text": "ab",
+    "key_commands": "k,down,tab",
+    "keyboard_frame": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "keyboard_visible": false,
+    "pinned_above_keyboard": true,
+    "pinned_gap": 71.67,
+    "pinned_text": ""
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 497,
+     "step": "keyboard-avoidance-hw-00-enter",
+     "step_ms": 5715
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 1056,
+     "step": "keyboard-avoidance-hw-01-focus-inline",
+     "step_ms": 5022
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 529,
+     "step": "keyboard-avoidance-hw-02-type",
+     "step_ms": 3303
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       495,
+       402,
+       44
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "inline",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       495,
+       402,
+       379
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 562,
+     "step": "keyboard-avoidance-hw-03-commands",
+     "step_ms": 2182
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 463,
+     "step": "keyboard-avoidance-hw-04-interactive-dismiss",
+     "step_ms": 4652
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "pinned",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       539,
+       402,
+       335
+      ],
+      "keyboard_visible": true,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 37.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 558,
+     "step": "keyboard-avoidance-hw-05-focus-pinned",
+     "step_ms": 4701
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "accessory_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "accessory_inside_keyboard_frame": true,
+      "command_receipts": "cmd+k,down,tab",
+      "first_responder": "none",
+      "hardware_keyboard_present": true,
+      "inline_above_keyboard": true,
+      "inline_text": "ab",
+      "key_commands": "k,down,tab",
+      "keyboard_frame": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "keyboard_visible": false,
+      "pinned_above_keyboard": true,
+      "pinned_gap": 71.67,
+      "pinned_text": ""
+     },
+     "settle_ms": 486,
+     "step": "keyboard-avoidance-hw-06-dismiss",
+     "step_ms": 4634
+    }
+   ],
+   "total_step_ms": 30209
+  }
+ ]
+}

@@ -1,0 +1,109 @@
+{
+ "probe": "engine-sdk-smoke",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.engine.receipt",
+      "parity.engine.touch",
+      "receipt:parity.engine.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 527,
+     "step": "engine-sdk-smoke-00-enter",
+     "step_ms": 8135,
+     "why": "route target missing or not hittable: parity.route.engine-sdk-smoke; expect missing: parity.engine.receipt; expect missing: parity.engine.touch; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.engine.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 511,
+     "step": "engine-sdk-smoke-01-touch",
+     "step_ms": 7863,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "wait",
+     "expect_false": [
+      "receipt:parity.engine.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 560,
+     "step": "engine-sdk-smoke-02-settle",
+     "step_ms": 8290,
+     "why": "receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 24288
+  },
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.engine.receipt",
+      "parity.engine.touch",
+      "receipt:parity.engine.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 529,
+     "step": "engine-sdk-smoke-00-enter",
+     "step_ms": 8128,
+     "why": "route target missing or not hittable: parity.route.engine-sdk-smoke; expect missing: parity.engine.receipt; expect missing: parity.engine.touch; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.engine.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 524,
+     "step": "engine-sdk-smoke-01-touch",
+     "step_ms": 7847,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "wait",
+     "expect_false": [
+      "receipt:parity.engine.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 529,
+     "step": "engine-sdk-smoke-02-settle",
+     "step_ms": 8239,
+     "why": "receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 24214
+  }
+ ]
+}

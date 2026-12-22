@@ -1,0 +1,245 @@
+{
+ "probe": "memory-warning",
+ "runs": [
+  {
+   "final_receipt": {
+    "alive_after_s": 2,
+    "host_injected": "unavailable",
+    "nscache_evictions": 0,
+    "order": "notification>view_controller",
+    "os_proc_available_memory_after": 0,
+    "os_proc_available_memory_before": 0,
+    "process_alive": true,
+    "reason": "alive",
+    "request_path": "private_selector",
+    "vc_warnings": 1,
+    "warning_notifs": 1
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 0,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "enter",
+      "request_path": "none",
+      "vc_warnings": 0,
+      "warning_notifs": 0
+     },
+     "settle_ms": 474,
+     "step": "memory-warning-00-enter",
+     "step_ms": 2675
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 0,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "notification>view_controller",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "warned",
+      "request_path": "private_selector",
+      "vc_warnings": 1,
+      "warning_notifs": 1
+     },
+     "settle_ms": 479,
+     "step": "memory-warning-01-run",
+     "step_ms": 2037
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 2,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "notification>view_controller",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "alive",
+      "request_path": "private_selector",
+      "vc_warnings": 1,
+      "warning_notifs": 1
+     },
+     "settle_ms": 482,
+     "step": "memory-warning-02-alive",
+     "step_ms": 2816
+    }
+   ],
+   "total_step_ms": 7528
+  },
+  {
+   "final_receipt": {
+    "alive_after_s": 2,
+    "host_injected": "unavailable",
+    "nscache_evictions": 0,
+    "order": "notification>view_controller",
+    "os_proc_available_memory_after": 0,
+    "os_proc_available_memory_before": 0,
+    "process_alive": true,
+    "reason": "alive",
+    "request_path": "private_selector",
+    "vc_warnings": 1,
+    "warning_notifs": 1
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 0,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "enter",
+      "request_path": "none",
+      "vc_warnings": 0,
+      "warning_notifs": 0
+     },
+     "settle_ms": 485,
+     "step": "memory-warning-00-enter",
+     "step_ms": 2735
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 0,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "notification>view_controller",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "warned",
+      "request_path": "private_selector",
+      "vc_warnings": 1,
+      "warning_notifs": 1
+     },
+     "settle_ms": 477,
+     "step": "memory-warning-01-run",
+     "step_ms": 2035
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 2,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "notification>view_controller",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "alive",
+      "request_path": "private_selector",
+      "vc_warnings": 1,
+      "warning_notifs": 1
+     },
+     "settle_ms": 463,
+     "step": "memory-warning-02-alive",
+     "step_ms": 2800
+    }
+   ],
+   "total_step_ms": 7570
+  },
+  {
+   "final_receipt": {
+    "alive_after_s": 2,
+    "host_injected": "unavailable",
+    "nscache_evictions": 0,
+    "order": "notification>view_controller",
+    "os_proc_available_memory_after": 0,
+    "os_proc_available_memory_before": 0,
+    "process_alive": true,
+    "reason": "alive",
+    "request_path": "private_selector",
+    "vc_warnings": 1,
+    "warning_notifs": 1
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 0,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "enter",
+      "request_path": "none",
+      "vc_warnings": 0,
+      "warning_notifs": 0
+     },
+     "settle_ms": 474,
+     "step": "memory-warning-00-enter",
+     "step_ms": 2687
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 0,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "notification>view_controller",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "warned",
+      "request_path": "private_selector",
+      "vc_warnings": 1,
+      "warning_notifs": 1
+     },
+     "settle_ms": 475,
+     "step": "memory-warning-01-run",
+     "step_ms": 2050
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "receipt": {
+      "alive_after_s": 2,
+      "host_injected": "unavailable",
+      "nscache_evictions": 0,
+      "order": "notification>view_controller",
+      "os_proc_available_memory_after": 0,
+      "os_proc_available_memory_before": 0,
+      "process_alive": true,
+      "reason": "alive",
+      "request_path": "private_selector",
+      "vc_warnings": 1,
+      "warning_notifs": 1
+     },
+     "settle_ms": 443,
+     "step": "memory-warning-02-alive",
+     "step_ms": 2761
+    }
+   ],
+   "total_step_ms": 7498
+  }
+ ]
+}

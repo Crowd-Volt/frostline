@@ -1,0 +1,81 @@
+{
+ "probe": "metal-capabilities",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.metal.receipt",
+      "parity.metal.run",
+      "receipt:parity.metal.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 511,
+     "step": "metal-capabilities-00-enter",
+     "step_ms": 8156,
+     "why": "route target missing or not hittable: parity.route.metal-capabilities; expect missing: parity.metal.receipt; expect missing: parity.metal.run; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.metal.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 525,
+     "step": "metal-capabilities-01-run",
+     "step_ms": 14047,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 22203
+  },
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.metal.receipt",
+      "parity.metal.run",
+      "receipt:parity.metal.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 521,
+     "step": "metal-capabilities-00-enter",
+     "step_ms": 8108,
+     "why": "route target missing or not hittable: parity.route.metal-capabilities; expect missing: parity.metal.receipt; expect missing: parity.metal.run; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.metal.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 516,
+     "step": "metal-capabilities-01-run",
+     "step_ms": 14188,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 22296
+  }
+ ]
+}

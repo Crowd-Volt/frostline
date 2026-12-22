@@ -1,0 +1,293 @@
+{
+ "probe": "pasteboard",
+ "runs": [
+  {
+   "final_receipt": {
+    "change_count_delta": 1,
+    "done": "complete",
+    "has_images": true,
+    "has_strings": true,
+    "has_urls": true,
+    "image_rt_h": 8,
+    "image_rt_w": 8,
+    "item_count": 1,
+    "multi_item_string": "frostline-paste-20261121",
+    "named_rt": "named-20261121",
+    "reason": "read",
+    "run": 1,
+    "sentinel": "frostline-paste-20261121",
+    "string_rt": "frostline-paste-20261121",
+    "target_focus": true,
+    "target_text": "frostline-paste-20261121",
+    "url_rt": "http://127.0.0.1/pasteboard"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle",
+      "reason": "appear",
+      "target_text": ""
+     },
+     "settle_ms": 690,
+     "step": "pasteboard-00-enter",
+     "step_ms": 2767
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_count_delta": 1,
+      "done": "complete",
+      "has_images": true,
+      "has_strings": true,
+      "has_urls": true,
+      "image_rt_h": 8,
+      "image_rt_w": 8,
+      "item_count": 1,
+      "multi_item_string": "frostline-paste-20261121",
+      "named_rt": "named-20261121",
+      "reason": "run",
+      "run": 1,
+      "sentinel": "frostline-paste-20261121",
+      "string_rt": "frostline-paste-20261121",
+      "target_text": "",
+      "url_rt": "http://127.0.0.1/pasteboard"
+     },
+     "settle_ms": 486,
+     "step": "pasteboard-01-run",
+     "step_ms": 2211
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 506,
+     "step": "pasteboard-02-paste-control",
+     "step_ms": 4510
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_count_delta": 1,
+      "done": "complete",
+      "has_images": true,
+      "has_strings": true,
+      "has_urls": true,
+      "image_rt_h": 8,
+      "image_rt_w": 8,
+      "item_count": 1,
+      "multi_item_string": "frostline-paste-20261121",
+      "named_rt": "named-20261121",
+      "reason": "read",
+      "run": 1,
+      "sentinel": "frostline-paste-20261121",
+      "string_rt": "frostline-paste-20261121",
+      "target_focus": true,
+      "target_text": "frostline-paste-20261121",
+      "url_rt": "http://127.0.0.1/pasteboard"
+     },
+     "settle_ms": 540,
+     "step": "pasteboard-03-read-target",
+     "step_ms": 4479
+    }
+   ],
+   "total_step_ms": 13967
+  },
+  {
+   "final_receipt": {
+    "change_count_delta": 1,
+    "done": "complete",
+    "has_images": true,
+    "has_strings": true,
+    "has_urls": true,
+    "image_rt_h": 8,
+    "image_rt_w": 8,
+    "item_count": 1,
+    "multi_item_string": "frostline-paste-20261121",
+    "named_rt": "named-20261121",
+    "reason": "read",
+    "run": 1,
+    "sentinel": "frostline-paste-20261121",
+    "string_rt": "frostline-paste-20261121",
+    "target_focus": true,
+    "target_text": "frostline-paste-20261121",
+    "url_rt": "http://127.0.0.1/pasteboard"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle",
+      "reason": "appear",
+      "target_text": ""
+     },
+     "settle_ms": 483,
+     "step": "pasteboard-00-enter",
+     "step_ms": 2540
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_count_delta": 1,
+      "done": "complete",
+      "has_images": true,
+      "has_strings": true,
+      "has_urls": true,
+      "image_rt_h": 8,
+      "image_rt_w": 8,
+      "item_count": 1,
+      "multi_item_string": "frostline-paste-20261121",
+      "named_rt": "named-20261121",
+      "reason": "run",
+      "run": 1,
+      "sentinel": "frostline-paste-20261121",
+      "string_rt": "frostline-paste-20261121",
+      "target_text": "",
+      "url_rt": "http://127.0.0.1/pasteboard"
+     },
+     "settle_ms": 468,
+     "step": "pasteboard-01-run",
+     "step_ms": 2175
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 527,
+     "step": "pasteboard-02-paste-control",
+     "step_ms": 4564
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_count_delta": 1,
+      "done": "complete",
+      "has_images": true,
+      "has_strings": true,
+      "has_urls": true,
+      "image_rt_h": 8,
+      "image_rt_w": 8,
+      "item_count": 1,
+      "multi_item_string": "frostline-paste-20261121",
+      "named_rt": "named-20261121",
+      "reason": "read",
+      "run": 1,
+      "sentinel": "frostline-paste-20261121",
+      "string_rt": "frostline-paste-20261121",
+      "target_focus": true,
+      "target_text": "frostline-paste-20261121",
+      "url_rt": "http://127.0.0.1/pasteboard"
+     },
+     "settle_ms": 520,
+     "step": "pasteboard-03-read-target",
+     "step_ms": 4472
+    }
+   ],
+   "total_step_ms": 13751
+  },
+  {
+   "final_receipt": {
+    "change_count_delta": 1,
+    "done": "complete",
+    "has_images": true,
+    "has_strings": true,
+    "has_urls": true,
+    "image_rt_h": 8,
+    "image_rt_w": 8,
+    "item_count": 1,
+    "multi_item_string": "frostline-paste-20261121",
+    "named_rt": "named-20261121",
+    "reason": "read",
+    "run": 1,
+    "sentinel": "frostline-paste-20261121",
+    "string_rt": "frostline-paste-20261121",
+    "target_focus": true,
+    "target_text": "frostline-paste-20261121",
+    "url_rt": "http://127.0.0.1/pasteboard"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle",
+      "reason": "appear",
+      "target_text": ""
+     },
+     "settle_ms": 473,
+     "step": "pasteboard-00-enter",
+     "step_ms": 2512
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_count_delta": 1,
+      "done": "complete",
+      "has_images": true,
+      "has_strings": true,
+      "has_urls": true,
+      "image_rt_h": 8,
+      "image_rt_w": 8,
+      "item_count": 1,
+      "multi_item_string": "frostline-paste-20261121",
+      "named_rt": "named-20261121",
+      "reason": "run",
+      "run": 1,
+      "sentinel": "frostline-paste-20261121",
+      "string_rt": "frostline-paste-20261121",
+      "target_text": "",
+      "url_rt": "http://127.0.0.1/pasteboard"
+     },
+     "settle_ms": 473,
+     "step": "pasteboard-01-run",
+     "step_ms": 2157
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 547,
+     "step": "pasteboard-02-paste-control",
+     "step_ms": 4625
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "change_count_delta": 1,
+      "done": "complete",
+      "has_images": true,
+      "has_strings": true,
+      "has_urls": true,
+      "image_rt_h": 8,
+      "image_rt_w": 8,
+      "item_count": 1,
+      "multi_item_string": "frostline-paste-20261121",
+      "named_rt": "named-20261121",
+      "reason": "read",
+      "run": 1,
+      "sentinel": "frostline-paste-20261121",
+      "string_rt": "frostline-paste-20261121",
+      "target_focus": true,
+      "target_text": "frostline-paste-20261121",
+      "url_rt": "http://127.0.0.1/pasteboard"
+     },
+     "settle_ms": 544,
+     "step": "pasteboard-03-read-target",
+     "step_ms": 4474
+    }
+   ],
+   "total_step_ms": 13768
+  }
+ ]
+}

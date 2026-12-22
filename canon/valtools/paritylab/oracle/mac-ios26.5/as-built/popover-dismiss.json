@@ -1,0 +1,305 @@
+{
+ "probe": "popover-dismiss",
+ "runs": [
+  {
+   "final_receipt": {
+    "dismiss_events": 1,
+    "inside_taps": 1,
+    "popover_frame": [],
+    "presented": false,
+    "reason": "trap",
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 0,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "appear",
+      "trap_taps": 0
+     },
+     "settle_ms": 466,
+     "step": "popover-dismiss-00-enter",
+     "step_ms": 2465
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 0,
+      "popover_frame": [
+       10,
+       157,
+       240,
+       153
+      ],
+      "presented": true,
+      "reason": "present",
+      "trap_taps": 0
+     },
+     "settle_ms": 474,
+     "step": "popover-dismiss-01-open",
+     "step_ms": 2389
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 1,
+      "popover_frame": [
+       10,
+       157,
+       240,
+       153
+      ],
+      "presented": true,
+      "reason": "inside",
+      "trap_taps": 0
+     },
+     "settle_ms": 478,
+     "step": "popover-dismiss-02-inside",
+     "step_ms": 2149
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 1,
+      "inside_taps": 1,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "did_dismiss",
+      "trap_taps": 0
+     },
+     "settle_ms": 468,
+     "step": "popover-dismiss-03-outside-tap-must-not-leak",
+     "step_ms": 2419
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 1,
+      "inside_taps": 1,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "trap",
+      "trap_taps": 1
+     },
+     "settle_ms": 470,
+     "step": "popover-dismiss-04-trap-after-dismiss",
+     "step_ms": 2082
+    }
+   ],
+   "total_step_ms": 11504
+  },
+  {
+   "final_receipt": {
+    "dismiss_events": 1,
+    "inside_taps": 1,
+    "popover_frame": [],
+    "presented": false,
+    "reason": "trap",
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 0,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "appear",
+      "trap_taps": 0
+     },
+     "settle_ms": 454,
+     "step": "popover-dismiss-00-enter",
+     "step_ms": 2425
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 0,
+      "popover_frame": [
+       10,
+       157,
+       240,
+       153
+      ],
+      "presented": true,
+      "reason": "present",
+      "trap_taps": 0
+     },
+     "settle_ms": 485,
+     "step": "popover-dismiss-01-open",
+     "step_ms": 2391
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 1,
+      "popover_frame": [
+       10,
+       157,
+       240,
+       153
+      ],
+      "presented": true,
+      "reason": "inside",
+      "trap_taps": 0
+     },
+     "settle_ms": 477,
+     "step": "popover-dismiss-02-inside",
+     "step_ms": 2145
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 1,
+      "inside_taps": 1,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "did_dismiss",
+      "trap_taps": 0
+     },
+     "settle_ms": 467,
+     "step": "popover-dismiss-03-outside-tap-must-not-leak",
+     "step_ms": 2404
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 1,
+      "inside_taps": 1,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "trap",
+      "trap_taps": 1
+     },
+     "settle_ms": 467,
+     "step": "popover-dismiss-04-trap-after-dismiss",
+     "step_ms": 2085
+    }
+   ],
+   "total_step_ms": 11450
+  },
+  {
+   "final_receipt": {
+    "dismiss_events": 1,
+    "inside_taps": 1,
+    "popover_frame": [],
+    "presented": false,
+    "reason": "trap",
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 0,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "appear",
+      "trap_taps": 0
+     },
+     "settle_ms": 461,
+     "step": "popover-dismiss-00-enter",
+     "step_ms": 2453
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 0,
+      "popover_frame": [
+       10,
+       157,
+       240,
+       153
+      ],
+      "presented": true,
+      "reason": "present",
+      "trap_taps": 0
+     },
+     "settle_ms": 482,
+     "step": "popover-dismiss-01-open",
+     "step_ms": 2366
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 0,
+      "inside_taps": 1,
+      "popover_frame": [
+       10,
+       157,
+       240,
+       153
+      ],
+      "presented": true,
+      "reason": "inside",
+      "trap_taps": 0
+     },
+     "settle_ms": 479,
+     "step": "popover-dismiss-02-inside",
+     "step_ms": 2140
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 1,
+      "inside_taps": 1,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "did_dismiss",
+      "trap_taps": 0
+     },
+     "settle_ms": 463,
+     "step": "popover-dismiss-03-outside-tap-must-not-leak",
+     "step_ms": 2398
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "dismiss_events": 1,
+      "inside_taps": 1,
+      "popover_frame": [],
+      "presented": false,
+      "reason": "trap",
+      "trap_taps": 1
+     },
+     "settle_ms": 469,
+     "step": "popover-dismiss-04-trap-after-dismiss",
+     "step_ms": 2092
+    }
+   ],
+   "total_step_ms": 11449
+  }
+ ]
+}

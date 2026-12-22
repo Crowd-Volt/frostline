@@ -1,0 +1,239 @@
+{
+ "probe": "scroll-indicator-refresh",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.scrollind.mode.paging",
+      "parity.scrollind.receipt",
+      "parity.scrollind.table",
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 533,
+     "step": "scroll-indicator-refresh-00-enter",
+     "step_ms": 8154,
+     "why": "route target missing or not hittable: parity.route.scroll-indicator-refresh; expect missing: parity.scrollind.receipt; expect missing: parity.scrollind.table; expect missing: parity.scrollind.mode.paging; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "drag",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 522,
+     "step": "scroll-indicator-refresh-01-pull",
+     "step_ms": 9998,
+     "why": "drag target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "swipe",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 497,
+     "step": "scroll-indicator-refresh-02-scroll",
+     "step_ms": 8844,
+     "why": "swipe target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap_status_bar",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 549,
+     "step": "scroll-indicator-refresh-03-status-tap",
+     "step_ms": 5257,
+     "why": "receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "parity.scrollind.pager"
+     ],
+     "ok": false,
+     "settle_ms": 533,
+     "step": "scroll-indicator-refresh-04-mode-paging",
+     "step_ms": 8818,
+     "why": "target does not exist; expect missing: parity.scrollind.pager"
+    },
+    {
+     "do": "swipe",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 525,
+     "step": "scroll-indicator-refresh-05-page",
+     "step_ms": 10229,
+     "why": "swipe target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "parity.scrollind.list"
+     ],
+     "ok": false,
+     "settle_ms": 526,
+     "step": "scroll-indicator-refresh-06-mode-list",
+     "step_ms": 8803,
+     "why": "target does not exist; expect missing: parity.scrollind.list"
+    },
+    {
+     "do": "drag",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 521,
+     "step": "scroll-indicator-refresh-07-list-pull",
+     "step_ms": 9676,
+     "why": "drag target does not exist; receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 69779
+  },
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.scrollind.mode.paging",
+      "parity.scrollind.receipt",
+      "parity.scrollind.table",
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 531,
+     "step": "scroll-indicator-refresh-00-enter",
+     "step_ms": 8144,
+     "why": "route target missing or not hittable: parity.route.scroll-indicator-refresh; expect missing: parity.scrollind.receipt; expect missing: parity.scrollind.table; expect missing: parity.scrollind.mode.paging; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "drag",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 529,
+     "step": "scroll-indicator-refresh-01-pull",
+     "step_ms": 9983,
+     "why": "drag target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "swipe",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 523,
+     "step": "scroll-indicator-refresh-02-scroll",
+     "step_ms": 9101,
+     "why": "swipe target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap_status_bar",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 550,
+     "step": "scroll-indicator-refresh-03-status-tap",
+     "step_ms": 5192,
+     "why": "receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "parity.scrollind.pager"
+     ],
+     "ok": false,
+     "settle_ms": 519,
+     "step": "scroll-indicator-refresh-04-mode-paging",
+     "step_ms": 8848,
+     "why": "target does not exist; expect missing: parity.scrollind.pager"
+    },
+    {
+     "do": "swipe",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 535,
+     "step": "scroll-indicator-refresh-05-page",
+     "step_ms": 9893,
+     "why": "swipe target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "parity.scrollind.list"
+     ],
+     "ok": false,
+     "settle_ms": 510,
+     "step": "scroll-indicator-refresh-06-mode-list",
+     "step_ms": 8807,
+     "why": "target does not exist; expect missing: parity.scrollind.list"
+    },
+    {
+     "do": "drag",
+     "expect_false": [
+      "receipt:parity.scrollind.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 531,
+     "step": "scroll-indicator-refresh-07-list-pull",
+     "step_ms": 9689,
+     "why": "drag target does not exist; receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 69657
+  }
+ ]
+}

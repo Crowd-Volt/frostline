@@ -1,0 +1,734 @@
+{
+ "probe": "glass-toolbar",
+ "runs": [
+  {
+   "final_receipt": {
+    "depth": 1,
+    "modal_bar_items": 1,
+    "modal_nav_bar": [
+     0,
+     62,
+     402,
+     54
+    ],
+    "nav_bar": [
+     0,
+     122.67,
+     402,
+     54
+    ],
+    "nav_items_right": 1,
+    "presented": false,
+    "reason": "appear",
+    "scroll_y": 760.67,
+    "tab": 0,
+    "tab_bar": [
+     0,
+     727.33,
+     402,
+     83
+    ],
+    "tab_items": 2,
+    "toolbar": [
+     0,
+     0,
+     402,
+     709.33
+    ],
+    "toolbar_hidden": false,
+    "toolbar_items": 5,
+    "top_title": "Glass Bars"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": -64,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       739,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 826,
+     "step": "glass-toolbar-00-enter",
+     "step_ms": 3059
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "decel",
+      "scroll_y": 760.67,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 571,
+     "step": "glass-toolbar-01-scroll",
+     "step_ms": 4757
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "depth": 2,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "pushed",
+      "scroll_y": 760.67,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 1,
+      "top_title": "Pushed"
+     },
+     "settle_ms": 561,
+     "step": "glass-toolbar-02-push",
+     "step_ms": 3288
+    },
+    {
+     "do": "nav_back",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": 760.67,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 573,
+     "step": "glass-toolbar-03-back",
+     "step_ms": 3088
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 491,
+     "step": "glass-toolbar-04-present",
+     "step_ms": 2798
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "modal_bar_items": 1,
+      "modal_nav_bar": [
+       0,
+       62,
+       402,
+       54
+      ],
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": 760.67,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 542,
+     "step": "glass-toolbar-05-dismiss",
+     "step_ms": 2741
+    }
+   ],
+   "total_step_ms": 19731
+  },
+  {
+   "final_receipt": {
+    "depth": 1,
+    "modal_bar_items": 1,
+    "modal_nav_bar": [
+     0,
+     62,
+     402,
+     54
+    ],
+    "nav_bar": [
+     0,
+     122.67,
+     402,
+     54
+    ],
+    "nav_items_right": 1,
+    "presented": false,
+    "reason": "appear",
+    "scroll_y": 756.33,
+    "tab": 0,
+    "tab_bar": [
+     0,
+     727.33,
+     402,
+     83
+    ],
+    "tab_items": 2,
+    "toolbar": [
+     0,
+     0,
+     402,
+     709.33
+    ],
+    "toolbar_hidden": false,
+    "toolbar_items": 5,
+    "top_title": "Glass Bars"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": -64,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       739,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 807,
+     "step": "glass-toolbar-00-enter",
+     "step_ms": 3076
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "decel",
+      "scroll_y": 756.33,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 596,
+     "step": "glass-toolbar-01-scroll",
+     "step_ms": 4917
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "depth": 2,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "pushed",
+      "scroll_y": 756.33,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 1,
+      "top_title": "Pushed"
+     },
+     "settle_ms": 558,
+     "step": "glass-toolbar-02-push",
+     "step_ms": 3322
+    },
+    {
+     "do": "nav_back",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": 756.33,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 590,
+     "step": "glass-toolbar-03-back",
+     "step_ms": 3146
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 504,
+     "step": "glass-toolbar-04-present",
+     "step_ms": 3043
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "modal_bar_items": 1,
+      "modal_nav_bar": [
+       0,
+       62,
+       402,
+       54
+      ],
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": 756.33,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 592,
+     "step": "glass-toolbar-05-dismiss",
+     "step_ms": 2839
+    }
+   ],
+   "total_step_ms": 20343
+  },
+  {
+   "final_receipt": {
+    "depth": 1,
+    "modal_bar_items": 1,
+    "modal_nav_bar": [
+     0,
+     62,
+     402,
+     54
+    ],
+    "nav_bar": [
+     0,
+     122.67,
+     402,
+     54
+    ],
+    "nav_items_right": 1,
+    "presented": false,
+    "reason": "appear",
+    "scroll_y": 756.33,
+    "tab": 0,
+    "tab_bar": [
+     0,
+     727.33,
+     402,
+     83
+    ],
+    "tab_items": 2,
+    "toolbar": [
+     0,
+     0,
+     402,
+     709.33
+    ],
+    "toolbar_hidden": false,
+    "toolbar_items": 5,
+    "top_title": "Glass Bars"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": -64,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       739,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 827,
+     "step": "glass-toolbar-00-enter",
+     "step_ms": 3089
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "decel",
+      "scroll_y": 756.33,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 597,
+     "step": "glass-toolbar-01-scroll",
+     "step_ms": 4833
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "depth": 2,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "pushed",
+      "scroll_y": 756.33,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 1,
+      "top_title": "Pushed"
+     },
+     "settle_ms": 567,
+     "step": "glass-toolbar-02-push",
+     "step_ms": 3277
+    },
+    {
+     "do": "nav_back",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": 756.33,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 586,
+     "step": "glass-toolbar-03-back",
+     "step_ms": 3099
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 479,
+     "step": "glass-toolbar-04-present",
+     "step_ms": 2982
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "depth": 1,
+      "modal_bar_items": 1,
+      "modal_nav_bar": [
+       0,
+       62,
+       402,
+       54
+      ],
+      "nav_bar": [
+       0,
+       122.67,
+       402,
+       54
+      ],
+      "nav_items_right": 1,
+      "presented": false,
+      "reason": "appear",
+      "scroll_y": 756.33,
+      "tab": 0,
+      "tab_bar": [
+       0,
+       727.33,
+       402,
+       83
+      ],
+      "tab_items": 2,
+      "toolbar": [
+       0,
+       0,
+       402,
+       709.33
+      ],
+      "toolbar_hidden": false,
+      "toolbar_items": 5,
+      "top_title": "Glass Bars"
+     },
+     "settle_ms": 599,
+     "step": "glass-toolbar-05-dismiss",
+     "step_ms": 2799
+    }
+   ],
+   "total_step_ms": 20079
+  }
+ ]
+}

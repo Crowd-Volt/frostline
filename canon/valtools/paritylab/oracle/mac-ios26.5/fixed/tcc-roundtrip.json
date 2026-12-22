@@ -1,0 +1,314 @@
+{
+ "probe": "tcc-roundtrip",
+ "runs": [
+  {
+   "final_receipt": {
+    "camera_status": "notDetermined",
+    "contacts_before": "notDetermined",
+    "contacts_status": "authorized",
+    "error": "none",
+    "granted": true,
+    "location_status": "notDetermined",
+    "mic_status": "notDetermined",
+    "notif_status": "0",
+    "reason": "callback",
+    "request_count": 1,
+    "requested": true,
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_status": "notDetermined",
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "appear",
+      "requested": false,
+      "trap_taps": 0
+     },
+     "settle_ms": 698,
+     "step": "tcc-roundtrip-00-enter",
+     "step_ms": 2722
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "notDetermined",
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "appear",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 0
+     },
+     "settle_ms": 462,
+     "step": "tcc-roundtrip-01-request",
+     "step_ms": 2041
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "authorized",
+      "error": "none",
+      "granted": true,
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "callback",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 0
+     },
+     "settle_ms": 464,
+     "step": "tcc-roundtrip-02-allow-prompt",
+     "step_ms": 4085,
+     "tapped_chain": [
+      "Continue",
+      "Share All*"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "authorized",
+      "error": "none",
+      "granted": true,
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "callback",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 1
+     },
+     "settle_ms": 462,
+     "step": "tcc-roundtrip-03-trap",
+     "step_ms": 2042
+    }
+   ],
+   "total_step_ms": 10890
+  },
+  {
+   "final_receipt": {
+    "camera_status": "notDetermined",
+    "contacts_before": "notDetermined",
+    "contacts_status": "authorized",
+    "error": "none",
+    "granted": true,
+    "location_status": "notDetermined",
+    "mic_status": "notDetermined",
+    "notif_status": "0",
+    "reason": "callback",
+    "request_count": 1,
+    "requested": true,
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_status": "notDetermined",
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "appear",
+      "requested": false,
+      "trap_taps": 0
+     },
+     "settle_ms": 697,
+     "step": "tcc-roundtrip-00-enter",
+     "step_ms": 2692
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "notDetermined",
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "appear",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 0
+     },
+     "settle_ms": 461,
+     "step": "tcc-roundtrip-01-request",
+     "step_ms": 2039
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "authorized",
+      "error": "none",
+      "granted": true,
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "callback",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 0
+     },
+     "settle_ms": 463,
+     "step": "tcc-roundtrip-02-allow-prompt",
+     "step_ms": 4288,
+     "tapped_chain": [
+      "Continue",
+      "Share All*"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "authorized",
+      "error": "none",
+      "granted": true,
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "callback",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 1
+     },
+     "settle_ms": 465,
+     "step": "tcc-roundtrip-03-trap",
+     "step_ms": 2015
+    }
+   ],
+   "total_step_ms": 11034
+  },
+  {
+   "final_receipt": {
+    "camera_status": "notDetermined",
+    "contacts_before": "notDetermined",
+    "contacts_status": "authorized",
+    "error": "none",
+    "granted": true,
+    "location_status": "notDetermined",
+    "mic_status": "notDetermined",
+    "notif_status": "0",
+    "reason": "callback",
+    "request_count": 1,
+    "requested": true,
+    "trap_taps": 1
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_status": "notDetermined",
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "appear",
+      "requested": false,
+      "trap_taps": 0
+     },
+     "settle_ms": 690,
+     "step": "tcc-roundtrip-00-enter",
+     "step_ms": 2688
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "notDetermined",
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "appear",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 0
+     },
+     "settle_ms": 464,
+     "step": "tcc-roundtrip-01-request",
+     "step_ms": 2039
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "authorized",
+      "error": "none",
+      "granted": true,
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "callback",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 0
+     },
+     "settle_ms": 472,
+     "step": "tcc-roundtrip-02-allow-prompt",
+     "step_ms": 4278,
+     "tapped_chain": [
+      "Continue",
+      "Share All*"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "camera_status": "notDetermined",
+      "contacts_before": "notDetermined",
+      "contacts_status": "authorized",
+      "error": "none",
+      "granted": true,
+      "location_status": "notDetermined",
+      "mic_status": "notDetermined",
+      "notif_status": "0",
+      "reason": "callback",
+      "request_count": 1,
+      "requested": true,
+      "trap_taps": 1
+     },
+     "settle_ms": 460,
+     "step": "tcc-roundtrip-03-trap",
+     "step_ms": 2014
+    }
+   ],
+   "total_step_ms": 11019
+  }
+ ]
+}

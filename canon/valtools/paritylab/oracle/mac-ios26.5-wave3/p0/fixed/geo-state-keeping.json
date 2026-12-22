@@ -1,0 +1,1259 @@
+{
+ "probe": "geo-state-keeping",
+ "runs": [
+  {
+   "final_receipt": {
+    "baseline_ready": true,
+    "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+    "detent_kept": true,
+    "drawable_size": [
+     1110,
+     84
+    ],
+    "drawable_size_ok": true,
+    "field_text_kept": true,
+    "first_responder_kept": true,
+    "idiom": "phone",
+    "in_flight_request": "started",
+    "in_flight_request_alive": true,
+    "launches_in_process": 1,
+    "layout_settled_frames": 4,
+    "media_position_monotonic": true,
+    "media_position_s": 11.23,
+    "orientation": "portrait",
+    "pid": 66957,
+    "pid_unchanged": true,
+    "popover_anchor_in_bounds": true,
+    "popover_kept": true,
+    "reason": "transition",
+    "safe_area_insets": [
+     62,
+     0,
+     34,
+     0
+    ],
+    "scale": 3,
+    "scene_bounds": [
+     0,
+     0,
+     402,
+     874
+    ],
+    "scroll_anchor_kept": true,
+    "selection_kept": true,
+    "sheet_kept": true,
+    "size_class_tuple": "compact/regular",
+    "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact,compact/compact>compact/regular",
+    "transition_calls": 4,
+    "transition_sizes": "874x402>402x874>874x402>402x874",
+    "window_bounds": [
+     0,
+     0,
+     402,
+     874
+    ]
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": false,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "idiom": "phone",
+      "in_flight_request": "none",
+      "in_flight_request_alive": false,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "media_position_monotonic": true,
+      "media_position_s": 0,
+      "orientation": "portrait",
+      "pid": 66957,
+      "pid_unchanged": true,
+      "reason": "enter",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"\",\"first_responder\":\"none\",\"popover_anchor_rect\":[],\"popover_frame\":[],\"popover_presented\":false,\"scroll_anchor_row\":0,\"selection\":[0,0],\"sheet_detent\":\"none\",\"sheet_presented\":false}",
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 740,
+     "step": "geo-state-keeping-00-enter",
+     "step_ms": 8403
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "media_position_monotonic": true,
+      "media_position_s": 6.4,
+      "orientation": "portrait",
+      "pid": 66957,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "baseline",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 809,
+     "step": "geo-state-keeping-01-setup",
+     "step_ms": 2955
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       2154,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 6.98,
+      "orientation": "landscapeRight",
+      "pid": 66957,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/compact",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[24,60,160,40],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 1103,
+     "step": "geo-state-keeping-02-rotate-1",
+     "step_ms": 1476
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 8.45,
+      "orientation": "portrait",
+      "pid": 66957,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1367,
+     "step": "geo-state-keeping-03-rotate-2",
+     "step_ms": 1409
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       2154,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 9.85,
+      "orientation": "landscapeLeft",
+      "pid": 66957,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/compact",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[24,60,160,40],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+      "transition_calls": 3,
+      "transition_sizes": "874x402>402x874>874x402",
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 1320,
+     "step": "geo-state-keeping-04-rotate-3",
+     "step_ms": 1365
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 11.23,
+      "orientation": "portrait",
+      "pid": 66957,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 4,
+      "transition_sizes": "874x402>402x874>874x402>402x874",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1325,
+     "step": "geo-state-keeping-05-rotate-4",
+     "step_ms": 1406
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 595,
+     "step": "geo-state-keeping-06-dismiss-popover",
+     "step_ms": 2803
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 767,
+     "step": "geo-state-keeping-07-dismiss-sheet",
+     "step_ms": 2513
+    }
+   ],
+   "total_step_ms": 22330
+  },
+  {
+   "final_receipt": {
+    "baseline_ready": true,
+    "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+    "detent_kept": true,
+    "drawable_size": [
+     1110,
+     84
+    ],
+    "drawable_size_ok": true,
+    "field_text_kept": true,
+    "first_responder_kept": true,
+    "idiom": "phone",
+    "in_flight_request": "started",
+    "in_flight_request_alive": true,
+    "launches_in_process": 1,
+    "layout_settled_frames": 4,
+    "media_position_monotonic": true,
+    "media_position_s": 11.65,
+    "orientation": "portrait",
+    "pid": 71857,
+    "pid_unchanged": true,
+    "popover_anchor_in_bounds": true,
+    "popover_kept": true,
+    "reason": "transition",
+    "safe_area_insets": [
+     62,
+     0,
+     34,
+     0
+    ],
+    "scale": 3,
+    "scene_bounds": [
+     0,
+     0,
+     402,
+     874
+    ],
+    "scroll_anchor_kept": true,
+    "selection_kept": true,
+    "sheet_kept": true,
+    "size_class_tuple": "compact/regular",
+    "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact,compact/compact>compact/regular",
+    "transition_calls": 4,
+    "transition_sizes": "874x402>402x874>874x402>402x874",
+    "window_bounds": [
+     0,
+     0,
+     402,
+     874
+    ]
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": false,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "idiom": "phone",
+      "in_flight_request": "none",
+      "in_flight_request_alive": false,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "media_position_monotonic": true,
+      "media_position_s": 0,
+      "orientation": "portrait",
+      "pid": 71857,
+      "pid_unchanged": true,
+      "reason": "enter",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"\",\"first_responder\":\"none\",\"popover_anchor_rect\":[],\"popover_frame\":[],\"popover_presented\":false,\"scroll_anchor_row\":0,\"selection\":[0,0],\"sheet_detent\":\"none\",\"sheet_presented\":false}",
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 739,
+     "step": "geo-state-keeping-00-enter",
+     "step_ms": 8403
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "media_position_monotonic": true,
+      "media_position_s": 6.48,
+      "orientation": "portrait",
+      "pid": 71857,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "baseline",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 831,
+     "step": "geo-state-keeping-01-setup",
+     "step_ms": 2980
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       2154,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 7.1,
+      "orientation": "landscapeRight",
+      "pid": 71857,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/compact",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[24,60,160,40],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 1095,
+     "step": "geo-state-keeping-02-rotate-1",
+     "step_ms": 1472
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 8.57,
+      "orientation": "portrait",
+      "pid": 71857,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1633,
+     "step": "geo-state-keeping-03-rotate-2",
+     "step_ms": 1679
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       2154,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 10.23,
+      "orientation": "landscapeLeft",
+      "pid": 71857,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/compact",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[24,60,160,40],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+      "transition_calls": 3,
+      "transition_sizes": "874x402>402x874>874x402",
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 1048,
+     "step": "geo-state-keeping-04-rotate-3",
+     "step_ms": 1407
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 11.65,
+      "orientation": "portrait",
+      "pid": 71857,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 4,
+      "transition_sizes": "874x402>402x874>874x402>402x874",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1353,
+     "step": "geo-state-keeping-05-rotate-4",
+     "step_ms": 1439
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 587,
+     "step": "geo-state-keeping-06-dismiss-popover",
+     "step_ms": 2827
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 759,
+     "step": "geo-state-keeping-07-dismiss-sheet",
+     "step_ms": 2513
+    }
+   ],
+   "total_step_ms": 22720
+  },
+  {
+   "final_receipt": {
+    "baseline_ready": true,
+    "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+    "detent_kept": true,
+    "drawable_size": [
+     1110,
+     84
+    ],
+    "drawable_size_ok": true,
+    "field_text_kept": true,
+    "first_responder_kept": true,
+    "idiom": "phone",
+    "in_flight_request": "started",
+    "in_flight_request_alive": true,
+    "launches_in_process": 1,
+    "layout_settled_frames": 4,
+    "media_position_monotonic": true,
+    "media_position_s": 11.5,
+    "orientation": "portrait",
+    "pid": 76842,
+    "pid_unchanged": true,
+    "popover_anchor_in_bounds": true,
+    "popover_kept": true,
+    "reason": "transition",
+    "safe_area_insets": [
+     62,
+     0,
+     34,
+     0
+    ],
+    "scale": 3,
+    "scene_bounds": [
+     0,
+     0,
+     402,
+     874
+    ],
+    "scroll_anchor_kept": true,
+    "selection_kept": true,
+    "sheet_kept": true,
+    "size_class_tuple": "compact/regular",
+    "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+    "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact,compact/compact>compact/regular",
+    "transition_calls": 4,
+    "transition_sizes": "874x402>402x874>874x402>402x874",
+    "window_bounds": [
+     0,
+     0,
+     402,
+     874
+    ]
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": false,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "idiom": "phone",
+      "in_flight_request": "none",
+      "in_flight_request_alive": false,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "media_position_monotonic": true,
+      "media_position_s": 0,
+      "orientation": "portrait",
+      "pid": 76842,
+      "pid_unchanged": true,
+      "reason": "enter",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"\",\"first_responder\":\"none\",\"popover_anchor_rect\":[],\"popover_frame\":[],\"popover_presented\":false,\"scroll_anchor_row\":0,\"selection\":[0,0],\"sheet_detent\":\"none\",\"sheet_presented\":false}",
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 734,
+     "step": "geo-state-keeping-00-enter",
+     "step_ms": 8401
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": -1,
+      "media_position_monotonic": true,
+      "media_position_s": 6.37,
+      "orientation": "portrait",
+      "pid": 76842,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "baseline",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "",
+      "transition_calls": 0,
+      "transition_sizes": "",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 802,
+     "step": "geo-state-keeping-01-setup",
+     "step_ms": 2927
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       2154,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 7.08,
+      "orientation": "landscapeRight",
+      "pid": 76842,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/compact",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[24,60,160,40],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact",
+      "transition_calls": 1,
+      "transition_sizes": "874x402",
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 1338,
+     "step": "geo-state-keeping-02-rotate-1",
+     "step_ms": 1385
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 8.48,
+      "orientation": "portrait",
+      "pid": 76842,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 2,
+      "transition_sizes": "874x402>402x874",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1643,
+     "step": "geo-state-keeping-03-rotate-2",
+     "step_ms": 1689
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       2154,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 10.13,
+      "orientation": "landscapeLeft",
+      "pid": 76842,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       0,
+       62,
+       20,
+       62
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       874,
+       402
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/compact",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[24,60,160,40],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact",
+      "transition_calls": 3,
+      "transition_sizes": "874x402>402x874>874x402",
+      "window_bounds": [
+       0,
+       0,
+       874,
+       402
+      ]
+     },
+     "settle_ms": 1319,
+     "step": "geo-state-keeping-04-rotate-3",
+     "step_ms": 1367
+    },
+    {
+     "do": "rotate",
+     "ok": true,
+     "receipt": {
+      "baseline_ready": true,
+      "baseline_state": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[17,360,180,113],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "detent_kept": true,
+      "drawable_size": [
+       1110,
+       84
+      ],
+      "drawable_size_ok": true,
+      "field_text_kept": true,
+      "first_responder_kept": true,
+      "idiom": "phone",
+      "in_flight_request": "started",
+      "in_flight_request_alive": true,
+      "launches_in_process": 1,
+      "layout_settled_frames": 4,
+      "media_position_monotonic": true,
+      "media_position_s": 11.5,
+      "orientation": "portrait",
+      "pid": 76842,
+      "pid_unchanged": true,
+      "popover_anchor_in_bounds": true,
+      "popover_kept": true,
+      "reason": "transition",
+      "safe_area_insets": [
+       62,
+       0,
+       34,
+       0
+      ],
+      "scale": 3,
+      "scene_bounds": [
+       0,
+       0,
+       402,
+       874
+      ],
+      "scroll_anchor_kept": true,
+      "selection_kept": true,
+      "sheet_kept": true,
+      "size_class_tuple": "compact/regular",
+      "state_now": "{\"field_text\":\"keepme\",\"first_responder\":\"field\",\"popover_anchor_rect\":[31.039999999999999,472.63999999999999,153.63,38.409999999999997],\"popover_frame\":[184,30,193,100],\"popover_presented\":true,\"scroll_anchor_row\":17,\"selection\":[2,2],\"sheet_detent\":\"com.apple.UIKit.medium\",\"sheet_presented\":true}",
+      "trait_change_log": "compact/regular>compact/compact,compact/compact>compact/regular,compact/regular>compact/compact,compact/compact>compact/regular",
+      "transition_calls": 4,
+      "transition_sizes": "874x402>402x874>874x402>402x874",
+      "window_bounds": [
+       0,
+       0,
+       402,
+       874
+      ]
+     },
+     "settle_ms": 1647,
+     "step": "geo-state-keeping-05-rotate-4",
+     "step_ms": 1736
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 574,
+     "step": "geo-state-keeping-06-dismiss-popover",
+     "step_ms": 2801
+    },
+    {
+     "do": "tap_at",
+     "ok": true,
+     "settle_ms": 757,
+     "step": "geo-state-keeping-07-dismiss-sheet",
+     "step_ms": 2493
+    }
+   ],
+   "total_step_ms": 22799
+  }
+ ]
+}

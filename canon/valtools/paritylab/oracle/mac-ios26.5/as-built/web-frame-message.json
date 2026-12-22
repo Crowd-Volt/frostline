@@ -1,0 +1,305 @@
+{
+ "probe": "web-frame-message",
+ "runs": [
+  {
+   "final_receipt": {
+    "eval_result": "ack:swift",
+    "frame_ready": true,
+    "last_reply": "pong:1",
+    "loaded": true,
+    "loaded_msgs": 1,
+    "native_ack_count": 1,
+    "ping_count": 1,
+    "reason": "message",
+    "reply_requests": 1,
+    "reply_seen_count": 1,
+    "sequence": "loaded,frame-ready,native-ack,ping,reply-seen"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "eval_result": "",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 0,
+      "ping_count": 0,
+      "reason": "message",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready"
+     },
+     "settle_ms": 440,
+     "step": "web-frame-message-00-enter",
+     "step_ms": 4246
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 0,
+      "reason": "native_eval",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready,native-ack"
+     },
+     "settle_ms": 524,
+     "step": "web-frame-message-01-native-to-js-roundtrip",
+     "step_ms": 2154
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 1,
+      "reason": "message",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready,native-ack,ping"
+     },
+     "settle_ms": 503,
+     "step": "web-frame-message-02-web-button-ping",
+     "step_ms": 2162
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "pong:1",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 1,
+      "reason": "message",
+      "reply_requests": 1,
+      "reply_seen_count": 1,
+      "sequence": "loaded,frame-ready,native-ack,ping,reply-seen"
+     },
+     "settle_ms": 511,
+     "step": "web-frame-message-03-web-button-reply",
+     "step_ms": 2172
+    }
+   ],
+   "total_step_ms": 10734
+  },
+  {
+   "final_receipt": {
+    "eval_result": "ack:swift",
+    "frame_ready": true,
+    "last_reply": "pong:1",
+    "loaded": true,
+    "loaded_msgs": 1,
+    "native_ack_count": 1,
+    "ping_count": 1,
+    "reason": "message",
+    "reply_requests": 1,
+    "reply_seen_count": 1,
+    "sequence": "loaded,frame-ready,native-ack,ping,reply-seen"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "eval_result": "",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 0,
+      "ping_count": 0,
+      "reason": "message",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready"
+     },
+     "settle_ms": 463,
+     "step": "web-frame-message-00-enter",
+     "step_ms": 4553
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 0,
+      "reason": "native_eval",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready,native-ack"
+     },
+     "settle_ms": 508,
+     "step": "web-frame-message-01-native-to-js-roundtrip",
+     "step_ms": 2140
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 1,
+      "reason": "message",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready,native-ack,ping"
+     },
+     "settle_ms": 504,
+     "step": "web-frame-message-02-web-button-ping",
+     "step_ms": 2131
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "pong:1",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 1,
+      "reason": "message",
+      "reply_requests": 1,
+      "reply_seen_count": 1,
+      "sequence": "loaded,frame-ready,native-ack,ping,reply-seen"
+     },
+     "settle_ms": 517,
+     "step": "web-frame-message-03-web-button-reply",
+     "step_ms": 2238
+    }
+   ],
+   "total_step_ms": 11062
+  },
+  {
+   "final_receipt": {
+    "eval_result": "ack:swift",
+    "frame_ready": true,
+    "last_reply": "pong:1",
+    "loaded": true,
+    "loaded_msgs": 1,
+    "native_ack_count": 1,
+    "ping_count": 1,
+    "reason": "message",
+    "reply_requests": 1,
+    "reply_seen_count": 1,
+    "sequence": "loaded,frame-ready,native-ack,ping,reply-seen"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "eval_result": "",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 0,
+      "ping_count": 0,
+      "reason": "message",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready"
+     },
+     "settle_ms": 1139,
+     "step": "web-frame-message-00-enter",
+     "step_ms": 4213
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 0,
+      "reason": "native_eval",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready,native-ack"
+     },
+     "settle_ms": 525,
+     "step": "web-frame-message-01-native-to-js-roundtrip",
+     "step_ms": 2148
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 1,
+      "reason": "message",
+      "reply_requests": 0,
+      "reply_seen_count": 0,
+      "sequence": "loaded,frame-ready,native-ack,ping"
+     },
+     "settle_ms": 511,
+     "step": "web-frame-message-02-web-button-ping",
+     "step_ms": 2172
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "eval_result": "ack:swift",
+      "frame_ready": true,
+      "last_reply": "pong:1",
+      "loaded": true,
+      "loaded_msgs": 1,
+      "native_ack_count": 1,
+      "ping_count": 1,
+      "reason": "message",
+      "reply_requests": 1,
+      "reply_seen_count": 1,
+      "sequence": "loaded,frame-ready,native-ack,ping,reply-seen"
+     },
+     "settle_ms": 515,
+     "step": "web-frame-message-03-web-button-reply",
+     "step_ms": 2183
+    }
+   ],
+   "total_step_ms": 10716
+  }
+ ]
+}

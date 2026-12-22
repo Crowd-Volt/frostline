@@ -1,0 +1,155 @@
+{
+ "probe": "keychain",
+ "runs": [
+  {
+   "final_receipt": {
+    "add": 0,
+    "copy": 0,
+    "copy_after_delete": -25300,
+    "copy_after_update": 0,
+    "copy_after_update_value": "s3cret-v2",
+    "copy_value": "s3cret",
+    "delete": 0,
+    "delete_again": -25300,
+    "done": "complete",
+    "duplicate_add": -25299,
+    "update": 0
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 465,
+     "step": "keychain-00-enter",
+     "step_ms": 2472
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "add": 0,
+      "copy": 0,
+      "copy_after_delete": -25300,
+      "copy_after_update": 0,
+      "copy_after_update_value": "s3cret-v2",
+      "copy_value": "s3cret",
+      "delete": 0,
+      "delete_again": -25300,
+      "done": "complete",
+      "duplicate_add": -25299,
+      "update": 0
+     },
+     "settle_ms": 464,
+     "step": "keychain-01-run",
+     "step_ms": 2021
+    }
+   ],
+   "total_step_ms": 4493
+  },
+  {
+   "final_receipt": {
+    "add": 0,
+    "copy": 0,
+    "copy_after_delete": -25300,
+    "copy_after_update": 0,
+    "copy_after_update_value": "s3cret-v2",
+    "copy_value": "s3cret",
+    "delete": 0,
+    "delete_again": -25300,
+    "done": "complete",
+    "duplicate_add": -25299,
+    "update": 0
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 465,
+     "step": "keychain-00-enter",
+     "step_ms": 2490
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "add": 0,
+      "copy": 0,
+      "copy_after_delete": -25300,
+      "copy_after_update": 0,
+      "copy_after_update_value": "s3cret-v2",
+      "copy_value": "s3cret",
+      "delete": 0,
+      "delete_again": -25300,
+      "done": "complete",
+      "duplicate_add": -25299,
+      "update": 0
+     },
+     "settle_ms": 464,
+     "step": "keychain-01-run",
+     "step_ms": 2030
+    }
+   ],
+   "total_step_ms": 4520
+  },
+  {
+   "final_receipt": {
+    "add": 0,
+    "copy": 0,
+    "copy_after_delete": -25300,
+    "copy_after_update": 0,
+    "copy_after_update_value": "s3cret-v2",
+    "copy_value": "s3cret",
+    "delete": 0,
+    "delete_again": -25300,
+    "done": "complete",
+    "duplicate_add": -25299,
+    "update": 0
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 460,
+     "step": "keychain-00-enter",
+     "step_ms": 2485
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "add": 0,
+      "copy": 0,
+      "copy_after_delete": -25300,
+      "copy_after_update": 0,
+      "copy_after_update_value": "s3cret-v2",
+      "copy_value": "s3cret",
+      "delete": 0,
+      "delete_again": -25300,
+      "done": "complete",
+      "duplicate_add": -25299,
+      "update": 0
+     },
+     "settle_ms": 469,
+     "step": "keychain-01-run",
+     "step_ms": 2013
+    }
+   ],
+   "total_step_ms": 4498
+  }
+ ]
+}

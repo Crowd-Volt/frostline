@@ -1,0 +1,233 @@
+{
+ "probe": "url-replay",
+ "runs": [
+  {
+   "final_receipt": {
+    "body_len": 1792,
+    "body_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+    "callback_order": "redirect,redirect,response,data,complete",
+    "cancel_error_code": -999,
+    "chunks_before_cancel": 1,
+    "etag_first_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+    "etag_first_status": 200,
+    "etag_second_len": 1792,
+    "etag_second_sha_same": true,
+    "etag_second_status": 200,
+    "final_status": 200,
+    "phase": "done",
+    "redirect_chain": "302,302,200",
+    "redirect_count": 2,
+    "redirect_error": 0,
+    "run": 1,
+    "server": "ready",
+    "server_if_none_match_seen": 1,
+    "server_requests": 6,
+    "server_sent_200_etag": 1,
+    "server_sent_304": 1,
+    "server_stream_closed_early": 1,
+    "server_stream_completed": 0,
+    "stream_error_domain": "NSURLErrorDomain"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "phase": "idle"
+     },
+     "settle_ms": 453,
+     "step": "url-replay-00-enter",
+     "step_ms": 5298
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "body_len": 1792,
+      "body_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+      "callback_order": "redirect,redirect,response,data,complete",
+      "cancel_error_code": -999,
+      "chunks_before_cancel": 1,
+      "etag_first_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+      "etag_first_status": 200,
+      "etag_second_len": 1792,
+      "etag_second_sha_same": true,
+      "etag_second_status": 200,
+      "final_status": 200,
+      "phase": "done",
+      "redirect_chain": "302,302,200",
+      "redirect_count": 2,
+      "redirect_error": 0,
+      "run": 1,
+      "server": "ready",
+      "server_if_none_match_seen": 1,
+      "server_requests": 6,
+      "server_sent_200_etag": 1,
+      "server_sent_304": 1,
+      "server_stream_closed_early": 1,
+      "server_stream_completed": 0,
+      "stream_error_domain": "NSURLErrorDomain"
+     },
+     "settle_ms": 472,
+     "step": "url-replay-01-run",
+     "step_ms": 3020
+    }
+   ],
+   "total_step_ms": 8318
+  },
+  {
+   "final_receipt": {
+    "body_len": 1792,
+    "body_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+    "callback_order": "redirect,redirect,response,data,complete",
+    "cancel_error_code": -999,
+    "chunks_before_cancel": 1,
+    "etag_first_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+    "etag_first_status": 200,
+    "etag_second_len": 1792,
+    "etag_second_sha_same": true,
+    "etag_second_status": 200,
+    "final_status": 200,
+    "phase": "done",
+    "redirect_chain": "302,302,200",
+    "redirect_count": 2,
+    "redirect_error": 0,
+    "run": 1,
+    "server": "ready",
+    "server_if_none_match_seen": 1,
+    "server_requests": 6,
+    "server_sent_200_etag": 1,
+    "server_sent_304": 1,
+    "server_stream_closed_early": 1,
+    "server_stream_completed": 0,
+    "stream_error_domain": "NSURLErrorDomain"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "phase": "idle"
+     },
+     "settle_ms": 457,
+     "step": "url-replay-00-enter",
+     "step_ms": 5364
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "body_len": 1792,
+      "body_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+      "callback_order": "redirect,redirect,response,data,complete",
+      "cancel_error_code": -999,
+      "chunks_before_cancel": 1,
+      "etag_first_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+      "etag_first_status": 200,
+      "etag_second_len": 1792,
+      "etag_second_sha_same": true,
+      "etag_second_status": 200,
+      "final_status": 200,
+      "phase": "done",
+      "redirect_chain": "302,302,200",
+      "redirect_count": 2,
+      "redirect_error": 0,
+      "run": 1,
+      "server": "ready",
+      "server_if_none_match_seen": 1,
+      "server_requests": 6,
+      "server_sent_200_etag": 1,
+      "server_sent_304": 1,
+      "server_stream_closed_early": 1,
+      "server_stream_completed": 0,
+      "stream_error_domain": "NSURLErrorDomain"
+     },
+     "settle_ms": 473,
+     "step": "url-replay-01-run",
+     "step_ms": 3029
+    }
+   ],
+   "total_step_ms": 8393
+  },
+  {
+   "final_receipt": {
+    "body_len": 1792,
+    "body_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+    "callback_order": "redirect,redirect,response,data,complete",
+    "cancel_error_code": -999,
+    "chunks_before_cancel": 1,
+    "etag_first_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+    "etag_first_status": 200,
+    "etag_second_len": 1792,
+    "etag_second_sha_same": true,
+    "etag_second_status": 200,
+    "final_status": 200,
+    "phase": "done",
+    "redirect_chain": "302,302,200",
+    "redirect_count": 2,
+    "redirect_error": 0,
+    "run": 1,
+    "server": "ready",
+    "server_if_none_match_seen": 1,
+    "server_requests": 6,
+    "server_sent_200_etag": 1,
+    "server_sent_304": 1,
+    "server_stream_closed_early": 1,
+    "server_stream_completed": 0,
+    "stream_error_domain": "NSURLErrorDomain"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "phase": "idle"
+     },
+     "settle_ms": 463,
+     "step": "url-replay-00-enter",
+     "step_ms": 5474
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "body_len": 1792,
+      "body_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+      "callback_order": "redirect,redirect,response,data,complete",
+      "cancel_error_code": -999,
+      "chunks_before_cancel": 1,
+      "etag_first_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+      "etag_first_status": 200,
+      "etag_second_len": 1792,
+      "etag_second_sha_same": true,
+      "etag_second_status": 200,
+      "final_status": 200,
+      "phase": "done",
+      "redirect_chain": "302,302,200",
+      "redirect_count": 2,
+      "redirect_error": 0,
+      "run": 1,
+      "server": "ready",
+      "server_if_none_match_seen": 1,
+      "server_requests": 6,
+      "server_sent_200_etag": 1,
+      "server_sent_304": 1,
+      "server_stream_closed_early": 1,
+      "server_stream_completed": 0,
+      "stream_error_domain": "NSURLErrorDomain"
+     },
+     "settle_ms": 456,
+     "step": "url-replay-01-run",
+     "step_ms": 2986
+    }
+   ],
+   "total_step_ms": 8460
+  }
+ ]
+}

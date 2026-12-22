@@ -1,0 +1,214 @@
+{
+  "app": "parityprobe",
+  "bundle": "dev.frostline.parity.probe",
+  "nodes": [
+    {
+      "d": 0,
+      "enabled": true,
+      "frame": [
+        0,
+        0,
+        402,
+        874
+      ],
+      "i": 0,
+      "id": "",
+      "label": "ParityProbe",
+      "p": -1,
+      "selected": false,
+      "type": "application",
+      "type_raw": 2
+    },
+    {
+      "d": 1,
+      "enabled": true,
+      "frame": [
+        0,
+        0,
+        402,
+        874
+      ],
+      "i": 1,
+      "id": "",
+      "label": "",
+      "p": 0,
+      "selected": false,
+      "type": "window",
+      "type_raw": 4
+    },
+    {
+      "d": 2,
+      "enabled": true,
+      "frame": [
+        0,
+        0,
+        402,
+        874
+      ],
+      "i": 2,
+      "id": "",
+      "label": "",
+      "p": 1,
+      "selected": false,
+      "type": "other",
+      "type_raw": 1
+    },
+    {
+      "d": 3,
+      "enabled": true,
+      "frame": [
+        0,
+        0,
+        402,
+        874
+      ],
+      "i": 3,
+      "id": "",
+      "label": "",
+      "p": 2,
+      "selected": false,
+      "type": "other",
+      "type_raw": 1
+    },
+    {
+      "d": 4,
+      "enabled": true,
+      "frame": [
+        0,
+        0,
+        402,
+        874
+      ],
+      "i": 4,
+      "id": "",
+      "label": "",
+      "p": 3,
+      "selected": false,
+      "type": "other",
+      "type_raw": 1
+    },
+    {
+      "d": 5,
+      "enabled": true,
+      "frame": [
+        0,
+        0,
+        402,
+        874
+      ],
+      "i": 5,
+      "id": "",
+      "label": "",
+      "p": 4,
+      "selected": false,
+      "type": "other",
+      "type_raw": 1
+    },
+    {
+      "d": 6,
+      "enabled": true,
+      "frame": [
+        0,
+        0,
+        402,
+        874
+      ],
+      "i": 6,
+      "id": "",
+      "label": "",
+      "p": 5,
+      "selected": false,
+      "type": "collectionView",
+      "type_raw": 32
+    },
+    {
+      "d": 7,
+      "enabled": true,
+      "frame": [
+        16,
+        97,
+        370,
+        52
+      ],
+      "hittable": true,
+      "i": 8,
+      "id": "",
+      "label": "",
+      "p": 6,
+      "selected": false,
+      "type": "cell",
+      "type_raw": 75
+    },
+    {
+      "d": 8,
+      "enabled": true,
+      "frame": [
+        16,
+        97,
+        370,
+        52
+      ],
+      "i": 11,
+      "id": "",
+      "label": "",
+      "p": 8,
+      "selected": false,
+      "type": "other",
+      "type_raw": 1
+    },
+    {
+      "d": 9,
+      "enabled": true,
+      "frame": [
+        16,
+        97,
+        370,
+        52
+      ],
+      "i": 12,
+      "id": "",
+      "label": "",
+      "p": 11,
+      "selected": false,
+      "type": "other",
+      "type_raw": 1
+    },
+    {
+      "d": 10,
+      "enabled": true,
+      "frame": [
+        16,
+        97,
+        370,
+        52
+      ],
+      "i": 13,
+      "id": "",
+      "label": "",
+      "p": 12,
+      "selected": false,
+      "type": "other",
+      "type_raw": 1
+    },
+    {
+      "d": 11,
+      "enabled": true,
+      "frame": [
+        32,
+        112,
+        338,
+        22
+      ],
+      "hittable": true,
+      "i": 14,
+      "id": "kb.name",
+      "label": "",
+      "p": 13,
+      "placeholder": "Name",
+      "selected": false,
+      "type": "textField",
+      "type_raw": 49
+    }
+  ],
+  "step": "keyboards-00"
+}

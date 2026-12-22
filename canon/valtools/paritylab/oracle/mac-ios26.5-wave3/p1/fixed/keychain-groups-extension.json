@@ -1,0 +1,230 @@
+{
+ "probe": "keychain-groups-extension",
+ "runs": [
+  {
+   "final_receipt": {
+    "extension_present": false,
+    "group_container_present": false,
+    "start_keychain_status": 0,
+    "start_keychain_value": "frostline-group-20261121",
+    "start_suite_value": "frostline-group-20261121",
+    "wrote": false
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "extension_present": false,
+      "group_container_present": false,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "",
+      "wrote": false
+     },
+     "settle_ms": 458,
+     "step": "keychain-groups-extension-00-enter",
+     "step_ms": 5943
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "after_write_keychain_status": 0,
+      "after_write_keychain_value": "frostline-group-20261121",
+      "after_write_suite_value": "frostline-group-20261121",
+      "assigned_group_has_bundle_id": true,
+      "explicit_group_status": -34018,
+      "extension_present": false,
+      "group_container_present": false,
+      "keychain_add_status": 0,
+      "keychain_attr_status": 0,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "",
+      "suite_nonnil": true,
+      "wrote": true
+     },
+     "settle_ms": 459,
+     "step": "keychain-groups-extension-01-write",
+     "step_ms": 2049
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 460,
+     "step": "keychain-groups-extension-02-home",
+     "step_ms": 4056
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "extension_present": false,
+      "group_container_present": false,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "frostline-group-20261121",
+      "wrote": false
+     },
+     "settle_ms": 477,
+     "step": "keychain-groups-extension-03-relaunch",
+     "step_ms": 4525
+    }
+   ],
+   "total_step_ms": 16573
+  },
+  {
+   "final_receipt": {
+    "extension_present": false,
+    "group_container_present": false,
+    "start_keychain_status": 0,
+    "start_keychain_value": "frostline-group-20261121",
+    "start_suite_value": "frostline-group-20261121",
+    "wrote": false
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "extension_present": false,
+      "group_container_present": false,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "",
+      "wrote": false
+     },
+     "settle_ms": 457,
+     "step": "keychain-groups-extension-00-enter",
+     "step_ms": 5717
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "after_write_keychain_status": 0,
+      "after_write_keychain_value": "frostline-group-20261121",
+      "after_write_suite_value": "frostline-group-20261121",
+      "assigned_group_has_bundle_id": true,
+      "explicit_group_status": -34018,
+      "extension_present": false,
+      "group_container_present": false,
+      "keychain_add_status": 0,
+      "keychain_attr_status": 0,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "",
+      "suite_nonnil": true,
+      "wrote": true
+     },
+     "settle_ms": 463,
+     "step": "keychain-groups-extension-01-write",
+     "step_ms": 2025
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 470,
+     "step": "keychain-groups-extension-02-home",
+     "step_ms": 4058
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "extension_present": false,
+      "group_container_present": false,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "frostline-group-20261121",
+      "wrote": false
+     },
+     "settle_ms": 466,
+     "step": "keychain-groups-extension-03-relaunch",
+     "step_ms": 4555
+    }
+   ],
+   "total_step_ms": 16355
+  },
+  {
+   "final_receipt": {
+    "extension_present": false,
+    "group_container_present": false,
+    "start_keychain_status": 0,
+    "start_keychain_value": "frostline-group-20261121",
+    "start_suite_value": "frostline-group-20261121",
+    "wrote": false
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "extension_present": false,
+      "group_container_present": false,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "",
+      "wrote": false
+     },
+     "settle_ms": 457,
+     "step": "keychain-groups-extension-00-enter",
+     "step_ms": 5759
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "after_write_keychain_status": 0,
+      "after_write_keychain_value": "frostline-group-20261121",
+      "after_write_suite_value": "frostline-group-20261121",
+      "assigned_group_has_bundle_id": true,
+      "explicit_group_status": -34018,
+      "extension_present": false,
+      "group_container_present": false,
+      "keychain_add_status": 0,
+      "keychain_attr_status": 0,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "",
+      "suite_nonnil": true,
+      "wrote": true
+     },
+     "settle_ms": 462,
+     "step": "keychain-groups-extension-01-write",
+     "step_ms": 2024
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 466,
+     "step": "keychain-groups-extension-02-home",
+     "step_ms": 4061
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "receipt": {
+      "extension_present": false,
+      "group_container_present": false,
+      "start_keychain_status": 0,
+      "start_keychain_value": "frostline-group-20261121",
+      "start_suite_value": "frostline-group-20261121",
+      "wrote": false
+     },
+     "settle_ms": 477,
+     "step": "keychain-groups-extension-03-relaunch",
+     "step_ms": 4578
+    }
+   ],
+   "total_step_ms": 16422
+  }
+ ]
+}

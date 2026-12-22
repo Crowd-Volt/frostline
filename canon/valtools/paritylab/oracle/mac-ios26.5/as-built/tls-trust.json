@@ -1,0 +1,212 @@
+{
+ "probe": "tls-trust",
+ "runs": [
+  {
+   "final_receipt": {
+    "default_body": "",
+    "default_error": "NSURLErrorDomain#-999",
+    "default_eval_error": "-67901",
+    "default_eval_ok": false,
+    "default_rejected": true,
+    "default_status": 0,
+    "done": "roundtrip",
+    "fixture": "ok",
+    "listener": "ready",
+    "pinned_body": "",
+    "pinned_error": "NSURLErrorDomain#-999",
+    "pinned_eval_error": "-67901",
+    "pinned_eval_ok": false,
+    "pinned_status": 0,
+    "server_saw_request": false,
+    "verify_date": "2026-01-01T13:05:00Z"
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 466,
+     "step": "tls-trust-00-enter",
+     "step_ms": 2489
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.tls.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "default_body": "",
+      "default_error": "NSURLErrorDomain#-999",
+      "default_eval_error": "-67901",
+      "default_eval_ok": false,
+      "default_rejected": true,
+      "default_status": 0,
+      "done": "roundtrip",
+      "fixture": "ok",
+      "listener": "ready",
+      "pinned_body": "",
+      "pinned_error": "NSURLErrorDomain#-999",
+      "pinned_eval_error": "-67901",
+      "pinned_eval_ok": false,
+      "pinned_status": 0,
+      "server_saw_request": false,
+      "verify_date": "2026-01-01T13:05:00Z"
+     },
+     "receipt_mismatch": [
+      "pinned_status=0!=200",
+      "pinned_body=!=tls-ok",
+      "pinned_eval_ok=0!=1"
+     ],
+     "settle_ms": 453,
+     "step": "tls-trust-01-run",
+     "step_ms": 8111,
+     "why": "receipt mismatch: pinned_status=0!=200,pinned_body=!=tls-ok,pinned_eval_ok=0!=1"
+    }
+   ],
+   "total_step_ms": 10600
+  },
+  {
+   "final_receipt": {
+    "default_body": "",
+    "default_error": "NSURLErrorDomain#-999",
+    "default_eval_error": "-67901",
+    "default_eval_ok": false,
+    "default_rejected": true,
+    "default_status": 0,
+    "done": "roundtrip",
+    "fixture": "ok",
+    "listener": "ready",
+    "pinned_body": "",
+    "pinned_error": "NSURLErrorDomain#-999",
+    "pinned_eval_error": "-67901",
+    "pinned_eval_ok": false,
+    "pinned_status": 0,
+    "server_saw_request": false,
+    "verify_date": "2026-01-01T13:05:00Z"
+   },
+   "pass": false,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 465,
+     "step": "tls-trust-00-enter",
+     "step_ms": 2486
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.tls.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "default_body": "",
+      "default_error": "NSURLErrorDomain#-999",
+      "default_eval_error": "-67901",
+      "default_eval_ok": false,
+      "default_rejected": true,
+      "default_status": 0,
+      "done": "roundtrip",
+      "fixture": "ok",
+      "listener": "ready",
+      "pinned_body": "",
+      "pinned_error": "NSURLErrorDomain#-999",
+      "pinned_eval_error": "-67901",
+      "pinned_eval_ok": false,
+      "pinned_status": 0,
+      "server_saw_request": false,
+      "verify_date": "2026-01-01T13:05:00Z"
+     },
+     "receipt_mismatch": [
+      "pinned_eval_ok=0!=1",
+      "pinned_status=0!=200",
+      "pinned_body=!=tls-ok"
+     ],
+     "settle_ms": 452,
+     "step": "tls-trust-01-run",
+     "step_ms": 8058,
+     "why": "receipt mismatch: pinned_eval_ok=0!=1,pinned_status=0!=200,pinned_body=!=tls-ok"
+    }
+   ],
+   "total_step_ms": 10544
+  },
+  {
+   "final_receipt": {
+    "default_body": "",
+    "default_error": "NSURLErrorDomain#-999",
+    "default_eval_error": "-67901",
+    "default_eval_ok": false,
+    "default_rejected": true,
+    "default_status": 0,
+    "done": "roundtrip",
+    "fixture": "ok",
+    "listener": "ready",
+    "pinned_body": "",
+    "pinned_error": "NSURLErrorDomain#-999",
+    "pinned_eval_error": "-67901",
+    "pinned_eval_ok": false,
+    "pinned_status": 0,
+    "server_saw_request": false,
+    "verify_date": "2026-01-01T13:05:00Z"
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 458,
+     "step": "tls-trust-00-enter",
+     "step_ms": 2487
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.tls.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "default_body": "",
+      "default_error": "NSURLErrorDomain#-999",
+      "default_eval_error": "-67901",
+      "default_eval_ok": false,
+      "default_rejected": true,
+      "default_status": 0,
+      "done": "roundtrip",
+      "fixture": "ok",
+      "listener": "ready",
+      "pinned_body": "",
+      "pinned_error": "NSURLErrorDomain#-999",
+      "pinned_eval_error": "-67901",
+      "pinned_eval_ok": false,
+      "pinned_status": 0,
+      "server_saw_request": false,
+      "verify_date": "2026-01-01T13:05:00Z"
+     },
+     "receipt_mismatch": [
+      "pinned_eval_ok=0!=1",
+      "pinned_status=0!=200",
+      "pinned_body=!=tls-ok"
+     ],
+     "settle_ms": 452,
+     "step": "tls-trust-01-run",
+     "step_ms": 8022,
+     "why": "receipt mismatch: pinned_eval_ok=0!=1,pinned_status=0!=200,pinned_body=!=tls-ok"
+    }
+   ],
+   "total_step_ms": 10509
+  }
+ ]
+}

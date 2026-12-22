@@ -1,0 +1,179 @@
+{
+ "probe": "video-scrub",
+ "runs": [
+  {
+   "final_receipt": {
+    "clip_source": "asset_writer",
+    "done": true,
+    "duration_s": 1,
+    "generated": true,
+    "generator_colors_ok": "1,1,1,1",
+    "generator_errors": 0,
+    "item_ready": true,
+    "natural_size": "160x90",
+    "presented_frame_index": "6,2,9,0",
+    "pts_monotonic": true,
+    "reader_frames": 12,
+    "seek_error_frames": 0,
+    "started": true,
+    "video_tracks": 1,
+    "writer_error": "none"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "generated": false
+     },
+     "settle_ms": 465,
+     "step": "video-scrub-00-enter",
+     "step_ms": 5652
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "clip_source": "asset_writer",
+      "done": true,
+      "duration_s": 1,
+      "generated": true,
+      "generator_colors_ok": "1,1,1,1",
+      "generator_errors": 0,
+      "item_ready": true,
+      "natural_size": "160x90",
+      "presented_frame_index": "6,2,9,0",
+      "pts_monotonic": true,
+      "reader_frames": 12,
+      "seek_error_frames": 0,
+      "started": true,
+      "video_tracks": 1,
+      "writer_error": "none"
+     },
+     "settle_ms": 1109,
+     "step": "video-scrub-01-run",
+     "step_ms": 2661
+    }
+   ],
+   "total_step_ms": 8313
+  },
+  {
+   "final_receipt": {
+    "clip_source": "asset_writer",
+    "done": true,
+    "duration_s": 1,
+    "generated": true,
+    "generator_colors_ok": "1,1,1,1",
+    "generator_errors": 0,
+    "item_ready": true,
+    "natural_size": "160x90",
+    "presented_frame_index": "6,2,9,0",
+    "pts_monotonic": true,
+    "reader_frames": 12,
+    "seek_error_frames": 0,
+    "started": true,
+    "video_tracks": 1,
+    "writer_error": "none"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "generated": false
+     },
+     "settle_ms": 449,
+     "step": "video-scrub-00-enter",
+     "step_ms": 5471
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "clip_source": "asset_writer",
+      "done": true,
+      "duration_s": 1,
+      "generated": true,
+      "generator_colors_ok": "1,1,1,1",
+      "generator_errors": 0,
+      "item_ready": true,
+      "natural_size": "160x90",
+      "presented_frame_index": "6,2,9,0",
+      "pts_monotonic": true,
+      "reader_frames": 12,
+      "seek_error_frames": 0,
+      "started": true,
+      "video_tracks": 1,
+      "writer_error": "none"
+     },
+     "settle_ms": 1101,
+     "step": "video-scrub-01-run",
+     "step_ms": 2644
+    }
+   ],
+   "total_step_ms": 8115
+  },
+  {
+   "final_receipt": {
+    "clip_source": "asset_writer",
+    "done": true,
+    "duration_s": 1,
+    "generated": true,
+    "generator_colors_ok": "1,1,1,1",
+    "generator_errors": 0,
+    "item_ready": true,
+    "natural_size": "160x90",
+    "presented_frame_index": "6,2,9,0",
+    "pts_monotonic": true,
+    "reader_frames": 12,
+    "seek_error_frames": 0,
+    "started": true,
+    "video_tracks": 1,
+    "writer_error": "none"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "generated": false
+     },
+     "settle_ms": 447,
+     "step": "video-scrub-00-enter",
+     "step_ms": 5497
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "clip_source": "asset_writer",
+      "done": true,
+      "duration_s": 1,
+      "generated": true,
+      "generator_colors_ok": "1,1,1,1",
+      "generator_errors": 0,
+      "item_ready": true,
+      "natural_size": "160x90",
+      "presented_frame_index": "6,2,9,0",
+      "pts_monotonic": true,
+      "reader_frames": 12,
+      "seek_error_frames": 0,
+      "started": true,
+      "video_tracks": 1,
+      "writer_error": "none"
+     },
+     "settle_ms": 1122,
+     "step": "video-scrub-01-run",
+     "step_ms": 2685
+    }
+   ],
+   "total_step_ms": 8182
+  }
+ ]
+}

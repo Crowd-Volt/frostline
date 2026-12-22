@@ -1,0 +1,302 @@
+{
+ "probe": "bg-task-window",
+ "runs": [
+  {
+   "final_receipt": {
+    "began": false,
+    "persisted_bytes": 65536,
+    "persisted_end_calls": 1,
+    "persisted_expired": 0,
+    "persisted_file_size": 65536,
+    "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+    "persisted_present": true,
+    "persisted_protection": "none",
+    "persisted_remaining_finite": false,
+    "register_ok": true
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_present": false,
+      "register_ok": true
+     },
+     "settle_ms": 442,
+     "step": "bg-task-window-00-enter",
+     "step_ms": 5461
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 467,
+     "step": "bg-task-window-01-submit",
+     "step_ms": 1941
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "began": true,
+      "fg_remaining_unlimited": true,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "task_valid": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 459,
+     "step": "bg-task-window-02-begin",
+     "step_ms": 1947
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 477,
+     "step": "bg-task-window-03-home",
+     "step_ms": 4578
+    },
+    {
+     "do": "relaunch",
+     "expect_false": [
+      "receipt:parity.bgtask.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "began": false,
+      "persisted_bytes": 65536,
+      "persisted_end_calls": 1,
+      "persisted_expired": 0,
+      "persisted_file_size": 65536,
+      "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+      "persisted_present": true,
+      "persisted_protection": "none",
+      "persisted_remaining_finite": false,
+      "register_ok": true
+     },
+     "receipt_mismatch": [
+      "persisted_remaining_finite=0!=1"
+     ],
+     "settle_ms": 468,
+     "step": "bg-task-window-04-relaunch",
+     "step_ms": 9667,
+     "why": "receipt mismatch: persisted_remaining_finite=0!=1"
+    }
+   ],
+   "total_step_ms": 23594
+  },
+  {
+   "final_receipt": {
+    "began": false,
+    "persisted_bytes": 65536,
+    "persisted_end_calls": 1,
+    "persisted_expired": 0,
+    "persisted_file_size": 65536,
+    "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+    "persisted_present": true,
+    "persisted_protection": "none",
+    "persisted_remaining_finite": false,
+    "register_ok": true
+   },
+   "pass": false,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_present": false,
+      "register_ok": true
+     },
+     "settle_ms": 435,
+     "step": "bg-task-window-00-enter",
+     "step_ms": 5428
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 470,
+     "step": "bg-task-window-01-submit",
+     "step_ms": 1956
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "began": true,
+      "fg_remaining_unlimited": true,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "task_valid": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 471,
+     "step": "bg-task-window-02-begin",
+     "step_ms": 1963
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 460,
+     "step": "bg-task-window-03-home",
+     "step_ms": 4570
+    },
+    {
+     "do": "relaunch",
+     "expect_false": [
+      "receipt:parity.bgtask.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "began": false,
+      "persisted_bytes": 65536,
+      "persisted_end_calls": 1,
+      "persisted_expired": 0,
+      "persisted_file_size": 65536,
+      "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+      "persisted_present": true,
+      "persisted_protection": "none",
+      "persisted_remaining_finite": false,
+      "register_ok": true
+     },
+     "receipt_mismatch": [
+      "persisted_remaining_finite=0!=1"
+     ],
+     "settle_ms": 468,
+     "step": "bg-task-window-04-relaunch",
+     "step_ms": 9786,
+     "why": "receipt mismatch: persisted_remaining_finite=0!=1"
+    }
+   ],
+   "total_step_ms": 23703
+  },
+  {
+   "final_receipt": {
+    "began": false,
+    "persisted_bytes": 65536,
+    "persisted_end_calls": 1,
+    "persisted_expired": 0,
+    "persisted_file_size": 65536,
+    "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+    "persisted_present": true,
+    "persisted_protection": "none",
+    "persisted_remaining_finite": false,
+    "register_ok": true
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "persisted_present": false,
+      "register_ok": true
+     },
+     "settle_ms": 445,
+     "step": "bg-task-window-00-enter",
+     "step_ms": 5357
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "began": false,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 472,
+     "step": "bg-task-window-01-submit",
+     "step_ms": 1967
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "app_state": "active",
+      "began": true,
+      "fg_remaining_unlimited": true,
+      "permitted_ids": 2,
+      "persisted_present": false,
+      "processing_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "refresh_submit_error": "BGTaskSchedulerErrorDomain#1",
+      "register_ok": true,
+      "task_valid": true,
+      "unknown_id_submit_error": "BGTaskSchedulerErrorDomain#3"
+     },
+     "settle_ms": 469,
+     "step": "bg-task-window-02-begin",
+     "step_ms": 1941
+    },
+    {
+     "do": "home",
+     "ok": true,
+     "settle_ms": 470,
+     "step": "bg-task-window-03-home",
+     "step_ms": 4571
+    },
+    {
+     "do": "relaunch",
+     "expect_false": [
+      "receipt:parity.bgtask.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "began": false,
+      "persisted_bytes": 65536,
+      "persisted_end_calls": 1,
+      "persisted_expired": 0,
+      "persisted_file_size": 65536,
+      "persisted_order": "begin>did_enter_background>chunk1>chunk2>chunk3>chunk4>chunk5>chunk6>chunk7>chunk8>write_done>end",
+      "persisted_present": true,
+      "persisted_protection": "none",
+      "persisted_remaining_finite": false,
+      "register_ok": true
+     },
+     "receipt_mismatch": [
+      "persisted_remaining_finite=0!=1"
+     ],
+     "settle_ms": 464,
+     "step": "bg-task-window-04-relaunch",
+     "step_ms": 9524,
+     "why": "receipt mismatch: persisted_remaining_finite=0!=1"
+    }
+   ],
+   "total_step_ms": 23360
+  }
+ ]
+}

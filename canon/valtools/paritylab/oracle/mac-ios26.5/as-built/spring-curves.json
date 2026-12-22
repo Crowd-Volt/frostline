@@ -1,0 +1,71 @@
+{
+ "probe": "spring-curves",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 469,
+     "step": "spring-curves-00-enter",
+     "step_ms": 2409
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 912,
+     "step": "spring-curves-01-animate",
+     "step_ms": 2446
+    }
+   ],
+   "total_step_ms": 4855
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "spring-curves-00-enter",
+     "step_ms": 2362
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 903,
+     "step": "spring-curves-01-animate",
+     "step_ms": 2423
+    }
+   ],
+   "total_step_ms": 4785
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "spring-curves-00-enter",
+     "step_ms": 2374
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 885,
+     "step": "spring-curves-01-animate",
+     "step_ms": 2431
+    }
+   ],
+   "total_step_ms": 4805
+  }
+ ]
+}

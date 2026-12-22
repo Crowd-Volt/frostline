@@ -1,0 +1,419 @@
+{
+ "probe": "materials-vibrancy",
+ "runs": [
+  {
+   "final_receipt": {
+    "blur_softens_all": false,
+    "control_edge_sharp": false,
+    "draw_hierarchy_ok": true,
+    "edge_step_chrome": 72,
+    "edge_step_control": 130,
+    "edge_step_regular": 74,
+    "edge_step_swiftui": 74,
+    "edge_step_thick": 1,
+    "edge_step_thin": 100,
+    "edge_step_ultrathin": 97,
+    "mean_rgb_chrome": [
+     165,
+     58,
+     168
+    ],
+    "mean_rgb_control": [
+     0,
+     30,
+     0
+    ],
+    "mean_rgb_regular": [
+     111,
+     58,
+     117
+    ],
+    "mean_rgb_swiftui": [
+     112,
+     58,
+     118
+    ],
+    "mean_rgb_thick": [
+     128,
+     59,
+     128
+    ],
+    "mean_rgb_thin": [
+     141,
+     57,
+     142
+    ],
+    "mean_rgb_ultrathin": [
+     144,
+     56,
+     144
+    ],
+    "measured": true,
+    "reduce_transparency": false
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "measured": false,
+      "reduce_transparency": false
+     },
+     "settle_ms": 486,
+     "step": "materials-vibrancy-00-enter",
+     "step_ms": 5618
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 499,
+     "step": "materials-vibrancy-01-settle",
+     "step_ms": 1438
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.materials.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "blur_softens_all": false,
+      "control_edge_sharp": false,
+      "draw_hierarchy_ok": true,
+      "edge_step_chrome": 72,
+      "edge_step_control": 130,
+      "edge_step_regular": 74,
+      "edge_step_swiftui": 74,
+      "edge_step_thick": 1,
+      "edge_step_thin": 100,
+      "edge_step_ultrathin": 97,
+      "mean_rgb_chrome": [
+       165,
+       58,
+       168
+      ],
+      "mean_rgb_control": [
+       0,
+       30,
+       0
+      ],
+      "mean_rgb_regular": [
+       111,
+       58,
+       117
+      ],
+      "mean_rgb_swiftui": [
+       112,
+       58,
+       118
+      ],
+      "mean_rgb_thick": [
+       128,
+       59,
+       128
+      ],
+      "mean_rgb_thin": [
+       141,
+       57,
+       142
+      ],
+      "mean_rgb_ultrathin": [
+       144,
+       56,
+       144
+      ],
+      "measured": true,
+      "reduce_transparency": false
+     },
+     "receipt_mismatch": [
+      "control_edge_sharp=0!=1",
+      "blur_softens_all=0!=1"
+     ],
+     "settle_ms": 468,
+     "step": "materials-vibrancy-02-measure",
+     "step_ms": 7270,
+     "why": "receipt mismatch: control_edge_sharp=0!=1,blur_softens_all=0!=1"
+    }
+   ],
+   "total_step_ms": 14326
+  },
+  {
+   "final_receipt": {
+    "blur_softens_all": false,
+    "control_edge_sharp": false,
+    "draw_hierarchy_ok": true,
+    "edge_step_chrome": 72,
+    "edge_step_control": 130,
+    "edge_step_regular": 74,
+    "edge_step_swiftui": 74,
+    "edge_step_thick": 1,
+    "edge_step_thin": 100,
+    "edge_step_ultrathin": 97,
+    "mean_rgb_chrome": [
+     165,
+     58,
+     168
+    ],
+    "mean_rgb_control": [
+     0,
+     30,
+     0
+    ],
+    "mean_rgb_regular": [
+     111,
+     58,
+     117
+    ],
+    "mean_rgb_swiftui": [
+     112,
+     58,
+     118
+    ],
+    "mean_rgb_thick": [
+     128,
+     59,
+     128
+    ],
+    "mean_rgb_thin": [
+     141,
+     57,
+     142
+    ],
+    "mean_rgb_ultrathin": [
+     144,
+     56,
+     144
+    ],
+    "measured": true,
+    "reduce_transparency": false
+   },
+   "pass": false,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "measured": false,
+      "reduce_transparency": false
+     },
+     "settle_ms": 487,
+     "step": "materials-vibrancy-00-enter",
+     "step_ms": 5589
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 471,
+     "step": "materials-vibrancy-01-settle",
+     "step_ms": 1398
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.materials.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "blur_softens_all": false,
+      "control_edge_sharp": false,
+      "draw_hierarchy_ok": true,
+      "edge_step_chrome": 72,
+      "edge_step_control": 130,
+      "edge_step_regular": 74,
+      "edge_step_swiftui": 74,
+      "edge_step_thick": 1,
+      "edge_step_thin": 100,
+      "edge_step_ultrathin": 97,
+      "mean_rgb_chrome": [
+       165,
+       58,
+       168
+      ],
+      "mean_rgb_control": [
+       0,
+       30,
+       0
+      ],
+      "mean_rgb_regular": [
+       111,
+       58,
+       117
+      ],
+      "mean_rgb_swiftui": [
+       112,
+       58,
+       118
+      ],
+      "mean_rgb_thick": [
+       128,
+       59,
+       128
+      ],
+      "mean_rgb_thin": [
+       141,
+       57,
+       142
+      ],
+      "mean_rgb_ultrathin": [
+       144,
+       56,
+       144
+      ],
+      "measured": true,
+      "reduce_transparency": false
+     },
+     "receipt_mismatch": [
+      "blur_softens_all=0!=1",
+      "control_edge_sharp=0!=1"
+     ],
+     "settle_ms": 480,
+     "step": "materials-vibrancy-02-measure",
+     "step_ms": 7285,
+     "why": "receipt mismatch: blur_softens_all=0!=1,control_edge_sharp=0!=1"
+    }
+   ],
+   "total_step_ms": 14272
+  },
+  {
+   "final_receipt": {
+    "blur_softens_all": false,
+    "control_edge_sharp": false,
+    "draw_hierarchy_ok": true,
+    "edge_step_chrome": 72,
+    "edge_step_control": 130,
+    "edge_step_regular": 74,
+    "edge_step_swiftui": 74,
+    "edge_step_thick": 1,
+    "edge_step_thin": 100,
+    "edge_step_ultrathin": 97,
+    "mean_rgb_chrome": [
+     165,
+     58,
+     168
+    ],
+    "mean_rgb_control": [
+     0,
+     30,
+     0
+    ],
+    "mean_rgb_regular": [
+     111,
+     58,
+     117
+    ],
+    "mean_rgb_swiftui": [
+     112,
+     58,
+     118
+    ],
+    "mean_rgb_thick": [
+     128,
+     59,
+     128
+    ],
+    "mean_rgb_thin": [
+     141,
+     57,
+     142
+    ],
+    "mean_rgb_ultrathin": [
+     144,
+     56,
+     144
+    ],
+    "measured": true,
+    "reduce_transparency": false
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "measured": false,
+      "reduce_transparency": false
+     },
+     "settle_ms": 483,
+     "step": "materials-vibrancy-00-enter",
+     "step_ms": 5586
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 504,
+     "step": "materials-vibrancy-01-settle",
+     "step_ms": 1441
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.materials.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "blur_softens_all": false,
+      "control_edge_sharp": false,
+      "draw_hierarchy_ok": true,
+      "edge_step_chrome": 72,
+      "edge_step_control": 130,
+      "edge_step_regular": 74,
+      "edge_step_swiftui": 74,
+      "edge_step_thick": 1,
+      "edge_step_thin": 100,
+      "edge_step_ultrathin": 97,
+      "mean_rgb_chrome": [
+       165,
+       58,
+       168
+      ],
+      "mean_rgb_control": [
+       0,
+       30,
+       0
+      ],
+      "mean_rgb_regular": [
+       111,
+       58,
+       117
+      ],
+      "mean_rgb_swiftui": [
+       112,
+       58,
+       118
+      ],
+      "mean_rgb_thick": [
+       128,
+       59,
+       128
+      ],
+      "mean_rgb_thin": [
+       141,
+       57,
+       142
+      ],
+      "mean_rgb_ultrathin": [
+       144,
+       56,
+       144
+      ],
+      "measured": true,
+      "reduce_transparency": false
+     },
+     "receipt_mismatch": [
+      "blur_softens_all=0!=1",
+      "control_edge_sharp=0!=1"
+     ],
+     "settle_ms": 507,
+     "step": "materials-vibrancy-02-measure",
+     "step_ms": 7245,
+     "why": "receipt mismatch: blur_softens_all=0!=1,control_edge_sharp=0!=1"
+    }
+   ],
+   "total_step_ms": 14272
+  }
+ ]
+}

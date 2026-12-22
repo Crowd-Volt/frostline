@@ -1,0 +1,581 @@
+{
+ "probe": "stack-wrap",
+ "runs": [
+  {
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=stack-wrap",
+      "parity.stackwrap.metrics.frame": [
+       16.0,
+       325.3,
+       267.3,
+       14.3
+      ],
+      "parity.stackwrap.metrics.label": "mode=short|scale=3.00|body_lh=20.287",
+      "parity.stackwrap.swiftui.0.frame": [
+       26.0,
+       217.0,
+       225.7,
+       20.3
+      ],
+      "parity.stackwrap.swiftui.0.label": "SwiftUI[0] Compact title line",
+      "parity.stackwrap.swiftui.1.frame": [
+       26.0,
+       241.3,
+       191.0,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.1.label": "SwiftUI[1] Compact title line",
+      "parity.stackwrap.swiftui.2.frame": [
+       26.0,
+       263.3,
+       193.3,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.2.label": "SwiftUI[2] Compact title line",
+      "parity.stackwrap.swiftui.3.frame": [
+       26.0,
+       285.3,
+       193.7,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.3.label": "SwiftUI[3] Compact title line",
+      "parity.stackwrap.toggle.frame": [
+       16.0,
+       128.7,
+       132.3,
+       34.3
+      ],
+      "parity.stackwrap.toggle.label": "Use Long Text",
+      "parity.stackwrap.uikit.0.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.0.label": "UIKit[0] Compact title line",
+      "parity.stackwrap.uikit.1.frame": [
+       26.0,
+       189.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.1.label": "UIKit[1] Compact title line",
+      "parity.stackwrap.uikit.2.frame": [
+       26.0,
+       193.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.2.label": "UIKit[2] Compact title line",
+      "parity.stackwrap.uikit.3.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.3.label": "UIKit[3] Compact title line"
+     },
+     "step": "stack-wrap-00-enter",
+     "step_ms": 2331
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=stack-wrap",
+      "parity.stackwrap.metrics.frame": [
+       16.0,
+       407.3,
+       259.7,
+       14.3
+      ],
+      "parity.stackwrap.metrics.label": "mode=long|scale=3.00|body_lh=20.287",
+      "parity.stackwrap.swiftui.0.frame": [
+       26.0,
+       217.0,
+       347.7,
+       42.3
+      ],
+      "parity.stackwrap.swiftui.0.label": "SwiftUI[0] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.1.frame": [
+       26.0,
+       263.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.1.label": "SwiftUI[1] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.2.frame": [
+       26.0,
+       305.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.2.label": "SwiftUI[2] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.3.frame": [
+       26.0,
+       347.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.3.label": "SwiftUI[3] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.toggle.frame": [
+       16.0,
+       128.7,
+       136.0,
+       34.3
+      ],
+      "parity.stackwrap.toggle.label": "Use Short Text",
+      "parity.stackwrap.uikit.0.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.0.label": "UIKit[0] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.1.frame": [
+       26.0,
+       189.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.1.label": "UIKit[1] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.2.frame": [
+       26.0,
+       193.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.2.label": "UIKit[2] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.3.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.3.label": "UIKit[3] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines"
+     },
+     "step": "stack-wrap-01-long",
+     "step_ms": 2263
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=stack-wrap",
+      "parity.stackwrap.metrics.frame": [
+       16.0,
+       325.3,
+       267.3,
+       14.3
+      ],
+      "parity.stackwrap.metrics.label": "mode=short|scale=3.00|body_lh=20.287",
+      "parity.stackwrap.swiftui.0.frame": [
+       26.0,
+       217.0,
+       225.7,
+       20.3
+      ],
+      "parity.stackwrap.swiftui.0.label": "SwiftUI[0] Compact title line",
+      "parity.stackwrap.swiftui.1.frame": [
+       26.0,
+       241.3,
+       191.0,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.1.label": "SwiftUI[1] Compact title line",
+      "parity.stackwrap.swiftui.2.frame": [
+       26.0,
+       263.3,
+       193.3,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.2.label": "SwiftUI[2] Compact title line",
+      "parity.stackwrap.swiftui.3.frame": [
+       26.0,
+       285.3,
+       193.7,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.3.label": "SwiftUI[3] Compact title line",
+      "parity.stackwrap.toggle.frame": [
+       16.0,
+       128.7,
+       132.3,
+       34.3
+      ],
+      "parity.stackwrap.toggle.label": "Use Long Text",
+      "parity.stackwrap.uikit.0.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.0.label": "UIKit[0] Compact title line",
+      "parity.stackwrap.uikit.1.frame": [
+       26.0,
+       189.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.1.label": "UIKit[1] Compact title line",
+      "parity.stackwrap.uikit.2.frame": [
+       26.0,
+       193.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.2.label": "UIKit[2] Compact title line",
+      "parity.stackwrap.uikit.3.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.3.label": "UIKit[3] Compact title line"
+     },
+     "step": "stack-wrap-00-enter",
+     "step_ms": 2232
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=stack-wrap",
+      "parity.stackwrap.metrics.frame": [
+       16.0,
+       407.3,
+       259.7,
+       14.3
+      ],
+      "parity.stackwrap.metrics.label": "mode=long|scale=3.00|body_lh=20.287",
+      "parity.stackwrap.swiftui.0.frame": [
+       26.0,
+       217.0,
+       347.7,
+       42.3
+      ],
+      "parity.stackwrap.swiftui.0.label": "SwiftUI[0] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.1.frame": [
+       26.0,
+       263.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.1.label": "SwiftUI[1] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.2.frame": [
+       26.0,
+       305.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.2.label": "SwiftUI[2] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.3.frame": [
+       26.0,
+       347.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.3.label": "SwiftUI[3] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.toggle.frame": [
+       16.0,
+       128.7,
+       136.0,
+       34.3
+      ],
+      "parity.stackwrap.toggle.label": "Use Short Text",
+      "parity.stackwrap.uikit.0.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.0.label": "UIKit[0] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.1.frame": [
+       26.0,
+       189.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.1.label": "UIKit[1] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.2.frame": [
+       26.0,
+       193.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.2.label": "UIKit[2] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.3.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.3.label": "UIKit[3] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines"
+     },
+     "step": "stack-wrap-01-long",
+     "step_ms": 2390
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=stack-wrap",
+      "parity.stackwrap.metrics.frame": [
+       16.0,
+       325.3,
+       267.3,
+       14.3
+      ],
+      "parity.stackwrap.metrics.label": "mode=short|scale=3.00|body_lh=20.287",
+      "parity.stackwrap.swiftui.0.frame": [
+       26.0,
+       217.0,
+       225.7,
+       20.3
+      ],
+      "parity.stackwrap.swiftui.0.label": "SwiftUI[0] Compact title line",
+      "parity.stackwrap.swiftui.1.frame": [
+       26.0,
+       241.3,
+       191.0,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.1.label": "SwiftUI[1] Compact title line",
+      "parity.stackwrap.swiftui.2.frame": [
+       26.0,
+       263.3,
+       193.3,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.2.label": "SwiftUI[2] Compact title line",
+      "parity.stackwrap.swiftui.3.frame": [
+       26.0,
+       285.3,
+       193.7,
+       18.0
+      ],
+      "parity.stackwrap.swiftui.3.label": "SwiftUI[3] Compact title line",
+      "parity.stackwrap.toggle.frame": [
+       16.0,
+       128.7,
+       132.3,
+       34.3
+      ],
+      "parity.stackwrap.toggle.label": "Use Long Text",
+      "parity.stackwrap.uikit.0.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.0.label": "UIKit[0] Compact title line",
+      "parity.stackwrap.uikit.1.frame": [
+       26.0,
+       189.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.1.label": "UIKit[1] Compact title line",
+      "parity.stackwrap.uikit.2.frame": [
+       26.0,
+       193.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.2.label": "UIKit[2] Compact title line",
+      "parity.stackwrap.uikit.3.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.3.label": "UIKit[3] Compact title line"
+     },
+     "step": "stack-wrap-00-enter",
+     "step_ms": 2202
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=stack-wrap",
+      "parity.stackwrap.metrics.frame": [
+       16.0,
+       407.3,
+       259.7,
+       14.3
+      ],
+      "parity.stackwrap.metrics.label": "mode=long|scale=3.00|body_lh=20.287",
+      "parity.stackwrap.swiftui.0.frame": [
+       26.0,
+       217.0,
+       347.7,
+       42.3
+      ],
+      "parity.stackwrap.swiftui.0.label": "SwiftUI[0] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.1.frame": [
+       26.0,
+       263.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.1.label": "SwiftUI[1] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.2.frame": [
+       26.0,
+       305.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.2.label": "SwiftUI[2] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.swiftui.3.frame": [
+       26.0,
+       347.3,
+       343.3,
+       38.0
+      ],
+      "parity.stackwrap.swiftui.3.label": "SwiftUI[3] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.toggle.frame": [
+       16.0,
+       128.7,
+       136.0,
+       34.3
+      ],
+      "parity.stackwrap.toggle.label": "Use Short Text",
+      "parity.stackwrap.uikit.0.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.0.label": "UIKit[0] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.1.frame": [
+       26.0,
+       189.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.1.label": "UIKit[1] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.2.frame": [
+       26.0,
+       193.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.2.label": "UIKit[2] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines",
+      "parity.stackwrap.uikit.3.frame": [
+       26.0,
+       185.0,
+       350.0,
+       0.0
+      ],
+      "parity.stackwrap.uikit.3.label": "UIKit[3] Deterministic mixed UIKit and SwiftUI wrapping benchmark for sub-point baseline drift at native scale across multiple lines"
+     },
+     "step": "stack-wrap-01-long",
+     "step_ms": 2265
+    }
+   ]
+  }
+ ]
+}

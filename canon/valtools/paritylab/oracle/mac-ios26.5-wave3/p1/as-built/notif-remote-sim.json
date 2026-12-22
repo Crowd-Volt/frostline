@@ -1,0 +1,398 @@
+{
+ "probe": "notif-remote-sim",
+ "runs": [
+  {
+   "final_receipt": {
+    "auth": "granted",
+    "auth_error": "none",
+    "badge_error": "none",
+    "category_registered": true,
+    "external_wake_count": 0,
+    "handler_calls": 1,
+    "handler_result": "newData",
+    "register_error": "NSCocoaErrorDomain#3000",
+    "register_requested": true,
+    "simulated_wakes": 1,
+    "token_length": -1,
+    "wake_count": 1
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "auth": "unknown",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "none",
+      "register_requested": false,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 479,
+     "step": "notif-remote-sim-00-enter",
+     "step_ms": 5611
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 465,
+     "step": "notif-remote-sim-01-auth",
+     "step_ms": 1900
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "none",
+      "register_requested": false,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 448,
+     "step": "notif-remote-sim-01b-allow",
+     "step_ms": 3129,
+     "tapped_chain": [
+      "Allow"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 464,
+     "step": "notif-remote-sim-02-register",
+     "step_ms": 1936
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 1,
+      "handler_result": "newData",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 1,
+      "token_length": -1,
+      "wake_count": 1
+     },
+     "settle_ms": 459,
+     "step": "notif-remote-sim-03-simulate",
+     "step_ms": 2026
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "badge_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 1,
+      "handler_result": "newData",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 1,
+      "token_length": -1,
+      "wake_count": 1
+     },
+     "settle_ms": 470,
+     "step": "notif-remote-sim-04-badge",
+     "step_ms": 1928
+    }
+   ],
+   "total_step_ms": 16530
+  },
+  {
+   "final_receipt": {
+    "auth": "granted",
+    "auth_error": "none",
+    "badge_error": "none",
+    "category_registered": true,
+    "external_wake_count": 0,
+    "handler_calls": 1,
+    "handler_result": "newData",
+    "register_error": "NSCocoaErrorDomain#3000",
+    "register_requested": true,
+    "simulated_wakes": 1,
+    "token_length": -1,
+    "wake_count": 1
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "auth": "unknown",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "none",
+      "register_requested": false,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 472,
+     "step": "notif-remote-sim-00-enter",
+     "step_ms": 5697
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 465,
+     "step": "notif-remote-sim-01-auth",
+     "step_ms": 1895
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "none",
+      "register_requested": false,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 475,
+     "step": "notif-remote-sim-01b-allow",
+     "step_ms": 3163,
+     "tapped_chain": [
+      "Allow"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 467,
+     "step": "notif-remote-sim-02-register",
+     "step_ms": 1919
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 1,
+      "handler_result": "newData",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 1,
+      "token_length": -1,
+      "wake_count": 1
+     },
+     "settle_ms": 467,
+     "step": "notif-remote-sim-03-simulate",
+     "step_ms": 2056
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "badge_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 1,
+      "handler_result": "newData",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 1,
+      "token_length": -1,
+      "wake_count": 1
+     },
+     "settle_ms": 478,
+     "step": "notif-remote-sim-04-badge",
+     "step_ms": 1941
+    }
+   ],
+   "total_step_ms": 16671
+  },
+  {
+   "final_receipt": {
+    "auth": "granted",
+    "auth_error": "none",
+    "badge_error": "none",
+    "category_registered": true,
+    "external_wake_count": 0,
+    "handler_calls": 1,
+    "handler_result": "newData",
+    "register_error": "NSCocoaErrorDomain#3000",
+    "register_requested": true,
+    "simulated_wakes": 1,
+    "token_length": -1,
+    "wake_count": 1
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "auth": "unknown",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "none",
+      "register_requested": false,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 478,
+     "step": "notif-remote-sim-00-enter",
+     "step_ms": 5615
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 462,
+     "step": "notif-remote-sim-01-auth",
+     "step_ms": 1903
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "none",
+      "register_requested": false,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 482,
+     "step": "notif-remote-sim-01b-allow",
+     "step_ms": 3191,
+     "tapped_chain": [
+      "Allow"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 0,
+      "handler_result": "none",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 0,
+      "token_length": -1,
+      "wake_count": 0
+     },
+     "settle_ms": 467,
+     "step": "notif-remote-sim-02-register",
+     "step_ms": 1935
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 1,
+      "handler_result": "newData",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 1,
+      "token_length": -1,
+      "wake_count": 1
+     },
+     "settle_ms": 467,
+     "step": "notif-remote-sim-03-simulate",
+     "step_ms": 2077
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "auth": "granted",
+      "auth_error": "none",
+      "badge_error": "none",
+      "category_registered": true,
+      "external_wake_count": 0,
+      "handler_calls": 1,
+      "handler_result": "newData",
+      "register_error": "NSCocoaErrorDomain#3000",
+      "register_requested": true,
+      "simulated_wakes": 1,
+      "token_length": -1,
+      "wake_count": 1
+     },
+     "settle_ms": 467,
+     "step": "notif-remote-sim-04-badge",
+     "step_ms": 1934
+    }
+   ],
+   "total_step_ms": 16655
+  }
+ ]
+}

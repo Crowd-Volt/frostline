@@ -1,0 +1,167 @@
+{
+ "probe": "notif-local-roundtrip",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.notif.auth",
+      "parity.notif.receipt",
+      "receipt:parity.notif.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 506,
+     "step": "notif-local-roundtrip-00-enter",
+     "step_ms": 8146,
+     "why": "route target missing or not hittable: parity.route.notif-local-roundtrip; expect missing: parity.notif.receipt; expect missing: parity.notif.auth; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "ok": false,
+     "settle_ms": 518,
+     "step": "notif-local-roundtrip-01-auth",
+     "step_ms": 5709,
+     "why": "target does not exist"
+    },
+    {
+     "do": "tap_any",
+     "expect_false": [
+      "receipt:parity.notif.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 526,
+     "step": "notif-local-roundtrip-01b-allow",
+     "step_ms": 7887,
+     "why": "receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.notif.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 514,
+     "step": "notif-local-roundtrip-02-schedule",
+     "step_ms": 8943,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 547,
+     "step": "notif-local-roundtrip-03-wait",
+     "step_ms": 3233
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.notif.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 524,
+     "step": "notif-local-roundtrip-04-read",
+     "step_ms": 10038,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 43956
+  },
+  {
+   "final_receipt": null,
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "expect_false": [
+      "parity.notif.auth",
+      "parity.notif.receipt",
+      "receipt:parity.notif.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 482,
+     "step": "notif-local-roundtrip-00-enter",
+     "step_ms": 8073,
+     "why": "route target missing or not hittable: parity.route.notif-local-roundtrip; expect missing: parity.notif.receipt; expect missing: parity.notif.auth; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "ok": false,
+     "settle_ms": 507,
+     "step": "notif-local-roundtrip-01-auth",
+     "step_ms": 5696,
+     "why": "target does not exist"
+    },
+    {
+     "do": "tap_any",
+     "expect_false": [
+      "receipt:parity.notif.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 513,
+     "step": "notif-local-roundtrip-01b-allow",
+     "step_ms": 7884,
+     "why": "receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.notif.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 524,
+     "step": "notif-local-roundtrip-02-schedule",
+     "step_ms": 9012,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 677,
+     "step": "notif-local-roundtrip-03-wait",
+     "step_ms": 3420
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.notif.receipt"
+     ],
+     "ok": false,
+     "receipt_mismatch": [
+      "receipt element missing"
+     ],
+     "settle_ms": 523,
+     "step": "notif-local-roundtrip-04-read",
+     "step_ms": 9734,
+     "why": "target does not exist; receipt mismatch: receipt element missing"
+    }
+   ],
+   "total_step_ms": 43819
+  }
+ ]
+}

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "seal": "4.37.10-pilot-template",
+  "catalog_version": "1.0.0",
+  "index_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "captured_at_utc": "2026-11-21T12:00:00Z",
+  "confirmed_runs": 3,
+  "protected_probes": [
+    "stack-wrap",
+    "keyboard-traits",
+    "landscape-hit",
+    "spring-curves",
+    "tabs",
+    "web-landmarks",
+    "alert-hit"
+  ],
+  "dimension_floors": {
+    "layout-glass": 0.4,
+    "text-input": 0.25,
+    "alerts-permissions": 0.25,
+    "navigation-motion": 0.25,
+    "webkit": 0.25,
+    "locale-geometry": 0.25
+  },
+  "overall_floor": 0.097059
+}

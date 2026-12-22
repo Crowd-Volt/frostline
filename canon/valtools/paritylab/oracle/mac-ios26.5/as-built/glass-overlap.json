@@ -1,0 +1,92 @@
+{
+ "probe": "glass-overlap",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 472,
+     "step": "glass-overlap-00-enter",
+     "step_ms": 2405
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 686,
+     "step": "glass-overlap-01-morph-step",
+     "step_ms": 2265
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 709,
+     "step": "glass-overlap-02-reduce-transparency",
+     "step_ms": 2314
+    }
+   ],
+   "total_step_ms": 6984
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 461,
+     "step": "glass-overlap-00-enter",
+     "step_ms": 3439
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 674,
+     "step": "glass-overlap-01-morph-step",
+     "step_ms": 2458
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 691,
+     "step": "glass-overlap-02-reduce-transparency",
+     "step_ms": 2260
+    }
+   ],
+   "total_step_ms": 8157
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 464,
+     "step": "glass-overlap-00-enter",
+     "step_ms": 2412
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 660,
+     "step": "glass-overlap-01-morph-step",
+     "step_ms": 2189
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 709,
+     "step": "glass-overlap-02-reduce-transparency",
+     "step_ms": 2299
+    }
+   ],
+   "total_step_ms": 6900
+  }
+ ]
+}

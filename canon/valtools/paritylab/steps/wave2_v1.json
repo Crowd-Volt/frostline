@@ -1,0 +1,1853 @@
+{
+  "app": "paritylab",
+  "bundle": "dev.frostline.parity.lab",
+  "tz": "UTC",
+  "single_launch_routed": true,
+  "wave": 2,
+  "steps": [
+    {
+      "name": "00-launch-home",
+      "do": "launch",
+      "budget_s": 0,
+      "expect": [
+        "parity.route.table-footer",
+        "parity.route.deep-link",
+        "parity.route.dynamic-type"
+      ]
+    },
+    {
+      "name": "table-footer-00-enter",
+      "probe": "table-footer",
+      "do": "route",
+      "route_id": "parity.route.table-footer",
+      "budget_s": 1.5,
+      "expect": [
+        "parity.table.list",
+        "parity.table.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.table.receipt",
+        "equals": {
+          "rows": 42,
+          "inset_bottom": 24,
+          "footer_h": 88
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "table-footer-01-tap-row",
+      "probe": "table-footer",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.table.row.0.1",
+      "expect_receipt": {
+        "id": "parity.table.receipt",
+        "equals": {
+          "tapped": "0.1",
+          "taps": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "table-footer-02-scroll-mid",
+      "probe": "table-footer",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.table.scroll_mid",
+      "expect_receipt": {
+        "id": "parity.table.receipt",
+        "gt": {
+          "offset_y": 400,
+          "pinned_section": -1
+        },
+        "equals": {
+          "reason": "scroll_mid"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "table-footer-03-scroll-end",
+      "probe": "table-footer",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.table.scroll_end",
+      "expect": [
+        "parity.table.footer"
+      ],
+      "expect_receipt": {
+        "id": "parity.table.receipt",
+        "equals": {
+          "reason": "scroll_end",
+          "pinned_section": 2
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "glass-toolbar-00-enter",
+      "probe": "glass-toolbar",
+      "do": "route",
+      "route_id": "parity.route.glass-toolbar",
+      "budget_s": 1.4,
+      "expect": [
+        "parity.glassbars.scroll.0",
+        "parity.glassbars.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.glassbars.receipt",
+        "equals": {
+          "tab": 0,
+          "tab_items": 2,
+          "depth": 1,
+          "toolbar_items": 5
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "glass-toolbar-01-scroll",
+      "probe": "glass-toolbar",
+      "do": "swipe",
+      "budget_s": 1.2,
+      "id": "parity.glassbars.scroll.0",
+      "direction": "up",
+      "velocity": "fast",
+      "expect_receipt": {
+        "id": "parity.glassbars.receipt",
+        "gt": {
+          "scroll_y": 50
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "glass-toolbar-02-push",
+      "probe": "glass-toolbar",
+      "do": "tap",
+      "budget_s": 1.4,
+      "id": "parity.glassbars.push",
+      "expect_receipt": {
+        "id": "parity.glassbars.receipt",
+        "equals": {
+          "depth": 2,
+          "top_title": "Pushed",
+          "nav_items_right": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "glass-toolbar-03-back",
+      "probe": "glass-toolbar",
+      "do": "nav_back",
+      "budget_s": 1.0,
+      "expect_receipt": {
+        "id": "parity.glassbars.receipt",
+        "equals": {
+          "depth": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "glass-toolbar-04-present",
+      "probe": "glass-toolbar",
+      "do": "tap",
+      "budget_s": 1.4,
+      "id": "parity.glassbars.present",
+      "expect": [
+        "parity.glassbars.modal.done"
+      ]
+    },
+    {
+      "name": "glass-toolbar-05-dismiss",
+      "probe": "glass-toolbar",
+      "do": "tap",
+      "budget_s": 0.8,
+      "id": "parity.glassbars.modal.done",
+      "capture": false,
+      "expect_receipt": {
+        "id": "parity.glassbars.receipt",
+        "has": [
+          "presented",
+          "modal_bar_items"
+        ],
+        "timeout": 2
+      }
+    },
+    {
+      "name": "correction-00-enter",
+      "probe": "correction",
+      "do": "route",
+      "route_id": "parity.route.correction",
+      "budget_s": 1.2,
+      "expect": [
+        "parity.corr.field",
+        "parity.corr.view"
+      ],
+      "expect_receipt": {
+        "id": "parity.corr.receipt",
+        "equals": {
+          "view_text": "hello world again",
+          "can_undo": false
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "correction-01-select",
+      "probe": "correction",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.corr.select",
+      "expect_receipt": {
+        "id": "parity.corr.receipt",
+        "equals": {
+          "sel_loc": 6,
+          "sel_len": 5,
+          "view_focus": true
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "correction-02-replace",
+      "probe": "correction",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.corr.replace",
+      "expect_receipt": {
+        "id": "parity.corr.receipt",
+        "equals": {
+          "view_text": "hello Earth again",
+          "last_replacement": "Earth"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "correction-03-undo",
+      "probe": "correction",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.corr.undo",
+      "expect_receipt": {
+        "id": "parity.corr.receipt",
+        "has": [
+          "view_text",
+          "can_undo",
+          "can_redo"
+        ]
+      }
+    },
+    {
+      "name": "correction-04-redo",
+      "probe": "correction",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.corr.redo",
+      "expect_receipt": {
+        "id": "parity.corr.receipt",
+        "has": [
+          "view_text",
+          "can_undo",
+          "can_redo"
+        ]
+      }
+    },
+    {
+      "name": "correction-05-type-autocorrect",
+      "probe": "correction",
+      "do": "type",
+      "budget_s": 1.5,
+      "into": "parity.corr.field",
+      "text": "teh ",
+      "expect_receipt": {
+        "id": "parity.corr.receipt",
+        "has": [
+          "field_text",
+          "field_changes"
+        ]
+      }
+    },
+    {
+      "name": "secure-field-00-enter",
+      "probe": "secure-field",
+      "do": "route",
+      "route_id": "parity.route.secure-field",
+      "budget_s": 1.2,
+      "expect": [
+        "parity.secure.field",
+        "parity.secure.plain"
+      ],
+      "expect_receipt": {
+        "id": "parity.secure.receipt",
+        "equals": {
+          "secure": true,
+          "secret_focus": false
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "secure-field-01-type-secret",
+      "probe": "secure-field",
+      "do": "type",
+      "budget_s": 2.0,
+      "into": "parity.secure.field",
+      "text": "hunter2",
+      "expect_receipt": {
+        "id": "parity.secure.receipt",
+        "has": [
+          "ax_value_redacted",
+          "ax_value_len"
+        ],
+        "equals": {
+          "secure": true,
+          "secret_len": 7,
+          "secret_focus": true
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "secure-field-02-toggle",
+      "probe": "secure-field",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.secure.toggle",
+      "expect_receipt": {
+        "id": "parity.secure.receipt",
+        "has": [
+          "secret_len",
+          "ax_value_len"
+        ],
+        "equals": {
+          "secure": false,
+          "toggles": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "secure-field-03-dismiss",
+      "probe": "secure-field",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.secure.dismiss",
+      "expect_receipt": {
+        "id": "parity.secure.receipt",
+        "equals": {
+          "secret_focus": false
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ime-composition-00-enter",
+      "probe": "ime-composition",
+      "do": "route",
+      "route_id": "parity.route.ime-composition",
+      "budget_s": 1.2,
+      "expect": [
+        "parity.ime.view",
+        "parity.ime.stage1"
+      ],
+      "expect_receipt": {
+        "id": "parity.ime.receipt",
+        "equals": {
+          "marked": false,
+          "text": "ab"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ime-composition-01-stage1",
+      "probe": "ime-composition",
+      "do": "tap",
+      "budget_s": 1.4,
+      "id": "parity.ime.stage1",
+      "expect_receipt": {
+        "id": "parity.ime.receipt",
+        "equals": {
+          "marked": true,
+          "marked_text": "に",
+          "stage": "stage1"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ime-composition-02-stage2",
+      "probe": "ime-composition",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.ime.stage2",
+      "expect_receipt": {
+        "id": "parity.ime.receipt",
+        "equals": {
+          "marked": true,
+          "marked_text": "にほ",
+          "stage": "stage2"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ime-composition-03-stage3",
+      "probe": "ime-composition",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.ime.stage3",
+      "expect_receipt": {
+        "id": "parity.ime.receipt",
+        "equals": {
+          "marked": true,
+          "marked_text": "日本",
+          "stage": "stage3"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ime-composition-04-commit",
+      "probe": "ime-composition",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.ime.commit",
+      "expect_receipt": {
+        "id": "parity.ime.receipt",
+        "has": [
+          "change_events",
+          "changes_while_marked"
+        ],
+        "equals": {
+          "marked": false,
+          "text": "ab日本",
+          "stage": "committed"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "sheet-detent-00-enter",
+      "probe": "sheet-detent",
+      "do": "route",
+      "route_id": "parity.route.sheet-detent",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.sheet.open",
+        "parity.sheet.trap"
+      ],
+      "expect_receipt": {
+        "id": "parity.sheet.receipt",
+        "equals": {
+          "presented": false
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "sheet-detent-01-present",
+      "probe": "sheet-detent",
+      "do": "tap",
+      "budget_s": 1.6,
+      "id": "parity.sheet.open",
+      "expect": [
+        "parity.sheet.content"
+      ],
+      "expect_receipt": {
+        "id": "parity.sheet.receipt",
+        "equals": {
+          "presented": true,
+          "detent": "medium"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "sheet-detent-02-trap-through-undimmed",
+      "probe": "sheet-detent",
+      "do": "tap_at",
+      "budget_s": 1.0,
+      "id": "parity.sheet.trap",
+      "expect_receipt": {
+        "id": "parity.sheet.receipt",
+        "equals": {
+          "trap_taps": 1,
+          "presented": true
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "sheet-detent-03-to-large",
+      "probe": "sheet-detent",
+      "do": "tap",
+      "budget_s": 1.4,
+      "id": "parity.sheet.to_large",
+      "expect_receipt": {
+        "id": "parity.sheet.receipt",
+        "equals": {
+          "detent": "large"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "sheet-detent-04-drag-down-to-medium",
+      "probe": "sheet-detent",
+      "do": "drag",
+      "budget_s": 1.4,
+      "velocity": "default",
+      "expect_receipt": {
+        "id": "parity.sheet.receipt",
+        "equals": {
+          "detent": "medium"
+        },
+        "timeout": 2
+      },
+      "from": [
+        0.5,
+        0.1
+      ],
+      "to": [
+        0.5,
+        0.75
+      ],
+      "press": 0.1
+    },
+    {
+      "name": "sheet-detent-05-close",
+      "probe": "sheet-detent",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.sheet.close",
+      "expect_receipt": {
+        "id": "parity.sheet.receipt",
+        "equals": {
+          "presented": false
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "popover-dismiss-00-enter",
+      "probe": "popover-dismiss",
+      "do": "route",
+      "route_id": "parity.route.popover-dismiss",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.popover.open",
+        "parity.popover.trap"
+      ],
+      "expect_receipt": {
+        "id": "parity.popover.receipt",
+        "equals": {
+          "presented": false,
+          "trap_taps": 0
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "popover-dismiss-01-open",
+      "probe": "popover-dismiss",
+      "do": "tap",
+      "budget_s": 1.3,
+      "id": "parity.popover.open",
+      "expect": [
+        "parity.popover.content"
+      ],
+      "expect_receipt": {
+        "id": "parity.popover.receipt",
+        "equals": {
+          "presented": true
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "popover-dismiss-02-inside",
+      "probe": "popover-dismiss",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.popover.inside",
+      "expect_receipt": {
+        "id": "parity.popover.receipt",
+        "equals": {
+          "inside_taps": 1,
+          "presented": true
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "popover-dismiss-03-outside-tap-must-not-leak",
+      "probe": "popover-dismiss",
+      "do": "tap_at",
+      "budget_s": 1.4,
+      "id": "parity.popover.trap",
+      "at": [
+        0.5,
+        0.5
+      ],
+      "expect_receipt": {
+        "id": "parity.popover.receipt",
+        "equals": {
+          "presented": false,
+          "trap_taps": 0,
+          "dismiss_events": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "popover-dismiss-04-trap-after-dismiss",
+      "probe": "popover-dismiss",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.popover.trap",
+      "expect_receipt": {
+        "id": "parity.popover.receipt",
+        "equals": {
+          "trap_taps": 1,
+          "presented": false
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "tcc-roundtrip-00-enter",
+      "probe": "tcc-roundtrip",
+      "do": "route",
+      "route_id": "parity.route.tcc-roundtrip",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.tcc.request",
+        "parity.tcc.trap"
+      ],
+      "expect_receipt": {
+        "id": "parity.tcc.receipt",
+        "equals": {
+          "requested": false,
+          "trap_taps": 0,
+          "contacts_status": "notDetermined"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "tcc-roundtrip-01-request",
+      "probe": "tcc-roundtrip",
+      "do": "tap",
+      "budget_s": 1.5,
+      "id": "parity.tcc.request",
+      "expect_receipt": {
+        "id": "parity.tcc.receipt",
+        "equals": {
+          "requested": true,
+          "contacts_before": "notDetermined"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "tcc-roundtrip-02-allow-prompt",
+      "probe": "tcc-roundtrip",
+      "do": "tap_any",
+      "budget_s": 3.0,
+      "labels": [
+        "Allow Full Access",
+        "Allow",
+        "Continue",
+        "Share All*",
+        "OK"
+      ],
+      "in": "springboard",
+      "prompt_timeout": 8,
+      "expect_receipt": {
+        "id": "parity.tcc.receipt",
+        "has": [
+          "camera_status",
+          "mic_status",
+          "location_status",
+          "notif_status"
+        ],
+        "equals": {
+          "granted": true,
+          "contacts_status": "authorized"
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "tcc-roundtrip-03-trap",
+      "probe": "tcc-roundtrip",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.tcc.trap",
+      "expect_receipt": {
+        "id": "parity.tcc.receipt",
+        "equals": {
+          "trap_taps": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "push-pop-00-enter",
+      "probe": "push-pop",
+      "do": "route",
+      "route_id": "parity.route.push-pop",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.push.deeper",
+        "parity.push.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.push.receipt",
+        "equals": {
+          "depth": 1,
+          "title": "Depth 0",
+          "large_title": true,
+          "collapsed": false
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "push-pop-01-push",
+      "probe": "push-pop",
+      "do": "tap",
+      "budget_s": 1.3,
+      "id": "parity.push.deeper",
+      "expect_receipt": {
+        "id": "parity.push.receipt",
+        "equals": {
+          "depth": 2,
+          "title": "Depth 1",
+          "back_title": "Depth 0"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "push-pop-02-push-again",
+      "probe": "push-pop",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.push.deeper",
+      "expect_receipt": {
+        "id": "parity.push.receipt",
+        "equals": {
+          "depth": 3,
+          "title": "Depth 2"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "push-pop-03-collapse-title",
+      "probe": "push-pop",
+      "do": "swipe",
+      "budget_s": 1.3,
+      "id": "parity.push.table.2",
+      "direction": "up",
+      "velocity": "default",
+      "expect_receipt": {
+        "id": "parity.push.receipt",
+        "gt": {
+          "scroll_y": 20
+        },
+        "equals": {
+          "collapsed": true
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "push-pop-04-pop-to-root",
+      "probe": "push-pop",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.push.to_root",
+      "expect_receipt": {
+        "id": "parity.push.receipt",
+        "equals": {
+          "depth": 1,
+          "title": "Depth 0"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "reduced-motion-00-enter",
+      "probe": "reduced-motion",
+      "do": "route",
+      "route_id": "parity.route.reduced-motion",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.rm.box",
+        "parity.rm.animate"
+      ],
+      "expect_receipt": {
+        "id": "parity.rm.receipt",
+        "equals": {
+          "reduce_motion": false,
+          "env_reduce_motion": false,
+          "branch": "full"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "reduced-motion-01-animate-full",
+      "probe": "reduced-motion",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.rm.animate",
+      "expect_receipt": {
+        "id": "parity.rm.receipt",
+        "equals": {
+          "branch": "full",
+          "moved": true,
+          "duration_s": 0.4
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "reduced-motion-02-force-reduced",
+      "probe": "reduced-motion",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.rm.force",
+      "expect_receipt": {
+        "id": "parity.rm.receipt",
+        "equals": {
+          "forced": true,
+          "branch": "reduced"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "reduced-motion-03-animate-reduced",
+      "probe": "reduced-motion",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.rm.animate",
+      "expect_receipt": {
+        "id": "parity.rm.receipt",
+        "equals": {
+          "branch": "reduced",
+          "moved": false,
+          "duration_s": 0,
+          "runs": 2
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "interactive-cancel-00-enter",
+      "probe": "interactive-cancel",
+      "do": "route",
+      "route_id": "parity.route.interactive-cancel",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.ic.push",
+        "parity.ic.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.ic.receipt",
+        "equals": {
+          "depth": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "interactive-cancel-01-push",
+      "probe": "interactive-cancel",
+      "do": "tap",
+      "budget_s": 1.5,
+      "id": "parity.ic.push",
+      "expect_receipt": {
+        "id": "parity.ic.receipt",
+        "equals": {
+          "depth": 2,
+          "will_appear": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "interactive-cancel-02-toggle",
+      "probe": "interactive-cancel",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.ic.toggle",
+      "expect_receipt": {
+        "id": "parity.ic.receipt",
+        "equals": {
+          "toggle_on": true
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "interactive-cancel-03-edge-half-then-cancel",
+      "probe": "interactive-cancel",
+      "do": "drag",
+      "budget_s": 2.5,
+      "from": [
+        0.01,
+        0.5
+      ],
+      "to": [
+        0.4,
+        0.5
+      ],
+      "velocity": "slow",
+      "hold": 0.4,
+      "expect_receipt": {
+        "id": "parity.ic.receipt",
+        "equals": {
+          "depth": 2,
+          "cancelled": true,
+          "toggle_on": true
+        },
+        "timeout": 3
+      }
+    },
+    {
+      "name": "interactive-cancel-04-edge-full-pop",
+      "probe": "interactive-cancel",
+      "do": "drag",
+      "budget_s": 2.0,
+      "from": [
+        0.01,
+        0.5
+      ],
+      "to": [
+        0.9,
+        0.5
+      ],
+      "velocity": "default",
+      "hold": 0.0,
+      "expect_receipt": {
+        "id": "parity.ic.receipt",
+        "equals": {
+          "depth": 1
+        },
+        "timeout": 3
+      }
+    },
+    {
+      "name": "drag-coast-00-enter",
+      "probe": "drag-coast",
+      "do": "route",
+      "route_id": "parity.route.drag-coast",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.coast.scroll",
+        "parity.coast.receipt"
+      ]
+    },
+    {
+      "name": "drag-coast-01-fast-flick",
+      "probe": "drag-coast",
+      "do": "swipe",
+      "budget_s": 3.0,
+      "id": "parity.coast.scroll",
+      "direction": "up",
+      "velocity": "fast",
+      "expect_receipt": {
+        "id": "parity.coast.receipt",
+        "gt": {
+          "offset_y": 100
+        },
+        "equals": {
+          "events": "begin,end,decelBegin,decelEnd"
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "drag-coast-02-slow-drag",
+      "probe": "drag-coast",
+      "do": "swipe",
+      "budget_s": 2.0,
+      "id": "parity.coast.scroll",
+      "direction": "up",
+      "velocity": "slow",
+      "expect_receipt": {
+        "id": "parity.coast.receipt",
+        "has": [
+          "offset_y",
+          "release_velocity",
+          "target_y",
+          "events"
+        ],
+        "timeout": 3
+      }
+    },
+    {
+      "name": "drag-coast-03-top",
+      "probe": "drag-coast",
+      "do": "tap",
+      "budget_s": 0.8,
+      "id": "parity.coast.top",
+      "expect_receipt": {
+        "id": "parity.coast.receipt",
+        "equals": {
+          "reason": "reset",
+          "events": ""
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "bounce-inset-00-enter",
+      "probe": "bounce-inset",
+      "do": "route",
+      "route_id": "parity.route.bounce-inset",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.bounce.scroll",
+        "parity.bounce.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.bounce.receipt",
+        "equals": {
+          "inset_top": 40,
+          "at_rest": true
+        },
+        "timeout": 2,
+        "gt": {
+          "adjusted_top": 39
+        }
+      }
+    },
+    {
+      "name": "bounce-inset-01-pull-down-overscroll",
+      "probe": "bounce-inset",
+      "do": "swipe",
+      "budget_s": 2.2,
+      "id": "parity.bounce.scroll",
+      "direction": "down",
+      "velocity": "fast",
+      "expect_receipt": {
+        "id": "parity.bounce.receipt",
+        "equals": {
+          "overscrolled": true,
+          "at_rest": true
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "bounce-inset-02-fling-to-bottom",
+      "probe": "bounce-inset",
+      "do": "swipe",
+      "budget_s": 2.5,
+      "id": "parity.bounce.scroll",
+      "direction": "up",
+      "velocity": "fast",
+      "count": 3,
+      "expect_receipt": {
+        "id": "parity.bounce.receipt",
+        "has": [
+          "max_over",
+          "rest_bottom_y",
+          "offset_y"
+        ],
+        "equals": {
+          "at_rest": true
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "nested-pan-00-enter",
+      "probe": "nested-pan",
+      "do": "route",
+      "route_id": "parity.route.nested-pan",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.nested.carousel",
+        "parity.nested.outer"
+      ],
+      "expect_receipt": {
+        "id": "parity.nested.receipt",
+        "equals": {
+          "page": 0,
+          "v_scrolled": false
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "nested-pan-01-carousel-page",
+      "probe": "nested-pan",
+      "do": "swipe",
+      "budget_s": 2.2,
+      "id": "parity.nested.carousel",
+      "direction": "left",
+      "velocity": "default",
+      "expect_receipt": {
+        "id": "parity.nested.receipt",
+        "equals": {
+          "page": 1,
+          "v_scrolled": false
+        },
+        "timeout": 3
+      }
+    },
+    {
+      "name": "nested-pan-02-vertical-from-carousel",
+      "probe": "nested-pan",
+      "do": "swipe",
+      "budget_s": 2.4,
+      "id": "parity.nested.carousel",
+      "direction": "up",
+      "velocity": "default",
+      "expect_receipt": {
+        "id": "parity.nested.receipt",
+        "equals": {
+          "page": 1,
+          "v_scrolled": true
+        },
+        "timeout": 3
+      }
+    },
+    {
+      "name": "scroll-under-load-00-enter",
+      "probe": "scroll-under-load",
+      "do": "route",
+      "route_id": "parity.route.scroll-under-load",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.load.table",
+        "parity.load.measure"
+      ]
+    },
+    {
+      "name": "scroll-under-load-01-fast-scroll",
+      "probe": "scroll-under-load",
+      "do": "swipe",
+      "budget_s": 4.5,
+      "id": "parity.load.table",
+      "direction": "up",
+      "velocity": "fast",
+      "count": 4,
+      "expect_receipt": {
+        "id": "parity.load.receipt",
+        "equals": {
+          "visible_all_hydrated": true,
+          "visible_wrong": 0
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "scroll-under-load-02-measure",
+      "probe": "scroll-under-load",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.load.measure",
+      "expect_receipt": {
+        "id": "parity.load.receipt",
+        "has": [
+          "frames",
+          "max_gap_ms",
+          "gaps_over_50ms",
+          "hydrated",
+          "discarded"
+        ],
+        "timeout": 2
+      }
+    },
+    {
+      "name": "web-frame-message-00-enter",
+      "probe": "web-frame-message",
+      "do": "route",
+      "route_id": "parity.route.web-frame-message",
+      "budget_s": 2.5,
+      "expect": [
+        "parity.webframe.webview",
+        "parity.webframe.native_ping"
+      ],
+      "expect_receipt": {
+        "id": "parity.webframe.receipt",
+        "equals": {
+          "loaded": true,
+          "frame_ready": true,
+          "loaded_msgs": 1
+        },
+        "timeout": 5
+      }
+    },
+    {
+      "name": "web-frame-message-01-native-to-js-roundtrip",
+      "probe": "web-frame-message",
+      "do": "tap",
+      "budget_s": 1.5,
+      "id": "parity.webframe.native_ping",
+      "expect_receipt": {
+        "id": "parity.webframe.receipt",
+        "equals": {
+          "native_ack_count": 1,
+          "eval_result": "ack:swift"
+        },
+        "timeout": 3
+      }
+    },
+    {
+      "name": "web-frame-message-02-web-button-ping",
+      "probe": "web-frame-message",
+      "do": "tap",
+      "budget_s": 1.5,
+      "label": "Ping Native",
+      "expect_receipt": {
+        "id": "parity.webframe.receipt",
+        "equals": {
+          "ping_count": 1
+        },
+        "timeout": 3
+      }
+    },
+    {
+      "name": "web-frame-message-03-web-button-reply",
+      "probe": "web-frame-message",
+      "do": "tap",
+      "budget_s": 1.5,
+      "label": "Ask Reply",
+      "expect_receipt": {
+        "id": "parity.webframe.receipt",
+        "equals": {
+          "reply_requests": 1,
+          "reply_seen_count": 1,
+          "last_reply": "pong:1"
+        },
+        "timeout": 3
+      }
+    },
+    {
+      "name": "web-reveal-00-enter",
+      "probe": "web-reveal",
+      "do": "route",
+      "route_id": "parity.route.web-reveal",
+      "budget_s": 2.2,
+      "expect": [
+        "parity.webreveal.webview",
+        "parity.webreveal.measure"
+      ],
+      "expect_receipt": {
+        "id": "parity.webreveal.receipt",
+        "equals": {
+          "loaded": true
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "web-reveal-01-scroll-to-input",
+      "probe": "web-reveal",
+      "do": "swipe",
+      "budget_s": 1.2,
+      "id": "parity.webreveal.webview",
+      "direction": "up",
+      "velocity": "fast"
+    },
+    {
+      "name": "web-reveal-02-focus-input",
+      "probe": "web-reveal",
+      "do": "tap",
+      "budget_s": 2.5,
+      "label": "Reveal Input",
+      "expect_receipt": {
+        "id": "parity.webreveal.receipt",
+        "has": [
+          "input_window_bottom",
+          "keyboard_frame",
+          "js_scroll_y",
+          "native_scroll_y"
+        ],
+        "equals": {
+          "keyboard_shown": true,
+          "input_above_keyboard": true
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "web-reveal-03-dismiss",
+      "probe": "web-reveal",
+      "do": "tap",
+      "budget_s": 0.8,
+      "id": "parity.webreveal.dismiss",
+      "capture": false
+    },
+    {
+      "name": "nw-loopback-00-enter",
+      "probe": "nw-loopback",
+      "do": "route",
+      "route_id": "parity.route.nw-loopback",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.nw.run",
+        "parity.nw.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.nw.receipt",
+        "equals": {
+          "done": "idle"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "nw-loopback-01-run",
+      "probe": "nw-loopback",
+      "do": "tap",
+      "budget_s": 3.0,
+      "id": "parity.nw.run",
+      "expect_receipt": {
+        "id": "parity.nw.receipt",
+        "has": [
+          "port_assigned",
+          "path_status",
+          "path_is_loopback",
+          "bytes_in"
+        ],
+        "equals": {
+          "done": "roundtrip",
+          "reply": "pong:20261121",
+          "server_got": "ping:20261121"
+        },
+        "timeout": 5
+      }
+    },
+    {
+      "name": "tls-trust-00-enter",
+      "probe": "tls-trust",
+      "do": "route",
+      "route_id": "parity.route.tls-trust",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.tls.run",
+        "parity.tls.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.tls.receipt",
+        "equals": {
+          "done": "idle"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "tls-trust-01-run",
+      "probe": "tls-trust",
+      "do": "tap",
+      "budget_s": 5.0,
+      "id": "parity.tls.run",
+      "expect_receipt": {
+        "id": "parity.tls.receipt",
+        "has": [
+          "default_error",
+          "pinned_error",
+          "default_eval_error"
+        ],
+        "equals": {
+          "done": "roundtrip",
+          "default_rejected": true,
+          "default_eval_ok": false,
+          "pinned_eval_ok": true,
+          "pinned_status": 200,
+          "pinned_body": "tls-ok"
+        },
+        "timeout": 6
+      }
+    },
+    {
+      "name": "coredata-migrate-00-enter",
+      "probe": "coredata-migrate",
+      "do": "route",
+      "route_id": "parity.route.coredata-migrate",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.cd.run",
+        "parity.cd.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.cd.receipt",
+        "equals": {
+          "done": "idle"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "coredata-migrate-01-run",
+      "probe": "coredata-migrate",
+      "do": "tap",
+      "budget_s": 3.5,
+      "id": "parity.cd.run",
+      "expect_receipt": {
+        "id": "parity.cd.receipt",
+        "has": [
+          "after_migrate_body_default",
+          "after_migrate_titles"
+        ],
+        "equals": {
+          "done": "complete",
+          "error": "none",
+          "v1_inserted": 5,
+          "migrated": true,
+          "after_migrate_count": 5,
+          "after_edit_count": 5,
+          "reopen_count": 5,
+          "reopen_ids": [
+            1,
+            2,
+            3,
+            4,
+            6
+          ],
+          "reopen_title_2": "note-2-edited",
+          "reopen_body_2": "body-2",
+          "sqlite_v2_bytes_nonzero": true
+        },
+        "timeout": 5
+      }
+    },
+    {
+      "name": "file-atomic-00-enter",
+      "probe": "file-atomic",
+      "do": "route",
+      "route_id": "parity.route.file-atomic",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.file.run",
+        "parity.file.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.file.receipt",
+        "equals": {
+          "done": "idle"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "file-atomic-01-run",
+      "probe": "file-atomic",
+      "do": "tap",
+      "budget_s": 2.5,
+      "id": "parity.file.run",
+      "expect_receipt": {
+        "id": "parity.file.receipt",
+        "has": [
+          "fsync_rc",
+          "fullfsync_rc",
+          "xattr_list_has_name"
+        ],
+        "equals": {
+          "done": "complete",
+          "error": "none",
+          "atomic_write": "v1",
+          "replace_item_text": "v2",
+          "replace_temp_gone": true,
+          "rename_rc": 0,
+          "rename_text": "v3",
+          "swap_rc": 0,
+          "swap_a": "swap-b",
+          "swap_b": "swap-a",
+          "excl_rc": -1,
+          "excl_errno": 17,
+          "xattr_set_rc": 0,
+          "xattr_value": "xattr-value",
+          "mtime_epoch": 1767272700,
+          "hardlink_text": "swap-b",
+          "symlink_dest": "a.txt",
+          "hardlink_refcount": 2,
+          "listing": [
+            "a.txt",
+            "b.txt",
+            "hard.txt",
+            "sym.txt"
+          ]
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "keychain-00-enter",
+      "probe": "keychain",
+      "do": "route",
+      "route_id": "parity.route.keychain",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.keychain.run",
+        "parity.keychain.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.keychain.receipt",
+        "equals": {
+          "done": "idle"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "keychain-01-run",
+      "probe": "keychain",
+      "do": "tap",
+      "budget_s": 2.5,
+      "id": "parity.keychain.run",
+      "expect_receipt": {
+        "id": "parity.keychain.receipt",
+        "equals": {
+          "done": "complete",
+          "add": 0,
+          "duplicate_add": -25299,
+          "copy": 0,
+          "copy_value": "s3cret",
+          "update": 0,
+          "copy_after_update": 0,
+          "copy_after_update_value": "s3cret-v2",
+          "delete": 0,
+          "copy_after_delete": -25300,
+          "delete_again": -25300
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "pasteboard-00-enter",
+      "probe": "pasteboard",
+      "do": "route",
+      "route_id": "parity.route.pasteboard",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.pb.run",
+        "parity.pb.target"
+      ],
+      "expect_receipt": {
+        "id": "parity.pb.receipt",
+        "equals": {
+          "done": "idle"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "pasteboard-01-run",
+      "probe": "pasteboard",
+      "do": "tap",
+      "budget_s": 1.2,
+      "id": "parity.pb.run",
+      "expect_receipt": {
+        "id": "parity.pb.receipt",
+        "has": [
+          "change_count_delta",
+          "has_urls",
+          "has_images",
+          "item_count"
+        ],
+        "equals": {
+          "done": "complete",
+          "string_rt": "frostline-paste-20261121",
+          "url_rt": "http://127.0.0.1/pasteboard",
+          "image_rt_w": 8,
+          "image_rt_h": 8,
+          "multi_item_string": "frostline-paste-20261121",
+          "named_rt": "named-20261121",
+          "has_strings": true
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "pasteboard-02-paste-control",
+      "probe": "pasteboard",
+      "do": "tap",
+      "budget_s": 1.2,
+      "label": "Paste"
+    },
+    {
+      "name": "pasteboard-03-read-target",
+      "probe": "pasteboard",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.pb.read",
+      "expect_receipt": {
+        "id": "parity.pb.receipt",
+        "equals": {
+          "target_text": "frostline-paste-20261121"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "deep-link-00-enter",
+      "probe": "deep-link",
+      "do": "route",
+      "route_id": "parity.route.deep-link",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.link.open",
+        "parity.link.receipt"
+      ],
+      "expect_receipt": {
+        "id": "parity.link.receipt",
+        "equals": {
+          "received": 0
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "deep-link-01-open-self-url",
+      "probe": "deep-link",
+      "do": "tap",
+      "budget_s": 3.0,
+      "id": "parity.link.open",
+      "expect_receipt": {
+        "id": "parity.link.receipt",
+        "equals": {
+          "received": 1,
+          "last_scheme": "paritylab",
+          "last_host": "probe",
+          "last_path": "/echo",
+          "last_query": {
+            "a": "1",
+            "b": "two",
+            "seed": "20261121"
+          },
+          "last_source": "onOpenURL",
+          "open_result": "ok"
+        },
+        "timeout": 4
+      }
+    },
+    {
+      "name": "deep-link-02-clear",
+      "probe": "deep-link",
+      "do": "tap",
+      "budget_s": 0.8,
+      "id": "parity.link.clear",
+      "expect_receipt": {
+        "id": "parity.link.receipt",
+        "equals": {
+          "received": 0,
+          "open_result": "none"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ax-order-00-enter",
+      "probe": "ax-order",
+      "do": "route",
+      "route_id": "parity.route.ax-order",
+      "budget_s": 1.5,
+      "expect": [
+        "parity.axo.receipt",
+        "parity.axo.container"
+      ],
+      "expect_receipt": {
+        "id": "parity.axo.receipt",
+        "equals": {
+          "declared_order": "parity.axo.c,parity.axo.a,parity.axo.b",
+          "geometric_order": "parity.axo.a,parity.axo.b,parity.axo.c",
+          "container_is_element": false
+        },
+        "timeout": 2
+      },
+      "expect_order": [
+        "parity.axo.c",
+        "parity.axo.a",
+        "parity.axo.b"
+      ]
+    },
+    {
+      "name": "ax-order-01-group",
+      "probe": "ax-order",
+      "do": "wait",
+      "budget_s": 1.0,
+      "seconds": 0.3,
+      "expect_order": [
+        "parity.axo.group.one",
+        "parity.axo.group.two"
+      ],
+      "expect": [
+        "parity.axo.group.one",
+        "parity.axo.group.two"
+      ]
+    },
+    {
+      "name": "ax-action-00-enter",
+      "probe": "ax-action",
+      "do": "route",
+      "route_id": "parity.route.ax-action",
+      "budget_s": 1.0,
+      "expect": [
+        "parity.axact.card",
+        "parity.axact.invoke_archive"
+      ],
+      "expect_receipt": {
+        "id": "parity.axact.receipt",
+        "equals": {
+          "actions": "Archive,Flag",
+          "card_traits_adjustable": true,
+          "card_traits_button": true,
+          "archive": 0
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ax-action-01-archive",
+      "probe": "ax-action",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.axact.invoke_archive",
+      "expect_receipt": {
+        "id": "parity.axact.receipt",
+        "equals": {
+          "archive": 1,
+          "reason": "archive"
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ax-action-02-flag",
+      "probe": "ax-action",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.axact.invoke_flag",
+      "expect_receipt": {
+        "id": "parity.axact.receipt",
+        "equals": {
+          "flag": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ax-action-03-activate",
+      "probe": "ax-action",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.axact.activate",
+      "expect_receipt": {
+        "id": "parity.axact.receipt",
+        "equals": {
+          "activate": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ax-action-04-increment",
+      "probe": "ax-action",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.axact.increment",
+      "expect_receipt": {
+        "id": "parity.axact.receipt",
+        "equals": {
+          "increments": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "ax-action-05-tap-card",
+      "probe": "ax-action",
+      "do": "tap",
+      "budget_s": 1.0,
+      "id": "parity.axact.card",
+      "expect_receipt": {
+        "id": "parity.axact.receipt",
+        "equals": {
+          "taps": 1
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "dynamic-type-00-enter",
+      "probe": "dynamic-type",
+      "do": "route",
+      "route_id": "parity.route.dynamic-type",
+      "budget_s": 1.5,
+      "expect": [
+        "parity.dt.size.ax5",
+        "parity.dt.title.0"
+      ],
+      "expect_receipt": {
+        "id": "parity.dt.receipt",
+        "equals": {
+          "size": "large",
+          "overlaps": 0
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "dynamic-type-01-xxxlarge",
+      "probe": "dynamic-type",
+      "do": "tap",
+      "budget_s": 1.3,
+      "id": "parity.dt.size.xxxLarge",
+      "expect_receipt": {
+        "id": "parity.dt.receipt",
+        "equals": {
+          "size": "xxxLarge",
+          "overlaps": 0
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "dynamic-type-02-ax5",
+      "probe": "dynamic-type",
+      "do": "tap",
+      "budget_s": 1.5,
+      "id": "parity.dt.size.ax5",
+      "expect_receipt": {
+        "id": "parity.dt.receipt",
+        "equals": {
+          "size": "ax5",
+          "overlaps": 0
+        },
+        "timeout": 2
+      }
+    },
+    {
+      "name": "dynamic-type-03-xsmall",
+      "probe": "dynamic-type",
+      "do": "tap",
+      "budget_s": 1.3,
+      "id": "parity.dt.size.xSmall",
+      "expect_receipt": {
+        "id": "parity.dt.receipt",
+        "equals": {
+          "size": "xSmall",
+          "overlaps": 0
+        },
+        "timeout": 2
+      }
+    }
+  ]
+}

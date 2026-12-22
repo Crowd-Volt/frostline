@@ -1,0 +1,92 @@
+{
+ "probe": "safari-service",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 453,
+     "step": "safari-service-00-enter",
+     "step_ms": 4447
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 761,
+     "step": "safari-service-01-open",
+     "step_ms": 4952
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 453,
+     "step": "safari-service-02-dismiss",
+     "step_ms": 4501
+    }
+   ],
+   "total_step_ms": 13900
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 454,
+     "step": "safari-service-00-enter",
+     "step_ms": 4447
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 512,
+     "step": "safari-service-01-open",
+     "step_ms": 4582
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 453,
+     "step": "safari-service-02-dismiss",
+     "step_ms": 4532
+    }
+   ],
+   "total_step_ms": 13561
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 465,
+     "step": "safari-service-00-enter",
+     "step_ms": 4473
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 468,
+     "step": "safari-service-01-open",
+     "step_ms": 3433
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "safari-service-02-dismiss",
+     "step_ms": 4525
+    }
+   ],
+   "total_step_ms": 12431
+  }
+ ]
+}

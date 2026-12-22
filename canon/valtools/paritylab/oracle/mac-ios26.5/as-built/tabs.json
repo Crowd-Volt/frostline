@@ -1,0 +1,92 @@
+{
+ "probe": "tabs",
+ "runs": [
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 508,
+     "step": "tabs-00-enter",
+     "step_ms": 2478
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 483,
+     "step": "tabs-01-inbox",
+     "step_ms": 3398
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 486,
+     "step": "tabs-02-prefs",
+     "step_ms": 3669
+    }
+   ],
+   "total_step_ms": 9545
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 500,
+     "step": "tabs-00-enter",
+     "step_ms": 2446
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 497,
+     "step": "tabs-01-inbox",
+     "step_ms": 3518
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 500,
+     "step": "tabs-02-prefs",
+     "step_ms": 3570
+    }
+   ],
+   "total_step_ms": 9534
+  },
+  {
+   "final_receipt": null,
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 497,
+     "step": "tabs-00-enter",
+     "step_ms": 2432
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 505,
+     "step": "tabs-01-inbox",
+     "step_ms": 3405
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 508,
+     "step": "tabs-02-prefs",
+     "step_ms": 3551
+    }
+   ],
+   "total_step_ms": 9388
+  }
+ ]
+}

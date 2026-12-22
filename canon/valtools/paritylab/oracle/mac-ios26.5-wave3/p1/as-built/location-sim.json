@@ -1,0 +1,356 @@
+{
+ "probe": "location-sim",
+ "runs": [
+  {
+   "final_receipt": {
+    "accuracy_authorization": "full",
+    "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+    "auth_status": "authorizedWhenInUse",
+    "coordinates": "",
+    "failures": "",
+    "location_services_enabled": true,
+    "once_resolved": false,
+    "region_events": "",
+    "region_monitoring_available": true,
+    "significant_available": true,
+    "updates": 0
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined",
+      "auth_status": "notDetermined",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 462,
+     "step": "location-sim-00-enter",
+     "step_ms": 5589
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 445,
+     "step": "location-sim-01-auth",
+     "step_ms": 1891
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 462,
+     "step": "location-sim-01b-allow",
+     "step_ms": 3305,
+     "tapped_chain": [
+      "Allow While Using App"
+     ]
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.locsim.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "receipt_mismatch": [
+      "once_resolved=0!=1"
+     ],
+     "settle_ms": 469,
+     "step": "location-sim-02-once",
+     "step_ms": 7057,
+     "why": "receipt mismatch: once_resolved=0!=1"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 458,
+     "step": "location-sim-03-region",
+     "step_ms": 1896
+    }
+   ],
+   "total_step_ms": 19738
+  },
+  {
+   "final_receipt": {
+    "accuracy_authorization": "full",
+    "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+    "auth_status": "authorizedWhenInUse",
+    "coordinates": "",
+    "failures": "",
+    "location_services_enabled": true,
+    "once_resolved": false,
+    "region_events": "",
+    "region_monitoring_available": true,
+    "significant_available": true,
+    "updates": 0
+   },
+   "pass": false,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined",
+      "auth_status": "notDetermined",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 453,
+     "step": "location-sim-00-enter",
+     "step_ms": 5611
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 475,
+     "step": "location-sim-01-auth",
+     "step_ms": 1900
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 459,
+     "step": "location-sim-01b-allow",
+     "step_ms": 3332,
+     "tapped_chain": [
+      "Allow While Using App"
+     ]
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.locsim.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "receipt_mismatch": [
+      "once_resolved=0!=1"
+     ],
+     "settle_ms": 458,
+     "step": "location-sim-02-once",
+     "step_ms": 7107,
+     "why": "receipt mismatch: once_resolved=0!=1"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 475,
+     "step": "location-sim-03-region",
+     "step_ms": 1909
+    }
+   ],
+   "total_step_ms": 19859
+  },
+  {
+   "final_receipt": {
+    "accuracy_authorization": "full",
+    "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+    "auth_status": "authorizedWhenInUse",
+    "coordinates": "",
+    "failures": "",
+    "location_services_enabled": true,
+    "once_resolved": false,
+    "region_events": "",
+    "region_monitoring_available": true,
+    "significant_available": true,
+    "updates": 0
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined",
+      "auth_status": "notDetermined",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 466,
+     "step": "location-sim-00-enter",
+     "step_ms": 5613
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 468,
+     "step": "location-sim-01-auth",
+     "step_ms": 1872
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 465,
+     "step": "location-sim-01b-allow",
+     "step_ms": 3321,
+     "tapped_chain": [
+      "Allow While Using App"
+     ]
+    },
+    {
+     "do": "tap",
+     "expect_false": [
+      "receipt:parity.locsim.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "receipt_mismatch": [
+      "once_resolved=0!=1"
+     ],
+     "settle_ms": 470,
+     "step": "location-sim-02-once",
+     "step_ms": 7162,
+     "why": "receipt mismatch: once_resolved=0!=1"
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "accuracy_authorization": "full",
+      "auth_log": "notDetermined>notDetermined>authorizedWhenInUse",
+      "auth_status": "authorizedWhenInUse",
+      "coordinates": "",
+      "failures": "",
+      "location_services_enabled": true,
+      "once_resolved": false,
+      "region_events": "",
+      "region_monitoring_available": true,
+      "significant_available": true,
+      "updates": 0
+     },
+     "settle_ms": 468,
+     "step": "location-sim-03-region",
+     "step_ms": 1895
+    }
+   ],
+   "total_step_ms": 19863
+  }
+ ]
+}

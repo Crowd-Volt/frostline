@@ -1,0 +1,1845 @@
+{
+ "app": "paritylab",
+ "bundle": "dev.frostline.parity.lab",
+ "tz": "UTC",
+ "single_launch_routed": true,
+ "wave": 3,
+ "steps": [
+  {
+   "name": "00-launch-home",
+   "do": "launch",
+   "budget_s": 0,
+   "expect": [
+    "parity.route.bg-fg-roundtrip",
+    "parity.route.engine-sdk-smoke",
+    "parity.route.restore"
+   ]
+  },
+  {
+   "name": "bg-fg-roundtrip-00-enter",
+   "probe": "bg-fg-roundtrip",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.bg-fg-roundtrip",
+   "expect": [
+    "parity.bgfg.receipt",
+    "parity.bgfg.arm"
+   ],
+   "expect_receipt": {
+    "id": "parity.bgfg.receipt",
+    "equals": {
+     "armed": false
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "bg-fg-roundtrip-01-arm",
+   "probe": "bg-fg-roundtrip",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.bgfg.arm",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgfg.receipt",
+    "equals": {
+     "armed": true,
+     "field_text": "frostline",
+     "scroll_offset": 240,
+     "responder_id": "parity.bgfg.field",
+     "selection_range": [
+      3,
+      3
+     ]
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "bg-fg-roundtrip-02-home1",
+   "probe": "bg-fg-roundtrip",
+   "do": "home",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "bg-fg-roundtrip-02b-activate1",
+   "probe": "bg-fg-roundtrip",
+   "do": "activate",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "bg-fg-roundtrip-03-home2",
+   "probe": "bg-fg-roundtrip",
+   "do": "home",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "bg-fg-roundtrip-03b-activate2",
+   "probe": "bg-fg-roundtrip",
+   "do": "activate",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "bg-fg-roundtrip-04-home3",
+   "probe": "bg-fg-roundtrip",
+   "do": "home",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "bg-fg-roundtrip-04b-activate3",
+   "probe": "bg-fg-roundtrip",
+   "do": "activate",
+   "budget_s": 1.0,
+   "capture": true
+  },
+  {
+   "name": "bg-fg-roundtrip-05-check",
+   "probe": "bg-fg-roundtrip",
+   "do": "wait",
+   "budget_s": 0.8,
+   "seconds": 0.8,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgfg.receipt",
+    "equals": {
+     "did_enter_background": 3,
+     "will_enter_foreground": 3,
+     "did_become_active": 3,
+     "will_resign_active": 3,
+     "scene_did_enter_background": 3,
+     "scene_did_activate": 3,
+     "app_order_ok": true,
+     "scene_order_ok": true,
+     "scroll_offset": 240,
+     "field_text": "frostline",
+     "responder_id": "parity.bgfg.field",
+     "selection_range": [
+      3,
+      3
+     ]
+    },
+    "has": [
+     "timer_drift_ms",
+     "timer_resume_ms",
+     "link_resume_ms",
+     "app_log",
+     "scene_log",
+     "state"
+    ],
+    "lt": {
+     "link_resumed_within_frames": 90
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "memory-warning-00-enter",
+   "probe": "memory-warning",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.memory-warning",
+   "expect": [
+    "parity.memwarn.receipt",
+    "parity.memwarn.run"
+   ],
+   "expect_receipt": {
+    "id": "parity.memwarn.receipt",
+    "equals": {
+     "warning_notifs": 0,
+     "request_path": "none"
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "memory-warning-01-run",
+   "probe": "memory-warning",
+   "do": "tap",
+   "budget_s": 1.5,
+   "id": "parity.memwarn.run",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.memwarn.receipt",
+    "equals": {
+     "warning_notifs": 1
+    },
+    "has": [
+     "request_path",
+     "vc_warnings",
+     "order",
+     "nscache_evictions",
+     "os_proc_available_memory_before",
+     "host_injected"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "memory-warning-02-alive",
+   "probe": "memory-warning",
+   "do": "wait",
+   "budget_s": 2.2,
+   "seconds": 2.2,
+   "expect_receipt": {
+    "id": "parity.memwarn.receipt",
+    "equals": {
+     "alive_after_s": 2,
+     "process_alive": true,
+     "warning_notifs": 1
+    },
+    "has": [
+     "os_proc_available_memory_after"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "restore-00-enter",
+   "probe": "restore",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.restore",
+   "expect": [
+    "parity.restore.receipt",
+    "parity.restore.seed"
+   ],
+   "expect_receipt": {
+    "id": "parity.restore.receipt",
+    "has": [
+     "restored_token",
+     "restored_route",
+     "scene_storage_value",
+     "first_live_frame_ms",
+     "launches_since_seed"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "restore-01-seed",
+   "probe": "restore",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.restore.seed",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.restore.receipt",
+    "equals": {
+     "seeded": true,
+     "launches_since_seed": 0
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "restore-02-home",
+   "probe": "restore",
+   "do": "home",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "restore-03-relaunch",
+   "probe": "restore",
+   "do": "relaunch",
+   "budget_s": 3.0,
+   "env": {
+    "PARITY_ROUTE": "restore"
+   },
+   "expect": [
+    "parity.restore.receipt"
+   ],
+   "expect_timeout": 6,
+   "expect_receipt": {
+    "id": "parity.restore.receipt",
+    "equals": {
+     "restored_token": "frostline-restore-20261121",
+     "restored_route": "restore-seeded",
+     "launches_since_seed": 1,
+     "seeded": false
+    },
+    "has": [
+     "scene_storage_value",
+     "user_activity_restored",
+     "first_live_frame_ms",
+     "pid"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "url-open-cold-warm-fg-00-enter",
+   "probe": "url-open-cold-warm-fg",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.url-open-cold-warm-fg",
+   "expect": [
+    "parity.urlopen.receipt",
+    "parity.urlopen.clear"
+   ],
+   "expect_receipt": {
+    "id": "parity.urlopen.receipt",
+    "has": [
+     "on_open_url_count",
+     "order"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "url-open-cold-warm-fg-01-clear",
+   "probe": "url-open-cold-warm-fg",
+   "do": "tap",
+   "budget_s": 0.5,
+   "id": "parity.urlopen.clear",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.urlopen.receipt",
+    "equals": {
+     "on_open_url_count": 0
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "url-open-cold-warm-fg-02-open-fg",
+   "probe": "url-open-cold-warm-fg",
+   "do": "open_url",
+   "budget_s": 1.2,
+   "url": "paritylab://probe/echo?mode=fg",
+   "seconds": 0.8,
+   "capture": false
+  },
+  {
+   "name": "url-open-cold-warm-fg-02b-allow",
+   "probe": "url-open-cold-warm-fg",
+   "do": "tap_any",
+   "budget_s": 0.5,
+   "labels": [
+    "Open"
+   ],
+   "in": "springboard",
+   "optional": true,
+   "prompt_timeout": 2,
+   "capture": false
+  },
+  {
+   "name": "url-open-cold-warm-fg-02c-check-fg",
+   "probe": "url-open-cold-warm-fg",
+   "do": "wait",
+   "budget_s": 0.5,
+   "seconds": 0.3,
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.urlopen.receipt",
+    "equals": {
+     "on_open_url_count": 1,
+     "dup_deliveries": 0
+    },
+    "has": [
+     "state_at_delivery",
+     "legacy_open_count",
+     "urls"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "url-open-cold-warm-fg-03-home",
+   "probe": "url-open-cold-warm-fg",
+   "do": "home",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "url-open-cold-warm-fg-03b-open-bg",
+   "probe": "url-open-cold-warm-fg",
+   "do": "open_url",
+   "budget_s": 1.2,
+   "url": "paritylab://probe/echo?mode=bg",
+   "seconds": 0.8,
+   "capture": false
+  },
+  {
+   "name": "url-open-cold-warm-fg-03c-allow",
+   "probe": "url-open-cold-warm-fg",
+   "do": "tap_any",
+   "budget_s": 0.5,
+   "labels": [
+    "Open"
+   ],
+   "in": "springboard",
+   "optional": true,
+   "prompt_timeout": 2,
+   "capture": false
+  },
+  {
+   "name": "url-open-cold-warm-fg-03d-check-bg",
+   "probe": "url-open-cold-warm-fg",
+   "do": "wait",
+   "budget_s": 0.5,
+   "seconds": 0.3,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.urlopen.receipt",
+    "equals": {
+     "on_open_url_count": 2,
+     "dup_deliveries": 0,
+     "app_state": "active"
+    },
+    "has": [
+     "state_at_delivery",
+     "urls"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "url-open-cold-warm-fg-04-terminate",
+   "probe": "url-open-cold-warm-fg",
+   "do": "terminate",
+   "budget_s": 0.5,
+   "capture": false
+  },
+  {
+   "name": "url-open-cold-warm-fg-04b-open-cold",
+   "probe": "url-open-cold-warm-fg",
+   "do": "open_url",
+   "budget_s": 1.5,
+   "url": "paritylab://route/url-open-cold-warm-fg?mode=cold",
+   "seconds": 1.5,
+   "capture": false
+  },
+  {
+   "name": "url-open-cold-warm-fg-04c-allow",
+   "probe": "url-open-cold-warm-fg",
+   "do": "tap_any",
+   "budget_s": 0.5,
+   "labels": [
+    "Open"
+   ],
+   "in": "springboard",
+   "optional": true,
+   "prompt_timeout": 2,
+   "capture": false
+  },
+  {
+   "name": "url-open-cold-warm-fg-04d-check-cold",
+   "probe": "url-open-cold-warm-fg",
+   "do": "wait",
+   "budget_s": 0.5,
+   "seconds": 0.3,
+   "capture": false,
+   "expect": [
+    "parity.urlopen.receipt"
+   ],
+   "expect_timeout": 8,
+   "expect_receipt": {
+    "id": "parity.urlopen.receipt",
+    "equals": {
+     "on_open_url_count": 1,
+     "dup_deliveries": 0,
+     "finish_launching_events": 1
+    },
+    "has": [
+     "order",
+     "launch_options_url",
+     "state_at_delivery",
+     "urls",
+     "pid"
+    ],
+    "timeout": 6
+   }
+  },
+  {
+   "name": "geo-live-resize-00-enter",
+   "probe": "geo-live-resize",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.geo-live-resize",
+   "expect": [
+    "parity.geolive.receipt",
+    "parity.geolive.size"
+   ],
+   "expect_receipt": {
+    "id": "parity.geolive.receipt",
+    "equals": {
+     "pid_unchanged": true,
+     "transition_calls": 0
+    },
+    "has": [
+     "scene_bounds",
+     "safe_area_insets",
+     "size_class_tuple",
+     "geometry_reader_sizes",
+     "resizable_scene_supported",
+     "live_size_change_without_rotation",
+     "provider"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "geo-live-resize-01-rotate-land-left",
+   "probe": "geo-live-resize",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "landscapeLeft",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.geolive.receipt",
+    "equals": {
+     "pid_unchanged": true,
+     "launches_in_process": 1,
+     "transition_calls": 1,
+     "window_matches_scene": true
+    },
+    "has": [
+     "transition_sizes",
+     "last_transition_is_view_size",
+     "last_transition_is_window_size",
+     "scene_bounds",
+     "safe_area_insets",
+     "size_class_tuple",
+     "layout_settled_frames",
+     "geometry_reader_sizes",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-live-resize-02-rotate-portrait",
+   "probe": "geo-live-resize",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "portrait",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geolive.receipt",
+    "equals": {
+     "pid_unchanged": true,
+     "launches_in_process": 1,
+     "transition_calls": 2,
+     "window_matches_scene": true
+    },
+    "has": [
+     "transition_sizes",
+     "last_transition_is_view_size",
+     "last_transition_is_window_size",
+     "scene_bounds",
+     "safe_area_insets",
+     "size_class_tuple",
+     "layout_settled_frames",
+     "geometry_reader_sizes",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-live-resize-03-rotate-land-right",
+   "probe": "geo-live-resize",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "landscapeRight",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geolive.receipt",
+    "equals": {
+     "pid_unchanged": true,
+     "launches_in_process": 1,
+     "transition_calls": 3,
+     "window_matches_scene": true
+    },
+    "has": [
+     "transition_sizes",
+     "last_transition_is_view_size",
+     "last_transition_is_window_size",
+     "scene_bounds",
+     "safe_area_insets",
+     "size_class_tuple",
+     "layout_settled_frames",
+     "geometry_reader_sizes",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-live-resize-04-rotate-portrait2",
+   "probe": "geo-live-resize",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "portrait",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.geolive.receipt",
+    "equals": {
+     "pid_unchanged": true,
+     "launches_in_process": 1,
+     "transition_calls": 4,
+     "window_matches_scene": true
+    },
+    "has": [
+     "transition_sizes",
+     "last_transition_is_view_size",
+     "last_transition_is_window_size",
+     "scene_bounds",
+     "safe_area_insets",
+     "size_class_tuple",
+     "layout_settled_frames",
+     "geometry_reader_sizes",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-size-class-flip-00-enter",
+   "probe": "geo-size-class-flip",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.geo-size-class-flip",
+   "expect": [
+    "parity.geoflip.receipt",
+    "parity.geoflip.list"
+   ],
+   "expect_receipt": {
+    "id": "parity.geoflip.receipt",
+    "has": [
+     "size_class_tuple",
+     "regular_width_reachable",
+     "orientation"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "geo-size-class-flip-01-select-c",
+   "probe": "geo-size-class-flip",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.geoflip.item.C",
+   "capture": false,
+   "expect": [
+    "parity.geoflip.detail"
+   ],
+   "expect_timeout": 3,
+   "expect_receipt": {
+    "id": "parity.geoflip.receipt",
+    "equals": {
+     "selected_item": "C",
+     "detail_title": "Detail C"
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "geo-size-class-flip-02-rotate-landscapeLeft",
+   "probe": "geo-size-class-flip",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "landscapeLeft",
+   "capture": false,
+   "expect": [
+    "parity.geoflip.detail"
+   ],
+   "expect_timeout": 3,
+   "expect_receipt": {
+    "id": "parity.geoflip.receipt",
+    "equals": {
+     "selected_item": "C",
+     "detail_title": "Detail C"
+    },
+    "has": [
+     "size_class_tuple",
+     "trait_change_log",
+     "trait_flips",
+     "regular_width_reachable",
+     "nav_columns_visible",
+     "orientation"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "geo-size-class-flip-03-rotate-portrait",
+   "probe": "geo-size-class-flip",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "portrait",
+   "capture": false,
+   "expect": [
+    "parity.geoflip.detail"
+   ],
+   "expect_timeout": 3,
+   "expect_receipt": {
+    "id": "parity.geoflip.receipt",
+    "equals": {
+     "selected_item": "C",
+     "detail_title": "Detail C"
+    },
+    "has": [
+     "size_class_tuple",
+     "trait_change_log",
+     "trait_flips",
+     "regular_width_reachable",
+     "nav_columns_visible",
+     "orientation"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "geo-size-class-flip-04-rotate-landscapeLeft",
+   "probe": "geo-size-class-flip",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "landscapeLeft",
+   "capture": true,
+   "expect": [
+    "parity.geoflip.detail"
+   ],
+   "expect_timeout": 3,
+   "expect_receipt": {
+    "id": "parity.geoflip.receipt",
+    "equals": {
+     "selected_item": "C",
+     "detail_title": "Detail C"
+    },
+    "has": [
+     "size_class_tuple",
+     "trait_change_log",
+     "trait_flips",
+     "regular_width_reachable",
+     "nav_columns_visible",
+     "orientation"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "geo-size-class-flip-05-rotate-home",
+   "probe": "geo-size-class-flip",
+   "do": "rotate",
+   "budget_s": 1.0,
+   "to": "portrait",
+   "capture": false
+  },
+  {
+   "name": "geo-safe-area-live-00-enter",
+   "probe": "geo-safe-area-live",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.geo-safe-area-live",
+   "expect": [
+    "parity.geosafe.receipt",
+    "parity.geosafe.edge"
+   ],
+   "expect_receipt": {
+    "id": "parity.geosafe.receipt",
+    "equals": {
+     "pinned_top_ok": true,
+     "pinned_bottom_ok": true,
+     "adjusted_matches_safe_area": true,
+     "edge_taps": 0
+    },
+    "has": [
+     "inset_top",
+     "inset_bottom",
+     "inset_left",
+     "inset_right",
+     "pinned_top_frame",
+     "adjusted_content_inset"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "geo-safe-area-live-01-edge",
+   "probe": "geo-safe-area-live",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.geosafe.edge",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geosafe.receipt",
+    "equals": {
+     "edge_taps": 1
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "geo-safe-area-live-02-rotate",
+   "probe": "geo-safe-area-live",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "landscapeLeft",
+   "expect_receipt": {
+    "id": "parity.geosafe.receipt",
+    "equals": {
+     "pinned_top_ok": true,
+     "pinned_bottom_ok": true,
+     "adjusted_matches_safe_area": true,
+     "pid_unchanged": true
+    },
+    "has": [
+     "inset_top",
+     "inset_bottom",
+     "inset_left",
+     "inset_right",
+     "pinned_top_frame",
+     "adjusted_content_inset",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-safe-area-live-03-edge-after",
+   "probe": "geo-safe-area-live",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.geosafe.edge",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geosafe.receipt",
+    "equals": {
+     "edge_taps": 2
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "geo-safe-area-live-04-status-bar",
+   "probe": "geo-safe-area-live",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.geosafe.statusbar",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geosafe.receipt",
+    "equals": {
+     "status_bar_hidden": true,
+     "pinned_top_ok": true
+    },
+    "has": [
+     "inset_top",
+     "inset_left"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "geo-safe-area-live-05-rotate-back",
+   "probe": "geo-safe-area-live",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "portrait",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geosafe.receipt",
+    "equals": {
+     "pinned_top_ok": true,
+     "pinned_bottom_ok": true,
+     "adjusted_matches_safe_area": true
+    },
+    "has": [
+     "inset_top",
+     "inset_bottom"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-safe-area-live-06-keyboard",
+   "probe": "geo-safe-area-live",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.geosafe.field",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.geosafe.receipt",
+    "equals": {
+     "pinned_bottom_ok": true
+    },
+    "has": [
+     "kb_pinned_gap"
+    ],
+    "gt": {
+     "keyboard_guide_height": 100
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-state-keeping-00-enter",
+   "probe": "geo-state-keeping",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.geo-state-keeping",
+   "expect": [
+    "parity.geostate.receipt",
+    "parity.geostate.setup"
+   ],
+   "expect_receipt": {
+    "id": "parity.geostate.receipt",
+    "equals": {
+     "pid_unchanged": true
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "geo-state-keeping-01-setup",
+   "probe": "geo-state-keeping",
+   "do": "tap",
+   "budget_s": 2.5,
+   "id": "parity.geostate.setup",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geostate.receipt",
+    "equals": {
+     "baseline_ready": true,
+     "field_text_kept": true
+    },
+    "has": [
+     "baseline_state",
+     "state_now",
+     "in_flight_request"
+    ],
+    "timeout": 8
+   }
+  },
+  {
+   "name": "geo-state-keeping-02-rotate-1",
+   "probe": "geo-state-keeping",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "landscapeLeft",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geostate.receipt",
+    "equals": {
+     "field_text_kept": true,
+     "first_responder_kept": true,
+     "selection_kept": true,
+     "scroll_anchor_kept": true,
+     "sheet_kept": true,
+     "detent_kept": true,
+     "popover_kept": true,
+     "media_position_monotonic": true,
+     "drawable_size_ok": true,
+     "in_flight_request_alive": true,
+     "popover_anchor_in_bounds": true,
+     "pid_unchanged": true
+    },
+    "has": [
+     "transition_sizes",
+     "state_now",
+     "drawable_size",
+     "layout_settled_frames",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-state-keeping-03-rotate-2",
+   "probe": "geo-state-keeping",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "portrait",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geostate.receipt",
+    "equals": {
+     "field_text_kept": true,
+     "first_responder_kept": true,
+     "selection_kept": true,
+     "scroll_anchor_kept": true,
+     "sheet_kept": true,
+     "detent_kept": true,
+     "popover_kept": true,
+     "media_position_monotonic": true,
+     "drawable_size_ok": true,
+     "in_flight_request_alive": true,
+     "popover_anchor_in_bounds": true,
+     "pid_unchanged": true
+    },
+    "has": [
+     "transition_sizes",
+     "state_now",
+     "drawable_size",
+     "layout_settled_frames",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-state-keeping-04-rotate-3",
+   "probe": "geo-state-keeping",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "landscapeRight",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.geostate.receipt",
+    "equals": {
+     "field_text_kept": true,
+     "first_responder_kept": true,
+     "selection_kept": true,
+     "scroll_anchor_kept": true,
+     "sheet_kept": true,
+     "detent_kept": true,
+     "popover_kept": true,
+     "media_position_monotonic": true,
+     "drawable_size_ok": true,
+     "in_flight_request_alive": true,
+     "popover_anchor_in_bounds": true,
+     "pid_unchanged": true
+    },
+    "has": [
+     "transition_sizes",
+     "state_now",
+     "drawable_size",
+     "layout_settled_frames",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-state-keeping-05-rotate-4",
+   "probe": "geo-state-keeping",
+   "do": "rotate",
+   "budget_s": 1.5,
+   "to": "portrait",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.geostate.receipt",
+    "equals": {
+     "field_text_kept": true,
+     "first_responder_kept": true,
+     "selection_kept": true,
+     "scroll_anchor_kept": true,
+     "sheet_kept": true,
+     "detent_kept": true,
+     "popover_kept": true,
+     "media_position_monotonic": true,
+     "drawable_size_ok": true,
+     "in_flight_request_alive": true,
+     "popover_anchor_in_bounds": true,
+     "pid_unchanged": true
+    },
+    "has": [
+     "transition_sizes",
+     "state_now",
+     "drawable_size",
+     "layout_settled_frames",
+     "orientation"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "geo-state-keeping-06-dismiss-popover",
+   "probe": "geo-state-keeping",
+   "do": "tap_at",
+   "budget_s": 0.8,
+   "at": [
+    0.92,
+    0.97
+   ],
+   "capture": false
+  },
+  {
+   "name": "geo-state-keeping-07-dismiss-sheet",
+   "probe": "geo-state-keeping",
+   "do": "tap_at",
+   "budget_s": 0.8,
+   "id": "parity.geostate.close",
+   "at": [
+    0.5,
+    0.5
+   ],
+   "capture": false
+  },
+  {
+   "name": "url-replay-00-enter",
+   "probe": "url-replay",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.url-replay",
+   "expect": [
+    "parity.urlreplay.receipt",
+    "parity.urlreplay.run"
+   ],
+   "expect_receipt": {
+    "id": "parity.urlreplay.receipt",
+    "equals": {
+     "phase": "idle"
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "url-replay-01-run",
+   "probe": "url-replay",
+   "do": "tap",
+   "budget_s": 5.0,
+   "id": "parity.urlreplay.run",
+   "expect": [
+    "parity.urlreplay.receipt"
+   ],
+   "expect_timeout": 1,
+   "expect_receipt": {
+    "id": "parity.urlreplay.receipt",
+    "equals": {
+     "phase": "done",
+     "redirect_count": 2,
+     "redirect_chain": "302,302,200",
+     "final_status": 200,
+     "body_len": 1792,
+     "body_sha": "9856794fc287165b8934573a2225d722f54aee6e60d6330ba08400f0596d8a0e",
+     "callback_order": "redirect,redirect,response,data,complete",
+     "etag_first_status": 200,
+     "etag_second_status": 200,
+     "etag_second_sha_same": true,
+     "server_if_none_match_seen": 1,
+     "server_sent_304": 1,
+     "server_sent_200_etag": 1,
+     "cancel_error_code": -999,
+     "chunks_before_cancel": 1
+    },
+    "has": [
+     "server_stream_closed_early",
+     "server_requests",
+     "stream_error_domain"
+    ],
+    "timeout": 12
+   }
+  },
+  {
+   "name": "bg-url-download-00-enter",
+   "probe": "bg-url-download",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.bg-url-download",
+   "expect": [
+    "parity.bgurl.receipt",
+    "parity.bgurl.start"
+   ],
+   "expect_receipt": {
+    "id": "parity.bgurl.receipt",
+    "equals": {
+     "session_created": true
+    },
+    "has": [
+     "persisted_task_id",
+     "handle_events_calls"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "bg-url-download-01-start",
+   "probe": "bg-url-download",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.bgurl.start",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgurl.receipt",
+    "equals": {
+     "started": true
+    },
+    "has": [
+     "task_identifier"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "bg-url-download-02-home",
+   "probe": "bg-url-download",
+   "do": "home",
+   "budget_s": 1.0,
+   "capture": false
+  },
+  {
+   "name": "bg-url-download-03-wait",
+   "probe": "bg-url-download",
+   "do": "wait",
+   "budget_s": 2.5,
+   "seconds": 2.5,
+   "capture": false
+  },
+  {
+   "name": "bg-url-download-04-activate",
+   "probe": "bg-url-download",
+   "do": "activate",
+   "budget_s": 1.0,
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.bgurl.receipt",
+    "equals": {
+     "did_finish_downloading": 1,
+     "bytes": 131072,
+     "file_sha": "2af5d3dffc8442daccee445639ed726c2148eb693ee20407214076bc65c14fc3"
+    },
+    "has": [
+     "finish_events_called",
+     "handle_events_calls",
+     "finished_in_state",
+     "task_identifier_at_finish",
+     "complete_error"
+    ],
+    "timeout": 8
+   }
+  },
+  {
+   "name": "bg-url-download-05-resume",
+   "probe": "bg-url-download",
+   "do": "tap",
+   "budget_s": 1.5,
+   "id": "parity.bgurl.resume",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgurl.receipt",
+    "equals": {
+     "resume_data_present": true
+    },
+    "has": [
+     "resume_data_bytes"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "bg-url-download-06-relaunch",
+   "probe": "bg-url-download",
+   "do": "relaunch",
+   "budget_s": 2.5,
+   "env": {
+    "PARITY_ROUTE": "bg-url-download"
+   },
+   "expect": [
+    "parity.bgurl.receipt"
+   ],
+   "expect_timeout": 6,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.bgurl.receipt",
+    "has": [
+     "persisted_task_id",
+     "reattached_task_ids",
+     "task_id_stable",
+     "handle_events_calls"
+    ],
+    "timeout": 5
+   }
+  },
+  {
+   "name": "share-sheet-00-enter",
+   "probe": "share-sheet",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.share-sheet",
+   "expect": [
+    "parity.share.receipt",
+    "parity.share.present"
+   ],
+   "expect_receipt": {
+    "id": "parity.share.receipt",
+    "equals": {
+     "completion_calls": 0,
+     "presented_count": 0
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "share-sheet-01-present",
+   "probe": "share-sheet",
+   "do": "tap",
+   "budget_s": 1.5,
+   "id": "parity.share.present",
+   "capture": true,
+   "expect": [
+    "Copy"
+   ],
+   "expect_timeout": 4,
+   "expect_receipt": {
+    "id": "parity.share.receipt",
+    "equals": {
+     "presented_count": 1
+    },
+    "has": [
+     "presented_class"
+    ],
+    "timeout": 3
+   }
+  },
+  {
+   "name": "share-sheet-02-copy",
+   "probe": "share-sheet",
+   "do": "tap_any",
+   "budget_s": 1.0,
+   "labels": [
+    "Copy"
+   ],
+   "capture": false,
+   "prompt_timeout": 3,
+   "expect_receipt": {
+    "id": "parity.share.receipt",
+    "equals": {
+     "completed": true,
+     "completion_calls": 1,
+     "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+     "pasteboard_text": "frostline-share-fixture-20261121"
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "share-sheet-03-present-again",
+   "probe": "share-sheet",
+   "do": "tap",
+   "budget_s": 1.2,
+   "id": "parity.share.present",
+   "capture": false,
+   "expect": [
+    "Copy"
+   ],
+   "expect_timeout": 4
+  },
+  {
+   "name": "share-sheet-04-cancel",
+   "probe": "share-sheet",
+   "do": "tap_any",
+   "budget_s": 0.6,
+   "labels": [
+    "Close",
+    "Done",
+    "Cancel"
+   ],
+   "capture": false,
+   "prompt_timeout": 1.5,
+   "optional": true
+  },
+  {
+   "name": "share-sheet-04b-dismiss-region",
+   "probe": "share-sheet",
+   "do": "tap_text",
+   "budget_s": 0.8,
+   "label": "dismiss popup",
+   "exact": true,
+   "optional": true,
+   "prompt_timeout": 1.5,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.share.receipt",
+    "equals": {
+     "completed": false,
+     "completion_calls": 2,
+     "activity_type": "none"
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "share-sheet-05-sharelink",
+   "probe": "share-sheet",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.share.sharelink",
+   "capture": false,
+   "expect": [
+    "Copy"
+   ],
+   "expect_timeout": 4
+  },
+  {
+   "name": "share-sheet-06-sharelink-close",
+   "probe": "share-sheet",
+   "do": "tap_any",
+   "budget_s": 0.6,
+   "labels": [
+    "Close",
+    "Done",
+    "Cancel"
+   ],
+   "capture": false,
+   "prompt_timeout": 1.5,
+   "optional": true
+  },
+  {
+   "name": "share-sheet-06b-dismiss-region",
+   "probe": "share-sheet",
+   "do": "tap_text",
+   "budget_s": 0.8,
+   "label": "dismiss popup",
+   "exact": true,
+   "optional": true,
+   "prompt_timeout": 1.5,
+   "capture": false
+  },
+  {
+   "name": "notif-local-roundtrip-00-enter",
+   "probe": "notif-local-roundtrip",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.notif-local-roundtrip",
+   "expect": [
+    "parity.notif.receipt",
+    "parity.notif.auth"
+   ],
+   "expect_receipt": {
+    "id": "parity.notif.receipt",
+    "equals": {
+     "delegate_calls": 0
+    },
+    "has": [
+     "auth_status",
+     "category_registered"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "notif-local-roundtrip-01-auth",
+   "probe": "notif-local-roundtrip",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.notif.auth",
+   "capture": false
+  },
+  {
+   "name": "notif-local-roundtrip-01b-allow",
+   "probe": "notif-local-roundtrip",
+   "do": "tap_any",
+   "budget_s": 1.5,
+   "labels": [
+    "Allow",
+    "Allow Notifications"
+   ],
+   "in": "springboard",
+   "optional": true,
+   "prompt_timeout": 3,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.notif.receipt",
+    "equals": {
+     "auth_status": "authorized",
+     "category_registered": true
+    },
+    "has": [
+     "auth_request",
+     "auth_error"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "notif-local-roundtrip-02-schedule",
+   "probe": "notif-local-roundtrip",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.notif.schedule",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.notif.receipt",
+    "equals": {
+     "scheduled": true,
+     "pending_after_schedule": 1
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "notif-local-roundtrip-03-wait",
+   "probe": "notif-local-roundtrip",
+   "do": "wait",
+   "budget_s": 2.5,
+   "seconds": 2.5,
+   "capture": true
+  },
+  {
+   "name": "notif-local-roundtrip-04-read",
+   "probe": "notif-local-roundtrip",
+   "do": "tap",
+   "budget_s": 1.0,
+   "id": "parity.notif.read",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.notif.receipt",
+    "equals": {
+     "delegate_calls": 1,
+     "pending_now": 0
+    },
+    "has": [
+     "delivered_now",
+     "app_state_at_present",
+     "response_calls",
+     "action_identifier",
+     "user_text"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "image-symbol-font-fidelity-00-enter",
+   "probe": "image-symbol-font-fidelity",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.image-symbol-font-fidelity",
+   "expect": [
+    "parity.fidelity.receipt",
+    "parity.fidelity.run"
+   ],
+   "expect_receipt": {
+    "id": "parity.fidelity.receipt",
+    "has": [
+     "run"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "image-symbol-font-fidelity-01-run",
+   "probe": "image-symbol-font-fidelity",
+   "do": "tap",
+   "budget_s": 2.0,
+   "id": "parity.fidelity.run",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.fidelity.receipt",
+    "equals": {
+     "png_dims": [
+      16,
+      16
+     ],
+     "webp_decode_ok": true,
+     "symbols_rendered": 4,
+     "custom_font_registration": "not_bundled"
+    },
+    "has": [
+     "heic_encode_ok",
+     "heic_max_dev",
+     "p3_decoded_space",
+     "png_samples",
+     "jpeg_samples",
+     "template_tint_rgb",
+     "symbol_mono_coverage",
+     "symbol_mono_mask_hash",
+     "symbol_hier_mask_hash",
+     "symbol_palette_mask_hash",
+     "symbol_variable_mask_hash",
+     "font_postscript_name_resolved",
+     "system_font_name",
+     "body_font_name"
+    ],
+    "gt": {
+     "fonts_resolved": 3
+    },
+    "lt": {
+     "png_max_dev": 2,
+     "jpeg_max_dev": 6,
+     "webp_max_dev": 2,
+     "template_tint_dev": 2,
+     "p3_max_dev": 3
+    },
+    "timeout": 5
+   }
+  },
+  {
+   "name": "scroll-indicator-refresh-00-enter",
+   "probe": "scroll-indicator-refresh",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.scroll-indicator-refresh",
+   "expect": [
+    "parity.scrollind.receipt",
+    "parity.scrollind.table",
+    "parity.scrollind.mode.paging"
+   ],
+   "expect_receipt": {
+    "id": "parity.scrollind.receipt",
+    "equals": {
+     "mode": "table",
+     "refresh_calls": 0
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "scroll-indicator-refresh-01-pull",
+   "probe": "scroll-indicator-refresh",
+   "do": "drag",
+   "budget_s": 1.5,
+   "id": "parity.scrollind.table",
+   "from": [
+    0.5,
+    0.15
+   ],
+   "to": [
+    0.5,
+    0.75
+   ],
+   "velocity": "slow",
+   "press": 0.1,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.scrollind.receipt",
+    "equals": {
+     "refresh_calls": 1
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "scroll-indicator-refresh-02-scroll",
+   "probe": "scroll-indicator-refresh",
+   "do": "swipe",
+   "budget_s": 1.0,
+   "id": "parity.scrollind.table",
+   "direction": "up",
+   "velocity": "slow",
+   "read_scrollbars": true,
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.scrollind.receipt",
+    "has": [
+     "indicator_fraction_expected",
+     "content_h",
+     "top_row"
+    ],
+    "gt": {
+     "offset_y": 20
+    },
+    "timeout": 3
+   }
+  },
+  {
+   "name": "scroll-indicator-refresh-03-status-tap",
+   "probe": "scroll-indicator-refresh",
+   "do": "tap_status_bar",
+   "budget_s": 1.0,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.scrollind.receipt",
+    "equals": {
+     "scrolls_to_top_calls": 1,
+     "top_row": 0
+    },
+    "timeout": 4
+   }
+  },
+  {
+   "name": "scroll-indicator-refresh-04-mode-paging",
+   "probe": "scroll-indicator-refresh",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.scrollind.mode.paging",
+   "capture": false,
+   "expect": [
+    "parity.scrollind.pager"
+   ],
+   "expect_timeout": 3
+  },
+  {
+   "name": "scroll-indicator-refresh-05-page",
+   "probe": "scroll-indicator-refresh",
+   "do": "swipe",
+   "budget_s": 1.2,
+   "id": "parity.scrollind.pager",
+   "direction": "left",
+   "count": 2,
+   "velocity": "default",
+   "read_scrollbars": true,
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.scrollind.receipt",
+    "equals": {
+     "page_index": 2
+    },
+    "has": [
+     "offset_x",
+     "page_width"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "scroll-indicator-refresh-06-mode-list",
+   "probe": "scroll-indicator-refresh",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.scrollind.mode.list",
+   "capture": false,
+   "expect": [
+    "parity.scrollind.list"
+   ],
+   "expect_timeout": 3
+  },
+  {
+   "name": "scroll-indicator-refresh-07-list-pull",
+   "probe": "scroll-indicator-refresh",
+   "do": "drag",
+   "budget_s": 1.5,
+   "id": "parity.scrollind.list",
+   "from": [
+    0.5,
+    0.15
+   ],
+   "to": [
+    0.5,
+    0.75
+   ],
+   "velocity": "slow",
+   "press": 0.1,
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.scrollind.receipt",
+    "equals": {
+     "swiftui_refresh_calls": 1
+    },
+    "has": [
+     "swiftui_top_id"
+    ],
+    "timeout": 4
+   }
+  },
+  {
+   "name": "metal-capabilities-00-enter",
+   "probe": "metal-capabilities",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.metal-capabilities",
+   "expect": [
+    "parity.metal.receipt",
+    "parity.metal.run"
+   ],
+   "expect_receipt": {
+    "id": "parity.metal.receipt",
+    "has": [
+     "run"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "metal-capabilities-01-run",
+   "probe": "metal-capabilities",
+   "do": "tap",
+   "budget_s": 3.0,
+   "id": "parity.metal.run",
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.metal.receipt",
+    "equals": {
+     "device_present": true,
+     "library_ok": true,
+     "queue_ok": true,
+     "compute_readback_ok": true,
+     "atomic_count": 64,
+     "clear_readback_ok": true,
+     "draw_readback_ok": true,
+     "memoryless_attempted": false
+    },
+    "has": [
+     "device_name",
+     "families",
+     "argument_buffers_tier",
+     "read_write_texture_tier",
+     "max_threads_per_threadgroup",
+     "binary_archive_ok",
+     "clear_readback",
+     "draw_readback",
+     "has_unified_memory",
+     "errors"
+    ],
+    "gt": {
+     "queries_answered": 10
+    },
+    "timeout": 8
+   }
+  },
+  {
+   "name": "engine-sdk-smoke-00-enter",
+   "probe": "engine-sdk-smoke",
+   "do": "route",
+   "budget_s": 1.0,
+   "route_id": "parity.route.engine-sdk-smoke",
+   "expect": [
+    "parity.engine.receipt",
+    "parity.engine.touch"
+   ],
+   "expect_receipt": {
+    "id": "parity.engine.receipt",
+    "has": [
+     "engines_built",
+     "engines_skipped",
+     "first_frame_ms"
+    ],
+    "timeout": 2
+   }
+  },
+  {
+   "name": "engine-sdk-smoke-01-touch",
+   "probe": "engine-sdk-smoke",
+   "do": "tap",
+   "budget_s": 0.8,
+   "id": "parity.engine.touch",
+   "capture": false,
+   "expect_receipt": {
+    "id": "parity.engine.receipt",
+    "equals": {
+     "touch_routed": 1
+    },
+    "timeout": 2
+   }
+  },
+  {
+   "name": "engine-sdk-smoke-02-settle",
+   "probe": "engine-sdk-smoke",
+   "do": "wait",
+   "budget_s": 2.5,
+   "seconds": 2.5,
+   "capture": true,
+   "expect_receipt": {
+    "id": "parity.engine.receipt",
+    "equals": {
+     "js_sum": 42,
+     "text_bridged": true,
+     "timers_fired": 5,
+     "exception_handler_installed": true,
+     "signal_handler_invoked": 1,
+     "no_crash_s": 2,
+     "wk_eval": 42,
+     "wk_bridge_messages": 1,
+     "touch_routed": 1,
+     "js_exception": ""
+    },
+    "has": [
+     "first_frame_ms",
+     "first_frame_since_app_ms",
+     "signal_handler_installed",
+     "engines_built",
+     "engines_skipped",
+     "skip_reason"
+    ],
+    "timeout": 5
+   }
+  }
+ ]
+}

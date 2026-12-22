@@ -1,0 +1,401 @@
+{
+ "probe": "notif-local-roundtrip",
+ "runs": [
+  {
+   "final_receipt": {
+    "action_identifier": "",
+    "app_state_at_present": "active",
+    "auth_error": "none",
+    "auth_request": "granted",
+    "auth_status": "authorized",
+    "category_registered": true,
+    "delegate_calls": 1,
+    "delivered_now": 1,
+    "pending_after_schedule": 1,
+    "pending_now": 0,
+    "reason": "read",
+    "response_calls": 0,
+    "scheduled": true,
+    "user_text": ""
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "none",
+      "auth_status": "notDetermined",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": -1,
+      "pending_now": -1,
+      "reason": "settings",
+      "response_calls": 0,
+      "scheduled": false,
+      "user_text": ""
+     },
+     "settle_ms": 470,
+     "step": "notif-local-roundtrip-00-enter",
+     "step_ms": 5537
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 457,
+     "step": "notif-local-roundtrip-01-auth",
+     "step_ms": 1876
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": -1,
+      "pending_now": -1,
+      "reason": "authorized",
+      "response_calls": 0,
+      "scheduled": false,
+      "user_text": ""
+     },
+     "settle_ms": 470,
+     "step": "notif-local-roundtrip-01b-allow",
+     "step_ms": 3155,
+     "tapped_chain": [
+      "Allow"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": 1,
+      "pending_now": -1,
+      "reason": "scheduled",
+      "response_calls": 0,
+      "scheduled": true,
+      "user_text": ""
+     },
+     "settle_ms": 470,
+     "step": "notif-local-roundtrip-02-schedule",
+     "step_ms": 1908
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 482,
+     "step": "notif-local-roundtrip-03-wait",
+     "step_ms": 3120
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "active",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 1,
+      "delivered_now": 1,
+      "pending_after_schedule": 1,
+      "pending_now": 0,
+      "reason": "read",
+      "response_calls": 0,
+      "scheduled": true,
+      "user_text": ""
+     },
+     "settle_ms": 461,
+     "step": "notif-local-roundtrip-04-read",
+     "step_ms": 1969
+    }
+   ],
+   "total_step_ms": 17565
+  },
+  {
+   "final_receipt": {
+    "action_identifier": "",
+    "app_state_at_present": "active",
+    "auth_error": "none",
+    "auth_request": "granted",
+    "auth_status": "authorized",
+    "category_registered": true,
+    "delegate_calls": 1,
+    "delivered_now": 1,
+    "pending_after_schedule": 1,
+    "pending_now": 0,
+    "reason": "read",
+    "response_calls": 0,
+    "scheduled": true,
+    "user_text": ""
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "none",
+      "auth_status": "notDetermined",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": -1,
+      "pending_now": -1,
+      "reason": "settings",
+      "response_calls": 0,
+      "scheduled": false,
+      "user_text": ""
+     },
+     "settle_ms": 465,
+     "step": "notif-local-roundtrip-00-enter",
+     "step_ms": 5628
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 452,
+     "step": "notif-local-roundtrip-01-auth",
+     "step_ms": 1859
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": -1,
+      "pending_now": -1,
+      "reason": "authorized",
+      "response_calls": 0,
+      "scheduled": false,
+      "user_text": ""
+     },
+     "settle_ms": 459,
+     "step": "notif-local-roundtrip-01b-allow",
+     "step_ms": 3129,
+     "tapped_chain": [
+      "Allow"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": 1,
+      "pending_now": -1,
+      "reason": "scheduled",
+      "response_calls": 0,
+      "scheduled": true,
+      "user_text": ""
+     },
+     "settle_ms": 457,
+     "step": "notif-local-roundtrip-02-schedule",
+     "step_ms": 1914
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 475,
+     "step": "notif-local-roundtrip-03-wait",
+     "step_ms": 3111
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "active",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 1,
+      "delivered_now": 1,
+      "pending_after_schedule": 1,
+      "pending_now": 0,
+      "reason": "read",
+      "response_calls": 0,
+      "scheduled": true,
+      "user_text": ""
+     },
+     "settle_ms": 443,
+     "step": "notif-local-roundtrip-04-read",
+     "step_ms": 1884
+    }
+   ],
+   "total_step_ms": 17525
+  },
+  {
+   "final_receipt": {
+    "action_identifier": "",
+    "app_state_at_present": "active",
+    "auth_error": "none",
+    "auth_request": "granted",
+    "auth_status": "authorized",
+    "category_registered": true,
+    "delegate_calls": 1,
+    "delivered_now": 1,
+    "pending_after_schedule": 1,
+    "pending_now": 0,
+    "reason": "read",
+    "response_calls": 0,
+    "scheduled": true,
+    "user_text": ""
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "none",
+      "auth_status": "notDetermined",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": -1,
+      "pending_now": -1,
+      "reason": "settings",
+      "response_calls": 0,
+      "scheduled": false,
+      "user_text": ""
+     },
+     "settle_ms": 456,
+     "step": "notif-local-roundtrip-00-enter",
+     "step_ms": 5431
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 457,
+     "step": "notif-local-roundtrip-01-auth",
+     "step_ms": 1840
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": -1,
+      "pending_now": -1,
+      "reason": "authorized",
+      "response_calls": 0,
+      "scheduled": false,
+      "user_text": ""
+     },
+     "settle_ms": 461,
+     "step": "notif-local-roundtrip-01b-allow",
+     "step_ms": 3140,
+     "tapped_chain": [
+      "Allow"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "none",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 0,
+      "delivered_now": -1,
+      "pending_after_schedule": 1,
+      "pending_now": -1,
+      "reason": "scheduled",
+      "response_calls": 0,
+      "scheduled": true,
+      "user_text": ""
+     },
+     "settle_ms": 457,
+     "step": "notif-local-roundtrip-02-schedule",
+     "step_ms": 1884
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 458,
+     "step": "notif-local-roundtrip-03-wait",
+     "step_ms": 3074
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_identifier": "",
+      "app_state_at_present": "active",
+      "auth_error": "none",
+      "auth_request": "granted",
+      "auth_status": "authorized",
+      "category_registered": true,
+      "delegate_calls": 1,
+      "delivered_now": 1,
+      "pending_after_schedule": 1,
+      "pending_now": 0,
+      "reason": "read",
+      "response_calls": 0,
+      "scheduled": true,
+      "user_text": ""
+     },
+     "settle_ms": 459,
+     "step": "notif-local-roundtrip-04-read",
+     "step_ms": 1911
+    }
+   ],
+   "total_step_ms": 17280
+  }
+ ]
+}

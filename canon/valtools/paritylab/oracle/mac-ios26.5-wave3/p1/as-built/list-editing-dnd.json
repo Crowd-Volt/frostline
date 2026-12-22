@@ -1,0 +1,500 @@
+{
+ "probe": "list-editing-dnd",
+ "runs": [
+  {
+   "final_receipt": {
+    "action_receipts": "trailing:flag:2,leading:pin:3",
+    "drag_starts": 1,
+    "drop_performed": 0,
+    "drop_proposal_ops": "move",
+    "drop_proposals": 80,
+    "edit_moves": 2,
+    "editing": false,
+    "final_order": "5,0,4,1,2,3",
+    "swiftui_onmove_covered": false
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": false,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 484,
+     "step": "list-editing-dnd-00-enter",
+     "step_ms": 5950
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 505,
+     "step": "list-editing-dnd-01-swipe-trailing",
+     "step_ms": 3988
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 516,
+     "step": "list-editing-dnd-02-flag",
+     "step_ms": 2909
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 474,
+     "step": "list-editing-dnd-03-swipe-leading",
+     "step_ms": 3676
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 523,
+     "step": "list-editing-dnd-04-pin",
+     "step_ms": 2930
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 523,
+     "step": "list-editing-dnd-05-edit",
+     "step_ms": 2046
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 1,
+      "editing": true,
+      "final_order": "0,4,1,2,3,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 512,
+     "step": "list-editing-dnd-06-reorder",
+     "step_ms": 3679
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 1,
+      "editing": false,
+      "final_order": "0,4,1,2,3,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 498,
+     "step": "list-editing-dnd-07-edit-off",
+     "step_ms": 2038
+    },
+    {
+     "do": "drag",
+     "expect_false": [
+      "receipt:parity.listedit.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 1,
+      "drop_performed": 0,
+      "drop_proposal_ops": "move",
+      "drop_proposals": 80,
+      "edit_moves": 2,
+      "editing": false,
+      "final_order": "5,0,4,1,2,3",
+      "swiftui_onmove_covered": false
+     },
+     "receipt_mismatch": [
+      "drop_performed=0!=1"
+     ],
+     "settle_ms": 513,
+     "step": "list-editing-dnd-08-dnd",
+     "step_ms": 9130,
+     "why": "receipt mismatch: drop_performed=0!=1"
+    }
+   ],
+   "total_step_ms": 36346
+  },
+  {
+   "final_receipt": {
+    "action_receipts": "trailing:flag:2,leading:pin:3",
+    "drag_starts": 1,
+    "drop_performed": 0,
+    "drop_proposal_ops": "move",
+    "drop_proposals": 68,
+    "edit_moves": 2,
+    "editing": false,
+    "final_order": "5,0,4,1,2,3",
+    "swiftui_onmove_covered": false
+   },
+   "pass": false,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": false,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 513,
+     "step": "list-editing-dnd-00-enter",
+     "step_ms": 5737
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 474,
+     "step": "list-editing-dnd-01-swipe-trailing",
+     "step_ms": 3917
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 508,
+     "step": "list-editing-dnd-02-flag",
+     "step_ms": 2902
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 498,
+     "step": "list-editing-dnd-03-swipe-leading",
+     "step_ms": 3750
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 522,
+     "step": "list-editing-dnd-04-pin",
+     "step_ms": 2918
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 513,
+     "step": "list-editing-dnd-05-edit",
+     "step_ms": 2032
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 1,
+      "editing": true,
+      "final_order": "0,4,1,2,3,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 509,
+     "step": "list-editing-dnd-06-reorder",
+     "step_ms": 3667
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 1,
+      "editing": false,
+      "final_order": "0,4,1,2,3,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 505,
+     "step": "list-editing-dnd-07-edit-off",
+     "step_ms": 2027
+    },
+    {
+     "do": "drag",
+     "expect_false": [
+      "receipt:parity.listedit.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 1,
+      "drop_performed": 0,
+      "drop_proposal_ops": "move",
+      "drop_proposals": 68,
+      "edit_moves": 2,
+      "editing": false,
+      "final_order": "5,0,4,1,2,3",
+      "swiftui_onmove_covered": false
+     },
+     "receipt_mismatch": [
+      "drop_performed=0!=1"
+     ],
+     "settle_ms": 499,
+     "step": "list-editing-dnd-08-dnd",
+     "step_ms": 9100,
+     "why": "receipt mismatch: drop_performed=0!=1"
+    }
+   ],
+   "total_step_ms": 36050
+  },
+  {
+   "final_receipt": {
+    "action_receipts": "trailing:flag:2,leading:pin:3",
+    "drag_starts": 1,
+    "drop_performed": 0,
+    "drop_proposal_ops": "move",
+    "drop_proposals": 80,
+    "edit_moves": 2,
+    "editing": false,
+    "final_order": "5,0,4,1,2,3",
+    "swiftui_onmove_covered": false
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": false,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 518,
+     "step": "list-editing-dnd-00-enter",
+     "step_ms": 5754
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 476,
+     "step": "list-editing-dnd-01-swipe-trailing",
+     "step_ms": 3931
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 526,
+     "step": "list-editing-dnd-02-flag",
+     "step_ms": 2908
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "settle_ms": 474,
+     "step": "list-editing-dnd-03-swipe-leading",
+     "step_ms": 3742
+    },
+    {
+     "do": "tap_text",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 513,
+     "step": "list-editing-dnd-04-pin",
+     "step_ms": 2911
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 0,
+      "editing": true,
+      "final_order": "0,1,2,3,4,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 511,
+     "step": "list-editing-dnd-05-edit",
+     "step_ms": 2039
+    },
+    {
+     "do": "drag",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 1,
+      "editing": true,
+      "final_order": "0,4,1,2,3,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 504,
+     "step": "list-editing-dnd-06-reorder",
+     "step_ms": 3665
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 0,
+      "drop_performed": 0,
+      "drop_proposal_ops": "",
+      "drop_proposals": 0,
+      "edit_moves": 1,
+      "editing": false,
+      "final_order": "0,4,1,2,3,5",
+      "swiftui_onmove_covered": false
+     },
+     "settle_ms": 488,
+     "step": "list-editing-dnd-07-edit-off",
+     "step_ms": 1996
+    },
+    {
+     "do": "drag",
+     "expect_false": [
+      "receipt:parity.listedit.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "action_receipts": "trailing:flag:2,leading:pin:3",
+      "drag_starts": 1,
+      "drop_performed": 0,
+      "drop_proposal_ops": "move",
+      "drop_proposals": 80,
+      "edit_moves": 2,
+      "editing": false,
+      "final_order": "5,0,4,1,2,3",
+      "swiftui_onmove_covered": false
+     },
+     "receipt_mismatch": [
+      "drop_performed=0!=1"
+     ],
+     "settle_ms": 518,
+     "step": "list-editing-dnd-08-dnd",
+     "step_ms": 9169,
+     "why": "receipt mismatch: drop_performed=0!=1"
+    }
+   ],
+   "total_step_ms": 36115
+  }
+ ]
+}

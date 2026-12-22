@@ -1,0 +1,275 @@
+{
+ "probe": "secure-field",
+ "runs": [
+  {
+   "final_receipt": {
+    "ax_value_len": 7,
+    "ax_value_redacted": false,
+    "events": "begin:secret,end:secret",
+    "plain_focus": false,
+    "reason": "dismiss",
+    "secret_focus": false,
+    "secret_len": 7,
+    "secure": false,
+    "toggles": 1
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 8,
+      "ax_value_redacted": false,
+      "events": "",
+      "plain_focus": false,
+      "reason": "appear",
+      "secret_focus": false,
+      "secret_len": 0,
+      "secure": true,
+      "toggles": 0
+     },
+     "settle_ms": 456,
+     "step": "secure-field-00-enter",
+     "step_ms": 2474
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": true,
+      "events": "begin:secret",
+      "plain_focus": false,
+      "reason": "change",
+      "secret_focus": true,
+      "secret_len": 7,
+      "secure": true,
+      "toggles": 0
+     },
+     "settle_ms": 531,
+     "step": "secure-field-01-type-secret",
+     "step_ms": 3259
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": false,
+      "events": "begin:secret",
+      "plain_focus": false,
+      "reason": "toggle",
+      "secret_focus": true,
+      "secret_len": 7,
+      "secure": false,
+      "toggles": 1
+     },
+     "settle_ms": 542,
+     "step": "secure-field-02-toggle",
+     "step_ms": 2364
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": false,
+      "events": "begin:secret,end:secret",
+      "plain_focus": false,
+      "reason": "dismiss",
+      "secret_focus": false,
+      "secret_len": 7,
+      "secure": false,
+      "toggles": 1
+     },
+     "settle_ms": 480,
+     "step": "secure-field-03-dismiss",
+     "step_ms": 2366
+    }
+   ],
+   "total_step_ms": 10463
+  },
+  {
+   "final_receipt": {
+    "ax_value_len": 7,
+    "ax_value_redacted": false,
+    "events": "begin:secret,end:secret",
+    "plain_focus": false,
+    "reason": "dismiss",
+    "secret_focus": false,
+    "secret_len": 7,
+    "secure": false,
+    "toggles": 1
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 8,
+      "ax_value_redacted": false,
+      "events": "",
+      "plain_focus": false,
+      "reason": "appear",
+      "secret_focus": false,
+      "secret_len": 0,
+      "secure": true,
+      "toggles": 0
+     },
+     "settle_ms": 473,
+     "step": "secure-field-00-enter",
+     "step_ms": 2517
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": true,
+      "events": "begin:secret",
+      "plain_focus": false,
+      "reason": "change",
+      "secret_focus": true,
+      "secret_len": 7,
+      "secure": true,
+      "toggles": 0
+     },
+     "settle_ms": 538,
+     "step": "secure-field-01-type-secret",
+     "step_ms": 3325
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": false,
+      "events": "begin:secret",
+      "plain_focus": false,
+      "reason": "toggle",
+      "secret_focus": true,
+      "secret_len": 7,
+      "secure": false,
+      "toggles": 1
+     },
+     "settle_ms": 525,
+     "step": "secure-field-02-toggle",
+     "step_ms": 2412
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": false,
+      "events": "begin:secret,end:secret",
+      "plain_focus": false,
+      "reason": "dismiss",
+      "secret_focus": false,
+      "secret_len": 7,
+      "secure": false,
+      "toggles": 1
+     },
+     "settle_ms": 468,
+     "step": "secure-field-03-dismiss",
+     "step_ms": 2339
+    }
+   ],
+   "total_step_ms": 10593
+  },
+  {
+   "final_receipt": {
+    "ax_value_len": 7,
+    "ax_value_redacted": false,
+    "events": "begin:secret,end:secret",
+    "plain_focus": false,
+    "reason": "dismiss",
+    "secret_focus": false,
+    "secret_len": 7,
+    "secure": false,
+    "toggles": 1
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 8,
+      "ax_value_redacted": false,
+      "events": "",
+      "plain_focus": false,
+      "reason": "appear",
+      "secret_focus": false,
+      "secret_len": 0,
+      "secure": true,
+      "toggles": 0
+     },
+     "settle_ms": 473,
+     "step": "secure-field-00-enter",
+     "step_ms": 2529
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": true,
+      "events": "begin:secret",
+      "plain_focus": false,
+      "reason": "change",
+      "secret_focus": true,
+      "secret_len": 7,
+      "secure": true,
+      "toggles": 0
+     },
+     "settle_ms": 507,
+     "step": "secure-field-01-type-secret",
+     "step_ms": 3288
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": false,
+      "events": "begin:secret",
+      "plain_focus": false,
+      "reason": "toggle",
+      "secret_focus": true,
+      "secret_len": 7,
+      "secure": false,
+      "toggles": 1
+     },
+     "settle_ms": 535,
+     "step": "secure-field-02-toggle",
+     "step_ms": 2383
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "ax_value_len": 7,
+      "ax_value_redacted": false,
+      "events": "begin:secret,end:secret",
+      "plain_focus": false,
+      "reason": "dismiss",
+      "secret_focus": false,
+      "secret_len": 7,
+      "secure": false,
+      "toggles": 1
+     },
+     "settle_ms": 473,
+     "step": "secure-field-03-dismiss",
+     "step_ms": 2345
+    }
+   ],
+   "total_step_ms": 10545
+  }
+ ]
+}

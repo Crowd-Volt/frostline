@@ -1,0 +1,347 @@
+{
+ "probe": "push-pop",
+ "runs": [
+  {
+   "final_receipt": {
+    "back_title": "none",
+    "collapsed": false,
+    "depth": 1,
+    "large_title": true,
+    "nav_bar_h": 106,
+    "pops": 2,
+    "pushes": 2,
+    "reason": "shown",
+    "scroll_y": -116,
+    "title": "Depth 0"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "back_title": "none",
+      "collapsed": false,
+      "depth": 1,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 0,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 0"
+     },
+     "settle_ms": 689,
+     "step": "push-pop-00-enter",
+     "step_ms": 4592
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 0",
+      "collapsed": false,
+      "depth": 2,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 1,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 1"
+     },
+     "settle_ms": 700,
+     "step": "push-pop-01-push",
+     "step_ms": 4790
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 1",
+      "collapsed": false,
+      "depth": 3,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 2,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 2"
+     },
+     "settle_ms": 670,
+     "step": "push-pop-02-push-again",
+     "step_ms": 4252
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 1",
+      "collapsed": true,
+      "depth": 3,
+      "large_title": true,
+      "nav_bar_h": 54,
+      "pops": 0,
+      "pushes": 2,
+      "reason": "scroll",
+      "scroll_y": 571,
+      "title": "Depth 2"
+     },
+     "settle_ms": 1918,
+     "step": "push-pop-03-collapse-title",
+     "step_ms": 7560
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "none",
+      "collapsed": false,
+      "depth": 1,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 2,
+      "pushes": 2,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 0"
+     },
+     "settle_ms": 670,
+     "step": "push-pop-04-pop-to-root",
+     "step_ms": 4192
+    }
+   ],
+   "total_step_ms": 25386
+  },
+  {
+   "final_receipt": {
+    "back_title": "none",
+    "collapsed": false,
+    "depth": 1,
+    "large_title": true,
+    "nav_bar_h": 106,
+    "pops": 2,
+    "pushes": 2,
+    "reason": "shown",
+    "scroll_y": -116,
+    "title": "Depth 0"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "back_title": "none",
+      "collapsed": false,
+      "depth": 1,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 0,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 0"
+     },
+     "settle_ms": 690,
+     "step": "push-pop-00-enter",
+     "step_ms": 4573
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 0",
+      "collapsed": false,
+      "depth": 2,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 1,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 1"
+     },
+     "settle_ms": 690,
+     "step": "push-pop-01-push",
+     "step_ms": 4760
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 1",
+      "collapsed": false,
+      "depth": 3,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 2,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 2"
+     },
+     "settle_ms": 703,
+     "step": "push-pop-02-push-again",
+     "step_ms": 4334
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 1",
+      "collapsed": true,
+      "depth": 3,
+      "large_title": true,
+      "nav_bar_h": 54,
+      "pops": 0,
+      "pushes": 2,
+      "reason": "scroll",
+      "scroll_y": 571,
+      "title": "Depth 2"
+     },
+     "settle_ms": 1913,
+     "step": "push-pop-03-collapse-title",
+     "step_ms": 7568
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "none",
+      "collapsed": false,
+      "depth": 1,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 2,
+      "pushes": 2,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 0"
+     },
+     "settle_ms": 657,
+     "step": "push-pop-04-pop-to-root",
+     "step_ms": 4171
+    }
+   ],
+   "total_step_ms": 25406
+  },
+  {
+   "final_receipt": {
+    "back_title": "none",
+    "collapsed": false,
+    "depth": 1,
+    "large_title": true,
+    "nav_bar_h": 106,
+    "pops": 2,
+    "pushes": 2,
+    "reason": "shown",
+    "scroll_y": -116,
+    "title": "Depth 0"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "back_title": "none",
+      "collapsed": false,
+      "depth": 1,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 0,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 0"
+     },
+     "settle_ms": 689,
+     "step": "push-pop-00-enter",
+     "step_ms": 4609
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 0",
+      "collapsed": false,
+      "depth": 2,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 1,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 1"
+     },
+     "settle_ms": 701,
+     "step": "push-pop-01-push",
+     "step_ms": 4741
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 1",
+      "collapsed": false,
+      "depth": 3,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 0,
+      "pushes": 2,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 2"
+     },
+     "settle_ms": 706,
+     "step": "push-pop-02-push-again",
+     "step_ms": 4322
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "back_title": "Depth 1",
+      "collapsed": true,
+      "depth": 3,
+      "large_title": true,
+      "nav_bar_h": 54,
+      "pops": 0,
+      "pushes": 2,
+      "reason": "scroll",
+      "scroll_y": 571,
+      "title": "Depth 2"
+     },
+     "settle_ms": 4236,
+     "step": "push-pop-03-collapse-title",
+     "step_ms": 9863
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_title": "none",
+      "collapsed": false,
+      "depth": 1,
+      "large_title": true,
+      "nav_bar_h": 106,
+      "pops": 2,
+      "pushes": 2,
+      "reason": "shown",
+      "scroll_y": -116,
+      "title": "Depth 0"
+     },
+     "settle_ms": 657,
+     "step": "push-pop-04-pop-to-root",
+     "step_ms": 4160
+    }
+   ],
+   "total_step_ms": 27695
+  }
+ ]
+}

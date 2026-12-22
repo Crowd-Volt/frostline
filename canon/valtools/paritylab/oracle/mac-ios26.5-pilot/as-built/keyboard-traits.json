@@ -1,0 +1,671 @@
+{
+ "probe": "keyboard-traits",
+ "runs": [
+  {
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=|||||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-00-enter",
+     "step_ms": 2834
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=Frostline 123|||||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-01-name",
+     "step_ms": 6217
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=Frostline 123||a@b.co|||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-02-email",
+     "step_ms": 5740
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=|||||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-00-enter",
+     "step_ms": 2851
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=Frostline 123|||||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-01-name",
+     "step_ms": 5935
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=Frostline 123||a@b.co|||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-02-email",
+     "step_ms": 5750
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=|||||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-00-enter",
+     "step_ms": 2843
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=Frostline 123|||||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-01-name",
+     "step_ms": 5928
+    },
+    {
+     "do": "type",
+     "ok": true,
+     "receipt": {
+      "parity.kb.decimal.frame": [
+       32.0,
+       324.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.decimal.label": "",
+      "parity.kb.echo.frame": [
+       16.0,
+       523.0,
+       370.0,
+       52.0
+      ],
+      "parity.kb.echo.label": "echo=Frostline 123||a@b.co|||secret=0",
+      "parity.kb.email.frame": [
+       32.0,
+       272.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.email.label": "",
+      "parity.kb.name.frame": [
+       32.0,
+       168.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.name.label": "",
+      "parity.kb.number.frame": [
+       32.0,
+       220.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.number.label": "",
+      "parity.kb.secret.frame": [
+       32.0,
+       428.7,
+       338.0,
+       21.0
+      ],
+      "parity.kb.secret.label": "",
+      "parity.kb.url.frame": [
+       32.0,
+       376.0,
+       338.0,
+       22.0
+      ],
+      "parity.kb.url.label": "",
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=keyboard-traits"
+     },
+     "step": "keyboard-traits-02-email",
+     "step_ms": 5723
+    }
+   ]
+  }
+ ]
+}

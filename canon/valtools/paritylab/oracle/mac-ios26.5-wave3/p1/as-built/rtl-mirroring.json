@@ -1,0 +1,278 @@
+{
+ "probe": "rtl-mirroring",
+ "runs": [
+  {
+   "final_receipt": {
+    "back_button_candidates": "_UINavigationBarTitleControl:-:201,_UIButtonBarButton::364,Button:\u0631\u062c\u0648\u0639:364",
+    "back_button_side": "right",
+    "calendar": "islamic-umalqura",
+    "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+    "forced_ltr_not_mirrored": true,
+    "language": "ar",
+    "layout_direction": "rtl",
+    "locale": "ar_SA",
+    "measured": true,
+    "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+    "swiftui_layout_direction": "rtl",
+    "table_accessory_side": "left",
+    "text_alignment_side": "right"
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "language": "en-IN",
+      "locale": "en_IN",
+      "measured": false
+     },
+     "settle_ms": 533,
+     "step": "rtl-mirroring-00-enter",
+     "step_ms": 5752
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 523,
+     "step": "rtl-mirroring-01-relaunch-ar",
+     "step_ms": 4858
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_button_side": "not_pushed",
+      "calendar": "islamic-umalqura",
+      "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+      "forced_ltr_not_mirrored": true,
+      "language": "ar",
+      "layout_direction": "rtl",
+      "locale": "ar_SA",
+      "measured": true,
+      "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+      "swiftui_layout_direction": "rtl",
+      "table_accessory_side": "left",
+      "text_alignment_side": "right"
+     },
+     "settle_ms": 498,
+     "step": "rtl-mirroring-02-measure",
+     "step_ms": 2273
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_button_candidates": "_UINavigationBarTitleControl:-:201,_UIButtonBarButton::364,Button:\u0631\u062c\u0648\u0639:364",
+      "back_button_side": "right",
+      "calendar": "islamic-umalqura",
+      "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+      "forced_ltr_not_mirrored": true,
+      "language": "ar",
+      "layout_direction": "rtl",
+      "locale": "ar_SA",
+      "measured": true,
+      "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+      "swiftui_layout_direction": "rtl",
+      "table_accessory_side": "left",
+      "text_alignment_side": "right"
+     },
+     "settle_ms": 971,
+     "step": "rtl-mirroring-03-push",
+     "step_ms": 2616
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 673,
+     "step": "rtl-mirroring-04-relaunch-default",
+     "step_ms": 3546
+    }
+   ],
+   "total_step_ms": 19045
+  },
+  {
+   "final_receipt": {
+    "back_button_candidates": "_UINavigationBarTitleControl:-:201,_UIButtonBarButton::364,Button:\u0631\u062c\u0648\u0639:364",
+    "back_button_side": "right",
+    "calendar": "islamic-umalqura",
+    "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+    "forced_ltr_not_mirrored": true,
+    "language": "ar",
+    "layout_direction": "rtl",
+    "locale": "ar_SA",
+    "measured": true,
+    "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+    "swiftui_layout_direction": "rtl",
+    "table_accessory_side": "left",
+    "text_alignment_side": "right"
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "language": "en-IN",
+      "locale": "en_IN",
+      "measured": false
+     },
+     "settle_ms": 521,
+     "step": "rtl-mirroring-00-enter",
+     "step_ms": 5798
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 531,
+     "step": "rtl-mirroring-01-relaunch-ar",
+     "step_ms": 4885
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_button_side": "not_pushed",
+      "calendar": "islamic-umalqura",
+      "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+      "forced_ltr_not_mirrored": true,
+      "language": "ar",
+      "layout_direction": "rtl",
+      "locale": "ar_SA",
+      "measured": true,
+      "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+      "swiftui_layout_direction": "rtl",
+      "table_accessory_side": "left",
+      "text_alignment_side": "right"
+     },
+     "settle_ms": 515,
+     "step": "rtl-mirroring-02-measure",
+     "step_ms": 2296
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_button_candidates": "_UINavigationBarTitleControl:-:201,_UIButtonBarButton::364,Button:\u0631\u062c\u0648\u0639:364",
+      "back_button_side": "right",
+      "calendar": "islamic-umalqura",
+      "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+      "forced_ltr_not_mirrored": true,
+      "language": "ar",
+      "layout_direction": "rtl",
+      "locale": "ar_SA",
+      "measured": true,
+      "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+      "swiftui_layout_direction": "rtl",
+      "table_accessory_side": "left",
+      "text_alignment_side": "right"
+     },
+     "settle_ms": 955,
+     "step": "rtl-mirroring-03-push",
+     "step_ms": 2616
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 677,
+     "step": "rtl-mirroring-04-relaunch-default",
+     "step_ms": 3546
+    }
+   ],
+   "total_step_ms": 19141
+  },
+  {
+   "final_receipt": {
+    "back_button_candidates": "_UINavigationBarTitleControl:-:201,_UIButtonBarButton::364,Button:\u0631\u062c\u0648\u0639:364",
+    "back_button_side": "right",
+    "calendar": "islamic-umalqura",
+    "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+    "forced_ltr_not_mirrored": true,
+    "language": "ar",
+    "layout_direction": "rtl",
+    "locale": "ar_SA",
+    "measured": true,
+    "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+    "swiftui_layout_direction": "rtl",
+    "table_accessory_side": "left",
+    "text_alignment_side": "right"
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "language": "en-IN",
+      "locale": "en_IN",
+      "measured": false
+     },
+     "settle_ms": 517,
+     "step": "rtl-mirroring-00-enter",
+     "step_ms": 5794
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 526,
+     "step": "rtl-mirroring-01-relaunch-ar",
+     "step_ms": 4873
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_button_side": "not_pushed",
+      "calendar": "islamic-umalqura",
+      "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+      "forced_ltr_not_mirrored": true,
+      "language": "ar",
+      "layout_direction": "rtl",
+      "locale": "ar_SA",
+      "measured": true,
+      "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+      "swiftui_layout_direction": "rtl",
+      "table_accessory_side": "left",
+      "text_alignment_side": "right"
+     },
+     "settle_ms": 501,
+     "step": "rtl-mirroring-02-measure",
+     "step_ms": 2299
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "back_button_candidates": "_UINavigationBarTitleControl:-:201,_UIButtonBarButton::364,Button:\u0631\u062c\u0648\u0639:364",
+      "back_button_side": "right",
+      "calendar": "islamic-umalqura",
+      "date_string": "\u0661\u0662 \u0631\u062c\u0628\u060c \u0661\u0664\u0664\u0667 \u0647\u0640",
+      "forced_ltr_not_mirrored": true,
+      "language": "ar",
+      "layout_direction": "rtl",
+      "locale": "ar_SA",
+      "measured": true,
+      "number_string": "\u0661\u0662\u066c\u0663\u0664\u0665\u066b\u0666\u0667",
+      "swiftui_layout_direction": "rtl",
+      "table_accessory_side": "left",
+      "text_alignment_side": "right"
+     },
+     "settle_ms": 967,
+     "step": "rtl-mirroring-03-push",
+     "step_ms": 2593
+    },
+    {
+     "do": "relaunch",
+     "ok": true,
+     "settle_ms": 680,
+     "step": "rtl-mirroring-04-relaunch-default",
+     "step_ms": 3537
+    }
+   ],
+   "total_step_ms": 19096
+  }
+ ]
+}

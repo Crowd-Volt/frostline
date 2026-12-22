@@ -1,0 +1,545 @@
+{
+ "probe": "tabs",
+ "runs": [
+  {
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.feed.frame": [
+       151.2,
+       438.8,
+       99.7,
+       26.3
+      ],
+      "parity.tabs.content.feed.label": "Feed Pane",
+      "parity.tabs.echo.frame": [
+       45.2,
+       120.7,
+       311.7,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=feed|switches=0|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-00-enter",
+     "step_ms": 2551
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.inbox.frame": [
+       149.0,
+       438.8,
+       104.0,
+       26.3
+      ],
+      "parity.tabs.content.inbox.label": "Inbox Pane",
+      "parity.tabs.echo.frame": [
+       41.5,
+       120.7,
+       319.0,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=inbox|switches=1|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-01-inbox",
+     "step_ms": 3516
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.prefs.frame": [
+       150.3,
+       438.8,
+       101.3,
+       26.3
+      ],
+      "parity.tabs.content.prefs.label": "Prefs Pane",
+      "parity.tabs.echo.frame": [
+       41.5,
+       120.7,
+       319.0,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=prefs|switches=2|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-02-prefs",
+     "step_ms": 3333
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.feed.frame": [
+       151.2,
+       438.8,
+       99.7,
+       26.3
+      ],
+      "parity.tabs.content.feed.label": "Feed Pane",
+      "parity.tabs.echo.frame": [
+       45.2,
+       120.7,
+       311.7,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=feed|switches=0|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-00-enter",
+     "step_ms": 2632
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.inbox.frame": [
+       149.0,
+       438.8,
+       104.0,
+       26.3
+      ],
+      "parity.tabs.content.inbox.label": "Inbox Pane",
+      "parity.tabs.echo.frame": [
+       41.5,
+       120.7,
+       319.0,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=inbox|switches=1|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-01-inbox",
+     "step_ms": 3343
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.prefs.frame": [
+       150.3,
+       438.8,
+       101.3,
+       26.3
+      ],
+      "parity.tabs.content.prefs.label": "Prefs Pane",
+      "parity.tabs.echo.frame": [
+       41.5,
+       120.7,
+       319.0,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=prefs|switches=2|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-02-prefs",
+     "step_ms": 3502
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.feed.frame": [
+       151.2,
+       438.8,
+       99.7,
+       26.3
+      ],
+      "parity.tabs.content.feed.label": "Feed Pane",
+      "parity.tabs.echo.frame": [
+       45.2,
+       120.7,
+       311.7,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=feed|switches=0|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-00-enter",
+     "step_ms": 2595
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.inbox.frame": [
+       149.0,
+       438.8,
+       104.0,
+       26.3
+      ],
+      "parity.tabs.content.inbox.label": "Inbox Pane",
+      "parity.tabs.echo.frame": [
+       41.5,
+       120.7,
+       319.0,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=inbox|switches=1|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-01-inbox",
+     "step_ms": 3559
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=tabs",
+      "parity.tabs.content.prefs.frame": [
+       150.3,
+       438.8,
+       101.3,
+       26.3
+      ],
+      "parity.tabs.content.prefs.label": "Prefs Pane",
+      "parity.tabs.echo.frame": [
+       41.5,
+       120.7,
+       319.0,
+       14.3
+      ],
+      "parity.tabs.echo.label": "tab=prefs|switches=2|badges=inbox:3,prefs:1",
+      "parity.tabs.item.feed.frame": [
+       68.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.feed.label": "Feed",
+      "parity.tabs.item.inbox.frame": [
+       154.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.inbox.label": "Inbox",
+      "parity.tabs.item.prefs.frame": [
+       240.0,
+       795.0,
+       94.0,
+       54.0
+      ],
+      "parity.tabs.item.prefs.label": "Prefs"
+     },
+     "step": "tabs-02-prefs",
+     "step_ms": 3932
+    }
+   ]
+  }
+ ]
+}

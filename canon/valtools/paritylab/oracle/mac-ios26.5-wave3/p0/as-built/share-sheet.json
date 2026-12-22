@@ -1,0 +1,243 @@
+{
+ "probe": "share-sheet",
+ "runs": [
+  {
+   "final_receipt": {
+    "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+    "completed": true,
+    "completion_calls": 1,
+    "error": "none",
+    "pasteboard_text": "",
+    "presented_class": "UIActivityViewController",
+    "presented_count": 2,
+    "reason": "presented"
+   },
+   "pass": false,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "<nil>",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 0,
+      "reason": "enter"
+     },
+     "settle_ms": 443,
+     "step": "share-sheet-00-enter",
+     "step_ms": 5433
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIActivityViewController",
+      "presented_count": 1,
+      "reason": "presented"
+     },
+     "settle_ms": 509,
+     "step": "share-sheet-01-present",
+     "step_ms": 3262
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+      "completed": true,
+      "completion_calls": 1,
+      "error": "none",
+      "pasteboard_text": "frostline-share-fixture-20261121",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 1,
+      "reason": "completed"
+     },
+     "settle_ms": 461,
+     "step": "share-sheet-02-copy",
+     "step_ms": 3525,
+     "tapped_chain": [
+      "Copy"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 500,
+     "step": "share-sheet-03-present-again",
+     "step_ms": 3453
+    },
+    {
+     "do": "tap_any",
+     "expect_false": [
+      "receipt:parity.share.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+      "completed": true,
+      "completion_calls": 1,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIActivityViewController",
+      "presented_count": 2,
+      "reason": "presented"
+     },
+     "receipt_mismatch": [
+      "completed=1!=0",
+      "activity_type=com.apple.UIKit.activity.CopyToPasteboard!=none",
+      "completion_calls=1!=2"
+     ],
+     "settle_ms": 545,
+     "step": "share-sheet-04-cancel",
+     "step_ms": 7999,
+     "why": "no button or cell matched labels [\"Close\", \"Done\", \"Cancel\"]; receipt mismatch: completed=1!=0,activity_type=com.apple.UIKit.activity.CopyToPasteboard!=none,completion_calls=1!=2"
+    },
+    {
+     "do": "tap",
+     "ok": false,
+     "settle_ms": 511,
+     "step": "share-sheet-05-sharelink",
+     "step_ms": 2749,
+     "why": "target exists, not hittable"
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 551,
+     "step": "share-sheet-06-sharelink-close",
+     "step_ms": 3817
+    }
+   ],
+   "total_step_ms": 30238
+  },
+  {
+   "final_receipt": {
+    "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+    "completed": true,
+    "completion_calls": 1,
+    "error": "none",
+    "pasteboard_text": "",
+    "presented_class": "UIActivityViewController",
+    "presented_count": 2,
+    "reason": "presented"
+   },
+   "pass": false,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "<nil>",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 0,
+      "reason": "enter"
+     },
+     "settle_ms": 451,
+     "step": "share-sheet-00-enter",
+     "step_ms": 5539
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "activity_type": "none",
+      "completed": false,
+      "completion_calls": 0,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIActivityViewController",
+      "presented_count": 1,
+      "reason": "presented"
+     },
+     "settle_ms": 769,
+     "step": "share-sheet-01-present",
+     "step_ms": 3453
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "receipt": {
+      "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+      "completed": true,
+      "completion_calls": 1,
+      "error": "none",
+      "pasteboard_text": "frostline-share-fixture-20261121",
+      "presented_class": "UIHostingController<ModifiedContent<AnyView, RootModifier>>",
+      "presented_count": 1,
+      "reason": "completed"
+     },
+     "settle_ms": 451,
+     "step": "share-sheet-02-copy",
+     "step_ms": 3488,
+     "tapped_chain": [
+      "Copy"
+     ]
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "settle_ms": 513,
+     "step": "share-sheet-03-present-again",
+     "step_ms": 3481
+    },
+    {
+     "do": "tap_any",
+     "expect_false": [
+      "receipt:parity.share.receipt"
+     ],
+     "ok": false,
+     "receipt": {
+      "activity_type": "com.apple.UIKit.activity.CopyToPasteboard",
+      "completed": true,
+      "completion_calls": 1,
+      "error": "none",
+      "pasteboard_text": "",
+      "presented_class": "UIActivityViewController",
+      "presented_count": 2,
+      "reason": "presented"
+     },
+     "receipt_mismatch": [
+      "completion_calls=1!=2",
+      "completed=1!=0",
+      "activity_type=com.apple.UIKit.activity.CopyToPasteboard!=none"
+     ],
+     "settle_ms": 533,
+     "step": "share-sheet-04-cancel",
+     "step_ms": 7967,
+     "why": "no button or cell matched labels [\"Close\", \"Done\", \"Cancel\"]; receipt mismatch: completion_calls=1!=2,completed=1!=0,activity_type=com.apple.UIKit.activity.CopyToPasteboard!=none"
+    },
+    {
+     "do": "tap",
+     "ok": false,
+     "settle_ms": 528,
+     "step": "share-sheet-05-sharelink",
+     "step_ms": 2772,
+     "why": "target exists, not hittable"
+    },
+    {
+     "do": "tap_any",
+     "ok": true,
+     "settle_ms": 542,
+     "step": "share-sheet-06-sharelink-close",
+     "step_ms": 3794
+    }
+   ],
+   "total_step_ms": 30494
+  }
+ ]
+}

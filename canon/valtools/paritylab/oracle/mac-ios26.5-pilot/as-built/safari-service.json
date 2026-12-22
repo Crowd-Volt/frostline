@@ -1,0 +1,308 @@
+{
+ "probe": "safari-service",
+ "runs": [
+  {
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=safari-service",
+      "parity.safari.dismiss_count.frame": [
+       167.5,
+       227.7,
+       67.0,
+       14.3
+      ],
+      "parity.safari.dismiss_count.label": "dismiss=0",
+      "parity.safari.open.frame": [
+       104.7,
+       132.7,
+       192.7,
+       34.3
+      ],
+      "parity.safari.open.label": "Open Loopback Safari",
+      "parity.safari.state.frame": [
+       37.7,
+       183.0,
+       326.7,
+       28.7
+      ],
+      "parity.safari.state.label": "listener=true|presenting=false|loaded=false|served=0"
+     },
+     "step": "safari-service-00-enter",
+     "step_ms": 4572
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {},
+     "step": "safari-service-01-open",
+     "step_ms": 4831
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=safari-service",
+      "parity.safari.dismiss_count.frame": [
+       167.5,
+       227.7,
+       67.0,
+       14.3
+      ],
+      "parity.safari.dismiss_count.label": "dismiss=1",
+      "parity.safari.open.frame": [
+       104.7,
+       132.7,
+       192.7,
+       34.3
+      ],
+      "parity.safari.open.label": "Open Loopback Safari",
+      "parity.safari.state.frame": [
+       41.5,
+       183.0,
+       319.0,
+       28.7
+      ],
+      "parity.safari.state.label": "listener=true|presenting=false|loaded=true|served=1"
+     },
+     "step": "safari-service-02-dismiss",
+     "step_ms": 4651
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=safari-service",
+      "parity.safari.dismiss_count.frame": [
+       167.5,
+       227.7,
+       67.0,
+       14.3
+      ],
+      "parity.safari.dismiss_count.label": "dismiss=0",
+      "parity.safari.open.frame": [
+       104.7,
+       132.7,
+       192.7,
+       34.3
+      ],
+      "parity.safari.open.label": "Open Loopback Safari",
+      "parity.safari.state.frame": [
+       37.7,
+       183.0,
+       326.7,
+       28.7
+      ],
+      "parity.safari.state.label": "listener=true|presenting=false|loaded=false|served=0"
+     },
+     "step": "safari-service-00-enter",
+     "step_ms": 4786
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {},
+     "step": "safari-service-01-open",
+     "step_ms": 3661
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=safari-service",
+      "parity.safari.dismiss_count.frame": [
+       167.5,
+       227.7,
+       67.0,
+       14.3
+      ],
+      "parity.safari.dismiss_count.label": "dismiss=1",
+      "parity.safari.open.frame": [
+       104.7,
+       132.7,
+       192.7,
+       34.3
+      ],
+      "parity.safari.open.label": "Open Loopback Safari",
+      "parity.safari.state.frame": [
+       41.5,
+       183.0,
+       319.0,
+       28.7
+      ],
+      "parity.safari.state.label": "listener=true|presenting=false|loaded=true|served=1"
+     },
+     "step": "safari-service-02-dismiss",
+     "step_ms": 4516
+    }
+   ]
+  },
+  {
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=safari-service",
+      "parity.safari.dismiss_count.frame": [
+       167.5,
+       227.7,
+       67.0,
+       14.3
+      ],
+      "parity.safari.dismiss_count.label": "dismiss=0",
+      "parity.safari.open.frame": [
+       104.7,
+       132.7,
+       192.7,
+       34.3
+      ],
+      "parity.safari.open.label": "Open Loopback Safari",
+      "parity.safari.state.frame": [
+       37.7,
+       183.0,
+       326.7,
+       28.7
+      ],
+      "parity.safari.state.label": "listener=true|presenting=false|loaded=false|served=0"
+     },
+     "step": "safari-service-00-enter",
+     "step_ms": 4565
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {},
+     "step": "safari-service-01-open",
+     "step_ms": 3541
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "parity.nav.home.frame": [
+       12.0,
+       70.0,
+       69.7,
+       34.3
+      ],
+      "parity.nav.home.label": "Home",
+      "parity.nav.reset.frame": [
+       93.7,
+       70.0,
+       67.3,
+       34.3
+      ],
+      "parity.nav.reset.label": "Reset",
+      "parity.route.current.label": "route=safari-service",
+      "parity.safari.dismiss_count.frame": [
+       167.5,
+       227.7,
+       67.0,
+       14.3
+      ],
+      "parity.safari.dismiss_count.label": "dismiss=1",
+      "parity.safari.open.frame": [
+       104.7,
+       132.7,
+       192.7,
+       34.3
+      ],
+      "parity.safari.open.label": "Open Loopback Safari",
+      "parity.safari.state.frame": [
+       41.5,
+       183.0,
+       319.0,
+       28.7
+      ],
+      "parity.safari.state.label": "listener=true|presenting=false|loaded=true|served=1"
+     },
+     "step": "safari-service-02-dismiss",
+     "step_ms": 4724
+    }
+   ]
+  }
+ ]
+}

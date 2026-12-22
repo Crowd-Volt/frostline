@@ -1,0 +1,116 @@
+{
+ "probe": "ax-order",
+ "runs": [
+  {
+   "final_receipt": {
+    "container_is_element": false,
+    "declared_order": "parity.axo.c,parity.axo.a,parity.axo.b",
+    "geometric_order": "parity.axo.a,parity.axo.b,parity.axo.c",
+    "group_is_element": false,
+    "group_type": 4,
+    "voiceover": false
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "container_is_element": false,
+      "declared_order": "parity.axo.c,parity.axo.a,parity.axo.b",
+      "geometric_order": "parity.axo.a,parity.axo.b,parity.axo.c",
+      "group_is_element": false,
+      "group_type": 4,
+      "voiceover": false
+     },
+     "settle_ms": 473,
+     "step": "ax-order-00-enter",
+     "step_ms": 2495
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 476,
+     "step": "ax-order-01-group",
+     "step_ms": 918
+    }
+   ],
+   "total_step_ms": 3413
+  },
+  {
+   "final_receipt": {
+    "container_is_element": false,
+    "declared_order": "parity.axo.c,parity.axo.a,parity.axo.b",
+    "geometric_order": "parity.axo.a,parity.axo.b,parity.axo.c",
+    "group_is_element": false,
+    "group_type": 4,
+    "voiceover": false
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "container_is_element": false,
+      "declared_order": "parity.axo.c,parity.axo.a,parity.axo.b",
+      "geometric_order": "parity.axo.a,parity.axo.b,parity.axo.c",
+      "group_is_element": false,
+      "group_type": 4,
+      "voiceover": false
+     },
+     "settle_ms": 462,
+     "step": "ax-order-00-enter",
+     "step_ms": 2594
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 463,
+     "step": "ax-order-01-group",
+     "step_ms": 902
+    }
+   ],
+   "total_step_ms": 3496
+  },
+  {
+   "final_receipt": {
+    "container_is_element": false,
+    "declared_order": "parity.axo.c,parity.axo.a,parity.axo.b",
+    "geometric_order": "parity.axo.a,parity.axo.b,parity.axo.c",
+    "group_is_element": false,
+    "group_type": 4,
+    "voiceover": false
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "container_is_element": false,
+      "declared_order": "parity.axo.c,parity.axo.a,parity.axo.b",
+      "geometric_order": "parity.axo.a,parity.axo.b,parity.axo.c",
+      "group_is_element": false,
+      "group_type": 4,
+      "voiceover": false
+     },
+     "settle_ms": 477,
+     "step": "ax-order-00-enter",
+     "step_ms": 2489
+    },
+    {
+     "do": "wait",
+     "ok": true,
+     "settle_ms": 458,
+     "step": "ax-order-01-group",
+     "step_ms": 893
+    }
+   ],
+   "total_step_ms": 3382
+  }
+ ]
+}

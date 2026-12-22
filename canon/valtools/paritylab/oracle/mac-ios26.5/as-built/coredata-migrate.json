@@ -1,0 +1,245 @@
+{
+ "probe": "coredata-migrate",
+ "runs": [
+  {
+   "final_receipt": {
+    "after_edit_count": 5,
+    "after_migrate_body_default": "migrated-default",
+    "after_migrate_count": 5,
+    "after_migrate_titles": [
+     "note-1",
+     "note-2",
+     "note-3",
+     "note-4",
+     "note-5"
+    ],
+    "done": "complete",
+    "error": "none",
+    "migrated": true,
+    "reopen_body_2": "body-2",
+    "reopen_count": 5,
+    "reopen_ids": [
+     1,
+     2,
+     3,
+     4,
+     6
+    ],
+    "reopen_title_2": "note-2-edited",
+    "sqlite_v1_exists": true,
+    "sqlite_v2_bytes_nonzero": true,
+    "v1_inserted": 5
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 459,
+     "step": "coredata-migrate-00-enter",
+     "step_ms": 2477
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "after_edit_count": 5,
+      "after_migrate_body_default": "migrated-default",
+      "after_migrate_count": 5,
+      "after_migrate_titles": [
+       "note-1",
+       "note-2",
+       "note-3",
+       "note-4",
+       "note-5"
+      ],
+      "done": "complete",
+      "error": "none",
+      "migrated": true,
+      "reopen_body_2": "body-2",
+      "reopen_count": 5,
+      "reopen_ids": [
+       1,
+       2,
+       3,
+       4,
+       6
+      ],
+      "reopen_title_2": "note-2-edited",
+      "sqlite_v1_exists": true,
+      "sqlite_v2_bytes_nonzero": true,
+      "v1_inserted": 5
+     },
+     "settle_ms": 457,
+     "step": "coredata-migrate-01-run",
+     "step_ms": 2031
+    }
+   ],
+   "total_step_ms": 4508
+  },
+  {
+   "final_receipt": {
+    "after_edit_count": 5,
+    "after_migrate_body_default": "migrated-default",
+    "after_migrate_count": 5,
+    "after_migrate_titles": [
+     "note-1",
+     "note-2",
+     "note-3",
+     "note-4",
+     "note-5"
+    ],
+    "done": "complete",
+    "error": "none",
+    "migrated": true,
+    "reopen_body_2": "body-2",
+    "reopen_count": 5,
+    "reopen_ids": [
+     1,
+     2,
+     3,
+     4,
+     6
+    ],
+    "reopen_title_2": "note-2-edited",
+    "sqlite_v1_exists": true,
+    "sqlite_v2_bytes_nonzero": true,
+    "v1_inserted": 5
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 538,
+     "step": "coredata-migrate-00-enter",
+     "step_ms": 2627
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "after_edit_count": 5,
+      "after_migrate_body_default": "migrated-default",
+      "after_migrate_count": 5,
+      "after_migrate_titles": [
+       "note-1",
+       "note-2",
+       "note-3",
+       "note-4",
+       "note-5"
+      ],
+      "done": "complete",
+      "error": "none",
+      "migrated": true,
+      "reopen_body_2": "body-2",
+      "reopen_count": 5,
+      "reopen_ids": [
+       1,
+       2,
+       3,
+       4,
+       6
+      ],
+      "reopen_title_2": "note-2-edited",
+      "sqlite_v1_exists": true,
+      "sqlite_v2_bytes_nonzero": true,
+      "v1_inserted": 5
+     },
+     "settle_ms": 457,
+     "step": "coredata-migrate-01-run",
+     "step_ms": 2024
+    }
+   ],
+   "total_step_ms": 4651
+  },
+  {
+   "final_receipt": {
+    "after_edit_count": 5,
+    "after_migrate_body_default": "migrated-default",
+    "after_migrate_count": 5,
+    "after_migrate_titles": [
+     "note-1",
+     "note-2",
+     "note-3",
+     "note-4",
+     "note-5"
+    ],
+    "done": "complete",
+    "error": "none",
+    "migrated": true,
+    "reopen_body_2": "body-2",
+    "reopen_count": 5,
+    "reopen_ids": [
+     1,
+     2,
+     3,
+     4,
+     6
+    ],
+    "reopen_title_2": "note-2-edited",
+    "sqlite_v1_exists": true,
+    "sqlite_v2_bytes_nonzero": true,
+    "v1_inserted": 5
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "done": "idle"
+     },
+     "settle_ms": 452,
+     "step": "coredata-migrate-00-enter",
+     "step_ms": 2492
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "after_edit_count": 5,
+      "after_migrate_body_default": "migrated-default",
+      "after_migrate_count": 5,
+      "after_migrate_titles": [
+       "note-1",
+       "note-2",
+       "note-3",
+       "note-4",
+       "note-5"
+      ],
+      "done": "complete",
+      "error": "none",
+      "migrated": true,
+      "reopen_body_2": "body-2",
+      "reopen_count": 5,
+      "reopen_ids": [
+       1,
+       2,
+       3,
+       4,
+       6
+      ],
+      "reopen_title_2": "note-2-edited",
+      "sqlite_v1_exists": true,
+      "sqlite_v2_bytes_nonzero": true,
+      "v1_inserted": 5
+     },
+     "settle_ms": 461,
+     "step": "coredata-migrate-01-run",
+     "step_ms": 2009
+    }
+   ],
+   "total_step_ms": 4501
+  }
+ ]
+}

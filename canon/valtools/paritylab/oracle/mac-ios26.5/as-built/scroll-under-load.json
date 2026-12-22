@@ -1,0 +1,224 @@
+{
+ "probe": "scroll-under-load",
+ "runs": [
+  {
+   "final_receipt": {
+    "discarded": 0,
+    "frames": 3945,
+    "gaps_over_50ms": 175,
+    "hydrated": 4165,
+    "max_gap_ms": 2622.99,
+    "offset_y": 3217,
+    "reason": "measure",
+    "requested": 4165,
+    "total_rows": 3000,
+    "visible": 16,
+    "visible_all_hydrated": true,
+    "visible_pending": 0,
+    "visible_wrong": 0
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 5087,
+     "step": "scroll-under-load-00-enter",
+     "step_ms": 115360
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "discarded": 0,
+      "frames": 2299,
+      "gaps_over_50ms": 88,
+      "hydrated": 3198,
+      "max_gap_ms": 2622.99,
+      "offset_y": 3217,
+      "reason": "settled",
+      "requested": 3198,
+      "total_rows": 3000,
+      "visible": 16,
+      "visible_all_hydrated": true,
+      "visible_pending": 0,
+      "visible_wrong": 0
+     },
+     "settle_ms": 6446,
+     "step": "scroll-under-load-01-fast-scroll",
+     "step_ms": 130094
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "discarded": 0,
+      "frames": 3945,
+      "gaps_over_50ms": 175,
+      "hydrated": 4165,
+      "max_gap_ms": 2622.99,
+      "offset_y": 3217,
+      "reason": "measure",
+      "requested": 4165,
+      "total_rows": 3000,
+      "visible": 16,
+      "visible_all_hydrated": true,
+      "visible_pending": 0,
+      "visible_wrong": 0
+     },
+     "settle_ms": 6237,
+     "step": "scroll-under-load-02-measure",
+     "step_ms": 117219
+    }
+   ],
+   "total_step_ms": 362673
+  },
+  {
+   "final_receipt": {
+    "discarded": 0,
+    "frames": 3944,
+    "gaps_over_50ms": 175,
+    "hydrated": 4246,
+    "max_gap_ms": 2052.69,
+    "offset_y": 3201,
+    "reason": "measure",
+    "requested": 4246,
+    "total_rows": 3000,
+    "visible": 17,
+    "visible_all_hydrated": true,
+    "visible_pending": 0,
+    "visible_wrong": 0
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 4325,
+     "step": "scroll-under-load-00-enter",
+     "step_ms": 114207
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "discarded": 0,
+      "frames": 2290,
+      "gaps_over_50ms": 88,
+      "hydrated": 3198,
+      "max_gap_ms": 2052.69,
+      "offset_y": 3201,
+      "reason": "settled",
+      "requested": 3198,
+      "total_rows": 3000,
+      "visible": 17,
+      "visible_all_hydrated": true,
+      "visible_pending": 0,
+      "visible_wrong": 0
+     },
+     "settle_ms": 6606,
+     "step": "scroll-under-load-01-fast-scroll",
+     "step_ms": 130866
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "discarded": 0,
+      "frames": 3944,
+      "gaps_over_50ms": 175,
+      "hydrated": 4246,
+      "max_gap_ms": 2052.69,
+      "offset_y": 3201,
+      "reason": "measure",
+      "requested": 4246,
+      "total_rows": 3000,
+      "visible": 17,
+      "visible_all_hydrated": true,
+      "visible_pending": 0,
+      "visible_wrong": 0
+     },
+     "settle_ms": 6406,
+     "step": "scroll-under-load-02-measure",
+     "step_ms": 118078
+    }
+   ],
+   "total_step_ms": 363151
+  },
+  {
+   "final_receipt": {
+    "discarded": 0,
+    "frames": 3869,
+    "gaps_over_50ms": 176,
+    "hydrated": 3920,
+    "max_gap_ms": 2045.68,
+    "offset_y": 3246,
+    "reason": "measure",
+    "requested": 3920,
+    "total_rows": 3000,
+    "visible": 17,
+    "visible_all_hydrated": true,
+    "visible_pending": 0,
+    "visible_wrong": 0
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "settle_ms": 4346,
+     "step": "scroll-under-load-00-enter",
+     "step_ms": 112551
+    },
+    {
+     "do": "swipe",
+     "ok": true,
+     "receipt": {
+      "discarded": 0,
+      "frames": 2243,
+      "gaps_over_50ms": 89,
+      "hydrated": 3200,
+      "max_gap_ms": 2045.68,
+      "offset_y": 3246,
+      "reason": "settled",
+      "requested": 3200,
+      "total_rows": 3000,
+      "visible": 17,
+      "visible_all_hydrated": true,
+      "visible_pending": 0,
+      "visible_wrong": 0
+     },
+     "settle_ms": 6467,
+     "step": "scroll-under-load-01-fast-scroll",
+     "step_ms": 129650
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "discarded": 0,
+      "frames": 3869,
+      "gaps_over_50ms": 176,
+      "hydrated": 3920,
+      "max_gap_ms": 2045.68,
+      "offset_y": 3246,
+      "reason": "measure",
+      "requested": 3920,
+      "total_rows": 3000,
+      "visible": 17,
+      "visible_all_hydrated": true,
+      "visible_pending": 0,
+      "visible_wrong": 0
+     },
+     "settle_ms": 6250,
+     "step": "scroll-under-load-02-measure",
+     "step_ms": 115860
+    }
+   ],
+   "total_step_ms": 358061
+  }
+ ]
+}

@@ -1,0 +1,308 @@
+{
+ "probe": "local-auth-biometry",
+ "runs": [
+  {
+   "final_receipt": {
+    "acl_created": true,
+    "biometry_error_code": -7,
+    "biometry_type": 2,
+    "can_biometry": false,
+    "can_passcode": true,
+    "checked": true,
+    "error_domain": "com.apple.LocalAuthentication",
+    "evaluate_called": true,
+    "evaluate_error_code": -9,
+    "evaluate_result": "failure",
+    "evaluate_timeout": true,
+    "item_readable": true,
+    "keychain_add_status": 0,
+    "keychain_read_status": 0,
+    "passcode_error_code": 0,
+    "policy_result_consistent": true
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "checked": false,
+      "evaluate_called": false
+     },
+     "settle_ms": 469,
+     "step": "local-auth-biometry-00-enter",
+     "step_ms": 5673
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": false,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 452,
+     "step": "local-auth-biometry-01-check",
+     "step_ms": 2003
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "acl_created": true,
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": false,
+      "item_readable": true,
+      "keychain_add_status": 0,
+      "keychain_read_status": 0,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 464,
+     "step": "local-auth-biometry-02-keychain",
+     "step_ms": 1928
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "acl_created": true,
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": true,
+      "evaluate_error_code": -9,
+      "evaluate_result": "failure",
+      "evaluate_timeout": true,
+      "item_readable": true,
+      "keychain_add_status": 0,
+      "keychain_read_status": 0,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 427,
+     "step": "local-auth-biometry-03-evaluate",
+     "step_ms": 7432
+    }
+   ],
+   "total_step_ms": 17036
+  },
+  {
+   "final_receipt": {
+    "acl_created": true,
+    "biometry_error_code": -7,
+    "biometry_type": 2,
+    "can_biometry": false,
+    "can_passcode": true,
+    "checked": true,
+    "error_domain": "com.apple.LocalAuthentication",
+    "evaluate_called": true,
+    "evaluate_error_code": -9,
+    "evaluate_result": "failure",
+    "evaluate_timeout": true,
+    "item_readable": true,
+    "keychain_add_status": 0,
+    "keychain_read_status": 0,
+    "passcode_error_code": 0,
+    "policy_result_consistent": true
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "checked": false,
+      "evaluate_called": false
+     },
+     "settle_ms": 460,
+     "step": "local-auth-biometry-00-enter",
+     "step_ms": 5590
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": false,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 453,
+     "step": "local-auth-biometry-01-check",
+     "step_ms": 2006
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "acl_created": true,
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": false,
+      "item_readable": true,
+      "keychain_add_status": 0,
+      "keychain_read_status": 0,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 462,
+     "step": "local-auth-biometry-02-keychain",
+     "step_ms": 1923
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "acl_created": true,
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": true,
+      "evaluate_error_code": -9,
+      "evaluate_result": "failure",
+      "evaluate_timeout": true,
+      "item_readable": true,
+      "keychain_add_status": 0,
+      "keychain_read_status": 0,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 426,
+     "step": "local-auth-biometry-03-evaluate",
+     "step_ms": 7724
+    }
+   ],
+   "total_step_ms": 17243
+  },
+  {
+   "final_receipt": {
+    "acl_created": true,
+    "biometry_error_code": -7,
+    "biometry_type": 2,
+    "can_biometry": false,
+    "can_passcode": true,
+    "checked": true,
+    "error_domain": "com.apple.LocalAuthentication",
+    "evaluate_called": true,
+    "evaluate_error_code": -9,
+    "evaluate_result": "failure",
+    "evaluate_timeout": true,
+    "item_readable": true,
+    "keychain_add_status": 0,
+    "keychain_read_status": 0,
+    "passcode_error_code": 0,
+    "policy_result_consistent": true
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "checked": false,
+      "evaluate_called": false
+     },
+     "settle_ms": 456,
+     "step": "local-auth-biometry-00-enter",
+     "step_ms": 5656
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": false,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 455,
+     "step": "local-auth-biometry-01-check",
+     "step_ms": 2009
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "acl_created": true,
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": false,
+      "item_readable": true,
+      "keychain_add_status": 0,
+      "keychain_read_status": 0,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 447,
+     "step": "local-auth-biometry-02-keychain",
+     "step_ms": 1916
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "acl_created": true,
+      "biometry_error_code": -7,
+      "biometry_type": 2,
+      "can_biometry": false,
+      "can_passcode": true,
+      "checked": true,
+      "error_domain": "com.apple.LocalAuthentication",
+      "evaluate_called": true,
+      "evaluate_error_code": -9,
+      "evaluate_result": "failure",
+      "evaluate_timeout": true,
+      "item_readable": true,
+      "keychain_add_status": 0,
+      "keychain_read_status": 0,
+      "passcode_error_code": 0,
+      "policy_result_consistent": true
+     },
+     "settle_ms": 428,
+     "step": "local-auth-biometry-03-evaluate",
+     "step_ms": 7701
+    }
+   ],
+   "total_step_ms": 17282
+  }
+ ]
+}

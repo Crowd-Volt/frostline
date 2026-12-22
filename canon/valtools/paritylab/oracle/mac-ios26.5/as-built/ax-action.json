@@ -1,0 +1,446 @@
+{
+ "probe": "ax-action",
+ "runs": [
+  {
+   "final_receipt": {
+    "actions": "Archive,Flag",
+    "activate": 1,
+    "archive": 1,
+    "card_traits_adjustable": true,
+    "card_traits_button": true,
+    "card_value": "unread",
+    "decrements": 0,
+    "flag": 1,
+    "increments": 1,
+    "reason": "tap",
+    "taps": 1,
+    "voiceover": false
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 0,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 0,
+      "increments": 0,
+      "reason": "appear",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 476,
+     "step": "ax-action-00-enter",
+     "step_ms": 2569
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 0,
+      "increments": 0,
+      "reason": "archive",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 480,
+     "step": "ax-action-01-archive",
+     "step_ms": 2118
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 0,
+      "reason": "flag",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 476,
+     "step": "ax-action-02-flag",
+     "step_ms": 2152
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 0,
+      "reason": "activate",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 468,
+     "step": "ax-action-03-activate",
+     "step_ms": 2131
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 1,
+      "reason": "increment",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 479,
+     "step": "ax-action-04-increment",
+     "step_ms": 2157
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 1,
+      "reason": "tap",
+      "taps": 1,
+      "voiceover": false
+     },
+     "settle_ms": 467,
+     "step": "ax-action-05-tap-card",
+     "step_ms": 2111
+    }
+   ],
+   "total_step_ms": 13238
+  },
+  {
+   "final_receipt": {
+    "actions": "Archive,Flag",
+    "activate": 1,
+    "archive": 1,
+    "card_traits_adjustable": true,
+    "card_traits_button": true,
+    "card_value": "unread",
+    "decrements": 0,
+    "flag": 1,
+    "increments": 1,
+    "reason": "tap",
+    "taps": 1,
+    "voiceover": false
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 0,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 0,
+      "increments": 0,
+      "reason": "appear",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 463,
+     "step": "ax-action-00-enter",
+     "step_ms": 2569
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 0,
+      "increments": 0,
+      "reason": "archive",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 474,
+     "step": "ax-action-01-archive",
+     "step_ms": 2156
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 0,
+      "reason": "flag",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 474,
+     "step": "ax-action-02-flag",
+     "step_ms": 2144
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 0,
+      "reason": "activate",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 471,
+     "step": "ax-action-03-activate",
+     "step_ms": 2131
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 1,
+      "reason": "increment",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 467,
+     "step": "ax-action-04-increment",
+     "step_ms": 2143
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 1,
+      "reason": "tap",
+      "taps": 1,
+      "voiceover": false
+     },
+     "settle_ms": 476,
+     "step": "ax-action-05-tap-card",
+     "step_ms": 2086
+    }
+   ],
+   "total_step_ms": 13229
+  },
+  {
+   "final_receipt": {
+    "actions": "Archive,Flag",
+    "activate": 1,
+    "archive": 1,
+    "card_traits_adjustable": true,
+    "card_traits_button": true,
+    "card_value": "unread",
+    "decrements": 0,
+    "flag": 1,
+    "increments": 1,
+    "reason": "tap",
+    "taps": 1,
+    "voiceover": false
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 0,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 0,
+      "increments": 0,
+      "reason": "appear",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 476,
+     "step": "ax-action-00-enter",
+     "step_ms": 2555
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 0,
+      "increments": 0,
+      "reason": "archive",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 470,
+     "step": "ax-action-01-archive",
+     "step_ms": 2152
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 0,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 0,
+      "reason": "flag",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 478,
+     "step": "ax-action-02-flag",
+     "step_ms": 2189
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 0,
+      "reason": "activate",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 471,
+     "step": "ax-action-03-activate",
+     "step_ms": 2127
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 1,
+      "reason": "increment",
+      "taps": 0,
+      "voiceover": false
+     },
+     "settle_ms": 475,
+     "step": "ax-action-04-increment",
+     "step_ms": 2126
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "actions": "Archive,Flag",
+      "activate": 1,
+      "archive": 1,
+      "card_traits_adjustable": true,
+      "card_traits_button": true,
+      "card_value": "unread",
+      "decrements": 0,
+      "flag": 1,
+      "increments": 1,
+      "reason": "tap",
+      "taps": 1,
+      "voiceover": false
+     },
+     "settle_ms": 473,
+     "step": "ax-action-05-tap-card",
+     "step_ms": 2068
+    }
+   ],
+   "total_step_ms": 13217
+  }
+ ]
+}

@@ -1,0 +1,905 @@
+{
+ "probe": "image-symbol-font-fidelity",
+ "runs": [
+  {
+   "final_receipt": {
+    "body_font_name": ".SFUI-Regular",
+    "custom_font_registration": "not_bundled",
+    "font_postscript_name_resolved": "Helvetica,Menlo-Regular,Georgia,Courier,TimesNewRomanPSMT,AvenirNext-Regular",
+    "fonts_resolved": 6,
+    "heic_dims": [
+     16,
+     16
+    ],
+    "heic_encode_ok": true,
+    "heic_max_dev": 1,
+    "heic_samples": [
+     255,
+     0,
+     0,
+     1,
+     255,
+     1,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "jpeg_dims": [
+     16,
+     16
+    ],
+    "jpeg_max_dev": 1,
+    "jpeg_samples": [
+     254,
+     0,
+     0,
+     0,
+     255,
+     1,
+     0,
+     0,
+     254,
+     255,
+     255,
+     1
+    ],
+    "p3_decoded_space": "kCGColorSpaceDisplayP3",
+    "p3_max_dev": 0,
+    "p3_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "png_bytes_nonzero": true,
+    "png_dims": [
+     16,
+     16
+    ],
+    "png_max_dev": 0,
+    "png_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "run": 1,
+    "symbol_hier_coverage": 0.3032,
+    "symbol_hier_mask_hash": "485075ad42b8763f",
+    "symbol_hier_rgb": [
+     0,
+     0,
+     255
+    ],
+    "symbol_mono_coverage": 0.3572,
+    "symbol_mono_mask_hash": "788ba7d642dddaf9",
+    "symbol_mono_rgb": [
+     255,
+     0,
+     0
+    ],
+    "symbol_palette_coverage": 0.3091,
+    "symbol_palette_mask_hash": "3b819191a66d7697",
+    "symbol_palette_rgb": [
+     81,
+     173,
+     0
+    ],
+    "symbol_variable_coverage": 0.1873,
+    "symbol_variable_mask_hash": "a2d6851ec415105d",
+    "symbol_variable_rgb": [
+     0,
+     0,
+     0
+    ],
+    "symbols_rendered": 4,
+    "system_font_name": ".SFUI-Regular",
+    "template_tint_dev": 0,
+    "template_tint_rgb": [
+     51,
+     102,
+     204
+    ],
+    "webp_decode_ok": true,
+    "webp_dims": [
+     16,
+     16
+    ],
+    "webp_max_dev": 0,
+    "webp_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ]
+   },
+   "pass": true,
+   "run": 1,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "run": 0
+     },
+     "settle_ms": 455,
+     "step": "image-symbol-font-fidelity-00-enter",
+     "step_ms": 10618
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "body_font_name": ".SFUI-Regular",
+      "custom_font_registration": "not_bundled",
+      "font_postscript_name_resolved": "Helvetica,Menlo-Regular,Georgia,Courier,TimesNewRomanPSMT,AvenirNext-Regular",
+      "fonts_resolved": 6,
+      "heic_dims": [
+       16,
+       16
+      ],
+      "heic_encode_ok": true,
+      "heic_max_dev": 1,
+      "heic_samples": [
+       255,
+       0,
+       0,
+       1,
+       255,
+       1,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "jpeg_dims": [
+       16,
+       16
+      ],
+      "jpeg_max_dev": 1,
+      "jpeg_samples": [
+       254,
+       0,
+       0,
+       0,
+       255,
+       1,
+       0,
+       0,
+       254,
+       255,
+       255,
+       1
+      ],
+      "p3_decoded_space": "kCGColorSpaceDisplayP3",
+      "p3_max_dev": 0,
+      "p3_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "png_bytes_nonzero": true,
+      "png_dims": [
+       16,
+       16
+      ],
+      "png_max_dev": 0,
+      "png_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "run": 1,
+      "symbol_hier_coverage": 0.3032,
+      "symbol_hier_mask_hash": "485075ad42b8763f",
+      "symbol_hier_rgb": [
+       0,
+       0,
+       255
+      ],
+      "symbol_mono_coverage": 0.3572,
+      "symbol_mono_mask_hash": "788ba7d642dddaf9",
+      "symbol_mono_rgb": [
+       255,
+       0,
+       0
+      ],
+      "symbol_palette_coverage": 0.3091,
+      "symbol_palette_mask_hash": "3b819191a66d7697",
+      "symbol_palette_rgb": [
+       81,
+       173,
+       0
+      ],
+      "symbol_variable_coverage": 0.1873,
+      "symbol_variable_mask_hash": "a2d6851ec415105d",
+      "symbol_variable_rgb": [
+       0,
+       0,
+       0
+      ],
+      "symbols_rendered": 4,
+      "system_font_name": ".SFUI-Regular",
+      "template_tint_dev": 0,
+      "template_tint_rgb": [
+       51,
+       102,
+       204
+      ],
+      "webp_decode_ok": true,
+      "webp_dims": [
+       16,
+       16
+      ],
+      "webp_max_dev": 0,
+      "webp_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ]
+     },
+     "settle_ms": 427,
+     "step": "image-symbol-font-fidelity-01-run",
+     "step_ms": 1972
+    }
+   ],
+   "total_step_ms": 12590
+  },
+  {
+   "final_receipt": {
+    "body_font_name": ".SFUI-Regular",
+    "custom_font_registration": "not_bundled",
+    "font_postscript_name_resolved": "Helvetica,Menlo-Regular,Georgia,Courier,TimesNewRomanPSMT,AvenirNext-Regular",
+    "fonts_resolved": 6,
+    "heic_dims": [
+     16,
+     16
+    ],
+    "heic_encode_ok": true,
+    "heic_max_dev": 1,
+    "heic_samples": [
+     255,
+     0,
+     0,
+     1,
+     255,
+     1,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "jpeg_dims": [
+     16,
+     16
+    ],
+    "jpeg_max_dev": 1,
+    "jpeg_samples": [
+     254,
+     0,
+     0,
+     0,
+     255,
+     1,
+     0,
+     0,
+     254,
+     255,
+     255,
+     1
+    ],
+    "p3_decoded_space": "kCGColorSpaceDisplayP3",
+    "p3_max_dev": 0,
+    "p3_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "png_bytes_nonzero": true,
+    "png_dims": [
+     16,
+     16
+    ],
+    "png_max_dev": 0,
+    "png_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "run": 1,
+    "symbol_hier_coverage": 0.3032,
+    "symbol_hier_mask_hash": "485075ad42b8763f",
+    "symbol_hier_rgb": [
+     0,
+     0,
+     255
+    ],
+    "symbol_mono_coverage": 0.3572,
+    "symbol_mono_mask_hash": "788ba7d642dddaf9",
+    "symbol_mono_rgb": [
+     255,
+     0,
+     0
+    ],
+    "symbol_palette_coverage": 0.3091,
+    "symbol_palette_mask_hash": "3b819191a66d7697",
+    "symbol_palette_rgb": [
+     81,
+     173,
+     0
+    ],
+    "symbol_variable_coverage": 0.1873,
+    "symbol_variable_mask_hash": "a2d6851ec415105d",
+    "symbol_variable_rgb": [
+     0,
+     0,
+     0
+    ],
+    "symbols_rendered": 4,
+    "system_font_name": ".SFUI-Regular",
+    "template_tint_dev": 0,
+    "template_tint_rgb": [
+     51,
+     102,
+     204
+    ],
+    "webp_decode_ok": true,
+    "webp_dims": [
+     16,
+     16
+    ],
+    "webp_max_dev": 0,
+    "webp_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ]
+   },
+   "pass": true,
+   "run": 2,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "run": 0
+     },
+     "settle_ms": 455,
+     "step": "image-symbol-font-fidelity-00-enter",
+     "step_ms": 10519
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "body_font_name": ".SFUI-Regular",
+      "custom_font_registration": "not_bundled",
+      "font_postscript_name_resolved": "Helvetica,Menlo-Regular,Georgia,Courier,TimesNewRomanPSMT,AvenirNext-Regular",
+      "fonts_resolved": 6,
+      "heic_dims": [
+       16,
+       16
+      ],
+      "heic_encode_ok": true,
+      "heic_max_dev": 1,
+      "heic_samples": [
+       255,
+       0,
+       0,
+       1,
+       255,
+       1,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "jpeg_dims": [
+       16,
+       16
+      ],
+      "jpeg_max_dev": 1,
+      "jpeg_samples": [
+       254,
+       0,
+       0,
+       0,
+       255,
+       1,
+       0,
+       0,
+       254,
+       255,
+       255,
+       1
+      ],
+      "p3_decoded_space": "kCGColorSpaceDisplayP3",
+      "p3_max_dev": 0,
+      "p3_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "png_bytes_nonzero": true,
+      "png_dims": [
+       16,
+       16
+      ],
+      "png_max_dev": 0,
+      "png_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "run": 1,
+      "symbol_hier_coverage": 0.3032,
+      "symbol_hier_mask_hash": "485075ad42b8763f",
+      "symbol_hier_rgb": [
+       0,
+       0,
+       255
+      ],
+      "symbol_mono_coverage": 0.3572,
+      "symbol_mono_mask_hash": "788ba7d642dddaf9",
+      "symbol_mono_rgb": [
+       255,
+       0,
+       0
+      ],
+      "symbol_palette_coverage": 0.3091,
+      "symbol_palette_mask_hash": "3b819191a66d7697",
+      "symbol_palette_rgb": [
+       81,
+       173,
+       0
+      ],
+      "symbol_variable_coverage": 0.1873,
+      "symbol_variable_mask_hash": "a2d6851ec415105d",
+      "symbol_variable_rgb": [
+       0,
+       0,
+       0
+      ],
+      "symbols_rendered": 4,
+      "system_font_name": ".SFUI-Regular",
+      "template_tint_dev": 0,
+      "template_tint_rgb": [
+       51,
+       102,
+       204
+      ],
+      "webp_decode_ok": true,
+      "webp_dims": [
+       16,
+       16
+      ],
+      "webp_max_dev": 0,
+      "webp_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ]
+     },
+     "settle_ms": 459,
+     "step": "image-symbol-font-fidelity-01-run",
+     "step_ms": 2011
+    }
+   ],
+   "total_step_ms": 12530
+  },
+  {
+   "final_receipt": {
+    "body_font_name": ".SFUI-Regular",
+    "custom_font_registration": "not_bundled",
+    "font_postscript_name_resolved": "Helvetica,Menlo-Regular,Georgia,Courier,TimesNewRomanPSMT,AvenirNext-Regular",
+    "fonts_resolved": 6,
+    "heic_dims": [
+     16,
+     16
+    ],
+    "heic_encode_ok": true,
+    "heic_max_dev": 1,
+    "heic_samples": [
+     255,
+     0,
+     0,
+     1,
+     255,
+     1,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "jpeg_dims": [
+     16,
+     16
+    ],
+    "jpeg_max_dev": 1,
+    "jpeg_samples": [
+     254,
+     0,
+     0,
+     0,
+     255,
+     1,
+     0,
+     0,
+     254,
+     255,
+     255,
+     1
+    ],
+    "p3_decoded_space": "kCGColorSpaceDisplayP3",
+    "p3_max_dev": 0,
+    "p3_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "png_bytes_nonzero": true,
+    "png_dims": [
+     16,
+     16
+    ],
+    "png_max_dev": 0,
+    "png_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ],
+    "run": 1,
+    "symbol_hier_coverage": 0.3032,
+    "symbol_hier_mask_hash": "485075ad42b8763f",
+    "symbol_hier_rgb": [
+     0,
+     0,
+     255
+    ],
+    "symbol_mono_coverage": 0.3572,
+    "symbol_mono_mask_hash": "788ba7d642dddaf9",
+    "symbol_mono_rgb": [
+     255,
+     0,
+     0
+    ],
+    "symbol_palette_coverage": 0.3091,
+    "symbol_palette_mask_hash": "3b819191a66d7697",
+    "symbol_palette_rgb": [
+     81,
+     173,
+     0
+    ],
+    "symbol_variable_coverage": 0.1873,
+    "symbol_variable_mask_hash": "a2d6851ec415105d",
+    "symbol_variable_rgb": [
+     0,
+     0,
+     0
+    ],
+    "symbols_rendered": 4,
+    "system_font_name": ".SFUI-Regular",
+    "template_tint_dev": 0,
+    "template_tint_rgb": [
+     51,
+     102,
+     204
+    ],
+    "webp_decode_ok": true,
+    "webp_dims": [
+     16,
+     16
+    ],
+    "webp_max_dev": 0,
+    "webp_samples": [
+     255,
+     0,
+     0,
+     0,
+     255,
+     0,
+     0,
+     0,
+     255,
+     255,
+     255,
+     0
+    ]
+   },
+   "pass": true,
+   "run": 3,
+   "steps": [
+    {
+     "do": "route",
+     "ok": true,
+     "receipt": {
+      "run": 0
+     },
+     "settle_ms": 455,
+     "step": "image-symbol-font-fidelity-00-enter",
+     "step_ms": 10600
+    },
+    {
+     "do": "tap",
+     "ok": true,
+     "receipt": {
+      "body_font_name": ".SFUI-Regular",
+      "custom_font_registration": "not_bundled",
+      "font_postscript_name_resolved": "Helvetica,Menlo-Regular,Georgia,Courier,TimesNewRomanPSMT,AvenirNext-Regular",
+      "fonts_resolved": 6,
+      "heic_dims": [
+       16,
+       16
+      ],
+      "heic_encode_ok": true,
+      "heic_max_dev": 1,
+      "heic_samples": [
+       255,
+       0,
+       0,
+       1,
+       255,
+       1,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "jpeg_dims": [
+       16,
+       16
+      ],
+      "jpeg_max_dev": 1,
+      "jpeg_samples": [
+       254,
+       0,
+       0,
+       0,
+       255,
+       1,
+       0,
+       0,
+       254,
+       255,
+       255,
+       1
+      ],
+      "p3_decoded_space": "kCGColorSpaceDisplayP3",
+      "p3_max_dev": 0,
+      "p3_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "png_bytes_nonzero": true,
+      "png_dims": [
+       16,
+       16
+      ],
+      "png_max_dev": 0,
+      "png_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ],
+      "run": 1,
+      "symbol_hier_coverage": 0.3032,
+      "symbol_hier_mask_hash": "485075ad42b8763f",
+      "symbol_hier_rgb": [
+       0,
+       0,
+       255
+      ],
+      "symbol_mono_coverage": 0.3572,
+      "symbol_mono_mask_hash": "788ba7d642dddaf9",
+      "symbol_mono_rgb": [
+       255,
+       0,
+       0
+      ],
+      "symbol_palette_coverage": 0.3091,
+      "symbol_palette_mask_hash": "3b819191a66d7697",
+      "symbol_palette_rgb": [
+       81,
+       173,
+       0
+      ],
+      "symbol_variable_coverage": 0.1873,
+      "symbol_variable_mask_hash": "a2d6851ec415105d",
+      "symbol_variable_rgb": [
+       0,
+       0,
+       0
+      ],
+      "symbols_rendered": 4,
+      "system_font_name": ".SFUI-Regular",
+      "template_tint_dev": 0,
+      "template_tint_rgb": [
+       51,
+       102,
+       204
+      ],
+      "webp_decode_ok": true,
+      "webp_dims": [
+       16,
+       16
+      ],
+      "webp_max_dev": 0,
+      "webp_samples": [
+       255,
+       0,
+       0,
+       0,
+       255,
+       0,
+       0,
+       0,
+       255,
+       255,
+       255,
+       0
+      ]
+     },
+     "settle_ms": 457,
+     "step": "image-symbol-font-fidelity-01-run",
+     "step_ms": 1989
+    }
+   ],
+   "total_step_ms": 12589
+  }
+ ]
+}
