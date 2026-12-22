@@ -1145,7 +1145,7 @@ class ReadyWatch:
             self.old_screen = None
         return context
 
-    def app_replaced(self):
+    def app_replaced(self) -> None:
         """DisplayHost replaced the app and nothing else: its last picture stays on the screen until the new app draws, also after
         the new app has its context (MEASURED: 0.15-0.3 s). Only a frame drawn from now on is the new app's, and the first one is
         the launch frame that deferred content is told apart from (no blank screen comes before it)."""
