@@ -88,12 +88,18 @@ type ShareBoost struct {
 }
 
 // NewShareBoost is the boost of the account uid's devices, reading their session records from book and taking tokens with lease.
-// It first puts back what a core that stopped mid-boot left (Sweep).
-func NewShareBoost(ctx context.Context, book BoostBook, uid uint32, lease BoostLeaser) *ShareBoost {
-	b := &ShareBoost{book: book, uid: uid, lease: lease, roots: shareBoostRoots(), limit: ShareBoostCap, tick: shareBoostTick,
+// It touches no device: Start does.
+func NewShareBoost(book BoostBook, uid uint32, lease BoostLeaser) *ShareBoost {
+	return &ShareBoost{book: book, uid: uid, lease: lease, roots: shareBoostRoots(), limit: ShareBoostCap, tick: shareBoostTick,
 		notes: shareBoostNotes(uid)}
+}
+
+// Start puts back what a core that stopped mid-boot left (Sweep). The core calls it when it holds its socket and before it serves:
+// from then on it is the account's only core, so no note belongs to a boost that still runs.
+func (b *ShareBoost) Start(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	b.Sweep(ctx)
-	return b
 }
 
 // Stop ends every boost (each puts its unit back and gives its token back) and waits for them for bound at most. A Begin after it
