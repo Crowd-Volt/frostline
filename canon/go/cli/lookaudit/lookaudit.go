@@ -1,8 +1,9 @@
 // Package lookaudit is `frostline look --audit`: the accessibility faults a program can see on the screen that is there now. It runs on
-// the caller's side, on three looks of the same call: --all-labels (what a sheet does not cover), --raw (the tree) and --out - --scale
-// native (the pixels, for contrast), and changes nothing on the device. It finds controls with no name, names that are no words, small
-// touch targets, weak contrast, controls hidden from VoiceOver and controls of the same name. It cannot see cut-off text, text that does not grow, or a view that takes taps and
-// does not say it is a button: the tree does not tell those.
+// the caller's side, on ordinary looks of the same call: --all-labels (what a sheet does not cover), --raw (the tree) and, before and
+// after them, --out - --scale native (the pixels, for contrast, and to know what moved meanwhile). It changes nothing on the device.
+// It finds controls with no name, names that are no words, small touch targets, weak contrast, controls hidden from VoiceOver and
+// controls of the same name, and says which it could not measure. It cannot see cut-off text, text that does not grow, or a view that
+// takes taps and does not say it is a button: the tree does not tell those.
 package lookaudit
 
 import (
@@ -25,17 +26,23 @@ func Handles() []string { return []string{"audit"} }
 
 type report struct {
 	// Unchecked says why a part of the screen was not checked; an audit with one does not pass.
-	Unchecked string    `json:"unchecked,omitempty"`
-	next      string    // what to do about it
+	Unchecked string `json:"unchecked,omitempty"`
+	next      string // what to do about it
+	unseen    []Unmeasured
 	Findings  []Finding `json:"findings"`
-	Controls  int       `json:"controls"`
-	Errors    int       `json:"errors"`
-	Warnings  int       `json:"warnings"`
-	Infos     int       `json:"infos"`
+	// Unmeasured are the first of the texts and controls whose contrast or size could not be measured. They are no findings.
+	Unmeasured []Unmeasured `json:"unmeasured,omitempty"`
+	Controls   int          `json:"controls"`
+	Texts      int          `json:"texts"` // texts and icons whose contrast matters
+	Measured   int          `json:"texts_measured"`
+	Errors     int          `json:"errors"`
+	Warnings   int          `json:"warnings"`
+	Infos      int          `json:"infos"`
 }
 
-// Run audits the screen, writes the reply and returns the exit code: 1 (an expectation that failed) when a finding is an error, and when a part of the screen
-// could not be checked: a pass says the screen was looked at.
+// Run audits the screen, writes the reply and returns the exit code: 1 (an expectation that failed) when a finding is an error, and
+// when a part of the screen could not be read: a pass says the screen was looked at. A contrast that cannot be measured is said, and
+// is no failure.
 func Run(ctx context.Context, args schema.RawArgs, front *lookcall.Front) int {
 	result, problem := audit(ctx, args, front)
 	if problem != nil {
@@ -51,36 +58,13 @@ func audit(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (res
 	if problem := refuse(args); problem != nil {
 		return result, problem
 	}
-	yes, toStdout, native := true, "-", "native"
-	// The default look comes first: a slow part of the app that it met is left out of the tree too, and only the tree says so.
-	reply, problem := lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{AllLabels: &yes})
+	checked, problem := still(ctx, args, front)
 	if problem != nil {
 		return result, problem
 	}
-	var seen labels
-	if err := json.Unmarshal(reply, &seen); err != nil {
-		return result, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the look cannot be read: " + err.Error(), Next: "frostline look --all-labels --json", Code: 125}
-	}
-	reply, problem = lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{Raw: &yes})
-	if problem != nil {
-		return result, problem
-	}
-	var read tree
-	if err := json.Unmarshal(reply, &read); err != nil || read.Screen[0] <= 0 || read.Screen[1] <= 0 {
-		return result, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the accessibility tree cannot be read", Next: "frostline look --raw --json", Code: 125}
-	}
-	data, problem := lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{Out: &toStdout, Scale: &native})
-	if problem != nil {
-		return result, problem
-	}
-	picture, err := lookdiff.DecodePNG(data)
-	if err != nil {
-		return result, &lookcall.Failure{Kind: lookcall.NoScreen, Message: fmt.Sprintf("the screen's PNG cannot be read (%d bytes): %v", len(data), err),
-			Next: "frostline look --out PATH --scale native", Code: 125}
-	}
-	checked := newScreen(&read, &seen, picture)
-	result = report{Findings: checked.audit(), Controls: len(checked.controls)}
-	result.Unchecked, result.next = read.unchecked()
+	result = report{Findings: checked.audit(), Controls: len(checked.controls), Unchecked: checked.unread, next: checked.next}
+	result.Texts, result.Measured = checked.texts, checked.texts-checked.textsUnseen
+	result.unseen, result.Unmeasured = checked.unseen, checked.unseen[:min(len(checked.unseen), listed)]
 	for i := range result.Findings {
 		switch result.Findings[i].Severity {
 		case isError:
@@ -92,6 +76,68 @@ func audit(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (res
 		}
 	}
 	return result, nil
+}
+
+const (
+	rounds = 3  // reads of a screen that moves, at most
+	listed = 10 // unmeasured elements in the reply: enough to go and look, not a second tree
+)
+
+// take takes the picture at the screen's own scale.
+func take(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (*lookdiff.Image, *lookcall.Failure) {
+	toStdout, native := "-", "native"
+	data, problem := lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{Out: &toStdout, Scale: &native})
+	if problem != nil {
+		return nil, problem
+	}
+	picture, err := lookdiff.DecodePNG(data)
+	if err != nil {
+		return nil, &lookcall.Failure{Kind: lookcall.NoScreen, Message: fmt.Sprintf("the screen's PNG cannot be read (%d bytes): %v", len(data), err),
+			Next: "frostline look --out PATH --scale native", Code: 125}
+	}
+	return picture, nil
+}
+
+// still reads the screen, and reads it again when it moved meanwhile: most movements are a push or a fade that ends.
+func still(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (*screen, *lookcall.Failure) {
+	picture, problem := take(ctx, args, front)
+	if problem != nil {
+		return nil, problem
+	}
+	checked, problem := read(ctx, args, front, picture, nil)
+	for n := 1; problem == nil && n < rounds && checked.moving(); n++ {
+		checked, problem = read(ctx, args, front, checked.picture, checked)
+	}
+	return checked, problem
+}
+
+// read is one round: what a person sees, the whole tree, and the picture after them. The default look comes first: a slow part of the
+// app that it met is left out of the tree too, and only the tree says so.
+func read(ctx context.Context, args schema.RawArgs, front *lookcall.Front, before *lookdiff.Image, last *screen) (*screen, *lookcall.Failure) {
+	yes := true
+	reply, problem := lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{AllLabels: &yes})
+	if problem != nil {
+		return nil, problem
+	}
+	var seen labels
+	if err := json.Unmarshal(reply, &seen); err != nil {
+		return nil, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the look cannot be read: " + err.Error(), Next: "frostline look --all-labels --json", Code: 125}
+	}
+	if reply, problem = lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{Raw: &yes}); problem != nil {
+		return nil, problem
+	}
+	var all tree
+	if err := json.Unmarshal(reply, &all); err != nil || all.Screen[0] <= 0 || all.Screen[1] <= 0 {
+		return nil, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the accessibility tree cannot be read", Next: "frostline look --raw --json", Code: 125}
+	}
+	after, problem := take(ctx, args, front)
+	if problem != nil {
+		return nil, problem
+	}
+	s := newScreen(&all, &seen, before, after)
+	s.last = last
+	s.unread, s.next = all.unchecked()
+	return s, nil
 }
 
 // refuse says no to an argument an audit cannot honour.
@@ -165,7 +211,11 @@ func write(front *lookcall.Front, r *report) int {
 		mark = "✗"
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "%s %s (%d controls checked for labels, touch targets and contrast)\n", mark, r.summary(), r.Controls)
+	scope := "labels, touch targets and contrast"
+	if r.Measured < r.Texts {
+		scope = fmt.Sprintf("labels and touch targets, and the contrast of %d of %d texts and icons", r.Measured, r.Texts)
+	}
+	fmt.Fprintf(&out, "%s %s (%d controls checked for %s)\n", mark, r.summary(), r.Controls, scope)
 	var fixes []string
 	for i := range r.Findings {
 		f := &r.Findings[i]
@@ -185,6 +235,15 @@ func write(front *lookcall.Front, r *report) int {
 	if fixes != nil {
 		out.WriteString("How to fix:\n" + strings.Join(fixes, ""))
 	}
+	for _, kind := range [][3]string{
+		{isOverPicture, "Contrast not measured, over a picture or a gradient", "Look at it yourself."},
+		{isUnseen, "Contrast not measured, nothing to see at its place", "Is it the colour of what is behind it?"},
+		{isMoving, "Not measured, moving", "Audit again when the screen is still (frostline wait --still)."},
+	} {
+		if some := someOf(r.unseen, kind[0]); some != "" {
+			fmt.Fprintf(&out, "%s: %s. %s\n", kind[1], some, kind[2])
+		}
+	}
 	if r.Unchecked != "" {
 		fmt.Fprintf(&out, "Not all was checked: %s.\n  %s\n", r.Unchecked, r.next)
 	}
@@ -193,6 +252,27 @@ func write(front *lookcall.Front, r *report) int {
 		return 125
 	}
 	return r.code()
+}
+
+// someOf names the first three that were not measured for this reason, and says how many more there are.
+func someOf(unseen []Unmeasured, why string) string {
+	const named = 3
+	var names []string
+	more := 0
+	for i := range unseen {
+		switch {
+		case unseen[i].Why != why:
+		case len(names) == named:
+			more++
+		default:
+			names = append(names, observe.TerminalText(fmt.Sprintf("%q", unseen[i].Label)))
+		}
+	}
+	some := strings.Join(names, ", ")
+	if more > 0 {
+		some = fmt.Sprintf("%s and %d more", some, more)
+	}
+	return some
 }
 
 func writeJSON(front *lookcall.Front, r *report) int {

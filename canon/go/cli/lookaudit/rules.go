@@ -123,10 +123,31 @@ type control struct {
 
 type screen struct {
 	picture  *lookdiff.Image
+	before   *lookdiff.Image // the picture taken before the tree was read; picture is the one after
+	last     *screen         // the round before, when the screen moved in it
 	nodes    []node
 	controls []control
-	w, h     float64
+	unread   string // why a part of the screen is not in the tree, and what to do
+	next     string
+	unseen   []Unmeasured
+	texts    int // the texts and icons whose contrast matters
+	// textsUnseen are those of them that could not be measured.
+	textsUnseen int
+	w, h        float64
 }
+
+// Unmeasured is an element the audit could not measure, and why.
+type Unmeasured struct {
+	Label string     `json:"label"`
+	Why   string     `json:"why"` // over-picture, nothing-seen or moving
+	Frame [4]float64 `json:"frame"`
+}
+
+const (
+	isOverPicture = "over-picture" // no one colour is behind it
+	isUnseen      = "nothing-seen" // the picture has one colour at its place
+	isMoving      = "moving"       // it changed while the screen was read
+)
 
 // tree is a `look --raw` reply.
 type tree struct {
@@ -144,8 +165,9 @@ type labels struct {
 	Labels []observe.LabelRow `json:"labels"`
 }
 
-func newScreen(t *tree, seen *labels, picture *lookdiff.Image) *screen {
-	s := &screen{picture: picture, nodes: t.Nodes, w: t.Screen[0], h: t.Screen[1]}
+// newScreen is one round of the audit: the tree, and the pictures taken before and after it.
+func newScreen(t *tree, seen *labels, before, picture *lookdiff.Image) *screen {
+	s := &screen{before: before, picture: picture, nodes: t.Nodes, w: t.Screen[0], h: t.Screen[1]}
 	byID := make(map[observe.NodeID]*node, len(s.nodes))
 	for i := range s.nodes {
 		n := &s.nodes[i]
@@ -244,6 +266,28 @@ func (c *control) same(n *node) bool {
 		return n.at.within(c.at, 1)
 	}
 	return (c.label == "" || n.Label == "") && n.at.within(c.at, 1) && c.at.within(n.at, beside)
+}
+
+func (s *screen) moved(at box) bool { return differ(s.before, s.picture, at, float64(s.picture.W)/s.w) }
+
+// moving says a control or a text changed while the screen was read: its frame and its pixels may be of different moments.
+func (s *screen) moving() bool {
+	return slices.ContainsFunc(s.controls, func(c control) bool { return s.moved(c.at) }) ||
+		slices.ContainsFunc(s.nodes, func(n node) bool { return s.readsAsText(&n) && s.moved(n.at) })
+}
+
+// resized says the size of a control that changed on the screen is not known: it had another one in the round before, or there was
+// none. A control with a spinner in it changes and keeps its size.
+func (s *screen) resized(c *control) bool {
+	return s.moved(c.at) && (s.last == nil || !slices.ContainsFunc(s.last.controls, func(o control) bool {
+		return o.label == c.label && math.Abs(o.at.w-c.at.w) < 0.5 && math.Abs(o.at.h-c.at.h) < 0.5
+	}))
+}
+
+func (s *screen) unmeasured(label, why string, at box) {
+	if one := (Unmeasured{Label: label, Why: why, Frame: at.frame()}); !slices.Contains(s.unseen, one) {
+		s.unseen = append(s.unseen, one)
+	}
 }
 
 func (s *screen) audit() []Finding {
@@ -351,6 +395,10 @@ func (s *screen) size(c *control) []Finding {
 	if theSystems(c.node) || c.inside(theSystems) || c.Link && s.amidText(c) {
 		return nil
 	}
+	if s.resized(c) {
+		s.unmeasured(c.label, isMoving, c.at)
+		return nil
+	}
 	return []Finding{finding(c.node, c.label, touchTarget, isWarning,
 		"make what takes the touch at least 44 x 44: .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) (SwiftUI), a larger frame (UIKit), hitSlop (React Native)",
 		"the touch target is %s x %s points, under %d x %d", number(c.at.w), number(c.at.h), smallest, smallest)}
@@ -447,21 +495,27 @@ func (s *screen) contrasts() []Finding {
 			continue
 		}
 		done[here] = true
-		measured, ok := contrastIn(s.picture, n.at, scale)
-		if !ok {
+		s.texts++
+		text, unseen := contrastIn(s.picture, n.at, scale)
+		if s.moved(n.at) {
+			unseen = isMoving
+		}
+		if unseen != "" {
+			s.textsUnseen++
+			s.unmeasured(cmp.Or(n.Label, n.Text), unseen, n.at)
 			continue
 		}
-		need := s.needs(n, scale, measured.Back)
-		if measured.Ratio >= need-0.05 {
+		need := s.needs(n, scale, text.Back)
+		if text.Ratio >= need-0.05 {
 			continue
 		}
-		pair := colours{measured.Text, measured.Back, need}
+		pair := colours{text.Text, text.Back, need}
 		if first, again := at[pair]; again {
 			found[first].Also = append(found[first].Also, n.at.frame())
 			continue
 		}
 		at[pair] = len(found)
-		found = append(found, lowContrastOf(n, &measured, need))
+		found = append(found, lowContrastOf(n, &text, need))
 	}
 	return found
 }

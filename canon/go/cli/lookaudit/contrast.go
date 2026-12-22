@@ -55,13 +55,11 @@ func mean(total, n int) uint8 { return uint8(min(total/n, math.MaxUint8)) } //no
 
 // contrastIn is the contrast of the text inside a frame (points) of a picture of scale pixels per point. The background is the most
 // common colour there. The text's colour is the strongest of the pixels that differ from it, a few stray ones left out: the soft edges
-// of letters and the page around a round button do not count. ok is false when nothing is drawn there, or when no colour is most of the frame (a photo, a gradient).
-func contrastIn(screen *lookdiff.Image, frame box, scale float64) (found contrast, ok bool) {
-	pixel := func(points float64, limit int) int { return min(max(int(points*scale), 0), limit) }
-	x0, y0 := pixel(math.Floor(frame.x), screen.W), pixel(math.Floor(frame.y), screen.H)
-	x1, y1 := pixel(math.Ceil(frame.x+frame.w), screen.W), pixel(math.Ceil(frame.y+frame.h), screen.H)
+// of letters and the page around a round button do not count. unseen says why there is no answer, or is empty.
+func contrastIn(screen *lookdiff.Image, frame box, scale float64) (found contrast, unseen string) {
+	x0, y0, x1, y1 := pixels(screen, frame, scale)
 	if x1 <= x0+1 || y1 <= y0+1 {
-		return found, false
+		return found, isUnseen
 	}
 	step := max(1, int(math.Ceil(math.Sqrt(float64((x1-x0)*(y1-y0))/maxSamples))))
 	type bin struct{ count, r, g, b int }
@@ -84,7 +82,7 @@ func contrastIn(screen *lookdiff.Image, frame box, scale float64) (found contras
 		}
 	}
 	if float64(most.count) < plain*float64(len(all)) {
-		return found, false
+		return found, isOverPicture
 	}
 	found.Back = rgb{mean(most.r, most.count), mean(most.g, most.count), mean(most.b, most.count)}
 	type sample struct {
@@ -99,12 +97,39 @@ func contrastIn(screen *lookdiff.Image, frame box, scale float64) (found contras
 	}
 	// a few samples are text too (a short label in a wide frame), a stray pixel is not
 	if len(text)*400 < len(all) || len(text) < 8 {
-		return found, false
+		return found, isUnseen
 	}
 	slices.SortStableFunc(text, func(a, b sample) int { return cmp.Compare(a.ratio, b.ratio) })
 	strong := text[max(len(text)/2, len(text)-1-max(4, len(text)/50))]
 	found.Ratio, found.Text = strong.ratio, strong.c
-	return found, true
+	return found, ""
+}
+
+// pixels is the part of the picture a frame (points) covers.
+func pixels(screen *lookdiff.Image, frame box, scale float64) (x0, y0, x1, y1 int) {
+	pixel := func(points float64, limit int) int { return min(max(int(points*scale), 0), limit) }
+	return pixel(math.Floor(frame.x), screen.W), pixel(math.Floor(frame.y), screen.H),
+		pixel(math.Ceil(frame.x+frame.w), screen.W), pixel(math.Ceil(frame.y+frame.h), screen.H)
+}
+
+// differ says the two pictures are not the same inside the frame: something moved, faded or played there.
+func differ(a, b *lookdiff.Image, frame box, scale float64) bool {
+	if a == nil || b == nil || a.W != b.W || a.H != b.H {
+		return a != b
+	}
+	const strong, few = 16, 8 // a change of a channel anyone can see, in more than a few pixels
+	x0, y0, x1, y1 := pixels(a, frame, scale)
+	changed := 0
+	for y := y0; y < y1; y++ {
+		for at := (y*a.W + x0) * 4; at < (y*a.W+x1)*4; at++ {
+			if max(a.Pix[at], b.Pix[at])-min(a.Pix[at], b.Pix[at]) > strong {
+				if changed++; changed > few {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // systemColour says the text has a colour of iOS itself that is under WCAG's ratio by Apple's own choice: the default tint, or the

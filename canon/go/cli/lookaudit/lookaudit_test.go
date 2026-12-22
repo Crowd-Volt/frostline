@@ -39,6 +39,8 @@ type app struct {
 	leftOut string
 	picture *lookdiff.Image
 	nodes   []view
+	// looking runs before each look, with the number of looks before it: a screen that moves changes here.
+	looking func(look int)
 	// covered are the nodes under a sheet: the default look counts them and lists the others.
 	covered []int
 }
@@ -95,12 +97,15 @@ type outcome struct {
 		Note    string
 		Cmd     string
 		Audit   struct {
-			Unchecked string
-			Findings  []lookaudit.Finding
-			Controls  int
-			Errors    int
-			Warnings  int
-			Infos     int
+			Unchecked  string
+			Findings   []lookaudit.Finding
+			Unmeasured []lookaudit.Unmeasured
+			Controls   int
+			Texts      int
+			Measured   int `json:"texts_measured"`
+			Errors     int
+			Warnings   int
+			Infos      int
 		}
 		Exit int
 		OK   bool
@@ -123,14 +128,6 @@ func run(t *testing.T, a *app, truncated string, jsonMode bool, argv ...string) 
 	if command == nil {
 		t.Fatalf("%q is not the frostline command's own", argv)
 	}
-	reply := map[string]any{"ok": true, "screen": [2]int{wide, high}, "nodes": a.nodes, "truncated": json.RawMessage(truncated)}
-	if a.leftOut != "" {
-		reply[a.leftOut] = 1
-	}
-	tree, err := json.Marshal(reply)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var stdout, stderr bytes.Buffer
 	got := &outcome{}
 	got.code = command(t.Context(), parsed.Args, &frontargs.Front{
@@ -139,10 +136,17 @@ func run(t *testing.T, a *app, truncated string, jsonMode bool, argv ...string) 
 			plain := map[string]any{}
 			data, _ := json.Marshal(args)
 			_ = json.Unmarshal(data, &plain)
+			if a.looking != nil {
+				a.looking(len(got.asked))
+			}
 			got.asked = append(got.asked, plain)
 			switch {
 			case plain["raw"] == true:
-				_, _ = out.Write(tree)
+				tree := map[string]any{"ok": true, "screen": [2]int{wide, high}, "nodes": a.nodes, "truncated": json.RawMessage(truncated)}
+				if a.leftOut != "" {
+					tree[a.leftOut] = 1
+				}
+				_ = json.NewEncoder(out).Encode(tree)
 			case plain["all_labels"] == true:
 				_ = json.NewEncoder(out).Encode(a.labels())
 			default:
@@ -347,16 +351,103 @@ func TestNoContrastUnderANavigationBar(t *testing.T) {
 	want(t, a, "error contrast Title")
 }
 
-// No one colour is behind a text on a photo: the audit does not guess.
-func TestNoContrastOverAPicture(t *testing.T) {
+// No one colour is behind a text on a gradient: the audit does not guess, and does not pass it silently either.
+func TestContrastOverAPictureIsSaidToBeUnmeasured(t *testing.T) {
 	t.Parallel()
 	a := newApp()
+	at := [4]float64{20, 100, 200, 20}
 	for x := range 200 {
 		a.fill(20+x, 100, 1, 20, rgb{byte(x), byte(255 - x), byte(x * 3)})
 	}
-	a.write(104, 12, grey)
-	a.add(0, "UILabel", [4]float64{20, 100, 200, 20}, view{"label": "On a photo"})
-	want(t, a)
+	a.write(104, 12, white)
+	a.add(0, "UILabel", at, view{"label": "On a photo"})
+	a.add(0, "UILabel", [4]float64{20, 200, 200, 20}, view{"label": "On the page"})
+	a.write(204, 12, black)
+	got := want(t, a)
+	unmeasured := []lookaudit.Unmeasured{{Label: "On a photo", Why: "over-picture", Frame: at}}
+	if r := &got.reply.Audit; got.code != 0 || !got.reply.OK || !slices.Equal(r.Unmeasured, unmeasured) || r.Texts != 2 || r.Measured != 1 {
+		t.Fatalf("exit %d: %s", got.code, got.stdout)
+	}
+	got = run(t, a, "0", false, "--audit")
+	if got.code != 0 || got.stdout != "✓ nothing found (0 controls checked for labels and touch targets, and the contrast of 1 of 2 texts and icons)\n"+
+		"Contrast not measured, over a picture or a gradient: \"On a photo\". Look at it yourself.\n" {
+		t.Fatalf("exit %d:\n%s", got.code, got.stdout)
+	}
+}
+
+// A text in the colour of the page is the worst contrast there is, and the picture shows nothing to measure.
+func TestATextNobodyCanSeeIsSaid(t *testing.T) {
+	t.Parallel()
+	a := newApp()
+	for i := range 5 {
+		a.add(0, "UILabel", [4]float64{20, float64(100 + 40*i), 200, 20}, view{"label": fmt.Sprint("White ", i)})
+	}
+	if got := want(t, a); got.code != 0 || len(got.reply.Audit.Unmeasured) != 5 || got.reply.Audit.Unmeasured[0].Why != "nothing-seen" {
+		t.Fatalf("exit %d: %s", got.code, got.stdout)
+	}
+	if got := run(t, a, "0", false, "--audit"); !strings.Contains(got.stdout, `at its place: "White 0", "White 1", "White 2" and 2 more.`) {
+		t.Fatal(got.stdout)
+	}
+}
+
+// The tree and the picture of a moving screen are of different moments: what changed between two pictures is read again, three times
+// at most, and then said to be moving, not measured.
+func TestATextThatNeverStandsStill(t *testing.T) {
+	t.Parallel()
+	a := newApp()
+	a.add(0, "UILabel", [4]float64{20, 100, 200, 20}, view{"label": "Now playing"})
+	a.add(0, "UILabel", [4]float64{20, 200, 200, 20}, view{"label": "Artist"})
+	a.write(204, 12, grey)
+	a.looking = func(look int) {
+		a.fill(20, 100, 200, 20, white)
+		a.fill(24+3*look, 104, 60, 12, grey)
+	}
+	got := want(t, a, "error contrast Artist")
+	if r := &got.reply.Audit; len(got.asked) != 10 || len(r.Unmeasured) != 1 || r.Unmeasured[0].Label != "Now playing" || r.Unmeasured[0].Why != "moving" {
+		t.Fatalf("%d looks: %s", len(got.asked), got.stdout)
+	}
+	if got := run(t, a, "0", false, "--audit"); !strings.Contains(got.stdout, `Not measured, moving: "Now playing". Audit again when the screen is still`) {
+		t.Fatal(got.stdout)
+	}
+}
+
+func TestAMovementThatEndsIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	a := newApp()
+	a.add(0, "UILabel", [4]float64{20, 100, 200, 20}, view{"label": "Fades in"})
+	a.looking = func(look int) {
+		if look == 2 {
+			a.write(104, 12, grey)
+		}
+	}
+	got := want(t, a, "error contrast Fades in")
+	if len(got.asked) != 7 || len(got.reply.Audit.Unmeasured) != 0 {
+		t.Fatalf("%d looks: %s", len(got.asked), got.stdout)
+	}
+}
+
+// The size of a button that grows is not known; that of a button with a spinner in it is.
+func TestTheTouchTargetOfAControlThatMoves(t *testing.T) {
+	t.Parallel()
+	for _, grows := range []bool{true, false} {
+		a := newApp()
+		button := a.add(0, "UIButton", [4]float64{20, 100, 30, 30}, view{"button": true, "label": "Play"})
+		a.looking = func(look int) {
+			a.fill(20, 100, 30, 30, white)
+			a.fill(22+look, 104, 8, 8, black)
+			if grows {
+				a.nodes[button]["f"] = [4]float64{20, 100, float64(20 + look), 30}
+			}
+		}
+		if grows {
+			got := want(t, a)
+			if r := &got.reply.Audit; got.code != 0 || len(r.Unmeasured) != 1 || r.Unmeasured[0].Label != "Play" || r.Unmeasured[0].Why != "moving" {
+				t.Fatalf("exit %d: %s", got.code, got.stdout)
+			}
+		} else {
+			want(t, a, "warning touch-target Play")
+		}
+	}
 }
 
 func TestAControlHiddenFromVoiceOver(t *testing.T) {
@@ -415,7 +506,7 @@ func TestWhatIsNotAudited(t *testing.T) {
 func TestAnAuditOfAPartOfTheScreenDoesNotPass(t *testing.T) {
 	t.Parallel()
 	got := run(t, newApp(), "true", true, "--audit")
-	if got.code != 1 || got.reply.OK || got.reply.Error != "expectation" || !strings.Contains(got.reply.Audit.Unchecked, "not checked") || len(got.asked) != 3 {
+	if got.code != 1 || got.reply.OK || got.reply.Error != "expectation" || !strings.Contains(got.reply.Audit.Unchecked, "not checked") || len(got.asked) != 4 {
 		t.Fatalf("exit %d after %d looks: %s", got.code, len(got.asked), got.stdout)
 	}
 	for _, sign := range []string{"ax_skipped", "ax_budget_hit"} {
@@ -430,10 +521,11 @@ func TestAnAuditOfAPartOfTheScreenDoesNotPass(t *testing.T) {
 	}
 }
 
-func TestAnAuditTakesThreeLooksAndNoOtherArgument(t *testing.T) {
+func TestAnAuditOfAStillScreenTakesFourLooksAndNoOtherArgument(t *testing.T) {
 	t.Parallel()
 	got := audit(t, newApp())
-	if len(got.asked) != 3 || got.asked[0]["all_labels"] != true || got.asked[1]["raw"] != true || got.asked[2]["out"] != "-" || got.asked[2]["scale"] != "native" ||
+	picture := func(asked map[string]any) bool { return asked["out"] == "-" && asked["scale"] == "native" }
+	if len(got.asked) != 4 || !picture(got.asked[0]) || got.asked[1]["all_labels"] != true || got.asked[2]["raw"] != true || !picture(got.asked[3]) ||
 		slices.ContainsFunc(got.asked, func(asked map[string]any) bool { return asked["audit"] != nil }) {
 		t.Fatalf("looks: %v", got.asked)
 	}

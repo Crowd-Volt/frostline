@@ -155,6 +155,7 @@ Limit: screens are close to Apple's Simulator, not always identical. Compare Fro
 **Check accessibility.** `--audit` looks for buttons with no label, labels that are no words (`ic_star_fill`), touch targets under
 44 x 44 points, weak contrast, and controls hidden from VoiceOver. It exits with 1 when it finds an error, or when it could not read
 all of the screen, so a script can stop on it. After the findings it says how to fix each kind; `--json` gives the same with frames.
+It also names what it could not measure, which is not a failure: text over a photo or a gradient, and what moves while it looks.
 
 ```console
 $ frostline look --audit
@@ -166,9 +167,9 @@ $ frostline look --audit
   ...
 ```
 
-Limit: it reads one screen, as it is now; wait until it is still first, because text that fades in has weak contrast. It does not see
-cut-off text, text that ignores the text size, a view that takes taps and does not say it is a button, or a SwiftUI button with
-`.accessibilityHidden(true)`. It does not replace a try with VoiceOver.
+Limit: it reads one screen, as it is now, up to three times when it moves. It does not see cut-off text, text that ignores the text
+size, a view that takes taps and does not say it is a button, or a SwiftUI button with `.accessibilityHidden(true)`. It does not
+replace a try with VoiceOver.
 
 ## Look at animations
 
