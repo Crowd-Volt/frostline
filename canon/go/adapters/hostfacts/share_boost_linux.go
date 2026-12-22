@@ -28,7 +28,7 @@ import (
 // and only with one of the box's tokens (the namespace service's boost.lease: one per 8 CPUs and one per account), so devices that
 // start together never all crowd onto the CPUs apps are otherwise kept off. darlingserver keeps its CPUs, as LaunchBoost's does:
 // the guest's active CPU count is its affinity (D110). The core's own unit has CPUWeight=1000 (kit frostline-core.service), so a
-// booting device never outranks it.
+// booting device never outranks it, beside the devices' slice or in it.
 
 const (
 	// ShareBoostCap is the longest a boost holds a device; the namespace service's lease lasts as long (BOOST_TTL_S).

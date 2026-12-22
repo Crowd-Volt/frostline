@@ -214,8 +214,8 @@ DEVICE_SLICE = 'app-frostline.slice'   # runner/launch.py's: the slice every lau
 
 
 def _unit_cgroup_dir() -> Path | None:
-    """The cgroup a launch unit is created under: `systemd-run --user` puts it in the caller's user manager (app.slice),
-    beside the core's own unit, not inside the cgroup of the process that asked. The core's unit has its own MemoryMax (3 GiB,
+    """The cgroup a launch unit is created under: `systemd-run --user` puts it in the caller's user manager (app.slice,
+    in DEVICE_SLICE), not inside the cgroup of the process that asked. The core's unit has its own MemoryMax (3 GiB,
     its legacy process groups): a caller measured by its own cgroup read that as the host's limit and every launch unit got the
     4 GiB floor, which a shared-cache build for a new key outgrew (lab 2, 12-01: mldr killed at 4 GiB, install red)."""
     uid = os.geteuid()

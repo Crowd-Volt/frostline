@@ -187,3 +187,40 @@ func TestATakesSizingNote(t *testing.T) {
 		}
 	}
 }
+
+// A take that a call waits for has no name to stop while it records; once nobody writes it or has it open, its name is held for its
+// caller, on the device it was recorded on.
+func TestAForegroundTakeHoldsItsNameForItsCaller(t *testing.T) {
+	root := t.TempDir()
+	take := madeTake(t, root, "take-1000-a")
+	if _, _, kept := KeptTake(take, errNotATake); kept || count(t, root).Held[0].Out == "" {
+		t.Fatal("a background take is named, and is not one that waits for its caller")
+	}
+	other := madeTake(t, root, "take-1000-b")
+	write(t, filepath.Join(other, takeRecorder), 10)
+	if _, _, kept := KeptTake(other, errNotATake); kept {
+		t.Fatal("a background take whose recorder is gone waits for its device, not for its caller")
+	}
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(take, TakeForeground), 0)
+	if _, _, kept := KeptTake(take, errNotATake); kept || count(t, root).Held[0].Out != "" {
+		t.Fatal("a take that may still get its recorder is its call's")
+	}
+	write(t, filepath.Join(take, takeRecorder), 10)
+	if device, made, kept := KeptTake(take, errNotATake); !kept || device != "d1" || time.Since(made) > time.Minute || count(t, root).Held[0].Out == "" {
+		t.Fatalf("its recorder is gone: kept %t on %q", kept, device)
+	}
+	call, err := os.Open(filepath.Join(take, "identity.json")) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = call.Close() }()
+	if lockErr := unix.Flock(int(call.Fd()), unix.LOCK_EX); lockErr != nil {
+		t.Fatal(lockErr)
+	}
+	if _, _, kept := KeptTake(take, errNotATake); kept {
+		t.Fatal("a call has it open")
+	}
+}

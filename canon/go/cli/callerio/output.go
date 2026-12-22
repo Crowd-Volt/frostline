@@ -57,10 +57,11 @@ func replaceFile(ctx context.Context, root *os.Root, name string, source io.Read
 
 // WriteDir publishes a bounded tar beneath the caller's chosen directory.
 func WriteDir(ctx context.Context, path string, source *os.File, size int64) error {
-	return writeDir(ctx, path, source, size, true)
+	return writeDir(ctx, path, source, size, true, nil)
 }
 
-func writeDir(ctx context.Context, path string, source *os.File, size int64, allowLinks bool) error {
+// writeDir returns with the files written; with disk set, once the disk has them too (syncOutput).
+func writeDir(ctx context.Context, path string, source *os.File, size int64, allowLinks bool, disk func(*os.File, bool) error) error {
 	info, err := source.Stat()
 	if err != nil {
 		return fmt.Errorf("stat directory artifact: %w", err)
@@ -75,6 +76,7 @@ func writeDir(ctx context.Context, path string, source *os.File, size int64, all
 	if err != nil {
 		return err
 	}
+	there := standing(path)
 	root, err := openOutputRoot(path, true)
 	if err != nil {
 		return fmt.Errorf("open artifact destination: %w", err)
@@ -104,6 +106,9 @@ func writeDir(ctx context.Context, path string, source *os.File, size int64, all
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("could not copy back %d item(s): %w", len(problems), errors.Join(problems...))
+	}
+	if disk != nil {
+		return syncOutput(ctx, root, path, there, entries, disk)
 	}
 	return nil
 }

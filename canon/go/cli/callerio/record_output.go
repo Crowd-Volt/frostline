@@ -12,7 +12,7 @@ import (
 
 var errRecordingPipe = errors.New("recording artifact requires a read-only pipe")
 
-func writeRecording(ctx context.Context, path string, source *os.File, size int64) error {
+func writeRecording(ctx context.Context, path string, source *os.File, size int64, disk func(*os.File, bool) error) error {
 	if size < 0 || size > MaxTreeBytes {
 		return errArtifactSize
 	}
@@ -48,7 +48,7 @@ func writeRecording(ctx context.Context, path string, source *os.File, size int6
 	if count != 0 || !errors.Is(endErr, io.EOF) {
 		return fmt.Errorf("finish recording archive: %w", errors.Join(errArtifactSize, endErr))
 	}
-	return writeDir(ctx, path, spool, size, false)
+	return writeDir(ctx, path, spool, size, false, disk)
 }
 
 // SCM_RIGHTS readers may arrive as blocking descriptors. Register a

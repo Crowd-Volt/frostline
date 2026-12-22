@@ -15888,6 +15888,20 @@
      "reach": "none"
     },
     {
+     "name": "received",
+     "flags": ["--received"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "INSTANCE",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "start_on_motion",
      "flags": ["--start-on-motion"],
      "action": "storetrue",
@@ -16139,10 +16153,10 @@
      {
       "title": "options",
       "description": null,
-      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
      }
     ],
-    "mutex": [{"required": false, "members": [10, 11]}]
+    "mutex": [{"required": false, "members": [11, 12]}]
    },
    "routes": {
     "record": {

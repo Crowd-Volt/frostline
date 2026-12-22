@@ -85,7 +85,10 @@ type Transfer struct {
 	plist *os.File
 	// folders are the session's folders when this add is the app tool's (codemode.FoldersEnv), nil for a person's own add
 	folders *codemode.Folders
-	Specs   []wire.FDSpec
+	// disk brings a recording's files to this machine's disk before Artifact returns: set for one that the box deletes at this front's
+	// word (Receipt), nil for every other output.
+	disk  func(file *os.File, folder bool) error
+	Specs []wire.FDSpec
 	// Files is one entry per Specs entry. With bundles on (a remote call), a directory input has no file: its slot is nil
 	// here and its Bundle is at the same index of Bundles.
 	Files   []*os.File
@@ -422,9 +425,9 @@ func (t *Transfer) Artifact(ctx context.Context, frame wire.Artifact, source *os
 	}
 	if target.recording {
 		if t.bundles { // a remote call's archive is the file this front downloaded, not a descriptor the box passed
-			return writeDir(ctx, target.path, source, frame.Size, false)
+			return writeDir(ctx, target.path, source, frame.Size, false, t.disk)
 		}
-		return writeRecording(ctx, target.path, source, frame.Size)
+		return writeRecording(ctx, target.path, source, frame.Size, t.disk)
 	}
 	return WriteDir(ctx, target.path, source, frame.Size)
 }
