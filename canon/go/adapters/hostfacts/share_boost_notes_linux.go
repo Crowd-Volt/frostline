@@ -185,7 +185,8 @@ func (n *boostNote) hold(roots burstRoots, dir string, uid uint32) *unitBoost {
 }
 
 // Sweep puts back what a boost of a core that stopped mid-boot left on the account's units, from their notes, and removes the
-// notes. It returns the units it put back. NewShareBoost runs it before the core serves.
+// notes. It returns the units it put back. Only the account's one core may run it (Start): the notes do not say which core wrote
+// them, so any other caller ends the boost of a device that is still booting.
 func (b *ShareBoost) Sweep(ctx context.Context) int {
 	if !notesFolder(b.notes, b.uid, false) {
 		return 0

@@ -2371,6 +2371,24 @@ def mount_private_ptys() -> None:
         mount("/dev/pts/ptmx", "/dev/ptmx", None, MS_BIND)
 
 
+def mount_tree_proc(proc: str) -> None:
+    """A device tree's own procfs on proc, with this machine's boot id. An LXC or Incus container has a boot id of its own, new at each
+    start of the container, bound over the kernel's; a new procfs shows the kernel's. Every record of a session holds the machine's, so a
+    kit tool in the tree (`device spawn`) took each live session for one of an earlier boot."""
+    path = os.path.join(proc, "sys", "kernel", "random", "boot_id")
+    with open(path) as f:
+        ours = f.read()
+    kept = os.open(path, os.O_PATH | os.O_CLOEXEC)
+    try:
+        mount("proc", proc, "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, TREE_PROC_OPTIONS)
+        with open(path) as f:
+            same = f.read() == ours
+        if not same:
+            mount(f"/proc/self/fd/{kept}", path, None, MS_BIND)
+    finally:
+        os.close(kept)
+
+
 def prepare_tree(
     uid: int, home: str, grant: list[tuple[str, tuple[str, ...]]] | None = None
 ) -> list[str]:
@@ -2402,7 +2420,7 @@ def prepare_tree(
     # (its own Landlock domain's and the ones nested in it), never another account's, the host's or a sibling device's. mldr
     # finds darlingserver, which runs outside the guard's domain, by a pidfd (D314), not by /proc. Not the host's mount: on a
     # team box that one carries the core's group (gid=frostline-proc), which nothing in a device holds. Before the hides below.
-    mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, TREE_PROC_OPTIONS)
+    mount_tree_proc("/proc")
     hidden = ng.hide(
         lc, uid, home, ""
     )  # the state folder: confined below, nothing of it is hidden one by one

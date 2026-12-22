@@ -100,6 +100,7 @@ Add a suite: put its folder in canon/ci/suites.json (`public` if it ships, else 
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import faulthandler
 import fcntl
 import hashlib
@@ -3115,15 +3116,39 @@ def fs_type(path):
 
 
 # File systems whose st_blocks lag the bytes written (ZFS shows them at its next TXG sync, about 5 s after even a sync(2),
-# MEASURED 2026-12-11; btrfs with compression likewise): there a file counts by its apparent size too.
+# MEASURED 2026-12-11; btrfs with compression likewise): there a file counts by its apparent size too, less its holes.
 LAZY_BLOCKS_FS = ('zfs', 'btrfs')
+# A file there is asked for its holes from this size on. The first answer about a file just written took ZFS 60 to 340 ms (MEASURED
+# 2026-12-22, load 21), and 0.1 ms once it was on disk: too slow for every small file a test writes, and their holes are small.
+HOLES_FROM = 64 << 20
+
+
+def data_bytes(path, size):
+    """What the file at PATH holds of its SIZE bytes, without its holes (SEEK_DATA, SEEK_HOLE): right from the moment it is
+    written, on ZFS too, where st_blocks is not. SIZE where the file cannot say."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return size
+    held = at = 0
+    try:
+        while at < size:
+            start = os.lseek(fd, at, os.SEEK_DATA)
+            at = os.lseek(fd, start, os.SEEK_HOLE)
+            held += at - start
+        return held
+    except OSError as e:
+        return held if e.errno == errno.ENXIO else size   # ENXIO: a hole up to the end
+    finally:
+        os.close(fd)
 
 
 def tree_bytes(path, largest=None):
     """Scratch usage in bytes: the disk the entries take, st_blocks * 512 each. A sparse file's holes take none: a test that
     truncates a 3 GB file and writes a few blocks (canon/stack/tools/tests/test_floors.py) is no 3 GB of scratch, and counting
     its apparent size failed a check in a 1 GB slot (2026-12-11). On a LAZY_BLOCKS_FS file system, max(st_size, st_blocks * 512),
-    so bytes written a moment ago count at once (and holes count there too).
+    so bytes written a moment ago count at once. Holes count there too, up to HOLES_FROM: a larger file is asked how much data it
+    holds (a runner test's 1 TB file with nothing in it stopped every check on a ZFS box, 2026-12-22).
     largest: a [bytes, path] that is given the largest file seen, when it is larger than what it holds."""
     lazy = fs_type(path) in LAZY_BLOCKS_FS
     total = 0
@@ -3132,7 +3157,9 @@ def tree_bytes(path, largest=None):
             try:
                 full = os.path.join(root, f)
                 st = os.lstat(full)
-                size = max(st.st_size, st.st_blocks * 512) if lazy else st.st_blocks * 512
+                size = st.st_blocks * 512
+                if lazy and st.st_size > size:
+                    size = max(size, data_bytes(full, st.st_size) if st.st_size >= HOLES_FROM and stat.S_ISREG(st.st_mode) else st.st_size)
                 total += size
                 if largest is not None and size > largest[0] and stat.S_ISREG(st.st_mode):
                     largest[:] = size, full
