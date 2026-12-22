@@ -83,8 +83,26 @@ class Ladder(Fake):
     def test_a_staging_refusal_is_a_workaround_never_the_device_limit(self) -> None:
         r = self.run_side('frostline', FAKE_STAGING='1')
         self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2, 3])
-        self.assertEqual([n['staging_refusal'] for n in r['ladder']['workarounds']], ['no room to unpack the archive: 200000 files'])
+        self.assertEqual([n['said'] for n in r['ladder']['workarounds']], ['no room to unpack the archive: 200000 files'])
         self.assertIn('was refused for unpacking room, not for devices', B.report([r])[1])
+
+    def test_a_device_that_stops_answering_is_out_until_it_is_back(self) -> None:
+        for side in B.SIDES:
+            with self.subTest(side):
+                r = self.run_side(side, FAKE_GONE='0.3', BENCH_TAP_LIMIT_S='0.1')
+                b = r['ladder']['rungs'][0]['paced'][0]
+                self.assertEqual((b['failed'], len(b['out'])), (1, 1))
+                self.assertIn('Something Else', b['out'][0]['look'])
+                self.assertIn('1 (', B.outs(b))
+            for p in (self.tmp / 'state').iterdir():
+                p.unlink()
+
+    def test_x86sims_saved_app_that_does_not_start_is_installed_and_said(self) -> None:
+        r = self.run_side('x86sim', FAKE_SAVED_APP='0', BENCH_APP='/nowhere/App.app')
+        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2, 3])
+        self.assertEqual({n['said'] for n in r['ladder']['workarounds']}, {'Process failed to launch.'})
+        r = self.run_side('x86sim', FAKE_SAVED_APP='0', FAKE_ROOM='9')
+        self.assertEqual(len(r['ladder']['workarounds']), 0)
 
     def test_a_way_of_tapping_that_fails_is_reported_and_dropped(self) -> None:
         r = self.run_side('frostline', FAKE_MCP_MAX='1')
@@ -108,7 +126,7 @@ class Report(unittest.TestCase):
     @staticmethod
     def run_of(repeat: str, failed_at: int) -> dict:
         def rung(n: int) -> dict:
-            b = {'how': 'cli', 'every_s': 0, 'n': 100, 'failed': 3 if n >= failed_at else 0, 'p50_ms': 100.0 * n, 'p95_ms': 900.0 * n,
+            b = {'how': 'cli', 'every_s': 0, 'out': [], 'n': 100, 'failed': 3 if n >= failed_at else 0, 'p50_ms': 100.0 * n, 'p95_ms': 900.0 * n,
                  'verified_per_s': 5.0 + n, 'runner': {'cores': 1.0 + n, 'used_mib': 3000 + 500 * n}}
             return {'devices': n, 'idle': {'cores': 0.5 + 0.1 * n, 'used_mib': 1000 + 1000 * n}, 'busy': [{**b, 'how': 'mcp', 'failed': 9}, b]}
         return {'side': 'frostline', 'label': 'A', 'repeat': repeat, 'run': {'sha': 'x'}, 'first': {'job_start_to_first_verified_tap_s': 300.0},

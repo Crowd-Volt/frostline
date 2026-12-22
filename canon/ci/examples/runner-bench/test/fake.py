@@ -2,7 +2,8 @@
 """A made-up `frostline` and `x86sim` (by the name it is called under) for the runner bench's test: the few commands and MCP
 tools the bench uses, over a counter per device in $FAKE_STATE. $FAKE_ROOM devices fit. $FAKE_DROP=N: every Nth tap on the
 counter's button is answered as delivered and does nothing. $FAKE_STAGING=N: the first N starts answer `no room`.
-$FAKE_MCP_MAX=N: with more than N devices every tap over Frostline's MCP is refused."""
+$FAKE_MCP_MAX=N: with more than N devices every tap over Frostline's MCP is refused.
+$FAKE_GONE=S: after its 5th tap a device answers nothing for S seconds. $FAKE_SAVED_APP=0: x86Sim's saved app does not launch."""
 import json
 import os
 import re
@@ -15,6 +16,9 @@ ROOM, DROP = int(os.environ.get('FAKE_ROOM', '3')), int(os.environ.get('FAKE_DRO
 
 
 def shown(dev: str) -> str:
+    gone = STATE / f'.{dev}.gone'
+    if gone.exists() and time.time() < float(gone.read_text()):
+        return 'Something Else'
     n = (STATE / dev).read_text()
     return f'hits=L{n}|T0|B0' if n else 'Landscape Hit'
 
@@ -22,12 +26,18 @@ def shown(dev: str) -> str:
 def tap(dev: str, label: str) -> None:
     time.sleep(0.01)
     n = (STATE / dev).read_text()
+    gone = STATE / f'.{dev}.gone'
+    if gone.exists() and time.time() < float(gone.read_text()):
+        return
     if label != 'Leading Edge':
         (STATE / dev).write_text('0')
         return
     drops = STATE / f'.{dev}.taps'
     k = int(drops.read_text()) + 1 if drops.exists() else 1
     drops.write_text(str(k))
+    if k == 5 and float(os.environ.get('FAKE_GONE', '0')):
+        gone.write_text(str(time.time() + float(os.environ['FAKE_GONE'])))
+        return
     if not DROP or k % DROP:
         (STATE / dev).write_text(str(int(n) + 1))
 
@@ -81,6 +91,8 @@ def frostline(a: list[str]) -> int:
             print('{"ok": false, "error": "full", "message": "the box is full: memory"}')
             return 1
         print('{"ok": true}')
+    elif a[0] == '--device' and a[2] in ('look', 'status'):
+        print(json.dumps({'ok': True, 'labels': [shown(a[1])]}))
     elif a[0] == '--device':
         tap(a[1], a[3])
         ok = shown(a[1]) == a[a.index('--expect-visible') + 1]
@@ -107,6 +119,11 @@ def x86sim(a: list[str]) -> int:
         free = [p for p in sorted(STATE.glob(f'{pool}-*')) if not (STATE / f'.{p.name}.held').exists()]
         (STATE / f'.{free[0].name}.held').write_text('')
         print(free[0].name)
+    elif a[0] == 'install':
+        (STATE / f'.{a[1]}.installed').write_text('')
+    elif a[0] == 'launch' and os.environ.get('FAKE_SAVED_APP') == '0' and not (STATE / f'.{a[1]}.installed').exists():
+        print('Process failed to launch.', file=sys.stderr)
+        return 3
     else:
         print('fake')
     return 0

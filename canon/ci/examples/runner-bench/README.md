@@ -60,7 +60,8 @@ result keeps its exact words under `workarounds`, the start is tried again, and 
 
 | Number | What it is |
 |---|---|
-| Busy devices with no failed tap | the last count before the first failed tap |
+| Busy devices with no failed tap | the last count before the first failed tap or the first device that stopped answering |
+| Devices out | devices on which the button, and then a reset of the screen, no longer worked. The result keeps what each one showed, and when it came back if it did |
 | p50, p95 | nearest rank over the verified taps; failed taps are counted beside them, not in them |
 | Verified taps a second | verified taps that ended inside the 45 seconds, all devices together |
 | Memory a device | (runner memory in use, less the fresh runner's before any install) / devices. In use is total less available, so file cache that can be dropped is not in it, and what devices share is counted once |
@@ -74,7 +75,8 @@ With [its own CI script](https://github.com/x86sim/x86sim/blob/v0.18.0/docs/CI.m
 as its docs advise for many devices on one host:
 
 - the `lean` feature set, which its docs mean for headless test pools
-- every device a copy of one saved state that has the app in it, and the app's code translated ahead of time
+- every device a copy of one saved state that has the app in it, and the app's code translated ahead of time. If a copy does
+  not start that app, it is installed on the device, and the result says so
 - swap on zram only, half of RAM, and KSM on
 - free devices left running, not frozen, because every device here is in use
 - its limit on the load average off (`x86sim limits set X86SIM_MAX_LOAD=0`). Its own preparation leaves the load over that limit,

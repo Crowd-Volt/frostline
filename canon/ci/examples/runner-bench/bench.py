@@ -251,7 +251,7 @@ class Frostline:
             r = self.fl('up', APP, '--device', dev, '--minutes', '340', '--queue', '300')
             if r['ok'] or 'no room' not in r['why'].lower():
                 break
-            self.notes.append({'device': dev, 'at': time.time(), 'staging_refusal': r['why'], 'tried_again_after_s': wait_s})
+            self.notes.append({'device': dev, 'what': 'was refused for unpacking room, not for devices, and started again', 'said': r['why']})
             time.sleep(min(wait_s, STEADY_S))
         return r
 
@@ -278,6 +278,10 @@ class Frostline:
 
     def reset(self, dev: str) -> Tapped:
         return self.cli(dev, RESET, counter(0), 30)
+
+    def seen(self, dev: str) -> dict:
+        look, state = self.fl('--device', dev, 'look', timeout=60), self.fl('--device', dev, 'status', timeout=60)
+        return {'look': json.dumps(look)[:3000], 'status': json.dumps(state)[:3000]}
 
     def tap(self, dev: str, n: int, how: str) -> Tapped:
         if how == 'cli':
@@ -328,11 +332,32 @@ class X86Sim:
             dev = dev.split('\n', 1)[0].strip()
             if not ok:
                 return {'ok': False, 'why': err.strip()[-600:], 'start_s': took}
-            if not self.x('launch', dev, BUNDLE)[0] or not (seen := self.open(dev))[0]:
+            seen = self.launch(dev)
+            if seen[0]:
+                seen = self.open(dev)
+            if not seen[0]:
                 return {'ok': False, 'why': f'{dev} never showed the app: {seen[1]}', 'start_s': took}
             have.append(dev)
         took[0] = round(time.monotonic() - t, 2)
         return {'ok': len(have) == n, 'why': '' if len(have) == n else why, 'start_s': took}
+
+    def launch(self, dev: str) -> Tapped:
+        """the app that came with the saved state, asked for twice; where that does not start, the app installed on the device
+        itself, as for the first verified tap"""
+        ok, _, err = self.x('launch', dev, BUNDLE)
+        if ok or not (app := os.environ.get('BENCH_APP')):
+            return ok, err.strip()[-600:]
+        said = err.strip()[-600:]
+        log(f"{dev}'s log of the app:\n{self.x('--phone', dev, 'logs', BUNDLE, timeout=60)[1][-2500:]}")
+        time.sleep(min(10, STEADY_S))
+        if self.x('launch', dev, BUNDLE)[0]:
+            self.notes.append({'device': dev, 'what': 'started the app at the second launch', 'said': said})
+            return True, ''
+        self.notes.append({'device': dev, 'what': 'did not start the app of its saved state, so the app was installed on it', 'said': said})
+        ok, _, err = self.x('install', dev, app, env={'X86SIM_APP_AOT': 'sync'})
+        if ok:
+            ok, _, err = self.x('launch', dev, BUNDLE)
+        return ok, err.strip()[-600:]
 
     def server(self) -> Mcp:
         self.mcp = self.mcp or Mcp('x86sim', 'mcp', env={'X86SIM_OCR': '0'})
@@ -361,6 +386,9 @@ class X86Sim:
     def reset(self, dev: str) -> Tapped:
         return self.press(dev, RESET, counter(0), 'expect', 30)
 
+    def seen(self, dev: str) -> dict:
+        return {'look': self.server().call('snapshot', {'phone': dev})[1][:3000], 'status': self.x('--phone', dev, 'app-state', BUNDLE, timeout=60)[1][:3000]}
+
     def tap(self, dev: str, n: int, how: str) -> Tapped:
         return self.press(dev, BUTTON, counter(n), how, TAP_LIMIT_S)
 
@@ -375,9 +403,10 @@ def side_of(name: str) -> Side:
 # ------------------------------------------------------------------------------------------------------------- measuring
 def busy(side: Side, devices: list[str], how: str, seconds: float, every_s: float = 0) -> dict:
     """every device taps for `seconds`, all at once: without a pause, or once every `every_s`. A failed tap is counted, and the screen is put back
-    to zero before that device goes on; one that cannot be put back in three tries is lost and says so."""
+    to zero before that device goes on. While that does not work the device is out: how long, and what it showed, is kept."""
     rows: list[list] = []
     errors: list[dict] = []
+    outs: list[dict] = []
     lock, gate = threading.Lock(), threading.Barrier(len(devices) + 1)
     start = [0.0]
 
@@ -405,10 +434,17 @@ def busy(side: Side, devices: list[str], how: str, seconds: float, every_s: floa
                 if ok:
                     n += 1
                     continue
-            if not any(side.reset(dev)[0] for _ in range(3)):
+            ok, why = side.reset(dev)
+            if not ok:
+                out = {'device': i, 'from_ms': round((time.monotonic() - start[0]) * 1000), 'back_ms': None, 'why': why, **side.seen(dev)}
                 with lock:
-                    errors.append({'device': i, 'lost': True, 'why': 'three resets failed'})
-                return
+                    outs.append(out)
+                while not ok and time.monotonic() - start[0] < seconds:
+                    time.sleep(0.5)
+                    ok = side.reset(dev)[0]
+                if not ok:
+                    return
+                out['back_ms'] = round((time.monotonic() - start[0]) * 1000)
             n = 0
 
     threads = [threading.Thread(target=drive, args=(i, d), daemon=True) for i, d in enumerate(devices)]
@@ -423,7 +459,7 @@ def busy(side: Side, devices: list[str], how: str, seconds: float, every_s: floa
     for t in threads:
         t.join(300)
     return {'how': how, 'every_s': every_s, 'seconds': seconds, 'runner': w.stats(), 'taps': sorted(rows, key=lambda r: r[1]), 'errors': errors[:50],
-            **summary(rows, seconds)}
+            'out': outs, **summary(rows, seconds)}
 
 
 def quantile(xs: list[float], q: float) -> float | None:
@@ -469,12 +505,14 @@ def ladder(side: Side, rungs: list[int], idle_s: float, busy_s: float, paced_s: 
         got['rungs'].append(rung)
         last = len(devices)
         for b in rung.get('paced', []) + rung['busy']:
-            log(f"  {b['how']}{' paced' if b['every_s'] else ''}: {b['failed']} of {b['n']} failed, p50 {b['p50_ms']} ms, p95 {b['p95_ms']} ms, "
+            log(f"  {b['how']}{' paced' if b['every_s'] else ''}: {b['failed']} of {b['n']} failed, {outs(b)} out, p50 {b['p50_ms']} ms, p95 {b['p95_ms']} ms, "
                 f"{b['verified_per_s']}/s, {b['runner']['cores']} cores, {b['runner']['used_mib']} MiB")
         b = best(rung)
         if not b['n'] or b['failed'] / b['n'] > FAIL_STOP:
             got['stop'] = {'at': last, 'up': last, 'reason': 'taps failed', 'why': f"{b['failed']} of {b['n']}"}
         # a way of tapping that fails while the other works is not tried at higher counts; the report says so
+        for o in (o for x in rung['busy'] for o in x['out']):
+            log(f'  device {o["device"]} out from {o["from_ms"]} ms to {o["back_ms"]}: {o["why"][:200]}\n    {o["look"][:700]}\n    {o["status"][:700]}')
         for x in rung['busy']:
             if x is not b and x['failed'] / max(1, x['n']) > FAIL_STOP:
                 ways.remove(x['how'])
@@ -488,7 +526,7 @@ def ladder(side: Side, rungs: list[int], idle_s: float, busy_s: float, paced_s: 
 
 def best(rung: dict) -> dict:
     """the side's better way of tapping at this rung: fewer failures, then the lower median"""
-    return min(rung['busy'], key=lambda b: (b['failed'] / max(1, b['n']), b['p50_ms'] or 1e9))
+    return min(rung['busy'], key=lambda b: (len(b['out']), b['failed'] / max(1, b['n']), b['p50_ms'] or 1e9))
 
 
 # ---------------------------------------------------------------------------------------------------------------- results
@@ -518,7 +556,7 @@ def figures(r: dict) -> dict:
     rungs = (r.get('ladder') or {}).get('rungs', [])
     clean, quick = None, None
     for g in rungs:
-        if best(g)['failed']:
+        if best(g)['failed'] or best(g)['out']:
             break
         clean = g
         if (best(g)['p95_ms'] or 1e9) <= P95_BOUND_MS:
@@ -563,6 +601,12 @@ def spread(xs: list[float | None], form: str) -> str:
     return mid if len(v) == 1 else f'{mid} ({form.format(min(v))} to {form.format(max(v))})'
 
 
+def outs(b: dict) -> str:
+    """the devices that stopped answering, and how many of them came back while the others tapped"""
+    back = sum(1 for o in b['out'] if o['back_ms'] is not None)
+    return f"{len(b['out'])} ({back} came back)" if b['out'] else '0'
+
+
 def plain(text: str) -> str:
     """a tool's own words, safe in a table"""
     return re.sub(r'[|\s`<>]+', ' ', text)[:300]
@@ -581,23 +625,25 @@ def report(results: list[dict]) -> tuple[dict, str]:
     for k, v in groups.items():
         f = v[0].get('runner') or {}
         md += ['', f'### {k}', '', f"{f.get('nproc')} vCPU, {f.get('mem_total_mib')} MiB, {f.get('arch')}, {f.get('cpu')}, kernel {f.get('kernel')}", '',
-               '| Run | Busy devices | Taps failed | p50 ms | p95 ms | Verified taps a second | Cores busy | Memory used MiB (idle) | How |',
-               '|---|---|---|---|---|---|---|---|---|']
+               '| Run | Busy devices | Taps failed | Devices out | p50 ms | p95 ms | Verified taps a second | Cores busy | Memory used MiB (idle) | How |',
+               '|---|---|---|---|---|---|---|---|---|---|']
         for r in v:
             lad = r.get('ladder') or {}
             for g in lad.get('rungs', []):
                 b = best(g)
-                md.append(f"| {r['repeat']} | {g['devices']} | {b['failed']} of {b['n']} | {b['p50_ms'] or 0:.0f} | {b['p95_ms'] or 0:.0f} | "
+                md.append(f"| {r['repeat']} | {g['devices']} | {b['failed']} of {b['n']} | {outs(b)} | {b['p50_ms'] or 0:.0f} | {b['p95_ms'] or 0:.0f} | "
                           f"{b['verified_per_s']:.1f} | {b['runner']['cores']:.2f} | {b['runner']['used_mib']} ({g['idle']['used_mib']}) | {b['how']} |")
             stop = lad.get('stop')
             why = f"{stop.get('up', '?')} up. {plain(stop['why'])}" if stop else ''
-            md.append(f"| {r['repeat']} | " + (f"{stop['at']}: {stop['reason']} | {why}" if stop else 'no ladder' if not lad else 'the last rung | ') + ' |' * 7)
+            md.append(f"| {r['repeat']} | " + (f"{stop['at']}: {stop['reason']} | {why}" if stop else 'no ladder' if not lad else 'the last rung | ') + ' |' * 8)
         md += [f"\nIn run {r['repeat']}, tapping by {d['how']} failed {d['failed']} of {d['n']} taps at {d['at']} devices and was not tried at "
                f"more: {plain(d['why'])}" for r in v for d in (r.get('ladder') or {}).get('dropped', [])]
         for r in v:
             notes = ((r.get('first') or {}).get('workarounds') or []) + ((r.get('ladder') or {}).get('workarounds') or [])
-            md += [f"\nWorkaround in run {r['repeat']}: {n['device']} was refused for unpacking room, not for devices, and started again "
-                   f"after {n['tried_again_after_s']} s: {plain(n['staging_refusal'])}" for n in notes]
+            same: dict[tuple[str, str], list[str]] = {}
+            for n in notes:
+                same.setdefault((n['what'], plain(n['said'])), []).append(n['device'])
+            md += [f"\nWorkaround in run {r['repeat']}: {', '.join(d)} {what}: {said}" for (what, said), d in same.items()]
     return {'schema': 1, 'figures': figs, 'runs': [r['run'] | {'label': r['label'], 'repeat': r['repeat']} for r in results]}, '\n'.join(md) + '\n'
 
 

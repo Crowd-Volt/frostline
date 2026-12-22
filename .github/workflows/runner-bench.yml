@@ -149,6 +149,8 @@ jobs:
           sudo chmod a+w /sys/kernel/mm/ksm/pages_to_scan # so that `pool up` may set its idle rate itself after the last boot
           swapon --show
       - name: More busy devices until it stops
+        env:
+          BENCH_APP: ${{ runner.temp }}/app/frostline-sample-paritylab/ParityLab.app
         run: $BENCH ladder x86sim --busy-seconds "$BUSY_SECONDS"
       - name: Write the result
         if: always()
