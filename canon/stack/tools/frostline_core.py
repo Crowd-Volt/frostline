@@ -13740,6 +13740,16 @@ def _bg_holder_note(**fields: object) -> None:
             os.replace(tmp, BG_HOLDER)
 
 
+def _bg_registering() -> bool:
+    """True only while the job that holds BG_LOCK is alive and says it registers apps (kind ls). No label, one that cannot be read or
+    one a dead job left: no."""
+    try:
+        h = json.loads(BG_HOLDER.read_text())
+        return _bg_busy() and h.get('kind') == 'ls' and SS.runs(h.get('pid'), h.get('ino'))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def _bg_building():
     """canon4.25 (lab 3 v54 item 4): True only while the lock holder is a shared-cache BUILD that is alive. bgcache.json's
     state said 'building' after a build was killed (a kit upgrade, a reboot, down of the background device), and an order-record
@@ -14049,6 +14059,7 @@ def cmd_cache_build(a):
     env = _cache_worker_env(FROSTLINE_DYLD_CACHE_GENERATE='1', FROSTLINE_BACKGROUND_BUILD='1')
     if getattr(a, 'ls_only', False):   # canon4.19 goal 4: the queued LaunchServices preps
         done = _bg_ls_drain(env)
+        _bg_holder_write('reorder')   # nothing is registered from here on: an `up` does not wait for this pass (_ls_prep_wait)
         key = ((rec.get('result') or {}).get('dyld_cache') or {}).get('key') if rec.get('state') == 'done' else None
         rows = _bg_reorder(me, {k: v for k, v in env.items() if k != 'FROSTLINE_DYLD_CACHE_GENERATE'}, key) if key and done and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' else None
         if rows is not None:
@@ -14258,6 +14269,7 @@ def cmd_cache_build(a):
         if _ls_pending():   # canon4.19 goal 4: preps queued while this build ran
             _bg_holder_write('ls')
             _bg_ls_drain(env)
+            _bg_holder_write('reorder')   # a failed build goes straight to the order records below: not under the label ls
             rec = _bg_record()
         # lab 6: the first-keyboard profile of the generation just admitted. After the LaunchServices preps (REVIEW-1547 #1): an `up` of
         # an app added during the build waits for its prep, and it must not also wait for this pass
@@ -15021,11 +15033,13 @@ def _ls_prep_wait(a, deadline=None):
             return None
     # canon4.20 r4: the drain `add` spawns takes seconds to write its lsprep session (MEASURED fresh VM r2v1: `up iSH` 1 s after
     # `add` saw no live prep and raced it, 172.6 s). A prep counts as running while this app is still queued and the background
-    # job is not a cache build (the drain runs after a build; a build in progress is not waited for, the launch pauses it).
+    # job says it is the drain. Behind a build or an order-record pass the app is only queued, and the launch registers it itself: an
+    # order pass waits up to 1800 s for a quiet host and registers nothing (MEASURED 12-22 on a busy box, 4.38.48: `up` right after
+    # `add` waited 299.9 s for one and then failed; registering the app itself, it takes 17 s).
     def running():
         if _ls_prep_live():
             return True
-        return str(app) in _ls_pending() and _bg_busy() and _bg_record().get('state') != 'building'
+        return str(app) in _ls_pending() and _bg_registering()
     x = _ls_prep_live()
     if not x and not running():
         return None
