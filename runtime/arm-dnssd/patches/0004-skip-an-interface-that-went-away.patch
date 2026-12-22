@@ -1,0 +1,10 @@
+--- a/mDNSPosix/mDNSPosix.c
++++ b/mDNSPosix/mDNSPosix.c
+@@ -1513,6 +1513,7 @@
+                 int ifIndex = if_nametoindex(i->ifa_name);
+                 if (ifIndex == 0)
+                 {
++                    i = i->ifa_next;    // the interface went away since getifaddrs() listed it
+                     continue;
+                 }
+                 if (i->ifa_flags & IFF_LOOPBACK)
