@@ -88,6 +88,21 @@ class WhatNeedsTheDevice(unittest.TestCase):
             with self.subTest(said):
                 self.assertIn(said, self.why(app) or "")
 
+    def test_a_turned_screen_needs_the_device(self) -> None:
+        for name, text, needs in (
+            ("scene-orientation", "1\n", False),
+            ("scene-orientation", "3\n", True),
+            ("scene-orientation", "1\n", False),
+            ("device-orientation", "1\n", True),  # turned and turned back: not trusted
+        ):
+            (self.d / "frames" / name).write_text(text)
+            self.assertEqual("turned" in (self.why() or ""), needs, (name, text))
+
+    def test_a_nearly_full_input_log_is_emptied(self) -> None:
+        for n, needs in ((3, False), (49152, False), (49153, True)):
+            (self.d / "frames" / f"frostline-plan-result-{n}.json").write_text("{}")
+            self.assertEqual("inputs" in (self.why() or ""), needs, n)
+
     def test_a_device_or_a_call_that_cannot_keep_the_services(self) -> None:
         self.assertIn("--clear-state", self.why(clear_state=True) or "")
         self.assertIn("not running", self.why(old=None) or "")

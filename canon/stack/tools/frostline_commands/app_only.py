@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import os
 import plistlib
+import re
 import struct
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,6 +16,8 @@ import frostline_test as FT
 from .host import Host
 
 EXTENSIONS = ("PlugIns", "Extensions")
+INPUTS = 65536  # what the resident's request log holds in one generation (resident-worker/ctrlridlog.go, ridMaxIDs)
+INPUT_RESULT = re.compile(r"frostline-plan-result-(\d{1,9})\.json")
 READY, DONE = "app-only.ready", "app-only.done"  # DisplayHost's (launcher.c); both are below 200 bytes
 
 
@@ -38,6 +41,11 @@ def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | Non
         most = next(int(row.split()[3]) for row in limits if row.startswith("Max open files"))
         if held > 0.75 * most:
             return f"the display service holds {held:d} of its {most:d} files"
+    if turned(fr):
+        return "the screen was turned, and an app replaced alone would get its touches turned too"
+    sent = inputs(fr)
+    if sent > 0.75 * INPUTS:
+        return f"{sent:d} of the {INPUTS:d} inputs a device takes in one launch are used"
     if not getattr(a, "app", None):
         return None  # the same build again
     now = s.get("app") or {}
@@ -48,6 +56,26 @@ def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | Non
         return changed(was, Path(host._resolve_caller_app(a, a.app) or a.app))
     except (OSError, ValueError, KeyError, struct.error) as e:
         return f"the two builds could not be compared ({e})"
+
+
+def turned(fr: Path) -> bool:
+    """whether this generation's screen was turned: DisplayHost goes on turning the touches after it replaced the app, so a tap
+    lands elsewhere (measured: 10 of 10). `device rotate` leaves device-orientation; an app that turns itself, scene-orientation"""
+    if FRU.read_guest_file(fr / "device-orientation", 64):
+        return True
+    scene = FRU.read_guest_file(fr / "scene-orientation", 64).split()
+    return bool(scene) and scene[0] != b"1"
+
+
+def inputs(fr: Path) -> int:
+    """how many inputs this generation took: the number of the newest result DisplayHost kept"""
+    folder = FRU.open_guest_dir(fr)
+    if folder is None:
+        return 0
+    try:
+        return max((int(m[1]) for m in map(INPUT_RESULT.fullmatch, os.listdir(folder)) if m), default=0)
+    finally:
+        os.close(folder)
 
 
 def changed(was: Path, new: Path) -> str | None:
