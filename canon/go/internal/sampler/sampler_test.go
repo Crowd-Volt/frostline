@@ -3,7 +3,9 @@ package sampler_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"frostline/internal/sampler"
@@ -19,7 +21,7 @@ func TestUntilNeedsAReason(t *testing.T) {
 func TestEveryReasonSaysWhy(t *testing.T) {
 	for _, r := range []sampler.Reason{sampler.PixelStill, sampler.ValueStill, sampler.CPURate, sampler.ForeignServer,
 		sampler.AXTree, sampler.Descendants, sampler.NoDisplay, sampler.ForeignFile, sampler.CostSample, sampler.RevokeCheck, sampler.Keepalive,
-		sampler.WriteBehind, sampler.Watchdog, sampler.Retry, sampler.NoInotify, sampler.BootThreads, sampler.Progress, sampler.GuestRing} {
+		sampler.WriteBehind, sampler.Watchdog, sampler.Stalled, sampler.Retry, sampler.NoInotify, sampler.BootThreads, sampler.Progress, sampler.GuestRing} {
 		if r.String() == "" || len(r.Why()) < 20 {
 			t.Errorf("reason %q has no written why", r)
 		}
@@ -136,6 +138,37 @@ func TestHeartbeatBeatsUntilItsContextEnds(t *testing.T) {
 		if beats != 3 {
 			t.Fatalf("round %d: beats %d after the context ended at 3", round, beats)
 		}
+	}
+}
+
+func TestStuckEndsOnlyWhenAQuestionStaysUnanswered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start, never := time.Now(), make(chan struct{})
+		var asked atomic.Int32
+		err := sampler.Stuck(t.Context(), sampler.Stalled, 5*time.Second, 12, func() {
+			if asked.Add(1) == 100 { // 99 questions answered at once, then one that is not
+				<-never
+			}
+		})
+		if !errors.Is(err, sampler.ErrStuck) || asked.Load() != 100 || time.Since(start) != (100+12)*5*time.Second {
+			t.Errorf("Stuck = %v after %d questions and %v", err, asked.Load(), time.Since(start))
+		}
+		close(never)
+	})
+}
+
+func TestStuckWaitsForASlowAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		err := sampler.Stuck(ctx, sampler.Stalled, 5*time.Second, 12, func() { time.Sleep(55 * time.Second) })
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("answers that take 55 s of the 60 s: %v", err)
+		}
+		time.Sleep(time.Minute) // the last question's answer
+	})
+	if err := sampler.Stuck(t.Context(), sampler.Reason{}, time.Second, 1, func() {}); !errors.Is(err, sampler.ErrNoReason) {
+		t.Errorf("no reason: %v", err)
 	}
 }
 
