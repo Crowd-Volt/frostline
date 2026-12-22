@@ -354,10 +354,14 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 		if note != "" {
 			note += "; "
 		}
-		answer.set("truncated", true).set("note", note+"the tree was cut, so the label may be in the part that was not listed and gone is not proven: "+
-			"check with frostline look")
+		answer.set("truncated", true).set("note", note+notProvenGone(screen.Cut))
 	}
 	return answer
+}
+
+// notProvenGone is what an answer that a label is gone says when a part of the screen was not read.
+func notProvenGone(cut *observe.TreeCut) string {
+	return cut.Unread() + ", so the label may be there and gone is not proven: check with frostline look"
 }
 
 // timedOut is the failure of a wait whose time ran out.
@@ -368,12 +372,10 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	if len(alerts) != 0 || len(appeared) != 0 {
 		more.set("alerts", orEmpty(alerts)).set("appeared", appeared)
 	}
-	if stall == nil && cut != nil {
-		note, _ := cut.Words()
-		if line != "" {
-			line += "; "
-		}
-		line += note
+	if stall != nil {
+		cut = nil // the read that did not answer is the reason
+	}
+	if cut != nil {
 		more.set("truncated", true)
 	}
 	if stall != nil {
@@ -407,6 +409,9 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	if w.evidence == nil && next == "" {
 		near, hintNext = observe.LabelHints(nodes, w.label, w.contains)
 	}
+	if next == "" && cut != nil {
+		next = cut.SearchNext(quote(w.label))
+	}
 	if next == "" {
 		next = hintNext
 	}
@@ -424,7 +429,7 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	if timeout == 0 && stall == nil && read {
 		kind, after = "not-found", "" // --timeout 0 asks the screen once: it was read and has no such node
 	}
-	out := fail(kind, fmt.Sprintf("%s %s%s%s%s", missing, observe.PyRepr(w.label), after, suffix, didYouMean)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
+	out := fail(kind, fmt.Sprintf("%s %s%s%s%s%s", missing, observe.PyRepr(w.label), after, cut.But(), suffix, didYouMean)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
 	copyFields(out, more)
 	if len(near) != 0 {
 		out.Set("near_matches", encode(near))

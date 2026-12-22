@@ -494,7 +494,7 @@ func ClosestLabels(label string, labels []string, limit int) []string {
 }
 
 // ExpectationMessage says what an unmet expectation wanted, what the screen had nearest to each missing label, and the screen.
-func ExpectationMessage(step string, wanted []string, timeout string, unmet, visible, labels []string) string {
+func ExpectationMessage(step string, wanted []string, timeout string, unmet, visible, labels []string, cut *TreeCut) string {
 	shownItems := make([]string, 0, len(unmet))
 	for _, item := range unmet {
 		missing, found := "", false
@@ -504,14 +504,20 @@ func ExpectationMessage(step string, wanted []string, timeout string, unmet, vis
 				break
 			}
 		}
+		unread := cut.Unread()
 		switch {
 		case found:
 			if near := ClosestLabels(missing, labels, 3); len(near) != 0 {
+				if unread != "" {
+					unread = "; " + unread
+				}
 				quoted := make([]string, len(near))
 				for i, name := range near {
 					quoted[i] = PyRepr(name)
 				}
-				item += " (closest on screen: " + strings.Join(quoted, ", ") + ")"
+				item += " (closest on screen: " + strings.Join(quoted, ", ") + unread + ")"
+			} else if unread != "" {
+				item += " (not found, and " + unread + ")"
 			} else {
 				item += " (nothing close on screen)"
 			}

@@ -531,3 +531,43 @@ func TestExpectFailsWithItsScreenWhenTheLastReadIsSlow(t *testing.T) {
 		t.Fatalf("answer %s", got.stdout)
 	}
 }
+
+// A label that is not in a screen of which a part was not read is not said to be missing: the answer says what was not read, and how
+// to look again. A label that is there, and one that is not in a whole screen, are answered as ever.
+func TestALabelThatIsNotFoundInAPartOfTheScreen(t *testing.T) {
+	t.Parallel()
+	const slow = ", but part of the app was not read: it answered too slowly"
+	screen := func(cut *observe.TreeCut) *fakeObserver {
+		read := screenOf(on(1, "9:41", 60, 20))
+		read.Cut = cut
+		return &fakeObserver{readTakes: 100 * time.Millisecond, screens: []ports.Screen{read}}
+	}
+	part := &observe.TreeCut{Slow: true}
+	for _, tc := range []struct{ verb, args, message, next string }{
+		{"wait-for", `{"label":"Done","timeout":3}`, "no visible node labelled 'Done' after 3.0 s" + slow, `frostline wait "Done" --timeout 40`},
+		{"wait-for", `{"label":"Done","timeout":0}`, "no visible node labelled 'Done'" + slow, `frostline wait "Done" --timeout 40`},
+		{"expect", `{"visible":["9:41","Done"],"timeout":1}`,
+			"visible 'Done' (not found, and part of the app was not read: it answered too slowly)", `frostline wait "Done" --timeout 40`},
+	} {
+		got := serve(t, screen(part), tc.verb, tc.args)
+		if got.flag("ok") || !strings.Contains(got.str("message"), tc.message) || !strings.HasPrefix(got.str("next"), tc.next) || !got.flag("truncated") {
+			t.Errorf("%s %s: %s", tc.verb, tc.args, got.stdout)
+		}
+		if whole := serve(t, screen(nil), tc.verb, tc.args); strings.Contains(whole.stdout, "not read") || whole.flag("truncated") {
+			t.Errorf("a whole screen, %s %s: %s", tc.verb, tc.args, whole.stdout)
+		}
+	}
+	for _, tc := range [][2]string{{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`}, {"expect", `{"gone":["Loading"],"timeout":1}`}} {
+		got := serve(t, screen(part), tc[0], tc[1])
+		if !got.flag("ok") || !got.flag("truncated") || !strings.Contains(got.str("note"), "it answered too slowly, so the label may be there and gone is not proven") {
+			t.Errorf("%s: %s", tc[0], got.stdout)
+		}
+	}
+	if got := serve(t, screen(part), "wait-for", `{"label":"9:41","timeout":3}`); !got.flag("ok") || got.flag("truncated") {
+		t.Errorf("a label that is there: %s", got.stdout)
+	}
+	long := serve(t, screen(&observe.TreeCut{Limits: true}), "wait-for", `{"label":"Done","timeout":0}`)
+	if !strings.Contains(long.str("message"), "but part of the app was not read: the screen has more than one read keeps") || !strings.Contains(long.str("next"), "--out PATH") {
+		t.Errorf("a screen over the limits: %s", long.stdout)
+	}
+}

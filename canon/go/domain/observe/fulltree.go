@@ -25,6 +25,7 @@ type HostedTree struct {
 	Nodes   []Node
 	Windows []Window
 	PID     int
+	Slow    bool // a part of it answered too slowly and is not here
 }
 
 // RemoteHost is where the app hosts one remote layer context, in display points.

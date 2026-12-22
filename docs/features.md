@@ -133,6 +133,9 @@ Screen: 18 labels
 $ frostline look --out home.png
 ```
 
+When a part of the app answers too slowly to be read, `look` says that it is missing and when to look again; `wait`, `expect` and
+`tap` then say so too, instead of only "not found".
+
 **Wait for something, or require it.**
 
 ```sh

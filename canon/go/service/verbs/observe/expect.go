@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -278,8 +279,16 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			if len(seen.keys) != 0 {
 				out.set("pixels", seen)
 			}
+			var notes []string
 			if e.change && e.busy {
-				out.set("note", alreadyChangingNote)
+				notes = append(notes, alreadyChangingNote)
+			}
+			if len(e.gone) != 0 && screen.Cut != nil {
+				notes = append(notes, notProvenGone(screen.Cut))
+				out.set("truncated", true)
+			}
+			if notes != nil {
+				out.set("note", strings.Join(notes, "; "))
 			}
 			return out, nil
 		}
@@ -298,7 +307,12 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			}
 		}
 	}
-	return nil, e.failure(ctx, t0, nodes, baseline, unmet, ownerOnly, needTree)
+	f := e.failure(ctx, t0, nodes, baseline, unmet, screen.Cut, ownerOnly, needTree)
+	if at := slices.IndexFunc(e.visible, func(v string) bool { return slices.Contains(unmet, "visible "+observe.PyRepr(v)) }); at != -1 && screen.Cut != nil {
+		f.Set("truncated", encode(true))
+		f.Set("next", encode(screen.Cut.SearchNext(quote(e.visible[at]))))
+	}
+	return nil, f
 }
 
 // moved reports whether screen is another screen than the one armed on.
@@ -310,7 +324,7 @@ func (e *expectation) moved(screen *ports.Screen) bool {
 var evidenceStep = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 // failure is the failed expectation: what was wanted, what was not met with the labels nearest to it, the screen, and its picture.
-func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline []observe.Node, unmet []string,
+func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline []observe.Node, unmet []string, cut *observe.TreeCut,
 	ownerOnly, needTree bool) *service.Failure {
 	r, clock := e.run, e.run.clock
 	if !needTree {
@@ -354,7 +368,7 @@ func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline
 	// A forward that is down is the likeliest reason a screen did not turn up: it is named, and counts as unmet.
 	down := e.obs.ForwardsDown(ctx)
 	unmet = append(unmet, down...)
-	f := fail("expectation", observe.ExpectationMessage(e.step, e.wanted(), fmt.Sprintf("%g", e.timeout), unmet, e.visible, labels)).With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(screenObject)).With("waited_app_ms", encode(int64(math.RoundToEven(e.timeout*1000)))).With("waited_wall_ms", encode(clock.Now().Sub(t0).Milliseconds())).With("time_scale", encode(r.scale))
+	f := fail("expectation", observe.ExpectationMessage(e.step, e.wanted(), fmt.Sprintf("%g", e.timeout), unmet, e.visible, labels, cut)).With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(screenObject)).With("waited_app_ms", encode(int64(math.RoundToEven(e.timeout*1000)))).With("waited_wall_ms", encode(clock.Now().Sub(t0).Milliseconds())).With("time_scale", encode(r.scale))
 	e.evidence(ctx, f, nodes, labels, ownerOnly)
 	if len(down) != 0 {
 		f.Set("forward_down", encode(down))

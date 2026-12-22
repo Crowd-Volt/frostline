@@ -55,7 +55,7 @@ func (t Tree) Reply() []byte {
 	return t.ext.reply
 }
 
-// Cut says the observer cut this tree read at its limits, or is nil when it did not.
+// Cut says what this tree read left out, or is nil for a whole screen.
 func (t Tree) Cut() *observe.TreeCut {
 	if t.cut == nil {
 		return nil
@@ -83,6 +83,11 @@ func (t Tree) Complete(parts *observe.Parts) (Tree, observe.Report) {
 	nodes, report := observe.Compose(t.nodes, parts)
 	out := t
 	out.nodes = nodes
+	for i := range parts.Hosted {
+		if parts.Hosted[i].Slow {
+			out.cut = out.cut.Join(&observe.TreeCut{Slow: true})
+		}
+	}
 	if parts.Alert != nil {
 		out.alert = &observe.SystemAlert{Title: parts.Alert.Title, Message: parts.Alert.Message, Serial: parts.Alert.Serial}
 		for i := range parts.Alert.Buttons {
