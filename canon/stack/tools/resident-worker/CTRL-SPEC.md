@@ -130,8 +130,15 @@ no recorded outcome reached the device: never sent (safe to answer ServiceRestar
 
 - **`rid`**: the caller's request ID for one effect. A string of 1 to 64 characters from `[A-Za-z0-9._:-]`. The core uses its
   intent ID.
-- **`epoch`**: 32 lowercase hex characters, drawn at random each time a control server starts.
+- **`epoch`**: 32 lowercase hex characters, drawn at random each time a control server starts, and a new one each time
+  `frostline relaunch` replaces the app alone.
   - The log lives in that server's memory only. A supervisor that execs back to Python and parks again starts a new epoch.
+  - A relaunch that replaces only the app keeps the server, the frames directory and the generation. DisplayHost counts these
+    swaps in `app-only.done` (`cycle`). At a count above 0 the epoch is the first 16 bytes of SHA-256 of
+    `<the server's own epoch>/<count>`, and the log starts empty. A request meant for the replaced app is then refused
+    `stale-epoch`, and nothing is sent.
+  - The server reads the count at the start of each request and once more right before a mailbox publication. DisplayHost
+    writes it once the new app runs, about 0.06 s after it took the request, so a request in between still carries the old epoch.
   - A caller learns the epoch from `ping`.
 - **`generation`**: the device generation the server is pinned to, 1 + the number of `frames.g*` archives. A relaunch starts
   a new one.
@@ -179,7 +186,7 @@ answer as the guest wrote it, or null. It is evidence for diagnostics and never 
 | `not_seen` | R never arrived in this epoch and generation (the log never forgets an ID) | send `tombstone(R, epoch, generation)`, then ServiceRestarting |
 
 The core compares `epoch` and `generation` with its intent record:
-- a different `epoch`: the server that might have seen R is gone, so OutcomeUnknown;
+- a different `epoch`: the server that might have seen R is gone, or has replaced its app and forgotten R, so OutcomeUnknown;
 - a different `generation`: StaleSession;
 - the device is unreachable: OutcomeUnknown.
 

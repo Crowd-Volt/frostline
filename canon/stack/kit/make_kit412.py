@@ -483,6 +483,7 @@ COMMAND_TOOLS = [
     'frostline_commands/status.py',
     'frostline_commands/tap.py',
     'frostline_commands/up.py',
+    'frostline_commands/app_only.py',
     'frostline_commands/up_effects.py',
     'frostline_commands/up_plan.py',
 ]

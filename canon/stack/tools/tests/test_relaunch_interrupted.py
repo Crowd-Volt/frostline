@@ -50,7 +50,7 @@ sys.path.insert(0, sys.argv[2])
 argv = json.loads(sys.argv[3])
 TESTS = sys.argv[4]
 os.environ['FROSTLINE_HOME'] = str(Path(sys.argv[2]).parents[1])
-os.environ['FROSTLINE_STATE'] = str(d / 'state')
+os.environ['FROSTLINE_STATE'] = str(d)
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 sys.path.insert(0, TESTS)
@@ -84,6 +84,9 @@ class Watch:   # the new generation reaches home only when the test says so (a `
         self.frame_wait, self.ready_wait_ms, self.reason, self.tree, self.pixel = None, None, None, 1.0, None
 
     def _find(self):
+        pass
+
+    def app_replaced(self, cycle):
         pass
 
     def ready(self):
@@ -132,7 +135,9 @@ finally:
 DEADLINE_S, WAITS_END_S = 64, 4
 
 
-class RelaunchInterrupted(unittest.TestCase):
+class RelaunchCase(unittest.TestCase):
+    """a fixture session and the real relaunch step in a child; the test plays the runner"""
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -211,6 +216,8 @@ class RelaunchInterrupted(unittest.TestCase):
             child.send_signal(signum)
         child.communicate(timeout=2)  # the core's SIGKILL comes 2 s after its SIGINT
 
+
+class RelaunchInterrupted(RelaunchCase):
     def test_p2_a_pending_request_is_withdrawn_and_the_session_is_ready(self) -> None:
         for signum in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(signal=signum):

@@ -75,7 +75,14 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   sees the camera the next time the app opens it.
 - **Bluetooth LE is the central role only:** an app scans, connects, reads, writes and subscribes to peripherals
   `frostline device bluetooth set` makes; an app cannot advertise as a peripheral, and there is no Bluetooth Classic.
-  The radio does not survive a relaunch (`up`, `relaunch`, a flow's `launchApp`): set it again after the app launches.
+  The radio does not survive a new launch (`up`, a flow's `launchApp`, or a `relaunch` whose reply says `services` or
+  `device`): set it again after the app launches. A `relaunch` that replaced only the app keeps it.
+- **A tap sent by another caller in the moment `relaunch` replaces the app can be lost.** Taps meant for the old app are refused
+  once the new one runs. For about 0.06 s before that, a tap can still be accepted and reach neither app. Send input after
+  `relaunch` has answered.
+- **A permission prompt can come up after `relaunch` for the app that is gone.** The first question of a device can take several
+  seconds to become a prompt. When only the app is replaced in that time, the prompt still appears, over the new app. Answer it,
+  or run `relaunch` again: a prompt that is on the screen makes the device's services start again too, which takes it away.
 - **A third-party keyboard is one of the app under test** (`frostline device keyboard add`). A keyboard of a separate
   keyboard app is not on the device: `relaunch --app` takes only new builds of the session's own app (`app-differs`).
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre, SceneKit) need `clang-19`, `llvm-19` and
@@ -128,7 +135,7 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **No session** is the error `no-session` (exit 3): run `frostline up APP` first. Another person's device is
   `permission` (exit 2).
 - **A device takes 65,536 inputs in one app launch.** Typing into some fields uses one for every key. When the log is
-  full, inputs are refused with nothing sent; run `frostline relaunch`.
+  full, inputs are refused with nothing sent; run `frostline relaunch`. (A relaunch empties the log once it is three quarters full.)
 - **Typing is slower on a busy box, not lossy.** On alpha-4.38.38 (8 vCPUs, 4 typing devices), an 11-character
   `type` took a median 3.3 s at load average 5 and 5.7 s with 4 more devices rendering 3D (load average 42-48), with
   no lost keys in 720 typed texts into UIKit, React Native and web fields. Allow for it in timeouts.
