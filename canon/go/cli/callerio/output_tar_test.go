@@ -138,7 +138,7 @@ func TestArtifactPublishesLocalLinksOnlyForGeneralOutput(t *testing.T) {
 		tar.Header{Name: "second", Typeflag: tar.TypeSymlink, Linkname: "data"},
 		tar.Header{Name: "data", Size: 4},
 	)
-	if publishErr := writeDir(t.Context(), path, file, size, false); !errors.Is(publishErr, errTarFraming) {
+	if publishErr := writeDir(t.Context(), path, file, size, false, nil); !errors.Is(publishErr, errTarFraming) {
 		t.Fatalf("wanted recording archive refusal, got %v", publishErr)
 	}
 	if publishErr := WriteDir(t.Context(), path, file, size); publishErr != nil {

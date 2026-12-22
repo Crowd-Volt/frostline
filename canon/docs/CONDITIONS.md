@@ -57,6 +57,9 @@ starting shares the cap with its own start-up: let it settle before you measure.
 - **A name at any other port is refused, and `--port` carries it.** For a React Native app the answer and `status` list the server in
   `refused` with its host and port, within a second or two, and `next` is the command. For any other app nothing can name it: a request
   that fails only under conditions, to a server at an unusual port, needs `--port`.
+- **At most 4 devices of one account under a network preset at a time**, fewer when you name ports: each preset holds 2 of the account's 8
+  forwards, and one more for each `--port`. The next device is refused with that reason and runs on as normal. Start them one after
+  another: of 8 started in the same moment only 2 got one. A slower CPU alone needs no forward.
 - **A port that a `net forward` of the device uses** leads to that forward, whatever the name.
 - **Not: connections opened before**, connections to an IP address, connections to localhost (a server on this machine, a
   `net forward`), and UDP. They run at full speed, also under Offline, and the answer lists the open ones in `outside`.

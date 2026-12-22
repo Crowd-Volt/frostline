@@ -1660,7 +1660,7 @@ class SceneTapReader(unittest.TestCase):
         src = (HDR.parent / 'genuine_ca_output.m').read_text()
         for line in ('double now_media = CACurrentMediaTime(), media = stq_commit_media(cvst.media_at, now_media, cvst.t.media);',
                      'stq_after_render(&cvst.q,&cvst.media_at,cvclk.on?cvclk.media:0,cvst.t.media,cvst_settle_walk,',
-                     'st_msg_hello(&m, w, h, scale, now_media, now, 0, NULL);', 'st_msg_clock(&m, now_media, now, scale, 0);',
+                     'st_msg_hello(&m, w, h, scale, now_media, now, 0, NULL);', 'st_msg_clock(&m, now_media, now, rate, 0);',
                      'int rc = stq_commit(&cvst.q, &cvst.t, ids, n, owned, media, &cvst.out);',
                      'if(!stq_after_time(nowNS(),deadline,cvst.walkNS,cvst.walks))',
                      'memset(cvst.settle, 0, sizeof cvst.settle); memset(cvst.after, 0, sizeof cvst.after);'):

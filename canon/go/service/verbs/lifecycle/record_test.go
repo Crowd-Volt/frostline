@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,23 +26,27 @@ import (
 type fakeTake struct {
 	check    error
 	sendErr  error
+	stuck    error // Discard's answer
 	custody  *fakeTakes
 	dir      string
 	sent     int
 	exported bool
 	closed   bool
+	waited   bool // a call waits for it: started without --background
 }
 
-func (t *fakeTake) Path() string   { return t.dir }
-func (t *fakeTake) Check() error   { return t.check }
-func (t *fakeTake) Exported() bool { return t.exported }
-func (t *fakeTake) Close()         { t.closed = true }
+func (t *fakeTake) Path() string     { return t.dir }
+func (t *fakeTake) Check() error     { return t.check }
+func (t *fakeTake) Exported() bool   { return t.exported }
+func (t *fakeTake) Instance() string { return "one" }
+func (t *fakeTake) Foreground() bool { return t.waited }
+func (t *fakeTake) Close()           { t.closed = true }
 func (t *fakeTake) Send(_ context.Context, _ *service.Request) error {
 	t.sent++
 	t.exported = t.sendErr == nil
 	return t.sendErr
 }
-func (t *fakeTake) Discard(context.Context) error { t.custody.discarded++; return nil }
+func (t *fakeTake) Discard(context.Context) error { t.custody.discarded++; return t.stuck }
 
 type fakeTakes struct {
 	take      *fakeTake
@@ -92,6 +97,7 @@ type fakeFolders struct {
 	dir      string
 	already  bool
 	complete bool
+	kept     bool
 }
 
 func (f *fakeFolders) Live(dir string) (ports.StopAnswer, string, error) {
@@ -111,6 +117,7 @@ func (f *fakeFolders) Stop(_ context.Context, dir string, _ time.Duration) (port
 	return f.summary, f.already, f.stopErr
 }
 func (f *fakeFolders) Complete(string) bool { return f.complete }
+func (f *fakeFolders) Kept(string) bool     { return f.kept }
 
 type recordHarness struct {
 	*downHarness
@@ -118,6 +125,7 @@ type recordHarness struct {
 	folders *fakeFolders
 	takes   *fakeTakes
 	record  *Record
+	events  []wire.Event
 	remote  bool // the call comes from a serve or MCP token
 }
 
@@ -149,21 +157,26 @@ func recordArgs(t *testing.T, raw string) service.Args {
 	return args
 }
 
-// call runs one record call as alice on device d1 and returns the reply, what it printed on each stream, and the decoded answer.
-func (h *recordHarness) call(raw string, mode wire.OutputMode) (service.Reply, string, string, map[string]any) {
+func (h *recordHarness) request(raw string, mode wire.OutputMode, out, errOut io.Writer) *service.Request {
 	h.t.Helper()
-	var out, errOut bytes.Buffer
-	c := &service.Request{
+	return &service.Request{
 		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}},
-		Stdout: &out,
-		Stderr: &errOut,
+		Stdout: out,
+		Stderr: errOut,
 		Output: mode,
 		Args:   recordArgs(h.t, raw),
 		Device: "d1",
 		Env:    map[string]string{"LANG": "C.UTF-8"},
 		Remote: h.remote,
+		Event:  func(e wire.Event) error { h.events = append(h.events, e); return nil },
 	}
-	reply, err := h.record.Handle(h.t.Context(), c)
+}
+
+// call runs one record call as alice on device d1 and returns the reply, what it printed on each stream, and the decoded answer.
+func (h *recordHarness) call(raw string, mode wire.OutputMode) (service.Reply, string, string, map[string]any) {
+	h.t.Helper()
+	var out, errOut bytes.Buffer
+	reply, err := h.record.Handle(h.t.Context(), h.request(raw, mode, &out, &errOut))
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -342,7 +355,7 @@ func TestABackgroundStartThatFailedLeavesNoTake(t *testing.T) {
 	}
 }
 
-func TestForegroundTakeIsHandedToTheCallerAndLetGo(t *testing.T) {
+func TestForegroundTakeIsHandedToTheCallerAndKept(t *testing.T) {
 	h := newRecord(t, liveDocs())
 	private := h.output()
 	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 8, "fps": 9.45, "out": private, "video": private + "/video.mp4", "seconds": 2.0,
@@ -351,7 +364,7 @@ func TestForegroundTakeIsHandedToTheCallerAndLetGo(t *testing.T) {
 	if reply.Code != 0 || obj["ok"] != true || obj["out"] != callerPath || obj["video"] != callerPath+"/video.mp4" || obj["kept"] != float64(8) {
 		t.Fatalf("exit %d: %v %s", reply.Code, obj, errOut)
 	}
-	if h.steps.phase != "run" || h.steps.got.Stderr == nil || h.takes.take.sent != 1 || h.takes.discarded != 1 {
+	if h.steps.phase != "run" || h.steps.got.Stderr == nil || h.takes.take.sent != 1 || h.takes.discarded != 0 { // sent is not arrived: the caller says that
 		t.Fatalf("phase %q sent %d discarded %d", h.steps.phase, h.takes.take.sent, h.takes.discarded)
 	}
 	if _, has := obj["time"]; !has || obj["cmd"] != "record" {
@@ -428,6 +441,84 @@ func TestTheCustodyRefusalsAreTheCLIsWords(t *testing.T) {
 	}
 }
 
+// The box lets go of a take that a call waited for when its caller says that the files are written, by the name the call was told, and at
+// no other word; a take started with --background is never let go so.
+func TestOnlyTheCallersWordLetsAForegroundTakeGo(t *testing.T) {
+	word := func(name string) string { return `{"out":"` + callerPath + `","received":"` + name + `"}` }
+	h := newRecord(t, liveDocs())
+	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 1})
+	h.takes.take.waited = true
+	if reply, _, _, obj := h.call(word("one"), wire.OutputJSON); reply.Code != 2 || h.takes.discarded != 0 {
+		t.Fatalf("let go before it was handed over: exit %d %v", reply.Code, obj)
+	}
+	h.call(`{"out":"`+callerPath+`","seconds":2}`, wire.OutputJSON)
+	if len(h.events) != 1 || h.events[0].Kind != wire.EventTake || string(h.events[0].Data) != `{"instance":"one"}` || h.takes.discarded != 0 {
+		t.Fatalf("the caller was told %v, discarded %d", h.events, h.takes.discarded)
+	}
+	if reply, _, _, obj := h.call(word("another"), wire.OutputJSON); reply.Code != 2 || obj["error"] != "not-found" || h.takes.discarded != 0 {
+		t.Fatalf("another take's name: exit %d %v", reply.Code, obj)
+	}
+	h.takes.take.stuck = errors.New("a recorder has it")
+	if _, err := h.record.Handle(t.Context(), h.request(word("one"), wire.OutputJSON, io.Discard, io.Discard)); err == nil {
+		t.Fatal("a take that was not removed is said to be")
+	}
+	h.takes.take.stuck, h.takes.discarded = nil, 0
+	if reply, _, _, obj := h.call(word("one"), wire.OutputJSON); reply.Code != 0 || obj["received"] != true || h.takes.discarded != 1 {
+		t.Fatalf("its own name: exit %d %v", reply.Code, obj)
+	}
+	if reply, _, _, _ := h.call(`{"out":"`+callerPath+`","received":"one","stop":true}`, wire.OutputJSON); reply.Code != 2 {
+		t.Fatalf("two actions at once: exit %d", reply.Code)
+	}
+	h.takes.take.waited, h.events = false, nil
+	h.folders.summary = doc(t, map[string]any{"kept": 1})
+	h.call(`{"out":"`+callerPath+`","background":true}`, wire.OutputJSON)
+	h.call(`{"out":"`+callerPath+`","stop":true}`, wire.OutputJSON)
+	if reply, _, _, _ := h.call(word("one"), wire.OutputJSON); reply.Code != 2 || h.takes.discarded != 1 || len(h.events) != 0 {
+		t.Fatalf("a background take: exit %d, discarded %d, told %v", reply.Code, h.takes.discarded, h.events)
+	}
+}
+
+// A take whose recorder was cut off with frames on the disk is handed over with the failure; one that has none goes at once.
+func TestATakeCutOffWithFramesIsHandedOver(t *testing.T) {
+	for kept, want := range map[bool][2]int{true: {1, 0}, false: {0, 1}} {
+		h := newRecord(t, liveDocs())
+		h.steps.err, h.folders.kept = errors.New("signal: killed"), kept
+		reply, _, _, _ := h.call(`{"out":"`+callerPath+`","seconds":2}`, wire.OutputJSON)
+		if got := [2]int{h.takes.take.sent, h.takes.discarded}; reply.Code == 0 || got != want {
+			t.Errorf("frames on the disk %t: exit %d, sent and discarded %v, want %v", kept, reply.Code, got, want)
+		}
+	}
+}
+
+// A take that could not be sent, and a name that an uncollected take holds, are answered with the command that returns the recording.
+func TestARecordingThatDidNotArriveIsNamedWithItsCommand(t *testing.T) {
+	h := newRecord(t, liveDocs())
+	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 1})
+	h.takes.take.sendErr = errors.New("write " + h.takes.take.dir + "/artifact.tar: broken pipe")
+	_, _, errOut, _ := h.call(`{"out":"/caller/my take","seconds":2}`, wire.OutputHuman)
+	if !strings.Contains(errOut, "the recording is kept on the box: frostline record --stop '/caller/my take' --device d1 returns it") || strings.Contains(errOut, h.takes.take.dir) {
+		t.Fatalf("not sent: %s", errOut)
+	}
+	over, cancel := context.WithCancel(t.Context())
+	cancel()
+	var said bytes.Buffer
+	reply, err := h.record.Handle(over, h.request(`{"out":"/caller/my take","seconds":2}`, wire.OutputHuman, io.Discard, &said))
+	if err != nil || reply.Err == nil || !strings.Contains(string(reply.Err.Data), `"next":"frostline record --stop '/caller/my take' --device d1"`) ||
+		!strings.Contains(said.String(), "the call was interrupted; the recording is kept") {
+		t.Fatalf("its call was cancelled: %+v %v %s", reply, err, said.String())
+	}
+	made := time.Date(2026, 12, 22, 18, 31, 5, 0, time.UTC)
+	for device, want := range map[string]string{"": "'/caller/my take' returns it", "d2": "'/caller/my take' --device d2 returns it"} {
+		want = "record into another folder. If the recording on the box is yours, frostline record --stop " + want
+		h.takes.beginErr = &TakeKeptError{Device: device, Made: made}
+		reply, _, _, obj := h.call(`{"out":"/caller/my take","seconds":2}`, wire.OutputJSON)
+		if next := answerText(obj["next"]); reply.Code == 0 || obj["error"] != "ownership" || next != want || !errors.Is(h.takes.beginErr, ErrTakeExists) ||
+			!strings.Contains(answerText(obj["message"]), "made 2026-12-22 18:31:05 UTC, and nothing said that it arrived. It may come from another machine") {
+			t.Errorf("the name is held on %q: exit %d %v", device, reply.Code, obj)
+		}
+	}
+}
+
 // The capture step does not count the app's layer export against --max-mb, so a take that keeps one (--layers, and what implies them)
 // has room for it in its hold.
 func TestATakeThatKeepsItsLayersHoldsRoomForThem(t *testing.T) {
@@ -452,7 +543,7 @@ func TestARecordingRefusedRoomNamesTheShareItsUseAndTheAsk(t *testing.T) {
 	share := &room.Refusal{Cause: errors.New("archive would exceed caller or box storage limits"), Next: room.SmallerNext,
 		What: "your account would hold more than its 20.0 GiB share of the box: recordings 18.0 GiB, this call 2.6 GiB"}
 	const pack = "frostline app remove NAME   (frostline app list names them; a new start of another device frees room too: it removes the " +
-		"recordings of that device's last session), then stop this recording again"
+		"recordings of that device's last session), then frostline record --stop " + callerPath + " --device d1"
 	device := *share // the budget's way out could remove the very recording that is being stopped
 	device.Next, device.Removes = "frostline down --device d1, then frostline up APP --device d1", true
 	for name, tc := range map[string]struct {
@@ -502,6 +593,10 @@ func TestNoRecordingAtTheFolderIsNotFoundWithExit2(t *testing.T) {
 		}
 	}
 	h := newRecord(t, liveDocs())
+	h.takes.openErr = ErrTakeBusy
+	if reply, _, _, obj := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputJSON); reply.Err == nil || reply.Err.Code != wire.CodeBusy || obj["error"] != "busy" || obj["next"] != "try again in a few seconds" {
+		t.Fatalf("one in use: %+v %v", reply, obj)
+	}
 	h.takes.openErr = ErrTakeNone
 	_, _, errOut, _ := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputHuman)
 	if !strings.Contains(errOut, "No recording at /tmp/rb-none (no running take of yours, no finished one)") || strings.Contains(errOut, "Nothing on screen") ||

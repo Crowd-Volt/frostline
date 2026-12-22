@@ -208,6 +208,7 @@ REACHES = {
         "element": "none",
         "out": "none",
         "owner": "none",
+        "received": "none",
         "rect": "none",
         "region": "none",
         "scale": "none",

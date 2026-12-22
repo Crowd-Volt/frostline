@@ -69,7 +69,7 @@ func (r *roomBox) start(t *testing.T, args *schema.RecordArgs) (string, error) {
 	if err != nil || d == nil {
 		return "", err
 	}
-	workspace.NameTake(d.take, *args.Out)
+	workspace.NameTake(d.take, *args.Out, args.Background == nil)
 	d.Close()
 	return d.path, nil
 }
@@ -276,7 +276,7 @@ func TestATakeStaysWhenAnotherCallWantsRoom(t *testing.T) {
 		beside uint64 // room for the next take beside what the hand-over left in the caller's store, never beside the take as well
 	}{
 		"the caller was killed before it read a byte": {&service.Request{Caller: service.Caller{Principal: roomUser},
-			Artifact: func(wire.Artifact, *os.File) error { return nil }}, 40_000, 4096}, // it all fits the pipe
+			Artifact: func(wire.Artifact, *os.File) error { return nil }}, 100, 4096}, // it all fits the pipe, also the 8 KiB one of an account with many pipes
 		"the caller read it and could not write it down": {&service.Request{Caller: service.Caller{Principal: roomUser},
 			Artifact: func(_ wire.Artifact, body *os.File) error { _, err := io.Copy(io.Discard, body); return err }}, 3 << 20, 4096},
 		"a remote caller never fetched it": {remote.call(roomUser), 5 << 20, 6 << 20},

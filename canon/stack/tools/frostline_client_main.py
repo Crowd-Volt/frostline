@@ -520,7 +520,7 @@ def main():
     if cmd == 'up' and CU.argv_exposes_app_url(argv[1:]):
         sys.exit(_out_fail(cmd, json_out, CU.APP_ARG_URL_ERROR, 'frostline help up', code=2, error='usage'))
     if cmd.split('=', 1)[0] == '--dev-overlay':
-        sys.exit(_out_fail('up', json_out, '--dev-overlay requires the developer UID without sudo', None))
+        sys.exit(_out_fail('up', json_out, '--dev-overlay is not offered by the installed command', None))
     if cmd in GO_FRONT_VERBS and not CU.help_requested(argv[1:]):   # ruling 34: these verbs run in the Go front
         sys.exit(_out_fail(cmd, json_out, 'frostline %s runs in the frostline front, not this client' % cmd,
                            'frostline %s' % cmd, code=2, error='usage'))
