@@ -102,7 +102,7 @@ func take(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (*loo
 func still(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (*screen, *lookcall.Failure) {
 	picture, problem := take(ctx, args, front)
 	if problem != nil {
-		return nil, problem
+		return &screen{}, problem
 	}
 	checked, problem := read(ctx, args, front, picture, nil)
 	for n := 1; problem == nil && n < rounds && checked.moving(); n++ {
@@ -117,22 +117,22 @@ func read(ctx context.Context, args schema.RawArgs, front *lookcall.Front, befor
 	yes := true
 	reply, problem := lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{AllLabels: &yes})
 	if problem != nil {
-		return nil, problem
+		return &screen{}, problem
 	}
 	var seen labels
 	if err := json.Unmarshal(reply, &seen); err != nil {
-		return nil, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the look cannot be read: " + err.Error(), Next: "frostline look --all-labels --json", Code: 125}
+		return &screen{}, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the look cannot be read: " + err.Error(), Next: "frostline look --all-labels --json", Code: 125}
 	}
 	if reply, problem = lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{Raw: &yes}); problem != nil {
-		return nil, problem
+		return &screen{}, problem
 	}
 	var all tree
 	if err := json.Unmarshal(reply, &all); err != nil || all.Screen[0] <= 0 || all.Screen[1] <= 0 {
-		return nil, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the accessibility tree cannot be read", Next: "frostline look --raw --json", Code: 125}
+		return &screen{}, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the accessibility tree cannot be read", Next: "frostline look --raw --json", Code: 125}
 	}
 	after, problem := take(ctx, args, front)
 	if problem != nil {
-		return nil, problem
+		return &screen{}, problem
 	}
 	s := newScreen(&all, &seen, before, after)
 	s.last = last
