@@ -83,6 +83,36 @@ func TestTheCutWordsMatchPython(t *testing.T) {
 	}
 }
 
+// What was not read is said in the same words by the core and by the Python steps (taps by coordinates, flows).
+func TestTheUnreadWordsMatchPython(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	tools, err := filepath.Abs(filepath.Join("..", "..", "..", "stack", "tools"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = "import json,sys\nsys.path.insert(0, sys.argv[1])\nimport frostline_human as H\nprint(json.dumps(H.unread(json.loads(sys.argv[2]))))"
+	for _, marks := range []string{`"x":1`, `"ax_skipped":0,"ax_slow":["A"]`, `"ax_skipped":"1"`, `"ax_skipped":1`, `"ax_budget_hit":true`, `"ax_budget_hit":1`, `"truncated":1,"ax_skipped":1`,
+		`"ax_skipped":2,"ax_slow":["Shop.List"]`, `"ax_skipped":2,"ax_slow":["A","B","C"]`, `"ax_skipped":9,"ax_slow":["A","B","C","D","E"]`, `"ax_skipped":1,"ax_slow":["` + strings.Repeat("Long", 30) + `"]`} {
+		reply := `{"status":"ok","nodes":[{"i":0,"c":[60,20]}],` + marks + `}`
+		checked, treeErr := guest.ValidateTree([]byte(reply))
+		if treeErr != nil {
+			t.Fatal(treeErr)
+		}
+		tree, _ := checked.Value()
+		out, runErr := exec.CommandContext(t.Context(), "python3", "-I", "-c", script, tools, reply).Output() //nolint:gosec // fixed script, test data
+		if runErr != nil {
+			t.Fatalf("%s: %v", marks, runErr)
+		}
+		var python string
+		if err = json.Unmarshal(out, &python); err != nil || python != tree.Cut().Unread() {
+			t.Errorf("%s: Go %q, Python %q (%v)", marks, tree.Cut().Unread(), python, err)
+		}
+	}
+}
+
 // From the observer's reply to what a caller reads: a look with a slow part missing says so and what to do, as JSON (which Code Mode
 // and MCP hand on as it is) and as text; so does look --raw.
 func TestALookSaysWhenAPartOfTheAppWasTooSlow(t *testing.T) {

@@ -84,9 +84,7 @@ func (t Tree) Complete(parts *observe.Parts) (Tree, observe.Report) {
 	out := t
 	out.nodes = nodes
 	for i := range parts.Hosted {
-		if parts.Hosted[i].Slow {
-			out.cut = out.cut.Join(&observe.TreeCut{Slow: true})
-		}
+		out.cut = out.cut.Join(parts.Hosted[i].Cut)
 	}
 	if parts.Alert != nil {
 		out.alert = &observe.SystemAlert{Title: parts.Alert.Title, Message: parts.Alert.Message, Serial: parts.Alert.Serial}

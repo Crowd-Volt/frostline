@@ -521,7 +521,7 @@ func ExpectationMessage(step string, wanted []string, timeout string, unmet, vis
 			} else {
 				item += " (nothing close on screen)"
 			}
-		case strings.HasPrefix(item, "gone "):
+		case strings.HasPrefix(item, "gone ") && !strings.Contains(item, notProven):
 			item += " (still on screen)"
 		}
 		shownItems = append(shownItems, item)

@@ -47,6 +47,23 @@ func navTo(labels ...string) ports.Screen {
 	return screen
 }
 
+// An input's --expect-gone has the rule of `frostline expect`: not seen in a part of the screen is not gone.
+func TestAnInputsGoneNeedsTheWholeScreen(t *testing.T) {
+	t.Parallel()
+	screen := navTo("Alpha")
+	screen.Cut = &observe.TreeCut{Slow: true, Parts: []string{"Shop.List"}}
+	o := &fakeObserver{readTakes: 100 * time.Millisecond, screens: []ports.Screen{screen}}
+	a := newAround(o, "swipe")
+	expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Gone: []string{"Beta"}, Timeout: seconds(1)})
+	if refused != nil || expecting == nil {
+		t.Fatal(refused)
+	}
+	if found := expecting.Check(t.Context(), &service.InputDone{}); found.Met != nil || !strings.Contains(a.stdout.String(), "gone 'Beta' (not proven: part of the app was not read: Shop.List answered too slowly)") ||
+		!strings.Contains(a.stdout.String(), `frostline expect --gone \"Beta\" --timeout 40`) {
+		t.Fatalf("%+v %s", found, a.stdout.String())
+	}
+}
+
 func TestAnArmedExpectationComparesWithTheScreenFromBeforeTheInput(t *testing.T) {
 	t.Parallel()
 	before, after := navTo("Alpha", "Beta", "Gamma"), navTo("Delta", "Epsilon", "Zeta")

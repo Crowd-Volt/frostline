@@ -214,7 +214,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 		if len(hits) != 0 && !w.gone {
 			return w.found(candidates, hits, &screen, polls), nil
 		}
-		if haveScreen && w.gone && len(hits) == 0 {
+		if haveScreen && w.gone && len(hits) == 0 && (screen.Cut == nil || flag(w.args.AllowUnread)) {
 			return w.goneAnswer(&screen, seen, polls), nil
 		}
 		if !clock.Now().Before(deadline) {
@@ -354,14 +354,14 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 		if note != "" {
 			note += "; "
 		}
-		answer.set("truncated", true).set("note", note+notProvenGone(screen.Cut))
+		answer.set("truncated", true).set("note", note+acceptedUnread(screen.Cut))
 	}
 	return answer
 }
 
-// notProvenGone is what an answer that a label is gone says when a part of the screen was not read.
-func notProvenGone(cut *observe.TreeCut) string {
-	return cut.Unread() + ", so the label may be there and gone is not proven: check with frostline look"
+// acceptedUnread is what an answer that a label is gone says when a part of the screen was not read and the caller accepted that.
+func acceptedUnread(cut *observe.TreeCut) string {
+	return cut.Unread() + ", so the label may still be there (" + observe.AllowUnread + " accepts that)"
 }
 
 // timedOut is the failure of a wait whose time ran out.
@@ -392,10 +392,20 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	}
 	longer := int(math.Max(2*timeout, 10))
 	if w.gone {
+		what := observe.PyRepr(w.label) + " is still on screen"
+		if read && len(observe.MatchNodes(nodes, w.label, w.contains)) == 0 {
+			what = "cannot say that " + observe.PyRepr(w.label) + " is gone"
+			if cut != nil {
+				suffix = "; " + cut.Unread() + suffix
+			}
+			if cut != nil && next == "" {
+				next = cut.GoneNext("frostline wait " + quote(w.label) + " --gone" + containsFlag(w.contains))
+			}
+		}
 		if next == "" {
 			next = fmt.Sprintf("frostline wait %s --gone --timeout %d   (longer), or frostline look --out PATH to see why", quote(w.label), longer)
 		}
-		out := fail("timeout", fmt.Sprintf("%s is still on screen after %.1f s%s", observe.PyRepr(w.label), timeout, suffix)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
+		out := fail("timeout", fmt.Sprintf("%s after %.1f s%s", what, timeout, suffix)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		copyFields(out, more)
 		return out.With("next", encode(next))
 	}

@@ -4626,6 +4626,20 @@
      "reach": "none"
     },
     {
+     "name": "allow_unread",
+     "flags": ["--allow-unread"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this --gone waits on, and fails at the timeout, because the label may be in that part",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "contains",
      "flags": ["--contains"],
      "action": "storetrue",
@@ -4804,7 +4818,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]}
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]}
     ],
     "mutex": []
    },
@@ -4812,10 +4826,10 @@
     "path": "wait",
     "examples": ["d.wait({label: \"About\"})", "d.wait({still: true})"],
     "fanout": true,
-    "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). With still, whole watches the status bar too, and region or ignore (\"x,y,w,h\" in points) limit what is watched. A host condition, as frostline wait --for: d.wait({for: \"quiet\", hold, timeout}) waits on the box, not the screen. for is \"first-ui\", \"ready\", \"device-gone\", \"cache-ready\", \"background-idle\" or \"quiet\", or [\"run-done\", NAME] (another run of yours) or [\"file\", PATH] (a host file); timeout is wall seconds, as in the CLI (default 300, cut to what the run and one 300 s call have left; a longer timeout is refused at once, code timeout), and hold (quiet only) is how many seconds in a row the box must stay quiet. A for that names no condition throws FrostlineError code unsupported with the conditions, never a label wait; a token pinned to a device cannot wait for a run, and only an unpinned admin for a host file.",
+    "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}). gone waits until the whole screen was read without the label: a part of the app that answered too slowly may hold it, and allowUnread accepts that. A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). With still, whole watches the status bar too, and region or ignore (\"x,y,w,h\" in points) limit what is watched. A host condition, as frostline wait --for: d.wait({for: \"quiet\", hold, timeout}) waits on the box, not the screen. for is \"first-ui\", \"ready\", \"device-gone\", \"cache-ready\", \"background-idle\" or \"quiet\", or [\"run-done\", NAME] (another run of yours) or [\"file\", PATH] (a host file); timeout is wall seconds, as in the CLI (default 300, cut to what the run and one 300 s call have left; a longer timeout is refused at once, code timeout), and hold (quiet only) is how many seconds in a row the box must stay quiet. A for that names no condition throws FrostlineError code unsupported with the conditions, never a label wait; a token pinned to a device cannot wait for a run, and only an unpinned admin for a host file.",
     "keywords": "sleep pause delay until appear disappear gone still stable settle poll quiet idle ready host box condition",
     "args": [
-     {"label": "string", "gone?": "boolean", "contains?": "boolean", "timeout?": "number", "new?": "boolean"},
+     {"label": "string", "gone?": "boolean", "allowUnread?": "boolean", "contains?": "boolean", "timeout?": "number", "new?": "boolean"},
      {
       "still": "true",
       "ms?": "integer",
@@ -4831,13 +4845,14 @@
     "reply": "FrostlineWait",
     "custom": "wait",
     "overloads": [
-     "label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number; new?: boolean }",
+     "label: string, options?: { gone?: boolean; allowUnread?: boolean; contains?: boolean; timeout?: number; new?: boolean }",
      "predicate: () => unknown, options?: { timeout?: number; every?: number }",
      "options: { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] }"
     ],
     "apart": ["predicate: () => unknown, options?: { timeout?: number; every?: number }"],
     "options": {
      "gone": "gone",
+     "allowUnread": "allow-unread",
      "contains": "contains",
      "new": "new",
      "still": "still",
@@ -4858,6 +4873,7 @@
      "pos": ["T"],
      "flags": {
       "--gone": "F",
+      "--allow-unread": "F",
       "--contains": "F",
       "--new": "F",
       "--timeout": "N",
@@ -4955,6 +4971,20 @@
      "help": "this label is not on screen (repeatable)",
      "metavar": "LABEL",
      "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "allow_unread",
+     "flags": ["--allow-unread"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this --gone fails, because the label may be in that part",
+     "metavar": null,
+     "const": true,
      "reach": "none"
     },
     {
@@ -5066,7 +5096,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
     ],
     "mutex": []
    },
@@ -5074,12 +5104,12 @@
     "path": "expect",
     "examples": ["d.expect({visible: [\"About\", \"Keyboard\"]})"],
     "fanout": true,
-    "doc": "Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it. pixel: a colour test for screens without labels, \"X,Y=RRGGBB\" or \"X,Y,W,H=RRGGBB@P\" (~T tolerance, != for is not).",
+    "doc": "Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. gone fails when a part of the app was not read (it answered too slowly, or the screen is too big), because the label may be there; allowUnread accepts that. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it. pixel: a colour test for screens without labels, \"X,Y=RRGGBB\" or \"X,Y,W,H=RRGGBB@P\" (~T tolerance, != for is not).",
     "keywords": "assert verify check assertion visible",
-    "args": {"visible?": ["string", "string[]"], "gone?": ["string", "string[]"], "change?": "boolean", "navigated?": "boolean", "contains?": "boolean", "timeout?": "number", "pixel?": "string[]"},
+    "args": {"visible?": ["string", "string[]"], "gone?": ["string", "string[]"], "allowUnread?": "boolean", "change?": "boolean", "navigated?": "boolean", "contains?": "boolean", "timeout?": "number", "pixel?": "string[]"},
     "reply": "FrostlineAction",
     "custom": "expect",
-    "options": {"visible": "visible", "gone": "gone", "change": "change", "navigated": "navigated", "contains": "contains", "timeout": "timeout", "pixel": "pixel"},
+    "options": {"visible": "visible", "gone": "gone", "allowUnread": "allow-unread", "change": "change", "navigated": "navigated", "contains": "contains", "timeout": "timeout", "pixel": "pixel"},
     "cli_only_flags": {"--step": "a script's failure already names the call and its line"}
    },
    "routes": {
@@ -5087,7 +5117,7 @@
      "cli": ["expect"],
      "scope": "drive",
      "pos": [],
-     "flags": {"--visible": "T+", "--gone": "T+", "--change": "F", "--navigated": "F", "--contains": "F", "--timeout": "W", "--step": "W", "--pixel": "T+"}
+     "flags": {"--visible": "T+", "--gone": "T+", "--allow-unread": "F", "--change": "F", "--navigated": "F", "--contains": "F", "--timeout": "W", "--step": "W", "--pixel": "T+"}
     }
    },
    "guesses": [

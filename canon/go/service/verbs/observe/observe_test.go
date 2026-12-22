@@ -557,17 +557,53 @@ func TestALabelThatIsNotFoundInAPartOfTheScreen(t *testing.T) {
 			t.Errorf("a whole screen, %s %s: %s", tc.verb, tc.args, whole.stdout)
 		}
 	}
-	for _, tc := range [][2]string{{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`}, {"expect", `{"gone":["Loading"],"timeout":1}`}} {
-		got := serve(t, screen(part), tc[0], tc[1])
-		if !got.flag("ok") || !got.flag("truncated") || !strings.Contains(got.str("note"), "it answered too slowly, so the label may be there and gone is not proven") {
-			t.Errorf("%s: %s", tc[0], got.stdout)
-		}
-	}
 	if got := serve(t, screen(part), "wait-for", `{"label":"9:41","timeout":3}`); !got.flag("ok") || got.flag("truncated") {
 		t.Errorf("a label that is there: %s", got.stdout)
 	}
 	long := serve(t, screen(&observe.TreeCut{Limits: true}), "wait-for", `{"label":"Done","timeout":0}`)
 	if !strings.Contains(long.str("message"), "but part of the app was not read: the screen has more than one read keeps") || !strings.Contains(long.str("next"), "--out PATH") {
 		t.Errorf("a screen over the limits: %s", long.stdout)
+	}
+}
+
+// A label is gone only when the whole screen was read without it: expect --gone fails and wait --gone waits on while a part of the app
+// was not read, and both say which part, when it is read again and how to accept it. A false "gone" is a test that is green for nothing.
+func TestGoneNeedsTheWholeScreen(t *testing.T) {
+	t.Parallel()
+	whole := screenOf(on(1, "9:41", 60, 20))
+	part, long := whole, whole
+	part.Cut = &observe.TreeCut{Slow: true, Parts: []string{"Shop.List"}}
+	long.Cut = &observe.TreeCut{Limits: true}
+	reads := func(screens ...ports.Screen) *fakeObserver {
+		return &fakeObserver{readTakes: 100 * time.Millisecond, screens: screens}
+	}
+	const slow, big = "part of the app was not read: Shop.List answered too slowly", "part of the app was not read: the screen has more than one read keeps"
+	for _, tc := range []struct {
+		verb, args, message, next string
+		screen                    ports.Screen
+	}{
+		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone "Load \"x\"" --timeout 40   (a slow part is left out for 30 s`, part},
+		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait "Loading" --gone --timeout 40   (a slow part`, part},
+		{"expect", `{"gone":["Loading"],"contains":true,"timeout":1}`, "gone 'Loading' (not proven: " + big + ")", "take a look --out PATH", long},
+		{"wait-for", `{"label":"Loading","gone":true,"contains":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + big, "take a look --out PATH", long},
+	} {
+		got := serve(t, reads(tc.screen), tc.verb, tc.args)
+		if got.flag("ok") || !got.flag("truncated") || !strings.Contains(got.str("message"), tc.message) || strings.Contains(got.str("message"), "still on screen") ||
+			!strings.HasPrefix(got.str("next"), tc.next) || !strings.Contains(got.str("next"), "--allow-unread") {
+			t.Errorf("%s %s: %s", tc.verb, tc.args, got.stdout)
+		}
+		accepted := serve(t, reads(tc.screen), tc.verb, strings.TrimSuffix(tc.args, "}")+`,"allow_unread":true}`)
+		if !accepted.flag("ok") || !accepted.flag("truncated") || !strings.Contains(accepted.str("note"), "part of the app was not read") {
+			t.Errorf("accepted, %s %s: %s", tc.verb, tc.args, accepted.stdout)
+		}
+		if read := serve(t, reads(tc.screen, whole), tc.verb, tc.args); !read.flag("ok") || read.flag("truncated") || strings.Contains(read.stdout, "not read") {
+			t.Errorf("read whole the second time, %s %s: %s", tc.verb, tc.args, read.stdout)
+		}
+	}
+	// --allow-unread does not hide a label that is there.
+	for verb, args := range map[string]string{"expect": `{"gone":["9:41"],"allow_unread":true,"timeout":1}`, "wait-for": `{"label":"9:41","gone":true,"allow_unread":true,"timeout":1}`} {
+		if got := serve(t, reads(part), verb, args); got.flag("ok") || !strings.Contains(got.str("message"), "still on screen") {
+			t.Errorf("%s: %s", verb, got.stdout)
+		}
 	}
 }

@@ -7522,15 +7522,16 @@ def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[st
 
 
 def expectation_message(step: str | None, wanted: Sequence[str], timeout: float, unmet: Sequence[str],
-                        visible: Sequence[str], labels: Sequence[str]) -> str:
+                        visible: Sequence[str], labels: Sequence[str], unread: str = '') -> str:
     """what an unmet expectation wanted, what the screen had nearest to each missing label, and the screen itself"""
     shown = []
     for item in unmet:
         missing = next((v for v in visible if item == f'visible {v!r}'), None)
         if missing is not None:
             near = closest_labels(missing, labels)
-            item += f" (closest on screen: {', '.join(repr(n) for n in near)})" if near else ' (nothing close on screen)'
-        elif item.startswith('gone '):
+            item += (f" (closest on screen: {', '.join(repr(n) for n in near)}{'; ' + unread if unread else ''})" if near else
+                     f' (not found, and {unread})' if unread else ' (nothing close on screen)')
+        elif item.startswith('gone ') and ' (not proven: ' not in item:
             item += ' (still on screen)'
         shown.append(item)
     more = f' (+{len(labels) - 8} more)' if len(labels) > 8 else ''
@@ -8779,7 +8780,8 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float
     out = []
     for (pid, proc), r in zip(jobs, answers):
         if r and r.get('status') == 'ok' and r.get('nodes'):
-            out.append({'pid': pid, 'process': proc, 'nodes': r['nodes'], 'windows': r.get('windows'), 'run_ms': r.get('run_ms')})
+            out.append({'pid': pid, 'process': proc, 'nodes': r['nodes'], 'windows': r.get('windows'), 'run_ms': r.get('run_ms'),
+                        **({'unread': why} if (why := H.unread(r)) else {})})
     return out
 
 
@@ -8943,6 +8945,7 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
             m['p'] = -1 if int(n.get('p', -1)) < 0 else base + int(n['p'])
             m.update({'synthetic': 'hosted', 'process': h['process'], 'pid': h['pid']})
             nodes.append(m)
+        r.update({'hosted_unread': h['unread']} if h.get('unread') else {})
         r.setdefault('hosted', []).append({'process': h['process'], 'pid': h['pid'], 'nodes': len(h['nodes']), 'run_ms': h.get('run_ms')})
     if r.get('hosted'):
         with _tree_phase('hosted-placement', deadline):
@@ -9776,6 +9779,10 @@ def pixel_look(raw, spec, size=None):
     return is_colour == spec['want'], seen
 
 
+UNREAD_NEXT = ('frostline expect --gone {} --timeout 40   (a slow part is left out for 30 s, then read again); '
+                    'if this part is never read, --allow-unread accepts it unread')
+
+
 class Expect:
     def __init__(self, s, visible=(), gone=(), change=False, navigated=False, timeout=None, step=None, contains=False, pixel=()):
         self.size = screen_size(s)
@@ -9817,7 +9824,7 @@ class Expect:
             self.base_nodes = get_tree(self.s).get('nodes', [])
         return self
 
-    def _unmet(self, nodes):
+    def _unmet(self, nodes, unread: str = ''):
         out = []
         for v in self.visible:
             if not (match(nodes, v, self.contains) or (not self.contains and len(fold_label(v)) >= SUBSTRING_MIN and match(nodes, v, True))):
@@ -9825,6 +9832,8 @@ class Expect:
         for g in self.gone:
             if match(nodes, g, self.contains):
                 out.append('gone %r' % g)
+            elif unread:   # it may be in the part that was not read: a check that is not sure must not pass
+                out.append(f'gone {g!r} (not proven: {unread})')
         return out
 
     def check(self):
@@ -9833,16 +9842,17 @@ class Expect:
         deadline = t0 + self.timeout * self.n
         need_tree = bool(self.visible or self.gone or self.navigated)
         changed, nodes, unmet, seen = not self.change, [], [], {}
-        baseline = self.base_nodes
+        baseline, unread = self.base_nodes, ''
         while True:
             if not changed and self.base_sha is not None:
                 changed = self.base_sha.feed(time.monotonic()).changed
             unmet = []
             if need_tree:
-                nodes = get_tree(self.s).get('nodes', [])
+                tree = get_tree(self.s)
+                nodes, unread = tree.get('nodes', []), H.unread(tree)
                 if baseline is None:
                     baseline = nodes
-                unmet = self._unmet(nodes)
+                unmet = self._unmet(nodes, unread)
             if self.pixels:
                 raw = frame_bytes(self.s)
                 for p in self.pixels:
@@ -9884,7 +9894,9 @@ class Expect:
             ev['forward_down'] = indicators
             unmet.extend(indicators)
         raise Fail('expectation', expectation_message(self.step, self.wanted(), self.timeout, unmet, self.visible,
-                                                      screen['labels']),
+                                                      screen['labels'], unread),
+            **({'truncated': True, 'next': UNREAD_NEXT.format(json.dumps(g))} if (g := next(
+                (g for g in self.gone if any(u.startswith(f'gone {g!r} (not proven: ') for u in unmet)), None)) is not None else {}),
             step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,
             waited_app_ms=round(self.timeout * 1000),
             waited_wall_ms=round((time.time() - t0) * 1000), time_scale=self.n, **ev)
@@ -10552,7 +10564,7 @@ COMMAND_KEYS = {
     'takeScreenshot': {'path', 'label', 'optional'},
     # lab 5 r7, a Frostline extension: a colour test for screens without labels (frostline expect --pixel), usable in retry
     'assertPixel': {'pixel', 'timeout', 'label', 'optional'},
-    'extendedWaitUntil': {'visible', 'notVisible', 'timeout', 'appearWithin', 'label', 'optional'},
+    'extendedWaitUntil': {'visible', 'notVisible', 'timeout', 'appearWithin', 'allowUnread', 'label', 'optional'},
     # lab 4 L4-0220: Maestro control flow and the rest of the commands the founder's 42 flows use
     'runFlow': {'file', 'commands', 'env', 'when', 'label', 'optional'},
     'retry': {'maxRetries', 'commands', 'file', 'env', 'label', 'optional'},
@@ -10601,7 +10613,7 @@ def _selector(cmd, value, where, depth: int = 0):
         return {'text': str(value)}
     if not isinstance(value, dict):
         raise FlowSpecError('%s: %s needs a text or a selector map' % (where, cmd))
-    bad = set(value) - SELECTOR_KEYS
+    bad = set(value) - SELECTOR_KEYS - ({'allowUnread'} if cmd == 'assertNotVisible' and not depth else set())
     if bad:
         raise FlowSpecError('%s: %s selector key(s) %s not supported by frostline test flow (supported: %s)'
                             % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(SELECTOR_KEYS))))
@@ -12656,7 +12668,8 @@ def _flow_step(s, st, out_dir, state):
             if key != trace['last']:   # p-flow-tap-2: when the matches changed (app s; the first 7 and the latest), for a failure's detail
                 trace['changes'][7:], trace['last'] = [dict(describe(hits[0]) if hits else {}, t=round((time.time() - started) / scale, 2), n=len(hits))], key
             seen = seen or bool(hits)
-            ok, was_forced, force = bool(hits) == want and (appear_by is None or seen), force, False
+            unread = '' if want or hits or arg.get('allowUnread') is True else H.unread(tree)   # it may be in the part that was not read
+            ok, was_forced, force = bool(hits) == want and not unread and (appear_by is None or seen), force, False
             if confirm:   # a tree TreeWait hands back again (no present, the deadline's last()) is no second read
                 stable = ok and prev is not None and tree is not prev_tree and not (want and _frame_moved(prev, hits[0]))
                 prev, prev_tree, reread, ok = (hits[0] if want else {}) if ok else None, tree, ok and not stable, ok and stable
@@ -12671,6 +12684,10 @@ def _flow_step(s, st, out_dir, state):
             if appear_by is not None and not seen and time.time() >= appear_by:
                 target = flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')})
                 raise StepFailed('extendedWaitUntil %s did not appear within %.1f app s' % (target, (appear_by - started) / scale))
+            if time.time() >= deadline and unread:
+                target = flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')})
+                raise StepFailed(f'{cmd}: cannot say that {target} is gone after {timeout:.1f} s: {unread} (a slow part is left out for 30 s, '
+                                 'then read again: extendedWaitUntil notVisible with timeout 40000; allowUnread: true accepts it unread)')
             if time.time() >= deadline:
                 raise StepFailed('%s %s still %s after %.1f s' % (cmd, flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')}),
                                                                   'not visible' if want else 'visible', timeout),

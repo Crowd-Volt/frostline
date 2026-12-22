@@ -2,6 +2,7 @@ package observe
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -18,6 +19,8 @@ const (
 type TreeCut struct {
 	// Frontmost is how many nodes the observer kept from the frontmost layers after the cut; nil for an observer that does not say.
 	Frontmost *int
+	// Parts are the classes of the views that were slow, when the observer named them.
+	Parts []string
 	// CapNodes and CapVisited are the limits the read ran into, zero when the observer did not say.
 	CapNodes, CapVisited int
 	// Limits says the read ran into those limits.
@@ -43,7 +46,30 @@ func (c *TreeCut) Join(other *TreeCut) *TreeCut {
 		both = *other
 	}
 	both.Slow = c.Slow || other.Slow
+	both.Parts = slices.Concat(c.Parts, other.Parts)
 	return &both
+}
+
+// maxPartNames is how many slow parts a sentence names, and maxPartName how long one name may be in it.
+const (
+	maxPartNames = 3
+	maxPartName  = 80
+)
+
+// slowParts is who answered too slowly, as the subject of a sentence.
+func (c *TreeCut) slowParts() string {
+	if len(c.Parts) == 0 {
+		return "it"
+	}
+	names := make([]string, 0, maxPartNames)
+	for _, part := range c.Parts[:min(len(c.Parts), maxPartNames)] {
+		names = append(names, truncateRunes(part, maxPartName))
+	}
+	out := strings.Join(names, ", ")
+	if more := len(c.Parts) - len(names); more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
+	}
+	return out
 }
 
 // Unread says that a part of the app was not read, and why; it is empty for a whole screen.
@@ -54,7 +80,7 @@ func (c *TreeCut) Unread() string {
 	case c.Limits:
 		return "part of the app was not read: the screen has more than one read keeps"
 	}
-	return "part of the app was not read: it answered too slowly"
+	return "part of the app was not read: " + c.slowParts() + " answered too slowly"
 }
 
 // But is Unread as the end of a sentence that says a label was not found: the label may be in the part that was not read.
@@ -73,6 +99,27 @@ func (c *TreeCut) SearchNext(quoted string) string {
 	}
 	return fmt.Sprintf("frostline wait %s --timeout %d   (a slow part is left out for %d s, then read again), or frostline look --out PATH to see the screen",
 		quoted, slowRetry+10, slowRetry)
+}
+
+// notProven stands in the unmet entry of a label that was not seen in a screen that was not read whole.
+const notProven = " (not proven: "
+
+// NotProven is the unmet entry of a label that should be gone: it was not seen, but it may be in the part that was not read.
+func (c *TreeCut) NotProven(label string) string {
+	return "gone " + PyRepr(label) + notProven + c.Unread() + ")"
+}
+
+// AllowUnread is the option that takes "not seen" for "gone" although a part of the app was not read.
+const AllowUnread = "--allow-unread"
+
+// GoneNext is the next step after NotProven. check is the command that asks again whether the label is gone.
+func (c *TreeCut) GoneNext(check string) string {
+	if c.Limits {
+		_, next := c.Words()
+		return next + "; or " + check + " " + AllowUnread + " to accept that part unread"
+	}
+	return fmt.Sprintf("%s --timeout %d   (a slow part is left out for %d s, then read again); if this part is always too slow, %s accepts it unread",
+		check, slowRetry+10, slowRetry, AllowUnread)
 }
 
 // Words returns the plain sentence for a cut tree and the next step. For a cut at the limits the text is the Python reader's

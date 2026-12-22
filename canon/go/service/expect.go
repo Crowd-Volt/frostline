@@ -25,6 +25,8 @@ type Conditions struct { //nolint:govet // read order
 	Timeout                     *schema.NumberOrText
 	Step                        *string
 	Contains, Change, Navigated bool
+	// AllowUnread takes a label that was not seen for gone although a part of the app was not read.
+	AllowUnread bool
 }
 
 // Asked reports whether there is a condition. --step, --expect-timeout and --expect-contains alone ask for nothing.

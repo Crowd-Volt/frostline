@@ -46,7 +46,7 @@ func ValidateHosted(data []byte, pid int, process string) (observe.HostedTree, e
 		run = nil
 	}
 	return observe.HostedTree{PID: pid, Process: observe.TerminalText(process), Nodes: nodes, Windows: checkedWindows(wire.Windows), RunMS: run,
-		Slow: wire.slow()}, nil
+		Cut: wire.cut()}, nil
 }
 
 // ValidateRemoteHosts checks the app's answer to remotehosts: where it hosts each remote layer context.
