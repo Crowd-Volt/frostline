@@ -57,8 +57,12 @@ JSON object. `FROSTLINE_OUTPUT=human` turns that off; to keep it off, add `expor
 frostline up settings                               # a device with the built-in Settings app: about 10 s
 frostline look                                      # what is on screen: labels, roles and frames
 frostline tap "General" --expect-visible "About"    # tap, then check the next screen
+frostline look --out phone.png                      # a picture of the screen
 frostline down --all --wait                         # stop every device
 ```
+
+To see the picture on your own computer, copy it there: `scp you@BOX:phone.png .` To watch the phone live in a browser instead,
+use [`frostline view`](view.md) (newer than release 0.2.0).
 
 A device ends by itself after 23 minutes unless you pass `--minutes N`. After an install, Frostline builds a shared
 cache in the background (85 s to about 7 minutes measured, [numbers](numbers.md#install)); launches work meanwhile, and get faster once it is done.

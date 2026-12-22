@@ -667,10 +667,12 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 	// adds the server to their agents. A bare `mcp` is that server on stdio and only waits; on the box, install adds it to the
 	// box's own agents and --connect prints the command for another machine.
 	agents := "frostline mcp install  (agents on this box; another machine: frostline mcp --connect)"
+	see := "frostline view  (live, in your browser) · frostline look --out phone.png"
 	if from == wire.OriginServe {
-		agents = mcpInstall
+		// view runs on the box alone; a picture asked for through a context is saved on the person's own machine
+		agents, see = mcpInstall, "frostline look --out phone.png"
 	}
-	return append(lines, `  Drive it    frostline look · frostline tap "A LABEL" · frostline tap 200 400`, "  Agents      "+agents, "  Stop        frostline down")
+	return append(lines, "  See it      "+see, `  Drive it    frostline look · frostline tap "A LABEL" · frostline tap 200 400`, "  Agents      "+agents, "  Stop        frostline down")
 }
 
 // Handle answers one relaunch call.
