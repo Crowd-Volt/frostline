@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/cli/arbiter"
+	"frostline/cli/rn"
 	"frostline/domain/conditions"
 	"frostline/internal/devicecg"
 	"frostline/internal/events"
@@ -227,6 +228,12 @@ type keeper struct {
 	capped bool
 }
 
+// cgroupID is the kernel's id of a cgroup folder (0: it is not there).
+func cgroupID(folder string) uint64 {
+	id, _ := rn.CgroupID(folder)
+	return id
+}
+
 // deviceFolder is the device's own folder STATE/SPACE/p, STATE being what holds the conditions folders.
 func deviceFolder(folder, space string) string {
 	return filepath.Join(filepath.Dir(filepath.Dir(folder)), space, "p")
@@ -419,8 +426,8 @@ func (k *keeper) openPort(ctx context.Context, port int) error {
 	}()
 	cgroup := k.want.Cgroup
 	go k.relay.Serve(context.WithoutCancel(ctx), lease.Listener, port, func(c net.Conn) bool {
-		uid, from, ok := peerOf(c, port)
-		return ok && int(uid) == os.Getuid() && from == cgroupID(cgroup)
+		peer, ok := rn.PeerSocket(c, port) // the address answers any process of the box, so the kernel says who dialled
+		return ok && int(peer.UID) == os.Getuid() && peer.CgroupID != nil && *peer.CgroupID == cgroupID(cgroup)
 	})
 	return nil
 }

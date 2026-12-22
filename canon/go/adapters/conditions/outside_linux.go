@@ -6,7 +6,11 @@ import (
 	"slices"
 
 	"golang.org/x/sys/unix"
+
+	"frostline/cli/rn"
 )
+
+const diagByFamily = 20 // SOCK_DIAG_BY_FAMILY
 
 // ends are the two ends of a socket.
 type ends struct{ near, far netip.AddrPort }
@@ -85,7 +89,7 @@ func dump(family, protocol uint8, states uint32, cgroup uint64) []ends {
 			if size < unix.NLMSG_HDRLEN || size > len(b) || binary.NativeEndian.Uint16(b[4:]) != diagByFamily {
 				return out // done, or an error
 			}
-			if _, made, ok := parseDiag(b[:size]); ok && made == cgroup {
+			if peer, ok := rn.ParseDiag(b[:size]); ok && peer.CgroupID != nil && *peer.CgroupID == cgroup {
 				out = append(out, ends{diagEnd(b[unix.NLMSG_HDRLEN:], 0), diagEnd(b[unix.NLMSG_HDRLEN:], 1)})
 			}
 			b = b[min(len(b), (size+3)&^3):]

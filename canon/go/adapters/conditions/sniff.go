@@ -4,7 +4,9 @@ package conditions
 
 import (
 	"bytes"
-	"encoding/binary"
+	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"strings"
 )
@@ -50,79 +52,25 @@ func cleanHost(text string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.Trim(text, "[]"), "."))
 }
 
-// reader takes fields off the front of a TLS message; short says one ran past its end.
-type reader struct {
-	b     []byte
-	short bool
+// flight is a connection that has its first bytes and no more.
+type flight struct {
+	net.Conn
+	first *bytes.Reader
 }
 
-func (r *reader) take(n int) []byte {
-	if r.short || n > len(r.b) {
-		r.short = true
-		return nil
-	}
-	out := r.b[:n]
-	r.b = r.b[n:]
-	return out
-}
+func (f flight) Read(b []byte) (int, error)  { return f.first.Read(b) } //nolint:wrapcheck // io.EOF is the answer
+func (f flight) Write(b []byte) (int, error) { return len(b), nil }     // the alert that ends it
 
-func (r *reader) number(size int) int {
-	var whole [4]byte
-	copy(whole[4-size:], r.take(size))
-	return int(binary.BigEndian.Uint32(whole[:]))
-}
+var errRead = errors.New("the ClientHello is read")
 
-// serverName reads the server_name extension (RFC 6066) of a ClientHello, which may span several records.
+// serverName is the server name (SNI) of a ClientHello, by the standard library's own reading of it.
 func serverName(first []byte) (string, bool) {
-	var hello []byte
-	records := &reader{b: first}
-	cut := false
-	for len(records.b) > 0 {
-		kind := records.number(1)
-		records.take(2)
-		body := records.b
-		size := records.number(2)
-		if records.short {
-			cut = true
-			break
-		}
-		if kind != 22 {
-			break
-		}
-		if part := records.take(size); part != nil {
-			hello = append(hello, part...)
-			continue
-		}
-		hello = append(hello, body[min(2, len(body)):]...)
-		cut = true
-		break
-	}
-	r := &reader{b: hello}
-	if kind := r.number(1); !r.short && kind != 1 { // not a ClientHello
-		return "", false
-	}
-	r.take(3 + 2 + 32) // length, version, random
-	r.take(r.number(1))
-	r.take(r.number(2))
-	r.take(r.number(1))
-	r.take(2) // the extensions' length
-	for !r.short && len(r.b) > 0 {
-		kind, size := r.number(2), r.number(2)
-		body := r.take(size)
-		if r.short {
-			break
-		}
-		if kind != 0 {
-			continue
-		}
-		names := &reader{b: body}
-		names.take(2)
-		for !names.short && len(names.b) > 0 {
-			if kind, name := names.number(1), names.take(names.number(2)); kind == 0 && name != nil {
-				return cleanHost(string(name)), false
-			}
-		}
-		return "", false
-	}
-	return "", (cut || r.short) && len(first) < sniffMax
+	name, whole := "", false
+	err := tls.Server(flight{first: bytes.NewReader(first)}, &tls.Config{ //nolint:gosec // it never answers
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			name, whole = hello.ServerName, true
+			return nil, errRead
+		},
+	}).Handshake() //nolint:noctx // it has all the bytes it will read
+	return cleanHost(name), !whole && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && len(first) < sniffMax
 }
