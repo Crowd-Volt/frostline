@@ -206,7 +206,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "pass URLs with userinfo, a query or a fragment via --secrets and --secret-arg", "frostline help up", 2)
 	}
 	if key, _, _ := strings.Cut(command, "="); key == "--dev-overlay" {
-		return writeCommandError(app.stdout, app.stderr, "up", jsonMode, render.ClientPermission, "--dev-overlay requires the developer UID without sudo", "", 2)
+		return writeCommandError(app.stdout, app.stderr, "up", jsonMode, render.ClientPermission, "--dev-overlay is not offered by the installed command", "", 2)
 	}
 	origin := callOrigin(app.lookupEnv)
 	if !dispatchOnly {

@@ -1,5 +1,9 @@
 # Local developer overlays
 
+The installed `frostline` command does not offer overlays: it refuses `--dev-overlay` for every caller, whatever the user ID,
+and the setup below does not change that. This page describes what the launch code under the command accepts and checks. To see a
+changed part on a device, say in your pull request which one needs it, and a maintainer runs it from a kit built with the change.
+
 On a dedicated single-user development host, install the kit with `install.sh --user DEVELOPER`
 using the developer's existing Linux account. As root, create the regular file
 `/etc/frostline/dev-overlay-uid` containing that account's numeric UID followed by a newline.
@@ -49,7 +53,8 @@ Keep
 the files and directories free of group or world write access. The directory contains
 exactly the manifest and the listed files.
 
-Run `frostline --dev-overlay DIR up APP` directly on the host as the configured developer.
+The launch code takes an overlay as `--dev-overlay DIR up APP`, directly on the host as the configured developer; the installed
+command refuses these words (see the top of this page).
 Use `--variant indiummetal` on `up` when supplying Indium for an app that does not already
 enable it. Indium needs the host's `libllvm19` and `libdrm2`, which the installer adds from apt in the
 background. Each overlay launch requires an

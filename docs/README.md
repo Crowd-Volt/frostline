@@ -56,4 +56,4 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 |---|---|
 | [Contributing](../CONTRIBUTING.md) | checks to run, commit style, what never goes in the repository |
 | [Building the kit](../BUILDING.md) | build the kit yourself from this repository |
-| [Developer overlay](../canon/docs/DEV-OVERLAY.md) | run your own build of parts of the kit |
+| [Developer overlay](../canon/docs/DEV-OVERLAY.md) | the format for your own build of parts of the kit; the installed command does not offer it |
