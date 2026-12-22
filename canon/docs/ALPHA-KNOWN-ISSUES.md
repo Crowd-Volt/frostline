@@ -124,7 +124,7 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **No session** is the error `no-session` (exit 3): run `frostline up APP` first. Another person's device is
   `permission` (exit 2).
 - **A device takes 65,536 inputs in one app launch.** Typing into some fields uses one for every key. When the log is
-  full, inputs are refused with nothing sent; run `frostline relaunch`.
+  full, inputs are refused with nothing sent; run `frostline relaunch`. (A relaunch empties the log once it is three quarters full.)
 - **Typing is slower on a busy box, not lossy.** On alpha-4.38.38 (8 vCPUs, 4 typing devices), an 11-character
   `type` took a median 3.3 s at load average 5 and 5.7 s with 4 more devices rendering 3D (load average 42-48), with
   no lost keys in 720 typed texts into UIKit, React Native and web fields. Allow for it in timeouts.

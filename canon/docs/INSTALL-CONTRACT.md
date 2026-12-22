@@ -182,8 +182,20 @@ frostline up --dev --app BUILD/MyApp.app                       # once: a device 
 frostline relaunch --app BUILD/MyApp.app --until first-ui      # after every build
 ```
 
-`relaunch --app` restages the new build and verifies it as `up` does, then restarts only the app: the device's jobs and
+`relaunch --app` restages the new build and verifies it as `up` does, then starts the app again: the device's jobs and
 LaunchServices stay up, and the app keeps its saved data, home and caches. It needs a session started with `up --dev`.
+
+`relaunch`, with or without `--app`, replaces only the app's process when that gives the same result. It starts the device's
+services again with it (the display host and the jobs behind it, about 0.8 s more) when it must, and nobody has to choose. The
+reply says which in `replaced` (`app`, `services`, or `device` for a restart that turns WebGL on or off) and the reason in `why`.
+The services start again when:
+
+- the build differs in what they were set up from: Info.plist, the entitlements, or any file of an app extension;
+- `--clear-state` was given;
+- the app was not running, or the session has no device host;
+- in this launch a permission was changed, the screen was turned, or the frames are frozen or being stepped;
+- the device has used three quarters of the 65,536 inputs it takes in one launch, or the display host three quarters of its files.
+
 A build of another app (another bundle id) is refused with `app-differs` and the next command: `frostline down`, then
 `frostline up` with that build. All of its options: [the command reference](../../docs/reference/cli.md#frostline-relaunch).
 
