@@ -164,6 +164,16 @@ def toolchain(cache):
     return install(cache, f'go{GO}-{host}', url, CHECKSUMS[host][0], 'go') / 'bin'
 
 
+def go_env(go):
+    """The environment every go command of the gate runs in: the pinned toolchain at bin folder `go`, this module's vendor folder, and
+    none of the caller's own Go settings."""
+    env = dict(os.environ, PATH=str(go) + os.pathsep + os.environ['PATH'],
+               GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor', CGO_ENABLED='1')
+    for key in ('GOROOT', 'GOOS', 'GOARCH'):
+        env.pop(key, None)
+    return env
+
+
 # How long a lint step waits for another golangci-lint run on the box (Steps.lint_lock): a whole lint of every module took
 # 41-86 s on the check pool (2026-12-13), so 20 minutes is several of them queued.
 GOLANGCI_LOCK_WAIT_S = 1200
@@ -571,10 +581,7 @@ def check(mode, paths=()):
     host = host_name()
     cache = cache_dir(os.environ)
     go = toolchain(cache)
-    env = dict(os.environ, PATH=str(go) + os.pathsep + os.environ['PATH'],
-               GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor', CGO_ENABLED='1')
-    for key in ('GOROOT', 'GOOS', 'GOARCH'):
-        env.pop(key, None)
+    env = go_env(go)
     if mode == 'packages':
         lint_packages(paths, golangci(cache, host), cache, host, env)
         return
