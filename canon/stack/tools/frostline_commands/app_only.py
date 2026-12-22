@@ -41,6 +41,8 @@ def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | Non
         most = next(int(row.split()[3]) for row in limits if row.startswith("Max open files"))
         if held > 0.75 * most:
             return f"the display service holds {held:d} of its {most:d} files"
+    if host.FRAME.frame_step_hold(host._frame_cli(), s):
+        return "the device's frames are frozen or being stepped, and an app does not start on a clock that stands still"
     if turned(fr):
         return "the screen was turned, and an app replaced alone would get its touches turned too"
     sent = inputs(fr)

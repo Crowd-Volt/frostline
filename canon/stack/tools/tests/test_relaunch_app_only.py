@@ -61,7 +61,13 @@ class WhatNeedsTheDevice(unittest.TestCase):
         (self.d / "frames").mkdir()
         (self.d / "frames" / app_only.READY).write_text(json.dumps({"provider_pid": os.getpid()}))
         self.session = {"app": {"dir": str(self.d / "slot"), "app_name": "Hello.app"}}
-        self.host = SimpleNamespace(_device_host=lambda s: True, _resolve_caller_app=lambda a, name: name)
+        self.held = None
+        self.host = SimpleNamespace(
+            _device_host=lambda s: True,
+            _resolve_caller_app=lambda a, name: name,
+            _frame_cli=lambda: None,
+            FRAME=SimpleNamespace(frame_step_hold=lambda cli, s: self.held),
+        )
 
     def why(self, app: Path | None = None, *, old: int | None = OLD, clear_state: bool = False) -> str | None:
         words = SimpleNamespace(app=str(app) if app else None, clear_state=clear_state)
@@ -87,6 +93,10 @@ class WhatNeedsTheDevice(unittest.TestCase):
         ):
             with self.subTest(said):
                 self.assertIn(said, self.why(app) or "")
+
+    def test_a_clock_that_is_held_needs_the_device(self) -> None:
+        self.held = {"id": "frz1", "state": "frozen", "step": 0}
+        self.assertIn("frozen", self.why() or "")
 
     def test_a_turned_screen_needs_the_device(self) -> None:
         for name, text, needs in (
