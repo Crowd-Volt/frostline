@@ -35,5 +35,6 @@ func (s *Server) turn() {
 	s.State()
 	s.devices.Len()
 	s.box.mu.Lock()
-	defer s.box.mu.Unlock()
+	_ = s.box.total // to have had the lock is the whole question
+	s.box.mu.Unlock()
 }
