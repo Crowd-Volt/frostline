@@ -315,10 +315,20 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
  * FBSOrientationUpdate), requestActiveOrientationCompletion: and registerOrientationInterest:completion: (update, error; nil
  * update = orientation 0), then pushes to the client's activeOrientationDidUpdate:. The
  * orientation is the FrontBoard host's live scene orientation (host_scene.m cv_live_scene_orientation, the same weak object the
- * touch injector reads), else the launch orientation. Off: FROSTLINE_ORIENTATION_OBSERVER=0 (the service is refused as before). */
+ * touch injector reads), else the launch orientation. Off: FROSTLINE_ORIENTATION_OBSERVER=0 (the service is refused as before).
+ *
+ * A later runtime renamed every method (READ from the protocol metadata of builds 24B8117 and 24C64, the same in both): the server
+ * interface is activeInterfaceOrientationStateUpdate, activeInterfaceOrientationStateUpdateWithCompletion:,
+ * registerInterestWithCompletion: and unregisterInterest; the client hears activeInterfaceOrientationStateDidChange:. Its update
+ * carries a state, and a state names the display. The target answers both sets. BoardServices calls only the methods of the
+ * interface the runtime's own FBSOrientationServiceSpecification names, so on the default runtime the second set is never called. */
 @interface NSObject (ArmOrientationObserverPinnedAPI)   /* #2606: BoardServices connection and FBS client selectors */
 - (id)remoteTarget;
 - (void)activeOrientationDidUpdate:(id)update;
+- (void)activeInterfaceOrientationStateDidChange:(id)update;
+- (id)displayConfiguration;
++ (id)defaultContext;
++ (id)currentContext;
 - (void)setInterruptionHandler:(void (^)(id connection))block;
 @end
 __attribute__((weak)) _Atomic long cv_live_scene_orientation = 0;
@@ -341,17 +351,74 @@ static NSUInteger armOrientationReserved;   /* slots taken by connections being 
 static _Atomic unsigned long long armOrientationLogN, armOrientationRefusedN, armOrientationConnectionN;
 static int arm_uis_orientation_log_due(void) { return fl_log_due(atomic_fetch_add(&armOrientationLogN, 1) + 1); }
 static unsigned long long armOrientationSequence;
+static unsigned long long arm_uis_orientation_sequence(void) {
+    @synchronized([NSObject class]) { return ++armOrientationSequence; }
+}
 static id arm_uis_orientation_update(long orientation) {
     Class updates = NSClassFromString(@"FBSOrientationUpdate");
-    unsigned long long seq; @synchronized([NSObject class]) { seq = ++armOrientationSequence; }
+    unsigned long long seq = arm_uis_orientation_sequence();
     id u = [updates alloc];
     SEL init = NSSelectorFromString(@"initWithOrientation:sequenceNumber:duration:rotationDirection:");
     if (!u || ![u respondsToSelector:init]) return nil;
     return ((id (*)(id, SEL, long long, unsigned long long, double, long long))objc_msgSend)(u, init, orientation, seq, 0.0, 0);
 }
+/* the class's own method with exactly this type string, or NULL: a changed ABI is never called */
+static IMP arm_uis_typed_method(Class cls, SEL selector, const char *types) {
+    Method m = cls ? class_getInstanceMethod(cls, selector) : NULL;
+    const char *actual = m ? method_getTypeEncoding(m) : NULL;
+    return actual && !strcmp(actual, types) ? method_getImplementation(m) : NULL;
+}
+/* the main display's identity, from the same producer as the app's initialization context (initialization.m) */
+static id arm_uis_main_display_identity(void) {
+    Class contexts = NSClassFromString(@"UISDisplayContext");
+    id context = [contexts respondsToSelector:@selector(defaultContext)] ? [contexts defaultContext] : nil;
+    id configuration = [context respondsToSelector:@selector(displayConfiguration)] ? [context displayConfiguration] : nil;
+    SEL identity = NSSelectorFromString(@"identity");   /* the SDK declares another -identity: a typed call, not the bare name */
+    return [configuration respondsToSelector:identity] ? ((id (*)(id, SEL))objc_msgSend)(configuration, identity) : nil;
+}
+/* the renamed form's update; nil when this runtime has no such classes, their ABI differs or no display is known (the state
+ * asserts on a missing identity) */
+static id arm_uis_orientation_state_update(long orientation) {
+    Class states = NSClassFromString(@"FBSActiveInterfaceOrientationState"), updates = NSClassFromString(@"FBSActiveInterfaceOrientationStateUpdate");
+    SEL initState = NSSelectorFromString(@"_initWithDisplayIdentity:interfaceOrientation:");
+    SEL initUpdate = NSSelectorFromString(@"_initWithState:animationDuration:rotationDirection:sequenceNumber:");
+    if (!arm_uis_typed_method(states, initState, "@32@0:8@16q24") || !arm_uis_typed_method(updates, initUpdate, "@48@0:8@16d24q32Q40")) return nil;
+    id identity = arm_uis_main_display_identity();
+    if (!identity) return nil;
+    id state = ((id (*)(id, SEL, id, long long))objc_msgSend)([states alloc], initState, identity, orientation);
+    if (!state) return nil;
+    return ((id (*)(id, SEL, id, double, long long, unsigned long long))objc_msgSend)([updates alloc], initUpdate, state, 0.0, 0,
+                                                                                     arm_uis_orientation_sequence());
+}
+static const char armOrientationInterestKey;   /* on a connection: it registered interest in the renamed form */
+static void arm_uis_set_orientation_interest(BOOL interested) {
+    Class connections = NSClassFromString(@"BSServiceConnection");
+    id connection = [connections respondsToSelector:@selector(currentContext)] ? [connections currentContext] : nil;
+    if (connection) objc_setAssociatedObject(connection, &armOrientationInterestKey, interested ? @YES : nil, OBJC_ASSOCIATION_RETAIN);
+}
 @interface ArmOrientationObserverTarget : NSObject
 @end
 @implementation ArmOrientationObserverTarget
+- (id)activeInterfaceOrientationStateUpdate {
+    long o = arm_uis_interface_orientation();
+    if (arm_uis_orientation_log_due()) fprintf(stderr, "frostline-orientation-observer state-sync orientation=%ld\n", o);
+    return arm_uis_orientation_state_update(o);
+}
+- (void)activeInterfaceOrientationStateUpdateWithCompletion:(void (^)(id, NSError *))completion {
+    long o = arm_uis_interface_orientation();
+    if (arm_uis_orientation_log_due()) fprintf(stderr, "frostline-orientation-observer state orientation=%ld\n", o);
+    if (completion) completion(arm_uis_orientation_state_update(o), nil);
+}
+- (void)registerInterestWithCompletion:(void (^)(id, NSError *))completion {
+    long o = arm_uis_interface_orientation();
+    arm_uis_set_orientation_interest(YES);
+    if (arm_uis_orientation_log_due()) fprintf(stderr, "frostline-orientation-observer interest=on orientation=%ld\n", o);
+    if (completion) completion(arm_uis_orientation_state_update(o), nil);
+}
+- (void)unregisterInterest {
+    arm_uis_set_orientation_interest(NO);
+    if (arm_uis_orientation_log_due()) fprintf(stderr, "frostline-orientation-observer interest=off\n");
+}
 - (void)requestActiveOrientationCompletion:(void (^)(id, NSError *))completion {
     long o = arm_uis_interface_orientation();
     if (arm_uis_orientation_log_due()) fprintf(stderr, "frostline-orientation-observer request orientation=%ld\n", o);
@@ -378,7 +445,10 @@ void cv_uis_orientation_changed(long orientation) {
     id update = arm_uis_orientation_update(orientation);
     for (id c in conns) {
         id remote = [c respondsToSelector:@selector(remoteTarget)] ? [c remoteTarget] : nil;
-        if (update && [remote respondsToSelector:@selector(activeOrientationDidUpdate:)]) [remote activeOrientationDidUpdate:update];
+        if (objc_getAssociatedObject(c, &armOrientationInterestKey)) {   /* only a renamed-form client ever sets it */
+            id state = arm_uis_orientation_state_update(orientation);
+            if (state && [remote respondsToSelector:@selector(activeInterfaceOrientationStateDidChange:)]) [remote activeInterfaceOrientationStateDidChange:state];
+        } else if (update && [remote respondsToSelector:@selector(activeOrientationDidUpdate:)]) [remote activeOrientationDidUpdate:update];
     }
     fprintf(stderr, "frostline-orientation-observer pushed orientation=%ld clients=%lu\n", orientation, (unsigned long)conns.count);
 }
