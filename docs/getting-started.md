@@ -70,7 +70,8 @@ cache in the background (85 s to about 7 minutes measured, [numbers](numbers.md#
 
 ## 4. Your app
 
-Build it for the arm64 iOS simulator on a Mac, and copy the `.app` (or a `.zip` or `.tar.gz` of it) to the box:
+No Mac? [GitHub's runners make the build](ci.md#no-build-yet-and-no-mac). On a Mac, build it for the arm64 iOS simulator and copy
+the `.app` (or a `.zip` or `.tar.gz` of it) to the box:
 
 ```sh
 xcodebuild build -scheme MyApp -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -derivedDataPath dd
