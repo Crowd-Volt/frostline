@@ -846,7 +846,9 @@ class CacheFailure(unittest.TestCase):
         cache = STATUS_STEP.extras(F.CommandHost(vars(F)))['shared_cache']
         assert isinstance(cache, dict)
         self.assertEqual((cache['reason'], cache['next']), (why, F._bb().ONE_FILE_SYSTEM))
-        row = self.doctor()['checks'][0]
+        doctor = self.doctor()
+        self.assertEqual((doctor['ok'], doctor['status']), (True, 'warn'))   # the installer's self-test ends an install on a failure
+        row = doctor['checks'][0]
         self.assertIn(why, row['saw'])
         self.assertEqual(row['fix'], F._bb().ONE_FILE_SYSTEM)
         with contextlib.redirect_stderr(io.StringIO()):

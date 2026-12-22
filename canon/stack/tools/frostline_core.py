@@ -6524,7 +6524,8 @@ def _doctor_shared_cache() -> dict | None:
         note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted.'
         return dict(sc, note=note, next='frostline status', check_status='warn')
     missing = _cache_tools_problem()
-    failed = sc.get('background') in ('failed', 'interrupted')
+    # two file systems: devices run, only without the cache, and no install mends it. As a failure it would end every install here at its self-test
+    failed = sc.get('background') in ('failed', 'interrupted') and not _cache_apart()
     reason = sc.get('reason') or missing or 'no shared cache has been built and admitted for this kit'
     fix = sc.get('next')
     if fix is None or fix == CACHE_RETRY:
