@@ -134,6 +134,7 @@ func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelR
 		return Reply{}, err
 	}
 	r.o.request.Call.Stages.Lap("aim")
+	r.o.device.Call.Before = w.before(r.verbs.now())
 	done, err := r.verbs.send(ctx, r.o, steps)
 	if err != nil {
 		return Reply{}, err

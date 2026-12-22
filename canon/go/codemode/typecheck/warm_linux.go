@@ -50,7 +50,7 @@ const project = `{"compilerOptions": {"noEmit": true, "strict": false, "target":
 // Warm checks a session's scripts with one compiler that stays running between them, and is a Compiler for the checks it
 // cannot make: those run Cold. Its first check starts it; a check that fails, takes longer than the check allows or comes
 // while another runs goes to Cold, and a failed checker is ended (the next check starts another). Close ends it.
-type Warm struct {
+type Warm struct { //nolint:govet // read order
 	used   time.Time
 	Cold   *Pinned
 	server *server
@@ -60,9 +60,13 @@ type Warm struct {
 	// checkers of an account however many sessions it opens).
 	Seat func() (release func(), ok bool)
 	// Idle ends the checker this long after its last check (0: WarmIdle).
-	Idle   time.Duration
-	mu     sync.Mutex
-	closed bool
+	Idle time.Duration
+	// mu is held by the check that uses the checker, from its start to its answer.
+	mu sync.Mutex
+	// ending guards the two below, so that Close reaches a check that holds mu.
+	ending    sync.Mutex
+	interrupt context.CancelFunc // ends the last check that began
+	closed    bool
 }
 
 // Prepare starts the checker and gives it surface, so that a session's first check finds it ready.
@@ -76,12 +80,30 @@ func (w *Warm) Run(ctx context.Context, folder string, args []string) (output []
 	return w.Cold.Run(ctx, folder, args)
 }
 
-// Close ends the warm checker; later checks run cold.
+// Close ends the warm checker; later checks run cold. It does not wait for a check: one that still runs is ended, and so is a
+// checker that is only starting. A systemd that is slow to give it its scope would else hold a closed session open for as long
+// as Prepare may take (MEASURED: 10 s from the end of `frostline mcp`'s input to its exit).
 func (w *Warm) Close() error {
+	w.ending.Lock()
+	w.closed = true
+	if w.interrupt != nil {
+		w.interrupt()
+	}
+	w.ending.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.closed = true
 	return w.stop()
+}
+
+// begin is the context of a check that starts now: Close ends it. done lets go of it.
+func (w *Warm) begin(ctx context.Context) (bounded context.Context, done context.CancelFunc, err error) {
+	w.ending.Lock()
+	defer w.ending.Unlock()
+	if w.closed {
+		return nil, nil, errClosed
+	}
+	bounded, w.interrupt = context.WithCancel(ctx)
+	return bounded, w.interrupt, nil
 }
 
 func (w *Warm) stop() error {
@@ -102,9 +124,11 @@ func (w *Warm) diagnose(ctx context.Context, files map[string]string) ([]finding
 		return nil, errBusy
 	}
 	defer w.mu.Unlock()
-	if w.closed {
-		return nil, errClosed
+	ctx, done, closed := w.begin(ctx)
+	if closed != nil {
+		return nil, closed
 	}
+	defer done()
 	stages, began := StagesOf(ctx), time.Now()
 	if w.server == nil {
 		started, err := w.start(ctx)

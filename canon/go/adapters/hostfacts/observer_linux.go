@@ -50,7 +50,7 @@ func (o observer) Read(ctx context.Context, all bool) (ports.Screen, error) {
 	if err != nil {
 		return ports.Screen{}, ClassifyRead(err)
 	}
-	tree, err := o.session.FullTree(ctx, all, false)
+	tree, app, err := o.session.trees(ctx, all, false)
 	if err != nil {
 		return ports.Screen{}, ClassifyRead(err)
 	}
@@ -66,7 +66,7 @@ func (o observer) Read(ctx context.Context, all bool) (ports.Screen, error) {
 	_ = json.Unmarshal(tree.Reply(), &reply)
 	var scrollers []observe.Scroller
 	_ = json.Unmarshal(reply.Scrollers, &scrollers) // a scroll view the observer wrote badly is one the search does not use
-	return ports.Screen{Nodes: tree.Nodes(), Scrollers: scrollers, Locator: tree.LocatorNodes(), Cut: tree.Cut(), Geometry: geometry,
+	return ports.Screen{Nodes: tree.Nodes(), Scrollers: scrollers, Locator: tree.LocatorNodes(), Cut: tree.Cut(), App: app, Geometry: geometry,
 		Orientation: orientation, RunMS: reply.RunMS}, nil
 }
 

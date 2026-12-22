@@ -14,6 +14,8 @@ import (
 // Screen is one read of the app's whole screen (the resident's nodes, the view services' above them, the system alert), in display
 // points as the observer wrote them.
 type Screen struct {
+	// App is the app's own tree of this read, before the other processes' views were added: what the effect of an input compares.
+	App   AppTree
 	Cut   *observe.TreeCut
 	Nodes []observe.Node
 	// Scrollers are the app's scroll views, in display points as the observer wrote them.
@@ -23,6 +25,13 @@ type Screen struct {
 	// RunMS is how long the read took in the observer.
 	RunMS       float64
 	Orientation model.Orientation
+}
+
+// AppTree is what the effect of an input compares of the app's tree, in display points.
+type AppTree interface {
+	LocatorNodes() []locator.Node
+	Named() []locator.Named
+	Signature() [32]byte
 }
 
 // Hit is what the app's hit test says of one node: whether a touch at its centre reaches it, and the node that gets the touch when
