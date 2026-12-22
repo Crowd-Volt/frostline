@@ -1806,6 +1806,58 @@ class TreeProc(unittest.TestCase):
         self.assertEqual(entries[-1], ("dir", ("dn-abcdefgh",), True))
         self.assertIn(("cover", ("protected", "time-pages")), entries)
 
+    def test_a_tree_in_a_container_has_the_containers_boot_id(self) -> None:
+        """A container's own boot id is a file bound over the kernel's, and a new procfs shows the kernel's again: `device spawn` said
+        "no device is up" of every device in one. The mounts are real; a tmpfs stands in for the new procfs."""
+        real = N.mount
+
+        def seen(ours: str, kernels: str) -> dict[str, object]:
+            def body() -> dict[str, object]:
+                with tempfile.TemporaryDirectory() as proc:
+                    boot = Path(proc, "sys/kernel/random/boot_id")
+                    binds: list[str] = []
+
+                    def mount(
+                        src: str,
+                        target: str,
+                        fstype: str | None,
+                        flags: int,
+                        data: str | None = None,
+                    ) -> None:
+                        if fstype != "proc":
+                            binds.append(target)
+                            return real(src, target, fstype, flags, data)
+                        real("new", target, "tmpfs", 0)
+                        boot.parent.mkdir(parents=True)
+                        boot.write_text(kernels)
+                        Path(target, "new").touch()
+
+                    boot.parent.mkdir(parents=True)
+                    boot.write_text(ours)
+                    with mock.patch.object(N, "mount", mount):
+                        N.mount_tree_proc(proc)
+                    try:
+                        return {
+                            "boot": boot.read_text(),
+                            "new": Path(proc, "new").exists(),
+                            "binds": len(binds),
+                        }
+                    finally:
+                        for path in [*binds, proc]:
+                            N._libc.umount2(path.encode(), N.MNT_DETACH)
+
+            got = _in_own_namespace(body)
+            assert isinstance(got, dict)
+            return got
+
+        self.assertEqual(
+            seen("container", "kernel"), {"boot": "container", "new": True, "binds": 1}
+        )
+        # a plain machine: its procfs is left as the kernel made it
+        self.assertEqual(
+            seen("kernel", "kernel"), {"boot": "kernel", "new": True, "binds": 0}
+        )
+
     def test_a_kernel_below_landlock_abi_6_refuses_every_tree(self) -> None:
         # SEC-3442 F2: the gate that protects devices. ABI 6 (Linux 6.12) is the first that scopes signals and abstract sockets
         self.assertEqual(N.LANDLOCK_SCOPES_ABI, 6)
