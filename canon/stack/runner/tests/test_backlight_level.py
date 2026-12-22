@@ -1,11 +1,16 @@
-"""The device's screen is on: notifyd holds the backlight level (runtime/linux-uikit-mark/backlight.h, runtime/app-runner/backlight_level.h).
+"""The device's screen is on: its app holds the backlight level (runtime/app-runner/backlight_level.h), and no system process touches it.
 
 UIKit reads the state of com.apple.backboardd.backlight.changed and takes 0 for a screen that is off: it then ends its own animations at
-once, and a push, a pop and the zoom transition are one frame. Nobody set that state before. The two headers are compiled as they are,
-against a notifyd of a few lines that keeps notifyd's one hard rule: a state lives as long as somebody is registered for its name, and an
-unknown name answers 0 without an error. Each case starts processes, ends them and reads what an app would read.
+once, and a push, a pop and the zoom transition are one frame. Nobody set that state before.
+
+1. The level: the header is compiled as it is, against a notifyd of a few lines that keeps notifyd's one hard rule: a state lives as long
+   as somebody is registered for its name, and an unknown name answers 0 without an error. Apps start, lock, end; what does the next read?
+2. System processes: the constructor of the library that is in every process DisplayHost starts (linux-uikit-mark) is run as notifyd and
+   as others. It must start no thread and ask notifyd nothing. A thread that registered from inside notifyd held libnotify's lock and
+   waited for notifyd's own start, which waited for that lock: 4 of 24 cold starts hung (MEASURED).
 No Apple frameworks or Darling: that UIKit slides at this level is a device check. Run:
 python3 canon/ci/pr_check.py --local --suite canon/stack/runner --only test_backlight_level"""
+import re
 import shutil
 import subprocess
 import tempfile
@@ -35,14 +40,14 @@ HARNESS = r'''
 /* notifyd: a row per registration, a state per name; process `me` makes the calls */
 static struct { const char *name; int process; } reg[64];
 static struct { char name[64]; uint64_t state; int posts; } row[8];
-static int me = 1, up = 1, registered;
+static int me = 1, up = 1, registered;   /* up 0: a launch without services has no notifyd */
 static int at(const char *name) { for (int i = 0; i < 8; i++) if (!strcmp(row[i].name, name)) return i; return -1; }
 static void sweep(void) {   /* a state goes with the last registration of its name */
     for (int i = 0; i < 8; i++) { int held = 0;
         for (int t = 0; t < registered; t++) held |= reg[t].name && !strcmp(reg[t].name, row[i].name);
         if (!held) memset(&row[i], 0, sizeof(row[i])); } }
 uint32_t notify_register_check(const char *name, int *token) {
-    if (!up) return 9;   /* no notifyd: server not found */
+    if (!up) return 9;   /* server not found */
     if (at(name) < 0) { int i = at(""); strcpy(row[i].name, name); }
     reg[registered].name = row[at(name)].name; reg[registered].process = me; *token = registered++; return 0; }
 uint32_t notify_set_state(int token, uint64_t state) { row[at(reg[token].name)].state = state; return 0; }
@@ -51,46 +56,69 @@ uint32_t notify_post(const char *name) { if (!up) return 9; if (at(name) >= 0) r
 uint32_t notify_cancel(int token) { reg[token].name = NULL; sweep(); return 0; }
 static void ends(int process) { for (int t = 0; t < registered; t++) if (reg[t].process == process) reg[t].name = NULL; sweep(); }
 
-#include <pthread.h>
-static const char *progname = "notifyd";
-static const char *fake_progname(void) { return progname; }
-static int fake_create(pthread_t *t, const void *a, void *(*f)(void *), void *u) { (void)t; (void)a; f(u); return 0; }
-#define getprogname fake_progname
-#define pthread_create fake_create
-#define pthread_detach(t) (void)(t)
-#include "backlight.h"
+#include "backlight_level.h"
 
-static int level(void) { int token; uint64_t state = 0; if (notify_register_check(FL_BACKLIGHT_NAME, &token)) return -1;
-    notify_get_state(token, &state); notify_cancel(token); return (int)state; }
+static int tokens[8] = {-1, -1, -1, -1, -1, -1, -1, -1};   /* each process has its own copy of the header's token */
+static void in(int process) { tokens[me] = fl_backlight_token; me = process; fl_backlight_token = tokens[me]; }
+static int level(void) { int was = me, token; uint64_t state = 0; me = 7; if (notify_register_check(FL_BACKLIGHT_NAME, &token)) return -1;
+    notify_get_state(token, &state); notify_cancel(token); me = was; return (int)state; }
 static int posts(void) { int i = at(FL_BACKLIGHT_NAME); return i < 0 ? 0 : row[i].posts; }
-static void blanked(int *token, int on) { if (*token < 0) notify_register_check(FL_BLANKED_NAME, token); notify_set_state(*token, on); }
-enum { NOTIFYD = 1, APP = 2, NEXT = 3 };
+static int held(int process) { int n = 0; for (int t = 0; t < registered; t++) n += reg[t].name && reg[t].process == process; return n; }
+static void lock(int on) { static int dark = -1; if (dark < 0 || !reg[dark].name) notify_register_check(FL_BLANKED_NAME, &dark);
+    notify_set_state(dark, on); fl_backlight_set(on ? 0 : FL_BACKLIGHT_ON); }
+enum { APP = 1, NEXT = 2, THIRD = 3 };
 
-int main(int argc, char **argv) {
-    (void)argv;
-    if (argc > 1) {   /* a new notifyd: an app of the device is registered for the name already, and nobody set a state */
-        int early; uint64_t state = 9;
-        me = APP; notify_register_check(FL_BACKLIGHT_NAME, &early); notify_get_state(early, &state); printf("early %d", (int)state);
-        me = NOTIFYD; frostline_backlight_init(); notify_get_state(early, &state); printf(" then %d posts %d\n", (int)state, posts());
-        return 0;
-    }
-    progname = "lsd"; frostline_backlight_init(); printf("other-daemon %d\n", level());
-    progname = "notifyd"; frostline_backlight_init(); printf("notifyd %d posts %d\n", level(), posts());
-    me = APP; int light = -1, dark = -1; printf("app %d\n", level()); ends(APP); printf("app-ended %d\n", level());
-    fl_backlight_app_started(); printf("started-lit posts %d\n", posts());
-    fl_backlight_set(&light, 0); blanked(&dark, 1); printf("locked %d posts %d\n", level(), posts());
-    me = NEXT; fl_backlight_app_started(); printf("second-process-while-locked %d\n", level());
-    me = APP; fl_backlight_set(&light, FL_BACKLIGHT_ON); blanked(&dark, 0); printf("unlocked %d\n", level());
-    fl_backlight_set(&light, 0); blanked(&dark, 1); ends(APP); printf("locked-app-ended %d\n", level());
-    me = NEXT; fl_backlight_app_started(); printf("relaunched %d\n", level());
-    up = 0; int none = -1; fl_backlight_app_started();
-    printf("no-notifyd status %u token %d\n", (unsigned)fl_backlight_set(&none, 100), none);
+int main(void) {
+    int uikit; uint64_t state = 9;
+    notify_register_check(FL_BACKLIGHT_NAME, &uikit); notify_get_state(uikit, &state); printf("uikit-first %d", (int)state);
+    fl_backlight_app_started(); notify_get_state(uikit, &state); printf(" then %d posts %d\n", (int)state, posts());
+    notify_cancel(uikit); printf("held %d registrations %d\n", level(), held(APP));
+    in(NEXT); fl_backlight_app_started(); printf("second-app %d posts %d", level(), posts());
+    ends(APP); printf(" after-the-first-ended %d\n", level());
+    lock(1); printf("locked %d posts %d\n", level(), posts());
+    in(THIRD); fl_backlight_app_started(); printf("started-while-locked %d\n", level());
+    in(NEXT); lock(0); printf("unlocked %d\n", level());
+    lock(1); ends(NEXT); printf("locked-app-ended %d\n", level());
+    in(4); fl_backlight_app_started(); printf("relaunched %d\n", level());
+    in(5); up = 0; fl_backlight_app_started(); printf("no-notifyd status %u token %d\n", (unsigned)fl_backlight_set(100), fl_backlight_token);
     return 0;
 }
 '''
 
 
-@unittest.skipUnless(MARK.is_file() and shutil.which('cc'), 'needs the runtime sources and cc')
+DYLD = '#include <stdint.h>\nstruct mach_header;\nvoid _dyld_register_func_for_add_image(void (*)(const struct mach_header *, intptr_t));\n'
+DISPATCH = '#define dispatch_get_main_queue() 0\nvoid dispatch_async_f(int queue, void *context, void (*work)(void *));\n'
+IMAGE_NAME = 'static const char *fl_image_install_name(const struct mach_header *mh) { (void)mh; return 0; }\n'
+# runs the library's constructor as the process NAME and says what it started
+AS_A_PROCESS = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <pthread.h>
+#include <notify.h>
+static int threads, asked, queued;
+static const char *name = "";
+const char *getprogname(void) { return name; }
+static int count_thread(pthread_t *t, const void *a, void *(*f)(void *), void *u) { (void)a; (void)f; (void)u; *t = pthread_self(); threads++; return 1; }
+#define pthread_create count_thread
+#define __attribute__(x)   /* not at load: main calls the constructor, once for each name */
+#include "linux-uikit-mark/uikit_mark.c"
+#undef __attribute__
+void _dyld_register_func_for_add_image(void (*f)(const struct mach_header *, intptr_t)) { (void)f; }
+void dispatch_async_f(int queue, void *context, void (*work)(void *)) { (void)queue; (void)context; (void)work; queued++; }
+uint32_t notify_register_check(const char *n, int *t) { (void)n; *t = 0; asked++; return 0; }
+uint32_t notify_set_state(int t, uint64_t s) { (void)t; (void)s; asked++; return 0; }
+uint32_t notify_get_state(int t, uint64_t *s) { (void)t; *s = 0; asked++; return 0; }
+uint32_t notify_post(const char *n) { (void)n; asked++; return 0; }
+uint32_t notify_cancel(int t) { (void)t; asked++; return 0; }
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) { name = argv[i]; threads = asked = queued = 0; frostline_uikit_mark_init();
+        printf("%s threads %d asked %d queued %d\n", name, threads, asked, queued); }
+    return 0;
+}
+"""
+
+
+@unittest.skipUnless(OBSERVER.is_file() and shutil.which('cc'), 'needs the runtime sources and cc')
 class BacklightLevel(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -98,39 +126,70 @@ class BacklightLevel(unittest.TestCase):
             d = Path(t)
             (d / 'notify.h').write_text(NOTIFY)
             (d / 'harness.c').write_text(HARNESS)
-            subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-I', str(d), '-I', str(MARK.parent),
+            subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-I', str(d), '-I', str(OBSERVER.parent),
                             '-o', str(d / 'h'), str(d / 'harness.c')], check=True, capture_output=True, text=True)
-            out = ''.join(subprocess.run([str(d / 'h'), *more], check=True, capture_output=True, text=True, timeout=20).stdout
-                          for more in ([], ['new-notifyd']))
-        cls.said = dict(line.split(' ', 1) for line in out.splitlines())
+            ran = subprocess.run([str(d / 'h')], check=True, capture_output=True, text=True, timeout=20)
+        cls.said = dict(line.split(' ', 1) for line in ran.stdout.splitlines())
+        cls.logged = ran.stderr.splitlines()
 
-    def test_only_notifyd_sets_the_level_and_every_app_reads_it(self) -> None:
-        self.assertEqual(self.said['other-daemon'], '0')   # what every app read before
-        self.assertEqual(self.said['notifyd'], '100 posts 1')
-        self.assertEqual((self.said['app'], self.said['app-ended']), ('100', '100'))
+    def test_the_app_lights_the_screen_and_uikit_hears_it(self) -> None:
+        self.assertEqual(self.said['uikit-first'], '0 then 100 posts 1')
+        self.assertEqual(self.logged[0], 'frostline-backlight level=100 was=0 status=0')   # the line a device check looks for
 
-    def test_a_process_that_asked_before_notifyd_set_it_hears_the_change(self) -> None:
-        self.assertEqual(self.said['early'], '0 then 100 posts 1')   # also a notifyd that starts again
+    def test_the_app_keeps_holding_it_with_one_registration(self) -> None:
+        self.assertEqual(self.said['held'], '100 registrations 1')
+
+    def test_a_second_app_changes_nothing_and_holds_it_too(self) -> None:
+        self.assertEqual(self.said['second-app'], '100 posts 1 after-the-first-ended 100')
 
     def test_a_locked_device_is_dark_and_lit_again_after(self) -> None:
         self.assertEqual((self.said['locked'], self.said['unlocked']), ('0 posts 2', '100'))
-        self.assertEqual(self.said['second-process-while-locked'], '0')
+        self.assertEqual(self.said['started-while-locked'], '0')
 
     def test_an_app_started_after_a_locked_one_ended_is_on_a_lit_screen(self) -> None:
         self.assertEqual((self.said['locked-app-ended'], self.said['relaunched']), ('0', '100'))
-        self.assertEqual(self.said['started-lit'], 'posts 1')   # an ordinary start changes nothing
 
     def test_a_device_without_notifyd_goes_on(self) -> None:
         self.assertEqual(self.said['no-notifyd'], 'status 9 token -1')
 
     def test_the_parts_are_called(self) -> None:
-        mark, observer = MARK.read_text(), OBSERVER.read_text()
-        start = mark[mark.index('__attribute__((constructor))'):]
-        self.assertIn('frostline_backlight_init();', start)
+        observer = OBSERVER.read_text()
         lock = observer[observer.index('static void lock_state('):]
-        self.assertIn('fl_backlight_set(&light, locked ? 0 : FL_BACKLIGHT_ON)', lock[:lock.index('\n}\n')])
+        self.assertIn('fl_backlight_set(locked ? 0 : FL_BACKLIGHT_ON)', lock[:lock.index('\n}\n')])
         install = observer[observer.index('static void frostline_text_input_install(void)'):]
-        self.assertIn('fl_backlight_app_started();', install)
+        app_only = install[install.index('    return;\n#endif\n'):]   # a hosted job's build returned above
+        self.assertIn('    dispatch_async(dispatch_get_main_queue(), ^{ fl_backlight_app_started(); });', app_only)
+        self.assertEqual(observer.count('fl_backlight_app_started('), 1)
+
+
+@unittest.skipUnless(MARK.is_file() and shutil.which('cc'), 'needs the runtime sources and cc')
+class SystemProcesses(unittest.TestCase):
+    def test_the_library_in_every_process_starts_nothing_and_asks_notifyd_nothing(self) -> None:
+        names = ['notifyd', 'launchd', 'lsd', 'cfprefsd', 'backboardd', 'SpringBoard', 'AnApp']
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            shutil.copytree(MARK.parent, d / 'linux-uikit-mark')
+            # cfprefsd's own part needs blocks and has its own check below
+            (d / 'linux-uikit-mark/cfprefs_flush.h').write_text('static void frostline_cfprefs_flush_init(void) {}\n')
+            for path, text in {'notify.h': NOTIFY, 'mach-o/dyld.h': DYLD, 'dispatch/dispatch.h': DISPATCH,
+                               'linux-ui-observer/fl_image_name.h': IMAGE_NAME, 'run.c': AS_A_PROCESS}.items():
+                (d / path).parent.mkdir(exist_ok=True)
+                (d / path).write_text(text)
+            for header in (RUNTIME / 'app-runner').glob('backlight*.h'):
+                (d / 'app-runner').mkdir(exist_ok=True)
+                shutil.copy(header, d / 'app-runner')
+            made = subprocess.run(['cc', '-D_GNU_SOURCE', '-w', '-I', str(d), '-o', str(d / 'h'), str(d / 'run.c')], check=False, capture_output=True, text=True)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            said = subprocess.run([str(d / 'h'), *names], check=True, capture_output=True, text=True, timeout=20).stdout
+        self.assertEqual(said.splitlines(), [f'{name} threads 0 asked 0 queued 0' for name in names])
+
+    def test_the_part_in_cfprefsd_never_asks_notifyd(self) -> None:
+        self.assertNotRegex((MARK.parent / 'cfprefs_flush.h').read_text(), r'\bnotify_\w+\(')
+
+    def test_only_the_apps_observer_knows_the_level(self) -> None:
+        users = {str(p.relative_to(RUNTIME)) for p in RUNTIME.rglob('*') if p.suffix in ('.c', '.m', '.h', '.mm')
+                 if re.search(r'backlight\.changed|backlight_level\.h|fl_backlight_', p.read_text(errors='replace'))}
+        self.assertEqual(users, {'app-runner/backlight_level.h', 'app-runner/text_input.m'})
 
 
 if __name__ == '__main__':

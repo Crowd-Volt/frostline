@@ -3613,8 +3613,7 @@ static void lock_state(NSMutableDictionary *result, NSString *argument) {
         if (s == NOTIFY_STATUS_OK) s = notify_post(names[i]);
         if (s != NOTIFY_STATUS_OK) failed++;
     }
-    static int light = -1;
-    if (fl_backlight_set(&light, locked ? 0 : FL_BACKLIGHT_ON) != NOTIFY_STATUS_OK) failed++;
+    if (fl_backlight_set(locked ? 0 : FL_BACKLIGHT_ON) != NOTIFY_STATUS_OK) failed++;
     if (locked && notify_post("com.apple.springboard.lockcomplete") != NOTIFY_STATUS_OK) failed++;
     result[@"locked"] = @(locked);
     result[@"status"] = failed ? @"notify-failed" : @"ok";
@@ -4629,7 +4628,7 @@ __attribute__((constructor)) static void frostline_text_input_install(void) {
     fsc_start();   /* lab 2 t152: the hosted scene's client process (FROSTLINE_SCENE_CLIENT=0 = off) */
     kf_install();   /* lab 2 t114 */
 #if !FROSTLINE_HOSTED_TREE
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ fl_backlight_app_started(); });
+    dispatch_async(dispatch_get_main_queue(), ^{ fl_backlight_app_started(); });   /* the main queue runs only after every initializer */
     lg_install();   /* density-budget: the display-link governor (FROSTLINE_LINK_GOVERNOR=1) */
 #endif
     const char *config = getenv("LINUX_UI_OBSERVER_HW_KEYBOARD");
