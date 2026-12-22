@@ -78,6 +78,15 @@ class Normalise(unittest.TestCase):
         self.assertEqual(S.tree_hash(S.norm_rows([row('Updated 9:41 AM', 300, x=180.4)])),
                          S.tree_hash(S.norm_rows([row('Updated 12:05 PM', 300, x=186.9)])))
 
+    def test_a_feeds_short_times_never_change_the_key(self):
+        # a post's age as feeds write it: its own label ("· 22s"), or a piece of a longer one between dots
+        a = S.norm_rows([row('· 22s', 170, x=190.2), row('now', 200), row('Bob · 59m · Edited', 230)])
+        b = S.norm_rows([row('· 1m', 170, x=187.9), row('3s', 200), row('Bob · 1h · Edited', 230)])
+        self.assertEqual(S.tree_hash(a), S.tree_hash(b))
+        for text in ('5m tape', 'Buy now', 'Now', '1080', '24 h delivery', 'v2s', '· 22 likes', '10K', '7d', '· 4 m of rope'):
+            with self.subTest(text=text):
+                self.assertEqual(S.norm_text(text), text)   # content: a change in it is a change
+
     def test_caller_patterns_are_ignored(self):
         a = S.norm_rows([row('Order #48213', 200)], [__import__('re').compile(r'#\d+')])
         self.assertEqual(a[0]['label'], 'Order <ignored>')
