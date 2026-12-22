@@ -1,19 +1,21 @@
-"""Whether `relaunch` may replace the app's process alone, and DisplayHost's word that it did."""
+"""Whether `relaunch` may replace the app's process alone, and DisplayHost's word that it did.
+
+DisplayHost stays, and with it everything it keeps in the frames folder and in memory. PR #43 has the list of all of it: what it
+resets for the new app, what stays on purpose, and what makes the services start again (why_not)."""
 
 import argparse
 import contextlib
 import hashlib
+import json
 import os
 import plistlib
 import re
 import struct
 from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import frostline_runs as FRU
-import frostline_test as FT
 
 from .host import Host
 from .specs import RelaunchArgs
@@ -21,6 +23,7 @@ from .specs import RelaunchArgs
 EXTENSIONS = ("PlugIns", "Extensions")
 INPUTS = 65536  # what the resident's request log holds in one generation (resident-worker/ctrlridlog.go, ridMaxIDs)
 INPUT_RESULT = re.compile(r"frostline-plan-result-(\d{1,9})\.json")
+SESSION_FIELD = "services_setup"  # the session record: running()
 READY, DONE = (
     "app-only.ready",
     "app-only.done",
@@ -51,6 +54,12 @@ def why_not(
             return f"the display service holds {held:d} of its {most:d} files"
     if host.FRAME.frame_step_hold(host._frame_cli(), s):
         return "the device's frames are frozen or being stepped, and an app does not start on a clock that stands still"
+    if FRU.read_guest_file(fr / "scene-foreground", 64)[:1] == b"0":
+        return "the app is behind the home screen or the lock screen, and an app replaced alone would be shown but take no input"
+    if prompted(fr):
+        return "a system prompt is on the screen, and it would stay over an app replaced alone"
+    if FRU.read_guest_file(fr / "scene-regions", 4096).strip():
+        return "the screen's regions were changed on this device, and a new app starts with those of the launch"
     if turned(fr):
         return "the screen was turned, and an app replaced alone would get its touches turned too"
     if FRU.read_guest_file(fr / "privacy-status", 512):
@@ -63,37 +72,74 @@ def why_not(
     return None
 
 
-@dataclass(frozen=True)
-class Setup:
-    """what a device's services are set up from in a build of an app"""
-
-    bundle: str | None
-    info: bytes
-    extensions: dict[str, str]
-    entitlements: list[bytes]
+PARTS = {
+    "info": "Info.plist changed",
+    "extensions": "an app extension changed",
+    "entitlements": "the entitlements changed",
+}
 
 
-def setup(app: Path) -> Setup | str:
-    """APP's, or why it cannot be read"""
+def setup(app: Path) -> dict[str, str] | str:
+    """what a device's services are set up from in a build of an app: its bundle id, and a digest of each of PARTS. Or why it
+    cannot be read"""
     try:
         info = (app / "Info.plist").read_bytes()
         keys = plistlib.loads(info)
-        return Setup(
-            keys.get("CFBundleIdentifier"),
-            info,
-            extension_files(app),
-            entitlements(app / keys["CFBundleExecutable"]),
-        )
+        rights = b"\0".join(entitlements(app / keys["CFBundleExecutable"]))
+        files = json.dumps(sorted(extension_files(app).items())).encode()
+        return {
+            "bundle": str(keys.get("CFBundleIdentifier")),
+            "info": hashlib.sha256(info).hexdigest(),
+            "extensions": hashlib.sha256(files).hexdigest(),
+            "entitlements": hashlib.sha256(rights).hexdigest(),
+        }
     except (OSError, ValueError, KeyError, struct.error) as e:
         return f"the build could not be read ({e})"
 
 
-def running(s: dict) -> Setup | str:
-    """that of the build session S runs. Read before a new build is staged, which takes its place"""
-    now = s.get("app") or {}
-    if not now.get("dir") or not now.get("app_name"):
+def staged(
+    folder: str | None, name: str | None, known: dict[str, str] | str = ""
+) -> dict[str, str] | str:
+    """the setup of the build in a staged app's FOLDER, with the digest of its receipt, which names every byte of it. KNOWN is
+    one that was read before: the same receipt is the same build"""
+    if not folder or not name:
         return "the session does not name the build it runs"
-    return setup(Path(now["dir"]) / "expanded" / now["app_name"])
+    try:
+        receipt = (Path(folder) / "receipt.json").read_bytes()
+    except OSError as e:
+        return f"the build could not be read ({e})"
+    digest = hashlib.sha256(receipt).hexdigest()
+    if isinstance(known, dict) and known.get("receipt") == digest:
+        return known
+    found = setup(Path(folder) / "expanded" / name)
+    return found if isinstance(found, str) else found | {"receipt": digest}
+
+
+def running(s: dict) -> dict[str, str] | str:
+    """the setup of the build session S's services were started from. A relaunch keeps it in the record; before the first one it
+    is that of the session's build, as long as its folder still holds what the session was started with"""
+    kept = s.get(SESSION_FIELD)
+    if isinstance(kept, dict):
+        return kept
+    now = s.get("app") or {}
+    found = staged(now.get("dir"), now.get("app_name"))
+    if isinstance(found, dict) and found["receipt"] != now.get("receipt_sha256"):
+        return (
+            "the last relaunch was stopped, and what the services run from is not known"
+        )
+    return found
+
+
+def prompted(fr: Path) -> bool:
+    """whether a system prompt (a permission, for one) is on the screen or waits to be. It is DisplayHost's and not the app's, and
+    nothing takes it away when the app that asked is replaced"""
+    raw = FRU.read_guest_file(fr / "frostline-system-alert.json", 65536)
+    if not raw:
+        return False
+    try:
+        return json.loads(raw).get("state") not in ("answered", "cancelled")
+    except (ValueError, AttributeError):
+        return True
 
 
 def turned(fr: Path) -> bool:
@@ -119,17 +165,13 @@ def inputs(fr: Path) -> int:
         os.close(folder)
 
 
-def changed(was: Setup | str, new: Setup | str) -> str | None:
+def changed(was: dict[str, str] | str, new: dict[str, str] | str) -> str | None:
     """what differs between two builds that a device's services are set up from, or None"""
     if isinstance(was, str) or isinstance(new, str):
         return was if isinstance(was, str) else str(new)
-    if was.bundle != new.bundle:
-        return f"another bundle id ({was.bundle} -> {new.bundle})"
-    if was.info != new.info:
-        return "Info.plist changed"
-    if was.extensions != new.extensions:
-        return "an app extension changed"
-    return "the entitlements changed" if was.entitlements != new.entitlements else None
+    if was.get("bundle") != new["bundle"]:
+        return f"another bundle id ({was.get('bundle')} -> {new['bundle']})"
+    return next((said for k, said in PARTS.items() if was.get(k) != new[k]), None)
 
 
 def extension_files(root: Path) -> dict[str, str]:
@@ -149,6 +191,8 @@ def extension_files(root: Path) -> dict[str, str]:
 def entitlements(exe: Path) -> list[bytes]:
     """what the runtime reads as an executable's entitlements: the __TEXT,__entitlements section and the code signature's
     entitlement blobs (slot 5 XML, slot 7 DER) of the arm64 slice. ValueError when it is not a Mach-O file."""
+    import frostline_test as FT  # looks for an installed kit when it loads
+
     m = FT._macho_slice(exe.read_bytes())
     if not m:
         raise ValueError(f"{exe.name} is not an arm64 Mach-O file")

@@ -2,13 +2,16 @@
 says which it did and why. The relaunch runs as in test_relaunch_interrupted; the test plays the runner and DisplayHost."""
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_core as core  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 import test_relaunch_interrupted as TRI  # noqa: E402
-from frostline_commands import app_only  # noqa: E402
+from frostline_commands import app_only, lifecycle  # noqa: E402
 from frostline_commands.host import Host  # noqa: E402
 
 OLD, NEW = 4242, 5555
@@ -66,6 +69,15 @@ def build(
     return app
 
 
+def put(slot: Path, app: Path, receipt: str) -> dict:
+    """stages APP in SLOT as `up` and `relaunch --app` do; the session's word on it"""
+    shutil.rmtree(slot, ignore_errors=True)
+    shutil.copytree(app, slot / "expanded" / app.name)
+    (slot / "receipt.json").write_text(receipt)
+    digest = hashlib.sha256(receipt.encode()).hexdigest()
+    return {"dir": str(slot), "app_name": app.name, "receipt_sha256": digest}
+
+
 def state_root(test: unittest.TestCase, root: Path) -> None:
     """ROOT is the state folder, below which the device's own files are read"""
     named = mock.patch.dict(os.environ, FROSTLINE_STATE=str(root))
@@ -79,12 +91,11 @@ class WhatNeedsTheDevice(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.d = Path(tmp.name)
         state_root(self, self.d)
-        self.was = build(self.d / "slot" / "expanded")
         (self.d / "frames").mkdir()
         (self.d / "frames" / app_only.READY).write_text(
             json.dumps({"provider_pid": os.getpid()})
         )
-        self.session = {"app": {"dir": str(self.d / "slot"), "app_name": "Hello.app"}}
+        self.session: dict = {"app": put(self.d / "slot", build(self.d / "was"), "one")}
         self.held = None
         self.host = SimpleNamespace(
             _device_host=lambda s: True,
@@ -128,6 +139,43 @@ class WhatNeedsTheDevice(unittest.TestCase):
         ):
             with self.subTest(said):
                 self.assertIn(said, self.why(app) or "")
+
+    def test_a_relaunch_that_was_stopped_after_its_build_was_staged(self) -> None:
+        """the folder holds another build then than the services were started from"""
+        info = build(self.d / "info")
+        (info / "Info.plist").write_bytes((info / "Info.plist").read_bytes() + b"\n")
+        first = app_only.running(self.session)
+        now = put(self.d / "slot", info, "two")
+        new = app_only.staged(now["dir"], now["app_name"])
+        self.assertIn(
+            "was stopped",
+            app_only.changed(app_only.running(self.session), new) or "",
+        )
+        self.session[app_only.SESSION_FIELD] = (
+            first  # what a relaunch writes down first
+        )
+        self.assertEqual(
+            app_only.changed(app_only.running(self.session), new), "Info.plist changed"
+        )
+
+    def test_an_app_that_is_not_in_front_needs_the_device(self) -> None:
+        for text, needs in (("0 77\n", True), ("1 78\n", False)):
+            (self.d / "frames" / "scene-foreground").write_text(text)
+            self.assertEqual("lock screen" in (self.why() or ""), needs, text)
+
+    def test_a_system_prompt_needs_the_device(self) -> None:
+        for text, needs in (
+            ('{"state": "visible", "title": "Contacts"}', True),
+            ('{"state": "answered", "answer": 1}', False),
+            ('{"state": "cancelled"}', False),
+            ("{", True),
+        ):
+            (self.d / "frames" / "frostline-system-alert.json").write_text(text)
+            self.assertEqual("system prompt" in (self.why() or ""), needs, text)
+
+    def test_regions_set_on_the_device_need_it(self) -> None:
+        (self.d / "frames" / "scene-regions").write_text("division:0,400,402,30\n")
+        self.assertIn("regions", self.why() or "")
 
     def test_a_clock_that_is_held_needs_the_device(self) -> None:
         self.held = {"id": "frz1", "state": "frozen", "step": 0}
@@ -184,7 +232,7 @@ class TheOldPictureIsNotTheNewApps(unittest.TestCase):
             mock.patch.object(core.ReadyWatch, "_find", lambda watch: None),
         ):
             watch = core.ReadyWatch({}, from_end=True, previous_context=1)
-            watch.app_replaced()
+            watch.app_replaced(1)
             watch.poll()
             now["context"] = 2
             watch.poll()
@@ -195,6 +243,74 @@ class TheOldPictureIsNotTheNewApps(unittest.TestCase):
         self.assertEqual(
             watch.deferred_launch_body, new[core.STATUS_ROWS * core.SCREEN_W * 4 :]
         )
+
+
+class TheOldAppsLogIsNotTheNewApps(unittest.TestCase):
+    """the old app writes in the same log until it is gone, and DisplayHost's own line about the swap comes after that"""
+
+    READY = b"frostline-milestone name=ui-ready content=content mono_us=1\n"
+    SWAP = b"linux-display app-only cycle=2 old=10 new=11 exit-code=9 replace_us=9\n"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        state_root(self, self.d)
+        self.log = self.d / "stderr.log"
+        self.log.write_bytes(b"old lines\n")
+        size = core.SCREEN_W * core.SCREEN_H
+        screen = bytes([10, 0, 0, 255]) * (size - 1) + b"\1\2\3\4"
+        self.context = 1
+        for name, to in {
+            "frames": lambda s: self.d,
+            "context_id": lambda fr: self.context,
+            "present_count": lambda s: 7,
+            "frame_bytes": lambda s, **k: screen,
+            "screen_size": lambda s, raw=None: (core.SCREEN_W, core.SCREEN_H),
+        }.items():
+            fake = mock.patch.object(core, name, to)
+            fake.start()
+            self.addCleanup(fake.stop)
+        self.watch = core.ReadyWatch(
+            {"app_run": str(self.d)}, grace=30.0, from_end=True, previous_context=1
+        )
+        self.watch._find()
+
+    def add(self, *lines: bytes) -> None:
+        with self.log.open("ab") as f:
+            f.write(b"".join(lines))
+
+    def test_ready_is_read_from_behind_the_swap(self) -> None:
+        self.add(self.READY, self.SWAP)
+        self.watch.app_replaced(2)
+        self.watch.poll()
+        self.assertIsNone(self.watch.ready())
+        self.add(self.READY)
+        self.watch.poll()
+        self.assertIsNotNone(self.watch.ready())
+
+    def test_a_ready_that_came_before_the_answer_was_read_counts(self) -> None:
+        self.add(self.READY, self.SWAP, self.READY)
+        self.watch.app_replaced(2)
+        self.watch.poll()
+        self.assertIsNotNone(self.watch.ready())
+
+    def test_without_the_line_nothing_older_counts(self) -> None:
+        self.add(self.READY)
+        self.watch.app_replaced(2)
+        self.watch.poll()
+        self.assertIsNone(self.watch.ready())
+
+    def test_the_first_ui_of_a_still_screen(self) -> None:
+        """its only frame was drawn before the display's count was read, and no other one comes"""
+        self.add(self.SWAP)
+        self.watch.app_replaced(2)
+        self.context = 2
+        self.watch.poll_first()
+        self.assertIsNone(self.watch.first_ui)
+        self.add(self.READY)
+        self.watch.poll_first()
+        self.assertIsNotNone(self.watch.first_ui)
 
 
 class RelaunchReplacesTheApp(TRI.RelaunchCase):
@@ -263,6 +379,67 @@ class RelaunchReplacesTheApp(TRI.RelaunchCase):
             ("services", "the device could not replace its app alone", 2, NEW),
         )
         self.assertFalse((self.d / "counter-plan").exists())
+
+    def test_a_device_that_restarts_after_the_swap_is_followed(self) -> None:
+        """the new app died before the runner had read DisplayHost's word: it starts the whole device again"""
+        child = self.start()
+        self.taken(child)
+        self.replace()
+        self.wait_for(
+            child,
+            lambda: not (self.d / "counter-text").exists(),
+            "the new app was not seen",
+        )
+        (self.d / "app-pid").write_text("0")
+        (self.d / "app" / "frames.g1").mkdir()
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text(str(NEW + 1))
+        time.sleep(0.5)
+        (self.d / "home").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        self.assertEqual(self.last()[:3], ("services", lifecycle.NOT_ALONE, 2))
+        self.assertFalse((self.d / "counter-plan").exists())
+
+    def test_what_happens_while_the_build_is_staged_counts(self) -> None:
+        stage = "F._relaunch_stage = lambda s, a, **k: None\n"
+        self.assertIn(stage, TRI.CHILD)
+        turned = stage.replace(
+            "None\n", "(frames / 'device-orientation').write_text('3\\n') and None\n"
+        )
+        with mock.patch.object(TRI, "CHILD", TRI.CHILD.replace(stage, turned)):
+            child = self.start("--app", str(build(self.d / "new")))
+            body = self.taken(child)
+        self.assertNotIn("app_only", body)
+        child.kill()
+        child.communicate()
+
+    def test_the_first_ui_hands_over_the_new_apps_context(self) -> None:
+        """an input sent with the old app's says ok and is lost"""
+        SSF.put(self.d, dict(self.record(), context=11))
+        first = "        return False\n\n    def interval"
+        self.assertIn(first, TRI.CHILD)
+        seen = first.replace("False", "setattr(self, 'first_ui', time.time()) or True")
+        with mock.patch.object(TRI, "CHILD", TRI.CHILD.replace(first, seen)):
+            child = self.start("--until", "first-ui")
+            self.taken(child)
+            self.replace()
+            out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        self.assertIsNone(self.record()["context"])
+
+    def test_the_record_names_what_the_services_were_started_from(self) -> None:
+        app = put(self.d / "slot", build(self.d / "was"), "one")
+        SSF.put(self.d, dict(self.record(), app=app))
+        child = self.start()
+        self.assertTrue(self.taken(child)["app_only"])
+        self.replace()
+        (self.d / "home").write_text("")
+        child.communicate(timeout=30)
+        kept = self.record()[app_only.SESSION_FIELD]
+        self.assertEqual(
+            (kept["bundle"], kept["receipt"]), ("a.b", app["receipt_sha256"])
+        )
 
     def test_a_new_app_that_crashes_is_reported_at_once(self) -> None:
         child = self.start()

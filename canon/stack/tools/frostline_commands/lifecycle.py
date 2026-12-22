@@ -613,6 +613,7 @@ def _restarted(host: Host, fr: Path, gen: int, within: float) -> bool:
 
 
 SAME_SETUP = "nothing the device's services were set up from has changed"
+NOT_ALONE = "the device could not replace its app alone"
 
 
 def _relaunch(
@@ -627,16 +628,24 @@ def _relaunch(
     old = host.app_pid(s)
     t0 = host.time.time()
     end = _relaunch_budget_end(host, a)
-    why = app_only.why_not(host, s, a, fr, old)
-    was = app_only.running(s) if getattr(a, "app", None) and why is None else None
+    # what the services were started from is written down before a new build takes the running one's place, so that a relaunch
+    # that is stopped after that still knows it
+    was = app_only.running(s)
+    host.write_session(
+        dict(s, services_setup=None if isinstance(was, str) else was),
+        fields=(app_only.SESSION_FIELD,),
+    )
     # lab 4 L4-0140: restage (and refuse) before the session is marked relaunching
     staged = host._relaunch_stage(s, a) if getattr(a, "app", None) else None
-    if (
-        staged and was is not None
-    ):  # the staged copy: the caller's folder can still be written
-        why = app_only.changed(was, app_only.setup(Path(staged["app"])))
-    alone = why is None
-    last = app_only.replaced(fr).get("cycle") if alone else None
+    now = s.get("app") or {}
+    build = (
+        app_only.staged(  # the staged copy: the caller's folder can still be written
+            *(staged["dir"], Path(staged["app"]).name)
+            if staged
+            else (now.get("dir"), now.get("app_name")),
+            known=was,
+        )
+    )
     cfd, ctl = host.control_dir(
         app_run
     )  # lab 3 v163: requests go to the host-owned control folder, never to the run folder
@@ -649,6 +658,18 @@ def _relaunch(
     )  # before the mark: a stop right after it still settles it
     cur.update(state="relaunching", relaunch_t0=t0, relaunch_abandoned=None)
     host.write_session(cur, fields=("state", "relaunch_t0", "relaunch_abandoned"))
+    # after the mark: from here on no other call turns the screen, freezes it, goes home or answers a prompt
+    why = app_only.why_not(host, s, a, fr, old)
+    if why is None and (staged or now.get("dir")):  # else nothing was ever staged here
+        why = app_only.changed(was, build)
+    alone = why is None
+    last = app_only.replaced(fr).get("cycle") if alone else None
+    if (
+        not alone
+    ):  # a device that starts again half-way was set up from one build or the other
+        host.write_session(
+            dict(cur, services_setup=None), fields=(app_only.SESSION_FIELD,)
+        )
     if alone:
         n = 1 + sum(1 for _ in ctl.glob(f"frostline-relaunch-{int(gen):d}-ao*"))
         req = ctl / f"frostline-relaunch-{int(gen):d}-ao{n:04d}.req"
@@ -708,8 +729,34 @@ def _relaunch(
         out["stage"] = staged["stats"]
         phase["stage_s"] = staged["stats"]["seconds"]
 
+    out.update(replaced="app" if alone else "services", why=why or SAME_SETUP)
+
     def fail(kind: str, msg: str) -> Never:
         _settled_fail(host, run, kind, msg, phase, out)
+
+    def device_restarted() -> bool:
+        """whether the runner started the whole device again although only the app was to be replaced: then the reply says so,
+        and the new device's input plan starts at 1"""
+        nonlocal alone
+        if not alone or host._generation(fr) == gen:
+            return False
+        alone = False
+        out.update(generation=host._generation(fr), replaced="services", why=NOT_ALONE)
+        for name in RELAUNCH_COUNTERS:
+            with contextlib.suppress(OSError):
+                host.counter_path(s, name).unlink()
+        host.write_session(
+            dict(cur, services_setup=None), fields=(app_only.SESSION_FIELD,)
+        )
+        return True
+
+    def services_are_from(build: dict[str, str] | str) -> None:
+        """the services this relaunch started were set up from BUILD: the next relaunch compares with it"""
+        if not alone and isinstance(build, dict):
+            host.write_session(
+                {**(host.read_session() or s), app_only.SESSION_FIELD: build},
+                fields=(app_only.SESSION_FIELD,),
+            )
 
     archive = fr.parent / (f"frames.g{int(gen):d}")
     deadline = _until(end, t0 + 40)
@@ -724,16 +771,14 @@ def _relaunch(
             phase["app_exit"] = round(host.time.time() - t0, 2)
         if archive.exists():
             phase["frames_archived"] = round(host.time.time() - t0, 2)
-            if alone:  # the runner found that it cannot, and restarted the device
-                alone, why = False, "the device could not replace its app alone"
-                out["generation"] = gen + 1
+            device_restarted()
             break
         if alone:
             done = app_only.replaced(fr)
             if done.get("cycle") != last and done.get("old") == old:
                 phase["replace_us"] = done.get("replace_us")
                 if early is not None:
-                    early.app_replaced()
+                    early.app_replaced(done.get("cycle"))
                 break
         if not host.supervisor_alive(s):
             fail("gone", "the session ended during the relaunch")
@@ -758,6 +803,7 @@ def _relaunch(
         if "displayhost" not in phase and (fr / "provider-stage-pid.txt").exists():
             phase["displayhost"] = round(host.time.time() - t0, 2)
         new = host._new_app(s, old, 0.1)
+    device_restarted()
     if new is None:
         # the runner starts a relaunched generation that dies early once more (P70 auto-retry): a further frames switch
         new = host._new_app(s, old, _left(host, end, 90))
@@ -770,9 +816,9 @@ def _relaunch(
                 else "no new app process within 120 s of the frames switch",
             )
     phase["app_spawn"] = round(host.time.time() - t0, 2)
+    device_restarted()
     out["pid"] = new
     first = None
-    out.update(replaced="app" if alone else "services", why=why or SAME_SETUP)
     watch = (
         early
         if alone and early is not None
@@ -801,7 +847,7 @@ def _relaunch(
                 break
         else:
             watch.poll()
-        if not host.app_pid(s):
+        if device_restarted() or not host.app_pid(s):
             if phase.get("auto_retry_home"):
                 fail("gone", "the relaunched app exited twice")
             if alone and not _restarted(host, fr, gen, _left(host, end, 2)):
@@ -809,6 +855,7 @@ def _relaunch(
             nxt = host._new_app(
                 s, new, _left(host, end, 90)
             )  # P70 auto-retry of an early death
+            device_restarted()
             if nxt is None:
                 fail("gone", "the relaunched app exited")
             phase["auto_retry_home"] = round(host.time.time() - t0, 2)
@@ -827,6 +874,7 @@ def _relaunch(
             if hasattr(watch, "interval")
             else 0.25
         )
+    device_restarted()  # also between the last look at the app and its first picture
     if watch.ready() is None and not (until_first and watch.first_ui):
         fail(
             "timeout",
@@ -837,24 +885,22 @@ def _relaunch(
     if (
         until_first and watch.ready() is None
     ):  # L4-0140: return at the first UI frame; `frostline wait --still` for the rest
-        return dict(
-            host._relaunch_done(
-                s,
-                a,
-                fr,
-                old,
-                new,
-                t0,
-                phase,
-                out,
-                watch,
-                watch.first_ui,
-                staged,
-                until="first-ui",
-            ),
-            replaced=out["replaced"],
-            why=out["why"],
+        done = host._relaunch_done(
+            s,
+            a,
+            fr,
+            old,
+            new,
+            t0,
+            phase,
+            out,
+            watch,
+            watch.first_ui,
+            staged,
+            until="first-ui",
         )
+        services_are_from(build)
+        return dict(done, replaced=out["replaced"], why=out["why"])
     home = watch.ready()
     ctx = None
     ctx_end = host.time.time() + _left(
@@ -903,6 +949,7 @@ def _relaunch(
     )
     cur["relaunches"] = [*cur.get("relaunches", []), rec][-20:]
     _record_relaunch(host, cur, ("state", "generation", "context", "relaunches"), t0)
+    services_are_from(build)
     host.counter_set(cur, "reload", home)
     if ctx:
         host.counter_set(cur, "context", ctx)

@@ -75,7 +75,11 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   sees the camera the next time the app opens it.
 - **Bluetooth LE is the central role only:** an app scans, connects, reads, writes and subscribes to peripherals
   `frostline device bluetooth set` makes; an app cannot advertise as a peripheral, and there is no Bluetooth Classic.
-  The radio does not survive a relaunch (`up`, `relaunch`, a flow's `launchApp`): set it again after the app launches.
+  The radio does not survive a new launch (`up`, a flow's `launchApp`, or a `relaunch` whose reply says `services` or
+  `device`): set it again after the app launches. A `relaunch` that replaced only the app keeps it.
+- **A tap sent by another caller in the moment `relaunch` replaces the app can be lost.** Taps meant for the old app are refused
+  once the new one runs. For about 0.06 s before that, a tap can still be accepted and reach neither app. Send input after
+  `relaunch` has answered.
 - **A third-party keyboard is one of the app under test** (`frostline device keyboard add`). A keyboard of a separate
   keyboard app is not on the device: `relaunch --app` takes only new builds of the session's own app (`app-differs`).
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre, SceneKit) need `clang-19`, `llvm-19` and

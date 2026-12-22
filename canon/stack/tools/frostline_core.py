@@ -1145,15 +1145,26 @@ class ReadyWatch:
             self.old_screen = None
         return context
 
-    def app_replaced(self) -> None:
+    def app_replaced(self, cycle: int | None = None) -> None:
         """DisplayHost replaced the app and nothing else: its last picture stays on the screen until the new app draws, also after
         the new app has its context (MEASURED: 0.15-0.3 s). Only a frame drawn from now on is the new app's, and the first one is
-        the launch frame that deferred content is told apart from (no blank screen comes before it)."""
+        the launch frame that deferred content is told apart from (no blank screen comes before it). What the old app wrote in the
+        log is in front of DisplayHost's own line about swap CYCLE (launcher.c), and the log is read from behind that line."""
         self.replaced, self.old_screen = True, present_count(self.s)
+        if self._find():
+            data, end = _milestone_lines(self.path, self.offset)
+            line = data.find(b'linux-display app-only cycle=%d old=' % (cycle or 0))
+            stop = data.find(b'\n', line) + 1 if line >= 0 else 0
+            self.offset = self.offset + stop if stop else end
+
+    def _said_ready(self) -> bool:
+        """the replaced app's own ui-ready: on a still screen its only frame can be drawn before old_screen was read"""
+        return self.replaced and self._find() is not None and \
+            b'frostline-milestone name=ui-ready ' in _milestone_lines(self.path, self.offset)[0]
 
     def poll_first(self):
         """Check first UI without waiting for the app's ready milestone."""
-        if self.first_ui is None and self._screen_context() is not None:
+        if self.first_ui is None and (self._screen_context() is not None or self._said_ready()):
             raw = frame_bytes(self.s)
             sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
             body = raw[STATUS_ROWS * sw * 4:] if raw else b''
@@ -10272,12 +10283,16 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     rec = {'generation': _generation(fr), 't0': t0, 'relaunch_s': round(first_ui - t0, 2), 'phases': phase, 'pid': new,
            'clear_state': out['clear_state'], 'until': until, 'first_ui_s': round(first_ui - t0, 2)}
     cur = read_session() or s
-    cur.update(state='ready', generation=_generation(fr))
+    # the new app's context, or none yet (the next input then looks for it): with the old app's, that input says ok and is lost
+    ctx = context_id(fr)
+    cur.update(state='ready', generation=_generation(fr), context=ctx)
     cur['relaunches'] = [*cur.get('relaunches', []), rec][-20:]
-    if not write_session(cur, fields=('state', 'generation', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
+    if not write_session(cur, fields=('state', 'generation', 'context', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
         raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
                    next='frostline status')   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
     counter_set(cur, 'reload', first_ui)
+    if ctx:
+        counter_set(cur, 'context', ctx)
     with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
         f.write(json.dumps(rec) + '\n')
     extra = _relaunch_after(s, staged) if staged else {}

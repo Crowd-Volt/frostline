@@ -86,7 +86,7 @@ class Watch:   # the new generation reaches home only when the test says so (a `
     def _find(self):
         pass
 
-    def app_replaced(self):
+    def app_replaced(self, cycle):
         pass
 
     def ready(self):

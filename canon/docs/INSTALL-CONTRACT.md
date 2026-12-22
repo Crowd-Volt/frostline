@@ -193,8 +193,13 @@ The services start again when:
 - the build differs in what they were set up from: Info.plist, the entitlements, or any file of an app extension;
 - `--clear-state` was given;
 - the app was not running, or the session has no device host;
-- in this launch a permission was changed, the screen was turned, or the frames are frozen or being stepped;
+- in this launch a permission was changed, the screen was turned or its regions were changed, or the frames are frozen or
+  being stepped;
+- the app is behind the home screen or the lock screen, or a system prompt is on the screen;
 - the device has used three quarters of the 65,536 inputs it takes in one launch, or the display host three quarters of its files.
+
+When only the app is replaced, the rest of the device stays as it was: the clipboard, the simulated location, the Bluetooth
+radio, light or dark, and the notifications that were delivered or are waiting.
 
 A build of another app (another bundle id) is refused with `app-differs` and the next command: `frostline down`, then
 `frostline up` with that build. All of its options: [the command reference](../../docs/reference/cli.md#frostline-relaunch).
