@@ -21,6 +21,9 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault(
+    "FROSTLINE_HOME", str(Path(__file__).resolve().parents[2])
+)  # frostline_core asks for a kit when it loads
 import frostline_core as core  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 import test_relaunch_interrupted as TRI  # noqa: E402
