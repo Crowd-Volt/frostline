@@ -2449,7 +2449,8 @@ def prepare_tree(
             f"the tree's hides are incomplete: {sorted(required - set(hidden))} home hidden: {homed}"
         )
     # no cgroup file is writable in a device tree: it could not move itself out of its unit's cgroup (where the core's admission
-    # and the device-process checks look for it) or make cgroups of its own
+    # and the device-process checks look for it) or make cgroups of its own. This does not stop clone3 with CLONE_INTO_CGROUP, which
+    # starts a child in another cgroup without writing a file: the system-call filter refuses clone3 (frostline_seccomp.py)
     set_ro_recursive("/sys/fs/cgroup")
     ng.isolate(lc, abi, abstract_sockets=True)
     return hidden

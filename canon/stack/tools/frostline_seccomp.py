@@ -14,7 +14,8 @@ and everything it starts (the runner, darlingserver, mldr, the app, mdnsd, the r
   socketpair  unix only; another family answers EAFNOSUPPORT. The kernel resolves the family (loading its module) and runs its
            create path before it refuses a pair, so an unchecked socketpair would reach every family socket refuses.
   clone    allowed without a namespace flag; clone3 answers ENOSYS (its flags are in memory a filter cannot read), so the C library
-           falls back to clone.
+           falls back to clone. This also keeps a device out of the core's cgroup: CLONE_INTO_CGROUP works through a read-only cgroup
+           mount, and the headless listener takes a caller in that cgroup for the core (frostline_tree.refusal).
 Not refused, and why: process_vm_readv/writev (darlingserver reads and writes its clients' memory; the kernel's ptrace access check
 and Landlock's ptrace scope still apply, so a device reaches only processes of its own tree, and only where Yama's ptrace_scope
 allows it), fanotify without permission events, ioctl. Every other number answers ENOSYS, so a call newer than the policy is refused and a caller that probes for it falls back. A call of

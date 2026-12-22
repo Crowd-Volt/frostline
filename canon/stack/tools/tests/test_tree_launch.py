@@ -1596,3 +1596,41 @@ if __name__ == "__main__":
                 mode
             ](Path(args[0]))
         )
+
+
+class RefusalOnBothLayouts(unittest.TestCase):
+    """the listener's whole decision, from its own cgroup line to the verdict: only the kernel's answer is stood in for"""
+
+    APP = "user.slice/user-1000.slice/user@1000.service/app.slice"
+    UNIT = f"{tree.DEVICE_SLICE}/ios-linux-app-h85-I-x.service"
+
+    def verdict(self, core: str, caller: str) -> str | None:
+        root = Path(tempfile.mkdtemp(prefix="cg"))
+        self.addCleanup(shutil.rmtree, root, True)
+        for rest in (self.UNIT, core, caller):
+            (root / self.APP / rest).mkdir(parents=True, exist_ok=True)
+        mask = tree.PIDFD_INFO_CREDS | tree.PIDFD_INFO_CGROUPID
+        answer = (mask, (root / self.APP / caller).stat().st_ino, (os.getuid(),) * 4)
+        real, own = Path.read_text, f"0::/{self.APP}/{self.UNIT}\n"
+
+        def read_text(path: Path, encoding: str | None = None) -> str:
+            return own if str(path) == "/proc/self/cgroup" else real(path, encoding)
+
+        listener, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(listener.close)
+        self.addCleanup(peer.close)
+        with (
+            mock.patch.object(tree, "CGROUP_ROOT", root),
+            mock.patch.object(tree, "pidfd_info", return_value=answer),
+            mock.patch.object(tree.Path, "read_text", read_text),
+        ):
+            return tree.refusal(listener)
+
+    def test_the_core_is_served_and_a_device_is_not(self) -> None:
+        for core in (tree.CORE_UNIT, f"{tree.DEVICE_SLICE}/{tree.CORE_UNIT}"):
+            with self.subTest(core):
+                self.assertIsNone(self.verdict(core, core))
+                self.assertEqual(
+                    self.verdict(core, self.UNIT),
+                    "the caller is not this account's core",
+                )

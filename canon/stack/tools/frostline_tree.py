@@ -300,7 +300,9 @@ PIDFD_INFO = struct.Struct(
 LAUNCH_UNIT = re.compile(r"ios-linux-app-[A-Za-z0-9_.@-]+\.service")
 # The rule is "a process of the account in the core's cgroup". The namespace service starts no device tree there (op_spawn
 # refuses a `tree` from the core's cgroup or a child of it; the real asker is the supervisor's child in a launch unit). The
-# account can move its own processes into that cgroup, which gains it nothing: the core is its own (a device cannot: read-only).
+# account can move its own processes into that cgroup, which gains it nothing: the core is its own. A device cannot: its cgroup
+# mount is read-only, and its system-call filter refuses clone3, which could start a child there through a read-only mount
+# (CLONE_INTO_CGROUP; frostline_seccomp.py). This check rests on both.
 CORE_UNIT = "frostline-core.service"
 DEVICE_SLICE = (
     "app-frostline.slice"  # runner/launch.py's: the slice every launch unit runs in
