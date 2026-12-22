@@ -3,6 +3,7 @@ package observeverbs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 type heldConditions struct {
 	device model.DeviceID
 	why    string
+	broken string // what is wrong with the person's own presets
 	own    []conditions.Preset
 	now    ports.ConditionsNow
 	sets   int
@@ -33,8 +35,17 @@ func (h *heldConditions) Set(_ context.Context, device model.DeviceID, p *condit
 func (h *heldConditions) Now(context.Context, model.DeviceID) (ports.ConditionsNow, error) {
 	return h.now, nil
 }
-func (h *heldConditions) Own(context.Context) ([]conditions.Preset, error) { return h.own, nil }
+func (h *heldConditions) Own(context.Context) ([]conditions.Preset, error) {
+	if h.broken != "" {
+		return nil, errors.New(h.broken)
+	}
+	return h.own, nil
+}
+
 func (h *heldConditions) Save(_ context.Context, p *conditions.Preset) error {
+	if len(h.own) == 2 {
+		return errors.New("this account has 2 presets of its own, the most it can have")
+	}
 	h.own = append(h.own, *p)
 	return nil
 }
@@ -142,6 +153,48 @@ func TestARefusedPortIsNoPuzzle(t *testing.T) {
 	}
 	if got := conditionsRig(&heldConditions{}).serve(t, "device conditions", `{}`); string(got.body["refused"]) != "[]" {
 		t.Errorf("%s", got.stdout)
+	}
+}
+
+func TestABrokenFileOfPresetsStopsOnlyWhatNeedsIt(t *testing.T) {
+	t.Parallel()
+	slow, _ := conditions.Find(conditions.BuiltIn(), "3G")
+	held := &heldConditions{broken: "presets.json: invalid character '}'", now: ports.ConditionsNow{Preset: &slow}}
+	rig := conditionsRig(held)
+	for _, args := range []string{`{"preset":"list"}`, `{"preset":"Basement"}`, `{"preset":"3G","save":"Basement"}`} {
+		if got := rig.serve(t, "device conditions", args); got.flag("ok") || !strings.Contains(got.str("message"), "presets.json") || held.sets != 0 {
+			t.Errorf("%s: %s", args, got.stdout)
+		}
+	}
+	for _, args := range []string{`{}`, `{"preset":"status"}`, `{"preset":"Slow 4G"}`, `{"delay":100}`, `{"preset":"off"}`} {
+		if got := rig.serve(t, "device conditions", args); !got.flag("ok") {
+			t.Errorf("%s: %s", args, got.stdout)
+		}
+	}
+	if held.now.Preset != nil {
+		t.Error("off did not reach the device")
+	}
+}
+
+func TestAPresetThatWasNotSavedIsSaidToBeInForce(t *testing.T) {
+	t.Parallel()
+	held := &heldConditions{own: make([]conditions.Preset, 2)}
+	got := conditionsRig(held).serve(t, "device conditions", `{"preset":"3G","save":"Basement"}`)
+	if message := got.str("message"); got.flag("ok") || held.now.Preset == nil || strings.Contains(message, "normal") ||
+		!strings.Contains(message, `"Basement" is in force on the device, but it was not saved`) {
+		t.Errorf("%s", got.stdout)
+	}
+}
+
+func TestLocalhostIsListedAndNotBlamedOnAnOldConnection(t *testing.T) {
+	t.Parallel()
+	slow, _ := conditions.Find(conditions.BuiltIn(), "3G")
+	rig := conditionsRig(&heldConditions{now: ports.ConditionsNow{Preset: &slow, Outside: []string{"127.0.0.1:3000", "[::1]:53000/udp"}}})
+	if got := rig.serve(t, "device conditions", `{}`); got.str("next") != "" || !strings.Contains(got.stdout, "127.0.0.1:3000") {
+		t.Errorf("%s", got.stdout)
+	}
+	if text := rig.serveHuman(t, "device conditions", `{}`); !strings.Contains(text, "127.0.0.1:3000") || strings.Contains(text, "relaunch") {
+		t.Errorf("%s", text)
 	}
 }
 

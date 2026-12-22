@@ -38,7 +38,9 @@ new connection pays it several times, as on a phone.
 **Crowded venue is our estimate**, not a measurement of a venue.
 
 **Old phone names no phone.** It means that an app gets a quarter of the work done that it gets on this machine when the machine is
-quiet. Nobody has compared it with a real iPhone. A preset that slows the CPU and names an iPhone is refused.
+quiet. That holds for work on one thread, which is what an app's own code mostly is. The cap is 30 % of one CPU for
+the whole device, so work spread over several CPUs slows more: four busy threads would slow about 13 times. An app that is still
+starting shares the cap with its own start-up: let it settle before you measure. Nobody has compared any of it with a real iPhone. A preset that slows the CPU and names an iPhone is refused.
 
 ## What it reaches, and what it does not
 
@@ -49,15 +51,22 @@ quiet. Nobody has compared it with a real iPhone. A preset that slows the CPU an
   opened and why. The most is six ports for one device.
 - For an app that is not React Native, a refused connection made by iOS's own networking is listed with its host but without its
   port, and the port is not opened. Turn the conditions off, let the app connect, and turn them on again.
-- **Not: connections opened before**, connections to an IP address, and UDP. They run at full speed, and the answer lists them in
-  `outside`. `frostline relaunch` ends the ones the app had open.
+- **Not: connections opened before**, connections to an IP address, connections to localhost (a server on this machine, a
+  `net forward`), and UDP. They run at full speed, also under Offline, and the answer lists the open ones in `outside`.
+  `frostline relaunch` ends the ones the app had open before.
+- **A connection that is neither HTTP nor TLS with a name**, such as MQTT, goes to the host the app looked up when that was the
+  only one in the last seconds. When there were several, it is refused and listed in `refused`: its bytes could belong to another host.
+  A protocol in which the server speaks first gets no answer.
+- **Only the lookups of where a name leads** are ours. Others (SRV, TXT, MX) go to the device's own DNS.
+- **A new device starts as normal**: a fork, and a relaunch that starts a new device to switch WebGL on or off.
 - All names share one address, so an app may put two hosts on one HTTP/2 connection where it would normally use two.
 - **Loss** is a wait: a lost packet holds what is behind it back for one more round trip (at least 200 ms), as TCP does. The app
   never sees a packet missing.
 - **Offline** gives the app the errors of a network that is gone, but iOS still says it is connected (`NWPathMonitor`, NetInfo's
   `isConnected`).
 - A slower CPU slows everything in the device: the app, iOS's own processes and drawing, which a phone does on its GPU.
-- `--seed N` repeats the same drops and losses; without it they are the same every time.
+- `--seed N` repeats the same drop-out times. Which packets are lost does not repeat: it depends on how the app's bytes fall into
+  packets, and one more lookup changes it.
 
 ## Situations
 
@@ -79,7 +88,8 @@ One keeper process for each device under conditions, in a systemd user unit (`fr
 device's launch unit.
 
 - **Network.** The keeper sits on the device's own DNS socket, as a forward with a name does, and answers host names with the device's
-  forward address. There it holds a forward lease for each port (443, 80 and up to four more; they count toward the account's eight), reads the host from the
+  forward address. There it holds a forward lease for each port (443, 80 and up to four more; they count toward the account's eight and go back when the keeper ends, so a preset without a network that follows one with a network
+  still holds them), reads the host from the
   TLS or HTTP request, and relays through one modelled line. The relay takes connections from the device's own cgroup only, and
   reaches no metadata address.
 - **Ports.** The kernel tells any account when a TCP socket goes away, whether it was ever connected, and mostly its port. For the

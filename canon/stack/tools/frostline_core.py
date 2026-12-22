@@ -7045,10 +7045,10 @@ def _record_time_scale(s):
     return _launch_time_scale(s)
 
 
-def device_conditions() -> "dict[str, Any] | None":
+def device_conditions(s: "LegacySession") -> "dict[str, Any] | None":
     """the slower network or CPU this device runs under now (`device conditions`), for a recording's summary"""
     import frostline_conditions
-    return frostline_conditions.device_conditions(R, DEVICE)
+    return frostline_conditions.device_conditions(R, DEVICE, s.get('unit'))
 
 
 def _record_clock(s: "LegacySession") -> "tuple[str, Any]":

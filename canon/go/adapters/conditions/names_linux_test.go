@@ -115,7 +115,7 @@ func readRecord(t *testing.T, in *framed) (context byte, rrtype uint16, code int
 
 func held(t *testing.T, prefix, lock string) *Names {
 	t.Helper()
-	n, err := HoldNames(prefix, lock, func(name string) (func() string, bool) {
+	n, err := HoldNames(prefix, lock, func(name string, _ bool) (func() string, bool) {
 		if name == "local.example.test" {
 			return nil, true
 		}

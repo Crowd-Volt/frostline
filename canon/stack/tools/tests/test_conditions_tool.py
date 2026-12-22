@@ -31,17 +31,29 @@ class Reader(unittest.TestCase):
     def keep(self, preset: dict | None) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         (self.folder / "now.json").write_text(json.dumps({"preset": preset, "seed": 7}))
+        (self.folder / "want.json").write_text('{"unit": "app-1.service"}')
+
+    def read(self, device: str = "cond-1", unit: str | None = "app-1") -> object:
+        return FC.device_conditions(self.state, device, unit)
 
     def test_what_is_in_force_is_read_and_nothing_else_is(self) -> None:
-        self.assertIsNone(FC.device_conditions(self.state, "cond-1"))
+        self.assertIsNone(self.read())
         self.keep(SLOW)
         want = {"name": "3G", "network": SLOW["network"], "seed": 7}
-        self.assertEqual(FC.device_conditions(self.state, "cond-1"), want)
-        self.assertIsNone(FC.device_conditions(self.state, "another"))
+        self.assertEqual(self.read(), want)
+        self.assertIsNone(self.read("another"))
         self.keep(None)
-        self.assertIsNone(FC.device_conditions(self.state, "cond-1"))
+        self.assertIsNone(self.read())
         (self.folder / "now.json").write_text("{")
-        self.assertIsNone(FC.device_conditions(self.state, "cond-1"))
+        self.assertIsNone(self.read())
+
+    def test_the_record_of_an_earlier_device_of_the_name_is_not_this_ones(
+        self,
+    ) -> None:
+        self.keep(SLOW)
+        self.assertIsNotNone(self.read())
+        self.assertIsNone(self.read(unit="app-2"))
+        self.assertIsNone(self.read(unit=None))
 
     def test_a_recording_names_every_condition_it_was_made_under(self) -> None:
         out = self.state / "take"

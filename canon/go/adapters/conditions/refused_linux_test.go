@@ -208,7 +208,7 @@ func TestAHostileDeviceOpensNoMoreThanTheMostPorts(t *testing.T) {
 		t.Errorf("%d ports are open: %v", len(now.Ports), now.Ports)
 	}
 	for port := 7200; port < 7300; port++ {
-		b.wasRefused(t.Context(), server{"api.example.test", port})
+		b.wasRefused(t.Context(), missed{server: server{"api.example.test", port}})
 	}
 	if b.look(); len(b.now.Refused) != refusedMax || b.now.Refused[0].Why == "" {
 		t.Errorf("%d refusals are kept, the first %+v", len(b.now.Refused), b.now.Refused[0])

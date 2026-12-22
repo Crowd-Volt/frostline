@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -99,11 +100,16 @@ func (v *Verbs) conditions(ctx context.Context, c *service.Request) (service.Rep
 	if err != nil {
 		return usage(err.Error())
 	}
-	own, err := v.Conditions.Own(ctx)
-	if err != nil {
-		return r.failed(fail("internal", "Your own presets could not be read: "+err.Error())), nil //nolint:nilerr // the refusal is the answer
+	known := conditions.BuiltIn()
+	command := strings.ToLower(word)
+	// only for these: a file a person broke by hand must not stand in the way of `off`
+	if _, builtIn := conditions.Find(known, word); args.Save != nil || command == "list" || word != "" && !conditions.Reserved(word) && !builtIn {
+		own, err := v.Conditions.Own(ctx)
+		if err != nil {
+			return r.failed(fail("internal", "Your own presets could not be read: "+err.Error())), nil //nolint:nilerr // the refusal is the answer
+		}
+		known = append(known, own...)
 	}
-	known := append(conditions.BuiltIn(), own...)
 	if args.Remove != nil {
 		if word != "" || !change.Empty() || args.Save != nil {
 			return usage("--remove takes a preset's name and nothing else")
@@ -111,7 +117,7 @@ func (v *Verbs) conditions(ctx context.Context, c *service.Request) (service.Rep
 		return v.removePreset(ctx, r, *args.Remove)
 	}
 	set := !conditions.Reserved(word) && word != "" || !change.Empty()
-	switch command := strings.ToLower(word); {
+	switch {
 	case !set && args.Save != nil:
 		return usage("--save keeps conditions you name in the same call: a preset, numbers, or both")
 	case !set && command == "list":
@@ -187,8 +193,9 @@ func (v *Verbs) setConditions(ctx context.Context, c *service.Request, r *run, p
 	}
 	out := conditionsAnswer(&now)
 	if save {
-		if err := v.Conditions.Save(ctx, preset); err != nil {
-			return r.failed(conditionsFailure(err)), nil //nolint:nilerr // the refusal is the answer
+		if err := v.Conditions.Save(ctx, preset); err != nil { // the device keeps the conditions: say so
+			return r.failed(fail("internal", strconv.Quote(preset.Name)+" is in force on the device, but it was not saved: "+err.Error()).
+				With("next", encode(conditionsHelp))), nil //nolint:nilerr // the refusal is the answer
 		}
 		out.set("saved", preset.Name)
 	}
@@ -241,10 +248,16 @@ func conditionsAnswer(now *ports.ConditionsNow) *object {
 		out.set("next", "frostline device conditions off   (the app cannot reach the servers in refused under these conditions)")
 	case len(now.Refused) > 0:
 		out.set("next", "Try the request again: the ports in refused are open now")
-	case len(outside) > 0:
+	case slices.ContainsFunc(outside, away):
 		out.set("next", "frostline relaunch   (the connections in outside were opened before or go past the conditions, and run at full speed)")
 	}
 	return out
+}
+
+// away says that a far end is another machine's: a relaunch opens its connection anew, by name, but localhost stays outside.
+func away(far string) bool {
+	at, err := netip.ParseAddrPort(strings.TrimSuffix(far, "/udp"))
+	return err != nil || !at.Addr().IsLoopback()
 }
 
 // refusedLine says what a refused connection was, so that a person does not look for the fault in their app or their server.
@@ -324,7 +337,10 @@ func conditionsHuman(reply *object) string {
 		lines = append(lines, refusedLine(&refused[i], carried))
 	}
 	if len(outside) > 0 {
-		lines = append(lines, "  At full speed all the same: "+strings.Join(outside, ", "), "  frostline relaunch ends the ones that were open before")
+		lines = append(lines, "  At full speed all the same: "+strings.Join(outside, ", "))
+		if slices.ContainsFunc(outside, away) {
+			lines = append(lines, "  frostline relaunch ends the ones that were open before")
+		}
 	}
 	return strings.Join(lines, "\n")
 }

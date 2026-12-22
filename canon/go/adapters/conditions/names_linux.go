@@ -58,9 +58,9 @@ func alive(folder *os.File, dev uint64, name string) bool {
 
 // Names answers a device's lookups.
 type Names struct {
-	// answer says at once whether a name is the daemon's (pass), else gives the wait for its address ("": no such record), which may
-	// take its time.
-	answer   func(name string) (addr func() string, pass bool)
+	// answer says at once whether a lookup is the daemon's (pass), else gives the wait for its address ("": no such record), which may
+	// take its time. address says that it asks where the name leads, not for another record of it.
+	answer   func(name string, address bool) (addr func() string, pass bool)
 	folder   *os.File
 	lock     *os.File
 	listener *net.UnixListener
@@ -89,7 +89,7 @@ func lockNames(path string) (*os.File, error) {
 }
 
 // HoldNames puts this process on the device's DNS socket.
-func HoldNames(prefix string, lockPath string, answer func(string) (func() string, bool)) (*Names, error) {
+func HoldNames(prefix string, lockPath string, answer func(string, bool) (func() string, bool)) (*Names, error) {
 	folder, dev, err := guest.SocketFolder(prefix)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // the door's own words
@@ -462,7 +462,7 @@ func (s *lookups) request(h *head, message, body []byte, fds []int) bool {
 			s.names.busy.Add(1)
 			go func() {
 				defer s.names.busy.Done()
-				reply, toDaemon := s.names.answer(strings.ToLower(strings.TrimSuffix(name, ".")))
+				reply, toDaemon := s.names.answer(strings.ToLower(strings.TrimSuffix(name, ".")), h.op == opAddrInfo || leads(kind))
 				if toDaemon {
 					answered <- false
 					return
@@ -491,6 +491,12 @@ func (s *lookups) request(h *head, message, body []byte, fds []int) bool {
 	}
 	d, err := s.behind()
 	return err == nil && pass(d, message, fds) == nil
+}
+
+// leads says that a record of this type is part of where a name leads: A, AAAA, SVCB and HTTPS. Any other (SRV, TXT, MX) says something
+// else of the name, and only the daemon knows it.
+func leads(rrtype uint16) bool {
+	return rrtype == typeA || rrtype == typeAAAA || rrtype == 64 || rrtype == 65
 }
 
 // answer writes a lookup's answer. On a shared connection the error word goes to the request's own descriptor, and a request that was

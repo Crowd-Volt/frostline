@@ -67,6 +67,9 @@ const (
 	maxNameRunes = 40
 )
 
+// changed marks the name of a preset a caller changed.
+const changed = ", changed"
+
 // Custom is the name of conditions given by numbers alone.
 const Custom = "Custom"
 
@@ -118,7 +121,7 @@ func Reserved(name string) bool { return reserved[key(name)] }
 func (p *Preset) Check() error {
 	name := strings.TrimSpace(p.Name)
 	switch {
-	case key(name) == "" || len([]rune(name)) > maxNameRunes || strings.ContainsFunc(name, unicode.IsControl):
+	case key(name) == "" || len([]rune(strings.TrimSuffix(name, changed))) > maxNameRunes || strings.ContainsFunc(name, unicode.IsControl):
 		return fmt.Errorf("a preset needs a name of 1 to %d characters", maxNameRunes)
 	case Reserved(name):
 		return fmt.Errorf("%q is a word of the command; name the preset something else", name)
@@ -179,7 +182,7 @@ func (p *Preset) With(c Change) Preset {
 	if p.Name == "" {
 		out.Name = Custom
 	} else {
-		out.Name = p.Name + ", changed"
+		out.Name = p.Name + changed
 	}
 	n := Network{}
 	if p.Network != nil {

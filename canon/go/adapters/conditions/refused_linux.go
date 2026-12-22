@@ -35,8 +35,8 @@ const (
 	refusedMax = 20
 	// nameWait is how long after a refusal the app's log may still name the port.
 	nameWait = 2 * time.Second
-	// askedLately is how old the device's last lookup may be for a refused connection to be about its name.
-	askedLately = time.Minute
+	// askedOnce is how old the device's last lookup may be for a refused connection to be about its name.
+	askedOnce = time.Minute
 	// logTail is how much of the end of the app's log is read.
 	logTail = 256 << 10
 	// consoleLog is where the runtime writes a React Native app's requests: each origin that answered, each request that failed.
@@ -111,7 +111,7 @@ func refusedPort(b []byte) (int, bool) {
 			break
 		}
 		if binary.NativeEndian.Uint16(rest[2:]) == diagInfo && size >= 4+infoBytesAcked+8 {
-			return int(farEnd(b[unix.NLMSG_HDRLEN:]).Port()), binary.NativeEndian.Uint64(rest[4+infoBytesAcked:]) == 0
+			return int(diagEnd(b[unix.NLMSG_HDRLEN:], 1).Port()), binary.NativeEndian.Uint64(rest[4+infoBytesAcked:]) == 0
 		}
 		rest = rest[min(len(rest), (size+3)&^3):]
 	}
@@ -225,10 +225,11 @@ func (k *keeper) hear(ctx context.Context) {
 			if err != nil {
 				return
 			}
-			name, at := relay.lastAsked()
-			if !hostText.MatchString(name) || time.Since(at) > askedLately || relay.link.Load().network.Offline {
+			names := relay.askedWithin(askedOnce)
+			if len(names) == 0 || relay.link.Load().network.Offline {
 				continue
 			}
+			name := names[len(names)-1]
 			found := []server{{name, port}}
 			if port == 0 {
 				if found = missedIn(ctx, log, wait); len(found) > 0 {
@@ -241,7 +242,7 @@ func (k *keeper) hear(ctx context.Context) {
 			}
 			for _, s := range found {
 				select {
-				case k.missed <- s:
+				case k.missed <- missed{server: s}:
 				case <-ctx.Done():
 					return
 				}
@@ -269,8 +270,8 @@ func missedIn(ctx context.Context, log *appLog, wait time.Duration) []server {
 // that answered the app, by its log, and of the connections it holds. One that cannot be opened is said when the device asks for it.
 func (k *keeper) openKnown(ctx context.Context) {
 	reached, _ := serversIn(k.log.unread(ctx))
-	for _, far := range outside(cgroupID(k.want.Cgroup)) {
-		if at, err := netip.ParseAddrPort(far); err == nil { // UDP's has a suffix
+	for _, far := range outside(cgroupID(k.want.Cgroup), k.relays) {
+		if at, err := netip.ParseAddrPort(far); err == nil && !at.Addr().IsLoopback() { // UDP's has a suffix; localhost is no name's
 			reached = append(reached, server{port: int(at.Port())})
 		}
 	}
@@ -281,17 +282,28 @@ func (k *keeper) openKnown(ctx context.Context) {
 	}
 }
 
+// missed is a server the device could not reach, and why where no port is to be opened for it.
+type missed struct {
+	why string
+	server
+}
+
 // wasRefused opens the port of a server the device could not connect to, and says so in the keeper's answer.
-func (k *keeper) wasRefused(ctx context.Context, s server) {
-	if k.carries(s.port) {
+func (k *keeper) wasRefused(ctx context.Context, s missed) {
+	why := s.why
+	switch {
+	case why != "":
+	case k.carries(s.port):
 		return // it was opened since
+	case s.port == 0:
+		why = "the port is not known"
+	default:
+		if err := k.openPort(ctx, s.port); err != nil {
+			why = err.Error()
+		}
 	}
-	err, why := errPortUnknown, ""
-	if s.port != 0 {
-		err = k.openPort(ctx, s.port)
-	}
-	if err != nil {
-		why = err.Error()
+	if !hostText.MatchString(s.host) {
+		return
 	}
 	for i := range k.refused {
 		if r := &k.refused[i]; r.Host == s.host && r.Port == s.port {
@@ -304,7 +316,4 @@ func (k *keeper) wasRefused(ctx context.Context, s server) {
 	}
 }
 
-var (
-	errPortUnknown = errors.New("the port is not known")
-	errPortsFull   = fmt.Errorf("the conditions already carry %d ports, the most they can", maxPorts)
-)
+var errPortsFull = fmt.Errorf("the conditions already carry %d ports, the most they can", maxPorts)

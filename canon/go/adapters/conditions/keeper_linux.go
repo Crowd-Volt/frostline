@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -221,7 +222,7 @@ type keeper struct {
 	log    *appLog
 	deaf   context.CancelFunc // ends hear
 	lost   chan struct{}
-	missed chan server // what hear heard
+	missed chan missed // what hear and the relay heard
 	freed  time.Time   // when the network conditions ended
 	folder string
 	addr   string
@@ -243,7 +244,7 @@ func deviceFolder(folder, space string) string {
 func (k *keeper) device() string { return deviceFolder(k.folder, k.want.Space) }
 
 func newKeeper(folder string) *keeper {
-	return &keeper{folder: folder, linger: linger, nameWait: nameWait, lost: make(chan struct{}, maxPorts), missed: make(chan server), lease: (&arbiter.Client{}).Lease, setCap: capCPU}
+	return &keeper{folder: folder, linger: linger, nameWait: nameWait, lost: make(chan struct{}, maxPorts), missed: make(chan missed, refusedMax), lease: (&arbiter.Client{}).Lease, setCap: capCPU}
 }
 
 // Main is `frostline-core conditions keep|release FOLDER`: what the kit's conditions tool becomes inside a device's conditions unit, in
@@ -382,6 +383,12 @@ func (k *keeper) network(ctx context.Context) error {
 	}
 	if k.relay == nil {
 		k.relay = NewRelay()
+		k.relay.nameless = func(s server, names int) {
+			select {
+			case k.missed <- missed{server: s, why: fmt.Sprintf("the connection does not say which of %d names it is for", names)}:
+			default: // the answer is full of them already
+			}
+		}
 	}
 	if len(k.leases) == 0 {
 		if err := k.listen(ctx); err != nil {
@@ -411,6 +418,11 @@ func (k *keeper) listen(ctx context.Context) error {
 	k.deaf = deaf
 	k.hear(hearing)
 	return nil
+}
+
+// relays says that a far end is the relay's.
+func (k *keeper) relays(far netip.AddrPort) bool {
+	return far.Addr().String() == k.addr && k.carries(int(far.Port()))
 }
 
 func (k *keeper) carries(port int) bool {
@@ -445,8 +457,8 @@ func (k *keeper) openPort(ctx context.Context, port int) error {
 func (k *keeper) holdNames(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx) // a lookup lives as long as the names are held
 	relay, addr := k.relay, k.addr
-	names, err := HoldNames(k.device(), k.want.Names, func(name string) (func() string, bool) { //nolint:contextcheck // it holds them until Close
-		if !relayed(name) {
+	names, err := HoldNames(k.device(), k.want.Names, func(name string, address bool) (func() string, bool) { //nolint:contextcheck // it holds them until Close
+		if !relayed(name) || !address && !relay.link.Load().network.Offline {
 			return nil, true
 		}
 		return func() string { return relay.lookup(ctx, name, addr) }, false
@@ -465,7 +477,7 @@ func (r *Relay) lookup(ctx context.Context, name, addr string) string {
 	if l.network.Offline {
 		return ""
 	}
-	r.asked.Store(&question{name, time.Now()})
+	r.ask(name)
 	r.holdUntil(ctx, time.Now().Add(l.roundTrip()))
 	if r.link.Load().network.Offline {
 		return ""
@@ -476,12 +488,12 @@ func (r *Relay) lookup(ctx context.Context, name, addr string) string {
 // freeNetwork ends the network conditions: lookups go to the daemon again, and connections already open go on at full speed until
 // they close by themselves.
 func (k *keeper) freeNetwork() {
+	if k.relay != nil {
+		k.relay.Set(conditions.Network{}, 0, 1) // first: closing the names waits for the lookups on their way, and this ends their wait
+	}
 	if k.names != nil {
 		k.names.Close()
 		k.names, k.freed = nil, time.Now()
-	}
-	if k.relay != nil {
-		k.relay.Set(conditions.Network{}, 0, 1)
 	}
 }
 
@@ -515,7 +527,7 @@ func (k *keeper) look() {
 	k.now.CPUPercent = capRead(k.want.Cgroup).percent
 	k.now.Outside, k.now.Refused, k.now.Ports = []string{}, []conditions.Refused{}, []int{}
 	if k.now.Preset != nil && k.now.Preset.Network != nil {
-		k.now.Outside = outside(cgroupID(k.want.Cgroup))
+		k.now.Outside = outside(cgroupID(k.want.Cgroup), k.relays)
 		k.now.Refused = append(k.now.Refused, k.refused...)
 		for _, l := range k.leases {
 			k.now.Ports = append(k.now.Ports, l.Port)
@@ -549,18 +561,19 @@ func release(ctx context.Context, folder string, setCap func(context.Context, st
 	if bad := want.check(); bad != nil {
 		return bad
 	}
-	if cgroupID(want.Cgroup) == 0 {
-		return nil // the device went down, and everything with it
-	}
-	err = RepairNames(deviceFolder(folder, want.Space), want.Names)
-	if capRead(want.Cgroup).percent > 0 {
-		err = errors.Join(err, setCap(ctx, want.Unit, want.Cgroup, 0))
+	ended := "the device went down" // and everything with it, but for the record
+	if cgroupID(want.Cgroup) != 0 {
+		ended = "the process that kept the conditions ended; the device runs as normal again"
+		err = RepairNames(deviceFolder(folder, want.Space), want.Names)
+		if capRead(want.Cgroup).percent > 0 {
+			err = errors.Join(err, setCap(ctx, want.Unit, want.Cgroup, 0))
+		}
 	}
 	now, readErr := readDoc[Now](folder, nowFile)
 	if readErr == nil && now.Preset != nil {
 		now.Preset, now.Outside, now.CPUPercent = nil, []string{}, capRead(want.Cgroup).percent
 		now.Refused, now.Ports = []conditions.Refused{}, []int{}
-		now.Ended = "the process that kept the conditions ended; the device runs as normal again"
+		now.Ended = ended
 		if err != nil {
 			now.Error = err.Error()
 		}

@@ -8626,7 +8626,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "repeat the same drops and losses (default 1)",
+     "help": "repeat the same drop-out times (default 1)",
      "metavar": "N",
      "const": null,
      "reach": "none"

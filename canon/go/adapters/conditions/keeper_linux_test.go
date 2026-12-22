@@ -6,7 +6,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -273,5 +275,114 @@ func TestAnIdleKeeperRests(t *testing.T) {
 	<-done
 	if changes > 4 { // the answer, and one look a second
 		t.Errorf("an idle keeper wrote %d times in 1.5 s", changes)
+	}
+}
+
+func TestTheCapIsTheShareThatGivesSoMuchLessWork(t *testing.T) {
+	b := newBench(t)
+	b.ask(t, "1", "Old phone")
+	b.want.Scale = 2 // the device's clock runs at half speed: half the share does the same work in its time
+	b.ask(t, "2", "Old phone")
+	if want := []float64{30, 15}; !slices.Equal(b.caps, want) {
+		t.Errorf("4x slower is a cap of %v percent of one CPU, want %v", b.caps, want)
+	}
+}
+
+func TestOffDoesNotWaitForALookupOnItsWay(t *testing.T) {
+	b := newBench(t)
+	b.want.ID, b.want.Preset = "1", conditions.Preset{Name: "far", Network: &conditions.Network{DelayMS: 4000}}
+	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
+		t.Fatal(err)
+	}
+	b.apply(t.Context())
+	c := dialDevice(t, b.device())
+	_, _ = c.Write(ask(opAddrInfo, 1, false, "api.example.test", 1))
+	for began := time.Now(); b.relay.Counts().Lookups == 0 && time.Since(began) < 2*time.Second; {
+		time.Sleep(5 * time.Millisecond)
+	}
+	began := time.Now()
+	if b.ask(t, "2", "off"); time.Since(began) > time.Second {
+		t.Errorf("off took %v with a lookup on its way", time.Since(began))
+	}
+}
+
+func TestARecordDoesNotOutliveItsDevice(t *testing.T) {
+	b := newBench(t)
+	b.ask(t, "1", "3G")
+	b.names.release()
+	b.names = nil
+	if err := os.RemoveAll(b.want.Cgroup); err != nil { // the device and its keeper died together
+		t.Fatal(err)
+	}
+	if err := release(t.Context(), b.folder, b.setCap); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := readDoc[Now](b.folder, nowFile); err != nil || now.Preset != nil || now.Ended != "the device went down" {
+		t.Errorf("%+v %v", now, err)
+	}
+}
+
+func TestOnlyTheDevicesOwnProcessesAreCarried(t *testing.T) {
+	text, err := os.ReadFile("/proc/self/cgroup")
+	_, path, ok := strings.Cut(strings.TrimSpace(string(text)), "::")
+	own := "/sys/fs/cgroup" + path
+	if err != nil || !ok || cgroupID(own) == 0 {
+		t.Skip("no cgroup of this test's own is shown here")
+	}
+	for _, c := range []struct {
+		cgroup string
+		want   bool
+	}{{"", false}, {own, true}} {
+		b := newBench(t)
+		if c.cgroup != "" {
+			b.want.Cgroup = c.cgroup
+		}
+		b.want.Preset = conditions.Preset{Name: "far", Network: &conditions.Network{DelayMS: 1}}
+		b.keeper.want = b.want
+		b.now.Preset = &b.want.Preset
+		if err := b.network(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		reached := make(chan string, 1)
+		b.relay.dial = func(_ context.Context, host string, _ int) (net.Conn, error) {
+			reached <- host
+			return nil, errors.New("far enough")
+		}
+		port := 21000 + os.Getpid()%9000
+		if err := b.openPort(t.Context(), port); err != nil {
+			t.Fatal(err)
+		}
+		if conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", net.JoinHostPort(b.at, strconv.Itoa(port))); err == nil {
+			_, _ = conn.Write([]byte("GET / HTTP/1.1\r\nHost: a.test\r\n\r\n"))
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_, _ = conn.Read(make([]byte, 1))
+			_ = conn.Close()
+		}
+		if got := len(reached) == 1; got != c.want {
+			t.Errorf("a process of cgroup %q was carried: %v", c.cgroup, got)
+		}
+		b.dropNetwork()
+	}
+}
+
+func TestOnlyWhereANameLeadsIsAnsweredHere(t *testing.T) {
+	b := newBench(t)
+	query := func(rrtype uint32) (code int32, addr string) {
+		c := dialDevice(t, b.device())
+		_, _ = c.Write(ask(opQuery, 1, false, "_xmpp-client._tcp.example.test", rrtype))
+		in := &framed{conn: c}
+		if b.relay.Counts().Lookups > 0 || b.now.Preset.Network.Offline {
+			_, _ = in.read(4) // the error word; the stand-in daemon sends none
+		}
+		_, _, code, addr = readRecord(t, in)
+		return code, addr
+	}
+	b.ask(t, "1", "Fast 4G")
+	if _, addr := query(33); addr != "9.9.9.9" || b.relay.Counts().Lookups != 0 {
+		t.Errorf("an SRV lookup did not reach the daemon: %q", addr)
+	}
+	b.ask(t, "2", "Offline")
+	if code, _ := query(33); code != noSuchRecord {
+		t.Errorf("offline, an SRV lookup is answered with %d", code)
 	}
 }

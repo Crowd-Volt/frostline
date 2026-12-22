@@ -1,6 +1,7 @@
 package conditions
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -184,5 +185,17 @@ func TestAPresetSaysItselfInOneLine(t *testing.T) {
 	}
 	if got := (&Preset{Name: "Offline", Network: &Network{Offline: true}}).Line(); got != "no network" {
 		t.Error(got)
+	}
+}
+
+func TestALongNameTakesAChange(t *testing.T) {
+	own := Preset{Name: strings.Repeat("n", maxNameRunes), Network: &Network{DelayMS: 300}}
+	loss := 2.0
+	changed := own.With(Change{LossPct: &loss})
+	if err := errors.Join(own.Check(), changed.Check()); err != nil {
+		t.Error(err)
+	}
+	if own.Name += "n"; own.Check() == nil {
+		t.Error("a name may be any length")
 	}
 }
