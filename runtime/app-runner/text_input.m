@@ -3146,7 +3146,7 @@ static void remotehosts_into(NSMutableDictionary *result) {
  * layers whose presentation values changed since the previous tick to /frames/frostline-motion.jsonl (one JSON object per
  * line). A layer that something moves, itself or an ancestor, is read through -presentationLayer (ms_moves), so the values are what the
  * render server draws at that media time (the same evaluation, INFERRED from CA's model; DisplayHost composes the app's committed tree
- * plus those animations); other layers are read from the model tree, which costs about half as much.
+ * plus those animations); other layers are read from the model tree, which is the cheaper read.
  *   {"k":"meta",...}                      once per segment: pid, screen, orientation, caps, clocks
  *   {"k":"L","id":7,"p":3,"c":"CALayer","v":"UILabel","ax":"Card","ai":"card","n":"name"}   first sight of a layer (and per segment)
  *   {"k":"F","n":12,"t":<CACurrentMediaTime>,"m":<CLOCK_MONOTONIC s>,"ts":<link.timestamp>,"tt":<link.targetTimestamp>,
