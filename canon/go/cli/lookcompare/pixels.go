@@ -66,7 +66,7 @@ func labelMasks(reply []byte, labels []string) ([]Mask, *failure) {
 		Truncated json.RawMessage `json:"truncated"`
 	}
 	if err := json.Unmarshal(reply, &tree); err != nil {
-		return nil, &failure{kind: noScreen, message: "the accessibility tree cannot be read: " + err.Error(), next: "frostline look --raw --json", code: 125}
+		return nil, &failure{Kind: noScreen, Message: "the accessibility tree cannot be read: " + err.Error(), Next: "frostline look --raw --json", Code: 125}
 	}
 	byID := make(map[observe.NodeID]*observe.Node, len(tree.Nodes))
 	for i := range tree.Nodes {
