@@ -451,6 +451,27 @@ static void sa_handle(mach_msg_header_t *h) {
     pthread_mutex_unlock(&sa_lock);
 }
 
+/* The process that asked has ended (launcher.c app_only_end_questions): its waiting requests and the one on the screen go
+ * away unanswered. Returns how many there were. */
+int cv_system_alert_asker_gone(pid_t pid) {
+    int n = 0;
+    pthread_mutex_lock(&sa_lock);
+    for (NSUInteger i = sa_pending.count; i-- > 0;) if ([sa_pending[i][@"pid"] intValue] == pid) {
+        mach_port_t r = (mach_port_t)[sa_pending[i][@"reply"] unsignedIntValue];
+        if (MACH_PORT_VALID(r)) mach_port_deallocate(mach_task_self(), r);
+        [sa_pending removeObjectAtIndex:i]; n++;
+    }
+    if (atomic_load(&sa_visible) && sa_cur.pid == pid) {
+        SA_LOG("asker-gone serial=%u pid=%d\n", sa_cur.serial, pid); n++;
+        if (MACH_PORT_VALID(sa_cur.reply)) mach_port_deallocate(mach_task_self(), sa_cur.reply);
+        sa_cur.reply = MACH_PORT_NULL;
+        atomic_store(&sa_visible, 0); sa_write_state("cancelled", 3); sa_hide();
+        sa_show_next_locked();
+    }
+    pthread_mutex_unlock(&sa_lock);
+    return n;
+}
+
 static void sa_show_locked(NSDictionary *d, mach_port_t reply, mach_msg_type_name_t rtype, pid_t pid, int token, BOOL update) {
     if (update && token == sa_cur.token && MACH_PORT_VALID(sa_cur.reply)) {
         if (MACH_PORT_VALID(reply)) mach_port_deallocate(mach_task_self(), reply);   /* the update keeps the original reply right */

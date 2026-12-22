@@ -98,7 +98,9 @@ class JobIdleTest(unittest.TestCase):
         self.assertIn('if(pid>0&&sp->relaunch&&sp->idle_exit_s)daemon_idle_start();', src)
         body = re.search(r'static void \*daemon_idle_main\(void \*arg\) \{(.*?)\n\}\n', src, re.S).group(1)
         # stopped as a RunningBoard terminate: marked terminating before the kill, so the reaper idles it instead of relaunching
-        self.assertLess(body.index('__atomic_store_n(&sp->terminating,1'), body.index('kill((pid_t)pid,SIGKILL)'))
+        self.assertIn('daemon_end_to_demand(sp,pid,inst)', body)
+        end = re.search(r'^static int daemon_end_to_demand\(.*?^\}', src, re.M | re.S).group(0)
+        self.assertLess(end.index('__atomic_store_n(&sp->terminating,1'), end.index('kill((pid_t)pid,SIGKILL)'))
         for guard in ('!sp->relaunch', '!__atomic_load_n(&sp->live', '__atomic_load_n(&sp->state,__ATOMIC_ACQUIRE)!=0',
                       'st[i].instance!=inst', '"/Volumes/SystemRoot/proc"'):
             self.assertIn(guard, body)

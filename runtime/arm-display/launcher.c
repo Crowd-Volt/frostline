@@ -950,6 +950,12 @@ static void daemon_prewarm_app_launch(void) {
  * has an idle time (a hosted daemon with the Indium layer, relaunched on demand); one whose CPU time stood still that long is
  * stopped as a RunningBoard terminate stops an application (marked terminating, SIGKILL), so the reaper idles it (state 1)
  * and returns its names to the demand path: the next lookup starts it again. Nothing runs while no such job was spawned. */
+static int daemon_end_to_demand(struct daemon_spec *sp,long pid,unsigned long long inst) {
+ __atomic_store_n(&sp->terminating,1,__ATOMIC_RELEASE);
+ if(__atomic_load_n(&sp->instance,__ATOMIC_ACQUIRE)==inst&&__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE)&&!kill((pid_t)pid,SIGKILL))return 0;
+ __atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE);
+ return -1;
+}
 static void *daemon_idle_main(void *arg) {
  (void)arg; static struct jidle st[MAX_DAEMONS];
  while(!daemons_stopping) {
@@ -963,9 +969,7 @@ static void *daemon_idle_main(void *arg) {
       ||st[i].instance!=inst||jidle_ticks("/Volumes/SystemRoot/proc",pid,&ticks)){ st[i].instance=inst; st[i].since_ms=0; continue; }
    if(!jidle_step(&st[i],ticks,now,sp->idle_exit_s))continue;
    st[i].since_ms=0;
-   __atomic_store_n(&sp->terminating,1,__ATOMIC_RELEASE);
-   if(__atomic_load_n(&sp->instance,__ATOMIC_ACQUIRE)!=inst||!__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE)||kill((pid_t)pid,SIGKILL)){
-    __atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE); continue; }
+   if(daemon_end_to_demand(sp,pid,inst))continue;
    fprintf(stderr,"linux-display job-idle-exit tag=%s idx=%d pid=%ld idle_s=%d\n",sp->tag,i,pid,sp->idle_exit_s); }
  }
  return NULL;
@@ -1438,6 +1442,21 @@ static void app_only_mark_ready(void) {
  dprintf(fd,"{\"provider_pid\":%d,\"schema\":\"app-only/1\"}\n",(int)getpid());close(fd);
  if(!rename("/frames/.app-only.ready.tmp","/frames/app-only.ready"))app_only_capable=1;
 }
+/* The first question a device asks tccd takes up to 7 s to become a prompt. An app replaced in that time left its question
+ * behind: tccd asked for it all the same, and the prompt stood over the new app (MEASURED 1 of 7). tccd keeps its answers in
+ * its database and only open questions in memory, so it ends with the app that asked, as an idle job does, and the next
+ * question starts it again. What it had already put on the screen or in the queue goes with it. */
+extern int cv_system_alert_asker_gone(pid_t);
+static void app_only_end_questions(unsigned cycle) {
+ for(int i=0;i<daemon_count;i++) {
+  struct daemon_spec *sp=&daemon_specs[i];
+  if(strcmp(sp->tag,"tccd")||!sp->relaunch)continue;
+  long pid=__atomic_load_n(&daemon_pids[i],__ATOMIC_ACQUIRE);
+  unsigned long long inst=__atomic_load_n(&sp->instance,__ATOMIC_ACQUIRE);
+  if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER||__atomic_load_n(&sp->terminating,__ATOMIC_ACQUIRE)||daemon_end_to_demand(sp,pid,inst))continue;
+  fprintf(stderr,"linux-display app-only cycle=%u questions-ended tag=%s pid=%ld prompts=%d\n",cycle,sp->tag,pid,cv_system_alert_asker_gone((pid_t)pid));
+ }
+}
 static int app_child_wait_loop(const char *mldr,char **child_argv,long child) {
  for(unsigned cycle=1;;cycle++) {
   long waited=0;int rc=linux_display_wait_child_status(child,&waited);
@@ -1447,6 +1466,7 @@ static int app_child_wait_loop(const char *mldr,char **child_argv,long child) {
   int e=linux_display_child_replaced(child,cycle);
   if(e){fprintf(stderr,"linux-display app-only cycle=%u replace-failed=%d (generation ends)\n",cycle,e);
    linux_display_apps_first("child-exit");linux_display_child_exited(child);return rc;}
+  app_only_end_questions(cycle);
   unlink("/frames/client-pid.txt");
   if(secret_argv_keep&&setenv("__mldr_secret_argv",secret_argv_keep,1)){   /* metal-16: the same arguments as the first exec */
    fprintf(stderr,"linux-display app-only cycle=%u secret-args setenv failed (generation ends)\n",cycle);
