@@ -129,6 +129,7 @@ canon/ci/tests/test_pr_check_go_gate.py
 canon/ci/tests/test_pr_check_gofmt.py
 canon/ci/tests/test_pr_check_group.py
 canon/ci/tests/test_pr_check_overlay.py
+canon/ci/tests/test_pr_check_parts.py
 canon/ci/tests/test_pr_check_runner.py
 canon/ci/tests/test_pr_check_shard.py
 canon/ci/tests/test_pr_check_tools.py
