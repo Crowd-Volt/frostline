@@ -41,9 +41,9 @@ store_carry = _ilu.module_from_spec(_sc)   # xct-dyld-cache: a carry across the 
 _sc.loader.exec_module(store_carry)
 
 VERSION = 4
-# what a generation's bytes depend on in this module (input tree, identity rebinding, alias trie): change it whenever
+# what a generation's bytes depend on in this module (input tree, identity rebinding, alias trie, names first): change it whenever
 # generation output semantics change. Admission and prefix-link changes do not invalidate published generations.
-GENERATOR = 'lab4-s10-input-copies+identity-rebind+alias-trie+full-identities-v4-simulator-trie-extent'
+GENERATOR = 'lab4-s10-input-copies+identity-rebind+alias-trie+full-identities-v4-simulator-trie-extent+names-first'
 KEEP_GENERATIONS = 3
 BASE = 'dyld_sim_shared_cache_arm64'
 HOST = ('libsystem_kernel.dylib', 'libsystem_platform.dylib', 'libsystem_pthread.dylib')
@@ -1787,6 +1787,74 @@ def _rebind(cache_path, identities, sync=True):
     return n
 
 
+# mldr finds the tpidrro reads of these two in the mapped cache and compares the image's bytes with its table, load commands
+# included (darling series 0067): another order there and every app dies at its first thread-local read.
+NAME_STAYS = ('/usr/lib/system/libdyld.dylib', '/usr/lib/system/libsystem_pthread.dylib')
+LC_ID_DYLIB = 0xd
+
+
+def _commands_name_first(commands, count):
+    """The load commands with LC_ID_DYLIB first and the rest in their order; None when the image names itself not once."""
+    parts, at = [], 0
+    for _ in range(count):
+        if at + 8 > len(commands):
+            raise ValueError('cache image has malformed load commands')
+        cmd, size = struct.unpack_from('<II', commands, at)
+        if size < 8 or at + size > len(commands):
+            raise ValueError('cache image has malformed load commands')
+        parts.append((cmd, commands[at:at + size]))
+        at += size
+    if at != len(commands):
+        raise ValueError('cache image has malformed load commands')
+    names = [c for cmd, c in parts if cmd == LC_ID_DYLIB]
+    return b''.join(names + [c for cmd, c in parts if cmd != LC_ID_DYLIB]) if len(names) == 1 else None
+
+
+def _names_first(directory):
+    """Make each image's own name its first load command. For every link between two libraries dyld_sim walks its list of
+    loaded libraries and reads the name of each from its load commands (JustInTimeLoader::matchesPath: under a simulator root
+    the path never equals the name). The builder leaves the name behind the segments, fifth on average, so an app with 871
+    libraries read 10.5 million load commands before its first line ran; now 2.1 million. Nothing refers to a load command by
+    its place. Renews the page hashes and returns the number of images changed."""
+    import mmap
+    files, changed = [], 0
+    try:
+        for p in sorted(Path(directory).iterdir()):
+            if not NAME.fullmatch(p.name):
+                continue
+            with open(p, 'r+b') as f:
+                if os.fstat(f.fileno()).st_nlink != 1:
+                    raise ValueError('refusing to write a shared cache file in place: ' + str(p))
+                mm = mmap.mmap(f.fileno(), 0)
+            offset, count = struct.unpack_from('<II', mm, 16)
+            files.append((mm, [struct.unpack_from('<QQQ', mm, offset + 32 * i) for i in range(count)], set()))
+        main = files[0][0]   # BASE sorts before its sub-caches
+        offset, count = struct.unpack_from('<II', main, 0x1c0)
+        for i in range(count):
+            address, _, _, path_offset = struct.unpack_from('<QQQI', main, offset + 32 * i)
+            name = main[path_offset:main.find(b'\0', path_offset)].decode()
+            if name in NAME_STAYS:
+                continue
+            found = [(mm, start + address - a, dirty) for mm, maps, dirty in files for a, size, start in maps if a <= address < a + size]
+            if len(found) != 1 or struct.unpack_from('<I', found[0][0], found[0][1])[0] != 0xfeedfacf:
+                raise ValueError('cache image has no 64-bit header: ' + name)
+            mm, at, dirty = found[0]
+            n, size = struct.unpack_from('<II', mm, at + 16)
+            old = mm[at + 32:at + 32 + size]
+            new = _commands_name_first(old, n)
+            if new and new != old:
+                mm[at + 32:at + 32 + size] = new
+                dirty.update(range((at + 32) >> 12, ((at + 31 + size) >> 12) + 1))
+                changed += 1
+        for mm, _, dirty in files:
+            _refresh_code_directory(mm, dirty)
+            mm.flush()
+    finally:
+        for mm, _, _ in files:
+            mm.close()
+    return changed
+
+
 def _capped(cmd, env, out_path, timeout, limits=None):
     count = 0
     with open(out_path, 'wb') as out:
@@ -1887,6 +1955,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
                 os.rename(p, staging / p.name)
         if not (staging / BASE).is_file():
             raise ValueError('builder produced no cache')
+        named = _names_first(staging)
         rebound = _rebind(staging / BASE, identities)
         # aliases dyld_sim can take from the cache: the alias path resolves to the very file the image was copied from
         aliases = sorted((alias, name) for alias, name in set(view_aliases)
@@ -1907,6 +1976,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
                 files.append({'name': p.name, 'bytes': p.stat().st_size, 'sha256': sha(p)})
         receipt = {'kind': 'frostline-derived-dyld-cache', 'generation': gen, 'files': files, 'images': len(rows),
                    'matched': matched, 'absent': absent, 'inputs': len(identities), 'rebound': rebound,
+                   'names_first': named,
                    'aliases': added,
                    # admission checks more than dyld_sim does (inode and mtime seconds): a replacement that reuses the inode
                    # within the same second still changes size, mtime_ns or ctime_ns
