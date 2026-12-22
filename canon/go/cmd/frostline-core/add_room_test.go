@@ -85,7 +85,9 @@ func TestAddsOfOneAccountAtOnceHoldTheirOwnFilesOnly(t *testing.T) {
 		},
 	}
 	catalog, err := schema.Commands()
-	must(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	decoder := service.NativeDecoders(&catalog)["app add"]
 	replies := make([]string, calls)
 	var ended sync.WaitGroup
