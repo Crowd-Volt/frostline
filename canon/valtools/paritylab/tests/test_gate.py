@@ -51,6 +51,13 @@ class Floor(unittest.TestCase):
         got = gate.make_floor(mac(a=1), [(ran(a=1), {})] * 2, 'kit', 30, {'p': 'breaks the next one'})
         self.assertEqual((got['gated'], got['ungated']), ({}, {'p': 'breaks the next one'}))
 
+    def test_the_budget_goes_to_the_named_probe_first_then_to_the_quickest(self):
+        oracle = {name: mac(a=1)['p'] for name in ('quick', 'slow', 'typing')}
+        run = {name: ran(a=1, seconds=took)['p'] for name, took in (('quick', 2), ('slow', 9), ('typing', 7))}
+        for first, held in (((), {'quick', 'typing'}), (('slow',), {'slow'})):
+            got = gate.make_floor(oracle, [(run, {})] * 2, 'kit', 10, None, first)
+            self.assertEqual(set(got['gated']), held)
+
     def test_one_run_is_refused(self):
         with self.assertRaises(SchemaError):
             floor(mac(a=1), ran(a=1))

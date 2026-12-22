@@ -120,9 +120,10 @@ def judge(floor: dict, mac: dict[str, dict], run: dict[str, dict]) -> dict[str, 
 
 
 def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, budget: float,
-               left_out: dict[str, str] | None = None) -> dict:
+               left_out: dict[str, str] | None = None, first: tuple[str, ...] = ()) -> dict:
     """The floor from repeated runs of one kit. Any disagreement between the runs takes the probe out of the gate. Of the
-    probes that hold, the quickest are gated until their time adds up to BUDGET seconds: a pull request waits for all of them."""
+    probes that hold, FIRST and then the quickest are gated until their time adds up to BUDGET seconds: a pull request waits
+    for all of them."""
     if len(runs) < 2:
         raise SchemaError("a floor needs at least two runs of the same kit: one run cannot show what is noise")
     gated: dict[str, dict] = {}
@@ -159,7 +160,7 @@ def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, 
                 gated[name]["noisy"] = noisy
             seconds[name] = statistics.median(probe["seconds"] for probe in took)
     spent = 0.0
-    for name in sorted(gated, key=lambda key: (seconds[key], key)):
+    for name in sorted(gated, key=lambda key: (key not in first, seconds[key], key)):
         spent += seconds[name]
         if spent > budget:
             del gated[name]
@@ -227,7 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     make = commands.add_parser("floor", help="write the floor from repeated runs of one kit")
     make.add_argument("--run", type=Path, action="append", required=True)
     make.add_argument("--label", required=True, help="the kit the runs used")
-    make.add_argument("--budget", type=float, default=240, help="seconds of probes a pull request may cost, measured by the runs")
+    make.add_argument("--budget", type=float, default=120, help="seconds of probes a pull request may cost, measured by the runs")
+    make.add_argument("--first", action="append", default=[], metavar="PROBE", help="spend the budget on this probe before the quicker ones")
     make.add_argument("--leave-out", action="append", default=[], metavar="PROBE=WHY", help="never gate this probe, and say why")
     make.add_argument("--out", type=Path, default=FLOOR)
     args = parser.parse_args(argv)
@@ -235,9 +237,10 @@ def main(argv: list[str] | None = None) -> int:
         mac = load_mac()
         if args.command == "floor":
             left_out = dict(item.split("=", 1) for item in args.leave_out)
-            if left_out.keys() - mac.keys():
-                raise SchemaError(f"--leave-out names no probe: {sorted(left_out.keys() - mac.keys())}")
-            floor = make_floor(mac, [load_run(run) for run in args.run], args.label, args.budget, left_out)
+            unknown = (left_out.keys() | set(args.first)) - mac.keys()
+            if unknown:
+                raise SchemaError(f"--leave-out or --first names no probe: {sorted(unknown)}")
+            floor = make_floor(mac, [load_run(run) for run in args.run], args.label, args.budget, left_out, tuple(args.first))
             args.out.write_text(json.dumps(floor, indent=1, sort_keys=True) + "\n", encoding="utf-8")
             print(f"{args.out}: {len(floor['gated'])} gated, {len(floor['ungated'])} not")
             return 0

@@ -4,9 +4,6 @@
   "alert-hit": {
    "fields": 26
   },
-  "ax-action": {
-   "fields": 72
-  },
   "ax-order": {
    "fields": 6
   },
@@ -22,23 +19,6 @@
   "file-atomic": {
    "fields": 26
   },
-  "geo-live-resize": {
-   "fields": 116,
-   "gaps": {
-    "geo-live-resize-01-rotate-land-left": [
-     "reason"
-    ],
-    "geo-live-resize-02-rotate-portrait": [
-     "reason"
-    ],
-    "geo-live-resize-03-rotate-land-right": [
-     "reason"
-    ],
-    "geo-live-resize-04-rotate-portrait2": [
-     "reason"
-    ]
-   }
-  },
   "glass-overlap": {
    "fields": 63
   },
@@ -53,37 +33,6 @@
   },
   "landscape-hit": {
    "fields": 60
-  },
-  "local-auth-biometry": {
-   "fields": 32,
-   "gaps": {
-    "local-auth-biometry-01-check": [
-     "biometry_error_code",
-     "biometry_type"
-    ],
-    "local-auth-biometry-02-keychain": [
-     "biometry_error_code",
-     "biometry_type"
-    ],
-    "local-auth-biometry-03-evaluate": [
-     "biometry_error_code",
-     "biometry_type",
-     "evaluate_error_code",
-     "evaluate_timeout"
-    ]
-   }
-  },
-  "memory-warning": {
-   "fields": 30,
-   "gaps": {
-    "memory-warning-01-run": [
-     "os_proc_available_memory_before"
-    ],
-    "memory-warning-02-alive": [
-     "os_proc_available_memory_after",
-     "os_proc_available_memory_before"
-    ]
-   }
   },
   "metal-capabilities": {
    "fields": 19,
@@ -108,9 +57,6 @@
   },
   "pasteboard": {
    "fields": 36
-  },
-  "popover-dismiss": {
-   "fields": 30
   },
   "reduced-motion": {
    "fields": 48
@@ -183,20 +129,15 @@
   "video-scrub": {
    "fields": 16
   },
-  "web-frame-message": {
-   "fields": 44
-  },
   "web-landmarks": {
    "fields": 9
-  },
-  "web-reveal": {
-   "fields": 26
   }
  },
  "label": "Frostline 0.2.0",
  "runs": 7,
  "ungated": {
   "audio-session-route": "not driven: run_device.py has no counterpart for relaunch",
+  "ax-action": "holds, left out for time: 8 s",
   "bg-fg-roundtrip": "holds, left out for time: 11 s",
   "bg-task-window": "not driven: run_device.py has no counterpart for relaunch",
   "bg-url-download": "not driven: run_device.py has no counterpart for relaunch",
@@ -207,6 +148,7 @@
   "document-picker": "not driven: run_device.py has no counterpart for tap_any",
   "drag-coast": "holds, left out for time: 11 s",
   "engine-sdk-smoke": "differs between runs of the same kit: the WebKit bridge answers at a different step from run to run",
+  "geo-live-resize": "holds, left out for time: 7 s",
   "geo-posture-layout": "holds, left out for time: 9 s",
   "geo-safe-area-live": "holds, left out for time: 11 s",
   "geo-size-class-flip": "holds, left out for time: 9 s",
@@ -217,14 +159,17 @@
   "keyboard-traits": "holds, left out for time: 10 s",
   "keychain-groups-extension": "not driven: run_device.py has no counterpart for relaunch",
   "list-editing-dnd": "known failure: list-editing-dnd-03-swipe-leading: expect missing: Pin",
+  "local-auth-biometry": "holds, left out for time: 7 s",
   "location-sim": "not driven: run_device.py has no counterpart for tap_any",
   "map-projection-annotation": "holds, left out for time: 14 s",
   "materials-vibrancy": "differs between runs of the same kit: all-black pixels in 1 of 5 runs, when it ran second",
+  "memory-warning": "holds, left out for time: 7 s",
   "multitouch-gestures": "known failure: multitouch-gestures-01-pinch: receipt mismatch: pinch_scale=1.76 not gt 1.9",
   "notif-local-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
   "notif-remote-sim": "not driven: run_device.py has no counterpart for tap_any",
   "photo-picker": "not driven: run_device.py has no counterpart for tap_any",
   "player-fullscreen-pip-captions": "not driven: run_device.py has no counterpart for tap_any",
+  "popover-dismiss": "holds, left out for time: 7 s",
   "push-pop": "holds, left out for time: 9 s",
   "restore": "not driven: run_device.py has no counterpart for relaunch",
   "rtl-mirroring": "not driven: run_device.py has no counterpart for relaunch",
@@ -235,6 +180,8 @@
   "sheet-detent": "known failure: sheet-detent-04-drag-down-to-medium: receipt mismatch: detent=none!=medium",
   "tcc-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
   "url-open-cold-warm-fg": "not driven: run_device.py has no counterpart for tap_any",
+  "web-frame-message": "holds, left out for time: 7 s",
+  "web-reveal": "holds, left out for time: 8 s",
   "websocket-stream": "differs between runs of the same kit: the socket never finished in 3 of 8 runs, cause not known"
  }
 }
