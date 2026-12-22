@@ -98,6 +98,10 @@ class WhatNeedsTheDevice(unittest.TestCase):
         self.held = {"id": "frz1", "state": "frozen", "step": 0}
         self.assertIn("frozen", self.why() or "")
 
+    def test_a_changed_permission_needs_the_device(self) -> None:
+        (self.d / "frames" / "privacy-status").write_text("seq=1 outcome=done service=-\n")
+        self.assertIn("permission", self.why() or "")
+
     def test_a_turned_screen_needs_the_device(self) -> None:
         for name, text, needs in (
             ("scene-orientation", "1\n", False),

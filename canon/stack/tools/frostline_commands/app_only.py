@@ -45,6 +45,8 @@ def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | Non
         return "the device's frames are frozen or being stepped, and an app does not start on a clock that stands still"
     if turned(fr):
         return "the screen was turned, and an app replaced alone would get its touches turned too"
+    if FRU.read_guest_file(fr / "privacy-status", 512):
+        return "a permission was changed on this device, and the services that answer for it start again"
     sent = inputs(fr)
     if sent > 0.75 * INPUTS:
         return f"{sent:d} of the {INPUTS:d} inputs a device takes in one launch are used"
