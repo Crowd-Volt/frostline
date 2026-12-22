@@ -1,8 +1,10 @@
 # React Native and Expo
 
-Build your app once as a development build. After that, edit JavaScript, save, and check the screen, with no new native
-build. `frostline rn` connects the device to Metro and your backends, on the box or on your laptop.
+Edit JavaScript, save, and check the screen, with no new native build. `frostline rn` connects the device to Metro and your
+backends, on the box or on your laptop. An Expo project with no native code of its own needs [no build and no
+Mac](#expo-go-no-build). Any other app is built once, as a development build.
 
+- [Expo Go: no build](#expo-go-no-build)
 - [The loop](#the-loop)
 - [Two ways to set it up](#two-ways-to-set-it-up)
 - [Before the first run](#before-the-first-run)
@@ -14,6 +16,36 @@ build. `frostline rn` connects the device to Metro and your backends, on the box
 - [When a launch fails](#when-a-launch-fails)
 - [Release builds without a Mac](#release-builds-without-a-mac)
 - [Limits](#limits)
+
+## Expo Go: no build
+
+In an Expo project whose packages are installed, on the box:
+
+```sh
+frostline rn up
+```
+
+The device starts and your project is on it. Edit a file and save it: the screen changes. `frostline look` reads the screen,
+`frostline rn status` names the file with Metro's output (`metro_log`, your `console.log` lines are there), and
+`frostline rn down` stops the device and Metro.
+
+For that, `rn up` without an app name does three things:
+
+1. It fetches [Expo Go](https://expo.dev/go) for your project's SDK from Expo, once: about 160 MB. Expo Go is Expo's app, and
+   Frostline does not contain it. `frostline app list` shows it as `ExpoGo-58` for SDK 58. To get a newer one, run
+   `frostline app remove ExpoGo-58`, then `rn up` again.
+2. It starts your project's Metro on port 8081 (`--port` for another) with the settings a device needs, and stops it with the
+   device. A Metro of this project that already runs is used, and left running.
+3. It opens the project.
+
+**Who it is not for.** Expo Go contains a fixed set of native packages: most of Expo's own, and well-known ones such as
+Reanimated, Gesture Handler, Screens, SVG, Maps and Skia. A project with other native code (`react-native-mmkv`, Firebase, your own
+module) needs a [development build](#before-the-first-run), which a Mac or a macOS CI runner makes once. You do not have to
+find that out by trying: `rn up` compares your project's native packages with what Expo builds that Expo Go from. When one is
+missing, it says which, downloads nothing and starts no device. If your app also runs without that package, as many do without
+an error reporter, name the app, and it opens: `frostline rn up ExpoGo-58`.
+
+The app's name, icon and permissions are Expo Go's, not yours.
 
 ## The loop
 
@@ -79,7 +111,8 @@ how to fix it, and the last step of `app add` fails (the app is still added). ME
 
 You need a new build only when native code changes: a new native package or config plugin, an SDK upgrade, or a new icon.
 
-**2. Start Metro on `127.0.0.1`.** Frostline never starts Metro or a backend. For an Expo development client:
+**2. Start Metro on `127.0.0.1`.** Frostline starts neither Metro nor a backend for an app of your own. For an Expo
+development client:
 
 ```sh
 EXPO_UNSTABLE_BONJOUR=0 NODE_OPTIONS=--dns-result-order=ipv4first npx expo start --dev-client --host localhost --port 8081
@@ -182,7 +215,7 @@ from it and open it from a script with `d.device.openUrl({url})`.
 **Bare React Native debug builds** take the same commands: Metro's address goes in as `RCT_jsLocation`. The first bundle is not
 fetched ahead, because bare Metro has no Expo manifest, so the app waits for it on its first launch.
 
-**Expo Go** is not covered here. Use a development build of your own app.
+**Expo Go** opens an Expo project with no build: [Expo Go: no build](#expo-go-no-build).
 
 ## Project defaults
 

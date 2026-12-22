@@ -396,7 +396,7 @@ func (e *Env) runDown(ctx context.Context) int {
 }
 
 func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
-	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--up-option", "--forward", "--prewarm-limit", "--config-path"}, []string{"--attach", "--keeper"})
+	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--up-option", "--forward", "--prewarm-limit", "--config-path", "--metro-project"}, []string{"--attach", "--keeper"})
 	if err != nil {
 		return 0, err
 	}
@@ -444,8 +444,11 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 		if err = e.resolveUp(o, hasPort, forwardGiven); err != nil {
 			return failure(e.IO.Stdout, err), nil
 		}
-	} else if o.Port == 0 {
-		o.Port = 8081
+	} else {
+		o.Project, _ = flags.one("--metro-project")
+		if o.Port == 0 {
+			o.Port = 8081
+		}
 	}
 	if err = ValidUpOptions(o.UpOptions); err != nil {
 		return failure(e.IO.Stdout, err), nil
@@ -453,6 +456,11 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	dir, err := e.stateDirectory()
 	if err != nil {
 		return failure(e.IO.Stdout, err), nil
+	}
+	if !o.Keeper {
+		if o.fetched, err = e.openExpo(ctx, o, dir); err != nil {
+			return failure(e.IO.Stdout, err), nil
+		}
 	}
 	return e.runSession(ctx, o, dir), nil
 }
@@ -467,7 +475,12 @@ func (e *Env) resolveUp(o *Options, hasPort, forwardGiven bool) error {
 	if o.App == "" {
 		o.App = cfg.App
 	}
-	if o.App == "" {
+	project, err := e.expoFor(o.App)
+	if err != nil {
+		return err
+	}
+	o.expo = project
+	if o.App == "" && project == nil {
 		return fmt.Errorf("name the app: frostline rn up APP (frostline app list lists them), or set app: in %s", ConfigName)
 	}
 	if !hasPort {
@@ -538,6 +551,9 @@ func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
 		return e.launch(ctx, o, dir, answer)
 	}
 	result, _, code := e.spawnSession(ctx, o, dir, upDeadline)
+	if o.fetched != nil {
+		result["expo_go"] = o.fetched
+	}
 	printJSON(e.IO.Stdout, result)
 	e.humanSummary(result)
 	return code
@@ -629,6 +645,9 @@ func keeperArgs(o *Options) []string {
 	}
 	if o.ConfigPath != "" {
 		args = append(args, "--config-path", o.ConfigPath)
+	}
+	if o.Project != "" {
+		args = append(args, "--metro-project", o.Project)
 	}
 	return args
 }

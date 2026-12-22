@@ -19,7 +19,7 @@ import (
 // nothing else sees it: `rn push` ran `frostline push`, which is no verb, and its tests stubbed the front.
 var frontFiles = []string{
 	"adapters/pyruntime/runner.go", "adapters/pyruntime/steps.go", "adapters/pyruntime/warm.go", "api/mcp/tools.go",
-	"cli/agentdevice/group.go", "cli/compare/run.go", "cli/each/each.go", "cli/selfcall/selfcall.go", "cli/suite/run.go", "cli/machine/machine.go", "cli/remote/update.go", "cli/remote/ssh.go", "cli/rn/cli.go", "cli/rn/command.go", "cli/rn/forward.go", "cli/rn/forward_refusal.go",
+	"cli/agentdevice/group.go", "cli/compare/run.go", "cli/each/each.go", "cli/selfcall/selfcall.go", "cli/suite/run.go", "cli/machine/machine.go", "cli/remote/update.go", "cli/remote/ssh.go", "cli/rn/cli.go", "cli/rn/command.go", "cli/rn/expo.go", "cli/rn/forward.go", "cli/rn/forward_refusal.go",
 	"cli/rn/push.go", "cli/rn/session.go", "cli/serve/forwardbroker.go", "cli/serve/forwardpipe.go", "cli/serve/mcpbroker.go", "cli/serve/mcppipe.go",
 	"cmd/frostline/compare.go", "cmd/frostline/forward_context.go", "cmd/frostline/mcp.go", "cmd/frostline/rn.go", "session/keeper.go",
 	"codemode/takes/analyze.go", "cli/coderun/invoke.go", "codemode/run/broker_group_linux.go",
@@ -41,6 +41,7 @@ var hostPrograms = map[string]string{
 	"adapters/conditions/host_linux.go":      "systemd-run: the unit of a device's conditions keeper",
 	"adapters/conditions/keeper_linux.go":    "systemctl --user (is-active; set-property of a device unit's CPUQuota)",
 	"adapters/hostfacts/pause_linux.go":      "systemctl (freeze, thaw: device pause and device resume; show ActiveState of a unit that refuses either)",
+	"cli/rn/expo_metro.go":                   "the Expo project's own Metro (node)",
 	"cli/rn/push_build.go":                   "the project's exporter (npx), its Hermes compiler (perhaps under qemu-x86_64) and node",
 	"cli/rn/push_native.go":                  "git ls-files of the caller's own project",
 	"cli/team/owner_units.go":                "systemctl",

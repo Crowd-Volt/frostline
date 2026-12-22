@@ -35,10 +35,13 @@ var lockWait = 15 * time.Second
 
 // Options are the resolved arguments of `rn up`.
 type Options struct {
+	expo         *expoProject // the project to open in Expo Go; nil for an app of the caller's own
+	fetched      *expoGo      // the Expo Go this call fetched
 	App          string
 	Host         string
 	WaitFor      string
 	ConfigPath   string
+	Project      string // the Expo project whose Metro this session starts, when none answers
 	AppArgs      []string
 	UpOptions    []string
 	Forward      []int
@@ -78,16 +81,17 @@ func (e *Env) getenv(name string) string {
 
 // session is a running `rn up`: the front, its forwards and the control socket.
 type session struct {
-	env     *Env
-	opts    *Options
-	front   *Front
-	answer  func(map[string]any, bool)
-	dir     string
-	run     string
-	id      string
-	forward []sessionForward
-	mu      sync.Mutex
-	started bool // the device's `up` was sent: a failure after it leaves the device up
+	env      *Env
+	opts     *Options
+	front    *Front
+	answer   func(map[string]any, bool)
+	dir      string
+	run      string
+	id       string
+	metroLog string
+	forward  []sessionForward
+	mu       sync.Mutex
+	started  bool // the device's `up` was sent: a failure after it leaves the device up
 }
 
 type sessionForward struct {
@@ -159,7 +163,15 @@ func printJSON(w io.Writer, value any) {
 }
 
 func failure(w io.Writer, err error) int {
-	printJSON(w, map[string]any{"ok": false, "error": "rn", "message": err.Error()})
+	answer := map[string]any{"ok": false, "error": "rn", "message": err.Error()}
+	var hinted *nextError
+	if errors.As(err, &hinted) {
+		answer["next"] = hinted.next
+		if hinted.kind != "" {
+			answer["error"] = hinted.kind
+		}
+	}
+	printJSON(w, answer)
 	return 1
 }
 
@@ -219,6 +231,12 @@ func (e *Env) humanSummary(result map[string]any) {
 		row, _ := raw.(map[string]any)
 		lines = append(lines, fmt.Sprintf("  %-7s %s on this machine; the device uses %s", text(row, "role"), text(row, "local"), text(row, "device")))
 	}
+	if log := text(result, "metro_log"); log != "" {
+		lines = append(lines, "Edit a file and save it: the phone shows it. Metro's output: "+log)
+	}
+	if warning := text(result, "warning"); warning != "" {
+		lines = append(lines, "Warning: "+warning)
+	}
 	stop := "frostline down"
 	if e.Device != "" {
 		stop = "frostline --device " + e.Device + " down"
@@ -268,9 +286,8 @@ func (s *session) metroHint(ctx context.Context, o *Options, why string) string 
 	text := fmt.Sprintf("%s; start your packager on %s first (Frostline never starts Metro)", why, s.front.UpstreamName())
 	if c, err := dialTimeout(ctx, "tcp", net.JoinHostPort("::1", strconv.Itoa(o.Port)), time.Second); err == nil {
 		_ = c.Close()
-		return fmt.Sprintf("%s. Something listens on [::1]:%d, so Metro is bound to IPv6 only: start it with "+
-			"NODE_OPTIONS=--dns-result-order=ipv4first (or, for a bare React Native app, --host 127.0.0.1; Expo takes only "+
-			"--host localhost)", why, o.Port)
+		return fmt.Sprintf("%s. Something listens on [::1]:%d, so Metro is bound to IPv6 only: stop it and start it with: %s "+
+			"(a bare React Native app: npx react-native start --host 127.0.0.1 --port %d)", why, o.Port, metroLine("--dev-client", o.Port), o.Port)
 	}
 	if s.env.Context == "" {
 		text += ". This machine is the box that runs the device: to use a Metro on your laptop, run frostline rn up on the laptop " +
@@ -285,10 +302,10 @@ const held5353 = "UDP/5353 still held by this user"
 // bonjourNext turns that refusal into its fix. Expo's Metro advertises itself over Bonjour on UDP 5353 unless
 // EXPO_UNSTABLE_BONJOUR=0; where devices run as the caller's own user, a device cannot start beside it. MEASURED 2026-12-18
 // on a lab VM, Expo SDK 58: rn up failed with this message and the box's own next step (frostline report).
-func bonjourNext(result map[string]any) {
+func bonjourNext(result map[string]any, opt string, port int) {
 	if msg, _ := result["message"].(string); !ok(result) && strings.Contains(msg, held5353) {
-		result["next"] = "your packager holds UDP 5353 for Bonjour (Expo's Metro does by default): stop it, start it again " +
-			"with EXPO_UNSTABLE_BONJOUR=0 set, then run frostline rn up again"
+		result["next"] = "your packager holds UDP 5353 for Bonjour (Expo's Metro does by default): stop it, start it with: " +
+			metroLine(opt, port) + "   then run frostline rn up again"
 	}
 }
 
@@ -316,7 +333,7 @@ func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 }
 
 // nextError is a failure with its own hint for the next step: the box's, for a forward it did not start, or ours.
-type nextError struct{ msg, next string }
+type nextError struct{ msg, next, kind string } // kind is the answer's error word, "rn" when it has none
 
 func (e *nextError) Error() string { return e.msg }
 
@@ -329,6 +346,9 @@ func (s *session) fail(err error) int {
 	var hinted *nextError
 	if errors.As(err, &hinted) && hinted.next != "" {
 		next = hinted.next + "   (logs: " + s.run + ")"
+		if hinted.kind != "" {
+			result["error"] = hinted.kind
+		}
 	}
 	if s.started {
 		next = "the device is still up: frostline down, then run frostline rn up again. " + next
@@ -386,7 +406,15 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 	inner := answer
 	answer = func(result map[string]any, ready bool) { // every launch leaves its answer beside its logs
 		result["run"] = run
-		bonjourNext(result)
+		opt := "--dev-client"
+		if o.Project != "" {
+			opt = "--go"
+		}
+		bonjourNext(result, opt, o.Port)
+		if ok(result) && metroWatchesNothing(o.Port) {
+			result["warning"] = "this Metro was started with CI set: it does not watch your files, so a saved edit does not show. Stop it and start it with: " +
+				metroLine(opt, o.Port)
+		}
 		writeResult(run, result)
 		inner(result, ready)
 	}
@@ -395,6 +423,18 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 		LogPath: filepath.Join(run, "front.log"), EventsPath: filepath.Join(run, "events.jsonl"), PrewarmPath: filepath.Join(run, "prewarm.json"),
 	})
 	s := &session{env: e, front: front, dir: dir, run: run, answer: answer, opts: o}
+	lock, err := s.lockSession(ctx)
+	if err != nil {
+		return s.fail(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if o.Project != "" { // after the lock, which then stays until this Metro has ended: the next session starts its own
+		stop, merr := s.projectMetro(ctx, o)
+		if merr != nil {
+			return s.fail(merr)
+		}
+		defer stop()
+	}
 	if failures := s.preflight(ctx, o); len(failures) > 0 {
 		parts := make([]string, len(failures))
 		for i, f := range failures {
@@ -407,11 +447,6 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 		}, false)
 		return 1
 	}
-	lock, err := s.lockSession(ctx)
-	if err != nil {
-		return s.fail(err)
-	}
-	defer func() { _ = lock.Close() }()
 	socketPath := filepath.Join(dir, "control")
 	if len(socketPath) > maxSocketPath {
 		return s.fail(fmt.Errorf("the RN state folder %s is too long for the session's control socket (%d characters, at most %d): set XDG_STATE_HOME to a shorter folder",
@@ -546,6 +581,9 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		result["message"] = fmt.Sprintf("the forward for port %s ended while the app started", strings.Join(ended, ", "))
 	}
 	result["front_log"] = filepath.Join(h.run, "front.log")
+	if s.metroLog != "" {
+		result["metro_log"] = s.metroLog
+	}
 	receipt := map[string]any{}
 	for _, key := range []string{"state", "seconds", "status"} {
 		if value, found := h.prewarm[key]; found {
@@ -621,6 +659,9 @@ func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn
 		out["session"], out["keeper_pid"] = nilIfEmpty(s.id), os.Getpid()
 		if s.opts != nil { // what a later rn up compares before it adopts this session (adoptable)
 			out["rn_app"], out["metro_port"], out["forward_ports"] = s.opts.App, s.opts.Port, append([]int{}, s.opts.Forward...)
+		}
+		if s.metroLog != "" {
+			out["metro_log"] = s.metroLog
 		}
 		rows := make([]any, len(s.forward))
 		for i, f := range s.forward {

@@ -60,7 +60,13 @@ func fakeFront(args []string) int {
 			return say(`{"ok":false,"error":"timeout","near_matches":["Welcome to Expo"]}`)
 		}
 		return say(`{"ok":true}`)
+	case "fake-node":
+		return fakeNode(dir, args[1:])
 	case "app": // rn push adds its app
+		if len(args) > 1 && args[1] == "list" {
+			data, _ := os.ReadFile(filepath.Join(dir, "apps.json")) //nolint:gosec // the test's own file
+			return say(`{"ok":true,"apps":[` + string(data) + `]}`)
+		}
 		_ = appendFile(filepath.Join(dir, "app.log"), strings.Join(args, " ")+"\n")
 		_, _ = os.Stderr.WriteString("frostline app add: first launch of this build\n")
 		if os.Getenv("RN_FAKE_APP_REFUSE") != "" {
