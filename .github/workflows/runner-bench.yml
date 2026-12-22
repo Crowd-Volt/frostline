@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: runner-bench-${{ github.ref }}
+  group: runner-bench-x86probe2-${{ github.ref }}
   cancel-in-progress: true
 defaults:
   run:
@@ -18,65 +18,71 @@ env:
   X86SIM_URL: https://github.com/x86sim/x86sim/releases/download/v0.18.0/x86sim-0.18.0-x86_64.AppImage
   X86SIM_SHA256: 64bc07a8d1a887876b0814e8fee9350ed1f80aa4d06b5284c179dc64f74247bc
 jobs:
-  frostline:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-    steps:
-      - name: Runner facts
-        run: date -u; nproc; free -m; swapon --show; lscpu | head -25; uname -r; df -h / /mnt || true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Get the sample app
-        run: |
-          mkdir -p "$RUNNER_TEMP/app" && cd "$RUNNER_TEMP/app"
-          curl -fsSL --retry 3 -o app.tgz "$APP_URL" && echo "$APP_SHA256  app.tgz" | sha256sum -c && tar xzf app.tgz
-      - uses: ./
-        with: { version: v0.2.0, cache: 'false', comment: 'false' }
-      - name: One device, a few taps, the MCP shapes
-        run: |
-          date -u
-          app=$RUNNER_TEMP/app/frostline-sample-paritylab/ParityLab.app
-          time frostline app add "$app" --json
-          time frostline up ParityLab --device b1 --minutes 120 --json
-          time frostline --device b1 tap "Landscape Hit" --expect-visible 'hits=L0|T0|B0' --json
-          for i in 1 2 3; do time frostline --device b1 tap "Leading Edge" --expect-visible "hits=L$i|T0|B0" --json; done
-          frostline mcp --help || true
-          frostline --device b1 look --json | head -c 3000
-          free -m; swapon --show; cat /sys/kernel/mm/ksm/run; frostline status --json | head -c 4000
-      - name: What the box says after a while
-        if: always()
-        run: frostline device list --json | head -c 3000; frostline wait --for background-idle --timeout 600 --json || true; date -u; free -m
   x86sim:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
+    env:
+      X86SIM_CI_DIR: /tmp/x86sim-ci
+      X86SIM_NO_AUTO_AOT: '1'
     steps:
       - name: Runner facts
-        run: date -u; nproc; free -m; swapon --show; lscpu | head -25; uname -r; df -h / /mnt || true; lsblk; modinfo zram | head -3 || true; ls /sys/kernel/mm/ksm && cat /sys/kernel/mm/ksm/run
+        run: |
+          date -u; nproc; free -m; swapon --show; lscpu | head -25; uname -r; df -hT / /mnt || true; lsblk; modinfo zram | head -3 || true
+          cat /sys/kernel/mm/ksm/run || true; loginctl show-user "$USER" 2>&1 | head; id; systemctl --user status 2>&1 | head -5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: x86sim/x86sim
+          ref: 629d26c87fa292bdafedea2974c3fece9ad1e837 # v0.18.0
+          path: x86sim-src
+          persist-credentials: false
       - name: Get the sample app and the pinned x86Sim release
         run: |
           mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/img" && cd "$RUNNER_TEMP/app"
           curl -fsSL --retry 3 -o app.tgz "$APP_URL" && echo "$APP_SHA256  app.tgz" | sha256sum -c && tar xzf app.tgz
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/img/x86sim.AppImage" "$X86SIM_URL" && echo "$X86SIM_SHA256  $RUNNER_TEMP/img/x86sim.AppImage" | sha256sum -c
-      - id: sim
-        uses: x86sim/x86sim@629d26c87fa292bdafedea2974c3fece9ad1e837 # v0.18.0
-        with:
-          devices: 1
-          version: ${{ runner.temp }}/img/x86sim.AppImage
-          cache: 'false'
-      - name: One device, a few taps, the MCP shapes
+          # as x86Sim's action.yml: /mnt/x86sim when there is a /mnt and sudo needs no password
+          d=$HOME/x86sim-data; if [ -d /mnt ] && sudo -n true; then d=/mnt/x86sim; fi
+          sudo mkdir -p "$d" && sudo chown "$(id -u):$(id -g)" "$d"
+          { echo "X86SIM_DATA=$d/data"; echo "X86SIM_CACHE=$d/cache"; } >> "$GITHUB_ENV"
+      - name: x86sim-ci.sh install
+        run: x86sim-src/ci/x86sim-ci.sh install "$RUNNER_TEMP/img/x86sim.AppImage"
+      - name: x86sim-ci.sh prepare
+        run: date -u; time x86sim-src/ci/x86sim-ci.sh prepare; date -u; df -h / /mnt
+      - name: x86sim-ci.sh boot 1
+        run: date -u; time x86sim-src/ci/x86sim-ci.sh boot 1; date -u; free -m
+      - name: One device, a few taps
         run: |
-          date -u; df -h / /mnt; free -m
           app=$RUNNER_TEMP/app/frostline-sample-paritylab/ParityLab.app
           x86sim pool status --pool ci; x86sim limits; x86sim pool ksm
-          p=$(x86sim pool take --pool ci --ttl 7000); echo "took $p"
+          p=$(x86sim pool take --pool ci --ttl 14000); echo "took $p"
           time x86sim install "$p" "$app"
           time x86sim launch "$p" dev.frostline.parity.lab
-          time x86sim --phone "$p" wait-for "Landscape Hit" --timeout 120
-          time x86sim --phone "$p" tap "Landscape Hit" --after none
-          time x86sim --phone "$p" expect 'hits=L0|T0|B0' --timeout 30
-          for i in 1 2 3; do time { x86sim --phone "$p" tap "Leading Edge" --after none; x86sim --phone "$p" expect "hits=L$i|T0|B0" --timeout 30; }; done
-          x86sim aot status || true; x86sim aot app --help || true
-          x86sim pool status --pool ci; free -m
+          time x86sim --phone "$p" wait-for "Landscape Hit" --timeout 300
+          x86sim --phone "$p" tap "Landscape Hit" --after none
+          time x86sim --phone "$p" expect 'hits=L0|T0|B0' --timeout 60; date -u
+          for i in 1 2 3 4 5; do time { x86sim --phone "$p" tap "Leading Edge" --after none; x86sim --phone "$p" expect "hits=L$i|T0|B0" --timeout 30; }; done
+          x86sim --phone "$p" snapshot; x86sim aot status || true; x86sim pool status --pool ci; free -m
+          x86sim-src/ci/x86sim-ci.sh down
+      - name: A lean base with the app in it, zram and KSM as docs/LIMITS.md advises, then more devices
+        run: |
+          set -x
+          app=$RUNNER_TEMP/app/frostline-sample-paritylab/ParityLab.app
+          x86sim saved restore ci-base bench-prep
+          x86sim aot --device bench-prep features preset lean
+          x86sim start bench-prep --wait 120 && time x86sim --phone bench-prep wait home 900
+          time X86SIM_APP_AOT=sync x86sim install bench-prep "$app"
+          x86sim launch bench-prep dev.frostline.parity.lab; time x86sim --phone bench-prep wait-for "Landscape Hit" --timeout 300
+          x86sim stop bench-prep; time x86sim saved save bench-prep bench-base --replace; x86sim device delete bench-prep
+          swapon --show; sudo swapoff -a
+          sudo modprobe zram || { sudo apt-get update -q; sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"; sudo modprobe zram; }
+          sudo apt-get install -y -q systemd-zram-generator
+          printf '[zram0]\nzram-size = ram / 2\ncompression-algorithm = zstd\nswap-priority = 100\n' | sudo tee /etc/systemd/zram-generator.conf
+          sudo systemctl daemon-reload && sudo systemctl start systemd-zram-setup@zram0.service; swapon --show; zramctl
+          echo 1000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan; echo 1 | sudo tee /sys/kernel/mm/ksm/run
+          for n in 1 2 3 4 5 6; do
+            date -u; time x86sim pool up $n --pool bench --from bench-base --wait 300 || { x86sim pool status --pool bench; break; }
+            x86sim pool status --pool bench; x86sim limits; free -m; zramctl; df -h /mnt /
+          done
       - name: What it looked like
         if: always()
-        run: ps aux --sort -%cpu | head -40; free -m; df -h / /mnt; x86sim pool status --pool ci || true
+        run: ps aux --sort -%cpu | head -40; free -m; df -h / /mnt; x86sim pool status --pool ci || true; sudo dmesg | tail -20
