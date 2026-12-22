@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"time"
 
 	"frostline/api/wire"
@@ -11,23 +14,27 @@ import (
 )
 
 // receiptWait is the most the word that a recording arrived may take. The recording is the caller's already, so a box that does not
-// answer costs this wait and nothing else.
+// answer costs this wait and a line that says so. A Ctrl-C ends it: nothing reads interrupts once the call is over.
 const receiptWait = 10 * time.Second
 
 // settleTake ends a call that recorded, by the same way the call went (callerio.Receipt).
-func (app *frontend) settleTake(ctx context.Context, receipt *callerio.Receipt, call *wire.Call, written bool) string {
+func (app *frontend) settleTake(ctx context.Context, receipt *callerio.Receipt, call *wire.Call, written bool, interrupts chan<- os.Signal) string {
 	contextName := ""
 	if app.remote != nil && app.remoteContext != nil {
 		contextName = app.remoteContext.Name
 	}
-	return receipt.Settle(call, written, contextName, func(word *wire.Call) {
-		short, cancel := context.WithTimeout(ctx, receiptWait)
-		defer cancel()
+	ctx, cancel := context.WithTimeout(ctx, receiptWait)
+	defer cancel()
+	kept, note := receipt.Settle(ctx, call, written, contextName, func(ctx context.Context, word *wire.Call) (wire.Exit, error) {
+		signal.Stop(interrupts)
 		quiet := local.Streams{Stdout: io.Discard, Stderr: io.Discard}
 		if app.remote != nil {
-			_, _ = app.remote.Call(short, word, &callerio.Transfer{}, quiet, nil, nil)
-			return
+			return app.remote.Call(ctx, word, &callerio.Transfer{}, quiet, nil, nil)
 		}
-		_, _ = app.client.Call(short, word, nil, quiet, nil, nil)
+		return app.client.Call(ctx, word, nil, quiet, nil, nil)
 	})
+	if note != "" {
+		_, _ = fmt.Fprintln(app.stderr, "frostline:", note)
+	}
+	return kept
 }

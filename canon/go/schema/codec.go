@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"strings"
 )
@@ -19,11 +20,14 @@ type Arguments interface {
 	decodedArgs()
 }
 
-// EncodeArgs converts parsed arguments to the JSON argument object carried by a call.
+// EncodeArgs converts parsed arguments to the JSON argument object carried by a call. An argument that was not given is left out: a
+// core from before the argument refuses its name, null or not.
 func EncodeArgs(verb string, values RawArgs) (json.RawMessage, error) {
 	if values == nil {
 		values = RawArgs{}
 	}
+	values = maps.Clone(values)
+	maps.DeleteFunc(values, func(_ string, value json.RawMessage) bool { return string(value) == "null" })
 	data, err := json.Marshal(values)
 	if err != nil {
 		return nil, err

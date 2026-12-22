@@ -56,12 +56,16 @@ var (
 	ErrTakeNone    = errors.New("no such recording")
 	ErrTakeExists  = errors.New("the recording's folder is taken")
 	ErrTakeSpace   = errors.New("no room for the recording")
+	ErrTakeBusy    = errors.New("the recording is in use")
 	ErrTakeSession = errors.New("the recording's source session is not the device's now")
 )
 
 // TakeKeptError is ErrTakeExists where the name is held by a take that a call waited for and that its caller never confirmed. Device is
-// the one it was recorded on ("" is the account's default).
-type TakeKeptError struct{ Device string }
+// the one it was recorded on ("" is the account's default), Made when it began.
+type TakeKeptError struct {
+	Made   time.Time
+	Device string
+}
 
 func (e *TakeKeptError) Error() string {
 	return "the recording's folder is taken by one that was not confirmed"
@@ -279,8 +283,13 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	case errors.Is(err, ErrTakeNone):
 		return r.refuseNoTake()
 	case errors.As(err, &kept):
-		return r.refuse(cliFail("ownership", "nothing was recorded: the box still has the last recording into "+r.out()+", because nothing said that it arrived",
-			map[string]any{"next": stopCommand(r.out(), kept.Device) + "   (returns it and frees the name; then repeat), or record into another folder"}))
+		// another folder first: the held recording may be another machine's, and two recordings in one folder mix their frames
+		return r.refuse(cliFail("ownership", "nothing was recorded: the box still has a recording into "+r.out()+", made "+kept.Made.UTC().Format("2006-01-02 15:04:05 UTC")+
+			", and nothing said that it arrived. It may come from another machine that uses your account",
+			map[string]any{"next": "record into another folder. If the recording on the box is yours, " + stopCommand(r.out(), kept.Device) + " returns it"}))
+	case errors.Is(err, ErrTakeBusy):
+		return r.refuse(cliFail("busy", "the recording into "+r.out()+" is still ending, or another call is using it: nothing was changed",
+			map[string]any{"next": "try again in a few seconds"}))
 	case errors.Is(err, ErrTakeExists):
 		return r.refuse(cliFail("ownership", "recording evidence already exists; use a new output directory", nil))
 	case errors.Is(err, ErrTakeSpace):
@@ -426,7 +435,7 @@ func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 		// the sender or its authorization changed between admission and the step's start: nothing started
 		_ = take.Discard(context.WithoutCancel(ctx))
 		return service.RefusedFailure().Outcome(), nil
-	case err != nil && !background && (r.finished(take) || r.Folders.Kept(context.WithoutCancel(ctx), output(take))):
+	case err != nil && !background && (r.finished(take) || r.Folders.Kept(output(take))):
 		// the take ran and ended in a failure of its own (a still screen, no first frame), or its recorder was cut off with frames on the
 		// disk: its folder is kept and handed over
 		failed := failureOf(err)

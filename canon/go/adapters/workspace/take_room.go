@@ -223,12 +223,15 @@ func NameTake(take *os.Root, out string, foreground bool) {
 }
 
 // KeptTake says a take that a call waited for holds its name with nobody at it: its recorder is gone and no call has it open. device is
-// the one it was recorded on ("" is the account's default).
-func KeptTake(take string, bad error) (device string, kept bool) {
+// the one it was recorded on ("" is the account's default), made when it began.
+func KeptTake(take string, bad error) (device string, made time.Time, kept bool) {
 	if foreground, err := TakeMarked(take, TakeForeground, bad); err != nil || !foreground || !recorderGone(take) || !unlocked(take, "identity.json") {
-		return "", false
+		return "", time.Time{}, false
 	}
-	return describeTake(take).Device, true
+	if identity, err := os.Lstat(filepath.Join(take, "identity.json")); err == nil {
+		made = identity.ModTime()
+	}
+	return describeTake(take).Device, made, true
 }
 
 // readNote is one of the core's own small files in a take.

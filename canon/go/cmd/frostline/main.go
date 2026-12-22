@@ -441,7 +441,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if callerio.StreamsInput(catalog, verb, args) {
 		streams.Stdin = app.stdin
 	}
-	var receipt callerio.Receipt
+	receipt := callerio.Receipt{Transfer: transfer}
 	if verb == "record" {
 		streams.Event = receipt.Event
 	}
@@ -461,7 +461,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	} else {
 		reply, err = app.client.Call(ctx, call, transfer.Files, streams, interrupts, publish)
 	}
-	kept := app.settleTake(ctx, &receipt, call, written) // the command that returns a recording that did not arrive, "" for every other call
+	kept := app.settleTake(ctx, &receipt, call, written, interrupts) // the command that returns a recording that did not arrive, "" for every other call
 	if errors.Is(err, local.ErrInterrupted) {
 		if kept != "" {
 			_, _ = fmt.Fprintln(app.stderr, "frostline:", kept)

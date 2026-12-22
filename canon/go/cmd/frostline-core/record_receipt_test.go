@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,16 +48,29 @@ func (s *frameSteps) Run(_ context.Context, _ ports.RunAs, in *ports.RecordIn) (
 // takeBox is the core with the real custody, verb and socket, and a recorder that only writes a frame.
 type takeBox struct {
 	*box
-	steps *frameSteps
 	verb  *lifecycleverbs.Record
 	store *blobStore
+	mu    sync.Mutex // verb.Steps: a test changes the recorder between the calls the core serves
+}
+
+// records sets the recorder of the calls that follow.
+func (b *takeBox) records(steps ports.RecordSteps) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.verb.Steps = steps
+}
+
+func (b *takeBox) serve(ctx context.Context, c *service.Request) (service.Reply, error) {
+	b.mu.Lock()
+	verb := *b.verb
+	b.mu.Unlock()
+	return verb.Handle(ctx, c)
 }
 
 func newTakeBox(t *testing.T) *takeBox {
 	t.Helper()
-	b := &takeBox{steps: &frameSteps{t: t, size: 40_000}}
-	handler := func(ctx context.Context, c *service.Request) (service.Reply, error) { return b.verb.Handle(ctx, c) }
-	b.box = newBoxPark(t, time.Second, map[string]service.Handler{"record": handler}, nil,
+	b := &takeBox{}
+	b.box = newBoxPark(t, time.Second, map[string]service.Handler{"record": b.serve}, nil,
 		func(ctx context.Context, p principal.Principal, size int64, src *os.File) (string, error) {
 			return b.store.parkArtifact(ctx, p.Account, p.UID, size, src)
 		}, func(p principal.Principal, shas []string) { b.store.releaseParked(p.UID, shas) },
@@ -74,7 +89,7 @@ func newTakeBox(t *testing.T) *takeBox {
 			alive := func() service.Judge {
 				return service.Judge{Now: time.Now(), BootID: boot, Runs: func(int, uint64) bool { return true }}
 			}
-			b.verb = &lifecycleverbs.Record{Steps: b.steps, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}, Sessions: &lifecycleverbs.Session{Store: owners, State: state},
+			b.verb = &lifecycleverbs.Record{Steps: &frameSteps{t: t, size: 40_000}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}, Sessions: &lifecycleverbs.Session{Store: owners, State: state},
 				Reads: lifecycleverbs.Reads{Judge: alive, Now: time.Now}}
 		})
 	return b
@@ -95,10 +110,10 @@ func (b *takeBox) takes(t *testing.T) (dirs []string) {
 
 // told is what the caller of a record call was left with.
 type told struct {
-	call           *wire.Call
-	next, out, err string
-	code           int
-	written        bool
+	call                 *wire.Call
+	next, note, out, err string
+	code                 int
+	written              bool
 }
 
 // front makes a record call as the CLI does (cmd/frostline callCore): the output published by its transfer, the box told once it is.
@@ -115,7 +130,7 @@ func (b *takeBox) front(t *testing.T, device string, words map[string]any, sink 
 	raw, err = json.Marshal(args)
 	must(t, err)
 	said := &told{call: &wire.Call{V: wire.Version, ID: "c1", Verb: "record", Args: raw, Device: wire.DeviceID(device), Reply: wire.ReplyText, Output: wire.OutputJSON, Cwd: "/"}}
-	var receipt callerio.Receipt
+	receipt := callerio.Receipt{Transfer: transfer}
 	var stdout, stderr bytes.Buffer
 	client := local.Client{Socket: b.sock}
 	exit, _ := client.Call(t.Context(), said.call, nil, local.Streams{Stdout: &stdout, Stderr: &stderr, Event: receipt.Event}, nil,
@@ -127,9 +142,10 @@ func (b *takeBox) front(t *testing.T, device string, words map[string]any, sink 
 			said.written = publishErr == nil
 			return publishErr
 		})
-	said.next = receipt.Settle(said.call, said.written, "", func(word *wire.Call) {
-		_, wordErr := client.Call(t.Context(), word, nil, local.Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
-		must(t, wordErr)
+	limit, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	said.next, said.note = receipt.Settle(limit, said.call, said.written, "", func(ctx context.Context, word *wire.Call) (wire.Exit, error) {
+		return client.Call(ctx, word, nil, local.Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
 	})
 	said.code, said.out, said.err = exit.Code, stdout.String(), stderr.String()
 	return said
@@ -169,7 +185,7 @@ func TestAForegroundTakeThatDidNotArriveStays(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel() // each waits out the stop of a take without a summary
 			b := newTakeBox(t)
-			b.steps.size = tc.size
+			b.records(&frameSteps{t: t, size: tc.size})
 			dir := filepath.Join(t.TempDir(), "my take")
 			if tc.block {
 				must(t, os.MkdirAll(dir, 0o700))
@@ -185,7 +201,8 @@ func TestAForegroundTakeThatDidNotArriveStays(t *testing.T) {
 			}
 			for _, device := range []string{"dev", "other"} { // the name is the caller's folder, whatever the device
 				again := b.front(t, device, map[string]any{"out": dir, "seconds": 1}, nil)
-				if again.code == 0 || !strings.Contains(again.out, back+"   (returns it and frees the name") || len(b.takes(t)) != 1 {
+				if again.code == 0 || !strings.Contains(again.out, `"next":"record into another folder. If the recording on the box is yours, `+back+` returns it"`) ||
+					!strings.Contains(again.out, "made "+time.Now().UTC().Format("2006-01-02 ")) || len(b.takes(t)) != 1 {
 					t.Fatalf("a repeat on %s: exit %d %s", device, again.code, again.out)
 				}
 			}
@@ -207,10 +224,144 @@ func TestAForegroundTakeThatDidNotArriveStays(t *testing.T) {
 	}
 }
 
+// endingSteps is a recorder that records until its call ends, and then takes a while to end.
+type endingSteps struct {
+	began chan struct{}
+	frameSteps
+	ends time.Duration
+}
+
+func (s *endingSteps) Run(ctx context.Context, as ports.RunAs, in *ports.RecordIn) (ports.StopAnswer, error) {
+	_, _ = s.frameSteps.Run(ctx, as, in)
+	close(s.began)
+	<-ctx.Done()
+	time.Sleep(s.ends)
+	return nil, errors.New("signal: killed")
+}
+
+// A caller whose link dropped runs the command it was given at once, while the recorder of its lost call still ends: it gets the recording.
+func TestAStopRightAfterTheLinkDroppedReturnsTheRecording(t *testing.T) {
+	t.Parallel()
+	b := newTakeBox(t)
+	steps := &endingSteps{frameSteps: frameSteps{t: t, size: 40_000}, began: make(chan struct{}), ends: takeWait + 500*time.Millisecond}
+	b.records(steps)
+	dir := filepath.Join(t.TempDir(), "take")
+	raw, err := json.Marshal(map[string]any{"out": dir, "seconds": 5})
+	must(t, err)
+	conn := dial(t, b.sock)
+	must(t, conn.Send(call("record", "dev", string(raw), nil)))
+	<-steps.began
+	must(t, conn.Close())
+	if got := b.front(t, "dev", map[string]any{"out": dir, "stop": true}, nil); got.code != 0 || !got.written || !there(filepath.Join(dir, "frames", "000000.png")) || len(b.takes(t)) != 0 {
+		t.Fatalf("%+v, on the box %v", got, b.takes(t))
+	}
+}
+
+// hold has the lock of the one recording on the box, as another call or a sweep has it, until the test lets go.
+func (b *takeBox) hold(t *testing.T) *os.File {
+	t.Helper()
+	held, err := os.Open(filepath.Join(b.take(t), "identity.json"))
+	must(t, err)
+	must(t, syscall.Flock(int(held.Fd()), syscall.LOCK_EX))
+	return held
+}
+
+// A recording that somebody has open is in use, never "no recording": a call waits for it, says so when that takes too long, and the
+// front says its word again.
+func TestARecordingInUseIsWaitedFor(t *testing.T) {
+	lost := func(context.Context, wire.Artifact, *os.File) error { return errors.New("lost") }
+	for name, tc := range map[string]struct {
+		does func(t *testing.T, b *takeBox, dir, word string)
+		held time.Duration
+	}{
+		"the word waits": {func(t *testing.T, b *takeBox, _, word string) {
+			if said := roundTrip(t, b.sock, call("record", "dev", word, nil)); said.exit == nil || said.exit.Code != 0 || len(b.takes(t)) != 0 {
+				t.Fatalf("%+v, on the box %v", said.exit, b.takes(t))
+			}
+		}, takeWait / 4},
+		"the word is refused as busy": {func(t *testing.T, b *takeBox, dir, word string) {
+			said := roundTrip(t, b.sock, call("record", "dev", word, nil))
+			if said.exit == nil || said.exit.Error == nil || said.exit.Error.Code != wire.CodeBusy || !strings.Contains(said.out+said.errText, dir+" is still ending") || len(b.takes(t)) != 1 {
+				t.Fatalf("%+v %s%s", said.exit, said.out, said.errText)
+			}
+		}, 2 * takeWait},
+		"the front says it again": {func(t *testing.T, b *takeBox, dir, _ string) {
+			receipt := callerio.Receipt{Transfer: &callerio.Transfer{}}
+			must(t, receipt.Event(wire.Event{Kind: wire.EventTake, Data: []byte(`{"instance":"` + b.instance(t) + `"}`)}))
+			client, words, recorded := local.Client{Socket: b.sock}, map[wire.CallID]int{}, call("record", "dev", `{"out":"`+dir+`"}`, nil)
+			next, note := receipt.Settle(t.Context(), &recorded, true, "", func(ctx context.Context, word *wire.Call) (wire.Exit, error) {
+				words[word.ID]++
+				return client.Call(ctx, word, nil, local.Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
+			})
+			if next != "" || note != "" || len(words) != 2 || len(b.takes(t)) != 0 {
+				t.Fatalf("said %v: %q %q, on the box %v", words, next, note, b.takes(t))
+			}
+		}, takeWait + time.Second},
+		"a repeat waits": {func(t *testing.T, b *takeBox, dir, _ string) {
+			if again := b.front(t, "dev", map[string]any{"out": dir, "seconds": 1}, nil); again.code != 1 || !strings.Contains(again.out, "If the recording on the box is yours") {
+				t.Fatalf("%+v", again)
+			}
+		}, takeWait / 4},
+		"let go of meanwhile": {func(t *testing.T, b *takeBox, dir, _ string) {
+			must(t, os.WriteFile(filepath.Join(b.take(t), "cancelled"), nil, 0o600))
+			if got := b.front(t, "dev", map[string]any{"out": dir, "stop": true}, nil); got.code != 2 || !strings.Contains(got.out, "no recording at") {
+				t.Fatalf("%+v", got)
+			}
+		}, takeWait / 4},
+		"another device's": {func(t *testing.T, b *takeBox, dir, _ string) {
+			start := time.Now()
+			if got := b.front(t, "other", map[string]any{"out": dir, "stop": true}, nil); got.code != 2 || !strings.Contains(got.out, "no recording at") || time.Since(start) > takeWait {
+				t.Fatalf("after %v: %+v", time.Since(start), got)
+			}
+		}, 2 * takeWait},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newTakeBox(t)
+			dir := filepath.Join(t.TempDir(), "take")
+			b.front(t, "dev", map[string]any{"out": dir, "seconds": 1}, lost)
+			word := `{"out":"` + dir + `","received":"` + b.instance(t) + `"}`
+			held := b.hold(t)
+			timer := time.AfterFunc(tc.held, func() { _ = held.Close() })
+			defer func() { timer.Stop(); _ = held.Close() }()
+			tc.does(t, b, dir, word)
+		})
+	}
+}
+
+// A call that is over stops waiting.
+func TestACancelledCallDoesNotWaitForARecording(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	tries := 0
+	_, err := openWithin(ctx, time.Minute, func() (*recordDirectory, error) { tries++; cancel(); return nil, errRecordBusy })
+	if tries != 1 || !errors.Is(err, errRecordBusy) {
+		t.Fatalf("tried %d times: %v", tries, err)
+	}
+}
+
+// The look at a held name takes the recording's locks for a moment, so it waits for a removal, which would find them held and leave the
+// recording.
+func TestTheLookAtAHeldNameWaitsForARemoval(t *testing.T) {
+	var b archiveBudget
+	out, yes, looked := "/caller/take", true, make(chan struct{})
+	b.mu.Lock()
+	go func() {
+		_ = b.takeExists(t.Context(), t.TempDir(), 1000, &schema.RecordArgs{Out: &out, Background: &yes})
+		close(looked)
+	}()
+	select {
+	case <-looked:
+		t.Error("it looked while the recordings are being changed")
+	case <-time.After(100 * time.Millisecond):
+	}
+	b.mu.Unlock()
+	<-looked
+}
+
 // A remote front is told of an output that it fetches after the call. When it never does, the take stays; its box may drop the blob.
 func TestAForegroundTakeARemoteCallerNeverFetchedStays(t *testing.T) {
 	b := newTakeBox(t)
-	b.steps.size = 5 << 20
+	b.records(&frameSteps{t: t, size: 5 << 20})
 	remote := call("record", "dev", `{"out":"/laptop/take","seconds":1}`, nil)
 	remote.Origin = wire.OriginServe
 	conn := dial(t, b.sock)
@@ -289,14 +440,19 @@ func TestAWrongWordLetsNothingGo(t *testing.T) {
 	}
 }
 
-// instance is the name of the one recording on the box.
-func (b *takeBox) instance(t *testing.T) string {
+// take is the one recording on the box, and instance its name.
+func (b *takeBox) take(t *testing.T) string {
 	t.Helper()
 	held := b.takes(t)
 	if len(held) != 1 {
 		t.Fatalf("one recording is on the box, not %v", held)
 	}
-	raw, err := os.ReadFile(filepath.Join(held[0], "identity.json"))
+	return held[0]
+}
+
+func (b *takeBox) instance(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(b.take(t), "identity.json"))
 	must(t, err)
 	var identity takeIdentity
 	must(t, json.Unmarshal(raw, &identity))
@@ -306,12 +462,13 @@ func (b *takeBox) instance(t *testing.T) string {
 // A recorder that was cut off with frames on the disk leaves them to the caller; one that recorded nothing leaves no take behind.
 func TestAForegroundTakeThatWasCutOff(t *testing.T) {
 	b := newTakeBox(t)
-	b.steps.fail = errors.New("signal: killed")
+	killed := errors.New("signal: killed")
+	b.records(&frameSteps{t: t, size: 40_000, fail: killed})
 	dir := filepath.Join(t.TempDir(), "take")
 	if said := b.front(t, "dev", map[string]any{"out": dir, "seconds": 1}, nil); said.code == 0 || !there(filepath.Join(dir, "frames", "000000.png")) || len(b.takes(t)) != 0 {
 		t.Fatalf("the frames it got: %+v, on the box %v", said, b.takes(t))
 	}
-	b.steps.none = true
+	b.records(&frameSteps{t: t, fail: killed, none: true})
 	if said := b.front(t, "dev", map[string]any{"out": dir, "seconds": 1}, nil); said.code == 0 || said.written || len(b.takes(t)) != 0 {
 		t.Fatalf("nothing was recorded: %+v, on the box %v", said, b.takes(t))
 	}

@@ -116,8 +116,8 @@ func (f *fakeFolders) Stop(_ context.Context, dir string, _ time.Duration) (port
 	f.dir = dir
 	return f.summary, f.already, f.stopErr
 }
-func (f *fakeFolders) Complete(string) bool              { return f.complete }
-func (f *fakeFolders) Kept(context.Context, string) bool { return f.kept }
+func (f *fakeFolders) Complete(string) bool { return f.complete }
+func (f *fakeFolders) Kept(string) bool     { return f.kept }
 
 type recordHarness struct {
 	*downHarness
@@ -507,10 +507,13 @@ func TestARecordingThatDidNotArriveIsNamedWithItsCommand(t *testing.T) {
 		!strings.Contains(said.String(), "the call was interrupted; the recording is kept") {
 		t.Fatalf("its call was cancelled: %+v %v %s", reply, err, said.String())
 	}
-	for device, want := range map[string]string{"": "frostline record --stop '/caller/my take'   (", "d2": "frostline record --stop '/caller/my take' --device d2   ("} {
-		h.takes.beginErr = &TakeKeptError{Device: device}
+	made := time.Date(2026, 12, 22, 18, 31, 5, 0, time.UTC)
+	for device, want := range map[string]string{"": "'/caller/my take' returns it", "d2": "'/caller/my take' --device d2 returns it"} {
+		want = "record into another folder. If the recording on the box is yours, frostline record --stop " + want
+		h.takes.beginErr = &TakeKeptError{Device: device, Made: made}
 		reply, _, _, obj := h.call(`{"out":"/caller/my take","seconds":2}`, wire.OutputJSON)
-		if next := answerText(obj["next"]); reply.Code == 0 || obj["error"] != "ownership" || !strings.HasPrefix(next, want) || !errors.Is(h.takes.beginErr, ErrTakeExists) {
+		if next := answerText(obj["next"]); reply.Code == 0 || obj["error"] != "ownership" || next != want || !errors.Is(h.takes.beginErr, ErrTakeExists) ||
+			!strings.Contains(answerText(obj["message"]), "made 2026-12-22 18:31:05 UTC, and nothing said that it arrived. It may come from another machine") {
 			t.Errorf("the name is held on %q: exit %d %v", device, reply.Code, obj)
 		}
 	}
@@ -590,6 +593,10 @@ func TestNoRecordingAtTheFolderIsNotFoundWithExit2(t *testing.T) {
 		}
 	}
 	h := newRecord(t, liveDocs())
+	h.takes.openErr = ErrTakeBusy
+	if reply, _, _, obj := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputJSON); reply.Err == nil || reply.Err.Code != wire.CodeBusy || obj["error"] != "busy" || obj["next"] != "try again in a few seconds" {
+		t.Fatalf("one in use: %+v %v", reply, obj)
+	}
 	h.takes.openErr = ErrTakeNone
 	_, _, errOut, _ := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputHuman)
 	if !strings.Contains(errOut, "No recording at /tmp/rb-none (no running take of yours, no finished one)") || strings.Contains(errOut, "Nothing on screen") ||

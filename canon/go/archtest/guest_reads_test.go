@@ -260,6 +260,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/callerio/flow_tree.go:publishFlowModes",                     // host: the staged copy of the flow folder, made by this call
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file
 		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
+		"cli/callerio/output_sync.go:syncOutput",                         // host: the folders above the caller's own output directory, to sync them
 		"cli/callerio/transfer.go:installedState",                        // host: reads installed host configuration
 		"cmd/frostline/extension_linux.go:openExtension",                 // host: opens the caller's extension file without following links
 		"cli/local/namespace.go:ReadKitFile",                             // host: reads fixed metadata names in the installed kit

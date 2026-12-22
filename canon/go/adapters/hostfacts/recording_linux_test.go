@@ -185,7 +185,7 @@ func TestStopOfADeadRecorderReturnsTheFramesOnDisk(t *testing.T) {
 		k.write(filepath.Join("frames", name), []byte("png"))
 	}
 	k.write("live.json", []byte(`{"state":"recording","frames_written":2}`))
-	if !(Recordings{}).Kept(t.Context(), k.dir) {
+	if !(Recordings{}).Kept(k.dir) {
 		t.Fatal("two frames on the disk are nothing recorded")
 	}
 	summary, already, err := Recordings{}.Stop(t.Context(), k.dir, 5*time.Second)
@@ -208,7 +208,7 @@ func TestStopOfADeadRecorderWithNoFramesSaysNothingWasCaptured(t *testing.T) {
 	k := newTake(t)
 	k.recorder()
 	k.exit()
-	if (Recordings{}).Kept(t.Context(), k.dir) || (Recordings{}).Kept(t.Context(), filepath.Join(k.dir, "gone")) {
+	if (Recordings{}).Kept(k.dir) || (Recordings{}).Kept(filepath.Join(k.dir, "gone")) {
 		t.Fatal("a folder with no frame has something recorded")
 	}
 	summary, _, err := Recordings{}.Stop(t.Context(), k.dir, 5*time.Second)
@@ -405,8 +405,37 @@ func TestAVideoWithoutFramesIsSomethingRecorded(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(k.dir, "video.unfinished.mp4"), make([]byte, 4096), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !(Recordings{}).Kept(t.Context(), k.dir) {
+	if !(Recordings{}).Kept(k.dir) {
 		t.Fatal("an encoded video is nothing recorded")
+	}
+}
+
+// A take with nothing recorded is deleted, so what cannot be read counts as recorded.
+func TestATakeThatCannotBeReadIsKept(t *testing.T) {
+	k := newTake(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(k.dir, "file")
+	must(os.WriteFile(file, nil, 0o600))
+	if !(Recordings{}).Kept(filepath.Join(file, "output")) {
+		t.Error("its folder does not open")
+	}
+	must(os.RemoveAll(filepath.Join(k.dir, "frames")))
+	if (Recordings{}).Kept(k.dir) {
+		t.Fatal("no frames, no raw frames and no video is nothing recorded")
+	}
+	must(os.WriteFile(filepath.Join(k.dir, "frames"), nil, 0o600)) // it opens, and lists nothing
+	if !(Recordings{}).Kept(k.dir) {
+		t.Error("its frames cannot be listed")
+	}
+	must(os.Remove(filepath.Join(k.dir, "frames")))
+	must(os.WriteFile(filepath.Join(k.dir, "frames.raw"), []byte("raw"), 0o600))
+	if !(Recordings{}).Kept(k.dir) {
+		t.Error("raw frames alone are nothing recorded")
 	}
 }
 

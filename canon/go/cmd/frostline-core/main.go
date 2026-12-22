@@ -285,7 +285,10 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 	if device == "" {
 		device = "solo"
 	}
-	background := args.Background != nil && *args.Background
+	background, within := args.Background != nil && *args.Background, takeWait
+	if args.Stop != nil && *args.Stop {
+		within = takeStopWait
+	}
 	args.Background, args.Stop, args.Status = nil, nil, nil
 	args.Background, args.Stop = map[bool]*bool{true: &yes}[fresh], map[bool]*bool{false: &yes}[fresh]
 	scope, err := readRecordScope(ctx, t.b.owners, device, 0, fresh)
@@ -299,13 +302,17 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 	if fresh {
 		d, err = t.b.archives.beginRecording(ctx, t.b.r.State, c.Principal, device, scope, &args)
 	} else {
-		d, err = openRecordDirectory(t.b.r.State, c.Principal, device, scope, &args)
+		d, err = openWithin(ctx, within, func() (*recordDirectory, error) {
+			return openRecordDirectory(t.b.r.State, c.Principal, device, scope, &args)
+		})
 	}
 	switch {
 	case errors.Is(err, errArchiveSpace):
 		return nil, fmt.Errorf("%w: %w", lv.ErrTakeSpace, err)
 	case errors.Is(err, errRecordDirectory) && fresh:
-		return nil, takeExists(t.b.r.State, c.Principal.UID, &args)
+		return nil, t.b.archives.takeExists(ctx, t.b.r.State, c.Principal.UID, &args)
+	case errors.Is(err, errRecordBusy):
+		return nil, lv.ErrTakeBusy
 	case errors.Is(err, errRecordDirectory):
 		return nil, lv.ErrTakeNone
 	case err != nil:
