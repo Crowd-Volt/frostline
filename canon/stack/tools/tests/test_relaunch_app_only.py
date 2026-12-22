@@ -1,6 +1,7 @@
 """`relaunch` replaces the app's process alone when that gives the same result, restarts the device's services when it must, and
 says which it did and why. The relaunch runs as in test_relaunch_interrupted; the test plays the runner and DisplayHost."""
 
+import argparse
 import json
 import os
 import plistlib
@@ -97,7 +98,7 @@ class WhatNeedsTheDevice(unittest.TestCase):
         old: int | None = OLD,
         clear_state: bool = False,
     ) -> str | None:
-        words = SimpleNamespace(clear_state=clear_state)
+        words = argparse.Namespace(clear_state=clear_state)
         host = cast(Host, self.host)
         why = app_only.why_not(host, self.session, words, self.d / "frames", old)
         return (

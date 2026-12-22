@@ -773,7 +773,7 @@ def _relaunch(
     out.update(replaced="app" if alone else "services", why=why or SAME_SETUP)
     watch = (
         early
-        if alone
+        if alone and early is not None
         else host.HomeWatch(s, 0.5)
         if host.fixture(s) and not body.get("app")
         else host.ReadyWatch(s, grace=30.0, from_end=True)

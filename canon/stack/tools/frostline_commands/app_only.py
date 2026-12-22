@@ -1,5 +1,6 @@
 """Whether `relaunch` may replace the app's process alone, and DisplayHost's word that it did."""
 
+import argparse
 import contextlib
 import hashlib
 import os
@@ -15,6 +16,7 @@ import frostline_runs as FRU
 import frostline_test as FT
 
 from .host import Host
+from .specs import RelaunchArgs
 
 EXTENSIONS = ("PlugIns", "Extensions")
 INPUTS = 65536  # what the resident's request log holds in one generation (resident-worker/ctrlridlog.go, ridMaxIDs)
@@ -25,7 +27,9 @@ READY, DONE = (
 )  # DisplayHost's (launcher.c); both are below 200 bytes
 
 
-def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | None:
+def why_not(
+    host: Host, s: dict, a: RelaunchArgs | argparse.Namespace, fr: Path, old: int | None
+) -> str | None:
     """why this call, or the device as it is now, needs the device's services started again with the app; None when replacing the
     app's process alone gives the same result, as long as a new build has the same Setup"""
     if getattr(a, "clear_state", False):
