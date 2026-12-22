@@ -25,6 +25,7 @@ type bookkeeper struct {
 	keep   func()
 	ends   time.Time
 	args   []string
+	busy   sync.WaitGroup // keepers that still run
 	mu     sync.Mutex
 	starts int
 	up     bool
@@ -49,12 +50,12 @@ func (m *bookkeeper) run(ctx context.Context, args []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.up, m.args, m.starts = true, args, m.starts+1
-	go func() {
+	m.busy.Go(func() {
 		m.keep()
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.up, m.ends = false, time.Now().Add(400*time.Millisecond)
-	}()
+	})
 	return nil
 }
 
@@ -62,7 +63,10 @@ func TestAPresetRightAfterOffIsTaken(t *testing.T) {
 	b := newBench(t)
 	units := &bookkeeper{}
 	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
+	t.Cleanup(func() { // the last keeper answers "off" and then writes its end: the folder may go only after that
+		stop()
+		units.busy.Wait()
+	})
 	units.keep = func() {
 		_ = b.again().run(ctx)
 	}
