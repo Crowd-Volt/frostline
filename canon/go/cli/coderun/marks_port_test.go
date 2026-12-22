@@ -194,7 +194,8 @@ func TestEightAgentsWithADeviceEachRunAtOnce(t *testing.T) {
 		t.Fatalf("the ninth: %+v", busy)
 	}
 	t.Cleanup(ninth.Release)
-	if tenth, busy := start("phone-9", `, "account_live": 8`); tenth != nil || busy == nil || busy.Ceiling != 9 {
+	tenth, busy := start("phone-9", `, "account_live": 8`)
+	if tenth != nil || busy == nil || busy.Ceiling != 9 {
 		t.Fatalf("the tenth: %v %+v", tenth, busy)
 	}
 	// a phone that comes up later raises the limit at once: the count is asked anew by every script
