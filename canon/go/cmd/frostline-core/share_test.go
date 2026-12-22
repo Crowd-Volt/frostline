@@ -20,9 +20,10 @@ func (n devicesUp) LiveDevices(context.Context) (int, error)                 { r
 func (devicesUp) Current(context.Context, string) (string, bool)             { return "", false }
 func (devicesUp) PlainDevice(context.Context) (string, error)                { return "", nil }
 
-// An account holds two calls for each device it has up, at least 8 and at most 24.
+// An account holds two calls for each device it has up, at least 8 and at most 64. It stopped at 24, 12 devices' worth, when a box
+// admitted 12: with 20 up every device had one call and a little, and the rest of the account's calls waited or were refused.
 func TestTheCallShareGrowsWithTheDevicesUp(t *testing.T) {
-	for up, want := range map[int]int{0: 8, 2: 8, 6: 12, 12: 24, 40: 24} {
+	for up, want := range map[int]int{0: 8, 2: 8, 6: 12, 12: 24, 13: 26, 20: 40, 32: 64, 40: 64} {
 		t.Run(strconv.Itoa(up), func(t *testing.T) {
 			release := make(chan struct{})
 			defer close(release)
@@ -63,7 +64,7 @@ func TestTheCallShareGrowsWithTheDevicesUp(t *testing.T) {
 }
 
 // An `up` in flight counts as a device: sixteen at once from no device up are all accepted (half were refused, 12-04),
-// 24 are the ceiling, and once they end the account is back at 8.
+// 64 are the ceiling, and once they end the account is back at 8.
 func TestUpsInFlightCountTowardTheCallShare(t *testing.T) {
 	ups, looks := make(chan struct{}), make(chan struct{})
 	defer close(looks)
