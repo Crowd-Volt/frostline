@@ -164,12 +164,6 @@ func (b *archiveBudget) volume(state string) (archiveUsage, uint64, error) {
 // locked a long-used account out of `add` and `test` while bounding nothing. The free-space floor below counts it always.
 func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, uid uint32,
 	block uint64, reserve archiveUsage, savedData bool) error {
-	return b.checkTakeSpace(ctx, state, account, uid, block, reserve, savedData, "")
-}
-
-// checkTakeSpace is checkSpace for the tar of the take stopping names.
-func (b *archiveBudget) checkTakeSpace(ctx context.Context, state, account string, uid uint32,
-	block uint64, reserve archiveUsage, savedData bool, stopping string) error {
 	uidBytes, boxBytes := b.byteLimits()
 	limits := &room.Limits{Floor: room.Usage{Bytes: archiveDiskFloor, Inodes: archiveInodeFloor},
 		UID: room.Usage{Bytes: uidBytes, Inodes: archiveUIDInodes}, Box: room.Usage{Bytes: boxBytes, Inodes: archiveBoxInodes}}
@@ -217,15 +211,8 @@ func (b *archiveBudget) checkTakeSpace(ctx context.Context, state, account strin
 	use := &room.Use{Free: free.room(), Installed: total.plus(takes.complete).plus(blobs.complete).room(),
 		Peak: b.held.plus(takes.active).plus(blobs.active).room(), Apps: apps.room(), Saved: room.Usage(data),
 		Takes: takes.owner.room(), Uploads: blobs.owner.room(), Held: b.book.Sum(uid, archiveUsage.plus).room(), Incoming: reserve.room(),
-		Calls: b.book.CountIf(uid, func(h archiveUsage) bool { return h != archiveUsage{} }), Recordings: takes.held, Stopping: stopping}
-	refused := room.Judge(use, limits, saved, errArchiveSpace)
-	if refused != nil && len(takes.held) != 0 {
-		if err := yieldTakes(ctx, state, use, limits); err != nil {
-			return err
-		}
-		refused = room.Judge(use, limits, saved, errArchiveSpace)
-	}
-	if refused != nil {
+		Calls: b.book.CountIf(uid, func(h archiveUsage) bool { return h != archiveUsage{} }), Recordings: takes.held}
+	if refused := room.Judge(use, limits, saved, errArchiveSpace); refused != nil {
 		return refused
 	}
 	return nil

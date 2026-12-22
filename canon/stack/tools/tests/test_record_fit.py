@@ -336,6 +336,39 @@ class Fit(unittest.TestCase):
                 record(RECORD.bind(parsed), Host(vars(F)), session=session)
 
 
+    def test_the_recorder_ends_at_the_frames_the_core_holds_room_for(self) -> None:
+        from frostline_commands import capture
+
+        class RecorderReached(Exception):
+            pass
+
+        given: dict[str, object] = {}
+
+        def recorder(*_args: object, **options: object) -> Never:
+            given.update(options)
+            raise RecorderReached
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / 'take-1'
+            work.mkdir(mode=0o700)
+            (work / 'worker.lock').touch(mode=0o600)
+            (work / 'identity.json').touch(mode=0o600)
+            (work / 'identity.json').write_text(json.dumps({'instance': 'one', 'session_id': 'take-session'}))
+            (work / 'sizing').write_text('512 3230\n')   # what the core held the take at: MB and files
+            session = {'id': 'take-session', 'run': str(root / 'run'), 'frames': str(frames_dir(1))}
+            parsed = F.parser().parse_args(['record', str(work / 'output'), '--seconds', '25', '--max-mb', '512', '--quiet'])
+            parsed.core_record_work, parsed.core_record_instance, parsed.core_record_session = str(work), 'one', 'take-session'
+            with (
+                mock.patch.object(F, 'R', root),
+                mock.patch.object(F, 'read_session_raw', return_value=session),
+                mock.patch.object(REC, '_free_mb', return_value=12000),
+                mock.patch.object(REC, 'Recorder', side_effect=recorder),
+                self.assertRaises(RecorderReached),
+            ):
+                capture.record(parsed, F.CommandHost(vars(F), entry_file=F.CLI_FILE), session=session)
+        self.assertEqual(given['max_frames'], 3230 - REC.HELD_BESIDE_FRAMES)
+
     def test_native_encoder_failure_retains_partial_frames_without_completing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -149,7 +149,6 @@ func hostReadHelper(file, function string) bool {
 		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
 		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder
-		"cmd/frostline-core/record_cleanup.go:yieldTakes",                // host: the core-owned recordings folder
 		"cmd/frostline-core/record_directory.go:openRecordDirectory",     // host: the core-owned recordings folder
 		"cmd/frostline-core/record_directory.go:publishTake",             // host: the core-owned recordings folder
 		"cmd/frostline-core/record_directory.go:recordingUsage",          // host: the core-owned recordings folder

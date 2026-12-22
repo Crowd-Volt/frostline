@@ -3,7 +3,6 @@ package room
 import (
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
@@ -101,60 +100,52 @@ func TestARefusalNamesTheCallersOtherCalls(t *testing.T) {
 	}
 }
 
-// #3010: a share full of the caller's own recordings in progress says so and names the way out: stop one. (It said "send less in
+// #3010: a share full of the caller's own recordings in progress says so, with a way out a recording has. (It said "send less in
 // one call (a smaller folder, or fewer --same-path folders)", the words of an upload.)
-func TestARefusalByRecordingsSaysStopOne(t *testing.T) {
+func TestARefusalByRecordingsSaysSo(t *testing.T) {
 	limits := &Limits{Floor: Usage{Bytes: 1 << 30, Inodes: 1000}, UID: Usage{Bytes: 20 << 30, Inodes: 200000}, Box: Usage{Bytes: 80 << 30, Inodes: 800000}}
 	use := &Use{Free: Usage{Bytes: 1 << 50, Inodes: 1 << 40}, Takes: Usage{Bytes: 18 << 30, Inodes: 100}, Incoming: Usage{Bytes: 3 << 30, Inodes: 50}}
 	refused := Judge(use, limits, nil, ErrNoRoom)
 	if refused == nil || !strings.Contains(refused.What, "20.0 GiB share") || !strings.Contains(refused.What, "recordings 18.0 GiB") ||
-		!strings.Contains(refused.What, "this call 3.0 GiB") || refused.Next != TakesNext { // none of them is named here
+		!strings.Contains(refused.What, "this call 3.0 GiB") || refused.Next != "wait for your recordings in progress to end, then repeat" { // none of them can be stopped by a name here
 		t.Fatalf("%+v", refused)
 	}
 }
 
-// What the caller already has makes room, the oldest first, and only when that is enough; the rest is named with a command that works.
-func TestYieldAndTheNamesInARefusal(t *testing.T) {
-	limits := &Limits{Floor: Usage{Bytes: 1 << 30, Inodes: 1000}, UID: Usage{Bytes: 20 << 30, Inodes: 200000}, Box: Usage{Bytes: 80 << 30, Inodes: 800000}}
-	day := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
-	held := []HeldTake{
-		{Key: "a", Out: "/t/newer", Use: Usage{Bytes: 4 << 30, Inodes: 9}, Collected: day.Add(time.Hour)},
-		{Key: "b", Out: "/t/older", Use: Usage{Bytes: 3 << 30, Inodes: 9}, Collected: day},
-		{Key: "c", Out: "/t/it's mine", Device: "d1", Use: Usage{Bytes: 5 << 30, Inodes: 9}, Running: true},
-		{Key: "d", Use: Usage{Bytes: 6 << 30, Inodes: 9}},
-	}
-	use := func(incoming uint64) *Use {
-		return &Use{Free: Usage{Bytes: 1 << 40, Inodes: 1 << 40}, Installed: Usage{Bytes: 18 << 30, Inodes: 36}, Takes: Usage{Bytes: 18 << 30, Inodes: 36},
-			Recordings: held, Incoming: Usage{Bytes: incoming << 30, Inodes: 9}}
-	}
-	for _, tc := range []struct {
-		want     string
-		incoming uint64
-	}{{"", 2}, {"b", 4}, {"b a", 8}, {"", 10}} {
-		u := use(tc.incoming)
-		var gone []string
-		for _, h := range u.Yield(limits) {
-			gone = append(gone, h.Key)
+// The way out is what frees the most: a stop gives back what its take did not write, less the archive it keeps, and only a take that
+// records and has a name can be stopped; the takes that ended go with their device's next start, all of its last session.
+func TestTheWayOutOfAShareFullOfRecordings(t *testing.T) {
+	const gb = 1 << 30
+	limits := &Limits{Floor: Usage{Bytes: gb, Inodes: 1000}, UID: Usage{Bytes: 20 * gb, Inodes: 200000}, Box: Usage{Bytes: 80 * gb, Inodes: 800000}}
+	take := func(out, device string, wrote, coming uint64) HeldTake {
+		more := Usage{Bytes: coming * gb}
+		if coming > 0 {
+			more.Inodes = 9
 		}
-		refused := Judge(u, limits, nil, ErrNoRoom)
-		if strings.Join(gone, " ") != tc.want || (refused != nil) != (tc.incoming == 10) {
-			t.Errorf("a call of %d GiB let go %v, want %q; refused: %v", tc.incoming, gone, tc.want, refused)
+		return HeldTake{Out: out, Device: device, Use: Usage{Bytes: wrote * gb, Inodes: 9}.Plus(more), Coming: more}
+	}
+	const wait = "wait for your recordings in progress to end, then repeat"
+	for name, tc := range map[string]struct {
+		next, named string
+		held        []HeldTake
+		removes     bool
+	}{
+		"a running take, its name quoted": {"frostline record --stop '/t/it'\"'\"'s mine' --device d1   (it ends the recording, hands it to you and frees about 5.0 GiB)",
+			"Recordings that hold room: 2; the biggest: a recording on device d2 9.0 GiB (still recording), '/t/it'\"'\"'s mine' on device d1 7.0 GiB (still recording)",
+			[]HeldTake{take("/t/it's mine", "d1", 1, 6), take("", "d2", 0, 9)}, false},
+		"the takes of one device together": {"frostline down --device d3, then frostline up APP --device d3   (frees 8.0 GiB: ", "/t/a on device d3 4.0 GiB, /t/b on device d3 4.0 GiB",
+			[]HeldTake{take("/t/running", "d1", 1, 6), take("/t/a", "d3", 4, 0), take("/t/b", "d3", 4, 0), take("/t/c", "d4", 3, 0)}, true},
+		"the default device":             {"frostline down, then frostline up APP   (frees 16.0 GiB: ", "/t/a 16.0 GiB", []HeldTake{take("/t/a", "", 16, 0)}, true},
+		"a stop that would free nothing": {wait, "/t/half 16.0 GiB (still recording)", []HeldTake{take("/t/half", "", 9, 7)}, false},
+		"a take no stop reaches":         {wait, "a recording 16.0 GiB (still recording)", []HeldTake{take("", "", 1, 15)}, false},
+	} {
+		use := &Use{Free: Usage{Bytes: 1 << 40, Inodes: 1 << 40}, Recordings: tc.held, Incoming: Usage{Bytes: 10 * gb, Inodes: 9}}
+		for _, h := range tc.held {
+			use.Takes = use.Takes.Plus(h.Use)
 		}
-	}
-	u := use(10)
-	u.Yield(limits)
-	u.Incoming.Bytes = 9<<30 + 1<<29
-	refused := Judge(u, limits, nil, ErrNoRoom)
-	if refused == nil || !strings.Contains(refused.What, `2 recordings hold room; the biggest: a recording 6.0 GiB, '/t/it'"'"'s mine' on device d1 5.0 GiB (still recording)`) ||
-		!strings.HasPrefix(refused.Next, `frostline record --stop '/t/it'"'"'s mine' --device d1   (`) {
-		t.Fatalf("%+v", refused)
-	}
-	u.Recordings[0].InCall = true // a foreground take cannot be stopped from outside: with nothing else to stop, it is waited for
-	if refused = Judge(u, limits, nil, ErrNoRoom); refused == nil || refused.Next != "wait for your recordings in progress to end, then repeat" && !strings.Contains(refused.Next, "DIR") {
-		t.Fatalf("%+v", refused)
-	}
-	u.Stopping = "c" // the one being stopped is neither named nor told to stop
-	if refused = Judge(u, limits, nil, ErrNoRoom); refused == nil || strings.Contains(refused.Error(), "mine") {
-		t.Fatalf("%+v", refused)
+		refused := Judge(use, limits, nil, ErrNoRoom)
+		if refused == nil || !strings.HasPrefix(refused.Next, tc.next) || !strings.Contains(refused.What, tc.named) || refused.Removes != tc.removes {
+			t.Errorf("%s: %+v", name, refused)
+		}
 	}
 }

@@ -65,7 +65,7 @@ func openRecordDirectory(state string, principal principal.Principal, device wir
 	identity := &takeIdentity{recordScope: scope, Account: principal.Account, Device: device, UID: principal.UID}
 	if action == recordBackground {
 		identity.Instance = rand.Text()
-		return createTake(root, base, key, *args.Out, identity, takeSize(args))
+		return createTake(root, base, key, identity, takeSize(args))
 	}
 	take, err := openTake(root, key)
 	if err != nil {
@@ -79,7 +79,7 @@ func openRecordDirectory(state string, principal principal.Principal, device wir
 	return d, nil
 }
 
-func createTake(root *os.Root, base, key, out string, identity *takeIdentity, size room.Take) (*recordDirectory, error) {
+func createTake(root *os.Root, base, key string, identity *takeIdentity, size room.Take) (*recordDirectory, error) {
 	staged, err := workspace.Stage(base, ports.ScratchTake)
 	if err != nil {
 		return nil, fmt.Errorf("stage recording: %w", err)
@@ -94,10 +94,6 @@ func createTake(root *os.Root, base, key, out string, identity *takeIdentity, si
 	if bindErr := d.bind(identity); bindErr != nil {
 		d.Close()
 		return nil, bindErr
-	}
-	if nameErr := workspace.NameTake(d.take, out); nameErr != nil {
-		d.Close()
-		return nil, nameErr
 	}
 	if publishErr := workspace.PublishTake(base, name, key, d.take, size.MB, size.Frames, errRecordDirectory); publishErr != nil {
 		d.Close()
@@ -150,7 +146,7 @@ func (b *archiveBudget) reserveTar(ctx context.Context, state string, p principa
 		return 0, err
 	}
 	need := usageIn(room.TarReserve(out.bytes, out.inodes, block))
-	if err = b.checkTakeSpace(ctx, state, p.Account, p.UID, block, need, false, filepath.Base(d.path)); err != nil {
+	if err = b.checkSpace(ctx, state, p.Account, p.UID, block, need, false); err != nil {
 		if errors.Is(err, errArchiveSpace) {
 			err = fmt.Errorf("%w: %w", lifecycleverbs.ErrTakeSpace, err)
 		}
@@ -196,11 +192,18 @@ func finishedRecording(path string) (bool, error) {
 }
 
 func (d *recordDirectory) markExported() error {
-	if err := workspace.MarkTake(d.take, workspace.TakeExported); err != nil {
-		return err //nolint:wrapcheck // it says which mark
+	marker, err := d.take.OpenFile("exported", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		_, markerErr := finishedRecording(d.path)
+		return markerErr
 	}
-	_, err := finishedRecording(d.path)
-	return err
+	if err != nil {
+		return fmt.Errorf("record artifact export: %w", err)
+	}
+	if err := marker.Close(); err != nil {
+		return fmt.Errorf("close artifact export marker: %w", err)
+	}
+	return nil
 }
 
 func openTake(root *os.Root, key string) (*os.Root, error) {

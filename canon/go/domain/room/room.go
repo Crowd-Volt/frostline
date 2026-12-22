@@ -17,6 +17,7 @@ var ErrNoRoom = errors.New("no room to unpack the archive")
 type Refusal struct {
 	Cause      error
 	What, Next string
+	Removes    bool // Next removes recordings: no advice for the stop of one
 }
 
 func (e *Refusal) Error() string {
@@ -61,9 +62,8 @@ type Limits struct {
 // Incoming what is asked for. Held is the room of the caller's other calls in progress (Calls of them: its calls run side by
 // side, and each holds its own room). Installed is every installed app, recording and upload on the box's disk, and Peak what the
 // calls and recordings in progress may still write, with Incoming not yet in it. Free is the volume's. Recordings are the caller's,
-// one by one (Takes is their sum), and Stopping is the key of the one this call is stopping.
+// one by one (Takes is their sum).
 type Use struct {
-	Stopping                                                           string
 	Recordings                                                         []HeldTake
 	Free, Installed, Peak, Apps, Saved, Takes, Uploads, Held, Incoming Usage
 	Calls                                                              int
@@ -93,9 +93,7 @@ const (
 	AdminDiskNext = "ask an admin of the box: frostline gc   (what old run records would free), then frostline gc --yes"
 	// SmallerNext is the way out when the call itself is the biggest part.
 	SmallerNext = "send less in one call (a smaller folder, or fewer --same-path folders)"
-	// TakesNext is the way out when the caller's recordings are the biggest part and none is named.
-	TakesNext = "frostline record --stop DIR   (DIR is the folder a recording of yours was started with; it hands you the recording and frees its room)"
-	savedList = "frostline state list   (every app's saved data and its size), then frostline state clear APP --device NAME"
+	savedList   = "frostline state list   (every app's saved data and its size), then frostline state clear APP --device NAME"
 	// savedShown is how many of the biggest saved-data stores a refusal names.
 	savedShown = 3
 )
@@ -200,14 +198,13 @@ func Judge(u *Use, l *Limits, saved func() []SavedStore, cause error) *Refusal {
 		}
 		return a.Bytes
 	}
-	recordings, stoppable := u.stoppable()
-	largest := max(size(u.Apps), size(u.Saved), size(u.Held), size(stoppable))
+	largest := max(size(u.Apps), size(u.Saved), size(u.Held), size(u.Takes))
 	switch {
 	case size(u.Incoming) > largest:
 		return &Refusal{Cause: cause, What: what, Next: SmallerNext}
-	case largest > 0 && size(stoppable) == largest:
-		named, next := stopOne(recordings, size, shown(files))
-		return &Refusal{Cause: cause, What: what + named, Next: next}
+	case largest > 0 && size(u.Takes) == largest:
+		named, next, removes := takesNext(u.Recordings, size, shown(files))
+		return &Refusal{Cause: cause, What: what + named, Next: next, Removes: removes}
 	case largest > 0 && size(u.Saved) == largest:
 		named, next := biggest(saved())
 		return &Refusal{Cause: cause, What: what + named, Next: next}

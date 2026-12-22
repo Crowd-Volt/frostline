@@ -263,11 +263,7 @@ func (t recordTake) Send(ctx context.Context, c *service.Request) error {
 		return err
 	}
 	defer t.b.archives.release(hold)
-	if err := t.recordDirectory.Send(ctx, c); err != nil {
-		return err
-	}
-	_ = workspace.MarkTake(t.take, workspace.TakeCollected) // the caller has it: without the mark it is only kept longer
-	return nil
+	return t.recordDirectory.Send(ctx, c)
 }
 
 func (t recordTake) Path() string   { return t.path }
@@ -284,7 +280,7 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 	if device == "" {
 		device = "solo"
 	}
-	foreground := args.Background == nil || !*args.Background
+	background := args.Background != nil && *args.Background
 	args.Background, args.Stop, args.Status = nil, nil, nil
 	args.Background, args.Stop = map[bool]*bool{true: &yes}[fresh], map[bool]*bool{false: &yes}[fresh]
 	scope, err := readRecordScope(ctx, t.b.owners, device, 0, fresh)
@@ -308,8 +304,9 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 	case err != nil:
 		return nil, err
 	}
-	if d.blobs = t.b.blobs; fresh && foreground {
-		_ = workspace.MarkTake(d.take, workspace.TakeForeground) // only a refusal's words read it
+	d.blobs = t.b.blobs
+	if background { // a foreground take ends with its call: no stop reaches it, so no refusal names its DIR
+		workspace.NameTake(d.take, *args.Out)
 	}
 	return recordTake{recordDirectory: d, b: t.b, check: func() error {
 		if latest, scopeErr := readRecordScope(ctx, t.b.owners, device, 0, fresh); scopeErr != nil || latest != scope {

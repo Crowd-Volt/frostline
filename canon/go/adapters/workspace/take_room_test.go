@@ -56,7 +56,7 @@ func TestATakeHoldsItsBoundUntilItsRecorderIsGone(t *testing.T) {
 	root := t.TempDir()
 	take := madeTake(t, root, "take-1000-a")
 	most := room.Take{MB: 100, Frames: 1000}.Reserve(4096)
-	if got := count(t, root); got.Owner != most || !got.Held[0].Running {
+	if got := count(t, root); got.Owner != most || got.Held[0].Coming != got.Coming {
 		t.Fatalf("before its recorder: %+v, want %+v", got, most)
 	}
 	lock, err := os.Open(filepath.Join(take, "worker.lock")) //nolint:gosec // the test's own file
@@ -75,10 +75,10 @@ func TestATakeHoldsItsBoundUntilItsRecorderIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := count(t, root)
-	if got.Coming != (room.Usage{}) || got.Owner.Bytes > 1<<20 || got.Owner.Inodes != 8 || got.Held[0].Running {
+	if got.Coming != (room.Usage{}) || got.Owner.Bytes > 1<<20 || got.Owner.Inodes != 8 || got.Held[0].Use != got.Owner {
 		t.Fatalf("after it: %+v", got)
 	}
-	if h := got.Held[0]; h.Out != "/caller/x" || h.Device != "d1" || !h.Collected.IsZero() || h.Key != "take-1000-a" {
+	if h := got.Held[0]; h.Out != "/caller/x" || h.Device != "d1" {
 		t.Fatalf("described as %+v", h)
 	}
 }
@@ -147,8 +147,8 @@ func TestATakesNotesAreReadAsTheCoreWroteThem(t *testing.T) {
 			t.Errorf("shown: %q", got.Out)
 		}
 	}
-	write(t, filepath.Join(take, TakeCollected), 1)
-	if _, err := TakeMarked(take, TakeCollected, errNotATake); !errors.Is(err, errNotATake) || !describeTake(take).Collected.IsZero() {
+	write(t, filepath.Join(take, TakeExported), 1)
+	if _, err := TakeMarked(take, TakeExported, errNotATake); !errors.Is(err, errNotATake) {
 		t.Fatalf("a mark with something in it: %v", err)
 	}
 }

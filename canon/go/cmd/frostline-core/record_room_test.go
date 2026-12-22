@@ -1,7 +1,7 @@
 package main
 
 import (
-	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,12 +14,12 @@ import (
 	"time"
 
 	"frostline/adapters/pyruntime"
+	"frostline/adapters/workspace"
 	"frostline/api/wire"
 	"frostline/domain/principal"
 	"frostline/domain/room"
 	"frostline/schema"
 	"frostline/service"
-	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
 // zfsBlock is what a ZFS volume answers for its block: its largest record, not what a small file takes there.
@@ -68,6 +68,7 @@ func (r *roomBox) start(t *testing.T, args *schema.RecordArgs) (string, error) {
 	if err != nil || d == nil {
 		return "", err
 	}
+	workspace.NameTake(d.take, *args.Out)
 	d.Close()
 	return d.path, nil
 }
@@ -107,6 +108,13 @@ func wrote(t *testing.T, dir string, size int, ended bool) {
 // stop hands a take over as `record --stop DIR` does.
 func (r *roomBox) stop(t *testing.T, out string) error {
 	t.Helper()
+	return r.handOver(t, out, &service.Request{Caller: service.Caller{Principal: roomUser},
+		Artifact: func(_ wire.Artifact, body *os.File) error { _, err := io.Copy(io.Discard, body); return err }})
+}
+
+// handOver is a stop whose caller takes the artifact as call says.
+func (r *roomBox) handOver(t *testing.T, out string, call *service.Request) error {
+	t.Helper()
 	yes := true
 	d, err := openRecordDirectory(r.state, roomUser, "dev", r.scope, &schema.RecordArgs{Out: &out, Stop: &yes})
 	if err != nil || d == nil {
@@ -115,8 +123,8 @@ func (r *roomBox) stop(t *testing.T, out string) error {
 	defer d.Close()
 	bridge := &legacyBridge{r: &pyruntime.Runner{State: r.state}}
 	bridge.archives.probe, bridge.archives.sessions = r.b.probe, r.b.sessions
-	return recordTake{recordDirectory: d, b: bridge}.Send(t.Context(), &service.Request{Caller: service.Caller{Principal: roomUser},
-		Artifact: func(_ wire.Artifact, body *os.File) error { _, err := io.Copy(io.Discard, body); return err }})
+	d.blobs = newBlobStore(r.state, r.b)
+	return recordTake{recordDirectory: d, b: bridge}.Send(t.Context(), call)
 }
 
 func (r *roomBox) charged(t *testing.T) archiveUsage {
@@ -257,150 +265,109 @@ func TestACoreThatStopsInTheMiddleOfATake(t *testing.T) {
 // smallShare makes the account's share size bytes, so a test fills it with small files.
 func (r *roomBox) smallShare(size uint64) { r.b.uidLimit = size }
 
-// Takes their caller has are kept while there is room, and make room when a call needs it: the oldest first, no more than it takes, and
-// never one that records or that nobody has collected.
-func TestTakesTheirCallerHasMakeRoom(t *testing.T) {
-	r := newRoomBox(t, 4096)
-	at := time.Now().Add(-time.Hour)
-	dirs := map[string]string{}
-	for i, name := range []string{"first", "second", "third", "nobody-has"} {
-		out := "/caller/" + name
-		dirs[name] = r.mustStart(t, scriptTake(out, 1))
-		wrote(t, dirs[name], 20<<20, true)
-		if name == "nobody-has" {
-			continue
-		}
-		must(t, r.stop(t, out))
-		when := at.Add(time.Duration(i) * time.Minute)
-		must(t, os.Chtimes(filepath.Join(dirs[name], "collected"), when, when))
-	}
-	kept := func() (names []string) {
-		for _, name := range []string{"first", "second", "third", "nobody-has"} {
-			if there(dirs[name]) {
-				names = append(names, name)
+// No take goes because another call wants room, whatever the core believes of its hand-over: bytes that went into a pipe, or a blob that
+// was announced, are no proof that the caller has the recording, and the take may be the only copy.
+func TestATakeStaysWhenAnotherCallWantsRoom(t *testing.T) {
+	remote := &remoteStop{}
+	for name, tc := range map[string]struct {
+		call   *service.Request
+		size   int
+		beside uint64 // room for the next take beside what the hand-over left in the caller's store, never beside the take as well
+	}{
+		"the caller was killed before it read a byte": {&service.Request{Caller: service.Caller{Principal: roomUser},
+			Artifact: func(wire.Artifact, *os.File) error { return nil }}, 40_000, 4096}, // it all fits the pipe
+		"the caller read it and could not write it down": {&service.Request{Caller: service.Caller{Principal: roomUser},
+			Artifact: func(_ wire.Artifact, body *os.File) error { _, err := io.Copy(io.Discard, body); return err }}, 3 << 20, 4096},
+		"a remote caller never fetched it": {remote.call(roomUser), 5 << 20, 6 << 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRoomBox(t, 4096)
+			remote.store = newBlobStore(r.state, r.b)
+			dir := r.mustStart(t, scriptTake("/caller/only-copy", 1))
+			wrote(t, dir, tc.size, true)
+			must(t, r.handOver(t, "/caller/only-copy", tc.call)) // the core saw nothing wrong
+			next := scriptTake("/caller/next", 1)
+			r.smallShare(holding(takeSize(next), 4096).bytes + tc.beside)
+			if _, err := r.start(t, next); !errors.Is(err, errArchiveSpace) {
+				t.Fatalf("a take started past the share: %v", err)
 			}
-		}
-		return names
-	}
-	args := scriptTake("/caller/next", 1)
-	need := holding(takeSize(args), 4096).bytes
-	r.smallShare(need + 170<<20) // 140 MiB are there: it fits as it is
-	r.mustStart(t, args)
-	if got := kept(); len(got) != 4 {
-		t.Fatalf("takes went with room to spare: %v are left", got)
-	}
-
-	other := scriptTake("/caller/other", 1)
-	r.smallShare(2*need + 110<<20) // one take of 40 MiB (its frame and its archive) must go
-	r.mustStart(t, other)
-	if got := kept(); strings.Join(got, " ") != "second third nobody-has" {
-		t.Fatalf("left: %v, want all but the oldest its caller has", got)
-	}
-
-	// Nothing goes when it would not be enough: the refusal is the same with the takes there.
-	r.smallShare(2*need + 60<<20)
-	if _, err := r.start(t, scriptTake("/caller/too-big", 1)); !errors.Is(err, errArchiveSpace) {
-		t.Fatalf("a take past the share started: %v", err)
-	}
-	if got := kept(); strings.Join(got, " ") != "second third nobody-has" {
-		t.Fatalf("takes went for a call that was refused: %v are left", got)
+			if !there(dir) {
+				t.Fatal("the only copy of the recording was removed for another call's room")
+			}
+			var again int64
+			must(t, r.handOver(t, "/caller/only-copy", &service.Request{Caller: service.Caller{Principal: roomUser},
+				Artifact: func(_ wire.Artifact, body *os.File) (err error) { again, err = io.Copy(io.Discard, body); return err }}))
+			if again < int64(tc.size) {
+				t.Fatalf("a second stop handed over %d bytes of a frame of %d", again, tc.size)
+			}
+		})
 	}
 }
 
-// A take that is being stopped is not its caller's yet, whatever its marks say, and a failed hand-over does not mark it.
-func TestATakeInACallOrHalfSentDoesNotGo(t *testing.T) {
-	r := newRoomBox(t, 4096)
-	dir := r.mustStart(t, scriptTake("/caller/kept", 1))
-	wrote(t, dir, 1<<20, true)
-	yes, out := true, "/caller/kept"
-	d, err := openRecordDirectory(r.state, roomUser, "dev", r.scope, &schema.RecordArgs{Out: &out, Stop: &yes})
-	if err != nil || d == nil {
-		t.Fatalf("open the take: %v", err)
-	}
-	bridge := &legacyBridge{r: &pyruntime.Runner{State: r.state}}
-	bridge.archives.probe, bridge.archives.sessions = r.b.probe, r.b.sessions
-	broken := errors.New("the caller went away")
-	sendErr := recordTake{recordDirectory: d, b: bridge}.Send(t.Context(), &service.Request{Caller: service.Caller{Principal: roomUser},
-		Artifact: func(wire.Artifact, *os.File) error { return broken }})
-	if !errors.Is(sendErr, broken) || there(filepath.Join(dir, "collected")) {
-		t.Fatalf("a hand-over that failed (%v) marked the take as its caller's", sendErr)
-	}
-	must(t, os.WriteFile(filepath.Join(dir, "collected"), nil, 0o600))
-	args := scriptTake("/caller/next", 1)
-	r.smallShare(holding(takeSize(args), 4096).bytes + 1<<20)
-	if _, err := r.start(t, args); !errors.Is(err, errArchiveSpace) || !there(dir) {
-		t.Fatalf("a take a call holds open went (there %t): %v", there(dir), err)
-	}
-	d.Close()
-	r.mustStart(t, args)
-	if there(dir) {
-		t.Fatal("a take its caller has stayed in the way of the next one")
-	}
-}
-
-// The refusal names the takes that hold the room and the command that frees it, and the command does what it says.
-func TestTheRefusalNamesTheTakesAndTheCommandThatWorks(t *testing.T) {
-	r := newRoomBox(t, 4096)
-	args := smallTake("/caller/next")
-	need := holding(takeSize(args), 4096).bytes
-	r.smallShare(need + 170<<20)
-	big := r.mustStart(t, smallTake("/caller/my take"))
-	wrote(t, big, 160<<20, true)
-	small := r.mustStart(t, args)
-	wrote(t, small, 20<<20, true)
-	again := smallTake("/caller/again")
-	_, err := r.start(t, again)
+// refusal is the budget's answer to a start that must not fit.
+func (r *roomBox) refusal(t *testing.T, args *schema.RecordArgs) *room.Refusal {
+	t.Helper()
+	_, err := r.start(t, args)
 	var refused *room.Refusal
 	if !errors.As(err, &refused) {
 		t.Fatalf("not refused: %v", err)
 	}
-	for _, want := range []string{"2 recordings hold room", "'/caller/my take' on device dev 0.2 GiB", "/caller/next on device dev 20 MiB"} {
+	return refused
+}
+
+// A refusal names the takes that hold the room, and a command that frees it: the stop of a take that records gives back what it did
+// not write. A stop of one that ended gives nothing back, so it is not told.
+func TestTheStopARefusalNamesFreesRoom(t *testing.T) {
+	r := newRoomBox(t, 4096)
+	next := smallTake("/caller/next")
+	need := holding(takeSize(next), 4096).bytes
+	ended := r.mustStart(t, smallTake("/caller/ended"))
+	wrote(t, ended, 20<<20, true)
+	running := r.mustStart(t, smallTake("/caller/still running"))
+	held := lease(t, running)
+	wrote(t, running, 1<<20, false)
+	before := r.charged(t).bytes
+	r.smallShare(before + need - 40<<20)
+	refused := r.refusal(t, next)
+	for _, want := range []string{"Recordings that hold room: 2", "'/caller/still running' on device dev 0.1 GiB (still recording)", "/caller/ended on device dev 20 MiB"} {
 		if !strings.Contains(refused.What, want) {
 			t.Errorf("the refusal does not say %q: %s", want, refused.What)
 		}
 	}
-	if !strings.HasPrefix(refused.Next, "frostline record --stop '/caller/my take' --device dev   (") {
+	if !strings.HasPrefix(refused.Next, "frostline record --stop '/caller/still running' --device dev   (") || refused.Removes {
 		t.Fatalf("next: %s", refused.Next)
 	}
-	must(t, r.stop(t, "/caller/my take"))
-	r.mustStart(t, again)
-	if there(big) || !there(small) {
-		t.Fatalf("after the stop: the stopped take is there %t, the other %t", there(big), there(small))
+	must(t, held.Close()) // the stop ends the recorder, then hands the take over
+	must(t, r.stop(t, "/caller/still running"))
+	if now := r.charged(t).bytes; now+40<<20 > before {
+		t.Fatalf("the stop left %d MiB charged of %d", now>>20, before>>20)
 	}
+	r.mustStart(t, next)
 }
 
-// A take whose archive does not fit is not told to stop itself.
-func TestATakeWithNoRoomForItsArchiveIsNotToldToStopItself(t *testing.T) {
+// With takes that ended alone, the device's next start is what frees their room.
+func TestTheDeviceStartARefusalNamesFreesRoom(t *testing.T) {
 	r := newRoomBox(t, 4096)
-	dir := r.mustStart(t, scriptTake("/caller/self", 1))
-	wrote(t, dir, 30<<20, true)
-	r.smallShare(50 << 20)
-	yes, out := true, "/caller/self"
-	d, err := openRecordDirectory(r.state, roomUser, "dev", r.scope, &schema.RecordArgs{Out: &out, Stop: &yes})
-	if err != nil || d == nil {
-		t.Fatalf("open the take: %v", err)
+	next := smallTake("/caller/next")
+	dir := r.mustStart(t, smallTake("/caller/ended"))
+	wrote(t, dir, 100<<20, true)
+	must(t, r.stop(t, "/caller/ended")) // the stop keeps the take and its archive beside it
+	r.smallShare(holding(takeSize(next), 4096).bytes + 100<<20)
+	refused := r.refusal(t, next)
+	if !strings.HasPrefix(refused.Next, "frostline down --device dev, then frostline up APP --device dev   (frees 0.2 GiB: ") || !refused.Removes ||
+		strings.Contains(refused.Next, "--stop /caller/ended") {
+		t.Fatalf("next: %s", refused.Next)
 	}
-	defer d.Close()
-	_, err = r.b.reserveTar(t.Context(), r.state, roomUser, d)
-	var refused *room.Refusal
-	if !errors.Is(err, lifecycleverbs.ErrTakeSpace) || !errors.As(err, &refused) {
-		t.Fatalf("not refused: %v", err)
-	}
-	if strings.Contains(refused.Next, "/caller/self") || strings.Contains(refused.What, "/caller/self") {
-		t.Fatalf("told to stop the take that is being stopped: %v", refused)
-	}
-}
-
-// A cancelled call removes nothing.
-func TestACancelledCallLetsNothingGo(t *testing.T) {
-	r := newRoomBox(t, 4096)
-	dir := r.mustStart(t, scriptTake("/caller/has", 1))
-	wrote(t, dir, 1<<20, true)
-	must(t, r.stop(t, "/caller/has"))
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	r.smallShare(1 << 20)
-	if _, err := r.b.reserve(ctx, r.state, "user", roomUser.UID, 512, 1); !errors.Is(err, context.Canceled) || !there(dir) {
-		t.Fatalf("a cancelled call: %v, the take is there %t", err, there(dir))
+	boot, err := recordBootID()
+	must(t, err)
+	session, err := json.Marshal(recordSession{ID: "after", State: "ready", Boot: boot})
+	must(t, err)
+	store := testOwners(t)
+	seedSession(t, store, "dev", session) // the device was started again
+	recordStores.Store(r.state, store)
+	r.scope.SessionID, r.b.sessions = "after", sessionsOf(r.state)
+	r.mustStart(t, next)
+	if there(dir) {
+		t.Fatal("the last session's take is still there")
 	}
 }

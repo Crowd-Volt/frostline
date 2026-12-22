@@ -275,8 +275,8 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 
 // recordRoomWhy is why a take may be refused room with the disk far from full: it is held for what its folder may reach while it is
 // recorded, in the account's share of the box beside its apps and uploads.
-const recordRoomWhy = "A recording holds the room its folder may reach while it records, then what it wrote until you stop it, in your share of the box " +
-	"with your apps and uploads. One you have stopped makes room by itself."
+const recordRoomWhy = "A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your " +
+	"apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended."
 
 // takeSpaceFailure is a take refused room (ErrTakeSpace), in the words of the budget's refusal: which limit, what holds the room
 // (the recordings among it) and this call's ask. smaller is what to do when this call asks for the most. Error `disk` is the CLI's
@@ -453,8 +453,13 @@ func (r *recordCall) unmasked(f *service.Failure, take Take) *service.Failure {
 func (r *recordCall) deliver(ctx context.Context, take Take) *service.Reply {
 	if err := take.Send(ctx, r.c); err != nil {
 		if errors.Is(err, ErrTakeSpace) { // the take is kept as it was: a stop after room is freed packs it
+			var refused *room.Refusal
+			if errors.As(err, &refused) && refused.Removes { // it could remove this very recording
+				refused.Next = room.SmallerNext
+			}
 			f := takeSpaceFailure(err, "there is no room to pack the stopped recording for you (it is kept: free room, then stop it again)",
-				"frostline app list   (what is installed), then frostline app remove NAME, then stop the recording again")
+				"frostline app remove NAME   (frostline app list names them; a new start of another device frees room too: it removes the "+
+					"recordings of that device's last session), then stop this recording again")
 			reply := r.refuse(f)
 			return &reply
 		}

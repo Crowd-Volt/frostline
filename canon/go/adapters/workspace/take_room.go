@@ -19,14 +19,10 @@ import (
 	"frostline/domain/room"
 )
 
-// The files of a take that say what became of it. The first two are the core's own, empty and private.
+// The files of a take that say what became of it.
 const (
 	// TakeExported says the take was handed to its caller once, or that this was begun: it is over and nothing writes it.
 	TakeExported = "exported"
-	// TakeCollected says a hand-over reached its end: the caller has the take, and what is kept is a copy.
-	TakeCollected = "collected"
-	// TakeForeground says the take ends with the call that began it: no stop reaches it while that call is open.
-	TakeForeground = "foreground"
 	// TakeRetired starts the name of a take that is being deleted.
 	TakeRetired = "cleanup-"
 
@@ -83,10 +79,7 @@ func CountTakes(ctx context.Context, root string, uid uint32, bounds *TakeBounds
 		sum.Owner = sum.Owner.Plus(kept).Plus(coming)
 		if !retired {
 			held := describeTake(filepath.Join(root, key))
-			held.Use, held.Running = kept.Plus(coming), coming != room.Usage{}
-			if held.Running {
-				held.InCall, _ = TakeMarked(filepath.Join(root, key), TakeForeground, bad)
-			}
+			held.Use, held.Coming = kept.Plus(coming), coming
 			sum.Held = append(sum.Held, held)
 		}
 	}
@@ -181,21 +174,6 @@ func TakeNeverBegan(take string) bool {
 	return true
 }
 
-// MarkTake writes one of the core's own marks (TakeExported, TakeCollected) in a take. A mark that is there stays as it is.
-func MarkTake(take *os.Root, name string) error {
-	mark, err := take.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("mark a recording %s: %w", name, err)
-	}
-	if err := mark.Close(); err != nil {
-		return fmt.Errorf("mark a recording %s: %w", name, err)
-	}
-	return nil
-}
-
 // TakeMarked says a take has the mark name. One that is not the core's own empty private file answers bad.
 func TakeMarked(take, name string, bad error) (bool, error) {
 	st, err := os.Lstat(filepath.Join(take, name))
@@ -208,15 +186,8 @@ func TakeMarked(take, name string, bad error) (bool, error) {
 	return true, nil
 }
 
-// describeTake is a take as a refusal names it and the budget lets it go. What cannot be read is left out: such a take is not named by
-// its folder, and is not let go.
-func describeTake(take string) room.HeldTake {
-	held := room.HeldTake{Key: filepath.Base(take)}
-	if marked, err := TakeMarked(take, TakeCollected, fs.ErrInvalid); marked && err == nil {
-		if st, statErr := os.Lstat(filepath.Join(take, TakeCollected)); statErr == nil {
-			held.Collected = st.ModTime()
-		}
-	}
+// describeTake is a take as a refusal names it. What cannot be read is left out.
+func describeTake(take string) (held room.HeldTake) {
 	var identity struct {
 		Device string `json:"device"`
 	}
@@ -230,14 +201,9 @@ func describeTake(take string) room.HeldTake {
 	return held
 }
 
-// NameTake writes down the DIR the caller named, for a refusal to say which recording holds the room. The path is the caller's own
-// text: nothing opens it on the box.
-func NameTake(take *os.Root, out string) error {
-	if err := take.WriteFile(takeOut, []byte(out), 0o600); err != nil {
-		return fmt.Errorf("write the recording's name: %w", err)
-	}
-	return nil
-}
+// NameTake writes down the DIR the caller named, for a refusal to say which recording holds the room: without it the take is not named.
+// The path is the caller's own text: nothing opens it on the box.
+func NameTake(take *os.Root, out string) { _ = take.WriteFile(takeOut, []byte(out), 0o600) }
 
 // readNote is one of the core's own small files in a take.
 func readNote(take, name string) ([]byte, bool) {

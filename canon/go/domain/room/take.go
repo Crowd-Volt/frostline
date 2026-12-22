@@ -1,11 +1,11 @@
 package room
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
-	"time"
 
 	"frostline/domain/lifecycle"
 )
@@ -126,111 +126,19 @@ func TarReserve(size, entries, block uint64) Usage {
 	return Usage{Bytes: size + 2*record*entries + 2*record + block, Inodes: 1}
 }
 
-// HeldTake is one of the caller's recordings as the budget counts it.
+// HeldTake is one of the caller's recordings as the budget counts it: Use is what it holds, and Coming the part of it that its recorder
+// may still write (nothing once the recorder is gone).
 type HeldTake struct {
-	Collected time.Time // when its caller got it (zero: nobody has it yet): from then on it is a copy, and makes room when room is needed
-	Key       string    // its folder in the core's private root
-	Out       string    // the DIR its caller named; "" when the take does not say
-	Device    string    // "" is the account's default device
-	Use       Usage     // what it holds
-	Running   bool      // its recorder may still write
-	InCall    bool      // it runs inside a call that is still open, and ends with it: a stop does not reach it
+	Out         string // the DIR its caller named; "" when no stop reaches it, or it does not say
+	Device      string // "" is the account's default device
+	Use, Coming Usage
 }
 
-// Yield takes the recordings the caller already has out of u, oldest first, until what is asked fits, and answers them: they are the
-// ones to remove. It answers none when everything fits as it is, and none when all of them would not be enough: u is then left
-// without them, so that a refusal names what really is in the way.
-func (u *Use) Yield(l *Limits) []HeldTake {
-	if u.short(l) == fits {
-		return nil
-	}
-	var copies, stay []HeldTake
-	for _, t := range u.Recordings {
-		if t.Collected.IsZero() || t.Key == u.Stopping {
-			stay = append(stay, t)
-		} else {
-			copies = append(copies, t)
-		}
-	}
-	slices.SortStableFunc(copies, func(a, b HeldTake) int { return a.Collected.Compare(b.Collected) })
-	for i, t := range copies {
-		u.Takes, u.Installed, u.Free = u.Takes.Minus(t.Use), u.Installed.Minus(t.Use), u.Free.Plus(t.Use)
-		if u.short(l) == fits {
-			u.Recordings = slices.Concat(stay, copies[i+1:])
-			return copies[:i+1]
-		}
-	}
-	u.Recordings = stay
-	return nil
-}
-
-// stoppable is what the caller's recordings hold that a stop can free: all but the one this call is stopping.
-func (u *Use) stoppable() (takes []HeldTake, all Usage) {
-	all = u.Takes
-	for _, t := range u.Recordings {
-		if t.Key == u.Stopping {
-			all = all.Minus(t.Use)
-			continue
-		}
-		takes = append(takes, t)
-	}
-	return takes, all
-}
-
-// stopOne names the recordings that hold the most and the command that frees the biggest whose DIR is known. size is a take's size in
-// the unit that ran out, and shown its words.
-func stopOne(takes []HeldTake, size func(Usage) uint64, shown func(Usage) string) (named, next string) {
-	if len(takes) == 0 {
-		return "", TakesNext
-	}
-	sorted := slices.Clone(takes)
-	slices.SortStableFunc(sorted, func(a, b HeldTake) int {
-		switch x, y := size(a.Use), size(b.Use); {
-		case x > y:
-			return -1
-		case x < y:
-			return 1
-		}
-		return 0
-	})
-	names := make([]string, 0, savedShown)
-	for i := range sorted[:min(savedShown, len(sorted))] {
-		t := &sorted[i]
-		name := t.words() + " " + shown(t.Use)
-		switch {
-		case t.InCall:
-			name += " (recording in a call that is still open)"
-		case t.Running:
-			name += " (still recording)"
-		}
-		names = append(names, name)
-	}
-	named = fmt.Sprintf(". %d recordings hold room; the biggest: %s", len(sorted), strings.Join(names, ", "))
-	if len(sorted) == 1 {
-		named = ". It is " + strings.Join(names, "")
-	}
-	sorted = slices.DeleteFunc(sorted, func(t HeldTake) bool { return t.InCall })
-	if len(sorted) == 0 {
-		return named, "wait for your recordings in progress to end, then repeat"
-	}
-	known := slices.IndexFunc(sorted, func(t HeldTake) bool { return t.Out != "" })
-	if known < 0 {
-		return named, "frostline record --stop DIR" + sorted[0].flag() + "   (DIR is the folder it was started with; it hands you the recording and frees its room)"
-	}
-	t := &sorted[known]
-	return named, "frostline record --stop " + lifecycle.ShellQuote(t.Out) + t.flag() + "   (it hands you the recording and frees its room)"
-}
-
-// words is the take as a person knows it: the folder they named and its device.
-func (t *HeldTake) words() string {
-	name := "a recording"
-	if t.Out != "" {
-		name = lifecycle.ShellQuote(t.Out)
-	}
-	if t.Device != "" {
-		name += " on device " + t.Device
-	}
-	return name
+// stopFrees is what stopping the take gives back: what it did not write, less its archive, which is kept beside what it wrote. A take
+// that ended gives nothing back: a stop only hands it over.
+func (t *HeldTake) stopFrees() Usage {
+	kept := t.Use.Minus(t.Coming)
+	return t.Coming.Minus(TarReserve(kept.Bytes, kept.Inodes, 0))
 }
 
 func (t *HeldTake) flag() string {
@@ -238,4 +146,53 @@ func (t *HeldTake) flag() string {
 		return ""
 	}
 	return " --device " + t.Device
+}
+
+// takesNext names the recordings that hold the most, and the command that frees the most of it: the stop of one that still records, or
+// the next start of a device, which removes the recordings of its last session (removes is then true, and the words say so). size is a
+// use in the unit that ran out, and shown its words.
+func takesNext(takes []HeldTake, size func(Usage) uint64, shown func(Usage) string) (named, next string, removes bool) {
+	sorted := slices.Clone(takes)
+	slices.SortStableFunc(sorted, func(a, b HeldTake) int { return cmp.Compare(size(b.Use), size(a.Use)) })
+	names := make([]string, 0, savedShown)
+	ended := map[string]Usage{}
+	var stop, start HeldTake
+	var stopped, started Usage
+	for i := range sorted {
+		t := &sorted[i]
+		name := "a recording"
+		if t.Out != "" {
+			name = lifecycle.ShellQuote(t.Out)
+		}
+		if t.Device != "" {
+			name += " on device " + t.Device
+		}
+		name += " " + shown(t.Use)
+		if t.Coming == (Usage{}) {
+			ended[t.Device] = ended[t.Device].Plus(t.Use)
+			if size(ended[t.Device]) > size(started) {
+				start, started = *t, ended[t.Device]
+			}
+		} else {
+			name += " (still recording)"
+			if frees := t.stopFrees(); t.Out != "" && size(frees) > size(stopped) {
+				stop, stopped = *t, frees
+			}
+		}
+		if len(names) < savedShown {
+			names = append(names, name)
+		}
+	}
+	if len(names) != 0 {
+		named = fmt.Sprintf(". Recordings that hold room: %d; the biggest: %s", len(sorted), strings.Join(names, ", "))
+	}
+	switch {
+	case size(stopped) != 0 && size(stopped) >= size(started):
+		return named, fmt.Sprintf("frostline record --stop %s%s   (it ends the recording, hands it to you and frees about %s)",
+			lifecycle.ShellQuote(stop.Out), stop.flag(), shown(stopped)), false
+	case size(started) != 0:
+		return named, fmt.Sprintf("frostline down%s, then frostline up APP%s   (frees %s: a device's next start removes the recordings of its "+
+			"last session, so first run frostline record --stop DIR for the ones you still need)", start.flag(), start.flag(), shown(started)), true
+	}
+	return named, "wait for your recordings in progress to end, then repeat", false
 }
