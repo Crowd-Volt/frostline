@@ -31,7 +31,9 @@ type holdFlight struct {
 
 const holdFor = 2 // steps of time a hold lasts
 
-func holdClock(step int) time.Time { return time.Unix(1_800_000_000, 0).Add(time.Duration(step) * time.Minute) }
+func holdClock(step int) time.Time {
+	return time.Unix(1_800_000_000, 0).Add(time.Duration(step) * time.Minute)
+}
 
 func (w *holdWorld) key() string {
 	var by []string
