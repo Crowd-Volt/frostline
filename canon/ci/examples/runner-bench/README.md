@@ -75,8 +75,10 @@ With [its own CI script](https://github.com/x86sim/x86sim/blob/v0.18.0/docs/CI.m
 as its docs advise for many devices on one host:
 
 - the `lean` feature set, which its docs mean for headless test pools
-- every device a copy of one saved state that has the app in it, and the app's code translated ahead of time. If a copy does
-  not start that app, it is installed on the device, and the result says so
+- every device a copy of one saved state that has the app in it. If a copy does not start that app, it is installed on the
+  device, and the result says so
+- iOS's code translated ahead of time, as `prepare` does it. The app's code is not (`X86SIM_APP_AOT=0`): x86Sim's image had no
+  room for it (`slab full, 1 chunks stay lazy`), and each install would write the whole image again
 - swap on zram only, half of RAM, and KSM on
 - free devices left running, not frozen, because every device here is in use
 - its limit on the load average off (`x86sim limits set X86SIM_MAX_LOAD=0`). Its own preparation leaves the load over that limit,

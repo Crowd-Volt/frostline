@@ -281,7 +281,7 @@ class Frostline:
 
     def seen(self, dev: str) -> dict:
         look, state = self.fl('--device', dev, 'look', timeout=60), self.fl('--device', dev, 'status', timeout=60)
-        return {'look': json.dumps(look)[:3000], 'status': json.dumps(state)[:3000]}
+        return {'look': json.dumps({k: v for k, v in look.items() if k != 'image_b64'})[:3000], 'status': json.dumps(state)[:3000]}
 
     def tap(self, dev: str, n: int, how: str) -> Tapped:
         if how == 'cli':
@@ -321,12 +321,19 @@ class X86Sim:
 
     def grow(self, have: list[str], n: int) -> dict:
         t = time.monotonic()
+        # `pool up` also waits for the devices that run to be at their home screen: with the app in front it waits 900 s and
+        # gives up. So they go home first, and their app comes to the front again below
+        for d in have:
+            self.server().call('press', {'phone': d, 'button': 'home', 'after': 'none'})
         # as its ci/x86sim-ci.sh boots a pool (--force passes the pool's own reserve; the host limits still hold)
         ok, out, err = self.x('pool', 'up', str(n), '--pool', self.pool, '--from', self.base, '--freeze', 'off', '--wait', '300',
                               '--force', '--json', timeout=3600)
         up = last_json(out).get('running', [])
         took = [round(time.monotonic() - t, 2)]
         why = err.strip()[-600:]
+        for d in have:
+            if not self.x('launch', d, BUNDLE)[0] or not self.reset(d)[0]:
+                return {'ok': False, 'why': f'{d} did not show the app again after `pool up`', 'start_s': took}
         while len(have) < min(n, len(up)):
             ok, dev, err = self.x('pool', 'take', '--pool', self.pool, '--ttl', '20000', '--booted-only', '--wait', '60')
             dev = dev.split('\n', 1)[0].strip()
@@ -354,7 +361,7 @@ class X86Sim:
             self.notes.append({'device': dev, 'what': 'started the app at the second launch', 'said': said})
             return True, ''
         self.notes.append({'device': dev, 'what': 'did not start the app of its saved state, so the app was installed on it', 'said': said})
-        ok, _, err = self.x('install', dev, app, env={'X86SIM_APP_AOT': 'sync'})
+        ok, _, err = self.x('install', dev, app, env={'X86SIM_APP_AOT': '0'})
         if ok:
             ok, _, err = self.x('launch', dev, BUNDLE)
         return ok, err.strip()[-600:]
@@ -562,7 +569,8 @@ def figures(r: dict) -> dict:
         if (best(g)['p95_ms'] or 1e9) <= P95_BOUND_MS:
             quick = g
     stop = (r.get('ladder') or {}).get('stop') or {}
-    out: dict = {'stopped_by': stop.get('reason', 'nothing' if rungs else 'no ladder'), 'devices_no_failed_tap': clean['devices'] if clean else 0 if stop else None,
+    done = [m['name'] for m in r.get('marks', [])]
+    out: dict = {'stopped_by': stop.get('reason', 'nothing' if rungs else f"set-up failed after `{done[-1] if done else 'nothing'}`"), 'devices_no_failed_tap': clean['devices'] if clean else 0 if stop else None,
                  'devices_p95_under_bound': quick['devices'] if quick else 0 if stop else None,
                  'first_tap_s': (r.get('first') or {}).get('job_start_to_first_verified_tap_s')}
     if rungs:
@@ -635,7 +643,7 @@ def report(results: list[dict]) -> tuple[dict, str]:
                           f"{b['verified_per_s']:.1f} | {b['runner']['cores']:.2f} | {b['runner']['used_mib']} ({g['idle']['used_mib']}) | {b['how']} |")
             stop = lad.get('stop')
             why = f"{stop.get('up', '?')} up. {plain(stop['why'])}" if stop else ''
-            md.append(f"| {r['repeat']} | " + (f"{stop['at']}: {stop['reason']} | {why}" if stop else 'no ladder' if not lad else 'the last rung | ') + ' |' * 8)
+            md.append(f"| {r['repeat']} | " + (f"{stop['at']}: {stop['reason']} | {why}" if stop else figures(r)['stopped_by'] if not lad else 'the last rung | ') + ' |' * 8)
         md += [f"\nIn run {r['repeat']}, tapping by {d['how']} failed {d['failed']} of {d['n']} taps at {d['at']} devices and was not tried at "
                f"more: {plain(d['why'])}" for r in v for d in (r.get('ladder') or {}).get('dropped', [])]
         for r in v:

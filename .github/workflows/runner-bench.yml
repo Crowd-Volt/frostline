@@ -131,12 +131,13 @@ jobs:
       - name: Tune it for many devices, as its docs advise
         run: |
           x86sim pool down --pool ci --delete --force
-          # USAGE.md: the lean feature set for headless pools, and a saved state with the app in it, so that no device
-          # installs it again; the app's code translated ahead of time in the install (ARCHITECTURE.md, X86SIM_APP_AOT=sync)
+          # USAGE.md: the lean feature set for headless pools, and a saved state with the app in it. The app's own code is not
+          # translated ahead of time (X86SIM_APP_AOT=0): the image has no room for it ("slab full, 1 chunks stay lazy"), and
+          # each install would write the whole image again (ARCHITECTURE.md). iOS's code is, by `prepare` above
           x86sim saved restore ci-base bench-prep
           x86sim aot --device bench-prep features preset lean
           x86sim start bench-prep --wait 300 && x86sim --phone bench-prep wait home 900
-          X86SIM_APP_AOT=sync x86sim install bench-prep "$RUNNER_TEMP/app/frostline-sample-paritylab/ParityLab.app"
+          X86SIM_APP_AOT=0 x86sim install bench-prep "$RUNNER_TEMP/app/frostline-sample-paritylab/ParityLab.app"
           x86sim launch bench-prep dev.frostline.parity.lab && x86sim --phone bench-prep wait-for 'Landscape Hit' --timeout 300
           x86sim stop bench-prep && x86sim saved save bench-prep bench-base --replace && x86sim device delete bench-prep
           # LIMITS.md, many devices on one host: swap on zram only, half of RAM, zstd; KSM at its boot rate

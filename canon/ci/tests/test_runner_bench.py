@@ -152,7 +152,7 @@ class Report(unittest.TestCase):
         data, text = B.report([self.run_of('1', 99), r])
         self.assertIsNone(data['figures']['B'][0]['devices_no_failed_tap'])   # not measured is not zero
         self.assertIn('### B', text)
-        self.assertIn('no ladder', text)
+        self.assertIn('set-up failed after', text)
 
     def test_a_quantile_is_a_measured_value(self) -> None:
         self.assertEqual(B.quantile([float(x) for x in range(1, 101)], 0.95), 95)
