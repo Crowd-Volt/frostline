@@ -45,8 +45,9 @@ main() {
   local from=${FROSTLINE_RELEASE_URL:-} version=${FROSTLINE_VERSION:-}
   if [ -z "$from" ]; then
     if [ -z "$version" ]; then
+      # the whole answer is read: a grep that stops at its first match closes the pipe, and curl calls that a failed write
       version=$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
-        "https://api.github.com/repos/$REPO/releases?per_page=5" | grep -m1 -o '"tag_name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/') || true
+        "https://api.github.com/repos/$REPO/releases?per_page=5" | grep -o '"tag_name": *"[^"]*"' | sed -n '1s/.*"\([^"]*\)"$/\1/p') || true
       [ -n "$version" ] || die "could not find a release of $REPO (set FROSTLINE_VERSION to a tag)"
     fi
     [[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "FROSTLINE_VERSION is not a release tag: $version"
@@ -125,6 +126,12 @@ main() {
   }
   # matches PATH NAME: PATH's hash is NAME's line, exactly
   matches() { [ "$(sha256sum -- "$1" | cut -d' ' -f1)  $2" = "$(sums "$2")" ]; }
+
+  # said before the first large download, once: a person without a build found out after 9 GB
+  if ! command -v frostline > /dev/null; then
+    say "To run your own app you need its arm64 iOS simulator build, which only Xcode makes. Without one, Settings and our"
+    say "sample app still run. How to make it: https://github.com/$REPO/blob/main/docs/getting-started.md#4-your-app"
+  fi
 
   # the folder holds this release's files only
   local stale

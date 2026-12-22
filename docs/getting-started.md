@@ -3,6 +3,10 @@
 From a bare arm64 Linux machine to your app on a device and an agent driving it. About 6 to 12 minutes, most of it the
 install.
 
+**For your own app you also need its arm64 iOS simulator build**, and only Xcode makes one, on a Mac or a macOS CI runner. If you
+have none yet, start with [step 4](#4-your-app): the install downloads 9 GB and cannot make it for you. Without a build, the
+Settings app and our sample app still run.
+
 - [1. Get a machine](#1-get-a-machine)
 - [2. Install](#2-install)
 - [3. Your first device](#3-your-first-device)
