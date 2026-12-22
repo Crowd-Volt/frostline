@@ -33,8 +33,8 @@ python3 canon/valtools/paritylab/gate.py check --app ParityLab.app --device par1
   order: a probe that only passes after another one is noise too.
 - **Time.** The quickest probes that hold are gated until they add up to the floor's `--budget`. The others are `ungated` with
   "holds, left out for time".
-- **A regression counts when it happens twice.** The probe runs again on a new device. If it passes then, the output says
-  `RERUN-PASSED` and names it.
+- **A regression counts when it happens twice.** The probe runs again in a fresh app on the same device. If it passes
+  then, the output says `RERUN-PASSED` and names it.
 - Exit 0 is a pass, 1 a regression, 2 "could not run". A run that did not happen is never a pass.
 
 ## Change the floor
@@ -49,8 +49,8 @@ python3 canon/valtools/paritylab/run_device.py --app ParityLab.app --device par1
 python3 canon/valtools/paritylab/gate.py floor --run RUN1 --run RUN2 --run RUN3 --label "Frostline 0.2.0"
 ```
 
-`--leave-out PROBE=WHY` keeps a probe out by hand. Three are left out today because the order decides them, or they decide what
-runs after them; `floor.json` has each reason under `ungated`.
+`--leave-out PROBE=WHY` keeps a probe out by hand. Four are left out today: three are unstable, and one stops the app from
+rotating for the probes after it. `floor.json` has each reason under `ungated`.
 
 A probe that leaves `gated`, or a longer `gaps` list, is a regression someone accepted: say why in the pull request.
 

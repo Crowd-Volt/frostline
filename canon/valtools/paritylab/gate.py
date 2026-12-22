@@ -14,7 +14,7 @@ its listed `gaps`. A probe is gated only when every floor run agreed about it: o
 cannot be a gate. `ungated` probes carry the reason. The check fails when a gated probe stops passing or a field outside its
 gaps stops matching. An old gap does not fail it; a gap that closed is printed so the floor can be tightened.
 
-A probe that regressed runs once more on a new device. It fails the check only if it regresses again; if not, the output says
+A probe that regressed runs once more in a fresh app on the same device. It fails the check only if it regresses again; if not, the output says
 RERUN-PASSED with its name. When more than 8 regress at once that is no noise, and they fail without a second run.
 
 Exit codes: 0 pass, 1 a regression, 2 the check could not run.
@@ -26,7 +26,6 @@ import argparse
 import json
 import os
 import statistics
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,6 +34,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from paritylab.receipt_scorer import MISSING, classify
+from paritylab.run_device import Device, Runner, StepError, load_probes, record, started
 from paritylab.schema import SchemaError, load_json_file
 
 HERE = Path(__file__).resolve().parent
@@ -168,21 +168,25 @@ def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, 
             "label": label, "runs": len(runs), "gated": gated, "ungated": ungated}
 
 
-def drive(args: argparse.Namespace, out: Path, probes: list[str]) -> dict[str, dict]:
-    command = [sys.executable, "-B", str(HERE / "run_device.py"), "--app", args.app, "--device", args.device, "--out", str(out),
-               "--frostline", args.frostline]
-    for path in STEPS:
-        names = {step.get("probe") for step in json.loads(path.read_text(encoding="utf-8"))["steps"]}
-        if names & set(probes):
-            command += ["--steps", str(path)]
-    for probe in probes:
-        command += ["--probe", probe]
-    for extra in args.up_arg:
-        command.append("--up-arg=" + extra)
-    done = subprocess.run(command, check=False)
-    if done.returncode:
-        raise SchemaError(f"the device run could not finish (exit {done.returncode})")
-    return load_run(out)[0]
+def drive(args: argparse.Namespace, floor: dict, mac: dict[str, dict]) -> tuple[dict[str, dict], dict[str, dict]]:
+    """The gated probes on one device, and those that regressed once more in a fresh app on it: (verdicts, rerun verdicts).
+
+    The second run is not on a second device: a hosted runner has no memory for one while its shared cache is being built."""
+    runner = Runner(Device(args.device, args.frostline), args.app, ["--minutes", "30", *args.up_arg])
+    with started(runner):
+        record(runner, load_probes(STEPS, sorted(floor["gated"])), args.out / "run1")
+        verdicts = judge(floor, mac, load_run(args.out / "run1")[0])
+        again = [name for name, verdict in verdicts.items() if verdict["regressions"]]
+        if not 0 < len(again) <= RERUN_MAX:
+            return verdicts, {}
+        print(f"again, in a fresh app: {', '.join(again)}", flush=True)
+        try:
+            runner.again()
+            record(runner, load_probes(STEPS, again), args.out / "run2")
+        except StepError as exc:
+            print(f"the second run could not finish, so the first one stands: {exc}", flush=True)
+            return verdicts, {}
+        return verdicts, judge({**floor, "gated": {name: floor["gated"][name] for name in again}}, mac, load_run(args.out / "run2")[0])
 
 
 def report(floor: dict, verdicts: dict[str, dict], reruns: dict[str, dict]) -> tuple[bool, list[str]]:
@@ -246,13 +250,9 @@ def main(argv: list[str] | None = None) -> int:
             verdicts = judge(floor, mac, load_run(args.run)[0])
         else:
             args.out.mkdir(parents=True)
-            verdicts = judge(floor, mac, drive(args, args.out / "run1", sorted(floor["gated"])))
-            again = [name for name, verdict in verdicts.items() if verdict["regressions"]]
-            if 0 < len(again) <= RERUN_MAX:
-                print(f"again, on a new device: {', '.join(again)}", flush=True)
-                reruns = judge({**floor, "gated": {name: floor["gated"][name] for name in again}}, mac, drive(args, args.out / "run2", again))
+            verdicts, reruns = drive(args, floor, mac)
         passed, lines = report(floor, verdicts, reruns)
-    except (OSError, SchemaError, KeyError, ValueError) as exc:
+    except (OSError, SchemaError, StepError, KeyError, ValueError) as exc:
         print(f"PARITYLAB CANNOT RUN: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print("\n".join(lines))

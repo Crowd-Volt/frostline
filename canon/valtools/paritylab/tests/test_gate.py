@@ -140,25 +140,63 @@ class Oracle(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
-    def test_a_device_that_cannot_run_is_never_a_pass(self):
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, 'drive', side_effect=SchemaError('no device')), \
-                contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(gate.main(['check', '--app', 'x', '--device', 'd', '--out', folder + '/out']), 2)
-        self.assertIn('CANNOT RUN', err.getvalue())
+    """`check` from the arguments to the exit code; the device is scripted, one receipt value per run of the app."""
 
+    def check(self, *runs, probes=1, refuse=None):
+        names, calls, values = [f'p{n}' for n in range(probes)], [], list(runs)
+        oracle = {name: {'pass': True, 'fields': {'s': {'a': 1}}} for name in names}
+        held = {'gated': {name: {'fields': 1} for name in names}, 'ungated': {}, 'label': 'kit'}
 
-    def test_a_few_regressions_run_again_and_many_do_not(self):
-        for count, drives in ((1, 2), (gate.RERUN_MAX + 1, 1)):
-            names = [f'p{n}' for n in range(count)]
-            oracle = {name: {'pass': True, 'fields': {'s': {'a': 1}}} for name in names}
-            wrong = {name: {'seconds': 1, 'steps': {'s': {'ok': True, 'receipt': {'a': 2}}}} for name in names}
-            held = {'gated': {name: {'fields': 1} for name in names}, 'ungated': {}, 'label': 'kit'}
-            with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, 'load_mac', return_value=oracle), \
-                    mock.patch.object(gate, 'drive', return_value=wrong) as drive, contextlib.redirect_stdout(io.StringIO()), \
-                    mock.patch.dict(gate.os.environ, {'GITHUB_STEP_SUMMARY': ''}):
-                (Path(folder) / 'floor.json').write_text(json.dumps(held))
-                code = gate.main(['check', '--app', 'x', '--device', 'd', '--out', folder + '/out', '--floor', folder + '/floor.json'])
-            self.assertEqual((code, drive.call_count), (1, drives))
+        def call(_self, *args, timeout=90):
+            calls.append(args[0])
+            if args[0] == refuse:
+                raise gate.StepError(refuse + ': full')
+            return {'ok': True, 'nodes': [{'id': 'parity.home.catalog', 'f': [0, 0, 1, 1]}]}
+
+        def record(_runner, chosen, out):
+            (out / 'paritylab').mkdir(parents=True)
+            value = values.pop(0)
+            rows = [{'probe': name, 'step': 's', 'ok': True, 'receipt': {'a': value}} for name in chosen]
+            (out / 'paritylab/steps.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            (out / 'run.json').write_text(json.dumps({'probes': {name: {'outcome': 'pass', 'seconds': 1} for name in chosen}}))
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, 'load_mac', return_value=oracle), \
+                mock.patch.object(gate.Device, 'call', call), mock.patch.object(gate, 'record', record), \
+                mock.patch.object(gate, 'load_probes', lambda steps, only: {name: [] for name in only}), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch.dict(gate.os.environ, {'GITHUB_STEP_SUMMARY': ''}):
+            (Path(folder) / 'floor.json').write_text(json.dumps(held))
+            code = gate.main(['check', '--app', 'x', '--device', 'd', '--out', folder + '/out', '--floor', folder + '/floor.json'])
+        self.assertEqual(calls.count('down'), 0 if refuse == 'up' else 1)
+        return code, out.getvalue() + err.getvalue(), calls
+
+    def test_a_match_passes_with_one_run(self):
+        code, _, calls = self.check(1)
+        self.assertEqual((code, 'relaunch' in calls), (0, False))
+
+    def test_a_regression_that_repeats_fails(self):
+        code, text, _ = self.check(2, 2)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL p0: s: a is 2, the Mac has 1', text)
+
+    def test_one_that_does_not_repeat_passes_and_is_named(self):
+        code, text, calls = self.check(2, 1)
+        self.assertEqual((code, calls.count('up')), (0, 1))   # the second run is on the same device
+        self.assertIn('RERUN-PASSED p0', text)
+
+    def test_a_second_run_that_cannot_start_leaves_the_first_one_standing(self):
+        code, text, _ = self.check(2, refuse='relaunch')
+        self.assertEqual(code, 1)
+        self.assertIn('the first one stands', text)
+
+    def test_many_regressions_at_once_fail_without_a_second_run(self):
+        code, _, calls = self.check(2, probes=gate.RERUN_MAX + 1)
+        self.assertEqual((code, 'relaunch' in calls), (1, False))
+
+    def test_a_device_that_cannot_start_is_never_a_pass(self):
+        code, text, _ = self.check(1, refuse='up')
+        self.assertEqual(code, 2)
+        self.assertIn('CANNOT RUN', text)
 
 
 if __name__ == '__main__':

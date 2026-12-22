@@ -16,6 +16,7 @@ Exit codes: 0 the flow ran (probes may have failed: gate.py judges), 2 it could 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import subprocess
@@ -377,9 +378,20 @@ class Runner:
     # --- probes
 
     def up(self) -> dict:
-        reply = self.device.call("up", self.app, "--clear-state", "--status-bar-941", "--language", "en-US", "--locale", "en_US",
-                                 "--timezone", "UTC", "--appearance", "light", *self.up_args, timeout=600)
-        return reply
+        return self.device.call("up", self.app, "--clear-state", "--status-bar-941", "--language", "en-US", "--locale", "en_US",
+                                "--timezone", "UTC", "--appearance", "light", *self.up_args, timeout=600)
+
+    def again(self) -> None:
+        """The app started over with no saved data, on the device that is already up."""
+        self.device.call("relaunch", "--clear-state", timeout=180)
+        self.rotated = self.background = False
+        self.wait_for(CATALOG_ID, timeout=30)
+
+    def down(self) -> None:
+        try:
+            self.device.call("down", "--wait", timeout=120)
+        except StepError as exc:
+            print(f"device {self.device.name} did not stop cleanly: {exc}", file=sys.stderr)
 
     def recover(self) -> bool:
         """Back on the home catalog, by its button or by a relaunch. True when it took a relaunch."""
@@ -449,6 +461,40 @@ def run_flow(runner: Runner, probes: dict[str, list[dict]], out: Path, log=print
     return summary
 
 
+def load_probes(steps: list[Path], only: list[str]) -> dict[str, list[dict]]:
+    probes: dict[str, list[dict]] = {}
+    for path in steps:
+        probes.update(by_probe(json.loads(path.read_text(encoding="utf-8")), only))
+    return probes
+
+
+def record(runner: Runner, probes: dict[str, list[dict]], out: Path) -> None:
+    """Run the probes and write OUT/run.json and OUT/paritylab/steps.jsonl, the folder gate.py and extract_oracle.py read."""
+    capture = out / "paritylab"
+    capture.mkdir(parents=True)
+    started = time.monotonic()
+    summary = run_flow(runner, probes, capture, log=lambda line: print(line, flush=True))
+    seconds = round(time.monotonic() - started, 1)
+    (out / "run.json").write_text(json.dumps({"seconds": seconds, "probes": summary}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    count = {name: sum(p["outcome"] == name for p in summary.values()) for name in ("pass", "fail", "not_driven")}
+    print(f"ran {len(summary)} probes in {seconds:.1f}s: {count['pass']} pass, {count['fail']} fail, {count['not_driven']} not driven", flush=True)
+
+
+@contextlib.contextmanager
+def started(runner: Runner, keep: bool = False):
+    """The device, up with the app on its first screen; stopped at the end. A start that is refused (`busy`: the name is in use)
+    stops nothing, because that device is someone else's."""
+    begun = time.monotonic()
+    runner.up()
+    try:
+        runner.wait_for(CATALOG_ID, timeout=30)
+        print(f"device {runner.device.name} up in {time.monotonic() - begun:.1f}s", flush=True)
+        yield runner
+    finally:
+        if not keep:
+            runner.down()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--app", required=True, help="ParityLab.app, or its name when it is already added")
@@ -462,42 +508,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--minutes", type=int, default=30, help="the device's session length")
     parser.add_argument("--keep", action="store_true", help="leave the device running")
     args = parser.parse_args(argv)
-    probes: dict[str, list[dict]] = {}
-    for path in args.steps:
-        probes.update(by_probe(json.loads(path.read_text(encoding="utf-8")), args.probe))
+    probes = load_probes(args.steps, args.probe)
     if not probes or set(args.probe) - probes.keys():
         parser.error("no such probe in the step files: " + ", ".join(sorted(set(args.probe) - probes.keys())))
     if args.reverse:
         probes = dict(reversed(probes.items()))
-    capture = args.out / "paritylab"
-    capture.mkdir(parents=True)
     runner = Runner(Device(args.device, args.frostline), args.app, ["--minutes", str(args.minutes), *args.up_arg])
-    started = time.monotonic()
     try:
-        runner.up()
-    except StepError as exc:
-        # nothing to stop: a refused start (`busy`) means the device is someone else's
-        print(f"ParityLab CANNOT RUN: {exc}", file=sys.stderr)
-        return 2
-    try:
-        runner.wait_for(CATALOG_ID, timeout=30)
-        boot = round(time.monotonic() - started, 1)
-        print(f"device {args.device} up in {boot:.1f}s", flush=True)
-        summary = run_flow(runner, probes, capture, log=lambda line: print(line, flush=True))
+        with started(runner, args.keep):
+            record(runner, probes, args.out)
     except StepError as exc:
         print(f"ParityLab CANNOT RUN: {exc}", file=sys.stderr)
         return 2
-    finally:
-        if not args.keep:
-            try:
-                runner.device.call("down", "--wait", timeout=120)
-            except StepError as exc:
-                print(f"device {args.device} did not stop cleanly: {exc}", file=sys.stderr)
-    seconds = round(time.monotonic() - started, 1)
-    (args.out / "run.json").write_text(json.dumps({"boot_s": boot, "seconds": seconds, "probes": summary}, indent=1, sort_keys=True) + "\n",
-                                       encoding="utf-8")
-    count = {name: sum(p["outcome"] == name for p in summary.values()) for name in ("pass", "fail", "not_driven")}
-    print(f"ran {len(summary)} probes in {seconds:.1f}s: {count['pass']} pass, {count['fail']} fail, {count['not_driven']} not driven")
     return 0
 
 

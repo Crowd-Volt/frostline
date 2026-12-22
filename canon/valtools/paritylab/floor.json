@@ -4,6 +4,9 @@
   "alert-hit": {
    "fields": 26
   },
+  "ax-action": {
+   "fields": 72
+  },
   "ax-order": {
    "fields": 6
   },
@@ -15,32 +18,6 @@
   },
   "dynamic-type": {
    "fields": 36
-  },
-  "engine-sdk-smoke": {
-   "fields": 39,
-   "gaps": {
-    "engine-sdk-smoke-00-enter": [
-     "reason",
-     "wk_bridge_body",
-     "wk_bridge_messages",
-     "wk_eval"
-    ],
-    "engine-sdk-smoke-01-touch": [
-     "no_crash_s",
-     "reason"
-    ],
-    "engine-sdk-smoke-02-settle": [
-     "reason"
-    ]
-   },
-   "noisy": [
-    "engine-sdk-smoke-00-enter: wk_bridge_body",
-    "engine-sdk-smoke-00-enter: wk_bridge_messages",
-    "engine-sdk-smoke-00-enter: wk_eval",
-    "engine-sdk-smoke-01-touch: no_crash_s",
-    "engine-sdk-smoke-01-touch: reason",
-    "engine-sdk-smoke-02-settle: reason"
-   ]
   },
   "file-atomic": {
    "fields": 26
@@ -220,7 +197,6 @@
  "runs": 7,
  "ungated": {
   "audio-session-route": "not driven: run_device.py has no counterpart for relaunch",
-  "ax-action": "holds, left out for time: 8 s",
   "bg-fg-roundtrip": "holds, left out for time: 11 s",
   "bg-task-window": "not driven: run_device.py has no counterpart for relaunch",
   "bg-url-download": "not driven: run_device.py has no counterpart for relaunch",
@@ -230,6 +206,7 @@
   "correction": "holds, left out for time: 10 s",
   "document-picker": "not driven: run_device.py has no counterpart for tap_any",
   "drag-coast": "holds, left out for time: 11 s",
+  "engine-sdk-smoke": "differs between runs of the same kit: the WebKit bridge answers at a different step from run to run",
   "geo-posture-layout": "holds, left out for time: 9 s",
   "geo-safe-area-live": "holds, left out for time: 11 s",
   "geo-size-class-flip": "holds, left out for time: 9 s",
@@ -242,7 +219,7 @@
   "list-editing-dnd": "known failure: list-editing-dnd-03-swipe-leading: expect missing: Pin",
   "location-sim": "not driven: run_device.py has no counterpart for tap_any",
   "map-projection-annotation": "holds, left out for time: 14 s",
-  "materials-vibrancy": "reads all-black pixels when it runs early in a session",
+  "materials-vibrancy": "differs between runs of the same kit: all-black pixels in 1 of 5 runs, when it ran second",
   "multitouch-gestures": "known failure: multitouch-gestures-01-pinch: receipt mismatch: pinch_scale=1.76 not gt 1.9",
   "notif-local-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
   "notif-remote-sim": "not driven: run_device.py has no counterpart for tap_any",
@@ -258,6 +235,6 @@
   "sheet-detent": "known failure: sheet-detent-04-drag-down-to-medium: receipt mismatch: detent=none!=medium",
   "tcc-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
   "url-open-cold-warm-fg": "not driven: run_device.py has no counterpart for tap_any",
-  "websocket-stream": "never finishes when it is the first probe that uses the network"
+  "websocket-stream": "differs between runs of the same kit: the socket never finished in 3 of 8 runs, cause not known"
  }
 }
