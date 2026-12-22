@@ -1,0 +1,642 @@
+#!/usr/bin/env python3
+"""How many busy iPhones fit on one free GitHub runner, and how fast is a verified tap? One harness, two simulators.
+
+  bench.py mark NAME                       note the time of a step (OUT/marks.jsonl)
+  bench.py facts                           the runner as it is before anything is installed (OUT/facts.json)
+  bench.py first SIDE                      job start to the first verified tap (OUT/first.json)
+  bench.py ladder SIDE [--rungs 1,2,3]     busy devices, more at each rung, until taps fail or the tool refuses (OUT/ladder.json)
+  bench.py result SIDE --to FILE           one result file from the above, whatever of it exists
+  bench.py report RESULT... --json FILE    the runs of each side together, as a Markdown table on stdout
+
+SIDE is `frostline` or `x86sim`. OUT is $BENCH_OUT. Standard library only. README.md says what each number means.
+
+The rule, the same on both sides: a tap counts only when the text it must produce is then on screen. The app's screen shows
+`hits=L<n>|T0|B0` and the tap on "Leading Edge" adds one to n, so a lost tap, a doubled tap and a stale read all fail.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import platform
+import re
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+BUNDLE, APP = 'dev.frostline.parity.lab', 'ParityLab'
+SCREEN, BUTTON, RESET = 'Landscape Hit', 'Leading Edge', 'Reset'
+COUNTER_ID = 'parity.landscape.receipt'
+TAP_LIMIT_S = float(os.environ.get('BENCH_TAP_LIMIT_S', '10'))   # the text must be on screen within this, on this clock
+STEP_S = float(os.environ.get('BENCH_STEP_S', '10'))             # the reading `steady` compares
+STEADY_S = float(os.environ.get('BENCH_STEADY_S', '300'))        # the longest `steady` waits (tests shorten all three)
+RUNGS = '1,2,3,4,5,6,8,10,12,14,16,20,24'
+FAIL_STOP = 0.05        # a rung with more failed taps than this is the last one
+P95_BOUND_MS = 2000.0   # the second answer: the most devices with no failed tap and a p95 under this
+HZ = os.sysconf('SC_CLK_TCK')
+SIDES = ('frostline', 'x86sim')
+
+
+def counter(n: int) -> str:
+    return f'hits=L{n}|T0|B0'
+
+
+def out_dir() -> Path:
+    d = Path(os.environ.get('BENCH_OUT', 'bench-out'))
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def log(text: str) -> None:
+    print(time.strftime('[%H:%M:%SZ] ', time.gmtime()) + text, file=sys.stderr, flush=True)
+
+
+def sh(*args: str, timeout: float = 600, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+    """a command's exit code, stdout and stderr; one that runs too long is stopped and answers 124"""
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env={**os.environ, **(env or {})})
+        return r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired as e:
+        return 124, str(e.stdout or ''), f'{args[0]}: no answer in {timeout:.0f} s'
+    except FileNotFoundError as e:
+        return 127, '', str(e)
+
+
+def last_json(text: str) -> dict:
+    """the reply in a command's output: all of it, or its last line that is an object"""
+    for part in (text, *reversed(text.splitlines())):
+        with contextlib.suppress(json.JSONDecodeError):
+            v = json.loads(part)
+            if isinstance(v, dict):
+                return v
+    return {}
+
+
+# ------------------------------------------------------------------------------------------------------- the whole runner
+def meminfo() -> dict[str, int]:
+    return {k: int(v.split()[0]) for k, v in (line.split(':', 1) for line in Path('/proc/meminfo').read_text().splitlines())}
+
+
+def reading() -> dict[str, float]:
+    """now: CPU jiffies of the whole runner (busy, stolen, all) and memory nobody can have back (total less available)"""
+    f = [int(x) for x in Path('/proc/stat').read_text().split('\n', 1)[0].split()[1:9]]
+    m = meminfo()
+    return {'t': time.monotonic(), 'busy': sum(f) - f[3] - f[4], 'steal': f[7], 'all': sum(f),
+            'used_mib': (m['MemTotal'] - m['MemAvailable']) / 1024, 'swap_mib': (m['SwapTotal'] - m['SwapFree']) / 1024}
+
+
+def cores(a: dict[str, float], b: dict[str, float], what: str = 'busy') -> float:
+    return (b[what] - a[what]) / max(1.0, b['all'] - a['all']) * (os.cpu_count() or 1)
+
+
+class Window:
+    """the whole runner read once a second while the block runs"""
+
+    def __enter__(self) -> Window:
+        self.r = [reading()]
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+        return self
+
+    def _read(self) -> None:
+        while not self.stop.wait(1.0):
+            self.r.append(reading())
+
+    def __exit__(self, *_: object) -> None:
+        self.stop.set()
+        self.thread.join()
+        self.r.append(reading())
+
+    def stats(self) -> dict[str, float]:
+        a, b = self.r[0], self.r[-1]
+        return {'seconds': round(b['t'] - a['t'], 2), 'cores': round(cores(a, b), 3), 'steal_cores': round(cores(a, b, 'steal'), 3),
+                'used_mib': round(statistics.median(r['used_mib'] for r in self.r)), 'used_mib_max': round(max(r['used_mib'] for r in self.r)),
+                'swap_mib': round(self.r[-1]['swap_mib'])}
+
+
+def steady(limit_s: float, step_s: float = STEP_S) -> dict[str, float | bool]:
+    """wait until the runner's CPU use stops changing: two windows in a row within a quarter of a core of the one before"""
+    t0, calm, before = time.monotonic(), 0, None
+    limit_s = min(limit_s, STEADY_S)
+    while time.monotonic() - t0 < limit_s:
+        a = reading()
+        time.sleep(step_s)
+        now = cores(a, reading())
+        calm = calm + 1 if before is not None and abs(now - before) < 0.25 else 0
+        before = now
+        if calm == 2:
+            break
+    return {'reached': calm == 2, 'waited_s': round(time.monotonic() - t0, 1), 'cores': round(before or 0.0, 3)}
+
+
+def job_start() -> float | None:
+    """when this job began: the start of the runner's own worker process, which lives as long as the job"""
+    boot = next(int(line.split()[1]) for line in Path('/proc/stat').read_text().splitlines() if line.startswith('btime'))
+    for p in Path('/proc').glob('[0-9]*'):
+        with contextlib.suppress(OSError):
+            if (p / 'comm').read_text().strip() == 'Runner.Worker':
+                return boot + int((p / 'stat').read_text().rsplit(')', 1)[1].split()[19]) / HZ
+    return None
+
+
+def facts() -> dict:
+    cpu = Path('/proc/cpuinfo').read_text()
+    model = re.search(r'^model name\s*:\s*(.+)$', cpu, re.M) or re.search(r'^CPU part\s*:\s*(.+)$', cpu, re.M)
+    e = os.environ
+    return {'nproc': os.cpu_count(), 'mem_total_mib': meminfo()['MemTotal'] // 1024, 'swap_total_mib': meminfo()['SwapTotal'] // 1024,
+            'arch': platform.machine(), 'cpu': model.group(1) if model else '', 'kernel': platform.release(),
+            'image': f"{e.get('ImageOS', '')} {e.get('ImageVersion', '')}".strip(), 'environment': e.get('RUNNER_ENVIRONMENT', ''),
+            'free': sh('free', '-m')[1], 'df': sh('df', '-hT', '/', '/mnt')[1], 'lscpu': sh('lscpu')[1],
+            'used_mib_before_install': round(reading()['used_mib']), 'job_start': job_start()}
+
+
+# ---------------------------------------------------------------------------------------------------------- the two sides
+class Mcp:
+    """an MCP server on stdio, as an agent holds one; calls from many threads at once"""
+
+    def __init__(self, *cmd: str, env: dict[str, str] | None = None) -> None:
+        self.err = (out_dir() / 'mcp.err').open('a')
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True, bufsize=1,
+                                  env={**os.environ, **(env or {})})
+        self.lock, self.n = threading.Lock(), 0
+        self.waiting: dict[int, tuple[threading.Event, list[dict]]] = {}
+        threading.Thread(target=self._read, daemon=True).start()
+        self._ask('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'runner-bench', 'version': '1'}}, 60)
+        self._send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+
+    def _send(self, msg: dict) -> None:
+        assert self.p.stdin
+        with self.lock:
+            self.p.stdin.write(json.dumps(msg) + '\n')
+            self.p.stdin.flush()
+
+    def _read(self) -> None:
+        assert self.p.stdout
+        for line in self.p.stdout:
+            with contextlib.suppress(json.JSONDecodeError):
+                msg = json.loads(line)
+                if msg.get('id') in self.waiting:
+                    done, box = self.waiting.pop(msg['id'])
+                    box.append(msg)
+                    done.set()
+
+    def _ask(self, method: str, params: dict, timeout: float) -> dict:
+        done, box = threading.Event(), []
+        with self.lock:
+            self.n += 1
+            n = self.n
+            self.waiting[n] = (done, box)
+        self._send({'jsonrpc': '2.0', 'id': n, 'method': method, 'params': params})
+        if not done.wait(timeout):
+            return {'error': {'message': f'no answer in {timeout:.0f} s'}}
+        return box[0]
+
+    def call(self, tool: str, args: dict, timeout: float = 60) -> tuple[bool, str]:
+        """whether the tool answered without an error, and its text"""
+        m = self._ask('tools/call', {'name': tool, 'arguments': args}, timeout)
+        if 'error' in m:
+            return False, str(m['error'].get('message'))
+        r = m['result']
+        return not r.get('isError'), '\n'.join(c.get('text', '') for c in r.get('content', []) if c.get('type') == 'text')
+
+
+Tapped = tuple[bool, str]
+
+
+class Frostline:
+    """verified taps: `frostline tap LABEL --expect-visible TEXT` (a shell command per tap), and the same over MCP"""
+
+    methods = ('cli', 'mcp')
+
+    def __init__(self) -> None:
+        self.mcps: dict[str, Mcp] = {}
+        self.notes: list[dict] = []
+
+    def fl(self, *args: str, timeout: float = 900) -> dict:
+        code, out, err = sh('frostline', *args, '--json', timeout=timeout)
+        r = last_json(out)
+        return {**r, 'ok': code == 0 and r.get('ok', True) is not False, 'why': str(r.get('message') or r.get('error') or err)[:600]}
+
+    def versions(self) -> dict:
+        return {'tool': os.environ.get('FROSTLINE_VERSION', ''), 'version': self.fl('version')}
+
+    def quiet(self) -> dict:
+        """the kit's own background work (the shared cache after an install) is over"""
+        t = time.monotonic()
+        r = self.fl('wait', '--for', 'background-idle', '--timeout', '1200', timeout=1260)
+        return {'ok': r['ok'], 'why': '' if r['ok'] else r['why'], 'waited_s': round(time.monotonic() - t, 1)}
+
+    def add(self, app: str) -> dict:
+        return self.fl('app', 'add', app, '--no-warm')   # as the action's run.sh adds it
+
+    def up(self, dev: str) -> dict:
+        """a device by the app's NAME: it was added once. `no room` is Frostline's limit on files being unpacked, not on
+        devices: it is written down word for word, and the start is tried again"""
+        for wait_s in (15, 30, 60, 0):
+            r = self.fl('up', APP, '--device', dev, '--minutes', '340', '--queue', '300')
+            if r['ok'] or 'no room' not in r['why'].lower():
+                break
+            self.notes.append({'device': dev, 'at': time.time(), 'staging_refusal': r['why'], 'tried_again_after_s': wait_s})
+            time.sleep(min(wait_s, STEADY_S))
+        return r
+
+    def grow(self, have: list[str], n: int) -> dict:
+        took: list[float] = []
+        for i in range(len(have) + 1, n + 1):
+            t = time.monotonic()
+            r = self.up(f'bench-{i}')
+            if not r['ok']:
+                staging = 'no room' in r['why'].lower()
+                return {'ok': False, 'why': r['why'], 'start_s': took, 'reason': 'staging limit, not a device limit' if staging else 'refused'}
+            if not (seen := self.open(f'bench-{i}'))[0]:
+                return {'ok': False, 'why': f'bench-{i} never showed the screen: {seen[1]}', 'start_s': took}
+            took.append(round(time.monotonic() - t, 2))
+            have.append(f'bench-{i}')
+        return {'ok': True, 'start_s': took}
+
+    def cli(self, dev: str, label: str, text: str, limit: float) -> Tapped:
+        r = self.fl('--device', dev, 'tap', label, '--expect-visible', text, '--expect-timeout', f'wall:{limit:g}', timeout=limit + 60)
+        return r['ok'], '' if r['ok'] else r['why']
+
+    def open(self, dev: str) -> Tapped:
+        return self.cli(dev, SCREEN, counter(0), 60)
+
+    def reset(self, dev: str) -> Tapped:
+        return self.cli(dev, RESET, counter(0), 30)
+
+    def tap(self, dev: str, n: int, how: str) -> Tapped:
+        if how == 'cli':
+            return self.cli(dev, BUTTON, counter(n), TAP_LIMIT_S)
+        if dev not in self.mcps:   # a device started from a shell is reached by a server opened for it
+            self.mcps[dev] = Mcp('frostline', 'mcp', '--device', dev)
+        script = f'd.tap({json.dumps(BUTTON)}, {{expect: {{visible: {json.dumps(counter(n))}, timeout: {TAP_LIMIT_S:g}}}}})'
+        ok, text = self.mcps[dev].call('execute', {'script': script})
+        ok = ok and last_json(text).get('ok', True) is not False
+        return ok, '' if ok else text[:600]
+
+
+class X86Sim:
+    """verified taps over x86Sim's MCP server, which its docs give agents: its plain tap, sent without its wait for a still
+    screen (`after: none`), then the text. `expect` asks its own check, which wakes on new frames; `poll` reads the screen
+    (`snapshot`) again and again from here. The report takes the faster of the two at each rung."""
+
+    methods = ('expect', 'poll')
+    pool, base = 'bench', 'bench-base'
+
+    def __init__(self) -> None:
+        self.mcp: Mcp | None = None
+        self.notes: list[dict] = []
+
+    def x(self, *args: str, timeout: float = 900, env: dict[str, str] | None = None) -> tuple[bool, str, str]:
+        code, out, err = sh('x86sim', *args, timeout=timeout, env=env)
+        if code:
+            log(f"x86sim {' '.join(args)}: exit {code}: {(err or out).strip()[-600:]}")
+        return code == 0, out, err
+
+    def versions(self) -> dict:
+        return {'tool': os.environ.get('X86SIM_VERSION', ''), 'version': self.x('version')[1].strip(),
+                'runtime': os.environ.get('X86SIM_CI_RUNTIME', ''), 'fidelity': os.environ.get('X86SIM_CI_FIDELITY', '')}
+
+    def quiet(self) -> dict:
+        return {'ok': True, 'why': '', 'waited_s': 0.0}
+
+    def grow(self, have: list[str], n: int) -> dict:
+        t = time.monotonic()
+        # as its ci/x86sim-ci.sh boots a pool (--force passes the pool's own reserve; the host limits still hold)
+        ok, out, err = self.x('pool', 'up', str(n), '--pool', self.pool, '--from', self.base, '--freeze', 'off', '--wait', '300',
+                              '--force', '--json', timeout=3600)
+        up = last_json(out).get('running', [])
+        took = [round(time.monotonic() - t, 2)]
+        why = err.strip()[-600:]
+        while len(have) < min(n, len(up)):
+            ok, dev, err = self.x('pool', 'take', '--pool', self.pool, '--ttl', '20000', '--booted-only', '--wait', '60')
+            dev = dev.split('\n', 1)[0].strip()
+            if not ok:
+                return {'ok': False, 'why': err.strip()[-600:], 'start_s': took}
+            if not self.x('launch', dev, BUNDLE)[0] or not (seen := self.open(dev))[0]:
+                return {'ok': False, 'why': f'{dev} never showed the app: {seen[1]}', 'start_s': took}
+            have.append(dev)
+        took[0] = round(time.monotonic() - t, 2)
+        return {'ok': len(have) == n, 'why': '' if len(have) == n else why, 'start_s': took}
+
+    def server(self) -> Mcp:
+        self.mcp = self.mcp or Mcp('x86sim', 'mcp', env={'X86SIM_OCR': '0'})
+        return self.mcp
+
+    def press(self, dev: str, label: str, text: str, how: str, limit: float) -> Tapped:
+        m = self.server()
+        if how == 'expect':
+            check = {'tool': 'expect', 'target': f'id:{COUNTER_ID}', 'label': text, 'timeout': limit}
+            ok, said = m.call('batch', {'phone': dev, 'after': 'none', 'steps': [{'tool': 'tap', 'target': label}, check]}, limit + 60)
+            return ok and 'PASS' in said, '' if ok and 'PASS' in said else said[:600]
+        ok, said = m.call('tap', {'phone': dev, 'target': label, 'after': 'none'})
+        end = time.monotonic() + limit
+        while ok:
+            read, screen = m.call('snapshot', {'phone': dev})
+            if read and f'"{text}"' in screen:
+                return True, ''
+            if time.monotonic() > end:
+                return False, f'{text} was not on screen {limit:g} s after the tap: {screen[-500:]}'
+        return False, said[:600]
+
+    def open(self, dev: str) -> Tapped:
+        ok, said = self.server().call('wait_for', {'phone': dev, 'target': SCREEN, 'timeout': 300}, 360)
+        return self.press(dev, SCREEN, counter(0), 'expect', 120) if ok else (ok, said[:600])
+
+    def reset(self, dev: str) -> Tapped:
+        return self.press(dev, RESET, counter(0), 'expect', 30)
+
+    def tap(self, dev: str, n: int, how: str) -> Tapped:
+        return self.press(dev, BUTTON, counter(n), how, TAP_LIMIT_S)
+
+
+Side = Frostline | X86Sim
+
+
+def side_of(name: str) -> Side:
+    return Frostline() if name == 'frostline' else X86Sim()
+
+
+# ------------------------------------------------------------------------------------------------------------- measuring
+def busy(side: Side, devices: list[str], how: str, seconds: float) -> dict:
+    """every device taps without a pause for `seconds`, all at once. A failed tap is counted, and the screen is put back
+    to zero before that device goes on; one that cannot be put back in three tries is lost and says so."""
+    rows: list[list] = []
+    errors: list[dict] = []
+    lock, gate = threading.Lock(), threading.Barrier(len(devices) + 1)
+    start = [0.0]
+
+    def drive(i: int, dev: str) -> None:
+        n = 0 if side.reset(dev)[0] else -1
+        gate.wait()
+        while time.monotonic() - start[0] < seconds:
+            if n >= 0:
+                t = time.monotonic()
+                ok, why = side.tap(dev, n + 1, how)
+                took = time.monotonic() - t
+                if ok and took > TAP_LIMIT_S:   # a tool may count its time on the device's clock: this one is the runner's
+                    ok, why = False, f'verified, but after {took:.1f} s'
+                row = [i, round((t - start[0]) * 1000), round(took * 1000, 1), int(ok)]
+                with lock:
+                    rows.append(row)
+                    if not ok:
+                        errors.append({'device': i, 'tap': n + 1, 'why': why})
+                if ok:
+                    n += 1
+                    continue
+            if not any(side.reset(dev)[0] for _ in range(3)):
+                with lock:
+                    errors.append({'device': i, 'lost': True, 'why': 'three resets failed'})
+                return
+            n = 0
+
+    threads = [threading.Thread(target=drive, args=(i, d), daemon=True) for i, d in enumerate(devices)]
+    for t in threads:
+        t.start()
+    while gate.n_waiting < len(devices):   # everyone's screen is at zero before the clock starts
+        time.sleep(0.05)
+    start[0] = time.monotonic()
+    gate.wait()
+    with Window() as w:
+        time.sleep(max(0.0, start[0] + seconds - time.monotonic()))
+    for t in threads:
+        t.join(300)
+    return {'how': how, 'seconds': seconds, 'runner': w.stats(), 'taps': sorted(rows, key=lambda r: r[1]), 'errors': errors[:50],
+            **summary(rows, seconds)}
+
+
+def quantile(xs: list[float], q: float) -> float | None:
+    """the nearest-rank quantile: a value that was measured, never one between two"""
+    s = sorted(xs)
+    return s[min(len(s), max(1, -int(-q * len(s) // 1))) - 1] if s else None
+
+
+def summary(rows: list[list], seconds: float) -> dict:
+    ok = [r[2] for r in rows if r[3]]
+    inside = sum(1 for r in rows if r[3] and r[1] + r[2] <= seconds * 1000)
+    return {'n': len(rows), 'failed': len(rows) - len(ok), 'p50_ms': quantile(ok, 0.5), 'p95_ms': quantile(ok, 0.95),
+            'max_ms': max(ok, default=None), 'verified_per_s': round(inside / seconds, 3)}
+
+
+def ladder(side: Side, rungs: list[int], idle_s: float, busy_s: float, minutes: float, save: Callable[[dict], None]) -> dict:
+    end = time.monotonic() + minutes * 60
+    devices: list[str] = []
+    got: dict = {'quiet': side.quiet(), 'settled': steady(300), 'rungs': [], 'stop': None}
+    with Window() as w:
+        time.sleep(idle_s)
+    got['no_devices'] = w.stats()
+    for n in rungs:
+        if time.monotonic() > end:
+            got['stop'] = {'at': n, 'reason': 'time', 'why': f'the ladder may take {minutes:g} min; no limit was reached'}
+            break
+        log(f'{n} devices')
+        grown = side.grow(devices, n)
+        if not grown['ok']:
+            got['stop'] = {'at': n, 'reason': grown.get('reason', 'refused'), 'why': grown['why']}
+            break
+        rung: dict = {'devices': n, 'start_s': grown['start_s'], 'settled': steady(120)}
+        with Window() as w:
+            time.sleep(idle_s)
+        rung['idle'] = w.stats()
+        rung['busy'] = [busy(side, devices, how, busy_s) for how in side.methods]
+        got['rungs'].append(rung)
+        for b in rung['busy']:
+            log(f"  {b['how']}: {b['failed']} of {b['n']} failed, p50 {b['p50_ms']} ms, p95 {b['p95_ms']} ms, "
+                f"{b['verified_per_s']}/s, {b['runner']['cores']} cores, {b['runner']['used_mib']} MiB")
+        save(got)
+        b = best(rung)
+        if not b['n'] or b['failed'] / b['n'] > FAIL_STOP:
+            got['stop'] = {'at': n, 'reason': 'taps failed', 'why': f"{b['failed']} of {b['n']}"}
+            break
+    got['workarounds'] = side.notes
+    return got
+
+
+def best(rung: dict) -> dict:
+    """the side's better way of tapping at this rung: fewer failures, then the lower median"""
+    return min(rung['busy'], key=lambda b: (b['failed'] / max(1, b['n']), b['p50_ms'] or 1e9))
+
+
+# ---------------------------------------------------------------------------------------------------------------- results
+def read(name: str) -> dict | None:
+    p = out_dir() / name
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def write(name: str, value: dict) -> None:
+    (out_dir() / name).write_text(json.dumps(value, indent=1) + '\n')
+
+
+def result(side: Side, name: str) -> dict:
+    e = os.environ
+    marks = out_dir() / 'marks.jsonl'
+    return {'schema': 1, 'side': name, 'label': e.get('BENCH_LABEL', name), 'versions': side.versions(),
+            'run': {k.lower(): e.get(f'GITHUB_{k}', '') for k in ('REPOSITORY', 'SHA', 'REF', 'WORKFLOW_REF', 'RUN_ID', 'RUN_ATTEMPT', 'JOB')},
+            'repeat': e.get('BENCH_REPEAT', ''), 'app': {'bundle': BUNDLE, 'sha256': e.get('APP_SHA256', '')},
+            'method': {'button': BUTTON, 'counts_when_visible': counter(0).replace('L0', 'L<n>'), 'tap_limit_s': TAP_LIMIT_S,
+                       'tap_row': ['device', 'start_ms', 'took_ms', 'verified']},
+            'runner': read('facts.json'), 'first': read('first.json'),
+            'marks': [json.loads(x) for x in marks.read_text().splitlines()] if marks.exists() else [], 'ladder': read('ladder.json')}
+
+
+def figures(r: dict) -> dict:
+    """the numbers of one run that the table shows"""
+    rungs = (r.get('ladder') or {}).get('rungs', [])
+    clean, quick = None, None
+    for g in rungs:
+        if best(g)['failed']:
+            break
+        clean = g
+        if (best(g)['p95_ms'] or 1e9) <= P95_BOUND_MS:
+            quick = g
+    stop = (r.get('ladder') or {}).get('stop') or {}
+    out: dict = {'stopped_by': stop.get('reason', 'nothing' if rungs else 'no ladder'), 'devices_no_failed_tap': clean['devices'] if clean else 0, 'devices_p95_under_bound': quick['devices'] if quick else 0,
+                 'first_tap_s': (r.get('first') or {}).get('job_start_to_first_verified_tap_s')}
+    if rungs:
+        top = max(rungs, key=lambda g: best(g)['verified_per_s'])
+        out |= {'peak_per_s': best(top)['verified_per_s'], 'peak_at': top['devices'],
+                'one_p50_ms': best(rungs[0])['p50_ms'], 'one_p95_ms': best(rungs[0])['p95_ms']}
+    if clean:
+        n, fresh, b = clean['devices'], r['runner']['used_mib_before_install'], best(clean)['runner']
+        none = r['ladder']['no_devices']['cores']
+        out |= {'idle_mib_each': (clean['idle']['used_mib'] - fresh) / n, 'busy_mib_each': (b['used_mib'] - fresh) / n,
+                'idle_cores_each': (clean['idle']['cores'] - none) / n, 'busy_cores_each': (b['cores'] - none) / n}
+    return out
+
+
+ROWS = (('devices_no_failed_tap', 'Busy devices with no failed tap', '{:.0f}'),
+        ('devices_p95_under_bound', f'Busy devices with no failed tap and p95 under {P95_BOUND_MS / 1000:g} s', '{:.0f}'),
+        ('one_p50_ms', 'Verified tap, one device, p50 (ms)', '{:.0f}'), ('one_p95_ms', 'Verified tap, one device, p95 (ms)', '{:.0f}'),
+        ('peak_per_s', 'Verified taps a second, whole runner, at its best count', '{:.1f}'), ('peak_at', 'That count of devices', '{:.0f}'),
+        ('idle_mib_each', 'Memory a device, idle (MiB)', '{:.0f}'), ('busy_mib_each', 'Memory a device, busy (MiB)', '{:.0f}'),
+        ('idle_cores_each', 'CPU a device, idle (cores)', '{:.2f}'), ('busy_cores_each', 'CPU a device, busy (cores)', '{:.2f}'),
+        ('first_tap_s', 'Job start to first verified tap (s)', '{:.0f}'))
+
+
+def spread(xs: list[float | None], form: str) -> str:
+    v = [x for x in xs if x is not None]
+    if not v:
+        return 'none'
+    mid = form.format(statistics.median(v))
+    return mid if len(v) == 1 else f'{mid} ({form.format(min(v))} to {form.format(max(v))})'
+
+
+def plain(text: str) -> str:
+    """a tool's own words, safe in a table"""
+    return re.sub(r'[|\s`<>]+', ' ', text)[:300]
+
+
+def report(results: list[dict]) -> tuple[dict, str]:
+    groups: dict[str, list[dict]] = {}
+    for r in sorted(results, key=lambda r: (r['side'], r['label'], str(r['repeat']))):
+        groups.setdefault(r['label'], []).append(r)
+    figs = {k: [figures(r) for r in v] for k, v in groups.items()}
+    md = ['## Busy iPhones on one free GitHub runner', '',
+          'MEASURED in this workflow run. Each cell is the median of the runs, then the lowest and the highest. Every run had its own runner.', '',
+          '| | ' + ' | '.join(groups) + ' |', '|---|' + '---|' * len(groups), '| Runs | ' + ' | '.join(str(len(v)) for v in groups.values()) + ' |']
+    md += [f'| {title} | ' + ' | '.join(spread([f.get(key) for f in figs[k]], form) for k in groups) + ' |' for key, title, form in ROWS]
+    md.append('| What stopped it | ' + ' | '.join(', '.join(str(f['stopped_by']) for f in figs[k]) for k in groups) + ' |')
+    for k, v in groups.items():
+        f = v[0].get('runner') or {}
+        md += ['', f'### {k}', '', f"{f.get('nproc')} vCPU, {f.get('mem_total_mib')} MiB, {f.get('arch')}, {f.get('cpu')}, kernel {f.get('kernel')}", '',
+               '| Run | Busy devices | Taps failed | p50 ms | p95 ms | Verified taps a second | Cores busy | Memory used MiB (idle) | How |',
+               '|---|---|---|---|---|---|---|---|---|']
+        for r in v:
+            lad = r.get('ladder') or {}
+            for g in lad.get('rungs', []):
+                b = best(g)
+                md.append(f"| {r['repeat']} | {g['devices']} | {b['failed']} of {b['n']} | {b['p50_ms'] or 0:.0f} | {b['p95_ms'] or 0:.0f} | "
+                          f"{b['verified_per_s']:.1f} | {b['runner']['cores']:.2f} | {b['runner']['used_mib']} ({g['idle']['used_mib']}) | {b['how']} |")
+            stop = lad.get('stop')
+            why = plain(stop['why']) if stop else ''
+            md.append(f"| {r['repeat']} | " + (f"{stop['at']}: {stop['reason']} | {why}" if stop else 'no ladder' if not lad else 'the last rung | ') + ' |' * 7)
+        for r in v:
+            notes = ((r.get('first') or {}).get('workarounds') or []) + ((r.get('ladder') or {}).get('workarounds') or [])
+            md += [f"\nWorkaround in run {r['repeat']}: {n['device']} was refused for unpacking room, not for devices, and started again "
+                   f"after {n['tried_again_after_s']} s: {plain(n['staging_refusal'])}" for n in notes]
+    return {'schema': 1, 'figures': figs, 'runs': [r['run'] | {'label': r['label'], 'repeat': r['repeat']} for r in results]}, '\n'.join(md) + '\n'
+
+
+# ------------------------------------------------------------------------------------------------------------------- main
+def first(side: Side, app: str) -> dict:
+    """the app onto one device, its screen open, one verified tap; each step's time"""
+    t0, steps = time.time(), []
+
+    def step(name: str, answer: tuple[bool, str]) -> None:
+        steps.append({'step': name, 'at': time.time(), 'ok': answer[0], 'why': answer[1]})
+        log(f"{name}: {'ok' if answer[0] else answer[1]}")
+        if not answer[0]:
+            raise SystemExit(f'bench: {name} failed: {answer[1]}')
+
+    if isinstance(side, Frostline):
+        a = side.add(app)
+        step('app added', (a['ok'], a['why']))
+        u = side.up('bench-1')
+        step('app up', (u['ok'], u['why']))
+        dev = 'bench-1'
+    else:
+        ok, dev, err = side.x('pool', 'take', '--pool', 'ci', '--ttl', '20000')
+        dev = dev.split('\n', 1)[0].strip()
+        step('device taken', (ok, err[-600:]))
+        ok, _, err = side.x('install', dev, app)
+        step('app installed', (ok, err[-600:]))
+        ok, _, err = side.x('launch', dev, BUNDLE)
+        step('app launched', (ok, err[-600:]))
+    step('screen open', side.open(dev))
+    step('first verified tap', side.tap(dev, 1, side.methods[0]))
+    start = job_start()
+    return {'began': t0, 'steps': steps, 'job_start': start, 'workarounds': side.notes,
+            'job_start_to_first_verified_tap_s': round(steps[-1]['at'] - start, 1) if start else None}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('mark').add_argument('name')
+    sub.add_parser('facts')
+    p = sub.add_parser('first')
+    p.add_argument('side', choices=SIDES)
+    p.add_argument('--app', required=True)
+    p = sub.add_parser('ladder')
+    p.add_argument('side', choices=SIDES)
+    p.add_argument('--rungs', default=RUNGS)
+    p.add_argument('--idle-seconds', type=float, default=20)
+    p.add_argument('--busy-seconds', type=float, default=45)
+    p.add_argument('--minutes', type=float, default=60)
+    p = sub.add_parser('result')
+    p.add_argument('side', choices=SIDES)
+    p.add_argument('--to', required=True)
+    p = sub.add_parser('report')
+    p.add_argument('results', nargs='+')
+    p.add_argument('--json', required=True)
+    a = ap.parse_args()
+    if a.cmd == 'mark':
+        with (out_dir() / 'marks.jsonl').open('a') as f:
+            f.write(json.dumps({'name': a.name, 'at': time.time()}) + '\n')
+    elif a.cmd == 'facts':
+        write('facts.json', facts())
+        print((out_dir() / 'facts.json').read_text())
+    elif a.cmd == 'first':
+        write('first.json', first(side_of(a.side), a.app))
+    elif a.cmd == 'ladder':
+        got = ladder(side_of(a.side), [int(x) for x in a.rungs.split(',')], a.idle_seconds, a.busy_seconds, a.minutes,
+                     lambda g: write('ladder.json', g))
+        write('ladder.json', got)
+        log(f"stopped: {got['stop']}")
+    elif a.cmd == 'result':
+        Path(a.to).write_text(json.dumps(result(side_of(a.side), a.side), separators=(',', ':')) + '\n')
+    else:
+        data, text = report([json.loads(Path(p).read_text()) for p in a.results])
+        Path(a.json).write_text(json.dumps(data, indent=1) + '\n')
+        print(text)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
