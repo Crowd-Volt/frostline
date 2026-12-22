@@ -564,6 +564,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		result["ok"] = ok(ready)
 		missed = !ok(ready)
 	}
+	baked := ok(result) && s.bakedJS(ctx, result) // it shows its own JavaScript, so "ready" would promise edits that never come
 	s.mu.Lock()
 	s.id = text(result, "session")
 	s.mu.Unlock()
@@ -579,6 +580,12 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		missed = false
 		result["ok"], result["error"] = false, "forward-ended"
 		result["message"] = fmt.Sprintf("the forward for port %s ended while the app started", strings.Join(ended, ", "))
+	}
+	if baked && len(ended) == 0 {
+		result["ok"], result["error"], result["device_started"] = false, "unsupported", true
+		result["message"] = o.App + " is a release build: it carries its own JavaScript and asked Metro for none, so no edit would show"
+		result["next"] = "frostline rn down, then either: frostline rn push " + o.App + " (puts this project's JavaScript into it; run it " +
+			"again after each edit), or add a development build (Debug, arm64 simulator) and use rn up with that"
 	}
 	result["front_log"] = filepath.Join(h.run, "front.log")
 	if s.metroLog != "" {
@@ -619,6 +626,21 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		return 1
 	}
 	return 0
+}
+
+// bakedJSWait is how long an app that carries a bundle has, once it is up, to ask Metro for one.
+const bakedJSWait = 5 * time.Second
+
+// bakedJS says whether the app that just came up runs the JavaScript inside it: it carries a bundle, and it asked Metro for none,
+// not even within bakedJSWait. A debug build that carries a bundle asks Metro all the same, so the bundle alone proves nothing.
+func (s *session) bakedJS(ctx context.Context, up map[string]any) bool {
+	app, _ := up["app"].(map[string]any)
+	if carries, _ := app["embedded_js_bundle"].(bool); !carries {
+		return false
+	}
+	bounded, cancel := context.WithTimeout(ctx, bakedJSWait)
+	defer cancel()
+	return !s.front.BundleAsked(bounded) && ctx.Err() == nil
 }
 
 // sameUser says whether the peer of a control connection is this account.

@@ -171,7 +171,7 @@ func waitUsage(v *Verbs) func(service.Args) *service.Failure {
 
 func expectUsage(_ *run, a *schema.ExpectArgs) *service.Failure {
 	want := &service.Conditions{Visible: a.Visible, Gone: a.Gone, Pixel: a.Pixel, Timeout: a.Timeout, Step: a.Step,
-		Contains: flag(a.Contains), Change: flag(a.Change), Navigated: flag(a.Navigated)}
+		Contains: flag(a.Contains), Change: flag(a.Change), Navigated: flag(a.Navigated), AllowUnread: flag(a.AllowUnread)}
 	if !want.Asked() {
 		return fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").With("next", encode(`frostline expect --visible "Done" --timeout 20 --step save`))
 	}

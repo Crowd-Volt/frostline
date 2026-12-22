@@ -162,6 +162,59 @@ class WaitDetail(unittest.TestCase):
         self.assertEqual(d["timeline"][0]["id"], MARKER)
         self.assertGreater(d["reads"], 1)
 
+    def test_a_label_is_not_gone_while_a_part_of_the_app_was_not_read(self) -> None:
+        """a flow that is not sure must not pass: it says what was not read, and allowUnread: true accepts it"""
+        now = [0.0]
+        tree: dict[str, Any] = {
+            "nodes": [node(0, -1, "UIWindow", f=[0, 0, 402, 874], c=[201, 437])],
+            "ax_skipped": 1,
+            "ax_slow": ["Shop.List"],
+        }
+        wait = mock.Mock(
+            read=lambda *a: tree,
+            last=lambda: tree,
+            pause=lambda: now.__setitem__(0, now[0] + 0.5),
+        )
+
+        def run(step: dict[str, Any]) -> dict[str, Any]:
+            parsed = F.flow_parse(
+                [step],
+                Path("flow.yaml"),
+                [Path("flow.yaml")],
+                {},
+                {"commands": collections.Counter()},
+                {"appId": APP},
+            )[0]
+            with (
+                mock.patch.object(F, "TreeWait", return_value=wait),
+                mock.patch.object(F.time, "time", side_effect=lambda: now[0]),
+                mock.patch.object(F, "session_time_scale", return_value=1),
+                mock.patch.dict(F.DUR_ECHO),
+            ):
+                return F._flow_step({}, parsed, None, {"session": {"id": "fixture"}})
+
+        steps: list[dict[str, Any]] = [
+            {"assertNotVisible": {"text": "Loading"}},
+            {"extendedWaitUntil": {"notVisible": "Loading", "timeout": 2000}},
+        ]
+        for step in steps:
+            with self.assertRaises(F.StepFailed) as e:
+                run(step)
+            self.assertIn("cannot say that", str(e.exception))
+            self.assertIn("Shop.List answered too slowly", str(e.exception))
+            self.assertIn("allowUnread: true", str(e.exception))
+            ((command, arg),) = step.items()
+            self.assertEqual(
+                run({command: {**arg, "allowUnread": True}}), {"absent": True}
+            )
+        tree.pop("ax_skipped")
+        for step in steps:
+            self.assertEqual(run(step), {"absent": True})
+        with self.assertRaises(
+            F.FlowSpecError
+        ):  # a check that a label is there has no such key
+            run({"assertVisible": {"text": "Loading", "allowUnread": True}})
+
     def test_a_visible_wait_on_a_covered_node_names_the_cover(self) -> None:
         msg, d = self.run_wait(
             {"visible": {"id": MARKER}, "timeout": 2000}, page_under_sheet(dimmed=True)

@@ -326,7 +326,7 @@ func (r *labelRun) clearOfKeyboard(ctx context.Context, view *labelView, pool []
 		view = next
 		if pool = r.candidates(ctx, r.obs, view, found.Hits, r.keep); len(pool) == 0 {
 			return nil, nil, notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), or wait LABEL --timeout 10",
-				"no visible node labelled %s after scrolling it out from under the keyboard", observe.PyRepr(r.label))
+				"no visible node labelled %s after scrolling it out from under the keyboard", observe.PyRepr(r.label)).searched(view.screen.Cut, r.label)
 		}
 	}
 }

@@ -622,6 +622,18 @@ def tree_cut(reply: Mapping[str, Any]) -> dict[str, Any] | None:
     return {'truncated': True, 'note': note, 'next': nxt}
 
 
+def unread(reply: Mapping[str, Any]) -> str:
+    """What a tree read did not read, in the Go core's words (observe.TreeCut.Unread), or '' for a whole screen."""
+    if reply.get('truncated'):
+        return 'part of the app was not read: the screen has more than one read keeps'
+    skipped = reply.get('ax_skipped')
+    if not (type(skipped) is int and skipped > 0) and reply.get('ax_budget_hit') not in (1, True):
+        return str(reply.get('hosted_unread') or '')
+    names = [''.join(c for c in n if c.isprintable())[:80] for n in reply.get('ax_slow') or [] if isinstance(n, str)][:16]
+    who = ', '.join(names[:3]) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
+    return f"part of the app was not read: {who or 'it'} answered too slowly"
+
+
 def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     gb = lambda b: '%.2f GB' % ((b or 0) / 1e9) if (b or 0) >= 1e7 else '%.1f MB' % ((b or 0) / 1e6)
     cands = o.get('candidates') or []

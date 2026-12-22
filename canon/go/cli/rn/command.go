@@ -261,8 +261,14 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 		return nil, err
 	}
 	if !ok(sent) {
-		return map[string]any{"ok": false, "error": text(sent, "error"), "reload_sent": sent["reload_sent"],
-			"message": "the front holds no packager message socket: the reload was not sent"}, nil
+		code := text(sent, "error")
+		if code == "" {
+			code = "not-ready"
+		}
+		return map[string]any{"ok": false, "error": code, "reload_sent": sent["reload_sent"],
+			"message": "the app has no open connection to Metro, so the reload was not sent",
+			"next": "frostline look (is the app still running, or showing an error?). A release build never connects to Metro: " +
+				"frostline rn push puts this project's JavaScript into it"}, nil
 	}
 	deadline := time.Now().Add(timeout)
 	// The keeper answers when the app's bundle request after t0 has ended: it waits on the bundle record's own changes.
