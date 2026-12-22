@@ -1,0 +1,255 @@
+package conditions
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"frostline/cli/arbiter"
+	"frostline/domain/conditions"
+)
+
+// bench is a keeper on a stand-in device: a DNS daemon, a cgroup folder whose cpu.max the stand-in systemd writes, and listeners
+// for the leases.
+type bench struct {
+	refuse error
+	*keeper
+	caps []float64
+	want Want
+}
+
+func newBench(t *testing.T) *bench {
+	t.Helper()
+	prefix, lock := prefixWithDaemon(t)
+	const space = "dn-0123abcd"
+	state := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(state, space), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(prefix, filepath.Join(state, space, "p")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(state, "conditions", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const unit = "ios-linux-app-h85-I-20261222T000000Z-abcdef.service"
+	cgroup := filepath.Join(t.TempDir(), unit)
+	if err := os.Mkdir(cgroup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := &bench{keeper: newKeeper(filepath.Join(state, "conditions", "x"))}
+	b.want = Want{ID: "1", Unit: unit, Cgroup: cgroup, Space: space, Names: lock}
+	b.setCap = func(_ context.Context, _, _ string, percent float64) error {
+		b.caps = append(b.caps, percent)
+		text := "max 100000"
+		if percent > 0 {
+			text = "2500 10000"
+		}
+		return os.WriteFile(filepath.Join(cgroup, "cpu.max"), []byte(text), 0o600)
+	}
+	b.lease = func(ctx context.Context, _, _ string, port int) (*arbiter.Lease, error) {
+		if b.refuse != nil {
+			return nil, b.refuse
+		}
+		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err //nolint:wrapcheck // a test's
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		return arbiter.HeldLease(l, "127.0.0.1", port), nil
+	}
+	return b
+}
+
+func (b *bench) ask(t *testing.T, id, preset string) Now {
+	t.Helper()
+	b.want.ID, b.want.Off = id, preset == "off"
+	b.want.Preset = conditions.Preset{}
+	if !b.want.Off {
+		p, ok := conditions.Find(conditions.BuiltIn(), preset)
+		if !ok {
+			t.Fatal(preset)
+		}
+		b.want.Preset = p
+	}
+	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
+		t.Fatal(err)
+	}
+	b.apply(t.Context())
+	now, err := readDoc[Now](b.folder, nowFile)
+	if err != nil || now.ID != id {
+		t.Fatal(now, err)
+	}
+	return now
+}
+
+func (b *bench) deviceSees(t *testing.T) string {
+	t.Helper()
+	c := dialDevice(t, b.device())
+	_, _ = c.Write(ask(opAddrInfo, 1, false, "api.example.test", 1))
+	in := &framed{conn: c}
+	if b.names != nil {
+		_, _ = in.read(4) // the error word; the stand-in daemon sends none
+	}
+	_, _, _, addr := readRecord(t, in)
+	return addr
+}
+
+func TestTheKeeperGoesFromPresetToPresetAndBackToNormal(t *testing.T) {
+	b := newBench(t)
+	if now := b.ask(t, "1", "3G"); now.Preset == nil || now.Preset.Name != "3G" || now.CPUPercent != 0 || len(b.caps) != 0 {
+		t.Errorf("3G: %+v, caps %v", now, b.caps)
+	}
+	if got := b.deviceSees(t); got != "127.0.0.1" {
+		t.Errorf("under 3G a name leads to %q, not the relay", got)
+	}
+	if now := b.ask(t, "2", "Old phone"); now.CPUPercent != 25 || now.Preset.Name != "Old phone" {
+		t.Errorf("Old phone: %+v", now)
+	}
+	if got := b.deviceSees(t); got != "9.9.9.9" {
+		t.Errorf("a preset with no network left names at %q", got)
+	}
+	if b.ask(t, "3", "Offline"); b.capped {
+		t.Error("the CPU cap outlived its preset")
+	}
+	if got := b.deviceSees(t); got != "" {
+		t.Errorf("offline, a name has the address %q", got)
+	}
+	if now := b.ask(t, "4", "off"); now.Preset != nil || now.CPUPercent != 0 || b.deviceSees(t) != "9.9.9.9" {
+		t.Errorf("off: %+v", now)
+	}
+}
+
+func TestWhatCannotBeMetLeavesTheDeviceNormalAndSaysWhy(t *testing.T) {
+	b := newBench(t)
+	b.ask(t, "1", "Old phone")
+	b.refuse = errors.New("this account has 8 forwards open")
+	now := b.ask(t, "2", "3G")
+	if now.Preset != nil || now.Error == "" || now.CPUPercent != 0 || b.deviceSees(t) != "9.9.9.9" {
+		t.Errorf("%+v", now)
+	}
+}
+
+func TestAKilledKeeperLeavesNothingBehind(t *testing.T) {
+	b := newBench(t)
+	b.ask(t, "1", "Old phone")
+	b.want.Preset.Network = &conditions.Network{DelayMS: 100}
+	b.want.ID = "2"
+	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
+		t.Fatal(err)
+	}
+	b.apply(t.Context())
+	if b.names == nil || capRead(b.want.Cgroup).percent != 25 {
+		t.Fatal("nothing was in force")
+	}
+	b.names.release() // SIGKILL: its descriptors close and nothing else happens
+	b.names = nil
+	if err := release(t.Context(), b.folder, b.setCap); err != nil {
+		t.Fatal(err)
+	}
+	now, _ := readDoc[Now](b.folder, nowFile)
+	if now.Preset != nil || now.Ended == "" || capRead(b.want.Cgroup).percent != 0 || b.deviceSees(t) != "9.9.9.9" {
+		t.Errorf("after a killed keeper: %+v", now)
+	}
+	if err := release(t.Context(), b.folder, b.setCap); err != nil {
+		t.Errorf("a second release: %v", err)
+	}
+}
+
+func TestTheKeeperEndsWithTheDevice(t *testing.T) {
+	b := newBench(t)
+	b.want.Preset = conditions.Preset{Name: "Slow", Slower: 4}
+	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- b.run(t.Context()) }()
+	answered := func(id string) Now {
+		for range 200 {
+			if now, err := readDoc[Now](b.folder, nowFile); err == nil && now.ID == id {
+				return now
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("request %s was not answered", id)
+		return Now{}
+	}
+	answered("1")
+	b.want.ID, b.want.Preset.Slower = "2", 2 // a second request reaches the running keeper through its folder
+	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
+		t.Fatal(err)
+	}
+	if now := answered("2"); now.Preset == nil || now.Preset.Slower != 2 {
+		t.Errorf("%+v", now)
+	}
+	if err := os.RemoveAll(b.want.Cgroup); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the keeper outlived the device")
+	}
+	if now, _ := readDoc[Now](b.folder, nowFile); now.Preset != nil || now.Ended != "the device went down" {
+		t.Errorf("%+v", now)
+	}
+}
+
+func TestTheRelayOutlivesTheAnswersItGave(t *testing.T) {
+	if linger < 2*answerTTL*time.Second {
+		t.Errorf("the relay lingers %v; an answer lives %d s", linger, answerTTL)
+	}
+	b := newBench(t)
+	b.linger = 1500 * time.Millisecond
+	b.want.Preset, _ = conditions.Find(conditions.BuiltIn(), "3G")
+	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- b.run(t.Context()) }()
+	time.Sleep(200 * time.Millisecond)
+	b.want.ID, b.want.Off = "2", true
+	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
+		t.Fatal(err)
+	}
+	off := time.Now()
+	select {
+	case <-done:
+	case <-time.After(b.linger + 4*time.Second):
+		t.Fatal("the keeper never ended")
+	}
+	if lived := time.Since(off); lived < b.linger {
+		t.Errorf("the relay was gone %v after off, want %v", lived, b.linger)
+	}
+}
+
+// The keeper watches the folder it writes its own answer to: MEASURED 2026-12-22, it woke itself and used a whole CPU.
+func TestAnIdleKeeperRests(t *testing.T) {
+	b := newBench(t)
+	b.want.Preset = conditions.Preset{Name: "Slow", Slower: 4}
+	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- b.run(ctx) }()
+	changes, last := 0, uint64(0)
+	for range 150 {
+		var st unix.Stat_t
+		if unix.Stat(filepath.Join(b.folder, nowFile), &st) == nil && st.Ino != last {
+			changes, last = changes+1, st.Ino
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if changes > 4 { // the answer, and one look a second
+		t.Errorf("an idle keeper wrote %d times in 1.5 s", changes)
+	}
+}

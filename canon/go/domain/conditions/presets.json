@@ -1,0 +1,14 @@
+[
+  {"name": "Fast 4G", "what": "a good phone signal (Chrome's Fast 4G)",
+   "network": {"delay_ms": 60, "down_kbps": 8100, "up_kbps": 1350}},
+  {"name": "Slow 4G", "what": "a weak phone signal (Chrome's Slow 4G)",
+   "network": {"delay_ms": 150, "down_kbps": 1440, "up_kbps": 675}},
+  {"name": "3G", "also": ["Slow 3G"], "what": "the edge of coverage (Chrome's 3G, once called Slow 3G)",
+   "network": {"delay_ms": 400, "down_kbps": 400, "up_kbps": 400}},
+  {"name": "Offline", "what": "no network at all",
+   "network": {"offline": true}},
+  {"name": "Crowded venue", "what": "the door of a full venue: it connects, it is very slow, and it drops out",
+   "network": {"delay_ms": 600, "jitter_ms": 300, "down_kbps": 256, "up_kbps": 96, "loss_pct": 3, "drop_every_s": 30, "drop_for_s": 5}},
+  {"name": "Old phone", "what": "every app gets a quarter of the work done that it gets here normally; not a named phone",
+   "slower": 4}
+]

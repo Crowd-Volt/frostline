@@ -394,6 +394,10 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/forward_down_linux.go:ForwardsDown",          // host: the device's forward folder, written by the host's forward agent
 		"adapters/hostfacts/forward_down_linux.go:readForwardRecord",     // host: one record of that folder, a small regular file
 		"adapters/hostfacts/forward_down_linux.go:processStart",          // host: /proc/PID/stat of a forward agent
+		"adapters/conditions/host_linux.go:Set",                          // host: the lock of the device's conditions folder in the state folder
+		"adapters/conditions/keeper_linux.go:readDoc",                    // host: the keeper's two records and the account's own presets, in the state folder
+		"adapters/conditions/keeper_linux.go:capRead",                    // host: the device unit's cpu.max
+		"adapters/conditions/names_linux.go:lockNames",                   // host: the lock of the device's forward folder, shared with the forward agent
 		"adapters/hostfacts/forward_files_linux.go:accountNet",           // host: the namespace service's record of this account's forward address range
 		"adapters/hostfacts/forward_files_linux.go:List",                 // host: `forward ls` reads and sweeps the device's forward folder
 		"adapters/hostfacts/forward_files_linux.go:readForwardFields",    // host: one record of that folder, a small regular file

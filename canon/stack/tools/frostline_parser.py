@@ -380,6 +380,11 @@ def build_parser(
             "device bluetooth",
             "give the device a Bluetooth LE radio with virtual peripherals",
         )
+        CU.catalog_parser(
+            group,
+            "device conditions",
+            "slow the network or the CPU down, or cut the network",
+        )
         home = group.add_parser(
             "home",
             help="send the app to the background, as the Home button does (--for S brings it back)",

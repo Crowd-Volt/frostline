@@ -1,0 +1,96 @@
+# Conditions: a slower network, a slower phone
+
+`frostline device conditions` runs one device under a slower or broken network, a slower CPU, or both, as the throttling menu in
+Chrome DevTools does for a page. It works on a running device, changes nothing for any other device or for the machine, and ends
+with the device.
+
+```sh
+frostline device conditions "Crowded venue"          # by name; case, spaces and dashes do not matter
+frostline device conditions "Slow 4G" --slower 4     # a preset with a change
+frostline device conditions --delay 300 --down 500 --save "Basement bar"   # your own
+frostline device conditions                          # what is in force
+frostline device conditions list                     # every preset
+frostline device conditions off
+```
+
+Code Mode: `d.device.conditions("Slow 4G", {slower: 4})`. CI: put the conditions on, then `frostline relaunch`, then test, so
+the app's first connection is under them too.
+
+## The presets
+
+| Name | Round trip | Down | Up | Loss | Drops out | CPU |
+|---|---|---|---|---|---|---|
+| Fast 4G | 60 ms | 8.1 Mbps | 1.35 Mbps | | | |
+| Slow 4G | 150 ms | 1.44 Mbps | 675 kbps | | | |
+| 3G (also "Slow 3G") | 400 ms | 400 kbps | 400 kbps | | | |
+| Offline | no network | | | | | |
+| Crowded venue | 600 ± 300 ms | 256 kbps | 96 kbps | 3 % | about 5 s about every 30 s | |
+| Old phone | | | | | | 4x slower than normal here |
+
+The table is `canon/go/domain/conditions/presets.json`. Your own presets are in `presets.json` in the state folder's `conditions`
+folder, in the same form; `--save NAME` writes one and `--remove NAME` takes it away.
+
+**Fast 4G, Slow 4G and 3G are Chrome's published numbers** (`NetworkManager.ts` in ChromeDevTools/devtools-frontend). Chrome publishes
+two delays for each: the round trip it aims at (60, 150 and 400 ms) and a larger one it adds once to every request (165, 562.5 and
+2000 ms), because it does not slow a connection's set-up. Frostline slows the connection itself, so it uses the round trip, and a
+new connection pays it several times, as on a phone.
+
+**Crowded venue is our estimate**, not a measurement of a venue.
+
+**Old phone names no phone.** It means that an app gets a quarter of the work done that it gets on this machine when the machine is
+quiet. Nobody has compared it with a real iPhone. A preset that slows the CPU and names an iPhone is refused.
+
+## What it reaches, and what it does not
+
+- **HTTP and HTTPS by name** (ports 80 and 443), from any library that looks names up through iOS, web views included. Your own
+  other ports by name, such as `api.example.com:8443`, are refused while a network condition is on.
+- **Not: connections opened before**, connections to an IP address, and UDP. They run at full speed, and the answer lists them in
+  `outside`. `frostline relaunch` ends the ones the app had open.
+- All names share one address, so an app may put two hosts on one HTTP/2 connection where it would normally use two.
+- **Loss** is a wait: a lost packet holds what is behind it back for one more round trip (at least 200 ms), as TCP does. The app
+  never sees a packet missing.
+- **Offline** gives the app the errors of a network that is gone, but iOS still says it is connected (`NWPathMonitor`, NetInfo's
+  `isConnected`).
+- A slower CPU slows everything in the device: the app, iOS's own processes and drawing, which a phone does on its GPU.
+- `--seed N` repeats the same drops and losses; without it they are the same every time.
+
+## Situations
+
+| Situation | State | How |
+|---|---|---|
+| To the background and back | works | `frostline device home --for 3`, `frostline device foreground` |
+| Memory warning | not yet | iOS reads it from a file that `SIMULATOR_MEMORY_WARNINGS` names, and Frostline does not set that when it starts an app |
+| Low Power Mode | not yet | the device keeps the setting when it is posted, but no app has been seen to react |
+| A hot phone | not yet | the state did not stay when it was posted |
+
+## Recordings
+
+`summary.json` of every recording has `conditions`: what the device ran under when the take began, then each change until it
+ended. `null` is a device that ran as normal.
+
+## How it works
+
+One keeper process for each device under conditions, in a systemd user unit (`frostline-conditions-ID.service`) bound to the
+device's launch unit.
+
+- **Network.** The keeper sits on the device's own DNS socket, as a forward with a name does, and answers host names with the device's
+  forward address. There it holds two forward leases (443 and 80; they count toward the account's eight), reads the host from the
+  TLS or HTTP request, and relays through one modelled line. The relay takes connections from the device's own cgroup only, and
+  reaches no metadata address.
+- **CPU.** `CPUQuota` on the device's unit: 100/N percent of one CPU, and 5 for the device's upkeep, in periods of 20 ms with one
+  period's burst.
+- **When the keeper ends**, however it ends, systemd runs `frostline_conditions.py release`: the cap goes and the device's DNS daemon
+  gets its socket back.
+
+It needs no right Frostline did not have: the leases are the ones `net forward` takes, the unit and its quota are the account's own.
+
+## Why a cap, and not a slower clock
+
+The other way tried: slow the device's clock to a quarter, so the machine has time to spare, then cap. Both were as steady on a busy
+machine once the cap had its burst (the pull request has the table). The slower clock took four times as long for the same test, and a
+person cannot use a phone at a quarter of its speed.
+
+## What a root service could add
+
+Not built, because each needs a right no member has today: sending all of a device's traffic to the relay by its cgroup, whatever the
+port, address or protocol (one rule beside the ones a forward lease has), and ending the connections a device already has open.

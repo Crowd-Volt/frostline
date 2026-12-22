@@ -1,0 +1,160 @@
+package observeverbs
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/domain/conditions"
+	"frostline/domain/model"
+	"frostline/ports"
+)
+
+// heldConditions is a box that takes every request, and remembers.
+type heldConditions struct {
+	device model.DeviceID
+	why    string
+	own    []conditions.Preset
+	now    ports.ConditionsNow
+	sets   int
+}
+
+func (h *heldConditions) Set(_ context.Context, device model.DeviceID, p *conditions.Preset, seed uint64) (ports.ConditionsNow, error) {
+	h.sets++
+	h.device = device
+	if h.why != "" {
+		return ports.ConditionsNow{}, &ports.ErrConditionsNotMet{Why: h.why}
+	}
+	h.now = ports.ConditionsNow{Preset: p, Seed: seed, Since: time.Unix(1000, 0), Outside: h.now.Outside}
+	return h.now, nil
+}
+func (h *heldConditions) Now(context.Context, model.DeviceID) (ports.ConditionsNow, error) {
+	return h.now, nil
+}
+func (h *heldConditions) Own(context.Context) ([]conditions.Preset, error) { return h.own, nil }
+func (h *heldConditions) Save(_ context.Context, p *conditions.Preset) error {
+	h.own = append(h.own, *p)
+	return nil
+}
+
+func (h *heldConditions) Remove(_ context.Context, name string) (bool, error) {
+	for i := range h.own {
+		if h.own[i].Name == name {
+			h.own = append(h.own[:i], h.own[i+1:]...)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func conditionsOf(t *testing.T, got answer) (name, line string) {
+	t.Helper()
+	var shown struct {
+		Name string `json:"name"`
+		Line string `json:"line"`
+	}
+	_ = json.Unmarshal(got.body["conditions"], &shown)
+	return shown.Name, shown.Line
+}
+
+func TestAPresetIsPutOnTheCallersDeviceByName(t *testing.T) {
+	t.Parallel()
+	held := &heldConditions{}
+	rig := conditionsRig(held)
+	got := rig.serve(t, "device conditions", `{"preset":"slow 4g"}`)
+	name, line := conditionsOf(t, got)
+	if !got.flag("ok") || name != "Slow 4G" || line != "150 ms round trip, 1.44 Mbps down, 675 kbps up" || held.device != "d1" || held.now.Seed != 1 {
+		t.Fatalf("%s (device %q, seed %d)", got.stdout, held.device, held.now.Seed)
+	}
+	got = rig.serve(t, "device conditions", `{"preset":"Slow 4G","slower":4,"seed":9}`)
+	if name, line = conditionsOf(t, got); name != "Slow 4G, changed" || !strings.HasSuffix(line, "CPU 4x slower than normal here") || held.now.Seed != 9 {
+		t.Errorf("a preset with a change: %s", got.stdout)
+	}
+	got = rig.serve(t, "device conditions", `{"delay":300,"drops":"30,5"}`)
+	if name, _ = conditionsOf(t, got); name != conditions.Custom || held.now.Preset.Network.DropForS != 5 {
+		t.Errorf("numbers alone: %s", got.stdout)
+	}
+	if got = rig.serve(t, "device conditions", `{"preset":"off"}`); string(got.body["conditions"]) != "null" || held.now.Preset != nil {
+		t.Errorf("off: %s", got.stdout)
+	}
+}
+
+func TestStatusAndListChangeNothing(t *testing.T) {
+	t.Parallel()
+	held := &heldConditions{own: []conditions.Preset{{Name: "Basement", Slower: 2, Own: true}}}
+	rig := conditionsRig(held)
+	for _, args := range []string{`{}`, `{"preset":"status"}`, `{"preset":"list"}`} {
+		if got := rig.serve(t, "device conditions", args); !got.flag("ok") || held.sets != 0 {
+			t.Errorf("%s: %s", args, got.stdout)
+		}
+	}
+	text := rig.serveHuman(t, "device conditions", `{"preset":"list"}`)
+	for _, want := range []string{"Crowded venue", "gone for about 5 s about every 30 s", "Basement", "yours", "not a named phone"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the table does not say %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestAnAnswerSaysWhatTheConditionsDoNotReach(t *testing.T) {
+	t.Parallel()
+	held := &heldConditions{now: ports.ConditionsNow{Outside: []string{"203.0.113.9:443"}}}
+	rig := conditionsRig(held)
+	got := rig.serve(t, "device conditions", `{"preset":"3G"}`)
+	if string(got.body["outside"]) != `["203.0.113.9:443"]` || !strings.HasPrefix(got.str("next"), "frostline relaunch") {
+		t.Errorf("%s", got.stdout)
+	}
+	if text := rig.serveHuman(t, "device conditions", `{}`); !strings.Contains(text, "At full speed all the same: 203.0.113.9:443") {
+		t.Errorf("%s", text)
+	}
+	held.now = ports.ConditionsNow{Ended: "the process that kept the conditions ended"}
+	if got = rig.serve(t, "device conditions", `{}`); got.str("ended") == "" || string(got.body["conditions"]) != "null" {
+		t.Errorf("a keeper that died is not said: %s", got.stdout)
+	}
+}
+
+func TestAPresetOfYourOwn(t *testing.T) {
+	t.Parallel()
+	held := &heldConditions{}
+	rig := conditionsRig(held)
+	if got := rig.serve(t, "device conditions", `{"preset":"3G","loss":5,"save":"Basement bar"}`); got.str("saved") != "Basement bar" || len(held.own) != 1 {
+		t.Fatalf("save: %s", got.stdout)
+	}
+	if got := rig.serve(t, "device conditions", `{"preset":"basement bar"}`); held.now.Preset.Network.LossPct != 5 || !got.flag("ok") {
+		t.Errorf("use: %s", got.stdout)
+	}
+	if got := rig.serve(t, "device conditions", `{"remove":"Basement bar"}`); got.str("removed") == "" || len(held.own) != 0 {
+		t.Errorf("remove: %s", got.stdout)
+	}
+	held.why = "this account has 8 forwards open"
+	if got := rig.serve(t, "device conditions", `{"preset":"3G","save":"Never met"}`); got.flag("ok") || len(held.own) != 0 ||
+		!strings.Contains(got.str("message"), "runs as normal: this account has 8 forwards open") {
+		t.Errorf("a preset the device did not take was kept or not explained: %s", got.stdout)
+	}
+}
+
+func TestWrongConditionsAreRefusedBeforeTheDeviceIsTouched(t *testing.T) {
+	t.Parallel()
+	held := &heldConditions{}
+	rig := conditionsRig(held)
+	for args, want := range map[string]string{
+		`{"preset":"5G"}`:                 "There are: Fast 4G, Slow 4G",
+		`{"preset":"off","delay":100}`:    "off takes no numbers",
+		`{"slower":50}`:                   "from 1 to 8",
+		`{"drops":"30"}`:                  "EVERY,FOR",
+		`{"offline":true,"delay":10}`:     "goes with no other",
+		`{"save":"x"}`:                    "in the same call",
+		`{"slower":4,"save":"iPhone 11"}`: "do not name one",
+		`{"delay":5,"save":"Offline"}`:    "every device has",
+		`{"remove":"3G"}`:                 "not a preset of yours",
+		`{"preset":"3G","remove":"3G"}`:   "nothing else",
+		`{"preset":"3G","seed":-1}`:       "--seed",
+	} {
+		got := rig.serve(t, "device conditions", args)
+		if got.flag("ok") || got.str("error") != "usage" || !strings.Contains(got.str("message"), want) || held.sets != 0 {
+			t.Errorf("%s: %s (sets %d)", args, got.stdout, held.sets)
+		}
+	}
+}
