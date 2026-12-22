@@ -42,7 +42,7 @@ other works is not tried at higher counts, and the report says which, where and 
 
 ## The ladder
 
-At 1, 2, 3, 4, 5, 6, 8, 10 and more devices, each with the app open:
+At 1, 2, 3, 4, 6, 8, 10 and more devices, each with the app open:
 
 1. New devices start, one after another, once the runner is calm again. The bench then waits until the tool's own background
    work is over and the runner's CPU use stops changing (at most 2 minutes).
@@ -51,8 +51,8 @@ At 1, 2, 3, 4, 5, 6, 8, 10 and more devices, each with the app open:
 4. Every device taps without a pause for 45 seconds, all at once. A tap can then also wait for the screen to settle from the
    one before it.
 
-It stops when the tool refuses another device, when more than 5% of the taps at a count fail, or after 100 minutes. The result
-says which. If only some of the new devices came up, that count is measured too.
+It stops when the tool refuses another device or one does not boot, when more than 5% of the taps at a count fail, or after 150
+minutes. The result says which. A device that does not boot in x86Sim's own 900 seconds is started once more. If only some of the new devices came up, that count is measured too.
 
 Frostline has a second limit that is not about devices: how many files it unpacks at once for one account (`no room to unpack
 the archive`). The bench adds the app once and starts devices by its name, one after another. If that refusal still comes, the
@@ -95,6 +95,13 @@ The steps are the ones the action runs, so this changes how they start and nothi
 ## What this does not say
 
 - The two run different iOS versions: Frostline 26.5, x86Sim 27.2, each its default.
-- The CPUs differ, and GitHub does not promise which one a job gets. Each result names it.
+- The CPUs differ, and GitHub does not promise which one a job gets. Each result names it. The x64 runners vary more: Intel and
+  several AMD models came up.
+- "No failed tap" is not "fast". Look at the time a tap takes at each count too: a full runner answers in seconds, not
+  milliseconds.
+- Each device sends its next tap when the last one is verified, so a slow runner is also sent fewer taps.
+- Nothing is cached on either side. x86Sim's docs advise keeping its translated code and a booted device in the Actions cache,
+  which would shorten its start. Its iOS runtime, about 30 GB unpacked, is over GitHub's default cache size.
+- Frostline waits for the screen to settle before each tap. x86Sim's own wait for that is switched off here (`after: none`).
 - One small app and one kind of tap. A heavy app costs more on both sides.
 - Two other numbers would need another bench: how close the pixels are to a Mac's, and how much of iOS works.

@@ -4,7 +4,8 @@ tools the bench uses, over a counter per device in $FAKE_STATE. $FAKE_ROOM devic
 counter's button is answered as delivered and does nothing. $FAKE_STAGING=N: the first N starts answer `no room`.
 $FAKE_MCP_MAX=N: with more than N devices every tap over Frostline's MCP is refused.
 $FAKE_GONE=S: after its 5th tap a device answers nothing for S seconds. $FAKE_BUSY=N: on x86Sim the first N launches after an install answer Busy.
-$FAKE_RELAUNCH=1: x86Sim's launch starts the app anew, on its first screen."""
+$FAKE_NO_BOOT=N: x86Sim's
+device 2 does not boot in the first N tries. $FAKE_RELAUNCH=1: x86Sim's launch starts the app anew, on its first screen."""
 import json
 import os
 import re
@@ -94,7 +95,7 @@ def frostline(a: list[str]) -> int:
             return 1
         print('{"ok": true}')
     elif a[0] == '--device' and a[2] in ('look', 'status'):
-        print(json.dumps({'ok': True, 'labels': [shown(a[1])]}))
+        print(json.dumps({'ok': True, 'labels': [shown(a[1]), *(['Reset'] if shown(a[1]).startswith('hits') else [])]}))
     elif a[0] == '--device':
         tap(a[1], a[3])
         ok = shown(a[1]) == a[a.index('--expect-visible') + 1]
@@ -110,8 +111,15 @@ def x86sim(a: list[str]) -> int:
         serve()
     elif a[:2] == ['pool', 'up']:
         want = [f'bench-{i}' for i in range(1, int(a[2]) + 1)]
-        ran = [d for d in want if (STATE / d).exists() or up(d)]
-        print(json.dumps({'running': ran, 'failed': []}))
+        tries = len(list(STATE.glob('.noboot.*')))
+        failed = ['bench-2'] if len(want) > 1 and tries < int(os.environ.get('FAKE_NO_BOOT', '0')) else []
+        if failed:
+            (STATE / f'.noboot.{tries}').write_text('')
+        ran = [d for d in want if d not in failed and ((STATE / d).exists() or up(d))]
+        print(json.dumps({'running': ran, 'failed': failed}))
+        if failed:
+            print('pool: bench-2: not booted: no home screen after 900 s', file=sys.stderr)
+            return 1
         if ran != want:
             print('pool: stopped: MemAvailable is under X86SIM_MIN_FREE_MEM', file=sys.stderr)
     elif a[:2] == ['pool', 'take']:

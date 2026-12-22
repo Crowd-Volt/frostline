@@ -35,7 +35,7 @@ COUNTER_ID = 'parity.landscape.receipt'
 TAP_LIMIT_S = float(os.environ.get('BENCH_TAP_LIMIT_S', '10'))   # the text must be on screen within this, on this clock
 STEP_S = float(os.environ.get('BENCH_STEP_S', '10'))             # the reading `steady` compares
 STEADY_S = float(os.environ.get('BENCH_STEADY_S', '300'))        # the longest `steady` waits (tests shorten all three)
-RUNGS = '1,2,3,4,5,6,8,10,12,14,16,20,24'
+RUNGS = '1,2,3,4,6,8,10,12,14,16,20,24'
 FAIL_STOP = 0.05        # a rung with more failed taps than this is the last one
 P95_BOUND_MS = 2000.0   # the second answer: the most devices with no failed tap and a p95 under this
 PACE_S = float(os.environ.get('BENCH_PACE_S', '1'))              # one tap this often, for a tap that waits for none before it
@@ -264,7 +264,8 @@ class Frostline:
                 staging = 'no room' in r['why'].lower()
                 return {'ok': False, 'why': r['why'], 'start_s': took, 'reason': 'staging limit, not a device limit' if staging else 'refused'}
             if not (seen := opened(self, f'bench-{i}'))[0]:
-                return {'ok': False, 'why': f'bench-{i} never showed the screen: {seen[1]}', 'start_s': took}
+                return {'ok': False, 'why': f'bench-{i} never showed the screen: {seen[1]}', 'reason': 'the app did not start on a new device',
+                        'start_s': took}
             took.append(round(time.monotonic() - t, 2))
             have.append(f'bench-{i}')
         return {'ok': True, 'start_s': took}
@@ -278,6 +279,9 @@ class Frostline:
 
     def reset(self, dev: str) -> Tapped:
         return self.cli(dev, RESET, counter(0), 30)
+
+    def shows(self, dev: str, label: str) -> bool:
+        return f'"{label}"' in json.dumps(self.fl('--device', dev, 'look', timeout=60))
 
     def seen(self, dev: str) -> dict:
         look, state = self.fl('--device', dev, 'look', timeout=60), self.fl('--device', dev, 'status', timeout=60)
@@ -326,11 +330,15 @@ class X86Sim:
         for d in have:
             self.server().call('press', {'phone': d, 'button': 'home', 'after': 'none'})
         # as its ci/x86sim-ci.sh boots a pool (--force passes the pool's own reserve; the host limits still hold)
-        ok, out, err = self.x('pool', 'up', str(n), '--pool', self.pool, '--from', self.base, '--freeze', 'off', '--wait', '300',
-                              '--force', '--json', timeout=3600)
-        up = last_json(out).get('running', [])
+        for again in (False, True):
+            _, out, err = self.x('pool', 'up', str(n), '--pool', self.pool, '--from', self.base, '--freeze', 'off', '--wait', '300',
+                                 '--force', '--json', timeout=3600)
+            up, failed = last_json(out).get('running', []), last_json(out).get('failed', [])
+            if again or not failed:
+                break
+            self.notes.append({'device': ', '.join(failed), 'what': 'did not boot, and was started again', 'said': err.strip()[-600:]})
         took = [round(time.monotonic() - t, 2)]
-        why = err.strip()[-600:]
+        why, reason = err.strip()[-600:], 'a device did not boot, twice' if failed else 'refused'
         for d in have:
             if not (seen := self.front(d))[0]:
                 return {'ok': False, 'reason': 'harness: a running device was not put back', 'start_s': took,
@@ -344,10 +352,10 @@ class X86Sim:
             if seen[0]:
                 seen = opened(self, dev)
             if not seen[0]:
-                return {'ok': False, 'why': f'{dev} never showed the app: {seen[1]}', 'start_s': took}
+                return {'ok': False, 'why': f'{dev} never showed the app: {seen[1]}', 'reason': 'the app did not start on a new device', 'start_s': took}
             have.append(dev)
         took[0] = round(time.monotonic() - t, 2)
-        return {'ok': len(have) == n, 'why': '' if len(have) == n else why, 'start_s': took}
+        return {'ok': len(have) == n, 'why': '' if len(have) == n else why, 'reason': reason, 'start_s': took}
 
     def front(self, dev: str) -> Tapped:
         """the app of a device that went home, in front again with its counter at zero, whether it went on or started anew"""
@@ -356,26 +364,25 @@ class X86Sim:
             if again:
                 log(f'{dev}: {why[-1]}: the app is ended and started')
                 self.x('terminate', dev, BUNDLE)
-            ok, screen = self.start(dev)
+            ok, said = self.start(dev)
             end = time.monotonic() + 60
             while ok and time.monotonic() < end:
-                screen = self.server().call('snapshot', {'phone': dev})[1]
-                if f'"{RESET}"' in screen or f'"{SCREEN}"' in screen:
-                    ok, said = opened(self, dev, again=f'"{RESET}"' in screen)
+                if self.shows(dev, RESET) or self.shows(dev, SCREEN):
+                    ok, said = opened(self, dev)
                     if ok:
                         return True, ''
-                    screen = f'{said} / {screen}'
                     break
                 time.sleep(0.5)
-            why.append(screen.strip()[:900])
+            why.append(said.strip()[:900] or 'neither of its screens in 60 s')
         return False, ' // '.join(why)
 
     def start(self, dev: str) -> Tapped:
-        """the app in front. Right after an install iOS can answer Busy (`is installing or uninstalling`): asked again, for 2 minutes"""
+        """the app in front. Right after an install iOS can answer Busy (`is installing or uninstalling`), and on a full runner
+        x86Sim can give up on it after 30 s (`did not answer`): asked again, for 2 minutes"""
         end = time.monotonic() + 120
         while True:
             ok, _, err = self.x('launch', dev, BUNDLE)
-            if ok or 'Busy' not in err or time.monotonic() > end:
+            if ok or not re.search('Busy|did not answer', err) or time.monotonic() > end:
                 return ok, err.strip()[-900:]
             time.sleep(min(2, STEADY_S))
 
@@ -410,6 +417,9 @@ class X86Sim:
     def reset(self, dev: str) -> Tapped:
         return self.press(dev, RESET, counter(0), 'expect', 30)
 
+    def shows(self, dev: str, label: str) -> bool:
+        return f'"{label}"' in self.server().call('snapshot', {'phone': dev})[1]
+
     def seen(self, dev: str) -> dict:
         return {'look': self.server().call('snapshot', {'phone': dev})[1][:3000], 'status': self.x('--phone', dev, 'app-state', BUNDLE, timeout=60)[1][:3000]}
 
@@ -420,17 +430,15 @@ class X86Sim:
 Side = Frostline | X86Sim
 
 
-def opened(side: Side, dev: str, again: bool = False) -> Tapped:
-    """the counter's screen, at zero. The tap that opens it can be lost like any other: it is tried three times, and a lost one is
-    written down"""
+def opened(side: Side, dev: str) -> Tapped:
+    """the counter's screen, at zero, from the app's first screen or from the counter's own. That tap can be lost like any
+    other: it is tried three times, and a lost one is written down"""
     for _ in range(3):
-        ok, why = side.reset(dev) if again else (False, '')
-        if not ok:
-            ok, why = side.open(dev)
+        there = side.shows(dev, RESET)
+        ok, why = side.reset(dev) if there else side.open(dev)
         if ok:
             return True, ''
-        side.notes.append({'device': dev, 'what': 'needed another tap to open the screen', 'said': why})
-        again = True
+        side.notes.append({'device': dev, 'what': f"needed another tap to {'reset' if there else 'open'} the counter's screen", 'said': why})
     return False, why
 
 
@@ -523,7 +531,7 @@ def ladder(side: Side, rungs: list[int], idle_s: float, busy_s: float, paced_s: 
     ways, last = list(side.methods), 0
     for n in rungs:
         if time.monotonic() > end:
-            got['stop'] = {'at': n, 'up': last, 'reason': 'time', 'why': f'the ladder may take {minutes:g} min; no limit was reached'}
+            got['stop'] = {'at': n, 'up': last, 'reason': 'time, before a limit', 'why': f'the ladder may take {minutes:g} min; no limit was reached'}
             break
         log(f'{n} devices')
         calm()
@@ -608,6 +616,7 @@ def figures(r: dict) -> dict:
         top = max(rungs, key=lambda g: best(g)['verified_per_s'])
         out |= {'peak_per_s': best(top)['verified_per_s'], 'peak_at': top['devices'],
                 'cpu_s_per_tap': best(top)['runner']['cores'] / max(1e-9, best(top)['verified_per_s']),
+                'one_idle_mib': rungs[0]['idle']['used_mib'] - r['runner']['used_mib_before_install'],
                 'one_p50_ms': best(rungs[0])['p50_ms'], 'one_p95_ms': best(rungs[0])['p95_ms'],
                 'one_busy_cores': (best(rungs[0])['runner']['cores'] - r['ladder']['no_devices']['cores']) / rungs[0]['devices']}
         if rungs[0].get('paced'):
@@ -626,8 +635,9 @@ ROWS = (('devices_no_failed_tap', 'Busy devices with no failed tap', '{:.0f}'),
         ('paced_p50_ms', 'Verified tap, one device, one a second, p50 (ms)', '{:.0f}'), ('paced_p95_ms', 'The same, p95 (ms)', '{:.0f}'),
         ('one_p50_ms', 'Verified tap, one device, nonstop, p50 (ms)', '{:.0f}'), ('one_p95_ms', 'The same, p95 (ms)', '{:.0f}'),
         ('peak_per_s', 'Verified taps a second, whole runner, at its best count', '{:.1f}'), ('peak_at', 'That count of devices', '{:.0f}'),
-        ('idle_mib_each', 'Memory a device, idle (MiB)', '{:.0f}'), ('busy_mib_each', 'Memory a device, busy (MiB)', '{:.0f}'),
-        ('idle_cores_each', 'CPU a device, idle (cores)', '{:.2f}'), ('one_busy_cores', 'CPU of one busy device (cores)', '{:.2f}'),
+        ('one_idle_mib', 'Memory of the tool and one idle device (MiB)', '{:.0f}'),
+        ('idle_mib_each', "Memory a device, idle, at the first row's count (MiB)", '{:.0f}'), ('busy_mib_each', 'The same, busy (MiB)', '{:.0f}'),
+        ('idle_cores_each', 'CPU a device, idle, at that count (cores)', '{:.2f}'), ('one_busy_cores', 'CPU of one busy device (cores)', '{:.2f}'),
         ('cpu_s_per_tap', 'CPU a verified tap, at the best count (core-seconds)', '{:.2f}'),
         ('first_tap_s', 'Job start to first verified tap (s)', '{:.0f}'))
 
@@ -638,6 +648,14 @@ def spread(xs: list[float | None], form: str) -> str:
         return 'none'
     mid = form.format(statistics.median(v))
     return mid if len(v) == 1 else f'{mid} ({form.format(min(v))} to {form.format(max(v))})'
+
+
+def by_count(bs: list[dict]) -> str:
+    if not bs:
+        return ''
+    failed, out = sum(b['failed'] for b in bs), sum(len(b['out']) for b in bs)
+    rate, p50 = (statistics.median(b[k] or 0 for b in bs) for k in ('verified_per_s', 'p50_ms'))
+    return f"{failed} of {sum(b['n'] for b in bs)} failed, {out} out; {rate:.1f}/s, p50 {p50:.0f} ms ({len(bs)} run{'s' * (len(bs) > 1)})"
 
 
 def outs(b: dict) -> str:
@@ -661,6 +679,10 @@ def report(results: list[dict]) -> tuple[dict, str]:
           '| | ' + ' | '.join(groups) + ' |', '|---|' + '---|' * len(groups), '| Runs | ' + ' | '.join(str(len(v)) for v in groups.values()) + ' |']
     md += [f'| {title} | ' + ' | '.join(spread([f.get(key) for f in figs[k]], form) for k in groups) + ' |' for key, title, form in ROWS]
     md.append('| What stopped it | ' + ' | '.join(', '.join(str(f['stopped_by']) for f in figs[k]) for k in groups) + ' |')
+    md += ['', '### By busy devices', '', 'Taps failed and devices out over all runs, then medians of the runs that reached the count.', '',
+           '| Busy devices | ' + ' | '.join(groups) + ' |', '|---|' + '---|' * len(groups)]
+    at = {k: {n: [best(g) for r in v for g in (r.get('ladder') or {}).get('rungs', []) if g['devices'] == n] for n in range(1, 65)} for k, v in groups.items()}
+    md += [f'| {n} | ' + ' | '.join(by_count(at[k][n]) for k in groups) + ' |' for n in range(1, 65) if any(at[k][n] for k in groups)]
     for k, v in groups.items():
         f = v[0].get('runner') or {}
         md += ['', f'### {k}', '', f"{f.get('nproc')} vCPU, {f.get('mem_total_mib')} MiB, {f.get('arch')}, {f.get('cpu')}, kernel {f.get('kernel')}", '',
@@ -681,10 +703,11 @@ def report(results: list[dict]) -> tuple[dict, str]:
                f"more: {plain(d['why'])}" for r in v for d in (r.get('ladder') or {}).get('dropped', [])]
         for r in v:
             notes = ((r.get('first') or {}).get('workarounds') or []) + ((r.get('ladder') or {}).get('workarounds') or [])
-            same: dict[tuple[str, str], list[str]] = {}
+            same: dict[str, list[dict]] = {}
             for n in notes:
-                same.setdefault((n['what'], plain(n['said'])), []).append(n['device'])
-            md += [f"\nWorkaround in run {r['repeat']}: {', '.join(d)} {what}: {said}" for (what, said), d in same.items()]
+                same.setdefault(n['what'], []).append(n)
+            md += [f"\nIn run {r['repeat']}, {', '.join(n['device'] for n in ns)} {what}. The first said: {plain(ns[0]['said'])}"
+                   for what, ns in same.items()]
     return {'schema': 1, 'figures': figs, 'runs': [r['run'] | {'label': r['label'], 'repeat': r['repeat']} for r in results]}, '\n'.join(md) + '\n'
 
 
@@ -733,7 +756,7 @@ def main() -> int:
     p.add_argument('--idle-seconds', type=float, default=20)
     p.add_argument('--busy-seconds', type=float, default=45)
     p.add_argument('--paced-seconds', type=float, default=40)
-    p.add_argument('--minutes', type=float, default=100)
+    p.add_argument('--minutes', type=float, default=150)
     p = sub.add_parser('result')
     p.add_argument('side', choices=SIDES)
     p.add_argument('--to', required=True)

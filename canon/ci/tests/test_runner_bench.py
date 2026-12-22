@@ -105,6 +105,15 @@ class Ladder(Fake):
         self.assertIsNone(r['ladder']['stop'])
         self.assertEqual(r['ladder']['rungs'][1]['busy'][0]['failed'], 0)
 
+    def test_x86sims_device_that_does_not_boot_is_started_once_more(self) -> None:
+        r = self.run_side('x86sim', '1,2', FAKE_NO_BOOT='1')
+        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2])
+        self.assertEqual([(n['device'], n['what']) for n in r['ladder']['workarounds']], [('bench-2', 'did not boot, and was started again')])
+        for p in (self.tmp / 'state').iterdir():
+            p.unlink()
+        r = self.run_side('x86sim', '1,2', FAKE_NO_BOOT='2')
+        self.assertEqual((r['ladder']['stop']['reason'], r['ladder']['stop']['up']), ('a device did not boot, twice', 1))
+
     def test_x86sims_app_is_asked_for_again_while_ios_is_busy_installing_it(self) -> None:
         r = self.run_side('x86sim', '1,2', FAKE_BUSY='3')
         self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2])
@@ -150,6 +159,7 @@ class Report(unittest.TestCase):
         self.assertAlmostEqual(one['one_busy_cores'], 1.5)
         self.assertAlmostEqual(one['cpu_s_per_tap'], 5 / 9)
         self.assertIn('| Busy devices with no failed tap | 2 (2 to 4) |', text)
+        self.assertIn('| 4 | 6 of 300 failed, 0 out; 9.0/s, p50 400 ms (3 runs) |', text)
         self.assertIn('3 of 100', text)
         self.assertNotIn('`x`', text)
 
