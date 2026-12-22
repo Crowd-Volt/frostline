@@ -56,7 +56,7 @@ func TestRecordingPipeValidatesBeforePublication(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(root, test.name)
 			pipe := recordingTestPipe(t, io.NewSectionReader(test.file, 0, test.bytes))
-			publishErr := writeRecording(t.Context(), path, pipe, test.size)
+			publishErr := writeRecording(t.Context(), path, pipe, test.size, nil)
 			if !errors.Is(publishErr, test.want) {
 				t.Fatalf("publication error = %v, want %v", publishErr, test.want)
 			}
@@ -84,7 +84,7 @@ func TestRecordingRequiresReadOnlyPipe(t *testing.T) {
 	defer func() { _ = reader.Close() }()
 	defer func() { _ = writer.Close() }()
 	for _, source := range []*os.File{file, writer} {
-		if publishErr := writeRecording(t.Context(), path, source, size); !errors.Is(publishErr, errRecordingPipe) {
+		if publishErr := writeRecording(t.Context(), path, source, size, nil); !errors.Is(publishErr, errRecordingPipe) {
 			t.Fatalf("wanted pipe descriptor refusal, got %v", publishErr)
 		}
 	}
@@ -104,7 +104,7 @@ func TestRecordingPipeReadObservesCancellation(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	path := t.TempDir()
-	go func() { done <- writeRecording(ctx, path, reader, tarBlock) }()
+	go func() { done <- writeRecording(ctx, path, reader, tarBlock, nil) }()
 	select {
 	case publishErr := <-done:
 		if !errors.Is(publishErr, context.DeadlineExceeded) {

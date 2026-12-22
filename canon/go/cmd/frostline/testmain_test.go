@@ -22,6 +22,9 @@ func TestMain(m *testing.M) {
 	if core := os.Getenv(testFrontCore); core != "" {
 		os.Exit(testPipeFront(core))
 	}
+	if core := os.Getenv(testRecordFront); core != "" {
+		os.Exit(testRecord(core, os.Args[1], os.Args[2]))
+	}
 	if os.Getenv("FROSTLINE_TEST_COMPARE_FRONT") == "1" {
 		// The test binary stands in for the front that a compare calls: it answers with its own arguments and exits 3.
 		fmt.Printf("progress\n{\"ok\": true, \"message\": %q, \"error\": %q}\n", strings.Join(os.Args[1:], " "), os.Getenv("FROSTLINE_OUTPUT"))

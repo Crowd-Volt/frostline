@@ -210,6 +210,10 @@ type Err struct {
 // EventKind identifies an event payload.
 type EventKind string
 
+// EventTake names the recording the box keeps for a call that waits for it: {"instance": ...}. The front says it back once the files are
+// written (`record DIR --received INSTANCE`), and only then does the box let go of the recording.
+const EventTake EventKind = "record.take"
+
 // Event is a progress or stream event (up, record, wait, MCP and Code Mode).
 type Event struct {
 	Kind EventKind       `json:"kind"`
