@@ -83,6 +83,8 @@ const (
 	// a pop, a sheet): the target's own cells then may hold by chance, a blank part of the screen that slides in where the tree
 	// already puts the target (FlowProbe's reset after confirm, 12-16), so only the quiet of the target's tiles says it is still.
 	labelTransition = 1.0 / 3
+	// restPoll is the longest wait for a next frame between two looks at a target the app says is moving.
+	restPoll = 50 * time.Millisecond
 	// A match no touch reaches is looked at again for this long, at least, in app seconds.
 	coveredWait = 2.0
 	coveredPoll = 500 * time.Millisecond
@@ -372,9 +374,9 @@ type stillness struct {
 // holdStill waits until the screen under the node has stopped moving, at most labelSettle of app time: a tap on a sheet that still
 // slides would land where the target was. The time the display had already been still when the watch began counts towards
 // labelQuiet (an animation QuartzCore still runs without drawing does not restart it), but the watch lasts labelFresh at least.
-func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness {
+// began is when the wait for the target started.
+func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int, began time.Time) stillness {
 	scale := float64(r.o.scale())
-	began := r.verbs.now()
 	var watch *observe.StillWatch
 	var last struct {
 		hashes observe.Hashes
@@ -469,38 +471,122 @@ func (r *labelRun) wallMS(since time.Time) int64 {
 	return int64(math.RoundToEven(r.verbs.now().Sub(since).Seconds() * 1000))
 }
 
-// settleAndTap waits for the screen under the node to stop moving, takes the node again from the settled screen, and taps it.
+// restSays is the app's word on whether a node stands still.
+type restSays uint8
+
+const (
+	// restUnknown: the app cannot tell, or a touch at the node would not reach it.
+	restUnknown restSays = iota
+	restMoving
+	restStill
+)
+
+// atRest asks the app whether the node stands still while the screen draws. The app answers for its own views and layers
+// (ports.Hit.Rest), so nothing is rendered for the question. The node must have been at rest for labelFresh, so a move the app
+// makes itself, without an animation, shows. Where the device's last tap went, the app's word is not taken (tappedLast).
+func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays {
+	if w.up[node].Synthetic != "" || r.tappedLast(ctx, &w.raw[node]) { // a hosted view's or the system alert's: not in the app's own tree
+		return restUnknown
+	}
+	id := w.up[node].ID
+	for range 2 {
+		hits, err := r.obs.Hits(ctx, []observe.NodeID{id})
+		h := hits[id]
+		switch {
+		case err != nil || h.Rest == nil || h.Hit == nil || !*h.Hit:
+			return restUnknown
+		case !*h.Rest:
+			return restMoving
+		}
+		left := time.Duration(labelFresh*float64(time.Second)) - h.Held
+		if left <= 0 {
+			return restStill
+		}
+		r.verbs.pause(ctx, time.Duration(float64(left)*float64(r.o.scale())))
+	}
+	return restMoving // the pause started its rest again
+}
+
+// tappedLast reports whether the device's last input was a tap inside the node. What that tap started (a push, a sheet) may not
+// have begun yet: the node still stands there, at rest, and would be pressed twice. Its pixels, the press fading, say more.
+func (r *labelRun) tappedLast(ctx context.Context, n *observe.Node) bool {
+	records := r.o.device.Call.Records
+	if records == nil || len(n.Frame) != 4 {
+		return false
+	}
+	var last struct {
+		Target *[2]float64 `json:"target"`
+		Kind   string      `json:"kind"`
+	}
+	if json.Unmarshal(records.LastAction(ctx), &last) != nil || last.Target == nil || last.Kind != "tap" {
+		return false
+	}
+	x, y := last.Target[0]-n.Frame[0], last.Target[1]-n.Frame[1]
+	return x >= 0 && y >= 0 && x <= n.Frame[2] && y <= n.Frame[3]
+}
+
+// settleAndTap waits for the screen under the node to stop moving, takes the node again from the settled screen, and taps it. The
+// app is asked first; what it cannot tell, the pixels under the node say.
 func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Reply, error) {
 	out := &labelReply{}
 	age, told := r.obs.LastChangeAge(ctx)
-	still := told && age.Seconds() >= labelQuiet && !r.animationPending(ctx)
-	if !still {
-		s := r.holdStill(ctx, w, node)
-		out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
-		out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
-		if s.stable != nil && *s.stable && (s.spansLook || r.unchanged(ctx)) { // still since before the look: its view stands
+	if told && age.Seconds() >= labelQuiet && !r.animationPending(ctx) { // still
+		r.o.request.Call.Stages.Lap("still")
+		return r.fire(ctx, w, node, out)
+	}
+	began := r.verbs.now()
+	for {
+		said := r.atRest(ctx, w, node)
+		if said == restStill {
+			yes := true
+			out.Settle = settleInfo{WaitedMS: r.wallMS(began), Stable: &yes}
 			r.o.request.Call.Stages.Lap("still")
 			return r.fire(ctx, w, node, out)
 		}
-		found, fresh, err := r.look(ctx, 0, 0)
-		if err != nil {
+		if said == restUnknown || r.verbs.now().Sub(began).Seconds()/float64(r.o.scale()) >= labelSettle || ctx.Err() != nil {
+			break
+		}
+		count, _ := r.obs.Activity(ctx)
+		_ = r.obs.AwaitPresent(ctx, count, restPoll)
+		var err error
+		if w, node, err = r.lookAgain(ctx, w, node); err != nil {
 			return Reply{}, err
 		}
-		if len(found.Hits) != 0 {
-			pool := r.candidates(ctx, r.obs, fresh, found.Hits, r.keep)
-			keyboards := fresh.keyboardViews()
-			pool = slices.DeleteFunc(pool, func(i int) bool { return fresh.covering(i, keyboards) })
-			if len(pool) == 0 {
-				failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard)",
-					"%s moved under the keyboard before the tap", observe.PyRepr(r.label))
-				failed.extra = []member{{"covered_by", []map[string]string{{"cls": "keyboard"}}}}
-				return Reply{}, failed
-			}
-			w, node = fresh, r.pick(fresh, pool)
-		}
+	}
+	s := r.holdStill(ctx, w, node, began)
+	out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
+	out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
+	if s.stable != nil && *s.stable && (s.spansLook || r.unchanged(ctx)) { // still since before the look: its view stands
+		r.o.request.Call.Stages.Lap("still")
+		return r.fire(ctx, w, node, out)
+	}
+	w, node, err := r.lookAgain(ctx, w, node)
+	if err != nil {
+		return Reply{}, err
 	}
 	r.o.request.Call.Stages.Lap("still")
 	return r.fire(ctx, w, node, out)
+}
+
+// lookAgain takes the node from a fresh look of the screen; the one at hand stands when the label is not on it now.
+func (r *labelRun) lookAgain(ctx context.Context, w *labelView, node int) (*labelView, int, error) {
+	found, fresh, err := r.look(ctx, 0, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(found.Hits) == 0 {
+		return w, node, nil
+	}
+	pool := r.candidates(ctx, r.obs, fresh, found.Hits, r.keep)
+	keyboards := fresh.keyboardViews()
+	pool = slices.DeleteFunc(pool, func(i int) bool { return fresh.covering(i, keyboards) })
+	if len(pool) == 0 {
+		failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard)",
+			"%s moved under the keyboard before the tap", observe.PyRepr(r.label))
+		failed.extra = []member{{"covered_by", []map[string]string{{"cls": "keyboard"}}}}
+		return nil, 0, failed
+	}
+	return fresh, r.pick(fresh, pool), nil
 }
 
 // unchanged reports whether the display has presented no frame since the call's first look of the screen.

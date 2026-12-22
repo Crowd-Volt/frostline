@@ -165,3 +165,30 @@ func TestWatchWakesOnANewFileAndEndsWithItsContext(t *testing.T) {
 		t.Fatalf("a quiet folder must end with the context, got %v", err2)
 	}
 }
+
+// A command of exactly the bound is published and swapped in; one byte more is neither.
+func TestTheBoundOfAPublishedFileIsItsLastAcceptedSize(t *testing.T) {
+	dir, folder := openTemp(t)
+	ctx := t.Context()
+	most := make([]byte, MaxPublishBytes)
+	for i := range most {
+		most[i] = 'a'
+	}
+	const name = "frostline-text-cmd-1.txt"
+	if err := dir.Publish(ctx, name, append(most, 'a')); !errors.Is(err, ErrEscape) {
+		t.Fatalf("publish of one byte too many: %v", err)
+	}
+	if err := dir.Publish(ctx, name, most); err != nil {
+		t.Fatalf("publish of the bound: %v", err)
+	}
+	if swapped, err := dir.Swap(ctx, name, append(most, 'a')); swapped || !errors.Is(err, ErrEscape) {
+		t.Fatalf("swap of one byte too many: %v %v", swapped, err)
+	}
+	most[0] = 'b'
+	if swapped, err := dir.Swap(ctx, name, most); !swapped || err != nil {
+		t.Fatalf("swap of the bound: %v %v", swapped, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(folder, name)); err != nil || len(got) != MaxPublishBytes || got[0] != 'b' { //nolint:gosec // a test folder
+		t.Fatalf("%d bytes published, %v", len(got), err)
+	}
+}

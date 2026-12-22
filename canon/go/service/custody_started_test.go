@@ -1,0 +1,40 @@
+package service
+
+import (
+	"strings"
+	"testing"
+
+	"frostline/ports"
+	"frostline/session"
+)
+
+// A refusal says how a person frees a device only when another session's run started it. A device a session was only given by name, or
+// that no session holds, is nobody's to free that way: `up` or `state clear` there would take the person's own data.
+func TestOnlyADeviceARunStartedIsSaidToBeAPersonsToFree(t *testing.T) {
+	t.Parallel()
+	s, book := soloServer(t, false)
+	if _, err := book.Start("sessd", session.StartOptions{Kind: session.KindMCP, Keep: true, Named: "desk"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.claim("sessa", &session.Started{Name: "phone", Ends: session.EndsSession}); err != nil {
+		t.Fatal(err)
+	}
+	const frees = "Only a person can free it"
+	for device, want := range map[string]bool{"phone": true, "desk": false, "nobodys": false, ports.SoloDevice: false, session.DeviceOf("sessa"): false} {
+		if got := s.startedByAnother(device); got != want {
+			t.Errorf("startedByAnother(%s) = %v, want %v", device, got, want)
+		}
+	}
+	for device, want := range map[string]bool{"phone": true, "desk": false} {
+		d := soloRefused(s, "sessb", device)
+		if d == nil {
+			t.Fatalf("another session's look of %s was let through", device)
+		}
+		if strings.Contains(d.Next, frees) != want {
+			t.Errorf("%s: next %q, want the way to free it: %v", device, d.Next, want)
+		}
+	}
+	if s := (&Server{}); s.startedByAnother("phone") {
+		t.Error("a server with no session book knows who started a device")
+	}
+}

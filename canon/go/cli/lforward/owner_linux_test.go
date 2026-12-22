@@ -149,3 +149,22 @@ func TestForwardRefusesSSHD(t *testing.T) {
 		}
 	}
 }
+
+// The kernel's tables name the account that listens on a port, for that port and only while it listens.
+func TestListenerUIDsNameWhoListens(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	address, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("%v is no TCP address", listener.Addr())
+	}
+	if got := listenerUIDs(address.Port); !got[os.Getuid()] {
+		t.Fatalf("this account listens on port %d, the tables say %v", address.Port, got)
+	}
+	if got := listenerUIDs(0); len(got) != 0 {
+		t.Fatalf("somebody listens on port 0: %v", got)
+	}
+}

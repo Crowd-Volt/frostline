@@ -93,6 +93,35 @@ b = json.load(open(sys.argv[1])).get("flow", {}).get("broke_at") or {}
 print(("step %s %s: %s" % (b.get("step", "?"), b.get("cmd") or "", b.get("error") or ""))[:200])' "$1/bundle.json"
 }
 device=pv-$(printf '%s' "${RUNNER_NAME:-runner}-${GITHUB_JOB:-job}" | sha1sum | cut -c1-10)
+# The first launch on a new runner starts iOS without the shared cache: slower, and with several times the memory. When that first
+# launch is a large app, its flow runs out of time, and a 16 GiB runner then refuses the app's next launch, since the app is now
+# known to need that much (MEASURED 2026-12-22, a 34 MB JavaScript app: "takes about 11.9 GiB", refused in 3 of 4 jobs). So iOS's
+# own Settings goes first; the cache is built in the background, while the base's app is made, and is waited for before its launch.
+warming=
+warm() {
+  ! FROSTLINE_DEVICE=$device frostline status --json 2> /dev/null | python3 -I -c 'import json, sys
+try:
+    ready = json.loads(sys.stdin.read())["shared_cache"]["ready"]
+except (ValueError, KeyError, TypeError):
+    ready = False
+sys.exit(0 if ready else 1)' || return 0
+  local t=$(now)
+  if FROSTLINE_DEVICE=$device frostline up settings > "$work/up-warm.json"; then
+    warming=1
+  else
+    echo "::warning::the runner's first launch (Settings) failed; the app's own launch does the one-time work instead"
+  fi
+  FROSTLINE_DEVICE=$device frostline down --wait > /dev/null || true
+  took[warm]=$(since "$t")
+}
+warmed() {
+  [[ -n $warming ]] || return 0
+  warming=
+  local t=$(now)
+  frostline wait --for cache-ready --timeout 900 > "$work/cache.json" ||
+    echo "::warning::the shared cache was not ready in 900 s; the launches below are slower without it"
+  took[cache_wait]=$(since "$t")
+}
 side() {   # base|head: make the app, capture its flow, pack the bundle; prints nothing, sets bundle_<side>
   local s=$1 app project flow rev t answer bid
   t=$(now)
@@ -123,11 +152,19 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
   # a run that broke goes once more: the first launch on a new runner does one-time work, and a flow's first wait can run
   # out during it (MEASURED 12-21: the base's first flow took 110 s and its 60 s wait for the first screen broke). The page
   # says when a side needed its second run.
-  local try t2 rc
+  warmed
+  local try t2 rc refused
   for try in 1 2; do
     t2=$(now)
-    FROSTLINE_DEVICE=$device frostline up "preview-$s" > "$work/up-$s.json" ||
-      fail "frostline up for the $s app failed: $(grep -o '"message":"[^"]*"' "$work/up-$s.json" | head -1 | cut -d'"' -f4)"
+    if ! FROSTLINE_DEVICE=$device frostline up "preview-$s" > "$work/up-$s.json"; then
+      refused=$(grep -o '"message":"[^"]*"' "$work/up-$s.json" | head -1 | cut -d'"' -f4)
+      (( try == 2 )) || fail "frostline up for the $s app failed: $refused"
+      # the first run's bundle is still there: its page shows the step that broke
+      notes+=(--note "The $s app did not start a second time ($refused): what follows is its first run.")
+      echo "::warning::the $s app did not start a second time: $refused"
+      try=1
+      break
+    fi
     took[up_$s]=$(since "$t2")
     t2=$(now)
     rm -rf -- "$work/capture-$s"
@@ -142,7 +179,7 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
     broken "$work/store/$bid" || break
     if (( try == 1 )); then
       notes+=(--note "The $s flow broke on its first run ($(broke_line "$work/store/$bid")) and was run once more.")
-      echo "::warning::the $s flow broke on its first run; running it once more"
+      echo "::warning::the $s flow broke on its first run ($(broke_line "$work/store/$bid" | tr '\r\n' '  ')); running it once more"
     fi
   done
   cp -a -- "$work/store/$bid" "$FL_OUT/bundles/$s"
@@ -152,6 +189,7 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
   took[$s]=$(since "$t")
 }
 
+warm
 side base
 side head
 
@@ -170,7 +208,7 @@ read_answer() { python3 -I -c 'import json, sys; print(json.loads(sys.stdin.read
 } > "$FL_OUT/timings.json"
 python3 -I -c 'import json, sys
 t = json.load(open(sys.argv[1]))
-rows = [("Install", "install_s"), ("Base: rn push", "rn_push_base_s"), ("Base: up", "up_base_s"), ("Base: flow", "flow_base_s"),
+rows = [("Install", "install_s"), ("First launch on the runner", "warm_s"), ("Waiting for the shared cache", "cache_wait_s"), ("Base: rn push", "rn_push_base_s"), ("Base: up", "up_base_s"), ("Base: flow", "flow_base_s"),
         ("Base, all", "base_s"), ("Head: rn push", "rn_push_head_s"), ("Head: up", "up_head_s"), ("Head: flow", "flow_head_s"),
         ("Head, all", "head_s"), ("Diff", "diff_s")]
 print("\n<details><summary>Timings</summary>\n\n| Phase | Seconds |\n| --- | --- |")

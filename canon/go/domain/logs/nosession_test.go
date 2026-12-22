@@ -30,3 +30,20 @@ func TestTheUpLineQuotesTheAppNameForAShell(t *testing.T) {
 		}
 	}
 }
+
+// last_session is one JSON object of what the record holds, its keys in the order the answer lists them.
+func TestTheLastSessionIsAnObjectOfWhatTheRecordHolds(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"id":"s1","state":"ended","reason":"down","run":"r1","app":{"display":"Hello"}}`)
+	_, fields := NoSession(raw, "ended", false, "")
+	for _, f := range fields {
+		if f.Key != "last_session" {
+			continue
+		}
+		if want := `{"session":"s1","app":"Hello","state":"ended","reason":"down","run":"r1"}`; string(f.Value) != want {
+			t.Fatalf("last_session %s, want %s", f.Value, want)
+		}
+		return
+	}
+	t.Fatalf("no last_session in %v", fields)
+}

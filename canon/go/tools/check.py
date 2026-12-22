@@ -164,6 +164,16 @@ def toolchain(cache):
     return install(cache, f'go{GO}-{host}', url, CHECKSUMS[host][0], 'go') / 'bin'
 
 
+def go_env(go):
+    """The environment every go command of the gate runs in: the pinned toolchain at bin folder `go`, this module's vendor folder, and
+    none of the caller's own Go settings."""
+    env = dict(os.environ, PATH=str(go) + os.pathsep + os.environ['PATH'],
+               GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor', CGO_ENABLED='1')
+    for key in ('GOROOT', 'GOOS', 'GOARCH'):
+        env.pop(key, None)
+    return env
+
+
 # How long a lint step waits for another golangci-lint run on the box (Steps.lint_lock): a whole lint of every module took
 # 41-86 s on the check pool (2026-12-13), so 20 minutes is several of them queued.
 GOLANGCI_LOCK_WAIT_S = 1200
@@ -356,6 +366,42 @@ class RaceSeconds:
             os.replace(tmp, self.path)   # two checks on one box: the last to finish wins, and neither reads half a file
         except OSError:
             tmp.unlink(missing_ok=True)
+
+
+# A pull request's check runs the race suite as parts on machines of their own (pr_check --part go-race-K): mode `race` takes part K of N
+# from FROSTLINE_GO_RACE_SHARD=K/N. No other mode reads it, so one left in the environment takes nothing out of a whole run.
+RACE_SHARD = 'FROSTLINE_GO_RACE_SHARD'
+RACE_RAN = 'FROSTLINE_GO_RACE_RAN'   # a file: which packages all the parts have between them, and which of them go test reported here
+# What each package took on a pull request's runner. The parts are dealt by this file alone, never by the box's own race-seconds.json: every
+# part must deal the same hands, wherever and whenever it runs. Renew it when the parts' times drift apart (the "ok" lines of their logs).
+RACE_SECONDS = Path(__file__).resolve().with_name('race-seconds.json')
+RACE_NEW_S = 5.0     # a package the file does not have
+RACE_BUILD_S = 2.0   # what any package costs besides its tests: compiling and linking its test binary
+
+
+def race_shards(packages, n, seconds):
+    """-> N lists that hold each of PACKAGES exactly once: the longest first, each to the list with the least work so far. A package that
+    SECONDS does not have is dealt like any other, so a new one always runs."""
+    hands, load = [[] for _ in range(n)], [0.0] * n
+    cost = {p: seconds.get(p, RACE_NEW_S) + RACE_BUILD_S for p in packages}
+    for package in sorted(cost, key=lambda p: (-cost[p], p)):
+        k = load.index(min(load))
+        hands[k].append(package)
+        load[k] += cost[package]
+    return hands
+
+
+def race_shard(asked):
+    """'2/4' -> (2, 4); (1, 1) for ''. Anything else is an error: a part that cannot say which one it is must not pass."""
+    k, n = map(int, (asked or '1/1').split('/'))
+    if not 1 <= k <= n:
+        raise ValueError(f'{RACE_SHARD}={asked} is no part K/N')
+    return k, n
+
+
+def raced(output):
+    """The packages one `go test` run reported: tested, or without a test file."""
+    return sorted(set(re.findall(r'^(?:ok  |FAIL|\?   )\t(\S+)\t', output or '', re.M)))
 
 
 def cpus():
@@ -571,10 +617,7 @@ def check(mode, paths=()):
     host = host_name()
     cache = cache_dir(os.environ)
     go = toolchain(cache)
-    env = dict(os.environ, PATH=str(go) + os.pathsep + os.environ['PATH'],
-               GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor', CGO_ENABLED='1')
-    for key in ('GOROOT', 'GOOS', 'GOARCH'):
-        env.pop(key, None)
+    env = go_env(go)
     if mode == 'packages':
         lint_packages(paths, golangci(cache, host), cache, host, env)
         return
@@ -600,12 +643,15 @@ def check(mode, paths=()):
             run('go', 'test', '-shuffle=on', *test_processes(env), '-run', norace_pattern(norace),
                 *sorted({'./' + package for package, _why in norace.values()}), env=env)
 
-    def side_lane():
+    def pins():
         # pr_check says 0 when the diff changes nothing a pinned binary is built from; anything else builds them.
         if env.get('FROSTLINE_GO_PINS') == '0':
             run.say('Go gate: go-pins not run: no input of a pinned binary changed (pr_check decides; a release always runs it)\n')
         else:
             run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=pins_env(env, cache))
+
+    def side_lane():
+        pins()
         # NORACE_TESTS start no goroutine and take one CPU each: beside the race run, not after it (the parity one is 29 s).
         if tests_beside:
             norace_run()
@@ -630,15 +676,15 @@ def check(mode, paths=()):
         if '--- PASS: TestRVGORU' not in text:
             raise ValueError('goru suite did not run its hostile-script corpus')
 
-    def test_lane():
-        if not tests_beside:
-            norace_run()
+    def vet():
         run('go', 'vet', './...', env=env)
         # A ruling file (build tag rootruling) is no part of ./... and is never run here, so a rename or a changed signature would
         # break it unseen: compile it with vet.
         rulings = ruling_packages()
         if rulings:
             run('go', 'vet', '-tags', 'rootruling', *rulings, env=env)
+
+    def race():
         tests = dict(env)
         if host.startswith('linux'):
             tests['FROSTLINE_TEST_TSC'] = str(typescript_compiler(cache, host))
@@ -658,10 +704,30 @@ def check(mode, paths=()):
                     f'{env[RACE_DIRS]}): {" ".join(chosen)}\n')
         everything = [line.split('\t')[1] for line in listing.splitlines() if '\t' in line]
         packages = seconds.order(everything if chosen is None else chosen) if seconds.known or chosen is not None else []
-        seconds.record(run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']),
-                           env=tests, tee=True))
+        if mode == 'race':
+            whole = everything if chosen is None else chosen
+            k, n = race_shard(env.get(RACE_SHARD))
+            packages = race_shards(whole, n, json.loads(RACE_SECONDS.read_text()))[k - 1]
+            run.say(f'Go gate: race: part {k} of {n}: {len(packages)} of {len(whole)} packages\n')
+        ran = ''
+        if packages or mode != 'race':   # a part of a small change can be empty, and `go test` with no package named tests this folder
+            ran = run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']), env=tests, tee=True)
+        seconds.record(ran)
+        if mode == 'race' and env.get(RACE_RAN):
+            Path(env[RACE_RAN]).write_text(json.dumps({'all': whole, 'ran': raced(ran)}))
+
+    def test_lane():
+        if not tests_beside:
+            norace_run()
+        vet()
+        race()
         # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a
         # loaded lane is the one way they flake (seen 2026-11-27 on the first check that ran them beside `go test -race`)
+        goru_lane()
+
+    def rest():
+        norace_run()
+        vet()
         goru_lane()
 
     parallel = lanes_at_once(env)
@@ -670,6 +736,8 @@ def check(mode, paths=()):
         lanes.append(lint_lane)
     if mode in ('all', 'tests'):
         lanes += [side_lane, test_lane]
+    # `tests` in three, each for a machine of its own: every step of the two lanes above is in exactly one (test_pr_check_parts.py)
+    lanes += {'pins': [pins], 'race': [race], 'rest': [rest]}.get(mode, [])
     if parallel or test_lane not in lanes:
         run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
         run_lanes(lanes, parallel)
@@ -680,7 +748,7 @@ def check(mode, paths=()):
         side = 'go-pins and the no-race tests' if tests_beside else f'go-pins ({room / 2**30:.1f} GiB of memory holds no tests beside lint)'
         run.say('Go gate: ' + (f'{side} beside lint, then beside the race run\n' if side_lane in lanes else 'lint, then the tests\n'))
         run_lanes([lane for lane in lanes if lane is not side_lane], False, beside=side_lane if side_lane in lanes else None)
-    if mode in ('all', 'tests', 'fuzz'):
+    if mode in ('all', 'tests', 'fuzz', 'rest'):
         fuzz(env, FUZZ_EXECS[fuzz_budget(env, mode)], override=env.get('FROSTLINE_FUZZ_EXECS', ''), at_once=fuzz_at_once(env))
 
 
@@ -791,9 +859,9 @@ def fuzz(env, execs, override='', at_once=1):
 
 
 if __name__ == '__main__':
-    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'modules', 'tests', 'fuzz') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
-        sys.exit('usage: check.py {all,lint,modules,tests,fuzz} | check.py packages FILE.go...   (modules: lint only the Go modules beside '
-                 'canon/go; packages: lint what the named files, repo-relative, belong to)')
+    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'modules', 'tests', 'pins', 'race', 'rest', 'fuzz') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
+        sys.exit('usage: check.py {all,lint,modules,tests,pins,race,rest,fuzz} | check.py packages FILE.go...   (modules: lint only the Go '
+                 'modules beside canon/go; pins, race and rest: tests in three; packages: lint what the named files, repo-relative, belong to)')
     try:
         check(sys.argv[1], sys.argv[2:])
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
