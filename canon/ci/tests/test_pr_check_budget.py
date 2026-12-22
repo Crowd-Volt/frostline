@@ -231,14 +231,42 @@ class Budget(unittest.TestCase):
         self.assertEqual(largest[1], str(sparse))
         self.assertLess(largest[0], 16 << 20)
 
-    def test_tree_bytes_counts_the_apparent_size_where_blocks_show_up_late(self):
-        # on ZFS a file's blocks show up about 5 s after it was written: there the cap counts what was written at once
+    def zfs_bytes(self, holes_from=None):
+        """tree_bytes of the test's folder as on ZFS, and the largest file it saw"""
         from unittest import mock
-        sparse = self.sparse_kit()
         largest = [0, 'no file']
-        with mock.patch.object(PC, 'fs_type', return_value='zfs'):
-            self.assertGreaterEqual(PC.tree_bytes(str(self.tmp), largest), 3 << 30)
-        self.assertEqual(largest, [3 << 30, str(sparse)])
+        with mock.patch.object(PC, 'fs_type', return_value='zfs'), \
+                mock.patch.object(PC, 'HOLES_FROM', PC.HOLES_FROM if holes_from is None else holes_from):
+            return PC.tree_bytes(str(self.tmp), largest), largest
+
+    def test_tree_bytes_counts_written_bytes_at_once_where_blocks_show_up_late(self):
+        # on ZFS a file's blocks show up about 5 s after it was written: there the cap counts what was written at once, whether
+        # the file is asked for its holes (from HOLES_FROM on) or not
+        written = self.tmp / 'written'
+        written.write_bytes(os.urandom(3 << 20))
+        for holes_from in (1 << 20, 1 << 30):
+            total, largest = self.zfs_bytes(holes_from)
+            self.assertGreaterEqual(total, 3 << 20, holes_from)
+            self.assertEqual(largest[1], str(written))
+
+    def test_tree_bytes_does_not_count_a_large_file_s_holes_where_blocks_show_up_late(self):
+        # the runner's tests truncate a guest file to 1 TB: by its apparent size it stopped every check on a ZFS box
+        sparse = self.sparse_kit()
+        total, largest = self.zfs_bytes()
+        self.assertGreaterEqual(total, 64 << 10)   # the bytes in its middle
+        self.assertLess(total, 16 << 20)
+        self.assertEqual(largest[1], str(sparse))
+        sparse.write_bytes(b'')
+        os.truncate(sparse, 1 << 40)
+        self.assertLess(self.zfs_bytes()[0], 16 << 20)
+
+    def test_tree_bytes_counts_the_apparent_size_of_a_file_that_cannot_say_where_its_holes_are(self):
+        from unittest import mock
+        self.sparse_kit()
+        with mock.patch.object(PC.os, 'lseek', side_effect=OSError(PC.errno.EINVAL, 'no SEEK_DATA here')):
+            self.assertGreaterEqual(self.zfs_bytes()[0], 3 << 30)
+        with mock.patch.object(PC.os, 'open', side_effect=PermissionError()):
+            self.assertGreaterEqual(self.zfs_bytes()[0], 3 << 30)
 
     def test_status_timeout_still_cleans_scratch_and_keeps_original_result(self):
         from unittest import mock
