@@ -26,6 +26,7 @@ While iterating on a single test file (faster, takes no slot, **not** the check 
 python3 canon/ci/pr_check.py --local --suite canon/stack/tools --only test_look
 ```
 
+- **On a pull request:** GitHub runs the same check in parts, each on a machine of its own and all at the same time. A red part is named after what repeats it: `python3 canon/ci/pr_check.py --local --part go-race-2` (`--parts` lists them). The last job, `lint + CLI unit tests`, is green only when every part is. A new test, package or test file needs no entry anywhere: it is dealt to a part by itself.
 - **Requirements:** Python 3.12, `uv`, `zstd`, `python3-pil` and `python3-numpy`. The CLI quality checks use Ruff and ty from `uv.lock`. No Apple files, kit tarball, or ARM64 device are needed.
 - **CLI quality baseline:** New files under `canon/stack/tools` must pass Ruff lint, Ruff format and ty. As you clear findings on existing files, run `python3 canon/ci/cli_quality.py --prune` to lower their allowances.
 - **Memory:** each run is its own scope with a `MemoryMax` (3 GB by default; the first `PR-CHECK budget` line says so), so a check cannot end devices or agents beside it. On the dev box, run any other heavy command the same way: `systemd-run --user --scope -p MemoryMax=16G CMD`.

@@ -1,4 +1,6 @@
-# The pull-request check of record: lint and the CLI unit tests on GitHub's arm64 runner, for every pull request and push to main.
+# The pull-request check of record on GitHub's arm64 runners, for every pull request and push to main. Each part of it is a job of its own
+# and they run at the same time; what the parts are and what each one runs is decided by canon/ci/pr_check.py alone (PARTS), and the last
+# job, the one main's protection requires, passes only when every part passed.
 name: PR check
 on:
   pull_request:
@@ -14,22 +16,16 @@ concurrency:
   group: pr-check-${{ github.ref }}
   cancel-in-progress: true   # a new run on a branch replaces the old one
 jobs:
-  check:
-    name: lint + CLI unit tests
+  lint:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: lint}
+    steps: &part   # every part: the same machine and the same tools, so no test skips for want of one
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Skip a tree that has no check script (a branch cut before the check existed)
-        id: has
-        run: |
-          if [ -f canon/ci/pr_check.py ]; then echo "run=1" >> "$GITHUB_OUTPUT"; else
-            echo "::notice::canon/ci/pr_check.py is not in this tree; nothing to check"; echo "run=0" >> "$GITHUB_OUTPUT"; fi
       - name: Install check dependencies
-        if: steps.has.outputs.run == '1'
         run: |
           # clang-19 and llvm-19: the flmsl compile worker's tools (runtime/indium-metal/msl/flmslc.py); its tests run the real
           # preprocessor (test_flmsl_trust.HostileClang, PrecompiledPrelude). Without them the worker answers "transient".
@@ -42,14 +38,73 @@ jobs:
           # The runner image leaves /opt mode 0777; a box's is root's 0755. The installer refuses a kit prefix whose parents others
           # can write (install.sh prefix_parents_ok), and its tests install to /opt/frostline-kit-fixture as on a box.
           sudo chmod go-w /opt
-      - name: Lint
-        if: steps.has.outputs.run == '1'
-        run: /usr/bin/python3 canon/ci/pr_check.py --lint
-      - name: CLI unit tests
-        if: steps.has.outputs.run == '1'
+      - name: Run this part
+        id: run
         run: |
           umask 002
-          /usr/bin/python3 canon/ci/pr_check.py --tests
+          /usr/bin/python3 canon/ci/pr_check.py --part "$PR_CHECK_PART" --receipt "$GITHUB_OUTPUT"
+  go-rest:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: go-rest}
+    steps: *part
+  go-pins:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: go-pins}
+    steps: *part
+  go-race-1:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: go-race-1}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  go-race-2:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: go-race-2}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  go-race-3:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: go-race-3}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  go-race-4:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: go-race-4}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  python-1:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: python-1}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  python-2:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: python-2}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  check:
+    # The one name main's protection requires. GitHub counts a required job that was skipped as passed, so this one always runs, and
+    # pr_check.py passes it only when every part it knows is listed here and ended in exactly "success".
+    name: lint + CLI unit tests
+    if: always()
+    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, python-1, python-2]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Did every part pass?
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: /usr/bin/python3 canon/ci/pr_check.py --verdict "$NEEDS"
   changed-lines:
     # A report, never a gate: it breaks each Go line the pull request adds and lists the breaks no test notices (canon/ci/changed_lines.py).
     name: changed Go lines (report)
