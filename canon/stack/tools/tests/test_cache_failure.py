@@ -816,6 +816,56 @@ class CacheFailure(unittest.TestCase):
         assert isinstance(cache, dict)
         self.assertEqual(cache['next'], F.CACHE_TOOLS_REPAIR)
 
+    def on_two_file_systems(self) -> str:
+        """machine.json's runtime on /proc, the account's views beside it: two file systems, as with a store on a tmpfs (issue #3)"""
+        views = self.root / 'protected/views'
+        views.mkdir(parents=True)
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': '/proc'}}))
+        for where, name, value in ((F, '_cache_tools_problem', lambda: None), (F.CFG, 'protected', views.parent)):
+            patch = mock.patch.object(where, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        why = F._cache_apart()
+        assert why is not None
+        self.assertIn('/proc on proc', why)
+        self.assertIn(str(views), why)
+        return why
+
+    def test_two_file_systems_are_named_before_a_build_and_none_starts(self) -> None:
+        why = self.on_two_file_systems()
+        with mock.patch.object(F.subprocess, 'Popen', side_effect=AssertionError('a build was started')):
+            started = F._cache_spawn('/x/Settings.app', '', why='setup')
+        self.assertEqual((started['state'], started['note'], started['next']), ('unavailable', why, F._bb().ONE_FILE_SYSTEM))
+        with mock.patch.object(F, '_cache_kick_app', side_effect=AssertionError('a build was asked for')):
+            waited = F.cmd_warm_wait(argparse.Namespace(since=None, timeout=600))
+        self.assertEqual((waited['ok'], waited['message']), (False, why))
+
+    def test_two_file_systems_are_what_status_doctor_and_up_say_whatever_the_last_build_said(self) -> None:
+        self.write_failure()
+        why = self.on_two_file_systems()
+        cache = STATUS_STEP.extras(F.CommandHost(vars(F)))['shared_cache']
+        assert isinstance(cache, dict)
+        self.assertEqual((cache['reason'], cache['next']), (why, F._bb().ONE_FILE_SYSTEM))
+        row = self.doctor()['checks'][0]
+        self.assertIn(why, row['saw'])
+        self.assertEqual(row['fix'], F._bb().ONE_FILE_SYSTEM)
+        with contextlib.redirect_stderr(io.StringIO()):
+            warning = F._cache_launch_warning('')
+        self.assertIn(why, warning)
+        self.assertNotIn('frostline setup', warning)
+
+    def test_an_admitted_cache_and_one_file_system_say_nothing(self) -> None:
+        self.on_two_file_systems()
+        with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64):
+            self.assertIsNone(F._cache_launch_warning(''))
+            self.assertNotIn('uncached', F._shared_cache_state())
+        for path in (str(self.root), str(self.root / 'gone')):   # the same file system; a runtime that is not there (another message's)
+            (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': path}}))
+            self.assertIsNone(F._cache_apart())
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': '/proc'}}))
+        with mock.patch.object(F, '_cache_tools_problem', return_value='runtime cache tools missing'):
+            self.assertIsNone(F._cache_apart())   # a runtime image: its own message and fix
+
     def test_exit_timeout_and_no_result_have_reasons(self):
         for exit_status, error, stderr, expected in (
             (124, 'launch command timed out after 1700 s', 'warming\n', 'timed out'),

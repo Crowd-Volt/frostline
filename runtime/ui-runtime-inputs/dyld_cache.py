@@ -468,6 +468,31 @@ def identity_problems(rows, view_root, host_dir, limit=8):
     return problems, matched, absent
 
 
+# images every view links from the runtime; the last one is often a real file of the view's own
+FILE_SYSTEM_PROBES = ('usr/lib/libobjc.A.dylib', 'usr/lib/libSystem.B.dylib', 'System/Library/Frameworks/Foundation.framework/Foundation')
+
+
+def file_systems_apart(view_root, root):
+    """Why no cache built for this view could be used, or None: dyld_sim takes a cached image only from the file system it is on
+    itself (identity_problems), so an image of the view, or the generation's host-support copies (below root), on another one refuses
+    every generation (issue #3: a runtime on a tmpfs, views on the disk). Asked before a build, which takes minutes to say it.
+    A view without dyld_sim cannot be judged: None, and the build says what it finds."""
+    view_root = Path(view_root)
+    try:
+        dev = os.stat(view_root / 'usr/lib/dyld_sim').st_dev
+    except FileNotFoundError:
+        return None
+    for rel in FILE_SYSTEM_PROBES:
+        try:
+            if os.stat(view_root / rel).st_dev != dev:
+                return 'the iOS runtime and the launch view are on two file systems (%s is not on the one of usr/lib/dyld_sim): put both on one' % rel
+        except FileNotFoundError:
+            continue
+    if os.stat(root).st_dev != dev:
+        return 'the shared-cache folder %s and the launch view are on two file systems: put both on one' % root
+    return None
+
+
 def _identity(p):
     s = os.stat(p)
     return (s.st_dev, s.st_ino, int(s.st_mtime))
@@ -1842,7 +1867,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
     started = time.monotonic()
     root = Path(root)
     root.mkdir(mode=0o700, exist_ok=True)
-    problem = protection(root, writable_roots)
+    problem = protection(root, writable_roots) or file_systems_apart(view_root, root)
     if problem:
         raise ValueError(problem)
     final = root / key(gen)
