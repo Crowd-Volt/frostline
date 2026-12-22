@@ -16,6 +16,7 @@ import (
 	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -34,6 +35,7 @@ type fakeStore struct {
 	plan       *ports.AppPlan
 	filed      string
 	marked     []string
+	entries    int // what Stage tells of a folder before it writes it: 0, nothing
 	closed     bool
 }
 
@@ -57,6 +59,11 @@ func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *lifecycle.AppInfo 
 }
 func (s *fakeStore) Stage(_ context.Context, in ports.AppStage) (ports.StagedApp, error) {
 	s.staged = in
+	if s.entries != 0 {
+		if err := in.Admit(s.entries); err != nil {
+			return nil, err
+		}
+	}
 	for _, n := range s.grows {
 		if err := in.Grow(n); err != nil {
 			s.growErrs = append(s.growErrs, err)
@@ -106,6 +113,8 @@ type addHarness struct { //nolint:govet // a test table
 	held     int
 	reserved []int64
 	resized  []uint64 // the handle of every widening
+	counted  []int    // the entries of every hold and widening that says them, -1 where the hold is the size's worst
+	fits     error
 	released []uint64 // the handle of every release
 	handles  uint64
 	budget   error
@@ -125,14 +134,19 @@ func (h *addHarness) handler() *Add {
 			h.warmed = append(h.warmed, in)
 			return h.warmOut, h.warmErr
 		},
-		Budget: Budget{Reserve: func(_ context.Context, _ string, _ uint32, size int64, _ int) (uint64, error) {
+		Budget: Budget{Reserve: func(_ context.Context, _ string, _ uint32, size int64, entries int) (uint64, error) {
 			h.held++
+			h.counted = append(h.counted, entries)
 			h.reserved = append(h.reserved, size)
 			return h.next(), h.budget
 		}, Resize: func(_ context.Context, _ string, hold uint64, size int64) error {
 			h.resized = append(h.resized, hold)
 			h.reserved = append(h.reserved, size)
 			return h.budget
+		}, Fit: func(_ context.Context, _ string, hold uint64, size int64, entries int) error {
+			h.resized = append(h.resized, hold)
+			h.reserved, h.counted = append(h.reserved, size), append(h.counted, entries)
+			return h.fits
 		}, Release: func(hold uint64) { h.released = append(h.released, hold); h.held-- }}}
 }
 
@@ -391,6 +405,9 @@ func TestAnArchiveFilesUnpackedSizeIsHeldInTheCallersBudget(t *testing.T) {
 	if want := []uint64{101, 101}; !slices.Equal(h.resized, want) || !slices.Equal(h.released, []uint64{101}) {
 		t.Fatalf("widened %v and released %v, want the one hold %v", h.resized, h.released, want)
 	}
+	if !slices.Equal(h.counted, []int{-1}) { // its entries are not known: the budget holds the most its size allows
+		t.Fatalf("an archive file was held at %v entries", h.counted)
+	}
 	if h.held != 0 {
 		t.Fatalf("%d holds left", h.held)
 	}
@@ -403,9 +420,57 @@ func TestAnExpansionThatDoesNotFitIsNoRoom(t *testing.T) {
 		h.reserved = append(h.reserved, size)
 		return errors.New("archive would exceed caller or box storage limits")
 	}
-	_, _ = handler.Handle(t.Context(), archiveCall(t, 1<<20)) // the store's raw error is a failure of the service; appstore turns ErrNoRoom into a refusal
+	_, _ = handler.Handle(t.Context(), archiveCall(t, 1<<20)) // appstore turns the ErrNoRoom of an archive file into a refusal of its own
 	if len(h.store.growErrs) != 1 || !errors.Is(h.store.growErrs[0], ports.ErrNoRoom) {
 		t.Fatalf("got %v", h.store.growErrs)
+	}
+}
+
+// folderCall is an add of an app folder whose tar is size bytes.
+func folderCall(t *testing.T, size int64) (*service.Request, *bytes.Buffer) {
+	t.Helper()
+	c := archiveCall(t, size)
+	out := &bytes.Buffer{}
+	c.InputKind, c.Args, c.Stdout = wire.FDInDir, addArgs(t, `{"source":"/x/Probe.app"}`), out
+	return c, out
+}
+
+// A folder is held at what staging itself takes until its entries are counted, then at its count. A device build converted
+// afterwards asks for more bytes, and the hold must not fall back to the most its size allows.
+func TestAFolderIsHeldAtItsOwnEntries(t *testing.T) {
+	h := &addHarness{store: &fakeStore{entries: 300, grows: []int64{6 << 20}}}
+	c, _ := folderCall(t, 4<<20)
+	if _, err := h.handler().Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{stageEntries, 300 + stageEntries, 300 + stageEntries}; !slices.Equal(h.counted, want) {
+		t.Fatalf("held at %v entries, want %v", h.counted, want)
+	}
+	if want := []int64{4 << 20, 4 << 20, (4<<20 + 6<<20 + 1) / 2}; !slices.Equal(h.reserved, want) || h.held != 0 {
+		t.Fatalf("held at %v bytes, want %v; %d holds left", h.reserved, want, h.held)
+	}
+}
+
+// A folder whose count does not fit is refused as one that never got room: what holds the room, and what to do, from `add` and
+// from the launch that sends the folder.
+func TestAFolderThatDoesNotFitIsRefusedWithWhatHoldsTheRoom(t *testing.T) {
+	const said, next = "could not stage app: no room: your account is full", "frostline app remove NAME"
+	full := &addHarness{store: &fakeStore{entries: 300}, fits: &ports.RoomError{What: "your account is full", Next: next}}
+	c, out := folderCall(t, 4<<20)
+	reply, err := full.handler().Handle(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := decode(t, out.String()); reply.Code == 0 || o["error"] != "stage" || o["message"] != said || o["next"] != next {
+		t.Fatalf("add: code %d, %v", reply.Code, o)
+	}
+	c, _ = folderCall(t, 4<<20)
+	path, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "")
+	if path != "" || failed == nil || failed.Message != said || failed.Next != next {
+		t.Fatalf("up: %q, %+v", path, failed)
+	}
+	if full.store.plan != nil || full.held != 0 {
+		t.Fatalf("a refused folder was installed (%v) or kept its room (%d)", full.store.plan, full.held)
 	}
 }
 

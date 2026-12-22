@@ -765,14 +765,20 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	rel := lifecycle.NamespacedApp(stem, "", false)
 	_, exists := h.Store.Existing(rel)
+	noRoom := func(err error) *service.Failure {
+		refused := stageRoomRefusal(err)
+		return cliFail(refused.Class, refused.What, map[string]any{"next": refused.Next})
+	}
 	held, err := h.reserve(ctx, c)
 	if err != nil {
-		refused := stageRoomRefusal(err)
-		return "", cliFail(refused.Class, refused.What, map[string]any{"next": refused.Next})
+		return "", noRoom(err)
 	}
 	defer held.release()
 	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) },
-		Grow: held.grow, Root: filepath.Base(selected), Shown: filepath.Base(selected), Tree: c.InputKind == wire.FDInDir})
+		Grow: held.grow, Admit: held.admit, Root: filepath.Base(selected), Shown: filepath.Base(selected), Tree: c.InputKind == wire.FDInDir})
+	if errors.Is(err, ports.ErrNoRoom) {
+		return "", noRoom(err)
+	}
 	if err != nil {
 		return "", uploadFailure(err)
 	}
