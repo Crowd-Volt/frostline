@@ -19,7 +19,7 @@ Mac](#expo-go-no-build). Any other app is built once, as a development build.
 
 ## Expo Go: no build
 
-In an Expo project whose packages are installed, on the box:
+Newer than release 0.2.0. In an Expo project whose packages are installed, on the box:
 
 ```sh
 frostline rn up

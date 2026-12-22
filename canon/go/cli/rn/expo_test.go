@@ -257,6 +257,22 @@ func TestRnUpWarnsOfAMetroThatWatchesNothing(t *testing.T) {
 	x.run(t, "down")
 }
 
+// Metro without ipv4first can listen on [::1] alone, which no device reaches: refused at once, with the line to type.
+func TestRnUpNamesAMetroOnIPv6Only(t *testing.T) {
+	x := newFakeExpo(t)
+	writeFile(t, filepath.Join(x.dir, "apps.json"), `{"name":"ExpoGo-58"}`)
+	six, err := new(net.ListenConfig).Listen(t.Context(), "tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("no IPv6 loopback here")
+	}
+	t.Cleanup(func() { _ = six.Close() })
+	x.port = portOf(t, six.Addr())
+	result, code := x.up(t)
+	if code != 1 || !strings.Contains(text(result, "message"), "[::1]:"+strconv.Itoa(x.port)+" only") || !strings.Contains(text(result, "next"), "npx expo start --go") {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+}
+
 func TestRnUpSaysWhyMetroDidNotStart(t *testing.T) {
 	x := newFakeExpo(t)
 	writeFile(t, filepath.Join(x.dir, "apps.json"), `{"name":"ExpoGo-58"}`)
