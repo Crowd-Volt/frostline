@@ -306,6 +306,7 @@ static NSMutableDictionary *ax_runtime;   /* constructor-time accessibility runt
 static NSArray *tree_last_objects;        /* node objects of the latest tree read (verb "activate") */
 static NSArray *tree_last_nodes;          /* lab 2 t115: that read's nodes, and its accessibility element -> view map (verb "hitnodes") */
 static NSMapTable *tree_last_ax_hosts;
+static CFAbsoluteTime tree_last_at;       /* when that read ended */
 static NSPointerArray *tree_hit_windows;  /* W2-input r1: that read's windows (weak), back to front (level, then discovery order), for the hit pass */
 static BOOL tree_hit_request;             /* lab 2 t115: this read runs the hit pass on every node ("tree ... hit") */
 static NSArray *tree_last_webviews;       /* L4-0109: the latest tree read's visible WKWebViews (web_read) */
@@ -968,6 +969,117 @@ static UIWindow *tree_window_over(UIWindow *own, CGPoint p, UIView **view) {
     return nil;
 }
 
+/* Whether a node stands still, for a tap that waits until its target has stopped moving. The app knows: a layer moves when it runs
+ * an animation of its geometry and its presentation is not yet where its model is, and what the app moves itself, frame by frame (a
+ * scroll view that decelerates, SwiftUI's own animator), is not where it was a moment ago. The host asked the pixels instead: one
+ * software render of the whole screen for every frame it looked at.
+ * node "rest": YES = the node is where the read put it, no scroll view above it is moving, and no layer from it up to its window
+ * moves. An accessibility element has no layer of its own, so no layer of its host view that overlaps it may move either. NO = one
+ * of these moves. Absent = cannot be told here (web content, a hosted view, an engine that draws its own screen, video or Metal under
+ * the element); the host then watches the pixels.
+ * node "held_ms": how long that has been so, in app time: since the read, and for an accessibility element since the layers that
+ * overlap it were last seen elsewhere (each hit pass compares them with the one before). */
+static CGRect tree_view_frame(UIView *view);
+#define HIT_REST_PT 0.5
+#define HIT_REST_LAYERS 4000   /* what one node may cost: about 1.5 us a layer (MEASURED L4-0196, the motion walk) */
+#define HIT_REST_NODES 4
+static BOOL hit_moves_geometry(CAAnimation *a, int depth) {
+    if ([a isKindOfClass:[CAAnimationGroup class]]) {
+        if (depth > 3) return YES;
+        for (CAAnimation *g in ((CAAnimationGroup *)a).animations) if (hit_moves_geometry(g, depth + 1)) return YES;
+        return NO;
+    }
+    if (![a isKindOfClass:[CAPropertyAnimation class]]) return YES;   /* a transition, or a kind this does not know */
+    NSString *k = ((CAPropertyAnimation *)a).keyPath;
+    if (!k) return YES;
+    for (NSString *g in @[@"position", @"bounds", @"transform", @"sublayerTransform", @"anchorPoint", @"frame"]) if ([k hasPrefix:g]) return YES;
+    return NO;
+}
+static BOOL hit_near(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) <= HIT_REST_PT && fabs(a.origin.y - b.origin.y) <= HIT_REST_PT &&
+           fabs(CGRectGetMaxX(a) - CGRectGetMaxX(b)) <= HIT_REST_PT && fabs(CGRectGetMaxY(a) - CGRectGetMaxY(b)) <= HIT_REST_PT;
+}
+static BOOL hit_layer_moves(CALayer *l) {
+    BOOL animated = NO;
+    for (NSString *key in l.animationKeys) {
+        CAAnimation *a = [l animationForKey:key];
+        if (a && hit_moves_geometry(a, 0)) { animated = YES; break; }
+    }
+    if (!animated) return NO;
+    CALayer *p = l.presentationLayer;
+    if (!p || !CATransform3DEqualToTransform(p.sublayerTransform, l.sublayerTransform)) return YES;   /* no presentation: not committed yet */
+    if (!hit_near(p.bounds, l.bounds)) return YES;
+    CALayer *up = l.superlayer, *pup = p.superlayer;
+    if (!up || !pup) return !hit_near(p.frame, l.frame);
+    return !hit_near([p convertRect:p.bounds toLayer:pup], [l convertRect:l.bounds toLayer:up]);
+}
+/* A look at the layers of a host view: how many are left to visit, whether one that overlaps the area draws its own content (Metal, GL,
+ * video, another process), and where the overlapping ones are (tenths of a point, summed). */
+typedef struct { int left; BOOL own, moves; uint64_t places; } hit_walk_t;
+static BOOL hit_draws_itself(CALayer *l) {
+    static NSArray *kinds;
+    if (!kinds) {
+        NSMutableArray *k = [NSMutableArray array];
+        for (NSString *n in @[@"CAMetalLayer", @"CAEAGLLayer", @"AVPlayerLayer", @"AVSampleBufferDisplayLayer", @"CALayerHost"])
+            if (NSClassFromString(n)) [k addObject:NSClassFromString(n)];
+        kinds = k;
+    }
+    for (Class c in kinds) if ([l isKindOfClass:c]) return YES;
+    return NO;
+}
+/* l and what is under it; carried = a layer above it moves. Stops at the first thing that settles the answer. */
+static void hit_walk(CALayer *l, CALayer *root, CGRect area, BOOL carried, hit_walk_t *w) {
+    if (--w->left < 0) w->own = YES;   /* past the cap: cannot be told */
+    if (w->own || w->moves || l.hidden) return;
+    carried = carried || hit_layer_moves(l);
+    CGRect at = [l convertRect:l.bounds toLayer:root];
+    if (CGRectIntersectsRect(at, area)) {
+        if (hit_draws_itself(l)) { w->own = YES; return; }
+        if (carried) { w->moves = YES; return; }
+        double v[4] = { at.origin.x, at.origin.y, at.size.width, at.size.height };
+        uint64_t h = (uint64_t)(uintptr_t)(__bridge void *)l;
+        for (int k = 0; k < 4; ++k) h = (h ^ (uint64_t)(isfinite(v[k]) && fabs(v[k]) < 1e6 ? llround(v[k] * 10.0) : 0)) * 1099511628211ull;
+        w->places += h;
+    } else if (carried) {
+        CALayer *p = l.presentationLayer, *proot = root.presentationLayer;
+        if (p && proot && CGRectIntersectsRect([p convertRect:p.bounds toLayer:proot], area)) { w->moves = YES; return; }
+    }
+    for (CALayer *k in [l.sublayers copy]) hit_walk(k, root, area, carried, w);
+}
+/* A host view whose accessibility elements stand for UIKit's or SwiftUI's own layers. An engine that draws its whole screen itself
+ * (Flutter, Compose, a game) moves its elements without moving a layer. */
+static BOOL hit_layered_host(UIView *v) {
+    if (strstr(class_getName([v class]), "HostingView")) return YES;
+    const char *image = class_getImageName([v class]);
+    return image && strstr(image, "/System/Library/") && strncmp(class_getName([v class]), "WK", 2) != 0;
+}
+/* 1 at rest, 0 moving, -1 cannot be told */
+static int hit_at_rest(id object, UIView *v, NSDictionary *node, uint64_t *places) {
+    NSArray *f = node[@"f"];
+    if (![f isKindOfClass:[NSArray class]] || f.count != 4 || !v.window) return -1;
+    CGRect read = CGRectMake([f[0] doubleValue], [f[1] doubleValue], [f[2] doubleValue], [f[3] doubleValue]);
+    BOOL view = [object isKindOfClass:[UIView class]];
+    if (!view && !hit_layered_host(v)) return -1;
+    @try {
+        if (!hit_near(read, view ? tree_view_frame(v) : [object accessibilityFrame])) return 0;
+        for (UIView *x = v; x; x = x.superview) {
+            if (![x isKindOfClass:[UIScrollView class]]) continue;
+            UIScrollView *sv = (UIScrollView *)x;
+            if (sv.dragging || sv.decelerating) return 0;
+        }
+        for (CALayer *l = v.layer; l; l = l.superlayer) if (hit_layer_moves(l)) return 0;
+        if (!view) {
+            hit_walk_t w = { .left = HIT_REST_LAYERS };
+            CGRect area = CGRectOffset(read, -v.window.frame.origin.x, -v.window.frame.origin.y);
+            for (CALayer *k in [v.layer.sublayers copy]) hit_walk(k, v.window.layer, area, NO, &w);
+            if (w.moves) return 0;
+            if (w.own) return -1;
+            *places = w.places;
+        }
+    } @catch (NSException *x) { (void)x; return -1; }
+    return 1;
+}
+
 /* nodes/objects as a tree read leaves them; only = the node indices to test (nil = every visible node). Returns the count of
  * covered nodes. */
 static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax_hosts, NSIndexSet *only) {
@@ -1008,6 +1120,18 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
             }
         }
         node[@"hit"] = @(hit);
+        [node removeObjectForKey:@"rest"];
+        if (only && only.count <= HIT_REST_NODES) {   /* the few nodes a selector may tap */
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            uint64_t places = 0;
+            int rest = hit_at_rest(o, v, node, &places);
+            if (rest >= 0) node[@"rest"] = rest == 1 ? @YES : @NO;   /* a JSON boolean: the core refuses a number */
+            NSNumber *was = node[@"rest_places"], *since = node[@"rest_since"];
+            if (rest != 1) [node removeObjectForKey:@"rest_since"];
+            else if (!since || was.unsignedLongLongValue != places) node[@"rest_since"] = since = @(o == v ? tree_last_at : now);
+            node[@"rest_places"] = @(places);
+            node[@"held_ms"] = @(rest == 1 ? (NSInteger)llround((now - since.doubleValue) * 1000.0) : 0);
+        }
         if (over) node[@"hit_win"] = @(class_getName([over class])); else [node removeObjectForKey:@"hit_win"];
         if (!hit) ++covered;
         NSNumber *r = nil;
@@ -1022,7 +1146,8 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
 
 /* lab 2 t115: verb "hitnodes\n<i>,<i>,...": the hit pass for those nodes of the latest tree read, so a selector pays for the
  * nodes it may tap, not the whole tree (MEASURED t115: the full pass took 26-30 ms of Ice Cubes' 105-135 ms read, SwiftUI's
- * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls}}; status stale when there is no read. */
+ * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls, rest, held_ms}}; status stale when
+ * there is no read. */
 static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
     if (!tree_last_nodes || !tree_last_objects) { result[@"status"] = @"stale"; return; }
     NSMutableIndexSet *only = [NSMutableIndexSet indexSet];
@@ -1036,7 +1161,7 @@ static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
         NSDictionary *node = tree_last_nodes[i];
         if (![node isKindOfClass:[NSDictionary class]] || !node[@"hit"]) return;
         NSMutableDictionary *h = [NSMutableDictionary dictionary];
-        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win"]) if (node[k]) h[k] = node[k];
+        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win", @"rest", @"held_ms"]) if (node[k]) h[k] = node[k];
         out[[NSString stringWithFormat:@"%lu", (unsigned long)i]] = h;
     }];
     result[@"status"] = @"ok";
@@ -1794,6 +1919,7 @@ static void tree_into(NSMutableDictionary *result, BOOL all) {
     tree_last_objects = state.objects;   /* kept until the next tree read (main queue only) */
     tree_last_nodes = state.nodes;       /* lab 2 t115 */
     tree_last_ax_hosts = state.ax_hosts;
+    tree_last_at = CFAbsoluteTimeGetCurrent();
     tree_last_webviews = state.webviews;
 }
 

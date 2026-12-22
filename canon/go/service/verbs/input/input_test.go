@@ -40,7 +40,12 @@ func (h *heldKeys) KeepHeldKeys(_ context.Context, record []byte) error {
 type records struct{ kept [][]byte }
 
 func (r *records) AppExit(context.Context) *tap.AppExit { return nil }
-func (r *records) LastAction(context.Context) []byte    { return nil }
+func (r *records) LastAction(context.Context) []byte {
+	if len(r.kept) == 0 {
+		return nil
+	}
+	return r.kept[len(r.kept)-1]
+}
 func (r *records) KeepAction(_ context.Context, record []byte) error {
 	r.kept = append(r.kept, record)
 	return nil

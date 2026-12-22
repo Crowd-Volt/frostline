@@ -28,9 +28,13 @@ type Screen struct {
 // Hit is what the app's hit test says of one node: whether a touch at its centre reaches it, and the node that gets the touch when
 // it is another.
 type Hit struct {
-	Hit   *bool
-	By    *int64
+	Hit *bool
+	By  *int64
+	// Rest says whether the node stands still where the screen read put it: nothing that holds it moves. nil: the app cannot tell.
+	Rest  *bool
 	ByCls string
+	// Held is how long the node has been at rest, in app time, as far as the app has watched it.
+	Held time.Duration
 }
 
 // ReadKind says why a read of the screen did not answer.
