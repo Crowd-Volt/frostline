@@ -244,7 +244,6 @@
       "route_id": "parity.route.table-footer",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {"geometry_pixels": {"anchor_pt": 0.5}},
-      "control_ref": "Table60 + Probe/list",
       "mechanism": "C165 hit points and 1x row rounding drift"
     },
     {
@@ -258,7 +257,6 @@
       "route_id": "parity.route.stack-wrap",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {"geometry_pixels": {"anchor_pt": 0.5}},
-      "control_ref": "Probe/env/list",
       "mechanism": "accumulated sub-point text drift"
     },
     {
@@ -272,7 +270,6 @@
       "route_id": "parity.route.tabs",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {"geometry_pixels": {"anchor_pt": 0.5}},
-      "control_ref": "New from Probe + ntfy",
       "mechanism": "native tab AX title/symbol mismatch"
     },
     {
@@ -288,7 +285,6 @@
       "route_id": "parity.route.glass-toolbar",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {"geometry_pixels": {"glass": true, "glass_mae_rgb_max": 4.0, "glass_edge_px_max": 1}},
-      "control_ref": "NavProbe",
       "mechanism": "empty pushed/presented bar pills"
     },
     {
@@ -303,7 +299,6 @@
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {"geometry_pixels": {"glass": true, "glass_mae_rgb_max": 4.0, "glass_edge_px_max": 1,
           "glass_edge_miss_ratio_max": 0.0001}},
-      "control_ref": "NavProbe + handoff",
       "mechanism": "DisplayHost blur ghosting, selected-pill and material fallback"
     },
     {
@@ -317,8 +312,7 @@
       "route_id": "parity.route.keyboard-traits",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "Probe/keyboards + Keys55",
-      "mechanism": "keyboard daemon hosting and key case #836"
+      "mechanism": "keyboard daemon hosting and key case"
     },
     {
       "id": "correction",
@@ -333,7 +327,6 @@
       "route_id": "parity.route.correction",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "Typing55 + Joplin/FSNotes",
       "mechanism": "missing QuickType and keyboard state"
     },
     {
@@ -349,7 +342,6 @@
       "route_id": "parity.route.secure-field",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "Probe/keyboards + Keys55",
       "mechanism": "secure field traits and focus route"
     },
     {
@@ -365,7 +357,6 @@
       "route_id": "parity.route.ime-composition",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "New from Typing55",
       "mechanism": "keyboard service/state, analogy to missing QuickType and first-use drift"
     },
     {
@@ -379,7 +370,6 @@
       "route_id": "parity.route.alert-hit",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {"behavior_ax": {"exact_hittable": true, "exact_action_receipts": true}},
-      "control_ref": "Probe/alerts + bitchat",
       "mechanism": "false hittability under hosted alert"
     },
     {
@@ -395,7 +385,6 @@
       "route_id": "parity.route.sheet-detent",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "Probe/sheets + v128 bounding-path probe",
       "mechanism": "hosted geometry and missing UIKit bounding assets"
     },
     {
@@ -411,7 +400,6 @@
       "route_id": "parity.route.popover-dismiss",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "Menu62 t66 supersedes t62 coordinates",
       "mechanism": "leaked dismiss tap to underlying control"
     },
     {
@@ -427,7 +415,6 @@
       "route_id": "parity.route.tcc-roundtrip",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "PhotoProbe + Overland/EveryDoor",
       "mechanism": "TCC/SpringBoard alert visibility and touch routing"
     },
     {
@@ -443,7 +430,6 @@
       "route_id": "parity.route.push-pop",
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {},
-      "control_ref": "Probe/nav + NavProbe",
       "mechanism": "hosted navigation geometry and animation phase"
     },
     {
@@ -457,7 +443,6 @@
       "route_id": "parity.route.spring-curves",
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {"motion": {"spring_settle_pt": 2.0, "trajectory_pt_max": 2.0, "opacity_max": 0.03}},
-      "control_ref": "DemoProbe/ParityMotion",
       "mechanism": "phase mismatch and spring-tail measurement bias"
     },
     {
@@ -473,7 +458,6 @@
       "route_id": "parity.route.reduced-motion",
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {},
-      "control_ref": "Probe/nav + lab 2 Reduce Motion work",
       "mechanism": "propagation and transition selection"
     },
     {
@@ -489,7 +473,6 @@
       "route_id": "parity.route.interactive-cancel",
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {},
-      "control_ref": "New from Probe/nav + Menu62",
       "mechanism": "HID velocity and hosted interaction routing"
     },
     {
@@ -505,7 +488,6 @@
       "route_id": "parity.route.drag-coast",
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {},
-      "control_ref": "Probe/list + Bikeshare",
       "mechanism": "drag delta/velocity mismatch"
     },
     {
@@ -521,7 +503,6 @@
       "route_id": "parity.route.bounce-inset",
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {},
-      "control_ref": "Probe/list + NavProbe",
       "mechanism": "scroll-edge setup and scale/inset drift"
     },
     {
@@ -537,7 +518,6 @@
       "route_id": "parity.route.nested-pan",
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {},
-      "control_ref": "New from Table60 + HereBeDragons",
       "mechanism": "competing HID/hosted touch paths, analogy"
     },
     {
@@ -553,7 +533,6 @@
       "route_id": "parity.route.scroll-under-load",
       "required_channels": ["behavior_ax", "geometry_pixels", "motion"],
       "tolerances": {},
-      "control_ref": "Probe/list + lab 2 frame trace",
       "mechanism": "FrontBoard throttle stops presents while AX moves"
     },
     {
@@ -567,8 +546,7 @@
       "route_id": "parity.route.web-landmarks",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "WKMock + Joplin",
-      "mechanism": "WebCore localized-resource fallback #904"
+      "mechanism": "WebCore localized-resource fallback"
     },
     {
       "id": "web-frame-message",
@@ -583,7 +561,6 @@
       "route_id": "parity.route.web-frame-message",
       "required_channels": ["behavior_ax", "data_media"],
       "tolerances": {},
-      "control_ref": "WKMock v68 real controls",
       "mechanism": "WK navigation/frame/script bridge"
     },
     {
@@ -599,7 +576,6 @@
       "route_id": "parity.route.web-reveal",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "WKMock + Probe/keyboards",
       "mechanism": "WebContent AX and hosted keyboard geometry"
     },
     {
@@ -613,7 +589,6 @@
       "route_id": "parity.route.safari-service",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "New from WKMock + document-host coverage",
       "mechanism": "hosted Safari service routing, analogy"
     },
     {
@@ -627,7 +602,6 @@
       "route_id": "parity.route.map-projection",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "MapProbe55 + Overland",
       "mechanism": "loading grid and missing map features"
     },
     {
@@ -641,7 +615,6 @@
       "route_id": "parity.route.map-annotation",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "MapProbe55 + PeopleInSpace",
       "mechanism": "missing point-feature inventory and annotation hosting"
     },
     {
@@ -655,7 +628,6 @@
       "route_id": "parity.route.map-cluster",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "New from MapProbe55 + Metropolist",
       "mechanism": "absent cluster annotations"
     },
     {
@@ -669,7 +641,6 @@
       "route_id": "parity.route.metal-atlas",
       "required_channels": ["geometry_pixels", "data_media"],
       "tolerances": {},
-      "control_ref": "v59 texture probe + PPSSPP/RetroArch",
       "mechanism": "Indium swizzle and scale"
     },
     {
@@ -683,7 +654,6 @@
       "route_id": "parity.route.metal-fill",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "v61 kernels + whisper census",
       "mechanism": "fillBuffer alignment and threadgroup extent"
     },
     {
@@ -697,7 +667,6 @@
       "route_id": "parity.route.sprite-overlay",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "ScnOv + Glide",
       "mechanism": "missing labels and overlay updates"
     },
     {
@@ -711,7 +680,6 @@
       "route_id": "parity.route.scene-lit-clip",
       "required_channels": ["geometry_pixels", "data_media"],
       "tolerances": {},
-      "control_ref": "v65 SceneKit floor + v67 triangle",
       "mechanism": "GL clip rounding and feature-set fallback"
     },
     {
@@ -725,7 +693,6 @@
       "route_id": "parity.route.shared-surface",
       "required_channels": ["geometry_pixels", "data_media"],
       "tolerances": {},
-      "control_ref": "ShmRace t67 + v61 texture writes",
       "mechanism": "D185 export copy/remap loses writes"
     },
     {
@@ -739,7 +706,6 @@
       "route_id": "parity.route.audio-queue",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "aqprobe67 + AudioKit",
       "mechanism": "AudioQueue progress and AURemoteIO startup path"
     },
     {
@@ -755,7 +721,6 @@
       "route_id": "parity.route.video-scrub",
       "required_channels": ["geometry_pixels", "data_media"],
       "tolerances": {},
-      "control_ref": "ARFix t68/t70",
       "mechanism": "AssetReader and ImageGenerator paths"
     },
     {
@@ -769,7 +734,6 @@
       "route_id": "parity.route.av-sync",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "ARFix",
       "mechanism": "reader timestamps and audio callback progress"
     },
     {
@@ -783,7 +747,6 @@
       "route_id": "parity.route.writer-roundtrip",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "ARFix t70",
       "mechanism": "Darling pwritev ENOSYS and writer ready-for-data stalls"
     },
     {
@@ -799,7 +762,6 @@
       "route_id": "parity.route.url-replay",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "t118 replay + handoff",
       "mechanism": "live-data noise and CFNetwork reconnect path"
     },
     {
@@ -815,7 +777,6 @@
       "route_id": "parity.route.nw-loopback",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "nwprobe v50",
       "mechanism": "Network.framework listener and path progress"
     },
     {
@@ -831,7 +792,6 @@
       "route_id": "parity.route.tls-trust",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "nwprobe + handoff",
       "mechanism": "trustd, Mach routing and purgable-control path"
     },
     {
@@ -845,7 +805,6 @@
       "route_id": "parity.route.close-reconnect",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "nwprobe + Metro storm/SIGPIPE handoff",
       "mechanism": "retry amplification, FD exhaustion and teardown"
     },
     {
@@ -861,7 +820,6 @@
       "route_id": "parity.route.coredata-migrate",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "WritableBundleTests v65",
       "mechanism": "SQLite path and writable staging assumptions, analogy"
     },
     {
@@ -875,7 +833,6 @@
       "route_id": "parity.route.swiftdata-merge",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "New from v65 SQLite",
       "mechanism": "store/path and serialization coverage gap"
     },
     {
@@ -891,7 +848,6 @@
       "route_id": "parity.route.file-atomic",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "v60 fsprobe + handoff",
       "mechanism": "filesystem/syscall and path semantics"
     },
     {
@@ -907,8 +863,7 @@
       "route_id": "parity.route.document-picker",
       "required_channels": ["behavior_ax", "geometry_pixels", "data_media"],
       "tolerances": {},
-      "control_ref": "Probe/pickers control + ShapeScript/RocketChat",
-      "mechanism": "#852 hosted tree and dismissal"
+      "mechanism": "hosted tree and dismissal"
     },
     {
       "id": "local-delivery",
@@ -921,7 +876,6 @@
       "route_id": "parity.route.local-delivery",
       "required_channels": ["behavior_ax", "geometry_pixels", "data_media"],
       "tolerances": {},
-      "control_ref": "Probe/alerts + Ice Cubes",
       "mechanism": "notification authorization and hosted system surfaces"
     },
     {
@@ -935,7 +889,6 @@
       "route_id": "parity.route.notification-deny",
       "required_channels": ["behavior_ax", "data_media"],
       "tolerances": {},
-      "control_ref": "PhotoProbe TCC control + Ice Cubes",
       "mechanism": "permission-state isolation, analogy"
     },
     {
@@ -949,7 +902,6 @@
       "route_id": "parity.route.foreground-delivery",
       "required_channels": ["behavior_ax", "data_media"],
       "tolerances": {},
-      "control_ref": "Probe/alerts + Ice Cubes",
       "mechanism": "hosted notification presentation and callback routing, analogy"
     },
     {
@@ -963,7 +915,6 @@
       "route_id": "parity.route.activity-lifecycle",
       "required_channels": ["behavior_ax", "geometry_pixels", "data_media"],
       "tolerances": {},
-      "control_ref": "New from SwiftPizza",
       "mechanism": "liveactivitiesd/chronod and extension hosting"
     },
     {
@@ -979,7 +930,6 @@
       "route_id": "parity.route.ax-order",
       "required_channels": ["behavior_ax"],
       "tolerances": {},
-      "control_ref": "Table60 + AppFlowy",
       "mechanism": "missing mock elements and split text"
     },
     {
@@ -995,7 +945,6 @@
       "route_id": "parity.route.ax-action",
       "required_channels": ["behavior_ax"],
       "tolerances": {},
-      "control_ref": "Table60 + Probe/late",
       "mechanism": "C165 and premature enabled/hittable false passes"
     },
     {
@@ -1011,7 +960,6 @@
       "route_id": "parity.route.dynamic-type",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "New from Probe/env/list",
       "mechanism": "sub-point drift and hosted traits, analogy"
     },
     {
@@ -1025,7 +973,6 @@
       "route_id": "parity.route.locale-zone",
       "required_channels": ["behavior_ax", "data_media"],
       "tolerances": {},
-      "control_ref": "Probe/env + FSNotes/Wikipedia",
       "mechanism": "locale, time zone and seed drift"
     },
     {
@@ -1039,8 +986,7 @@
       "route_id": "parity.route.landscape-hit",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {"geometry_pixels": {"anchor_pt": 0.5}},
-      "control_ref": "Table60 C164 + Probe/env",
-      "mechanism": "#940/#960 landscape geometry"
+      "mechanism": "landscape geometry"
     },
     {
       "id": "display-profile",
@@ -1054,7 +1000,6 @@
       "route_id": "parity.route.display-profile",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "Probe/env + v60 drawable_scale",
       "mechanism": "hard-coded dimensions and 1x backing"
     },
     {
@@ -1068,7 +1013,6 @@
       "route_id": "parity.route.tablet-adapt",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "New from Table60 + v128",
       "mechanism": "hosted scene bounds, touch offsets and assets"
     },
     {
@@ -1084,7 +1028,6 @@
       "route_id": "parity.route.restore",
       "required_channels": ["behavior_ax", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "Table60 launch count + v158 relaunch",
       "mechanism": "C162 and late/missing presents"
     },
     {
@@ -1100,7 +1043,6 @@
       "route_id": "parity.route.deep-link",
       "required_channels": ["behavior_ax", "data_media"],
       "tolerances": {},
-      "control_ref": "v54 scenelog + Probe/nav",
       "mechanism": "scene activation and routing, analogy"
     },
     {
@@ -1116,7 +1058,6 @@
       "route_id": "parity.route.keychain",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "v58 hosted control + Element X/handoff",
       "mechanism": "securityd, TrustedPeers and persisted state"
     },
     {
@@ -1132,7 +1073,6 @@
       "route_id": "parity.route.pasteboard",
       "required_channels": ["behavior_ax", "data_media"],
       "tolerances": {},
-      "control_ref": "Probe/keyboards + Menu62",
       "mechanism": "paste routing and hosted prompt, analogy"
     },
     {
@@ -1146,7 +1086,6 @@
       "route_id": "parity.route.background-task",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "New from v59 wltimer + v158 lifecycle",
       "mechanism": "workloop timers and wake routing"
     },
     {
@@ -1160,7 +1099,6 @@
       "route_id": "parity.route.ui-contract",
       "required_channels": ["behavior_ax", "geometry_pixels", "data_media"],
       "tolerances": {},
-      "control_ref": "Probe/late + Table60 + ParityHarness",
       "mechanism": "AX handshake, black images and early capture"
     },
     {
@@ -1174,7 +1112,6 @@
       "route_id": "parity.route.logic-results",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "v58 Logic",
       "mechanism": "failure reporting and enumeration"
     },
     {
@@ -1188,8 +1125,7 @@
       "route_id": "parity.route.hosted-resource",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "v58 Hosted + v65 WritableBundleTests",
-      "mechanism": "xctestrun classification #633 and SwiftPM resource path"
+      "mechanism": "xctestrun classification and SwiftPM resource path"
     },
     {
       "id": "runner-recovery",
@@ -1202,7 +1138,6 @@
       "route_id": "parity.route.runner-recovery",
       "required_channels": ["data_media"],
       "tolerances": {},
-      "control_ref": "v58 Logic/Hosted",
       "mechanism": "setup crash and hang recovery"
     },
     {
@@ -1216,7 +1151,6 @@
       "route_id": "parity.route.launch-first-frame",
       "required_channels": ["performance", "geometry_pixels"],
       "tolerances": {},
-      "control_ref": "Probe/late + v158 relaunch",
       "mechanism": "false ready and first-frame gaps"
     },
     {
@@ -1230,7 +1164,6 @@
       "route_id": "parity.route.frame-pacing",
       "required_channels": ["performance"],
       "tolerances": {},
-      "control_ref": "TimeProbe v61 + v60 counters",
       "mechanism": "CADisplayLink/present pacing and clock domains"
     },
     {
@@ -1244,7 +1177,6 @@
       "route_id": "parity.route.glass-frame-budget",
       "required_channels": ["performance", "geometry_pixels"],
       "tolerances": {"geometry_pixels": {"glass": true, "glass_mae_rgb_max": 4.0}},
-      "control_ref": "NavProbe + lab 2 frame trace",
       "mechanism": "Glass render cost and DisplayHost throttling"
     }
   ]

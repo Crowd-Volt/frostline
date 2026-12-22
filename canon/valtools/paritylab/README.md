@@ -11,11 +11,19 @@ on a Frostline device and compares the values.
 
 1. it installs the release kit named in the workflow (the repository's own action, the kit from the actions cache);
 2. `canon/ci/action/pr_kit.py` puts the pull request's scripts and Go binaries into that kit;
-3. `gate.py check` boots one device, runs the gated probes with `run_device.py` and compares them with `oracle/`.
+3. `gate.py check` boots one device, runs the gated probes with `run_device.py` and compares them with `oracle/`;
+4. `pr_kit.py report` lists every changed file the device did not run.
+
+**The base commit judges.** The gate, the floor, the steps, the recordings and the job's scripts are taken from the commit the pull
+request merges into. When a pull request changes one of them, the job "Changes to the check itself, accepted by a person" is red
+and prints a line, `accept-paritylab-check <digest>`. A maintainer who has read the change comments that line and runs the job
+again. The digest is of the changed files' content, so another change needs another yes. GitHub cannot tell a person from an agent
+that uses the person's account, so an agent must never post the line. A new floor applies from the next pull request on.
 
 **What it cannot run.** Native sources (the helpers under `runtime/`, the Darling patches) need Apple's simulator SDK or the full
-core build. A hosted runner has neither, so the device runs the *release's* build of them. The device job lists those files, and
-a second job, "Native sources not tested here", fails. For those, install a kit built from the pull request on a Linux box and run the same command there:
+core build. A hosted runner has neither, so the device runs the *release's* build of them. The report starts from every changed
+file: one counts as run when the device run opened it in the kit, or when it is compiled into the two Go binaries. Everything
+else but tests, documents and tools is listed, and the job "Changed files the device did not run" is red. For those, install a kit built from the pull request on a Linux box and run the same command there:
 
 ```sh
 python3 canon/valtools/paritylab/gate.py check --app ParityLab.app --device par1 --out /tmp/paritylab-1
@@ -27,14 +35,17 @@ python3 canon/valtools/paritylab/gate.py check --app ParityLab.app --device par1
 
 - **A match is equality.** There is no tolerance. A field on which the Mac's own three runs differ is noise and is not compared.
 - **The floor** (`floor.json`) is what holds today. A `gated` probe must pass its steps, and every field must equal the Mac's
-  except its listed `gaps`. The check fails when that gets worse. An old gap does not fail it.
+  except its listed `gaps`. A gap records the wrong value, and another wrong value fails. An old gap does not.
 - **Noise is never gated.** The floor is measured from repeated runs of one kit. A probe whose outcome differed between them is
-  `ungated` with the reason; a field that differed is listed in `gaps` and in `noisy`. Measure with one run in `--reverse`
+  `ungated` with the reason; a field that differed is listed in `noisy` and not compared. Measure with one run in `--reverse`
   order: a probe that only passes after another one is noise too.
 - **Time.** The quickest probes that hold are gated until they add up to the floor's `--budget`. The others are `ungated` with
   "holds, left out for time". `--first PROBE` spends the budget on a probe before the quicker ones: the two typing probes today.
-- **A regression counts when it happens twice.** The probe runs again in a fresh app on the same device. If it passes
-  then, the output says `RERUN-PASSED` and names it.
+- **A regression counts when it happens twice.** Every probe runs again, in the same order, in a fresh app on the same device,
+  and that run must be clean. There is no third. The result then says `PASS ONLY ON THE SECOND RUN` and names the probes. More
+  than two regressions at once fail without a second run.
+- **An app that had to be relaunched between probes fails**, whatever the values: it had died or lost its home screen.
+- **Not compared:** pixels, timing, and the probes under `ungated`.
 - Exit 0 is a pass, 1 a regression, 2 "could not run". A run that did not happen is never a pass.
 
 ## Change the floor

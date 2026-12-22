@@ -13,10 +13,12 @@ JSON only: receipts (what the app said about itself), step outcomes and times. N
 that the Mac showed. Every run has its steps in order, each with `ok`, `step_ms` and the parsed `receipt`.
 
 **How they were made.** The app's own XCUITest harness (`app/ParityLabHarness`) on macOS 27.2.1, Xcode 27.2, an iPhone 17 Pro
-simulator with iOS 26.5 (23F77), en_US, UTC, light, a 9:41 status bar, hardware keyboard off. `extract_oracle.py OUT CAPTURES...`
+simulator with iOS 26.5 (23F77), UTC, light, a 9:41 status bar, hardware keyboard off. `extract_oracle.py OUT CAPTURES...`
 reduces the harness's captures to these files.
 
 **Known differences of the recordings themselves**
+- Region: the pilot was launched as en_US. For the others nobody set it, and the one probe that reports it (`rtl-mirroring`)
+  says `en_IN`. The check runs the device as en_US. A value that depends on the region would show as a gap.
 - `mac-ios26.5-pilot` was made with an older build of the app, whose `stack-wrap` screen gave its UIKit rows no height. The app
   now does, so 18 of that probe's fields differ from the recording and are listed as gaps. The older build, run on Frostline,
   has the Mac's frames on that screen (13 of 13 elements, measured 2026-12-22).

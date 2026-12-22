@@ -15,10 +15,16 @@ RUN = 'frostline/runtime/app-runner/run.py'
 
 
 class Plan(unittest.TestCase):
-    KIT = {'stack/tools/a.py': 'old', 'stack/tools/same.py': 's', RUN: 'r', 'frostline/runtime/arm-display/host.m': 'm'}
+    KIT = {'stack/tools/a.py': 'old', 'stack/tools/same.py': 's', RUN: 'r', 'frostline/runtime/arm-display/host.m': 'm',
+           'frostline/runtime/arm-dnssd/build.py': 'b', 'frostline/runtime/arm-hello/patches/2.patch': 'p'}
 
-    def plan(self, tracked, added=(), changed=()):
-        return kit.plan(tracked, set(added), set(changed), False, self.KIT)
+    def plan(self, tracked, added=(), changed=(), go=()):
+        return kit.plan(tracked, set(added), set(changed), False, self.KIT, set(go))
+
+    def not_run(self, path, content='edited', opened=None, go=()):
+        """what the job says of a pull request that changes PATH (CONTENT None: deletes it); every kit file was opened"""
+        plan = self.plan({} if content is None else {path: content}, changed=[path], go=go)
+        return kit.not_run(plan, set(self.KIT) if opened is None else opened)
 
     def test_a_script_that_differs_goes_in_and_an_equal_one_does_not(self):
         got = self.plan({'canon/stack/tools/a.py': 'new', 'canon/stack/tools/same.py': 's'})
@@ -29,18 +35,58 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan(new, added=new)['scripts'], ['canon/stack/tools/b.py'])
         self.assertEqual(self.plan(new)['scripts'], [])
 
-    def test_native_sources_are_named_when_the_pull_request_changes_them(self):
-        host, patch = 'runtime/arm-display/host.m', 'canon/darling/patches/1.patch'
-        got = self.plan({host: 'edited', patch: 'p'}, changed=[host, patch])
-        self.assertEqual((got['not_covered'], got['drifted']), ([patch, host], 0))
-        got = self.plan({host: 'edited'})
-        self.assertEqual((got['not_covered'], got['drifted']), ([], 1))
-        self.assertEqual(self.plan({}, changed=[host])['not_covered'], [host])   # a deleted one too
+    def test_a_changed_script_ran_only_when_the_device_run_opened_it(self):
+        path = 'canon/stack/tools/a.py'
+        self.assertEqual(self.not_run(path), {})
+        self.assertIn(path, self.not_run(path, opened={RUN}))
 
-    def test_tests_and_docs_are_neither(self):
-        paths = {'runtime/x/tests/t.c': 'n', 'canon/stack/tools/tests/test_a.py': 'n', 'runtime/x/README.md': 'n'}
-        got = self.plan(paths, added=paths, changed=paths)
-        self.assertEqual((got['scripts'], got['not_covered']), ([], []))
+    def test_what_never_reaches_the_device_is_listed(self):
+        for path in ('runtime/arm-hello/patches/2.patch', 'canon/darling/patches/1.patch', 'runtime/arm-display/host.m',
+                     'canon/stack/kit/systemd/frostline-core.service', 'canon/stack/tools/resident-worker/ctrlplan.go',
+                     'canon/stack/xct/xctconfig2.m', 'canon/stack/kit/install.sh', 'runtime/arm-dnssd/build.py',
+                     'canon/valtools/paritylab/app/ParityLab/PilotScreens.swift', 'canon/go/cmd/schemagen/main.go'):
+            self.assertIn(path, self.not_run(path), path)
+        self.assertIn('runtime/app-runner/run.py', self.not_run('runtime/app-runner/run.py', None))   # deleted: the kit still has it
+
+    def test_a_kind_of_file_nobody_thought_of_is_listed(self):
+        for path in ('runtime/arm-display/table.bin', 'canon/newthing/x.zig', 'get.sh', 'canon/stack/newdir/a.py'):
+            self.assertIn(path, self.not_run(path), path)
+
+    def test_tests_docs_and_the_check_itself_are_not_device_code(self):
+        for path in ('runtime/x/tests/t.c', 'canon/stack/tools/tests/test_a.py', 'runtime/x/README.md', 'docs/ci.md', 'review/map/map.py',
+                     'canon/valtools/paritylab/floor.json', 'canon/ci/pr_check.py', 'canon/go/domain/tap/tap_test.go'):
+            self.assertEqual(self.not_run(path), {}, path)
+
+    def test_go_in_the_two_binaries_ran_and_a_source_equal_to_the_release_s_did_too(self):
+        path = 'canon/go/domain/tap/tap.go'
+        self.assertEqual(self.not_run(path, go=[path]), {})
+        self.assertEqual(self.not_run('runtime/arm-display/host.m', 'm'), {})
+
+    def test_native_files_main_moved_since_the_release_are_counted(self):
+        self.assertEqual(self.plan({'runtime/arm-display/host.m': 'edited'})['drifted'], 1)
+
+
+class Judge(unittest.TestCase):
+    FLOOR = 'canon/valtools/paritylab/floor.json'
+
+    def test_what_decides_the_verdict_is_the_judge(self):
+        for path in (self.FLOOR, 'canon/valtools/paritylab/gate.py', 'canon/valtools/paritylab/steps/pilot_v1.json', 'canon/ci/action/pr_kit.py',
+                     'canon/valtools/paritylab/oracle/mac-ios26.5/as-built/tabs.json', '.github/workflows/paritylab.yml', 'action.yml'):
+            self.assertTrue(kit.is_judge(path), path)
+        for path in ('canon/valtools/paritylab/app/ParityLab/Info.plist', 'canon/valtools/paritylab/README.md', 'canon/stack/runner/launch.py',
+                     'canon/valtools/paritylab/tests/test_gate.py'):
+            self.assertFalse(kit.is_judge(path), path)
+
+    def test_a_person_accepts_one_content_and_no_other(self):
+        first, second = kit.judge_digest({self.FLOOR: 'one'}), kit.judge_digest({self.FLOOR: 'two'})
+        self.assertNotEqual(first, second)
+
+        def said(body, who='MEMBER'):
+            return [{'author_association': who, 'body': body, 'user': {'login': 'someone'}}]
+        self.assertEqual(kit.accepted_by(said(f'Read it.\r\n{kit.ACCEPT} {first}'), first), 'someone')
+        for comments in ([], said(f'{kit.ACCEPT} {second}'), said(f'{kit.ACCEPT} {first}', 'CONTRIBUTOR'), said(f'> {kit.ACCEPT} {first}'),
+                         said(f'do not {kit.ACCEPT} {first}')):
+            self.assertIsNone(kit.accepted_by(comments, first), comments)
 
 
 class Apply(unittest.TestCase):
@@ -91,7 +137,7 @@ class Apply(unittest.TestCase):
 
     def test_apply_refuses_any_machine_but_a_hosted_runner(self):
         plan = self.root / 'plan.json'
-        plan.write_text('{"scripts": [], "go": false, "not_covered": []}')
+        plan.write_text('{"scripts": [], "go": false}')
         for uid, where in ((0, ''), (1000, 'github-hosted'), (0, 'self-hosted')):
             with mock.patch.object(kit.os, 'geteuid', return_value=uid), mock.patch.dict(kit.os.environ, {'RUNNER_ENVIRONMENT': where}), \
                     mock.patch.object(kit, 'apply') as apply, mock.patch('sys.stderr'):

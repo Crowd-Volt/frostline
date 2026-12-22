@@ -2,19 +2,22 @@
 # and Go in it, and what the app reports is compared with recordings from Apple's own Simulator on a Mac
 # (canon/valtools/paritylab/gate.py). It fails when a probe that matches the Mac today stops matching.
 #
-# The runner builds no native code: that needs Apple's simulator SDK. A pull request that changes native sources gets a second,
-# failing job that says so, so a green device job is not read as a test of code that did not run.
+# What judges a pull request is the base commit's: the gate, its floor, steps and recordings, and the scripts that run them.
+# Two more jobs keep a green device job from being read as more than it is:
+#   not-run   fails and names the changed files the device did not run (native code needs Apple's simulator SDK, for one)
+#   judge     fails when the pull request changes the check itself, until a maintainer accepts that content in a comment
+# A pull request can still edit this file, and GitHub runs its version: `judge` lists that too, but only a reader stops it.
 # No secrets are used, so it runs the same for a fork's pull request.
 name: ParityLab
 on:
   pull_request:
     paths:
       - runtime/**
-      - canon/darling/**
-      - canon/go/**
-      - canon/stack/**
-      - canon/valtools/paritylab/**
+      - canon/**
+      - '!canon/docs/**'
+      - '!canon/ci/**'
       - canon/ci/action/**
+      - get.sh
       - action.yml
       - .github/workflows/paritylab.yml
   workflow_dispatch:
@@ -27,6 +30,9 @@ concurrency:
   group: paritylab-${{ github.ref }}
   cancel-in-progress: true
 env:
+  FL_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+  FL_REPO: ${{ github.workspace }}
+  FL_JUDGE: ${{ github.workspace }}/.paritylab-judge
   FL_RELEASE: v0.2.0   # the kit and the sample app floor.json was measured with; move them together
 jobs:
   device:
@@ -34,29 +40,44 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     outputs:
-      not_covered: ${{ steps.kit.outputs.not_covered }}
+      not_run: ${{ steps.report.outputs.not_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Take the check from the base commit
+        run: |
+          # GitHub checks out the merge: its first parent is the base it was merged into, also when main moved since the event
+          base=$(git rev-parse -q --verify 'HEAD^2^{commit}' > /dev/null && git rev-parse 'HEAD^1' || git merge-base "$FL_BASE" HEAD)
+          echo "FL_BASE=$base" >> "$GITHUB_ENV"
+          from=$base
+          if ! git cat-file -e "$base:canon/ci/action/opened.py" 2> /dev/null; then
+            from=HEAD
+            echo "::warning::The base commit has no ParityLab check yet: this pull request is judged by its own"
+          fi
+          mkdir "$FL_JUDGE"
+          git archive "$from" action.yml canon/ci canon/valtools/paritylab | tar -x -C "$FL_JUDGE"
+          echo "the check is the one of $(git rev-parse --short "$from")"
       - name: Start the Go builds
-        run: canon/ci/action/paritylab.sh build
+        run: bash "$FL_JUDGE/canon/ci/action/paritylab.sh" build
       - name: Install the release kit
-        # the repository's own action: with no flows and no XCTest products it only installs (the kit from the actions cache)
-        uses: ./
+        # the repository's own action, the base commit's: with no flows and no XCTest products it only installs (the kit from the actions cache)
+        uses: ./.paritylab-judge
         with:
           version: ${{ env.FL_RELEASE }}
           comment: 'false'
       - name: Put this pull request into the kit
         id: kit
-        env:
-          FL_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
-        run: canon/ci/action/paritylab.sh kit
+        run: bash "$FL_JUDGE/canon/ci/action/paritylab.sh" kit
       - name: Run ParityLab and compare it with the Mac
         env:
           GH_TOKEN: ${{ github.token }}
-        run: canon/ci/action/paritylab.sh check
+        run: bash "$FL_JUDGE/canon/ci/action/paritylab.sh" check
+      - name: List the changed files the device did not run
+        id: report
+        if: always() && steps.kit.outcome == 'success'
+        run: bash "$FL_JUDGE/canon/ci/action/paritylab.sh" report
       - name: Keep what the app reported (JSON only, no pictures)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -65,16 +86,53 @@ jobs:
           path: ${{ runner.temp }}/paritylab/results
           retention-days: 14
           if-no-files-found: ignore
-  native:
-    name: Native sources not tested here
+  not-run:
+    name: Changed files the device did not run
     needs: device
-    if: always() && needs.device.outputs.not_covered != '' && needs.device.outputs.not_covered != '0'
+    if: always() && needs.device.outputs.not_run != '0' && needs.device.result != 'cancelled'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
-      - name: Say what did not run
+      - name: Say that they were not tested
         env:
-          COUNT: ${{ needs.device.outputs.not_covered }}
+          COUNT: ${{ needs.device.outputs.not_run }}
         run: |
-          echo "::error::$COUNT native source files changed and did not run on a device here (the device job's summary lists them). Run gate.py on a kit built from this pull request: canon/valtools/paritylab/README.md"
+          echo "::error::${COUNT:-An unknown number of} changed files did not run on the device: the device job's summary lists them. Run gate.py on a kit built from this pull request (canon/valtools/paritylab/README.md)."
           exit 1
+  judge:
+    name: Changes to the check itself, accepted by a person
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Take the check from the base commit
+        run: |
+          # GitHub checks out the merge: its first parent is the base it was merged into, also when main moved since the event
+          base=$(git rev-parse -q --verify 'HEAD^2^{commit}' > /dev/null && git rev-parse 'HEAD^1' || git merge-base "$FL_BASE" HEAD)
+          echo "FL_BASE=$base" >> "$GITHUB_ENV"
+          from=$base
+          if ! git cat-file -e "$base:canon/ci/action/opened.py" 2> /dev/null; then
+            from=HEAD
+            echo "::warning::The base commit has no ParityLab check yet: this pull request is judged by its own"
+          fi
+          mkdir "$FL_JUDGE"
+          git archive "$from" action.yml canon/ci canon/valtools/paritylab | tar -x -C "$FL_JUDGE"
+          echo "the check is the one of $(git rev-parse --short "$from")"
+      - name: Look for changes to the check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments?per_page=100" | jq 'add // []' > "$RUNNER_TEMP/comments.json"
+          code=0
+          python3 -B "$FL_JUDGE/canon/ci/action/pr_kit.py" judge --repo "$FL_REPO" --base "$FL_BASE" --comments "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/judge.txt" || code=$?
+          cat "$RUNNER_TEMP/judge.txt"
+          { echo '### Changes to the check itself'; echo; echo '```text'; cat "$RUNNER_TEMP/judge.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"

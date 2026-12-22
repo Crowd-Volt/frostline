@@ -7,15 +7,16 @@
 
 What is compared. oracle/ holds what the app reported on Apple's Simulator, three runs per probe. A field counts when all
 three Mac runs gave the same value; one the Mac itself varies is noise and is never compared. A match is equality: there is
-no tolerance to widen.
+no tolerance to widen. Pixels and timing are not compared.
 
-The floor (floor.json) is what is true today. A `gated` probe passes its steps, and every counted field matches the Mac except
-its listed `gaps`. A probe is gated only when every floor run agreed about it: one that differs between runs of the same kit
-cannot be a gate. `ungated` probes carry the reason. The check fails when a gated probe stops passing or a field outside its
-gaps stops matching. An old gap does not fail it; a gap that closed is printed so the floor can be tightened.
+The floor (floor.json) is what is true today. A `gated` probe passes its steps, and every counted field equals the Mac's, or
+the wrong value its `gaps` record. A field that differed between the floor's runs is `noisy` and is not compared. A probe is
+gated only when every floor run agreed about it; `ungated` probes carry the reason. The check fails when a gated probe stops
+passing, a step did not run, a field stops matching, or a gap turns into another wrong value. A gap that closed is printed.
 
-A probe that regressed runs once more in a fresh app on the same device. It fails the check only if it regresses again; if not, the output says
-RERUN-PASSED with its name. When more than 8 regress at once that is no noise, and they fail without a second run.
+A regression counts when it happens twice: every probe runs again, in the same order, in a fresh app on the same device, and
+that second run must be clean. There is one second run at most, and the result names the probes that needed it. More than two
+regressions at once are not noise and fail at once. So does an app that had to be relaunched between probes.
 
 Exit codes: 0 pass, 1 a regression, 2 the check could not run.
 """
@@ -42,7 +43,7 @@ FLOOR = HERE / "floor.json"
 STEPS = [HERE / "steps" / name for name in ("pilot_v1.json", "wave2_v1.json", "wave3_v1.json", "wave3_p1_v1.json")]
 ORACLES = [HERE / "oracle" / name for name in ("mac-ios26.5-pilot", "mac-ios26.5", "mac-ios26.5-wave3/p0", "mac-ios26.5-wave3/p1")]
 
-RERUN_MAX = 8  # more regressions than this at once are not noise: they fail without a second run
+RERUN_MAX = 2  # more regressions than this at once are not noise: they fail without a second run
 
 Fields = dict[str, dict[str, Any]]  # step -> field -> value
 
@@ -61,13 +62,14 @@ def load_mac(oracles: list[Path] | None = None) -> dict[str, dict]:
             if len(runs) < 2:
                 raise SchemaError(f"{source.stem}: one Mac run cannot show what the Mac varies")
             fields: Fields = {}
+            seen = {step: {key for run in runs for key in run.get(step, {}).get("receipt", {})} for step in runs[0]}
             for step in runs[0]:
                 receipts = [run.get(step, {}).get("receipt", {}) for run in runs]
                 for key in receipts[0]:
                     values = [receipt.get(key, MISSING) for receipt in receipts]
                     if classify(values, values, 0) == "exact":
                         fields.setdefault(step, {})[key] = values[0]
-            mac[source.stem] = {"pass": all(run["pass"] for run in document["runs"]), "fields": fields}
+            mac[source.stem] = {"pass": all(run["pass"] for run in document["runs"]), "fields": fields, "seen": seen}
     if not mac:
         raise SchemaError("no Mac recordings")
     return mac
@@ -81,11 +83,18 @@ def load_run(run: Path) -> tuple[dict[str, dict], dict[str, str]]:
         row = json.loads(line)
         probe = probes.setdefault(row["probe"], {"steps": {}, "seconds": summary["probes"].get(row["probe"], {}).get("seconds", 0)})
         probe["steps"][row["step"]] = row
+    order = list(probes)
+    for before, name in zip([None, *order], order):
+        if summary["probes"].get(name, {}).get("relaunched_before"):
+            probes[before or name]["left"] = "the app had to be relaunched after this probe: it had died or left its home screen"
+    if order and summary.get("home_at_end") is False:
+        probes[order[-1]]["left"] = "the app was gone after this probe, the last one"
     return probes, {name: item["why"] for name, item in summary["probes"].items() if item["outcome"] == "not_driven"}
 
 
 def failures(probe: dict) -> list[str]:
-    return [f"{name}: {row.get('why', 'failed')}" for name, row in probe["steps"].items() if not row["ok"]]
+    left = [probe["left"]] if "left" in probe else []
+    return left + [f"{name}: {row.get('why', 'failed')}" for name, row in probe["steps"].items() if not row["ok"]]
 
 
 def mismatches(mac: dict, probe: dict) -> Fields:
@@ -100,22 +109,29 @@ def mismatches(mac: dict, probe: dict) -> Fields:
     return out
 
 
-def judge(floor: dict, mac: dict[str, dict], run: dict[str, dict]) -> dict[str, dict]:
-    """Every gated probe's verdict: its regressions, and the gaps that closed."""
+def judge(floor: dict, mac: dict[str, dict], run: dict[str, dict], flow: dict[str, list[dict]] | None = None) -> dict[str, dict]:
+    """Every gated probe's verdict: its regressions, the gaps that closed, and the fields no Mac run has. FLOW: the steps
+    that had to run, so that one that is missing is a regression and not a field nobody looked for."""
     out = {}
     for name, entry in floor["gated"].items():
-        gaps = {step: set(keys) for step, keys in entry.get("gaps", {}).items()}
         if name not in run:
-            out[name] = {"regressions": ["did not run"], "closed": [], "seconds": 0}
+            out[name] = {"regressions": ["did not run"], "closed": [], "extra": [], "left": False}
             continue
-        wrong = mismatches(mac[name], run[name])
+        gaps, noisy = entry.get("gaps", {}), entry.get("noisy", {})
+        wrong, steps = mismatches(mac[name], run[name]), run[name]["steps"]
         bad = failures(run[name])
+        bad += [f"{step['name']}: this step did not run" for step in (flow or {}).get(name, []) if step["name"] not in steps]
         for step, fields in wrong.items():
-            bad += [f"{step}: {key} is {json.dumps(have)}, the Mac has {json.dumps(want)}"
-                    for key, (have, want) in fields.items() if key not in gaps.get(step, set())]
+            for key, (have, want) in fields.items():
+                known = gaps.get(step, {})
+                if key in noisy.get(step, []) or (key in known and classify([known[key]], [have], 0) == "exact"):
+                    continue
+                told = f"the known gap was {json.dumps(known[key])} (the Mac has {json.dumps(want)})" if key in known else f"the Mac has {json.dumps(want)}"
+                bad.append(f"{step}: {key} is {json.dumps(have)}, {told}")
         closed = [f"{step}: {key}" for step, keys in gaps.items() for key in sorted(keys) if key not in wrong.get(step, {})]
-        closed = [what for what in closed if what not in entry.get("noisy", [])]  # a noisy field that matched once closed nothing
-        out[name] = {"regressions": bad, "closed": closed, "seconds": run[name]["seconds"]}
+        extra = [f"{step}: {key}" for step, row in steps.items() if mac[name]["seen"].get(step)
+                 for key in sorted(row.get("receipt", {}).keys() - mac[name]["seen"][step])]
+        out[name] = {"regressions": bad, "closed": closed, "extra": extra, "left": "left" in run[name]}
     return out
 
 
@@ -148,16 +164,17 @@ def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, 
         elif any(failed):
             ungated[name] = f"differs between runs of the same kit: failed {sum(map(bool, failed))} of {len(failed)}: " + next(f for f in failed if f)[0][:200]
         else:
-            # a field that matched in one run and not in another is noise: it is listed as a gap, so it is never compared
-            gaps: dict[str, list[str]] = {}
+            # a field that is not the same in every run, right or wrong, is noise
+            gaps: Fields = {}
+            noisy: dict[str, list[str]] = {}
             for step, key in sorted(set().union(*keys)):
-                gaps.setdefault(step, []).append(key)
-            gated[name] = {"fields": sum(map(len, mac[name]["fields"].values())) - len(set().union(*keys))}
-            if gaps:
-                gated[name]["gaps"] = gaps
-            noisy = sorted(f"{step}: {key}" for step, key in set().union(*keys) - set.intersection(*keys))
-            if noisy:
-                gated[name]["noisy"] = noisy
+                values = [item.get(step, {}).get(key, [MISSING])[0] for item in wrong]
+                if all(value is not MISSING for value in values) and classify(values, values, 0) == "exact":
+                    gaps.setdefault(step, {})[key] = values[0]
+                else:
+                    noisy.setdefault(step, []).append(key)
+            gated[name] = {"fields": sum(map(len, mac[name]["fields"].values())) - sum(map(len, noisy.values()))}
+            gated[name] |= {kind: held for kind, held in (("gaps", gaps), ("noisy", noisy)) if held}
             seconds[name] = statistics.median(probe["seconds"] for probe in took)
     spent = 0.0
     for name in sorted(gated, key=lambda key: (key not in first, seconds[key], key)):
@@ -170,45 +187,45 @@ def make_floor(mac: dict[str, dict], runs: list[tuple[dict, dict]], label: str, 
 
 
 def drive(args: argparse.Namespace, floor: dict, mac: dict[str, dict]) -> tuple[dict[str, dict], dict[str, dict]]:
-    """The gated probes on one device, and those that regressed once more in a fresh app on it: (verdicts, rerun verdicts).
+    """The gated probes on one device, and all of them once more when some regressed: (verdicts, second run's verdicts).
 
     The second run is not on a second device: a hosted runner has no memory for one while its shared cache is being built."""
     runner = Runner(Device(args.device, args.frostline), args.app, ["--minutes", "30", *args.up_arg])
+    flow = load_probes(STEPS, sorted(floor["gated"]))
     with started(runner):
-        record(runner, load_probes(STEPS, sorted(floor["gated"])), args.out / "run1")
-        verdicts = judge(floor, mac, load_run(args.out / "run1")[0])
+        record(runner, flow, args.out / "run1")
+        verdicts = judge(floor, mac, load_run(args.out / "run1")[0], flow)
         again = [name for name, verdict in verdicts.items() if verdict["regressions"]]
-        if not 0 < len(again) <= RERUN_MAX:
+        if not 0 < len(again) <= RERUN_MAX or any(verdict["left"] for verdict in verdicts.values()):
             return verdicts, {}
-        print(f"again, in a fresh app: {', '.join(again)}", flush=True)
+        print(f"every probe again, in the same order, in a fresh app; the first run failed {', '.join(again)}", flush=True)
         try:
             runner.again()
-            record(runner, load_probes(STEPS, again), args.out / "run2")
+            record(runner, flow, args.out / "run2")
         except StepError as exc:
             print(f"the second run could not finish, so the first one stands: {exc}", flush=True)
             return verdicts, {}
-        return verdicts, judge({**floor, "gated": {name: floor["gated"][name] for name in again}}, mac, load_run(args.out / "run2")[0])
+        return verdicts, judge(floor, mac, load_run(args.out / "run2")[0], flow)
 
 
-def report(floor: dict, verdicts: dict[str, dict], reruns: dict[str, dict]) -> tuple[bool, list[str]]:
-    """The verdict and its lines: regressions first."""
-    lines, failed = [], []
-    for name, verdict in verdicts.items():
-        if not verdict["regressions"]:
-            continue
-        again = reruns.get(name)
-        if again is not None and not again["regressions"]:
-            lines.append(f"RERUN-PASSED {name}: first run: {verdict['regressions'][0][:300]}")
-            continue
-        failed.append(name)
-        lines += [f"FAIL {name}: {why[:400]}" for why in (again or verdict)["regressions"][:6]]
-    closed = [f"{name}: {what}" for name, verdict in verdicts.items() for what in verdict["closed"]]
-    if closed:
-        lines.append(f"{len(closed)} known gaps match the Mac now; take them out of floor.json: " + "; ".join(closed[:8]))
+def report(floor: dict, verdicts: dict[str, dict], second: dict[str, dict]) -> tuple[bool, list[str]]:
+    """The verdict and its lines: regressions first. A second run decides alone, and is named when it was needed."""
+    lines = []
+    needed = [name for name, verdict in verdicts.items() if verdict["regressions"]] if second else []
+    lines += [f"FIRST RUN FAILED {name}: {verdicts[name]['regressions'][0][:300]}" for name in needed]
+    final = second or verdicts
+    failed = [name for name, verdict in final.items() if verdict["regressions"]]
+    lines += [f"FAIL {name}: {why[:400]}" for name in failed for why in final[name]["regressions"][:6]]
+    for kind, words in (("closed", "known gaps match the Mac now; take them out of floor.json"), ("extra", "fields no Mac recording has, not compared")):
+        items = [f"{name}: {what}" for name, verdict in final.items() for what in verdict[kind]]
+        if items:
+            lines.append(f"{len(items)} {words}: " + "; ".join(items[:8]))
+    known = sum(len(keys) for name, entry in floor["gated"].items() if name not in failed for keys in entry.get("gaps", {}).values())
     fields = sum(entry["fields"] for name, entry in floor["gated"].items() if name not in failed)
-    count = len(verdicts) - len(failed)
-    lines.append(f"PARITYLAB {'FAIL' if failed else 'PASS'} {count} of {len(verdicts)} gated probes hold ({fields} fields in them "
-                 f"equal the Mac's); {len(floor['ungated'])} probes are not gated (floor {floor['label']})")
+    verdict = "FAIL" if failed else f"PASS ONLY ON THE SECOND RUN: {', '.join(needed)} failed the first;" if needed else "PASS"
+    lines.append(f"PARITYLAB {verdict} {len(final) - len(failed)} of {len(final)} gated probes hold: {fields - known} fields equal the Mac's and "
+                 f"{known} keep a known difference; {len(floor['ungated'])} probes are not gated; pixels and timing are not compared "
+                 f"(floor {floor['label']})")
     return not failed, lines
 
 
@@ -250,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SchemaError(f"the floor gates nothing, or probes with no Mac recording: {sorted(unknown)}")
         reruns: dict[str, dict] = {}
         if args.command == "score":
-            verdicts = judge(floor, mac, load_run(args.run)[0])
+            verdicts = judge(floor, mac, load_run(args.run)[0], load_probes(STEPS, sorted(floor["gated"])))
         else:
             args.out.mkdir(parents=True)
             verdicts, reruns = drive(args, floor, mac)
@@ -259,6 +276,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PARITYLAB CANNOT RUN: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print("\n".join(lines))
+    if passed and reruns and os.environ.get("GITHUB_ACTIONS"):
+        print(f"::warning::{lines[-1]}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
             stream.write("### ParityLab against Apple's Simulator\n\n```text\n" + "\n".join(lines) + "\n```\n")

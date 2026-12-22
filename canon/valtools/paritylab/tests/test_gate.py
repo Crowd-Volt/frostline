@@ -15,7 +15,7 @@ from paritylab.schema import SchemaError
 
 
 def mac(**fields):
-    return {'p': {'pass': True, 'fields': {'p-1': fields}}}
+    return {'p': {'pass': True, 'fields': {'p-1': fields}, 'seen': {'p-1': set(fields)}}}
 
 
 def ran(ok=True, seconds=5, **receipt):
@@ -45,7 +45,11 @@ class Floor(unittest.TestCase):
 
     def test_a_steady_gap_and_a_noisy_field_are_both_listed(self):
         got = floor(mac(a=1, b=1, c=1), ran(a=2, b=1, c=1), ran(a=2, b=3, c=1))['gated']['p']
-        self.assertEqual(got, {'fields': 1, 'gaps': {'p-1': ['a', 'b']}, 'noisy': ['p-1: b']})
+        self.assertEqual(got, {'fields': 2, 'gaps': {'p-1': {'a': 2}}, 'noisy': {'p-1': ['b']}})
+
+    def test_a_gap_whose_value_moves_between_runs_is_noise(self):
+        got = floor(mac(a=1, c=1), ran(a=2, c=1), ran(a=3, c=1))['gated']['p']
+        self.assertEqual(got, {'fields': 1, 'noisy': {'p-1': ['a']}})
 
     def test_a_probe_left_out_by_hand_says_why(self):
         got = gate.make_floor(mac(a=1), [(ran(a=1), {})] * 2, 'kit', 30, {'p': 'breaks the next one'})
@@ -88,6 +92,13 @@ class Judge(unittest.TestCase):
         bad = self.judge(ran(a=1.01, b=2))['regressions']
         self.assertEqual(bad, ['p-1: a is 1.01, the Mac has 1'])
 
+    def test_a_known_gap_that_changes_to_another_wrong_value_fails(self):
+        self.assertEqual(self.judge(ran(a=1, b=7))['regressions'], ['p-1: b is 7, the known gap was 2 (the Mac has 1)'])
+
+    def test_a_step_the_flow_has_and_the_run_does_not_fails_and_an_extra_field_is_reported(self):
+        got = gate.judge(self.floor, self.mac, ran(a=1, b=2, new=5), {'p': [{'name': 'p-1'}, {'name': 'p-2'}]})['p']
+        self.assertEqual((got['regressions'], got['extra']), (['p-2: this step did not run'], ['p-1: new']))
+
     def test_a_missing_field_a_failed_step_and_a_probe_that_did_not_run_fail(self):
         self.assertTrue(self.judge(ran(b=2))['regressions'])
         self.assertIn('p-1: broke', self.judge(ran(ok=False, a=1, b=2))['regressions'])
@@ -100,15 +111,6 @@ class Judge(unittest.TestCase):
     def test_a_noisy_field_that_matches_this_time_closes_nothing(self):
         noisy = floor(self.mac, ran(a=1, b=2), ran(a=1, b=1))
         self.assertEqual(gate.judge(noisy, self.mac, ran(a=1, b=1))['p']['closed'], [])
-
-    def test_a_rerun_that_passes_is_named_and_one_that_fails_fails(self):
-        bad, good = {'p': self.judge(ran(a=9, b=2))}, {'p': self.judge(ran(a=1, b=2))}
-        passed, lines = gate.report(self.floor, bad, good)
-        self.assertTrue(passed)
-        self.assertTrue(any(line.startswith('RERUN-PASSED p') for line in lines))
-        passed, lines = gate.report(self.floor, bad, bad)
-        self.assertFalse(passed)
-        self.assertTrue(lines[-1].startswith('PARITYLAB FAIL 0 of 1'))
 
 
 class Oracle(unittest.TestCase):
@@ -128,18 +130,21 @@ class Oracle(unittest.TestCase):
         self.assertGreaterEqual(committed['runs'], 2)
         for name, entry in committed['gated'].items():
             counted = {(step, key) for step, fields in oracle[name]['fields'].items() for key in fields}
-            gaps = {(step, key) for step, keys in entry.get('gaps', {}).items() for key in keys}
-            self.assertLessEqual(gaps, counted, name)
-            self.assertEqual(entry['fields'], len(counted - gaps), name)
+            gaps, noisy = ({(step, key) for step, keys in entry.get(kind, {}).items() for key in keys} for kind in ('gaps', 'noisy'))
+            self.assertLessEqual(gaps | noisy, counted, name)
+            self.assertEqual(entry['fields'], len(counted - noisy), name)
 
     def test_the_mac_s_own_runs_pass_the_floor_and_one_changed_value_fails_it(self):
         """The whole path on recorded data: a perfect device passes, and any single wrong field of any gated probe fails."""
         committed, oracle = json.loads(gate.FLOOR.read_text()), gate.load_mac()
         run = {name: {'seconds': 1, 'steps': {step: {'ok': True, 'receipt': dict(fields)} for step, fields in item['fields'].items()}}
                for name, item in oracle.items()}
+        for name, entry in committed['gated'].items():
+            for step, known in entry.get('gaps', {}).items():
+                run[name]['steps'][step]['receipt'].update(known)
         self.assertFalse([v for v in gate.judge(committed, oracle, run).values() if v['regressions']])
         for name, entry in committed['gated'].items():
-            step, key = next((s, k) for s, fields in oracle[name]['fields'].items() for k in fields if k not in entry.get('gaps', {}).get(s, []))
+            step, key = next((s, k) for s, fields in oracle[name]['fields'].items() for k in fields if k not in entry.get('noisy', {}).get(s, []))
             receipt = run[name]['steps'][step]['receipt']
             kept, receipt[key] = receipt[key], 'broken'
             self.assertTrue(gate.judge(committed, oracle, run)[name]['regressions'], name)
@@ -147,11 +152,11 @@ class Oracle(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
-    """`check` from the arguments to the exit code; the device is scripted, one receipt value per run of the app."""
+    """`check` from the arguments to the exit code; the device is scripted: per run, the probes that report a wrong value."""
 
-    def check(self, *runs, probes=1, refuse=None):
-        names, calls, values = [f'p{n}' for n in range(probes)], [], list(runs)
-        oracle = {name: {'pass': True, 'fields': {'s': {'a': 1}}} for name in names}
+    def check(self, *wrong, probes=1, refuse=None, summary=None, drop=()):
+        names, calls, asked, runs = [f'p{n}' for n in range(probes)], [], [], list(wrong)
+        oracle = {name: {'pass': True, 'fields': {'s': {'a': 1}}, 'seen': {'s': {'a'}}} for name in names}
         held = {'gated': {name: {'fields': 1} for name in names}, 'ungated': {}, 'label': 'kit'}
 
         def call(_self, *args, timeout=90):
@@ -162,46 +167,71 @@ class Command(unittest.TestCase):
 
         def record(_runner, chosen, out):
             (out / 'paritylab').mkdir(parents=True)
-            value = values.pop(0)
-            rows = [{'probe': name, 'step': 's', 'ok': True, 'receipt': {'a': value}} for name in chosen]
+            asked.append(list(chosen))
+            bad = runs.pop(0)
+            rows = [{'probe': name, 'step': 's', 'ok': True, 'receipt': {'a': 2 if name in bad else 1}} for name in chosen if name not in drop]
             (out / 'paritylab/steps.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
-            (out / 'run.json').write_text(json.dumps({'probes': {name: {'outcome': 'pass', 'seconds': 1} for name in chosen}}))
+            told = {name: {'outcome': 'pass', 'seconds': 1, 'relaunched_before': False} for name in chosen}
+            (out / 'run.json').write_text(json.dumps({'home_at_end': True, 'probes': told, **(summary(told) if summary else {})}))
 
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, 'load_mac', return_value=oracle), \
                 mock.patch.object(gate.Device, 'call', call), mock.patch.object(gate, 'record', record), \
-                mock.patch.object(gate, 'load_probes', lambda steps, only: {name: [] for name in only}), \
+                mock.patch.object(gate, 'load_probes', lambda steps, only: {name: [{'name': 's'}] for name in names if name in only}), \
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err, \
                 mock.patch.dict(gate.os.environ, {'GITHUB_STEP_SUMMARY': ''}):
             (Path(folder) / 'floor.json').write_text(json.dumps(held))
             code = gate.main(['check', '--app', 'x', '--device', 'd', '--out', folder + '/out', '--floor', folder + '/floor.json'])
         self.assertEqual(calls.count('down'), 0 if refuse == 'up' else 1)
-        return code, out.getvalue() + err.getvalue(), calls
+        self.calls, self.asked = calls, asked
+        return code, out.getvalue() + err.getvalue()
 
-    def test_a_match_passes_with_one_run(self):
-        code, _, calls = self.check(1)
-        self.assertEqual((code, 'relaunch' in calls), (0, False))
+    def test_a_match_passes_with_one_run_and_says_what_is_not_compared(self):
+        code, text = self.check([])
+        self.assertEqual((code, len(self.asked)), (0, 1))
+        self.assertIn('pixels and timing are not compared', text.splitlines()[-1])
 
     def test_a_regression_that_repeats_fails(self):
-        code, text, _ = self.check(2, 2)
+        code, text = self.check(['p0'], ['p0'])
         self.assertEqual(code, 1)
         self.assertIn('FAIL p0: s: a is 2, the Mac has 1', text)
 
-    def test_one_that_does_not_repeat_passes_and_is_named(self):
-        code, text, calls = self.check(2, 1)
-        self.assertEqual((code, calls.count('up')), (0, 1))   # the second run is on the same device
-        self.assertIn('RERUN-PASSED p0', text)
+    def test_the_second_run_is_every_probe_in_the_same_order_and_the_result_names_who_needed_it(self):
+        code, text = self.check(['p2'], [], probes=4)
+        self.assertEqual((code, self.asked), (0, [['p0', 'p1', 'p2', 'p3']] * 2))
+        self.assertIn('ONLY ON THE SECOND RUN: p2', text.splitlines()[-1])
+        self.assertEqual(self.calls.count('up'), 1)   # on the same device
+
+    def test_a_different_probe_failing_the_second_run_fails_and_there_is_no_third(self):
+        code, text = self.check(['p2'], ['p1'], probes=4)
+        self.assertEqual((code, len(self.asked)), (1, 2))
+        self.assertIn('FAIL p1', text)
 
     def test_a_second_run_that_cannot_start_leaves_the_first_one_standing(self):
-        code, text, _ = self.check(2, refuse='relaunch')
+        code, text = self.check(['p0'], refuse='relaunch')
         self.assertEqual(code, 1)
         self.assertIn('the first one stands', text)
 
     def test_many_regressions_at_once_fail_without_a_second_run(self):
-        code, _, calls = self.check(2, probes=gate.RERUN_MAX + 1)
-        self.assertEqual((code, 'relaunch' in calls), (1, False))
+        code, _ = self.check([f'p{n}' for n in range(gate.RERUN_MAX + 1)], probes=gate.RERUN_MAX + 1)
+        self.assertEqual((code, len(self.asked)), (1, 1))
+
+    def test_an_app_that_had_to_be_relaunched_fails_with_every_value_right(self):
+        code, text = self.check([], [], probes=3, summary=lambda told: {'probes': {**told, 'p1': {**told['p1'], 'relaunched_before': True}}})
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL p0: the app had to be relaunched after this probe', text)
+
+    def test_an_app_that_is_gone_after_the_last_probe_fails(self):
+        code, text = self.check([], [], probes=2, summary=lambda told: {'home_at_end': False})
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL p1: the app was gone after this probe', text)
+
+    def test_a_step_that_was_dropped_fails(self):
+        code, text = self.check([], [], probes=2, drop=['p1'])
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL p1', text)
 
     def test_a_device_that_cannot_start_is_never_a_pass(self):
-        code, text, _ = self.check(1, refuse='up')
+        code, text = self.check([], refuse='up')
         self.assertEqual(code, 2)
         self.assertIn('CANNOT RUN', text)
 

@@ -3,7 +3,7 @@
  "bundle": "dev.frostline.parity.lab",
  "tz": "UTC",
  "single_launch_routed": true,
- "about": "Regression flow: in a rotated app, an XCUITest tap at a keyboard key's point types that key. Landscape taps are points in the app's interface coordinates (the Mac board's form), so the flow tests input routing alone. Only on-screen keys (no typeText: on Frostline a typeText leaves the keys labelled for shift). The field capitalises the first letter, so the first key is X. Portrait first (the control, label taps), then two keys in landscapeLeft and two in landscapeRight. Fails on alpha-4.38.33, passes with #2269.",
+ "about": "Regression flow: in a rotated app, an XCUITest tap at a keyboard key's point types that key. Landscape taps are points in the app's interface coordinates, so the flow tests input routing alone. Only on-screen keys (no typeText: on Frostline a typeText leaves the keys labelled for shift). The field capitalises the first letter, so the first key is X. Portrait first (the control, label taps), then two keys in landscapeLeft and two in landscapeRight.",
  "steps": [
   {
    "name": "00-launch-home",

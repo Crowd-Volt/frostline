@@ -35,18 +35,22 @@
    "fields": 60
   },
   "metal-capabilities": {
-   "fields": 19,
+   "fields": 27,
    "gaps": {
-    "metal-capabilities-01-run": [
-     "binary_archive_ok",
-     "device_name",
-     "errors",
-     "families",
-     "has_unified_memory",
-     "max_threadgroup_memory",
-     "max_threads_per_threadgroup",
-     "supports_32bit_float_filtering"
-    ]
+    "metal-capabilities-01-run": {
+     "binary_archive_ok": false,
+     "device_name": "Frostline Indium (llvmpipe (LLVM 20.1.2, 128 bits))",
+     "errors": "binary_archive:0",
+     "families": "apple2,common1",
+     "has_unified_memory": true,
+     "max_threadgroup_memory": 32768,
+     "max_threads_per_threadgroup": [
+      256,
+      256,
+      64
+     ],
+     "supports_32bit_float_filtering": true
+    }
    }
   },
   "nested-pan": {
@@ -68,56 +72,142 @@
    "fields": 30
   },
   "stack-wrap": {
-   "fields": 32,
+   "fields": 50,
    "gaps": {
-    "stack-wrap-00-enter": [
-     "parity.stackwrap.metrics.frame",
-     "parity.stackwrap.swiftui.0.frame",
-     "parity.stackwrap.swiftui.1.frame",
-     "parity.stackwrap.swiftui.2.frame",
-     "parity.stackwrap.swiftui.3.frame",
-     "parity.stackwrap.uikit.0.frame",
-     "parity.stackwrap.uikit.1.frame",
-     "parity.stackwrap.uikit.2.frame",
-     "parity.stackwrap.uikit.3.frame"
-    ],
-    "stack-wrap-01-long": [
-     "parity.stackwrap.metrics.frame",
-     "parity.stackwrap.swiftui.0.frame",
-     "parity.stackwrap.swiftui.1.frame",
-     "parity.stackwrap.swiftui.2.frame",
-     "parity.stackwrap.swiftui.3.frame",
-     "parity.stackwrap.uikit.0.frame",
-     "parity.stackwrap.uikit.1.frame",
-     "parity.stackwrap.uikit.2.frame",
-     "parity.stackwrap.uikit.3.frame"
-    ]
+    "stack-wrap-00-enter": {
+     "parity.stackwrap.metrics.frame": [
+      16.0,
+      411.7,
+      267.3,
+      14.3
+     ],
+     "parity.stackwrap.swiftui.0.frame": [
+      26.0,
+      303.3,
+      225.7,
+      20.3
+     ],
+     "parity.stackwrap.swiftui.1.frame": [
+      26.0,
+      327.7,
+      191.0,
+      18.0
+     ],
+     "parity.stackwrap.swiftui.2.frame": [
+      26.0,
+      349.7,
+      193.3,
+      18.0
+     ],
+     "parity.stackwrap.swiftui.3.frame": [
+      26.0,
+      371.7,
+      193.7,
+      18.0
+     ],
+     "parity.stackwrap.uikit.0.frame": [
+      26.0,
+      185.0,
+      350.0,
+      20.3
+     ],
+     "parity.stackwrap.uikit.1.frame": [
+      26.0,
+      209.3,
+      350.0,
+      18.0
+     ],
+     "parity.stackwrap.uikit.2.frame": [
+      26.0,
+      231.3,
+      350.0,
+      18.0
+     ],
+     "parity.stackwrap.uikit.3.frame": [
+      26.0,
+      253.3,
+      350.0,
+      18.0
+     ]
+    },
+    "stack-wrap-01-long": {
+     "parity.stackwrap.metrics.frame": [
+      16.0,
+      575.7,
+      259.7,
+      14.3
+     ],
+     "parity.stackwrap.swiftui.0.frame": [
+      26.0,
+      385.3,
+      347.7,
+      42.3
+     ],
+     "parity.stackwrap.swiftui.1.frame": [
+      26.0,
+      431.7,
+      343.3,
+      38.0
+     ],
+     "parity.stackwrap.swiftui.2.frame": [
+      26.0,
+      473.7,
+      343.3,
+      38.0
+     ],
+     "parity.stackwrap.swiftui.3.frame": [
+      26.0,
+      515.7,
+      343.3,
+      38.0
+     ],
+     "parity.stackwrap.uikit.0.frame": [
+      26.0,
+      185.0,
+      350.0,
+      42.3
+     ],
+     "parity.stackwrap.uikit.1.frame": [
+      26.0,
+      231.3,
+      350.0,
+      38.0
+     ],
+     "parity.stackwrap.uikit.2.frame": [
+      26.0,
+      273.3,
+      350.0,
+      38.0
+     ],
+     "parity.stackwrap.uikit.3.frame": [
+      26.0,
+      315.3,
+      350.0,
+      38.0
+     ]
+    }
    }
   },
   "table-footer": {
    "fields": 54,
-   "gaps": {
+   "noisy": {
     "table-footer-00-enter": [
      "content_h",
      "footer_minY"
     ]
-   },
-   "noisy": [
-    "table-footer-00-enter: content_h",
-    "table-footer-00-enter: footer_minY"
-   ]
+   }
   },
   "tabs": {
    "fields": 45
   },
   "textkit-bidi-layout": {
-   "fields": 23,
+   "fields": 26,
    "gaps": {
-    "textkit-bidi-layout-01-measure": [
-     "layout_cjk_200",
-     "layout_cjk_280",
-     "layout_cjk_360"
-    ]
+    "textkit-bidi-layout-01-measure": {
+     "layout_cjk_200": "3|84e3ce4a17490900|64e6a5a5a02e661d|22+11|ea4d3a468221fec0",
+     "layout_cjk_280": "2|cb3793db62c5d4c5|0371faeb94b44c53|none|811c3698b6ff8bea",
+     "layout_cjk_360": "2|69aed756c3db145d|0371faeb94b44c53|none|78b17aacfac56a4c"
+    }
    }
   },
   "tls-trust": {

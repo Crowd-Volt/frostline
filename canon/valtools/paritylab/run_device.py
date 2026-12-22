@@ -393,8 +393,9 @@ class Runner:
         except StepError as exc:
             print(f"device {self.device.name} did not stop cleanly: {exc}", file=sys.stderr)
 
-    def recover(self) -> bool:
-        """Back on the home catalog, by its button or by a relaunch. True when it took a relaunch."""
+    def recover(self, relaunch: bool = True) -> bool:
+        """Back on the home catalog, by its button or by a relaunch. True when only a relaunch does it: the app died, or the
+        last probe left it where its home button does not reach. gate.py fails a run that needed one."""
         if self.background:
             try:
                 self.do_activate({})
@@ -410,6 +411,8 @@ class Runner:
             self.wait_for(CATALOG_ID, timeout=1)
             return False
         except StepError:
+            if not relaunch:
+                return True
             self.device.call("relaunch", timeout=180)
             self.background = False
             self.wait_for(CATALOG_ID, timeout=30)
@@ -474,8 +477,9 @@ def record(runner: Runner, probes: dict[str, list[dict]], out: Path) -> None:
     capture.mkdir(parents=True)
     started = time.monotonic()
     summary = run_flow(runner, probes, capture, log=lambda line: print(line, flush=True))
+    home_at_end = not runner.recover(relaunch=False)  # or an app that died in the last probe would pass
     seconds = round(time.monotonic() - started, 1)
-    (out / "run.json").write_text(json.dumps({"seconds": seconds, "probes": summary}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    (out / "run.json").write_text(json.dumps({"seconds": seconds, "home_at_end": home_at_end, "probes": summary}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     count = {name: sum(p["outcome"] == name for p in summary.values()) for name in ("pass", "fail", "not_driven")}
     print(f"ran {len(summary)} probes in {seconds:.1f}s: {count['pass']} pass, {count['fail']} fail, {count['not_driven']} not driven", flush=True)
 
