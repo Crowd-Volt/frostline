@@ -33,7 +33,8 @@ MemoryMin=256M
 # The CPU: once an account runs several devices they share every host CPU (#2519), the host's reserved ones too, so the core and the
 # flow runners in it would compete with each device as an equal. The core sits in the account's app.slice beside the devices' slice
 # (app-frostline.slice), and weighs more than that slice's default 100: under full load it still gets the CPU when it asks; idle, the
-# weight costs nothing. On a box where the core is moved into the slice (docs/DEV-BOX.md) it weighs against each launch unit.
+# weight costs nothing. Where a box's own drop-in moves the core into the slice (docs/DEV-BOX.md: why not to), it weighs against each
+# launch unit.
 CPUWeight=400
 TasksMax=512
 # The core's verbs (status, look, input) answer while a share device boots with its launch boost (cpu.weight 1000 for 12 s at most,
