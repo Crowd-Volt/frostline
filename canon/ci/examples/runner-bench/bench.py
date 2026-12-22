@@ -263,7 +263,7 @@ class Frostline:
             if not r['ok']:
                 staging = 'no room' in r['why'].lower()
                 return {'ok': False, 'why': r['why'], 'start_s': took, 'reason': 'staging limit, not a device limit' if staging else 'refused'}
-            if not (seen := self.open(f'bench-{i}'))[0]:
+            if not (seen := opened(self, f'bench-{i}'))[0]:
                 return {'ok': False, 'why': f'bench-{i} never showed the screen: {seen[1]}', 'start_s': took}
             took.append(round(time.monotonic() - t, 2))
             have.append(f'bench-{i}')
@@ -274,7 +274,7 @@ class Frostline:
         return r['ok'], '' if r['ok'] else r['why']
 
     def open(self, dev: str) -> Tapped:
-        return self.cli(dev, SCREEN, counter(0), 60)
+        return self.cli(dev, SCREEN, counter(0), 30)
 
     def reset(self, dev: str) -> Tapped:
         return self.cli(dev, RESET, counter(0), 30)
@@ -340,9 +340,9 @@ class X86Sim:
             dev = dev.split('\n', 1)[0].strip()
             if not ok:
                 return {'ok': False, 'why': err.strip()[-600:], 'start_s': took}
-            seen = self.launch(dev)
+            seen = self.install(dev, os.environ['BENCH_APP'])
             if seen[0]:
-                seen = self.open(dev)
+                seen = opened(self, dev)
             if not seen[0]:
                 return {'ok': False, 'why': f'{dev} never showed the app: {seen[1]}', 'start_s': took}
             have.append(dev)
@@ -356,13 +356,12 @@ class X86Sim:
             if again:
                 log(f'{dev}: {why[-1]}: the app is ended and started')
                 self.x('terminate', dev, BUNDLE)
-            ok, _, err = self.x('launch', dev, BUNDLE)
-            end, screen = time.monotonic() + 60, err
+            ok, screen = self.start(dev)
+            end = time.monotonic() + 60
             while ok and time.monotonic() < end:
                 screen = self.server().call('snapshot', {'phone': dev})[1]
-                back = self.reset if f'"{RESET}"' in screen else self.open if f'"{SCREEN}"' in screen else None
-                if back:
-                    ok, said = back(dev)
+                if f'"{RESET}"' in screen or f'"{SCREEN}"' in screen:
+                    ok, said = opened(self, dev, again=f'"{RESET}"' in screen)
                     if ok:
                         return True, ''
                     screen = f'{said} / {screen}'
@@ -371,23 +370,18 @@ class X86Sim:
             why.append(screen.strip()[:900])
         return False, ' // '.join(why)
 
-    def launch(self, dev: str) -> Tapped:
-        """the app that came with the saved state, asked for twice; where that does not start, the app installed on the device
-        itself, as for the first verified tap"""
-        ok, _, err = self.x('launch', dev, BUNDLE)
-        if ok or not (app := os.environ.get('BENCH_APP')):
-            return ok, err.strip()[-600:]
-        said = err.strip()[-600:]
-        log(f"{dev}'s log of the app:\n{self.x('--phone', dev, 'logs', BUNDLE, timeout=60)[1][-2500:]}")
-        time.sleep(min(10, STEADY_S))
-        if self.x('launch', dev, BUNDLE)[0]:
-            self.notes.append({'device': dev, 'what': 'started the app at the second launch', 'said': said})
-            return True, ''
-        self.notes.append({'device': dev, 'what': 'did not start the app of its saved state, so the app was installed on it', 'said': said})
-        ok, _, err = self.x('install', dev, app, env={'X86SIM_APP_AOT': '0'})
-        if ok:
+    def start(self, dev: str) -> Tapped:
+        """the app in front. Right after an install iOS can answer Busy (`is installing or uninstalling`): asked again, for 2 minutes"""
+        end = time.monotonic() + 120
+        while True:
             ok, _, err = self.x('launch', dev, BUNDLE)
-        return ok, err.strip()[-600:]
+            if ok or 'Busy' not in err or time.monotonic() > end:
+                return ok, err.strip()[-900:]
+            time.sleep(min(2, STEADY_S))
+
+    def install(self, dev: str, app: str) -> Tapped:
+        ok, _, err = self.x('install', dev, app, env={'X86SIM_APP_AOT': '0'})
+        return self.start(dev) if ok else (ok, err.strip()[-900:])
 
     def server(self) -> Mcp:
         self.mcp = self.mcp or Mcp('x86sim', 'mcp', env={'X86SIM_OCR': '0'})
@@ -410,8 +404,8 @@ class X86Sim:
         return False, said[:600]
 
     def open(self, dev: str) -> Tapped:
-        ok, said = self.server().call('wait_for', {'phone': dev, 'target': SCREEN, 'timeout': 300}, 360)
-        return self.press(dev, SCREEN, counter(0), 'expect', 120) if ok else (ok, said[:600])
+        ok, said = self.server().call('wait_for', {'phone': dev, 'target': SCREEN, 'timeout': 120}, 180)
+        return self.press(dev, SCREEN, counter(0), 'expect', 30) if ok else (ok, said[:600])
 
     def reset(self, dev: str) -> Tapped:
         return self.press(dev, RESET, counter(0), 'expect', 30)
@@ -424,6 +418,20 @@ class X86Sim:
 
 
 Side = Frostline | X86Sim
+
+
+def opened(side: Side, dev: str, again: bool = False) -> Tapped:
+    """the counter's screen, at zero. The tap that opens it can be lost like any other: it is tried three times, and a lost one is
+    written down"""
+    for _ in range(3):
+        ok, why = side.reset(dev) if again else (False, '')
+        if not ok:
+            ok, why = side.open(dev)
+        if ok:
+            return True, ''
+        side.notes.append({'device': dev, 'what': 'needed another tap to open the screen', 'said': why})
+        again = True
+    return False, why
 
 
 def side_of(name: str) -> Side:
@@ -703,9 +711,8 @@ def first(side: Side, app: str) -> dict:
         step('device taken', (ok, err[-600:]))
         ok, _, err = side.x('install', dev, app)
         step('app installed', (ok, err[-600:]))
-        ok, _, err = side.x('launch', dev, BUNDLE)
-        step('app launched', (ok, err[-600:]))
-    step('screen open', side.open(dev))
+        step('app launched', side.start(dev))
+    step('screen open', opened(side, dev))
     step('first verified tap', side.tap(dev, 1, side.methods[0]))
     start = job_start()
     return {'began': t0, 'steps': steps, 'job_start': start, 'workarounds': side.notes,
@@ -726,7 +733,7 @@ def main() -> int:
     p.add_argument('--idle-seconds', type=float, default=20)
     p.add_argument('--busy-seconds', type=float, default=45)
     p.add_argument('--paced-seconds', type=float, default=40)
-    p.add_argument('--minutes', type=float, default=75)
+    p.add_argument('--minutes', type=float, default=100)
     p = sub.add_parser('result')
     p.add_argument('side', choices=SIDES)
     p.add_argument('--to', required=True)

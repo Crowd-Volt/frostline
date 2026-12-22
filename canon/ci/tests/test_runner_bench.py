@@ -33,7 +33,8 @@ class Fake(unittest.TestCase):
 
     def bench(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         e = {**os.environ, 'PATH': f"{self.tmp / 'bin'}:{os.environ['PATH']}", 'BENCH_OUT': str(self.tmp / 'out'),
-             'FAKE_STATE': str(self.tmp / 'state'), 'BENCH_STEP_S': '0.05', 'BENCH_STEADY_S': '0.2', 'BENCH_TAP_LIMIT_S': '0.3', 'BENCH_PACE_S': '0.1', **env}
+             'FAKE_STATE': str(self.tmp / 'state'), 'BENCH_STEP_S': '0.05', 'BENCH_STEADY_S': '0.2', 'BENCH_TAP_LIMIT_S': '0.3', 'BENCH_PACE_S': '0.1',
+             'BENCH_APP': '/nowhere/App.app', **env}
         r = subprocess.run([sys.executable, str(BENCH / 'bench.py'), *args], capture_output=True, text=True, timeout=120, env=e)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         return r
@@ -104,10 +105,10 @@ class Ladder(Fake):
         self.assertIsNone(r['ladder']['stop'])
         self.assertEqual(r['ladder']['rungs'][1]['busy'][0]['failed'], 0)
 
-    def test_x86sims_saved_app_that_does_not_start_is_installed_and_said(self) -> None:
-        r = self.run_side('x86sim', FAKE_SAVED_APP='0', BENCH_APP='/nowhere/App.app')
-        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2, 3])
-        self.assertEqual({n['said'] for n in r['ladder']['workarounds']}, {'Process failed to launch.'})
+    def test_x86sims_app_is_asked_for_again_while_ios_is_busy_installing_it(self) -> None:
+        r = self.run_side('x86sim', '1,2', FAKE_BUSY='3')
+        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2])
+        self.assertIsNone(r['ladder']['stop'])
 
     def test_a_way_of_tapping_that_fails_is_reported_and_dropped(self) -> None:
         r = self.run_side('frostline', FAKE_MCP_MAX='1')

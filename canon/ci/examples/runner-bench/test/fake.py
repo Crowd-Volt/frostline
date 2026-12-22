@@ -3,7 +3,7 @@
 tools the bench uses, over a counter per device in $FAKE_STATE. $FAKE_ROOM devices fit. $FAKE_DROP=N: every Nth tap on the
 counter's button is answered as delivered and does nothing. $FAKE_STAGING=N: the first N starts answer `no room`.
 $FAKE_MCP_MAX=N: with more than N devices every tap over Frostline's MCP is refused.
-$FAKE_GONE=S: after its 5th tap a device answers nothing for S seconds. $FAKE_SAVED_APP=0: x86Sim's saved app does not launch.
+$FAKE_GONE=S: after its 5th tap a device answers nothing for S seconds. $FAKE_BUSY=N: on x86Sim the first N launches after an install answer Busy.
 $FAKE_RELAUNCH=1: x86Sim's launch starts the app anew, on its first screen."""
 import json
 import os
@@ -122,10 +122,11 @@ def x86sim(a: list[str]) -> int:
         (STATE / f'.{free[0].name}.held').write_text('')
         print(free[0].name)
     elif a[0] == 'install':
-        (STATE / f'.{a[1]}.installed').write_text('')
-    elif a[0] == 'launch' and os.environ.get('FAKE_SAVED_APP') == '0' and not (STATE / f'.{a[1]}.installed').exists():
-        print('Process failed to launch.', file=sys.stderr)
-        return 3
+        (STATE / f'.{a[1]}.busy').write_text(os.environ.get('FAKE_BUSY', '0'))
+    elif a[0] == 'launch' and (left := int((STATE / f'.{a[1]}.busy').read_text())):
+        (STATE / f'.{a[1]}.busy').write_text(str(left - 1))
+        print('for reason: Busy ("Application is installing or uninstalling, and cannot be launched")', file=sys.stderr)
+        return 1
     elif a[0] == 'launch' and os.environ.get('FAKE_RELAUNCH') == '1':
         (STATE / a[1]).write_text('')
     else:

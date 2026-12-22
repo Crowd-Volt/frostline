@@ -51,7 +51,7 @@ At 1, 2, 3, 4, 5, 6, 8, 10 and more devices, each with the app open:
 4. Every device taps without a pause for 45 seconds, all at once. A tap can then also wait for the screen to settle from the
    one before it.
 
-It stops when the tool refuses another device, when more than 5% of the taps at a count fail, or after 75 minutes. The result
+It stops when the tool refuses another device, when more than 5% of the taps at a count fail, or after 100 minutes. The result
 says which. If only some of the new devices came up, that count is measured too.
 
 Frostline has a second limit that is not about devices: how many files it unpacks at once for one account (`no room to unpack
@@ -75,8 +75,7 @@ With [its own CI script](https://github.com/x86sim/x86sim/blob/v0.18.0/docs/CI.m
 as its docs advise for many devices on one host:
 
 - the `lean` feature set, which its docs mean for headless test pools
-- every device a copy of one saved state that has the app in it. If a copy does not start that app, it is installed on the
-  device, and the result says so
+- every device a copy of one saved state, and the app installed on each
 - iOS's code translated ahead of time, as `prepare` does it. The app's code is not (`X86SIM_APP_AOT=0`): x86Sim's image had no
   room for it (`slab full, 1 chunks stay lazy`), and each install would write the whole image again
 - swap on zram only, half of RAM, and KSM on
