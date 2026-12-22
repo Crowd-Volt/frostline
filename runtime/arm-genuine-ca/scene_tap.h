@@ -792,11 +792,32 @@ static inline void st_msg_hello(st_buf *out, double w, double h, double scale, d
     st_vu(&p, features); st_str(&p, device, device ? strlen(device) : 0);
     st_frame(out, ST_HELLO, &p); free(p.p);
 }
-/* CLOCK (1.1: appended vu orientation, 0 portrait left out; sent at once when it changes) */
-static inline void st_msg_clock(st_buf *out, double media, uint64_t mono_ns, double scale, unsigned orientation) {
-    st_buf p = {0}; st_f64(&p, media); st_u64(&p, mono_ns); st_f32(&p, scale);
+/* CLOCK: rate is how fast media time runs against the host's clock (1 live, 1/N under --time-scale N, 0 while the clocks are held).
+ * (1.1: appended vu orientation, 0 portrait left out; sent at once when it changes) */
+static inline void st_msg_clock(st_buf *out, double media, uint64_t mono_ns, double rate, unsigned orientation) {
+    st_buf p = {0}; st_f64(&p, media); st_u64(&p, mono_ns); st_f32(&p, rate);
     if (orientation) st_vu(&p, orientation & 3);
     st_frame(out, ST_CLOCK, &p); free(p.p);
+}
+/* The rate a CLOCK says. page: the device's time page (app-runner run.py TimePage, layout 2, little endian 64-bit words: seq, magic,
+ * pend[2], slice, then two slots of five that begin with N; slot[seq & 1] is in force), NULL when the launch has none: then N is
+ * launch_n (FROSTLINE_TIME_SCALE). held: a frame step's take runs, so media stands between its steps. */
+static inline double st_clock_rate(const volatile void *page, double launch_n, int held) {
+    if (held) return 0;
+    double n = launch_n;
+    if (page) {
+        const volatile uint64_t *w = (const volatile uint64_t *)page;
+        for (int i = 0; i < 4; i++) {   /* a switch writes the other slot, then seq: the same seq after the read is a whole slot */
+            uint64_t seq = __atomic_load_n(&w[0], __ATOMIC_ACQUIRE), v = __atomic_load_n(&w[5 + 5 * (seq & 1)], __ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&w[0], __ATOMIC_ACQUIRE) == seq) { n = (double)v; break; }
+        }
+    }
+    return n >= 1 && n <= 1000 ? 1 / n : 1;
+}
+/* A CLOCK is due: a second after the last, at once when the rate is another one, and in a held clock with every step that moved media
+ * (an animation the app started moves with media alone: no commit says so). */
+static inline int st_clock_due(double rate, double sent, double media, double sent_media, uint64_t now, uint64_t sent_ns) {
+    return !sent_ns || rate != sent || (rate == 0 && media != sent_media) || now - sent_ns >= 1000000000ull;
 }
 static inline void st_msg_bye(st_buf *out, const char *why) {
     st_buf p = {0}; st_str(&p, why, strlen(why)); st_frame(out, ST_BYE, &p); free(p.p);

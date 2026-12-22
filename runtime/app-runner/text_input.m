@@ -3144,9 +3144,9 @@ static void remotehosts_into(NSMutableDictionary *result) {
  *
  * Every display-link tick walks the app's visible windows' layer trees (depth first, at most `layers` layers) and writes the
  * layers whose presentation values changed since the previous tick to /frames/frostline-motion.jsonl (one JSON object per
- * line). A layer under a running CA animation (its own or an ancestor's animationKeys) is read through -presentationLayer, so
- * the values are what the render server draws at that media time (the same animation evaluation, INFERRED from CA's model;
- * DisplayHost composes the app's committed tree plus those animations); other layers are read from the model tree.
+ * line). A layer that something moves, itself or an ancestor, is read through -presentationLayer (ms_moves), so the values are what the
+ * render server draws at that media time (the same evaluation, INFERRED from CA's model; DisplayHost composes the app's committed tree
+ * plus those animations); other layers are read from the model tree.
  *   {"k":"meta",...}                      once per segment: pid, screen, orientation, caps, clocks
  *   {"k":"L","id":7,"p":3,"c":"CALayer","v":"UILabel","ax":"Card","ai":"card","n":"name"}   first sight of a layer (and per segment)
  *   {"k":"F","n":12,"t":<CACurrentMediaTime>,"m":<CLOCK_MONOTONIC s>,"ts":<link.timestamp>,"tt":<link.targetTimestamp>,
@@ -3232,18 +3232,28 @@ static void ms_layer_record(CALayer *l, uint32_t i, uint32_t parent) {
     NSData *data = [o dataUsingEncoding:NSUTF8StringEncoding]; ms_write(data.bytes, data.length);
     ms.known[i] = 1; ms.lab_emitted++;
 }
-typedef struct { NSMutableString *ch; long count; } ms_walk_t;
+typedef struct { NSMutableString *ch; long count; CGPoint at; } ms_walk_t;   /* at: the window layer's own place on the screen */
+/* Does something move this layer on the screen? A CA animation, or a presentation modifier: UIKit slides the pages of a push, a pop and the
+ * zoom transition and opens its menus with modifiers and no animation key, the model values being the end from the first tick. Asking for keys
+ * alone, those looked like jumps (MEASURED on 26.5 over 8 movements: the keys miss 1 to 948 layer reads each, keys and modifiers 0 to 6). */
+@interface CALayer (FrostlineModifiers)
+- (NSArray *)presentationModifiers;
+@end
+static BOOL ms_moves(CALayer *l) {
+    static int asks = -1; if (asks < 0) asks = [CALayer instancesRespondToSelector:@selector(presentationModifiers)];
+    return l.animationKeys.count > 0 || (asks && l.presentationModifiers.count > 0);
+}
 static void ms_walk(CALayer *l, CALayer *root, uint32_t parent, BOOL anim, float eo, int depth, ms_walk_t *w) {
     if (w->count >= ms.cap_layers) { ms.truncated_layers++; return; }
     uint32_t i = ms_id(l);
     if (!i) return;
     w->count++;
     if (!ms.known[i]) ms_layer_record(l, i, parent);
-    BOOL a = anim || l.animationKeys.count > 0;
+    BOOL a = anim || ms_moves(l);
     CALayer *p = a ? (l.presentationLayer ?: l) : l;
     CALayer *r = a ? (root.presentationLayer ?: root) : root;
     CGRect f = [p convertRect:p.bounds toLayer:r];
-    CGPoint ro = r.frame.origin;   /* the window layer's own place on the screen */
+    CGPoint ro = a ? r.frame.origin : w->at;   /* asked once per window for what stands still: most layers, most of the time */
     CATransform3D m = p.transform;
     double sx = sqrt(m.m11 * m.m11 + m.m12 * m.m12), rot = atan2(m.m12, m.m11), sy = sx > 1e-9 ? (m.m11 * m.m22 - m.m12 * m.m21) / sx : 0;
     float op = p.opacity, e = eo * op; BOOL hid = p.isHidden;
@@ -3281,7 +3291,7 @@ static void ms_stop(const char *why);
         }
         [windows sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
             return a.windowLevel < b.windowLevel ? NSOrderedAscending : a.windowLevel > b.windowLevel ? NSOrderedDescending : NSOrderedSame; }];
-        @try { for (UIWindow *win in windows) ms_walk(win.layer, win.layer, 0, NO, 1.0f, 0, &w); }
+        @try { for (UIWindow *win in windows) { w.at = win.layer.frame.origin; ms_walk(win.layer, win.layer, 0, NO, 1.0f, 0, &w); } }
         @catch (NSException *x) { fprintf(stderr, "frostline-motion walk exception %s\n", x.name.UTF8String ?: "?"); }
     }
     /* layers seen last tick and not this one */

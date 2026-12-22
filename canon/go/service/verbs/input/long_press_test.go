@@ -9,6 +9,7 @@ import (
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/schema"
 	inputverbs "frostline/service/verbs/input"
 )
@@ -72,6 +73,9 @@ func TestALongPressOnATextOrARefGoesWhereTheTapWouldAndAMissIsNotFound(t *testin
 	if got.outcome.Code != 7 || len(b2.sent) != 0 {
 		t.Fatalf("outcome %+v", got.outcome)
 	}
+	b2.resolveErr = &inputverbs.TapFallbackError{Why: "text-miss", Err: errors.New("miss"), Cut: &observe.TreeCut{Slow: true}}
+	has(t, b2.run("d", "tap", "--text", "Nowhere", "--hold-ms", "15000"),
+		`"message":"no visible text 'Nowhere', but part of the app was not read: it answered too slowly"`)
 }
 
 func TestALongPressUnderAFrameStepTakeIsQueued(t *testing.T) {

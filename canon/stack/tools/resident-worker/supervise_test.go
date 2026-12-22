@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestClaimBoundWait(t *testing.T) {
@@ -411,4 +412,53 @@ func TestUnitEnded(t *testing.T) {
 	if s.unitOOM() {
 		t.Fatal("a clean stop is not an out-of-memory end")
 	}
+}
+
+// A live hook keeps the daemon's old socket in place for as long as it holds the device's names. The repair looks at it, and each look
+// starts Python: it is asked for every few seconds, not on every pass, which the end of the last one is enough to start.
+func TestAHookThatStaysIsNotRepairedOnEveryPass(t *testing.T) {
+	dir := t.TempDir()
+	hook, steps, step := filepath.Join(dir, "mDNSResponder.fwd-real"), filepath.Join(dir, "steps"), filepath.Join(dir, "step.sh")
+	for path, text := range map[string]string{hook: "", steps: "", step: "#!/bin/sh\necho \"$2\" >> " + steps + "\necho '{}'\n"} {
+		if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := newSupervisor(map[string]any{
+		"sid": "s", "stop_file": filepath.Join(dir, "stop"), "state_dir": dir, "runsh_pid": float64(os.Getpid()),
+		"step_argv": []any{step, "--step"}, "repair_real": hook,
+	}, nil)
+	if s == nil {
+		t.Fatal("no supervisor")
+	}
+	asked := func() int {
+		text, err := os.ReadFile(steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(text), "repair")
+	}
+	passes := func() {
+		for range 40 {
+			time.Sleep(10 * time.Millisecond) // a step ends meanwhile
+			_, _ = syscall.Write(s.wakeW, []byte{1})
+			if _, done := s.iter(); done {
+				t.Fatal("the supervisor ended")
+			}
+		}
+	}
+	began := time.Now()
+	passes()
+	if got, most := asked(), 1+int(time.Since(began)/(5*time.Second)); got < 1 || got > most {
+		t.Errorf("%d repairs in 40 passes, want 1 to %d", got, most)
+	}
+	if s.repairNext > wall()+5 {
+		t.Errorf("the next repair is %.0f s away", s.repairNext-wall())
+	}
+	before := asked()
+	s.repairNext = wall()
+	if passes(); asked() == before {
+		t.Error("a repair is not asked for again")
+	}
+	s.endSteps(time.Second)
 }

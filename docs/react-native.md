@@ -67,11 +67,27 @@ The commands on this page are the same for both.
 
 ## Before the first run
 
-**1. Register one development build.** Build it for the arm64 iOS simulator with Xcode, on a Mac or a macOS CI runner:
+**1. Register one development build.** That is a Debug build for the arm64 iOS simulator. Xcode makes it, on a Mac or a macOS CI
+runner. `prebuild` asks for a bundle identifier; a run with nobody to ask needs it in `app.json` first:
+`"ios": {"bundleIdentifier": "com.example.myapp"}`, inside `"expo"`. In your Expo project there:
+
+```sh
+npx expo install expo-dev-client                   # once: the development client
+npx expo prebuild --platform ios                   # bare React Native: (cd ios && pod install), and no expo-dev-client
+xcodebuild build -workspace ios/MyApp.xcworkspace -scheme MyApp -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -derivedDataPath build
+scp -r build/Build/Products/Debug-iphonesimulator/MyApp.app you@BOX:
+```
+
+`MyApp` is your app's name as `prebuild` writes it under `ios/`. MEASURED 2026-12-22: a new Expo SDK 55 project, built this
+way with Xcode 27.3, runs on the iOS 26.5 device. Then, on the box:
 
 ```sh
 frostline app add MyApp.app --name MyApp
 ```
+
+A Release build does not work here: it shows the JavaScript inside it and never asks Metro. `rn up` says so. To change the
+JavaScript of a Release build, use [`rn push`](#release-builds-without-a-mac).
 
 Expo's Metro advertises itself over Bonjour on UDP 5353 unless you start it with `EXPO_UNSTABLE_BONJOUR=0`, as below. Where
 devices run as your own user, a device cannot start beside it: `rn up` fails with "UDP/5353 still held by this user" and says
@@ -209,6 +225,7 @@ Metro for, and `forward.log` what the box said.
 | What you see | What to do |
 |---|---|
 | `preflight`, naming a port | start that server on `127.0.0.1`, or drop the port. The device was not touched |
+| "is a release build" | add a development build, or use [`rn push`](#release-builds-without-a-mac) |
 | `cold-bundle` | Metro could not build the bundle: read Metro's own output, then run `rn up` again |
 | a red error screen after an edit | `frostline look` prints its text, with the file, the line and the code. Fix it and save; if the red screen stays, run `rn reload` |
 | the device is already up | `frostline down`, then `rn up` again |

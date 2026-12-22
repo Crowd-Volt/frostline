@@ -56,7 +56,7 @@ type ctrlDevice struct {
 
 	mu     sync.Mutex
 	pinFd  int
-	pinKey [3]uint64 // generation, dev, ino
+	pinKey [4]uint64 // generation, dev, ino, and how many times this generation's app was replaced alone
 	closed bool
 }
 
@@ -80,7 +80,8 @@ func newCtrlDevice(rec map[string]any) (*ctrlDevice, error) {
 		_ = syscall.Close(fd)
 		return nil, err
 	}
-	d.pinFd, d.pinKey = fd, [3]uint64{uint64(d.startGen), st.Dev, st.Ino}
+	d.pinFd, d.pinKey = fd, [4]uint64{uint64(d.startGen), st.Dev, st.Ino, appSwaps(fdPath(fd))}
+	d.log.app(d.pinKey[3])
 	return d, nil
 }
 
@@ -160,7 +161,7 @@ func (d *ctrlDevice) pin(cur map[string]any) (int, int, error) {
 	if syscall.Stat(d.frames, &now) != nil || now.Dev != st.Dev || now.Ino != st.Ino || live != want {
 		return -1, 0, unavailable("the device is switching generations")
 	}
-	key := [3]uint64{uint64(live), st.Dev, st.Ino}
+	key := [4]uint64{uint64(live), st.Dev, st.Ino, appSwaps(fdPath(fresh))}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
@@ -176,6 +177,7 @@ func (d *ctrlDevice) pin(cur map[string]any) (int, int, error) {
 			_ = syscall.Close(d.pinFd)
 		}
 		d.pinFd, d.pinKey = nfd, key
+		d.log.app(key[3])
 	}
 	out, err := dupFD(d.pinFd)
 	if err != nil {
@@ -195,10 +197,33 @@ var (
 	publishHook  func()
 )
 
-// stillLive: the pinned directory fr is still the one at the frames path (checked right before a mailbox publication).
+// stillLive: the pinned directory fr is still the one at the frames path, and the app is still the one it was pinned for
+// (checked right before a mailbox publication).
 func (d *ctrlDevice) stillLive(fr string) bool {
 	var a, b syscall.Stat_t
-	return syscall.Stat(fr, &a) == nil && syscall.Stat(d.frames, &b) == nil && a.Dev == b.Dev && a.Ino == b.Ino
+	if syscall.Stat(fr, &a) != nil || syscall.Stat(d.frames, &b) != nil || a.Dev != b.Dev || a.Ino != b.Ino {
+		return false
+	}
+	swaps := appSwaps(fr)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.pinKey[3] == swaps
+}
+
+// appSwaps is how many times DisplayHost replaced this generation's app alone (`frostline relaunch`): the "cycle" of
+// app-only.done, 0 before the first. The frames directory and the generation stay the same then.
+func appSwaps(fr string) uint64 {
+	raw, err := readGuestFile(fr+"/app-only.done", 4096)
+	if err != nil {
+		return 0
+	}
+	var done struct {
+		Cycle uint64 `json:"cycle"`
+	}
+	if json.Unmarshal(raw, &done) != nil {
+		return 0
+	}
+	return done.Cycle
 }
 
 // dupPinned is a duplicate of the pinned frames directory's descriptor while the path still names that directory.
@@ -529,7 +554,7 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadl
 	fr := fdPath(fd)
 	switch method {
 	case "ping": // version 2: the request-ID log's identities
-		return map[string]any{"epoch": d.log.epoch, "generation": gen}, nil
+		return map[string]any{"epoch": d.log.current(), "generation": gen}, nil
 	case "seen":
 		rid, _ := isString(p["rid"])
 		return d.log.seen(gen, rid)
@@ -599,9 +624,9 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadl
 func (d *ctrlDevice) fence(p map[string]json.RawMessage) (int, error) {
 	epoch, _ := isString(p["epoch"])
 	want, _ := isInt(p["generation"], 1, 1<<31-1)
-	if epoch != d.log.epoch {
-		return 0, cfail("stale-epoch", "this control server is not the one the request was meant for; nothing was done",
-			map[string]any{"epoch": d.log.epoch})
+	if now := d.log.current(); epoch != now {
+		return 0, cfail("stale-epoch", "this control server, or the app it serves, is not the one the request was meant for; nothing was done",
+			map[string]any{"epoch": now})
 	}
 	return int(want), nil
 }

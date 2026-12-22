@@ -25,7 +25,10 @@ func TestAFrontArgumentOnASubcommandReachesItsHandler(t *testing.T) {
 		}
 	}
 	ran := 0
-	hs := map[string]handler{"net probe": {run: func(context.Context, schema.RawArgs, *Front) int { ran++; return 0 }}}
+	hs := map[string][]handler{"net probe": {{
+		handles: func() []string { return []string{"contains"} },
+		run:     func(context.Context, schema.RawArgs, *Front) int { ran++; return 0 },
+	}}}
 	call := schema.RawArgs{"action": json.RawMessage(`"probe"`), "url": json.RawMessage(`"https://x"`), "contains": json.RawMessage(`"ok"`)}
 	run := forIn(hs, &catalog, "net probe", call)
 	if run == nil {

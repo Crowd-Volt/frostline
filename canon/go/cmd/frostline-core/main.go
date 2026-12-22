@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"frostline/adapters/appstore"
+	"frostline/adapters/conditions"
 	"frostline/adapters/ctrlchan"
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/pyruntime"
@@ -45,6 +46,9 @@ import (
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "flush-prefs" {
 		os.Exit(hostfacts.TeardownFlush(os.Stdout, os.Args[2], os.Args[3]))
+	}
+	if len(os.Args) == 4 && os.Args[1] == "conditions" {
+		os.Exit(conditions.Main(os.Args[2], os.Args[3]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "stop" {
 		os.Exit(labstop.Main(context.Background(), os.Args[2:], os.Stdout, treeDown))
@@ -357,9 +361,10 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Autopsy: hostfacts.NewAutopsy(), Threads: pyruntime.Runtime{CLI: bridge.r},
 		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),
 		URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Forwards: hostfacts.NewForwards(state, bridge.owners),
-		Leased:  hostfacts.FramesLeased(state, uid, bridge.owners),
-		Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
-		Claims:  hostfacts.AppLinkRows{State: state, UID: uid, Apps: lifecycle.Reads.Apps},
+		Leased:     hostfacts.FramesLeased(state, uid, bridge.owners),
+		Browser:    &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
+		Claims:     hostfacts.AppLinkRows{State: state, UID: uid, Apps: lifecycle.Reads.Apps},
+		Conditions: &conditions.Host{State: state, Kit: home, UID: uid, Owners: bridge.owners},
 	}
 	lifecycle.WaitScreen, lifecycle.Reads.Capture, lifecycle.Reads.Locked = verbs.WaitScreen(), verbs.CaptureState, verbs.Locked
 	verbs.Stats = lifecycle.StatsHandle()

@@ -52,6 +52,7 @@ var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
 	"adapters/hostfacts/logs_linux.go:folder":                        1, // the same, to pin a log folder beneath it
 	"adapters/hostfacts/observation_orientation_linux.go:OpenFrames": 1,
 	"adapters/hostfacts/url_routes_linux.go:readAppPlist":            1, // Endpoint.Root: the configured state folder
+	"adapters/hostfacts/conditions_linux.go:ReadConditionedDevice":   1, // the configured state folder, resolved, for guest.DeviceFolder
 	"adapters/workspace/workspace.go:Staging":                        1, // Space.State: the configured state folder, resolved, for guest.DeviceFolder
 }
 

@@ -40,6 +40,8 @@ type labelScreens struct { //nolint:govet // read order
 	still time.Duration
 	// app, when set, is the app's own tree of every read.
 	app ports.AppTree
+	// cut, when set, is what every read left out.
+	cut *observe.TreeCut
 	// bar is the status bar's height in points.
 	bar     float64
 	pending bool
@@ -78,7 +80,7 @@ func (l *labelScreens) nodes() []observe.Node {
 }
 
 func (l *labelScreens) screen() ports.Screen {
-	return ports.Screen{Nodes: l.nodes(), App: l.app, Orientation: model.Portrait, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}
+	return ports.Screen{Nodes: l.nodes(), App: l.app, Cut: l.cut, Orientation: model.Portrait, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}
 }
 
 func (l *labelScreens) Read(context.Context, bool) (ports.Screen, error) { return l.screen(), nil }
@@ -549,6 +551,18 @@ func (d *anyRequest) Inject(_ context.Context, plan *model.InputPlan, id model.R
 }
 
 func (labelScreens) Scene(context.Context) ports.SceneHold { return ports.SceneShown }
+
+func TestTapLabelSaysThatAPartOfTheAppWasNotRead(t *testing.T) {
+	b, screen := labelBox(t, []observe.Node{pt(1, "9:41", "UILabel", 60, 20)})
+	screen.cut = &observe.TreeCut{Slow: true}
+	got := b.run("a", "tap", "Save")
+	has(t, got, `"error":"not-found","message":"no visible node labelled 'Save', but part of the app was not read: it answered too slowly"`)
+	has(t, got, `"truncated":true`)
+	has(t, got, `"next":"frostline wait \"Save\" --timeout 40 `)
+	if got.outcome.Code != 7 || len(b.sent) != 0 {
+		t.Fatalf("outcome %+v, plans %d", got.outcome, len(b.sent))
+	}
+}
 
 func TestTapLabelNeverPressesAControlWhoseNameOnlyContainsTheLabel(t *testing.T) {
 	b, _ := labelBox(t, []observe.Node{button(1, "SyncPlay", 361, 84), pt(2, "Home", "UILabel", 200, 84)})

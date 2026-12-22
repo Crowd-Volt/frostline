@@ -137,6 +137,11 @@ Screen: 18 labels
 $ frostline look --out home.png
 ```
 
+When a part of the app answers too slowly to be read, `look` says that it is missing and when to look again; `wait`, `expect` and
+`tap` then say so too, instead of only "not found". A label counts as gone only when the whole screen was read without it: until then
+`expect --gone` fails and `wait --gone` waits on. `--allow-unread` accepts the part that was not read, for an app that is always slow
+(`allowUnread: true` in a script, and in a flow's `assertNotVisible` and `extendedWaitUntil`).
+
 **Wait for something, or require it.**
 
 ```sh
@@ -155,6 +160,25 @@ $ frostline look --compare base.png --mask 0,0,402,50
 
 Limit: screens are close to Apple's Simulator, not always identical. Compare Frostline pictures with Frostline pictures.
 [How close](compatibility.md)
+
+**Check accessibility.** `--audit` looks for buttons with no label, labels that are no words (`ic_star_fill`), touch targets under
+44 x 44 points, weak contrast, and controls hidden from VoiceOver. It exits with 1 when it finds an error, or when it could not read
+all of the screen, so a script can stop on it. After the findings it says how to fix each kind; `--json` gives the same with frames.
+It also names what it could not measure, which is not a failure: text over a photo or a gradient, and what moves while it looks.
+
+```console
+$ frostline look --audit
+✗ 4 errors, 8 warnings, 2 notes (13 controls checked for labels, touch targets and contrast)
+  error    contrast           text "Pale text on white" at 16,125.7: the contrast is 1.82:1 (#BFBFBF on #FEFEFE), under 4.5:1
+  error    missing-label      button at 16,194.3: the button has no label: VoiceOver says only "button"
+  warning  label-not-readable button "ic_star_fill" at 196,194.3: the label "ic_star_fill" is an identifier, not words for a person
+  warning  touch-target       button "Close" at 144,332.7: the touch target is 17.3 x 15.3 points, under 44 x 44
+  ...
+```
+
+Limit: it reads one screen, as it is now, up to three times when it moves. It does not see cut-off text, text that ignores the text
+size, a view that takes taps and does not say it is a button, or a SwiftUI button with `.accessibilityHidden(true)`. It does not
+replace a try with VoiceOver.
 
 ## Look at animations
 

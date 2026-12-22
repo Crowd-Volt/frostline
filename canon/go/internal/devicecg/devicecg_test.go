@@ -30,6 +30,23 @@ func TestInText(t *testing.T) {
 	}
 }
 
+// A device's connections come from its own unit, or from the conditions keeper that dials for it; the keeper is no process of the device.
+func TestAKeeperActsForItsDevice(t *testing.T) {
+	const app = "/user.slice/user-999.slice/user@999.service/app.slice/app-frostline.slice/"
+	for path, want := range map[string]struct{ acts, in bool }{
+		app + Prefix + "h85-I-x.service":            {true, true},
+		app + Prefix + "x.service/runner":           {true, true},
+		app + KeeperPrefix + "7a0f9f86ee64.service": {true, false},
+		app + "frostline-helper-x-run.scope":        {false, false},
+		app + "x-" + KeeperPrefix + "y.service":     {false, false},
+		"/":                                         {false, false},
+	} {
+		if ActsForDevice(path) != want.acts || ActsForDevice("0::"+path+"\n") != want.acts || InPath(path) != want.in {
+			t.Errorf("%s: acts for a device %v, is in one %v", path, ActsForDevice(path), InPath(path))
+		}
+	}
+}
+
 func TestUnitDirPrefersTheSliceAndFallsBackToAppSlice(t *testing.T) {
 	manager := ManagerDir(t.TempDir(), 1001)
 	unit := Prefix + "x.service"

@@ -25,9 +25,12 @@ type searched struct {
 
 // noMatch is the failure of a search that found nothing.
 func noMatch(label string, screen *ports.Screen, report *observe.ScrollReport) *service.Failure {
-	failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).With("visible", encode(observe.VisibleNames(screen.Nodes, 60)))
+	failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s%s", observe.PyRepr(label), report.Note(), screen.Cut.But())).With("visible", encode(observe.VisibleNames(screen.Nodes, 60)))
 	if report != nil {
 		failed.Set("scroll", encode(report))
+	}
+	if screen.Cut != nil {
+		return failed.With("truncated", encode(true)).With("next", encode(screen.Cut.SearchNext(quote(label))))
 	}
 	return failed.With("next", encode("frostline look   (the visible labels), or wait LABEL --timeout 10"))
 }

@@ -244,6 +244,32 @@ PAT_BYTES = b''.join(struct.pack('<I', int(w, 16)) for w in PAT.split())
 UUID = '00112233445566778899aabbccddeeff'
 
 
+def _cache(folder: Path, install: str, symbols: dict[str, int]) -> None:
+    """A one-image, one-mapping arm64 simulator cache: the image's __TEXT (PAT at 0x1000) and its __LINKEDIT symbol table."""
+    vm, size, image = 0x1c0000000, 0x8000, 0x4000   # the cache's address and size; the image's header at vm + image
+    blob = bytearray(size)
+    blob[:16] = b'dyld_v1   arm64\0'
+    struct.pack_into('<II', blob, 16, 0x200, 1)
+    struct.pack_into('<QQQII', blob, 0x200, vm, size, 0, 5, 5)
+    struct.pack_into('<II', blob, 0x1c0, 0x300, 1)
+    struct.pack_into('<QQQII', blob, 0x300, vm + image, 0, 0, 0x400, 0)
+    blob[0x400:0x400 + len(install)] = install.encode()
+    names, table = b'\0', b''
+    for name, offset in symbols.items():
+        table += struct.pack('<IBBHQ', len(names), 0x0e, 1, 0, vm + image + offset)   # N_SECT, not external
+        names += name.encode() + b'\0'
+    at = image + 0x2000   # __LINKEDIT: the table, then the names
+    blob[at:at + len(table) + len(names)] = table + names
+    lc = struct.pack('<II16s', 0x1b, 24, bytes.fromhex(UUID))
+    lc += struct.pack('<II16sQQQQiiII', 0x19, 152, b'__TEXT', vm + image, 0x2000, image, 0x2000, 5, 5, 1, 0)
+    lc += struct.pack('<16s16sQQIIIIIIII', b'__text', b'__TEXT', vm + image + 0x1000, 0x100, image + 0x1000, 2, 0, 0, 0x80000400, 0, 0, 0)
+    lc += struct.pack('<II16sQQQQiiII', 0x19, 72, b'__LINKEDIT', vm + at, 0x1000, at, 0x1000, 1, 1, 0, 0)
+    lc += struct.pack('<IIIIII', 0x2, 24, at, len(symbols), at + len(table), len(names))
+    blob[image:image + 32 + len(lc)] = struct.pack('<IiiIIIII', 0xfeedfacf, 0x0100000c, 0, 6, 4, len(lc), 0, 0) + lc
+    blob[image + 0x1000:image + 0x1000 + len(PAT_BYTES)] = PAT_BYTES
+    (folder / S.CACHE_BASE).write_bytes(blob)
+
+
 class ResolveNeverTrustsTheHint(unittest.TestCase):
     def anchor(self, **kw):
         a = {'id': 'x', 'library': 'X', 'symbol': 'marker', 'kind': 'uuid_symbol_pattern', 'uuid': 'ff' * 16,
@@ -288,6 +314,44 @@ class ResolveNeverTrustsTheHint(unittest.TestCase):
             self.assertEqual((r['status'], r['how'], r['offset']), ('resolved', 'pinned identity', 0x1000))
             r = S.resolve_anchor(dict(a, uuid='ab' * 16), img)
             self.assertEqual(r['status'], 'human')
+
+    def test_an_interior_site_that_moved_is_found_in_its_function(self):
+        body = struct.pack('<4I', *[0xd503201f] * 4) + PAT_BYTES + struct.pack('<4I', *[0xd503201f] * 4)
+        a = self.anchor(site_position='interior', symbol_offset=0x18, symbol_offset_hex='0x18')
+        with tempfile.TemporaryDirectory() as t:   # the site is 0x10 into the function here, 0x18 where it was measured
+            img = _image(t, uuid_hex=UUID, pattern=body, pattern_offset=0x1000, extra_symbols={'next': 0x1020})
+            r = S.resolve_anchor(a, img)
+            self.assertEqual((r['status'], r['how'], r['offset']), ('resolved', 'pattern in function', 0x1010))
+            moved = S.apply_resolved(a, r, img)
+            self.assertEqual((moved['symbol_offset'], moved['symbol_offset_hex']), (0x10, '0x10'))
+        with tempfile.TemporaryDirectory() as t:   # the same words, but after the function's end
+            img = _image(t, uuid_hex=UUID, pattern=body, pattern_offset=0x1000, extra_symbols={'next': 0x1010})
+            self.assertEqual(S.resolve_anchor(a, img)['status'], 'human')
+        with tempfile.TemporaryDirectory() as t:   # twice in the function: nothing says which one
+            img = _image(t, uuid_hex=UUID, pattern=body + PAT_BYTES + body, pattern_offset=0x1000, extra_symbols={'next': 0x1070})
+            self.assertEqual(S.resolve_anchor(a, img)['status'], 'human')
+
+    def test_an_interior_site_with_no_pin_stays_with_the_build_it_was_measured_on(self):
+        a = self.anchor(pattern_hex=None, kind='symbol_offset', site_position='interior', symbol_offset=8, symbol_offset_hex='0x8',
+                        offset_hint=0x1008, offset_hint_hex='0x1008')
+        with tempfile.TemporaryDirectory() as t:
+            img = _image(t, uuid_hex=UUID, pattern=PAT_BYTES, pattern_offset=0x1000)
+            r = S.resolve_anchor(a, img)
+            self.assertEqual(r['status'], 'human')
+            self.assertIn('no pin', r['detail'])
+            r = S.resolve_anchor(dict(a, uuid=UUID), img)
+            self.assertEqual((r['status'], r['how'], r['offset']), ('resolved', 'symbol+offset', 0x1008))
+
+    def test_a_cached_image_is_read_with_its_own_symbols(self):
+        for stripped in (False, True):
+            with self.subTest(stripped=stripped), tempfile.TemporaryDirectory() as t:
+                _cache(Path(t), '/usr/lib/libX.dylib', {} if stripped else {'_static_function': 0x1000})
+                img = S.parse_cache_image(t, '/usr/lib/libX.dylib')
+                self.assertEqual((img['cached'], img['exports_only']), (True, stripped))
+                r = S.resolve_anchor(self.anchor(symbol='static_function', pattern_hex='11111111 22222222'), img)
+                self.assertIn('exports only' if stripped else 'words differ', r['detail'])
+                r = S.resolve_anchor(self.anchor(symbol='static_function'), img)
+                self.assertEqual((r['status'], r['how'], r['offset']), ('resolved', 'pattern' if stripped else 'symbol', 0x1000))
 
     def test_export_trie(self):
         # root: no terminal, one edge "_f" -> node with terminal (flags 0, address 0x1234)

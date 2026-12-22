@@ -887,19 +887,23 @@ static void *cvstep_thread(void *unused) {
     }
     return NULL;
 }
-static const struct cvstepctl *cvstep_map_control(const char *timePage) {   /* raw Linux calls: a host path, as D251 */
+static const void *cvstep_map_page(const char *timePage,const char *suffix) {   /* raw Linux calls: a host path, as D251 */
     char path[340];
     if(!timePage || timePage[0]!='/' || strlen(timePage)>320)return NULL;
-    snprintf(path,sizeof path,"%s.step",timePage);
+    snprintf(path,sizeof path,"%s%s",timePage,suffix);
     long fd=cvstep_sys(CVSTEP_NR_OPENAT,-100 /* AT_FDCWD */,(long)path,0 /* O_RDONLY */|02000000 /* O_CLOEXEC */|0100000 /* O_NOFOLLOW */,0);
     if(fd<0)return NULL;
     long st[16]={0};   /* Linux arm64 struct stat: st_mode at byte 16, st_size at byte 48 */
-    const struct cvstepctl *c=NULL;
+    const void *c=NULL;
     if(!cvstep_sys(CVSTEP_NR_FSTAT,fd,(long)st,0,0) && (((uint32_t *)st)[4]&0170000)==0100000 && st[6]>=4096){
         long m=cvstep_sys6(CVSTEP_NR_MMAP,0,4096,1 /* PROT_READ */,1 /* MAP_SHARED */,fd,0);
-        if(m>0 && (unsigned long)m<(unsigned long)-4096L)c=(const struct cvstepctl *)m;
+        if(m>0 && (unsigned long)m<(unsigned long)-4096L)c=(const void *)m;
     }
     cvstep_sys(CVSTEP_NR_CLOSE,fd,0,0,0);
+    return c;
+}
+static const struct cvstepctl *cvstep_map_control(const char *timePage) {
+    const struct cvstepctl *c=cvstep_map_page(timePage,".step");
     if(c && (c->magic!=0x43534c46u || c->version!=1))c=NULL;
     return c;
 }
@@ -2515,11 +2519,11 @@ static int cvPacingMode(void) {
 }
 /* scene tap (DESIGN-scene-stream phase A; scene_tap.h, scene_tap_qc.h): while a host reader holds the lease on
  * /frames/scene.demand, each pacing tick walks the contexts whose changed seed moved and appends FLS1 messages to the ring
- * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second). No lease, no page or a torn page:
+ * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second, and at once when the clock's rate changes). No lease, no page or a torn page:
  * nothing runs. A pin self-check that fails turns it off for the device. */
 #include "scene_tap_qc.h"
 static struct { int init, active, refused_logged, wfail, armed, res_logged; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks;
-                 uint64_t settle[STQ_SETTLE_WALKS + 2]; uint64_t after[3]; double media_at; } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
+                 uint64_t settle[STQ_SETTLE_WALKS + 2]; uint64_t after[3]; double media_at, clockRate, clockMedia; } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
 /* a ring write that fails (ENOSPC, EIO): the viewer's state is no longer ours, so the next commit is a SNAPSHOT, and the
  * tick counts as a strike (st_tick_end) so a full /frames is not re-walked every tick */
 static int cvst_put(const uint8_t *m, size_t n) {
@@ -2568,6 +2572,17 @@ static void cvxs_wire(stq *q) {
     }
     if (cvxs.looked > 0) { q->surf_seed = cvxs_seed; q->surf_lock = cvxs_lock; q->surf_unlock = cvxs_unlock; }
 }
+/* how fast media runs against the host's clock now (scene_tap.h st_clock_rate) */
+static double cvst_rate(void) {
+    static const uint64_t *page; static double n; static int looked;
+    if (!looked) {
+        looked = 1;
+        const char *e = getenv("FROSTLINE_TIME_SCALE"); n = e ? atof(e) : 1;
+        page = cvstep_map_page(getenv("FROSTLINE_TIME_PAGE"), "");
+        if (page && page[1] != 0x3247415053544632ull) page = NULL;   /* TimePage.MAGIC */
+    }
+    return st_clock_rate(page, n, cvstep_on() && atomic_load_explicit(&cvStepCtl->take, memory_order_acquire));
+}
 static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *), uint32_t (*changed)(void *), uint32_t (*commit)(void *), const uint32_t *ids,
                       unsigned n, uint32_t owned, uint32_t w, uint32_t h, unsigned scale, uint64_t now) {
     if (cvst.init < 0) return;
@@ -2615,8 +2630,10 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
     if (cvst.q.res < 0 && !cvst.res_logged) {
         cvst.res_logged = 1;
         fprintf(stderr, "frostline-scene-tap resolver off: %s\n", cvst.q.res_off == 1 ? "a pin is missing" : "a table check failed"); }
-    if (now - cvst.clockNS >= 1000000000ull) {
-        cvst.clockNS = now; st_buf m = {0}; st_msg_clock(&m, now_media, now, scale, 0); cvst_put(m.p, m.n); free(m.p); }
+    double rate = cvst_rate();
+    if (st_clock_due(rate, cvst.clockRate, now_media, cvst.clockMedia, now, cvst.clockNS)) {
+        cvst.clockNS = now; cvst.clockRate = rate; cvst.clockMedia = now_media;
+        st_buf m = {0}; st_msg_clock(&m, now_media, now, rate, 0); cvst_put(m.p, m.n); free(m.p); }
     if (now - cvst.statNS >= 5000000000ull) {
         if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu surf_reads=%llu surf_hits=%llu surf_cpu_ms=%.2f surf_kb=%llu surf_other=%llu surf_wait=%llu surf_spent=%llu surf_seeds=%llu surf_checks=%llu scratch_kb=%llu settle=%llu/%llu/%llu/%llu after=%llu/%llu/%llu\n",
             (unsigned long long)cvst.walks, cvst.walkNS / 1e6, (unsigned long long)cvst.q.layers, (unsigned long long)cvst.q.skipped_ctx,

@@ -13,6 +13,16 @@ import (
 // Prefix names the cgroup of every device launch unit.
 const Prefix = "ios-linux-app-"
 
+// KeeperPrefix names the unit of a device's conditions keeper (adapters/conditions). It runs outside the device, so that a cap on the
+// device does not slow it, and it dials the servers the device asks for.
+const KeeperPrefix = "frostline-conditions-"
+
+// ActsForDevice reports whether a connection made in this cgroup (a path, or a /proc/PID/cgroup text) may be a device's doing: made
+// under a device launch unit, or by a conditions keeper. What keeps devices out asks this; what lists a device's processes asks InPath.
+func ActsForDevice(cgroup string) bool {
+	return InPath(cgroup) || strings.Contains(cgroup, "/"+KeeperPrefix)
+}
+
 // InText reports whether a /proc/PID/cgroup text places the process under a device launch unit: any path component of any
 // hierarchy that starts with Prefix.
 func InText(text string) bool {
