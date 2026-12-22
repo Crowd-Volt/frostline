@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A made-up `frostline` and `x86sim` (by the name it is called under) for the runner bench's test: the few commands and MCP
 tools the bench uses, over a counter per device in $FAKE_STATE. $FAKE_ROOM devices fit. $FAKE_DROP=N: every Nth tap on the
-counter's button is answered as delivered and does nothing. $FAKE_STAGING=N: the first N starts answer `no room`."""
+counter's button is answered as delivered and does nothing. $FAKE_STAGING=N: the first N starts answer `no room`.
+$FAKE_MCP_MAX=N: with more than N devices every tap over Frostline's MCP is refused."""
 import json
 import os
 import re
@@ -34,6 +35,8 @@ def tap(dev: str, label: str) -> None:
 def tool(name: str, a: dict) -> tuple[bool, str]:
     if name == 'execute':
         dev = sys.argv[sys.argv.index('--device') + 1]
+        if len(list(STATE.glob('bench-*'))) > int(os.environ.get('FAKE_MCP_MAX', '99')):
+            return False, 'run limit: 2 concurrent runs'
         label, want = re.search(r'd\.tap\("(.+?)", \{expect: \{visible: "(.+?)"', a['script']).groups()
         tap(dev, label)
         return shown(dev) == want, shown(dev)

@@ -33,14 +33,14 @@ class Fake(unittest.TestCase):
 
     def bench(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         e = {**os.environ, 'PATH': f"{self.tmp / 'bin'}:{os.environ['PATH']}", 'BENCH_OUT': str(self.tmp / 'out'),
-             'FAKE_STATE': str(self.tmp / 'state'), 'BENCH_STEP_S': '0.05', 'BENCH_STEADY_S': '0.2', 'BENCH_TAP_LIMIT_S': '0.3', **env}
+             'FAKE_STATE': str(self.tmp / 'state'), 'BENCH_STEP_S': '0.05', 'BENCH_STEADY_S': '0.2', 'BENCH_TAP_LIMIT_S': '0.3', 'BENCH_PACE_S': '0.1', **env}
         r = subprocess.run([sys.executable, str(BENCH / 'bench.py'), *args], capture_output=True, text=True, timeout=120, env=e)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         return r
 
     def run_side(self, side: str, **env: str) -> dict:
         self.bench('facts', **env)
-        self.bench('ladder', side, '--rungs', '1,2,4', '--idle-seconds', '0.1', '--busy-seconds', '0.6', **env)
+        self.bench('ladder', side, '--rungs', '1,2,4', '--idle-seconds', '0.1', '--busy-seconds', '0.6', '--paced-seconds', '0.5', **env)
         self.bench('result', side, '--to', str(self.tmp / 'r.json'), BENCH_LABEL=side, BENCH_REPEAT='1', **env)
         return json.loads((self.tmp / 'r.json').read_text())
 
@@ -48,15 +48,18 @@ class Fake(unittest.TestCase):
 class Ladder(Fake):
     def check_full(self, side: str) -> None:
         r = self.run_side(side)
-        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2])
-        self.assertEqual((r['ladder']['stop']['at'], r['ladder']['stop']['reason']), (4, 'refused'))
+        # three fit: the count that came up when four were asked for is measured too
+        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2, 3])
+        self.assertEqual({k: r['ladder']['stop'][k] for k in ('at', 'up', 'reason')}, {'at': 4, 'up': 3, 'reason': 'refused'})
+        for b in r['ladder']['rungs'][0]['paced']:
+            self.assertIn(b['n'], (4, 5))   # one each 0.1 s for 0.5 s
         for g in r['ladder']['rungs']:
             for b in g['busy']:
                 self.assertGreater(b['n'], 0)
                 self.assertEqual((b['failed'], len(b['taps'])), (0, b['n']))
                 self.assertEqual({t[0] for t in b['taps']}, set(range(g['devices'])))
         f = B.figures(r)
-        self.assertEqual(f['devices_no_failed_tap'], 2)
+        self.assertEqual(f['devices_no_failed_tap'], 3)
 
     def test_frostline_stops_where_it_refuses(self) -> None:
         self.check_full('frostline')
@@ -79,9 +82,15 @@ class Ladder(Fake):
 
     def test_a_staging_refusal_is_a_workaround_never_the_device_limit(self) -> None:
         r = self.run_side('frostline', FAKE_STAGING='1')
-        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2])
+        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2, 3])
         self.assertEqual([n['staging_refusal'] for n in r['ladder']['workarounds']], ['no room to unpack the archive: 200000 files'])
         self.assertIn('was refused for unpacking room, not for devices', B.report([r])[1])
+
+    def test_a_way_of_tapping_that_fails_is_reported_and_dropped(self) -> None:
+        r = self.run_side('frostline', FAKE_MCP_MAX='1')
+        self.assertEqual([[b['how'] for b in g['busy']] for g in r['ladder']['rungs']], [['cli', 'mcp'], ['cli', 'mcp'], ['cli']])
+        self.assertEqual([(d['how'], d['at']) for d in r['ladder']['dropped']], [('mcp', 2)])
+        self.assertIn('run limit: 2 concurrent runs', B.report([r])[1])
 
     def test_a_staging_refusal_that_stays_is_named_as_one(self) -> None:
         r = self.run_side('frostline', FAKE_STAGING='9')
@@ -99,7 +108,7 @@ class Report(unittest.TestCase):
     @staticmethod
     def run_of(repeat: str, failed_at: int) -> dict:
         def rung(n: int) -> dict:
-            b = {'how': 'cli', 'n': 100, 'failed': 3 if n >= failed_at else 0, 'p50_ms': 100.0 * n, 'p95_ms': 900.0 * n,
+            b = {'how': 'cli', 'every_s': 0, 'n': 100, 'failed': 3 if n >= failed_at else 0, 'p50_ms': 100.0 * n, 'p95_ms': 900.0 * n,
                  'verified_per_s': 5.0 + n, 'runner': {'cores': 1.0 + n, 'used_mib': 3000 + 500 * n}}
             return {'devices': n, 'idle': {'cores': 0.5 + 0.1 * n, 'used_mib': 1000 + 1000 * n}, 'busy': [{**b, 'how': 'mcp', 'failed': 9}, b]}
         return {'side': 'frostline', 'label': 'A', 'repeat': repeat, 'run': {'sha': 'x'}, 'first': {'job_start_to_first_verified_tap_s': 300.0},
@@ -114,14 +123,16 @@ class Report(unittest.TestCase):
         self.assertAlmostEqual(one['idle_mib_each'], 1000)
         self.assertAlmostEqual(one['busy_mib_each'], 1500)
         self.assertAlmostEqual(one['idle_cores_each'], 0.1)
-        self.assertAlmostEqual(one['busy_cores_each'], 1.25)
+        self.assertAlmostEqual(one['one_busy_cores'], 1.5)
+        self.assertAlmostEqual(one['cpu_s_per_tap'], 5 / 9)
         self.assertIn('| Busy devices with no failed tap | 2 (2 to 4) |', text)
         self.assertIn('3 of 100', text)
         self.assertNotIn('`x`', text)
 
     def test_a_side_with_no_ladder_is_shown_not_dropped(self) -> None:
         r = {**self.run_of('1', 99), 'ladder': None, 'first': None, 'label': 'B'}
-        _, text = B.report([self.run_of('1', 99), r])
+        data, text = B.report([self.run_of('1', 99), r])
+        self.assertIsNone(data['figures']['B'][0]['devices_no_failed_tap'])   # not measured is not zero
         self.assertIn('### B', text)
         self.assertIn('no ladder', text)
 

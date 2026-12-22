@@ -37,17 +37,22 @@ and a stale screen all fail. The time runs from sending the tap to knowing the t
   `expect` (`expect`), and by reading `snapshot` again and again (`poll`). Its tap is sent with `after: none`, which skips its
   wait for a still screen.
 
-Both ways run at every count on each side, and the table takes the faster one.
+Both ways run at every count on each side, and the table takes the faster one. A way that fails more than 5% of its taps while the
+other works is not tried at higher counts, and the report says which, where and why.
 
 ## The ladder
 
 At 1, 2, 3, 4, 5, 6, 8, 10 and more devices, each with the app open:
 
-1. New devices start. The bench waits until the runner's CPU use stops changing (at most 2 minutes).
+1. New devices start, one after another, once the runner is calm again. The bench then waits until the tool's own background
+   work is over and the runner's CPU use stops changing (at most 2 minutes).
 2. The runner is read for 20 seconds with every device idle.
-3. Every device taps without a pause for 45 seconds, all at once, once for each way of tapping.
+3. With one device only: one tap a second for 40 seconds. No tap waits for the one before it, so this is how fast one tap is.
+4. Every device taps without a pause for 45 seconds, all at once. A tap can then also wait for the screen to settle from the
+   one before it.
 
-It stops when the tool refuses another device, when more than 5% of the taps at a count fail, or after an hour. The result says which.
+It stops when the tool refuses another device, when more than 5% of the taps at a count fail, or after 75 minutes. The result
+says which. If only some of the new devices came up, that count is measured too.
 
 Frostline has a second limit that is not about devices: how many files it unpacks at once for one account (`no room to unpack
 the archive`). The bench adds the app once and starts devices by its name, one after another. If that refusal still comes, the
@@ -59,7 +64,8 @@ result keeps its exact words under `workarounds`, the start is tried again, and 
 | p50, p95 | nearest rank over the verified taps; failed taps are counted beside them, not in them |
 | Verified taps a second | verified taps that ended inside the 45 seconds, all devices together |
 | Memory a device | (runner memory in use, less the fresh runner's before any install) / devices. In use is total less available, so file cache that can be dropped is not in it, and what devices share is counted once |
-| CPU a device | (busy cores, less those with no device up) / devices |
+| CPU a device, idle; CPU of one busy device | (busy cores, less those with no device up) / devices |
+| CPU a verified tap | busy cores / verified taps a second, at the count with the most of them |
 | Job start to first verified tap | from the start of the runner's worker process, everything downloaded and nothing cached |
 
 ## How x86Sim is set up
@@ -71,6 +77,8 @@ as its docs advise for many devices on one host:
 - every device a copy of one saved state that has the app in it, and the app's code translated ahead of time
 - swap on zram only, half of RAM, and KSM on
 - free devices left running, not frozen, because every device here is in use
+- its limit on the load average off (`x86sim limits set X86SIM_MAX_LOAD=0`). Its own preparation leaves the load over that limit,
+  and it refused the first device: `load 13.3, a boot needs it under 8.0`. Its memory limit stays on
 
 The script runs from a checkout and not through `uses: x86sim/x86sim@...`, because a hosted runner stopped while unpacking the
 repository as an action (v0.18.0, 2026-12-22):
