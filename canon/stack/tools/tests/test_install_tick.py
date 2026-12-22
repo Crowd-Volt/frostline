@@ -129,6 +129,40 @@ class Tick(unittest.TestCase):
         self.assertIn("rc=1", said)
         self.assertEqual(after, "")
 
+    def installer_folder(self, d: str) -> str:
+        """The installer's EXIT trap over a private folder of its own, as install.sh sets it, with the folder's place moved"""
+        trap = shell_function("on_exit")
+        self.assertIn("/run/frostline-install.*", trap)
+        return (
+            trap.replace("/run/frostline-install.*", f"{d}/work.*")
+            + f'first_setup_again() {{ echo again >> "{d}/again"; }}\n'
+            + f'KIT_COPY_DIR="{d}/kit"; mkdir "$KIT_COPY_DIR"; WORK=$(mktemp -d "{d}/work.XXXXXX")\ntrap on_exit EXIT\n'
+        )
+
+    def test_an_instant_step_leaves_the_installers_folder_alone(self) -> None:
+        # bash runs the parent's EXIT trap in a child that TERM ends right after the fork: a step of a few milliseconds ended
+        # its redraw that soon, and the redraw deleted the folder the installer still worked in (3 of 3 fresh VMs, 12-22)
+        with tempfile.TemporaryDirectory() as d:
+            said, _ = self.run_on_a_terminal(
+                self.installer_folder(d)
+                + "for i in {1..60}; do doit Instant true; done\n"
+                + f'[ -d "$WORK" ] && [ -d "$KIT_COPY_DIR" ] && [ ! -e "{d}/again" ] && echo ALL KEPT\n'
+            )
+            self.assertIn("ALL KEPT", said)
+            self.assertNotRegex(said, r"line \d+:|Killed|No record of process")
+            self.assertEqual(
+                sorted(os.listdir(d)), ["again"]
+            )  # the installer's own exit still clears both
+
+    def test_the_exit_trap_does_nothing_in_a_child(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            said, _ = self.run_on_a_terminal(
+                self.installer_folder(d)
+                + "( on_exit ); on_exit & wait $!\n"
+                + f'[ -d "$WORK" ] && [ -d "$KIT_COPY_DIR" ] && [ ! -e "{d}/again" ] && echo ALL KEPT\n'
+            )
+        self.assertIn("ALL KEPT", said)
+
 
 if __name__ == "__main__":
     unittest.main()
