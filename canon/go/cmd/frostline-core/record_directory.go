@@ -95,7 +95,7 @@ func createTake(root *os.Root, base, key string, identity *takeIdentity, size ro
 		d.Close()
 		return nil, bindErr
 	}
-	if publishErr := workspace.PublishTake(base, name, key, d.take, size.MB, size.Frames, errRecordDirectory); publishErr != nil {
+	if publishErr := workspace.PublishTake(base, name, key, d.take, size, errRecordDirectory); publishErr != nil {
 		d.Close()
 		return nil, publishErr
 	}
@@ -112,7 +112,7 @@ func holding(t room.Take, block uint64) archiveUsage {
 	return usageIn(t.Reserve(block))
 }
 
-func usageIn(u room.Usage) archiveUsage { return archiveUsage{bytes: u.Bytes, inodes: u.Inodes} }
+func usageIn(u room.Usage) archiveUsage { return archiveUsage{u.Bytes, u.Inodes, u.Beside} }
 
 // beginRecording reserves a take, sized by its call, before creating a
 // directory. Every archive upload shares the same admission mutex.

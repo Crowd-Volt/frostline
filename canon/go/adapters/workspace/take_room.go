@@ -48,7 +48,8 @@ type TakeBounds struct {
 }
 
 // CountTakes adds up the recordings under root. One that ended counts at what it uses. One that a recorder may still write counts at
-// what it was held at when it was made, or at what it wrote if that is more. bad is the answer to an entry that is not a take the core
+// what it was held at when it was made, or at what it wrote if that is more; what it may write outside its folder stays whole until then,
+// as nobody measures it there. bad is the answer to an entry that is not a take the core
 // made.
 func CountTakes(ctx context.Context, root string, uid uint32, bounds *TakeBounds, bad error) (TakesHeld, error) {
 	var sum TakesHeld
@@ -103,8 +104,8 @@ func countTake(take string, retired bool, bounds *TakeBounds, bad error) (kept, 
 		return kept, coming, nil
 	}
 	most := bounds.Whole
-	if mb, frames, ok := ReadTakeSizing(take, bounds.Cap.MB, bounds.Cap.Frames); ok {
-		most = room.Take{MB: mb, Frames: frames}.Reserve(bounds.Block)
+	if size, ok := ReadTakeSizing(take, bounds.Cap); ok {
+		most = size.Reserve(bounds.Block)
 	}
 	return kept, most.Minus(kept), nil
 }

@@ -20,6 +20,7 @@ import (
 	"frostline/domain/room"
 	"frostline/schema"
 	"frostline/service"
+	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
 // zfsBlock is what a ZFS volume answers for its block: its largest record, not what a small file takes there.
@@ -369,5 +370,53 @@ func TestTheDeviceStartARefusalNamesFreesRoom(t *testing.T) {
 	r.mustStart(t, next)
 	if there(dir) {
 		t.Fatal("the last session's take is still there")
+	}
+}
+
+// A take that writes a second copy outside its folder while it records (the raw frames of --native, the whole frames an --element or
+// --rect take is cut from) holds that copy against the disk's floor, and not in the account's share (#3010 needs two open native takes
+// and two others in one). It lets go of it when its recorder is gone.
+func TestTheCopyATakeWritesOutsideItsFolderIsHeldAgainstTheDiskAlone(t *testing.T) {
+	yes, some, most := true, "0,0,10,10", int64(lifecycleverbs.TakeCapMB)
+	for name, open := range map[string]schema.RecordArgs{
+		"--native":  {Background: &yes, Native: &yes},
+		"--element": {Background: &yes, Element: &some, MaxMb: &most},
+		"--rect":    {Background: &yes, Rect: &some, MaxMb: &most},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := func(r *roomBox, i int) (string, error) {
+				args, out := open, fmt.Sprintf("/caller/copy%d", i)
+				args.Out = &out
+				return r.start(t, &args)
+			}
+			const folder = lifecycleverbs.TakeCapMB << 20
+			roomy := newRoomBox(t, zfsBlock)
+			for i := range 4 {
+				if _, err := start(roomy, i); err != nil {
+					t.Fatalf("take %d has no room on a disk far from full: %v", i, err)
+				}
+			}
+			if got := roomy.charged(t).bytes; got < 4*folder || got > 5*folder {
+				t.Fatalf("four takes are charged %d MiB to the share, want their folders alone", got>>20)
+			}
+
+			r := newRoomBox(t, zfsBlock)
+			r.b.probe = func(string) (archiveUsage, uint64, error) { // room for two takes and their copies above the floor, not for three
+				return archiveUsage{bytes: archiveDiskFloor + 5*folder, inodes: 100_000_000}, zfsBlock, nil
+			}
+			dirs := []string{}
+			for i := range 2 {
+				dir, err := start(r, i)
+				must(t, err)
+				dirs = append(dirs, dir)
+			}
+			var refused *room.Refusal
+			if _, err := start(r, 2); !errors.As(err, &refused) || !strings.Contains(refused.What, "the box is short of disk") {
+				t.Fatalf("a third take could write past the disk's floor: %v", err)
+			}
+			wrote(t, dirs[0], 50_000, true) // its recorder is gone, and its copy with it
+			_, err := start(r, 2)
+			must(t, err)
+		})
 	}
 }

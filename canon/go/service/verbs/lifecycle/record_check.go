@@ -185,7 +185,8 @@ const (
 // TakeAsk is what a record call says about how big its take can get, for the archive budget to size the take's hold from: --max-mb, and
 // --seconds at the frame rate --fps gives. A duration it cannot read counts as none, which holds the take at the cap.
 func TakeAsk(args *schema.RecordArgs) room.TakeAsk {
-	ask := room.TakeAsk{Native: isSet(args.Native), Layers: isSet(args.Layers) || args.Slowmo != nil || args.Element != nil || args.Rect != nil}
+	crop := args.Element != nil || args.Rect != nil
+	ask := room.TakeAsk{Native: isSet(args.Native), Crop: crop, Layers: isSet(args.Layers) || args.Slowmo != nil || crop}
 	if args.MaxMb != nil {
 		ask.MaxMB = *args.MaxMb
 	}
