@@ -484,6 +484,17 @@ Example: d.device.bluetooth("set", {peripherals: '[{"name": "Heart", "services":
 Example: d.device.bluetooth("notify", {peripheral: "Heart", characteristic: "2A37", value: "0050"})
 Example: d.device.bluetooth("status")
 
+### `d.device.conditions`
+
+```ts
+d.device.conditions(options: { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineConditions
+```
+
+Throttle the app as Chrome DevTools throttles a page: a slower or broken network, a slower CPU, or both. d.device.conditions("Slow 4G") takes a preset: Fast 4G, Slow 4G, 3G, Offline, Crowded venue (it connects, crawls and drops out), Old phone, or one of your own. Options change single numbers: delay and jitter in ms, down and up in kbps, loss in percent, drops "30,5" (seconds between drops, seconds gone), slower: how many times less work than normal on this machine. It holds until "off", another call or down. "status" (or no argument) says what is in force, "list" the presets. outside in the reply names connections that run at full speed all the same: older than the call, or not HTTP(S) by name; d.relaunch() ends the older ones.
+Example: d.device.conditions("Crowded venue")
+Example: d.device.conditions("Slow 4G", {slower: 4})
+Example: d.device.conditions("off")
+
 ### `d.device.pause`
 
 ```ts
