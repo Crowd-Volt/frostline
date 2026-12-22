@@ -56,7 +56,9 @@ class Floor(unittest.TestCase):
             floor(mac(a=1), ran(a=1))
 
     def test_undriven_mac_failing_and_over_budget_probes_stay_out(self):
-        self.assertEqual(floor(mac(a=1), ran(a=1, seconds=31), ran(a=1))['ungated']['p'], 'holds, left out for time: 31 s')
+        slow = ran(a=1, seconds=31)
+        self.assertEqual(floor(mac(a=1), slow, slow)['ungated']['p'], 'holds, left out for time: 31 s')
+        self.assertIn('p', floor(mac(a=1), slow, ran(a=1), ran(a=1))['gated'])   # one slow run is the machine's, not the probe's
         undriven = gate.make_floor(mac(a=1), [({}, {'p': 'tap_any'})] * 2, 'kit', 30)
         self.assertIn('tap_any', undriven['ungated']['p'])
         oracle = mac(a=1)

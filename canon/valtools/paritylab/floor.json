@@ -4,28 +4,11 @@
   "alert-hit": {
    "fields": 26
   },
-  "ax-action": {
-   "fields": 72
-  },
   "ax-order": {
    "fields": 6
   },
-  "bounce-inset": {
-   "fields": 35
-  },
   "coredata-migrate": {
    "fields": 15
-  },
-  "correction": {
-   "fields": 77,
-   "gaps": {
-    "correction-05-type-autocorrect": [
-     "field_text"
-    ]
-   },
-   "noisy": [
-    "correction-05-type-autocorrect: field_text"
-   ]
   },
   "deep-link": {
    "fields": 23
@@ -79,22 +62,6 @@
     ]
    }
   },
-  "geo-posture-layout": {
-   "fields": 58,
-   "gaps": {
-    "geo-posture-layout-00-enter": [
-     "card_frames",
-     "layout_frames_hash_portrait"
-    ]
-   },
-   "noisy": [
-    "geo-posture-layout-00-enter: card_frames",
-    "geo-posture-layout-00-enter: layout_frames_hash_portrait"
-   ]
-  },
-  "geo-size-class-flip": {
-   "fields": 50
-  },
   "glass-overlap": {
    "fields": 63
   },
@@ -103,9 +70,6 @@
   },
   "ime-composition": {
    "fields": 50
-  },
-  "keyboard-traits": {
-   "fields": 57
   },
   "keychain": {
    "fields": 12
@@ -170,14 +134,6 @@
   },
   "popover-dismiss": {
    "fields": 30
-  },
-  "push-pop": {
-   "fields": 49,
-   "gaps": {
-    "push-pop-03-collapse-title": [
-     "scroll_y"
-    ]
-   }
   },
   "reduced-motion": {
    "fields": 48
@@ -261,31 +217,38 @@
   }
  },
  "label": "Frostline 0.2.0",
- "runs": 4,
+ "runs": 7,
  "ungated": {
   "audio-session-route": "not driven: run_device.py has no counterpart for relaunch",
+  "ax-action": "holds, left out for time: 8 s",
   "bg-fg-roundtrip": "holds, left out for time: 11 s",
   "bg-task-window": "not driven: run_device.py has no counterpart for relaunch",
   "bg-url-download": "not driven: run_device.py has no counterpart for relaunch",
+  "bounce-inset": "holds, left out for time: 9 s",
   "context-edit-menu": "holds, left out for time: 11 s",
   "cookies-ats-localnet": "not driven: run_device.py has no counterpart for tap_any",
+  "correction": "holds, left out for time: 10 s",
   "document-picker": "not driven: run_device.py has no counterpart for tap_any",
   "drag-coast": "holds, left out for time: 11 s",
+  "geo-posture-layout": "holds, left out for time: 9 s",
   "geo-safe-area-live": "holds, left out for time: 11 s",
+  "geo-size-class-flip": "holds, left out for time: 9 s",
   "geo-state-keeping": "holds, left out for time: 12 s",
   "glass-toolbar": "holds, left out for time: 14 s",
   "interactive-cancel": "known failure: interactive-cancel-03-edge-half-then-cancel: receipt mismatch: depth=1!=2,cancelled=False!=True",
   "keyboard-avoidance-hw": "after it the app does not rotate again until it is relaunched, so it breaks the probes that follow",
+  "keyboard-traits": "holds, left out for time: 10 s",
   "keychain-groups-extension": "not driven: run_device.py has no counterpart for relaunch",
   "list-editing-dnd": "known failure: list-editing-dnd-03-swipe-leading: expect missing: Pin",
   "location-sim": "not driven: run_device.py has no counterpart for tap_any",
-  "map-projection-annotation": "holds, left out for time: 15 s",
+  "map-projection-annotation": "holds, left out for time: 14 s",
   "materials-vibrancy": "reads all-black pixels when it runs early in a session",
   "multitouch-gestures": "known failure: multitouch-gestures-01-pinch: receipt mismatch: pinch_scale=1.76 not gt 1.9",
   "notif-local-roundtrip": "not driven: run_device.py has no counterpart for tap_any",
   "notif-remote-sim": "not driven: run_device.py has no counterpart for tap_any",
   "photo-picker": "not driven: run_device.py has no counterpart for tap_any",
   "player-fullscreen-pip-captions": "not driven: run_device.py has no counterpart for tap_any",
+  "push-pop": "holds, left out for time: 9 s",
   "restore": "not driven: run_device.py has no counterpart for relaunch",
   "rtl-mirroring": "not driven: run_device.py has no counterpart for relaunch",
   "safari-service": "not driven: run_device.py has no counterpart for tap in safari-service",

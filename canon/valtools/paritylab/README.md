@@ -49,6 +49,9 @@ python3 canon/valtools/paritylab/run_device.py --app ParityLab.app --device par1
 python3 canon/valtools/paritylab/gate.py floor --run RUN1 --run RUN2 --run RUN3 --label "Frostline 0.2.0"
 ```
 
+`--leave-out PROBE=WHY` keeps a probe out by hand. Three are left out today because the order decides them, or they decide what
+runs after them; `floor.json` has each reason under `ungated`.
+
 A probe that leaves `gated`, or a longer `gaps` list, is a regression someone accepted: say why in the pull request.
 
 ## Files

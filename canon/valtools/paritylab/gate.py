@@ -200,10 +200,10 @@ def report(floor: dict, verdicts: dict[str, dict], reruns: dict[str, dict]) -> t
     closed = [f"{name}: {what}" for name, verdict in verdicts.items() for what in verdict["closed"]]
     if closed:
         lines.append(f"{len(closed)} known gaps match the Mac now; take them out of floor.json: " + "; ".join(closed[:8]))
-    fields = sum(entry["fields"] for entry in floor["gated"].values())
+    fields = sum(entry["fields"] for name, entry in floor["gated"].items() if name not in failed)
     count = len(verdicts) - len(failed)
-    lines.append(f"PARITYLAB {'FAIL' if failed else 'PASS'} {count} of {len(verdicts)} gated probes hold ({fields} fields equal to the "
-                 f"Mac's); {len(floor['ungated'])} probes are not gated (floor {floor['label']})")
+    lines.append(f"PARITYLAB {'FAIL' if failed else 'PASS'} {count} of {len(verdicts)} gated probes hold ({fields} fields in them "
+                 f"equal the Mac's); {len(floor['ungated'])} probes are not gated (floor {floor['label']})")
     return not failed, lines
 
 
