@@ -631,7 +631,9 @@ def _relaunch(
     was = app_only.running(s) if getattr(a, "app", None) and why is None else None
     # lab 4 L4-0140: restage (and refuse) before the session is marked relaunching
     staged = host._relaunch_stage(s, a) if getattr(a, "app", None) else None
-    if staged and was is not None:  # the staged copy: the caller's folder can still be written
+    if (
+        staged and was is not None
+    ):  # the staged copy: the caller's folder can still be written
         why = app_only.changed(was, app_only.setup(Path(staged["app"])))
     alone = why is None
     last = app_only.replaced(fr).get("cycle") if alone else None

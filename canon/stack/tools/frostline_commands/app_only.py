@@ -19,7 +19,10 @@ from .host import Host
 EXTENSIONS = ("PlugIns", "Extensions")
 INPUTS = 65536  # what the resident's request log holds in one generation (resident-worker/ctrlridlog.go, ridMaxIDs)
 INPUT_RESULT = re.compile(r"frostline-plan-result-(\d{1,9})\.json")
-READY, DONE = "app-only.ready", "app-only.done"  # DisplayHost's (launcher.c); both are below 200 bytes
+READY, DONE = (
+    "app-only.ready",
+    "app-only.done",
+)  # DisplayHost's (launcher.c); both are below 200 bytes
 
 
 def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | None:
@@ -37,7 +40,9 @@ def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | Non
     with contextlib.suppress(OSError, ValueError, StopIteration):
         held = len(os.listdir(f"/proc/{display:d}/fd"))
         limits = Path(f"/proc/{display:d}/limits").read_text().splitlines()
-        most = next(int(row.split()[3]) for row in limits if row.startswith("Max open files"))
+        most = next(
+            int(row.split()[3]) for row in limits if row.startswith("Max open files")
+        )
         if held > 0.75 * most:
             return f"the display service holds {held:d} of its {most:d} files"
     if host.FRAME.frame_step_hold(host._frame_cli(), s):
@@ -48,7 +53,9 @@ def why_not(host: Host, s: dict, a: Any, fr: Path, old: int | None) -> str | Non
         return "a permission was changed on this device, and the services that answer for it start again"
     sent = inputs(fr)
     if sent > 0.75 * INPUTS:
-        return f"{sent:d} of the {INPUTS:d} inputs a device takes in one launch are used"
+        return (
+            f"{sent:d} of the {INPUTS:d} inputs a device takes in one launch are used"
+        )
     return None
 
 
@@ -68,7 +75,10 @@ def setup(app: Path) -> Setup | str:
         info = (app / "Info.plist").read_bytes()
         keys = plistlib.loads(info)
         return Setup(
-            keys.get("CFBundleIdentifier"), info, extension_files(app), entitlements(app / keys["CFBundleExecutable"])
+            keys.get("CFBundleIdentifier"),
+            info,
+            extension_files(app),
+            entitlements(app / keys["CFBundleExecutable"]),
         )
     except (OSError, ValueError, KeyError, struct.error) as e:
         return f"the build could not be read ({e})"
@@ -97,7 +107,10 @@ def inputs(fr: Path) -> int:
     if folder is None:
         return 0
     try:
-        return max((int(m[1]) for m in map(INPUT_RESULT.fullmatch, os.listdir(folder)) if m), default=0)
+        return max(
+            (int(m[1]) for m in map(INPUT_RESULT.fullmatch, os.listdir(folder)) if m),
+            default=0,
+        )
     finally:
         os.close(folder)
 
@@ -123,7 +136,9 @@ def extension_files(root: Path) -> dict[str, str]:
             found[str(f.relative_to(root))] = "-> " + os.readlink(f)
         elif f.is_file():
             with f.open("rb") as data:
-                found[str(f.relative_to(root))] = hashlib.file_digest(data, "sha256").hexdigest()
+                found[str(f.relative_to(root))] = hashlib.file_digest(
+                    data, "sha256"
+                ).hexdigest()
     return found
 
 
@@ -140,7 +155,9 @@ def _entitlement_parts(m: bytes) -> Iterator[bytes]:
     off = 32
     for _ in range(struct.unpack_from("<I", m, 16)[0]):
         cmd, size = struct.unpack_from("<II", m, off)
-        if cmd == 0x19 and m[off + 8 : off + 24].rstrip(b"\0") == b"__TEXT":  # LC_SEGMENT_64
+        if (
+            cmd == 0x19 and m[off + 8 : off + 24].rstrip(b"\0") == b"__TEXT"
+        ):  # LC_SEGMENT_64
             for k in range(struct.unpack_from("<I", m, off + 64)[0]):
                 sec = off + 72 + 80 * k
                 if m[sec : sec + 16].rstrip(b"\0") == b"__entitlements":
@@ -153,7 +170,10 @@ def _entitlement_parts(m: bytes) -> Iterator[bytes]:
                 for i in range(struct.unpack_from(">I", blob, 8)[0]):
                     kind, at = struct.unpack_from(">II", blob, 12 + 8 * i)
                     if kind in (5, 7):
-                        yield b"slot%d:" % kind + blob[at : at + struct.unpack_from(">I", blob, at + 4)[0]]
+                        yield (
+                            b"slot%d:" % kind
+                            + blob[at : at + struct.unpack_from(">I", blob, at + 4)[0]]
+                        )
         if size < 8:
             raise ValueError("a damaged load command")
         off += size
