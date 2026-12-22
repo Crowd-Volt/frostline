@@ -33,13 +33,18 @@ func TestUpTellsAPersonWhatToTypeWhereTheyAre(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		origin wire.Origin
+		see    string
 		agents string
 	}{
-		{wire.OriginServe, "frostline mcp install"},
-		{wire.OriginCLI, "frostline mcp install  (agents on this box; another machine: frostline mcp --connect)"},
+		{wire.OriginServe, "frostline look --out phone.png", "frostline mcp install"},
+		{
+			wire.OriginCLI, "frostline view  (live, in your browser) · frostline look --out phone.png",
+			"frostline mcp install  (agents on this box; another machine: frostline mcp --connect)",
+		},
 	} {
 		origin, agents := tc.origin, tc.agents
 		want := "✓ Probe is on screen  (12 s)\n" +
+			"  See it      " + tc.see + "\n" +
 			"  Drive it    frostline look · frostline tap \"A LABEL\" · frostline tap 200 400\n" +
 			"  Agents      " + agents + "\n" +
 			"  Stop        frostline down\n"

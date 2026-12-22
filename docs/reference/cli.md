@@ -947,6 +947,11 @@ Flags
                            home-indicator (repeatable)
   --mask-label LABEL       --compare: leave out the element with this label (repeatable)
   --diff-out PNG           --compare: save the screen dimmed, with the changed pixels in red, here
+  --audit                  check the screen's accessibility: controls with no label, labels that
+                           are no words, touch targets under 44 x 44 points, weak contrast,
+                           controls hidden from VoiceOver; exit 1 when it finds an error or could
+                           not read all of the screen. It cannot see cut-off text or text that
+                           does not grow
 
 See also
   frostline tap
