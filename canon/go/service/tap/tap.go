@@ -77,6 +77,9 @@ type Call struct {
 	// the read tests only the elements under it for a window or sheet in front (what the effect's covered says). Nil, or an error, leaves
 	// the tree's part of the effect unknown.
 	Screen func(ctx context.Context, aim model.Point) (Screen, error)
+	// Before, when set, is the screen the target was just picked from: the effect compares with it, and the tree is not read again
+	// before the input. The read before the input takes it, once.
+	Before *Screen
 	// PixelsChanged compares the last captured pixels with those captured before the input, outside region (nil: everywhere).
 	// known is false when either capture is missing.
 	PixelsChanged func(region *model.Rect) (changed, known bool)
@@ -275,15 +278,25 @@ func (r *Runner) SettleAfter(ctx context.Context, c *Call, receipt model.ActionR
 
 // SettleRest is the rest of a settle FirstEffect ended at its first change: the same wait goes on, with what it has seen,
 // until the screen is still. Its Seen and Stages are the whole settle's, from the receipt. A first that holds no wait (it
-// settled in its window, or saw no delivery) is returned as it is.
+// settled in its window, or saw no delivery) is returned as it is. The first sample comes a quiet window after FirstEffect's last:
+// when it shows no change, that sample settles the screen, and a sooner one could not have. Each sample is a drawn frame, and the
+// next tap of a caller in a hurry ends this watch before it draws one.
 func (r *Runner) SettleRest(ctx context.Context, c *Call, first *Result) (Result, error) {
 	if first.Settlement != settle.Sampling || first.sampling == nil {
 		return *first, nil
 	}
+	began := r.clock.Now()
+	if last := first.sampling.Previous; last != nil {
+		next := min(first.sampling.Budget.Deadline, budget.Add(last.Sample.At, first.sampling.Windows.Quiet))
+		if err := r.clock.WaitUntil(ctx, next); err != nil {
+			return *first, fmt.Errorf("wait for settle sample: %w", err)
+		}
+	}
+	waited := model.HostDurationNS(r.clock.Now() - began)
 	rest, err := r.settleAfter(ctx, c, first.Receipt, false, first.sampling)
 	rest.Seen = append(slices.Clip(first.Seen), rest.Seen...)
 	rest.Changed = rest.Changed || first.Changed
-	rest.Stages.Settle += first.Stages.Settle
+	rest.Stages.Settle += first.Stages.Settle + waited
 	rest.DeviceNS = rest.Stages.Settle
 	return rest, err
 }

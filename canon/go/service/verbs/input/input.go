@@ -187,6 +187,8 @@ type Verbs struct { //nolint:govet // read order
 	// now and pause are `type`'s clock; tests run it in virtual time.
 	now   func() time.Time
 	pause func(context.Context, time.Duration)
+	// byPixels holds the devices whose last tap by label its app could not vouch for, so that pixels said whether its target stood still.
+	byPixels sync.Map
 	// presents says the display's own presents end a poll (set by New: a test's virtual time has no display to ask).
 	presents bool
 }
@@ -533,7 +535,7 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 		}
 		o.before, out.deviceNS = before, cost
 	case o.device.Held == nil:
-		o.before = readScreen(ctx, device) // wait --new compares with the screen before the input
+		o.before = screenBefore(ctx, device) // wait --new compares with the screen before the input
 	}
 	lap("arm")
 	res, err := v.runner.Run(ctx, device)

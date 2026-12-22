@@ -46,7 +46,30 @@ func ReadPresent(ctx context.Context, dir *guest.Directory) (Presentation, error
 	return Presentation{Source: source, Record: record}, nil
 }
 
+// recordReads is how often a record that changed while it was read is read again. In the quarter second after an input the display
+// writes one every 2 ms, and a caller without the count waits by the clock instead of for the next frame (a tap: 67 ms).
+const recordReads = 4
+
+// readStableRecord reads one record of the display page (magic, version and sequence, then its fields) as the display left it.
 func readStableRecord(ctx context.Context, dir *guest.Directory, offset, size int) ([]byte, guest.Source, error) {
+	return untorn(func() ([]byte, guest.Source, error) { return readRecordTwice(ctx, dir, offset, size) })
+}
+
+// untorn is what read says once it has not met the display writing the record, or what its last try says.
+func untorn(read func() ([]byte, guest.Source, error)) ([]byte, guest.Source, error) {
+	for reads := 1; ; reads++ {
+		record, source, err := read()
+		torn := errors.Is(err, errRecordChanged) || err == nil && binary.LittleEndian.Uint64(record[8:16])&1 != 0
+		if !torn || reads == recordReads {
+			return record, source, err
+		}
+	}
+}
+
+// errRecordChanged: the display wrote the record between two reads of it.
+var errRecordChanged = fmt.Errorf("%w: it changed while it was read", ErrInvalidPresent)
+
+func readRecordTwice(ctx context.Context, dir *guest.Directory, offset, size int) ([]byte, guest.Source, error) {
 	first, err := dir.ReadFile(ctx, presentFile, presentPageLimit)
 	if err != nil {
 		return nil, guest.Source{}, fmt.Errorf("read display page: %w", err)
@@ -62,8 +85,11 @@ func readStableRecord(ctx context.Context, dir *guest.Directory, offset, size in
 	before, after := make([]byte, end), make([]byte, end)
 	_, firstErr := io.ReadFull(first.Reader(), before)
 	_, secondErr := io.ReadFull(second.Reader(), after)
-	if firstErr != nil || secondErr != nil || !bytes.Equal(before[offset:], after[offset:]) {
+	if firstErr != nil || secondErr != nil {
 		return nil, guest.Source{}, ErrInvalidPresent
+	}
+	if !bytes.Equal(before[offset:], after[offset:]) {
+		return nil, guest.Source{}, errRecordChanged
 	}
 	return after[offset:], second.Source(), nil
 }

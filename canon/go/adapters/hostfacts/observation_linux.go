@@ -118,17 +118,23 @@ func (s *ObservationSession) Tree(ctx context.Context, all, hit bool) (validated
 // draw above it (placed where the app hosts them, marked where the app covers them) and the system alert. It is in display
 // points, as the resident read is. all and hit are the resident read's options and also the hosted reads'.
 func (s *ObservationSession) FullTree(ctx context.Context, all, hit bool) (validated.Tree, error) {
+	full, _, err := s.trees(ctx, all, hit)
+	return full, err
+}
+
+// trees is FullTree, and the resident's own tree it began with.
+func (s *ObservationSession) trees(ctx context.Context, all, hit bool) (full, app validated.Tree, err error) {
 	resident, err := s.Tree(ctx, all, hit)
 	if err != nil {
-		return validated.Tree{}, err
+		return validated.Tree{}, validated.Tree{}, err
 	}
 	checked, ok := resident.Value()
 	if !ok {
-		return validated.Tree{}, guest.ErrInvalidTree
+		return validated.Tree{}, validated.Tree{}, guest.ErrInvalidTree
 	}
 	mailbox, closeMailbox, err := s.openMailbox(ctx)
 	if err != nil {
-		return validated.Tree{}, err
+		return validated.Tree{}, validated.Tree{}, err
 	}
 	defer closeMailbox()
 	arg := ""
@@ -138,12 +144,11 @@ func (s *ObservationSession) FullTree(ctx context.Context, all, hit bool) (valid
 	if hit {
 		arg += " hit"
 	}
-	full, report := mailbox.Complete(ctx, &checked, arg)
-	s.completed = report
+	full, s.completed = mailbox.Complete(ctx, &checked, arg)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return validated.Tree{}, fmt.Errorf("read full tree: %w", ctxErr)
+		return validated.Tree{}, validated.Tree{}, fmt.Errorf("read full tree: %w", ctxErr)
 	}
-	return full, nil
+	return full, checked, nil
 }
 
 // Completed says what the last full read added (hosted processes, placement, occlusion).
