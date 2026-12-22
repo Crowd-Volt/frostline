@@ -141,7 +141,9 @@ The page loads nothing from the network.
 Two states are the same when their normalised accessibility trees hash the same. The diff drops the status bar. It replaces
 clock times, dates, weekdays, timestamps, relative times ("5 min ago", a feed's "· 22s"), UUIDs and long hex ids with tokens, plus whatever your
 `ignore` patterns match. It rounds every position to 4 points. A changed label, a new or missing element, and an element
-that moved by more than about 2 points all count. A colour, a font or an image's pixels do not count: the tree does not
+that moved by more than about 2 points all count. A screen that an open sheet fully covers does not count a second time under
+the sheet: the run's pictures must show that nothing of it is left in sight. A sheet that turned see-through or no longer covers
+is a change. A colour, a font or an image's pixels do not count: the tree does not
 carry them. [review/preview/README.md](../review/preview/README.md) has the full rules and the `diff.json` format.
 
 States pair by their flow name first, then by an equal tree, then by the most elements in common. A state the head flow

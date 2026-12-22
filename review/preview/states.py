@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 STATUS_BAR_PT = 59      # a phone without a home button has 20; rows whose centre is above it are the status bar's
@@ -149,6 +149,20 @@ class State:
     image: Path | None = None    # the display picture (a file on disk)
     into: list[str] = field(default_factory=list)   # the inputs that led here ("tap Log in")
     step: str | None = None
+    shot: Path | None = None     # the lossless picture, and the tree's width in points: what cover.py reads
+    width: float | None = None
+    lines: list[str] = field(init=False, repr=False)   # each row as text, to look rows up by
+
+    def __post_init__(self):
+        self.lines = [row_line(r) for r in self.rows]
+
+
+def without(state: State, rows: set[int]) -> State:
+    """the state without the rows at these places, keyed by the ones it keeps"""
+    if not rows:
+        return state
+    kept = [r for i, r in enumerate(state.rows) if i not in rows]
+    return replace(state, rows=kept, key=tree_hash(kept))
 
 
 @dataclass
@@ -178,15 +192,19 @@ def _inside(root: Path, rel) -> Path | None:
     return p if p.is_file() and not p.is_symlink() else None
 
 
-def _read_tree(root: Path, rel) -> list:
+def _read_tree(root: Path, rel) -> tuple[list, float | None]:
+    """its rows, and its width in points"""
     p = _inside(root, rel)
     if p is None:
-        return []
+        return [], None
     try:
         t = json.loads(p.read_text())
     except (ValueError, OSError):
-        return []
-    return t.get('rows', []) if isinstance(t, dict) else []
+        return [], None
+    if not isinstance(t, dict):
+        return [], None
+    w = t.get('w')
+    return t.get('rows', []), w if isinstance(w, (int, float)) and 0 < w < 10_000 else None
 
 
 def _verb_target(a: dict) -> str:
@@ -209,11 +227,11 @@ def load_bundle(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
     for i, cp in enumerate(b.get('checkpoints') or []):
         if not isinstance(cp, dict) or not isinstance(cp.get('id'), str):
             continue
-        raw = _read_tree(root, cp.get('tree'))
+        raw, width = _read_tree(root, cp.get('tree'))
         rows = norm_rows(raw, ignore)
         states.append(State(key=tree_hash(rows), name=cp['id'], label=cp.get('label') or cp['id'], order=i, rows=rows,
                             raw_rows=raw, image=_inside(root, cp.get('view')) or _inside(root, cp.get('image')),
-                            into=into.get(cp['id'], []), step=cp.get('step')))
+                            into=into.get(cp['id'], []), step=cp.get('step'), shot=_inside(root, cp.get('image')), width=width))
     flow = b.get('flow') if isinstance(b.get('flow'), dict) else {}
     declared = [d.get('id') for d in flow.get('declared') or [] if isinstance(d, dict) and isinstance(d.get('id'), str)] or None
     broken = None
@@ -247,12 +265,13 @@ def load_map(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
             into.setdefault(e['to'], []).append(line)
     states = []
     for i, n in enumerate(nodes):
-        raw = _read_tree(root, n.get('tree'))
+        raw, width = _read_tree(root, n.get('tree'))
         rows = norm_rows(raw, ignore)
         nid = n.get('key') if isinstance(n.get('key'), str) else None
         states.append(State(key=tree_hash(rows), name=n.get('name') if isinstance(n.get('name'), str) else None,
                             label=n.get('label') or n.get('name') or ('state %s' % (nid or i)), order=i, rows=rows, raw_rows=raw,
-                            image=_inside(root, n.get('view')) or _inside(root, n.get('image')), into=into.get(nid or '', [])))
+                            image=_inside(root, n.get('view')) or _inside(root, n.get('image')), into=into.get(nid or '', []),
+                            shot=_inside(root, n.get('image')), width=width))
     meta = {k: m.get(k) for k in ('app', 'revision', 'label', 'repo', 'title')}
     return StateSet('map', root, states, None, broken, None, None, meta)
 

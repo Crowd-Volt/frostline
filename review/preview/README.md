@@ -31,6 +31,27 @@ named it) and the inputs that reached it. Its **key** is the first 16 hex digits
 
 Two runs of one build give one key per state. A text or layout change gives another key.
 
+## What lies under a sheet
+
+An open sheet leaves the screen below it in the tree, so a change to that screen would count again on every sheet over it.
+A tree has no order from front to back, and a row's place alone proves nothing. `cover.py` asks the run's own pictures. An
+earlier screen of the same run is *under* a state when the state's tree still holds its rows (95% or more), each at its place,
+and what that screen drew says the rest:
+
+| what the state's picture has of it | then |
+|---|---|
+| nothing, and the picture is plain where it draws nothing itself | **covered**: its rows are left out of this comparison, and the page says so. That screen's own comparison has them |
+| pieces of it, as they were, dimmed or inverted | **in sight**: every row counts |
+| not clear | every row counts |
+
+So a sheet that leaves part of the screen in sight sets nothing aside, and the rows it does cover count too: a row has no
+size in a recording, so nothing says which of them are covered whole. When a screen is covered on one side and in sight on the
+other (the sheet turned see-through, got shorter or is gone), its rows are left out of the covered side only. The state is
+`changed` even when both trees are equal, and the page says which side covers.
+
+It needs the lower screen as an earlier checkpoint in both runs, and the PNG pictures (`image`). Frosted glass, a sheet with a
+photo or a pattern, and a bundle with JPEG pictures only are "not clear".
+
 ## How two sets are compared
 
 States pair up, in this order:
@@ -63,6 +84,7 @@ A head flow that broke is listed first, with its step, command, target, error an
  "states": [{"class": "changed", "label": "Welcome",
              "base": {"name": "welcome", "key": "a021c29f8989fd5e", "step": "15", "into": ["tap Tap to log in!"], "rows": 7},
              "head": {"name": "welcome", "key": "5e0c…", "…": "…"},
+             "under": [{"screen": "Home", "base": "covered", "head": "shows", "rows": {"base": 44, "head": 49}}],
              "similarity": 0.857, "text": {"added": ["…"], "removed": ["…"]}, "tree_diff": ["@@ -1,4 +1,4 @@", "-text \"…\" @200,376", "+…"]}]}
 ```
 
