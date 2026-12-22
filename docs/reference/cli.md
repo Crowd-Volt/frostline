@@ -2322,14 +2322,14 @@ Usage
 React Native Metro for a device, and JavaScript into a release build
 
 up runs a React Native or Expo development build on a device against the Metro that runs on this
-machine. Frostline starts no Metro and no backend for it: start them first, then run this where
-they run (your laptop, after frostline login). In an Expo project, up without APP needs no build:
-it fetches Expo Go from Expo, starts the project's Metro and opens the project; a project with
-native code that Expo Go does not have is refused, by package. up carries Metro and each --forward
-port to the device and returns once the app is ready. push puts the project's JavaScript and
-images into a release build a Mac made once (Release, arm64 simulator), with no Mac: it exports
-here, compiles Hermes bytecode, and adds the app, or writes it to --out. It refuses when the
-project's native code changed since that build.
+machine. Start Metro and your backends first, then run this where they run (your laptop, after
+frostline login). In an Expo project, up without APP needs no build and no Metro of yours: it
+fetches Expo Go from Expo, starts the project's Metro and opens the project, or names the native
+packages that Expo Go does not have. up carries Metro and each --forward port to the device and
+returns once the app is ready. push puts the project's JavaScript and images into a release build
+a Mac made once (Release, arm64 simulator), with no Mac: it exports here, compiles Hermes
+bytecode, and adds the app, or writes it to --out. It refuses when the project's native code
+changed since that build.
 
 Usage
   frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL]

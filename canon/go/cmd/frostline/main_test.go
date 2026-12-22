@@ -127,7 +127,7 @@ func TestRNHelpIsAnsweredByTheFront(t *testing.T) {
 				legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
 				client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
 			if status := app.run(t.Context(), strings.Fields(line)); status != 0 || !strings.Contains(stdout.String(), "Examples\n  frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home") ||
-				!strings.Contains(stdout.String(), "Frostline starts no Metro") || strings.Contains(stdout.String(), "with a local Metro packager") {
+				!strings.Contains(stdout.String(), "Start Metro and your backends first") || strings.Contains(stdout.String(), "with a local Metro packager") {
 				t.Fatalf("status %d: %s%s", status, stdout.String(), stderr.String())
 			}
 		})

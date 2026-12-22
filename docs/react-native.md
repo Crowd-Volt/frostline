@@ -19,15 +19,18 @@ Mac](#expo-go-no-build). Any other app is built once, as a development build.
 
 ## Expo Go: no build
 
-Newer than release 0.2.0. In an Expo project whose packages are installed, on the box:
+Newer than release 0.2.0. On the box, in your project's folder:
 
 ```sh
-frostline rn up
+npx create-expo-app@latest my-app && cd my-app     # no project yet: this makes one, with its packages installed
+frostline rn up                                    # the device starts, and your project is on it
+# edit a file and save it: the screen changes
+frostline wait "new text"                          # the edit is on screen
+frostline look --out screen.png                    # a picture; without --out: the labels on the screen
+frostline rn down                                  # stop the device and Metro
 ```
 
-The device starts and your project is on it. Edit a file and save it: the screen changes. `frostline look` reads the screen,
-`frostline rn status` names the file with Metro's output (`metro_log`, your `console.log` lines are there), and
-`frostline rn down` stops the device and Metro.
+`frostline rn status` names the file with Metro's output (`metro_log`): your `console.log` lines are there.
 
 For that, `rn up` without an app name does three things:
 
