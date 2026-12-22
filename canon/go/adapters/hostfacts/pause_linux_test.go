@@ -168,6 +168,33 @@ func TestAPauseSystemdDoesNotConfirmIsAnError(t *testing.T) {
 	}
 }
 
+// A thaw systemd answers without running the unit again is an error that says the thaw was sent, never a resume that worked or one
+// that had nothing to do: the caller would hand out a device that is still stopped. So is a thaw systemctl refuses.
+func TestAResumeSystemdDoesNotConfirmIsAnErrorAndNotAlready(t *testing.T) {
+	for _, state := range []string{systemdFrozen, systemdFreezing} {
+		sd := &fakeSystemd{state: state, stuck: true}
+		p, dir := pauserFor(t, sd, "ios-linux-app-h85-I-g")
+		if err := freezeUnit(dir, true); err != nil {
+			t.Fatal(err)
+		}
+		var refused *ports.ErrPause
+		already, err := p.Resume(t.Context(), "d1")
+		if !errors.As(err, &refused) || !refused.Acted || !strings.Contains(refused.Why, "running again (FreezerState "+state+")") {
+			t.Fatalf("%s: %v", state, err)
+		}
+		if already {
+			t.Errorf("%s: a thaw that failed reads as a device that was not paused", state)
+		}
+		if freezeValue(t, dir) != "1" || len(sd.calls) != 1 {
+			t.Errorf("%s: the unit's freeze is %s after %v", state, freezeValue(t, dir), sd.calls)
+		}
+		sd.fails = &ports.ErrPause{Why: "systemctl --user thaw x failed: no bus", Acted: true}
+		if already, err = p.Resume(t.Context(), "d1"); !errors.As(err, &refused) || !strings.Contains(refused.Why, "no bus") || already {
+			t.Fatalf("%s: a thaw systemctl refused: %v %v", state, already, err)
+		}
+	}
+}
+
 // A fork's thaw retried in the background waits for the unit's freeze lock (a pause's check-then-freeze is never between its read
 // and its write), and leaves a freeze a pause made since: systemd says frozen and did not show the hold's own raw freeze. A
 // systemd that showed the hold's own freeze says "frozen" of the hold itself, which is thawed, and so is a hold not asked yet.

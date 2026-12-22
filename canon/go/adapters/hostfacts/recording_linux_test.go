@@ -428,3 +428,24 @@ func TestAVideoThatIsALinkIsNotProbed(t *testing.T) {
 		t.Fatalf("a link was taken for the take's video: %+v", v)
 	}
 }
+
+// The raw frames a dead recorder left are said by their size; a file it had only opened holds nothing to say.
+func TestARecoveredTakeSaysItsRawFramesOnlyWhenItHasSome(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, c := range []struct {
+		want any
+		body string
+	}{{nil, ""}, {int64(3), "raw"}} {
+		if err := os.WriteFile(filepath.Join(dir, "frames.raw"), []byte(c.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := recovered(t.Context(), root, dir)["raw_bytes"]; got != c.want {
+			t.Errorf("%d bytes: raw_bytes %v, want %v", len(c.body), got, c.want)
+		}
+	}
+}

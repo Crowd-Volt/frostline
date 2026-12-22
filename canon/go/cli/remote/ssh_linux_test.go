@@ -360,3 +360,21 @@ func TestLegEndedOnAClosedLegBeforeTheProcessIsReaped(t *testing.T) {
 		t.Error("a hung handshake counted as an ended leg")
 	}
 }
+
+// CloseSSH ends the ssh master a connected box's calls opened; a direct context has none to end.
+func TestCloseSSHEndsTheMasterOnlyOfAConnectedBox(t *testing.T) {
+	(&Caller{}).CloseSSH(t.Context())
+	addr, pin, stop := tlsBox(t)
+	defer stop()
+	link, dir := fakeLink(t, addr, pin, nil)
+	if err := link.Master(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "master")); err != nil {
+		t.Fatalf("no master was opened: %v", err)
+	}
+	(&Caller{link: link}).CloseSSH(t.Context())
+	if _, err := os.Stat(filepath.Join(dir, "master")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the master is still there: %v", err)
+	}
+}

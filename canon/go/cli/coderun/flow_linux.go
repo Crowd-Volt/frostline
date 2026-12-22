@@ -129,15 +129,23 @@ func mustJSONString(text string) []byte {
 
 var rowEnded = map[string]bool{"ended": true, "failed": true, "orphaned": true} //nolint:gochecknoglobals // a constant set
 
+// slotsOf is the device slots a slot.status answer names. A personal box names none (null).
+func slotsOf(fields arbiter.Fields) (slots int, named bool) {
+	var n *int
+	if raw, given := fields["slots"]; given && json.Unmarshal(raw, &n) == nil && n != nil {
+		return *n, true
+	}
+	return 0, false
+}
+
 // DevicesUp is the base of the account's run ceiling: a team member's device slots, else the devices it has up; at least one.
 // It is asked only past the account's first run.
 func DevicesUp(ctx context.Context, exec *run.Exec) int {
 	asked, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if reply, err := (&arbiter.Client{}).Call(asked, "slot.status", nil); err == nil {
-		var slots *int // a personal box names none
-		if raw, given := reply.Fields["slots"]; given && json.Unmarshal(raw, &slots) == nil && slots != nil {
-			return *slots
+		if slots, named := slotsOf(reply.Fields); named {
+			return slots
 		}
 	}
 	account := ""
