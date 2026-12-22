@@ -121,6 +121,47 @@ class Diff(unittest.TestCase):
         self.assertIn('before (base)', page)
         self.assertEqual(len(list((self.root / 'out/assets').iterdir())), 5)   # 2 changed, 1 added, 1 removed, 1 unchanged
 
+    def test_a_row_that_differs_only_in_a_token_is_named_and_not_counted(self):
+        home = LOGIN + [row('30s', 700, 'button', x=80.0)]
+        head = LOGIN + [row('60s', 700, 'button', x=82.0)]
+        d = self.run_diff(bundle(self.root / 'b', {'login': home}), bundle(self.root / 'h', {'login': head}))
+        self.assertEqual((d['verdict'], d['sentence']), ('clean', 'No change in 1 state.'))
+        self.assertEqual(d['states'][0]['class'], 'unchanged')
+        self.assertEqual(d['states'][0]['not_counted'], {'rows': 1, 'kinds': ['an age'], 'texts': [{'before': '30s', 'after': '60s', 'rows': 1}]})
+        self.assertIn('Login: 1 row differs only in an age and is not counted: “30s” → “60s”.', (self.root / 'out/index.html').read_text())
+        self.assertIn('In 1 state, rows differ only in what changes by itself', (self.root / 'out/summary.md').read_text())
+
+    def test_the_line_of_a_changed_screen_has_only_the_rows_the_tree_diff_has_not(self):
+        def feed(age, clock, title, y):   # the title is the real change; the last row's age differs, and it moved
+            return [CLOCK, row(title, 120), *(row('· %s' % age, at) for at in (200, 300, 400)), row('Sent at %s' % clock, 500),
+                    row('Read at 9:41 AM', 560), row('· %s' % age, y)]
+        base = bundle(self.root / 'b', {'feed': feed('46s', '4:47 PM', 'Feed', 600)})
+        d = self.run_diff(base, bundle(self.root / 'h', {'feed': feed('36s', '4:50 PM', 'News', 640)}))
+        s = d['states'][0]
+        self.assertEqual((s['class'], s['text']), ('changed', {'added': ['News'], 'removed': ['Feed']}))
+        self.assertEqual(s['not_counted'], {'rows': 4, 'kinds': ['an age', 'a time'], 'texts': [
+            {'before': '· 46s', 'after': '· 36s', 'rows': 3}, {'before': 'Sent at 4:47 PM', 'after': 'Sent at 4:50 PM', 'rows': 1}]})
+        self.assertIn('4 rows differ only in an age or a time and are not counted: “· 46s” → “· 36s” (3 rows), “Sent at 4:47 PM” → '
+                      '“Sent at 4:50 PM”.', (self.root / 'out/index.html').read_text())
+
+    def test_the_line_stays_short_and_says_where_long_texts_part(self):
+        def rows(m):
+            return [row('%s, posted <b>%d%d min ago' % ('A long label ' * 5, i, m), 100 + 40 * i) for i in range(1, 6)]
+        d = self.run_diff(bundle(self.root / 'b', {'feed': rows(1)}), bundle(self.root / 'h', {'feed': rows(2)}))
+        self.assertEqual((d['verdict'], len(d['states'][0]['not_counted']['texts'])), ('clean', 5))
+        page = (self.root / 'out/index.html').read_text()
+        self.assertIn('“… posted &lt;b&gt;11 min ago” → “… posted &lt;b&gt;12 min ago”', page)
+        self.assertIn(' and 2 more.', page)
+
+    def test_the_status_bar_the_keyboard_and_equal_texts_are_not_named(self):
+        key = dict(row('9:41', 700), keyboard=True)
+        base = bundle(self.root / 'b', {'feed': FEED + [key]})
+        head = bundle(self.root / 'h', {'feed': [dict(CLOCK, label='9:41 AM')] + FEED[1:] + [dict(key, label='9:42')]})
+        d = self.run_diff(base, head)
+        self.assertEqual(d['verdict'], 'clean')
+        self.assertNotIn('not_counted', d['states'][0])
+        self.assertNotIn('Not counted', (self.root / 'out/index.html').read_text())
+
     def test_a_broken_head_flow_does_not_remove_the_states_it_never_reached(self):
         base = bundle(self.root / 'b', {'login': LOGIN, 'welcome': WELCOME})
         head = bundle(self.root / 'h', {'login': LOGIN}, declared=['login', 'welcome'],

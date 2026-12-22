@@ -144,6 +144,9 @@ clock times, dates, weekdays, timestamps, relative times ("5 min ago", a feed's 
 that moved by more than about 2 points all count. A colour, a font or an image's pixels do not count: the tree does not
 carry them. [review/preview/README.md](../review/preview/README.md) has the full rules and the `diff.json` format.
 
+A text that a token stands for is not a change, but the page names it: one quiet line per screen lists the rows that differ only
+in an age, a time, a date, an id or an ignored text ("30s" → "60s"). Look there when your change is to such a text.
+
 States pair by their flow name first, then by an equal tree, then by the most elements in common. A state the head flow
 still declares but never reached, because the run broke first, is **not reached**, never **removed**.
 

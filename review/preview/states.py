@@ -100,6 +100,17 @@ def norm_rows(rows: list, ignore: list[re.Pattern] = (), status_bar_pt: float = 
     return out
 
 
+def tokened(rows: list, ignore: list[re.Pattern] = ()) -> list[tuple[str, str]]:
+    """(the normalised row as a line, its text as the app drew it) for each row whose text had a token put in"""
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        for row in norm_rows([r], ignore):
+            said = [SPACES.sub(' ', t).strip() for t in (r.get('label'), r.get('value')) if isinstance(t, str) and t.strip()]
+            if row['role'] != 'keyboard' and said != [t for t in (row['label'], row.get('value')) if t]:
+                out.append((row_line(row), ' = '.join(said)))
+    return out
+
+
 def tree_hash(rows: list[dict]) -> str:
     """16 hex digits of SHA-256 over the normalised rows, in order: the state's key."""
     blob = json.dumps(rows, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
@@ -146,6 +157,7 @@ class State:
     order: int
     rows: list[dict]             # normalised
     raw_rows: list = field(default_factory=list)
+    tokened: list[tuple[str, str]] = field(default_factory=list)   # the rows with a token, and what the app wrote there
     image: Path | None = None    # the display picture (a file on disk)
     into: list[str] = field(default_factory=list)   # the inputs that led here ("tap Log in")
     step: str | None = None
@@ -260,7 +272,11 @@ def load_map(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
 def load(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
     root = Path(root)
     if (root / 'bundle.json').is_file():
-        return load_bundle(root, ignore)
-    if (root / 'map.json').is_file():
-        return load_map(root, ignore)
-    raise FileNotFoundError('%s holds neither bundle.json (a review bundle) nor map.json (a state map)' % root)
+        found = load_bundle(root, ignore)
+    elif (root / 'map.json').is_file():
+        found = load_map(root, ignore)
+    else:
+        raise FileNotFoundError('%s holds neither bundle.json (a review bundle) nor map.json (a state map)' % root)
+    for s in found.states:
+        s.tokened = tokened(s.raw_rows, ignore)
+    return found
