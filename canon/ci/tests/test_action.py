@@ -20,7 +20,8 @@ FROSTLINE = r'''
 echo "${FROSTLINE_DEVICE:+[$FROSTLINE_DEVICE] }$*" >> "$FAKE_LOG"
 case "$1 ${2:-}" in
   "version --json") echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
-  "up "*) if [[ -n ${FAKE_UP_FULL:-} ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
+  "status --json") echo "{\"shared_cache\":{\"ready\":${FAKE_CACHE_READY:-false}}}" ;;
+  "up "*) if [[ -n ${FAKE_UP_FULL:-} || ( -n ${FAKE_SECOND_UP_FULL:-} && $(grep -c "up $2\$" "$FAKE_LOG") == 2 ) ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
   "test xctest"|"test flow")
     out=; prev=; for a in "$@"; do case $prev in --junit) out=$a ;; --output) out=$a/junit.xml ;; esac; prev=$a; done
     if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"; fi
@@ -422,6 +423,34 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             self.assertTrue((Path(out['page']) / f).is_file(), f)
         self.assertTrue((Path(out['bundles']) / 'head/bundle.json').is_file())
         self.assertIn('"preview_s"', (self.root / 'preview/timings.json').read_text())
+
+    def test_preview_does_the_runners_one_time_work_before_the_apps_first_launch(self):
+        import plistlib
+        apps = {}
+        for side in ('base', 'head'):
+            app = self.root / side / 'A.app'
+            app.mkdir(parents=True)
+            with open(app / 'Info.plist', 'wb') as f:
+                plistlib.dump({'CFBundleIdentifier': 'com.example.app'}, f)
+            apps['FL_%s_APP' % side.upper()] = str(app)
+
+        def calls():
+            text = (self.root / 'log').read_text()
+            (self.root / 'log').unlink()
+            return re.findall(r'up (?:settings|preview-\w+)|wait --for cache-ready', text)
+        result = self.preview(**apps)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls(), ['up settings', 'wait --for cache-ready'] + ['up preview-base'] * 2 + ['up preview-head'] * 2)
+        self.assertRegex(result.stdout, r'::warning::the base flow broke on its first run \(step ')
+        self.assertIn('"warm_s"', (self.root / 'preview/timings.json').read_text())
+        # a runner with the cache ready does none of it; a second launch that is refused keeps the first run's page
+        result = self.preview(**apps, FAKE_CACHE_READY='true', FAKE_SECOND_UP_FULL='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls(), ['up preview-base'] * 2 + ['up preview-head'] * 2)
+        self.assertIn('did not start a second time', (Path(self.outputs()['page']) / 'summary.md').read_text())
+        result = self.preview(**apps, FAKE_CACHE_READY='true', FAKE_UP_FULL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('the box is full', result.stderr)
 
     def summarize(self, **updates):
         """summary.sh as the action's always() step runs it; the job summary file's text"""
