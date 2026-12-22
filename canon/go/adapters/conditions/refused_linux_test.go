@@ -73,7 +73,7 @@ const requests = `{"seq":1,"kind":"http-origin","origin":"https:\/\/api.example.
 {"kind":"js-error","message":"http-failure -1004 https:\/\/no.example.test:1"}
 {"code":-1004,"kind":"http-failure","url":"https:\/\/api.example.test:9443\/v1?q=1"}
 {"code":-1001,"kind":"http-failure","url":"https:\/\/slow.example.test:7443\/"}
-{"code":-1004,"kind":"http-failure","url":"https:\/\/10.0.0.7:7000\/"}
+{"code":-1004,"kind":"http-failure","url":"https:\/\/192.0.2.7:7000\/"}
 {"code":-1004,"kind":"http-failure","url":"https:\/\/red%1b[31m.example.test:7000\/"}
 {"code":-1004,"kind":"http-failure","url":"ws:\/\/bad port:x\/"}
 `
