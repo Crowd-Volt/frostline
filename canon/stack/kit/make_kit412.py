@@ -389,8 +389,7 @@ def derived_tree_files(layout, records, folder):
 
 
 def put_runner_entrypoints():
-    source_rel = 'frostline/runtime/app-runner/run.py'
-    source_digest = sha(STAGE / source_rel)
+    source_digest = sha(STAGE / 'frostline/runtime/app-runner/run.py')
     entries = {}
     for key, name in (('runner', 'run.py'), ('xct_runner', 'xct-run.py')):
         rel = 'stack/runner/' + name
@@ -398,6 +397,23 @@ def put_runner_entrypoints():
         entries[key] = {'path': '${HOME}/' + rel, 'sha256': sha(wrapper),
                         'implementation_sha256': source_digest}
     return entries
+
+
+RUNNER = 'frostline/runtime/app-runner/run.py'
+
+
+def put_compiled(source_rel):
+    """SOURCE_REL's byte code beside it, where Python looks for it when stack/runner/entrypoint.py imports the runner. Python compiled
+    the runner's 11,000 lines anew for every device, and most of the memory that took stayed with the device's runner (MEASURED,
+    3.12: 44 MiB private after the import, 11 with this file). A checked-hash file: Python runs it only for this very source and its
+    own version, and compiles the source otherwise. Made by a process of its own, so its bytes depend on the source and the Python
+    alone; the name in it is relative and the import puts the real path in. Returns its kit path."""
+    code = ('import importlib.util, py_compile, sys; source, name = sys.argv[1:]; made = importlib.util.cache_from_source(source); '
+            'py_compile.compile(source, made, name, doraise=True, optimize=0, '
+            'invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH); print(made)')
+    made = subprocess.run([sys.executable, '-B', '-I', '-c', code, str(STAGE / source_rel), source_rel], check=True,
+                          stdout=subprocess.PIPE, text=True).stdout.strip()
+    return str(Path(made).relative_to(STAGE))
 
 
 def infra_root_problem(recipe, v10):
@@ -970,6 +986,9 @@ for _bj in (STAGE / 'prebuilt-dnssd').glob('*/build.json'):   # canon4.15: the b
 shutil.rmtree(_nh)
 for _p in list(STAGE.rglob('__pycache__')):
     shutil.rmtree(_p)
+COMPILED = put_compiled(RUNNER)   # after that: the only byte code of the kit, in its file list like every other file
+for _entry in runner_entries.values():   # and in the recipe, beside the source's digest: it is what a device runs
+    _entry['compiled'] = {'path': '${HOME}/' + COMPILED, 'sha256': sha(STAGE / COMPILED)}
 print('kit native prebuilt', sorted(str(x.relative_to(STAGE)) for top in ('prebuilt-dnssd', 'prebuilt-native') for x in (STAGE / top).glob('*')))
 
 # 8. kit recipe: placeholders for the per-machine parts
@@ -1020,9 +1039,12 @@ if DOWNLOAD is None:
     _made, content = import_only(STAGE, derived_file(DERIVED, DERIVED_RECORDS, 'runtime-base', 'inventory.jsonl.xz'),
                                  S / 'kit/kit_variant.py')
     print('import-only kit:', _made['removed'], 'files removed,', _made['tokenised'], 'tokenised; content', content[:12])
-# 9. hygiene: modes, no byte code
-for p in STAGE.rglob('__pycache__'):
-    shutil.rmtree(p)
+# 9. hygiene: modes, no byte code but the runner's
+for p in list(STAGE.rglob('__pycache__')):
+    if p != (STAGE / COMPILED).parent:
+        shutil.rmtree(p)
+    elif [x.name for x in p.iterdir()] != [Path(COMPILED).name]:
+        raise SystemExit('make_kit: %s holds more than the runner' % p)
 for p in STAGE.rglob('*'):
     m = p.lstat().st_mode
     if stat.S_ISDIR(m):

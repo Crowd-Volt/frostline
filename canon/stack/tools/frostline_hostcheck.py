@@ -594,6 +594,24 @@ def runtime_tree_check(machine: dict[str, Any], verifier: ModuleType | None = No
                   'every launch refuses this tree', fix)
 
 
+def compiled_check(home: Path) -> dict[str, Any] | None:
+    """The kit's runner comes compiled (make_kit412.put_compiled). A row only when this machine's Python cannot use that file: it
+    compiles the runner for every device, as before kits had one. Nothing is wrong then and nothing needs doing."""
+    import importlib.util
+    folder = home / 'frostline/runtime/app-runner/__pycache__'   # not cache_from_source: this command line keeps its own cache elsewhere
+    made = sorted(folder.glob('run.*.pyc'))
+    try:
+        with open(folder / f'run.{sys.implementation.cache_tag}.pyc', 'rb') as f:
+            fits = f.read(4) == importlib.util.MAGIC_NUMBER
+    except OSError:
+        fits = False
+    if fits or not made:
+        return None
+    versions = ', '.join(p.name.split('.')[1] for p in made)
+    return _check('python', 'ok', f"{platform.python_version()}; the kit's runner is compiled for {versions}, so each device compiles it again "
+                                  '(about 0.1 s of CPU and 30 MiB of memory more)')
+
+
 def merge_check(r: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     """Put ROW in the host-check result R in place of the check of the same name, and recompute the verdict."""
     r['checks'] = [c for c in r['checks'] if c.get('name') != row['name']] + [row]
@@ -700,6 +718,8 @@ def run(cfg, read_session=None):
         out.append(_check('kit', 'ok' if p.returncode == 0 else 'fail', lines[-1].replace('kit verify: ', '') if lines else 'no output',
                           None if p.returncode == 0 else ('frostline setup --derive' if any('derive' in b for b in bad) else
                                                           'reinstall the kit: sudo ./install.sh --yes --kit KIT.tar')))
+        if compiled := compiled_check(Path(cfg.stack).parent):
+            out.append(compiled)
     # services the launch path uses
     env = dict(os.environ)
     env.setdefault('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid())

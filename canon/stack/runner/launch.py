@@ -124,6 +124,8 @@ def verified_runner(entry, installed_home):
     home = installed_home if installed_home is not None else Path(runner).resolve().parents[2]
     implementation = str(home / 'frostline/runtime/app-runner/run.py')
     assert sha(implementation) == entry['implementation_sha256'], 'canon3 runner implementation differs from the recipe'
+    if compiled := entry.get('compiled'):   # a kit's (make_kit412.put_compiled); a lab recipe has none
+        assert sha(compiled['path']) == compiled['sha256'], 'canon3 runner byte code differs from the recipe'
     return runner, digest, implementation
 
 

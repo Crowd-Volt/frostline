@@ -109,6 +109,13 @@ class RunnerEntryPoints(unittest.TestCase):
                             self.assertEqual(result, help_text[key])
                         else:
                             help_text[key] = result
+                compiled = Path(scratch) / 'run.pyc'
+                compiled.write_bytes(b'as the recipe says')
+                entry['compiled'] = {'path': str(compiled), 'sha256': digest(compiled)}
+                launch.verified_runner(entry, home if installed else None)
+                compiled.write_bytes(b'cut')
+                with self.assertRaisesRegex(AssertionError, 'byte code differs'):
+                    launch.verified_runner(entry, home if installed else None)
                 with self.assertRaisesRegex(AssertionError, 'reseal'):
                     launch.verified_runner({'path': entry['path'], 'sha256': entry['sha256']}, None)
                 source.write_text('print("changed")\n')

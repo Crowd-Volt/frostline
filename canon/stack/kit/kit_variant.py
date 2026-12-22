@@ -65,6 +65,8 @@ TOKENS = 'derive/TOKENS.json'
 # them. Allowed by the step's stable name instead (summed over its records), and only for hashes an allowed file of ours holds
 RECORDED = re.compile(r'^(prebuilt)/[0-9a-f]{64}/(out[0-9]+)$|^(prebuilt-dnssd)/[0-9a-f]{64}/(build\.json)$')
 TRANSFER_RAW = 'infra/runtime-transfer/manifest.jsonl'
+# byte code (make_kit412.put_compiled): it may repeat its source's pins. Not listed itself: its name carries the Python version
+COMPILED = re.compile(r'^(.+/)__pycache__/([^/]+)\.cpython-[0-9]+\.pyc$')
 # what lists Apple files with their hashes: tokenised, never shipped with a hash in it
 TOKENISED = re.compile(r'^(derive/[^/]+/layout\.json|derive/[^/]+/files/receipt\.json|derive/runtime/receipt\.template\.json|'
                        r'infra/runtime-transfer/(receipt\.json|manifest\.jsonl))$')
@@ -513,6 +515,8 @@ def pin_problems(held: dict, records: dict, allow: dict, steps: dict) -> list[st
     problems, source_pins = [], set()
     for rel in sorted(set(held) | set(allow)):
         pins, ok = held.get(rel, set()), allow.get(rel, set())
+        if m := COMPILED.match(rel):
+            ok = pins & allow.get(m.group(1) + m.group(2) + '.py', set())
         if pins - ok:
             problems.append('%s: %d Apple file hashes beyond its allowance (import_only_allow.json)' % (rel, len(pins - ok)))
         if ok - pins:
