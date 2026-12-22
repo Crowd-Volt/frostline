@@ -359,6 +359,7 @@ DIAGNOSTIC_TOKENS = frozenset({
     'cpu45', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
     'pbrec',   # P99: records every toolchain step into the prebuilt store (kit build only)
     'nopark',   # #2877: parking off for one launch (park: false); the recipe replays beside it, never keeps it
+    'applogs',   # up --app-logs: the app's own log lines, for one launch
 })
 # logs./debuglogs.: a daemon's os_log mirrored to its stderr (L2-LS-0001, t50); core- (a lab bisect core, gone since #2352)
 # and job. (a launchd job by label, gone since item 6's launch path) are retired prefixes: a stored one would stop the launcher;

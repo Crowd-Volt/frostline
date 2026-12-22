@@ -59,6 +59,7 @@ STANDBY_REFUSED = (
     ("status_bar_941", "--status-bar-941"),
     ("status_bar_time", "--status-bar-time"),
     ("auto_allow_alerts", "--auto-allow-alerts"),
+    ("app_logs", "--app-logs"),
     ("xct", "--xct"),
     ("dev", "--dev"),
     ("sigtrace", "--sigtrace"),
@@ -832,6 +833,7 @@ WARM_PLAIN_ONLY = (
     "xct",
     "dev",
     "sigtrace",
+    "app_logs",  # the standby's app host is up already: its environment is made
     "cpus",
     "slots",
     "deadline",

@@ -211,6 +211,10 @@ Flags
   --status-bar-941              a tidy status bar: 9:41, full bars and battery
   --status-bar-time H:MM        show this time in the status bar, e.g. 9:41
   --auto-allow-alerts           answer permission alerts with Allow (CI)
+  --app-logs                    the app's Logger and os_log lines, debug ones too, in frostline
+                                logs --native, and its print lines at once in logs --app-stdout,
+                                as Xcode's console shows them (default: only NSLog lines come at
+                                once; the system log is off in the app)
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only
   --take-over-data SESSION      end the session that holds the app's data, then start

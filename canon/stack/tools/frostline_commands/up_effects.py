@@ -218,6 +218,10 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     if on != ([a.runtime] if getattr(a, "runtime", None) else []):  # not this runtime
         why = f"{running} is up on {on[0] if on else 'the default runtime'}, not the one asked for"
         raise host.Fail("busy", why + ": frostline down first.", running_app=running)
+    # only a launch turns the log lines on
+    if getattr(a, "app_logs", False) and "applogs" not in words:
+        why = f"{running} is up without its log lines"
+        raise host.Fail("busy", why + ": frostline down first.", running_app=running)
     if session.get("state") != "ready":
         raise host.Fail("busy", f"{running} is still starting on this device.")
     return {
@@ -635,6 +639,7 @@ def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> 
         (["uis" + a.appearance] if getattr(a, "appearance", None) else [])
         + (["sb941"] if getattr(a, "status_bar_941", False) else [])
         + (["posture." + a.posture] if getattr(a, "posture", None) else [])
+        + (["applogs"] if getattr(a, "app_logs", False) else [])
         + [
             f"set.{n}.{getattr(a, d)}"
             for n, d in host.DEVICE_SETTING_FLAGS
