@@ -146,7 +146,7 @@ class WhatNeedsTheDevice(unittest.TestCase):
     def test_a_translation_of_info_plist_counts_and_other_translations_do_not(
         self,
     ) -> None:
-        was = build(self.d / "was")
+        was = build(self.d / "translated")
         (was / "de.lproj").mkdir()
         (was / "de.lproj" / "InfoPlist.strings").write_bytes(b"camera: old text")
         self.assertIsNone(app_only.changed(app_only.setup(was), app_only.setup(was)))
