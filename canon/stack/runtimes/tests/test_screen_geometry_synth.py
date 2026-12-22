@@ -333,6 +333,19 @@ class DisplaySpaceWiring(unittest.TestCase):
         self.assertIn('- (void)registerOrientationInterest:(NSNumber *)interest completion:(void (^)(id, NSError *))completion {', LISTENER)
         self.assertEqual(LISTENER.count('completion(arm_uis_orientation_update(o), nil);'), 2)
         self.assertIn('[remote activeOrientationDidUpdate:update]', LISTENER)
+        # the later form of the same service (all four methods, READ from 24B8117 and 24C64): each answer is the state update
+        for method in ('- (id)activeInterfaceOrientationStateUpdate {',
+                       '- (void)activeInterfaceOrientationStateUpdateWithCompletion:(void (^)(id, NSError *))completion {',
+                       '- (void)registerInterestWithCompletion:(void (^)(id, NSError *))completion {', '- (void)unregisterInterest {'):
+            self.assertEqual(LISTENER.count(method), 1, method)
+        self.assertEqual(LISTENER.count('completion(arm_uis_orientation_state_update(o), nil);'), 2)
+        # its two private initialisers are called only with the exact type string that was read, never by name alone
+        self.assertIn('arm_uis_typed_method(states, initState, "@32@0:8@16q24")', LISTENER)
+        self.assertIn('arm_uis_typed_method(updates, initUpdate, "@48@0:8@16d24q32Q40")', LISTENER)
+        self.assertLess(LISTENER.index('if (!identity) return nil;'), LISTENER.index('[states alloc], initState, identity'))
+        # a client of the first form is told exactly as before; only a connection that registered in the later form hears the later push
+        self.assertIn('} else if (update && [remote respondsToSelector:@selector(activeOrientationDidUpdate:)]) [remote activeOrientationDidUpdate:update];',
+                      LISTENER)
         self.assertIn('long live = atomic_load(&cv_live_scene_orientation);', LISTENER)
         self.assertIn('if (!error && want && cv_uis_orientation_changed) cv_uis_orientation_changed(want);', HOST_SCENE)
 
@@ -341,7 +354,7 @@ class DisplaySpaceWiring(unittest.TestCase):
         # as a number; live connections are capped; every answer is an orientation from 1 to 4
         target = LISTENER[LISTENER.index('@implementation ArmOrientationObserverTarget'):]
         target = target[:target.index('@end')]
-        self.assertEqual(target.count('\n- ('), 3)                       # the three server methods, no setter
+        self.assertEqual(target.count('\n- ('), 3 + 4)                   # the server methods of both forms, no setter
         self.assertNotIn('interest.description', LISTENER)
         self.assertIn('[interest isKindOfClass:[NSNumber class]] ? interest.longLongValue : -1', target)
         accept = LISTENER[LISTENER.index('- (BOOL)acceptedOrientationObserver:(id)connection {'):]
@@ -355,7 +368,7 @@ class DisplaySpaceWiring(unittest.TestCase):
         self.assertIn('[armOrientationConnections removeAllObjects];}\n      for(id c in obs)[c invalidate];', close)
         # SEC-2618 F3: every per-request line is bounded, and refusals are counted, not recorded one by one
         lines = [x for x in target.splitlines() if 'fprintf(stderr, "frostline-orientation-observer' in x]
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 3 + 4)
         for x in lines:
             self.assertIn('if (arm_uis_orientation_log_due()) fprintf(', x)
         # SEC-2618 delta R2: the refusal and connection records only at 1, 10, 100, ... (record: keeps 32 events in all)
