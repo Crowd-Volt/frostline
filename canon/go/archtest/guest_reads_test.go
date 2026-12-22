@@ -129,7 +129,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/workspace.go:sweepStaging",                   // host: lists the state folder for the devices' own folders (names only); each io/ is checked the core's own (0700, no link) before sweepFolders lists it
 		"adapters/workspace/take_room.go:CountTakes",                     // host: lists the core-owned private folder for its takes
 		"adapters/workspace/take_room.go:takeUse",                        // host: walks a take of the core-owned private folder for sizes, opens nothing
-		"adapters/workspace/take_room.go:recorderGone",                   // host: the core's own lock file in a take, O_NOFOLLOW|O_NONBLOCK
+		"adapters/workspace/take_room.go:unlocked",                       // host: the core's own lock file in a take, O_NOFOLLOW|O_NONBLOCK
 		"adapters/workspace/take_room.go:readNote",                       // host: the core's own notes in a take of the core-owned private folder
 		"adapters/workspace/take_sizing.go:PublishTake",                  // host: syncs the staged take folder the core owns before it is published
 		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself
@@ -390,6 +390,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/recording_linux.go:Live",                     // host: the core's private take folder, an os.Root of it, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/recording_linux.go:Alive",                    // host: the same folder, and /proc/PID/stat of its recorder
 		"adapters/hostfacts/recording_linux.go:Complete",                 // host: the same folder
+		"adapters/hostfacts/recording_linux.go:Kept",                     // host: the same folder
 		"adapters/hostfacts/recording_linux.go:stop",                     // host: the same folder (stop marker, receipt), and /proc of its recorder
 		"adapters/hostfacts/recording_linux.go:procStat",                 // host: /proc/PID/stat of the take's recorder
 		"adapters/hostfacts/recording_linux.go:processIdentity",          // host: /proc/PID/status, /proc/sys/kernel/random/boot_id: the recorder's identity

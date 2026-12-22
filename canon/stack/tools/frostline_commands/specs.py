@@ -75,6 +75,9 @@ class RecordArgs:
         action="store_true",
         help="print what the recording in DIR is doing (DIR/live.json: state, frames written, last present age)",
     )
+    received: str | None = flag(
+        None, "--received", metavar="INSTANCE", help=argparse.SUPPRESS
+    )  # the front's own: the files of that take are written, the box may let go of it
     start_on_motion: bool = flag(
         False,
         "--start-on-motion",

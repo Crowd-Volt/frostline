@@ -259,6 +259,17 @@ func (Recordings) Complete(dir string) bool {
 	return completed(root)
 }
 
+// Kept implements ports.RecordFolders, by what a stop of a take without a summary returns.
+func (Recordings) Kept(ctx context.Context, dir string) bool {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	left := recovered(ctx, root, dir)
+	return left["kept"] != 0 || left["video_recovered"] == true
+}
+
 func completed(root *os.Root) bool {
 	data, err := recordFile(root, "recording-complete.json", false)
 	if err != nil {

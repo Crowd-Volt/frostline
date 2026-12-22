@@ -183,7 +183,7 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 			rows[i].Impl = service.ImplGo
 		}
 	}
-	for _, internal := range []string{"_blob", "_owner", "_session", "_enroll"} { // the production rows: impl go
+	for _, internal := range []string{"_blob", "_owner", "_session", "_enroll", "record"} { // the production rows: impl go
 		if native[internal] == nil {
 			continue
 		}

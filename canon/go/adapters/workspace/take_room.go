@@ -23,6 +23,8 @@ import (
 const (
 	// TakeExported says the take was handed to its caller once, or that this was begun: it is over and nothing writes it.
 	TakeExported = "exported"
+	// TakeForeground says a call waited for the take: the box lets go of it once its caller has the files.
+	TakeForeground = "foreground"
 	// TakeRetired starts the name of a take that is being deleted.
 	TakeRetired = "cleanup-"
 
@@ -81,6 +83,9 @@ func CountTakes(ctx context.Context, root string, uid uint32, bounds *TakeBounds
 		if !retired {
 			held := describeTake(filepath.Join(root, key))
 			held.Use, held.Coming = kept.Plus(coming), coming
+			if foreground, _ := TakeMarked(filepath.Join(root, key), TakeForeground, bad); foreground && coming != (room.Usage{}) {
+				held.Out = "" // its own call holds it: no stop reaches it yet
+			}
 			sum.Held = append(sum.Held, held)
 		}
 	}
@@ -152,7 +157,12 @@ func recorderGone(take string) bool {
 	if _, err := os.Lstat(filepath.Join(take, takeRecorder)); err != nil {
 		return false
 	}
-	fd, err := unix.Open(filepath.Join(take, "worker.lock"), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	return unlocked(take, "worker.lock")
+}
+
+// unlocked says nobody holds the lock of a take's file name.
+func unlocked(take, name string) bool {
+	fd, err := unix.Open(filepath.Join(take, name), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return false
 	}
@@ -203,8 +213,23 @@ func describeTake(take string) (held room.HeldTake) {
 }
 
 // NameTake writes down the DIR the caller named, for a refusal to say which recording holds the room: without it the take is not named.
-// The path is the caller's own text: nothing opens it on the box.
-func NameTake(take *os.Root, out string) { _ = take.WriteFile(takeOut, []byte(out), 0o600) }
+// The path is the caller's own text: nothing opens it on the box. foreground is a take its call waits for; without that mark it is kept as
+// a background take is.
+func NameTake(take *os.Root, out string, foreground bool) {
+	if foreground {
+		_ = take.WriteFile(TakeForeground, nil, 0o600)
+	}
+	_ = take.WriteFile(takeOut, []byte(out), 0o600)
+}
+
+// KeptTake says a take that a call waited for holds its name with nobody at it: its recorder is gone and no call has it open. device is
+// the one it was recorded on ("" is the account's default).
+func KeptTake(take string, bad error) (device string, kept bool) {
+	if foreground, err := TakeMarked(take, TakeForeground, bad); err != nil || !foreground || !recorderGone(take) || !unlocked(take, "identity.json") {
+		return "", false
+	}
+	return describeTake(take).Device, true
+}
 
 // readNote is one of the core's own small files in a take.
 func readNote(take, name string) ([]byte, bool) {

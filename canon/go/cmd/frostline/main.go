@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -440,9 +441,15 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if callerio.StreamsInput(catalog, verb, args) {
 		streams.Stdin = app.stdin
 	}
+	var receipt callerio.Receipt
+	if verb == "record" {
+		streams.Event = receipt.Event
+	}
 	var publication error
+	written := false
 	publish := func(ctx context.Context, frame wire.Artifact, file *os.File) error {
 		publication = transfer.Artifact(ctx, frame, file)
+		written = publication == nil
 		if shot != nil && publication == nil {
 			shot.published = true
 		}
@@ -454,7 +461,11 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	} else {
 		reply, err = app.client.Call(ctx, call, transfer.Files, streams, interrupts, publish)
 	}
+	kept := app.settleTake(ctx, &receipt, call, written) // the command that returns a recording that did not arrive, "" for every other call
 	if errors.Is(err, local.ErrInterrupted) {
+		if kept != "" {
+			_, _ = fmt.Fprintln(app.stderr, "frostline:", kept)
+		}
 		return 130
 	}
 	var lost *https.OutputError
@@ -465,7 +476,8 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		if errors.As(err, &lost) && lost.Exit.Code != 0 {
 			code = lost.Exit.Code
 		}
-		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), "check the output path", code)
+		next := cmp.Or(kept, "check the output path")
+		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), next, code)
 	}
 	if errors.As(err, &lost) {
 		// Only the parked output is missing: a failing call keeps its code, a successful one is refused.
@@ -473,7 +485,10 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		if code == 0 {
 			code = 125
 		}
-		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, err.Error(), "run the command again", code)
+		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, err.Error(), cmp.Or(kept, "run the command again"), code)
+	}
+	if err != nil && kept != "" {
+		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUnreachable, cmp.Or(remote.Explain(verb, err).Message, err.Error()), kept, 1)
 	}
 	if err != nil {
 		if app.remote != nil {

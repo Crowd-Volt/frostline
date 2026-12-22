@@ -54,4 +54,6 @@ type RecordFolders interface {
 	Stop(ctx context.Context, dir string, wait time.Duration) (summary StopAnswer, already bool, err error)
 	// Complete says the take has ended: its completion marker commits the summary and the recorder's identity.
 	Complete(dir string) bool
+	// Kept says the folder holds something recorded, a frame or a video, whatever ended the take.
+	Kept(ctx context.Context, dir string) bool
 }

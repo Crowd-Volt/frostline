@@ -92,7 +92,7 @@ protocol refusal.
 | `accepted` | `call` | the service's call id, same pattern as `id` |
 | `out` | `b64` | stdout bytes, copied verbatim by the front |
 | `err` | `b64` | stderr bytes |
-| `event` | `kind`, `data?` | `kind` `[a-z][a-z0-9_.-]{0,31}`; `data` an object (progress for `up`, `record`, `wait`; MCP and Code Mode streams) |
+| `event` | `kind`, `data?` | `kind` `[a-z][a-z0-9_.-]{0,31}`; `data` an object (progress for `up`, `wait`; MCP and Code Mode streams). `record.take` `{instance}` names the recording the box keeps for a foreground `record` until the front calls `record DIR --received INSTANCE`. A front skips a kind it does not know |
 | `artifact` | `name`, `kind`, `size`, `mode`, `out?` | one descriptor attached (local); `name` one path component; `kind` `out-file` \| `out-dir` (tar stream); `mode` permission bits only (≤ `0o777`); `out` (a remote call's output over 4 MiB, `size` > 4 MiB): the lower-case hex sha256 of the blob the core parked in the caller's blob store, and then no descriptor is attached; the front fetches it with `GET /v2/out/<sha>` after the call, as the same token that was sent the frame (another token of the member, an uploaded input or an expired announcement is refused `scope`); the blob stays pinned while the call runs and for an hour after it ends. A token may name a blob as an input slot, or see it `committed` on HEAD, only if it uploaded it (an upload of bytes serve already holds for another token is hashed and discarded, not deduplicated) or was announced it; any other blob is `blob_missing` to that token |
 | `chunk` | `b64` | HTTPS only: the artifact body |
 | `exit` | `code`, `result?`, `error?`, `timing` | last frame; `code` 0..255 is the front's exit status; `timing` `{dispatch_ns, device_ns}` |

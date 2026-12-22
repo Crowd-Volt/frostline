@@ -69,7 +69,7 @@ func (r *roomBox) start(t *testing.T, args *schema.RecordArgs) (string, error) {
 	if err != nil || d == nil {
 		return "", err
 	}
-	workspace.NameTake(d.take, *args.Out)
+	workspace.NameTake(d.take, *args.Out, args.Background == nil)
 	d.Close()
 	return d.path, nil
 }

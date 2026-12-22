@@ -185,6 +185,9 @@ func TestStopOfADeadRecorderReturnsTheFramesOnDisk(t *testing.T) {
 		k.write(filepath.Join("frames", name), []byte("png"))
 	}
 	k.write("live.json", []byte(`{"state":"recording","frames_written":2}`))
+	if !(Recordings{}).Kept(t.Context(), k.dir) {
+		t.Fatal("two frames on the disk are nothing recorded")
+	}
 	summary, already, err := Recordings{}.Stop(t.Context(), k.dir, 5*time.Second)
 	if err != nil || already {
 		t.Fatalf("stop: %v already=%v", err, already)
@@ -205,6 +208,9 @@ func TestStopOfADeadRecorderWithNoFramesSaysNothingWasCaptured(t *testing.T) {
 	k := newTake(t)
 	k.recorder()
 	k.exit()
+	if (Recordings{}).Kept(t.Context(), k.dir) || (Recordings{}).Kept(t.Context(), filepath.Join(k.dir, "gone")) {
+		t.Fatal("a folder with no frame has something recorded")
+	}
 	summary, _, err := Recordings{}.Stop(t.Context(), k.dir, 5*time.Second)
 	if err != nil || string(summary["kept"]) != "0" || !strings.Contains(text(t, summary, "note"), "nothing was captured") {
 		t.Fatalf("stop: %v %v", summary, err)
@@ -393,6 +399,17 @@ func TestAStopMarkerThroughALinkOrAPipeIsRefused(t *testing.T) {
 }
 
 // A take's video is the finished video.mp4; a recorder that died first left the live encoder's own file, which recovery names.
+// A take made with --video may hold its frames in the video alone.
+func TestAVideoWithoutFramesIsSomethingRecorded(t *testing.T) {
+	k := newTake(t)
+	if err := os.WriteFile(filepath.Join(k.dir, "video.unfinished.mp4"), make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !(Recordings{}).Kept(t.Context(), k.dir) {
+		t.Fatal("an encoded video is nothing recorded")
+	}
+}
+
 func TestTheTakesVideoIsTheMP4ElseTheUnfinishedOne(t *testing.T) {
 	k := newTake(t)
 	root, err := os.OpenRoot(k.dir)

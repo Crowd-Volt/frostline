@@ -266,9 +266,14 @@ func (t recordTake) Send(ctx context.Context, c *service.Request) error {
 	return t.recordDirectory.Send(ctx, c)
 }
 
-func (t recordTake) Path() string   { return t.path }
-func (t recordTake) Check() error   { return t.check() }
-func (t recordTake) Exported() bool { exported, _ := finishedRecording(t.path); return exported }
+func (t recordTake) Path() string     { return t.path }
+func (t recordTake) Check() error     { return t.check() }
+func (t recordTake) Exported() bool   { exported, _ := finishedRecording(t.path); return exported }
+func (t recordTake) Instance() string { return t.instance }
+func (t recordTake) Foreground() bool {
+	waited, _ := workspace.TakeMarked(t.path, workspace.TakeForeground, errRecordDirectory)
+	return waited
+}
 func (t recordTake) Discard(ctx context.Context) error {
 	t.b.archives.mu.Lock()
 	defer t.b.archives.mu.Unlock()
@@ -299,14 +304,16 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 	switch {
 	case errors.Is(err, errArchiveSpace):
 		return nil, fmt.Errorf("%w: %w", lv.ErrTakeSpace, err)
+	case errors.Is(err, errRecordDirectory) && fresh:
+		return nil, takeExists(t.b.r.State, c.Principal.UID, &args)
 	case errors.Is(err, errRecordDirectory):
-		return nil, map[bool]error{true: lv.ErrTakeExists, false: lv.ErrTakeNone}[fresh]
+		return nil, lv.ErrTakeNone
 	case err != nil:
 		return nil, err
 	}
 	d.blobs = t.b.blobs
-	if background { // a foreground take ends with its call: no stop reaches it, so no refusal names its DIR
-		workspace.NameTake(d.take, *args.Out)
+	if fresh {
+		workspace.NameTake(d.take, *args.Out, !background)
 	}
 	return recordTake{recordDirectory: d, b: t.b, check: func() error {
 		if latest, scopeErr := readRecordScope(ctx, t.b.owners, device, 0, fresh); scopeErr != nil || latest != scope {

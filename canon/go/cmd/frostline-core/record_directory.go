@@ -35,11 +35,13 @@ type takeIdentity struct {
 }
 
 type recordDirectory struct {
-	take   *os.Root
-	lock   *os.File
-	blobs  *blobStore // the member stores a remote stop moves its archive into; nil parks nothing
-	path   string
-	action recordAction
+	take  *os.Root
+	lock  *os.File
+	blobs *blobStore // the member stores a remote stop moves its archive into; nil parks nothing
+	path  string
+	// instance is the take's own name: another take of the same DIR has another.
+	instance string
+	action   recordAction
 }
 
 // openRecordDirectory never opens a caller-supplied path on the service host.
@@ -90,7 +92,7 @@ func createTake(root *os.Root, base, key string, identity *takeIdentity, size ro
 	if err != nil {
 		return nil, err
 	}
-	d := &recordDirectory{take: take, path: staged, action: recordBackground}
+	d := &recordDirectory{take: take, path: staged, action: recordBackground, instance: identity.Instance}
 	if bindErr := d.bind(identity); bindErr != nil {
 		d.Close()
 		return nil, bindErr
@@ -185,6 +187,16 @@ func recordingUsage(ctx context.Context, state string, uid uint32, block uint64)
 		return recordingCharges{}, fmt.Errorf("account for recordings: %w", err)
 	}
 	return recordingCharges{held: sum.Held, owner: usageIn(sum.Owner), complete: usageIn(sum.Kept), active: usageIn(sum.Coming)}, nil
+}
+
+// takeExists is the refusal of a start whose name another take holds: with the device of one that waits for its caller.
+func takeExists(state string, uid uint32, args *schema.RecordArgs) error {
+	if key, _, err := recordKey(uid, args); err == nil {
+		if device, kept := workspace.KeptTake(filepath.Join(state, "core-io", key), errRecordDirectory); kept {
+			return &lifecycleverbs.TakeKeptError{Device: device}
+		}
+	}
+	return lifecycleverbs.ErrTakeExists
 }
 
 func finishedRecording(path string) (bool, error) {
@@ -291,7 +303,7 @@ func (d *recordDirectory) bind(want *takeIdentity) error {
 	if err != nil || json.Unmarshal(existing, &saved) != nil || saved.Instance == "" {
 		return errRecordDirectory
 	}
-	want.Instance = saved.Instance
+	want.Instance, d.instance = saved.Instance, saved.Instance
 	data, err = json.Marshal(want)
 	if err != nil || !bytes.Equal(existing, data) {
 		return errRecordDirectory
