@@ -62,6 +62,13 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.not_run(path, go=[path]), {})
         self.assertEqual(self.not_run('runtime/arm-display/host.m', 'm'), {})
 
+    def test_a_build_script_stays_out_of_the_kit(self):
+        """its content is part of a prebuilt helper's key: a new one makes the launch rebuild from archives a runner has not"""
+        path = 'runtime/arm-dnssd/build.py'
+        self.assertEqual(self.plan({path: 'edited'}, changed=[path])['scripts'], [])
+        got = self.plan({path: 'moved on main'})
+        self.assertEqual((got['scripts'], got['drifted']), ([], 1))
+
     def test_native_files_main_moved_since_the_release_are_counted(self):
         self.assertEqual(self.plan({'runtime/arm-display/host.m': 'edited'})['drifted'], 1)
 

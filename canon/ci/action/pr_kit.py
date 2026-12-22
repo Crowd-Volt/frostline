@@ -35,7 +35,8 @@ SCRIPTS = {'.py', '.sh', '.json', '.ts', '.js', ''}
 NATIVE = {'.c', '.h', '.m', '.mm', '.cpp', '.cc', '.inc', '.S', '.swift', '.metal', '.entitlements'}
 
 
-BUILD = re.compile(r'(^|/)(build|make)[^/]*\.(py|sh)$|/inputs\.json$')   # read for a cache key: the device gets what they made before
+BUILD = re.compile(r'(^|/)(build|make)[^/]*\.(py|sh)$|/inputs\.json$')   # part of a prebuilt helper's key: a changed one would make the launch
+# rebuild that helper from archives a runner does not have, so it stays out of the kit
 NOT_DEVICE = ('docs/', 'canon/docs/', 'canon/ci/', 'review/', 'preview/', '.github/', 'LICENSE', 'COPYING', 'NOTICE', 'THIRD-PARTY-NOTICES',
               '.git', 'uv.lock', 'pyproject.toml', 'EXPORT-MANIFEST.json')
 PARITYLAB = 'canon/valtools/paritylab/'
@@ -79,9 +80,9 @@ def plan(tracked: dict[str, str], added: set[str], changed: set[str], go_moved: 
         rel, suffix = kit_path(path), Path(path).suffix
         if rel is None or is_test(path):
             continue
-        if suffix in SCRIPTS and (kit_files.get(rel, have) != have or (path in added and str(Path(rel).parent) in kit_folders)):
+        if suffix in SCRIPTS and not BUILD.search(path) and (kit_files.get(rel, have) != have or (path in added and str(Path(rel).parent) in kit_folders)):
             out['scripts'].append(path)
-        elif suffix in NATIVE and path not in changed and kit_files.get(rel, have) != have:
+        elif (suffix in NATIVE or BUILD.search(path)) and path not in changed and kit_files.get(rel, have) != have:
             out['drifted'] += 1
     for path in sorted(changed):
         rel, have = kit_path(path), tracked.get(path)
@@ -89,9 +90,9 @@ def plan(tracked: dict[str, str], added: set[str], changed: set[str], go_moved: 
             continue
         if have is None:
             out['not_run'][path] = 'deleted here, and still in the kit the device ran'
-        elif path in out['scripts'] and not BUILD.search(path):
+        elif path in out['scripts']:
             out['if_opened'][path] = rel
-        elif not rel or kit_files.get(rel) != have or path in out['scripts']:
+        elif not rel or kit_files.get(rel) != have:
             out['not_run'][path] = 'the device ran what the release has instead'
     return out
 
