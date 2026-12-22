@@ -15150,13 +15150,16 @@ def _ls_prep_once(app, me, env):
         up = json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         up = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
-    kept, deadline = None, time.time() + 90
-    while time.time() < deadline and not kept:
-        kept = _ls_kept(app, t)
+    # A launch that did not come up is looked at once: it may have registered the app before it failed. More looks find nothing (any
+    # foreground `up` stops this device: _bg_stop_recording), and the next try is due (MEASURED 12-22: 90 s lost here, and by the `up`
+    # that waited for this prep).
+    kept, deadline = _ls_kept(app, t), time.time() + (90 if up.get('ok') else 0)
+    while not kept and time.time() < deadline:
         time.sleep(1)
+        kept = _ls_kept(app, t)
     subprocess.run(down_own(me, name, 'services prep: its own launch'), capture_output=True, env=env, timeout=300)
     return {'ok': bool(kept), 'app': str(app), 'kept': kept, 'up_ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
-            'message': None if kept else (up.get('message') or 'no kept registration within 90 s')}
+            'message': None if kept else (up.get('message') or 'no kept registration')}
 
 
 def _core_step_only(name, also=False):

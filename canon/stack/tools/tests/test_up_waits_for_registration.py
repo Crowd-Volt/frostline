@@ -244,5 +244,67 @@ class EachPassSaysWhatItIs(Job):
                 )
 
 
+class ARegistrationThatWasStopped(Job):
+    """_ls_prep_once: the launch, then its registration; a foreground `up` can stop that launch at any time"""
+
+    def prep(
+        self, launched: bool, registered_at: int | None
+    ) -> tuple[dict, list[float]]:
+        """the answer, and the pauses between its looks; the registration is there from look REGISTERED_AT on (None: never)"""
+        looks: list[int] = []
+        pauses: list[float] = []
+        now = [1000.0]
+
+        def kept(*_a: object) -> str | None:
+            looks.append(1)
+            return (
+                "/kept"
+                if registered_at is not None and len(looks) > registered_at
+                else None
+            )
+
+        def sleep(seconds: float) -> None:
+            pauses.append(seconds)
+            now[0] += seconds
+
+        answer = {"ok": launched, "message": None if launched else "stop requested"}
+        with (
+            mock.patch.object(F, "_ls_kept", kept),
+            mock.patch.object(
+                F, "_run_up", return_value=mock.Mock(stdout=json.dumps(answer))
+            ),
+            mock.patch.object(F, "down_own", return_value=["true"]),
+            mock.patch.object(F.subprocess, "run"),
+            mock.patch.object(F.time, "time", lambda: now[0]),
+            mock.patch.object(F.time, "sleep", sleep),
+        ):
+            return F._ls_prep_once(self.app, [], {}), pauses
+
+    def test_a_launch_that_came_up_is_given_90_s_to_register(self) -> None:
+        out, pauses = self.prep(True, None)
+        self.assertFalse(out["ok"])
+        self.assertEqual(sum(pauses), 90)
+        out, pauses = self.prep(True, 3)
+        self.assertTrue(out["ok"])
+        self.assertEqual(sum(pauses), 3)
+
+    def test_a_launch_that_was_stopped_is_not_waited_for(self) -> None:
+        out, pauses = self.prep(False, None)
+        self.assertEqual((out["ok"], out["message"]), (False, "stop requested"))
+        self.assertEqual(pauses, [])
+
+    def test_a_launch_that_failed_after_it_registered_counts(self) -> None:
+        out, pauses = self.prep(False, 0)
+        self.assertEqual((out["ok"], out["up_ok"]), (True, False))
+        self.assertEqual(pauses, [])
+
+    def test_the_next_try_follows_a_stopped_one(self) -> None:
+        tries = iter([{"ok": False}, {"ok": True}])
+        F._ls_pending_write([str(self.app)])
+        with mock.patch.object(F, "_ls_prep_once", side_effect=lambda *_: next(tries)):
+            self.assertEqual(F._bg_ls_drain({}), [{"ok": True, "attempts": 2}])
+        self.assertEqual(F._ls_pending(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
