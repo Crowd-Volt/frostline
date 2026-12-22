@@ -12,6 +12,7 @@ DIR is a review bundle (bundle.json) or a state map (map.json); states.py reads 
   summary.md    the result as markdown, for a job summary or a pull request comment
 
 States pair up by name (a flow's checkpoint id), then by an equal tree hash, then by the most rows in common (at least half).
+Rows of an earlier screen that a state fully covers, such as what lies under an open sheet, are left out first (cover.py).
 A pair with one tree hash is unchanged. Every bundle and map is untrusted: the pull request's code wrote its labels, so the
 page and the markdown show them as text. Exits 0 when the diff was written, whatever it found; 2 on bad input. Stdlib only.
 """
@@ -28,6 +29,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cover as C    # noqa: E402
 import states as S   # noqa: E402
 
 FORMAT = 'frostline.preview-diff/1'
@@ -102,11 +104,14 @@ def diff(base: S.StateSet, head: S.StateSet) -> dict:
     pairs, h_only, b_only = pair_states(base, head)
     out = []
     for b, h in pairs:
+        b, h, under = C.under(b, h, pairs)
         if b.key == h.key:
             out.append({'class': 'unchanged', 'base': b, 'head': h})
         else:
             out.append({'class': 'changed', 'base': b, 'head': h, 'similarity': round(S.similarity(b.rows, h.rows), 3),
                         'text': text_change(b.rows, h.rows), 'tree_diff': tree_diff(b.rows, h.rows)})
+        if under:
+            out[-1]['under'] = under
     for h in h_only:
         not_reached = bool(h.name and base.broken and base.declared and h.name in base.declared)
         out.append({'class': 'not-reached-base' if not_reached else 'added', 'base': None, 'head': h})
@@ -123,6 +128,18 @@ def diff(base: S.StateSet, head: S.StateSet) -> dict:
     if base.broken and not head.broken:
         broken.append({'side': 'base', 'fixed': True, **{k: v for k, v in base.broken.items() if k != 'image_path'}})
     return {'entries': out, 'broken': broken}
+
+
+def under_lines(entry: dict) -> list[str]:
+    """what lies under a screen, one sentence each: what was set aside, or that a cover came or went"""
+    out = []
+    for u in entry.get('under') or []:
+        if u['base'] == u['head']:
+            out.append('%s is under this screen, fully covered: its rows are not compared here.' % u['screen'])
+        else:
+            out.append('%s is under this screen: %s.' % (u['screen'], 'fully covered before, in sight after' if u['base'] == 'covered'
+                                                         else 'in sight before, fully covered after'))
+    return out
 
 
 def counts(entries: list[dict]) -> dict:
@@ -197,6 +214,8 @@ def summary_md(result: dict, meta: dict) -> str:
             what = '; '.join(bits) if bits else 'layout (%d tree lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
         else:
             what = md(what)
+        if e.get('under'):
+            what = ' '.join([what + '.', *map(md, under_lines(e))])
         lines.append('| %s | %s | %s | %s |' % (md(s.label), '`' + e['base'].key + '`' if e['base'] else '—',
                                                 '`' + e['head'].key + '`' if e['head'] else '—', what))
     for b in result['broken']:
@@ -275,12 +294,13 @@ def page(result: dict, meta: dict, out: Path) -> None:
             'The flow broke' if b['side'] == 'head' else 'Fixed: the base broke', e(str(b.get('step', '?'))), e(str(b.get('cmd') or '')),
             e(str(b.get('target') or '')), e(str(b.get('error') or '')),
             ('<div class="pics">%s</div>' % _fig(img, 'the screen it left')) if img else ''))
-    unchanged = []
+    unchanged, aside = [], []
     for n, en in enumerate(result['entries']):
         s = en['head'] or en['base']
         fid = SAFE_ID.sub('-', (s.name or s.key).lower())[:40] + '-%d' % n
         if en['class'] == 'unchanged':
             unchanged.append(_fig(_copy(en['head'].image, assets, 'same-' + fid), s.label))
+            aside += ['<p class="into">%s: %s</p>' % (e(s.label), e(line)) for line in under_lines(en)]
             continue
         cls = {'changed': 'changed', 'added': 'added', 'removed': 'removed'}.get(en['class'], '')
         word = {'not-reached': 'not reached by the head', 'not-reached-base': 'not reached by the base'}.get(en['class'], en['class'])
@@ -292,6 +312,8 @@ def page(result: dict, meta: dict, out: Path) -> None:
             _fig(_copy(en['head'].image, assets, 'head-' + fid) if en['head'] else None, 'after (head)')))
         if s.into:
             parts.append('<p class="into">Reached by: %s</p>' % e(' → '.join(s.into)))
+        for line in under_lines(en):
+            parts.append('<p class="into">%s</p>' % e(line))
         if en['class'] == 'changed':
             lines = []
             for ln in en['tree_diff']:
@@ -302,7 +324,7 @@ def page(result: dict, meta: dict, out: Path) -> None:
         body.append(''.join(parts))
     if unchanged:
         body.append('<section class="state"><div class="head"><h2>Unchanged</h2><span class="key">the same tree hash in both runs</span></div>'
-                    '<div class="unch">%s</div></section>' % ''.join(unchanged))
+                    '<div class="unch">%s</div>%s</section>' % (''.join(unchanged), ''.join(aside)))
     doc = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src \'self\' data:; style-src \'unsafe-inline\'">'
            '<title>Preview diff</title><style>%s</style></head><body><main>%s</main></body></html>\n') % (CSS, '\n'.join(body))
@@ -313,7 +335,7 @@ def to_json(result: dict, meta: dict) -> dict:
     states = []
     for en in result['entries']:
         d = {'class': en['class'], 'label': (en['head'] or en['base']).label, 'base': side(en['base']), 'head': side(en['head'])}
-        for k in ('similarity', 'text', 'tree_diff'):
+        for k in ('similarity', 'text', 'tree_diff', 'under'):
             if k in en:
                 d[k] = en[k]
         states.append(d)
