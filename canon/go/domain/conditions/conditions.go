@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -38,22 +39,20 @@ type Preset struct {
 	Name    string   `json:"name"`
 	What    string   `json:"what,omitempty"`
 	Also    []string `json:"also,omitempty"`
+	// Ports are what the network carries beside 80 and 443.
+	Ports []int `json:"ports,omitempty"`
 	// Slower is how many times less work the device gets done than normal on this machine (0 and 1: as normal). It names no phone.
 	Slower float64 `json:"slower,omitempty"`
 	// Own says a person added it.
 	Own bool `json:"own,omitempty"`
 }
 
-// Refused is a server a device could not connect to because its conditions did not carry the port.
+// Refused is a server a device could not reach under its conditions, and why. Host is "" when the connection did not say it.
 type Refused struct {
-	Host string `json:"host"`
-	// Why says why the port is still not carried.
-	Why string `json:"why,omitempty"`
-	// Port is 0 when nothing said which it was.
-	Port  int `json:"port"`
-	Times int `json:"times"`
-	// Carried says the port was opened since: the next connection gets through.
-	Carried bool `json:"carried"`
+	Host  string `json:"host,omitempty"`
+	Why   string `json:"why"`
+	Port  int    `json:"port"`
+	Times int    `json:"times"`
 }
 
 // The bounds of a preset.
@@ -65,6 +64,8 @@ const (
 	maxDropS     = 3600
 	MaxSlower    = 8 // past it the device's own upkeep takes the share: MEASURED 2026-12-22, a cap for 10 gave 13
 	maxNameRunes = 40
+	// MaxPorts is how many ports a preset carries beside 80 and 443: each takes one of the account's eight forwards.
+	MaxPorts = 4
 )
 
 // changed marks the name of a preset a caller changed.
@@ -132,10 +133,22 @@ func (p *Preset) Check() error {
 	case p.CPU() && strings.Contains(key(p.Name+p.What), "iphone"):
 		return errors.New("a slower CPU is so many times slower than normal on this machine; it is not measured against an iPhone, so do not name one")
 	}
-	if p.Network != nil {
+	switch {
+	case len(p.Ports) > MaxPorts || slices.ContainsFunc(p.Ports, func(port int) bool { return port < 1 || port > 65535 }):
+		return fmt.Errorf("ports are 1 to 65535, and at most %d beside 80 and 443", MaxPorts)
+	case p.Network != nil:
 		return p.Network.check()
+	case len(p.Ports) > 0:
+		return errors.New("a port goes with a slower network; this preset has none")
 	}
 	return nil
+}
+
+// Carry adds ports to the ones the preset's network carries.
+func (p *Preset) Carry(ports []int) {
+	all := slices.Concat(p.Ports, ports)
+	slices.Sort(all)
+	p.Ports = slices.DeleteFunc(slices.Compact(all), func(port int) bool { return port == 80 || port == 443 })
 }
 
 func (n *Network) check() error {
@@ -250,6 +263,9 @@ func (p *Preset) Line() string {
 		if n.DropEveryS > 0 {
 			parts = append(parts, fmt.Sprintf("gone for about %d s about every %d s", n.DropForS, n.DropEveryS))
 		}
+	}
+	if len(p.Ports) > 0 {
+		parts = append(parts, "port "+strings.Trim(strings.ReplaceAll(fmt.Sprint(p.Ports), " ", ", "), "[]")+" carried too")
 	}
 	if p.CPU() {
 		parts = append(parts, "CPU "+number(p.Slower)+"x slower than normal here")

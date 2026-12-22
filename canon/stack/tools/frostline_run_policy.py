@@ -25,7 +25,7 @@ SCOPES = ("drive", "install", "admin")
 # Kinds: F flag; N a finite number; N2 two numbers; W a word (no '/', no NUL; letters, digits and . _ : , @ + % = # ( ) - space);
 # T free text (never a path the CLI opens); A an app (an added app's name, owner/name, or a path in the area); PI a path in the
 # token's area (or an app bundle its own flb built); PO an output path in the area; PO- the same, or '-' (stdout).
-# T+ text that may be given more than once (action='append'); COND a `wait --for` condition (first-ui | ready | device-gone |
+# T+ text, N+ a number, that may be given more than once (action='append'); COND a `wait --for` condition (first-ui | ready | device-gone |
 # cache-ready | background-idle, or run-done RUN, or file PI); RUN a run record name (last or a name): the run must be one of
 # the call's own device (checked against the run's record in the core's store through the CLI before the call, then pinned by name).
 # lab 5 r5 (#685): every action can say what must happen after it

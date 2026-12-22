@@ -53,6 +53,7 @@ func TestOwnPeerLeavesOutDeviceApps(t *testing.T) {
 		2: "/user.slice/user-1000.slice/user@1000.service/app.slice/ios-linux-app-h85-I-20261214T000000Z-abcdef.service",
 		3: "/user.slice/user-1000.slice/user@1000.service/app.slice/ios-linux-app-x.service/runner",
 		4: "/",
+		5: "/user.slice/user-1000.slice/user@1000.service/app.slice/app-frostline.slice/frostline-conditions-7a0f9f86ee64.service",
 	}
 	lookup := func(id uint64) (string, bool) { p, ok := paths[id]; return p, ok }
 	id := func(v uint64) *uint64 { return &v }
@@ -64,6 +65,7 @@ func TestOwnPeerLeavesOutDeviceApps(t *testing.T) {
 		"the root cgroup":          {rn.PeerSock{UID: 1000, CgroupID: id(4)}, true},
 		"a device app":             {rn.PeerSock{UID: 1000, CgroupID: id(2)}, false},
 		"inside a device unit":     {rn.PeerSock{UID: 1000, CgroupID: id(3)}, false},
+		"a conditions keeper":      {rn.PeerSock{UID: 1000, CgroupID: id(5)}, false},
 		"an unknown cgroup":        {rn.PeerSock{UID: 1000, CgroupID: id(9)}, false},
 		"no cgroup named":          {rn.PeerSock{UID: 1000}, false},
 		"another account's socket": {rn.PeerSock{UID: 1001, CgroupID: id(1)}, false},

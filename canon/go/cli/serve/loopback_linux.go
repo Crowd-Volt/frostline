@@ -16,13 +16,13 @@ func loopbackOwn(c net.Conn) bool {
 	return ok && ownPeer(peer, os.Getuid(), rn.CgroupPath)
 }
 
-// ownPeer is whether a loopback peer socket is this account's own: made by uid, in a cgroup outside every device launch unit.
-// A device's app runs as the account too and reaches loopback, so its refused codes must not use up the tries of the account's
+// ownPeer is whether a loopback peer socket is this account's own: made by uid, in a cgroup outside every device launch unit
+// and every conditions keeper's. A device's app runs as the account too and reaches loopback, by itself or through its keeper, so its refused codes must not use up the tries of the account's
 // own laptop. A socket whose cgroup cannot be found (cgroupPath) is not the account's own.
 func ownPeer(peer rn.PeerSock, uid int, cgroupPath func(id uint64) (string, bool)) bool {
 	if int64(peer.UID) != int64(uid) || peer.CgroupID == nil {
 		return false
 	}
 	path, ok := cgroupPath(*peer.CgroupID)
-	return ok && !devicecg.InPath(path)
+	return ok && !devicecg.ActsForDevice(path)
 }

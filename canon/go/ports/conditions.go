@@ -18,7 +18,7 @@ type ConditionsNow struct {
 	Ended string
 	// Outside are connections of the device that do not go through its conditions and run at full speed.
 	Outside []string
-	// Refused are the servers it could not connect to because the conditions did not carry their port, and Ports the ones they carry.
+	// Refused are the servers it could not reach under the conditions, and Ports the ones the conditions carry.
 	Refused []conditions.Refused
 	Ports   []int
 	Carried ConditionsCarried

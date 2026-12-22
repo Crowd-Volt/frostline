@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -28,9 +30,9 @@ const (
 	// queued bounds the bytes on their way in one direction of one connection, and queuedPieces how many pieces they are.
 	queued       = 1 << 20
 	queuedPieces = 512
-	// askedLately is how long after a lookup a connection that names no host may be for that name; the relay remembers askedMax.
-	askedLately = 3 * answerTTL * time.Second
-	askedMax    = 64
+	// askedMax bounds the names the relay remembers, and refusedMax the refusals an answer names.
+	askedMax   = 1024
+	refusedMax = 20
 	// chunkTime is about how long one read holds a slow link, so connections take turns.
 	chunkTime = 20 * time.Millisecond
 	chunkMin  = 1460
@@ -84,11 +86,8 @@ func (l *link) roundTrip() time.Duration {
 	return wait
 }
 
-// question is a name the device looked up.
-type question struct {
-	at   time.Time
-	name string
-}
+// hostText says that a name is written as host names are. The device chooses it, and a person's terminal shows it.
+var hostText = regexp.MustCompile(`^[a-z0-9_.-]{1,253}$`)
 
 // Relay carries a device's connections to their hosts as its conditions say.
 type Relay struct {
@@ -96,16 +95,15 @@ type Relay struct {
 	conns   map[net.Conn]struct{}
 	link    atomic.Pointer[link]
 	resolve func(ctx context.Context, network, host string) ([]netip.Addr, error)
-	// nameless hears of a connection that was refused because nothing said which of the names looked up lately it was for.
-	nameless func(server, int)
-	asked    []question // the names the device looked up, each once, the last one last
-	counts   struct{ connections, open, down, up, packets, lost, refused, lookups atomic.Int64 }
-	mu       sync.Mutex
+	asked   []string             // the names the device looked up and was led here by, each once, the last one last
+	refused []conditions.Refused // what it could not reach since the last request
+	counts  struct{ connections, open, down, up, packets, lost, refused, lookups atomic.Int64 }
+	mu      sync.Mutex
 }
 
 // NewRelay is a relay with no conditions set: bytes pass as they come.
 func NewRelay() *Relay {
-	r := &Relay{resolve: net.DefaultResolver.LookupNetIP, conns: map[net.Conn]struct{}{}, nameless: func(server, int) {}}
+	r := &Relay{resolve: net.DefaultResolver.LookupNetIP, conns: map[net.Conn]struct{}{}}
 	r.dial = r.dialHost
 	r.Set(conditions.Network{}, 0, 1)
 	return r
@@ -143,21 +141,55 @@ func abort(c net.Conn) {
 func (r *Relay) ask(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.asked = slices.DeleteFunc(r.asked, func(q question) bool { return q.name == name })
-	r.asked = append(r.asked[max(0, len(r.asked)-askedMax+1):], question{time.Now(), name})
+	r.asked = slices.DeleteFunc(r.asked, func(n string) bool { return n == name })
+	r.asked = append(r.asked[max(0, len(r.asked)-askedMax+1):], name)
 }
 
-// askedWithin are the names the device looked up at most so long ago, the last one last.
-func (r *Relay) askedWithin(d time.Duration) []string {
+// whose is the host a connection goes to: the one its first bytes name, or the only one there is. Only a name the device looked up will
+// do. The relay dials from outside the device, so an address, or a name of the app's choosing, could lead it where a device may not go.
+func (r *Relay) whose(named string) (host, why string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []string
-	for _, q := range r.asked {
-		if time.Since(q.at) <= d {
-			out = append(out, q.name)
+	switch {
+	case slices.Contains(r.asked, named):
+		return named, ""
+	case named != "":
+		return "", "the device did not look this name up"
+	case len(r.asked) == 1:
+		return r.asked[0], ""
+	}
+	return "", fmt.Sprintf("the connection does not say which of %d names it is for", len(r.asked))
+}
+
+// note remembers a server the device could not reach, for the answer.
+func (r *Relay) note(host string, port int, why string) {
+	if !hostText.MatchString(host) {
+		host = ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.refused {
+		if f := &r.refused[i]; f.Host == host && f.Port == port {
+			f.Times, f.Why = f.Times+1, why
+			return
 		}
 	}
-	return out
+	if len(r.refused) < refusedMax {
+		r.refused = append(r.refused, conditions.Refused{Host: host, Port: port, Times: 1, Why: why})
+	}
+}
+
+// Refused is what the device could not reach since forget.
+func (r *Relay) Refused() []conditions.Refused {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]conditions.Refused{}, r.refused...)
+}
+
+func (r *Relay) forget() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused = nil
 }
 
 // Counts reads the counters.
@@ -259,17 +291,13 @@ func (r *Relay) carry(ctx context.Context, device net.Conn, port int) {
 	if len(first) == 0 {
 		return
 	}
-	if host == "" { // neither HTTP nor TLS with a name: only a single lookup says where the bytes belong
-		names := r.askedWithin(askedLately)
-		if len(names) != 1 {
-			r.counts.refused.Add(1)
-			abort(device)
-			if len(names) > 0 {
-				r.nameless(server{names[len(names)-1], port}, len(names))
-			}
-			return
-		}
-		host = names[0]
+	named := host
+	host, why := r.whose(named)
+	if why != "" {
+		r.counts.refused.Add(1)
+		abort(device)
+		r.note(named, port, why)
+		return
 	}
 	reach, stop := context.WithTimeout(ctx, dialWait)
 	remote, err := r.dial(reach, host, port)

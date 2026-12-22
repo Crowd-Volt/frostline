@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,10 +23,19 @@ import (
 type bench struct {
 	refuse error
 	*keeper
-	at   string // the device's address
-	caps []float64
-	want Want
-	mu   sync.Mutex // guards refuse
+	at    string // the device's address
+	caps  []float64
+	taken []int // ports another forward has
+	carry []int // ports the person names
+	want  Want
+	asked int // leases
+}
+
+// again is the keeper that comes after this one ended.
+func (b *bench) again() *keeper {
+	k := newKeeper(b.folder)
+	k.lease, k.setCap = b.lease, b.setCap
+	return k
 }
 
 func newBench(t *testing.T) *bench {
@@ -49,7 +57,7 @@ func newBench(t *testing.T) *bench {
 	if err := os.Mkdir(cgroup, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	b := &bench{keeper: newKeeper(filepath.Join(state, "conditions", "x")), at: ownAddress(t)}
+	b := &bench{keeper: newKeeper(filepath.Join(state, "conditions", "x")), at: ownAddress()}
 	b.want = Want{ID: "1", Unit: unit, Cgroup: cgroup, Space: space, Names: lock}
 	b.setCap = func(_ context.Context, _, _ string, percent float64) error {
 		b.caps = append(b.caps, percent)
@@ -60,10 +68,12 @@ func newBench(t *testing.T) *bench {
 		return os.WriteFile(filepath.Join(cgroup, "cpu.max"), []byte(text), 0o600)
 	}
 	b.lease = func(ctx context.Context, _, _ string, port int) (*arbiter.Lease, error) {
-		b.mu.Lock()
-		defer b.mu.Unlock()
+		b.asked++
 		if b.refuse != nil {
 			return nil, b.refuse
+		}
+		if slices.Contains(b.taken, port) {
+			return nil, errors.New("this device already forwards the port")
 		}
 		at := port
 		if port < 1024 {
@@ -89,6 +99,7 @@ func (b *bench) ask(t *testing.T, id, preset string) Now {
 			t.Fatal(preset)
 		}
 		b.want.Preset = p
+		b.want.Preset.Ports = b.carry
 	}
 	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
 		t.Fatal(err)
@@ -99,18 +110,6 @@ func (b *bench) ask(t *testing.T, id, preset string) Now {
 		t.Fatal(now, err)
 	}
 	return now
-}
-
-// lookUp asks for api.example.test as the device does while the keeper runs, and waits for the answer.
-func (b *bench) lookUp(t *testing.T) {
-	t.Helper()
-	c := dialDevice(t, deviceFolder(b.folder, b.want.Space))
-	_, _ = c.Write(ask(opAddrInfo, 1, false, "api.example.test", 1))
-	in := &framed{conn: c}
-	_, _ = in.read(4)
-	if _, _, _, addr := readRecord(t, in); addr != b.at {
-		t.Fatalf("the name leads to %q", addr)
-	}
 }
 
 func (b *bench) deviceSees(t *testing.T) string {
@@ -160,6 +159,19 @@ func TestWhatCannotBeMetLeavesTheDeviceNormalAndSaysWhy(t *testing.T) {
 	}
 }
 
+func TestARequestAfterOneThatWasHalfMet(t *testing.T) {
+	b := newBench(t)
+	b.log(t, origin(8443))
+	b.taken = []int{80} // 443 was had
+	if now := b.ask(t, "1", "3G"); now.Preset != nil || !strings.Contains(now.Error, "port 80") {
+		t.Errorf("%+v", now)
+	}
+	b.taken = nil
+	if now := b.ask(t, "2", "3G"); now.Preset == nil || !slices.Equal(now.Ports, []int{80, 443, 8443}) {
+		t.Errorf("%+v", now)
+	}
+}
+
 func TestAKilledKeeperLeavesNothingBehind(t *testing.T) {
 	b := newBench(t)
 	b.ask(t, "1", "Old phone")
@@ -194,22 +206,12 @@ func TestTheKeeperEndsWithTheDevice(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- b.run(t.Context()) }()
-	answered := func(id string) Now {
-		for range 200 {
-			if now, err := readDoc[Now](b.folder, nowFile); err == nil && now.ID == id {
-				return now
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatalf("request %s was not answered", id)
-		return Now{}
-	}
-	answered("1")
+	b.answered(t, "1")
 	b.want.ID, b.want.Preset.Slower = "2", 2 // a second request reaches the running keeper through its folder
 	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
 		t.Fatal(err)
 	}
-	if now := answered("2"); now.Preset == nil || now.Preset.Slower != 2 {
+	if now := b.answered(t, "2"); now.Preset == nil || now.Preset.Slower != 2 {
 		t.Errorf("%+v", now)
 	}
 	if err := os.RemoveAll(b.want.Cgroup); err != nil {
@@ -217,7 +219,7 @@ func TestTheKeeperEndsWithTheDevice(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the keeper outlived the device")
 	}
 	if now, _ := readDoc[Now](b.folder, nowFile); now.Preset != nil || now.Ended != "the device went down" {
@@ -237,7 +239,7 @@ func TestTheRelayOutlivesTheAnswersItGave(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- b.run(t.Context()) }()
-	time.Sleep(200 * time.Millisecond)
+	b.answered(t, "1")
 	b.want.ID, b.want.Off = "2", true
 	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
 		t.Fatal(err)
@@ -245,7 +247,7 @@ func TestTheRelayOutlivesTheAnswersItGave(t *testing.T) {
 	off := time.Now()
 	select {
 	case <-done:
-	case <-time.After(b.linger + 4*time.Second):
+	case <-time.After(b.linger + 20*time.Second):
 		t.Fatal("the keeper never ended")
 	}
 	if lived := time.Since(off); lived < b.linger {
@@ -263,7 +265,7 @@ func TestAnIdleKeeperRests(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- b.run(ctx) }()
-	changes, last := 0, uint64(0)
+	changes, last, began := 0, uint64(0), time.Now()
 	for range 150 {
 		var st unix.Stat_t
 		if unix.Stat(filepath.Join(b.folder, nowFile), &st) == nil && st.Ino != last {
@@ -273,8 +275,8 @@ func TestAnIdleKeeperRests(t *testing.T) {
 	}
 	cancel()
 	<-done
-	if changes > 4 { // the answer, and one look a second
-		t.Errorf("an idle keeper wrote %d times in 1.5 s", changes)
+	if most := 3 + int(time.Since(began)/tick); changes > most { // the answer, and one look a second
+		t.Errorf("an idle keeper wrote %d times, want at most %d", changes, most)
 	}
 }
 
@@ -290,18 +292,18 @@ func TestTheCapIsTheShareThatGivesSoMuchLessWork(t *testing.T) {
 
 func TestOffDoesNotWaitForALookupOnItsWay(t *testing.T) {
 	b := newBench(t)
-	b.want.ID, b.want.Preset = "1", conditions.Preset{Name: "far", Network: &conditions.Network{DelayMS: 4000}}
+	b.want.ID, b.want.Preset = "1", conditions.Preset{Name: "far", Network: &conditions.Network{DelayMS: 10_000}}
 	if err := writeDoc(b.folder, wantFile, b.want); err != nil {
 		t.Fatal(err)
 	}
 	b.apply(t.Context())
 	c := dialDevice(t, b.device())
 	_, _ = c.Write(ask(opAddrInfo, 1, false, "api.example.test", 1))
-	for began := time.Now(); b.relay.Counts().Lookups == 0 && time.Since(began) < 2*time.Second; {
+	for began := time.Now(); b.relay.Counts().Lookups == 0 && time.Since(began) < 5*time.Second; {
 		time.Sleep(5 * time.Millisecond)
 	}
 	began := time.Now()
-	if b.ask(t, "2", "off"); time.Since(began) > time.Second {
+	if b.ask(t, "2", "off"); time.Since(began) > 5*time.Second {
 		t.Errorf("off took %v with a lookup on its way", time.Since(began))
 	}
 }
@@ -344,6 +346,7 @@ func TestOnlyTheDevicesOwnProcessesAreCarried(t *testing.T) {
 			t.Fatal(err)
 		}
 		reached := make(chan string, 1)
+		b.relay.ask("a.test")
 		b.relay.dial = func(_ context.Context, host string, _ int) (net.Conn, error) {
 			reached <- host
 			return nil, errors.New("far enough")

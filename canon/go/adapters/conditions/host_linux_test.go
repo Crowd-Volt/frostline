@@ -63,9 +63,7 @@ func TestAPresetRightAfterOffIsTaken(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	units.keep = func() {
-		k := newKeeper(b.folder)
-		k.lease, k.setCap = b.lease, b.setCap
-		_ = k.run(ctx)
+		_ = b.again().run(ctx)
 	}
 	h := &Host{units: units, State: t.TempDir(), Kit: "/kit"}
 	device := &hostfacts.ConditionedDevice{Unit: b.want.Unit, Cgroup: b.want.Cgroup, Space: b.want.Space, Names: b.want.Names, Scale: 1}

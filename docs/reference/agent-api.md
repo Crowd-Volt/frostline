@@ -487,10 +487,10 @@ Example: d.device.bluetooth("status")
 ### `d.device.conditions`
 
 ```ts
-d.device.conditions(options: { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineConditions
+d.device.conditions(options: { preset?: string; delay?: number; jitter?: number; down?: number; up?: number; loss?: number; drops?: string; port?: number | number[]; offline?: boolean; slower?: number; seed?: number; save?: string; remove?: string }): FrostlineConditions
 ```
 
-Throttle the app as Chrome DevTools throttles a page: a slower or broken network, a slower CPU, or both. d.device.conditions("Slow 4G") takes a preset: Fast 4G, Slow 4G, 3G, Offline, Crowded venue (it connects, crawls and drops out), Old phone, or one of your own. Options change single numbers: delay and jitter in ms, down and up in kbps, loss in percent, drops "30,5" (seconds between drops, seconds gone), slower: how many times less work than normal on this machine. It holds until "off", another call or down. "status" (or no argument) says what is in force, "list" the presets. outside in the reply names connections that run at full speed all the same: older than the call, or not HTTP(S) by name; d.relaunch() ends the older ones. refused names servers whose port was not carried yet; with carried: true the same request gets through now.
+Throttle the app as Chrome DevTools throttles a page: a slower or broken network, a slower CPU, or both. d.device.conditions("Slow 4G") takes a preset: Fast 4G, Slow 4G, 3G, Offline, Crowded venue (it connects, crawls and drops out), Old phone, or one of your own. Options change single numbers: delay and jitter in ms, down and up in kbps, loss in percent, drops "30,5" (seconds between drops, seconds gone), slower: how many times less work than normal on this machine. It holds until "off", another call or down. "status" (or no argument) says what is in force, "list" the presets. outside in the reply names connections that run at full speed all the same: older than the call, or not HTTP(S) by name; d.relaunch() ends the older ones. Only ports 80, 443 and the ones the app used before are carried; refused names servers at another, and {port: 8443} alone adds it.
 Example: d.device.conditions("Crowded venue")
 Example: d.device.conditions("Slow 4G", {slower: 4})
 Example: d.device.conditions("off")

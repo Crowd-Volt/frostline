@@ -74,6 +74,9 @@ func presetOf(p *conditions.Preset) *object {
 	if p.Network != nil {
 		out.set("network", p.Network)
 	}
+	if len(p.Ports) > 0 {
+		out.set("ports", p.Ports)
+	}
 	if p.CPU() {
 		out.set("slower", p.Slower)
 	}
@@ -100,6 +103,10 @@ func (v *Verbs) conditions(ctx context.Context, c *service.Request) (service.Rep
 	if err != nil {
 		return usage(err.Error())
 	}
+	ports := make([]int, len(args.Port))
+	for i := range args.Port {
+		ports[i] = *whole(&args.Port[i])
+	}
 	known := conditions.BuiltIn()
 	command := strings.ToLower(word)
 	// only for these: a file a person broke by hand must not stand in the way of `off`
@@ -111,12 +118,12 @@ func (v *Verbs) conditions(ctx context.Context, c *service.Request) (service.Rep
 		known = append(known, own...)
 	}
 	if args.Remove != nil {
-		if word != "" || !change.Empty() || args.Save != nil {
+		if word != "" || !change.Empty() || args.Save != nil || len(ports) > 0 {
 			return usage("--remove takes a preset's name and nothing else")
 		}
 		return v.removePreset(ctx, r, *args.Remove)
 	}
-	set := !conditions.Reserved(word) && word != "" || !change.Empty()
+	set := !conditions.Reserved(word) && word != "" || !change.Empty() || len(ports) > 0
 	switch {
 	case !set && args.Save != nil:
 		return usage("--save keeps conditions you name in the same call: a preset, numbers, or both")
@@ -129,13 +136,24 @@ func (v *Verbs) conditions(ctx context.Context, c *service.Request) (service.Rep
 	case !set:
 		return v.conditionsNow(ctx, c, r, command == "off")
 	}
-	preset := conditions.Preset{}
-	if word != "" {
+	preset, seed := conditions.Preset{}, uint64(defaultSeed)
+	switch {
+	case word != "":
 		if preset, ok = conditions.Find(known, word); !ok {
 			return usage(strconv.Quote(word) + " is no preset. There are: " + presetNames(known))
 		}
+	case change.Empty(): // a port alone: what is in force carries it too
+		now, err := v.Conditions.Now(ctx, model.DeviceID(c.Device))
+		if err != nil {
+			return r.failed(conditionsFailure(err)), nil //nolint:nilerr // the refusal is the answer
+		}
+		if now.Preset == nil {
+			return usage("The device runs as normal and reaches every port; --port goes with a preset, or with the one in force")
+		}
+		preset, seed = *now.Preset, now.Seed
 	}
 	preset = preset.With(change)
+	preset.Carry(ports)
 	if args.Save != nil {
 		preset.Name, preset.What, preset.Also, preset.Own = strings.TrimSpace(*args.Save), "", nil, true
 		if _, taken := conditions.Find(conditions.BuiltIn(), preset.Name); taken {
@@ -145,7 +163,6 @@ func (v *Verbs) conditions(ctx context.Context, c *service.Request) (service.Rep
 	if err := preset.Check(); err != nil {
 		return usage(strings.ToUpper(err.Error()[:1]) + err.Error()[1:])
 	}
-	seed := uint64(defaultSeed)
 	if args.Seed != nil {
 		if *args.Seed < 0 {
 			return usage("--seed is a whole number from 0")
@@ -243,11 +260,9 @@ func conditionsAnswer(now *ports.ConditionsNow) *object {
 		out.set("ports", now.Ports).set("carried", newObject().set("connections", n.Connections).set("open", n.Open).set("bytes_down", n.BytesDown).
 			set("bytes_up", n.BytesUp).set("packets", n.Packets).set("lost", n.Lost).set("refused", n.Refused).set("lookups", n.Lookups))
 	}
-	switch {
-	case slices.ContainsFunc(now.Refused, func(r conditions.Refused) bool { return !r.Carried }):
-		out.set("next", "frostline device conditions off   (the app cannot reach the servers in refused under these conditions)")
-	case len(now.Refused) > 0:
-		out.set("next", "Try the request again: the ports in refused are open now")
+	switch next := carryNext(now); {
+	case next != "":
+		out.set("next", next)
 	case slices.ContainsFunc(outside, away):
 		out.set("next", "frostline relaunch   (the connections in outside were opened before or go past the conditions, and run at full speed)")
 	}
@@ -260,21 +275,32 @@ func away(far string) bool {
 	return err != nil || !at.Addr().IsLoopback()
 }
 
+// carryNext is the command that has the conditions in force carry the ports of the refused servers too ("": none is missing).
+func carryNext(now *ports.ConditionsNow) string {
+	room := conditions.MaxPorts - len(now.Preset.Ports)
+	next, named := "frostline device conditions", now.Ports
+	for _, r := range now.Refused {
+		if slices.Contains(named, r.Port) {
+			continue
+		}
+		if room == 0 {
+			break
+		}
+		room, named, next = room-1, append(slices.Clone(named), r.Port), next+" --port "+strconv.Itoa(r.Port)
+	}
+	if len(named) == len(now.Ports) {
+		return ""
+	}
+	return next + "   (then try the request again)"
+}
+
 // refusedLine says what a refused connection was, so that a person does not look for the fault in their app or their server.
-func refusedLine(r *conditions.Refused, ports []int) string {
-	at := r.Host + ":" + strconv.Itoa(r.Port)
-	switch {
-	case r.Carried:
-		return "  " + at + " was refused, because these conditions did not carry port " + strconv.Itoa(r.Port) + " yet. They do now: try again"
-	case r.Port != 0:
-		return "  " + at + " is refused by these conditions, not by the server: " + r.Why
+func refusedLine(r *conditions.Refused) string {
+	at := "a connection to port " + strconv.Itoa(r.Port)
+	if r.Host != "" {
+		at = r.Host + ":" + strconv.Itoa(r.Port)
 	}
-	carried := make([]string, len(ports))
-	for i, p := range ports {
-		carried[i] = strconv.Itoa(p)
-	}
-	return "  " + r.Host + " was refused at a port these conditions do not carry (they carry " + strings.Join(carried, ", ") +
-		"). Turn them off, let the app connect, and turn them on: they then carry the port it uses"
+	return "  " + at + " was refused by these conditions, not by the server: " + r.Why
 }
 
 func conditionsFailure(err error) *service.Failure {
@@ -301,9 +327,8 @@ func conditionsHuman(reply *object) string {
 	var now *shown
 	var outside []string
 	var refused []conditions.Refused
-	var carried []int
-	var ended, saved, removed string
-	for key, into := range map[string]any{"presets": &presets, "conditions": &now, "outside": &outside, "refused": &refused, "ports": &carried, "ended": &ended, "saved": &saved, "removed": &removed} {
+	var ended, saved, removed, next string
+	for key, into := range map[string]any{"presets": &presets, "conditions": &now, "outside": &outside, "refused": &refused, "next": &next, "ended": &ended, "saved": &saved, "removed": &removed} {
 		_ = json.Unmarshal(reply.values[key], into)
 	}
 	switch {
@@ -334,7 +359,10 @@ func conditionsHuman(reply *object) string {
 		lines = append(lines, "  Saved as "+saved)
 	}
 	for i := range refused {
-		lines = append(lines, refusedLine(&refused[i], carried))
+		lines = append(lines, refusedLine(&refused[i]))
+	}
+	if len(refused) > 0 && next != "" {
+		lines = append(lines, "  Next: "+next)
 	}
 	if len(outside) > 0 {
 		lines = append(lines, "  At full speed all the same: "+strings.Join(outside, ", "))

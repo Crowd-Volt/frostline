@@ -70,6 +70,9 @@ func TestABadPresetIsRefusedInWords(t *testing.T) {
 		"drops":       {Name: "x", Network: &Network{DropEveryS: 3, DropForS: 5}},
 		"half a drop": {Name: "x", Network: &Network{DropEveryS: 30}},
 		"off":         {Name: "Off", Slower: 2},
+		"no port":     {Name: "x", Network: &Network{DelayMS: 10}, Ports: []int{0}},
+		"five ports":  {Name: "x", Network: &Network{DelayMS: 10}, Ports: []int{1, 2, 3, 4, 5}},
+		"only a port": {Name: "x", Slower: 2, Ports: []int{8443}},
 	} {
 		if err := p.Check(); err == nil {
 			t.Errorf("%s: accepted %+v", name, p)
@@ -197,5 +200,17 @@ func TestALongNameTakesAChange(t *testing.T) {
 	}
 	if own.Name += "n"; own.Check() == nil {
 		t.Error("a name may be any length")
+	}
+}
+
+func TestAPresetCarriesThePortsAPersonNames(t *testing.T) {
+	p, _ := Find(BuiltIn(), "Slow 4G")
+	p.Carry([]int{9000, 443, 8443})
+	p.Carry([]int{8443, 80})
+	if !slices.Equal(p.Ports, []int{8443, 9000}) || p.Check() != nil || p.Name != "Slow 4G" {
+		t.Errorf("%+v: %v", p, p.Check())
+	}
+	if want := "150 ms round trip, 1.44 Mbps down, 675 kbps up, port 8443, 9000 carried too"; p.Line() != want {
+		t.Errorf("%q", p.Line())
 	}
 }

@@ -102,6 +102,11 @@ class PeerDecision(FrontCase):
             "device unit", self.m.peer_refusal(me, app + UNIT + ".service", "", me)
         )  # no unit named
 
+    def test_a_conditions_keeper_which_dials_for_a_device_is_refused(self) -> None:
+        me = os.getuid()
+        keeper = f"/user.slice/user-{me}.slice/user@{me}.service/app.slice/app-frostline.slice/frostline-conditions-7a0f9f86ee64.service"
+        self.assertIn("dials for a device", self.m.peer_refusal(me, keeper, UNIT, me))
+
     def test_a_peer_the_kernel_does_not_name_is_refused(self) -> None:
         me = os.getuid()
         self.assertIsNotNone(self.m.peer_refusal(None, None, UNIT, me))

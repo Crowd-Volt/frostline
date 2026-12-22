@@ -29,7 +29,7 @@ def device_conditions(
         return None
     if not isinstance(preset, dict):
         return None
-    shown = {k: preset[k] for k in ("name", "network", "slower") if k in preset}
+    shown = {k: preset[k] for k in ("name", "network", "ports", "slower") if k in preset}
     return shown | {"seed": now.get("seed")}
 
 

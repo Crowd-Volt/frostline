@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,30 +131,60 @@ func TestAnAnswerSaysWhatTheConditionsDoNotReach(t *testing.T) {
 func TestARefusedPortIsNoPuzzle(t *testing.T) {
 	t.Parallel()
 	slow, _ := conditions.Find(conditions.BuiltIn(), "Slow 4G")
+	full := slow
+	full.Carry([]int{1, 2, 3, 4})
+	at := func(host string, port int) conditions.Refused {
+		return conditions.Refused{Host: host, Port: port, Times: 2, Why: "these conditions do not carry port " + strconv.Itoa(port)}
+	}
 	for _, c := range []struct {
+		preset     *conditions.Preset
 		next, want string
-		refused    conditions.Refused
+		refused    []conditions.Refused
 	}{
-		{"Try the request again", "api.example.com:8443 was refused, because these conditions did not carry port 8443 yet. They do now: try again",
-			conditions.Refused{Host: "api.example.com", Port: 8443, Times: 1, Carried: true}},
-		{"frostline device conditions off", "api.example.com:8443 is refused by these conditions, not by the server: this account has 8 forwards open",
-			conditions.Refused{Host: "api.example.com", Port: 8443, Times: 3, Why: "this account has 8 forwards open"}},
-		{"frostline device conditions off", "api.example.com was refused at a port these conditions do not carry (they carry 80, 443)",
-			conditions.Refused{Host: "api.example.com", Times: 1, Why: "the port is not known"}},
+		{&slow, "frostline device conditions --port 8443   (", "api.example.com:8443 was refused by these conditions, not by the server: these conditions do not carry port 8443",
+			[]conditions.Refused{at("api.example.com", 8443), at("img.example.com", 8443)}},
+		{&slow, "frostline device conditions --port 1 --port 2 --port 3 --port 4   (", "a.test:5 was refused",
+			[]conditions.Refused{at("a.test", 1), at("a.test", 2), at("a.test", 3), at("a.test", 4), at("a.test", 5)}},
+		{&full, "", "a.test:5 was refused", []conditions.Refused{at("a.test", 5)}},
+		{&slow, "", "a connection to port 443 was refused by these conditions, not by the server: it names none",
+			[]conditions.Refused{{Port: 443, Times: 1, Why: "it names none"}}},
 	} {
-		rig := conditionsRig(&heldConditions{now: ports.ConditionsNow{Preset: &slow, Ports: []int{80, 443}, Refused: []conditions.Refused{c.refused}}})
+		rig := conditionsRig(&heldConditions{now: ports.ConditionsNow{Preset: c.preset, Ports: []int{80, 443}, Refused: c.refused}})
 		got := rig.serve(t, "device conditions", `{"preset":"status"}`)
 		var refused []conditions.Refused
-		if err := json.Unmarshal(got.body["refused"], &refused); err != nil || len(refused) != 1 || refused[0] != c.refused ||
-			string(got.body["ports"]) != "[80,443]" || !strings.HasPrefix(got.str("next"), c.next) {
+		if err := json.Unmarshal(got.body["refused"], &refused); err != nil || !slices.Equal(refused, c.refused) || string(got.body["ports"]) != "[80,443]" ||
+			!strings.HasPrefix(got.str("next"), c.next) || c.next == "" && got.str("next") != "" {
 			t.Errorf("%s", got.stdout)
 		}
-		if text := rig.serveHuman(t, "device conditions", `{}`); !strings.Contains(text, c.want) {
+		if text := rig.serveHuman(t, "device conditions", `{}`); !strings.Contains(text, c.want) || !strings.Contains(text, c.next) {
 			t.Errorf("%s", text)
 		}
 	}
 	if got := conditionsRig(&heldConditions{}).serve(t, "device conditions", `{}`); string(got.body["refused"]) != "[]" {
 		t.Errorf("%s", got.stdout)
+	}
+}
+
+func TestAPersonNamesThePortsToCarry(t *testing.T) {
+	t.Parallel()
+	held := &heldConditions{}
+	rig := conditionsRig(held)
+	for _, c := range []struct {
+		args, name string
+		ports      []int
+		seed       uint64
+	}{
+		{`{"preset":"Slow 4G","port":[8443],"seed":7}`, "Slow 4G", []int{8443}, 7},
+		{`{"port":[9000,443]}`, "Slow 4G", []int{8443, 9000}, 7}, // alone: what is in force carries it too
+		{`{"port":[3000],"save":"Mine"}`, "Mine", []int{3000, 8443, 9000}, 7},
+		{`{"preset":"3G"}`, "3G", nil, 1},
+		{`{"preset":"mine"}`, "Mine", []int{3000, 8443, 9000}, 1},
+		{`{"delay":50,"port":[8443]}`, conditions.Custom, []int{8443}, 1},
+	} {
+		got := rig.serve(t, "device conditions", c.args)
+		if name, _ := conditionsOf(t, got); !got.flag("ok") || name != c.name || !slices.Equal(held.now.Preset.Ports, c.ports) || held.now.Seed != c.seed {
+			t.Errorf("%s: %s", c.args, got.stdout)
+		}
 	}
 }
 
@@ -234,6 +266,10 @@ func TestWrongConditionsAreRefusedBeforeTheDeviceIsTouched(t *testing.T) {
 		`{"remove":"3G"}`:                 "not a preset of yours",
 		`{"preset":"3G","remove":"3G"}`:   "nothing else",
 		`{"preset":"3G","seed":-1}`:       "--seed",
+		`{"port":[8443]}`:                 "runs as normal and reaches every port",
+		`{"preset":"off","port":[8443]}`:  "off takes no numbers",
+		`{"preset":"3G","port":[70000]}`:  "1 to 65535",
+		`{"slower":4,"port":[8443]}`:      "a slower network",
 	} {
 		got := rig.serve(t, "device conditions", args)
 		if got.flag("ok") || got.str("error") != "usage" || !strings.Contains(got.str("message"), want) || held.sets != 0 {

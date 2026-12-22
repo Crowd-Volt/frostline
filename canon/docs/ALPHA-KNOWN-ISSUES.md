@@ -81,8 +81,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre, SceneKit) need `clang-19`, `llvm-19` and
   `llvm-19-dev` on the box. The installer adds them in the background; `frostline doctor` says whether they work.
 - **A slower network reaches HTTP(S) by name.** `frostline device conditions "Slow 4G"` does not slow connections the app had open
-  before (`frostline relaunch` ends them), connections to an address or to localhost, or UDP; the answer names them. The first
-  connection to a port the app did not use before is refused, and the next one gets through. Offline does not tell
+  before (`frostline relaunch` ends them), connections to an address or to localhost, or UDP; the answer names them. A server
+  at a port other than 80 and 443 needs `--port N`, unless the app was already using it. Offline does not tell
   `NWPathMonitor` that the network is gone. "Old phone" is so many times slower than normal here, not a named iPhone (`docs/CONDITIONS.md`).
 - **Apps are not confined by the iOS sandbox,** and they can reach the network like any process on the box. See SECURITY.md.
 - Apps that link MapKit, Metal, SceneKit or RealityKit draw through the software Metal layer. To try one without it:

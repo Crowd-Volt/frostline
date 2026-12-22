@@ -8,6 +8,7 @@ with the device.
 frostline device conditions "Crowded venue"          # by name; case, spaces and dashes do not matter
 frostline device conditions "Slow 4G" --slower 4     # a preset with a change
 frostline device conditions --delay 300 --down 500 --save "Basement bar"   # your own
+frostline device conditions "Slow 4G" --port 8443    # an API at api.example.com:8443
 frostline device conditions                          # what is in force
 frostline device conditions list                     # every preset
 frostline device conditions off
@@ -30,6 +31,11 @@ the app's first connection is under them too.
 The table is `canon/go/domain/conditions/presets.json`. Your own presets are in `presets.json` in the state folder's `conditions`
 folder, in the same form; `--save NAME` writes one and `--remove NAME` takes it away.
 
+**What an app gets is slower than these numbers.** They describe the line. The time the real server takes is added to every request, and
+a whole transfer is slower than the line's rate, because its first bytes wait for the round trips. MEASURED 2026-12-22 against a server
+50 ms away: under Slow 4G a request took 217 ms and a download ran at 1.26 Mbps, and under Fast 4G 118 ms and 5.5 Mbps. The larger the
+file, the closer to the line's rate.
+
 **Fast 4G, Slow 4G and 3G are Chrome's published numbers** (`NetworkManager.ts` in ChromeDevTools/devtools-frontend). Chrome publishes
 two delays for each: the round trip it aims at (60, 150 and 400 ms) and a larger one it adds once to every request (165, 562.5 and
 2000 ms), because it does not slow a connection's set-up. Frostline slows the connection itself, so it uses the round trip, and a
@@ -45,19 +51,23 @@ starting shares the cap with its own start-up: let it settle before you measure.
 ## What it reaches, and what it does not
 
 - **HTTP and HTTPS by name**, from any library that looks names up through iOS, web views included.
-- **Any port by name, such as `api.example.com:8443`.** Ports 443 and 80 are carried from the start, and so is each port the app
-  already used when you turned the conditions on. The first connection to another port is refused, and that opens the port: the
-  next try gets through. The answer and `status` list it in `refused` with its host and port, and say when a port could not be
-  opened and why. The most is six ports for one device.
-- For an app that is not React Native, a refused connection made by iOS's own networking is listed with its host but without its
-  port, and the port is not opened. Turn the conditions off, let the app connect, and turn them on again.
+- **Ports 80 and 443, and the ones you name:** `--port 8443` (repeatable, at most 4; `--save` keeps them). `--port 8443` alone adds it to
+  the conditions in force. When you turn conditions on, the ports the app is using at that moment are carried too, within the same 4:
+  the ones you name come first.
+- **A name at any other port is refused, and `--port` carries it.** For a React Native app the answer and `status` list the server in
+  `refused` with its host and port, within a second or two, and `next` is the command. For any other app nothing can name it: a request
+  that fails only under conditions, to a server at an unusual port, needs `--port`.
+- **A port that a `net forward` of the device uses** leads to that forward, whatever the name.
 - **Not: connections opened before**, connections to an IP address, connections to localhost (a server on this machine, a
   `net forward`), and UDP. They run at full speed, also under Offline, and the answer lists the open ones in `outside`.
   `frostline relaunch` ends the ones the app had open before.
-- **A connection that is neither HTTP nor TLS with a name**, such as MQTT, goes to the host the app looked up when that was the
-  only one in the last seconds. When there were several, it is refused and listed in `refused`: its bytes could belong to another host.
+- **A connection that is neither HTTP nor TLS with a name**, such as MQTT, goes to the host the app looked up when it has looked up
+  only one. When there were several, it is refused and listed in `refused`: its bytes could belong to another host.
   A protocol in which the server speaks first gets no answer.
+- **A host the device did not look up is refused**, and so is an address or `localhost` in a request's `Host` line.
 - **Only the lookups of where a name leads** are ours. Others (SRV, TXT, MX) go to the device's own DNS.
+- **After `off`** nothing more is taken or opened. A connection that is still open goes on at full speed, and the ports stay leased
+  until the last one ends.
 - **A new device starts as normal**: a fork, and a relaunch that starts a new device to switch WebGL on or off.
 - All names share one address, so an app may put two hosts on one HTTP/2 connection where it would normally use two.
 - **Loss** is a wait: a lost packet holds what is behind it back for one more round trip (at least 200 ms), as TCP does. The app
@@ -88,13 +98,15 @@ One keeper process for each device under conditions, in a systemd user unit (`fr
 device's launch unit.
 
 - **Network.** The keeper sits on the device's own DNS socket, as a forward with a name does, and answers host names with the device's
-  forward address. There it holds a forward lease for each port (443, 80 and up to four more; they count toward the account's eight and go back when the keeper ends, so a preset without a network that follows one with a network
-  still holds them), reads the host from the
-  TLS or HTTP request, and relays through one modelled line. The relay takes connections from the device's own cgroup only, and
-  reaches no metadata address.
-- **Ports.** The kernel tells any account when a TCP socket goes away, whether it was ever connected, and mostly its port. For the
-  connections it gives no port for, the keeper reads the request that failed from the log the runtime keeps of a React Native app's
-  requests. That log also says which servers the app has reached, so their ports are open before the first request.
+  forward address. There it holds a forward lease for each port it carries, at most six, reads the host from the TLS or HTTP request, and
+  relays through one modelled line. The leases count toward the account's eight and go back when the keeper ends, so a preset without a
+  network that follows one with a network still holds them.
+- **Ports.** Only your request takes a lease; nothing the app does under the conditions opens a port. The ports in use come from the
+  kernel's table of the device's connections and from the log the runtime keeps of a React Native app's requests. The keeper reads what is
+  new in that log once a second for what the app could not connect to.
+- **What the relay lets through.** Connections from the device's own cgroup only, to hosts the device looked up, never to a metadata
+  address. It dials from outside the device, so what keeps devices out on this machine (`agent-device`, the device hub, `frostline serve`,
+  the core's socket, the Metro front) refuses a `frostline-conditions-*` unit as it refuses a device (`devicecg.ActsForDevice`).
 - **CPU.** `CPUQuota` on the device's unit: 100/N percent of one CPU, and 5 for the device's upkeep, in periods of 20 ms with one
   period's burst.
 - **When the keeper ends**, however it ends, systemd runs `frostline_conditions.py release`: the cap goes and the device's DNS daemon

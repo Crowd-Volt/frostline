@@ -56,11 +56,14 @@ func alive(folder *os.File, dev uint64, name string) bool {
 	return true
 }
 
+// answerer says at once whether a lookup is the daemon's (pass), else gives the wait for its address ("": no such record), which may take
+// its time and ends with its context. address says that it asks where the name leads, not for another record of it.
+type answerer func(name string, address bool) (addr func(context.Context) string, pass bool)
+
 // Names answers a device's lookups.
 type Names struct {
-	// answer says at once whether a lookup is the daemon's (pass), else gives the wait for its address ("": no such record), which may
-	// take its time. address says that it asks where the name leads, not for another record of it.
-	answer   func(name string, address bool) (addr func() string, pass bool)
+	answer   answerer
+	stop     context.CancelFunc // ends the wait of the lookups on their way
 	folder   *os.File
 	lock     *os.File
 	listener *net.UnixListener
@@ -89,12 +92,13 @@ func lockNames(path string) (*os.File, error) {
 }
 
 // HoldNames puts this process on the device's DNS socket.
-func HoldNames(prefix string, lockPath string, answer func(string, bool) (func() string, bool)) (*Names, error) {
+func HoldNames(ctx context.Context, prefix string, lockPath string, answer answerer) (*Names, error) {
 	folder, dev, err := guest.SocketFolder(prefix)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // the door's own words
 	}
-	n := &Names{folder: folder, dev: dev, answer: answer, open: map[*lookups]struct{}{}}
+	ctx, stop := context.WithCancel(ctx)
+	n := &Names{folder: folder, dev: dev, answer: answer, stop: stop, open: map[*lookups]struct{}{}}
 	if n.lock, err = lockNames(lockPath); err == nil {
 		err = n.install()
 	}
@@ -102,7 +106,7 @@ func HoldNames(prefix string, lockPath string, answer func(string, bool) (func()
 		n.release()
 		return nil, err
 	}
-	go n.accept()
+	go n.accept(ctx)
 	return n, nil
 }
 
@@ -152,6 +156,7 @@ func (n *Names) Close() {
 }
 
 func (n *Names) release() {
+	n.stop()
 	if n.listener != nil {
 		_ = n.listener.Close()
 	}
@@ -196,12 +201,12 @@ func RepairNames(prefix string, lockPath string) error {
 	return nil
 }
 
-func (n *Names) accept() {
+func (n *Names) accept(ctx context.Context) {
 	full := sampler.Doubling(sampler.Descriptors, 50*time.Millisecond, time.Second)
 	for {
 		c, err := n.listener.AcceptUnix()
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) || full.Wait(context.Background()) != nil {
+			if errors.Is(err, net.ErrClosed) || full.Wait(ctx) != nil {
 				return
 			}
 			continue
@@ -218,7 +223,7 @@ func (n *Names) accept() {
 		n.mu.Unlock()
 		go func() {
 			defer n.busy.Done()
-			s.serve()
+			s.serve(ctx)
 			n.mu.Lock()
 			delete(n.open, s)
 			n.mu.Unlock()
@@ -402,7 +407,7 @@ func (s *lookups) behind() (*net.UnixConn, error) {
 	return d, nil
 }
 
-func (s *lookups) serve() {
+func (s *lookups) serve(ctx context.Context) {
 	defer s.close()
 	in := &framed{conn: s.client}
 	defer in.drop()
@@ -425,7 +430,7 @@ func (s *lookups) serve() {
 		if err != nil {
 			return
 		}
-		if fds := in.taken(); !s.request(&h, append(slices.Clone(first), body...), body, fds) {
+		if fds := in.taken(); !s.request(ctx, &h, append(slices.Clone(first), body...), body, fds) {
 			return
 		}
 	}
@@ -452,7 +457,7 @@ func (s *lookups) raw(in *framed, first []byte) {
 }
 
 // request deals with one whole request; false ends the connection.
-func (s *lookups) request(h *head, message, body []byte, fds []int) bool {
+func (s *lookups) request(ctx context.Context, h *head, message, body []byte, fds []int) bool {
 	if h.op == opQuery || h.op == opAddrInfo {
 		if name, kind, ok := s.name(h, body); ok {
 			s.write.Lock()
@@ -468,7 +473,7 @@ func (s *lookups) request(h *head, message, body []byte, fds []int) bool {
 					return
 				}
 				answered <- true
-				s.answer(h, name, kind, reply(), fds)
+				s.answer(h, name, kind, reply(ctx), fds)
 			}()
 			if <-answered {
 				return true

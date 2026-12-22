@@ -147,6 +147,7 @@ REACHES = {
         "up": "none",
         "loss": "none",
         "drops": "none",
+        "port": "none",
         "slower": "none",
         "seed": "none",
         "save": "none",

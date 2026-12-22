@@ -2,6 +2,7 @@ package conditions
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -115,11 +116,11 @@ func readRecord(t *testing.T, in *framed) (context byte, rrtype uint16, code int
 
 func held(t *testing.T, prefix, lock string) *Names {
 	t.Helper()
-	n, err := HoldNames(prefix, lock, func(name string, _ bool) (func() string, bool) {
+	n, err := HoldNames(t.Context(), prefix, lock, func(name string, _ bool) (func(context.Context) string, bool) {
 		if name == "local.example.test" {
 			return nil, true
 		}
-		return func() string {
+		return func(context.Context) string {
 			if name == "slow.example.test" {
 				time.Sleep(150 * time.Millisecond)
 			}
@@ -229,7 +230,7 @@ func TestTheDeviceGetsItsDaemonBack(t *testing.T) {
 		return addr == "9.9.9.9"
 	}
 	n := held(t, prefix, lock)
-	if _, err := HoldNames(prefix, lock, nil); !errors.Is(err, errNamesHeld) {
+	if _, err := HoldNames(t.Context(), prefix, lock, nil); !errors.Is(err, errNamesHeld) {
 		t.Errorf("a second holder: %v", err)
 	}
 	if err := RepairNames(prefix, lock); !errors.Is(err, errNamesHeld) { // a live holder keeps it
@@ -261,7 +262,29 @@ func TestAFolderTheDeviceSwappedIsRefused(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(prefix, "private", "var", "run")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := HoldNames(prefix, lock, nil); !errors.Is(err, guest.ErrSocketFolder) {
+	if _, err := HoldNames(t.Context(), prefix, lock, nil); !errors.Is(err, guest.ErrSocketFolder) {
 		t.Errorf("a link out of the device was followed: %v", err)
+	}
+}
+
+// The device's DNS daemon started again, or the conditions end: what holds a lookup back must not hold up the rest.
+func TestClosingEndsTheWaitOfTheLookupsOnTheirWay(t *testing.T) {
+	prefix, lock := prefixWithDaemon(t)
+	waits := make(chan struct{})
+	n, err := HoldNames(t.Context(), prefix, lock, func(string, bool) (func(context.Context) string, bool) {
+		return func(ctx context.Context) string { close(waits); <-ctx.Done(); return "" }, false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dialDevice(t, prefix)
+	_, _ = c.Write(ask(opAddrInfo, 1, false, "api.example.test", 1))
+	<-waits
+	closed := make(chan struct{})
+	go func() { n.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the lookup is waited for")
 	}
 }
