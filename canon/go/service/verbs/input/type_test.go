@@ -44,6 +44,8 @@ type testField struct { //nolint:govet // read order
 	// does not reach.
 	extra   []observe.Node
 	covered []observe.NodeID
+	// cut, when set, is what every read of the screen left out.
+	cut *observe.TreeCut
 	// noCaret: the observer has no caret verb.
 	noCaret bool
 	// insert is the observer's answer to its own insert, in turn.
@@ -430,7 +432,7 @@ func (s *fieldScreen) Read(context.Context, bool) (ports.Screen, error) {
 	if !s.field.brought || s.field.touched {
 		nodes = append(nodes, s.field.extra...)
 	}
-	return ports.Screen{Nodes: nodes, Locator: []locator.Node{}, Orientation: model.Portrait,
+	return ports.Screen{Nodes: nodes, Cut: s.field.cut, Locator: []locator.Node{}, Orientation: model.Portrait,
 		Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}, nil
 }
 func (s *fieldScreen) Hits(_ context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
@@ -1031,6 +1033,11 @@ func TestIntoAFocusedFieldDoesNotTapIt(t *testing.T) {
 	if missing.outcome.Code != 7 {
 		t.Fatalf("exit %d", missing.outcome.Code)
 	}
+	slow := field("")
+	slow.cut = &observe.TreeCut{Slow: true}
+	missing = typeBox(t, slow).run("three", "type", "c", "--into", "Nowhere", "--into-wait", "1")
+	has(t, missing, `"message":"no visible node labelled 'Nowhere' to type into, but part of the app was not read: it answered too slowly"`)
+	has(t, missing, `"truncated":true,"visible":[`)
 }
 
 func TestUsageIsRefusedBeforeAnythingIsSent(t *testing.T) {

@@ -46,7 +46,7 @@ interface FrostlineGroupFailure { ok: false; error: string; message: string; nex
 interface FrostlineGroupResult<T> { ok: boolean; failed: string[]; devices: ({ device: string } & (T | FrostlineGroupFailure))[]; run_elapsed_ms: number; call_ms: number }
 interface FrostlineErrorReply { ok: false; error?: string; message?: string; [key: string]: unknown }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
-interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; webgl_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
+interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; webgl_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
 interface FrostlineRow { ref?: string; label?: string; role?: string; c?: [number, number]; [key: string]: unknown }
 interface FrostlineRows extends FrostlineResult { rows: FrostlineRow[]; diff?: { added: FrostlineRow[]; removed: FrostlineRow[] } }
 interface FrostlineTree extends FrostlineResult { nodes: { [key: string]: unknown }[]; truncated?: boolean; ax_skipped?: number; ax_budget_hit?: boolean; screen: [number, number]; run_elapsed_ms: number }
@@ -126,8 +126,8 @@ type TypeOptions = { into?: string; clear?: boolean; submit?: boolean | string; 
 type SwipeArguments = { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions; after?: string };
 type KeyArguments = { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions; down?: boolean; up?: boolean; allowOccluded?: boolean };
 type KeyOptions = { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions; down?: boolean; up?: boolean; allowOccluded?: boolean };
-type WaitOptions = { gone?: boolean; contains?: boolean; timeout?: number; new?: boolean; or_after?: number };
-type ExpectOptions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] };
+type WaitOptions = { gone?: boolean; allowUnread?: boolean; contains?: boolean; timeout?: number; new?: boolean; or_after?: number };
+type ExpectOptions = { visible?: string | string[]; gone?: string | string[]; allowUnread?: boolean; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] };
 type DoctorOptions = { requires?: string };
 type RecordOptions = { during: () => void; target?: RegionTarget; layers?: boolean; analyze?: RecordAnalyze; keep?: boolean; seconds?: number; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect };
 type ReportOptions = { maxMb?: number; shots?: number };
@@ -187,8 +187,8 @@ type GroupTypeOptions = { into?: string; clear?: boolean; submit?: boolean | str
 type GroupSwipeArguments = { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions; after?: string };
 type GroupKeyArguments = { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions; down?: boolean; up?: boolean; allowOccluded?: boolean };
 type GroupKeyOptions = { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions; down?: boolean; up?: boolean; allowOccluded?: boolean };
-type GroupWaitOptions = { gone?: boolean; contains?: boolean; timeout?: number; new?: boolean; or_after?: number };
-type GroupExpectOptions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] };
+type GroupWaitOptions = { gone?: boolean; allowUnread?: boolean; contains?: boolean; timeout?: number; new?: boolean; or_after?: number };
+type GroupExpectOptions = { visible?: string | string[]; gone?: string | string[]; allowUnread?: boolean; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] };
 type GroupFrameFreezeOptions = { hz?: number };
 type GroupFrameStepOptions = { count?: number; hz?: number; output?: string };
 type GroupFrameStatsOptions = { seconds?: number };
@@ -241,7 +241,7 @@ interface FrostlineDevice {
   key(name: KeyArguments | string, options?: KeyOptions): FrostlineAction;
   gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; expect?: Conditions } | { kind: "rotate"; center: Point; degrees: number; distance?: number; durationMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: GesturePlan; expect?: Conditions } | { kind: "multitouch"; planFile: string; expect?: Conditions }): FrostlineAction;
   wait(predicate: () => unknown, options?: { timeout?: number; every?: number }): FrostlineWait;
-  wait(label: { label: string; gone?: boolean; contains?: boolean; timeout?: number; new?: boolean } | { still: true; ms?: number; orAfter?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] } | { ms: number } | { for: WaitFor; hold?: number; timeout?: number } | string | { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] } | { text: string; gone?: boolean; contains?: boolean; timeout?: number }, options?: WaitOptions): FrostlineWait;
+  wait(label: { label: string; gone?: boolean; allowUnread?: boolean; contains?: boolean; timeout?: number; new?: boolean } | { still: true; ms?: number; orAfter?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] } | { ms: number } | { for: WaitFor; hold?: number; timeout?: number } | string | { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] } | { text: string; gone?: boolean; contains?: boolean; timeout?: number }, options?: WaitOptions): FrostlineWait;
   expect(options: ExpectOptions): FrostlineAction;
   logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean } | { since_last?: boolean }): FrostlineLogs;
   autopsy(options?: Record<string, never>): FrostlineAutopsy;
@@ -343,7 +343,7 @@ interface FrostlineGroup {
   swipe(x1: GroupSwipeArguments | number, y1?: number, x2?: number, y2?: number, ms?: number): FrostlineGroupResult<FrostlineAction>;
   key(name: GroupKeyArguments | string, options?: GroupKeyOptions): FrostlineGroupResult<FrostlineAction>;
   gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; expect?: Conditions } | { kind: "rotate"; center: Point; degrees: number; distance?: number; durationMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: GesturePlan; expect?: Conditions } | { kind: "multitouch"; planFile: string; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
-  wait(label: { label: string; gone?: boolean; contains?: boolean; timeout?: number; new?: boolean } | { still: true; ms?: number; orAfter?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] } | { ms: number } | { for: WaitFor; hold?: number; timeout?: number } | string | { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] } | { text: string; gone?: boolean; contains?: boolean; timeout?: number }, options?: GroupWaitOptions): FrostlineGroupResult<FrostlineWait>;
+  wait(label: { label: string; gone?: boolean; allowUnread?: boolean; contains?: boolean; timeout?: number; new?: boolean } | { still: true; ms?: number; orAfter?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] } | { ms: number } | { for: WaitFor; hold?: number; timeout?: number } | string | { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] } | { text: string; gone?: boolean; contains?: boolean; timeout?: number }, options?: GroupWaitOptions): FrostlineGroupResult<FrostlineWait>;
   expect(options: GroupExpectOptions): FrostlineGroupResult<FrostlineAction>;
   logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean } | { since_last?: boolean }): FrostlineGroupResult<FrostlineLogs>;
   autopsy(options?: Record<string, never>): FrostlineGroupResult<FrostlineAutopsy>;

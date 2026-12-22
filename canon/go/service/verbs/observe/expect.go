@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,7 +40,7 @@ func (v *Verbs) expect(ctx context.Context, c *service.Request) (service.Reply, 
 		return r.failed(f), nil
 	}
 	want := &service.Conditions{Visible: args.Visible, Gone: args.Gone, Pixel: args.Pixel, Timeout: args.Timeout, Step: args.Step,
-		Contains: flag(args.Contains), Change: flag(args.Change), Navigated: flag(args.Navigated)}
+		Contains: flag(args.Contains), Change: flag(args.Change), Navigated: flag(args.Navigated), AllowUnread: flag(args.AllowUnread)}
 	e, refused, ok := v.prepare(ctx, c, r, want)
 	if !ok {
 		return refused, nil
@@ -73,6 +74,7 @@ type expectation struct { //nolint:govet // read order
 	contains    bool
 	change      bool
 	navigated   bool
+	allowUnread bool
 	// busy says the display had changed in the 50 ms before the watch began: a screen already moving makes "it changed" prove little.
 	busy bool
 	// afterInput says an input was just sent: its effect is on its way, so the first reads that miss read again at the
@@ -155,7 +157,8 @@ func (e *expectation) feed(ctx context.Context) {
 	e.watch.Feed(e.run.clock.Now().Sub(e.epoch).Seconds(), read)
 }
 
-func (e *expectation) unmet(ctx context.Context, nodes []observe.Node, deadline time.Time) []string {
+func (e *expectation) unmet(ctx context.Context, screen *ports.Screen, deadline time.Time) []string {
+	nodes := screen.Nodes
 	var out []string
 	for _, v := range e.visible {
 		if len(observe.MatchWithSubstring(nodes, v, e.contains)) == 0 {
@@ -163,11 +166,41 @@ func (e *expectation) unmet(ctx context.Context, nodes []observe.Node, deadline 
 		}
 	}
 	for _, g := range e.gone {
-		if len(e.shown(ctx, nodes, observe.MatchNodes(nodes, g, e.contains), deadline)) != 0 {
+		switch {
+		case len(e.shown(ctx, nodes, observe.MatchNodes(nodes, g, e.contains), deadline)) != 0:
 			out = append(out, "gone "+observe.PyRepr(g))
+		case screen.Cut != nil && !e.allowUnread:
+			out = append(out, screen.Cut.NotProven(g)) // a check that is not sure must not pass
 		}
 	}
 	return out
+}
+
+// tell adds to the failure what of the screen was not read and how to look again, when a label's entry depends on it.
+func (e *expectation) tell(f *service.Failure, unmet []string, cut *observe.TreeCut) {
+	if cut == nil {
+		return
+	}
+	for _, v := range e.visible {
+		if slices.Contains(unmet, "visible "+observe.PyRepr(v)) {
+			f.With("truncated", encode(true)).Set("next", encode(cut.SearchNext(quote(v))))
+			return
+		}
+	}
+	for _, g := range e.gone {
+		if slices.Contains(unmet, cut.NotProven(g)) {
+			f.With("truncated", encode(true)).Set("next", encode(cut.GoneNext("frostline expect --gone "+quote(g)+containsFlag(e.contains))))
+			return
+		}
+	}
+}
+
+// containsFlag is the --contains of a command that asks the same question again.
+func containsFlag(contains bool) string {
+	if contains {
+		return " --contains"
+	}
+	return ""
 }
 
 // goneHitLimit is how many matches of a gone label one check asks the hit test about; the rest count as shown.
@@ -247,7 +280,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 				baseline = nodes
 			}
 			if haveScreen {
-				unmet = append(unmet, e.unmet(ctx, nodes, deadline)...)
+				unmet = append(unmet, e.unmet(ctx, &screen, deadline)...)
 			} else {
 				unmet = append(unmet, unreadScreen)
 			}
@@ -278,8 +311,16 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			if len(seen.keys) != 0 {
 				out.set("pixels", seen)
 			}
+			var notes []string
 			if e.change && e.busy {
-				out.set("note", alreadyChangingNote)
+				notes = append(notes, alreadyChangingNote)
+			}
+			if len(e.gone) != 0 && screen.Cut != nil {
+				notes = append(notes, acceptedUnread(screen.Cut))
+				out.set("truncated", true)
+			}
+			if notes != nil {
+				out.set("note", strings.Join(notes, "; "))
 			}
 			return out, nil
 		}
@@ -298,7 +339,9 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			}
 		}
 	}
-	return nil, e.failure(ctx, t0, nodes, baseline, unmet, ownerOnly, needTree)
+	f := e.failure(ctx, t0, nodes, baseline, unmet, screen.Cut, ownerOnly, needTree)
+	e.tell(f, unmet, screen.Cut)
+	return nil, f
 }
 
 // moved reports whether screen is another screen than the one armed on.
@@ -310,7 +353,7 @@ func (e *expectation) moved(screen *ports.Screen) bool {
 var evidenceStep = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 // failure is the failed expectation: what was wanted, what was not met with the labels nearest to it, the screen, and its picture.
-func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline []observe.Node, unmet []string,
+func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline []observe.Node, unmet []string, cut *observe.TreeCut,
 	ownerOnly, needTree bool) *service.Failure {
 	r, clock := e.run, e.run.clock
 	if !needTree {
@@ -354,7 +397,7 @@ func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline
 	// A forward that is down is the likeliest reason a screen did not turn up: it is named, and counts as unmet.
 	down := e.obs.ForwardsDown(ctx)
 	unmet = append(unmet, down...)
-	f := fail("expectation", observe.ExpectationMessage(e.step, e.wanted(), fmt.Sprintf("%g", e.timeout), unmet, e.visible, labels)).With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(screenObject)).With("waited_app_ms", encode(int64(math.RoundToEven(e.timeout*1000)))).With("waited_wall_ms", encode(clock.Now().Sub(t0).Milliseconds())).With("time_scale", encode(r.scale))
+	f := fail("expectation", observe.ExpectationMessage(e.step, e.wanted(), fmt.Sprintf("%g", e.timeout), unmet, e.visible, labels, cut)).With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(screenObject)).With("waited_app_ms", encode(int64(math.RoundToEven(e.timeout*1000)))).With("waited_wall_ms", encode(clock.Now().Sub(t0).Milliseconds())).With("time_scale", encode(r.scale))
 	e.evidence(ctx, f, nodes, labels, ownerOnly)
 	if len(down) != 0 {
 		f.Set("forward_down", encode(down))

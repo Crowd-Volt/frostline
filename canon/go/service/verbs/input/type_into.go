@@ -335,8 +335,8 @@ func (t *typed) labelled(ctx context.Context, before *seen) (*seen, []int, error
 	if len(matches) == 0 {
 		failed := notTyped("not-found", service.ClassNotFound,
 			`frostline look   (type --into takes a label it prints; a password field is "`+secureFieldLabel+`")`,
-			"no visible node labelled %s to type into", quoted(label))
-		failed.extra = []member{{"visible", observe.VisibleNames(current.upright, 60)}}
+			"no visible node labelled %s to type into", quoted(label)).searched(current.screen.Cut, label)
+		failed.extra = append(failed.extra, member{"visible", observe.VisibleNames(current.upright, 60)})
 		return nil, nil, failed
 	}
 	var among []int
@@ -456,7 +456,7 @@ func (t *typed) tapField(ctx context.Context, current *seen, index int, out *tar
 		}
 		if len(matches) == 0 {
 			return notTyped("not-found", service.ClassNotFound, nextLook, "no visible text field labelled %s after the screen settled",
-				quoted(t.call.into))
+				quoted(t.call.into)).searched(next.screen.Cut, t.call.into)
 		}
 		index = t.chosen(ctx, current, matches)
 		return nil

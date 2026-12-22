@@ -133,6 +133,11 @@ Screen: 18 labels
 $ frostline look --out home.png
 ```
 
+When a part of the app answers too slowly to be read, `look` says that it is missing and when to look again; `wait`, `expect` and
+`tap` then say so too, instead of only "not found". A label counts as gone only when the whole screen was read without it: until then
+`expect --gone` fails and `wait --gone` waits on. `--allow-unread` accepts the part that was not read, for an app that is always slow
+(`allowUnread: true` in a script, and in a flow's `assertNotVisible` and `extendedWaitUntil`).
+
 **Wait for something, or require it.**
 
 ```sh

@@ -220,6 +220,9 @@ def _rect_arg(v: str) -> list[int]:
     return r
 
 
+ALLOW_UNREAD = "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this "
+
+
 @dataclass(frozen=True, slots=True)
 class WaitArgs:
     label: str | None = flag(
@@ -233,6 +236,13 @@ class WaitArgs:
         "--gone",
         action="store_true",
         help="with LABEL: wait until no visible node has the label",
+    )
+    allow_unread: bool = flag(
+        False,
+        "--allow-unread",
+        action="store_true",
+        help=ALLOW_UNREAD
+        + "--gone waits on, and fails at the timeout, because the label may be in that part",
     )
     contains: bool = flag(
         False,
@@ -347,6 +357,12 @@ class ExpectArgs:
         action="append",
         metavar="LABEL",
         help="this label is not on screen (repeatable)",
+    )
+    allow_unread: bool = flag(
+        False,
+        "--allow-unread",
+        action="store_true",
+        help=ALLOW_UNREAD + "--gone fails, because the label may be in that part",
     )
     pixel: tuple[str, ...] | None = flag(
         None,

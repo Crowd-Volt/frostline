@@ -21,6 +21,7 @@ type Window struct {
 // HostedTree is the tree one hosted view-service process answered.
 type HostedTree struct {
 	RunMS   *float64
+	Cut     *TreeCut // what of it is not here
 	Process string
 	Nodes   []Node
 	Windows []Window
