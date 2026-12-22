@@ -23,10 +23,15 @@ func ReadContent(capture *validated.Validated[validated.RGBA], geometry model.Ge
 	if !ok || int64(size.X) != geometry.Width || int64(size.Y) != geometry.Height || size.X < 1 || size.Y <= statusRows {
 		return Content{}, &model.InvalidValue{Field: "content pixel dimensions"}
 	}
-	body := make([]byte, size.X*size.Y*4)
-	if whole, err := readPixels(pixels.Reader(), body); err != nil {
+	body, reader := make([]byte, size.X*size.Y*4), pixels.Reader()
+	whole, err := readRow(reader, body)
+	if whole {
+		whole, err = ended(reader)
+	}
+	if err != nil {
 		return Content{}, fmt.Errorf("read content pixels: %w", err)
-	} else if !whole {
+	}
+	if !whole {
 		return Content{}, &model.InvalidValue{Field: "content pixel size"}
 	}
 	return Content{width: size.X, height: size.Y, rows: body[statusRows*size.X*4:]}, nil

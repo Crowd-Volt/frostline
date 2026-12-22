@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"sync"
 
 	"frostline/adapters/guest/validated"
 	"frostline/domain/model"
@@ -26,22 +25,18 @@ type Tiles struct {
 	hashes        [tileColumns * tileRows]uint32
 }
 
-// tileBuffers keeps the pixel buffers readTiles hashes from. A tap reads the tiles of tens of frames of 1.4 MB, and a fresh buffer
-// for each, grown by io.ReadAll, was most of what the core's garbage collector ran for.
-var tileBuffers sync.Pool
-
-// readPixels fills body from r. whole is false when r holds fewer or more bytes than body.
-func readPixels(r io.Reader, body []byte) (whole bool, err error) {
-	if _, err = io.ReadFull(r, body); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+// readRow fills row from r. whole is false when r holds fewer bytes.
+func readRow(r io.Reader, row []byte) (whole bool, err error) {
+	if _, err = io.ReadFull(r, row); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return false, nil
-	} else if err != nil {
-		return false, err //nolint:wrapcheck // the caller names what it read
 	}
-	var more [1]byte
-	if _, err = io.ReadFull(r, more[:]); errors.Is(err, io.EOF) {
-		return true, nil
-	}
-	return false, err //nolint:wrapcheck // the caller names what it read
+	return err == nil, err //nolint:wrapcheck // the caller names what it read
+}
+
+// ended reports whether r holds no more bytes.
+func ended(r io.Reader) (bool, error) {
+	more, err := readRow(r, make([]byte, 1))
+	return !more && err == nil, err
 }
 
 // ReadTiles computes the same content grid and row subsampling as the legacy settle watch: no status rows, no scroll bar edge.
@@ -65,6 +60,8 @@ func ReadStillTiles(capture *validated.Validated[validated.RGBA], geometry model
 	return readTiles(capture, geometry, whole, true)
 }
 
+// readTiles hashes the frame a row at a time as it is read: a tap reads the tiles of tens of frames of 1.4 MB, and a copy of each
+// was most of what the core's garbage collector ran for.
 func readTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry, whole, fine bool) (Tiles, error) {
 	pixels, ok := capture.Value()
 	size := pixels.Size()
@@ -72,74 +69,63 @@ func readTiles(capture *validated.Validated[validated.RGBA], geometry model.Geom
 		size.X < tileColumns || size.Y < statusRows+tileRows {
 		return Tiles{}, &model.InvalidValue{Field: "settle pixel dimensions"}
 	}
-	buffer, _ := tileBuffers.Get().(*[]byte)
-	if buffer == nil {
-		buffer = new([]byte)
-	}
-	defer tileBuffers.Put(buffer) // only the hashes outlive the call
-	if need := size.X * size.Y * 4; cap(*buffer) < need {
-		*buffer = make([]byte, need)
-	} else {
-		*buffer = (*buffer)[:need]
-	}
-	body := *buffer
-	if whole, err := readPixels(pixels.Reader(), body); err != nil {
-		return Tiles{}, fmt.Errorf("read settle pixels: %w", err)
-	} else if !whole {
-		return Tiles{}, &model.InvalidValue{Field: "settle pixel size"}
-	}
 	tiles := Tiles{width: size.X, height: size.Y}
 	start, step, edge := statusRows, 2, scrollBarEdge
 	if whole {
 		start, step, edge = 0, 1, 0
 	}
-	tw, th := tiles.width/tileColumns, (tiles.height-start)/tileRows
-	for ty := range tileRows {
-		y0 := start + ty*th
-		y1 := y0 + th
-		if ty == tileRows-1 {
-			y1 = tiles.height
+	grids := []rowGrid{newRowGrid(tiles.hashes[:], tileColumns, size.X/tileColumns, (size.Y-start)/tileRows, size.X-edge)}
+	if fine {
+		tiles.cells = make([]uint32, observe.CellColumns*observe.CellRows)
+		grids = append(grids, newRowGrid(tiles.cells, observe.CellColumns, size.X/observe.CellColumns, (size.Y-start)/observe.CellRows, size.X-edge))
+	}
+	row, reader := make([]byte, size.X*4), pixels.Reader()
+	for y := range size.Y {
+		if full, err := readRow(reader, row); err != nil {
+			return Tiles{}, fmt.Errorf("read settle pixels: %w", err)
+		} else if !full {
+			return Tiles{}, &model.InvalidValue{Field: "settle pixel size"}
 		}
-		for y := y0; y < y1; y += step {
-			for tx := range tileColumns {
-				x0, x1 := tx*tw, (tx+1)*tw
-				if tx == tileColumns-1 {
-					x1 = tiles.width - edge
-				}
-				index := ty*tileColumns + tx
-				tiles.hashes[index] = crc32.Update(tiles.hashes[index], crc32.IEEETable, body[(y*tiles.width+x0)*4:(y*tiles.width+x1)*4])
-			}
+		if y < start {
+			continue
+		}
+		for i := range grids {
+			grids[i].add(row, y-start, step)
 		}
 	}
-	if fine {
-		tiles.cells = readCells(body, tiles.width, tiles.height, start, step, edge)
+	if end, err := ended(reader); err != nil {
+		return Tiles{}, fmt.Errorf("read settle pixels: %w", err)
+	} else if !end {
+		return Tiles{}, &model.InvalidValue{Field: "settle pixel size"}
 	}
 	return tiles, nil
 }
 
-// readCells hashes the rows from start, every step-th one, without the right edge, on the cell grid. The grid's last row and column
-// take what the division leaves.
-func readCells(body []byte, width, height, start, step, edge int) []uint32 {
-	cells := make([]uint32, observe.CellColumns*observe.CellRows)
-	cw, ch := max(width/observe.CellColumns, 1), max((height-start)/observe.CellRows, 1)
-	for cy := range observe.CellRows {
-		y0 := min(start+cy*ch, height)
-		y1 := min(y0+ch, height)
-		if cy == observe.CellRows-1 {
-			y1 = height
-		}
-		for y := y0; y < y1; y += step {
-			for cx := range observe.CellColumns {
-				x0, x1 := min(cx*cw, width-edge), min((cx+1)*cw, width-edge)
-				if cx == observe.CellColumns-1 {
-					x1 = width - edge
-				}
-				index := cy*observe.CellColumns + cx
-				cells[index] = crc32.Update(cells[index], crc32.IEEETable, body[(y*width+x0)*4:(y*width+x1)*4])
-			}
-		}
+// rowGrid hashes rows on a grid of cells, row by row of the grid. Its last row and column take what the division leaves.
+type rowGrid struct {
+	hashes                    []uint32
+	columns, rows, wide, high int
+	right                     int // the first column of pixels that is left out
+}
+
+func newRowGrid(hashes []uint32, columns, wide, high, right int) rowGrid {
+	return rowGrid{hashes: hashes, columns: columns, rows: len(hashes) / columns, wide: max(wide, 1), high: max(high, 1), right: right}
+}
+
+// add hashes row, the y-th of the grid, when it is one of the step-th rows of its cells.
+func (g *rowGrid) add(row []byte, y, step int) {
+	line := min(y/g.high, g.rows-1)
+	if (y-line*g.high)%step != 0 {
+		return
 	}
-	return cells
+	for column := range g.columns {
+		x0, x1 := min(column*g.wide, g.right), min((column+1)*g.wide, g.right)
+		if column == g.columns-1 {
+			x1 = g.right
+		}
+		cell := &g.hashes[line*g.columns+column]
+		*cell = crc32.Update(*cell, crc32.IEEETable, row[x0*4:x1*4])
+	}
 }
 
 // Diff reports the damaged grid cells and their bounding rectangle.
