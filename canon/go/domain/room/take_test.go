@@ -13,6 +13,7 @@ const (
 // A take is held at what its call can write: --max-mb, else its seconds at its frame rate, and at the cap when the call does not bound it.
 func TestSizeTake(t *testing.T) {
 	atCap := Take{MB: capMB, Frames: capFrames}
+	nativeAtCap := Take{MB: capMB, Frames: capFrames, BesideMB: capMB}
 	for name, tc := range map[string]struct {
 		want func(Take) bool
 		ask  TakeAsk
@@ -21,14 +22,17 @@ func TestSizeTake(t *testing.T) {
 		"ten seconds at default":   {func(got Take) bool { return got.MB > 64 && got.MB < 2000 && got.Frames > 1200 && got.Frames < 1400 }, TakeAsk{Seconds: 10}},
 		"fps and seconds":          {func(got Take) bool { return got.MB < 1500 && got.Frames < 400 }, TakeAsk{Seconds: 60, FPS: 5}},
 		"native frames are bigger": {func(got Take) bool { return got.MB == capMB && got.Frames < 1400 }, TakeAsk{Seconds: 10, Native: true}},
-		"max-mb":                   {func(got Take) bool { return got.MB == 100 && got.Frames == capFrames }, TakeAsk{MaxMB: 100, Seconds: 1200}},
+		"max-mb":                   {func(got Take) bool { return got == Take{MB: 100, Frames: capFrames} }, TakeAsk{MaxMB: 100, Seconds: 1200}},
 		"max-mb and seconds":       {func(got Take) bool { return got.MB == 512 && got.Frames > 25*120 && got.Frames < 3300 }, TakeAsk{MaxMB: 512, Seconds: 25}},
 		"max-mb and the layers":    {func(got Take) bool { return got.MB == 512+64 }, TakeAsk{MaxMB: 512, Seconds: 25, Layers: true}},
 		"max-mb, no length":        {func(got Take) bool { return got.MB == 512 && got.Frames == capFrames }, TakeAsk{MaxMB: 512, Native: true, NoLength: true}},
 		"layers stay in the cap":   {func(got Take) bool { return got == atCap }, TakeAsk{MaxMB: capMB, Seconds: 1200, Layers: true}},
 		"max-mb under the floor":   {func(got Take) bool { return got.MB == 64 }, TakeAsk{MaxMB: 1}},
 		"max-mb over the cap":      {func(got Take) bool { return got == atCap }, TakeAsk{MaxMB: 1 << 30}},
-		"a native take no length":  {func(got Take) bool { return got == atCap }, TakeAsk{Native: true, NoLength: true}},
+		"a native take no length":  {func(got Take) bool { return got == nativeAtCap }, TakeAsk{Native: true, NoLength: true}},
+		"a native take's raw copy": {func(got Take) bool { return got.MB == 100 && got.BesideMB == 100 }, TakeAsk{MaxMB: 100, Native: true}},
+		"a cropped take's copy":    {func(got Take) bool { return got.MB == 164 && got.BesideMB == 164 }, TakeAsk{MaxMB: 100, Crop: true, Layers: true}},
+		"native and cropped":       {func(got Take) bool { return got.MB == 100 && got.BesideMB == 200 }, TakeAsk{MaxMB: 100, Native: true, Crop: true}},
 		"a day of frames":          {func(got Take) bool { return got == atCap }, TakeAsk{Seconds: 86400}},
 		"not a number":             {func(got Take) bool { return got == atCap }, TakeAsk{Seconds: -1}},
 	} {
@@ -147,5 +151,20 @@ func TestTheWayOutOfAShareFullOfRecordings(t *testing.T) {
 		if refused == nil || !strings.HasPrefix(refused.Next, tc.next) || !strings.Contains(refused.What, tc.named) || refused.Removes != tc.removes {
 			t.Errorf("%s: %+v", name, refused)
 		}
+	}
+}
+
+// What a call may write outside its folder stands against the volume's floor, and against no share.
+func TestTheCopyOutsideATakesFolderIsJudgedByTheFloorAlone(t *testing.T) {
+	const gb = 1 << 30
+	limits := &Limits{Floor: Usage{Bytes: 10 * gb}, UID: Usage{Bytes: 20 * gb, Inodes: 99}, Box: Usage{Bytes: 20 * gb, Inodes: 99}}
+	use := &Use{Free: Usage{Bytes: 40 * gb, Inodes: 99}, Peak: Usage{Bytes: 8 * gb, Beside: 8 * gb}, Takes: Usage{Bytes: 8 * gb, Beside: 8 * gb},
+		Incoming: Usage{Bytes: 7 * gb, Beside: 7 * gb}}
+	if refused := Judge(use, limits, nil, ErrNoRoom); refused != nil {
+		t.Fatalf("30 GiB above the floor and 15 of a 20 GiB share: %v", refused)
+	}
+	use.Free.Bytes--
+	if refused := Judge(use, limits, nil, ErrNoRoom); refused == nil || !strings.Contains(refused.What, "the box is short of disk") {
+		t.Fatalf("a byte short of the floor: %v", refused)
 	}
 }

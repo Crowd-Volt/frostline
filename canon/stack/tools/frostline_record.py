@@ -398,7 +398,7 @@ HELD_BESIDE_FRAMES = 64   # the entries of a take's hold that are not frames (ca
 
 
 def held_frames(work: str | None) -> int:
-    """the frames the core holds room for in a take's private folder WORK (its `sizing` note, "MB ENTRIES"), at most MAX_FRAMES.
+    """the frames the core holds room for in a take's private folder WORK (its `sizing` note, "MB ENTRIES BESIDE"), at most MAX_FRAMES.
     A take that is not the core's, or has no note that reads, has the recorder's own bound."""
     try:
         with open(Path(work or '') / 'sizing', encoding='ascii') as note:

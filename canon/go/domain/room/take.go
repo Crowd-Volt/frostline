@@ -21,6 +21,8 @@ type TakeAsk struct {
 	FPS float64
 	// Layers is a take that also keeps the app's layer export, which the capture step does not count against --max-mb.
 	Layers bool
+	// Crop is a take cut to an element or a rect: the whole frames are written outside its folder first.
+	Crop bool
 	// Native and NoLength: a native take writes the device's raw frames, and a native take with no --seconds is bounded by the cap
 	// alone.
 	Native, NoLength bool
@@ -28,8 +30,8 @@ type TakeAsk struct {
 
 // Take is how big a take is held at: the megabytes its folder may reach and the entries (frame files) it may hold. Its output tar is
 // not part of it: the tar is made only when the take is stopped, out of what the take wrote, and is held then for its own size
-// (TarReserve).
-type Take struct{ MB, Frames uint64 }
+// (TarReserve). BesideMB is what it may write outside its folder while it records.
+type Take struct{ MB, Frames, BesideMB uint64 }
 
 // The sizes a take's hold is judged by when the call does not say how big it may get. They are upper bounds: the capture step ends a
 // take at its own --max-mb, sized from the same duration and frame rate (frostline_record.size_take), and at the frames it is held
@@ -56,6 +58,17 @@ const (
 // each is charged a block, and on a volume with large ones (ZFS answers 128 KiB) the 50,000 of the cap were 6.1 GiB of every take that
 // said --max-mb: an account had room for two beside its apps.
 func SizeTake(a TakeAsk, maxMB, maxFrames uint64) Take {
+	take := a.folder(maxMB, maxFrames)
+	if a.Native { // the device writes the raw frames in its own folder, and the recorder ends the take when they reach the take's size
+		take.BesideMB += take.MB
+	}
+	if a.Crop {
+		take.BesideMB += take.MB
+	}
+	return take
+}
+
+func (a TakeAsk) folder(maxMB, maxFrames uint64) Take {
 	take, beside := Take{MB: maxMB, Frames: a.entries(maxFrames)}, uint64(0)
 	if a.Layers {
 		beside = layersMB
@@ -115,7 +128,7 @@ func (t Take) Reserve(block uint64) Usage {
 	if block > allocation {
 		rounding = min(rounding, most+entries*sectors)
 	}
-	return Usage{Bytes: most + rounding, Inodes: entries}
+	return Usage{Bytes: most + rounding, Inodes: entries, Beside: t.BesideMB << 20}
 }
 
 // TarReserve is the room a stopped take's tar needs on a volume of block-sized blocks, for an output folder of size bytes in entries

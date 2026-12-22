@@ -152,3 +152,38 @@ func TestATakesNotesAreReadAsTheCoreWroteThem(t *testing.T) {
 		t.Fatalf("a mark with something in it: %v", err)
 	}
 }
+
+// The note says all three sizes; one of an older core has two. What does not read, or says nothing, is no note.
+func TestATakesSizingNote(t *testing.T) {
+	root := t.TempDir()
+	staged, err := os.OpenRoot(madeTake(t, root, "staged"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = staged.Close() }()
+	size, most := room.Take{MB: 100, Frames: 1300, BesideMB: 200}, room.Take{MB: 3840, Frames: 50_000}
+	if pubErr := PublishTake(root, "staged", "take-1000-a", staged, size, errNotATake); pubErr != nil {
+		t.Fatal(pubErr)
+	}
+	take := filepath.Join(root, "take-1000-a")
+	if got, ok := ReadTakeSizing(take, most); !ok || got != size {
+		t.Fatalf("read back as %+v (%t)", got, ok)
+	}
+	for body, want := range map[string]room.Take{
+		"100 1300\n":         {MB: 100, Frames: 1300},
+		"9999 99999 99999\n": {MB: 3840, Frames: 50_000, BesideMB: 7680},
+		"100 1300 1 1\n":     {},
+		"100\n":              {},
+		"100 1300 a lot\n":   {},
+		"100 1300 -1\n":      {},
+		"0 1300 100\n":       {},
+		"":                   {},
+	} {
+		if writeErr := os.WriteFile(filepath.Join(take, TakeSizingFile), []byte(body), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		if got, ok := ReadTakeSizing(take, most); ok != (want != room.Take{}) || ok && got != want {
+			t.Errorf("%q reads as %+v (%t)", body, got, ok)
+		}
+	}
+}

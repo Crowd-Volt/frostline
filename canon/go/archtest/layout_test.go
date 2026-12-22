@@ -75,7 +75,7 @@ func TestEveryPackageHasAProductionCaller(t *testing.T) {
 // "shrank"), so a column limit (cmdColumns) goes with it.
 var cmdFiles = map[string]int{
 	"cmd/frostline-budget-fakecore/main.go":     4713,
-	"cmd/frostline-core/archive_budget.go":      9687, // +24: a refusal gets the recordings one by one; +93: the app registry's usage cache (hostfacts.UsageCache) wired into the admission
+	"cmd/frostline-core/archive_budget.go":      9788, // +101: what a take writes outside its folder (archiveUsage.beside); +24: a refusal gets the recordings one by one; +93: the app registry's usage cache (hostfacts.UsageCache) wired into the admission
 	"cmd/frostline-core/blob_assemble.go":       15742,
 	"cmd/frostline-core/blob_handler.go":        6324,
 	"cmd/frostline-core/blob_manifest.go":       15785,
@@ -95,7 +95,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/owner_store.go":         1348,
 	"cmd/frostline-core/record_artifact.go":     8261,
 	"cmd/frostline-core/record_cleanup.go":      6054,  // +106: the sweep takes a take no recorder began (workspace.TakeNeverBegan)
-	"cmd/frostline-core/record_directory.go":    10697, // -996: what the takes hold is counted in adapters/workspace/take_room.go; +10: a take's walks use no cache; +945: the budget's hold of a stopped take's tar (archiveBudget.reserveTar, #3010)
+	"cmd/frostline-core/record_directory.go":    10676, // -1017: what the takes hold is counted in adapters/workspace/take_room.go; +10: a take's walks use no cache; +945: the budget's hold of a stopped take's tar (archiveBudget.reserveTar, #3010)
 	"cmd/frostline-core/record_key.go":          1423,
 	"cmd/frostline-core/record_session.go":      2349,
 	"cmd/frostline-core/session_store.go":       2584, // +549: the lab route's Down on a tree's state (hostfacts.Stopper with no kit, no background build); +782: a stop's orphan view and the run's record copy

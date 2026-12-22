@@ -34,17 +34,18 @@ func (e *Refusal) Is(target error) bool { return target == ErrNoRoom }
 // Unwrap is the budget's own error.
 func (e *Refusal) Unwrap() error { return e.Cause }
 
-// Usage is what something takes on disk.
-type Usage struct{ Bytes, Inodes uint64 }
+// Usage is what something takes on disk. Beside is what it may write there outside what the share and the box count: only the volume's
+// floor is judged by it.
+type Usage struct{ Bytes, Inodes, Beside uint64 }
 
 // Plus is a and b together.
 func (a Usage) Plus(b Usage) Usage {
-	return Usage{Bytes: a.Bytes + b.Bytes, Inodes: a.Inodes + b.Inodes}
+	return Usage{Bytes: a.Bytes + b.Bytes, Inodes: a.Inodes + b.Inodes, Beside: a.Beside + b.Beside}
 }
 
 // Minus is a without b, never below nothing.
 func (a Usage) Minus(b Usage) Usage {
-	return Usage{Bytes: a.Bytes - min(a.Bytes, b.Bytes), Inodes: a.Inodes - min(a.Inodes, b.Inodes)}
+	return Usage{Bytes: a.Bytes - min(a.Bytes, b.Bytes), Inodes: a.Inodes - min(a.Inodes, b.Inodes), Beside: a.Beside - min(a.Beside, b.Beside)}
 }
 
 // TreeReserve is the room archives of size bytes need once their entries are counted: twice their size, and a block and an
@@ -120,7 +121,7 @@ func (u *Use) short(l *Limits) limit {
 	peak := u.Peak.Plus(u.Incoming)
 	mine, all := u.owner().Plus(u.Incoming), u.Installed.Plus(peak)
 	switch {
-	case peak.Bytes+l.Floor.Bytes > u.Free.Bytes:
+	case peak.Bytes+peak.Beside+l.Floor.Bytes > u.Free.Bytes:
 		return disk
 	case peak.Inodes+l.Floor.Inodes > u.Free.Inodes:
 		return diskFiles

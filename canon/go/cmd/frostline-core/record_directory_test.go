@@ -19,6 +19,7 @@ import (
 	"frostline/adapters/workspace"
 	"frostline/api/wire"
 	"frostline/domain/principal"
+	"frostline/domain/room"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -363,7 +364,7 @@ func TestPublishTakeCannotReplaceAnEmptyDirectory(t *testing.T) {
 	take, err := os.OpenRoot(staged)
 	must(t, err)
 	defer func() { _ = take.Close() }()
-	if err := workspace.PublishTake(base, "staged", "existing", take, 64, 100, errRecordDirectory); !errors.Is(err, errRecordDirectory) {
+	if err := workspace.PublishTake(base, "staged", "existing", take, room.Take{MB: 64, Frames: 100}, errRecordDirectory); !errors.Is(err, errRecordDirectory) {
 		t.Fatalf("publication replaced an existing directory: %v", err)
 	}
 }

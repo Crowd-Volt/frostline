@@ -266,7 +266,7 @@ class BoundedRecorder(unittest.TestCase):
         self.assertEqual(REC.HELD_BESIDE_FRAMES, int(beside[1]))
         with tempfile.TemporaryDirectory() as scratch:
             note = Path(scratch) / 'sizing'
-            for body, want in (('512 3230\n', 3230 - REC.HELD_BESIDE_FRAMES), ('512 50000\n', 50000 - REC.HELD_BESIDE_FRAMES),
+            for body, want in (('512 3230\n', 3230 - REC.HELD_BESIDE_FRAMES), ('512 3230 512\n', 3230 - REC.HELD_BESIDE_FRAMES), ('512 50000\n', 50000 - REC.HELD_BESIDE_FRAMES),
                                ('512 1\n', 1), ('512\n', REC.MAX_FRAMES), ('not a note', REC.MAX_FRAMES)):
                 note.write_text(body)
                 self.assertEqual(REC.held_frames(scratch), want, body)
