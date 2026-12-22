@@ -23,6 +23,7 @@ import (
 
 	"frostline/api/local"
 	"frostline/cli/rn"
+	"frostline/internal/devicecg"
 )
 
 // connectEnv makes this test binary a client: it connects to the address, waits for the adapter to close, and exits.
@@ -326,18 +327,20 @@ func TestKernelAdmissionRealPeers(t *testing.T) {
 		}
 		var raw [6]byte
 		_, _ = rand.Read(raw[:])
-		unit := "ios-linux-app-adtest-" + hex.EncodeToString(raw[:])
+		unit := devicecg.Prefix + "adtest-" + hex.EncodeToString(raw[:])
 		probe := exec.CommandContext(t.Context(), systemdRun, "--user", "--scope", "--quiet", "--unit", unit+"-probe", "true") // #nosec G204 -- systemd-run, fixed words
 		if probe.Run() != nil {
 			t.Skip("no systemd user manager to make a scope in")
 		}
-		before := len(r.refusals())
-		if err := r.runClient(t, systemdRun, "--user", "--scope", "--quiet", "--unit", unit); err != nil {
-			t.Fatal(err)
-		}
-		got := r.refusals()
-		if len(got) != before+1 || !strings.Contains(got[before].Error(), "device unit") {
-			t.Fatalf("a peer in a device scope: %v", got)
+		for _, unit := range []string{unit, devicecg.KeeperPrefix + "adtest-" + hex.EncodeToString(raw[:])} { // a device, and what dials for one
+			before := len(r.refusals())
+			if err := r.runClient(t, systemdRun, "--user", "--scope", "--quiet", "--unit", unit); err != nil {
+				t.Fatal(err)
+			}
+			got := r.refusals()
+			if len(got) != before+1 || !strings.Contains(got[before].Error(), "device unit") {
+				t.Fatalf("a peer in %s: %v", unit, got)
+			}
 		}
 	})
 }

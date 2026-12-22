@@ -79,6 +79,7 @@ const LEADING = Object.freeze({
     "net.probe": "url", "state.restore": "name", "state.rm": "name",
     "state.clear": "app", "device.rotate": "orientation", "device.posture": "state", "device.appearance": "style", "device.openUrl": "url",
     "device.location": "change", "device.keyboard": "change", "device.motion": "change", "device.camera": "change", "device.bluetooth": "change",
+    "device.conditions": "preset",
     "test.xctest": "project", "test.flow": "file", "artifacts.read": "id", "app.remove": "name", "device.ask": "why",
 });
 

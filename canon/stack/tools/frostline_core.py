@@ -7045,6 +7045,12 @@ def _record_time_scale(s):
     return _launch_time_scale(s)
 
 
+def device_conditions(s: "LegacySession") -> "dict[str, Any] | None":
+    """the slower network or CPU this device runs under now (`device conditions`), for a recording's summary"""
+    import frostline_conditions
+    return frostline_conditions.device_conditions(R, DEVICE, s.get('unit'))
+
+
 def _record_clock(s: "LegacySession") -> "tuple[str, Any]":
     """("map", _record_time_scale's value), ("held", the device time it stands at) or ("unknown", None): what a recorder
     re-reads while it records, and what status must not guess"""
@@ -15635,7 +15641,7 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb, 'device clipboard': core_only_verb, 'device push': core_only_verb, 'device privacy': core_only_verb, 'device location': core_only_verb, 'device posture': core_only_verb, 'device keyboard': core_only_verb, 'device media': core_only_verb, 'device shake': core_only_verb, 'device motion': core_only_verb, 'device camera': core_only_verb, 'device bluetooth': core_only_verb, 'device pause': core_only_verb, 'device resume': core_only_verb, 'device home': core_only_verb, 'device foreground': core_only_verb, 'device lock': core_only_verb, 'device unlock': core_only_verb, 'device hold': core_only_verb, 'device release': core_only_verb, 'device ask': core_only_verb, 'device spawn': core_only_verb,
+            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb, 'device clipboard': core_only_verb, 'device push': core_only_verb, 'device privacy': core_only_verb, 'device location': core_only_verb, 'device posture': core_only_verb, 'device keyboard': core_only_verb, 'device media': core_only_verb, 'device shake': core_only_verb, 'device motion': core_only_verb, 'device camera': core_only_verb, 'device bluetooth': core_only_verb, 'device conditions': core_only_verb, 'device pause': core_only_verb, 'device resume': core_only_verb, 'device home': core_only_verb, 'device foreground': core_only_verb, 'device lock': core_only_verb, 'device unlock': core_only_verb, 'device hold': core_only_verb, 'device release': core_only_verb, 'device ask': core_only_verb, 'device spawn': core_only_verb,
                   'frame': core_only_verb,
                   '_ocr': cmd_ocr,
                   '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,

@@ -73,6 +73,8 @@ type Verbs struct {
 	Frame ports.ClockOpener
 	// Stats answers `frame stats` (the lifecycle family's handler; nil: this core cannot).
 	Stats service.Handler
+	// Conditions puts a device under a slower network or CPU (nil: this core cannot).
+	Conditions ports.DeviceConditions
 	// Leased says whether something is reading a device's frames now (nil: this core cannot tell).
 	Leased func(ctx context.Context, device model.DeviceID) bool
 }
@@ -89,7 +91,7 @@ func (v *Verbs) Family() service.Family {
 		read("expect", v.expect, usageOf(v, "expect", expectUsage)), read("logs", v.serveLogs, nil),
 		read("report", v.serveReport, nil), read("autopsy", v.serveAutopsy, nil),
 		v.frameNative()}, v.NetNatives()...)
-	verbs = append(verbs, v.DeviceToolNatives()...)
+	verbs = append(append(verbs, v.DeviceToolNatives()...), v.ConditionNatives()...)
 	return service.Family{Name: "observe", Verbs: verbs}
 }
 
@@ -390,6 +392,8 @@ func (r *run) human(reply *object) service.Reply {
 		text = openURLLine(reply)
 	case r.verb == "device clipboard" && reply.has("types"):
 		text = clipboardHuman(reply)
+	case r.verb == "device conditions":
+		text = conditionsHuman(reply)
 	case r.verb == "report":
 		text = reportHuman(reply)
 	case r.verb == "autopsy":

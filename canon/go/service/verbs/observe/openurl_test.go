@@ -327,10 +327,18 @@ type netRig struct {
 	facts     *fakeFacts
 	browser   *fakeBrowser
 	clock     *fakeClock
+	held      ports.DeviceConditions // the box's conditions, for device conditions
 	inputs    []*os.File             // the files after input (a list of in-file arguments)
 	types     []lifecycle.DeviceType // the kit's device profiles, for device posture
 	openTakes time.Duration          // how far opening the device moves the clock
 	opened    int
+}
+
+// conditionsRig is newRig with a stand-in for the box's conditions.
+func conditionsRig(held ports.DeviceConditions) *netRig {
+	rig := newRig(nil)
+	rig.held = held
+	return rig
 }
 
 func newRig(first *fakeDevice) *netRig {
@@ -378,7 +386,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 		call.Inputs = append(call.Inputs, service.Input{File: file, Kind: wire.FDInFile})
 	}
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser, Claims: r.claims,
-		Report: fakeReport{types: r.types},
+		Report: fakeReport{types: r.types}, Conditions: r.held,
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
 			r.clock.now = r.clock.now.Add(r.openTakes)
@@ -389,7 +397,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 			return r.first, nil
 		}}
 	var handle service.Handler
-	for _, native := range append(verbs.NetNatives(), verbs.DeviceToolNatives()...) {
+	for _, native := range append(append(verbs.NetNatives(), verbs.DeviceToolNatives()...), verbs.ConditionNatives()...) {
 		if native.Name == verb {
 			handle = native.Handle
 		}
