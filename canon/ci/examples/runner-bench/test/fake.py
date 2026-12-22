@@ -3,7 +3,8 @@
 tools the bench uses, over a counter per device in $FAKE_STATE. $FAKE_ROOM devices fit. $FAKE_DROP=N: every Nth tap on the
 counter's button is answered as delivered and does nothing. $FAKE_STAGING=N: the first N starts answer `no room`.
 $FAKE_MCP_MAX=N: with more than N devices every tap over Frostline's MCP is refused.
-$FAKE_GONE=S: after its 5th tap a device answers nothing for S seconds. $FAKE_SAVED_APP=0: x86Sim's saved app does not launch."""
+$FAKE_GONE=S: after its 5th tap a device answers nothing for S seconds. $FAKE_SAVED_APP=0: x86Sim's saved app does not launch.
+$FAKE_RELAUNCH=1: x86Sim's launch starts the app anew, on its first screen."""
 import json
 import os
 import re
@@ -57,7 +58,8 @@ def tool(name: str, a: dict) -> tuple[bool, str]:
         return ok, f"1. tap (10 ms): ok\n2. expect (1 ms): {'PASS' if ok else 'ERROR FAIL'} {shown(a['phone'])}"
     if name == 'tap':
         tap(a['phone'], a['target'])
-    return True, f'@e1 text "{shown(a["phone"])}" id=parity.landscape.receipt (1,2)'
+    reset = '\n@e2 button "Reset" id=parity.nav.reset (3,4)' if shown(a['phone']).startswith('hits') else ''
+    return True, f'@e1 text "{shown(a["phone"])}" id=parity.landscape.receipt (1,2){reset}'
 
 
 def serve() -> None:
@@ -124,6 +126,8 @@ def x86sim(a: list[str]) -> int:
     elif a[0] == 'launch' and os.environ.get('FAKE_SAVED_APP') == '0' and not (STATE / f'.{a[1]}.installed').exists():
         print('Process failed to launch.', file=sys.stderr)
         return 3
+    elif a[0] == 'launch' and os.environ.get('FAKE_RELAUNCH') == '1':
+        (STATE / a[1]).write_text('')
     else:
         print('fake')
     return 0

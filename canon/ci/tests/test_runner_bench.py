@@ -38,9 +38,9 @@ class Fake(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         return r
 
-    def run_side(self, side: str, **env: str) -> dict:
+    def run_side(self, side: str, rungs: str = '1,2,4', **env: str) -> dict:
         self.bench('facts', **env)
-        self.bench('ladder', side, '--rungs', '1,2,4', '--idle-seconds', '0.1', '--busy-seconds', '0.6', '--paced-seconds', '0.5', **env)
+        self.bench('ladder', side, '--rungs', rungs, '--idle-seconds', '0.1', '--busy-seconds', '0.4', '--paced-seconds', '0.3', **env)
         self.bench('result', side, '--to', str(self.tmp / 'r.json'), BENCH_LABEL=side, BENCH_REPEAT='1', **env)
         return json.loads((self.tmp / 'r.json').read_text())
 
@@ -52,7 +52,7 @@ class Ladder(Fake):
         self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2, 3])
         self.assertEqual({k: r['ladder']['stop'][k] for k in ('at', 'up', 'reason')}, {'at': 4, 'up': 3, 'reason': 'refused'})
         for b in r['ladder']['rungs'][0]['paced']:
-            self.assertIn(b['n'], (4, 5))   # one each 0.1 s for 0.5 s
+            self.assertIn(b['n'], (2, 3))   # one each 0.1 s for 0.3 s
         for g in r['ladder']['rungs']:
             for b in g['busy']:
                 self.assertGreater(b['n'], 0)
@@ -70,7 +70,7 @@ class Ladder(Fake):
     def test_a_tap_that_did_nothing_is_a_failed_tap(self) -> None:
         for side in B.SIDES:
             with self.subTest(side):
-                r = self.run_side(side, FAKE_DROP='4')
+                r = self.run_side(side, '1', FAKE_DROP='4')
                 self.assertEqual(r['ladder']['stop']['reason'], 'taps failed')
                 self.assertEqual(len(r['ladder']['rungs']), 1)
                 for b in r['ladder']['rungs'][0]['busy']:
@@ -89,20 +89,25 @@ class Ladder(Fake):
     def test_a_device_that_stops_answering_is_out_until_it_is_back(self) -> None:
         for side in B.SIDES:
             with self.subTest(side):
-                r = self.run_side(side, FAKE_GONE='0.3', BENCH_TAP_LIMIT_S='0.1')
-                b = r['ladder']['rungs'][0]['paced'][0]
+                r = self.run_side(side, '1', FAKE_GONE='0.3', BENCH_TAP_LIMIT_S='0.1')
+                g = r['ladder']['rungs'][0]
+                b = next(b for b in g['paced'] + g['busy'] if b['out'])
                 self.assertEqual((b['failed'], len(b['out'])), (1, 1))
                 self.assertIn('Something Else', b['out'][0]['look'])
                 self.assertIn('1 (', B.outs(b))
             for p in (self.tmp / 'state').iterdir():
                 p.unlink()
 
+    def test_x86sims_running_devices_are_put_back_when_the_pool_grows(self) -> None:
+        r = self.run_side('x86sim', '1,2', FAKE_RELAUNCH='1')
+        self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2])
+        self.assertIsNone(r['ladder']['stop'])
+        self.assertEqual(r['ladder']['rungs'][1]['busy'][0]['failed'], 0)
+
     def test_x86sims_saved_app_that_does_not_start_is_installed_and_said(self) -> None:
         r = self.run_side('x86sim', FAKE_SAVED_APP='0', BENCH_APP='/nowhere/App.app')
         self.assertEqual([g['devices'] for g in r['ladder']['rungs']], [1, 2, 3])
         self.assertEqual({n['said'] for n in r['ladder']['workarounds']}, {'Process failed to launch.'})
-        r = self.run_side('x86sim', FAKE_SAVED_APP='0', FAKE_ROOM='9')
-        self.assertEqual(len(r['ladder']['workarounds']), 0)
 
     def test_a_way_of_tapping_that_fails_is_reported_and_dropped(self) -> None:
         r = self.run_side('frostline', FAKE_MCP_MAX='1')

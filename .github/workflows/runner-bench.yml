@@ -124,7 +124,9 @@ jobs:
           # its preparation leaves the load average over its own limit for a boot (2 a CPU), and it refused the first device
           # for that; the refusal names this setting
           x86sim limits set X86SIM_MAX_LOAD=0
-          x86sim-src/ci/x86sim-ci.sh prepare && $BENCH mark prepared
+          # in 2 of 21 jobs its first device was not at its home screen after 900 s: once more, and the report says so
+          x86sim-src/ci/x86sim-ci.sh prepare || { $BENCH mark 'prepare failed once'; x86sim-src/ci/x86sim-ci.sh prepare; }
+          $BENCH mark prepared
           x86sim-src/ci/x86sim-ci.sh boot 1 && $BENCH mark booted
       - name: The first verified tap
         run: $BENCH first x86sim --app "$RUNNER_TEMP/app/frostline-sample-paritylab/ParityLab.app"

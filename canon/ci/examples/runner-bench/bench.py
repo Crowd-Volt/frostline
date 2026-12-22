@@ -332,8 +332,9 @@ class X86Sim:
         took = [round(time.monotonic() - t, 2)]
         why = err.strip()[-600:]
         for d in have:
-            if not self.x('launch', d, BUNDLE)[0] or not self.reset(d)[0]:
-                return {'ok': False, 'why': f'{d} did not show the app again after `pool up`', 'start_s': took}
+            if not (seen := self.front(d))[0]:
+                return {'ok': False, 'reason': 'harness: a running device was not put back', 'start_s': took,
+                        'why': f'{d} did not show the app again after `pool up`: {seen[1]}'}
         while len(have) < min(n, len(up)):
             ok, dev, err = self.x('pool', 'take', '--pool', self.pool, '--ttl', '20000', '--booted-only', '--wait', '60')
             dev = dev.split('\n', 1)[0].strip()
@@ -347,6 +348,28 @@ class X86Sim:
             have.append(dev)
         took[0] = round(time.monotonic() - t, 2)
         return {'ok': len(have) == n, 'why': '' if len(have) == n else why, 'start_s': took}
+
+    def front(self, dev: str) -> Tapped:
+        """the app of a device that went home, in front again with its counter at zero, whether it went on or started anew"""
+        why = []
+        for again in (False, True):
+            if again:
+                log(f'{dev}: {why[-1]}: the app is ended and started')
+                self.x('terminate', dev, BUNDLE)
+            ok, _, err = self.x('launch', dev, BUNDLE)
+            end, screen = time.monotonic() + 60, err
+            while ok and time.monotonic() < end:
+                screen = self.server().call('snapshot', {'phone': dev})[1]
+                back = self.reset if f'"{RESET}"' in screen else self.open if f'"{SCREEN}"' in screen else None
+                if back:
+                    ok, said = back(dev)
+                    if ok:
+                        return True, ''
+                    screen = f'{said} / {screen}'
+                    break
+                time.sleep(0.5)
+            why.append(screen.strip()[:900])
+        return False, ' // '.join(why)
 
     def launch(self, dev: str) -> Tapped:
         """the app that came with the saved state, asked for twice; where that does not start, the app installed on the device
@@ -644,6 +667,8 @@ def report(results: list[dict]) -> tuple[dict, str]:
             stop = lad.get('stop')
             why = f"{stop.get('up', '?')} up. {plain(stop['why'])}" if stop else ''
             md.append(f"| {r['repeat']} | " + (f"{stop['at']}: {stop['reason']} | {why}" if stop else figures(r)['stopped_by'] if not lad else 'the last rung | ') + ' |' * 8)
+        md += [f"\nIn run {r['repeat']} the preparation failed once and was run again." for r in v
+               if any(m['name'] == 'prepare failed once' for m in r.get('marks', []))]
         md += [f"\nIn run {r['repeat']}, tapping by {d['how']} failed {d['failed']} of {d['n']} taps at {d['at']} devices and was not tried at "
                f"more: {plain(d['why'])}" for r in v for d in (r.get('ladder') or {}).get('dropped', [])]
         for r in v:
