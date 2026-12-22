@@ -3591,10 +3591,13 @@ static void shake(NSMutableDictionary *result) {
     result[@"status"] = @"ok";
 }
 
+#include "backlight_level.h"
+
 /* `device lock` / `device unlock` (STEAL-4 P4): what SpringBoard tells apps when the device locks and unlocks. There is no
  * SpringBoard here, so the app's observer sets and posts the same notify names: com.apple.springboard.lockstate and
  * com.apple.springboard.hasBlankedScreen (state 1 locked, 0 unlocked), and com.apple.springboard.lockcomplete once locked. The
- * scene goes to the background through the display host's Home path (the core does that half). The tokens stay registered: notifyd
+ * scene goes to the background through the display host's Home path (the core does that half). The backlight level goes to 0
+ * and back with them (backlight_level.h): UIKit ends its own animations at once on a dark screen. The tokens stay registered: notifyd
  * drops a name's state when its last registration goes, and an app reads the state with notify_get_state on its own token. */
 static int lock_tokens[2] = {-1, -1};
 static void lock_state(NSMutableDictionary *result, NSString *argument) {
@@ -3610,6 +3613,8 @@ static void lock_state(NSMutableDictionary *result, NSString *argument) {
         if (s == NOTIFY_STATUS_OK) s = notify_post(names[i]);
         if (s != NOTIFY_STATUS_OK) failed++;
     }
+    static int light = -1;
+    if (fl_backlight_set(&light, locked ? 0 : FL_BACKLIGHT_ON) != NOTIFY_STATUS_OK) failed++;
     if (locked && notify_post("com.apple.springboard.lockcomplete") != NOTIFY_STATUS_OK) failed++;
     result[@"locked"] = @(locked);
     result[@"status"] = failed ? @"notify-failed" : @"ok";
@@ -4624,6 +4629,7 @@ __attribute__((constructor)) static void frostline_text_input_install(void) {
     fsc_start();   /* lab 2 t152: the hosted scene's client process (FROSTLINE_SCENE_CLIENT=0 = off) */
     kf_install();   /* lab 2 t114 */
 #if !FROSTLINE_HOSTED_TREE
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ fl_backlight_app_started(); });
     lg_install();   /* density-budget: the display-link governor (FROSTLINE_LINK_GOVERNOR=1) */
 #endif
     const char *config = getenv("LINUX_UI_OBSERVER_HW_KEYBOARD");
