@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import struct
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preview'))
+import cover as C    # noqa: E402
 import diff as D     # noqa: E402
 import states as S   # noqa: E402
 
@@ -121,6 +124,47 @@ class Diff(unittest.TestCase):
         self.assertIn('before (base)', page)
         self.assertEqual(len(list((self.root / 'out/assets').iterdir())), 5)   # 2 changed, 1 added, 1 removed, 1 unchanged
 
+    def test_a_row_that_differs_only_in_a_token_is_named_and_not_counted(self):
+        home = LOGIN + [row('30s', 700, 'button', x=80.0)]
+        head = LOGIN + [row('60s', 700, 'button', x=82.0)]
+        d = self.run_diff(bundle(self.root / 'b', {'login': home}), bundle(self.root / 'h', {'login': head}))
+        self.assertEqual((d['verdict'], d['sentence']), ('clean', 'No change in 1 state.'))
+        self.assertEqual(d['states'][0]['class'], 'unchanged')
+        self.assertEqual(d['states'][0]['not_counted'], {'rows': 1, 'kinds': ['an age'], 'texts': [{'before': '30s', 'after': '60s', 'rows': 1}]})
+        self.assertIn('Login: 1 row differs only in an age and is not counted: “30s” → “60s”.', (self.root / 'out/index.html').read_text())
+        self.assertIn('In 1 state, rows differ only in what changes by itself', (self.root / 'out/summary.md').read_text())
+
+    def test_the_line_of_a_changed_screen_has_only_the_rows_the_tree_diff_has_not(self):
+        def feed(age, clock, title, y):   # the title is the real change; the last row's age differs, and it moved
+            return [CLOCK, row(title, 120), *(row('· %s' % age, at) for at in (200, 300, 400)), row('Sent at %s' % clock, 500),
+                    row('Read at 9:41 AM', 560), row('· %s' % age, y)]
+        base = bundle(self.root / 'b', {'feed': feed('46s', '4:47 PM', 'Feed', 600)})
+        d = self.run_diff(base, bundle(self.root / 'h', {'feed': feed('36s', '4:50 PM', 'News', 640)}))
+        s = d['states'][0]
+        self.assertEqual((s['class'], s['text']), ('changed', {'added': ['News'], 'removed': ['Feed']}))
+        self.assertEqual(s['not_counted'], {'rows': 4, 'kinds': ['an age', 'a time'], 'texts': [
+            {'before': '· 46s', 'after': '· 36s', 'rows': 3}, {'before': 'Sent at 4:47 PM', 'after': 'Sent at 4:50 PM', 'rows': 1}]})
+        self.assertIn('4 rows differ only in an age or a time and are not counted: “· 46s” → “· 36s” (3 rows), “Sent at 4:47 PM” → '
+                      '“Sent at 4:50 PM”.', (self.root / 'out/index.html').read_text())
+
+    def test_the_line_stays_short_and_says_where_long_texts_part(self):
+        def rows(m):
+            return [row('%s, posted <b>%d%d min ago' % ('A long label ' * 5, i, m), 100 + 40 * i) for i in range(1, 6)]
+        d = self.run_diff(bundle(self.root / 'b', {'feed': rows(1)}), bundle(self.root / 'h', {'feed': rows(2)}))
+        self.assertEqual((d['verdict'], len(d['states'][0]['not_counted']['texts'])), ('clean', 5))
+        page = (self.root / 'out/index.html').read_text()
+        self.assertIn('“… posted &lt;b&gt;11 min ago” → “… posted &lt;b&gt;12 min ago”', page)
+        self.assertIn(' and 2 more.', page)
+
+    def test_the_status_bar_the_keyboard_and_equal_texts_are_not_named(self):
+        key = dict(row('9:41', 700), keyboard=True)
+        base = bundle(self.root / 'b', {'feed': FEED + [key]})
+        head = bundle(self.root / 'h', {'feed': [dict(CLOCK, label='9:41 AM')] + FEED[1:] + [dict(key, label='9:42')]})
+        d = self.run_diff(base, head)
+        self.assertEqual(d['verdict'], 'clean')
+        self.assertNotIn('not_counted', d['states'][0])
+        self.assertNotIn('Not counted', (self.root / 'out/index.html').read_text())
+
     def test_a_broken_head_flow_does_not_remove_the_states_it_never_reached(self):
         base = bundle(self.root / 'b', {'login': LOGIN, 'welcome': WELCOME})
         head = bundle(self.root / 'h', {'login': LOGIN}, declared=['login', 'welcome'],
@@ -186,6 +230,134 @@ class Diff(unittest.TestCase):
         s = S.load(b).states[0]
         self.assertIsNone(s.image)
         self.assertEqual(s.rows, [])
+
+
+W, H = 402, 874
+HOME = [CLOCK] + [row('Post number %d' % i, 100 + 60 * i, x=120.0) for i in range(12)]
+SHEET = [row('Cancel', 90, 'button', x=300.0), row('What is new?', 200, 'field', x=300.0)]
+
+
+def draw(rows: list) -> list[bytearray]:
+    """a white screen with each label written at its row's centre: 8 pt letters, each a fixed pattern of strokes"""
+    out = [bytearray(b'\xff' * W) for _ in range(H)]
+    for r in rows:
+        x0, y0 = int(r['c'][0]) - 4 * len(r['label']), int(r['c'][1]) - 6
+        for i, letter in enumerate(r['label']):
+            bits = zlib.crc32(letter.encode()) if letter != ' ' else 0
+            for k in range(24):
+                if bits >> k & 1:
+                    for dy in range(3):
+                        out[y0 + k // 6 * 3 + dy][x0 + 8 * i + k % 6] = 20
+    return out
+
+
+def mix(under: list, top: list, seen: float) -> list[bytearray]:
+    """`under` seen through `top` by this share"""
+    return [bytearray(round(seen * a + (1 - seen) * b) for a, b in zip(p, q)) for p, q in zip(under, top)]
+
+
+def png(lines: list) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    raw = b''.join(b'\0' + bytes(v for v in line for _ in range(3)) for line in lines)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b''))
+
+
+class Cover(unittest.TestCase):
+    """an open sheet over a home screen that is still in the tree"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.moved = HOME[:4] + [row('A new topic', 300, x=120.0)] + HOME[4:]
+
+    def side(self, name: str, home: list, compose=None, rows=None) -> Path:
+        """a run's bundle: home, then the sheet. `compose` makes the sheet's picture from the two drawings"""
+        under, top = draw(home[1:]), draw(SHEET)
+        shots = {'home': under, 'compose': compose(under, top) if compose else top}
+        b = bundle(self.root / name, {'home': home, 'compose': rows or home + SHEET})
+        j = json.loads((b / 'bundle.json').read_text())
+        for cp in j['checkpoints']:
+            cp['image'] = 'cp/%s.png' % cp['id']
+            (b / cp['image']).write_bytes(png(shots[cp['id']]))
+        (b / 'bundle.json').write_text(json.dumps(j))
+        return b
+
+    def compare(self, base: Path, head: Path) -> tuple[dict, dict]:
+        """(the classes by checkpoint, the sheet's entry)"""
+        out = self.root / 'out'
+        self.assertEqual(D.main(['--base', str(base), '--head', str(head), '--out', str(out)]), 0)
+        states = json.loads((out / 'diff.json').read_text())['states']
+        return {s['head']['name']: s['class'] for s in states}, next(s for s in states if s['head']['name'] == 'compose')
+
+    def test_rows_fully_covered_by_a_sheet_are_not_a_change_there(self):
+        got, sheet = self.compare(self.side('b', HOME), self.side('h', self.moved))
+        self.assertEqual(got, {'home': 'changed', 'compose': 'unchanged'})   # the change is counted once, where it is in sight
+        self.assertEqual(sheet['under'], [{'screen': 'Home', 'base': 'covered', 'head': 'covered', 'rows': {'base': 12, 'head': 13}}])
+        said = 'Home is under this screen, fully covered: its rows are not compared here.'
+        self.assertIn('Compose: ' + said, (self.root / 'out/index.html').read_text())
+        self.assertIn('nothing. ' + D.md(said), (self.root / 'out/summary.md').read_text())
+
+    def test_the_sheets_own_change_is_all_that_is_listed(self):
+        rows = self.moved + [SHEET[0], row('What is up?', 200, 'field', x=300.0)]
+        got, sheet = self.compare(self.side('b', HOME), self.side('h', self.moved, rows=rows))
+        self.assertEqual(got['compose'], 'changed')
+        self.assertEqual(sheet['text'], {'added': ['What is up?'], 'removed': ['What is new?']})
+
+    def test_a_sheet_that_leaves_part_of_the_screen_in_sight_sets_nothing_aside(self):
+        # its top edge cuts through the first row: that row's centre is covered, the top of its letters is not
+        def cut(under, top):
+            return under[:99] + top[99:]
+        got, sheet = self.compare(self.side('b', HOME, cut), self.side('h', self.moved, cut))
+        self.assertEqual(got['compose'], 'changed')
+        self.assertNotIn('under', sheet)
+        whole = self.compare(self.side('wb', HOME), self.side('wh', self.moved))   # the same trees, the sheet over all of it
+        self.assertEqual(whole[0]['compose'], 'unchanged')
+
+    def test_a_sheet_that_turned_see_through_shows_up_with_equal_trees(self):
+        got, sheet = self.compare(self.side('b', HOME), self.side('h', HOME, lambda under, top: mix(under, top, 0.05)))
+        self.assertEqual(got, {'home': 'unchanged', 'compose': 'changed'})
+        self.assertEqual((sheet['under'][0]['base'], sheet['under'][0]['head']), ('covered', 'shows'))
+        self.assertIn('Post number 3', sheet['text']['added'])
+        self.assertIn('fully covered before, in sight after', (self.root / 'out/index.html').read_text())
+
+    def test_a_sheet_that_no_longer_covers_shows_up_with_equal_trees(self):
+        for name, compose in (('half open', lambda under, top: under[:437] + top[437:]), ('gone', lambda under, top: under)):
+            with self.subTest(name):
+                got, sheet = self.compare(self.side(name + 'b', HOME), self.side(name + 'h', HOME, compose))
+                self.assertEqual(got['compose'], 'changed')
+                self.assertEqual((sheet['under'][0]['base'], sheet['under'][0]['head']), ('covered', 'shows'))
+        self.assertEqual(self.compare(self.root / 'goneh', self.root / 'goneb')[1]['under'][0]['base'], 'shows')
+
+    def test_a_new_name_on_a_row_in_sight_counts_though_the_pictures_are_the_same(self):
+        named = HOME[:4] + [dict(HOME[4], label='Post 3 of 12')] + HOME[5:]
+        head = self.side('h', named, lambda under, top: under)
+        (head / 'cp/compose.png').write_bytes(png(draw(HOME[1:])))
+        (head / 'cp/home.png').write_bytes(png(draw(HOME[1:])))
+        got, _ = self.compare(self.side('b', HOME, lambda under, top: under), head)
+        self.assertEqual(got, {'home': 'changed', 'compose': 'changed'})
+
+    def test_what_the_pictures_cannot_prove_counts(self):
+        def photo(under, top):   # a sheet with a pattern of its own all over: it may be frosted glass
+            return [bytearray(v - (x // 3 * 7 + y // 3 * 5) % 5 for x, v in enumerate(line)) for y, line in enumerate(top)]
+        self.assertEqual(self.compare(self.side('pb', HOME, photo), self.side('ph', self.moved, photo))[0]['compose'], 'changed')
+        base = self.side('b', HOME)
+        for name, spoil in (('none', lambda data: b''), ('head', lambda data: data[:20]), ('half', lambda data: data[:len(data) // 2])):
+            with self.subTest(name):
+                shot = self.side(name, self.moved) / 'cp/compose.png'
+                shot.write_bytes(spoil(shot.read_bytes()))
+                self.assertEqual(self.compare(base, self.root / name)[0]['compose'], 'changed')
+
+    def test_a_tree_cut_at_its_last_row_still_holds_the_screen(self):
+        keys = [dict(row('key %d' % i, 700, x=float(i)), keyboard=True) for i in range(C.TREE_ROWS_MAX)]
+
+        def cut(home):   # reading order, and no more rows than look lists: the home's last row falls off
+            return sorted(home + SHEET + keys, key=lambda r: r['c'][1])[:C.TREE_ROWS_MAX]
+        got, sheet = self.compare(self.side('b', HOME, rows=cut(HOME)), self.side('h', self.moved, rows=cut(self.moved)))
+        self.assertEqual(got, {'home': 'changed', 'compose': 'unchanged'})
+        self.assertEqual(sheet['under'][0]['rows'], {'base': 11, 'head': 12})
 
 
 if __name__ == '__main__':

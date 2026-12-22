@@ -12,6 +12,7 @@ DIR is a review bundle (bundle.json) or a state map (map.json); states.py reads 
   summary.md    the result as markdown, for a job summary or a pull request comment
 
 States pair up by name (a flow's checkpoint id), then by an equal tree hash, then by the most rows in common (at least half).
+Rows of an earlier screen that a state fully covers, such as what lies under an open sheet, are left out first (cover.py).
 A pair with one tree hash is unchanged. Every bundle and map is untrusted: the pull request's code wrote its labels, so the
 page and the markdown show them as text. Exits 0 when the diff was written, whatever it found; 2 on bad input. Stdlib only.
 """
@@ -25,9 +26,12 @@ import json
 import re
 import shutil
 import sys
+from collections import Counter
+from os.path import commonprefix
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cover as C    # noqa: E402
 import states as S   # noqa: E402
 
 FORMAT = 'frostline.preview-diff/1'
@@ -92,6 +96,55 @@ def tree_diff(a: list[dict], b: list[dict]) -> list[str]:
                                                   n=2, lineterm='')][2:]
 
 
+KINDS = {'ago': 'an age', 'time': 'a time', 'date': 'a date', 'weekday': 'a date', 'timestamp': 'a date', 'id': 'an id',
+         'ignored': 'an ignored text'}
+NAMED_MAX = 3   # the line stays one line: this many texts by name, the rest as a number
+
+
+def not_counted(b: S.State, h: S.State) -> dict | None:
+    """The rows that are the same but for what a token stands for: {'rows', 'kinds', 'texts': [{'before', 'after', 'rows'}]}.
+    They never make a change. A row that also moved or changed otherwise is the tree diff's, not one of these."""
+    said: list[dict[str, list[str]]] = []
+    for s in (b, h):
+        there, by_line = Counter(S.row_line(r) for r in s.rows), {}
+        for line, text in s.tokened:
+            if there[line] > 0:
+                there[line] -= 1
+                by_line.setdefault(line, []).append(text)
+        said.append(by_line)
+    texts: Counter = Counter()
+    kinds = set()
+    for line, before in said[0].items():
+        after = said[1].get(line, [])
+        old, new = Counter(before) - Counter(after), Counter(after) - Counter(before)
+        apart = list(zip(old.elements(), new.elements(), strict=False))   # one more of a row on one side is the tree diff's
+        texts.update(apart)
+        if apart:
+            kinds |= {KINDS[k] for k in re.findall('<(%s)>' % '|'.join(KINDS), line)}
+    if not texts:
+        return None
+    return {'rows': texts.total(), 'kinds': [k for k in dict.fromkeys(KINDS.values()) if k in kinds],
+            'texts': [{'before': x, 'after': y, 'rows': n} for (x, y), n in texts.items()]}
+
+
+def not_counted_line(entry: dict) -> str | None:
+    """'2 rows differ only in an age and are not counted: “30s” → “60s”, …'"""
+    nc = entry.get('not_counted')
+    if not nc:
+        return None
+
+    def near(t: str, start: int) -> str:   # a long text from shortly before the place where the two part
+        return clip(('…' if start else '') + t[start:], 40)
+    named = []
+    for t in nc['texts'][:NAMED_MAX]:
+        start = max(0, len(commonprefix([t['before'], t['after']])) - 12) if max(len(t['before']), len(t['after'])) > 40 else 0
+        named.append('“%s” → “%s”%s' % (near(t['before'], start), near(t['after'], start), ' (%d rows)' % t['rows'] if t['rows'] > 1 else ''))
+    more = len(nc['texts']) - NAMED_MAX
+    return '%s only in %s and %s not counted: %s%s.' % (
+        '1 row differs' if nc['rows'] == 1 else '%d rows differ' % nc['rows'], ' or '.join(nc['kinds']),
+        'is' if nc['rows'] == 1 else 'are', ', '.join(named), ' and %d more' % more if more > 0 else '')
+
+
 def side(s: S.State | None) -> dict | None:
     if s is None:
         return None
@@ -102,11 +155,14 @@ def diff(base: S.StateSet, head: S.StateSet) -> dict:
     pairs, h_only, b_only = pair_states(base, head)
     out = []
     for b, h in pairs:
+        b, h, under = C.under(b, h, pairs)
         if b.key == h.key:
             out.append({'class': 'unchanged', 'base': b, 'head': h})
         else:
             out.append({'class': 'changed', 'base': b, 'head': h, 'similarity': round(S.similarity(b.rows, h.rows), 3),
                         'text': text_change(b.rows, h.rows), 'tree_diff': tree_diff(b.rows, h.rows)})
+        if under:
+            out[-1]['under'] = under
     for h in h_only:
         not_reached = bool(h.name and base.broken and base.declared and h.name in base.declared)
         out.append({'class': 'not-reached-base' if not_reached else 'added', 'base': None, 'head': h})
@@ -115,6 +171,9 @@ def diff(base: S.StateSet, head: S.StateSet) -> dict:
         declared = head.declared if head.declared is not None else None
         not_reached = bool(b.name and ((declared and b.name in declared) or (declared is None and head.broken)))
         out.append({'class': 'not-reached' if not_reached else 'removed', 'base': b, 'head': None})
+    for e in out:
+        if e['base'] and e['head'] and (nc := not_counted(e['base'], e['head'])):
+            e['not_counted'] = nc
     rank = {s.name or s.key: s.order for s in head.states}
     out.sort(key=lambda e: (rank.get((e['head'] or e['base']).name or (e['head'] or e['base']).key, 10_000 + (e['base'] or e['head']).order)))
     broken = []
@@ -123,6 +182,18 @@ def diff(base: S.StateSet, head: S.StateSet) -> dict:
     if base.broken and not head.broken:
         broken.append({'side': 'base', 'fixed': True, **{k: v for k, v in base.broken.items() if k != 'image_path'}})
     return {'entries': out, 'broken': broken}
+
+
+def under_lines(entry: dict) -> list[str]:
+    """what lies under a screen, one sentence each: what was set aside, or that a cover came or went"""
+    out = []
+    for u in entry.get('under') or []:
+        if u['base'] == u['head']:
+            out.append('%s is under this screen, fully covered: its rows are not compared here.' % u['screen'])
+        else:
+            out.append('%s is under this screen: %s.' % (u['screen'], 'fully covered before, in sight after' if u['base'] == 'covered'
+                                                         else 'in sight before, fully covered after'))
+    return out
 
 
 def counts(entries: list[dict]) -> dict:
@@ -197,6 +268,8 @@ def summary_md(result: dict, meta: dict) -> str:
             what = '; '.join(bits) if bits else 'layout (%d tree lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
         else:
             what = md(what)
+        if e.get('under'):
+            what = ' '.join([what + '.', *map(md, under_lines(e))])
         lines.append('| %s | %s | %s | %s |' % (md(s.label), '`' + e['base'].key + '`' if e['base'] else '—',
                                                 '`' + e['head'].key + '`' if e['head'] else '—', what))
     for b in result['broken']:
@@ -205,6 +278,10 @@ def summary_md(result: dict, meta: dict) -> str:
                                                        md(clip(str(b.get('error') or ''), 200)))]
     for n in meta.get('notes') or []:
         lines += ['', '_%s_' % md(n)]
+    aside = sum(1 for e in result['entries'] if e.get('not_counted'))
+    if aside:
+        lines += ['', 'In %d %s, rows differ only in what changes by itself, such as an age or a time. They are not counted; the page names them.' % (
+            aside, 'state' if aside == 1 else 'states')]
     lines += ['', '%d changed · %d added · %d removed · %d unchanged. Base `%s`, head `%s`.' % (
         c['changed'], c['added'], c['removed'], c['unchanged'], md(str(meta.get('base_rev') or '?')[:12]),
         md(str(meta.get('head_rev') or '?')[:12]))]
@@ -275,12 +352,13 @@ def page(result: dict, meta: dict, out: Path) -> None:
             'The flow broke' if b['side'] == 'head' else 'Fixed: the base broke', e(str(b.get('step', '?'))), e(str(b.get('cmd') or '')),
             e(str(b.get('target') or '')), e(str(b.get('error') or '')),
             ('<div class="pics">%s</div>' % _fig(img, 'the screen it left')) if img else ''))
-    unchanged = []
+    unchanged, aside = [], []
     for n, en in enumerate(result['entries']):
         s = en['head'] or en['base']
         fid = SAFE_ID.sub('-', (s.name or s.key).lower())[:40] + '-%d' % n
         if en['class'] == 'unchanged':
             unchanged.append(_fig(_copy(en['head'].image, assets, 'same-' + fid), s.label))
+            aside += ['<p class="into">%s: %s</p>' % (e(s.label), e(line)) for line in under_lines(en)]
             continue
         cls = {'changed': 'changed', 'added': 'added', 'removed': 'removed'}.get(en['class'], '')
         word = {'not-reached': 'not reached by the head', 'not-reached-base': 'not reached by the base'}.get(en['class'], en['class'])
@@ -292,20 +370,28 @@ def page(result: dict, meta: dict, out: Path) -> None:
             _fig(_copy(en['head'].image, assets, 'head-' + fid) if en['head'] else None, 'after (head)')))
         if s.into:
             parts.append('<p class="into">Reached by: %s</p>' % e(' → '.join(s.into)))
+        for line in under_lines(en):
+            parts.append('<p class="into">%s</p>' % e(line))
         if en['class'] == 'changed':
             lines = []
             for ln in en['tree_diff']:
                 k = 'p' if ln.startswith('+') else 'm' if ln.startswith('-') else ''
                 lines.append('<span class="%s">%s</span>' % (k, e(ln)) if k else e(ln))
             parts.append('<details open><summary>Accessibility tree diff (normalised)</summary><pre>%s</pre></details>' % '\n'.join(lines))
+        if line := not_counted_line(en):
+            parts.append('<p class="into">%s</p>' % e(line))
         parts.append('</section>')
         body.append(''.join(parts))
+    quiet = ['<p class="into">%s: %s</p>' % (e(en['head'].label), e(line)) for en in result['entries']
+             if en['class'] == 'unchanged' and (line := not_counted_line(en))]
+    if quiet:
+        quiet = ['<section class="state"><div class="head"><h2>Not counted in the unchanged screens</h2></div>', *quiet, '</section>']
     if unchanged:
         body.append('<section class="state"><div class="head"><h2>Unchanged</h2><span class="key">the same tree hash in both runs</span></div>'
-                    '<div class="unch">%s</div></section>' % ''.join(unchanged))
+                    '<div class="unch">%s</div>%s</section>' % (''.join(unchanged), ''.join(aside)))
     doc = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src \'self\' data:; style-src \'unsafe-inline\'">'
-           '<title>Preview diff</title><style>%s</style></head><body><main>%s</main></body></html>\n') % (CSS, '\n'.join(body))
+           '<title>Preview diff</title><style>%s</style></head><body><main>%s</main></body></html>\n') % (CSS, '\n'.join(body + quiet))
     (out / 'index.html').write_text(doc)
 
 
@@ -313,9 +399,11 @@ def to_json(result: dict, meta: dict) -> dict:
     states = []
     for en in result['entries']:
         d = {'class': en['class'], 'label': (en['head'] or en['base']).label, 'base': side(en['base']), 'head': side(en['head'])}
-        for k in ('similarity', 'text', 'tree_diff'):
+        for k in ('similarity', 'text', 'tree_diff', 'under'):
             if k in en:
                 d[k] = en[k]
+        if en.get('not_counted'):
+            d['not_counted'] = en['not_counted']
         states.append(d)
     return {'format': FORMAT, 'created': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
             'verdict': verdict(result), 'sentence': sentence(result), 'summary': counts(result['entries']),
