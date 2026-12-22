@@ -38,7 +38,7 @@ var hostPrograms = map[string]string{
 	"cli/view/units_linux.go":                "systemctl and systemd-run: the account's own user manager, for the view's unit",
 	"cli/rn/proxy_peer.go":                   "systemctl",
 	"adapters/hostfacts/fork_linux.go":       "systemctl (show FreezerState)",
-	"adapters/hostfacts/pause_linux.go":      "systemctl (freeze, thaw: device pause and device resume)",
+	"adapters/hostfacts/pause_linux.go":      "systemctl (freeze, thaw: device pause and device resume; show ActiveState of a unit that refuses either)",
 	"cli/rn/push_build.go":                   "the project's exporter (npx), its Hermes compiler (perhaps under qemu-x86_64) and node",
 	"cli/rn/push_native.go":                  "git ls-files of the caller's own project",
 	"cli/team/owner_units.go":                "systemctl",
