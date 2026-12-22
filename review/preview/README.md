@@ -23,7 +23,8 @@ named it) and the inputs that reached it. Its **key** is the first 16 hex digits
 - **Replaced by a token:** clock times (`4:29 PM`), dates (`2026-12-21`, `Dec 3, 2026`, `3/12/26`), weekdays, ISO
   timestamps, relative times (`5 min ago`, `yesterday`, and a feed's `22s`, `3m`, `1h` or `now` when it is the whole
   label or a whole piece between dots), UUIDs and hex ids of 12 or more digits, and what each `--ignore`
-  pattern matches.
+  pattern matches. Such a text is never a change, but it is never dropped in silence either: see
+  [What is not counted](#what-is-not-counted).
 - **Rounded to a 4 pt grid:** each row's centre and size. Smaller jitter keeps the key, but a moved row changes it. A row
   whose label had a token put in keeps only its line: the text that changed by itself also changed its width, so its centre
   across and its width are left out (`route=tabs#9` and `route=tabs#10`, right-aligned, sit 4 pt apart).
@@ -72,6 +73,17 @@ States pair up, in this order:
 
 A head flow that broke is listed first, with its step, command, target, error and the screen it left, and the verdict is
 `broken`. A base that broke while the head passes is `fixed`.
+
+## What is not counted
+
+A token hides a real change too: a button that went from `30s` to `60s` reads `<ago>` on both sides. So the page names, in one
+quiet line per screen, the rows that are the same on both sides but for what a token stands for:
+
+> 2 rows differ only in an age or a time and are not counted: “30s” → “60s”, “4:47 PM” → “4:50 PM”.
+
+They never make a state `changed`. The line names three texts and gives the rest as a number; `diff.json` has them all, as a
+state's `not_counted`: `{"rows": 2, "kinds": ["an age", "a time"], "texts": [{"before": "30s", "after": "60s", "rows": 1}, …]}`.
+A row that also moved or changed otherwise is in the tree diff, with its token, and not in this line.
 
 ## `diff.json` (`frostline.preview-diff/1`)
 
