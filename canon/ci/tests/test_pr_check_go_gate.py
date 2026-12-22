@@ -669,14 +669,14 @@ class Gate(unittest.TestCase):
         # With less than PARALLEL_NEEDS they run in the test lane, after lint and before vet and the race run; go-pins stays beside.
         ran = self.gate({'FROSTLINE_GO_GATE_PARALLEL': '0', 'FROSTLINE_GO_PINS': '1'}, room=self.G.PARALLEL_NEEDS - 1)
         at = [next(i for i, r in enumerate(ran) if want(r)) for want in (
-            lambda r: 'nilaway' in r, lambda r: r.startswith('go test -shuffle=on'), lambda r: r.startswith('go vet'),
+            lambda r: 'nilaway' in r, lambda r: r.startswith('go test -count=1 -shuffle=on'), lambda r: r.startswith('go vet'),
             lambda r: r.startswith('go test -race'))]
         self.assertEqual(at, sorted(at), ran)
         self.assertTrue(any('go-pins.sh' in r for r in ran))
         self.assertIn('go-pins (4.5 GiB of memory holds no tests beside lint) beside lint', self.gate_said)
         for room in (self.G.PARALLEL_NEEDS, None):   # enough, or a box that cannot say: beside lint, as before
             ran = self.gate({'FROSTLINE_GO_GATE_PARALLEL': '0', 'FROSTLINE_GO_PINS': '1'}, room=room)
-            self.assertEqual(sum(r.startswith('go test -shuffle=on') for r in ran), 1, room)
+            self.assertEqual(sum(r.startswith('go test -count=1 -shuffle=on') for r in ran), 1, room)
             self.assertIn('go-pins and the no-race tests beside lint', self.gate_said, room)
 
     def test_the_jails_suite_needs_a_folder_with_a_short_path(self):
@@ -688,24 +688,33 @@ class Gate(unittest.TestCase):
         for parallel in ('0', '1'):
             ran = '\n'.join(self.gate({'FROSTLINE_GO_GATE_PARALLEL': parallel}))
             for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline -include-errors-in-files=/ ./...', 'go-pins.sh', 'go vet ./...',
-                         'go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' -skip ' + self.G.norace_pattern(self.G.NORACE_TESTS)
+                         'go test -race -count=1 -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' -skip ' + self.G.norace_pattern(self.G.NORACE_TESTS)
                          + ' ./...', 'go test -json -list=^Fuzz ./...'):
                 self.assertIn(want, ran, (parallel, want))
+
+    def test_no_test_result_of_an_earlier_run_is_taken(self):
+        """The build cache a check starts from can hold results too (pr-check.yml), and Go takes one for good whatever a child process of
+        the test read: every `go test` that runs a test says -count=1 (a fuzz run and a compiled binary have no kept result)."""
+        source = GATE.read_text()
+        calls = re.findall(r"run\('go', 'test', ([^\n]*)", source)
+        self.assertGreaterEqual(len(calls), 4)
+        for call in calls:
+            self.assertTrue('FRESH' in call or "'-fuzz=" in call or "'-list=" in call, call)
 
     def test_a_change_runs_the_norace_set_without_the_detector_and_a_release_runs_it_there_and_everything_under_it(self):
         pattern = self.G.norace_pattern(self.G.NORACE_TESTS)
         packages = ' '.join(sorted({'./' + p for p, _ in self.G.NORACE_TESTS.values()}))
         change = self.gate({}, 'tests')
-        self.assertIn(f'go test -shuffle=on {" ".join(self.G.test_processes({}))} -run {pattern} {packages}', change)
+        self.assertIn(f'go test -count=1 -shuffle=on {" ".join(self.G.test_processes({}))} -run {pattern} {packages}', change)
         # the no-race run is the side lane's, after go-pins (beside the race run, not after it: its tests take one CPU each)
         self.assertLess(next(i for i, r in enumerate(change) if 'go-pins.sh' in r),
-                        next(i for i, r in enumerate(change) if r.startswith('go test -shuffle=on')))
+                        next(i for i, r in enumerate(change) if r.startswith('go test -count=1 -shuffle=on')))
         # a release (and the post-merge check) runs the set without the detector too: there the parity floor scrubs all its lines,
         # and under it only the first few thousand (12-15: all of them took 263 to 600 s on a loaded lab, past go test's 10 minutes)
         for release in ('1', 'alpha-4.38.35'):
             ran = self.gate({'FROSTLINE_KIT_RELEASE': release}, 'tests')
-            self.assertIn('go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', ran)
-            self.assertIn(f'go test -shuffle=on {" ".join(self.G.test_processes({}))} -run {pattern} {packages}', ran)
+            self.assertIn('go test -race -count=1 -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', ran)
+            self.assertIn(f'go test -count=1 -shuffle=on {" ".join(self.G.test_processes({}))} -run {pattern} {packages}', ran)
             self.assertFalse([r for r in ran if ' -skip ' in r], ran)
 
     def race_run(self, listed, output, env=None):

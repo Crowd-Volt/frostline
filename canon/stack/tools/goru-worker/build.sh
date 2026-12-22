@@ -60,7 +60,7 @@ cp -- go.mod go.sum ./*.go "$scratch/"
     go mod vendor
     if [[ ${FROSTLINE_GORU_TEST:-0} == 1 ]]; then
         # Containment applies to every thread only without cgo, as in the kit build.
-        CGO_ENABLED=0 go test -mod=vendor .
+        CGO_ENABLED=0 go test -count=1 -mod=vendor .
     fi
     if [[ -n $test_binary ]]; then
         # The escape suite's probe child (tests/test_goru_containment.py EscapeSuite) runs the same containment code.

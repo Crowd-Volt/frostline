@@ -42,6 +42,24 @@ jobs:
           # The runner image leaves /opt mode 0777; a box's is root's 0755. The installer refuses a kit prefix whose parents others
           # can write (install.sh prefix_parents_ok), and its tests install to /opt/frostline-kit-fixture as on a box.
           sudo chmod go-w /opt
+      - name: Name this runner image
+        id: image
+        run: echo "key=$RUNNER_ARCH-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"   # Go does not see a system header or C library change
+      - name: Compiled Go packages, from main's last build
+        # Read only: a pull request, a fork's too, never writes the cache main and the others read (job go-build-cache does, on main).
+        # It holds compiled packages, each filed under a hash of all it was compiled from. No test result is taken from it:
+        # check.py runs every test with -count=1.
+        if: steps.has.outputs.run == '1' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/go-build
+          key: go-build-1-${{ steps.image.outputs.key }}-${{ hashFiles('canon/go/tools/check.py', 'canon/go/go.mod', 'canon/go/go.sum') }}-${{ hashFiles('canon/go/**/*.go') }}
+          restore-keys: go-build-1-${{ steps.image.outputs.key }}-${{ hashFiles('canon/go/tools/check.py', 'canon/go/go.mod', 'canon/go/go.sum') }}-
+      - name: Keep Go from deleting it
+        # Go deletes what its cache holds unused for 5 days, at most once a day (trim.txt says when it last did); main can go longer
+        # without a Go change.
+        if: steps.has.outputs.run == '1' && github.event_name == 'pull_request'
+        run: if [ -d ~/.cache/go-build ]; then date +%s > ~/.cache/go-build/trim.txt; du -sh ~/.cache/go-build; fi
       - name: Lint
         if: steps.has.outputs.run == '1'
         run: /usr/bin/python3 canon/ci/pr_check.py --lint
@@ -50,3 +68,33 @@ jobs:
         run: |
           umask 002
           /usr/bin/python3 canon/ci/pr_check.py --tests
+  go-build-cache:
+    # Main compiles every Go package from nothing and saves the result, for the pull requests' checks to start from. It restores
+    # nothing, so no entry outlives the build that made it.
+    name: Go build cache (main)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Name this runner image
+        id: image
+        run: echo "key=$RUNNER_ARCH-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"   # Go does not see a system header or C library change
+      - name: Is this tree's build saved already?
+        id: saved
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/go-build
+          key: go-build-1-${{ steps.image.outputs.key }}-${{ hashFiles('canon/go/tools/check.py', 'canon/go/go.mod', 'canon/go/go.sum') }}-${{ hashFiles('canon/go/**/*.go') }}
+          lookup-only: true
+      - name: Compile every Go package
+        if: steps.saved.outputs.cache-hit != 'true'
+        run: /usr/bin/python3 canon/go/tools/check.py warm
+      - name: Save it
+        if: steps.saved.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/go-build
+          key: go-build-1-${{ steps.image.outputs.key }}-${{ hashFiles('canon/go/tools/check.py', 'canon/go/go.mod', 'canon/go/go.sum') }}-${{ hashFiles('canon/go/**/*.go') }}

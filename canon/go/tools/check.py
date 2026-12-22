@@ -578,6 +578,9 @@ def check(mode, paths=()):
     if mode == 'packages':
         lint_packages(paths, golangci(cache, host), cache, host, env)
         return
+    if mode == 'warm':
+        warm(env)
+        return
 
     def lint_lane():
         lint = golangci(cache, host)
@@ -597,7 +600,7 @@ def check(mode, paths=()):
 
     def norace_run():
         if norace:
-            run('go', 'test', '-shuffle=on', *test_processes(env), '-run', norace_pattern(norace),
+            run('go', 'test', FRESH, '-shuffle=on', *test_processes(env), '-run', norace_pattern(norace),
                 *sorted({'./' + package for package, _why in norace.values()}), env=env)
 
     def side_lane():
@@ -658,7 +661,7 @@ def check(mode, paths=()):
                     f'{env[RACE_DIRS]}): {" ".join(chosen)}\n')
         everything = [line.split('\t')[1] for line in listing.splitlines() if '\t' in line]
         packages = seconds.order(everything if chosen is None else chosen) if seconds.known or chosen is not None else []
-        seconds.record(run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']),
+        seconds.record(run('go', 'test', '-race', FRESH, '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']),
                            env=tests, tee=True))
         # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a
         # loaded lane is the one way they flake (seen 2026-11-27 on the first check that ran them beside `go test -race`)
@@ -682,6 +685,20 @@ def check(mode, paths=()):
         run_lanes([lane for lane in lanes if lane is not side_lane], False, beside=side_lane if side_lane in lanes else None)
     if mode in ('all', 'tests', 'fuzz'):
         fuzz(env, FUZZ_EXECS[fuzz_budget(env, mode)], override=env.get('FROSTLINE_FUZZ_EXECS', ''), at_once=fuzz_at_once(env))
+
+
+# Every test the gate runs, it runs: never a result Go kept from an earlier run. The build cache may be one another run made
+# (.github/workflows/pr-check.yml), and Go takes a kept result for good while the binary, the flags and what the test process itself opened
+# are the same. It does not see what a child process reads: MEASURED 2026-12-22, `go test ./parity` said "ok (cached)" with the Python
+# it runs as its oracle broken. (-shuffle=on keeps no result either, but only because its seed is new each time.)
+FRESH = '-count=1'
+
+
+def warm(env):
+    """Compile what the gate compiles, and run no test: what the build cache of pr-check.yml is saved from, on main alone."""
+    run('go', 'vet', './...', env=env)
+    run('go', 'test', FRESH, '-run=^$', './...', env=env)
+    run('go', 'test', '-race', FRESH, '-run=^$', './...', env=env)
 
 
 # Tests a check of a change runs without the race detector: each starts no goroutine, directly or through the code it tests,
@@ -791,9 +808,9 @@ def fuzz(env, execs, override='', at_once=1):
 
 
 if __name__ == '__main__':
-    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'modules', 'tests', 'fuzz') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
-        sys.exit('usage: check.py {all,lint,modules,tests,fuzz} | check.py packages FILE.go...   (modules: lint only the Go modules beside '
-                 'canon/go; packages: lint what the named files, repo-relative, belong to)')
+    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'modules', 'tests', 'fuzz', 'warm') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
+        sys.exit('usage: check.py {all,lint,modules,tests,fuzz,warm} | check.py packages FILE.go...   (modules: lint only the Go modules beside '
+                 'canon/go; warm: compile what the gate compiles and run nothing; packages: lint what the named files, repo-relative, belong to)')
     try:
         check(sys.argv[1], sys.argv[2:])
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
