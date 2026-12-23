@@ -46,13 +46,14 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'extkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'nosecd', 'cpu45', 'cpuall', 'frameprobe',
-                      'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch', 'nopark', 'guestroot',
+                      'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch', 'instantnav', 'nopark', 'guestroot',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'swkbd', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs',
                       'nol3v27', 'notccd',
                       'pace30', 'pace60', 'pace120', 'pacediag', 'nopace', 'swpool', 'sdfmemo',
                       'dhcache', 'nodhcache',   # lab 2 t176: DisplayHost on the shared cache (self-checked) / not
                       'ksm', 'noksm',   # lab 5 r33: device processes join KSM (kernel same-page merging); see ksm_plan()
                       'fullrecord',   # lab 4 L4-0129 (diagnostic: the full run record)
+                      'applogs',   # frostline up --app-logs (app_logs_child_env)
                       'noaxlazy', 'axlazy'})   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
 SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'nokbd'})
 STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
@@ -535,6 +536,16 @@ def kbd_prewarm_requested(tokens):
         return False
     default = '1' if device_profile(tokens) == 'warm' or 'pwkbd' in tokens else '0'
     return os.environ.get('FROSTLINE_PREWARM_KBD', default) != '0'
+
+
+def app_logs_child_env(tokens, environ):
+    """frostline up --app-logs (token applogs): what an app needs to write its own lines out, for the app child only (no daemon, no
+    extension). Its system log is off otherwise (OS_ACTIVITY_MODE=disable), and print waits in a buffer because its output is no
+    terminal. A value the caller set stays. A relaunch starts the app with the same environment: it keeps the lines, and cannot turn
+    them on."""
+    if 'applogs' in tokens:
+        for k, v in (('OS_ACTIVITY_DT_MODE', 'YES'), ('OS_ACTIVITY_MODE', 'debug'), ('NSUnbufferedIO', 'YES')):
+            environ.setdefault('FROSTLINE_CHILD_ENV_' + k, v)
 
 
 def picker_prewarm_child_env(tokens, environ):
@@ -1106,6 +1117,7 @@ def main():
         os.environ['FROSTLINE_CHILD_ENV_FROSTLINE_GLASS_GAUSS_ORIGINAL'] = _g if _g in ('0', '1') else '1'
     if (_pp := picker_prewarm_child_env(tokens, os.environ)):   # lab 2 t175: the picker's extension on demand unless pwpicker
         os.environ[_pp.split('=', 1)[0]] = _pp.split('=', 1)[1]
+    app_logs_child_env(tokens, os.environ)
     # canon4.12 (lab 4 L4-0066, diagnostic): the caller's FROSTLINE_CHILD_ENV_<NAME> variables, app child only
     flags += ['--child-env=%s=%s' % (k, v) for k, v in sorted(os.environ.items())
               if k.startswith('FROSTLINE_CHILD_ENV_') and len(k) > 20 and '\0' not in v and "'" not in v and '\n' not in v]
@@ -1132,6 +1144,7 @@ def main():
     # jobs.
     flags += [] if 'norelaunch' in tokens else ['--relaunch-requests']
     flags += ['--no-park'] if 'nopark' in tokens else []   # the runner stays Python; relaunch requests stay on
+    flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INSTANT_NAVIGATION=1'] if 'instantnav' in tokens else []   # up --instant-navigation: the app's backlight level stays 0 (backlight_level.h)
     # D355: guest uid 501/20 as on the Mac; guestroot (or root in /etc/frostline/guest-ids) keeps uid 0: no privilege separation between guests
     flags += ['--guest-root'] if 'guestroot' in tokens or guest_ids_box_setting() == 'root' else []
     # canon4.7 H09/P73: variant keepserver = one darlingserver across relaunch generations
@@ -2263,7 +2276,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree'] + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]
                 + ['--', worker_script, *worker_args])
     run_unit = lambda extra: subprocess.run(
-        ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
+        ['systemd-run', '--user', '--unit=' + unit, '--slice=' + DEVICE_SLICE, '--collect', '--service-type=exec',
          '--property=RuntimeMaxSec=%d' % (max(1620, args.app_seconds + 240) + queue), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
          '--property=TasksMax=4096', '--property=OOMPolicy=kill'] + unit_paths + cgroup_post + extra + unit_cmd,
         capture_output=True, text=True, timeout=30, env=uenv)
@@ -2273,6 +2286,11 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     if q.returncode:
         raise SystemExit('systemd-run --user failed (is lingering enabled for this user?): ' + (q.stderr or q.stdout)[-600:])
     print(json.dumps({'controller': str(ctl), 'unit': unit, 'installed': True, 'cpus': cpus, 'core_sha256': core_sha}), flush=True)
+
+
+# Every device unit runs in the account's slice app-frostline.slice (cgroup app.slice/app-frostline.slice; devicecg.Slice): one
+# place a box bounds all of its devices at once (canon/docs/DEV-BOX.md). The slice has no bound of its own.
+DEVICE_SLICE = 'app-frostline.slice'
 
 
 def box_setting_word(path, owner_uid=0):

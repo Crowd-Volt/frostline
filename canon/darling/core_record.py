@@ -31,6 +31,8 @@ SRVBIN = SERVER + 'darlingserver'
 # it compiles with); the safety test gets the Darling tree and the darlingserver to test.
 GUEST_PROBES = (sys.executable, '-B', str(HERE / 'tests/run_guest_probes.py'))
 DSERVER_SAFETY = ('bash', str(HERE / 'tests/run_dserver_safety_test.sh'))
+# To do with the next core: make tests/run_dserver_dead_client_test.sh DARLINGSERVER a gate here (clients that die in the middle of a
+# call). Nothing runs it today.
 # capability -> every (tree file, text) it needs: run.py and launch.py read them from core.json
 CAPABILITIES = {
     # canon4.12 (lab 4 L4-0065): run.py admits a dyld shared cache only on a core whose mldr binds cached TPIDRRO sites

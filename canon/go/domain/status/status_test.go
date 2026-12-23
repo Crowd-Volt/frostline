@@ -118,6 +118,25 @@ func TestHumanStatusNamesTheLeanProfileOnly(t *testing.T) {
 	}
 }
 
+// A device whose pushes land at once says so, in JSON and to a person; no other device does.
+func TestStatusNamesInstantNavigation(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]bool{"lean+instantnav": true, "lean": false, "instantnavx": false} {
+		s, err := ParseSession([]byte(`{"id":"s1","state":"ready","boot_id":"b","supervisor_pid":7,"t_up":10,"variant":"` + variant + `"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(Build(&Inputs{Session: s, Liveness: Liveness{BootID: "b", Runs: true}, Device: "c1", Now: 20}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := strings.Join(HumanLines(UnicodeMarks, body), " ")
+		if strings.Contains(string(body), `"navigation":"instant: `) != want || strings.Contains(line, "instant navigation") != want {
+			t.Fatalf("%s: %s\n%s", variant, body, line)
+		}
+	}
+}
+
 // The lab 9 run of #2297: a launch refused at the box's cap was failed with failure_kind slots and the step that frees a
 // slot, and status showed neither (failure_kind null).
 func TestAFailedLaunchSaysWhatFailedAndWhatToDo(t *testing.T) {

@@ -39,16 +39,9 @@ func (e *tapEvidence) resolveTarget(ctx context.Context, args *schema.TapArgs) (
 			}
 			if quiet.Waited {
 				e.recordReady(&quiet)
-				moved, again, readErr := e.pickAfterWait(ctx, args)
-				if readErr != nil {
-					return model.Point{}, readErr
+				if point, err = e.pickAfterWait(ctx, args); err != nil {
+					return model.Point{}, err
 				}
-				if !again {
-					// The target left while the screen settled: no tap at its old place. The Go tap has no OCR fallback, so it ends
-					// where Python's --wait and OCR path ends, in not-found.
-					return model.Point{}, missingTapText()
-				}
-				point = moved
 			}
 		}
 		return point, nil
@@ -96,15 +89,16 @@ func (e *tapEvidence) waitQuiet(ctx context.Context) (quietResult, error) {
 	return e.waitForQuietScreen(ctx)
 }
 
-// pickAfterWait reads the tree again after a wait for a quiet screen. again is false when the target is no longer there.
-func (e *tapEvidence) pickAfterWait(ctx context.Context, args *schema.TapArgs) (point model.Point, again bool, err error) {
+// pickAfterWait reads the tree again after a wait for a quiet screen. When the target left while the screen settled there is no tap at
+// its old place. The Go tap has no OCR fallback, so it ends where Python's --wait and OCR path ends, in not-found.
+func (e *tapEvidence) pickAfterWait(ctx context.Context, args *schema.TapArgs) (model.Point, error) {
 	tree, err := e.readTree(ctx)
 	if err != nil {
-		return model.Point{}, false, err
+		return model.Point{}, err
 	}
-	point, _, pickErr := textTarget(&tree, args)
+	point, _, err := textTarget(&tree, args)
 	e.keepForBefore(ctx, &tree, point) // a point of no element (the target is gone) asks the hit test nothing
-	return point, pickErr == nil, nil
+	return point, err
 }
 
 // recordReady tells the reply that, and for how long, the tap waited for a quiet screen.
@@ -127,7 +121,7 @@ func (e *tapEvidence) targetTree(ctx context.Context) (validated.Tree, error) {
 	}
 	tree, ok := checked.Value()
 	if !ok {
-		return validated.Tree{}, missingTapText()
+		return validated.Tree{}, inputverbs.TextMiss(nil)
 	}
 	return tree, nil
 }
@@ -135,17 +129,12 @@ func (e *tapEvidence) targetTree(ctx context.Context) (validated.Tree, error) {
 // textTarget picks the node `tap --text` aims at and whether it is transient UI.
 func textTarget(tree *validated.Tree, args *schema.TapArgs) (model.Point, bool, error) {
 	nodes := tree.LocatorNodes()
-	index, ok := locator.Pick(nodes, locator.LabelQuery{Label: *args.Text, Contains: args.Contains != nil && *args.Contains}, args.Index)
-	if !ok {
-		return model.Point{}, false, missingTapText()
+	index, err := inputverbs.PickText(nodes, tree.Cut(), args)
+	if err != nil {
+		return model.Point{}, false, err
 	}
 	node := &nodes[index]
 	return *node.Center, node.Transient, nil
-}
-
-func missingTapText() error {
-	// Python's tap has OCR and a wait for the text to appear: the call goes there before any input.
-	return &inputverbs.TapFallbackError{Why: "text-miss", Err: model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "visible tap text unavailable")}
 }
 
 func (e *tapEvidence) consumeReference(ctx context.Context) error {
@@ -214,7 +203,8 @@ func (e *tapEvidence) readScreen(ctx context.Context, aim model.Point) (tap.Scre
 // screenOf is what the effect compares of one tree, in the interface points of orientation o.
 func screenOf(tree *validated.Tree, display model.Geometry, o model.Orientation) tap.Screen {
 	turned := tree.Interface(display, o)
-	return tap.Screen{Nodes: turned.LocatorNodes(), Elements: turned.Elements(), Signature: turned.Signature(), Orientation: o, Named: tree.Named()}
+	return tap.Screen{Nodes: turned.LocatorNodes(), Elements: turned.Elements(), Signature: turned.Signature(), Orientation: o, Named: tree.Named(),
+		Cut: tree.Cut()}
 }
 
 // adoptOrientation reads the orientation the call starts in. The target resolution and the plan must see the same one.

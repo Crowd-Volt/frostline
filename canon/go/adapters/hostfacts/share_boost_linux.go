@@ -17,6 +17,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/internal/devicecg"
 	"frostline/internal/sampler"
 )
 
@@ -27,7 +28,7 @@ import (
 // and only with one of the box's tokens (the namespace service's boost.lease: one per 8 CPUs and one per account), so devices that
 // start together never all crowd onto the CPUs apps are otherwise kept off. darlingserver keeps its CPUs, as LaunchBoost's does:
 // the guest's active CPU count is its affinity (D110). The core's own unit has CPUWeight=1000 (kit frostline-core.service), so a
-// booting device never outranks it.
+// booting device never outranks it, beside the devices' slice or in it.
 
 const (
 	// ShareBoostCap is the longest a boost holds a device; the namespace service's lease lasts as long (BOOST_TTL_S).
@@ -87,12 +88,18 @@ type ShareBoost struct {
 }
 
 // NewShareBoost is the boost of the account uid's devices, reading their session records from book and taking tokens with lease.
-// It first puts back what a core that stopped mid-boot left (Sweep).
-func NewShareBoost(ctx context.Context, book BoostBook, uid uint32, lease BoostLeaser) *ShareBoost {
-	b := &ShareBoost{book: book, uid: uid, lease: lease, roots: shareBoostRoots(), limit: ShareBoostCap, tick: shareBoostTick,
+// It touches no device: Start does.
+func NewShareBoost(book BoostBook, uid uint32, lease BoostLeaser) *ShareBoost {
+	return &ShareBoost{book: book, uid: uid, lease: lease, roots: shareBoostRoots(), limit: ShareBoostCap, tick: shareBoostTick,
 		notes: shareBoostNotes(uid)}
+}
+
+// Start puts back what a core that stopped mid-boot left (Sweep). The core calls it when it holds its socket and before it serves:
+// from then on it is the account's only core, so no note belongs to a boost that still runs.
+func (b *ShareBoost) Start(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	b.Sweep(ctx)
-	return b
 }
 
 // Stop ends every boost (each puts its unit back and gives its token back) and waits for them for bound at most. A Begin after it
@@ -475,8 +482,7 @@ func (b *ShareBoost) unitDir(unit string) (string, bool) {
 	if unit == "" || !unitRE.MatchString(name) || strings.Contains(name, "..") {
 		return "", false
 	}
-	id := strconv.FormatUint(uint64(b.uid), 10)
-	dir := filepath.Join(b.roots.cgroup, "user.slice", "user-"+id+".slice", "user@"+id+".service", "app.slice", name)
+	dir := devicecg.UnitDir(devicecg.ManagerDir(b.roots.cgroup, uint64(b.uid)), name)
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return "", false
 	}

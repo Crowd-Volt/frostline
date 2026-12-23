@@ -36,6 +36,7 @@
 #include <mach-o/getsect.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
@@ -65,6 +66,13 @@ static BOOL (*original_become_first_responder)(id, SEL);
 static BOOL (*original_hardware_keyboard)(id, SEL);
 static volatile int hardware_keyboard_configured;
 static volatile int hardware_keyboard_enabled;
+
+/* the host's clock in seconds: --time-scale changes this process's own */
+static double fl_real_now(void) {
+    long long ts[2] = {0, 0};
+    fl_dw_linux(113, 1, (long)ts, 0);   /* clock_gettime(CLOCK_MONOTONIC) */
+    return (double)ts[0] + (double)ts[1] / 1e9;
+}
 
 static double ms_since(uint64_t start) {
     static mach_timebase_info_data_t timebase;
@@ -306,6 +314,7 @@ static NSMutableDictionary *ax_runtime;   /* constructor-time accessibility runt
 static NSArray *tree_last_objects;        /* node objects of the latest tree read (verb "activate") */
 static NSArray *tree_last_nodes;          /* lab 2 t115: that read's nodes, and its accessibility element -> view map (verb "hitnodes") */
 static NSMapTable *tree_last_ax_hosts;
+static CFAbsoluteTime tree_last_at;       /* when that read ended */
 static NSPointerArray *tree_hit_windows;  /* W2-input r1: that read's windows (weak), back to front (level, then discovery order), for the hit pass */
 static BOOL tree_hit_request;             /* lab 2 t115: this read runs the hit pass on every node ("tree ... hit") */
 static NSArray *tree_last_webviews;       /* L4-0109: the latest tree read's visible WKWebViews (web_read) */
@@ -315,7 +324,15 @@ static NSArray *tree_last_webviews;       /* L4-0109: the latest tree read's vis
  * (canon4.11 tree: scene windows, views only). */
 static BOOL tree_extended(void) { return ax_runtime && [ax_runtime[@"enabled"] boolValue]; }
 
+#include "ax_saved_switch.h"
 static void ax_runtime_switch_on(void);
+
+/* Off for this app process whatever the device saved, where run.py writes it off (FROSTLINE_AX_START_OFF=1, accessibility_seed): a UI
+ * test run has the same lazy mode and needs the switch on from the start. */
+static void ax_runtime_saved_off(void) {
+    const char *asked = getenv("FROSTLINE_AX_START_OFF");
+    if (asked && !strcmp(asked, "1") && [ax_runtime[@"mode"] isEqual:@"lazy"]) ax_runtime[@"saved_on"] = @(fl_ax_saved_off());
+}
 
 static void ax_runtime_enable(void) {
     ax_runtime = [NSMutableDictionary dictionary];
@@ -325,8 +342,8 @@ static void ax_runtime_enable(void) {
      * lab 4 L4-0130: "1" = at launch as before (axrt); "0" = never (noaxlazy); "bundles" = at the first tree read, with UIKit's
      * accessibility initialization (axlazy); unset or "lazy" (the default) = at the first tree read, switch only. The first read's
      * switch is saved in the device's preferences, so later launches loaded the bundles at launch. Since ax-launch-cost run.py
-     * writes it off at every launch in the default mode (accessibility_seed), and the lazy start runs after the first frame
-     * (ax_runtime_after_first_frame).
+     * writes it off at every boot in the default mode (accessibility_seed), each app process does so again for itself
+     * (ax_runtime_saved_off), and the lazy start runs after the first frame (ax_runtime_after_first_frame).
      * lab 4 L4-0132: the default (unset, "lazy", "bundles") is now the lazy form WITH the bundles; "switch" (variant axswitch) is
      * L4-0130's switch-only form. MEASURED, 2 scoreboards (30 apps, N = 4) with the bundles for every app, after L4-0131 (the
      * bounded AX walk and `back` on a named bar button): Kickstarter, MiniBlocks and NetNewsWire pass, which failed in L4-0130's
@@ -354,13 +371,15 @@ static void ax_runtime_switch_on(void) {
     ax_app_enabled = app_enabled; ax_automation_enabled = automation_enabled;
     if (app_enabled) ax_runtime[@"app_before"] = @(app_enabled());
     if (automation_enabled) ax_runtime[@"automation_before"] = @(automation_enabled());
+    fl_ax_saved_back();
     if (set_app) set_app(1);
     if (set_automation) set_automation(1);
     if (app_enabled) ax_runtime[@"app_after"] = @(app_enabled());
     if (automation_enabled) ax_runtime[@"automation_after"] = @(automation_enabled());
     ax_runtime[@"enabled"] = @(set_app != NULL || set_automation != NULL);
-    fprintf(stderr, "frostline-ax runtime enable app=%s automation=%s\n",
-            [[ax_runtime[@"app_after"] description] UTF8String] ?: "?", [[ax_runtime[@"automation_after"] description] UTF8String] ?: "?");
+    fprintf(stderr, "frostline-ax runtime enable app=%s automation=%s before=%s saved_on=%s\n",   /* before: what UIKit read in the launch */
+            [[ax_runtime[@"app_after"] description] UTF8String] ?: "?", [[ax_runtime[@"automation_after"] description] UTF8String] ?: "?",
+            [[ax_runtime[@"app_before"] description] UTF8String] ?: "?", [[ax_runtime[@"saved_on"] description] UTF8String] ?: "-");
 }
 
 static NSDictionary *ax_runtime_report(void) {
@@ -574,6 +593,385 @@ static NSString *tree_hosted(UIView *v) {
     return nil;
 }
 
+/* lab 4 L4-0131: a bounded accessibility walk. An element's accessibility queries run the provider's own code on the main
+ * queue, and some providers wait on another thread for each answer: SceneKit's -[SCNNodeAccessibility accessibilityFrame]
+ * projects through -[SCNViewAccessibility accessibilityProjectSCNVector3Points:], which waits for the scene renderer, and a
+ * voxel world has thousands of nodes (MEASURED MiniBlocks with the AccessibilityBundles: main thread parked there, every
+ * tree read timed out after 10 s, the app stopped answering). A healthy app on a full machine answers late too, and must keep
+ * its labels (MEASURED: with 20 phones on 8 CPUs the root of a healthy screen of a dozen elements was left out for 30 s, and
+ * the list had only the clock). So:
+ *  - One look has one budget of real time: a third of what its reader still waits (ax_budget; the reader says how long, "wait=MS"),
+ *    at most AX_BUDGET_MOST_S: nothing else runs on the main queue meanwhile. There is no other limit. When it is used up the look ends
+ *    and says that not everything was read (ax_budget_hit).
+ *  - A look starts at the top of the screen, so two looks at a still screen say the same. Only a reader that searches for something that is
+ *    there gives itself a number ("on=NUMBER"): when its last look was cut, the next one of that number goes on where that one stopped, lists
+ *    only the REST and says so (ax_rest); after the end of the screen it starts at the top again. So every part is reached, however
+ *    slow the others are. One reader at a time can go on, the one that began last: a command that follows another one never waits
+ *    for the place of the one before (ax_tour_t).
+ *  - A part (a container of accessibility elements) is judged by its own answers, never by its children's, and without the time in
+ *    which the phone was ready and had no processor (ax_held_in). It is too slow with two answers of AX_SLOW_ANSWER_S, with
+ *    AX_SLOW_PART_S for all answers but the slowest, or when two reads in turn had an answer of AX_SLOW_PART_S. L4-0133: one slow answer
+ *    alone is not: the first question to a SwiftUI hosting view builds its accessibility once (MEASURED Dime's onboarding sheet:
+ *    one element >= 50 ms, then fast; the whole sheet was missing for 30 s).
+ *  - A part that is too slow is left out of the next looks: for 1 s, then for twice as long each time and for at least AX_OUT_SHARE
+ *    times what it cost, at most AX_OUT_MOST_S. The reply names it (ax_slow) and says when it is asked again (ax_retry_ms). After
+ *    a look that spent half its budget on such a part, the next one asks none of that kind, and then the one that waits the longest: so
+ *    at least every second look has the rest of the screen. Once a part was well for as long as it was left out, that is forgotten.
+ * The view walk is unchanged. A read of `all` nodes is slow by design: it marks nothing for the next default read. */
+/* BEGIN ax_slow_pure (plain C: canon/stack/runner/tests/test_ax_slow.py compiles this region and plays looks with it) */
+#define AX_SLOW_ANSWER_S 0.05
+#define AX_SLOW_PART_S 0.5
+#define AX_OUT_FIRST_S 1.0
+#define AX_OUT_MOST_S 30.0
+#define AX_OUT_SHARE 10.0
+#define AX_BUDGET_SHARE 3.0   /* the rest of the reader's wait is for the answer that began just before the end, and for the reply */
+#define AX_BUDGET_MOST_S 2.0   /* the core waits 25 s, because the main thread may be long in coming; a person and an animation do not */
+#define AX_TOUR_KEPT_S 10.0
+#define AX_HELD_MOST 0.8
+#define AX_HELD_EVERY_S 0.002
+#define AX_DONE (-1)
+enum { AX_THREAD, AX_GROUP };                    /* the kernel's two texts: this thread's schedstat, the cpu.pressure of the phone's group */
+enum { AX_NOTHING, AX_VIEW, AX_ASK, AX_FULL };   /* what stands at a place of a part's list (AX_FULL: the tree holds no more) */
+
+/* where a look stopped in a part, good for one TOUR over the screen: the NEXT element to ask (INSIDE: it has answered, its children were
+ * not all read), or AX_DONE: read whole; its account so far: SLOW answers, and the seconds of all but the slowest; and how much was
+ * SHOWN of the container that it was read in (ax_part_t) */
+typedef struct { long tour, next, shown; int inside, slow; double took; } ax_place_t;
+/* what is remembered of a part: left out SINCE when and for how long (0: it is not); ONCE: its last read had an answer of AX_SLOW_PART_S;
+ * COSTLY: that took half a budget */
+typedef struct { double since, wait; int once, costly; ax_place_t place; } ax_memory_t;
+/* a tour goes over the screen once, in one look or in several of one READER; 0: none is on its way. A reader's number is the time at
+ * which it began, so a younger one takes the tour over at once. An older one gets it when the younger did not come back for
+ * AX_TOUR_KEPT_S after LAST, the end of its last look: two readers at a time do not take it from each other in turn. TIRED: the last look
+ * asked a costly part; TURN: the SINCE of the costly part that is asked next, 0: any */
+typedef struct { long number, reader; double last; int tired; double turn; } ax_tour_t;
+
+/* one part in one read: its elements FROM (the first to ask), and what its own questions cost */
+typedef struct {
+    void *walk;                 /* the caller's: what it needs to ask the part */
+    long shown;                 /* the caller's: how much of the screen it can be seen in, 0: it is hidden. Two containers may have the same part */
+    long count, from;
+    int resumed, inside, kept, slow;   /* KEPT: it stands in the list below, so it must outlive the look */
+    double took, largest;       /* without the time the phone was held back; the largest answer in it */
+    double slowest;             /* the largest answer, also of those that were only asked again */
+    double real, longest;       /* the same in real time */
+} ax_part_t;
+typedef struct { ax_part_t **at; long count, room; } ax_parts_t;
+
+typedef struct {
+    double (*now)(void *look);                                         /* the host's clock: --time-scale changes the app's */
+    int (*text)(void *look, int which, char *to, int size);            /* 0: it cannot be read */
+    ax_memory_t *(*memory)(void *look, void *walk, int make);          /* what is remembered of the part, as long as it lives; or NULL */
+    void (*left_out)(void *look, void *walk);                          /* for the names in the reply */
+    long (*list)(void *walk);                                          /* asks for the part's elements: how many */
+    int (*kind)(void *walk, long index);
+    void (*view)(void *walk, long index);                              /* walks the view, once in a read */
+    int (*answer)(void *walk, long index);                             /* asks one element and lists it; 0: it was met before */
+    void (*enter)(void *walk, long index);                             /* reads that element as a part */
+} ax_ops_t;
+
+typedef struct {
+    const ax_ops_t *ops;
+    void *look;
+    ax_tour_t *tour;
+    int all;                    /* a read of `all` nodes */
+    long reader;                /* it can go on where this look stops; 0: nobody can */
+    int rest;                   /* this look goes on where the reader's last one stopped */
+    double start, budget, now;
+    double sampled, own, full;  /* the last look at the kernel's counts; -1: not known */
+    double held;                /* seconds of this read in which the phone was held back */
+    double real;                /* seconds in accessibility questions */
+    long news;                  /* answers, and parts that were read whole: a look never ends without one */
+    int stopped, resumed;       /* the budget is used up, in a part that went on where an earlier look stopped */
+    int costly;                 /* a part that is too slow took half the budget */
+    double turn;                /* the SINCE of the costly part that waits the longest */
+    long left_out;
+    double retry;               /* seconds until all of them are asked again */
+    ax_parts_t done;            /* read whole */
+} ax_read_t;
+
+/* the number that follows WORD ("wait=") in a command, or 0 */
+static long ax_word(const char *argument, const char *word) {
+    for (const char *at = argument; at && (at = strstr(at, word)); ++at) {
+        long number = at == argument || at[-1] == ' ' ? strtol(at + strlen(word), NULL, 10) : 0;
+        if (number > 0) return number;
+    }
+    return 0;
+}
+
+/* the budget of a look whose reader waits WAIT s, QUEUED s of which are over */
+static double ax_budget(double wait, double queued) {
+    double budget = (wait - queued) / AX_BUDGET_SHARE;
+    return budget > AX_BUDGET_MOST_S ? AX_BUDGET_MOST_S : budget > 0 ? budget : 0;
+}
+
+/* how long the thread was ready to run and had no processor: the second number of its schedstat; -1: not known */
+static double ax_own_wait(const char *text) {
+    const char *at = strchr(text, ' ');
+    char *end = NULL;
+    unsigned long long ns = at ? strtoull(at + 1, &end, 10) : 0;
+    return at && end != at + 1 ? (double)ns / 1e9 : -1;
+}
+
+/* how long some thread of the phone was ready and none of it ran: `full` of its group's pressure; -1: not known */
+static double ax_full_wait(const char *text) {
+    const char *line = strstr(text, "full "), *total = line ? strstr(line, "total=") : NULL;
+    return total ? (double)strtoull(total + 6, NULL, 10) / 1e6 : -1;
+}
+
+/* the file of that pressure for the control group of /proc/self/cgroup, or "" */
+static void ax_pressure_file(const char *group, char *to, int size) {
+    const char *path = strstr(group, "0::/");
+    to[0] = 0;
+    if (path) snprintf(to, (size_t)size, "/sys/fs/cgroup%.*s/cpu.pressure", (int)strcspn(path + 3, "\n"), path + 3);
+}
+
+/* the part of REAL seconds that is the machine's and not the app's. OWN is exact: the kernel counts it only while the thread is ready, so
+ * an answer that waits for something has none. The main thread often waits for another process of the phone, which is held back itself:
+ * only the group's count FULL shows that. But an app that is stuck while its other threads use up the phone's share raises it too, so it
+ * excuses at most AX_HELD_MOST of what OWN leaves. MEASURED with 16 busy phones on 4 CPUs: 258 answers took 50 ms or more; without OWN
+ * 62 still did, without the larger of the two 9, and 9 with this limit. */
+static double ax_held_in(double real, double own, double full) {
+    if (!(own > 0)) own = 0;
+    if (own > real) own = real;
+    double more = full > own ? full - own : 0, most = (real - own) * AX_HELD_MOST;
+    return own + (more < most ? more : most);
+}
+
+/* reads the clock, and the kernel's counts when the last look at them is older than AX_HELD_EVERY_S (a fast element costs nothing). The
+ * counts and the clock belong together: when the thread was held back between them, they are read again. */
+static void ax_sample(ax_read_t *r) {
+    r->now = r->ops->now(r->look);
+    if (r->sampled > 0 && r->now - r->sampled < AX_HELD_EVERY_S) return;
+    double own = -1, full = -1;
+    for (int tries = 0; tries < 3; ++tries) {
+        char text[256];
+        double before = r->now;
+        own = r->ops->text(r->look, AX_THREAD, text, sizeof(text)) ? ax_own_wait(text) : -1;
+        full = r->ops->text(r->look, AX_GROUP, text, sizeof(text)) ? ax_full_wait(text) : -1;
+        r->now = r->ops->now(r->look);
+        if (r->now - before < AX_HELD_EVERY_S / 2) break;
+    }
+    if (r->sampled > 0)   /* what was before the first look at them is not this read's; a count not known at both ends excuses nothing */
+        r->held += ax_held_in(r->now - r->sampled, own >= 0 && r->own >= 0 ? own - r->own : 0, full >= 0 && r->full >= 0 ? full - r->full : 0);
+    r->sampled = r->now;
+    r->own = own;
+    r->full = full;
+}
+
+/* the question that began at FROM, when HELD seconds of the read were held back, is over: its cost is the part's own. One that is only
+ * asked AGAIN, because an earlier look of the tour ended in this part, is not added to the part's account a second time. */
+static void ax_charge(ax_read_t *r, ax_part_t *p, double from, double held, int element, int again) {
+    ax_sample(r);
+    double real = r->now - from, took = real - (r->held - held);
+    if (took < 0) took = 0;
+    r->real += real;
+    p->real += real;
+    if (real > p->longest) p->longest = real;
+    if (took > p->slowest) p->slowest = took;
+    if (again) return;
+    p->took += took;
+    if (took > p->largest) p->largest = took;
+    if (element && took >= AX_SLOW_ANSWER_S) ++p->slow;
+}
+
+static int ax_too_slow(const ax_part_t *p, int once) {
+    return p->slow >= 2 || p->took - p->largest >= AX_SLOW_PART_S || (once && p->slowest >= AX_SLOW_PART_S);
+}
+
+/* the budget is used up; but a look that could not read anything new would leave the next one where it was */
+static int ax_time_is_up(ax_read_t *r) {
+    ax_sample(r);
+    return r->now - r->start >= r->budget && r->news > 0;
+}
+
+static int ax_put(ax_parts_t *parts, ax_part_t *p) {
+    if (parts->count == parts->room) {
+        long room = parts->room ? parts->room * 2 : 64;
+        ax_part_t **at = realloc(parts->at, (size_t)room * sizeof(*at));
+        if (!at) return 0;
+        parts->at = at;
+        parts->room = room;
+    }
+    parts->at[parts->count++] = p;
+    p->kept = 1;
+    return 1;
+}
+
+static void ax_say_left_out(ax_read_t *r, ax_part_t *p, double retry) {
+    ++r->left_out;
+    if (retry > r->retry) r->retry = retry;
+    r->ops->left_out(r->look, p->walk);
+}
+
+/* the part is too slow: it is cut here, and a default read leaves it out of the next ones for a while */
+static void ax_leave_out(ax_read_t *r, ax_part_t *p) {
+    double wait = 0;
+    int costly = p->real * 2 >= r->budget;
+    ax_memory_t *m = r->all ? NULL : r->ops->memory(r->look, p->walk, 1);
+    if (m) {
+        wait = m->wait > 0 ? m->wait * 2 : AX_OUT_FIRST_S;   /* the first time it may be the screen that was just built */
+        if ((m->wait > 0 || m->once) && wait < p->real * AX_OUT_SHARE) wait = p->real * AX_OUT_SHARE;
+        if (wait > AX_OUT_MOST_S) wait = AX_OUT_MOST_S;
+        m->since = r->now;
+        m->wait = wait;
+        m->costly = costly;
+        m->once = p->slowest >= AX_SLOW_PART_S;
+    }
+    if (costly) r->costly = 1;
+    ax_say_left_out(r, p, wait);
+}
+
+/* whether a part is not read here: it is left out, or an earlier look of this tour has read it */
+static int ax_not_now(ax_read_t *r, ax_part_t *p, const ax_memory_t *m) {
+    if (!m) return 0;
+    double due = m->since + m->wait;
+    if (r->now >= m->since && r->now < due) {   /* SINCE may lie ahead: a phone that was moved to another host has another clock */
+        ax_say_left_out(r, p, due - r->now);
+        return 1;
+    }
+    if (m->wait > 0 && m->costly && (r->tour->tired || r->costly || (r->tour->turn > 0 && m->since > r->tour->turn))) {
+        if (!(r->turn > 0) || m->since < r->turn) r->turn = m->since;
+        ax_say_left_out(r, p, 0);
+        return 1;
+    }
+    const ax_place_t *place = &m->place;
+    if (!r->rest || place->tour != r->tour->number || p->shown > place->shown) return 0;
+    if (place->next == AX_DONE) return 1;
+    p->from = place->next;
+    p->inside = place->inside;
+    p->slow = place->slow;
+    p->took = place->took;
+    p->resumed = 1;
+    return 0;
+}
+
+/* nothing more is asked of this part in this look */
+static void ax_done(ax_read_t *r, ax_part_t *p) {
+    ++r->news;
+    if (r->reader) ax_put(&r->done, p);
+}
+
+/* the look ends in this part, before its element NEXT or INSIDE it: its reader's next look goes on there */
+static void ax_stop(ax_read_t *r, ax_part_t *p, long next, int inside) {
+    int bad = !r->all && p->slowest >= AX_SLOW_PART_S;
+    ax_memory_t *m = r->reader || bad ? r->ops->memory(r->look, p->walk, 1) : NULL;
+    r->stopped = 1;
+    r->resumed = p->resumed;
+    if (m && bad && (m->once || m->wait > 0)) {
+        ax_leave_out(r, p);
+        ax_done(r, p);
+        return;
+    }
+    if (m && bad) m->once = 1;
+    if (m && r->reader)
+        m->place = (ax_place_t){ .tour = r->tour->number, .next = next, .inside = inside, .slow = p->slow, .shown = p->shown, .took = p->took - p->largest };
+}
+
+/* the part was read whole */
+static void ax_finish(ax_read_t *r, ax_part_t *p) {
+    ax_memory_t *m = r->all ? NULL : r->ops->memory(r->look, p->walk, p->slowest >= AX_SLOW_PART_S);
+    if (m) {
+        m->once = p->slowest >= AX_SLOW_PART_S;
+        if (!m->once) m->costly = 0;
+        if (!m->once && m->wait > 0 && r->now - m->since >= 2 * m->wait) m->since = m->wait = 0;
+    }
+    ax_done(r, p);
+}
+
+static void ax_part_read(ax_read_t *r, ax_part_t *p) {
+    if (r->stopped) return;
+    const ax_ops_t *ops = r->ops;
+    const ax_memory_t *m = ops->memory(r->look, p->walk, 0);
+    ax_sample(r);
+    if (ax_not_now(r, p, m)) return;
+    if (ax_time_is_up(r)) { ax_stop(r, p, p->from, p->inside); return; }
+    int once = m && m->once;
+    double from = r->now, held = r->held;
+    p->count = ops->list(p->walk);
+    ax_charge(r, p, from, held, 0, p->resumed);
+    int out = ax_too_slow(p, once);
+    for (long index = 0; index < p->count && !out; ++index) {
+        int kind = ops->kind(p->walk, index);
+        if (kind == AX_FULL) return;   /* the reply says itself that the tree was cut */
+        if (kind == AX_VIEW) {
+            ops->view(p->walk, index);
+            if (r->stopped) {   /* the views are walked in every look, whichever elements are asked in it */
+                if (index <= p->from) ax_stop(r, p, p->from, p->inside);
+                else ax_stop(r, p, index, 0);
+                r->resumed = 1;
+                return;
+            }
+        }
+        if (kind != AX_ASK || index < p->from) continue;
+        int back = p->resumed && p->inside && index == p->from;   /* it answered in an earlier look, which ended in its children */
+        if (ax_time_is_up(r)) { ax_stop(r, p, index, back); return; }
+        if (p->longest * 2 >= r->budget && r->now + p->longest > r->start + r->budget && r->news) {   /* no time for one more like that */
+            ax_stop(r, p, index, back);
+            return;
+        }
+        from = r->now;
+        held = r->held;
+        if (!ops->answer(p->walk, index)) continue;
+        ax_charge(r, p, from, held, 1, back);
+        if (!back) ++r->news;
+        if ((out = ax_too_slow(p, once))) break;
+        ops->enter(p->walk, index);
+        if (r->stopped) {   /* children that are new objects in each look cannot be gone on with: they are passed over the second time */
+            int over = back && !r->resumed;
+            ax_stop(r, p, index + over, !over);
+            return;
+        }
+    }
+    if (out) {
+        ax_leave_out(r, p);
+        ax_done(r, p);
+        return;
+    }
+    ax_finish(r, p);
+}
+
+/* whether the reader A began after B: tens of microseconds in 31 bits, which come round every six hours */
+static int ax_younger(long a, long b) {
+    long after = (a - b) & INT_MAX;
+    return after && after <= INT_MAX / 2;
+}
+
+/* READER: the number that the reader of this look goes on with, or 0. One that finds a younger one on its way starts at the top and cannot
+ * go on. */
+static void ax_read_begin(ax_read_t *r, const ax_ops_t *ops, void *look, ax_tour_t *tour, int all, double budget, long reader) {
+    memset(r, 0, sizeof(*r));
+    r->ops = ops;
+    r->look = look;
+    r->tour = tour;
+    r->all = all != 0;
+    r->budget = budget;
+    r->start = r->now = ops->now(look);
+    if (all || !reader) return;
+    r->rest = tour->reader == reader;
+    if (tour->reader && ax_younger(tour->reader, reader) && r->now >= tour->last && r->now - tour->last < AX_TOUR_KEPT_S) return;
+    if (!r->rest) ++tour->number;   /* from 1: 0 stands in a new memory */
+    r->reader = reader;
+}
+
+static void ax_read_end(ax_read_t *r) {
+    for (long k = 0; r->stopped && k < r->done.count; ++k) {
+        ax_part_t *p = r->done.at[k];
+        ax_memory_t *m = r->ops->memory(r->look, p->walk, 1);
+        if (!m || (m->place.tour == r->tour->number && m->place.shown > p->shown)) continue;   /* the look ended in it, where more is shown */
+        m->place = (ax_place_t){ .tour = r->tour->number, .next = AX_DONE, .shown = p->shown };
+    }
+    if (r->reader) {
+        r->tour->reader = r->stopped ? r->reader : 0;
+        r->tour->last = r->ops->now(r->look);
+    }
+    r->tour->tired = r->costly;
+    r->tour->turn = r->turn;
+    free(r->done.at);
+    memset(&r->done, 0, sizeof(r->done));
+}
+/* END ax_slow_pure */
+
 typedef struct {
     BOOL all;
     NSMutableArray *nodes;
@@ -583,13 +981,12 @@ typedef struct {
     NSInteger ax_banded, ax_band_skipped, ax_band_fallback;   /* perf(ax): containers read in a visible band, elements left unread, bands given up */
     NSMutableArray *scrollers;   /* perf(ax): the visible scroll views a user can scroll: where they are (tap-label --scroll) */
     NSMutableArray *webviews;  /* lab 4 L4-0109: visible WKWebViews met by the walk: {view, node, at, clip} (web_read) */
-    CFAbsoluteTime ax_deadline;   /* lab 4 L4-0131: the accessibility part of one read stops here */
-    double ax_s;                  /* seconds spent in accessibility element queries this read */
-    NSInteger ax_skipped;         /* containers skipped because they were slow (this read or an earlier one) */
-    BOOL ax_budget_hit;
+    ax_read_t ax;                 /* lab 4 L4-0131: what the accessibility part of this read costs, and what it leaves out */
+    NSMutableArray *ax_parts;     /* its containers (FrostlineTreePart), as long as the read lasts */
     NSMutableSet *ax_slow_classes;
     NSMutableArray *unnamed_fields;   /* lab 4 L4-0145: node indices of visible text inputs with no name and no placeholder */
-    NSHashTable *ax_seen;             /* lab 4 L4-0150: accessibility elements already walked this read (pointer identity) */
+    NSMapTable *ax_seen;              /* lab 4 L4-0150: accessibility elements already walked this read (pointer identity) -> NSNull, or the
+                                       * container (FrostlineTreePart) that did not show it: another one may */
     NSHashTable<UIView *> *ax_ordered_views;  /* explicit AX children, skipped by the native subview pass */
     NSInteger ax_dups;                /* lab 4 L4-0150: elements met again through another container (not listed again) */
     int ax_hidden;                    /* lab 4 L4-0150: > 0 while walking under a view whose accessibilityElementsHidden is YES */
@@ -627,29 +1024,6 @@ static void tree_set_label(NSMutableDictionary *node, NSString *label, tree_stat
 #define TREE_FULL(s) ((s)->nodes.count >= ((s)->node_cap ?: TREE_MAX_NODES) || (NSUInteger)(s)->visited >= ((s)->visit_cap ?: TREE_MAX_VISITS) || \
                       (NSUInteger)((s)->visited + (s)->pruned) >= ((s)->scan_cap ?: TREE_MAX_SCANNED))
 
-/* lab 4 L4-0131: a bounded accessibility walk. An element's accessibility queries run the provider's own code on the main
- * queue, and some providers wait on another thread for each answer: SceneKit's -[SCNNodeAccessibility accessibilityFrame]
- * projects through -[SCNViewAccessibility accessibilityProjectSCNVector3Points:], which waits for the scene renderer, and a
- * voxel world has thousands of nodes (MEASURED MiniBlocks with the AccessibilityBundles: main thread parked there, every
- * tree read timed out after 10 s, the app stopped answering). So:
- *  - a container whose direct elements are slow (one element >= TREE_AX_SLOW_ELEMENT_S, or all of them together >=
- *    TREE_AX_SLOW_CONTAINER_S) keeps the elements already read and is not descended further; it is remembered (weakly) and
- *    skipped by the reads of the next TREE_AX_SLOW_RETRY_S, then tried again (a container that was slow once, e.g. while the
- *    bundles load in the background, gets its labels back);
- *  - the accessibility part of one read has a budget (TREE_AX_BUDGET_S); past it no more elements are read.
- * The result reports ax_ms, ax_skipped, ax_budget_hit and the slow containers' classes (ax_slow). The view walk is unchanged.
- * lab 4 L4-0133: "slow" needs a second slow element (>= TREE_AX_SLOW_ELEMENT_S) of the container: in the same read, or in a
- * later read (the first one is remembered weakly), or the 0.5 s total.
- * The first query into a SwiftUI hosting view builds its accessibility graph once (MEASURED Dime's onboarding sheet,
- * PresentationHostingController: one element >= 50 ms, then fast); one slow element hid the whole sheet for 30 s, so its
- * "Get Started" was missing from every read of the scoreboard's usable check (TRIAGE #25; not app state: every `up` starts
- * from a fresh app home). A provider that is slow per element (SceneKit) is still cut at its second element. */
-#define TREE_AX_SLOW_ELEMENT_S 0.05
-#define TREE_AX_SLOW_CONTAINER_S 0.5
-#define TREE_AX_BUDGET_S 1.5
-#define TREE_AX_SLOW_RETRY_S 30.0
-static NSMapTable *tree_ax_slow;   /* weak container -> when it was found slow (main queue only) */
-static NSHashTable *tree_ax_slow_once;   /* L4-0133: weak containers with one slow element so far (main queue only) */
 
 /* lab 4 t90 (parity TRIAGE-D1 cause 7): the automation children of a combined element. SwiftUI folds a control's label
  * content into one accessibility element: OutRun's Toggle("I agree to these terms") whose label holds a Link("Terms of
@@ -672,10 +1046,10 @@ static NSArray *tree_ax_automation(id element) {
     return [parts isKindOfClass:[NSArray class]] && parts.count && parts.count <= 64 ? parts : nil;
 }
 
-/* perf(ax): the visible band of a long table. MEASURED (a lab, canon4.37.11, a UITableView of 3000 rows, AXListLab): the first
+/* perf(ax): the visible band of a table. MEASURED (a lab, canon4.37.11, a UITableView of 3000 rows, AXListLab): the first
  * tree read (and so the first `look`, `wait-for` and `tap-label` of a session) read the label of every
  * UITableViewCellAccessibilityElement, and each label makes the cell: 318 cells, 967 ms of the app's main thread, 767 ms of it in
- * this walk, before the slow-container rule cut it off; the container then sat out TREE_AX_SLOW_RETRY_S and the next read after that
+ * this walk, before the slow-container rule cut it off; the container then sat out 30 s and the next read after that
  * paid again. A default read lists only what is on screen (the nodes' vis), so the elements of rows far off screen were read to be
  * dropped. A fast read must never drop an element that is on screen, so it is limited to what can be proven:
  *  - only a UITableView whose element list is exactly its rows (UITableViewCellAccessibilityElement, one per row of
@@ -695,7 +1069,10 @@ static NSArray *tree_ax_automation(id element) {
  *    gives the whole list back, as before (ax_band_fallback).
  * `ui-tree --all` (state.all) reads every element as before, and so does FROSTLINE_TREE_AX_BAND=0. FROSTLINE_TREE_AX_MARGIN sets
  * the margin in points. Result: ax_banded containers, ax_band_skipped elements left unread. */
-#define TREE_AX_BAND_MIN 128
+/* 2, not 128: reading a row's element makes UIKit build that row's cell, and the cell stays in the table. MEASURED (a list of 60
+ * rows): the read before a tap built the 50 rows that were not on the screen, 600 layers, and the app carried them through the next
+ * tab change. */
+#define TREE_AX_BAND_MIN 2
 #define TREE_AX_BAND_MARGIN 64.0
 #define TREE_AX_BAND_EXTRAS 512
 
@@ -968,6 +1345,117 @@ static UIWindow *tree_window_over(UIWindow *own, CGPoint p, UIView **view) {
     return nil;
 }
 
+/* Whether a node stands still, for a tap that waits until its target has stopped moving. The app knows: a layer moves when it runs
+ * an animation of its geometry and its presentation is not yet where its model is, and what the app moves itself, frame by frame (a
+ * scroll view that decelerates, SwiftUI's own animator), is not where it was a moment ago. The host asked the pixels instead: one
+ * software render of the whole screen for every frame it looked at.
+ * node "rest": YES = the node is where the read put it, no scroll view above it is moving, and no layer from it up to its window
+ * moves. An accessibility element has no layer of its own, so no layer of its host view that overlaps it may move either. NO = one
+ * of these moves. Absent = cannot be told here (web content, a hosted view, an engine that draws its own screen, video or Metal under
+ * the element); the host then watches the pixels.
+ * node "held_ms": how long that has been so, in app time: since the read, and for an accessibility element since the layers that
+ * overlap it were last seen elsewhere (each hit pass compares them with the one before). */
+static CGRect tree_view_frame(UIView *view);
+#define HIT_REST_PT 0.5
+#define HIT_REST_LAYERS 4000   /* what one node may cost: about 1.5 us a layer (MEASURED L4-0196, the motion walk) */
+#define HIT_REST_NODES 4
+static BOOL hit_moves_geometry(CAAnimation *a, int depth) {
+    if ([a isKindOfClass:[CAAnimationGroup class]]) {
+        if (depth > 3) return YES;
+        for (CAAnimation *g in ((CAAnimationGroup *)a).animations) if (hit_moves_geometry(g, depth + 1)) return YES;
+        return NO;
+    }
+    if (![a isKindOfClass:[CAPropertyAnimation class]]) return YES;   /* a transition, or a kind this does not know */
+    NSString *k = ((CAPropertyAnimation *)a).keyPath;
+    if (!k) return YES;
+    for (NSString *g in @[@"position", @"bounds", @"transform", @"sublayerTransform", @"anchorPoint", @"frame"]) if ([k hasPrefix:g]) return YES;
+    return NO;
+}
+static BOOL hit_near(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) <= HIT_REST_PT && fabs(a.origin.y - b.origin.y) <= HIT_REST_PT &&
+           fabs(CGRectGetMaxX(a) - CGRectGetMaxX(b)) <= HIT_REST_PT && fabs(CGRectGetMaxY(a) - CGRectGetMaxY(b)) <= HIT_REST_PT;
+}
+static BOOL hit_layer_moves(CALayer *l) {
+    BOOL animated = NO;
+    for (NSString *key in l.animationKeys) {
+        CAAnimation *a = [l animationForKey:key];
+        if (a && hit_moves_geometry(a, 0)) { animated = YES; break; }
+    }
+    if (!animated) return NO;
+    CALayer *p = l.presentationLayer;
+    if (!p || !CATransform3DEqualToTransform(p.sublayerTransform, l.sublayerTransform)) return YES;   /* no presentation: not committed yet */
+    if (!hit_near(p.bounds, l.bounds)) return YES;
+    CALayer *up = l.superlayer, *pup = p.superlayer;
+    if (!up || !pup) return !hit_near(p.frame, l.frame);
+    return !hit_near([p convertRect:p.bounds toLayer:pup], [l convertRect:l.bounds toLayer:up]);
+}
+/* A look at the layers of a host view: how many are left to visit, whether one that overlaps the area draws its own content (Metal, GL,
+ * video, another process), and where the overlapping ones are (tenths of a point, summed). */
+typedef struct { int left; BOOL own, moves; uint64_t places; } hit_walk_t;
+static BOOL hit_draws_itself(CALayer *l) {
+    static NSArray *kinds;
+    if (!kinds) {
+        NSMutableArray *k = [NSMutableArray array];
+        for (NSString *n in @[@"CAMetalLayer", @"CAEAGLLayer", @"AVPlayerLayer", @"AVSampleBufferDisplayLayer", @"CALayerHost"])
+            if (NSClassFromString(n)) [k addObject:NSClassFromString(n)];
+        kinds = k;
+    }
+    for (Class c in kinds) if ([l isKindOfClass:c]) return YES;
+    return NO;
+}
+/* l and what is under it; carried = a layer above it moves. Stops at the first thing that settles the answer. */
+static void hit_walk(CALayer *l, CALayer *root, CGRect area, BOOL carried, hit_walk_t *w) {
+    if (--w->left < 0) w->own = YES;   /* past the cap: cannot be told */
+    if (w->own || w->moves || l.hidden) return;
+    carried = carried || hit_layer_moves(l);
+    CGRect at = [l convertRect:l.bounds toLayer:root];
+    if (CGRectIntersectsRect(at, area)) {
+        if (hit_draws_itself(l)) { w->own = YES; return; }
+        if (carried) { w->moves = YES; return; }
+        double v[4] = { at.origin.x, at.origin.y, at.size.width, at.size.height };
+        uint64_t h = (uint64_t)(uintptr_t)(__bridge void *)l;
+        for (int k = 0; k < 4; ++k) h = (h ^ (uint64_t)(isfinite(v[k]) && fabs(v[k]) < 1e6 ? llround(v[k] * 10.0) : 0)) * 1099511628211ull;
+        w->places += h;
+    } else if (carried) {
+        CALayer *p = l.presentationLayer, *proot = root.presentationLayer;
+        if (p && proot && CGRectIntersectsRect([p convertRect:p.bounds toLayer:proot], area)) { w->moves = YES; return; }
+    }
+    for (CALayer *k in [l.sublayers copy]) hit_walk(k, root, area, carried, w);
+}
+/* A host view whose accessibility elements stand for UIKit's or SwiftUI's own layers. An engine that draws its whole screen itself
+ * (Flutter, Compose, a game) moves its elements without moving a layer. */
+static BOOL hit_layered_host(UIView *v) {
+    if (strstr(class_getName([v class]), "HostingView")) return YES;
+    const char *image = class_getImageName([v class]);
+    return image && strstr(image, "/System/Library/") && strncmp(class_getName([v class]), "WK", 2) != 0;
+}
+/* 1 at rest, 0 moving, -1 cannot be told */
+static int hit_at_rest(id object, UIView *v, NSDictionary *node, uint64_t *places) {
+    NSArray *f = node[@"f"];
+    if (![f isKindOfClass:[NSArray class]] || f.count != 4 || !v.window) return -1;
+    CGRect read = CGRectMake([f[0] doubleValue], [f[1] doubleValue], [f[2] doubleValue], [f[3] doubleValue]);
+    BOOL view = [object isKindOfClass:[UIView class]];
+    if (!view && !hit_layered_host(v)) return -1;
+    @try {
+        if (!hit_near(read, view ? tree_view_frame(v) : [object accessibilityFrame])) return 0;
+        for (UIView *x = v; x; x = x.superview) {
+            if (![x isKindOfClass:[UIScrollView class]]) continue;
+            UIScrollView *sv = (UIScrollView *)x;
+            if (sv.dragging || sv.decelerating) return 0;
+        }
+        for (CALayer *l = v.layer; l; l = l.superlayer) if (hit_layer_moves(l)) return 0;
+        if (!view) {
+            hit_walk_t w = { .left = HIT_REST_LAYERS };
+            CGRect area = CGRectOffset(read, -v.window.frame.origin.x, -v.window.frame.origin.y);
+            for (CALayer *k in [v.layer.sublayers copy]) hit_walk(k, v.window.layer, area, NO, &w);
+            if (w.moves) return 0;
+            if (w.own) return -1;
+            *places = w.places;
+        }
+    } @catch (NSException *x) { (void)x; return -1; }
+    return 1;
+}
+
 /* nodes/objects as a tree read leaves them; only = the node indices to test (nil = every visible node). Returns the count of
  * covered nodes. */
 static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax_hosts, NSIndexSet *only) {
@@ -1008,6 +1496,18 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
             }
         }
         node[@"hit"] = @(hit);
+        [node removeObjectForKey:@"rest"];
+        if (only && only.count <= HIT_REST_NODES) {   /* the few nodes a selector may tap */
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            uint64_t places = 0;
+            int rest = hit_at_rest(o, v, node, &places);
+            if (rest >= 0) node[@"rest"] = rest == 1 ? @YES : @NO;   /* a JSON boolean: the core refuses a number */
+            NSNumber *was = node[@"rest_places"], *since = node[@"rest_since"];
+            if (rest != 1) [node removeObjectForKey:@"rest_since"];
+            else if (!since || was.unsignedLongLongValue != places) node[@"rest_since"] = since = @(o == v ? tree_last_at : now);
+            node[@"rest_places"] = @(places);
+            node[@"held_ms"] = @(rest == 1 ? (NSInteger)llround((now - since.doubleValue) * 1000.0) : 0);
+        }
         if (over) node[@"hit_win"] = @(class_getName([over class])); else [node removeObjectForKey:@"hit_win"];
         if (!hit) ++covered;
         NSNumber *r = nil;
@@ -1022,7 +1522,8 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
 
 /* lab 2 t115: verb "hitnodes\n<i>,<i>,...": the hit pass for those nodes of the latest tree read, so a selector pays for the
  * nodes it may tap, not the whole tree (MEASURED t115: the full pass took 26-30 ms of Ice Cubes' 105-135 ms read, SwiftUI's
- * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls}}; status stale when there is no read. */
+ * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls, rest, held_ms}}; status stale when
+ * there is no read. */
 static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
     if (!tree_last_nodes || !tree_last_objects) { result[@"status"] = @"stale"; return; }
     NSMutableIndexSet *only = [NSMutableIndexSet indexSet];
@@ -1036,7 +1537,7 @@ static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
         NSDictionary *node = tree_last_nodes[i];
         if (![node isKindOfClass:[NSDictionary class]] || !node[@"hit"]) return;
         NSMutableDictionary *h = [NSMutableDictionary dictionary];
-        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win"]) if (node[k]) h[k] = node[k];
+        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win", @"rest", @"held_ms"]) if (node[k]) h[k] = node[k];
         out[[NSString stringWithFormat:@"%lu", (unsigned long)i]] = h;
     }];
     result[@"status"] = @"ok";
@@ -1084,156 +1585,217 @@ static void tree_walk_declared_view(NSArray<UIView *> *path, CGRect clip, int de
     s->ax_hidden = inherited_hidden;
 }
 
-static void tree_ax_slow_mark(id container) {
-    if (!tree_ax_slow) tree_ax_slow = [NSMapTable weakToStrongObjectsMapTable];
-    [tree_ax_slow setObject:@(CFAbsoluteTimeGetCurrent()) forKey:container];
+/* a small file of the kernel's, whole, as text; NO when it cannot be read */
+static BOOL tree_linux_text(const char *path, char *text, long size) {
+    long fd = fl_dw_linux(56, -100, (long)path, 0x80000);   /* openat, O_RDONLY | O_CLOEXEC */
+    if (fd < 0) return NO;
+    long n = fl_dw_linux(63, fd, (long)text, size - 1);   /* read */
+    fl_dw_linux(57, fd, 0, 0);   /* close */
+    text[n > 0 ? n : 0] = 0;
+    return n > 0;
 }
 
-static void tree_ax_walk(id container, CGRect clip, int depth, NSInteger parent, BOOL shown, tree_state_t *s) {
-    if (depth > 120 || TREE_FULL(s) || s->ax_budget_hit) return;
-    NSNumber *slow_at = tree_ax_slow ? [tree_ax_slow objectForKey:container] : nil;
-    if (slow_at && CFAbsoluteTimeGetCurrent() - slow_at.doubleValue < TREE_AX_SLOW_RETRY_S) {
-        ++s->ax_skipped;
-        [s->ax_slow_classes addObject:@(class_getName([container class]))];
-        return;
+/* where the kernel counts how long this phone's processes waited for a processor (its control group), or "" (main queue only) */
+static char tree_ax_group[640];
+
+static double tree_ax_now(void *look) {
+    (void)look;
+    return fl_real_now();
+}
+
+static int tree_ax_text(void *look, int which, char *to, int size) {
+    (void)look;
+    return tree_linux_text(which == AX_THREAD ? "/proc/thread-self/schedstat" : tree_ax_group, to, size);
+}
+
+/* one container in one read: what the walk needs to ask it (main queue only) */
+@interface FrostlineTreePart : NSObject {
+@public
+    ax_part_t part;
+    tree_state_t *s;
+    id container;
+    NSArray *elements;
+    NSMutableDictionary<NSNumber *, NSArray<UIView *> *> *pending;   /* the views its list declares, by their place in it */
+    CGRect clip;
+    int depth;
+    NSInteger parent, me;
+    BOOL shown, here, automation;
+}
+@end
+@implementation FrostlineTreePart
+@end
+
+static ax_memory_t *tree_ax_memory(void *look, void *walk, int make) {
+    static NSMapTable *memories;   /* weak container, by identity -> ax_memory_t */
+    (void)look;
+    id container = ((__bridge FrostlineTreePart *)walk)->container;
+    if (!memories) {
+        if (!make) return NULL;
+        memories = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+                                         valueOptions:NSPointerFunctionsStrongMemory];
     }
-    CFAbsoluteTime c0 = CFAbsoluteTimeGetCurrent();
+    NSMutableData *memory = [memories objectForKey:container];
+    if (!memory && make) [memories setObject:memory = [NSMutableData dataWithLength:sizeof(ax_memory_t)] forKey:container];
+    return memory.mutableBytes;
+}
+
+static void tree_ax_left_out(void *look, void *walk) {
+    [((tree_state_t *)look)->ax_slow_classes addObject:@(class_getName([((__bridge FrostlineTreePart *)walk)->container class]))];
+}
+
+static long tree_ax_list(void *walk) {
+    FrostlineTreePart *p = (__bridge FrostlineTreePart *)walk;
+    tree_state_t *s = p->s;
     BOOL automation = NO, declared = NO;
-    NSArray *elements = tree_ax_elements(container, clip, s, &automation, &declared);
-    if (!elements.count) return;
+    p->elements = tree_ax_elements(p->container, p->clip, s, &automation, &declared);
+    p->automation = automation;
+    if (!p->elements.count) return 0;
     ++s->ax_containers;
-    double spent = CFAbsoluteTimeGetCurrent() - c0;
-    int slow_elements = 0;   /* L4-0133 */
-    s->ax_s += spent;
-    if (spent >= TREE_AX_SLOW_CONTAINER_S) {   /* building the element list alone was slow */
-        if (!s->all) tree_ax_slow_mark(container);   /* review #1193: an unbanded `all` read is slow by design; it must not hide the container from the next default read */
-        ++s->ax_skipped;
-        [s->ax_slow_classes addObject:@(class_getName([container class]))];
-        return;
-    }
-    NSMutableDictionary<NSNumber *, NSArray<UIView *> *> *pending = nil;
-    if (declared && [container isKindOfClass:[UIView class]] && elements.count <= 4000 && depth <= 90) {
-        for (NSUInteger index = 0; index < elements.count; ++index) {
-            id element = elements[index];
-            if (![element isKindOfClass:[UIView class]] || [s->ax_ordered_views containsObject:element]) continue;
-            NSArray<UIView *> *path = tree_view_path(container, element);
+    if (declared && [p->container isKindOfClass:[UIView class]] && p->elements.count <= 4000 && p->depth <= 90) {
+        for (NSUInteger index = 0; index < p->elements.count; ++index) {
+            id element = p->elements[index];
+            if (![element isKindOfClass:[UIView class]] || [s->ax_ordered_views containsObject:element] || [s->entered containsObject:element]) continue;
+            NSArray<UIView *> *path = tree_view_path(p->container, element);
             if (!path) continue;
-            if (!pending) pending = [NSMutableDictionary dictionary];
+            if (!p->pending) p->pending = [NSMutableDictionary dictionary];
             if (!s->ax_ordered_views)
                 s->ax_ordered_views = [NSHashTable hashTableWithOptions:NSHashTableObjectPointerPersonality];
-            pending[@(index)] = path;
+            p->pending[@(index)] = path;
             [s->ax_ordered_views addObject:element];
         }
     }
-    for (NSUInteger index = 0; index < elements.count; ++index) {
-        if (TREE_FULL(s)) break;
-        if (CFAbsoluteTimeGetCurrent() > s->ax_deadline) {
-            s->ax_budget_hit = YES;
-            break;
-        }
-        id e = elements[index];
-        if ([e isKindOfClass:[UIView class]]) {
-            NSArray<UIView *> *path = pending[@(index)];
-            if (path) {
-                [pending removeObjectForKey:@(index)];
-                tree_walk_declared_view(path, clip, depth, parent, shown, s);
-            }
-            continue;
-        }
-        /* lab 4 L4-0150: one element, one node. MEASURED Pocket Casts Profile (canon4.26, lab 4 t51 objc verb): the same
-         * UITableTextAccessibilityElement ("Files", 0x6833f3890) and SwiftUI.AccessibilityNode ("Dismiss", 0x6833fca80) are
-         * returned by two and three containers (the table, its cell, the hosting views), so the tree listed every row 2-3x;
-         * XCUITest lists each element once. The first container to return it keeps it (its subtree was walked there). */
-        if (s->ax_seen) {
-            if ([s->ax_seen containsObject:e]) { ++s->ax_dups; continue; }
-            [s->ax_seen addObject:e];
-        }
-        ++s->visited;
-        CFAbsoluteTime e0 = CFAbsoluteTimeGetCurrent();
-        CGRect r = CGRectZero;
-        CGPoint activation = CGPointMake(NAN, NAN);
-        NSString *label = nil, *ident = nil, *value = nil, *hint = nil;
-        UIAccessibilityTraits traits = 0;
-        BOOL hidden = NO, element = NO;
-        @try {
-            r = [e accessibilityFrame];
-            activation = [e accessibilityActivationPoint];
-            label = [e accessibilityLabel];
-            if (![label isKindOfClass:[NSString class]] || !label.length) label = nil;
-            value = tree_clip([e accessibilityValue]);
-            hint = tree_clip([e accessibilityHint]);
-            if ([e respondsToSelector:@selector(accessibilityIdentifier)]) ident = tree_clip([e accessibilityIdentifier]);
-            traits = [e accessibilityTraits];
-            /* lab 4 t90: automation parts are accessibilityElementsHidden (VoiceOver reads the combined element) but XCUITest
-             * lists them: MEASURED OutRun's "Terms of Service" link part, hidden YES, frame 48,465 153x21 */
-            hidden = automation ? NO : [e accessibilityElementsHidden];
-            element = [e isAccessibilityElement];
-        } @catch (NSException *exception) {
-            (void)exception;
-        }
-        double took = CFAbsoluteTimeGetCurrent() - e0;
-        s->ax_s += took;
-        spent += took;
-        if (took >= TREE_AX_SLOW_ELEMENT_S) {
-            if (!tree_ax_slow_once) tree_ax_slow_once = [NSHashTable weakObjectsHashTable];
-            if ([tree_ax_slow_once containsObject:container]) ++slow_elements;   /* slow in an earlier read too */
-            [tree_ax_slow_once addObject:container];
-            ++slow_elements;
-        }
-        BOOL slow = slow_elements >= 2 || spent >= TREE_AX_SLOW_CONTAINER_S;
-        if (!tree_rect_ok(r)) r = CGRectZero;
-        BOOL here = shown && !hidden;
-        CGRect seen = CGRectIntersection(r, clip);
-        BOOL onscreen = here && !CGRectIsNull(seen) && seen.size.width >= 1 && seen.size.height >= 1;
-        BOOL button = (traits & (UIAccessibilityTraitButton | UIAccessibilityTraitLink)) != 0;
-        NSInteger me = parent;
-        BOOL repeat = NO;   /* lab 4 t90: an automation part with its combined parent's label and no button trait */
-        if (label && !button && parent >= 0 && parent < (NSInteger)s->nodes.count && s->objects.count == s->nodes.count &&
-            s->objects[(NSUInteger)parent] == container && [s->nodes[(NSUInteger)parent][@"label"] isEqual:label]) repeat = YES;
-        if (!repeat && (s->all || (onscreen && (label || ident || value || button)))) {
-            NSMutableDictionary *n = [NSMutableDictionary dictionary];
-            n[@"i"] = @(s->nodes.count);
-            n[@"p"] = @(parent);
-            n[@"d"] = @(depth);
-            n[@"cls"] = @(class_getName([e class]));
-            n[@"ax"] = @YES;
-            n[@"f"] = @[tree_num(r.origin.x), tree_num(r.origin.y), tree_num(r.size.width), tree_num(r.size.height)];
-            if (onscreen) {
-                CGPoint c = CGPointMake(CGRectGetMidX(seen), CGRectGetMidY(seen));
-                if (isfinite(activation.x) && isfinite(activation.y) && CGRectContainsPoint(seen, activation)) c = activation;
-                n[@"c"] = @[tree_num(c.x), tree_num(c.y)];
-            }
-            n[@"vis"] = @(onscreen);
-            tree_set_label(n, label, s);
-            if (ident) n[@"id"] = ident;
-            if (value) n[@"value"] = value;
-            if (hint) n[@"hint"] = hint;
-            if (button) n[@"button"] = @YES;
-            if (traits & UIAccessibilityTraitLink) n[@"link"] = @YES;
-            if (traits & UIAccessibilityTraitHeader) n[@"header"] = @YES;
-            if (traits & UIAccessibilityTraitStaticText) n[@"statictext"] = @YES;
-            if (traits & UIAccessibilityTraitSelected) n[@"selected"] = @YES;
-            if (traits & UIAccessibilityTraitNotEnabled) n[@"disabled"] = @YES;
-            if (!element) n[@"container"] = @YES;
-            if (s->ax_hidden > 0) n[@"axhidden"] = @YES;   /* lab 4 L4-0150 */
-            me = (NSInteger)s->nodes.count;
-            ++s->ax_nodes;
-            [s->nodes addObject:n];
-            [s->objects addObject:e];
-            if (s->ax_host && s->ax_hosts) [s->ax_hosts setObject:s->ax_host forKey:e];   /* lab 2 t115: for the hit pass */
-        }
-        if (slow) {
-            if (!s->all) tree_ax_slow_mark(container);
-            ++s->ax_skipped;
-            [s->ax_slow_classes addObject:@(class_getName([container class]))];
-            break;
-        }
-        tree_ax_walk(e, clip, depth + 1, me, here, s);
-    }
-    for (NSArray<UIView *> *path in pending.objectEnumerator)
-        [s->ax_ordered_views removeObject:path.firstObject];
-    if (!slow_elements && !s->ax_budget_hit && !TREE_FULL(s) && spent < TREE_AX_SLOW_CONTAINER_S && tree_ax_slow_once) [tree_ax_slow_once removeObject:container];   /* L4-0133: fast all through */
+    return (long)p->elements.count;
 }
+
+static int tree_ax_kind(void *walk, long index) {
+    FrostlineTreePart *p = (__bridge FrostlineTreePart *)walk;
+    if (TREE_FULL(p->s)) return AX_FULL;
+    if (![p->elements[(NSUInteger)index] isKindOfClass:[UIView class]]) return AX_ASK;
+    return p->pending[@(index)] ? AX_VIEW : AX_NOTHING;
+}
+
+static void tree_ax_view(void *walk, long index) {
+    FrostlineTreePart *p = (__bridge FrostlineTreePart *)walk;
+    NSArray<UIView *> *path = p->pending[@(index)];
+    [p->pending removeObjectForKey:@(index)];
+    tree_walk_declared_view(path, p->clip, p->depth, p->parent, p->shown, p->s);
+}
+
+/* whether P can show an element that container BEFORE could not: BEFORE is hidden, or clipped to another piece of the screen */
+static BOOL tree_ax_shows_more(FrostlineTreePart *p, FrostlineTreePart *before) {
+    if (!p->shown || CGRectIsEmpty(p->clip)) return NO;
+    return !before->shown || !CGRectContainsRect(before->clip, p->clip) || (p->automation && !before->automation);
+}
+
+static int tree_ax_answer(void *walk, long index) {
+    FrostlineTreePart *p = (__bridge FrostlineTreePart *)walk;
+    tree_state_t *s = p->s;
+    id e = p->elements[(NSUInteger)index];
+    /* lab 4 L4-0150: one element, one node. MEASURED Pocket Casts Profile (canon4.26, lab 4 t51 objc verb): the same
+     * UITableTextAccessibilityElement ("Files", 0x6833f3890) and SwiftUI.AccessibilityNode ("Dismiss", 0x6833fca80) are
+     * returned by two and three containers (the table, its cell, the hosting views), so the tree listed every row 2-3x;
+     * XCUITest lists each element once. The first container to return it keeps it (its subtree was walked there); but one that
+     * was not listed there, because that container is hidden or shows another piece of the screen, is asked once more. */
+    id before = [s->ax_seen objectForKey:e];
+    if (before && (before == NSNull.null || !tree_ax_shows_more(p, before))) { ++s->ax_dups; return 0; }
+    [s->ax_seen setObject:before || s->all ? NSNull.null : p forKey:e];
+    ++s->visited;
+    CGRect r = CGRectZero;
+    CGPoint activation = CGPointMake(NAN, NAN);
+    NSString *label = nil, *ident = nil, *value = nil, *hint = nil;
+    UIAccessibilityTraits traits = 0;
+    BOOL hidden = NO, element = NO;
+    @try {
+        r = [e accessibilityFrame];
+        activation = [e accessibilityActivationPoint];
+        label = [e accessibilityLabel];
+        if (![label isKindOfClass:[NSString class]] || !label.length) label = nil;
+        value = tree_clip([e accessibilityValue]);
+        hint = tree_clip([e accessibilityHint]);
+        if ([e respondsToSelector:@selector(accessibilityIdentifier)]) ident = tree_clip([e accessibilityIdentifier]);
+        traits = [e accessibilityTraits];
+        /* lab 4 t90: automation parts are accessibilityElementsHidden (VoiceOver reads the combined element) but XCUITest
+         * lists them: MEASURED OutRun's "Terms of Service" link part, hidden YES, frame 48,465 153x21 */
+        hidden = p->automation ? NO : [e accessibilityElementsHidden];
+        element = [e isAccessibilityElement];
+    } @catch (NSException *exception) {
+        (void)exception;
+    }
+    if (!tree_rect_ok(r)) r = CGRectZero;
+    NSInteger parent = p->parent;
+    BOOL here = p->shown && !hidden;
+    CGRect seen = CGRectIntersection(r, p->clip);
+    BOOL onscreen = here && !CGRectIsNull(seen) && seen.size.width >= 1 && seen.size.height >= 1;
+    BOOL button = (traits & (UIAccessibilityTraitButton | UIAccessibilityTraitLink)) != 0;
+    p->here = here;
+    p->me = parent;
+    BOOL repeat = NO;   /* lab 4 t90: an automation part with its combined parent's label and no button trait */
+    if (label && !button && parent >= 0 && parent < (NSInteger)s->nodes.count && s->objects.count == s->nodes.count &&
+        s->objects[(NSUInteger)parent] == p->container && [s->nodes[(NSUInteger)parent][@"label"] isEqual:label]) repeat = YES;
+    if (repeat || !(s->all || (onscreen && (label || ident || value || button)))) return 1;
+    NSMutableDictionary *n = [NSMutableDictionary dictionary];
+    n[@"i"] = @(s->nodes.count);
+    n[@"p"] = @(parent);
+    n[@"d"] = @(p->depth);
+    n[@"cls"] = @(class_getName([e class]));
+    n[@"ax"] = @YES;
+    n[@"f"] = @[tree_num(r.origin.x), tree_num(r.origin.y), tree_num(r.size.width), tree_num(r.size.height)];
+    if (onscreen) {
+        CGPoint c = CGPointMake(CGRectGetMidX(seen), CGRectGetMidY(seen));
+        if (isfinite(activation.x) && isfinite(activation.y) && CGRectContainsPoint(seen, activation)) c = activation;
+        n[@"c"] = @[tree_num(c.x), tree_num(c.y)];
+    }
+    n[@"vis"] = @(onscreen);
+    tree_set_label(n, label, s);
+    if (ident) n[@"id"] = ident;
+    if (value) n[@"value"] = value;
+    if (hint) n[@"hint"] = hint;
+    if (button) n[@"button"] = @YES;
+    if (traits & UIAccessibilityTraitLink) n[@"link"] = @YES;
+    if (traits & UIAccessibilityTraitHeader) n[@"header"] = @YES;
+    if (traits & UIAccessibilityTraitStaticText) n[@"statictext"] = @YES;
+    if (traits & UIAccessibilityTraitSelected) n[@"selected"] = @YES;
+    if (traits & UIAccessibilityTraitNotEnabled) n[@"disabled"] = @YES;
+    if (!element) n[@"container"] = @YES;
+    if (s->ax_hidden > 0) n[@"axhidden"] = @YES;   /* lab 4 L4-0150 */
+    p->me = (NSInteger)s->nodes.count;
+    ++s->ax_nodes;
+    [s->nodes addObject:n];
+    [s->objects addObject:e];
+    [s->ax_seen setObject:NSNull.null forKey:e];
+    if (s->ax_host && s->ax_hosts) [s->ax_hosts setObject:s->ax_host forKey:e];   /* lab 2 t115: for the hit pass */
+    return 1;
+}
+
+static void tree_ax_walk(id container, CGRect clip, int depth, NSInteger parent, BOOL shown, tree_state_t *s);
+static void tree_ax_enter(void *walk, long index) {
+    FrostlineTreePart *p = (__bridge FrostlineTreePart *)walk;
+    tree_ax_walk(p->elements[(NSUInteger)index], p->clip, p->depth + 1, p->me, p->here, p->s);
+}
+
+static const ax_ops_t tree_ax_ops = { tree_ax_now, tree_ax_text, tree_ax_memory, tree_ax_left_out, tree_ax_list, tree_ax_kind, tree_ax_view,
+                                      tree_ax_answer, tree_ax_enter };
+
+/* the accessibility elements of a container; everything that ends the read of it is decided in ax_part_read */
+static void tree_ax_walk(id container, CGRect clip, int depth, NSInteger parent, BOOL shown, tree_state_t *s) {
+    if (depth > 120 || TREE_FULL(s) || s->ax.stopped) return;
+    FrostlineTreePart *p = [FrostlineTreePart new];
+    p->part.walk = (__bridge void *)p;
+    p->s = s;
+    p->container = container;
+    p->clip = clip;
+    p->depth = depth;
+    p->parent = parent;
+    p->shown = shown;
+    p->part.shown = shown && !CGRectIsEmpty(clip) ? (long)ceil(clip.size.width * clip.size.height) : 0;
+    [s->ax_parts addObject:p];
+    ax_part_read(&s->ax, &p->part);
+    for (NSArray<UIView *> *path in p->pending.objectEnumerator)
+        [s->ax_ordered_views removeObject:path.firstObject];
+    p->pending = nil;
+    if (!p->part.kept && p->part.count <= 0) [s->ax_parts removeLastObject];   /* most views: no elements, so nothing was added after it */
+}
+
 
 /* lab 4 L4-0105: a name for an unlabelled control from the control's own model, without the AX runtime (generic):
  *  - the view of a UIBarButtonItem (the items of every UINavigationBar and UIToolbar the walk meets, noted before their
@@ -1667,7 +2229,7 @@ static void tree_add_window(NSMutableArray *windows, NSMutableArray *sources, UI
     else if (![sources[at] containsObject:source]) [sources[at] addObject:source];
 }
 
-static void tree_into(NSMutableDictionary *result, BOOL all) {
+static void tree_into(NSMutableDictionary *result, BOOL all, double budget, long reader) {
     NSMutableArray *windows = [NSMutableArray array], *sources = [NSMutableArray array];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
@@ -1701,12 +2263,19 @@ static void tree_into(NSMutableDictionary *result, BOOL all) {
     tree_hit_windows = back_to_front;   /* the hit pass of this read and of the "hitnodes" verbs after it (main queue only) */
     tree_state_t state = { .all = all, .nodes = [NSMutableArray array], .objects = [NSMutableArray array], .scrollers = [NSMutableArray array],
                            .label_extra_remaining = TREE_LABEL_EXTRA_BUDGET,
-                           .webviews = [NSMutableArray array], .ax_deadline = CFAbsoluteTimeGetCurrent() + TREE_AX_BUDGET_S,
+                           .webviews = [NSMutableArray array], .ax_parts = [NSMutableArray array],
                            .ax_slow_classes = [NSMutableSet set], .unnamed_fields = [NSMutableArray array],
-                           .ax_seen = [NSHashTable hashTableWithOptions:NSHashTableObjectPointerPersonality],
+                           .ax_seen = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality | NSPointerFunctionsStrongMemory
+                                                            valueOptions:NSPointerFunctionsStrongMemory],
                            .ax_hosts = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality | NSPointerFunctionsStrongMemory
                                                              valueOptions:NSPointerFunctionsStrongMemory],
                            .entered = [NSHashTable hashTableWithOptions:NSHashTableObjectPointerPersonality] };
+    static ax_tour_t tours[2];   /* default reads, reads of all nodes (main queue only) */
+    if (tree_extended()) {
+        char group[512];
+        if (tree_linux_text("/proc/self/cgroup", group, sizeof(group))) ax_pressure_file(group, tree_ax_group, sizeof(tree_ax_group));
+        ax_read_begin(&state.ax, &tree_ax_ops, &state, &tours[all ? 1 : 0], all, budget, reader);
+    }
     NSMutableArray *summary = [NSMutableArray array];
     for (NSNumber *k in order) {
         UIWindow *w = windows[k.unsignedIntegerValue];
@@ -1760,6 +2329,7 @@ static void tree_into(NSMutableDictionary *result, BOOL all) {
         }
         front_nodes = state.nodes.count - front_from;
     }
+    if (tree_extended()) ax_read_end(&state.ax);
     if (!all) tree_drop_twins(&state);   /* lab 4 L4-0150 */
     if (tree_hit_request) {   /* lab 2 t115: "tree ... hit" (ui-tree --hit); otherwise verb "hitnodes" for the nodes a selector needs */
         CFAbsoluteTime hit0 = CFAbsoluteTimeGetCurrent();
@@ -1773,15 +2343,18 @@ static void tree_into(NSMutableDictionary *result, BOOL all) {
     if (state.pruned) result[@"pruned"] = @(state.pruned);   /* soak 11-25 (B18): skipped without being visited */
     result[@"ax_nodes"] = @(state.ax_nodes);
     result[@"ax_containers"] = @(state.ax_containers);
-    result[@"ax_ms"] = @((NSInteger)llround(state.ax_s * 1000.0));
+    result[@"ax_ms"] = @((NSInteger)llround(state.ax.real * 1000.0));
+    if (state.ax.held >= 0.001) result[@"ax_held_ms"] = @((NSInteger)llround(state.ax.held * 1000.0));
+    if (state.ax.left_out) result[@"ax_retry_ms"] = @((NSInteger)llround(state.ax.retry * 1000.0));   /* 0: at once */
     if (state.ax_banded) { result[@"ax_banded"] = @(state.ax_banded); result[@"ax_band_skipped"] = @(state.ax_band_skipped); }   /* perf(ax) */
     if (state.ax_band_fallback) result[@"ax_band_fallback"] = @(state.ax_band_fallback);
     if (state.scrollers.count) result[@"scrollers"] = state.scrollers;   /* perf(ax): for tap-label --scroll */
-    if (state.ax_skipped) result[@"ax_skipped"] = @(state.ax_skipped);
+    if (state.ax.left_out) result[@"ax_skipped"] = @(state.ax.left_out);
     if (state.ax_dups) result[@"ax_dups"] = @(state.ax_dups);        /* lab 4 L4-0150 */
     if (state.unhittable) result[@"unhittable"] = @(state.unhittable);   /* lab 2 t115 */
     if (state.ax_twins) result[@"axhidden_twins"] = @(state.ax_twins);
-    if (state.ax_budget_hit) result[@"ax_budget_hit"] = @YES;
+    if (state.ax.stopped) result[@"ax_budget_hit"] = @YES;   /* there was no time for the rest of the screen */
+    if (state.ax.rest) result[@"ax_rest"] = @YES;   /* this is that rest, for the reader who asked for it, and not a screen */
     if (state.ax_slow_classes.count) result[@"ax_slow"] = [[state.ax_slow_classes allObjects] sortedArrayUsingSelector:@selector(compare:)];
     result[@"extended"] = @(tree_extended());
     result[@"ax"] = ax_runtime_report();
@@ -1794,6 +2367,7 @@ static void tree_into(NSMutableDictionary *result, BOOL all) {
     tree_last_objects = state.objects;   /* kept until the next tree read (main queue only) */
     tree_last_nodes = state.nodes;       /* lab 2 t115 */
     tree_last_ax_hosts = state.ax_hosts;
+    tree_last_at = CFAbsoluteTimeGetCurrent();
     tree_last_webviews = state.webviews;
 }
 
@@ -3018,9 +3592,9 @@ static void remotehosts_into(NSMutableDictionary *result) {
  *
  * Every display-link tick walks the app's visible windows' layer trees (depth first, at most `layers` layers) and writes the
  * layers whose presentation values changed since the previous tick to /frames/frostline-motion.jsonl (one JSON object per
- * line). A layer under a running CA animation (its own or an ancestor's animationKeys) is read through -presentationLayer, so
- * the values are what the render server draws at that media time (the same animation evaluation, INFERRED from CA's model;
- * DisplayHost composes the app's committed tree plus those animations); other layers are read from the model tree.
+ * line). A layer that something moves, itself or an ancestor, is read through -presentationLayer (ms_moves), so the values are what the
+ * render server draws at that media time (the same evaluation, INFERRED from CA's model; DisplayHost composes the app's committed tree
+ * plus those animations); other layers are read from the model tree.
  *   {"k":"meta",...}                      once per segment: pid, screen, orientation, caps, clocks
  *   {"k":"L","id":7,"p":3,"c":"CALayer","v":"UILabel","ax":"Card","ai":"card","n":"name"}   first sight of a layer (and per segment)
  *   {"k":"F","n":12,"t":<CACurrentMediaTime>,"m":<CLOCK_MONOTONIC s>,"ts":<link.timestamp>,"tt":<link.targetTimestamp>,
@@ -3106,18 +3680,28 @@ static void ms_layer_record(CALayer *l, uint32_t i, uint32_t parent) {
     NSData *data = [o dataUsingEncoding:NSUTF8StringEncoding]; ms_write(data.bytes, data.length);
     ms.known[i] = 1; ms.lab_emitted++;
 }
-typedef struct { NSMutableString *ch; long count; } ms_walk_t;
+typedef struct { NSMutableString *ch; long count; CGPoint at; } ms_walk_t;   /* at: the window layer's own place on the screen */
+/* Does something move this layer on the screen? A CA animation, or a presentation modifier: UIKit slides the pages of a push, a pop and the
+ * zoom transition and opens its menus with modifiers and no animation key, the model values being the end from the first tick. Asking for keys
+ * alone, those looked like jumps (MEASURED on 26.5 over 8 movements: the keys miss 1 to 948 layer reads each, keys and modifiers 0 to 6). */
+@interface CALayer (FrostlineModifiers)
+- (NSArray *)presentationModifiers;
+@end
+static BOOL ms_moves(CALayer *l) {
+    static int asks = -1; if (asks < 0) asks = [CALayer instancesRespondToSelector:@selector(presentationModifiers)];
+    return l.animationKeys.count > 0 || (asks && l.presentationModifiers.count > 0);
+}
 static void ms_walk(CALayer *l, CALayer *root, uint32_t parent, BOOL anim, float eo, int depth, ms_walk_t *w) {
     if (w->count >= ms.cap_layers) { ms.truncated_layers++; return; }
     uint32_t i = ms_id(l);
     if (!i) return;
     w->count++;
     if (!ms.known[i]) ms_layer_record(l, i, parent);
-    BOOL a = anim || l.animationKeys.count > 0;
+    BOOL a = anim || ms_moves(l);
     CALayer *p = a ? (l.presentationLayer ?: l) : l;
     CALayer *r = a ? (root.presentationLayer ?: root) : root;
     CGRect f = [p convertRect:p.bounds toLayer:r];
-    CGPoint ro = r.frame.origin;   /* the window layer's own place on the screen */
+    CGPoint ro = a ? r.frame.origin : w->at;   /* asked once per window for what stands still: most layers, most of the time */
     CATransform3D m = p.transform;
     double sx = sqrt(m.m11 * m.m11 + m.m12 * m.m12), rot = atan2(m.m12, m.m11), sy = sx > 1e-9 ? (m.m11 * m.m22 - m.m12 * m.m21) / sx : 0;
     float op = p.opacity, e = eo * op; BOOL hid = p.isHidden;
@@ -3155,7 +3739,7 @@ static void ms_stop(const char *why);
         }
         [windows sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
             return a.windowLevel < b.windowLevel ? NSOrderedAscending : a.windowLevel > b.windowLevel ? NSOrderedDescending : NSOrderedSame; }];
-        @try { for (UIWindow *win in windows) ms_walk(win.layer, win.layer, 0, NO, 1.0f, 0, &w); }
+        @try { for (UIWindow *win in windows) { w.at = win.layer.frame.origin; ms_walk(win.layer, win.layer, 0, NO, 1.0f, 0, &w); } }
         @catch (NSException *x) { fprintf(stderr, "frostline-motion walk exception %s\n", x.name.UTF8String ?: "?"); }
     }
     /* layers seen last tick and not this one */
@@ -3465,10 +4049,13 @@ static void shake(NSMutableDictionary *result) {
     result[@"status"] = @"ok";
 }
 
+#include "backlight_level.h"
+
 /* `device lock` / `device unlock` (STEAL-4 P4): what SpringBoard tells apps when the device locks and unlocks. There is no
  * SpringBoard here, so the app's observer sets and posts the same notify names: com.apple.springboard.lockstate and
  * com.apple.springboard.hasBlankedScreen (state 1 locked, 0 unlocked), and com.apple.springboard.lockcomplete once locked. The
- * scene goes to the background through the display host's Home path (the core does that half). The tokens stay registered: notifyd
+ * scene goes to the background through the display host's Home path (the core does that half). The backlight level goes to 0
+ * and back with them (backlight_level.h): UIKit ends its own animations at once on a dark screen. The tokens stay registered: notifyd
  * drops a name's state when its last registration goes, and an app reads the state with notify_get_state on its own token. */
 static int lock_tokens[2] = {-1, -1};
 static void lock_state(NSMutableDictionary *result, NSString *argument) {
@@ -3484,6 +4071,7 @@ static void lock_state(NSMutableDictionary *result, NSString *argument) {
         if (s == NOTIFY_STATUS_OK) s = notify_post(names[i]);
         if (s != NOTIFY_STATUS_OK) failed++;
     }
+    if (fl_backlight_set(locked ? 0 : fl_backlight_on()) != NOTIFY_STATUS_OK) failed++;
     if (locked && notify_post("com.apple.springboard.lockcomplete") != NOTIFY_STATUS_OK) failed++;
     result[@"locked"] = @(locked);
     result[@"status"] = failed ? @"notify-failed" : @"ok";
@@ -3552,14 +4140,16 @@ static NSArray *own_applinks(void) {
     return out.array;
 }
 
-static void run_command_now(int n, NSString *verb, NSString *argument, uint64_t claimed) {
+typedef struct { uint64_t at; double real; } ti_claim_t;   /* when a command was claimed, on this process's clock and on the host's */
+
+static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_t claimed) {
 #if !FROSTLINE_HOSTED_TREE
     if ([verb isEqualToString:@"net-probe-origin-v1"]) {
         start_net_probe(n, argument);
         return;
     }
 #endif
-    double queued = ms_since(claimed);
+    double queued = ms_since(claimed.at);
     uint64_t start = mach_absolute_time();
     mark_started(n, queued);
     if (queued >= 1000 && [verb isEqualToString:@"tree"])
@@ -3716,7 +4306,9 @@ static void run_command_now(int n, NSString *verb, NSString *argument, uint64_t 
             }
             tree_hash_key = key.length ? key : nil;
             tree_hit_request = [[argument componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] containsObject:@"hit"];
-            tree_into(result, [argument hasPrefix:@"all"]);
+            long waits = ax_word(argument.UTF8String, "wait=");   /* how long the reader waits for this look, in ms */
+            double wait = waits ? (double)waits / 1000 : FROSTLINE_HOSTED_TREE ? 4 : 10;
+            tree_into(result, [argument hasPrefix:@"all"], ax_budget(wait, fl_real_now() - claimed.real), ax_word(argument.UTF8String, "on="));
             result[@"caps"] = @[@"caret", @"empty", @"focus"];   /* hid-typing: the caret verb; "empty" and "fid" on every text input node, "focus" on the focused one */
             NSArray *webs = [argument containsString:@"noweb"] ? nil : tree_last_webviews;
             void (^finish)(void) = ^{
@@ -3788,7 +4380,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, uint64_t 
 
 /* DJ friction B19 review (#1629): a text command on a focused web input first asks the page whether the field is secure (same rule as
  * the tree), then runs; every other command runs at once. ti_web_secure is set for that one command only. */
-static void run_command(int n, NSString *verb, NSString *argument, uint64_t claimed) {
+static void run_command(int n, NSString *verb, NSString *argument, ti_claim_t claimed) {
     BOOL text_verb = [verb isEqualToString:@"type"] || [verb isEqualToString:@"query"] || [verb isEqualToString:@"backspace"] ||
                      [verb isEqualToString:@"clear"] || [verb isEqualToString:@"return"];
     UIResponder *responder = text_verb ? current_first_responder() : nil;
@@ -3836,7 +4428,7 @@ static void *text_channel(void *unused) {
             fl_dir_watch_wait(&watch, TI_POLL_MS, TI_WATCH_RECHECK_MS, ti_watch_match, NULL);   /* any return: claim again */
             continue;
         }
-        uint64_t claimed = mach_absolute_time();
+        ti_claim_t claimed = { mach_absolute_time(), fl_real_now() };
         char buffer[8192] = {0};
         ssize_t count = claim_take_text(taken, buffer, sizeof(buffer));
         int n = next++;
@@ -4493,11 +5085,13 @@ __attribute__((constructor)) static void frostline_text_input_install(void) {
     return;
 #endif
     ax_runtime_enable();   /* lab 3 0200: before UIKit initializes accessibility (see the tree comment) */
+    ax_runtime_saved_off();
     ax_runtime_after_first_frame();   /* ax-launch-cost */
     ax_host_ask_install();   /* np1 tab ids */
     fsc_start();   /* lab 2 t152: the hosted scene's client process (FROSTLINE_SCENE_CLIENT=0 = off) */
     kf_install();   /* lab 2 t114 */
 #if !FROSTLINE_HOSTED_TREE
+    dispatch_async(dispatch_get_main_queue(), ^{ fl_backlight_app_started(); });   /* the main queue runs only after every initializer */
     lg_install();   /* density-budget: the display-link governor (FROSTLINE_LINK_GOVERNOR=1) */
 #endif
     const char *config = getenv("LINUX_UI_OBSERVER_HW_KEYBOARD");

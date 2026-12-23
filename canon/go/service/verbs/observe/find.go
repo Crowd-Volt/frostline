@@ -25,9 +25,12 @@ type searched struct {
 
 // noMatch is the failure of a search that found nothing.
 func noMatch(label string, screen *ports.Screen, report *observe.ScrollReport) *service.Failure {
-	failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).With("visible", encode(observe.VisibleNames(screen.Nodes, 60)))
+	failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s%s", observe.PyRepr(label), report.Note(), screen.Cut.But())).With("visible", encode(observe.VisibleNames(screen.Nodes, 60)))
 	if report != nil {
 		failed.Set("scroll", encode(report))
+	}
+	if screen.Cut != nil {
+		return failed.With("truncated", encode(true)).With("next", encode(screen.Cut.SearchNext(quote(label))))
 	}
 	return failed.With("next", encode("frostline look   (the visible labels), or wait LABEL --timeout 10"))
 }
@@ -50,22 +53,46 @@ func (v *Verbs) seek(ctx context.Context, c *service.Request, r *run, obs ports.
 	return found, nil, nil
 }
 
-// search reads the screen until a label matches or the deadline passes, and with --drawn until a match holds ink.
+// restTime is how long a search goes on after its deadline with the rest of a screen that a look had no time for.
+const restTime = 10 * time.Second
+
+// search reads the screen until a label matches or the deadline passes, and with --drawn until a match holds ink. Without an answer at
+// the deadline it still reads the rest of a screen that one look had no time for, unless the caller counts the matches.
 func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *findArgs, deadline time.Time) (searched, *service.Failure) {
 	label, contains := deref(args.Label), flag(args.Contains)
 	tw := newTreeWait(obs, r.clock, 300*time.Millisecond)
+	if !args.Indexed && !flag(args.Unique) {
+		tw.reader = readerNumber(r.clock.Now())
+	}
 	out := searched{drawn: map[observe.NodeID]bool{}}
+	late := false // a look after the deadline, for the rest of a screen
 	for {
+		var read ports.Screen
 		var err error
-		if r.clock.Now().Before(deadline) {
-			out.screen, err = tw.read(ctx, false, false)
-		} else {
-			out.screen, err = tw.last(ctx, false)
+		switch {
+		case late:
+			read, err = tw.read(ctx, true, false)
+		case r.clock.Now().Before(deadline):
+			read, err = tw.read(ctx, false, false)
+		default:
+			read, err = tw.last(ctx, false)
 		}
 		if err != nil {
+			if late {
+				return out, nil //nolint:nilerr // the screen from the top is the answer
+			}
 			return out, readFailure(err)
 		}
-		out.hits = observe.MatchWithSubstring(out.screen.Nodes, label, contains)
+		out.hits = observe.MatchWithSubstring(read.Nodes, label, contains)
+		if out.screen = tw.top; len(out.hits) != 0 {
+			out.screen = read // the matches are its nodes
+		}
+		if len(out.hits) == 0 && tw.goesOn() && (!late || read.Cut.IsRest()) && ctx.Err() == nil &&
+			!r.clock.Now().Before(deadline) && r.clock.Now().Before(deadline.Add(restTime)) {
+			late = true
+			_ = r.clock.Wait(ctx, tw.gap())
+			continue
+		}
 		if len(out.hits) != 0 && flag(args.Drawn) {
 			// A label in the tree is not proof the app drew it: one match needs ink in its frame on the current frame, and every match
 			// stays a candidate (an empty text field has no ink of its own while its caption does).

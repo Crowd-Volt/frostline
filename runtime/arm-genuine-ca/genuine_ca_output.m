@@ -153,6 +153,9 @@ static struct {
     int settleMs,settleFull,clippedSinceFull; uint64_t lastChangeNS,settles;
     int boxTop,animShape,postWanted,postValid; int32_t post[4];
     uint64_t animClipped,postGrown; void (*dtor)(void *);
+    /* The function these islands sit in also draws what an app asks for: snapshotView's copies, captures. ask = the target of our
+     * own render while it is in flight, own = the update that render prepared, others = updates of somebody else (cvdmg_own) */
+    _Atomic uint64_t ask; void *_Atomic own; _Atomic unsigned others,othersNew;
 } cvdmg;
 static void cvdmg_rect_union(int32_t a[4],const int32_t b[4]) {   /* a |= b (x,y,w,h; empty = w or h <= 0) */
     if(b[2]<=0 || b[3]<=0)return;
@@ -169,7 +172,22 @@ static void cvdmg_rect_clamp(int32_t r[4],int32_t margin,int32_t w,int32_t h) { 
     r[0]=(int32_t)x0;r[1]=(int32_t)y0;r[2]=(int32_t)(x1-x0);r[3]=(int32_t)(y1-y0);
 }
 static int cvdmg_contains(const int32_t o[4],const int32_t i[4]);
+/* cvdmg-own-begin (compiled by canon/stack/runner/tests/test_view_copies.py) */
+/* Is this update our render? Ours is in flight and has our target's size. Every other one keeps QuartzCore's own area: with our clip box a
+ * copy of a view was filled for the 402 px of our 1x target and the rows our last frame had needed, the rest stayed empty (MEASURED: a
+ * 600x390 px copy came out 402x114 after a change in rows 90 to 110, whole after a full render). */
+static int cvdmg_own(void *upd,const void *fullShape) {
+    uint64_t ask=atomic_load(&cvdmg.ask);int32_t b[4]={0};
+    if(fullShape)cvdmg.shapeBounds(fullShape,b);
+    if(ask && b[2]==(int32_t)(ask>>32) && b[3]==(int32_t)(uint32_t)ask){atomic_store(&cvdmg.own,upd);return 1;}
+    atomic_store(&cvdmg.own,NULL);   /* updates live on the server's stack: the next one can have the address of our last */
+    unsigned n=atomic_fetch_add(&cvdmg.others,1);atomic_store(&cvdmg.othersNew,1);
+    if(n<8)fprintf(stderr,"frostline-damage-other n=%u target=%d,%d,%d,%d asked=%ux%u\n",n+1,b[0],b[1],b[2],b[3],(unsigned)(ask>>32),(unsigned)ask);
+    return 0;
+}
+/* cvdmg-own-end */
 static void cvdmg_union(void *slot,const void *fullShape) {
+    if(!cvdmg_own((char *)slot-0x10,fullShape)){cvdmg.unite(slot,fullShape);return;}
     /* L4-0085: the snapshot update's own damage, before the forced full union (top-down display pixels, like the query) */
     int32_t pb[4]={0};const void *sh=*(const void *const *)slot;if(sh)cvdmg.shapeBounds(sh,pb);
     cvdmg_rect_clamp(pb,0,cvdmg.tw,cvdmg.th);cvdmg.preValid=1;
@@ -240,6 +258,8 @@ static void cvPublishAnimationPending(void) {
     if(wrote==2 && rename("/frames/animation-pending.tmp","/frames/animation-pending")==0)published=pending;
 }
 static void cvdmg_post(void *upd) {
+    void *own=upd;   /* not our frame: its next time is not our clock's */
+    if(atomic_load(&cvdmg.hooked) && !atomic_compare_exchange_strong(&cvdmg.own,&own,NULL)){cvdmg.dtor(upd);return;}
     if(cvdmg.postWanted){cvdmg.postWanted=0;int32_t b[4]={0};const void *sh=*(const void *const *)((char *)upd+0x10);
         if(sh)cvdmg.shapeBounds(sh,b);cvdmg_rect_clamp(b,0,cvdmg.tw,cvdmg.th);memcpy(cvdmg.post,b,16);cvdmg.postValid=1;}
     if(cvclk.on){double nt=cvclk.nextTime(upd);cvclk.next=nt==nt && nt<1e300?nt:HUGE_VAL;cvclk.media=*(const double *)((const char *)upd+0x50);cvclk.hits++;}
@@ -369,7 +389,7 @@ static int cvDemandOwed(void) {return cvDemand.st.seen!=cvDemand.st.served;}   /
 
 static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
                           uint32_t flags, uint32_t options) {
-    if(cvDemand.armed) {
+    if(cvDemand.armed && (!atomic_load(&cvdmg.hooked) || atomic_load(&cvdmg.own)==update)) {   /* only our own frame may go undrawn */
         cvDemand.skipped=1;
         return 1;  /* let QuartzCore finish and destroy its prepared update */
     }
@@ -403,6 +423,27 @@ static void cvDemandInstall(const void *base) {
     cvDemand.installed=!error;   /* a refused hook renders every tick, as before */
     fprintf(stderr,"frostline-render-demand install=%d\n",error);
     if(cvDemand.installed)(void)cvDemandPage(nowNS());   /* the page is open before the first render, not at the second */
+}
+
+/* cvcard-begin (compiled by canon/stack/runner/tests/test_card_search.py) */
+/* QuartzCore looks for a graphics card for every picture an app asks for: snapshotView, and the copy a navigation bar takes of itself at
+ * each push and pop (CAMetalContextCreate calls MTLCreateSystemDefaultDevice). MEASURED (26.5): 3 of the 12 ms the app waits for such a
+ * picture, about 9 ms more for the first one after a start. Metal remembers a card, not that there is none; this does, for the life of
+ * this DisplayHost. A card is never remembered here: QuartzCore asks each time and gets Metal's own answer. */
+static struct { void *(*ask)(void); _Atomic int none; } cvcard;
+static void *cvcard_device(void) {
+    if(atomic_load(&cvcard.none))return NULL;
+    void *card=cvcard.ask();
+    if(!card && !atomic_exchange(&cvcard.none,1))fprintf(stderr,"frostline-card none: not looked for again\n");
+    return card;
+}
+/* cvcard-end */
+DH_CACHE_TEXT("card.search-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x28cc4c, 0x28cc4c, 4);
+DH_CACHE_ISLAND("card.search", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x28cc4c, 16, 0x28cc4c);   /* cvdmg_island */
+static void cvcard_install(const void *base) {
+    *(void **)&cvcard.ask=(void *)((uintptr_t)base+0x2b2e0c);   /* where the pinned call goes: QuartzCore's stub for Metal's function */
+    int error=cvdmg_island(base,0x28cc4c,0x94009870u,(void *)cvcard_device);
+    if(error)fprintf(stderr,"frostline-card refused: %d (looked for at every picture)\n",error);
 }
 
 static int cvdmg_hook(const void *base) {
@@ -887,19 +928,23 @@ static void *cvstep_thread(void *unused) {
     }
     return NULL;
 }
-static const struct cvstepctl *cvstep_map_control(const char *timePage) {   /* raw Linux calls: a host path, as D251 */
+static const void *cvstep_map_page(const char *timePage,const char *suffix) {   /* raw Linux calls: a host path, as D251 */
     char path[340];
     if(!timePage || timePage[0]!='/' || strlen(timePage)>320)return NULL;
-    snprintf(path,sizeof path,"%s.step",timePage);
+    snprintf(path,sizeof path,"%s%s",timePage,suffix);
     long fd=cvstep_sys(CVSTEP_NR_OPENAT,-100 /* AT_FDCWD */,(long)path,0 /* O_RDONLY */|02000000 /* O_CLOEXEC */|0100000 /* O_NOFOLLOW */,0);
     if(fd<0)return NULL;
     long st[16]={0};   /* Linux arm64 struct stat: st_mode at byte 16, st_size at byte 48 */
-    const struct cvstepctl *c=NULL;
+    const void *c=NULL;
     if(!cvstep_sys(CVSTEP_NR_FSTAT,fd,(long)st,0,0) && (((uint32_t *)st)[4]&0170000)==0100000 && st[6]>=4096){
         long m=cvstep_sys6(CVSTEP_NR_MMAP,0,4096,1 /* PROT_READ */,1 /* MAP_SHARED */,fd,0);
-        if(m>0 && (unsigned long)m<(unsigned long)-4096L)c=(const struct cvstepctl *)m;
+        if(m>0 && (unsigned long)m<(unsigned long)-4096L)c=(const void *)m;
     }
     cvstep_sys(CVSTEP_NR_CLOSE,fd,0,0,0);
+    return c;
+}
+static const struct cvstepctl *cvstep_map_control(const char *timePage) {
+    const struct cvstepctl *c=cvstep_map_page(timePage,".step");
     if(c && (c->magic!=0x43534c46u || c->version!=1))c=NULL;
     return c;
 }
@@ -1445,6 +1490,7 @@ static int cvNativeRecording(void) {
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(cvclk.on)cvDemandInstall(_base);
+    cvcard_install(_base);
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
     _port=_api.serverPort(NULL);mach_port_type_t type=0;
@@ -2160,6 +2206,8 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(dmgOk && cvclk.due && (dmgBox[2]<=0 || dmgBox[3]<=0)){dmgBox[0]=0;dmgBox[1]=0;dmgBox[2]=(int32_t)_width;dmgBox[3]=1;cvclk.forced++;}
     /* L4-0081: render only the damage (padded), keep the presented pixels elsewhere. Needs a presented baseline; after a
      * fallback (a native shot, a render the island did not see) the next frame renders in full. */
+    /* somebody else's update may have consumed damage of the contexts it drew (see preValid above): the next frame is full */
+    if(atomic_exchange(&cvdmg.othersNew,0) && cvdmg.fallback<1)cvdmg.fallback=1;
     /* L4-0089 settle refresh (diagnostic, FROSTLINE_DAMAGE_SETTLE_MS, default 0 = off): once nothing has changed on screen
      * for that long after a clipped frame was presented, one frame is rendered in full. Clips that start at row 0 (the
      * island) made clipped renders exact, so this is off by default. */
@@ -2216,9 +2264,12 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     BOOL testFail=!_previous && testFailFirst>0 && testFailFirst--;
     cvDemand.armed=suppress && !testFail;
     cvDemand.skipped=0;
-    if(testFail || ![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
-        !_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
-            0,0,&CATransform3DIdentity,0.0,0)) {
+    atomic_store(&cvdmg.ask,(uint64_t)_width<<32|(uint32_t)_height);
+    BOOL drawn=!testFail && [displayName isEqual:_geometry[@"name"]] && [(id)_context layer]==root &&
+        _renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
+            0,0,&CATransform3DIdentity,0.0,0);
+    atomic_store(&cvdmg.ask,0);
+    if(!drawn) {
         /* lab 3 L3-0315: before the first copy, a failed render is the server not having the hosted context yet (the app's
          * first client-settings diff can name its layer before its first commit reached the server). It was EIO, which ended
          * the first-frame state for good: every later diff was refused and the display never rendered while the app was
@@ -2407,7 +2458,9 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     static void (*glassScale)(int);static int glassLooked;
     if(!glassLooked){glassLooked=1;*(void **)&glassScale=dlsym(RTLD_DEFAULT,"frostline_glass_render_scale");}
     if(glassScale)glassScale((int)n);
+    atomic_store(&cvdmg.ask,(uint64_t)W<<32|H);
     BOOL ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
+    atomic_store(&cvdmg.ask,0);
     if(glassScale)glassScale(1);
     if(!ok)*why="render failed";
     return ok;
@@ -2515,11 +2568,11 @@ static int cvPacingMode(void) {
 }
 /* scene tap (DESIGN-scene-stream phase A; scene_tap.h, scene_tap_qc.h): while a host reader holds the lease on
  * /frames/scene.demand, each pacing tick walks the contexts whose changed seed moved and appends FLS1 messages to the ring
- * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second). No lease, no page or a torn page:
+ * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second, and at once when the clock's rate changes). No lease, no page or a torn page:
  * nothing runs. A pin self-check that fails turns it off for the device. */
 #include "scene_tap_qc.h"
 static struct { int init, active, refused_logged, wfail, armed, res_logged; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks;
-                 uint64_t settle[STQ_SETTLE_WALKS + 2]; uint64_t after[3]; double media_at; } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
+                 uint64_t settle[STQ_SETTLE_WALKS + 2]; uint64_t after[3]; double media_at, clockRate, clockMedia; } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
 /* a ring write that fails (ENOSPC, EIO): the viewer's state is no longer ours, so the next commit is a SNAPSHOT, and the
  * tick counts as a strike (st_tick_end) so a full /frames is not re-walked every tick */
 static int cvst_put(const uint8_t *m, size_t n) {
@@ -2527,6 +2580,7 @@ static int cvst_put(const uint8_t *m, size_t n) {
     return 0;
 }
 static int cvst_emit(void *ctx, const uint8_t *m, size_t n) { (void)ctx; return cvst_put(m, n); }
+static int cvst_room(void *ctx, size_t n, size_t keep) { (void)ctx; return st_demand_room(&cvst.d, &cvst.r, n, keep); }
 static int cvst_u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
 /* the lease ended (or the tap turned off): BYE, the ring back to its header, every buffer freed */
 static void cvst_end(const char *why) {
@@ -2568,6 +2622,17 @@ static void cvxs_wire(stq *q) {
     }
     if (cvxs.looked > 0) { q->surf_seed = cvxs_seed; q->surf_lock = cvxs_lock; q->surf_unlock = cvxs_unlock; }
 }
+/* how fast media runs against the host's clock now (scene_tap.h st_clock_rate) */
+static double cvst_rate(void) {
+    static const uint64_t *page; static double n; static int looked;
+    if (!looked) {
+        looked = 1;
+        const char *e = getenv("FROSTLINE_TIME_SCALE"); n = e ? atof(e) : 1;
+        page = cvstep_map_page(getenv("FROSTLINE_TIME_PAGE"), "");
+        if (page && page[1] != 0x3247415053544632ull) page = NULL;   /* TimePage.MAGIC */
+    }
+    return st_clock_rate(page, n, cvstep_on() && atomic_load_explicit(&cvStepCtl->take, memory_order_acquire));
+}
 static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *), uint32_t (*changed)(void *), uint32_t (*commit)(void *), const uint32_t *ids,
                       unsigned n, uint32_t owned, uint32_t w, uint32_t h, unsigned scale, uint64_t now) {
     if (cvst.init < 0) return;
@@ -2580,7 +2645,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         void *(*root)(void *) = dlsym(image, "CARenderContextGetRootLayer");
         if (st_tap_init(&cvst.t) || stq_init(&cvst.q, &stq_pins_23F77, byId, rel, lk, ulk, root)) {
             cvst.init = -1; fprintf(stderr, "frostline-scene-tap off\n"); return; }
-        cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvxs_wire(&cvst.q); cvst.init = 1;
+        cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvst.q.room = cvst_room; cvxs_wire(&cvst.q); cvst.init = 1;
         /* glass B's resolver (portal and match-animation sources); FROSTLINE_SCENE_RESOLVER=0 leaves it off (C21's baseline) */
         const char *re = getenv("FROSTLINE_SCENE_RESOLVER"); if (!re) re = getenv("FROSTLINE_CHILD_ENV_FROSTLINE_SCENE_RESOLVER");
         if (re && !strcmp(re, "0") && cvst.q.res == 1) cvst.q.res = 0;
@@ -2595,6 +2660,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         if (st_ring_open(&cvst.r, "/frames/scene.fls1", "/frames/scene.tick", 32ull << 20, now)) return;
         cvst.active = 1; dem = 2;
     }
+    st_demand_slowest(&cvst.d, &cvst.r, now);   /* pictures wait for this reader */
     double now_media = CACurrentMediaTime(), media = stq_commit_media(cvst.media_at, now_media, cvst.t.media);   /* the commit's */
     cvst.wfail = 0;
     if (dem == 2) {
@@ -2615,10 +2681,12 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
     if (cvst.q.res < 0 && !cvst.res_logged) {
         cvst.res_logged = 1;
         fprintf(stderr, "frostline-scene-tap resolver off: %s\n", cvst.q.res_off == 1 ? "a pin is missing" : "a table check failed"); }
-    if (now - cvst.clockNS >= 1000000000ull) {
-        cvst.clockNS = now; st_buf m = {0}; st_msg_clock(&m, now_media, now, scale, 0); cvst_put(m.p, m.n); free(m.p); }
+    double rate = cvst_rate();
+    if (st_clock_due(rate, cvst.clockRate, now_media, cvst.clockMedia, now, cvst.clockNS)) {
+        cvst.clockNS = now; cvst.clockRate = rate; cvst.clockMedia = now_media;
+        st_buf m = {0}; st_msg_clock(&m, now_media, now, rate, 0); cvst_put(m.p, m.n); free(m.p); }
     if (now - cvst.statNS >= 5000000000ull) {
-        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu surf_reads=%llu surf_hits=%llu surf_cpu_ms=%.2f surf_kb=%llu surf_other=%llu surf_wait=%llu surf_spent=%llu surf_seeds=%llu surf_checks=%llu scratch_kb=%llu settle=%llu/%llu/%llu/%llu after=%llu/%llu/%llu\n",
+        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu surf_reads=%llu surf_hits=%llu surf_cpu_ms=%.2f surf_kb=%llu surf_other=%llu surf_wait=%llu surf_spent=%llu surf_seeds=%llu surf_checks=%llu scratch_kb=%llu settle=%llu/%llu/%llu/%llu after=%llu/%llu/%llu ring_waits=%llu\n",
             (unsigned long long)cvst.walks, cvst.walkNS / 1e6, (unsigned long long)cvst.q.layers, (unsigned long long)cvst.q.skipped_ctx,
             (unsigned long long)cvst.q.img_new, (unsigned long long)(cvst.q.img_bytes >> 10), (unsigned long long)cvst.q.unsupported,
             (unsigned long long)cvst.t.commits, (unsigned long long)cvst.t.bytes, (unsigned long long)cvst.t.refused,
@@ -2626,7 +2694,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
             (unsigned long long)(cvst.q.surf_bytes >> 10), (unsigned long long)cvst.q.surf_other, (unsigned long long)cvst.q.surf_wait, (unsigned long long)cvst.q.surf_spent, (unsigned long long)cvst.q.surf_seeds, (unsigned long long)cvst.q.surf_checks,
             (unsigned long long)(cvst.q.scratch_cap >> 10), (unsigned long long)cvst.settle[0], (unsigned long long)cvst.settle[1],
             (unsigned long long)cvst.settle[2], (unsigned long long)cvst.settle[3], (unsigned long long)cvst.after[0],
-            (unsigned long long)cvst.after[1], (unsigned long long)cvst.after[2]);   /* after: no walk / one / one skipped for time */
+            (unsigned long long)cvst.after[1], (unsigned long long)cvst.after[2], (unsigned long long)cvst.q.ring_waits);   /* after: no walk / one / one skipped for time */
         if (cvst.statNS) {   /* glass B: counts only (C19), and each walked context's lock hold, p50/p99 of the last 4096 (C21) */
             static uint32_t hs[4096]; size_t hn = cvst.q.nhold < 4096 ? (size_t)cvst.q.nhold : 4096;
             memcpy(hs, cvst.q.hold, hn * sizeof hs[0]); qsort(hs, hn, sizeof hs[0], cvst_u32cmp);
@@ -2790,6 +2858,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
         cvPace.calmGen=wakeGen;
         cvPace.calm=cvQuietEnabled() && !want && !damage && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
             now-cvPace.lastDamageNS>=(uint64_t)CV_QUIET_CALM_MS*1000000ull && !cvNativeWanted && !cvNRecOn &&
+            !(cvst.active && stq_waits(&cvst.q)) &&   /* the scene tap still has pictures for a reader */
             !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
         cvPace.active=1;
     }

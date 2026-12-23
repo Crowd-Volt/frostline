@@ -476,6 +476,9 @@ func port(raw any, what string) (int, *Refusal) {
 	return n, nil
 }
 
+// runningMetro is cli/rn's RunningMetroFlag.
+const runningMetro = "--running-metro"
+
 func rnArgv(args map[string]any) ([]string, *Refusal) {
 	action, _ := args["action"].(string)
 	switch action {
@@ -491,7 +494,8 @@ func rnArgv(args map[string]any) ([]string, *Refusal) {
 	if r := known(args, "app", "port", "forward", "waitFor"); r != nil {
 		return nil, r
 	}
-	argv := []string{"rn", "up"}
+	// an agent that may write files here but has no shell must not get one through this tool: it opens what runs, it starts nothing
+	argv := []string{"rn", "up", runningMetro}
 	if app, given, r := text(args, "app"); r != nil || given {
 		if r != nil {
 			return nil, r

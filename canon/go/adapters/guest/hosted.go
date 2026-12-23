@@ -28,13 +28,14 @@ func ValidateHosted(data []byte, pid int, process string) (observe.HostedTree, e
 		Status  string            `json:"status"`
 		Nodes   []json.RawMessage `json:"nodes"`
 		Windows []observe.Window  `json:"windows"`
+		slowWire
 	}
 	if len(data) > maxReplyBytes || !utf8.Valid(data) || !strictJSON(data) || json.Unmarshal(data, &wire) != nil ||
-		wire.Status != "ok" || len(wire.Nodes) == 0 || len(wire.Nodes) > maxNodes {
+		wire.Status != "ok" || len(wire.Nodes) > maxNodes {
 		return observe.HostedTree{}, ErrInvalidTree
 	}
 	nodes, _ := decodeNodes(wire.Nodes)
-	if len(nodes) == 0 {
+	if len(nodes) == 0 && len(wire.Nodes) != 0 {
 		return observe.HostedTree{}, ErrInvalidTree
 	}
 	if len(process) > maxHostedProcess {
@@ -44,7 +45,8 @@ func ValidateHosted(data []byte, pid int, process string) (observe.HostedTree, e
 	if run != nil && (math.IsNaN(*run) || math.IsInf(*run, 0)) {
 		run = nil
 	}
-	return observe.HostedTree{PID: pid, Process: observe.TerminalText(process), Nodes: nodes, Windows: checkedWindows(wire.Windows), RunMS: run}, nil
+	return observe.HostedTree{PID: pid, Process: observe.TerminalText(process), Nodes: nodes, Windows: checkedWindows(wire.Windows), RunMS: run,
+		Cut: wire.cut()}, nil
 }
 
 // ValidateRemoteHosts checks the app's answer to remotehosts: where it hosts each remote layer context.

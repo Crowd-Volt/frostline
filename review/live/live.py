@@ -78,7 +78,12 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  for a paused or standby device in an overview
   POST   /v1/d/NAME/still        a PNG/JPEG body: the still to show while nothing streams it (take-over posts each frozen
                                  state's picture just before its pause)                                            host token only
-  GET    /v1/stats               sessions, frames, inputs and stream timings (measurement)                         host token only
+  GET    /v1/stats               sessions, frames, inputs and stream timings, bytes sent by source (measurement)   host token only
+  POST   /v1/stream/ID/pictures  {"device", "on": bool, "slow"?: bool}: whether stream ID (its X-Frostline-Stream header) is
+                                 sent that device's pictures: all, at most one each SLOW_PICTURE_S (slow), or none (on
+                                 false). A page that draws the whole screen from the scene turns them off, slow while it
+                                 cuts only a sliver, and on again when it cuts more: the newest picture comes at once.
+                                 Only the token that opened the stream may; a stream starts with them on
 
 The stream is the record format of `frostline live` itself: a JSON line, and when it has "bytes": N, exactly N bytes after it.
 Every record names its "device" and "source". Sources, per device:
@@ -135,6 +140,8 @@ DIST = HERE.parent / 'canvas' / 'dist'   # the browser app (review/canvas): the 
 LEASE_S = 45          # a lease lapses this long after the browser's last call
 TAP_HOLD_MS = 16      # the browser's press already happened: the device's touch is one display frame long
 IDLE_S = 15           # a device's live session ends this long after its last watcher and lease
+RETRY_S = (1, 1, 1, 2, 4, 8, 15, 30)   # the wait before the next live session, by how many in a row showed nothing: a device
+                      # that relaunches is back within the first ones; one that stays away costs the core a call each half minute
 MAX_TEXT = 200
 MAX_FRAME = 16 << 20
 MAX_LINE = 1 << 20
@@ -171,6 +178,7 @@ GRANT_CONNECTIONS = 8  # requests and streams one grant holds at once
 EVICT_AFTER_S = 1.0    # a connection younger than this is never ended for a new one: a host's has time to show its token
 STILL_BODY_S = 60      # a posted still's body arrives within this (others: HEADER_S for the head and body together)
 STREAMS_PER_GRANT = 4
+SLOW_PICTURE_S = 2.0   # a stream whose page draws all but a sliver of the screen gets at most one picture this often
 STREAMS_PER_HOST = 16
 PROCS_PER_DEVICE = 2   # CLI processes one device's input and stills may run at once
 MAX_JOBS = 4           # starts and stops running at once
@@ -647,6 +655,7 @@ class Device:
         self.inputs: queue.Queue = queue.Queue(INPUT_QUEUE)         # inputs waiting for a CLI one, sent one at a time, in order
         self.waiting = 0           # how many of those are queued or running: while any is, a touch queues behind it
         self.last_words = ''       # why the live session says it ended
+        self.asked = False         # somebody came to watch or drive since the last live session began
         self.takes: frozenset[str] = frozenset()   # the kinds the live session's stdin takes, as its first record says
         self.worker: threading.Thread | None = None
         self.held_until = 0.0      # when the core's hold of this device lapses, as last renewed (monotonic)
@@ -662,7 +671,7 @@ class Device:
     # the live session
     def want_session(self):
         with self.hub.cond:
-            self.wanted = time.monotonic()
+            self.wanted, self.asked = time.monotonic(), True
             if self.thread and self.thread.is_alive():
                 return
             self.thread = threading.Thread(target=self._sessions, name='live-' + self.name, daemon=True)
@@ -677,12 +686,13 @@ class Device:
             return not self.hub.stopped.is_set() and time.monotonic() - self.wanted < IDLE_S
 
     def _sessions(self):
+        empty = 0                                 # how many sessions in a row showed nothing
         while self.needed():
             p = subprocess.Popen([*self.hub.cli, *device_argv(self.name), 'live'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE)
             with self.hub.cond:
                 self.proc = p
-                self.sent, self.sent_n, self.last_words = {}, 0, ''
+                self.sent, self.sent_n, self.last_words, self.asked = {}, 0, '', False
                 self.hub.stats['sessions'] += 1
             threading.Thread(target=self._idle, args=(p,), daemon=True).start()
             why = ''
@@ -694,6 +704,7 @@ class Device:
                 if why not in ('', 'stdin ended'):     # this server did not end it
                     print('live: %s: the live session ended: %s' % (self.name, why), file=sys.stderr, flush=True)
                 with self.hub.cond:
+                    empty = 0 if self.last_frame or self.screen != 'shown' else empty + 1
                     self.proc, self.session, self.last_frame = None, None, None   # its picture ends with it
                     held, self.screen = self.screen, 'shown'
                     self.takes = frozenset()
@@ -705,8 +716,19 @@ class Device:
                     self.hub.emit(self.name, 'status', {'screen': 'shown'})
                 self.hub.emit(self.name, 'status', {'live': 0, 'why': why or 'the live session ended'},
                               told={'live': 0, 'why': 'the live session ended'})
-            if self.hub.stopped.wait(1.0):
+            if not self._rest(RETRY_S[min(empty, len(RETRY_S) - 1)]):
                 return
+
+    def _rest(self, seconds: int) -> bool:
+        """wait before the next live session, not past the moment somebody comes to watch or holds the device; False: the
+        server stops"""
+        for _ in range(seconds):
+            if self.hub.stopped.wait(1.0):
+                return False
+            with self.hub.cond:
+                if self.asked or self.lease_live():
+                    return True
+        return True
 
     def _idle(self, p: subprocess.Popen):
         while p.poll() is None:
@@ -961,8 +983,13 @@ class Stream:
     gets a SNAPSHOT, however large the base and slow the link. Its memory is bounded by VIEWER_BYTES +
     QUEUE_BYTES and, over all browsers, by QUEUED_BYTES: a catch-up that finds no room is not queued, and the tile shows frames."""
 
-    def __init__(self, hub: 'Hub', wants: dict[str, set[str]], session: str | None = None):
+    def __init__(self, hub: 'Hub', wants: dict[str, set[str]], session: str | None = None, owner: str | None = None):
         self.hub, self.wants = hub, wants
+        self.id = secrets.token_hex(8)       # the page names its stream by this (X-Frostline-Stream) to turn pictures off
+        self.owner = owner                   # the token that opened it (a grant's id, or 'host'): only it may
+        self.paused: set[str] = set()        # devices whose pictures this browser draws from their scene instead
+        self.slow: dict[str, float] = {}     # devices it gets a picture of each SLOW_PICTURE_S: when the last went
+        self.held: dict[str, tuple] = {}     # of those, the newest picture not sent yet (it goes when its time comes)
         self.session = session               # a grant's: it hears this device session only. None: the host's, which hears all
         self.queues: dict[str, deque] = {d: deque() for d in wants}    # (kind, record, whether it is a big catch-up's)
         self.qbytes: dict[str, int] = dict.fromkeys(wants, 0)          # queued and being written, without the catch-ups'
@@ -1030,11 +1057,39 @@ class Stream:
         """under hub.cond"""
         if lossless and name in self.stale or name in self.short and kind in SOURCES and SOURCES[kind].big:
             return                           # covered by the snapshot this device's sources start again from
+        if kind == 'frames' and name in self.paused:
+            return                           # the page draws this device from its scene: no pictures until it asks again
+        if kind == 'frames' and name in self.slow:
+            if time.monotonic() - self.slow[name] < SLOW_PICTURE_S:
+                self.held[name] = rec        # latest wins; next() sends it when its time comes
+                return
+            self.slow[name] = time.monotonic()
+            self.held.pop(name, None)
         if not lossless:                     # latest wins: an unsent record of the same kind is dropped, the new one goes last
             self.drop(name, kind)
         self.put(name, kind, rec)
         if self.qbytes[name] > QUEUE_BYTES or self.bytes > VIEWER_BYTES + QUEUE_BYTES:
             self.resync(name)
+
+    def pictures(self, name: str, on: bool, slow: bool = False):
+        """under hub.cond: send name's pictures to this browser (on), one each SLOW_PICTURE_S (slow), or none (the page draws
+        its whole screen from the scene). Turned on again, the newest picture goes at once: the page needs it for what it
+        could not draw"""
+        self.held.pop(name, None)
+        if not on:
+            self.slow.pop(name, None)
+            self.paused.add(name)
+            self.drop(name, 'frames')
+            return
+        was_off = name in self.paused
+        self.paused.discard(name)
+        if slow:
+            self.slow.setdefault(name, 0.0)
+        elif self.slow.pop(name, None) is None and not was_off:
+            return
+        dev = self.hub.devices.get(name)
+        if dev and dev.last_frame and dev.session and self.hears(dev.session):
+            self.offer(name, 'frames', dev.last_frame, False)
 
     def drop(self, name: str, kind: str):
         """under hub.cond: take the unsent record of a latest-wins kind back"""
@@ -1108,6 +1163,10 @@ class Stream:
             if name in self.stale and not self.ahead[name]:
                 self._restart(name)
         now = time.monotonic()
+        for name in [n for n in self.held if now - self.slow.get(n, 0.0) >= SLOW_PICTURE_S]:
+            self.slow[name] = now
+            self.drop(name, 'frames')
+            self.put(name, 'frames', self.held.pop(name))
         for name in [n for n, at in self.short.items() if at <= now]:
             dev = self.hub.devices.get(name)
             for kind in sorted(self.wants[name]):
@@ -1128,6 +1187,9 @@ class Stream:
         if lanes[at]:
             self.was[name] = lanes[at]
         size = len(entry[1][0]) + len(entry[1][1])
+        sent = self.hub.stats['sent']
+        kind = entry[0].split(' ')[0]
+        sent[kind] = sent.get(kind, 0) + size
         self.out, self.floor = (name, entry), self.spent[name]
         self.spent[name] += size
         return entry[1]
@@ -1162,7 +1224,7 @@ class Hub:
         self.queued_for: dict[str, int] = {}        # and of each device
         self.stats = {'sessions': 0, 'frames': 0, 'frame_bytes': 0, 'inputs': 0, 'input_ms': [], 'input_errors': 0,
                       'streams': 0, 'records': 0, 'resyncs': 0, 'ended': None, 'scene_sessions': 0,
-                      'scene_held_peak': 0, 'scene_short': 0, 'queued_peak': 0}
+                      'scene_held_peak': 0, 'scene_short': 0, 'queued_peak': 0, 'sent': {}}
         self.needs: dict[str, dict | None] = {}     # the agents' asks last told to the streams, by device
         self.key = key_id(token)
         self.proof_budget: dict[str, tuple[float, float]] = {}   # address -> (proofs it may still ask now, when that was)
@@ -1374,8 +1436,8 @@ class Hub:
             self.shed()
             self.cond.notify_all()
 
-    def open_stream(self, wants: dict[str, set[str]], session: str | None = None) -> Stream:
-        s = Stream(self, wants, session)
+    def open_stream(self, wants: dict[str, set[str]], session: str | None = None, owner: str | None = None) -> Stream:
+        s = Stream(self, wants, session, owner)
         with self.cond:
             self.streams.add(s)
             self.stats['streams'] += 1
@@ -1392,6 +1454,16 @@ class Hub:
                     if dev.screen != 'shown':   # after the live status, which a page takes as its screen shown
                         s.put(name, 'status screen', (self.line(name, 'status', {'screen': dev.screen}), b''))
         return s
+
+    def stream_pictures(self, sid: str, owner: str, name: str, on: bool, slow: bool = False) -> bool:
+        """stream sid's pictures of name on, slow or off; False when no open stream of owner's has that id and device"""
+        with self.cond:
+            s = next((x for x in self.streams if x.id == sid and x.owner == owner and name in x.wants), None)
+            if s is None:
+                return False
+            s.pictures(name, on, slow)
+            self.cond.notify_all()
+            return True
 
     def close_stream(self, s: Stream):
         with self.cond:
@@ -1893,6 +1965,7 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 self.send_header('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Frostline-Lease')
                 self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE')
                 self.send_header('Access-Control-Max-Age', '600')
+                self.send_header('Access-Control-Expose-Headers', 'X-Frostline-Stream')
             self.send_header('Vary', 'Origin')
             if getattr(self, '_authed', False):   # the edge (review/edge) trusts a connection by this alone, and strips it
                 self.send_header('X-Frostline-Authed', '1')
@@ -2140,17 +2213,18 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 return True
 
         def _stream(self, wants, who):
-            self.send_response(200)
-            self._cors()
-            self.send_header('Content-Type', 'application/x-frostline-live')
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('Content-Security-Policy', csp)
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Transfer-Encoding', 'chunked')
-            self.end_headers()
-            s = hub.open_stream(wants, hub.session_of(who))
-            last = time.monotonic()
-            try:
+            s = hub.open_stream(wants, hub.session_of(who), who[3] or 'host')
+            try:   # from here on: a browser gone before its headers went would leave its device watched for good
+                self.send_response(200)
+                self._cors()
+                self.send_header('X-Frostline-Stream', s.id)
+                self.send_header('Content-Type', 'application/x-frostline-live')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Security-Policy', csp)
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                last = time.monotonic()
                 while not hub.stopped.is_set():
                     if who[0] == 'grant' and hub.who(self.headers.get('Authorization', '')[7:].strip()) is None:
                         return                       # the grant ended: so does its stream
@@ -2190,6 +2264,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 return
             if m := re.fullmatch(r'/v1/d/([^/]+)/still', urlparse(self.path).path):
                 return self._post_still(who, unquote(m.group(1)))
+            if m := re.fullmatch(r'/v1/stream/([0-9a-f]{16})/pictures', urlparse(self.path).path):
+                return self._post_pictures(who, m.group(1))
             path = urlparse(self.path).path
             name, rest = self._device_path(path)
             # who may make this call is judged before its body is read: a refused caller sends no body here
@@ -2256,6 +2332,19 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                     return self._send(503, {'error': 'no-session', 'message': 'The device is not live yet; try again.'})
                 return self._send(202, {'ok': True})
             return self._send(404, {'error': 'not-found'})
+
+        def _post_pictures(self, who, sid: str):
+            """POST /v1/stream/ID/pictures {"device", "on"}: a page that draws the device from its scene stops its pictures"""
+            try:
+                body = self._body()
+            except ValueError as e:
+                return self._send(400, {'error': 'usage', 'message': str(e)})
+            name, on, slow = body.get('device'), body.get('on'), body.get('slow', False)
+            if not isinstance(name, str) or not isinstance(on, bool) or not isinstance(slow, bool):
+                return self._send(400, {'error': 'usage', 'message': 'send {"device": NAME, "on": true|false, "slow"?: true|false}'})
+            if not hub.stream_pictures(sid, who[3] or 'host', name, on, slow):
+                return self._send(404, {'error': 'not-found', 'message': 'No such stream of this link streams that device.'})
+            return self._send(200, {'ok': True, 'device': name, 'pictures': ('slow' if slow else True) if on else False})
 
         def do_DELETE(self):
             if not self._host_ok():

@@ -359,6 +359,8 @@ DIAGNOSTIC_TOKENS = frozenset({
     'cpu45', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
     'pbrec',   # P99: records every toolchain step into the prebuilt store (kit build only)
     'nopark',   # #2877: parking off for one launch (park: false); the recipe replays beside it, never keeps it
+    'applogs',   # up --app-logs: the app's own log lines, for one launch
+    'instantnav',   # up --instant-navigation: one launch without real pushes, never replayed on a later `up`
 })
 # logs./debuglogs.: a daemon's os_log mirrored to its stderr (L2-LS-0001, t50); core- (a lab bisect core, gone since #2352)
 # and job. (a launchd job by label, gone since item 6's launch path) are retired prefixes: a stored one would stop the launcher;
@@ -620,6 +622,29 @@ def tree_cut(reply: Mapping[str, Any]) -> dict[str, Any] | None:
     nxt = ("take a look --out PATH to see the screen, or narrow it: look lists only what is on screen (look --raw lists "
            "off-screen views too and is cut sooner); a very long list is the usual cause, so scroll it or close it first")
     return {'truncated': True, 'note': note, 'next': nxt}
+
+
+def unread_parts(reply: Mapping[str, Any]) -> list[str] | None:
+    """The slow parts that a tree read left out, or None when it lacks something that has no name (Go's observe.TreeCut.SameParts)."""
+    skipped, names = reply.get('ax_skipped'), sorted(n for n in reply.get('ax_slow') or [] if isinstance(n, str))
+    slow = type(skipped) is int and skipped > 0
+    if reply.get('truncated') or reply.get('hosted_unread') or reply.get('ax_rest') or slow != bool(names):
+        return None
+    return names
+
+
+def unread(reply: Mapping[str, Any]) -> str:
+    """What a tree read did not read, in the Go core's words (observe.TreeCut.Unread), or '' for a whole screen."""
+    if reply.get('truncated'):
+        return 'part of the app was not read: the screen has more than one read keeps'
+    skipped, unread = reply.get('ax_skipped'), 'part of the app was not read: '
+    slow, unfinished = type(skipped) is int and skipped > 0, reply.get('ax_budget_hit') in (1, True)
+    if not slow:
+        rest = unread + 'this look has only what the last one had no time for' if reply.get('ax_rest') in (1, True) else ''
+        return unread + 'there was no time for all of it in one look' if unfinished else str(reply.get('hosted_unread') or rest)
+    names = [''.join(c for c in n if c.isprintable())[:80] for n in reply.get('ax_slow') or [] if isinstance(n, str)][:16]
+    who = ', '.join(names[:3]) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
+    return f"{unread}{who or 'it'} answered too slowly" + (', and there was no time for all of the rest' if unfinished else '')
 
 
 def r_gc(ui, o, cfg):   # tooling lane (audit row 12)

@@ -47,6 +47,7 @@ import os
 import re
 import struct
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -151,19 +152,8 @@ def parse_macho(path: str | Path) -> dict:
     symbols: dict[str, int] = {}
     if symtab is not None:
         symoff, nsyms, stroff, strsize = symtab
-        for i in range(nsyms):
-            if symoff + 16 * (i + 1) > len(data):
-                break
-            n_strx, n_type, n_sect, n_desc, n_value = struct.unpack_from('<IBBHQ', data, symoff + 16 * i)
-            if n_strx == 0 or n_strx >= strsize or stroff + n_strx >= len(data):
-                continue
-            start = stroff + n_strx
-            end = data.find(b'\0', start, stroff + strsize)
-            if end < 0:
-                continue
-            name = data[start:end].decode('ascii', 'replace')
-            if name and (n_type & 0x0e) in (0x02, 0x0e):    # N_ABS / N_SECT
-                symbols.setdefault(name, n_value)
+        for name, value in _nlist_symbols(data[symoff:symoff + 16 * nsyms], data[stroff:stroff + strsize], nsyms):
+            symbols.setdefault(name, value)
 
     text = next((s for s in segments if s['name'] == '__TEXT'), None)
     base = text['vmaddr'] if text else (min((s['vmaddr'] for s in segments), default=0))
@@ -181,6 +171,18 @@ def parse_macho(path: str | Path) -> dict:
         'symbols': symbols,
         'data': data,
     }
+
+
+def _nlist_symbols(table: bytes, names: bytes, count: int) -> Iterator[tuple[str, int]]:
+    """(name, address) of every defined symbol of an LC_SYMTAB: ``table`` its nlist_64 rows, ``names`` its strings."""
+    for i in range(min(count, len(table) // 16)):
+        n_strx, n_type, _sect, _desc, n_value = struct.unpack_from('<IBBHQ', table, 16 * i)
+        if n_strx == 0 or n_strx >= len(names) or (n_type & 0x0e) not in (0x02, 0x0e):    # N_ABS / N_SECT
+            continue
+        end = names.find(b'\0', n_strx)
+        name = names[n_strx:end].decode('ascii', 'replace') if end > n_strx else ''
+        if name:
+            yield name, n_value
 
 
 def _parse_chained_fixups(data: bytes, cmd: tuple[int, int]) -> dict:
@@ -886,9 +888,10 @@ def _export_trie(buf, off: int, size: int) -> dict[str, int]:
 def parse_cache_image(cache_dir: str | Path, install: str) -> dict:
     """An image found only in a dyld_sim shared cache, shaped like ``parse_macho``'s result.
 
-    Only ``__TEXT`` is carried (``data`` is its bytes, file offset 0 = the header), and ``symbols`` are
-    the image's exported names: a cache has no local symbols, so a static function resolves by pattern
-    or not at all. ``sha256`` is None (a cached image has no file of its own).
+    Only ``__TEXT`` is carried (``data`` is its bytes, file offset 0 = the header). ``symbols`` are the
+    image's own symbol table where the cache kept it (Apple's prebuilt caches do: every static function and
+    Objective-C method is named), and its exported names either way. A cache built with its local symbols
+    stripped has exports only, and says so (``exports_only``). ``sha256`` is None (a cached image has no file).
     """
     import mmap
     cache_dir = Path(cache_dir)
@@ -929,12 +932,14 @@ def parse_cache_image(cache_dir: str | Path, install: str) -> dict:
     if magic != MH_MAGIC_64:
         raise ScanError('%s: bad Mach-O magic in the cache' % install)
     cmds = vm(hdr + 32, sizeofcmds)
-    uuid, segs, sects, trie = None, {}, [], None
+    uuid, segs, sects, trie, symtab = None, {}, [], None, None
     off = 0
     for _ in range(ncmds):
         cmd, size = struct.unpack_from('<II', cmds, off)
         if cmd == LC_UUID:
             uuid = bytes(cmds[off + 8:off + 24])
+        elif cmd == LC_SYMTAB:
+            symtab = struct.unpack_from('<IIII', cmds, off + 8)
         elif cmd == LC_SEGMENT_64:
             name = cmds[off + 8:off + 24].split(b'\0', 1)[0].decode()
             vmaddr, vmsize, fileoff, _fs, _mp, _ip, nsects, _fl = struct.unpack_from('<QQQQiiII', cmds, off + 24)
@@ -958,13 +963,19 @@ def parse_cache_image(cache_dir: str | Path, install: str) -> dict:
     if trie and trie[1] and le:
         blob = vm(le[0] + trie[0] - le[2], trie[1])
         symbols = {k: hdr + v for k, v in _export_trie(blob, 0, len(blob)).items()}
+    exports = len(symbols)
+    if symtab and symtab[1] and le:
+        symoff, nsyms, stroff, strsize = symtab
+        names, table = vm(le[0] + stroff - le[2], strsize), vm(le[0] + symoff - le[2], 16 * nsyms)
+        for name, value in _nlist_symbols(table, names, nsyms):
+            symbols.setdefault(name, value)
     return {
         'file': '%s:%s' % (cache_dir, install), 'bytes': len(data), 'sha256': None, 'uuid': uuid,
         'cputype': None, 'cpusubtype': None, 'chained_fixups': None, 'image_base': hdr,
         'segments': [{'name': '__TEXT', 'vmaddr': hdr, 'vmsize': text[1], 'fileoff': 0, 'filesize': text[1]}],
         'sections': [{'name': n, 'segment': sg, 'addr': a, 'size': sz, 'offset': a - hdr}
                      for n, sg, a, sz in sects if sg == '__TEXT'],
-        'symbols': symbols, 'data': data, 'cached': True,
+        'symbols': symbols, 'data': data, 'cached': True, 'exports_only': len(symbols) == exports,
     }
 
 
@@ -975,13 +986,34 @@ def _site_words(image: dict, site_vm: int, n: int) -> str | None:
     return ' '.join('%08x' % w for w in struct.unpack_from('<%dI' % n, image['data'], off))
 
 
+def _words_text(pat: bytes) -> str:
+    return ' '.join('%08x' % w for w in struct.unpack('<%dI' % (len(pat) // 4), pat))
+
+
+def find_in_function(image: dict, start: int, pat: bytes) -> Iterator[int]:
+    """Every aligned address after ``start`` and before the image's next symbol that holds ``pat``."""
+    end = min((v for v in image['symbols'].values() if v > start), default=None)
+    if end is None:
+        return
+    f = vm_to_file_range(image, start, end - start)
+    if f is None:
+        return
+    body = image['data'][f:f + end - start]
+    at = body.find(pat, 4)
+    while at >= 0:
+        if at % 4 == 0:
+            yield start + at
+        at = body.find(pat, at + 1)
+
+
 def resolve_anchor(anchor: dict, image: dict) -> dict:
     """Locate one anchor's site in ``image`` without its hint.
 
-    Order: the symbol (plus ``symbol_offset`` for an interior site), else the one aligned text hit of
-    the pattern, else the pinned identity (the image IS the one the anchor was measured on: its LC_UUID
-    or SHA-256 matches and ``verify_anchor`` passes, so the hint stands). The site's pin (pattern
-    words or site SHA-256) must hold at the site found. Returns ``{'id', 'status': 'resolved' |
+    Order: the symbol (plus ``symbol_offset`` for an interior site; when the words there differ, the one hit of
+    the pattern inside that function), else the one aligned text hit of the pattern, else the pinned identity (the
+    image IS the one the anchor was measured on: its LC_UUID or SHA-256 matches and ``verify_anchor`` passes, so the
+    hint stands). The site's pin (pattern words or site SHA-256) must hold at the site found, and an interior site
+    that has no pin is never carried to another build. Returns ``{'id', 'status': 'resolved' |
     'human', 'how', 'offset', 'uuid', 'detail'}``; ``human`` means a person must find the site.
     """
     out = {'id': anchor.get('id', '?'), 'status': 'human', 'how': None, 'offset': None,
@@ -995,8 +1027,20 @@ def resolve_anchor(anchor: dict, image: dict) -> dict:
         out['detail'] = err
         return out
     site, how = None, None
+    measured_on = ((anchor.get('uuid') and out['uuid'] == anchor['uuid'])
+                   or (anchor.get('image_sha256') and image.get('sha256') == anchor['image_sha256']))
+    pinned = pat is not None or anchor.get('pattern_sha256') is not None
     if vm_sym is not None and (not interior or delta is not None):
         site, how = vm_sym + (delta if interior else 0), ('symbol+offset' if interior else 'symbol')
+        if interior and not measured_on:
+            if not pinned:   # the code before the site may have grown or shrunk: nothing here can tell
+                out.update(offset=site - base, how=how, detail='interior site at 0x%x with no pin: another build may have moved it '
+                           'inside its function' % (site - base))
+                return out
+            if pat is not None and _site_words(image, site, len(pat) // 4) != _words_text(pat):
+                hits = list(find_in_function(image, vm_sym, pat))
+                if len(hits) == 1:
+                    site, how = hits[0], 'pattern in function'
     elif pat is not None:
         hits = list(find_all(image, pat))
         if len(hits) == 1:
@@ -1005,15 +1049,13 @@ def resolve_anchor(anchor: dict, image: dict) -> dict:
             out['detail'] = 'pattern found %d times' % len(hits)
             return out
     if site is None:
-        same = ((anchor.get('uuid') and out['uuid'] == anchor['uuid'])
-                or (anchor.get('image_sha256') and image.get('sha256') == anchor['image_sha256']))
-        if same and anchor.get('offset_hint') is not None and verify_anchor(anchor, image)['status'] == 'pass':
+        if measured_on and anchor.get('offset_hint') is not None and verify_anchor(anchor, image)['status'] == 'pass':
             site, how = base + anchor['offset_hint'], 'pinned identity'
         else:
             why = []
             if vm_sym is None:
                 why.append('symbol %r not in the image%s' % (anchor.get('symbol_mangled') or anchor.get('symbol'),
-                                                             ' (exports only: cached image)' if image.get('cached') else ''))
+                                                             ' (exports only: cached image)' if image.get('exports_only') else ''))
             elif interior:
                 why.append('interior site has no symbol_offset')
             why.append('pattern not in __text' if pat is not None else 'no pattern to search')
@@ -1021,7 +1063,7 @@ def resolve_anchor(anchor: dict, image: dict) -> dict:
             return out
     if pat is not None:
         got = _site_words(image, site, len(pat) // 4)
-        if got != anchor.get('pattern_hex') and got != ' '.join('%08x' % w for w in struct.unpack('<%dI' % (len(pat) // 4), pat)):
+        if got != anchor.get('pattern_hex') and got != _words_text(pat):
             out.update(offset=site - base, how=how, detail='site found by %s at 0x%x but its words differ: %s'
                        % (how, site - base, got))
             return out
@@ -1042,14 +1084,32 @@ def apply_resolved(anchor: dict, r: dict, image: dict) -> dict:
     a = dict(anchor)
     a['offset_hint'] = r['offset']
     a['offset_hint_hex'] = '0x%x' % r['offset']
+    if r['how'] == 'pattern in function':
+        vm_sym, _err = resolve_symbol(image, a.get('symbol'), mangled=a.get('symbol_mangled'))
+        a['symbol_offset'] = image['image_base'] + r['offset'] - vm_sym
+        a['symbol_offset_hex'] = '0x%x' % a['symbol_offset']
     if 'uuid' in a or 'c' in a:
         a['uuid'] = r['uuid']
     if 'image_sha256' in a:
         if image.get('sha256'):
             a['image_sha256'] = image['sha256']
-        else:
+        else:   # a cached image has no file to hash: its LC_UUID names it
             a.pop('image_sha256')
+            a['uuid'] = r['uuid']
     return a
+
+
+def rows_to_write(have: list[dict], found: list[dict], order: list[str]) -> list[dict]:
+    """A descriptor's rows after a scan: ``have`` are its rows now, ``found`` the resolved ones, ``order`` the ids of the source.
+
+    A new row does not name a C consumer (``c``): with a row the patch behind it acts, and most patches count on more of
+    the build than the site, a field's place or a register. A person adds ``c`` once that holds, and a later scan keeps it, as it
+    keeps the notes, and the rows of sites that it does not find."""
+    rows = {a['id']: a for a in have}
+    for a in found:
+        own = {k: v for k, v in rows.get(a['id'], {}).items() if k in ('c', 'note', 'source', 'verified')}
+        rows[a['id']] = {**{k: v for k, v in a.items() if k not in ('c', 'note', 'source', 'verified')}, **own}
+    return [rows[i] for i in dict.fromkeys([*order, *rows]) if i in rows]
 
 
 def _open_image(lib: str, images: dict[str, Path], cache_dir: Path | None) -> dict | None:
@@ -1099,12 +1159,13 @@ def cmd_resolve(args) -> int:
     if args.write:
         path = Path(args.descriptor) if args.descriptor else HERE / ('%s.json' % d['key'])
         doc = json.loads(path.read_text(encoding='utf-8'))
-        doc['patch_anchors'] = anchors
+        doc['patch_anchors'] = rows_to_write(doc.get('patch_anchors') or [], anchors, [a['id'] for a in source['patch_anchors']])
         problems = RD.validate_descriptor(doc)
         if problems:
             raise ScanError('resolved descriptor is invalid: %s' % '; '.join(problems[:5]))
         path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-        print('wrote %s: %d anchors' % (path, len(anchors)))
+        rows = doc['patch_anchors']
+        print('wrote %s: %d anchors, %d of them used by the C' % (path, len(rows), sum(bool(a.get('c')) for a in rows)))
     return 0 if all(r['status'] == 'resolved' for r in results) else 1
 
 

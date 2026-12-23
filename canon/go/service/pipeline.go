@@ -154,13 +154,18 @@ func (s *Server) answer(req *Request, out *Reply, said *spoken) {
 // CallerIOFailure is the reply to a caller I/O step that failed (staging an input, publishing an output): the cause on stderr, exit
 // 125 and a typed error whose class is stage before the call's work began and publication after it, with the cause in the message.
 func CallerIOFailure(stderr io.Writer, started bool, cause error) Reply {
+	return CallerIO(stderr, started, cause).Outcome()
+}
+
+// CallerIO is CallerIOFailure's failure, for a verb with a better next step.
+func CallerIO(stderr io.Writer, started bool, cause error) *Failure {
 	f := Fail(ClassCallerIO, fmt.Sprintf("caller I/O failed: %v", cause))
 	f.Name, f.Started, f.Next = "stage", started, "frostline status   (is the device up?), then repeat"
 	if started {
 		f.Name, f.Effect = "publication", wire.EffectUnknown
 	}
 	_, _ = fmt.Fprintf(stderr, "frostline: caller I/O failed: %v\n", cause)
-	return f.Outcome()
+	return f
 }
 
 // nextFor is the next step a failure that names none is given, for the codes whose answer is the same for every verb.

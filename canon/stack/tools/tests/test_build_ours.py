@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -18,6 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[4]
 KIT = REPO / "canon/stack/kit"
@@ -524,7 +526,10 @@ class TheLavapipeRoute(unittest.TestCase):
         patches = BO.series_patches(REPO / BO.lavapipe_lock()["patches"])
         self.assertEqual(
             [n for n, _ in patches],
-            ["0001-lavapipe-surface-extensions-with-headless-wsi.patch"],
+            [
+                "0001-lavapipe-surface-extensions-with-headless-wsi.patch",
+                "0002-gallivm-no-load-through-an-address-nobody-has.patch",
+            ],
         )
         body = patches[0][1].decode()
         self.assertEqual(
@@ -538,6 +543,187 @@ class TheLavapipeRoute(unittest.TestCase):
             ["b/src/gallium/frontends/lavapipe/lvp_device.c"],
         )
         self.assertIn("+    defined(__linux__)", body)
+
+    def test_the_loop_patch_touches_only_the_shader_builder_and_names_its_proof(
+        self,
+    ) -> None:
+        name, data = BO.series_patches(REPO / BO.lavapipe_lock()["patches"])[1]
+        body = data.decode()
+        files = {
+            line.split()[-1] for line in body.splitlines() if line.startswith("+++ ")
+        }
+        self.assertEqual(
+            files, {"b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c"}, name
+        )
+        self.assertIn(BO.DRIVER_TEST, body)
+
+    def test_every_case_and_shader_of_the_driver_test_is_used(self) -> None:
+        here = REPO / BO.DRIVER_TEST
+        program = (here / "loop_pointer_helper_test.c").read_text()
+        cases = re.findall(r'^\t\{ "(\w+)", vert', program, re.M)
+        self.assertEqual(list(BO.DRIVER_CASES), cases)
+        self.assertGreaterEqual(len(cases), 15)
+        for case in cases:  # the program's head says what each is, the README names it
+            self.assertRegex(program, rf"(?m)^//   {case}  ")
+            self.assertRegex(
+                (REPO / "runtime/lavapipe/README.md").read_text(), rf"\b{case}\b"
+            )
+        headers = re.findall(r'^#include "(\S+)\.h"', program, re.M)
+        self.assertEqual(
+            sorted(f"{s}.{m}" if m else s for s, m in BO.DRIVER_SHADERS),
+            sorted(headers),
+        )
+        self.assertEqual(
+            {s for s, _ in BO.DRIVER_SHADERS},
+            {p.name for p in here.iterdir() if p.suffix != ".c"},
+        )
+
+    def test_only_a_helper_s_derivatives_may_be_anything(self) -> None:
+        self.assertEqual(
+            {c for c, want in BO.DRIVER_CASES.items() if None in want},
+            {"steps", "far", "before", "low", "endless", "again", "vertex"},
+        )
+        self.assertEqual(  # the derivative of the load beside the loop
+            [c for c, want in BO.DRIVER_CASES.items() if want[2] is None], ["low"]
+        )
+        for case, want in BO.DRIVER_CASES.items():
+            self.assertEqual(len(want), 4)
+            self.assertIsNotNone(want[0], case)
+            self.assertEqual(want[3], 0 if case in ("discarded", "gone") else 0.5)
+
+    def driver_cases(self, wrong: str = "", at: str = "discarded") -> list[str]:
+        """run_driver_cases with a program that prints what is right, and in case AT runs the shell words WRONG first"""
+        program = self.top / "program"
+        rows = "".join(
+            f"{case}) p='{' '.join(str(9 if v is None else v) for v in (*want, 0, 0, 0, 0) * 2)}';;\n"
+            for case, want in BO.DRIVER_CASES.items()
+        )
+        program.write_text(
+            f'#!/bin/sh\ncase "$2" in\n{rows}esac\n[ "$2" != {at} ] || {{ {wrong or "true"}; }}\n'
+            'echo "$1 $MESA_SHADER_CACHE_DISABLE ${LP_NUM_THREADS-unset}: $2: $p"\n'
+        )
+        program.chmod(0o755)
+        return BO.run_driver_cases(program, Path("/d.so"), {"PATH": "/usr/bin:/bin"})
+
+    def test_a_driver_that_dies_hangs_or_draws_nothing_is_refused(self) -> None:
+        lines = self.driver_cases()
+        self.assertEqual([line.split(": ")[1] for line in lines], list(BO.DRIVER_CASES))
+        with self.assertRaisesRegex(BO.Refused, "no pixels for case discarded: ''"):
+            self.driver_cases("exit 0")
+        with self.assertRaisesRegex(BO.Refused, "no pixels for case discarded"):
+            self.driver_cases('echo "x: steps: $p"; exit 0')  # another case's
+        with self.assertRaisesRegex(BO.Refused, "no pixels for case discarded"):
+            self.driver_cases('echo "x: discarded: $p" >&2; exit 0')
+        with self.assertRaisesRegex(BO.Refused, "no pixels for case discarded"):
+            self.driver_cases('p="${p% *}"')  # fifteen numbers
+        with self.assertRaisesRegex(BO.Refused, "dies with signal 11.*discarded"):
+            self.driver_cases("kill -SEGV $$")
+        with self.assertRaisesRegex(BO.Refused, r"fails \(2\).*discarded: no mmap"):
+            self.driver_cases("echo no mmap; exit 2")
+        with (
+            mock.patch.object(BO, "DRIVER_SECONDS", 0.5),
+            self.assertRaisesRegex(BO.Refused, "hangs.*discarded"),
+        ):
+            self.driver_cases("exec sleep 5")
+
+    def test_a_driver_that_draws_a_wrong_pixel_is_refused(self) -> None:
+        for case, want in BO.DRIVER_CASES.items():
+            right = [9 if v is None else v for v in (*want, 0, 0, 0, 0) * 2]
+            for i in range(16):
+                pixels = [v + 3 * (i == at) for at, v in enumerate(right)]
+                words = "p='" + " ".join(map(str, pixels)) + "'"
+                if i % 8 < 4 and want[i % 4] is None:
+                    self.driver_cases(words, case)
+                    continue
+                with self.assertRaisesRegex(BO.Refused, f"case {case}, wrong"):
+                    self.driver_cases(words, case)
+        with self.assertRaisesRegex(BO.Refused, "case steps, wrong"):
+            self.driver_cases("p='10 9 nan 0.5 0 0 0 0 10 9 7 0.5 0 0 0 0'", "steps")
+
+    def test_the_driver_is_run_in_the_build_s_environment_only(self) -> None:
+        with mock.patch.dict(os.environ, {"LP_NUM_THREADS": "0"}):
+            lines = self.driver_cases()
+        self.assertEqual({line.split(": ")[0] for line in lines}, {"/d.so true unset"})
+
+    def test_the_driver_that_is_kept_is_drawn_with_and_recorded(self) -> None:
+        source = (REPO / "canon/stack/kit/build_ours.py").read_text()
+        build = source[
+            source.index("def build_lavapipe(") : source.index("def lavapipe_only(")
+        ]
+        steps = [
+            "search_path_tags(",
+            "drawn = prove_driver(work, w, tc_bin, out, env)",
+            '"drawn": drawn,',
+            'stage="built"',
+            "return out, ",
+        ]
+        self.assertEqual([build.count(s) for s in steps], [1] * len(steps))
+        self.assertEqual(steps, sorted(steps, key=build.index))
+
+    def test_the_libraries_the_driver_takes_from_the_host_have_to_be_there(
+        self,
+    ) -> None:
+        pinned = {p["url"].rsplit("/", 1)[1] for p in BO.lavapipe_lock()["sysroot"]}
+        self.assertEqual(
+            [p for _, p in BO.DRIVER_HOST_LIBRARIES], ["libllvm19", "libdrm2"]
+        )
+        for _, package in BO.DRIVER_HOST_LIBRARIES:
+            self.assertTrue([n for n in pinned if n.startswith(package + "_")], package)
+        for missing, package in BO.DRIVER_HOST_LIBRARIES:
+
+            def load(so: str, missing: str = missing) -> None:
+                if so == missing:
+                    raise OSError("no such file")
+
+            with (
+                mock.patch.object(BO.ctypes, "CDLL", side_effect=load),
+                mock.patch.object(BO.sys, "version_info", (3, 12)),
+                mock.patch.object(BO.shutil, "which", return_value="/bin/true"),
+                self.assertRaisesRegex(BO.Refused, f"{missing}.*install {package}"),
+            ):
+                BO.lavapipe_host()
+
+    def test_a_driver_test_that_cannot_be_built_is_refused(self) -> None:
+        w, tc_bin = self.top / "w", self.top / "bin"
+        glslang, clang = w / "tools/usr/bin/glslangValidator", tc_bin / "clang"
+
+        def tool(path: Path, body: str) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o755)
+
+        def prove() -> list[str]:
+            (self.top / "logs").mkdir(exist_ok=True)
+            return BO.prove_driver(
+                self.top, w, tc_bin, Path("/d.so"), {"PATH": "/usr/bin:/bin"}
+            )
+
+        out = 'while [ "$1" != -o ]; do shift; done; '
+        with self.assertRaisesRegex(BO.Refused, "cannot be checked.*glslangValidator"):
+            prove()
+        tool(glslang, 'all="$*"; ' + out + 'echo "$all" > "$2"')
+        with self.assertRaisesRegex(BO.Refused, "cannot be checked.*bin/clang"):
+            prove()
+        tool(clang, "echo no such header; exit 1")
+        with self.assertRaisesRegex(BO.Refused, "lavapipe-test"):
+            prove()
+        self.driver_cases()
+        tool(clang, out + f'cp {self.top}/program "$2"')
+        self.assertEqual(
+            [line.split(": ")[1] for line in prove()], list(BO.DRIVER_CASES)
+        )
+        made = {h.name: h.read_text() for h in (w / "test").glob("*.h")}
+        self.assertEqual(len(made), len(BO.DRIVER_SHADERS))
+        for shader, macro in BO.DRIVER_SHADERS:
+            words = made[f"{shader}.{macro}.h" if macro else f"{shader}.h"].split()
+            self.assertEqual(
+                [x for x in words if x.startswith("-D")],
+                [f"-D{macro}"] if macro else [],
+            )
+            self.assertEqual(Path(words[-2]).name, shader)
+        tool(glslang, "exit 1")
+        with self.assertRaisesRegex(BO.Refused, "lavapipe-test-full.vert"):
+            prove()
 
     def test_a_patch_that_does_not_apply_is_refused_naming_it(self) -> None:
         src = self.top / "src"
@@ -632,8 +818,6 @@ class TheLavapipeRoute(unittest.TestCase):
         self.assertEqual(ini.splitlines()[:2], ["[binaries]", "c = '/t/bin/clang'"])
 
     def test_a_work_path_meson_would_split_is_refused(self) -> None:
-        from unittest import mock
-
         work = self.top / "a b"
         work.mkdir()
         (work / BO.WORK_MARK).touch()
@@ -646,8 +830,6 @@ class TheLavapipeRoute(unittest.TestCase):
                 BO.build_lavapipe(work, tc)
 
     def test_another_python_than_the_wheels_is_refused(self) -> None:
-        from unittest import mock
-
         with mock.patch.object(BO.sys, "version_info", (3, 14, 0)):
             with self.assertRaisesRegex(BO.Refused, "CPython 3.12"):
                 BO.lavapipe_host()

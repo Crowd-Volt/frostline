@@ -112,6 +112,8 @@ func OptionType(kind string) string {
 		return "[number, number]"
 	case kind == "COND":
 		return `["first-ui" | "ready" | "device-gone" | "cache-ready" | "background-idle"] | ["run-done" | "file", string]`
+	case kind == "N+":
+		return "number | number[]"
 	case strings.HasPrefix(kind, "N"):
 		return "number"
 	case kind == "C":
@@ -382,10 +384,10 @@ func normalArgs(name string, route *Route, args any, admin bool) (pos any, flags
 			return nil, nil, nil, NewVerbArgsError(name, ShownKey(p.key), "is given twice", nil)
 		}
 		value := p.value
-		if _, isText := value.(string); isText && strings.HasSuffix(kind, "+") {
+		if _, isText := value.(string); (isText || isNumber(value)) && strings.HasSuffix(kind, "+") {
 			value = []any{value}
 		}
-		if strings.HasPrefix(kind, "N") && kind != "N2" {
+		if strings.HasPrefix(kind, "N") && kind != "N2" && kind != "N+" {
 			value = coerceNumber(value)
 		}
 		flags[flag] = value
@@ -794,7 +796,8 @@ func Rename(args runjson.Object, names map[string]string) runjson.Object {
 	return out
 }
 
-// ConditionFlags are an expect object's flags: visible and gone as lists, timeout in seconds ("5s"), each key with prefix.
+// ConditionFlags are an expect object's flags: visible and gone as lists, timeout in seconds ("5s"), each key with prefix and
+// written as the command line's.
 func ConditionFlags(args runjson.Object, prefix string) runjson.Object {
 	flags := runjson.Object{}
 	for key, value := range args {
@@ -803,6 +806,9 @@ func ConditionFlags(args runjson.Object, prefix string) runjson.Object {
 		}
 		if key == "timeout" {
 			value = pyStr(value) + "s"
+		}
+		if key == "allowUnread" {
+			key = "allow-unread"
 		}
 		flags[prefix+key] = value
 	}

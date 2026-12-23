@@ -112,6 +112,10 @@ d.tap("Take a photo");
 
 To allow every permission alert in CI, start the app with `frostline up MyApp --auto-allow-alerts`.
 
+**Skip the slides** when a run only wants the result: `frostline up MyApp --instant-navigation` lands pushes, pops and zooms at
+once. Sheets and the keyboard still move. It holds for that launch, `frostline status` names it, and so does every recording made
+on it.
+
 **Use an agent-device client (preview).** `frostline agent-device` lets an unmodified agent-device tool drive a Frostline
 device.
 
@@ -133,6 +137,16 @@ Screen: 18 labels
 $ frostline look --out home.png
 ```
 
+When a part of the app answers too slowly to be read, or a busy machine leaves no time for all of the screen in one look, `look` says
+that a part is missing and what to do; `wait`, `expect` and `tap` then say so too, instead of only "not found". Each `look` starts at
+the top of the screen; `wait LABEL`, `tap LABEL` and `expect --visible LABEL` with no other condition read on where one look had no more
+time, so they find a label that `look` could not list. A label counts as gone only when the whole screen was read without it: until then
+`expect --gone` fails and `wait --gone` waits on. In the same way `expect --navigated` takes only what the unread part cannot explain
+for another screen: a new title or back control; so do `key back`, which else says that it cannot tell, and the `navigated` of a tap,
+which is then `null`. `wait --new` needs all of the screen from before the last action, and `tap LABEL --index -1` all of the screen now.
+`--allow-unread` accepts the part that was not read, for an app that is always slow (`allowUnread: true` in a script, and in a flow's
+`assertNotVisible`, `extendedWaitUntil` and `when`).
+
 **Wait for something, or require it.**
 
 ```sh
@@ -151,6 +165,25 @@ $ frostline look --compare base.png --mask 0,0,402,50
 
 Limit: screens are close to Apple's Simulator, not always identical. Compare Frostline pictures with Frostline pictures.
 [How close](compatibility.md)
+
+**Check accessibility.** `--audit` looks for buttons with no label, labels that are no words (`ic_star_fill`), touch targets under
+44 x 44 points, weak contrast, and controls hidden from VoiceOver. It exits with 1 when it finds an error, or when it could not read
+all of the screen, so a script can stop on it. After the findings it says how to fix each kind; `--json` gives the same with frames.
+It also names what it could not measure, which is not a failure: text over a photo or a gradient, and what moves while it looks.
+
+```console
+$ frostline look --audit
+✗ 4 errors, 8 warnings, 2 notes (13 controls checked for labels, touch targets and contrast)
+  error    contrast           text "Pale text on white" at 16,125.7: the contrast is 1.82:1 (#BFBFBF on #FEFEFE), under 4.5:1
+  error    missing-label      button at 16,194.3: the button has no label: VoiceOver says only "button"
+  warning  label-not-readable button "ic_star_fill" at 196,194.3: the label "ic_star_fill" is an identifier, not words for a person
+  warning  touch-target       button "Close" at 144,332.7: the touch target is 17.3 x 15.3 points, under 44 x 44
+  ...
+```
+
+Limit: it reads one screen, as it is now, up to three times when it moves. It does not see cut-off text, text that ignores the text
+size, a view that takes taps and does not say it is a button, or a SwiftUI button with `.accessibilityHidden(true)`. It does not
+replace a try with VoiceOver.
 
 ## Look at animations
 
@@ -197,6 +230,7 @@ only while it draws with Metal.
 | You want to | Command |
 |---|---|
 | switch light and dark | `frostline device appearance dark` |
+| set the text size, more contrast or less motion | `frostline device accessibility --text-size accessibility-extra-large` |
 | rotate | `frostline device rotate landscape-left` (the app turns only if it supports it) |
 | set a location | `frostline device location set 37.3346,-122.0090` |
 | drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |

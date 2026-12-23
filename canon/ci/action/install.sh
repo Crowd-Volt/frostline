@@ -45,7 +45,9 @@ preflight() {
     # tagged alpha-X.Y.Z or alpha-X.Y.Z.W (vX.Y.Z also accepted)
     local ref=${FL_ACTION_REF:-}
     if [[ -z $ref && ${GITHUB_ACTION_PATH:-} == */_actions/*/*/* ]]; then
-      ref=${GITHUB_ACTION_PATH##*/}
+      # the preview action is the folder preview/ of that checkout
+      ref=${GITHUB_ACTION_PATH%/preview}
+      ref=${ref##*/}
     fi
     if [[ -z ${FL_TAG:-} && $ref =~ ^(alpha-|v)?[0-9]+(\.[0-9]+){2,3}(-[A-Za-z0-9.-]+)?$ ]]; then
       FL_TAG=$ref

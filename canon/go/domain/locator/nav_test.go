@@ -79,6 +79,49 @@ func TestNavBackControlAppearingIsNavigation(t *testing.T) {
 	}
 }
 
+func TestNavABackControlProvesAnotherScreenOnlyWhenTheOtherWasReadWhole(t *testing.T) {
+	first := welcome()
+	pushed := append([]Node{navNode("Back", 40, 70, backItem)}, first...)
+	was, now := NavOf(first), NavOf(pushed)
+	for _, tc := range []struct { //nolint:govet // read order
+		before, after *NavSnapshot
+		evidence      NavEvidence
+		want          string
+	}{
+		{&was, &now, NavAll, "navigation"}, {&was, &now, NavCame, "navigation"}, {&was, &now, NavWent, ""}, {&was, &now, NavSwaps, ""},
+		{&now, &was, NavAll, "navigation"}, {&now, &was, NavCame, ""}, {&now, &was, NavWent, "navigation"}, {&now, &was, NavSwaps, ""},
+		{&was, &now, NavNothing, ""},
+	} {
+		if got := NavProven(tc.before, tc.after, 2, tc.evidence); got != tc.want {
+			t.Errorf("evidence %d: %q, want %q", tc.evidence, got, tc.want)
+		}
+	}
+}
+
+// Two looks that both ran out of time: a title that went while another came is another screen, a shorter list of labels is not.
+func TestNavASwapProvesAnotherScreenWhenBothLooksEndedSooner(t *testing.T) {
+	titled := func(title string, labels ...string) NavSnapshot {
+		nodes := []Node{navNode(title, 200, 80, nil)}
+		for i, label := range labels {
+			nodes = append(nodes, navNode(label, 200, 300+float64(40*i), nil))
+		}
+		return NavOf(nodes)
+	}
+	shop, sooner, cart := titled("Shop", "Tea", "Milk", "Bread", "Salt"), titled("Shop", "Tea"), titled("Cart", "Tea", "Milk")
+	before := NavOf([]Node{navNode("Tea", 200, 300, nil)})
+	for name, tc := range map[string]struct {
+		after *NavSnapshot
+		want  string
+	}{"the same screen, ended sooner": {&sooner, ""}, "ended before the title": {&before, ""}, "another title": {&cart, "navigation"}} {
+		if got := NavProven(&shop, tc.after, 0, NavSwaps); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+	if got := NavProven(&shop, &sooner, 0, NavAll); got != "labels" {
+		t.Errorf("read whole, the shorter one is another screen: %q", got) // else the case proves nothing
+	}
+}
+
 func TestNavBarTitleChangeIsNavigation(t *testing.T) {
 	before := []Node{navNode("Settings", 200, 80, nil), navNode("General", 200, 300, nil)}
 	after := []Node{navNode("General", 200, 80, nil), navNode("General", 200, 300, nil)}

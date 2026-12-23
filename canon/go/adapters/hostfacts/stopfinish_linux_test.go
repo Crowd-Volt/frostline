@@ -267,6 +267,7 @@ func (r tdRecords) OfDevice(context.Context, string) ([]byte, bool, error) {
 	return raw, true, nil
 }
 func (tdRecords) ForegroundLive(context.Context) (bool, error) { return false, nil }
+func (tdRecords) DeviceUp(context.Context) (bool, error)       { return false, nil }
 
 // The teardown answers what Python's answered on the same host: its processes found and left, its mounts, its receipt check, its
 // verdict and what it ran (systemctl in the same order, the mount helper on the same target). Python's answers are recorded in

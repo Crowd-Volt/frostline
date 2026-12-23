@@ -28,7 +28,8 @@
 #   --xctest-platform DIR  your Xcode (26.6 or later, copied from a Mac: Xcode.app or its iPhoneSimulator.platform), for
 #                     `frostline test xctest`. To add or change it later: sudo bash /opt/frostline/install/install.sh --yes
 #                     --xctest-platform DIR
-#   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
+#   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead:
+#                     it reads all of iOS once, about 30 s, and again at each start until an app without saved data was started)
 #                     On a first install it marks a single-use machine (a CI runner): page-order records off, in
 #                     /etc/frostline/readahead; an install or `frostline update` without it turns them back on, and says so.
 #   --keep-prev       on an upgrade, keep the previous kit (PREFIX-kits/prev) even when no device uses it any more
@@ -379,7 +380,7 @@ move_runner_state() {   # move_runner_state check|move
 # device unit (ios-linux-app-*, a parked device's runner included) or helper scope under its user manager, read as root.
 member_units_up() {   # member_units_up UID: 0 when one of the account's device units or helper scopes holds a process
   local c
-  for c in "/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service/app.slice/"{ios-linux-app-,frostline-helper-}*; do
+  for c in "/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service/app.slice/"{,app-frostline.slice/}{ios-linux-app-,frostline-helper-}*; do
     [ -e "$c/cgroup.events" ] || continue
     grep -qx 'populated 0' "$c/cgroup.events" || return 0
   done
@@ -450,6 +451,7 @@ team_sync() {   # every member's core, serve and brokers on the kit now active, 
   first_setup_synced "$out"
 }
 on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a first setup it ended starts again
+  [ "$BASHPID" = "$$" ] || return 0   # a background child that a signal ends just after its fork still holds this trap
   [ -z "${KIT_COPY_DIR:-}" ] || rm -rf -- "$KIT_COPY_DIR"
   case "${WORK:-}" in (/run/frostline-install.*) rm -rf -- "$WORK" ;; esac   # the background package job's private folder
   [ "${PHASE:-}" != apply ] || first_setup_again   # only an install (root) ran the guard
@@ -812,10 +814,12 @@ PHASE=preflight
 # (package lists 14 s, the account's views 24 s). On a terminal, the running step's line shows the time spent, redrawn every
 # second, with DOIT_EST ("usually about 25 s") when the step has one; tick_stop ends the redraw by the PID tick_start started,
 # and the redraw ends by itself once the shell that started it is gone (set -e, a doit_soft subshell's exit).
+# KILL, not TERM: bash runs the installer's EXIT trap in a child that TERM ends right after the fork, so a step of a few
+# milliseconds deleted the installer's private folder (3 of 3 fresh VMs, 12-22: raw bash errors, packages after setup).
 TICK=
 doit_tick() { while kill -0 "$4" 2>/dev/null; do printf '\r\033[K  %s%s%s %-30s %s%ss%s%s' "$D" "…" "$N" "$1" "$D" "$(( $(date +%s) - $2 ))" "${3:+  ($3)}" "$N"; sleep 1; done; }
 tick_start() { local me=$BASHPID; TICK=; if [ "$VERBOSE" != 1 ] && [ -t 1 ]; then doit_tick "$1" "$(date +%s)" "${DOIT_EST:-}" "$me" & TICK=$!; fi; return 0; }
-tick_stop() { [ -n "$TICK" ] || return 0; kill "$TICK" 2>/dev/null || true; wait "$TICK" 2>/dev/null || true; TICK=; printf '\r\033[K'; }
+tick_stop() { [ -n "$TICK" ] || return 0; kill -KILL "$TICK" 2>/dev/null || true; wait "$TICK" 2>/dev/null || true; TICK=; printf '\r\033[K'; }
 doit() { # doit "what" cmd...: in the install phase run it (output to the log) and print one line; else report
   local d="$1"; shift
   if [ "$PHASE" != apply ]; then if [ "$VERBOSE" = 1 ]; then would "$d" "$*"; else would "$d"; fi; return 0; fi

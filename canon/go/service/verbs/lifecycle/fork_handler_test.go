@@ -291,6 +291,9 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && args.Minutes != nil {
 		w.log = append(w.log, "minutes "+strconv.FormatInt(*args.Minutes, 10))
 	}
+	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && (args.InstantNavigation != nil || args.Variant != nil) {
+		w.log = append(w.log, "launch options")
+	}
 	w.mu.Unlock()
 	_ = c.Launched(string(c.Device), run) // up settles its session's claim with the run it made (#2017)
 	return service.Reply{Result: json.RawMessage(`{"ok":true,"up_s":4.5}`)}, nil
@@ -361,6 +364,17 @@ func TestForkClaimsAfterThePrefsWaitBeforeItHoldsTheParent(t *testing.T) {
 	}
 	if _, missing := obj["recent_writes_may_be_missing"]; missing {
 		t.Fatal("a live clock waited for the tick: nothing is missing")
+	}
+}
+
+// A fork is a fresh up of the app: launch options that hold for one launch stay with the parent, so the fork of a device started with
+// --instant-navigation slides.
+func TestAForkDoesNotInheritInstantNavigation(t *testing.T) {
+	t.Parallel()
+	w := newForkWorld()
+	w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"lean+instantnav",`, 1)
+	if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || !slices.Contains(w.log, "up s1-f1") || slices.Contains(w.log, "launch options") {
+		t.Fatalf("%+v %v log %q", reply, obj, w.log)
 	}
 }
 

@@ -92,6 +92,22 @@ static int emit(void *c, const uint8_t *m, size_t n) {
     if (n > emit_cap) { if (fail_snaps) T.snapshot = 1; return -1; }   /* fail_snaps: as cvst_put does */
     fwrite(m, 1, n, out); return 0;
 }
+/* the ring without its file, and one reader of it that says how far it is: overrun counts what was written over bytes it had not
+ * read. st_ring_cost is st_ring_put's arithmetic: what a record of n bytes takes from the ring now */
+static st_ring ring; static st_demand dem; static uint64_t reader, overrun, shipped;
+static void ring_put(size_t n) { ring.head += st_ring_cost(&ring, n); if (ring.head - reader > ring.cap) { overrun++; reader = ring.head; } }
+static size_t asked; static int more;   /* more: a picture was larger than what room was asked for */
+static int ring_emit(void *c, const uint8_t *m, size_t n) { (void)c; (void)m; ring_put(n); shipped++; more |= n > asked; return 0; }
+static int ring_room(void *c, size_t n, size_t keep) { (void)c; asked = n; return st_demand_room(&dem, &ring, n, keep); }
+/* one tick: the reader has read `reads` more bytes and said so, then the walk */
+static void ring_tick(uint32_t *ids, double media, uint64_t reads) {
+    reader = ring.head - reader > reads ? reader + reads : ring.head;
+    uint64_t now = (uint64_t)(media * 1e9);
+    dem.place[0] = (st_place){7, ring.epoch, reader, 0}; st_demand_slowest(&dem, &ring, now);
+    st_buf m = {0}; int r = stq_commit(&Q, &T, ids, 1, ids[0], media, &m);
+    if (r > 0) ring_put(m.n);
+    free(m.p);
+}
 static void commit(uint32_t *ids, unsigned n, double media) {
     st_buf m = {0};
     int r = stq_commit(&Q, &T, ids, n, ids[0], media, &m);
@@ -646,6 +662,81 @@ int main(int argc, char **argv) {
             for (int i = 0; i < N; i++) { U(io[i], 0x28, (uint32_t)c + 1); ((uint8_t *)stq_ptr(io[i], 0x70))[0] = (uint8_t)(c * 16 + i); }
             C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.016);
         }
+        return 0;
+    }
+    if (!strncmp(argv[2], "slow", 4)) {   /* slowlist, slowlist-off: 60 rows of 32 KB, a ring of 1 MB, a reader of 128 KB a tick */
+        enum { N = 60, W = 90, H = 91 };
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N], *px = obj((size_t)W * H * 4);
+        for (int i = 0; i < N; i++) { memset(px, i + 1, 64); ks[i] = layer(10.0 * i, 10, 4, 4); P(ks[i], 0x68, (uintptr_t)image(11, W, H, W * 4, px)); }
+        kids(root, ks, N); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; int off = !strcmp(argv[2], "slowlist-off"), all = 0;
+        ring = (st_ring){.fd = -1, .tick = -1, .epoch = 42, .cap = 1u << 20}; Q.emit = ring_emit; Q.room = off ? NULL : ring_room;
+        T.snapshot = 1;
+        for (int c = 0; c < 40; c++) {
+            uint64_t was = overrun, told = T.commits;
+            D(root, 0x38, 201 + c); C[0].seed = (uint32_t)c + 2; ring_tick(ids, 1.0 + c * 0.016, 128u << 10);
+            if (T.commits != told + 1) printf("tick %d said nothing\n", c);
+            if (!off && stq_waits(&Q) != (shipped < N)) printf("tick %d: whether images wait is not said\n", c);
+            if (overrun != was) T.snapshot = 1;   /* the reader asks for everything again */
+            if (!all && shipped >= N) all = c;
+        }
+        printf("overrun %d shipped %llu all by %d waits %d\n", overrun > 0, (unsigned long long)shipped, all, Q.ring_waits > 0);
+        free(px);
+        return 0;
+    }
+    if (!strncmp(argv[2], "pair", 4)) {   /* pairA-B: the same rows, and two readers of A and B KB a tick (B 0: only one) for 20 s */
+        enum { N = 60, W = 90, H = 91 };
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N], *px = obj((size_t)W * H * 4);
+        for (int i = 0; i < N; i++) { memset(px, i + 1, 64); ks[i] = layer(10.0 * i, 10, 4, 4); P(ks[i], 0x68, (uintptr_t)image(11, W, H, W * 4, px)); }
+        kids(root, ks, N); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; unsigned kb[2] = {0}; sscanf(argv[2] + 4, "%u-%u", &kb[0], &kb[1]);
+        uint64_t at[2] = {0}, over[2] = {0}, upto = 0, ask = 0, pause = 0; int starts = 1, first = -1, whole = 0, waits = 0;
+        ring = (st_ring){.fd = -1, .tick = -1, .epoch = 42, .cap = 1u << 20}; Q.emit = ring_emit; Q.room = ring_room; T.snapshot = 1;
+        for (int c = 0; c < 1250; c++) {
+            uint64_t now = 1000000000ull + (uint64_t)c * 16000000;
+            for (int i = 0; i < 2; i++) {
+                if (!kb[i]) continue;
+                if (ring.head - at[i] > ring.cap) {   /* it asks for everything, later each time (scenetap's slowness) */
+                    over[i]++; pause = pause ? pause * 2 : 2000000000ull; ask = now + pause; waits = i; }
+                /* while it waits it drops what comes, which is quick */
+                at[i] = (ask && waits == i) || ring.head - at[i] <= kb[i] << 10 ? ring.head : at[i] + (kb[i] << 10);
+                if (dem.place[i].pos != at[i] || !dem.place[i].reader) dem.place[i] = (st_place){7u + (unsigned)i, 42, at[i], 0};
+            }
+            if (ask && now >= ask) { ask = 0; T.snapshot = 1; starts++; shipped = 0; upto = 0; }
+            st_demand_slowest(&dem, &ring, now); reader = ring.head;   /* ring_put's own reader is not used here */
+            D(root, 0x38, 201 + c); C[0].seed = (uint32_t)c + 2;
+            st_buf m = {0}; if (stq_commit(&Q, &T, ids, 1, 5, 1.0 + c * 0.016, &m) > 0) ring_put(m.n);
+            free(m.p);
+            if (shipped >= N && !upto) upto = ring.head;
+            if (upto && at[0] >= upto) { whole++; if (first < 0) first = c; }
+        }
+        printf("overrun %llu %llu starts %d first %d whole %d\n", (unsigned long long)over[0], (unsigned long long)over[1], starts, first, whole);
+        free(px);
+        return 0;
+    }
+    if (!strncmp(argv[2], "drain", 5) || !strncmp(argv[2], "early", 5)) {   /* drainN: 7 images of 176 KB and one of 476 KB, all changing every tick, a ring of 1 MB, a reader of N KB a tick */
+        enum { N = 8, BIG = 345 }; int early = *argv[2] == 'e', W = early ? 88 : 212, big = early ? 0 : N - 1;   /* earlyN: 7 of 30 KB, and the large one is the first of the walk */
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N], *io[N]; int last[N], worst[N] = {0}; uint64_t kb = (uint64_t)atoi(argv[2] + 5);
+        for (int i = 0; i < N; i++) {
+            int s = i == big ? BIG : W; uint8_t *px = obj((size_t)s * s * 4); io[i] = image(1, (uint32_t)s, (uint32_t)s, (uint32_t)s * 4, px); free(px);
+            ks[i] = layer(10.0 * i, 10, 4, 4); P(ks[i], 0x68, (uintptr_t)io[i]); last[i] = -1;
+        }
+        kids(root, ks, N); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; ring = (st_ring){.fd = -1, .tick = -1, .epoch = 42, .cap = 1u << 20}; Q.emit = ring_emit; Q.room = ring_room;
+        T.snapshot = 1;
+        for (int c = 0; c < (kb < 8 ? 2400 : 160); c++) {
+            uintptr_t had[N]; for (int i = 0; i < N; i++) {
+                U(io[i], 0x28, (uint32_t)c + 1); memcpy((void *)stq_ptr(io[i], 0x70), &(uint32_t){(uint32_t)c * 16 + (uint32_t)i}, 4); stq_img *s = stq_img_slot(&Q, (uintptr_t)io[i]); had[i] = s->key; }
+            C[0].seed = (uint32_t)c + 2; ring_tick(ids, 1.0 + c * 0.016, kb << 10);
+            for (int i = 0; i < N; i++) {   /* the ticks between two times this image went out */
+                if (stq_img_slot(&Q, (uintptr_t)io[i])->key != had[i]) last[i] = c;
+                if (c - last[i] > worst[i]) worst[i] = c - last[i]; }
+        }
+        printf("overrun %d worst", overrun > 0 || more); for (int i = 0; i < N; i++) printf(" %d", worst[i]);
+        printf("\n");
         return 0;
     }
     if (!strcmp(argv[2], "reused")) {   /* a label counting to 50 in one buffer, then in three by turns; a big image beside it */
@@ -1660,7 +1751,7 @@ class SceneTapReader(unittest.TestCase):
         src = (HDR.parent / 'genuine_ca_output.m').read_text()
         for line in ('double now_media = CACurrentMediaTime(), media = stq_commit_media(cvst.media_at, now_media, cvst.t.media);',
                      'stq_after_render(&cvst.q,&cvst.media_at,cvclk.on?cvclk.media:0,cvst.t.media,cvst_settle_walk,',
-                     'st_msg_hello(&m, w, h, scale, now_media, now, 0, NULL);', 'st_msg_clock(&m, now_media, now, scale, 0);',
+                     'st_msg_hello(&m, w, h, scale, now_media, now, 0, NULL);', 'st_msg_clock(&m, now_media, now, rate, 0);',
                      'int rc = stq_commit(&cvst.q, &cvst.t, ids, n, owned, media, &cvst.out);',
                      'if(!stq_after_time(nowNS(),deadline,cvst.walkNS,cvst.walks))',
                      'memset(cvst.settle, 0, sizeof cvst.settle); memset(cvst.after, 0, sizeof cvst.after);'):
@@ -2046,6 +2137,72 @@ class SceneTapReader(unittest.TestCase):
         for i in ids:   # every image goes out at least once in every 3 commits
             gaps = [k for k in range(len(named)) if i in named[k]]
             self.assertLessEqual(max(b - a for a, b in zip([-1] + gaps, gaps + [len(named)])), 3, (i, gaps))
+
+    def test_images_wait_for_the_readers_place_in_the_ring(self):
+        """rows with more images than the ring holds: two commits' images ran over what the reader had not read, it asked for
+        everything, and the walk began again at the first row, for ever. With the reader's place no byte is written over
+        unread ones, each image goes out once, and every tick has its commit (the list's own movement)"""
+        _m, out = self.run_driver('slowlist-off', pixels=False)
+        self.assertRegex(out[-2], r'^overrun 1 ')
+        _m, out = self.run_driver('slowlist', pixels=False)
+        self.assertEqual(out[0], 'check 1')
+        got = re.fullmatch(r'overrun 0 shipped 60 all by (\d+) waits 1', out[-2])
+        self.assertTrue(got, out)
+        self.assertLessEqual(int(got[1]), 20)      # 1.9 MB: three rows a tick, as an eighth of the ring is unread at most
+        self.assertEqual(len(out), 3, out)         # no tick without its commit, and it is known while images wait
+
+    def test_display_host_asks_the_readers_and_stays_awake_for_them(self):
+        """the three lines of DisplayHost that this hangs on: which reader is waited for is found on every tick before the walk, the
+        walk asks for room, and the display clock does not go to sleep while pictures wait"""
+        src = (HDR.parent / 'genuine_ca_output.m').read_text()
+        tick = src[src.index('static void cvst_tick('):]
+        tick = tick[:tick.index('\n}\n')]
+        self.assertIn('cvst.q.emit = cvst_emit; cvst.q.room = cvst_room;', tick)
+        self.assertLess(tick.index('st_demand_poll('), tick.index('st_demand_slowest(&cvst.d, &cvst.r, now);'))
+        self.assertLess(tick.index('st_demand_slowest(&cvst.d, &cvst.r, now);'), tick.index('stq_commit('))
+        self.assertIn('return st_demand_room(&cvst.d, &cvst.r, n, keep);', src)
+        calm = src[src.index('cvPace.calm=cvQuietEnabled()'):]
+        self.assertIn('!(cvst.active && stq_waits(&cvst.q))', calm[:calm.index(';')])
+
+    def pair(self, quick, slow):
+        """20 s of the slow list with one reader or two: how often each was overrun, how often it started over, the tick at which
+        the first reader had every row, and for how many of the 1,250 ticks it had them all"""
+        _m, out = self.run_driver('pair%d-%d' % (quick, slow), pixels=False)
+        self.assertEqual(out[0], 'check 1')
+        got = re.fullmatch(r'overrun (\d+) (\d+) starts (\d+) first (-?\d+) whole (\d+)', out[-2])
+        self.assertTrue(got, out)
+        return tuple(map(int, got.groups()))
+
+    def test_a_slow_reader_alone_gets_everything_and_is_not_started_over(self):
+        """whatever its pace: also at the one where it is a second behind, now and then"""
+        for kb in (128, 8, 3):
+            with self.subTest(kb=kb):
+                over, _, starts, first, _ = self.pair(kb, 0)
+                self.assertEqual((over, starts), (0, 1))
+                self.assertLessEqual(first, 2200 // kb + 20)
+
+    def test_a_slow_reader_never_sets_a_quick_one_s_pace(self):
+        """the quick one has every row within a second, and again after each time the slow one is started over: that is later each
+        time, never again and again. 8 KB a tick is just quick enough to be waited for"""
+        for kb in (1, 4, 8):
+            with self.subTest(kb=kb):
+                over, _, starts, first, whole = self.pair(256, kb)
+                self.assertEqual(over, 0)
+                self.assertLessEqual(first, 65 if kb < 8 else 240)
+                self.assertLessEqual(starts, 4)
+                self.assertGreaterEqual(whole, 1000)
+
+    def test_no_image_waits_for_good_behind_a_slow_reader(self):
+        """seven changing images and a large one, 1.7 MB a tick, and readers that take 64, 192 and 640 KB of it; then smaller ones,
+        with the large one first in the walk (0.7 MB a tick, readers of 1, 50 and 100 KB: with the first a wait is over 255 ticks):
+        nothing is overrun, and each image goes out again within three times the ticks the reader needs for all of them"""
+        for case, all_kb, kb in (('drain', 1700, 64), ('drain', 1700, 192), ('drain', 1700, 640), ('early', 690, 1), ('early', 690, 50), ('early', 690, 100)):
+            with self.subTest(case=case, kb=kb):
+                _m, out = self.run_driver('%s%d' % (case, kb), pixels=False)
+                self.assertEqual(out[0], 'check 1')
+                got = out[-2].split()
+                self.assertEqual(got[:3], ['overrun', '0', 'worst'])
+                self.assertLessEqual(max(map(int, got[3:])), 3 * all_kb // kb + 8, got)
 
     def test_a_label_redrawn_into_a_reused_buffer_is_never_stale(self):
         """a counter drawn into the same buffer, then into three by turns, with every word of its image object as before: each

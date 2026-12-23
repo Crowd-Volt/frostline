@@ -87,7 +87,8 @@ test('the render times of frames that never show are held within a bound', () =>
 
 test('the page reads the time with the picture and hands both to the scene tile; a frame takes its time as it shows', () => {
   const layer = readFileSync(new URL('../src/components/SceneLayer.tsx', import.meta.url), 'utf8')
-  assert.match(layer, /const media = host\.pictureMedia\(device\)\n\s+try \{\n\s+r\.picture\(await createImageBitmap\(p\), media\)/)
+  // with every picture on; a picture that comes once in a while (slow) gives none, and the scene runs on its own clock
+  assert.match(layer, /const media = host\.picturesOf\(device\) === 'all' \? host\.pictureMedia\(device\) : undefined\n\s+try \{\n\s+r\.picture\(await createImageBitmap\(p\), media\)/)
   const tiles = readFileSync(new URL('../src/lib/tiles.ts', import.meta.url), 'utf8')
   assert.match(tiles, /s\.shown = seq\n\s+s\.media\.showing\(seq\)/)
   assert.match(tiles, /bytes\[0\] === MEDIA\) this\.mediaSaid\(bytes\.subarray\(1\)\)/)

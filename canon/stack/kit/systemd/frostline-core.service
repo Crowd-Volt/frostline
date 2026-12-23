@@ -19,7 +19,9 @@ NotifyAccess=main
 Environment=FROSTLINE_HOME=@PREFIX@ FROSTLINE_STATE=%h/.local/state/frostline
 ExecStart=@PREFIX@/libexec/frostline-core serve
 Restart=on-failure
-WatchdogSec=30
+# Only for a process that does not run at all: a core that gets no CPU (a cgroup's quota, memory.high) is late with its line too, and a
+# start would cut every call and help nothing. A core that runs and is stuck ends itself after a minute (service.EndWhenStuck).
+WatchdogSec=300
 TimeoutStopSec=15
 # Includes the legacy process groups launched by the core.
 MemoryMax=3G
@@ -31,13 +33,15 @@ MemoryMax=3G
 MemoryLow=256M
 MemoryMin=256M
 # The CPU: once an account runs several devices they share every host CPU (#2519), the host's reserved ones too, so the core and the
-# flow runners in it would compete with each device as an equal. In the account's app.slice the core weighs 400 against a launch
-# unit's default 100: under full load it still gets the CPU when it asks; idle, the weight costs nothing.
+# flow runners in it would compete with each device as an equal. The core sits in the account's app.slice beside the devices' slice
+# (app-frostline.slice), and weighs more than that slice's default 100: under full load it still gets the CPU when it asks; idle, the
+# weight costs nothing. Where a box's own drop-in moves the core into the slice (docs/DEV-BOX.md: why not to), it weighs against each
+# launch unit.
 CPUWeight=400
 TasksMax=512
 # The core's verbs (status, look, input) answer while a share device boots with its launch boost (cpu.weight 1000 for 12 s at most,
-# canon/docs/ARBITER.md "Launch-boost tokens"): the core is a sibling of the device units in app.slice, and would otherwise lose a
-# contended CPU 10:1 to a booting device. It is latency-bound and small; the weight only matters while the CPU is contended.
+# canon/docs/ARBITER.md "Launch-boost tokens"): where the core is in the devices' slice it is a sibling of theirs, and would otherwise
+# lose a contended CPU 10:1 to a booting device. It is latency-bound and small; the weight only matters while the CPU is contended.
 CPUWeight=1000
 KillMode=process
 # The control channels to the devices' supervisors (one per device; go/adapters/ctrlchan): kept by systemd while the core is

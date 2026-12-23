@@ -259,6 +259,48 @@ func (Recordings) Complete(dir string) bool {
 	return completed(root)
 }
 
+// Kept implements ports.RecordFolders. A take that has nothing is deleted, so only what is certainly not there counts as nothing: a
+// folder or a file that cannot be read is kept.
+func (Recordings) Kept(dir string) bool {
+	unread := func(err error) bool { return err != nil && !errors.Is(err, os.ErrNotExist) }
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return unread(err)
+	}
+	defer func() { _ = root.Close() }()
+	if frames, framesErr := countFrames(root); frames > 0 || unread(framesErr) {
+		return true
+	}
+	for name, least := range map[string]int64{"frames.raw": 1, "video.mp4": videoLeast, "video.unfinished.mp4": videoLeast} {
+		if st, statErr := root.Lstat(name); unread(statErr) || statErr == nil && st.Size() >= least {
+			return true
+		}
+	}
+	return false
+}
+
+// videoLeast is the size under which a video file has no picture yet.
+const videoLeast = 1024
+
+// countFrames is how many frames a take's folder holds, with why it could not be told.
+func countFrames(root *os.Root) (frames int, err error) {
+	f, err := root.Open("frames")
+	if err != nil {
+		return 0, fmt.Errorf("open a recording's frames: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	names, err := f.Readdirnames(-1)
+	for _, name := range names {
+		if strings.HasSuffix(name, ".png") {
+			frames++
+		}
+	}
+	if err != nil {
+		return frames, fmt.Errorf("list a recording's frames: %w", err)
+	}
+	return frames, nil
+}
+
 func completed(root *os.Root) bool {
 	data, err := recordFile(root, "recording-complete.json", false)
 	if err != nil {
@@ -512,16 +554,7 @@ func terminate(r *receipt) error {
 
 // recovered is frostline_record.recovered_summary: what a take whose recorder died without a summary still holds.
 func recovered(ctx context.Context, root *os.Root, dir string) map[string]any {
-	frames := 0
-	if f, err := root.Open("frames"); err == nil {
-		names, _ := f.Readdirnames(-1)
-		for _, name := range names {
-			if strings.HasSuffix(name, ".png") {
-				frames++
-			}
-		}
-		_ = f.Close()
-	}
+	frames, _ := countFrames(root)
 	summary := map[string]any{"frames": frames, "kept": frames, "ended_by": "recorder-gone", "recovered": true}
 	if frames > 0 {
 		summary["note"] = fmt.Sprintf("the recorder process ended without writing its summary (killed, or it died with its device); %d frames are on disk in %s/frames and no video was encoded", frames, dir)
@@ -574,7 +607,7 @@ func findVideo(ctx context.Context, root *os.Root, dir string) *video {
 			continue
 		}
 		st, statErr := file.Stat()
-		if statErr != nil || !st.Mode().IsRegular() || st.Size() < 1024 {
+		if statErr != nil || !st.Mode().IsRegular() || st.Size() < videoLeast {
 			_ = file.Close()
 			continue
 		}

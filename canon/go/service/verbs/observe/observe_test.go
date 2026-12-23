@@ -41,6 +41,7 @@ type fakeObserver struct {
 	asked       [][]observe.NodeID // the nodes each hit test was asked about
 	screens     []ports.Screen
 	frames      [][]uint32
+	searched    []uint32               // the number of each read of a reader that searches
 	lastAction  []byte                 // the run's last-action record
 	records     []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
 	abortReason string                 // the abort's reason the supervisor recorded with the exit
@@ -103,6 +104,10 @@ func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
 	o.count++
 	screen.Geometry = o.Geometry()
 	return screen, nil
+}
+func (o *fakeObserver) Search(ctx context.Context, reader uint32) (ports.Screen, error) {
+	o.searched = append(o.searched, reader)
+	return o.Read(ctx, false)
 }
 func (o *fakeObserver) Hits(_ context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
 	o.asked = append(o.asked, ids)
@@ -529,5 +534,87 @@ func TestExpectFailsWithItsScreenWhenTheLastReadIsSlow(t *testing.T) {
 	got := serve(t, o, "expect", `{"visible":["Done"],"timeout":1}`)
 	if got.str("error") != "expectation" || got.code != 16 || len(got.list("visible")) != 1 {
 		t.Fatalf("answer %s", got.stdout)
+	}
+}
+
+// A label that is not in a screen of which a part was not read is not said to be missing: the answer says what was not read, and how
+// to look again. A label that is there, and one that is not in a whole screen, are answered as ever.
+func TestALabelThatIsNotFoundInAPartOfTheScreen(t *testing.T) {
+	t.Parallel()
+	const slow = ", but part of the app was not read: it answered too slowly"
+	screen := func(cut *observe.TreeCut) *fakeObserver {
+		read := screenOf(on(1, "9:41", 60, 20))
+		read.Cut = cut
+		return &fakeObserver{readTakes: 100 * time.Millisecond, screens: []ports.Screen{read}}
+	}
+	part := &observe.TreeCut{Slow: true}
+	for _, tc := range []struct{ verb, args, message, next string }{
+		{"wait-for", `{"label":"Done","timeout":3}`, "no visible node labelled 'Done' after 3.0 s" + slow, `frostline wait "Done" --timeout 40`},
+		{"wait-for", `{"label":"Done","timeout":0}`, "no visible node labelled 'Done'" + slow, `frostline wait "Done" --timeout 40`},
+		{"expect", `{"visible":["9:41","Done"],"timeout":1}`,
+			"visible 'Done' (not found, and part of the app was not read: it answered too slowly)", `frostline wait "Done" --timeout 40`},
+	} {
+		got := serve(t, screen(part), tc.verb, tc.args)
+		if got.flag("ok") || !strings.Contains(got.str("message"), tc.message) || !strings.HasPrefix(got.str("next"), tc.next) || !got.flag("truncated") {
+			t.Errorf("%s %s: %s", tc.verb, tc.args, got.stdout)
+		}
+		if whole := serve(t, screen(nil), tc.verb, tc.args); strings.Contains(whole.stdout, "not read") || whole.flag("truncated") {
+			t.Errorf("a whole screen, %s %s: %s", tc.verb, tc.args, whole.stdout)
+		}
+	}
+	if got := serve(t, screen(part), "wait-for", `{"label":"9:41","timeout":3}`); !got.flag("ok") || got.flag("truncated") {
+		t.Errorf("a label that is there: %s", got.stdout)
+	}
+	long := serve(t, screen(&observe.TreeCut{Limits: true}), "wait-for", `{"label":"Done","timeout":0}`)
+	if !strings.Contains(long.str("message"), "but part of the app was not read: the screen has more than one read keeps") || !strings.Contains(long.str("next"), "--out PATH") {
+		t.Errorf("a screen over the limits: %s", long.stdout)
+	}
+}
+
+// A label is gone only when the whole screen was read without it: expect --gone fails and wait --gone waits on while a part of the app
+// was not read, and both say which part, when it is read again and how to accept it. A false "gone" is a test that is green for nothing.
+func TestGoneNeedsTheWholeScreen(t *testing.T) {
+	t.Parallel()
+	whole := screenOf(on(1, "9:41", 60, 20))
+	part, long := whole, whole
+	part.Cut = &observe.TreeCut{Slow: true, Parts: []string{"Shop.List"}}
+	long.Cut = &observe.TreeCut{Limits: true}
+	reads := func(screens ...ports.Screen) *fakeObserver {
+		return &fakeObserver{readTakes: 100 * time.Millisecond, screens: screens}
+	}
+	const slow, big = "part of the app was not read: Shop.List answered too slowly", "part of the app was not read: the screen has more than one read keeps"
+	for _, tc := range []struct {
+		verb, args, message, next string
+		screen                    ports.Screen
+	}{
+		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone "Load \"x\"" --timeout 40   (the slow part is read again in 30 s`, part},
+		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait "Loading" --gone --timeout 40   (the slow part`, part},
+		{"expect", `{"gone":["Loading"],"contains":true,"timeout":1}`, "gone 'Loading' (not proven: " + big + ")", "take a look --out PATH", long},
+		{"wait-for", `{"label":"Loading","gone":true,"contains":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + big, "take a look --out PATH", long},
+	} {
+		got := serve(t, reads(tc.screen), tc.verb, tc.args)
+		if got.flag("ok") || !got.flag("truncated") || !strings.Contains(got.str("message"), tc.message) || strings.Contains(got.str("message"), "still on screen") ||
+			!strings.HasPrefix(got.str("next"), tc.next) || !strings.Contains(got.str("next"), "--allow-unread") {
+			t.Errorf("%s %s: %s", tc.verb, tc.args, got.stdout)
+		}
+		accepted := serve(t, reads(tc.screen), tc.verb, strings.TrimSuffix(tc.args, "}")+`,"allow_unread":true}`)
+		if !accepted.flag("ok") || !accepted.flag("truncated") || !strings.Contains(accepted.str("note"), "part of the app was not read") {
+			t.Errorf("accepted, %s %s: %s", tc.verb, tc.args, accepted.stdout)
+		}
+		if read := serve(t, reads(tc.screen, whole), tc.verb, tc.args); !read.flag("ok") || read.flag("truncated") || strings.Contains(read.stdout, "not read") {
+			t.Errorf("read whole the second time, %s %s: %s", tc.verb, tc.args, read.stdout)
+		}
+	}
+	// The observer's own word on when it reads the part again is the one that counts.
+	soon := part
+	soon.Cut = &observe.TreeCut{Slow: true, RetryS: 2}
+	if got := serve(t, reads(soon), "expect", `{"gone":["Loading"],"timeout":1}`); !strings.Contains(got.str("next"), "--timeout 12   (the slow part is read again in 2 s at the earliest)") {
+		t.Errorf("read again soon: %s", got.stdout)
+	}
+	// --allow-unread does not hide a label that is there.
+	for verb, args := range map[string]string{"expect": `{"gone":["9:41"],"allow_unread":true,"timeout":1}`, "wait-for": `{"label":"9:41","gone":true,"allow_unread":true,"timeout":1}`} {
+		if got := serve(t, reads(part), verb, args); got.flag("ok") || !strings.Contains(got.str("message"), "still on screen") {
+			t.Errorf("%s: %s", verb, got.stdout)
+		}
 	}
 }

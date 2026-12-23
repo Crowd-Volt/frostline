@@ -74,6 +74,7 @@ func (r *Reads) webglOf(session []byte) (setting lifecycle.WebGLSetting, device 
 		} `json:"app"`
 		State string `json:"state"`
 		Run   string `json:"run"`
+		Unit  string `json:"unit"`
 	}
 	if r.WebGL == nil || json.Unmarshal(session, &doc) != nil || doc.App.BundleID == "" {
 		return setting, device, false
@@ -85,7 +86,31 @@ func (r *Reads) webglOf(session []byte) (setting lifecycle.WebGLSetting, device 
 	if doc.State == "ready" || doc.State == "relaunching" { // only a running launch has the app
 		on, known = r.WebGL.LaunchWebGL(doc.Run)
 	}
-	return setting, setting.Device(on, known), true
+	device = setting.Device(on, known)
+	if on && r.WebGL.LaunchUncached(doc.Unit) {
+		device = device.WithoutCache()
+	}
+	if known && !on && setting.On && r.WebGL.LaunchIgnoredWebGL(doc.Run) {
+		device = device.WithoutWebKit()
+	}
+	return setting, device, true
+}
+
+// sayRefusedWebGL is the answer of an `up` whose launch was asked for WebGL and has it off all the same: `webgl` and `webgl_note` say
+// what `status` says of it, not what was saved for the app.
+func (r *Reads) sayRefusedWebGL(ctx context.Context, sessions DownSessions, device string, answer map[string]any) map[string]any {
+	if ok, _ := answer["ok"].(bool); !ok || sessions == nil {
+		return answer
+	}
+	raw, found, err := sessions.Get(ctx, cmp.Or(str(answer, "device"), device, soloKey))
+	if err != nil || !found {
+		return answer
+	}
+	if _, gl, has := r.webglOf(raw); has && gl.Refused != "" {
+		answer["webgl"] = map[string]any{"on": false, "by": gl.By, "refused": gl.Refused}
+		answer["webgl_note"] = gl.Why() + "."
+	}
+	return answer
 }
 
 // sayMissingWebGL puts in an answer about a running device that its launch lacks the WebGL the app's next up takes:

@@ -69,7 +69,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/fork_linux.go:readOwnFile",                   // host: one such record, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 4 KiB
 		"adapters/hostfacts/fork_linux.go:lockHeld",                      // host: that run's lock file, O_NOFOLLOW, a non-blocking shared flock only
 		"adapters/hostfacts/fork_linux.go:Recover",                       // host: lists the state's own fork-holds folder (names and times only); a noted unit is thawed through freezeUnit
-		"adapters/hostfacts/fork_linux.go:Hold",                          // host: the device unit's cgroup.freeze, read before the hold (a unit frozen by another is refused)
 		"adapters/hostfacts/fork_linux.go:holdNotes",                     // host: the state's own fork-holds folder, O_DIRECTORY|O_NOFOLLOW, owner and mode checked
 		"adapters/hostfacts/prepared_linux.go:LiveHome",                  // host: the live home fork_linux.go liveHome pinned, opened again through its own descriptor (O_DIRECTORY) to list it
 		"adapters/hostfacts/prepared_linux.go:openBeneath",               // host: a path beneath the account's state folder (a saved app-data home, the prepared mark), openat2 RESOLVE_BENEATH and O_NOFOLLOW, owner checked
@@ -128,7 +127,10 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned device root, or a device's io/ the core made, to remove what a stopped core left
 		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
 		"adapters/workspace/workspace.go:sweepStaging",                   // host: lists the state folder for the devices' own folders (names only); each io/ is checked the core's own (0700, no link) before sweepFolders lists it
-		"adapters/workspace/take_sizing.go:ReadTakeSizing",               // host: a take's own sizing note in the core-owned private folder
+		"adapters/workspace/take_room.go:CountTakes",                     // host: lists the core-owned private folder for its takes
+		"adapters/workspace/take_room.go:takeUse",                        // host: walks a take of the core-owned private folder for sizes, opens nothing
+		"adapters/workspace/take_room.go:unlocked",                       // host: the core's own lock file in a take, O_NOFOLLOW|O_NONBLOCK
+		"adapters/workspace/take_room.go:readNote",                       // host: the core's own notes in a take of the core-owned private folder
 		"adapters/workspace/take_sizing.go:PublishTake",                  // host: syncs the staged take folder the core owns before it is published
 		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself
 		"service/verbs/lifecycle/test.go:globRuns",                       // host: the .xctestrun files of the core's own copy of a caller's products
@@ -258,6 +260,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/callerio/flow_tree.go:publishFlowModes",                     // host: the staged copy of the flow folder, made by this call
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file
 		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
+		"cli/callerio/output_sync.go:syncOutput",                         // host: the folders above the caller's own output directory, to sync them
 		"cli/callerio/transfer.go:installedState",                        // host: reads installed host configuration
 		"cmd/frostline/extension_linux.go:openExtension",                 // host: opens the caller's extension file without following links
 		"cli/local/namespace.go:ReadKitFile",                             // host: reads fixed metadata names in the installed kit
@@ -344,13 +347,14 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
 		"cli/rn/command.go:spawnSession",                                 // host: the caller's own RN keeper log, O_NOFOLLOW
 		"cli/rn/config.go:readConfigFile",                                // host: the caller's own project defaults file, plain file of theirs, O_NOFOLLOW
-		"cli/rn/files.go:readPrivateText",                                // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
+		"cli/rn/files.go:readPrivate",                                    // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
 		"cli/rn/files.go:writePrivateText",                               // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
 		"cli/rn/proxy_files.go:openPrivate",                              // host: the caller's own front files, O_NOFOLLOW, regular, owned, one link
 		"cli/rn/proxy_peer_linux.go:procRead",                            // host: /proc/net/tcp and /proc/PID/comm of the caller's machine
 		"cli/rn/proxy_peer_linux.go:procList",                            // host: /proc and /proc/PID/fd listings of the caller's machine
 		"cli/rn/proxy_peer_linux.go:procLink",                            // host: /proc/PID/fd links of the caller's machine
 		"cli/rn/push_host.go:hostOpen",                                   // host: the caller's own project, release build, export, cache and lock files
+		"cli/rn/push_host.go:hostOpenRoot",                               // host: the folder Expo Go is unpacked in, which nothing in it leaves
 		"cli/rn/push_host.go:hostReadFile",                               // host: as hostOpen
 		"cli/rn/push_host.go:hostReadDir",                                // host: as hostOpen
 		"cli/rn/push_host.go:hostReadlink",                               // host: link targets in the caller's own release build and its copy
@@ -388,12 +392,17 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/recording_linux.go:Live",                     // host: the core's private take folder, an os.Root of it, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/recording_linux.go:Alive",                    // host: the same folder, and /proc/PID/stat of its recorder
 		"adapters/hostfacts/recording_linux.go:Complete",                 // host: the same folder
+		"adapters/hostfacts/recording_linux.go:Kept",                     // host: the same folder
 		"adapters/hostfacts/recording_linux.go:stop",                     // host: the same folder (stop marker, receipt), and /proc of its recorder
 		"adapters/hostfacts/recording_linux.go:procStat",                 // host: /proc/PID/stat of the take's recorder
 		"adapters/hostfacts/recording_linux.go:processIdentity",          // host: /proc/PID/status, /proc/sys/kernel/random/boot_id: the recorder's identity
 		"adapters/hostfacts/forward_down_linux.go:ForwardsDown",          // host: the device's forward folder, written by the host's forward agent
 		"adapters/hostfacts/forward_down_linux.go:readForwardRecord",     // host: one record of that folder, a small regular file
 		"adapters/hostfacts/forward_down_linux.go:processStart",          // host: /proc/PID/stat of a forward agent
+		"adapters/conditions/host_linux.go:put",                          // host: the lock of the device's conditions folder in the state folder
+		"adapters/conditions/keeper_linux.go:readDoc",                    // host: the keeper's two records and the account's own presets, in the state folder
+		"adapters/conditions/keeper_linux.go:capRead",                    // host: the device unit's cpu.max
+		"adapters/conditions/names_linux.go:lockNames",                   // host: the lock of the device's forward folder, shared with the forward agent
 		"adapters/hostfacts/forward_files_linux.go:accountNet",           // host: the namespace service's record of this account's forward address range
 		"adapters/hostfacts/forward_files_linux.go:List",                 // host: `forward ls` reads and sweeps the device's forward folder
 		"adapters/hostfacts/forward_files_linux.go:readForwardFields",    // host: one record of that folder, a small regular file

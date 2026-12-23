@@ -1,0 +1,364 @@
+"""review/preview: states keyed by their normalised tree, the diff of two sets, and the page. No device."""
+from __future__ import annotations
+
+import json
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preview'))
+import cover as C    # noqa: E402
+import diff as D     # noqa: E402
+import states as S   # noqa: E402
+
+PNG = (b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00'
+       b'\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82')
+CLOCK = {'role': 'text', 'label': '4:29\u202fPM', 'c': [73.5, 32.2]}
+WIFI = {'role': 'text', 'label': '3 of 3 Wi-Fi bars', 'c': [308.5, 31.3], 'value': 'SSID, 3 of 3 Wi-Fi bars'}
+
+
+def row(label, y, role='text', x=201.0):
+    return {'role': role, 'label': label, 'c': [x, y]}
+
+
+LOGIN = [CLOCK, WIFI, row('Log In', 120), row('Email', 300, 'field'), row('Tap to log in!', 600, 'button')]
+WELCOME = [CLOCK, WIFI, row('Your app, almost ready for launch!', 377), row("Let's go!", 779, 'button')]
+FEED = [CLOCK, row('Feed', 120), row('Updated 5 min ago', 200), row('Posted Dec 3, 2026 at 10:41 AM', 260)]
+
+
+def bundle(root: Path, states: dict, declared=None, broke=None, rev='r') -> Path:
+    (root / 'cp').mkdir(parents=True)
+    cps = []
+    for i, (cid, rows) in enumerate(states.items()):
+        (root / 'cp' / (cid + '.tree.json')).write_text(json.dumps({'w': 402, 'h': 874, 'rows': rows}))
+        (root / 'cp' / (cid + '.jpg')).write_bytes(PNG)
+        cps.append({'id': cid, 'label': cid.capitalize(), 'step': str(i + 1), 'tree': 'cp/%s.tree.json' % cid,
+                    'view': 'cp/%s.jpg' % cid})
+    flow = {'result': 'broken' if broke else 'passed', 'declared': [{'id': d} for d in (declared or list(states))],
+            'steps_total': 9, 'steps_run': 9}
+    if broke:
+        flow['broke_at'] = broke
+    actions = [{'verb': 'tap', 'target': {'label': 'Go'}, 'into': c['id']} for c in cps]
+    (root / 'bundle.json').write_text(json.dumps({'format': 'frostline.review/1', 'checkpoints': cps, 'actions': actions,
+                                                  'flow': flow, 'app': {'name': 'App'}, 'source': {'revision': rev}}))
+    return root
+
+
+class Normalise(unittest.TestCase):
+    def test_the_status_bar_and_self_changing_text_never_change_the_key(self):
+        a = S.norm_rows(LOGIN)
+        later = [dict(CLOCK, label='11:02 AM'), dict(WIFI, label='1 of 3 Wi-Fi bars')] + LOGIN[2:]
+        self.assertEqual(S.tree_hash(a), S.tree_hash(S.norm_rows(later)))
+        self.assertNotIn('Wi-Fi', json.dumps(a))
+        feed2 = FEED[:2] + [row('Updated 12 min ago', 200), row('Posted Jan 14, 2027 at 9:05 PM', 260)]
+        self.assertEqual(S.tree_hash(S.norm_rows(FEED)), S.tree_hash(S.norm_rows(feed2)))
+        self.assertEqual(S.norm_text('id 3f2a9c1e-0b7d-4c55-9a43-5d0e8f1b2c3d at 2026-12-21T19:20:33Z'), 'id <id> at <timestamp>')
+
+    def test_text_and_layout_changes_change_the_key(self):
+        base = S.tree_hash(S.norm_rows(WELCOME))
+        self.assertNotEqual(base, S.tree_hash(S.norm_rows(WELCOME[:2] + [row('Your app is ready!', 377)] + WELCOME[3:])))
+        moved = WELCOME[:2] + [row('Your app, almost ready for launch!', 330)] + WELCOME[3:]
+        self.assertNotEqual(base, S.tree_hash(S.norm_rows(moved)))
+        jitter = WELCOME[:2] + [row('Your app, almost ready for launch!', 377.9)] + WELCOME[3:]
+        self.assertEqual(base, S.tree_hash(S.norm_rows(jitter)))   # under the grid: the same state
+
+    def test_the_system_keyboard_is_one_row_whatever_its_keys(self):
+        keys = [dict(row('return', 779, 'button'), keyboard=True), dict(row('Dictate', 840, 'button'), keyboard=True)]
+        a, b = S.norm_rows(LOGIN + keys), S.norm_rows(LOGIN + keys[:1])
+        self.assertEqual(S.tree_hash(a), S.tree_hash(b))
+        self.assertEqual(a[-1], {'role': 'keyboard', 'label': 'shown'})
+        self.assertNotEqual(S.tree_hash(a), S.tree_hash(S.norm_rows(LOGIN)))   # a keyboard that came up is a change
+
+    def test_text_that_changes_by_itself_moves_its_own_centre_and_keeps_the_key(self):
+        ig = [__import__('re').compile(r'#\d+')]
+        a = S.norm_rows([row('route=tabs#9', 88, x=346.2)], ig)
+        b = S.norm_rows([row('route=tabs#10', 88, x=342.1)], ig)   # right-aligned: one more digit, 4 points to the left
+        self.assertEqual(S.tree_hash(a), S.tree_hash(b))
+        self.assertNotEqual(S.tree_hash(a), S.tree_hash(S.norm_rows([row('route=tabs#9', 120, x=346.2)], ig)))   # another line
+        self.assertEqual(S.tree_hash(S.norm_rows([row('Updated 9:41 AM', 300, x=180.4)])),
+                         S.tree_hash(S.norm_rows([row('Updated 12:05 PM', 300, x=186.9)])))
+
+    def test_a_feeds_short_times_never_change_the_key(self):
+        # a post's age as feeds write it: its own label ("· 22s"), or a piece of a longer one between dots
+        a = S.norm_rows([row('· 22s', 170, x=190.2), row('now', 200), row('Bob · 59m · Edited', 230)])
+        b = S.norm_rows([row('· 1m', 170, x=187.9), row('3s', 200), row('Bob · 1h · Edited', 230)])
+        self.assertEqual(S.tree_hash(a), S.tree_hash(b))
+        for text in ('5m tape', 'Buy now', 'Now', '1080', '24 h delivery', 'v2s', '· 22 likes', '10K', '7d', '· 4 m of rope'):
+            with self.subTest(text=text):
+                self.assertEqual(S.norm_text(text), text)   # content: a change in it is a change
+
+    def test_caller_patterns_are_ignored(self):
+        a = S.norm_rows([row('Order #48213', 200)], [__import__('re').compile(r'#\d+')])
+        self.assertEqual(a[0]['label'], 'Order <ignored>')
+
+
+class Diff(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def run_diff(self, base: Path, head: Path, *extra) -> dict:
+        out = self.root / 'out'
+        self.assertEqual(D.main(['--base', str(base), '--head', str(head), '--out', str(out), *extra]), 0)
+        return json.loads((out / 'diff.json').read_text())
+
+    def test_classes(self):
+        changed = WELCOME[:2] + [row('Your app is ready for launch!', 330)] + WELCOME[3:]
+        base = bundle(self.root / 'b', {'login': LOGIN, 'welcome': WELCOME, 'old': FEED})
+        head = bundle(self.root / 'h', {'login': [dict(CLOCK, label='9:41 AM')] + LOGIN[1:], 'welcome': changed,
+                                        'sheet': [row('A new sheet', 400)]})
+        d = self.run_diff(base, head)
+        got = {s['label']: s['class'] for s in d['states']}
+        self.assertEqual(got, {'Login': 'unchanged', 'Welcome': 'changed', 'Sheet': 'added', 'Old': 'removed'})
+        self.assertEqual(d['verdict'], 'changed')
+        self.assertEqual(d['sentence'], 'Adds 1 screen, changes 1, removes 1. 1 unchanged.')
+        w = next(s for s in d['states'] if s['label'] == 'Welcome')
+        self.assertEqual(w['text'], {'added': ['Your app is ready for launch!'], 'removed': ['Your app, almost ready for launch!']})
+        self.assertIn('+text "Your app is ready for launch!" @200,328', w['tree_diff'])
+        self.assertEqual([s['label'] for s in d['states']], ['Login', 'Welcome', 'Sheet', 'Old'])   # head order, removed last
+        page = (self.root / 'out/index.html').read_text()
+        self.assertIn('before (base)', page)
+        self.assertEqual(len(list((self.root / 'out/assets').iterdir())), 5)   # 2 changed, 1 added, 1 removed, 1 unchanged
+
+    def test_a_row_that_differs_only_in_a_token_is_named_and_not_counted(self):
+        home = LOGIN + [row('30s', 700, 'button', x=80.0)]
+        head = LOGIN + [row('60s', 700, 'button', x=82.0)]
+        d = self.run_diff(bundle(self.root / 'b', {'login': home}), bundle(self.root / 'h', {'login': head}))
+        self.assertEqual((d['verdict'], d['sentence']), ('clean', 'No change in 1 state.'))
+        self.assertEqual(d['states'][0]['class'], 'unchanged')
+        self.assertEqual(d['states'][0]['not_counted'], {'rows': 1, 'kinds': ['an age'], 'texts': [{'before': '30s', 'after': '60s', 'rows': 1}]})
+        self.assertIn('Login: 1 row differs only in an age and is not counted: “30s” → “60s”.', (self.root / 'out/index.html').read_text())
+        self.assertIn('In 1 state, rows differ only in what changes by itself', (self.root / 'out/summary.md').read_text())
+
+    def test_the_line_of_a_changed_screen_has_only_the_rows_the_tree_diff_has_not(self):
+        def feed(age, clock, title, y):   # the title is the real change; the last row's age differs, and it moved
+            return [CLOCK, row(title, 120), *(row('· %s' % age, at) for at in (200, 300, 400)), row('Sent at %s' % clock, 500),
+                    row('Read at 9:41 AM', 560), row('· %s' % age, y)]
+        base = bundle(self.root / 'b', {'feed': feed('46s', '4:47 PM', 'Feed', 600)})
+        d = self.run_diff(base, bundle(self.root / 'h', {'feed': feed('36s', '4:50 PM', 'News', 640)}))
+        s = d['states'][0]
+        self.assertEqual((s['class'], s['text']), ('changed', {'added': ['News'], 'removed': ['Feed']}))
+        self.assertEqual(s['not_counted'], {'rows': 4, 'kinds': ['an age', 'a time'], 'texts': [
+            {'before': '· 46s', 'after': '· 36s', 'rows': 3}, {'before': 'Sent at 4:47 PM', 'after': 'Sent at 4:50 PM', 'rows': 1}]})
+        self.assertIn('4 rows differ only in an age or a time and are not counted: “· 46s” → “· 36s” (3 rows), “Sent at 4:47 PM” → '
+                      '“Sent at 4:50 PM”.', (self.root / 'out/index.html').read_text())
+
+    def test_the_line_stays_short_and_says_where_long_texts_part(self):
+        def rows(m):
+            return [row('%s, posted <b>%d%d min ago' % ('A long label ' * 5, i, m), 100 + 40 * i) for i in range(1, 6)]
+        d = self.run_diff(bundle(self.root / 'b', {'feed': rows(1)}), bundle(self.root / 'h', {'feed': rows(2)}))
+        self.assertEqual((d['verdict'], len(d['states'][0]['not_counted']['texts'])), ('clean', 5))
+        page = (self.root / 'out/index.html').read_text()
+        self.assertIn('“… posted &lt;b&gt;11 min ago” → “… posted &lt;b&gt;12 min ago”', page)
+        self.assertIn(' and 2 more.', page)
+
+    def test_the_status_bar_the_keyboard_and_equal_texts_are_not_named(self):
+        key = dict(row('9:41', 700), keyboard=True)
+        base = bundle(self.root / 'b', {'feed': FEED + [key]})
+        head = bundle(self.root / 'h', {'feed': [dict(CLOCK, label='9:41 AM')] + FEED[1:] + [dict(key, label='9:42')]})
+        d = self.run_diff(base, head)
+        self.assertEqual(d['verdict'], 'clean')
+        self.assertNotIn('not_counted', d['states'][0])
+        self.assertNotIn('Not counted', (self.root / 'out/index.html').read_text())
+
+    def test_a_broken_head_flow_does_not_remove_the_states_it_never_reached(self):
+        base = bundle(self.root / 'b', {'login': LOGIN, 'welcome': WELCOME})
+        head = bundle(self.root / 'h', {'login': LOGIN}, declared=['login', 'welcome'],
+                      broke={'step': 7, 'cmd': 'tapOn', 'target': 'Tap to log in!', 'error': 'no visible element'})
+        d = self.run_diff(base, head, '--note', 'The head flow broke on its first run and was run once more.')
+        self.assertEqual({s['label']: s['class'] for s in d['states']}, {'Login': 'unchanged', 'Welcome': 'not-reached'})
+        self.assertEqual(d['notes'], ['The head flow broke on its first run and was run once more.'])
+        self.assertIn('run once more', (self.root / 'out/index.html').read_text())
+        self.assertIn('_The head flow broke on its first run and was run once more\\._', (self.root / 'out/summary.md').read_text())
+        self.assertEqual(d['verdict'], 'broken')
+        self.assertEqual(d['broken'][0]['step'], 7)
+        self.assertTrue(d['sentence'].startswith('The flow broke at step 7: no visible element.'))
+
+    def test_a_renamed_state_with_the_same_tree_is_unchanged(self):
+        d = self.run_diff(bundle(self.root / 'b', {'home': WELCOME}), bundle(self.root / 'h', {'welcome': WELCOME}))
+        self.assertEqual([s['class'] for s in d['states']], ['unchanged'])
+        self.assertEqual(d['sentence'], 'No change in 1 state.')
+
+    def test_untrusted_labels_are_text_on_the_page_and_in_the_markdown(self):
+        evil = '@someone <img src=x onerror=alert(1)> [link](https://example.com)'
+        base = bundle(self.root / 'b', {'login': LOGIN})
+        head = bundle(self.root / 'h', {'login': LOGIN[:2] + [row(evil, 120)] + LOGIN[3:]})
+        self.run_diff(base, head)
+        page = (self.root / 'out/index.html').read_text()
+        self.assertNotIn('<img src=x', page)
+        self.assertIn('&lt;img src=x onerror=alert(1)&gt;', page)
+        self.assertIn("default-src 'none'", page)   # the page loads nothing but its own pictures
+        md = (self.root / 'out/summary.md').read_text()
+        self.assertNotIn('[link](', md)
+        self.assertIn('\\<img', md)   # a backslash-escaped < is shown, never parsed as a tag
+        self.assertIn('@&#8203;someone', md)
+
+    def test_a_crawled_map_is_a_state_set_too(self):
+        # the seam: a map folder of nodes keyed by tree hash and edges of recorded inputs, against a flow bundle
+        m = self.root / 'map'
+        (m / 'nodes').mkdir(parents=True)
+        nodes = []
+        for name, rows in (('a', LOGIN), ('b', WELCOME[:2] + [row('Welcome back!', 377)] + WELCOME[3:])):
+            key = S.tree_hash(S.norm_rows(rows))
+            (m / 'nodes' / (key + '.tree.json')).write_text(json.dumps({'w': 402, 'h': 874, 'rows': rows}))
+            (m / 'nodes' / (key + '.jpg')).write_bytes(PNG)
+            nodes.append({'key': key, 'tree': 'nodes/%s.tree.json' % key, 'view': 'nodes/%s.jpg' % key})
+        edges = [{'from': nodes[0]['key'], 'to': nodes[1]['key'], 'input': {'verb': 'tap', 'target': {'label': 'Tap to log in!'}}, 'ok': True}]
+        (m / 'map.json').write_text(json.dumps({'format': 'frostline.map/1', 'nodes': nodes, 'edges': edges, 'revision': 'h'}))
+        mapped = S.load(m)
+        self.assertEqual(mapped.source, 'map')
+        self.assertEqual([s.key for s in mapped.states], [n['key'] for n in nodes])
+        self.assertEqual(mapped.states[1].into, ['tap Tap to log in!'])
+        d = self.run_diff(bundle(self.root / 'b', {'login': LOGIN, 'welcome': WELCOME}), m)
+        self.assertEqual(sorted(s['class'] for s in d['states']), ['changed', 'unchanged'])
+
+    def test_bad_input_exits_2(self):
+        self.assertEqual(D.main(['--base', str(self.root), '--head', str(self.root), '--out', str(self.root / 'o')]), 2)
+        b = bundle(self.root / 'b', {'login': LOGIN})
+        self.assertEqual(D.main(['--base', str(b), '--head', str(b), '--out', str(self.root / 'o'), '--ignore', '(']), 2)
+
+    def test_a_bundle_never_points_outside_itself(self):
+        b = bundle(self.root / 'b', {'login': LOGIN})
+        j = json.loads((b / 'bundle.json').read_text())
+        j['checkpoints'][0]['view'] = '../../etc/passwd'
+        j['checkpoints'][0]['tree'] = '/etc/hostname'
+        (b / 'bundle.json').write_text(json.dumps(j))
+        s = S.load(b).states[0]
+        self.assertIsNone(s.image)
+        self.assertEqual(s.rows, [])
+
+
+W, H = 402, 874
+HOME = [CLOCK] + [row('Post number %d' % i, 100 + 60 * i, x=120.0) for i in range(12)]
+SHEET = [row('Cancel', 90, 'button', x=300.0), row('What is new?', 200, 'field', x=300.0)]
+
+
+def draw(rows: list) -> list[bytearray]:
+    """a white screen with each label written at its row's centre: 8 pt letters, each a fixed pattern of strokes"""
+    out = [bytearray(b'\xff' * W) for _ in range(H)]
+    for r in rows:
+        x0, y0 = int(r['c'][0]) - 4 * len(r['label']), int(r['c'][1]) - 6
+        for i, letter in enumerate(r['label']):
+            bits = zlib.crc32(letter.encode()) if letter != ' ' else 0
+            for k in range(24):
+                if bits >> k & 1:
+                    for dy in range(3):
+                        out[y0 + k // 6 * 3 + dy][x0 + 8 * i + k % 6] = 20
+    return out
+
+
+def mix(under: list, top: list, seen: float) -> list[bytearray]:
+    """`under` seen through `top` by this share"""
+    return [bytearray(round(seen * a + (1 - seen) * b) for a, b in zip(p, q)) for p, q in zip(under, top)]
+
+
+def png(lines: list) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    raw = b''.join(b'\0' + bytes(v for v in line for _ in range(3)) for line in lines)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b''))
+
+
+class Cover(unittest.TestCase):
+    """an open sheet over a home screen that is still in the tree"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.moved = HOME[:4] + [row('A new topic', 300, x=120.0)] + HOME[4:]
+
+    def side(self, name: str, home: list, compose=None, rows=None) -> Path:
+        """a run's bundle: home, then the sheet. `compose` makes the sheet's picture from the two drawings"""
+        under, top = draw(home[1:]), draw(SHEET)
+        shots = {'home': under, 'compose': compose(under, top) if compose else top}
+        b = bundle(self.root / name, {'home': home, 'compose': rows or home + SHEET})
+        j = json.loads((b / 'bundle.json').read_text())
+        for cp in j['checkpoints']:
+            cp['image'] = 'cp/%s.png' % cp['id']
+            (b / cp['image']).write_bytes(png(shots[cp['id']]))
+        (b / 'bundle.json').write_text(json.dumps(j))
+        return b
+
+    def compare(self, base: Path, head: Path) -> tuple[dict, dict]:
+        """(the classes by checkpoint, the sheet's entry)"""
+        out = self.root / 'out'
+        self.assertEqual(D.main(['--base', str(base), '--head', str(head), '--out', str(out)]), 0)
+        states = json.loads((out / 'diff.json').read_text())['states']
+        return {s['head']['name']: s['class'] for s in states}, next(s for s in states if s['head']['name'] == 'compose')
+
+    def test_rows_fully_covered_by_a_sheet_are_not_a_change_there(self):
+        got, sheet = self.compare(self.side('b', HOME), self.side('h', self.moved))
+        self.assertEqual(got, {'home': 'changed', 'compose': 'unchanged'})   # the change is counted once, where it is in sight
+        self.assertEqual(sheet['under'], [{'screen': 'Home', 'base': 'covered', 'head': 'covered', 'rows': {'base': 12, 'head': 13}}])
+        said = 'Home is under this screen, fully covered: its rows are not compared here.'
+        self.assertIn('Compose: ' + said, (self.root / 'out/index.html').read_text())
+        self.assertIn('nothing. ' + D.md(said), (self.root / 'out/summary.md').read_text())
+
+    def test_the_sheets_own_change_is_all_that_is_listed(self):
+        rows = self.moved + [SHEET[0], row('What is up?', 200, 'field', x=300.0)]
+        got, sheet = self.compare(self.side('b', HOME), self.side('h', self.moved, rows=rows))
+        self.assertEqual(got['compose'], 'changed')
+        self.assertEqual(sheet['text'], {'added': ['What is up?'], 'removed': ['What is new?']})
+
+    def test_a_sheet_that_leaves_part_of_the_screen_in_sight_sets_nothing_aside(self):
+        # its top edge cuts through the first row: that row's centre is covered, the top of its letters is not
+        def cut(under, top):
+            return under[:99] + top[99:]
+        got, sheet = self.compare(self.side('b', HOME, cut), self.side('h', self.moved, cut))
+        self.assertEqual(got['compose'], 'changed')
+        self.assertNotIn('under', sheet)
+        whole = self.compare(self.side('wb', HOME), self.side('wh', self.moved))   # the same trees, the sheet over all of it
+        self.assertEqual(whole[0]['compose'], 'unchanged')
+
+    def test_a_sheet_that_turned_see_through_shows_up_with_equal_trees(self):
+        got, sheet = self.compare(self.side('b', HOME), self.side('h', HOME, lambda under, top: mix(under, top, 0.05)))
+        self.assertEqual(got, {'home': 'unchanged', 'compose': 'changed'})
+        self.assertEqual((sheet['under'][0]['base'], sheet['under'][0]['head']), ('covered', 'shows'))
+        self.assertIn('Post number 3', sheet['text']['added'])
+        self.assertIn('fully covered before, in sight after', (self.root / 'out/index.html').read_text())
+
+    def test_a_sheet_that_no_longer_covers_shows_up_with_equal_trees(self):
+        for name, compose in (('half open', lambda under, top: under[:437] + top[437:]), ('gone', lambda under, top: under)):
+            with self.subTest(name):
+                got, sheet = self.compare(self.side(name + 'b', HOME), self.side(name + 'h', HOME, compose))
+                self.assertEqual(got['compose'], 'changed')
+                self.assertEqual((sheet['under'][0]['base'], sheet['under'][0]['head']), ('covered', 'shows'))
+        self.assertEqual(self.compare(self.root / 'goneh', self.root / 'goneb')[1]['under'][0]['base'], 'shows')
+
+    def test_a_new_name_on_a_row_in_sight_counts_though_the_pictures_are_the_same(self):
+        named = HOME[:4] + [dict(HOME[4], label='Post 3 of 12')] + HOME[5:]
+        head = self.side('h', named, lambda under, top: under)
+        (head / 'cp/compose.png').write_bytes(png(draw(HOME[1:])))
+        (head / 'cp/home.png').write_bytes(png(draw(HOME[1:])))
+        got, _ = self.compare(self.side('b', HOME, lambda under, top: under), head)
+        self.assertEqual(got, {'home': 'changed', 'compose': 'changed'})
+
+    def test_what_the_pictures_cannot_prove_counts(self):
+        def photo(under, top):   # a sheet with a pattern of its own all over: it may be frosted glass
+            return [bytearray(v - (x // 3 * 7 + y // 3 * 5) % 5 for x, v in enumerate(line)) for y, line in enumerate(top)]
+        self.assertEqual(self.compare(self.side('pb', HOME, photo), self.side('ph', self.moved, photo))[0]['compose'], 'changed')
+        base = self.side('b', HOME)
+        for name, spoil in (('none', lambda data: b''), ('head', lambda data: data[:20]), ('half', lambda data: data[:len(data) // 2])):
+            with self.subTest(name):
+                shot = self.side(name, self.moved) / 'cp/compose.png'
+                shot.write_bytes(spoil(shot.read_bytes()))
+                self.assertEqual(self.compare(base, self.root / name)[0]['compose'], 'changed')
+
+    def test_a_tree_cut_at_its_last_row_still_holds_the_screen(self):
+        keys = [dict(row('key %d' % i, 700, x=float(i)), keyboard=True) for i in range(C.TREE_ROWS_MAX)]
+
+        def cut(home):   # reading order, and no more rows than look lists: the home's last row falls off
+            return sorted(home + SHEET + keys, key=lambda r: r['c'][1])[:C.TREE_ROWS_MAX]
+        got, sheet = self.compare(self.side('b', HOME, rows=cut(HOME)), self.side('h', self.moved, rows=cut(self.moved)))
+        self.assertEqual(got, {'home': 'changed', 'compose': 'unchanged'})
+        self.assertEqual(sheet['under'][0]['rows'], {'base': 11, 'head': 12})
+
+
+if __name__ == '__main__':
+    unittest.main()

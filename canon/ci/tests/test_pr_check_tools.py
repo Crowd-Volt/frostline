@@ -133,9 +133,9 @@ class Tools(unittest.TestCase):
         self.assertNotIn('FL_METAL_IRTIME', env)
         env, built = self.provided([TOOLS.CI_SUITE, TOOLS.MSL_SUITE])
         self.assertIn(Path('/cache'), built)
-        self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FL_METAL_MSLRUN'], env['FLMSL_DIAG_MERGER']),
-                         ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/mslrun', '/msl/merge-diagnostics'))
-        self.assertEqual(env['VK_ICD_FILENAMES'], str(TOOLS.LAVAPIPE))
+        self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FLMSL_DIAG_MERGER'], env['FL_METAL_RUNKERNEL']),
+                         ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/merge-diagnostics', '/msl/runkernel'))
+        self.assertEqual(env['VK_DRIVER_FILES'], str(TOOLS.LAVAPIPE))   # the CPU's driver, whatever else a box has
 
     def test_the_go_gates_nilaway_comes_with_a_run_of_the_canon_ci_suite_only(self):
         env, built = self.provided([TOOLS.MSL_SUITE])
@@ -164,7 +164,6 @@ class Tools(unittest.TestCase):
         self.assertEqual((env['FROSTLINE_CHROME'], env['FROSTLINE_TEST_CANVASKIT']), ('/cache/chrome', '/cache/ck'))
         self.assertIn(('chrome', Path('/cache'), 'linux-arm64'), built)
 
-    @unittest.skipIf(PC.PUBLIC_ONLY, PC.PUBLIC_TREE_SKIP + ': the review suite')
     def test_the_review_suite_is_in_the_check_and_its_chrome_skip_is_not_allowed(self):
         self.assertIn(TOOLS.REVIEW_SUITE, PC.SUITES)
         reasons = [e['reason'] for e in json.loads(PC.EXPECTED_SKIPS.read_text())['skips']]
@@ -183,7 +182,6 @@ class Tools(unittest.TestCase):
         with mock.patch.object(TOOLS.subprocess, 'run', return_value=done):
             self.assertEqual(TOOLS.chrome_libs(Path('/x/c')), Path('/x/c'))
 
-    @unittest.skipIf(PC.PUBLIC_ONLY, PC.PUBLIC_TREE_SKIP + ': the review and msl suites')
     def test_every_suite_given_a_tool_of_its_own_is_in_the_check(self):
         # pr_check runs these whole when test_tools.py changes (check_scope)
         self.assertIn(TOOLS.REVIEW_SUITE, TOOLS.TOOLED_SUITES)
@@ -211,7 +209,8 @@ class Tools(unittest.TestCase):
                 builder.write_text('\n'.join(lines + [f'sys.exit({rc})']) + '\n')
 
             with mock.patch.dict(kit.FILES, pins, clear=True), mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), \
-                    mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch):
+                    mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), \
+                    mock.patch.object(TOOLS, 'CANVASKIT_RELEASE', (Path(d) / 'no-release').as_uri()):
                 build({**good, 'canvaskit.wasm': b'other'})
                 with self.assertRaises(SystemExit):   # other bytes: nothing is kept
                     TOOLS.canvaskit(cache, dict(os.environ))
@@ -240,6 +239,29 @@ class Tools(unittest.TestCase):
                 with self.assertRaises(SystemExit):   # a cached folder holding other bytes is refused
                     TOOLS.canvaskit(cache, dict(os.environ))
 
+    def test_a_release_that_has_the_pinned_canvaskit_saves_the_build_and_one_with_other_bytes_does_not(self):
+        kit = TOOLS.fetch_canvaskit()
+        good = {'canvaskit.js': b'js', 'canvaskit.wasm': b'wasm'}
+        pins = {n: hashlib.sha256(b).hexdigest() for n, b in good.items()}
+        with tempfile.TemporaryDirectory() as d:
+            cache, scratch, builder = self.fake_canvaskit(d, 'sys.exit("built")')
+            release = Path(d) / 'release'
+            release.mkdir()
+            with mock.patch.dict(kit.FILES, pins, clear=True), mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), \
+                    mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), \
+                    mock.patch.object(TOOLS, 'CANVASKIT_RELEASE', release.as_uri()), redirect_stdout(io.StringIO()):
+                for files in ({}, {'canvaskit.js': b'js'}, {**good, 'canvaskit.wasm': b'other'}):
+                    for name, data in files.items():
+                        (release / name).write_bytes(data)
+                    with self.assertRaisesRegex(TOOLS.Missing, 'CanvasKit build failed'):   # it went on to build
+                        TOOLS.canvaskit(cache, dict(os.environ))
+                    self.assertEqual([p.name for p in cache.iterdir()], ['.canvaskit.lock'])
+                (release / 'canvaskit.wasm').write_bytes(b'wasm')
+                got = TOOLS.canvaskit(cache, dict(os.environ))
+            self.assertEqual({p.name: p.read_bytes() for p in got.iterdir()}, good)
+            self.assertEqual(stat.S_IMODE(got.stat().st_mode), 0o755)
+            self.assertEqual(sorted(p.name for p in cache.iterdir()), ['.canvaskit.lock', got.name])
+
     def fake_canvaskit(self, d, body):
         """a cache, a scratch folder and a fake fetch_canvaskit.py whose build runs BODY (python lines)"""
         cache, scratch, bin_dir = Path(d) / 'cache', Path(d) / 'scratch', Path(d) / 'bin'
@@ -263,6 +285,7 @@ class Tools(unittest.TestCase):
                 kit = tools.fetch_canvaskit()   # the real module, before FETCH_CANVASKIT names the fake build
                 tools.fetch_canvaskit = lambda: kit
                 tools.FETCH_CANVASKIT, tools.BUILD_SCRATCH = Path({str(builder)!r}), Path({str(scratch)!r})
+                tools.CANVASKIT_RELEASE = 'file:///no-release'
                 tools.canvaskit(Path({str(cache)!r}), dict(os.environ))
                 """)], stdout=subprocess.DEVNULL)
             try:
@@ -290,6 +313,7 @@ class Tools(unittest.TestCase):
                                ''.join(f'(out / {n!r}).write_bytes({b!r})\n' for n, b in good.items()))
             with mock.patch.dict(kit.FILES, {n: hashlib.sha256(b).hexdigest() for n, b in good.items()}, clear=True), \
                     mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), \
+                    mock.patch.object(TOOLS, 'CANVASKIT_RELEASE', 'file:///no-release'), \
                     mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch):
                 got = TOOLS.canvaskit(cache, dict(os.environ))
             self.assertEqual({p.name: p.read_bytes() for p in got.iterdir()}, good)
@@ -302,7 +326,8 @@ class Tools(unittest.TestCase):
             cache, scratch, builder = self.fake_canvaskit(d, f'p = subprocess.Popen(["sleep", "300"])\nopen({str(pid)!r}, "w").write(str(p.pid))\np.wait()')
             kit = TOOLS.fetch_canvaskit()
             with mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), \
-                    mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), mock.patch.object(TOOLS, 'CANVASKIT_BUILD_SECONDS', 1):
+                    mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), mock.patch.object(TOOLS, 'CANVASKIT_BUILD_SECONDS', 1), \
+                    mock.patch.object(TOOLS, 'CANVASKIT_RELEASE', 'file:///no-release'):
                 with self.assertRaisesRegex(TOOLS.Missing, 'deadline'):
                     TOOLS.canvaskit(cache, dict(os.environ))
             sleeper = int(pid.read_text())
@@ -419,12 +444,12 @@ class Tools(unittest.TestCase):
             TOOLS.msl(Path(cache), {})
 
     def test_the_msl_suite_is_in_the_check(self):
-        if (TOOLS.REPO / 'canon/valtools/labctl').is_dir():   # the private tree; an export's suites.json has only `public`
-            self.assertIn(TOOLS.MSL_SUITE, PC.SUITES)
+        self.assertIn(TOOLS.MSL_SUITE, PC.SUITES)
+        self.assertEqual(PC.OWN_PART['msl'], TOOLS.MSL_SUITE)   # the one part that builds its tools
 
     def test_a_tree_step_that_fails_is_the_tree_not_the_box(self):
-        with self.assertRaisesRegex(TOOLS.Broken, 'mslrun failed'):
-            TOOLS._run(['false'], what='mslrun', tree=True)
+        with self.assertRaisesRegex(TOOLS.Broken, 'irtime failed'):
+            TOOLS._run(['false'], what='irtime', tree=True)
         with self.assertRaisesRegex(TOOLS.Missing, 'git fetch of Indium failed'):
             TOOLS._run(['false'], what='git fetch of Indium')
 

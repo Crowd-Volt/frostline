@@ -24,7 +24,13 @@ type savedWebGL struct {
 	err  error
 	rows map[string]bool
 	runs map[string]bool // a run folder's launch: whether it has WebGL; a run not here cannot be read
+	bare string          // the unit of a launch without iOS's shared cache
+	deaf string          // the run folder of a launch whose launcher ignored WebGL
 }
+
+func (s *savedWebGL) LaunchUncached(unit string) bool { return s.bare != "" && unit == s.bare }
+
+func (s *savedWebGL) LaunchIgnoredWebGL(run string) bool { return s.deaf != "" && run == s.deaf }
 
 func (s *savedWebGL) WebGLSetting(id string) (lifecycle.WebGLSetting, bool) {
 	on, found := s.rows[id]
@@ -190,6 +196,63 @@ func TestStatusSaysWebGLIsOnOnlyForALaunchThatHasIt(t *testing.T) {
 		if !strings.Contains(string(body), c.json) || !strings.HasPrefix(line, c.line) {
 			t.Fatalf("%s: %s %q", name, body, line)
 		}
+	}
+}
+
+// A launch that was started with WebGL and runs without iOS's shared cache has none: status says off, why and what to do, and
+// relaunch does not start the device again for it.
+func TestStatusSaysWebGLIsOffInALaunchWithoutTheSharedCache(t *testing.T) {
+	t.Parallel()
+	record := strings.Replace(learnedRecord, `"run"`, `"unit":"u1","run"`, 1)
+	for name, c := range map[string]struct {
+		bare, json, line string
+		note             bool
+	}{
+		"with the cache":    {"", `"webgl":{"on":true,"by":"set"}`, "on at every up of this app", false},
+		"another launch":    {"u2", `"webgl":{"on":true,"by":"set"}`, "on at every up of this app", false},
+		"without the cache": {"u1", `"webgl":{"on":false,"by":"set","refused":"no-shared-cache"}`, "off in this launch: iOS runs without its shared cache", true},
+	} {
+		reads := Reads{WebGL: &savedWebGL{rows: map[string]bool{"com.example.a": true}, runs: map[string]bool{"/s/runs/r1": true}, bare: c.bare}}
+		body, line := (&Status{Reads: reads}).withWebGL([]byte(`{}`), []byte(record))
+		if !strings.Contains(string(body), c.json) || !strings.HasPrefix(line, c.line) || strings.Contains(string(body), `"webgl_note"`) != c.note {
+			t.Errorf("%s: %s %q", name, body, line)
+		}
+		if _, gl, _ := reads.webglOf([]byte(record)); gl.Missing() {
+			t.Errorf("%s: a relaunch would start the device again", name)
+		}
+	}
+}
+
+// `up` says of a launch what `status` says: off and why, when the launch has no WebGL although it was asked for.
+func TestUpSaysWhyWebGLIsOff(t *testing.T) {
+	t.Parallel()
+	record := strings.Replace(learnedRecord, `"run"`, `"unit":"u1","run"`, 1)
+	for name, c := range map[string]struct {
+		gl            savedWebGL
+		refused, line string
+	}{
+		"with WebGL":        {savedWebGL{runs: map[string]bool{"/s/runs/r1": true}}, "", "on, saved"},
+		"without the cache": {savedWebGL{runs: map[string]bool{"/s/runs/r1": true}, bare: "u1"}, "no-shared-cache", "off in this launch: iOS runs without"},
+		"without WebKit":    {savedWebGL{runs: map[string]bool{"/s/runs/r1": false}, deaf: "/s/runs/r1"}, "no-webkit", "off in this launch: this app does not link WebKit"},
+		"not readable":      {savedWebGL{}, "", "on, saved"},
+	} {
+		c.gl.rows = map[string]bool{"com.example.a": true}
+		reads := Reads{WebGL: &c.gl}
+		answer := reads.sayRefusedWebGL(t.Context(), appRecord{doc: record}, "", map[string]any{"ok": true, "webgl": map[string]any{"on": true, "by": "set"}})
+		if line := webglLine(answer); !strings.Contains(line, c.line) {
+			t.Errorf("%s: up says %q", name, line)
+		}
+		body, said := (&Status{Reads: reads}).withWebGL([]byte(`{}`), []byte(record))
+		if c.refused != "" && (!strings.Contains(string(body), `"refused":"`+c.refused+`"`) || strings.Contains(string(body), "next_up") || !strings.HasPrefix(said, c.line)) {
+			t.Errorf("%s: status says %s %q", name, body, said)
+		}
+		if _, gl, _ := reads.webglOf([]byte(record)); gl.Missing() {
+			t.Errorf("%s: a relaunch would start the device again", name)
+		}
+	}
+	reads := Reads{WebGL: &savedWebGL{runs: map[string]bool{"/s/runs/r1": false}, deaf: "/s/runs/r1"}}
+	if answer := reads.sayRefusedWebGL(t.Context(), appRecord{doc: record}, "", map[string]any{"ok": true}); answer["webgl"] != nil {
+		t.Errorf("an app without WebGL: %v", answer)
 	}
 }
 

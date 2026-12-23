@@ -183,7 +183,7 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 			rows[i].Impl = service.ImplGo
 		}
 	}
-	for _, internal := range []string{"_blob", "_owner", "_session", "_enroll"} { // the production rows: impl go
+	for _, internal := range []string{"_blob", "_owner", "_session", "_enroll", "record"} { // the production rows: impl go
 		if native[internal] == nil {
 			continue
 		}
@@ -378,6 +378,7 @@ func TestNoNewPrivsPeerGetsTheRefusal(t *testing.T) {
 
 // TestMain doubles as an NNP peer: it sets no_new_privs, calls, and exits with the service's exit code.
 func TestMain(m *testing.M) {
+	leaveRuntime := ownRuntimeFolder()
 	helperMain()
 	if sock := os.Getenv("FROSTLINE_TEST_NNP_DIAL"); sock != "" {
 		if _, _, e := syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0); e != 0 {
@@ -405,7 +406,9 @@ func TestMain(m *testing.M) {
 	// The devices oracle compares clock times with Python's, which ran in UTC. Set once, before any test runs: a test that set it
 	// itself wrote the global while an earlier test's device actor (it keeps no test scope) read it in time.Now (-race, canary r15).
 	time.Local = time.UTC
-	os.Exit(m.Run())
+	code := m.Run()
+	leaveRuntime()
+	os.Exit(code)
 }
 
 func TestPerUIDConnectionCap(t *testing.T) {

@@ -73,5 +73,11 @@ The Bluetooth LE radio apps see (runtime/linux-bluetooth/bluetooth_sim.m)
 is ported from x86sim's host/bluetoothsim/bluetoothsim.m at commit
 629d26c87fa292bdafedea2974c3fece9ad1e837 (GPL-3.0-or-later).
 
+The accessibility audit (canon/go/cli/lookaudit/contrast.go) has its
+contrast measure and its test for labels that are no words from x86sim's
+tools/launcher/core/src/axaudit.rs at commit
+7398534a18c2c2dbb6ebda16486d00df643e5f1c (GPL-3.0-or-later). The rules in
+rules.go beside it follow that file's rules.
+
 Changes Frostline makes to third-party code stay under the licence of the
 file they change. See LICENSES.md section 1 and THIRD-PARTY-NOTICES.

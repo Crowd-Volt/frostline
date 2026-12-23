@@ -3,6 +3,11 @@
 From a bare arm64 Linux machine to your app on a device and an agent driving it. About 6 to 12 minutes, most of it the
 install.
 
+**For your own app you also need its arm64 iOS simulator build**, and only Xcode makes one, on a Mac or a macOS CI runner. If you
+have none yet, start with [step 4](#4-your-app): the install downloads 9 GB and cannot make it for you. Without a build, the
+Settings app and our sample app still run. An Expo project without native code of its own needs no build
+([Expo Go](react-native.md#expo-go-no-build), newer than release 0.2.0).
+
 - [1. Get a machine](#1-get-a-machine)
 - [2. Install](#2-install)
 - [3. Your first device](#3-your-first-device)
@@ -53,21 +58,31 @@ JSON object. `FROSTLINE_OUTPUT=human` turns that off; to keep it off, add `expor
 frostline up settings                               # a device with the built-in Settings app: about 10 s
 frostline look                                      # what is on screen: labels, roles and frames
 frostline tap "General" --expect-visible "About"    # tap, then check the next screen
+frostline look --out phone.png                      # a picture of the screen
 frostline down --all --wait                         # stop every device
 ```
 
+To see the picture on your own computer, copy it there: `scp you@BOX:phone.png .` To watch the phone live in a browser instead,
+use [`frostline view`](view.md) (newer than release 0.2.0).
+
 A device ends by itself after 23 minutes unless you pass `--minutes N`. After an install, Frostline builds a shared
 cache in the background (85 s to about 7 minutes measured, [numbers](numbers.md#install)); launches work meanwhile, and get faster once it is done.
-`frostline wait --for cache-ready` waits for it.
+`frostline wait --for cache-ready` waits for it. After you stop a device, Frostline may run a phone of its own for a
+few minutes to make your app's next start faster. It ends by itself, or as soon as you start a device.
 
 ## 4. Your app
 
-Build it for the arm64 iOS simulator on a Mac, and copy the `.app` (or a `.zip` or `.tar.gz` of it) to the box:
+An Expo project may need no build: [Expo Go](react-native.md#expo-go-no-build). If yours needs one and you have no Mac,
+[GitHub's runners make it](ci.md#no-build-yet-and-no-mac). On a Mac, build your app for the arm64 iOS simulator and copy the
+`.app` (or a `.zip` or `.tar.gz` of it) to the box:
 
 ```sh
 xcodebuild build -scheme MyApp -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -derivedDataPath dd
 scp -r dd/Build/Products/Debug-iphonesimulator/MyApp.app you@box:
 ```
+
+An Expo project has no Xcode project until `npx expo prebuild --platform ios` writes one. Its commands, for editing JavaScript
+live or for a build with the JavaScript inside: [React Native and Expo](react-native.md#before-the-first-run).
 
 On the box:
 

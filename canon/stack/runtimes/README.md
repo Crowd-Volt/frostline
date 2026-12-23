@@ -8,7 +8,7 @@ anchors it names.
 | File | What it is |
 |---|---|
 | `ios-26.5-23F77.json` | iOS 26.5 (23F77) arm64, the default (`"default": true`, status complete) |
-| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured on a test box (#1232, #1220), anchors not scanned |
+| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured on a test box (#1232, #1220); 18 of the 37 anchors found by the scanner, none used by the C yet |
 | `runtime_descriptor.py` | loader/validator (schema 1 and 2); generates `frostline_setup.BUILDS`, `base_layer.MANIFESTS`, `additions.RUNTIME_PINS`; no fallback |
 | `runtime_census.py` | census of runtime facts still written by hand in the tree, classified data / derivable / behaviour |
 | `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images), `resolve` (find sites in a new image), `emit-c` (the C anchor tables) and `audit` (version/offset drift) |
@@ -56,15 +56,24 @@ python3 canon/stack/runtimes/runtime_anchor_scan.py resolve --key ios-X-B --anch
   --image GLEngine=…/GLEngine --cache-dir …/RuntimeRoot/System/Library/Caches/com.apple.dyld [--write]
 ```
 
-`resolve` finds each site from its symbol (plus `symbol_offset` for an interior site) or from the one aligned text hit
-of its pattern, never from its hint; the pin (words or SHA-256) must hold at the site found. On the image an anchor was
-measured on it may keep the hint by identity (data sites with no symbol). Anything else is reported `HUMAN` with the
-reason (a cached image exports no local symbols and no ObjC method names; a prologue pattern can be ambiguous).
+`resolve` finds each site from its symbol (plus `symbol_offset` for an interior site; when the words there differ, the
+one hit of the pattern inside that function) or from the one aligned text hit of its pattern, never from its hint; the
+pin (words or SHA-256) must hold at the site found. An interior site with no pin is never carried to another build: the
+code before it may have moved. On the image an anchor was measured on it may keep the hint by identity (data sites with
+no symbol). Anything else is reported `HUMAN` with the reason (a prologue pattern can be ambiguous). An image that exists
+only in Apple's prebuilt cache is read with its own symbol table, static functions and ObjC methods included; a cache
+built with those stripped has exported names only, and the reason says so.
+
+`--write` puts the rows found into the descriptor, without a C consumer when they are new. With a row the patch behind it acts,
+and most patches count on more of a build than the site: a field's place, a register, a second site. Read the patch against the
+new build, then add `"c"` by hand as the default has it, and run `emit-c --write`. A later scan keeps `c`, the notes and every
+row that it does not find.
 
 Use `verify --require-verified` with one `--image LIB=PATH` per library to require binary evidence for every anchor.
 Pattern sites must be aligned inside Mach-O text and cross-check the named symbol when present (`site_position: "entry"` by default, or `"interior"` with optional `symbol_offset` for in-function sites). Offset-only sites use a pinned image identity or Objective-C class/category metadata (requiring owner class and `-`/`+` method kind; images lacking class metadata report `unverified`). With no images supplied, `verify` performs the source and descriptor checks and reports binary sites as unverified.
 
-The audit covers `.py`, `.m`, `.c`, `.h`, `.mm`, `.sh` and `.S` under `canon/stack`, `canon/darling` and `runtime`, and runs against the real checkout in the private `canon/stack/runtimes` suite (`canon/ci/suites.json`).
+The audit covers `.py`, `.m`, `.c`, `.h`, `.mm`, `.sh` and `.S` under `canon/stack`, `canon/darling` and `runtime`, and runs against the real checkout in the `canon/stack/runtimes` suite, on every pull request.
+A change that adds or edits such a line renews the baseline, once each new number is known to be right: `python3 canon/stack/runtimes/runtime_anchor_scan.py audit --write`.
 The offset audit tracks hexadecimal literals of five digits or more. The descriptor excludes fixtures, tests, generated receipts and other paths listed in its audit settings. Other extensions
 and paths such as `canon/valtools` are outside the audit.
 

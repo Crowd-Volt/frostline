@@ -14,6 +14,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -175,6 +176,11 @@ func (v *Verbs) serveFrame(ctx context.Context, c *service.Request) (service.Rep
 	}
 	if f != nil {
 		return m.r.failed(f), nil
+	}
+	var launched struct{ Variant string }
+	_ = json.Unmarshal(rec.raw, &launched)
+	if named := status.Navigation(launched.Variant); named != "" {
+		reply.set("navigation", named)
 	}
 	return m.r.finish(reply), nil
 }

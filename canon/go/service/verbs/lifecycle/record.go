@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/logs"
 	"frostline/domain/room"
 	"frostline/domain/status"
@@ -35,6 +36,10 @@ type Take interface {
 	Send(ctx context.Context, c *service.Request) error
 	// Exported says the folder has been handed to the caller.
 	Exported() bool
+	// Instance is the take's own name: a later take into the same folder has another.
+	Instance() string
+	// Foreground says a call waited for the take: it is let go once its caller has the files (`--received`).
+	Foreground() bool
 	// Discard removes the take unless a recorder still holds it.
 	Discard(ctx context.Context) error
 	Close()
@@ -51,8 +56,21 @@ var (
 	ErrTakeNone    = errors.New("no such recording")
 	ErrTakeExists  = errors.New("the recording's folder is taken")
 	ErrTakeSpace   = errors.New("no room for the recording")
+	ErrTakeBusy    = errors.New("the recording is in use")
 	ErrTakeSession = errors.New("the recording's source session is not the device's now")
 )
+
+// TakeKeptError is ErrTakeExists where the name is held by a take that a call waited for and that its caller never confirmed. Device is
+// the one it was recorded on ("" is the account's default), Made when it began.
+type TakeKeptError struct {
+	Made   time.Time
+	Device string
+}
+
+func (e *TakeKeptError) Error() string {
+	return "the recording's folder is taken by one that was not confirmed"
+}
+func (e *TakeKeptError) Unwrap() error { return ErrTakeExists }
 
 // Record serves `frostline record` (frostline_commands.capture.record): it checks the words, keeps the take's custody, asks the
 // capture step for the take, ends it on --stop and answers what a running or finished take says. The capture itself, the device
@@ -78,17 +96,18 @@ const (
 	recordBackground
 	recordStopTake
 	recordStatusTake
+	recordReceivedTake
 )
 
 // recordChoice is the action the call's flags choose, and the refusal of a call whose flags do not agree (no folder, two actions,
 // an option a remote caller may not ask for): the checks that need no device, in the order the CLI made them.
 func recordChoice(args *schema.RecordArgs, remote bool) (recordAction, *service.Failure) {
 	action := recordForeground
-	chosen := 0
+	chosen, received := 0, args.Received != nil
 	for _, choice := range []struct {
 		set    *bool
 		action recordAction
-	}{{args.Background, recordBackground}, {args.Stop, recordStopTake}, {args.Status, recordStatusTake}} {
+	}{{args.Background, recordBackground}, {args.Stop, recordStopTake}, {args.Status, recordStatusTake}, {&received, recordReceivedTake}} {
 		if isSet(choice.set) {
 			action, chosen = choice.action, chosen+1
 		}
@@ -149,6 +168,8 @@ func (h *Record) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		return call.stop(ctx)
 	case recordStatusTake:
 		return call.status(ctx)
+	case recordReceivedTake:
+		return call.received(ctx)
 	case recordForeground, recordBackground:
 	}
 	return call.start(ctx)
@@ -255,15 +276,24 @@ func (r *recordCall) noSession() service.Reply {
 // custodyFailure is a take the custody would not give, as the CLI says it.
 func (r *recordCall) custodyFailure(err error) service.Reply {
 	var host *ports.HostRefusal
+	var kept *TakeKeptError
 	switch {
 	case errors.As(err, &host): // the box's setup, in words that name only the cause and the administrator's fix
 		return r.refuse(cliFail("publication", host.Message, map[string]any{"next": hostNext}))
 	case errors.Is(err, ErrTakeNone):
 		return r.refuseNoTake()
+	case errors.As(err, &kept):
+		// another folder first: the held recording may be another machine's, and two recordings in one folder mix their frames
+		return r.refuse(cliFail("ownership", "nothing was recorded: the box still has a recording into "+r.out()+", made "+kept.Made.UTC().Format("2006-01-02 15:04:05 UTC")+
+			", and nothing said that it arrived. It may come from another machine that uses your account",
+			map[string]any{"next": "record into another folder. If the recording on the box is yours, " + stopCommand(r.out(), kept.Device) + " returns it"}))
+	case errors.Is(err, ErrTakeBusy):
+		return r.refuse(cliFail("busy", "the recording into "+r.out()+" is still ending, or another call is using it: nothing was changed",
+			map[string]any{"next": "try again in a few seconds"}))
 	case errors.Is(err, ErrTakeExists):
 		return r.refuse(cliFail("ownership", "recording evidence already exists; use a new output directory", nil))
 	case errors.Is(err, ErrTakeSpace):
-		return r.refuse(takeSpaceFailure(err, "there is no room for another recording of yours"))
+		return r.refuse(takeSpaceFailure(err, "there is no room for another recording of yours", "a take that holds less: --seconds N or --max-mb MB"))
 	case errors.Is(err, ErrTakeSession):
 		return r.refuse(cliFail("session", "the recording's source session changed or is not running", nil))
 	}
@@ -273,20 +303,22 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	return r.refuse(cliFail("publication", "the recording could not be prepared on the box", nil))
 }
 
-// recordRoomWhy is why a take may be refused room with the disk far from full: it is held for what its folder may reach until it is
-// stopped, in the account's share of the box beside its apps and uploads.
-const recordRoomWhy = "A recording holds the room its folder may reach until it is stopped, in your share of the box with your apps and uploads."
+// recordRoomWhy is why a take may be refused room with the disk far from full: it is held for what its folder may reach while it is
+// recorded, in the account's share of the box beside its apps and uploads.
+const recordRoomWhy = "A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your " +
+	"apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended."
 
 // takeSpaceFailure is a take refused room (ErrTakeSpace), in the words of the budget's refusal: which limit, what holds the room
-// (the recordings in progress among it) and this call's ask. Error `disk` is the CLI's kind for it.
-func takeSpaceFailure(err error, message string) *service.Failure {
+// (the recordings among it) and this call's ask. smaller is what to do when this call asks for the most. Error `disk` is the CLI's
+// kind for it.
+func takeSpaceFailure(err error, message, smaller string) *service.Failure {
 	next := "frostline gc --dry-run   (what old run records would free)"
 	var refused *room.Refusal
 	if errors.As(err, &refused) {
 		message += ": " + refused.What
 		next = refused.Next
 		if next == room.SmallerNext { // the words of an upload: a take holds less by its length or its stop
-			next = "a take that holds less: --seconds N or --max-mb MB"
+			next = smaller
 		}
 	}
 	return cliFail("disk", message, map[string]any{"next": next, "why": recordRoomWhy})
@@ -388,6 +420,7 @@ func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 		return r.custodyFailure(err), nil
 	}
 	defer take.Close()
+	r.announce(take)
 	in := &ports.RecordIn{Argv: r.words(), Work: take.Path(), Commit: commitWith(r.c.Commit, take), RunOwnerOnly: r.c.RunOwnerOnly}
 	background := r.action == recordBackground
 	var answered ports.StopAnswer
@@ -402,8 +435,9 @@ func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 		// the sender or its authorization changed between admission and the step's start: nothing started
 		_ = take.Discard(context.WithoutCancel(ctx))
 		return service.RefusedFailure().Outcome(), nil
-	case err != nil && !background && r.finished(take):
-		// the take ran and ended in a failure of its own (a still screen, no first frame): its folder is kept and handed over
+	case err != nil && !background && (r.finished(take) || r.Folders.Kept(output(take))):
+		// the take ran and ended in a failure of its own (a still screen, no first frame), or its recorder was cut off with frames on the
+		// disk: its folder is kept and handed over
 		failed := failureOf(err)
 		if sent := r.deliver(ctx, take); sent != nil {
 			return *sent, nil
@@ -446,21 +480,66 @@ func (r *recordCall) unmasked(f *service.Failure, take Take) *service.Failure {
 	return f
 }
 
-// deliver hands a finished take to the caller as the call's artifact and lets the custody go of it: the files are the caller's
-// now, and the name can be recorded into again. nil when it was delivered; else the reply that says it was not (the take stays).
+// announce tells the front the name of a take that a call waited for. The front says it back once the files are written (received).
+func (r *recordCall) announce(take Take) {
+	if r.c.Event != nil && take.Foreground() {
+		_ = r.c.Event(wire.Event{Kind: wire.EventTake, Data: mustRaw(map[string]string{"instance": take.Instance()})})
+	}
+}
+
+// received is the front's word that the files of a take are written, and the only thing that lets the custody go of it: what Send sent may
+// sit in a pipe nobody reads, or be a blob nobody fetches. Only a take a call waited for goes, and only by its own name: any other
+// word, a wrong or a repeated one, finds no recording and changes nothing.
+func (r *recordCall) received(ctx context.Context) (service.Reply, error) {
+	take, failed := r.open(ctx)
+	if take == nil || failed != nil {
+		return openedReply(failed), nil
+	}
+	defer take.Close()
+	if !take.Foreground() || !take.Exported() || take.Instance() != *r.args.Received {
+		return r.refuseNoTake(), nil
+	}
+	if err := take.Discard(context.WithoutCancel(ctx)); err != nil {
+		slog.Warn("record: a confirmed take was not removed", "call", r.c.ID, "err", err)
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the recording was not removed from the box: it goes with the device's next start")
+	}
+	return r.answer(map[string]any{"ok": true, "received": true})
+}
+
+// stopCommand is the command that returns the take recorded into out on device.
+func stopCommand(out, device string) string {
+	command := "frostline record --stop " + lifecycle.ShellQuote(out)
+	if device != "" {
+		command += " --device " + device
+	}
+	return command
+}
+
+// deliver hands a finished take to the caller as the call's artifact. The take stays: a background take until its device's next start, one
+// a call waited for until its caller says that it has the files (received). nil when it was sent; else the reply that says it was not.
 func (r *recordCall) deliver(ctx context.Context, take Take) *service.Reply {
+	again := stopCommand(r.out(), string(r.c.Device))
 	if err := take.Send(ctx, r.c); err != nil {
 		if errors.Is(err, ErrTakeSpace) { // the take is kept as it was: a stop after room is freed packs it
-			f := takeSpaceFailure(err, "there is no room to pack the stopped recording for you (it is kept: free room, then stop it again)")
+			var refused *room.Refusal
+			if errors.As(err, &refused) && refused.Removes { // it could remove this very recording
+				refused.Next = room.SmallerNext
+			}
+			f := takeSpaceFailure(err, "there is no room to pack the stopped recording for you (it is kept: free room, then collect it)",
+				"frostline app remove NAME   (frostline app list names them; a new start of another device frees room too: it removes the "+
+					"recordings of that device's last session), then "+again)
 			reply := r.refuse(f)
 			return &reply
 		}
 		// the cause may name the take's private folder (a temp file of its archive): the caller reads it without
-		reply := service.CallerIOFailure(r.c.Stderr, true, errors.New(strings.ReplaceAll(strings.ReplaceAll(err.Error(), output(take), r.out()), take.Path(), "the recording")))
+		cause := strings.ReplaceAll(strings.ReplaceAll(err.Error(), output(take), r.out()), take.Path(), "the recording")
+		if ctx.Err() != nil {
+			cause = "the call was interrupted"
+		}
+		f := service.CallerIO(r.c.Stderr, true, errors.New(cause+"; the recording is kept on the box: "+again+" returns it"))
+		f.Next = again
+		reply := f.Outcome()
 		return &reply
-	}
-	if r.action == recordForeground {
-		_ = take.Discard(context.WithoutCancel(ctx))
 	}
 	return nil
 }
@@ -590,6 +669,7 @@ func (r *recordCall) stop(ctx context.Context) (service.Reply, error) {
 	if already {
 		summary["note"] = "this recording had already ended; this is its result (nothing was stopped)"
 	}
+	r.announce(take)
 	if sent := r.deliver(ctx, take); sent != nil {
 		return *sent, nil
 	}
@@ -662,6 +742,9 @@ func recordLines(m status.Marks, o map[string]any) []string {
 	}
 	if delivery, ok := o["frame_delivery"].(map[string]any); ok && number(delivery["longest_gap_ms"]) >= 1000 {
 		lines = append(lines, fmt.Sprintf("  Longest interval without a recorded frame %.2f %v s", number(delivery["longest_gap_ms"])/1000, delivery["time_base"]))
+	}
+	if named, ok := o["navigation"].(string); ok && named != "" {
+		lines = append(lines, fmt.Sprintf("%s Navigation %s", m.Warn, named))
 	}
 	switch video, _ := o["video"].(string); {
 	case video != "":

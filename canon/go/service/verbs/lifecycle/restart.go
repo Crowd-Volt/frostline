@@ -169,7 +169,7 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 	}
 	setting, device, has := h.webglOf(raw)
 	var facts sessionFacts
-	if !has || device.On == nil || *device.On == setting.On || json.Unmarshal(raw, &facts) != nil {
+	if !has || device.On == nil || device.Refused != "" || *device.On == setting.On || json.Unmarshal(raw, &facts) != nil {
 		return nil, ""
 	}
 	kept := facts.Kept
@@ -344,6 +344,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	}
 	took := h.now().Sub(started).Seconds()
 	answer["restarted"] = true
+	answer["replaced"], answer["why"] = "device", "WebGL is turned "+state+" for this app, which a launch takes only at its `up`"
 	answer["relaunch_s"] = round1(took)
 	answer["webgl"] = map[string]any{"on": plan.on, "by": plan.by}
 	answer["webgl_note"] = "relaunch restarted the device (down, then up) to turn WebGL " + state + " for this app, which a launch " +

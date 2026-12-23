@@ -88,7 +88,7 @@ func (a *Admission) Admit(p Peer) (principal.Principal, error) {
 	case !p.Alive:
 		return deny(fmt.Sprintf("uid %d pid %d exited before it was authenticated", p.UID, p.PID))
 	case p.DeviceCgroup:
-		return deny(fmt.Sprintf("pid %d runs inside a device unit", p.PID))
+		return deny(fmt.Sprintf("pid %d runs inside a device unit or keeps a device's conditions", p.PID))
 	}
 	if a.account == "" {
 		return principal.Principal{}, errors.New("admission has no account name")

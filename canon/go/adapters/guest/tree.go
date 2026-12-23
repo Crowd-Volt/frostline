@@ -36,6 +36,54 @@ type treeWire struct {
 	CapNodes       json.RawMessage `json:"cap_nodes"`
 	CapVisited     json.RawMessage `json:"cap_visited"`
 	FrontmostNodes json.RawMessage `json:"frontmost_nodes"`
+	slowWire
+}
+
+// slowWire is how the observer says that it left out a part of the app that answered too slowly: how many it skipped, and whether
+// there was no time for all of the others.
+type slowWire struct {
+	Skipped   json.RawMessage `json:"ax_skipped"`
+	OutOfTime json.RawMessage `json:"ax_budget_hit"`
+	Names     json.RawMessage `json:"ax_slow"`     // the classes of the skipped ones, sorted
+	RetryMS   json.RawMessage `json:"ax_retry_ms"` // until all of them are read again; an older observer does not say
+	Rest      json.RawMessage `json:"ax_rest"`     // only what the reader's last look had no time for
+}
+
+// maxSlowNames is how many names of slow parts are kept from one reply.
+const maxSlowNames = 16
+
+// cut is what was left out, or nil when nothing was.
+func (w *slowWire) cut() *observe.TreeCut {
+	skipped, _ := smallCount(w.Skipped)
+	cut := &observe.TreeCut{Slow: skipped > 0, Unfinished: flagged(w.OutOfTime), Rest: flagged(w.Rest)}
+	if !cut.Slow {
+		if !cut.Unfinished && !cut.Rest {
+			return nil
+		}
+		return cut
+	}
+	if ms, ok := smallCount(w.RetryMS); ok {
+		cut.RetryS = max(1, (ms+999)/1000)
+	}
+	var names []string
+	if len(w.Names) == 0 || json.Unmarshal(w.Names, &names) != nil {
+		return cut
+	}
+	for i, name := range names {
+		if name = observe.TerminalText(name); name != "" && i < maxSlowNames {
+			cut.Parts = append(cut.Parts, name)
+		}
+	}
+	return cut
+}
+
+// flagged reads 1 or true.
+func flagged(raw json.RawMessage) bool {
+	if n, ok := smallCount(raw); ok {
+		return n == 1
+	}
+	var flag bool
+	return json.Unmarshal(raw, &flag) == nil && flag
 }
 
 // ValidateTree checks an observer payload and issues an immutable tree.
@@ -74,18 +122,16 @@ func smallCount(raw json.RawMessage) (int, bool) {
 	return v, true
 }
 
-// treeCut is the observer's cut report, or nil when the read was not cut. truncated: 1 or true.
+// treeCut is the observer's report of what it left out, or nil for a whole read. truncated: 1 or true.
 func treeCut(wire *treeWire) *observe.TreeCut {
-	var flag bool
-	if n, ok := smallCount(wire.Truncated); ok {
-		flag = n == 1
-	} else if json.Unmarshal(wire.Truncated, &flag) != nil {
-		flag = false
+	slow := wire.cut()
+	if !flagged(wire.Truncated) {
+		return slow
 	}
-	if !flag {
-		return nil
+	cut := &observe.TreeCut{Limits: true}
+	if slow != nil {
+		cut.Slow, cut.Unfinished, cut.Rest, cut.Parts, cut.RetryS = slow.Slow, slow.Unfinished, slow.Rest, slow.Parts, slow.RetryS
 	}
-	cut := &observe.TreeCut{}
 	cut.CapNodes, _ = smallCount(wire.CapNodes)
 	cut.CapVisited, _ = smallCount(wire.CapVisited)
 	if kept, ok := smallCount(wire.FrontmostNodes); ok {

@@ -16,9 +16,9 @@ type Capturer interface {
 }
 
 // StdinCapturer runs one internal step of the Python CLI with its standard input and returns what it printed
-// (Runner.CaptureStdin).
+// (Runner.CaptureStdin); say is told what it says to the person who waits (nil: nobody listens).
 type StdinCapturer interface {
-	CaptureStdin(ctx context.Context, argv []string, env map[string]string, stdin io.Reader) ([]byte, error)
+	CaptureStdin(ctx context.Context, argv []string, env map[string]string, stdin io.Reader, say func(line string)) ([]byte, error)
 }
 
 // nonNil is v, or an empty slice for none: encoding/json writes a nil slice as null.

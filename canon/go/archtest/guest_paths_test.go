@@ -52,6 +52,7 @@ var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
 	"adapters/hostfacts/logs_linux.go:folder":                        1, // the same, to pin a log folder beneath it
 	"adapters/hostfacts/observation_orientation_linux.go:OpenFrames": 1,
 	"adapters/hostfacts/url_routes_linux.go:readAppPlist":            1, // Endpoint.Root: the configured state folder
+	"adapters/hostfacts/conditions_linux.go:ReadConditionedDevice":   1, // the configured state folder, resolved, for guest.DeviceFolder
 	"adapters/workspace/workspace.go:Staging":                        1, // Space.State: the configured state folder, resolved, for guest.DeviceFolder
 }
 
@@ -66,7 +67,8 @@ var guestKeyTexts = map[string]struct { //nolint:gochecknoglobals // a fixed tab
 }{
 	"adapters/autopsy/engine_linux.go:Analyze":                      {"host: readStageReaps keeps the app run's checked base name and reads STATE/control/<name>", 1},
 	"adapters/autopsy/engine_linux.go:extraRoots":                   {"open: evidenceRoot stats and resolves the app run and frames by path, and the folder walker reads below them", 2},
-	"adapters/hostfacts/recording_linux.go:recovered":               {"host: the recording's own folder through its os.Root, and the summary's frame count", 2},
+	"adapters/hostfacts/recording_linux.go:countFrames":             {"host: the recording's own folder through its os.Root", 1},
+	"adapters/hostfacts/recording_linux.go:recovered":               {"host: the summary's frame count", 1},
 	"adapters/hostfacts/stopfinish_linux.go:finish":                 {"text: waited on until no device process names it (waitPrefixGone), never opened", 2},
 	"adapters/hostfacts/teardown_inspect_linux.go:privateRoot":      {"host: refused unless it is STATE/dn-<hex8>/p, and only its namespace is kept", 1},
 	"adapters/hostfacts/teardown_inspect_linux.go:launchRecord":     {"text: whether the session has one, and the answer's member", 2},

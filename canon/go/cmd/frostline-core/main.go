@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"frostline/adapters/appstore"
+	"frostline/adapters/conditions"
 	"frostline/adapters/ctrlchan"
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/pyruntime"
@@ -45,6 +46,9 @@ import (
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "flush-prefs" {
 		os.Exit(hostfacts.TeardownFlush(os.Stdout, os.Args[2], os.Args[3]))
+	}
+	if len(os.Args) == 4 && os.Args[1] == "conditions" {
+		os.Exit(conditions.Main(os.Args[2], os.Args[3]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "stop" {
 		os.Exit(labstop.Main(context.Background(), os.Args[2:], os.Stdout, treeDown))
@@ -235,6 +239,7 @@ func serve(args []string) error {
 	go func() { served <- srv.Serve(l) }()
 	if notify != nil {
 		go sampler.Heartbeat(h, sampler.Watchdog, 10*time.Second, func() { notify("WATCHDOG=1") })
+		go srv.EndWhenStuck(h)
 	}
 	select {
 	case <-sigs:
@@ -266,9 +271,14 @@ func (t recordTake) Send(ctx context.Context, c *service.Request) error {
 	return t.recordDirectory.Send(ctx, c)
 }
 
-func (t recordTake) Path() string   { return t.path }
-func (t recordTake) Check() error   { return t.check() }
-func (t recordTake) Exported() bool { exported, _ := finishedRecording(t.path); return exported }
+func (t recordTake) Path() string     { return t.path }
+func (t recordTake) Check() error     { return t.check() }
+func (t recordTake) Exported() bool   { exported, _ := finishedRecording(t.path); return exported }
+func (t recordTake) Instance() string { return t.instance }
+func (t recordTake) Foreground() bool {
+	waited, _ := workspace.TakeMarked(t.path, workspace.TakeForeground, errRecordDirectory)
+	return waited
+}
 func (t recordTake) Discard(ctx context.Context) error {
 	t.b.archives.mu.Lock()
 	defer t.b.archives.mu.Unlock()
@@ -279,6 +289,10 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 	args, yes, device := *service.RecordArguments(c.Args), true, c.Device
 	if device == "" {
 		device = "solo"
+	}
+	background, within := args.Background != nil && *args.Background, takeWait
+	if args.Stop != nil && *args.Stop {
+		within = takeStopWait
 	}
 	args.Background, args.Stop, args.Status = nil, nil, nil
 	args.Background, args.Stop = map[bool]*bool{true: &yes}[fresh], map[bool]*bool{false: &yes}[fresh]
@@ -293,17 +307,26 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 	if fresh {
 		d, err = t.b.archives.beginRecording(ctx, t.b.r.State, c.Principal, device, scope, &args)
 	} else {
-		d, err = openRecordDirectory(t.b.r.State, c.Principal, device, scope, &args)
+		d, err = openWithin(ctx, within, func() (*recordDirectory, error) {
+			return openRecordDirectory(t.b.r.State, c.Principal, device, scope, &args)
+		})
 	}
 	switch {
 	case errors.Is(err, errArchiveSpace):
 		return nil, fmt.Errorf("%w: %w", lv.ErrTakeSpace, err)
+	case errors.Is(err, errRecordDirectory) && fresh:
+		return nil, t.b.archives.takeExists(ctx, t.b.r.State, c.Principal.UID, &args)
+	case errors.Is(err, errRecordBusy):
+		return nil, lv.ErrTakeBusy
 	case errors.Is(err, errRecordDirectory):
-		return nil, map[bool]error{true: lv.ErrTakeExists, false: lv.ErrTakeNone}[fresh]
+		return nil, lv.ErrTakeNone
 	case err != nil:
 		return nil, err
 	}
 	d.blobs = t.b.blobs
+	if fresh {
+		workspace.NameTake(d.take, *args.Out, !background)
+	}
 	return recordTake{recordDirectory: d, b: t.b, check: func() error {
 		if latest, scopeErr := readRecordScope(ctx, t.b.owners, device, 0, fresh); scopeErr != nil || latest != scope {
 			return errRecordSession
@@ -339,9 +362,10 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Autopsy: hostfacts.NewAutopsy(), Threads: pyruntime.Runtime{CLI: bridge.r},
 		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),
 		URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Forwards: hostfacts.NewForwards(state, bridge.owners),
-		Leased:  hostfacts.FramesLeased(state, uid, bridge.owners),
-		Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
-		Claims:  hostfacts.AppLinkRows{State: state, UID: uid, Apps: lifecycle.Reads.Apps},
+		Leased:     hostfacts.FramesLeased(state, uid, bridge.owners),
+		Browser:    &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
+		Claims:     hostfacts.AppLinkRows{State: state, UID: uid, Apps: lifecycle.Reads.Apps},
+		Conditions: &conditions.Host{State: state, Kit: home, UID: uid, Owners: bridge.owners},
 	}
 	lifecycle.WaitScreen, lifecycle.Reads.Capture, lifecycle.Reads.Locked = verbs.WaitScreen(), verbs.CaptureState, verbs.Locked
 	verbs.Stats = lifecycle.StatsHandle()
@@ -379,7 +403,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges}
 	}
 	runtime := pyruntime.Runtime{CLI: bridge.r, Jobs: bridge.r}
-	boost := hostfacts.NewShareBoost(ctx, store, uid, slots.BoostLease(""))
+	boost := hostfacts.NewShareBoost(store, uid, slots.BoostLease(""))
 	pauser := hostfacts.NewPauser(state, uid, bridge.owners)
 	freezer := hostfacts.NewStandbyFreezer(pauser, hostfacts.FreeStandbyAt(store))
 	deps := &lv.Deps{
@@ -424,7 +448,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	deps.Pause, deps.PauseGate = pauser, &bridge.pause
 	deps.Observe = hostfacts.OpenObserver(state, uid, bridge.owners)
 	families := []service.Family{
-		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
+		{Name: "internal", Start: boost.Start, Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
 			internal("_session", deps.Sessions.Handle), internal("_enroll", enrollHandler(store, member, sign))}},
 		observations(bridge, home, state, uid, deps),
 		deps.Family(),

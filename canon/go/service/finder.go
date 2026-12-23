@@ -19,6 +19,8 @@ type SeekQuery struct {
 	// Scroll is how many pages to scroll when the screen shows no match.
 	Scroll                  int64
 	Contains, Drawn, Unique bool
+	// Indexed says that the caller counts the matches: they must come from one look at the whole screen.
+	Indexed bool
 }
 
 // Found is what a search found.

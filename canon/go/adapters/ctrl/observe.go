@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 )
 
 // Epoch identifies one resident worker process.
@@ -36,6 +37,17 @@ func (c Client) Ping(ctx context.Context) (Identity, error) {
 	return decodeIdentity(raw)
 }
 
+// Identify is Ping, and the client for the requests that follow: it knows what the server said it takes.
+func (c Client) Identify(ctx context.Context) (Identity, Client, error) {
+	raw, err := c.Call(ctx, "ping", json.RawMessage("{}"))
+	if err != nil {
+		return Identity{}, Client{}, err
+	}
+	identity, err := decodeIdentity(raw)
+	c.takesFacts, c.takesLooks = err == nil && takesOf(raw).Facts >= 1, err == nil && takesOf(raw).Looks >= 1
+	return identity, c, err
+}
+
 func decodeIdentity(raw json.RawMessage) (Identity, error) {
 	var identity Identity
 	if json.Unmarshal(raw, &identity) != nil || identity.Version != 2 || identity.Generation == 0 ||
@@ -48,12 +60,40 @@ func decodeIdentity(raw json.RawMessage) (Identity, error) {
 	return identity, nil
 }
 
-// Tree requests an observer reply inside a known resident generation.
+// Look is one read of the tree.
+type Look struct {
+	// Reader is the number of a reader that goes on where its last look stopped (ports.Observer.Search); 0: the look starts at the top.
+	Reader uint32
+	All    bool
+	Hit    bool
+}
+
+// leastWait is the least that a tree request says its caller waits. In the last second of a wait a look of the whole screen or none is
+// worth more than a piece of it.
+const leastWait = time.Second
+
+// Tree is a Look from the top of the screen.
 func (c Client) Tree(ctx context.Context, expected Identity, all, hit bool) (json.RawMessage, error) {
-	payload, err := json.Marshal(struct {
-		All bool `json:"all_nodes"`
-		Hit bool `json:"hit"`
-	}{All: all, Hit: hit})
+	return c.Look(ctx, expected, Look{All: all, Hit: hit})
+}
+
+// Look requests an observer reply inside a known resident generation. It says how long the caller waits for it: the observer ends the
+// look before that, with what it has read by then.
+func (c Client) Look(ctx context.Context, expected Identity, look Look) (json.RawMessage, error) {
+	params := struct {
+		WaitMS int64  `json:"wait_ms,omitempty"`
+		Reader uint32 `json:"reader,omitempty"`
+		All    bool   `json:"all_nodes"`
+		Hit    bool   `json:"hit"`
+	}{All: look.All, Hit: look.Hit}
+	if c.takesLooks || c.persistent != nil && c.persistent.looks.Load() {
+		wait := callTimeout
+		if end, ok := ctx.Deadline(); ok {
+			wait = min(wait, max(leastWait, time.Until(end)))
+		}
+		params.WaitMS, params.Reader = wait.Milliseconds(), look.Reader
+	}
+	payload, err := json.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("encode tree query: %w", err)
 	}
@@ -99,6 +139,7 @@ func (c Client) fenced(ctx context.Context, expected Identity, method string, pa
 		// A one-shot fenced read is a short-lived persistent client: one
 		// connection, one unit, then it is retired.
 		once := NewPersistent(c.Dial)
+		once.Facts, once.takesFacts, once.takesLooks = c.Facts, c.takesFacts, c.takesLooks
 		defer once.Retire()
 		return once.persistentFence(ctx, expected, method, payload)
 	}
@@ -133,25 +174,25 @@ func (c Client) persistentFence(ctx context.Context, expected Identity, method s
 			if c.persistent.identity != expected {
 				return nil, ErrStale
 			}
-		} else if err := checkIdentity(conn, next(), expected); err != nil {
+		} else if err := checkIdentity(conn, next(), expected, c.facts(ctx)); err != nil {
 			return nil, err
 		}
-		result, callErr := exchangeFrame(conn, next(), method, payload)
+		result, callErr := exchangeFrame(conn, next(), method, payload, c.facts(ctx))
 		var remote *RemoteError
 		if callErr != nil && !errors.As(callErr, &remote) {
 			// The transport failed: the connection is dead, and a trailing ping
 			// would only replace the cause with its own error.
 			return nil, callErr
 		}
-		if err := checkIdentity(conn, next(), expected); err != nil {
+		if err := checkIdentity(conn, next(), expected, c.facts(ctx)); err != nil {
 			return nil, err
 		}
 		return result, callErr
 	})
 }
 
-func checkIdentity(conn net.Conn, id uint64, expected Identity) error {
-	raw, err := exchangeFrame(conn, id, "ping", json.RawMessage("{}"))
+func checkIdentity(conn net.Conn, id uint64, expected Identity, facts json.RawMessage) error {
+	raw, err := exchangeFrame(conn, id, "ping", json.RawMessage("{}"), facts)
 	if err != nil {
 		return err
 	}

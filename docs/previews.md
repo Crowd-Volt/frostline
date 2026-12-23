@@ -1,0 +1,200 @@
+# Pull request previews
+
+For each pull request, run the app at the base commit and at the head, on GitHub's free arm64 Linux runner. Then see which
+screens the pull request changed: one static page with before and after pictures, the accessibility tree's diff for each
+changed screen, and the steps that broke.
+
+- [How it works](#how-it-works)
+- [React Native and Expo: no Mac per pull request](#react-native-and-expo-no-mac-per-pull-request)
+- [Native apps](#native-apps)
+- [An app with a backend](#an-app-with-a-backend)
+- [Inputs and outputs](#inputs-and-outputs)
+- [What counts as a change](#what-counts-as-a-change)
+- [Fork pull requests and the comment](#fork-pull-requests-and-the-comment)
+- [How long it takes](#how-long-it-takes)
+- [Limits](#limits)
+
+## How it works
+
+`crowd-volt/frostline/preview` installs Frostline, then for the base and then the head:
+
+1. It gets the app. A React Native project's JavaScript is put into one prebuilt release build (`frostline rn push`). A native
+   app uses the build your own CI made.
+2. It starts the app on a device and runs your Maestro flow. Each `takeScreenshot` step names a state.
+3. It packs the run as a [review bundle](review.md): each state's picture and accessibility tree, and the steps between states.
+
+Then [`review/preview/diff.py`](../review/preview/README.md) compares the two bundles state by state. A state's key is a hash
+of its normalised accessibility tree. The job uploads the page as an artifact and posts one comment on the pull request,
+which it updates on each push.
+
+## React Native and Expo: no Mac per pull request
+
+A Linux runner cannot run Xcode. A release build carries its JavaScript, though, and `frostline rn push` replaces that
+JavaScript on Linux ([React Native](react-native.md#release-builds-without-a-mac)). So a Mac builds the app **once**: a
+Release build for the arm64 simulator, the **shell**. Every pull request that changes only JavaScript then runs without a Mac.
+
+1. **Build the shell on macOS** whenever native code changes: a native package, its version, `app.json`, a config plugin or
+   `ios/`. Keep it where the preview job can download it, such as a release asset:
+
+   ```sh
+   npx expo prebuild -p ios --no-install && (cd ios && pod install)
+   xcodebuild build -workspace ios/MyApp.xcworkspace -scheme MyApp -configuration Release -sdk iphonesimulator \
+     -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO -derivedDataPath build
+   tar -C build/Build/Products/Release-iphonesimulator -czf shell.tgz MyApp.app
+   gh release upload frostline-shell shell.tgz --clobber
+   ```
+
+2. **Run the preview on every pull request:**
+
+   ```yaml
+   # .github/workflows/preview.yml
+   name: preview
+   on: pull_request
+   permissions:
+     contents: read
+     pull-requests: write          # the comment; a fork's pull request gets a read-only token and no comment
+   jobs:
+     preview:
+       runs-on: ubuntu-24.04-arm
+       timeout-minutes: 45
+       steps:
+         - uses: actions/checkout@v5
+           with: { path: head, persist-credentials: false }
+         - uses: actions/checkout@v5
+           with: { path: base, ref: "${{ github.event.pull_request.base.sha }}", persist-credentials: false }
+         - uses: actions/setup-node@v5
+           with: { node-version: 22 }
+         - run: (cd base && npm ci) && (cd head && npm ci)
+         - run: gh release download frostline-shell -p shell.tgz -D "$RUNNER_TEMP" && tar -xzf "$RUNNER_TEMP/shell.tgz" -C "$RUNNER_TEMP"
+           env: { GH_TOKEN: "${{ github.token }}" }
+         - uses: crowd-volt/frostline/preview@SHA         # not in a release yet: pin a main commit you reviewed
+           with:
+             rn-shell: ${{ runner.temp }}/MyApp.app
+             base-project: base
+             head-project: head
+             base-flow: base/.maestro/preview.yaml
+             head-flow: head/.maestro/preview.yaml
+   ```
+
+The base's push records the native code it fits. The head is pushed into the base's app, so a pull request that changes
+native code stops with `rn push: the project's native code changed since this shell was built (...)`. That pull request
+needs a new shell from a Mac.
+
+## Native apps
+
+The pull request's own CI builds the base and the head on macOS (`xcodebuild ... -sdk iphonesimulator ARCHS=arm64`) and
+uploads both `.app` folders as artifacts. The preview job downloads them (`actions/download-artifact` with `run-id`) and
+passes them as `base-app` and `head-app`:
+
+```yaml
+      - uses: crowd-volt/frostline/preview@SHA
+        with:
+          base-app: apps/base/MyApp.app
+          head-app: apps/head/MyApp.app
+          base-flow: base/flows/preview.yaml
+          head-flow: head/flows/preview.yaml
+```
+
+## An app with a backend
+
+Live data makes every screen look changed. Run the backend, or a mock of it, on the runner, and give both commits the same data:
+
+```yaml
+      - run: (cd head/mock-server && npm start > "$RUNNER_TEMP/mock.log" 2>&1 &)      # listens on 127.0.0.1:3000
+      - uses: crowd-volt/frostline/preview@SHA
+        with:
+          forward: 3000                        # the app's own http://localhost:3000 reaches the runner's port 3000
+          before-flow: node head/seed.mjs      # the same data before each run of a flow
+          # ... the app and the flows, as above
+```
+
+- **`forward`** is needed because a device has its own `localhost`. The app's requests to `localhost:PORT` go to `127.0.0.1:PORT` on
+  the runner, for each port you name. The job starts the servers before the action. **Kit 0.2.0 cannot map the app's
+  `localhost`.** With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
+  the app must be built to ask there.
+- **`before-flow`** runs before each run of a flow: the base's, the head's, and a second try of either. Without it, what the base's
+  run did (a notification it read, a post it sent) is still there when the head runs, and shows as a change.
+
+## Inputs and outputs
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `rn-shell`, `base-project`, `head-project` | | React Native: the release build, and the two checkouts with their dependencies installed |
+| `rn-entry-file`, `rn-hermesc` | | as in the [CI action](ci.md#inputs-and-outputs) |
+| `base-app`, `head-app` | | instead of `rn-shell`: a native app's two simulator builds |
+| `base-flow`, `head-flow` | a smoke flow | the Maestro flow each commit runs. The smoke flow launches the app, waits for it to settle and names one state, `launch` |
+| `forward` | | ports of servers on this runner that the app reaches at its own `localhost`: `3000`, or `3000,4000` |
+| `before-flow` | | a bash command run before each run of a flow, to put the backend back to one known state |
+| `ignore` | | regular expressions, one per line, for more text the app changes by itself |
+| `comment` | `true` | post and update one summary comment (only on a pull request from this repository's own branch) |
+| `fail-on-broken` | `true` | fail the job when the head's flow breaks |
+| `artifact` | `frostline-preview` | the page artifact's name, before `-JOB-ATTEMPT`; the bundles go in `NAME-bundles-JOB-ATTEMPT` |
+| `install`, `cache`, `make-room`, `version` | | as in the [CI action](ci.md#inputs-and-outputs) |
+
+Outputs: `verdict` (`clean`, `changed` or `broken`), `sentence`, `page-url` and `bundles-url`.
+
+The page artifact holds `index.html`, `assets/`, `diff.json` and `summary.md`. Download it, unzip it and open `index.html`.
+The page loads nothing from the network.
+
+## What counts as a change
+
+Two states are the same when their normalised accessibility trees hash the same. The diff drops the status bar. It replaces
+clock times, dates, weekdays, timestamps, relative times ("5 min ago", a feed's "· 22s"), UUIDs and long hex ids with tokens, plus whatever your
+`ignore` patterns match. It rounds every position to 4 points. A changed label, a new or missing element, and an element
+that moved by more than about 2 points all count. A screen that an open sheet fully covers does not count a second time under
+the sheet: the run's pictures must show that nothing of it is left in sight. A sheet that turned see-through or no longer covers
+is a change. A colour, a font or an image's pixels do not count: the tree does not
+carry them. [review/preview/README.md](../review/preview/README.md) has the full rules and the `diff.json` format.
+
+A text that a token stands for is not a change, but the page names it: one quiet line per screen lists the rows that differ only
+in an age, a time, a date, an id or an ignored text ("30s" → "60s"). Look there when your change is to such a text.
+
+States pair by their flow name first, then by an equal tree, then by the most elements in common. A state the head flow
+still declares but never reached, because the run broke first, is **not reached**, never **removed**.
+
+## Fork pull requests and the comment
+
+The workflow runs on `pull_request`, never `pull_request_target`, and uses no secrets. For a fork's pull request, GitHub
+makes the token read-only. The fork's code (its `npm ci`, its JavaScript and its flows) runs only on the runner, with
+nothing to steal.
+
+The action comments only when the pull request comes from a branch of the same repository. For a fork's pull request the
+result is the job summary, plus the page artifact on the run.
+
+To comment on fork pull requests too, add a second workflow on `workflow_run` that runs in the base repository with
+`pull-requests: write`. It downloads only `summary.md` from the finished run's page artifact and posts it as text. It must
+never check out or run the fork's code. Treat `summary.md` as untrusted: the preview writes it with every label escaped,
+but a fork can change the workflow that made it. The safe form is to rebuild the comment from `diff.json`'s counts and
+state names, escaped again. That workflow is not part of this release.
+
+## How long it takes
+
+MEASURED 2026-12-21 on GitHub's free `ubuntu-24.04-arm` runner (public repository: 4 vCPU, 16 GiB), Frostline 0.2.0, the
+Ignite Expo boilerplate (Expo 55, React Native 0.83) and a 3-state flow:
+
+| | Run 1 | Run 2 | Run 3 (this release's code) |
+| --- | --- | --- | --- |
+| Checkout, `npm ci` of both commits, the shell's download | 39 s | 22 s | 22 s |
+| Install Frostline (make room, kit, Apple's runtime) | 231 s | 186 s | 166 s |
+| Base: `rn push`, first `up`, flow | 175 s (39 + 100 + 32) | 203 s (28 + 62 + 111, broke) | 118 s (29 + 63 + 24) |
+| Head: `rn push`, `up`, flow | 73 s (20 + 21 + 29) | 55 s (25 + 9 + 19) | 63 s (25 + 13 + 23) |
+| Diff and page | 0.1 s | 0.0 s | 0.0 s |
+| **Whole job** | **8 min 48 s** | **7 min 55 s** | **6 min 19 s** |
+
+The base's first `up` and flow carry the runner's one-time work on its first launch, 60 to 100 s. In run 2 that work fell
+inside the flow, and its 60 s wait for the first screen ran out. The action now runs a broken side once more, and the page
+says so. Runs 1 and 3 found the same result: the welcome screen changed and the other 2 states kept their keys.
+
+## Limits
+
+- **JavaScript only for React Native without a Mac.** A native change needs a new shell. The job stops and says so.
+- **Flows name the states.** Without a flow, the preview compares only the first screen. A screen your flow does not
+  visit is not compared.
+- **The tree, not the pixels.** A colour, an image or a font change that leaves the accessibility tree alone is not
+  reported. An app that varies its own labels (random content, live data) needs `ignore` patterns or
+  [a fixed backend](#an-app-with-a-backend).
+- **Flake.** A flow step that times out on a slow runner breaks that side's run. The page then shows the broken step, and
+  the states after it are *not reached*. Re-run the job.
+- **Fork pull requests get no comment** ([above](#fork-pull-requests-and-the-comment)).
+- **The state map seam.** A crawler (`frostline map crawl`) can stand in for the flow on either side once it exists
+  ([review/preview/README.md](../review/preview/README.md#the-state-map-seam)). It is not built yet.

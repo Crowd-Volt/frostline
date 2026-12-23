@@ -21,8 +21,8 @@ const (
 // Complete adds to the resident's tree what only the mailbox knows: the trees of the view-service processes that draw above
 // the app, placed where the app hosts them and marked where the app covers them, and the system alert DisplayHost draws
 // outside the app. It is the Python reader's get_tree after the resident read; hostedArg is the argument of the hosted
-// `tree` command ("all" and the like, as the resident read was asked). A part that cannot be read is left out and
-// never fails the tree; only a done context does, and the caller sees that on its own context.
+// `tree` command ("all" and the like, as the resident read was asked). A part that cannot be read never
+// fails the tree, which says that it is missing; only a done context does, and the caller sees that on its own context.
 func (m *Mailbox) Complete(ctx context.Context, resident *validated.Tree, hostedArg string) (validated.Tree, observe.Report) {
 	parts := observe.Parts{
 		Hosted: m.hostedTrees(ctx, hostedArg),
@@ -45,13 +45,14 @@ func (m *Mailbox) Complete(ctx context.Context, resident *validated.Tree, hosted
 	return resident.Complete(&parts)
 }
 
-// hostedTrees asks every live hosted process for its tree, all at once.
+// hostedTrees asks every live hosted process for its tree, all at once. One that gives none in time is a cut without nodes: what it
+// shows may be on the screen.
 func (m *Mailbox) hostedTrees(ctx context.Context, arg string) []observe.HostedTree {
 	processes, err := m.HostedProcesses(ctx)
 	if err != nil || len(processes) == 0 {
 		return nil
 	}
-	answers := make([]*observe.HostedTree, len(processes))
+	answers := make([]observe.HostedTree, len(processes))
 	var group sync.WaitGroup
 	slots := make(chan struct{}, hostedReaders)
 	for i := range processes {
@@ -59,20 +60,21 @@ func (m *Mailbox) hostedTrees(ctx context.Context, arg string) []observe.HostedT
 		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots; group.Done() }()
-			reply, readErr := m.HostedCommand(ctx, processes[i].PID, "tree", arg, m.HostedWait())
-			if readErr != nil {
-				return
+			pid, process := processes[i].PID, processes[i].Process
+			reply, readErr := m.HostedCommand(ctx, pid, "tree", arg, m.HostedWait())
+			if readErr == nil {
+				answers[i], readErr = guest.ValidateHosted(reply, pid, process)
 			}
-			if tree, decodeErr := guest.ValidateHosted(reply, processes[i].PID, processes[i].Process); decodeErr == nil {
-				answers[i] = &tree
+			if readErr != nil && (m.Alive == nil || m.Alive(pid)) { // one that ended meanwhile shows nothing any more
+				answers[i].Cut = &observe.TreeCut{Slow: true, Parts: []string{observe.TerminalText(process)}, RetryS: 1}
 			}
 		}()
 	}
 	group.Wait()
 	var out []observe.HostedTree
-	for _, tree := range answers {
-		if tree != nil {
-			out = append(out, *tree)
+	for i := range answers {
+		if len(answers[i].Nodes) != 0 || answers[i].Cut != nil {
+			out = append(out, answers[i])
 		}
 	}
 	return out

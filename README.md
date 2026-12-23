@@ -79,6 +79,9 @@ on an arm64 runner, records a flow and comments on the pull request.
 frostline test flow flows/ --app MyApp --devices 4
 ```
 
+Have an Appium or WebdriverIO suite? `frostline appium` runs WebDriverAgent on a device, and the suite drives your app
+through it, one app per run. You download WebDriverAgent from Appium. [Appium](canon/docs/APPIUM.md)
+
 ### See every frame
 
 Freeze an app, step it one frame at a time, or record every frame it shows with its time. `frostline compare` runs one flow
@@ -118,8 +121,9 @@ frostline --device two up MyApp
 ### And more
 
 Named snapshots of an app's data (`frostline state save`), a second device from the first one's data (`frostline fork`),
-light and dark mode, language, location and rotation (`frostline device`), and `frostline autopsy`, which explains a failed
-launch.
+light and dark mode, language, location and rotation (`frostline device`), a camera that shows a picture or a QR code, motion
+sensors and Bluetooth LE peripherals ([device conditions](docs/features.md#change-device-conditions)), and `frostline autopsy`,
+which explains a failed launch.
 
 ## Where it runs
 
@@ -158,9 +162,17 @@ as your own account:
 curl -fsSL https://frostline.sh | bash               # about 6 to 12 minutes, mostly the download from Apple; asks for sudo
 frostline up settings                                # a device with the built-in Settings app
 frostline tap "General" --expect-visible "About"     # tap, and check that it worked
-frostline mcp install                                # add Frostline to Claude Code, Codex and Cursor on this machine
 frostline down --all                                 # stop the device
 ```
+
+Then try the sample app the installer unpacked: `cd ~/frostline/frostline-sample-paritylab && frostline up ./ParityLab.app`
+([getting started](docs/getting-started.md#5-try-the-sample-app)). To run your own app, `frostline up ./MyApp.app`.
+
+If Claude Code, Codex or Cursor is set up on this machine, `frostline mcp install` adds Frostline to it. With none of
+them set up, it says so and exits with code 2; nothing is wrong with the install.
+
+`frostline --version` prints the build, not the release name: release 0.2.0 is build 4.38.48. `frostline doctor`'s
+"kit 4.12.0" is the kit's file format, not a version of Frostline.
 
 Or let your agent do the setup. Paste this into Claude Code, or another coding agent, on the machine:
 
@@ -171,7 +183,7 @@ Install this: https://raw.githubusercontent.com/crowd-volt/frostline/main/SKILL.
 In CI, on GitHub's arm64 runners ([a complete workflow](docs/ci.md)):
 
 ```yaml
-      - uses: crowd-volt/frostline@v0.1.0
+      - uses: crowd-volt/frostline@v0.2.0
         with:
           app: build/MyApp.app       # an arm64 simulator build
           flows: flows/              # Maestro flows
@@ -217,7 +229,9 @@ Read it top to bottom: each layer runs on the one below it.
 | **Flutter** | Work in progress |
 | **Kotlin Multiplatform, .NET** | Partial |
 | **3D, Metal, games, maps** | Partial: everything is drawn on the CPU, and some of these apps draw wrongly or crash |
-| **Camera** | The permission prompt works; there is no camera feed |
+| **Camera** | Shows a still picture, a QR code or a test pattern (`frostline device camera set`), not video or a webcam |
+| **Motion sensors, Bluetooth LE** | Work, with values and peripherals you set. Bluetooth LE is the central role only: an app cannot advertise as a peripheral |
+| **Appium, WebdriverIO** | Work through `frostline appium`, one app per run. Installing or removing apps, shake and permissions fail through it, and it is refused on a team box |
 | **Building and shipping** | Not here: you need Xcode to build your app and to send it to the App Store |
 | **App Store downloads** | Do not run: they are encrypted |
 | **Isolation** | Frostline is not a sandbox: run apps you trust, on a machine that holds no secrets ([SECURITY.md](SECURITY.md)) |

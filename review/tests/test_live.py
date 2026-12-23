@@ -412,6 +412,86 @@ class LiveTests(unittest.TestCase):
         self.assertIn(['--device', 'alpha', 'live'], live_calls)
         self.assertIn(['--device', 'a-f00d', 'live'], live_calls)
 
+    def test_a_browser_gone_before_its_streams_headers_leaves_no_stream(self):
+        handler = self.srv.RequestHandlerClass
+        ends, sent = handler.end_headers, threading.Event()
+
+        def gone(h):
+            if h.path.startswith('/v1/stream?'):
+                h._headers_buffer = []
+                sent.set()
+                raise BrokenPipeError('the browser went')
+            ends(h)
+        with mock.patch.object(handler, 'end_headers', gone):
+            with self.assertRaises((OSError, http.client.HTTPException)):
+                self.call('GET', '/v1/stream?d=alpha:frames')
+        self.assertTrue(sent.is_set())
+        self.wait_for(lambda: not self.hub.streams, 'the stream to close')      # else its device is watched for good
+        self.assertEqual(self.hub.streams_of, {})
+
+    def test_a_page_that_draws_the_scene_turns_its_streams_pictures_off_and_on(self):
+        req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=10)
+        self.addCleanup(r.close)
+        sid = r.headers['X-Frostline-Stream']
+        self.assertRegex(sid, '^[0-9a-f]{16}$')
+
+        def until(f):
+            got = []
+            while not f(got):
+                head = json.loads(r.readline())
+                got.append((head, r.read(head['bytes']) if head.get('bytes') else b''))
+            return got
+        until(lambda g: any(h.get('source') == 'frames' for h, _ in g))
+        code, _, body = self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': False})
+        self.assertEqual((code, json.loads(body)['pictures']), (200, False))
+        lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
+        self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, 'kind': 'tap', 'x': 1, 'y': 2})[0], 202)
+        got = until(lambda g: any(h.get('source') == 'calls' and h['row']['argv'] == ['tap', 'Save'] for h, _ in g))
+        self.assertFalse([h for h, _ in got if h.get('source') == 'frames'])    # the tap's picture was not sent
+        self.assertEqual(self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': True})[0], 200)
+        got = until(lambda g: any(h.get('source') == 'frames' for h, _ in g))  # the newest picture, at once
+        self.assertEqual([b for h, b in got if h.get('source') == 'frames'], [b'\xff\xd8alphaB'])
+        # only the token that opened it; a device it does not stream; a body that says neither
+        tok = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])['token']
+        self.assertEqual(self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': False}, token=tok)[0], 404)
+        self.assertEqual(self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'beta', 'on': False})[0], 404)
+        self.assertEqual(self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': 'no'})[0], 400)
+        sent = json.loads(self.call('GET', '/v1/stats')[2])['sent']
+        self.assertGreater(sent['frames'], 0)
+        self.assertGreater(sent['calls'], 0)
+
+    def test_a_page_that_cuts_only_a_sliver_gets_a_picture_now_and_then(self):
+        self.addCleanup(setattr, live, 'SLOW_PICTURE_S', live.SLOW_PICTURE_S)
+        live.SLOW_PICTURE_S = 1.0
+        req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=10)
+        self.addCleanup(r.close)
+        sid = r.headers['X-Frostline-Stream']
+
+        def until(f):
+            got = []
+            while not f(got):
+                head = json.loads(r.readline())
+                got.append((time.monotonic(), head))
+                if head.get('bytes'):
+                    r.read(head['bytes'])
+            return got
+        until(lambda g: any(h.get('source') == 'frames' for _, h in g))
+        code, _, body = self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': True, 'slow': True})
+        self.assertEqual((code, json.loads(body)['pictures']), (200, 'slow'))
+        until(lambda g: any(h.get('source') == 'frames' for _, h in g))       # the newest picture, at once
+        lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
+        sent = time.monotonic()
+        for _ in range(3):                                                      # three pictures inside one interval
+            self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, 'kind': 'tap', 'x': 1, 'y': 2})[0], 202)
+        got = until(lambda g: sum(h.get('source') == 'calls' and h['row']['argv'] == ['tap', 'Save'] for _, h in g) == 3
+                    and any(h.get('source') == 'frames' for _, h in g))
+        frames = [(t, h) for t, h in got if h.get('source') == 'frames']
+        self.assertEqual(len(frames), 1)                                        # only the newest, and only when its time came
+        self.assertEqual(frames[0][1]['frame'], 4)
+        self.assertGreaterEqual(frames[0][0] - sent, 0.5)
+
     def test_a_frame_says_when_it_was_rendered_when_the_core_does(self):
         scene_on(self)
         (self.tmp / 'live-media').write_text('716.25')
@@ -1720,6 +1800,43 @@ class LiveTests(unittest.TestCase):
         (self.tmp / 'rv-run').write_text('2')
         self.assertEqual(self.post(base, '/v1/d/rvabc-0/lease', {}, g['token'])[0], 403)
         self.assertIsNone(hub.device('rvabc-0').lease)
+
+    # ---- a device that shows nothing is not asked for ever ------------------------------------------------------------
+    def test_a_device_that_shows_nothing_is_asked_less_and_less(self):
+        (self.tmp / 'live-fails').write_text('')
+        dev, waits = self.hub.device('alpha'), []
+        with mock.patch.object(live, 'IDLE_S', 1e9), mock.patch.object(dev, '_rest', lambda s: waits.append(s) or len(waits) < 10):
+            dev.want_session()
+            dev.thread.join(20)
+        self.assertEqual(waits, [1, 1, 2, 4, 8, 15, 30, 30, 30, 30])
+
+    def test_one_picture_and_the_next_wait_is_short_again(self):
+        (self.tmp / 'live-fails').write_text('')
+        dev, waits = self.hub.device('alpha'), []
+
+        def rest(seconds):
+            waits.append(seconds)
+            if len(waits) == 5:
+                (self.tmp / 'live-fails').unlink()                    # the device is back
+                threading.Thread(target=self._end_after_a_picture, args=(dev,), daemon=True).start()
+            return len(waits) < 6
+        with mock.patch.object(live, 'IDLE_S', 1e9), mock.patch.object(dev, '_rest', rest):
+            dev.want_session()
+            dev.thread.join(20)
+        self.assertEqual(waits, [1, 1, 2, 4, 8, 1])
+
+    def _end_after_a_picture(self, dev):
+        self.wait_for(lambda: dev.last_frame, 'a picture')
+        dev.cut()
+
+    def test_somebody_who_comes_or_holds_the_device_does_not_wait(self):
+        dev = self.hub.device('alpha')
+        for how in ('asked', 'lease'):
+            dev.asked, dev.lease = how == 'asked', 'x' if how == 'lease' else None
+            dev.lease_until = time.monotonic() + 60
+            t = time.monotonic()
+            self.assertTrue(dev._rest(30), how)
+            self.assertLess(time.monotonic() - t, 5, how)
 
     # ---- each copy of the lease check holds on its own ----------------------------------------------------------------
     def test_the_input_route_checks_the_lease_itself(self):

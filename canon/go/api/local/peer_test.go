@@ -453,10 +453,13 @@ func TestAPeerHiddenFromProcIsReadByTheNamespaceService(t *testing.T) {
 		t.Fatalf("%+v %v", p, err)
 	}
 	refused(t, admitter(), p, "NoNewPrivs")
-	device := mine
-	device.Cgroup = "/user.slice/user-1000.slice/user@1000.service/app.slice/" + devicecg.Prefix + "x.service"
-	if p, _, err = ask(device, nil); err != nil || !p.DeviceCgroup {
-		t.Fatalf("%+v %v", p, err)
+	for _, unit := range []string{devicecg.Prefix, devicecg.KeeperPrefix} { // a device, and what dials for one
+		device := mine
+		device.Cgroup = "/user.slice/user-1000.slice/user@1000.service/app.slice/" + unit + "x.service"
+		if p, _, err = ask(device, nil); err != nil || !p.DeviceCgroup {
+			t.Fatalf("%+v %v", p, err)
+		}
+		refused(t, admitter(), p, unit)
 	}
 }
 

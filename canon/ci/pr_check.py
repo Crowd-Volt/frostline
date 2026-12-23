@@ -7,9 +7,10 @@ Run it before you push, from anywhere in the repo:
     python3 canon/ci/pr_check.py --lint     # lint only
     python3 canon/ci/pr_check.py --tests    # tests only
     python3 canon/ci/pr_check.py --suite canon/stack/tools   # one suite
+    python3 canon/ci/pr_check.py --part go-race-2   # one part of the whole check, as GitHub runs it (--parts lists them)
 
-`.github/workflows/pr-check.yml` runs exactly this when it is started by hand (no GitHub-hosted run per pull request
-since 2026-11-19; this local run is the check of record). Exit 0 = pass, 1 = a check failed,
+`.github/workflows/pr-check.yml` runs the same check for every pull request, cut into PARTS on machines of their own; which parts there
+are and what each runs is decided here alone. Exit 0 = pass, 1 = a check failed,
 2 = the check could not run (a tool is missing, or no slot came free; the message says which and what to do).
 
 Three things it does so that a busy box does not decide the result (2026-11-19):
@@ -84,9 +85,10 @@ folders in /tmp when it is interrupted.
 Nothing is skipped quietly (2026-12-03). Go, node, the Code Mode worker, and for the review suite headless Chrome and the
 pinned CanvasKit come with the check (canon/ci/test_tools.py: pinned, in the Go gate's cache), so no test lacks them;
 without one the check exits 2. So do the msl suite's shader tools
-(the LLVM pass plugin, irtime and mslrun on a host Indium build with this tree's patches), built from this tree on the
+(the LLVM pass plugin and irtime on a host Indium build with this tree's patches), built from this tree on the
 runner's LLVM 19 into the same cache when the run includes runtime/indium-metal/msl. Every test that skips is counted
-with its reason, and on a check runner a reason that canon/ci/expected_skips.json does not list fails the check.
+with its reason, and in a pull request's check (--part) and on a check runner a reason that canon/ci/expected_skips.json does not
+list fails the check. Every folder of the tree that holds tests is a suite here or is named with what runs it (canon/ci/suites.json).
 
 What it runs
 - Lint: ruff correctness rules across all lint roots. The CLI tree also runs locked Ruff lint and format checks and ty
@@ -99,8 +101,10 @@ Add a suite: put its folder in canon/ci/suites.json (`public` if it ships, else 
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import faulthandler
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -745,13 +749,14 @@ def list_units(names):
 
 
 def inventory(suites, only=None):
-    """{suite: {'unittest': {file: [test ids]}, 'scripts': [files]}} by the same split and the same loader as the run."""
+    """{suite: {'unittest': {file: [test ids]}, 'scripts': [files]}} by the same split and the same loader as the run. ONLY: as tests()."""
     out = {}
     for suite in suites:
         tests_dir = suite_tests_dir(suite)
         units, scripts = split_tests(tests_dir)
-        if only:
-            units, scripts = [u for u in units if u in only], [f for f in scripts if f.stem in only]
+        chosen = only.get(suite) if isinstance(only, dict) else only
+        if chosen:
+            units, scripts = [u for u in units if u in chosen], [f for f in scripts if f.stem in chosen]
         got = {}
         for u in units:
             env = dict(os.environ, PYTHONPATH=str(tests_dir) + os.pathsep + os.environ.get('PYTHONPATH', ''), PYTHONDONTWRITEBYTECODE='1',
@@ -1807,7 +1812,7 @@ def test_tools():
 
 def skip_report(skipped, enforce):
     """skipped: {(suite, test id): reason}. Says how many tests did not run and why; a reason that EXPECTED_SKIPS does not list
-    is a tool the box lacks or a new skip nobody agreed to -> 1 on a check runner (`enforce`), a warning elsewhere."""
+    is a tool the box lacks or a new skip nobody agreed to -> 1 in a part of the check and on a check runner (`enforce`), a warning elsewhere."""
     if not EXPECTED_SKIPS.is_file():
         return 0
     rows = json.loads(EXPECTED_SKIPS.read_text())['skips']
@@ -1837,7 +1842,7 @@ def skip_report(skipped, enforce):
     return int(enforce)
 
 
-def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None, record_impact=None):
+def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None, record_impact=None, enforce_skips=False):
     """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)]). only: test file stems for every suite, or
     {suite: stems or None (the whole suite)}."""
     missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
@@ -1876,7 +1881,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
         say(line)
     skipped = {(sr.suite, test): why for sr in runs for job in sr.jobs + sr.retries if job.kind == 'units'
                for test, why in (job.res.get('rec') or {}).get('skipped', [])}
-    rc = max(rc, skip_report(skipped, bool(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'))))
+    rc = max(rc, skip_report(skipped, enforce_skips or bool(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'))))
     SHORT_OF_DISK.clear()
     failing = [sr for sr in runs if sr.done[0]]
     short = short_of_disk([run_dir, SHORT_PARENT], build=[Path.home()]) if failing and not rc and all(sr.space_only for sr in failing) else None
@@ -1890,6 +1895,8 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
         left += [(sr.suite, name, test) for name, test in leftovers]
         if failed:
             rc = 1
+    RAN[:] = sorted({f'{sr.suite}/{f}' for sr in runs for job in sr.jobs if job.res
+                     for f in ([n.split('@')[0] for n in job.names] if job.kind == 'units' else [job.script.stem])})
     if not record_impact:
         update_duration_cache(runs)                          # (a traced run is slower than a real one: its seconds are not kept)
     if record_impact:
@@ -1906,6 +1913,109 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
         write_durations(runs, record)
         say(f'PR-CHECK durations written to {record}')
     return rc, reruns, left
+
+
+# ---- the parts of a pull request's check -----------------------------------------------------------------------------------
+# One machine took 27 minutes for all of it (MEASURED 2026-12-22, run 51080738285: lint 162 s, the Go gate 1004 s, the Python suites 383 s),
+# so .github/workflows/pr-check.yml runs each part as a job of its own: `--part NAME`. Between them the parts run what `--lint` and
+# `--tests` run, each step in exactly one part; tests/test_pr_check_parts.py holds them, and the workflow's jobs, to that.
+RACE_PARTS = 5
+PYTHON_PARTS = 3
+# A suite whose tools take minutes to build (the Metal compiler's: canon/ci/test_tools.py msl) has a part of its own, so no other part builds them.
+OWN_PART = {'msl': 'runtime/indium-metal/msl'}
+SUITE_PARTS = ('python', *OWN_PART)   # the kinds of part that run suites
+PARTS = {   # name -> (kind, this part's number, how many share the kind's work)
+    'lint': ('lint', 1, 1),             # --lint, then the fast pre-check that --tests starts with (gofmt, and Ruff outside the lint roots)
+    'go-rest': ('go-rest', 1, 1),       # vet, the tests run without the race detector, the jail's own suite, every fuzz target
+    'go-pins': ('go-pins', 1, 1),       # canon/stack/kit/go-pins.sh
+    **{f'go-race-{k}': ('go-race', k, RACE_PARTS) for k in range(1, RACE_PARTS + 1)},     # go test -race, dealt by package
+    **{f'python-{k}': ('python', k, PYTHON_PARTS) for k in range(1, PYTHON_PARTS + 1)},   # the other suites, dealt by test file
+    **{kind: (kind, 1, 1) for kind in OWN_PART},
+}
+RAN = []   # the test files the suites of this run ran (tests), as `suite/file`
+
+
+def asked_part(argv):
+    """The NAME of `--part NAME` in ARGV, or ''."""
+    for i, word in enumerate(argv):
+        if word.startswith('--part='):
+            return word.partition('=')[2]
+        if word == '--part':
+            return ''.join(argv[i + 1:i + 2])
+    return ''
+
+
+def part_suites(kind, suites):
+    """Those of SUITES that the parts of KIND share: the one an OWN_PART is for, or every other one."""
+    return [s for s in suites if (s == OWN_PART[kind] if kind in OWN_PART else s not in OWN_PART.values())]
+
+
+def deal_files(suites, scoped, k, n):
+    """-> ({suite: stems} of part K of N, every `suite/file` that all N parts have between them). SCOPED: what check_scope chose, or None for
+    all. The longest file first, each to the part with the least so far, by test_durations.json alone (never by this box's cache of its
+    last runs: every part must deal the same hands) and by its size where that has no record, so a new file always runs."""
+    recorded = _read_durations(DURATIONS_FILE)
+    cost = {}
+    for suite in suites:
+        chosen = None if scoped is None else scoped.get(suite, [])   # (a suite the scope names with None runs whole)
+        for f in sorted(suite_tests_dir(suite).glob('test_*.py')):
+            if chosen is None or f.stem in chosen:
+                known = recorded.get(suite, {})
+                cost[suite, f.stem] = known.get(f.stem, known.get('script ' + f.name, f.stat().st_size / BYTES_PER_SECOND))
+    load, mine = [0.0] * n, {}
+    for (suite, stem), seconds in sorted(cost.items(), key=lambda x: (-x[1], x[0])):
+        hand = load.index(min(load))
+        load[hand] += seconds
+        if hand == k - 1:
+            mine.setdefault(suite, []).append(stem)
+    return {suite: sorted(mine[suite]) for suite in suites if suite in mine}, sorted('/'.join(key) for key in cost)
+
+
+def receipt(whole, ran):
+    """What a part that shares its kind's work says it ran, for the job that adds the parts up (parts_verdict): how many pieces all of them
+    have between them and a digest of their names, then the names this part ran."""
+    return f'{len(whole)}:{hashlib.sha256(chr(10).join(sorted(whole)).encode()).hexdigest()[:16]} ' + ' '.join(sorted(ran))
+
+
+def parts_verdict(needs):
+    """-> what is wrong with NEEDS, GitHub's record of the part jobs ({job: {'result': ..., 'outputs': {'ran': receipt}}}); [] only when it
+    names exactly PARTS, every result is `success`, and the parts that share a kind's work ran all of it, each piece once."""
+    wrong = [f'{name}: this job waited for no such part, so nothing says it passed' for name in PARTS if name not in needs]
+    wrong += [f'{name}: not a part canon/ci/pr_check.py knows' for name in needs if name not in PARTS]
+    wrong += [f'{name}: {needs[name].get("result") or "no result"}' for name in PARTS if name in needs and needs[name].get('result') != 'success']
+    if wrong:
+        return wrong
+    for kind in sorted({kind for kind, _k, n in PARTS.values() if n > 1}):
+        heads, ran = set(), []
+        for name in (name for name, part in PARTS.items() if part[0] == kind):
+            head, *mine = ((needs[name].get('outputs') or {}).get('ran') or 'none').split()
+            heads.add(head)
+            ran += mine
+        twice = sorted({piece for piece in ran if ran.count(piece) > 1})
+        if len(heads) != 1:
+            wrong.append(f'{kind}: its parts did not share out the same work ({", ".join(sorted(heads))}): run them all again')
+        elif twice or receipt(ran, []).strip() not in heads:
+            wrong.append(f'{kind}: its parts ran {len(set(ran))} of {next(iter(heads)).partition(":")[0]} pieces'
+                         + (f', and more than one ran {", ".join(twice[:5])}' if twice else ''))
+        else:
+            say(f'PR-CHECK parts: {kind}: {len(ran)} pieces, each run once')
+    return wrong
+
+
+def say_verdict(text):
+    """`--verdict`: the job main's protection requires. TEXT is GitHub's `toJSON(needs)`."""
+    try:
+        needs = json.loads(text)
+        wrong = parts_verdict(needs)
+        for name in needs:
+            say(f'PR-CHECK part {name}: {needs[name].get("result")}')
+    except (ValueError, AttributeError, TypeError) as e:
+        wrong = [f'the record of the parts cannot be read ({type(e).__name__}: {e})']
+    for line in wrong:
+        say(f'PR-CHECK FAIL {line}')
+    say('PR-CHECK ' + ('FAIL: not every part passed (run one yourself: python3 canon/ci/pr_check.py --local --part NAME)' if wrong else
+                       f'PASS: all {len(PARTS)} parts'))
+    return int(bool(wrong))
 
 
 # ---- --changed: the test files a diff can affect (for iterating; never the check of record) -------------------------------
@@ -2009,6 +2119,31 @@ def merge_warnings():
         return note.for_checkout(REPO, paths, base)
     except Exception as exc:   # a reminder that breaks says so; it does not take the check with it
         return [f'PR-CHECK WARNING canary-lite: the reminder itself failed: {exc!r}']
+
+
+def new_core_warnings():
+    """A release check (FROSTLINE_KIT_RELEASE) says when the core is not the last release's: the shared cache is made with the
+    core's loader and host libraries, so after such an update every machine builds a new one. The last release is the newest
+    v* tag below this commit."""
+    if not os.environ.get('FROSTLINE_KIT_RELEASE'):
+        return []
+
+    def git(*args):
+        return subprocess.run(['git', '-C', str(REPO), *args], capture_output=True, text=True, check=True).stdout
+
+    try:
+        tags = git('tag', '--merged', 'HEAD', '--no-contains', 'HEAD', '--list', 'v[0-9]*', '--sort=-v:refname').split()
+        if not tags:
+            return ['PR-CHECK WARNING core: no earlier release tag here, so the core was not compared with the last release']
+        was = json.loads(git('show', f'{tags[0]}:canon/stack/core.json'))['core']['sha256']
+        now = json.loads((REPO / 'canon/stack/core.json').read_text())['core']['sha256']
+    except Exception as exc:   # as merge_warnings: a reminder that breaks says so
+        return [f'PR-CHECK WARNING core: the core was not compared with the last release: {exc!r}']
+    if was == now:
+        return []
+    return [f'PR-CHECK WARNING core: the core differs from {tags[0]} ({was[:10]}, now {now[:10]}). Unless its loader and host libraries '
+            'are the same, every machine builds a new shared cache after this update: 4 to 6 minutes in which phones start '
+            'slowly. The release notes must say so']
 
 
 OPS_GIT_DIR_ENV = 'FROSTLINE_OPS_GIT_DIR'
@@ -2173,8 +2308,8 @@ def go_race_dirs(paths, repo=None):
     return ' '.join(words), 'changed+importers'
 
 
-def go_plan(env, *, do_lint, do_tests):
-    """(argv, env) for the Go gate, or None when this diff needs none. It always runs for a release
+def go_plan(env, *, do_lint, do_tests, part=None):
+    """(argv, env) for the Go gate, or None when this diff needs none (PART: of the Go parts of PARTS, that one's share of it alone). It always runs for a release
     (FROSTLINE_KIT_RELEASE) and when git cannot say what changed; go-pins, inside it, runs then too and whenever an input
     of a pinned binary changed. A diff that touches no Go but GO_LINT_ONLY lints those modules alone."""
     root = REPO / 'canon/go'
@@ -2189,11 +2324,15 @@ def go_plan(env, *, do_lint, do_tests):
         if not (do_lint and any(path.startswith(GO_LINT_ONLY) or path in GO_LINT_CONFIG for path in paths)):
             return None
         mode = 'modules'
+    share = {}
+    if part:
+        kind, k, n = PARTS[part]
+        mode, share = kind.removeprefix('go-'), {'FROSTLINE_GO_RACE_SHARD': f'{k}/{n}'} if kind == 'go-race' else {}
     pins = paths is None or any(path.startswith(GO_PIN_INPUTS) or path == GO_PIN_SCRIPT for path in paths)
     goru = paths is None or any(goru_input(path) for path in paths)   # a release and an unknown diff run the jail's suite too
     return [sys.executable, str(root / 'tools/check.py'), mode], dict(
         env, FROSTLINE_GO_PINS='1' if pins else '0', FROSTLINE_GORU_TESTS='1' if goru else '0',
-        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru), **dict(zip((GO_RACE_DIRS, GO_RACE_WHY), go_race_dirs(paths))), **go_test_processes(env))
+        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru), **dict(zip((GO_RACE_DIRS, GO_RACE_WHY), go_race_dirs(paths))), **go_test_processes(env), **share)
 
 
 # How many packages, and tests in each, the Go gate's race run takes at once when nothing fixes it: the CPUs shared out among the checks
@@ -2290,12 +2429,16 @@ def go_verdict(returncode, started):
     return int(returncode != 0)
 
 
-def go_check(env, *, do_lint, do_tests):
-    plan = go_plan(env, do_lint=do_lint, do_tests=do_tests)
+def go_check(env, *, do_lint, do_tests, part=None, ran=None):
+    """The Go gate, or PART's share of it; RAN: the file its race run writes what it ran to (check.py RACE_RAN)."""
+    plan = go_plan(env, do_lint=do_lint, do_tests=do_tests, part=part)
     if plan is None:
+        if part:
+            say(f'PR-CHECK part {part}: nothing to do: no input of the Go gate changed')
         return 0
     started = time.monotonic()
-    return go_verdict(subprocess.run(plan[0], env=dict(plan[1], **GATE_LANES)).returncode, started)
+    more = {'FROSTLINE_GO_RACE_RAN': str(ran)} if ran else {}
+    return go_verdict(subprocess.run(plan[0], env=dict(plan[1], **GATE_LANES, **more)).returncode, started)
 
 
 # ---- the Go gate beside the Python suites ----------------------------------------------------------------------------------
@@ -2306,6 +2449,9 @@ def go_check(env, *, do_lint, do_tests):
 # Figures: canon/valtools/release-driver/budget/OVERLAP.md.
 GATE_LANES = {'FROSTLINE_GO_GATE_PARALLEL': '0'}
 GATE_MEM_MAX = '5500M'
+# A part that runs suites (PARTS) has a machine of its own, GitHub's with 16 GB. MEASURED 2026-12-23: under MEM_MAX, which five checks
+# share a box by, memory held python-1's jobs back for 130, 184 and 189 s in three runs while CPUs were free.
+PART_MEM_MAX = '6G'
 OVERLAP_MEM_MAX = '7G'
 OVERLAP_SCRATCH_MAX = '2G'               # the lanes' Go work folders live at once: 825 MB measured, too near SCRATCH_MAX
 OVERLAP_NEEDS = int(6.0 * 2**30)         # headroom inside this check's own cgroup before it overlaps
@@ -2321,10 +2467,13 @@ def go_tools():
 
 
 def budget_default(argv, env):
-    """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: MEM_MAX without the Go gate;
-    OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full check with it."""
-    full = not any(a.split('=', 1)[0] in ('--lint', '--tests', '--suite', '--only', '--changed', '--affected', '--record-impact')
-                   for a in argv)
+    """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: PART_MEM_MAX for a part that runs suites; else
+    MEM_MAX without the Go gate; OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full
+    check with it."""
+    if PARTS.get(asked_part(argv), ('',))[0] in SUITE_PARTS:
+        return PART_MEM_MAX
+    full = asked_part(argv).startswith('go') or not any(
+        a.split('=', 1)[0] in ('--lint', '--tests', '--suite', '--only', '--changed', '--affected', '--record-impact', '--part') for a in argv)
     plan = go_plan(env, do_lint=True, do_tests=True) if full and (REPO / 'canon/go/tools/check.py').is_file() else None
     if plan is None or plan[0][-1] == 'modules':   # the side modules' lint peaks near 0.4 GiB, nilaway at 0.85 GiB (labctl, 12-08)
         return MEM_MAX
@@ -2455,6 +2604,12 @@ DOCS_CHECK = ('canon/ci', 'test_docs_check')
 DOCS_CHECK_INPUTS = ('canon/ci/export/WHITELIST', 'canon/ci/docs_check.py', 'canon/stack/kit/alpha_doc_check.py')
 
 
+# A test file in a folder that no suite names runs nowhere (2026-12-21 to 23: 99 files of runtime/, review/ and canon/stack/runtimes), and a
+# change that only adds one touches no suite: this test file says so, for every change to a test.
+FOLDERS_CHECK = ('canon/ci', 'test_suites_file')
+TEST_FILE = re.compile(r'(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.(?:py|go|sh|c|cpp)|[^/]+\.test\.[cm]?[jt]sx?)$')
+
+
 def docs_check_due(paths) -> bool:
     return any(p.endswith('.md') or p in DOCS_CHECK_INPUTS for p in paths)
 
@@ -2484,8 +2639,9 @@ def check_scope(paths: list[str] | None, suites: list[str]) -> tuple[str, dict[s
         named = [f.stem for f in sorted(suite_tests_dir(s).glob('test_*.py')) if any(n in f.read_text(errors='replace') for n in names)]
         if named:
             picked[s] = sorted({*(picked.get(s) or []), *named})
-    if docs_check_due(paths) and DOCS_CHECK[0] in suites and picked.get(DOCS_CHECK[0], []) is not None:
-        picked[DOCS_CHECK[0]] = sorted({*(picked.get(DOCS_CHECK[0]) or []), DOCS_CHECK[1]})
+    for (suite, name), due in ((DOCS_CHECK, docs_check_due(paths)), (FOLDERS_CHECK, any(map(TEST_FILE.search, paths)))):
+        if due and suite in suites and picked.get(suite, []) is not None:
+            picked[suite] = sorted({*(picked.get(suite) or []), name})
     why = (f'{len(go)} Go paths and {len(paths) - len(go)} docs, tests, CI or tool paths' if go else
            f'all {len(paths)} changed paths are docs, tests, CI or tools outside the kit')
     return ('go' if go else 'light'), picked, why
@@ -2554,11 +2710,12 @@ def fast_scope(changed, suites, durations, room):
     """-> (the test files the fast check runs, {stem: (its importers left to the full check, their recorded seconds)}).
     The direct picks always run. Then the importers of each changed module, the cheapest module first, while the recorded seconds of
     all that runs fit room; the importers of every other module are named and left to the full check
-    (frostline_core alone is imported by over 100 test files, about 375 s, and its fast check ran out of time on every change)."""
+    (frostline_core alone is imported by over 100 test files, about 375 s, and its fast check ran out of time on every change).
+    A suite with a part of its own (OWN_PART) is left to that part: nothing here builds the tools its tests need."""
     def seconds(jobs):
         return sum(durations.get(suite, {}).get(name, 1) for suite, name in jobs)
 
-    direct, imported = fast_selection(changed, suites)
+    direct, imported = fast_selection(changed, [s for s in suites if s not in OWN_PART.values()])
     taken, left = list(direct), {}
     room -= seconds(taken)
     for stem, jobs in sorted(imported.items(), key=lambda item: (seconds(item[1]), item[0])):
@@ -2693,6 +2850,7 @@ def fast_check(suites):
                        XDG_CONFIG_HOME=home + '/.config', XDG_CACHE_HOME=home + '/.cache',
                        XDG_DATA_HOME=home + '/.local/share', XDG_STATE_HOME=home + '/.local/state',
                        FROSTLINE_PR_CHECK_BASE=str(REPO / suite), FROSTLINE_PR_CHECK_FAST_TEST='1',
+                       FROSTLINE_PR_CHECK_DISK_FLOOR='0',   # as in the full check: a fixture check a test starts is not the box's to refuse
                        PYTHONPATH=tests_dir + (os.pathsep + pythonpath if pythonpath else ''))
             env.pop(RUNNER_ENV, None)
             argv = [sys.executable, '-P', str(Path(__file__).resolve()), '--_units',
@@ -3007,15 +3165,39 @@ def fs_type(path):
 
 
 # File systems whose st_blocks lag the bytes written (ZFS shows them at its next TXG sync, about 5 s after even a sync(2),
-# MEASURED 2026-12-11; btrfs with compression likewise): there a file counts by its apparent size too.
+# MEASURED 2026-12-11; btrfs with compression likewise): there a file counts by its apparent size too, less its holes.
 LAZY_BLOCKS_FS = ('zfs', 'btrfs')
+# A file there is asked for its holes from this size on. The first answer about a file just written took ZFS 60 to 340 ms (MEASURED
+# 2026-12-22, load 21), and 0.1 ms once it was on disk: too slow for every small file a test writes, and their holes are small.
+HOLES_FROM = 64 << 20
+
+
+def data_bytes(path, size):
+    """What the file at PATH holds of its SIZE bytes, without its holes (SEEK_DATA, SEEK_HOLE): right from the moment it is
+    written, on ZFS too, where st_blocks is not. SIZE where the file cannot say."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return size
+    held = at = 0
+    try:
+        while at < size:
+            start = os.lseek(fd, at, os.SEEK_DATA)
+            at = os.lseek(fd, start, os.SEEK_HOLE)
+            held += at - start
+        return held
+    except OSError as e:
+        return held if e.errno == errno.ENXIO else size   # ENXIO: a hole up to the end
+    finally:
+        os.close(fd)
 
 
 def tree_bytes(path, largest=None):
     """Scratch usage in bytes: the disk the entries take, st_blocks * 512 each. A sparse file's holes take none: a test that
     truncates a 3 GB file and writes a few blocks (canon/stack/tools/tests/test_floors.py) is no 3 GB of scratch, and counting
     its apparent size failed a check in a 1 GB slot (2026-12-11). On a LAZY_BLOCKS_FS file system, max(st_size, st_blocks * 512),
-    so bytes written a moment ago count at once (and holes count there too).
+    so bytes written a moment ago count at once. Holes count there too, up to HOLES_FROM: a larger file is asked how much data it
+    holds (a runner test's 1 TB file with nothing in it stopped every check on a ZFS box, 2026-12-22).
     largest: a [bytes, path] that is given the largest file seen, when it is larger than what it holds."""
     lazy = fs_type(path) in LAZY_BLOCKS_FS
     total = 0
@@ -3024,7 +3206,9 @@ def tree_bytes(path, largest=None):
             try:
                 full = os.path.join(root, f)
                 st = os.lstat(full)
-                size = max(st.st_size, st.st_blocks * 512) if lazy else st.st_blocks * 512
+                size = st.st_blocks * 512
+                if lazy and st.st_size > size:
+                    size = max(size, data_bytes(full, st.st_size) if st.st_size >= HOLES_FROM and stat.S_ISREG(st.st_mode) else st.st_size)
                 total += size
                 if largest is not None and size > largest[0] and stat.S_ISREG(st.st_mode):
                     largest[:] = size, full
@@ -4244,6 +4428,12 @@ def main(argv=None):
                     help='run only this suite (a folder holding tests/, relative to the repo root); repeatable')
     ap.add_argument('--only', action='append', metavar='TEST_FILE',
                     help='with --suite: only this test file (test_name, no .py); repeatable. Takes no slot and is not the check of record')
+    ap.add_argument('--part', choices=PARTS, metavar='NAME',
+                    help='run one part of the whole check, as one job of pr-check.yml does; --parts lists them')
+    ap.add_argument('--parts', action='store_true', help='list the parts of the whole check')
+    ap.add_argument('--receipt', metavar='FILE', help='with --part: add a line `ran=...` to FILE, what this part ran (for --verdict)')
+    ap.add_argument('--verdict', metavar='JSON',
+                    help="the workflow's last job: pass only when JSON, GitHub's record of the part jobs, says that every part passed and none is missing")
     ap.add_argument('--lock-wait', type=int, default=0, metavar='S',
                     help=f'how long to wait for one of the {SLOTS} slots (default {SLOT_WAIT} s)')
     ap.add_argument('--wait', action='store_true',
@@ -4272,6 +4462,16 @@ def main(argv=None):
     routing.add_argument('--local', action='store_true',
                          help='run on this host, overriding the default runner and its environment setting')
     a = ap.parse_args(argv)
+    if a.parts:
+        print('\n'.join(PARTS))
+        return 0
+    if a.verdict is not None:
+        return say_verdict(a.verdict)
+    kind, share, shares = PARTS[a.part] if a.part else ('', 1, 1)
+    if a.part and (a.lint or a.tests or a.suite or a.only or a.changed or a.affected or a.fast or a.record_durations or a.record_impact is not None):
+        ap.error('--part is one part of the whole check: it goes with none of --lint, --tests, --suite, --only, --changed, --affected, --fast, '
+                 '--record-durations and --record-impact')
+    a.lint = a.lint or kind == 'lint'
     # Both are read once: a check that a test of this check starts has its own supervisor and waiter, or none.
     supervisor, waiter = os.environ.pop(SUPERVISOR_ENV, None), os.environ.pop(WAITER_ENV, None)
     if supervisor:
@@ -4293,7 +4493,7 @@ def main(argv=None):
                 or a.inventory is not None)
     if full and not (os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') or os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD')):
         # computed where the pull request can be read (a runner has no GitHub credentials), said again after the verdict
-        WARNINGS[:] = merge_warnings()
+        WARNINGS[:] = merge_warnings() + new_core_warnings()
         for line in WARNINGS:
             say(line)
     fast_done = os.environ.pop('FROSTLINE_PR_CHECK_FAST_DONE', None)
@@ -4305,7 +4505,7 @@ def main(argv=None):
         if build_route:
             say(build_route)
             WARNINGS.append(build_route)          # said again after the verdict
-    if full and not (fast_done or os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER')):
+    if full and not (a.part or fast_done or os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER')):   # the lint part runs it for the others
         turn = local_turn()
         if turn is None:
             return 2
@@ -4345,7 +4545,7 @@ def main(argv=None):
     if a.only and not a.suite:
         say('PR-CHECK CANNOT RUN: --only needs --suite DIR')
         return 2
-    do_lint = a.lint or not (a.tests or a.suite)
+    do_lint = a.lint or not (a.tests or a.suite or a.part)
     do_tests = a.tests or bool(a.suite) or not a.lint
     suites = a.suite or SUITES
     unknown = [s for s in suites if not suite_tests_dir(s).is_dir()]
@@ -4354,6 +4554,9 @@ def main(argv=None):
         return 2
     only = [re.sub(r'\.py$', '', os.path.basename(o)) for o in a.only or []]
     if a.inventory is not None:
+        if kind in SUITE_PARTS:
+            mine, _whole = deal_files(part_suites(kind, suites), None, share, shares)
+            suites, only = list(mine), mine
         inv = inventory(suites, only)
         text = json.dumps({'suites': inv, 'tests': sum(len(v) for d in inv.values() for v in d['unittest'].values()),
                            'scripts': sum(len(d['scripts']) for d in inv.values())}, indent=1)
@@ -4411,7 +4614,7 @@ def main(argv=None):
         if brc is not None:
             return brc
     scope, scoped = None, None
-    if full and do_tests and a.record_durations is None and a.record_impact is None and not os.environ.get('FROSTLINE_KIT_RELEASE'):
+    if full and do_tests and kind in ('', *SUITE_PARTS) and a.record_durations is None and a.record_impact is None and not os.environ.get('FROSTLINE_KIT_RELEASE'):
         name, sel, why = check_scope(changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE')), suites)   # fast_check's base
         if sel is None:
             say(f'PR-CHECK scope full: {why}')
@@ -4422,6 +4625,12 @@ def main(argv=None):
             named = {s: sel[s] for s in suites if sel[s] is not None}
             say(f'PR-CHECK scope {scope}: {why}; whole suites: {", ".join(whole) or "none"}; by name: '
                 + (', '.join(f'{s} {len(v)}' for s, v in named.items()) or 'none'))
+    whole, ran = [], []                           # what the parts that share this one's work have between them, and what this one ran of it
+    if kind in SUITE_PARTS:
+        scoped, whole = deal_files(part_suites(kind, suites), scoped, share, shares)
+        suites = list(scoped)
+        say(f'PR-CHECK part {a.part}: {sum(map(len, scoped.values()))} of {len(whole)} test files'
+            + ('' if suites else ': nothing to do, the other parts have them all' if whole else ': nothing to do: this change needs no Python test'))
     rc = 0
     t_all = time.time()
     slot = None
@@ -4464,7 +4673,7 @@ def main(argv=None):
         env.pop('FROSTLINE_PR_CHECK_REQUIRE_RUNNER', None)
         env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '0'   # this run passed the floor: a fixture check a test starts is not the box's to refuse
         test_env = env
-        tools = test_tools() if do_tests else None
+        tools = test_tools() if do_tests and kind in ('', *SUITE_PARTS) else None   # (the Go gate brings its own)
         if tools:
             try:
                 test_env = tools.provide(env, suites)   # before the Go gate: a check that cannot run says so at once
@@ -4478,7 +4687,13 @@ def main(argv=None):
         # sizes itself, and the runner tests read exactly what a check forwards
         test_env = {k: v for k, v in test_env.items() if k != 'FROSTLINE_PR_CHECK_WORKERS'}
         beside = lab_free = None
-        if (do_lint or do_tests) and not (a.suite or a.only or a.changed or a.affected):
+        if kind.startswith('go'):
+            raced = Path(scratch) / 'raced.json'
+            rc = max(rc, go_check(env, do_lint=False, do_tests=True, part=a.part, ran=raced if kind == 'go-race' else None))
+            if raced.is_file():
+                got = json.loads(raced.read_text())
+                whole, ran = got['all'], got['ran']
+        elif (do_lint or do_tests) and kind not in SUITE_PARTS and not (a.suite or a.only or a.changed or a.affected):
             plan = go_plan(env, do_lint=do_lint, do_tests=do_tests) if do_lint and do_tests and a.record_impact is None else None
             if plan and overlap_room(go_tools().memory_headroom()):
                 say('PR-CHECK Go gate runs beside the suites')
@@ -4487,9 +4702,12 @@ def main(argv=None):
                 rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests))
         if do_lint:
             rc = max(rc, lint(env))
-        if do_tests and not (a.suite or a.only or a.changed or a.affected):
+        if kind == 'lint':
+            fast = fast_check(SUITES)
+            rc = max(rc, 0 if fast == 124 else fast)   # 124: it ran out of its 15 s, and the Python parts run those modules
+        if do_tests and kind in ('', 'python') and share == 1 and not (a.suite or a.only or a.changed or a.affected):
             lab_free = start_canary_lab_free(env, scratch)
-        if do_tests:
+        if do_tests and not kind.startswith('go'):
             if a.record_impact is not None:
                 target = a.record_impact or str(IMPACT_DIR / f'{ti().base_commit(REPO)[0]}.json')
                 TRACE['dir'] = tempfile.mkdtemp(prefix='fpc-trace-', dir=os.path.dirname(os.path.abspath(target)) if a.record_impact
@@ -4498,10 +4716,11 @@ def main(argv=None):
             try:
                 trc, reruns, left = tests(suites, test_env, scratch, scoped or only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
                                           record=a.record_durations, profile=a.profile,
-                                          record_impact=target if a.record_impact is not None else None)
+                                          record_impact=target if a.record_impact is not None else None, enforce_skips=bool(a.part))
             finally:
                 if TRACE['dir']:
                     force_rmtree(TRACE['dir'])
+            ran = RAN
             gates = max(rc, beside.wait() if beside else 0)     # before the leftover verdict and the scratch's removal: the gate writes there
             gates = max(gates, finish_canary_lab_free(lab_free))
             if SHORT_OF_DISK and not gates:   # nothing else of this run failed: the refused tests make it no verdict
@@ -4539,15 +4758,18 @@ def main(argv=None):
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     tail = f' rerun_passed={len(reruns)}' if reruns else ''
     if not only:
-        scope, words = scope_words(scope, full)
-        tail += words
+        scope, words = scope_words(scope, full and not kind.startswith('go'))
+        tail += words + (f' part={a.part} (one of {len(PARTS)})' if a.part else '')
     if only:
         tail += ' (--affected: ' if a.affected else ' (--changed: ' if picked is not None else ' (--only: '
         tail += 'not the check of record)'
     if VERDICT_NOTES:
         tail += ''.join(f' ({n})' for n in VERDICT_NOTES)
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s{tail}' + (f' (+{t0 - t_all:.0f}s in the queue)' if t0 - t_all >= 1 else ''))
-    if os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') == '1' and not only:
+    if a.receipt and shares > 1:
+        with open(a.receipt, 'a') as f:
+            f.write(f'ran={receipt(whole, ran)}\n')
+    if os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') == '1' and not only and not a.part:
         head = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', 'HEAD'], capture_output=True, text=True).stdout.strip()
         record_verdict(Path.home() / 'wt' / 'verdicts.jsonl', verdict, time.time() - t0, scope, reruns, head or None)
     return rc

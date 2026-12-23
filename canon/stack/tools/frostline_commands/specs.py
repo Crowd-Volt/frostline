@@ -75,6 +75,9 @@ class RecordArgs:
         action="store_true",
         help="print what the recording in DIR is doing (DIR/live.json: state, frames written, last present age)",
     )
+    received: str | None = flag(
+        None, "--received", metavar="INSTANCE", help=argparse.SUPPRESS
+    )  # the front's own: the files of that take are written, the box may let go of it
     start_on_motion: bool = flag(
         False,
         "--start-on-motion",
@@ -217,6 +220,9 @@ def _rect_arg(v: str) -> list[int]:
     return r
 
 
+ALLOW_UNREAD = "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, one look had no time for it, or the screen has more than one read keeps); without this "
+
+
 @dataclass(frozen=True, slots=True)
 class WaitArgs:
     label: str | None = flag(
@@ -231,6 +237,13 @@ class WaitArgs:
         action="store_true",
         help="with LABEL: wait until no visible node has the label",
     )
+    allow_unread: bool = flag(
+        False,
+        "--allow-unread",
+        action="store_true",
+        help=ALLOW_UNREAD
+        + "--gone waits on, and fails at the timeout, because the label may be in that part",
+    )
     contains: bool = flag(
         False,
         "--contains",
@@ -241,7 +254,9 @@ class WaitArgs:
         False,
         "--new",
         action="store_true",
-        help="with LABEL: match only labels added since the last action, excluding typed text",
+        help="with LABEL: match only labels added since the last action, excluding typed text; "
+        "fails when a part of the screen before that action was not read, because the label may be an old one "
+        "(--allow-unread accepts that)",
     )
     still: bool = flag(
         False,
@@ -291,7 +306,7 @@ class WaitArgs:
         dest="cond",
         nargs="+",
         metavar="CONDITION",
-        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now; one that waits for your devices to go down is not working)",
+        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due)",
     )
     timeout: float | str | None = flag(
         None,
@@ -344,6 +359,13 @@ class ExpectArgs:
         action="append",
         metavar="LABEL",
         help="this label is not on screen (repeatable)",
+    )
+    allow_unread: bool = flag(
+        False,
+        "--allow-unread",
+        action="store_true",
+        help=ALLOW_UNREAD
+        + "--gone fails, because the label may be in that part. With --navigated: the two screens count as different although only that part may differ",
     )
     pixel: tuple[str, ...] | None = flag(
         None,
@@ -2044,6 +2066,18 @@ class UpArgs:
         "--auto-allow-alerts",
         action="store_true",
         help="answer permission alerts with Allow at once (CI); default: they appear and wait for a tap, as on the Mac",
+    )
+    app_logs: bool = flag(
+        False,
+        "--app-logs",
+        action="store_true",
+        help="the app's Logger and os_log lines, debug ones too, in frostline logs --native, and its print lines at once in logs --app-stdout, as Xcode's console shows them (default: only NSLog lines come at once; the system log is off in the app)",
+    )
+    instant_navigation: bool = flag(
+        False,
+        "--instant-navigation",
+        action="store_true",
+        help="pushes, pops and zooms land at once, for runs that only want the result; not for judging motion (this launch only; sheets still move)",
     )
     keychain: bool = flag(
         False,

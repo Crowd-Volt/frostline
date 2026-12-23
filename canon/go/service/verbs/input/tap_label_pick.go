@@ -5,10 +5,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/ports"
+	tapservice "frostline/service/tap"
 )
 
 // What a tap by label takes of one read of the app's whole screen: which matches a touch reaches, which the keyboard covers, and which
@@ -29,11 +31,30 @@ func occluderClasses() []string {
 
 // labelView is one read of the app's whole screen: in display points as the observer wrote it, and in interface points, node for
 // node, with what the app's hit test said of the nodes it was asked about.
-type labelView struct {
+type labelView struct { //nolint:govet // read order
 	hit    map[observe.NodeID]ports.Hit
 	raw    []observe.Node
 	up     []observe.Node
 	screen ports.Screen
+	// at is when the look's read began.
+	at time.Time
+	// restTaken says atRest has used what hit says of the target's rest: a later question asks the app again.
+	restTaken bool
+}
+
+// beforeAge is how old a look may be for the effect to compare with it. What the app changes by itself between the look and the tap (a
+// list that loads) would be told as the tap's effect, so an older look is not used.
+const beforeAge = 250 * time.Millisecond
+
+// before is the screen the target was picked from as the effect compares it. nil when the look is too old, the device is turned (the
+// effect works in interface points), or the read did not keep the app's own tree or has only the rest of a screen: the effect then
+// reads the tree itself.
+func (w *labelView) before(now time.Time) *tapservice.Screen {
+	if w.screen.App == nil || w.screen.Cut.IsRest() || w.screen.Orientation != model.Portrait || now.Sub(w.at) > beforeAge {
+		return nil
+	}
+	return &tapservice.Screen{Nodes: w.screen.App.LocatorNodes(), Named: w.screen.App.Named(), Signature: w.screen.App.Signature(),
+		Orientation: model.Portrait, Cut: w.screen.Cut}
 }
 
 func viewOf(screen *ports.Screen) *labelView {

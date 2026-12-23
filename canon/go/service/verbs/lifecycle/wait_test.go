@@ -493,25 +493,31 @@ func TestWaitOnALongPassNamesItsProgress(t *testing.T) {
 	}
 }
 
-// SEC-3453 F1/F2: a pass that waits for the account's devices is not busy only while such a device is up now. A stale mark (its
-// clear failed: a full disk) or a kit-internal device (bgls, not in devices_up) keeps it busy.
-func TestWaitHonoursADeferredPassOnlyWhileDevicesAreUp(t *testing.T) {
+// A recording that is due holds nothing and runs nothing: the wait answers at once, and says what may start, and when.
+func TestWaitAnswersBesideARecordingThatIsDueAndNamesIt(t *testing.T) {
 	t.Parallel()
 	steps := map[string]map[string]json.RawMessage{"background": {
-		"background": json.RawMessage(`{"job":"load-order pass","running":true,"queued":false,"holder_pid":77,"holder_alive":true,` +
-			`"deferred":"waits for these devices to go down: d1, d2"}`),
-		"shared_cache": json.RawMessage(`{"background":"done"}`), "ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`2`)}}
+		"background": json.RawMessage(`{"job":null,"running":false,"queued":false,"due":{"at":1212.4,"in_s":212,"why":"stale order records (5)",` +
+			`"apps":["HelloWorld.app","Notes.app","Maps.app","Mail.app","News.app"]}}`),
+		"shared_cache": json.RawMessage(`{"background":"done"}`), "ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
 	o, obj, text := r.run(t, `{"cond":["background-idle"],"timeout":600}`)
 	seen, _ := obj["seen"].(map[string]any)
-	if o.Err != nil || obj["ok"] != true || seen["deferred"] != "waits for these devices to go down: d1, d2" {
-		t.Fatalf("deferred with devices up is not busy: %+v %q", o, text)
+	want := "1970-01-01T00:20:12Z (in 212 s) unless a device is used before: HelloWorld.app, Notes.app, Maps.app, 2 more"
+	if o.Err != nil || obj["ok"] != true || seen["recording_due"] != want || len(r.asked) != 1 {
+		t.Fatalf("%+v %q %v", o, text, seen["recording_due"])
 	}
-	setBackground(steps, "devices_up", json.RawMessage(`0`))
-	r = newWaitRig(t, nil, os.ErrNotExist, steps)
-	o, obj, text = r.run(t, `{"cond":["background-idle"],"timeout":5}`)
-	if seen, _ = obj["seen"].(map[string]any); o.Code != 5 || seen["deferred"] != nil {
-		t.Fatalf("a deferred mark with no device up stays busy: %+v %q", o, text)
+	lines := strings.Join(waitLines(status.Marks{OK: "ok"}, obj), "\n")
+	if !strings.Contains(lines, "A load-order recording is due "+want) {
+		t.Fatalf("a person is told too: %q", lines)
+	}
+	for _, none := range []string{`{"running":false}`, `{"running":false,"due":{"at":"soon"}}`, `{"running":false,"due":7}`} {
+		setBackground(steps, "background", json.RawMessage(none))
+		r = newWaitRig(t, nil, os.ErrNotExist, steps)
+		o, obj, text = r.run(t, `{"cond":["background-idle"],"timeout":600}`)
+		if seen, _ = obj["seen"].(map[string]any); o.Err != nil || seen["recording_due"] != nil {
+			t.Fatalf("%s names none: %+v %q", none, o, text)
+		}
 	}
 }
 

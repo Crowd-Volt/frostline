@@ -1,6 +1,6 @@
-# Frostline 0.1.0: known issues and limits
+# Frostline 0.2.0: known issues and limits
 
-Release 0.1.0 is build 4.38.47: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.2.0 is build 4.38.48: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
@@ -54,7 +54,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   its shaders are compiled on the host. `frostline up APP --variant webgl` turns it on from the first launch and
   `--variant nowebgl` turns it off: either is saved for the app (by bundle id), and every later `up` follows it, also
   with `--no-recipe`, until you give the other one. An app set off is not noticed again. `frostline status` and
-  `frostline app list` show the setting and whether it was learned (the app asked) or set. `up --clear-state` forgets a
+  `frostline app list` show the setting and whether it was learned (the app asked) or set. In a launch without iOS's shared
+  cache WebGL is off all the same: `status`, `up` and `doctor` say so. `up --clear-state` forgets a
   learned setting (a set one stays). Not noticed: a request made
   only in a Web Worker or in a web sign-in sheet, and one in a session that ends with neither a `look` nor a `down`
   after it. With it on, WebGL draws on the CPU: the first shader
@@ -66,6 +67,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Video inside a Metal scene can stall at the default 3x screen** (SceneKit or RealityKit video, video run through
   Metal filters): the picture stops or plays a few frames a second while the sound goes on. Start the app at 1x:
   `frostline up APP --scale 1`.
+- **A tap that starts an animation costs more on a full machine.** Pushes, pops, zooms and the tab bar's selection slide as on an
+  iPhone, and each picture of a slide is drawn. Eight devices tapping through a tab bar got 19 % fewer taps a second and used 26 %
+  more CPU a tap than with 4.38.48, which did not slide. `frostline up APP --instant-navigation` starts a device without the slides.
 - **React Native Skia on the Graphite renderer** draws blank canvases. The Ganesh Metal renderer draws.
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and
@@ -75,11 +79,22 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   sees the camera the next time the app opens it.
 - **Bluetooth LE is the central role only:** an app scans, connects, reads, writes and subscribes to peripherals
   `frostline device bluetooth set` makes; an app cannot advertise as a peripheral, and there is no Bluetooth Classic.
-  The radio does not survive a relaunch (`up`, `relaunch`, a flow's `launchApp`): set it again after the app launches.
+  The radio does not survive a new launch (`up`, a flow's `launchApp`, or a `relaunch` whose reply says `services` or
+  `device`): set it again after the app launches. A `relaunch` that replaced only the app keeps it.
+- **A tap sent by another caller in the moment `relaunch` replaces the app can be lost.** Taps meant for the old app are refused
+  once the new one runs. For about 0.06 s before that, a tap can still be accepted and reach neither app. Send input after
+  `relaunch` has answered.
+- **A permission prompt can come up after `relaunch` for the app that is gone.** The first question of a device can take several
+  seconds to become a prompt. When only the app is replaced in that time, the prompt still appears, over the new app. Answer it,
+  or run `relaunch` again: a prompt that is on the screen makes the device's services start again too, which takes it away.
 - **A third-party keyboard is one of the app under test** (`frostline device keyboard add`). A keyboard of a separate
   keyboard app is not on the device: `relaunch --app` takes only new builds of the session's own app (`app-differs`).
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre, SceneKit) need `clang-19`, `llvm-19` and
   `llvm-19-dev` on the box. The installer adds them in the background; `frostline doctor` says whether they work.
+- **A slower network reaches HTTP(S) by name.** `frostline device conditions "Slow 4G"` does not slow connections the app had open
+  before (`frostline relaunch` ends them), connections to an address or to localhost, or UDP; the answer names them. A server
+  at a port other than 80 and 443 needs `--port N`, unless the app was already using it. Offline does not tell
+  `NWPathMonitor` that the network is gone. "Old phone" is so many times slower than normal here, not a named iPhone (`docs/CONDITIONS.md`).
 - **Apps are not confined by the iOS sandbox,** and they can reach the network like any process on the box. See SECURITY.md.
 - Apps that link MapKit, Metal, SceneKit or RealityKit draw through the software Metal layer. To try one without it:
   `frostline up MyApp --variant noindiummetal`.
@@ -124,7 +139,7 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **No session** is the error `no-session` (exit 3): run `frostline up APP` first. Another person's device is
   `permission` (exit 2).
 - **A device takes 65,536 inputs in one app launch.** Typing into some fields uses one for every key. When the log is
-  full, inputs are refused with nothing sent; run `frostline relaunch`.
+  full, inputs are refused with nothing sent; run `frostline relaunch`. (A relaunch empties the log once it is three quarters full.)
 - **Typing is slower on a busy box, not lossy.** On alpha-4.38.38 (8 vCPUs, 4 typing devices), an 11-character
   `type` took a median 3.3 s at load average 5 and 5.7 s with 4 more devices rendering 3D (load average 42-48), with
   no lost keys in 720 typed texts into UIKit, React Native and web fields. Allow for it in timeouts.
@@ -143,12 +158,14 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - A session ends after 23 minutes by default. `up --minutes` takes 1 to 1440.
 - **Capacity.** A box starts a new device while its CPU and memory have room for it, not up to a fixed count. CPU: what
   the active devices ask (each priced from its app's own measured use) plus the new one must stay under 1.37 cores per CPU,
-  and the box's CPU pressure (PSI some avg10) under 83 %; at most max(2, CPUs / 4) devices start at once. Memory: the new
-  device's expected memory must fit in what is available after 2 GiB + 20 % of RAM are held back (8.2 GiB of 31 GiB) and
-  after what starting devices and the shared-cache build still need. On 8 CPUs and 31 GiB with ParityLab and Bluesky looping,
+  and the box's CPU pressure (PSI some avg10) under 83 %; at most CPUs / 4 devices start at once, at least 2, and at least
+  4 from 8 CPUs on. Memory: the new device's expected memory must fit in what is available after 2 GiB + 20 % of RAM are
+  held back (8.2 GiB of 31 GiB) and after what starting devices and the shared-cache build still need. On 8 CPUs and 31 GiB
+  with ParityLab and Bluesky looping,
   that is 12 devices, where step p95 is 1.2x that of 8 devices (14: 1.3x). Idle and paused devices ask no CPU. An `up` held
   by your devices' CPU or the start pace waits in line (600 s, or `up --queue S`, at most 1800), then is refused `full` saying
-  what held it and how long it waited; short memory, or the admin's `FROSTLINE_MAX_DEVICES=N` (at most N devices), refuses
+  what held it and how long it waited. It says that it waits, and for what, after 2 s, and `device list` names it under
+  `waiting`; short memory, or the admin's `FROSTLINE_MAX_DEVICES=N` (at most N devices), refuses
   `full` at once and lists the holders. The CPU pressure reads the whole box, so any heavy process on it, any account's, can
   raise it: pressure alone (your devices' demand under the knee) makes an `up` wait at most 60 s, then it starts with a
   one-line warning naming the pressure; it never refuses. If the core does not answer, `up` waits and asks again, then
@@ -199,10 +216,10 @@ temporary: retry when a call or run ends.
 
 | Limit | Value | Applies to | When it is reached | How to raise it |
 |---|---|---|---|---|
-| Devices on a box | what CPU and memory hold: the active devices' demand under 1.37 cores per CPU and PSI cpu some under 83 %, memory past 2 GiB + 20 % of RAM held back (8 CPUs, 31 GiB, ParityLab and Bluesky looping: 12); max(2, CPUs / 4) start at once | the box | `up` waits in line for CPU or a start slot (600 s, `--queue S` up to 1800), then answers `full` saying what held it; short memory or the admin's count answers `full` at once and lists who holds the devices | `FROSTLINE_MAX_DEVICES=N` (the admin, a lower count); stop a device |
+| Devices on a box | what CPU and memory hold: the active devices' demand under 1.37 cores per CPU and PSI cpu some under 83 %, memory past 2 GiB + 20 % of RAM held back (8 CPUs, 31 GiB, ParityLab and Bluesky looping: 12); CPUs / 4 start at once, at least 2, and at least 4 from 8 CPUs on | the box | `up` waits in line for CPU or a start slot (600 s, `--queue S` up to 1800), then answers `full` saying what held it; short memory or the admin's count answers `full` at once and lists who holds the devices | `FROSTLINE_MAX_DEVICES=N` (the admin, a lower count); stop a device |
 | Devices per team member | 6 per member, 24 on the box | a team member, the box | `up` answers `busy` (yours) or `full` (the box's), with reason `slots` | `sudo frostline team set NAME --slots N`, `sudo frostline team box --slots N` |
 | Memory per team member | Each member is kept a share: 90% of the box's memory, divided by device slots among ALL members, running devices or not (five members of a 31 GiB box: about 5.6 GiB each). It is a protection, not a ceiling: a member's ceiling is what it uses plus its part of the memory nobody uses (less a few GiB kept for the others to take back at once; free memory is lent once, to the members using theirs), and when the others need theirs back the ceiling falls again at their next device start or within 30 s, never under the share. What an account can leave behind in shared memory stays charged to it until removed, so it is bounded: /dev/shm, /run/lock (and /tmp when it is a tmpfs) 1 GiB and 65,536 files for all, each /run/user 512 MiB and 16,384 files, set by the installer at once and at every boot; SysV segments end with their processes, and SysV semaphores and message queues are few (about 75 MiB for all). A box made a team box without the installer (`frostline team box`), or one where a bound is not in force, lends nothing past a share until the installer has run. `up` counts about 1 GiB a device plus about 2 GiB that all of an account's devices share inside the share (at most 3 devices in 5.6 GiB); past that a device runs on borrowed memory when the box has at least 2 GiB free for it, and the slot says `borrowed`. There is no swap, so when the ceiling falls only your cached files are reclaimed; past that the kernel ends one of your own processes (your borrowed apps first, then your other apps; your core after them). Other members' apps inside their share do not pay for your borrowing (only memory nobody uses is lent; if the box's whole cap is reached anyway, the kernel picks the largest process by score across accounts). That count is an upper bound for light apps, not a promise that they run well: a large app (React Native or Flutter with live content) can need about 4.5 GiB a device (measured with a large React Native app, 4 devices, 42 flows: 5 passed in a 12.7 GiB share, 40 in 22.5 GiB, and `up` admitted both). To check: `frostline usage --since 24h --by app` (mem peak). With devices up, the box reads your own slice's `memory.pressure`, `io.pressure` and `memory.events` once a minute (an hour is kept, in /run/frostline-nsd/pressure: a restart of the namespace service keeps it, a reboot empties it); `frostline limits` and `frostline usage` show the numbers, and say "your devices are re-reading files" when the slice was held at `memory.high` in the last 5 minutes and stalled 25% or more of the last minute (that 25 is provisional, from one run per arm; the numbers are always shown); `up` adds the same line as `memory_pressure` when it works, and never refuses for it. A kernel without PSI (`psi=1`) says so. `frostline limits` shows yours | a team member | `up` answers `full` (reason `memory-share`), naming the share and what the box has free, for a device past that count when the box is short; a borrower's running apps are slowed by reclaim, then the kernel stops one of them | `sudo frostline team remove NAME` (or `team set NAME --slots 0`) for a member that runs no devices; `team set YOURS --slots N` |
-| Calls at once | 2 per device you have up, at least 8 and at most 24 | your account | the call waits in line, first come first served (at most 24 wait; a start that adds room goes first), up to 10 s (or its own timeout) for one of your calls to end; then `busy` with reason `connections`: "this account already has N Frostline calls open ...; waited 10s for one to end" | start more devices; send fewer calls at once |
+| Calls at once | 2 per device you have up, at least 8 and at most 64 | your account | the call waits in line, first come first served (at most 64 wait; a start that adds room goes first), up to 10 s (or its own timeout) for one of your calls to end; then `busy` with reason `connections`: "this account already has N Frostline calls open ...; waited 10s for one to end" | start more devices; send fewer calls at once |
 | Calls queued on one device | 16 (6 of them yours on a shared device) | a device | `busy` | wait for the device's calls to end |
 | Code Mode runs at once | one per device; your devices up + 1 in all | your account | `busy`: "run limit: N concurrent runs" or "device busy" | start a device, or wait |
 | Group calls (`d.all`, `fl.each`) | 4 member calls at a time across your runs; 16 devices in one group | your account | none: later members wait their turn | none |
@@ -258,7 +275,9 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 - The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
 - The first update to a release after alpha-4.38.17 builds a new runtime view. On an 8-CPU box `setup` then takes about
   3.5 minutes (usually under half a minute), the shared cache is rebuilt in the background (about 2-3 minutes; launches are
-  slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app).
+  slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app),
+  once no device was used for 5 minutes. A device started during such a recording ends it, and that one start is slower: the
+  recording had thrown the shared cache out of memory. `frostline wait --for background-idle` names a recording that is due.
 - Each runtime view is kept per account and holds about 1.7 GB of its own files, about 450 MB more than in alpha-4.38.17:
   framework executables that carry app extensions are copies. Setup, `update` and the daily cleanup remove old views
   in the account's state, but not the ones already published to the shared store.
@@ -277,18 +296,23 @@ spends most of its time in is Go end to end: `look`, `tap`, `type`, `swipe`, `ke
 
 - **The device runtime stays Python:** the runner that starts and keeps each device, setup, the shared caches and the
   namespace service. It uses close to no CPU between calls. No date: it moves only if it ever costs speed or density.
-- **Idle devices park.** Once a device's app is up and no call is in flight, its runner hands over in place (same process) to
-  a small Go worker, about 54 MB instead of about 580 MB, and comes back to Python for the next relaunch or the end. A
-  runner never parks for a `frostline test xctest` run, a device started with `--variant norelaunch` or `nodevice` or with
-  launch secrets, or a dev overlay. Two switches turn parking off: `--variant nopark` for one device (Code Mode: `d.up(app, {park: false})`;
+- **Idle devices do not park by default.** The runner can hand over in place (same process) to a small Go worker once a
+  device's app is up and no call is in flight, and come back to Python for the next relaunch or the end. No device started
+  the default way gets there today, so its runner stays, with about 54 MiB of private memory (measured on 12 idle devices):
+  - parking needs the device host, which starts only with `--dev` or for an app that needs the extra system services;
+  - a device with the device host keeps a live time page for frame stepping, and that keeps the runner in Python too.
+
+  `frostline status` names why a runner stays (`runner_park.stays`). A runner also never parks for a `frostline test xctest`
+  run, a device started with `--variant norelaunch` or `nodevice` or with launch secrets, or a dev overlay. Two switches turn
+  parking off: `--variant nopark` for one device (Code Mode: `d.up(app, {park: false})`;
   relaunch requests stay on; the app's saved launch settings still replay beside it, and it is never saved with them;
   turning parking off for one run also means a cold start: that run does not take a warm standby), and `off` in the box
   admin's `/etc/frostline/park` for every device on the box. Each account's core takes that file (a change or a removal)
   at its next start while the account runs nothing: no device, no warm standby and no background cache job (`frostline
   down` an unclaimed standby first; a downed one does not refill). It takes it only when it is root's, a regular file
   and 0644 or tighter, as for the box's other admin files; any other file is ignored and parking stays on. A file that
-  says anything but `on` or `off` keeps parking off. `frostline status` names why a runner stays (`runner_park.stays`)
-  and `frostline doctor` shows the setting the account's core took.
+  says anything but `on` or `off` keeps parking off. `frostline doctor`
+  shows the setting the account's core took.
 - **`up`, `down` and `relaunch`** call Python steps (about 20 Python processes for an `up`, 15 for a `down`). They move to
   Go by 2026-12-31.
 - **`test`, `record`, `report`, `setup`, `gc`, `doctor`, `autopsy`, `run`, `help`, `update`, `frame`,

@@ -50,10 +50,15 @@ Evidence that should be there and is not is listed under `missing`. The whole fo
 **Limits.** A bundle holds pictures and the text on your screens: anyone who can read the workflow run can download it,
 so use test accounts. The action's `review-url` input is for the preview below.
 
+## Compare a pull request with its base
+
+[Pull request previews](previews.md) run the flow at the base commit and at the head, each as a bundle, and publish a
+page of the states that were added, removed or changed.
+
 ## Preview: opening a bundle in the page
 
-The live page ships: `frostline view` shows every device of your account in a browser, to watch and take over
-([view.md](view.md)). Opening a bundle in that page, flipping between its states and pressing **Take over from here** to
+`frostline view` shows every device of your account in a browser, to watch and take over ([view.md](view.md)). It is newer
+than release 0.2.0 and is not in it. Opening a bundle in that page, flipping between its states and pressing **Take over from here** to
 get a live device at that exact state is not in a release yet.
 
 ![Review states, then take over a state on a live device](assets/review-takeover.gif)

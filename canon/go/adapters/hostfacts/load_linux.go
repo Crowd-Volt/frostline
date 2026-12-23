@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"frostline/domain/load"
+	"frostline/internal/devicecg"
 	"frostline/internal/sampler"
 )
 
@@ -64,6 +65,21 @@ func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample
 	return out, nil
 }
 
+// Instant reads the box and units at once: every counter a window is needed for reads 0 (Host.Busy, each unit's Cores).
+func (l *LoadReader) Instant(units []load.Unit) (load.Sample, error) {
+	cpu, err := readBoxStat(l.Roots.Proc)
+	if err != nil {
+		return load.Sample{}, err
+	}
+	out := load.Sample{Host: l.host(cpu, cpu, 0)}
+	for _, u := range launchUnits(units) {
+		if s, ok := l.unitSample(u, nil, 0); ok {
+			out.Units = append(out.Units, s)
+		}
+	}
+	return out, nil
+}
+
 // measureWindow waits out the sample window once: a measurement's span, not a poll (no event says "a second of CPU passed").
 func (l *LoadReader) measureWindow(ctx context.Context) error {
 	d := l.Window
@@ -106,8 +122,7 @@ func (l *LoadReader) host(cpu0, cpu1 boxStat, window float64) load.Host {
 }
 
 func (l *LoadReader) unitDir(unit string) string {
-	id := strconv.FormatUint(uint64(l.UID), 10)
-	return filepath.Join(l.Roots.Cgroup, "user.slice", "user-"+id+".slice", "user@"+id+".service", "app.slice", unit+".service")
+	return devicecg.UnitDir(devicecg.ManagerDir(l.Roots.Cgroup, uint64(l.UID)), unit+".service")
 }
 
 // unitUsage is each unit's cpu.stat usage_usec at the window's start.

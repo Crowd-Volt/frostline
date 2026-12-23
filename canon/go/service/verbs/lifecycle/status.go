@@ -172,6 +172,9 @@ func (h *Status) withWebGL(body, session []byte) (merged []byte, line string) {
 		return body, ""
 	}
 	answer["webgl"] = value
+	if device.Refused != "" {
+		answer["webgl_note"] = rawString(device.Why() + ".")
+	}
 	if merged, err = json.Marshal(answer); err != nil {
 		return body, ""
 	}

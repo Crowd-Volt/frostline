@@ -75,6 +75,9 @@ review/tests/link/
 .github/workflows/secret-scan.yml
 # the release signer: checks the box's unsigned draft again, signs SHA256SUMS through Azure Key Vault (GitHub OIDC), publishes
 .github/workflows/release-sign.yml
+# every pull request's private-name and secret scan (canon/ci/pr_scan.py; the word list is a repository secret, never a file here)
+.github/workflows/pr-scan.yml
+canon/ci/pr_scan.py
 # the public repository's issue forms: a bug report, an app-compatibility report, and links that send security reports to a private advisory
 .github/ISSUE_TEMPLATE/bug.yml
 .github/ISSUE_TEMPLATE/compatibility.yml
@@ -135,6 +138,7 @@ canon/ci/tests/test_pr_check_go_gate.py
 canon/ci/tests/test_pr_check_gofmt.py
 canon/ci/tests/test_pr_check_group.py
 canon/ci/tests/test_pr_check_overlay.py
+canon/ci/tests/test_pr_check_parts.py
 canon/ci/tests/test_pr_check_runner.py
 canon/ci/tests/test_pr_check_shard.py
 canon/ci/tests/test_pr_check_tools.py
@@ -144,6 +148,8 @@ canon/ci/tests/test_release_checks.py
 canon/ci/tests/test_release_cut.py
 canon/ci/tests/test_release_publish.py
 canon/ci/tests/test_release_sign.py
+canon/ci/tests/test_pr_scan.py
+canon/ci/tests/test_scrub_redact.py
 canon/ci/tests/test_action.py
 canon/ci/tests/test_suites_file.py
 canon/ci/tests/test_workflows.py

@@ -41,7 +41,7 @@ def run_back(trees, frames, hit: Callable[[object, list, list], None] = lambda s
     def get_tree(s):
         if trees:
             state['t'] = trees.pop(0)
-        return {'nodes': state['t']}
+        return state['t'] if isinstance(state['t'], dict) else {'nodes': state['t']}
 
     with mock.patch.object(F, 'live_session', lambda: {'id': 't'}), mock.patch.object(F, 'get_tree', get_tree), \
             mock.patch.object(F, 'screen_activity', screen.read), \
@@ -69,6 +69,67 @@ class Back(unittest.TestCase):
         r = run_back([inner, inner, root], [FRAME_A] * 400)   # pixels need not change at all
         self.assertTrue(r['ok'] and r['navigated'])
         self.assertEqual(r['changed_by'], 'navigation')
+
+    def test_a_part_that_was_not_read_is_no_other_screen(self) -> None:
+        ran_out = {'ax_budget_hit': True}
+        slow = {'ax_skipped': 1, 'ax_slow': ['Shop.Map']}
+        about, general = [BACK, TITLE_ABOUT] + ROWS, [TITLE_GENERAL] + ROWS
+        for name, before, after in (
+            ('the second look ended sooner', {'nodes': about, **ran_out}, {'nodes': about[:2], **ran_out}),
+            ('the second look ended before the title', {'nodes': about, **ran_out}, {'nodes': about[:1], **ran_out}),
+            ('the first look ended sooner', {'nodes': about[:1], **ran_out}, {'nodes': about}),
+            ('without its slow part', {'nodes': about}, {'nodes': about[2:], **slow}),
+        ):
+            with self.subTest(name), self.assertRaises(F.Fail) as e:
+                run_back([before] + [after] * 400, [FRAME_A] * 400)
+            self.assertEqual(e.exception.kind, 'timeout')
+            self.assertIn('cannot say whether the app went back: part of the app was not read', e.exception.message)
+            self.assertIsNone(e.exception.extra['navigated'])
+        for name, before, after in (
+            ('one title went and another came', {'nodes': about, **ran_out}, {'nodes': general, **ran_out}),
+            ('a new title, all read before', {'nodes': about}, {'nodes': general, **slow}),
+            ('the back control went, all read now', {'nodes': about, **slow}, {'nodes': general}),
+        ):
+            with self.subTest(name):
+                self.assertTrue(run_back([before, after], [FRAME_A] * 400)['navigated'])
+
+    def test_pages_with_nothing_to_read_are_not_judged(self) -> None:
+        """An app whose pages have no text went back, and the answer said that its title and labels were the same. A screen that is empty because
+        it was cut is not blank: what was not read comes first."""
+        clock = {'label': '9:41', 'vis': True, 'c': [73, 32], 'f': [50, 22, 46, 21]}
+        battery = {'label': 'Battery, 85%', 'vis': True, 'c': [350, 32], 'f': [330, 22, 40, 21]}
+        blank, cut = [clock, battery, {'vis': True, 'c': [201, 437], 'f': [0, 0, 402, 874], 'cls': 'UIView'}], {'ax_budget_hit': True}
+        empty, unread, general = 'it had no title, label or list to read', 'part of the app was not read', [TITLE_GENERAL] + ROWS
+        moved = [FRAME_A] * 2 + [FRAME_B] * 400   # still while `back` waits for quiet and counts, changed after its swipe
+        with mock.patch.object(F, 'plan_swipe', lambda *a, **k: b''), mock.patch.object(F, 'scene_orientation', lambda s: 1), \
+                mock.patch.object(F, 'BACK_QUIET_S', 0.0):
+            for name, before, after, says in (
+                ('whole', {'nodes': blank}, {'nodes': blank}, empty),
+                ('the first look was cut', {'nodes': blank, **cut}, {'nodes': blank}, unread),
+                ('the last look was cut', {'nodes': blank}, {'nodes': blank, **cut}, unread),
+                ('both were cut', {'nodes': blank, **cut}, {'nodes': blank, **cut}, unread),
+            ):
+                with self.subTest(name), self.assertRaises(F.Fail) as e:
+                    run_back([before] * 2 + [after] * 400, moved)
+                self.assertEqual(e.exception.kind, 'timeout')
+                self.assertIn('cannot say whether the app went back: ', e.exception.message)
+                self.assertIn(says, e.exception.message)
+                self.assertIsNone(e.exception.extra['navigated'])
+                self.assertEqual('truncated' in e.exception.extra, says is unread)
+            with self.assertRaises(F.Fail) as e:   # nothing moved: there is nothing to go back to
+                run_back([blank] * 400, [FRAME_A] * 400)
+            self.assertEqual(e.exception.kind, 'not-navigated')
+            self.assertFalse(e.exception.extra['navigated'])
+            self.assertTrue(run_back([blank] * 2 + [general] * 400, moved)['navigated'])
+
+    def test_two_looks_that_lack_different_parts_prove_nothing(self) -> None:
+        about, general = [BACK, TITLE_ABOUT] + ROWS, [TITLE_GENERAL] + ROWS
+        one, other = {'ax_skipped': 1, 'ax_slow': ['Shop.Map']}, {'ax_skipped': 1, 'ax_slow': ['Shop.List']}
+        self.assertEqual(F.nav_proven({'nodes': about, **one}, {'nodes': general, **one}), 'navigation')
+        for lacks in (other, {'ax_skipped': 1}, {'ax_budget_hit': True}, {'hosted_unread': 'part of the app was not read: x'}, {'truncated': True}):
+            self.assertIsNone(F.nav_proven({'nodes': about, **one}, {'nodes': general, **lacks}), lacks)
+        unnamed = {'ax_skipped': 1}   # two parts without a name may be two different ones
+        self.assertIsNone(F.nav_proven({'nodes': about, **unnamed}, {'nodes': general, **unnamed}))
 
     def test_a_title_change_with_the_same_back_control_passes(self):
         level3, level2 = [BACK, TITLE_ABOUT] + ROWS, [BACK, TITLE_GENERAL] + ROWS

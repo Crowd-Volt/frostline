@@ -14,6 +14,8 @@ import (
 // Screen is one read of the app's whole screen (the resident's nodes, the view services' above them, the system alert), in display
 // points as the observer wrote them.
 type Screen struct {
+	// App is the app's own tree of this read, before the other processes' views were added: what the effect of an input compares.
+	App   AppTree
 	Cut   *observe.TreeCut
 	Nodes []observe.Node
 	// Scrollers are the app's scroll views, in display points as the observer wrote them.
@@ -25,12 +27,23 @@ type Screen struct {
 	Orientation model.Orientation
 }
 
+// AppTree is what the effect of an input compares of the app's tree, in display points.
+type AppTree interface {
+	LocatorNodes() []locator.Node
+	Named() []locator.Named
+	Signature() [32]byte
+}
+
 // Hit is what the app's hit test says of one node: whether a touch at its centre reaches it, and the node that gets the touch when
 // it is another.
 type Hit struct {
-	Hit   *bool
-	By    *int64
+	Hit *bool
+	By  *int64
+	// Rest says whether the node stands still where the screen read put it: nothing that holds it moves. nil: the app cannot tell.
+	Rest  *bool
 	ByCls string
+	// Held is how long the node has been at rest, in app time, as far as the app has watched it.
+	Held time.Duration
 }
 
 // ReadKind says why a read of the screen did not answer.
@@ -91,8 +104,12 @@ type Observer interface {
 	Geometry() model.Geometry
 	// TimeScale is how many times longer than the app's own time a host second lasts (1: real time).
 	TimeScale() int64
-	// Read reads the whole screen.
+	// Read reads the whole screen, from the top.
 	Read(ctx context.Context, all bool) (Screen, error)
+	// Search reads the screen for a reader that looks for something that is there. reader is a number of its own: when there was no time
+	// for all of the screen, its next Search goes on where that one stopped and holds only the rest (Screen.Cut.IsRest). Whoever
+	// compares two reads, counts what is in one or wants to know that something is not there uses Read.
+	Search(ctx context.Context, reader uint32) (Screen, error)
 	// Hits asks the app's hit test about nodes.
 	Hits(ctx context.Context, ids []observe.NodeID) (map[observe.NodeID]Hit, error)
 	// Activity is the display's activity count, false when there is no record yet.

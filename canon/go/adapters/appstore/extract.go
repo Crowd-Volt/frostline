@@ -518,6 +518,9 @@ func extractTarEntry(archive io.Reader, head *tar.Header, work string, book entr
 	if !dir && !link && !hard && head.Typeflag != tar.TypeReg && head.Typeflag != tar.TypeCont {
 		return refuseEntry(head.Name, "is a device, a pipe or another kind of entry an app does not hold")
 	}
+	if link && (head.Linkname == "" || filepath.IsAbs(head.Linkname)) { // ahead of paths.add, which refuses both too, in words of its own
+		return refuseEntry(head.Name, "is a link to "+strconv.Quote(head.Linkname)+", which is not a path inside the app")
+	}
 	folders, pathErr := book.paths.add(name, dir, head.Linkname, link)
 	if pathErr != nil {
 		return refuseEntry(head.Name, "cannot be unpacked: "+pathWords(pathErr))
@@ -533,9 +536,6 @@ func extractTarEntry(archive io.Reader, head *tar.Header, work string, book entr
 	case link:
 		if err := book.space.take(entryCost(0)); err != nil {
 			return err
-		}
-		if head.Linkname == "" || filepath.IsAbs(head.Linkname) {
-			return refuseEntry(head.Name, "is a link to "+head.Linkname+", which is not a path inside the app")
 		}
 		book.links[name] = head.Linkname
 		return nil

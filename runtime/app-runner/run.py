@@ -629,12 +629,12 @@ def verify_app(app, receipt, anchor=None):
 # Manager registers one complete deferring category per client as PENDING (hid_rule_registration.inc).
 HID_SOURCE_PINS = {
     'hid_delivery.h': '7e8d09d84097157c4341a39dbb7ea78b2972bbdc9ec2717b86be8778bd453c6c',
-    'hid_delivery.m': '59d5c6aaa4155028ce3c3485160e58c992e739cd556bcd435e261ca9cd3b4c00',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_delivery.m': '57172ec776ee45f1d9f3fc9d816a7d8fcb2f29cb18b030daafe7f8461e4ecbfa',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
     'hid_rule_inspector.inc': '58cbf6a3eeb16f966cac907223f09293b7d0b6c93a20bc05fbe535cb459919e5',
     'pinned-getters.inc': '0f9b0ce5ab518c9ab97f5c6d18da908bc9257241e213f10d808a7e4e2d5cccbe',
     'hid_rule_registration.inc': 'c063cbf292a98f1a27cf1f209f3d1fb19f60eaac5e10c3f49a426099adeab48f',
     'hid_observer.h': '845d038798e4ba19850d30432a990c5eb0a10884fc22fb8b8a0e672b280d50a6',
-    'hid_observer.m': '5e44a88a4681d31f18a249807848db9a4ea170100fd12b25ade98dcf57e1b1f6',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_observer.m': 'cd2b995acd2ecab93dad287f7b22c01811585529af79a435e826256c3df80e6a',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
 }
 
 
@@ -1164,6 +1164,14 @@ def relaunch_sweep(prefix, by_env, device_pid, source_root, generation):
 @cache
 def pid_identity(source_root):
     return load('pid_identity', source_root / 'app-runner/pid_identity.py')
+
+
+def early_children(args):
+    """Whether DisplayHost starts its daemons and the app before its own initialization. Never the device host: it serves the
+    registry and the device's jobs, and starts an app when this runner asks. Asked for early children it ran the app itself and
+    never answered, and the whole device ended 30 s later (`up --dev --variant noservices`: with the services the registration
+    wait drops the request, so only a device without them showed it)."""
+    return bool(args.uis_initialization and not args.device_host)
 
 
 def relaunch_flush_prefs(prefix, err):   # the kill ends cfprefsd with what its 10 s tick had not written: ask it to write now
@@ -7581,6 +7589,9 @@ def _generations(S):
                         err.write(('frostline-app-only cycle=%s old=%s new=%s request=%s\n' % (
                             done.get('cycle'), done.get('old'), done.get('new'), relaunch['request'])).encode())
                         err.flush()
+                        if isinstance(done.get('cycle'), int):   # the evidence of the last three replaced apps stays
+                            with contextlib.suppress(OSError):
+                                guest_rmtree(guest_root(prefix), Path(prefix) / ('frames/app-only.%d' % (done['cycle'] - 3)))
                         save()
                         relaunch = None
                         time.sleep(0.05)
@@ -9401,7 +9412,7 @@ def main(config=DEFAULT_CONFIG):
                     record['daemon_logs']['debug'] = args.daemon_debug_logs.split(',')
         # lab 4 L4-0056: DisplayHost starts its daemons and the app before its own initialization and holds their
         # bootstrap requests until it is ready (launcher.c early children).
-        if args.uis_initialization:
+        if early_children(args):
             env['LINUX_DISPLAY_EARLY_CHILDREN'] = '1'
             record['early_children'] = {'env': 'LINUX_DISPLAY_EARLY_CHILDREN=1', 'scope': 'stage-two provider with the adopted registry',
                                         'held': 'bootstrap requests from other PIDs until the provider initialized and published the app'}
@@ -10632,6 +10643,14 @@ def main(config=DEFAULT_CONFIG):
                     'mechanism': '23F77 GLEngine _gleClipPoly entry branch (LC_UUID + entry-byte SHA-256 checked, run-time trampoline); '
                                  'after the genuine clip, output vertices with clip x/y == +-w get window x/y rounded to the integer '
                                  'when within 1/64 px'}
+                # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
+                # object. FROSTLINE_LOG_OBJECTS=0 = off.
+                lo_source = observer_o2('log-objects-compile', 'log_objects.m')
+                record['log_objects'] = {'source_sha256': sha(lo_source), 'table_sha256': sha(SRC / 'linux-ui-observer/fl_log_objects.h'),
+                    'entry_patch_sha256': sha(SRC / 'linux-ui-observer/entry_patch.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'env': 'FROSTLINE_LOG_OBJECTS=0 (off)',
+                    'mechanism': 'os_log_create entry branch (the exported symbol, its four entry instructions checked); an answer of '
+                                 'OS_LOG_DISABLED becomes a copy of it, one for each subsystem and category'}
                 # metal-batch-13: AVPlayer's video consumer stops its QoS ladder at non-droppable frames (I-frames only froze video
                 # for good when in-app decoding fell behind). On by default (root 12-11, with #2242); FROSTLINE_VIDEO_QOS_GUARD=0 turns it off.
                 vq_source = observer_o2('vmc-qos-guard-compile', 'vmc_qos_guard.m')
@@ -10790,6 +10809,8 @@ def main(config=DEFAULT_CONFIG):
                 else:   # lab 4 L4-0132: default = lazy with UIKit's AX initialization (the bundles); axlazy says the same
                     env['FROSTLINE_AX_RUNTIME'] = 'bundles'
                     record['accessibility_runtime'] = 'lazy-bundles'
+                if ax_ui.get('ApplicationAccessibilityEnabled') is False:   # off for every app process, not only at this boot (text_input.m ax_runtime_saved_off)
+                    env['FROSTLINE_AX_START_OFF'] = '1'
                 if args.extension_registry:
                     env['LINUX_UI_OBSERVER_EXTENSION_REGISTRY'] = '1'
                 env['LINUX_UI_OBSERVER_STATUS_BAR'] = '1'

@@ -40,7 +40,7 @@ def own_cgroup():
 
 class Harness:
     """an Agent whose "laptop" is this test: frames over two pipes"""
-    def __init__(self, session, port=0, device: str = 'dev-a'):
+    def __init__(self, session, port=0, device: str = 'dev-a', localhost: bool = False):
         self.dir = _tmpdir()
         a_r, t_w = os.pipe()
         t_r, a_w = os.pipe()
@@ -50,7 +50,7 @@ class Harness:
         s.bind(('127.0.0.1', 0))
         self.port = port or s.getsockname()[1]
         s.close()
-        self.agent = F.Agent({'id': 't1', 'port': self.port, 'name': None}, lambda: self.session, self.dir, self.dir, device,
+        self.agent = F.Agent({'id': 't1', 'port': self.port, 'name': None, 'localhost': localhost}, lambda: self.session, self.dir, self.dir, device,
                              os.fdopen(a_r, 'rb', 0), os.fdopen(a_w, 'wb', 0))
         self.rc = None
         self.th = threading.Thread(target=self._run, daemon=True)
@@ -147,6 +147,41 @@ class Admission(unittest.TestCase):
             for harness in (first, second):
                 harness.mux.send(F.BYE, 0, b'{}')
                 harness.th.join(5)
+
+    def test_a_localhost_forward_lives_on_after_the_service_mapped_it(self) -> None:
+        """the lease's control channel is also how the agent learns that the service went: it must stay open, and usable, once the
+        service attached the app's localhost (closing it ended the forward on the next tick)"""
+        ours, service = socket.socketpair()
+        asked = []
+
+        def serve() -> None:   # frostline_fwlease.op_forward_lease's side: R, then the device's unit, one JSON line each
+            for size in (1, 256):
+                asked.append(service.recv(size))
+                service.sendall(b'{}\n')
+        threading.Thread(target=serve, daemon=True).start()
+        fake = F.lease
+
+        def lease(spec: dict, device: str) -> tuple[socket.socket, socket.socket]:
+            listener, control = fake(spec, device)
+            control.close()
+            return listener, ours
+        vars(F)['lease'] = lease
+        self.addCleanup(setattr, F, 'lease', fake)
+        h = Harness({'id': 's1', 'unit': 'mine'}, localhost=True)
+        self.assertTrue(h.hello[1]['localhost_mapped'], h.hello[1])
+        self.assertEqual(asked, [b'R', b'mine\n'])
+        h.th.join(1.5)   # three ticks of the agent's loop
+        self.assertTrue(h.th.is_alive(), 'the forward ended by itself after it mapped localhost')
+        c = socket.create_connection((h.hello[1]['address'], h.port))
+        cid, _ = h.expect(F.OPEN)
+        h.mux.send(F.OPENED, cid)
+        c.sendall(b'ping')
+        self.assertEqual(h.expect(F.DATA), (cid, b'ping'))
+        c.close()
+        service.close()   # the service stopped: the forward ends, and says why
+        self.assertEqual(h.expect(F.BYE)[1]['reason'], 'lease-ended')
+        h.th.join(5)
+        self.assertFalse(h.th.is_alive())
 
     def test_nothing_is_admitted_before_a_device_is_up(self):
         h = Harness(None)

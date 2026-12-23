@@ -3,6 +3,7 @@ the screen at the start, publish DIR/live.json while they run, say `still` when 
 at the first new frame (--start-on-motion). The native recorder runs against a fake DisplayHost that honours the switch
 file the way genuine_ca_output.m does (frames only while something is presented)."""
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -228,6 +229,50 @@ class BoundedRecorder(unittest.TestCase):
             recorder.run()
             self.assertEqual((output / 'frames.raw').stat().st_size, 0)
             self.assertEqual(recorder.rows, [])
+
+    def test_a_take_ends_at_the_frames_it_has_room_for(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            frames, output = Path(scratch) / 'frames', Path(scratch) / 'out'
+            frames.mkdir()
+            screen = frames / 'display.rgba'
+            screen.write_bytes(bytes(W * H * 4))
+            recorder = REC.Recorder(frames, output, 20.0, size=(W, H), max_frames=3)
+            done = threading.Event()
+
+            def draw() -> None:
+                shade = 0
+                while not done.is_set():
+                    shade += 1
+                    new = frames / 'next.rgba'
+                    new.write_bytes(bytes([shade % 256]) * (W * H * 4))
+                    new.replace(screen)
+                    time.sleep(0.01)
+
+            drawing = threading.Thread(target=draw)
+            drawing.start()
+            try:
+                summary = recorder.run()
+            finally:
+                done.set()
+                drawing.join()
+            self.assertEqual(summary['frames'], 3)
+            self.assertEqual(len(list((output / 'frames').iterdir())), 3)
+            self.assertIn('stopped at 3 frames', summary['error'])
+
+    def test_the_frames_a_take_has_room_for_are_the_cores_note_without_its_other_files(self) -> None:
+        room = (Path(REC.__file__).resolve().parents[2] / 'go/domain/room/take.go').read_text()
+        beside = re.search(r'frameEntriesSlop = (\d+)', room)
+        assert beside is not None
+        self.assertEqual(REC.HELD_BESIDE_FRAMES, int(beside[1]))
+        with tempfile.TemporaryDirectory() as scratch:
+            note = Path(scratch) / 'sizing'
+            for body, want in (('512 3230\n', 3230 - REC.HELD_BESIDE_FRAMES), ('512 3230 512\n', 3230 - REC.HELD_BESIDE_FRAMES), ('512 50000\n', 50000 - REC.HELD_BESIDE_FRAMES),
+                               ('512 1\n', 1), ('512\n', REC.MAX_FRAMES), ('not a note', REC.MAX_FRAMES)):
+                note.write_text(body)
+                self.assertEqual(REC.held_frames(scratch), want, body)
+            note.unlink()
+            self.assertEqual(REC.held_frames(scratch), REC.MAX_FRAMES)
+        self.assertEqual(REC.held_frames(None), REC.MAX_FRAMES)
 
     def test_delayed_worker_cannot_lock_a_recreated_take(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:

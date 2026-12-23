@@ -14,7 +14,9 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"sync"
 )
 
@@ -34,7 +36,8 @@ type ridEntry struct {
 type ridLog struct {
 	entries  map[string]*ridEntry
 	tombs    map[string]struct{}
-	epoch    string
+	boot     string   // this server's own epoch
+	epoch    string   // the epoch now: boot, or one made from it once the app was replaced alone
 	receipts []string // finished arrivals that still hold a receipt, oldest first
 	mu       sync.Mutex
 	gen      int
@@ -43,7 +46,31 @@ type ridLog struct {
 func newRidLog() *ridLog {
 	var b [16]byte
 	_, _ = rand.Read(b[:]) // never fails: since Go 1.24 crypto/rand crashes the program rather than return an error
-	return &ridLog{epoch: hex.EncodeToString(b[:]), entries: map[string]*ridEntry{}, tombs: map[string]struct{}{}}
+	boot := hex.EncodeToString(b[:])
+	return &ridLog{boot: boot, epoch: boot, entries: map[string]*ridEntry{}, tombs: map[string]struct{}{}}
+}
+
+// app gives the log a new epoch for the app that replaced the last one in the same generation (swaps: how many did), and
+// starts it empty: a tap meant for the old app is then refused as one meant for another server is. The epoch is made from
+// the server's own, so that the same app always gets the same one.
+func (l *ridLog) app(swaps uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	epoch := l.boot
+	if swaps > 0 {
+		sum := sha256.Sum256([]byte(l.boot + "/" + strconv.FormatUint(swaps, 10)))
+		epoch = hex.EncodeToString(sum[:16])
+	}
+	if epoch != l.epoch {
+		l.epoch, l.entries, l.tombs, l.receipts = epoch, map[string]*ridEntry{}, map[string]struct{}{}, nil
+	}
+}
+
+// current is the epoch now.
+func (l *ridLog) current() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.epoch
 }
 
 func staleGeneration(current int) *ctrlError {

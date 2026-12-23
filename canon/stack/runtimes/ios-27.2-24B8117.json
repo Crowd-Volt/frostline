@@ -128,7 +128,198 @@
     "xpc_services": [],
     "native_build_frameworks": []
   },
-  "patch_anchors": [],
+  "patch_anchors": [
+    {
+      "id": "corefoundation.runloop.observers",
+      "library": "CoreFoundation.framework/CoreFoundation",
+      "symbol": "__CFRunLoopRun",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 808,
+      "symbol_offset_hex": "0x328",
+      "uuid": "50d73769a0a53256847718b4323b5d09",
+      "offset_hint": 628048,
+      "offset_hint_hex": "0x99550",
+      "pattern_hex": "340003b7 39424268 362800a8 aa1403e0 aa1303e1 52800402",
+      "symbol_mangled": "___CFRunLoopRun"
+    },
+    {
+      "id": "iosurface.client-increment-use-count.entry",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientIncrementUseCount",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "f78f1c25f34d303783a9b44ef784018c",
+      "offset_hint": 45640,
+      "offset_hint_hex": "0xb248",
+      "pattern_sha256": "f88e8d41942497426475e4f18ba5ba0b98aea5e53955ef6ec30e4dc330dac254",
+      "pattern_bytes": 16
+    },
+    {
+      "id": "iosurface.client-decrement-use-count.entry",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientDecrementUseCount",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "f78f1c25f34d303783a9b44ef784018c",
+      "offset_hint": 45824,
+      "offset_hint_hex": "0xb300",
+      "pattern_sha256": "f88e8d41942497426475e4f18ba5ba0b98aea5e53955ef6ec30e4dc330dac254",
+      "pattern_bytes": 16
+    },
+    {
+      "id": "iosurface.client-is-in-use.entry",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientIsInUse",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "f78f1c25f34d303783a9b44ef784018c",
+      "offset_hint": 46024,
+      "offset_hint_hex": "0xb3c8",
+      "pattern_sha256": "93a76b4f6afeb22f553e1ad2f620b7cfe8b85bbe4b1b83adb5985f07f51e8c05",
+      "pattern_bytes": 16
+    },
+    {
+      "id": "iosurface.client-set-bulk-attachments.entry",
+      "library": "IOSurface.framework/IOSurface",
+      "symbol": "IOSurfaceClientSetBulkAttachments",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "f78f1c25f34d303783a9b44ef784018c",
+      "offset_hint": 48272,
+      "offset_hint_hex": "0xbc90",
+      "pattern_sha256": "9793e5bb7f221e3b08e9c1072036fee6d8b6757bd0b6574757a5b2ed2397f93e",
+      "pattern_bytes": 16
+    },
+    {
+      "id": "glengine.gle-clip-poly.entry",
+      "library": "GLEngine",
+      "symbol": "_gleClipPoly",
+      "kind": "uuid_sha256_pattern",
+      "uuid": "6034a0d7f4a8399e8280d08e7b536bcf",
+      "offset_hint": 77516,
+      "offset_hint_hex": "0x12ecc",
+      "pattern_sha256": "29af224ce4f2bf745e2cb15fe9166e310878d20a4b7376233c0db80adcc502db",
+      "pattern_bytes": 16
+    },
+    {
+      "id": "coreservices.register-application",
+      "library": "CoreServices.framework/CoreServices",
+      "symbol": "-[LSApplicationWorkspace registerApplication:]",
+      "kind": "objc_method_offset",
+      "offset_hint": 1623340,
+      "offset_hint_hex": "0x18c52c",
+      "uuid": "bc48cf7a4cdf3af3b3bfe65e9b053e51"
+    },
+    {
+      "id": "uikitcore.uiscreen.display-info",
+      "library": "UIKitCore.framework/UIKitCore",
+      "symbol": "-[UIScreen _displayInfoProvider]",
+      "kind": "image_offset",
+      "offset_hint": 8637172,
+      "offset_hint_hex": "0x83caf4",
+      "uuid": "dcd2fe69e81131f4a724f7f1a047154c"
+    },
+    {
+      "id": "quartzcore.updater.add-background-filters",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::Render::Updater::add_background_filters_",
+      "kind": "symbol_pattern",
+      "offset_hint": 1094556,
+      "offset_hint_hex": "0x10b39c",
+      "pattern_hex": "d10283ff a9046ffc a90567fa a9065ff8",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd"
+    },
+    {
+      "id": "libxpc.init-pid-domain",
+      "library": "/usr/lib/system/libxpc.dylib",
+      "symbol": "_xpc_init_pid_domain",
+      "kind": "image_offset",
+      "offset_hint": 132040,
+      "offset_hint_hex": "0x203c8",
+      "symbol_mangled": "__xpc_init_pid_domain",
+      "uuid": "451bc6232979353a835b43e57806e2ab"
+    },
+    {
+      "id": "corefoundation.runloop.do-observers",
+      "library": "CoreFoundation.framework/CoreFoundation",
+      "symbol": "__CFRunLoopDoObservers",
+      "kind": "uuid_symbol_pattern",
+      "uuid": "50d73769a0a53256847718b4323b5d09",
+      "offset_hint": 626456,
+      "offset_hint_hex": "0x98f18",
+      "pattern_hex": "a9ba6ffc a90167fa a9025ff8 a90357f6",
+      "symbol_mangled": "___CFRunLoopDoObservers"
+    },
+    {
+      "id": "coreservices.register-bundle-url",
+      "library": "CoreServices.framework/CoreServices",
+      "symbol": "__LSRegisterBundleURL",
+      "kind": "symbol_offset",
+      "uuid": "bc48cf7a4cdf3af3b3bfe65e9b053e51",
+      "offset_hint": 1263808,
+      "offset_hint_hex": "0x1348c0"
+    },
+    {
+      "id": "quartzcore.swcontext.blend-add",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::Blend::Mode<Add, true>::blend",
+      "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_3AddELb1EE5blendEPjPKjS8_mS8_",
+      "kind": "symbol_offset",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1314636,
+      "offset_hint_hex": "0x140f4c"
+    },
+    {
+      "id": "quartzcore.swcontext.blend-subs",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::Blend::Mode<SubS, false>::blend",
+      "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_4SubSELb0EE5blendEPjPKjS8_mS8_",
+      "kind": "symbol_offset",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1314784,
+      "offset_hint_hex": "0x140fe0"
+    },
+    {
+      "id": "quartzcore.swcontext.blend-plusd",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::Blend::Mode<PlusD, true>::blend",
+      "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_5PlusDELb1EE5blendEPjPKjS8_mS8_",
+      "kind": "symbol_offset",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1315156,
+      "offset_hint_hex": "0x141154"
+    },
+    {
+      "id": "quartzcore.swcontext.vtable",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "vtable for CA::OGL::SWContext",
+      "symbol_mangled": "__ZTVN2CA3OGL9SWContextE",
+      "kind": "symbol_offset",
+      "site_type": "data",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1590748792,
+      "offset_hint_hex": "0x5ed0e678",
+      "note": "Not for the C yet: sw_surface_clear.h reads four fields of the surface, and here every field from +0x28 on lies 8 bytes further."
+    },
+    {
+      "id": "quartzcore.swcontext.create-surface",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SWContext::create_surface_with_properties",
+      "symbol_mangled": "__ZN2CA3OGL9SWContext30create_surface_with_propertiesEiRKNS_6BoundsEjRKNS0_7Context17SurfacePropertiesEPK10__CFString",
+      "kind": "symbol_offset",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1347676,
+      "offset_hint_hex": "0x14905c",
+      "note": "Not for the C yet: sw_surface_clear.h reads four fields of the surface, and here every field from +0x28 on lies 8 bytes further."
+    },
+    {
+      "id": "quartzcore.context.calculate-average-luma",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::Context::calculate_average_luma",
+      "symbol_mangled": "__ZN2CA3OGL7Context22calculate_average_lumaEPNS0_7SurfaceERNS_6BoundsEU13block_pointerFvfE",
+      "kind": "symbol_offset",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 740952,
+      "offset_hint_hex": "0xb4e58"
+    }
+  ],
   "audit": {
     "roots": [
       "canon/stack",
@@ -162,5 +353,5 @@
     ],
     "offset_pattern": "0x[0-9a-fA-F]{5,}"
   },
-  "note": "Setup and additions pins MEASURED by lab 3 v189/v190 (from drafts #1232 and #1220, which this file supersedes). Patch anchors, daemons and frameworks are not scanned yet: status partial. No APFS structural map yet: setup takes the DMG route."
+  "note": "Setup and additions pins MEASURED by lab 3 v189/v190 (from drafts #1232 and #1220, which this file supersedes). 18 of the 37 patch anchors are found by the scanner, and no C uses them yet; daemons and frameworks are not scanned: status partial. No APFS structural map yet: setup takes the DMG route."
 }

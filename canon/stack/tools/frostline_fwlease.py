@@ -124,7 +124,12 @@ def bind_marked(addr: str) -> socket.socket:
 
 
 def unit_cgroup_dir(uid: int, unit: str) -> str:
-    return f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}"
+    """The device unit's cgroup folder: in the account's device slice (launch.py DEVICE_SLICE), else directly in app.slice
+    where a kit before it launched the unit; the slice's folder when neither is there."""
+    manager = f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice"
+    folder = f"{manager}/app-frostline.slice/{unit}"
+    legacy = f"{manager}/{unit}"
+    return legacy if not os.path.isdir(folder) and os.path.isdir(legacy) else folder
 
 
 def own_unit(uid: int, device: str | None, unit: str) -> bool:

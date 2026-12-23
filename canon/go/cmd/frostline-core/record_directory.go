@@ -12,20 +12,44 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"frostline/api/wire"
 	"frostline/domain/principal"
 	"frostline/domain/room"
+	"frostline/internal/sampler"
 	"frostline/schema"
 	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
 var errRecordDirectory = errors.New("deferred recording directory is unavailable")
+
+// errRecordBusy is a take of the caller's that another call, or a sweep, has open now.
+var errRecordBusy = fmt.Errorf("%w: it is in use", errRecordDirectory)
+
+// How long a call waits for a take that is in use. A stop waits out a recorder whose own call was just lost.
+const (
+	takeWait     = 2 * time.Second
+	takeStopWait = 10 * time.Second
+	takeRetry    = 20 * time.Millisecond
+)
+
+// openWithin opens a take, again while it is in use, for at most within. Each try reads the take anew: the one that was in use may have
+// been let go of, and another may have its name.
+func openWithin(ctx context.Context, within time.Duration, open func() (*recordDirectory, error)) (d *recordDirectory, err error) {
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	err = errRecordBusy
+	_ = sampler.Until(ctx, sampler.Retry, takeRetry, func(context.Context) (bool, error) {
+		d, err = open()
+		return !errors.Is(err, errRecordBusy), nil
+	})
+	return d, err
+}
 
 type takeIdentity struct {
 	Instance string        `json:"instance"`
@@ -36,11 +60,13 @@ type takeIdentity struct {
 }
 
 type recordDirectory struct {
-	take   *os.Root
-	lock   *os.File
-	blobs  *blobStore // the member stores a remote stop moves its archive into; nil parks nothing
-	path   string
-	action recordAction
+	take  *os.Root
+	lock  *os.File
+	blobs *blobStore // the member stores a remote stop moves its archive into; nil parks nothing
+	path  string
+	// instance is the take's own name: another take of the same DIR has another.
+	instance string
+	action   recordAction
 }
 
 // openRecordDirectory never opens a caller-supplied path on the service host.
@@ -91,12 +117,12 @@ func createTake(root *os.Root, base, key string, identity *takeIdentity, size ro
 	if err != nil {
 		return nil, err
 	}
-	d := &recordDirectory{take: take, path: staged, action: recordBackground}
+	d := &recordDirectory{take: take, path: staged, action: recordBackground, instance: identity.Instance}
 	if bindErr := d.bind(identity); bindErr != nil {
 		d.Close()
 		return nil, bindErr
 	}
-	if publishErr := workspace.PublishTake(base, name, key, d.take, size.MB, size.Frames, errRecordDirectory); publishErr != nil {
+	if publishErr := workspace.PublishTake(base, name, key, d.take, size, errRecordDirectory); publishErr != nil {
 		d.Close()
 		return nil, publishErr
 	}
@@ -110,9 +136,10 @@ func takeSize(args *schema.RecordArgs) room.Take {
 }
 
 func holding(t room.Take, block uint64) archiveUsage {
-	u := t.Reserve(block)
-	return archiveUsage{bytes: u.Bytes, inodes: u.Inodes}
+	return usageIn(t.Reserve(block))
 }
+
+func usageIn(u room.Usage) archiveUsage { return archiveUsage{u.Bytes, u.Inodes, u.Beside} }
 
 // beginRecording reserves a take, sized by its call, before creating a
 // directory. Every archive upload shares the same admission mutex.
@@ -145,8 +172,7 @@ func (b *archiveBudget) reserveTar(ctx context.Context, state string, p principa
 	if err != nil {
 		return 0, err
 	}
-	t := room.TarReserve(out.bytes, out.inodes, block)
-	need := archiveUsage{bytes: t.Bytes, inodes: t.Inodes}
+	need := usageIn(room.TarReserve(out.bytes, out.inodes, block))
 	if err = b.checkSpace(ctx, state, p.Account, p.UID, block, need, false); err != nil {
 		if errors.Is(err, errArchiveSpace) {
 			err = fmt.Errorf("%w: %w", lifecycleverbs.ErrTakeSpace, err)
@@ -162,80 +188,59 @@ func takeReservation(block uint64) archiveUsage {
 	return archiveUsage{bytes: 2*maxRecordArtifact + inodes*block, inodes: inodes}
 }
 
+// recordingCharges is what the recordings hold: complete is on the disk, active what running ones may still write, and owner both for
+// the caller's own, which held lists.
 type recordingCharges struct {
+	held     []room.HeldTake
 	owner    archiveUsage
 	complete archiveUsage
 	active   archiveUsage
 }
 
 func recordingUsage(ctx context.Context, state string, uid uint32, block uint64) (recordingCharges, error) {
-	var charges recordingCharges
 	root := filepath.Join(state, "core-io")
 	info, err := os.Lstat(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return charges, nil
+		return recordingCharges{}, nil
 	}
 	if err != nil || !privateTakeMode(info, os.ModeDir|0o700) {
-		return charges, errRecordDirectory
+		return recordingCharges{}, errRecordDirectory
 	}
-	entries, err := os.ReadDir(root)
+	sum, err := workspace.CountTakes(ctx, root, uid, &workspace.TakeBounds{Block: block, Whole: takeReservation(block).room(),
+		Cap: room.Take{MB: lifecycleverbs.TakeCapMB, Frames: lifecycleverbs.TakeCapFrames}}, errRecordDirectory)
 	if err != nil {
-		return charges, fmt.Errorf("list committed recording reservations: %w", err)
+		return recordingCharges{}, fmt.Errorf("account for recordings: %w", err)
 	}
-	prefix := "take-" + strconv.FormatUint(uint64(uid), 10) + "-"
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return charges, fmt.Errorf("account for recordings: %w", err)
-		}
-		key := strings.TrimPrefix(entry.Name(), recordCleanupPrefix)
-		retired := key != entry.Name()
-		if !strings.HasPrefix(key, "take-") {
-			continue
-		}
-		if !entry.IsDir() {
-			return charges, errRecordDirectory
-		}
-		take := filepath.Join(root, entry.Name())
-		usage := takeReservation(block)
-		if retired {
-			// A partially removed tree may no longer be enumerable.
-			// Retain its full reservation until deletion completes.
-			charges.complete = charges.complete.plus(usage)
-		} else {
-			finished, finishErr := finishedRecording(take)
-			if finishErr != nil {
-				return charges, finishErr
-			}
-			if finished {
-				_, actual, usageErr := installedUsage(ctx, nil, take, "", block, archiveBoxBytes)
-				if usageErr != nil {
-					return charges, usageErr
-				}
-				usage = actual
-				charges.complete = charges.complete.plus(usage)
-			} else {
-				if mb, frames, ok := workspace.ReadTakeSizing(take, lifecycleverbs.TakeCapMB, lifecycleverbs.TakeCapFrames); ok {
-					usage = holding(room.Take{MB: mb, Frames: frames}, block)
-				}
-				charges.active = charges.active.plus(usage)
-			}
-		}
-		if strings.HasPrefix(key, prefix) {
-			charges.owner = charges.owner.plus(usage)
-		}
+	return recordingCharges{held: sum.Held, owner: usageIn(sum.Owner), complete: usageIn(sum.Kept), active: usageIn(sum.Coming)}, nil
+}
+
+// takeExists is the refusal of a start whose name another take holds: with the device and the start of one that waits for its caller,
+// whose own lost call may still be ending.
+func (b *archiveBudget) takeExists(ctx context.Context, state string, uid uint32, args *schema.RecordArgs) error {
+	key, _, err := recordKey(uid, args)
+	if err != nil {
+		return lifecycleverbs.ErrTakeExists
 	}
-	return charges, nil
+	take := filepath.Join(state, "core-io", key)
+	_, err = openWithin(ctx, takeWait, func() (*recordDirectory, error) {
+		b.mu.Lock() // the look holds the take's locks for a moment, which a removal must not meet
+		defer b.mu.Unlock()
+		if device, made, kept := workspace.KeptTake(take, errRecordDirectory); kept {
+			return nil, &lifecycleverbs.TakeKeptError{Device: device, Made: made}
+		}
+		if waited, _ := workspace.TakeMarked(take, workspace.TakeForeground, errRecordDirectory); waited {
+			return nil, errRecordBusy
+		}
+		return nil, lifecycleverbs.ErrTakeExists
+	})
+	if !errors.Is(err, lifecycleverbs.ErrTakeExists) {
+		return lifecycleverbs.ErrTakeExists
+	}
+	return err
 }
 
 func finishedRecording(path string) (bool, error) {
-	st, err := os.Lstat(filepath.Join(path, "exported"))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil || !privateTakeMode(st, 0o600) || st.Size() != 0 {
-		return false, errRecordDirectory
-	}
-	return true, nil
+	return workspace.TakeMarked(path, workspace.TakeExported, errRecordDirectory) //nolint:wrapcheck // the custody's own sentinel
 }
 
 func (d *recordDirectory) markExported() error {
@@ -291,10 +296,6 @@ func openRecordIdentity(take *os.Root) (*os.File, error) {
 }
 
 func (d *recordDirectory) bind(want *takeIdentity) error {
-	if _, err := d.take.Lstat("cancelled"); !errors.Is(err, os.ErrNotExist) {
-		return errRecordDirectory
-	}
-
 	var lock *os.File
 	var err error
 	if d.action == recordBackground {
@@ -310,14 +311,14 @@ func (d *recordDirectory) bind(want *takeIdentity) error {
 	if err != nil || !privateTakeMode(st, 0o600) || st.Size() > 4096 {
 		return errRecordDirectory
 	}
-	if lockErr := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lockErr != nil {
-		return errRecordDirectory
-	}
-	data, err := json.Marshal(want)
-	if err != nil {
-		return errRecordDirectory
-	}
 	if d.action == recordBackground {
+		if lockErr := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lockErr != nil {
+			return errRecordDirectory
+		}
+		data, encodeErr := json.Marshal(want)
+		if encodeErr != nil {
+			return errRecordDirectory
+		}
 		if _, writeErr := lock.Write(data); writeErr != nil {
 			return errRecordDirectory
 		}
@@ -338,10 +339,17 @@ func (d *recordDirectory) bind(want *takeIdentity) error {
 	if err != nil || json.Unmarshal(existing, &saved) != nil || saved.Instance == "" {
 		return errRecordDirectory
 	}
-	want.Instance = saved.Instance
-	data, err = json.Marshal(want)
+	want.Instance, d.instance = saved.Instance, saved.Instance
+	data, err := json.Marshal(want)
 	if err != nil || !bytes.Equal(existing, data) {
 		return errRecordDirectory
+	}
+	// Only then the lock: a take of another device or session is not found, whoever has it open.
+	if lockErr := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lockErr != nil {
+		return errRecordBusy
+	}
+	if _, goneErr := d.take.Lstat("cancelled"); !errors.Is(goneErr, os.ErrNotExist) {
+		return errRecordDirectory // it was let go of, or is being
 	}
 	output, err := d.take.Lstat("output")
 	if err != nil || !privateTakeMode(output, os.ModeDir|0o700) {

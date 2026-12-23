@@ -1,0 +1,366 @@
+{
+"h": 874,
+"rows": [
+{
+"c": [
+73.7,
+32.2
+],
+"label": "8:53",
+"role": "text"
+},
+{
+"c": [
+115.7,
+77.2
+],
+"label": "tz=GMT|locale=en_US|scale=3.0",
+"role": "text"
+},
+{
+"c": [
+51.7,
+97.5
+],
+"label": "Pilot v1 Probes",
+"role": "text"
+},
+{
+"c": [
+70.3,
+135.7
+],
+"label": "Stack Wrap",
+"role": "button"
+},
+{
+"c": [
+201.0,
+135.7
+],
+"label": "Tabs",
+"role": "button"
+},
+{
+"c": [
+331.7,
+135.7
+],
+"label": "Glass Overlap (Hard)",
+"role": "button"
+},
+{
+"c": [
+70.3,
+191.7
+],
+"label": "Keyboard Traits",
+"role": "button"
+},
+{
+"c": [
+201.0,
+191.7
+],
+"label": "Alert Hit",
+"role": "button"
+},
+{
+"c": [
+331.7,
+191.7
+],
+"label": "Spring Curves",
+"role": "button"
+},
+{
+"c": [
+70.3,
+247.7
+],
+"label": "Web Landmarks",
+"role": "button"
+},
+{
+"c": [
+201.0,
+247.7
+],
+"label": "Safari Service (Hard)",
+"role": "button"
+},
+{
+"c": [
+331.7,
+247.7
+],
+"label": "Landscape Hit",
+"role": "button"
+},
+{
+"c": [
+74.7,
+285.8
+],
+"label": "Wave 2 Torture Probes",
+"role": "text"
+},
+{
+"c": [
+70.3,
+324.0
+],
+"label": "Table Footer",
+"role": "button"
+},
+{
+"c": [
+201.0,
+324.0
+],
+"label": "Glass Toolbar",
+"role": "button"
+},
+{
+"c": [
+331.7,
+324.0
+],
+"label": "Correction",
+"role": "button"
+},
+{
+"c": [
+70.3,
+380.0
+],
+"label": "Secure Field",
+"role": "button"
+},
+{
+"c": [
+201.0,
+380.0
+],
+"label": "IME Composition",
+"role": "button"
+},
+{
+"c": [
+331.7,
+380.0
+],
+"label": "Sheet Detent",
+"role": "button"
+},
+{
+"c": [
+70.3,
+436.0
+],
+"label": "Popover Dismiss",
+"role": "button"
+},
+{
+"c": [
+201.0,
+436.0
+],
+"label": "TCC Roundtrip",
+"role": "button"
+},
+{
+"c": [
+331.7,
+436.0
+],
+"label": "Push Pop",
+"role": "button"
+},
+{
+"c": [
+201.0,
+437.0
+],
+"label": "parity.home.catalog",
+"role": "text"
+},
+{
+"c": [
+70.3,
+492.0
+],
+"label": "Reduced Motion",
+"role": "button"
+},
+{
+"c": [
+201.0,
+492.0
+],
+"label": "Interactive Cancel",
+"role": "button"
+},
+{
+"c": [
+331.7,
+492.0
+],
+"label": "Drag Coast",
+"role": "button"
+},
+{
+"c": [
+70.3,
+548.0
+],
+"label": "Bounce Inset",
+"role": "button"
+},
+{
+"c": [
+201.0,
+548.0
+],
+"label": "Nested Pan",
+"role": "button"
+},
+{
+"c": [
+331.7,
+548.0
+],
+"label": "Scroll Under Load",
+"role": "button"
+},
+{
+"c": [
+70.3,
+604.0
+],
+"label": "Web Frame Message",
+"role": "button"
+},
+{
+"c": [
+201.0,
+604.0
+],
+"label": "Web Reveal",
+"role": "button"
+},
+{
+"c": [
+331.7,
+604.0
+],
+"label": "NW Loopback",
+"role": "button"
+},
+{
+"c": [
+70.3,
+660.0
+],
+"label": "TLS Trust",
+"role": "button"
+},
+{
+"c": [
+201.0,
+660.0
+],
+"label": "CoreData Migrate",
+"role": "button"
+},
+{
+"c": [
+331.7,
+660.0
+],
+"label": "File Atomic",
+"role": "button"
+},
+{
+"c": [
+70.3,
+716.0
+],
+"label": "Keychain",
+"role": "button"
+},
+{
+"c": [
+201.0,
+716.0
+],
+"label": "Pasteboard",
+"role": "button"
+},
+{
+"c": [
+331.7,
+716.0
+],
+"label": "Deep Link",
+"role": "button"
+},
+{
+"c": [
+70.3,
+772.0
+],
+"label": "AX Order",
+"role": "button"
+},
+{
+"c": [
+201.0,
+772.0
+],
+"label": "AX Action",
+"role": "button"
+},
+{
+"c": [
+331.7,
+772.0
+],
+"label": "Dynamic Type",
+"role": "button"
+},
+{
+"c": [
+61.2,
+810.2
+],
+"label": "Wave 3 P0 Probes",
+"role": "text"
+},
+{
+"c": [
+70.3,
+848.3
+],
+"label": "BG FG Roundtrip",
+"role": "button"
+},
+{
+"c": [
+201.0,
+848.3
+],
+"label": "Memory Warning",
+"role": "button"
+},
+{
+"c": [
+331.7,
+848.3
+],
+"label": "Restore",
+"role": "button"
+}
+],
+"w": 402
+}

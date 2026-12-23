@@ -107,6 +107,38 @@ class GetSh(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertIn('already here', again.stdout)
 
+    def run_as_a_first_install(self):
+        """get.sh with no release named and no frostline on the PATH: GitHub's list of releases, then the release's files"""
+        (self.bin / 'frostline').unlink()
+        self.write_stub('curl', f"""exec python3 -I - "$@" 3<&0 <<'PY'
+import os, pathlib, shutil, sys
+url, rel = sys.argv[-1], pathlib.Path({str(self.rel)!r})
+if 'api.github.com' in url:   # longer than a pipe holds, as GitHub's answer is; curl's own words when its reader has gone
+    try:
+        for tag in ('v9.9.9', 'v9.9.8', 'v9.9.7', 'v9.9.6', 'v9.9.5'):
+            os.write(1, (' "tag_name": "%s", "body": "%s"\\n' % (tag, 'x' * 100000)).encode())
+    except BrokenPipeError:
+        sys.exit('curl: (23) Failure writing output to destination')
+else:
+    assert '/releases/download/v9.9.9/' in url, url
+    shutil.copy(rel / url.rsplit('/', 1)[1], sys.argv[sys.argv.index('-o') + 1])
+PY""")
+        return self.run_get(env={'FROSTLINE_RELEASE_URL': '', 'PATH': f'{self.bin}:/usr/bin:/bin'})
+
+    def test_the_newest_release_is_found_without_an_error_on_the_screen(self):
+        # the first line of every install was "curl: (23) Failure writing output to destination" (fresh machines, 2026-12-22)
+        got = self.run_as_a_first_install()
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertTrue(got.stdout.startswith('==> Release: v9.9.9\n'), got.stdout)
+        self.assertNotIn('curl:', got.stderr)
+
+    def test_a_first_install_says_what_your_own_app_needs_before_it_downloads(self):
+        first = self.run_as_a_first_install().stdout
+        self.assertIn('arm64 iOS simulator build', first)
+        self.assertLess(first.index('arm64 iOS simulator build'), first.index('Downloading'))
+        self.write_stub('frostline', 'exit 1')   # a machine that has Frostline: an update asks nobody for a build
+        self.assertNotIn('arm64 iOS simulator build, which', self.run_get().stdout)
+
     def test_a_file_that_does_not_match_installs_nothing(self):
         (self.rel / 'frostline-kit-canon9.9.9.tar').write_bytes(b'tampered')
         got = self.run_get()

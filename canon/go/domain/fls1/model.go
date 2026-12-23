@@ -37,7 +37,8 @@ type Commit struct {
 	Seq   uint32
 }
 
-// Clock carries the host media clock and its time scale.
+// Clock carries the device's media clock. TimeScale is how fast it runs against the host's: 1, 1/N under --time-scale N, 0 while held
+// by a frame step (the screen's scale is Hello's).
 type Clock struct {
 	Media       float64
 	MonoNS      uint64

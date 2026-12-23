@@ -76,8 +76,15 @@ func memoryFix(r *Readout, first bool, free, need int64) string {
 }
 
 // StartPace is how many devices may start at once on a box of vcpus: a burst of starts is what makes first frame slow
-// (MEASURED, lab, 8 vCPUs: `up` p50 18 s for 10 at once against 8-9 s for one). Root's ruling 2 of 2026-12-14.
-func StartPace(vcpus int) int { return max(2, vcpus/4) }
+// (MEASURED, lab, 8 vCPUs: `up` p50 18 s for 10 at once against 8-9 s for one). A quarter of the CPUs, at least 2, and at
+// least 4 from 8 CPUs on. MEASURED 12-23, lab, 8 vCPUs, with a pace of 2, 3 and 4: 12 asked for at once are all up after 45, 35 and
+// 28 s; the middle tap of 8 devices at work while 4 more start takes 776, 785 and 847 ms (root's limit: 15 % over a pace of 2).
+func StartPace(vcpus int) int {
+	if vcpus >= 8 {
+		return max(4, vcpus/4)
+	}
+	return 2
+}
 
 // Admit judges one more device on the sampled box. The order is the order of what no wait elsewhere fixes first: the
 // administrator's count, then memory, then the start pace, then CPU.

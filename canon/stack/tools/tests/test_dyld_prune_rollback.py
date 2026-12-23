@@ -89,6 +89,27 @@ class PruneRollback(unittest.TestCase):
         self.assertIn(Path('/opt/frostline.prev'), paths)
         self.assertIn((self.base / 'state').resolve() / 'kits' / 'prev', paths)
 
+    def test_a_versioned_install_keeps_the_cache_of_the_kit_before(self) -> None:
+        # install.sh keeps each kit in PREFIX-kits/<release>-<content sha> and links `prev` there to the one before
+        (self.base / 'prev').symlink_to(self.kits['kit1'])
+        with patch.dict(os.environ, {}, clear=False), patch.object(DC, '_this_kit', return_value=self.kits['kit4']):
+            os.environ.pop(DC.ROLLBACK_ENV, None)
+            os.environ.pop('FROSTLINE_STATE', None)
+            removed = DC.prune(self.root, gen_key(4))
+        self.assertEqual(self.left(), sorted([gen_key(1), gen_key(3), gen_key(4)]))
+        self.assertEqual(removed, [gen_key(2)])
+
+    def test_a_folder_called_prev_that_is_no_kit_protects_nothing(self) -> None:
+        # nothing was replaced yet: no link, or one whose kit is gone
+        for target in (None, self.base / 'gone'):
+            with self.subTest(target=target), patch.object(DC, '_this_kit', return_value=self.kits['kit4']):
+                if target:
+                    (self.base / 'prev').symlink_to(target)
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop(DC.ROLLBACK_ENV, None)
+                    os.environ.pop('FROSTLINE_STATE', None)
+                    self.assertEqual(DC.protected_keys(self.root), set())
+
     def test_a_kit_keeps_the_record_of_the_keys_it_admitted(self) -> None:
         # `frostline_store.py prune` keeps every published cache an installed kit admitted, not only its last
         home = self.kits['kit1']

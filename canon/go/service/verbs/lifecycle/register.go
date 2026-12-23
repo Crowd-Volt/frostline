@@ -18,17 +18,17 @@ import (
 // ReadsOf is the read verbs' view of one host: its store, kit, state folder and cgroups.
 func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	seen, _ := host.(ports.AppSeen) // a host on the core's store keeps when each app was launched and shown unused
-	var atStart func(ctx context.Context)
-	if s, ok := host.(interface{ Start(ctx context.Context) }); ok { // work the host starts with the core (it must not block)
+	var atStart func(ctx context.Context, each func(ctx context.Context))
+	if s, ok := host.(ports.HostWork); ok {
 		atStart = s.Start
 	}
 	var price func(ctx context.Context, key load.Key) load.Prediction
 	if p, ok := host.(ports.AppPricer); ok { // a host that keeps the per-app cost model prices a device before it starts
 		price = p.Price
 	}
-	var sample func(ctx context.Context, units []load.Unit) (load.Sample, error)
+	var sample, now func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	if l, ok := host.(ports.LoadSampler); ok { // a host that can read its cgroups samples the load
-		sample = l.LoadSample
+		sample, now = l.LoadSample, l.LoadNow
 	}
 	var runtimes func() ([]lifecycle.Runtime, error)
 	if r, ok := host.(interface {
@@ -43,6 +43,7 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	return &Reads{
 		Price:        price,
 		Load:         sample,
+		LoadNow:      now,
 		ServeWarning: serveWarning,
 		atStart:      atStart,
 		AppSeen:      seen,
@@ -177,14 +178,15 @@ func (d *Deps) Family() service.Family {
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
 	test := &Test{Flow: d.Flow, Store: store, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
-	devices := &Devices{Reads: reads}
+	line := &Line{}
+	devices := &Devices{Line: line, Reads: reads}
 	wait := &Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}
 	if jobs, ok := rt.(ports.RuntimeJobs); ok { // the runtime that boots also starts its jobs (pyruntime.Runtime)
 		wait.Jobs = jobs
 	}
-	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), Spawn{test}.Native(), Keyboard{test}.Native(), pushFile.Native(), {Name: "app add", Handle: add.Handle, Repeat: service.Converges},
+	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), Spawn{test}.Native(), Keyboard{test}.Native(), Accessibility{test}.Native(), pushFile.Native(), {Name: "app add", Handle: add.Handle, Repeat: service.Converges},
 		{Name: "app remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),
-		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("_admit", (&Admit{Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
+		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("_admit", (&Admit{Line: line, Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
 		(&Status{Reads: reads}).Native(), wait.Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
 	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
@@ -227,9 +229,13 @@ func (d *Deps) Family() service.Family {
 	}
 	if reads.atStart != nil { // the host's own work beside the family (the per-app cost tracker), on the core's context
 		family := start
+		var due func(ctx context.Context) // the recordings that are due, on the same tick
+		if s, ok := down.Stopper.(ports.DueStarter); ok {
+			due = s.StartDue
+		}
 		start = func(ctx context.Context) {
 			family(ctx)
-			reads.atStart(ctx)
+			reads.atStart(ctx, due)
 		}
 	}
 	return service.Family{Name: "lifecycle", Verbs: verbs, Start: start}

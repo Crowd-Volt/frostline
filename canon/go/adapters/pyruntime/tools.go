@@ -177,3 +177,10 @@ func (h StopHelpers) StartRefill(ctx context.Context, as ports.RunAs, token stri
 
 // KitHome is the installed kit's folder.
 func (h StopHelpers) KitHome() string { return h.Kit }
+
+// ConditionsUnit is the command line a device's conditions unit runs, less its last two words (keep or release, and the folder): the
+// launcher's `enter`, which starts the kit's conditions tool in the account's device namespace.
+func ConditionsUnit(kit string) []string {
+	tools := filepath.Join(kit, "stack", "tools")
+	return []string{filepath.Join(tools, "frostline_launch.py"), "enter", "--", "/usr/bin/python3", "-B", filepath.Join(tools, "frostline_conditions.py")}
+}

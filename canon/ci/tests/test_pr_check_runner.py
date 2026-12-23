@@ -199,6 +199,9 @@ class Runner(unittest.TestCase):
         self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'sealed patch')
         sealed = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
         self.git('push', '-q', str(origin), f'{sealed}:refs/heads/release/alpha-4.38.34.1')
+        # git 2.56 (the hosted runner's) also writes refs/remotes/origin/release/... for a push to a path that is origin's url;
+        # this clone never fetched that branch, so it must not hold that ref (2.43 never wrote it)
+        self.git('update-ref', '-d', 'refs/remotes/origin/release/alpha-4.38.34.1')
         self.git('checkout', '-q', 'main')
         self.git('branch', '-D', 'patch')
         self.git('reflog', 'expire', '--expire=now', '--all')

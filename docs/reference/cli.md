@@ -65,7 +65,9 @@ Flags
   -v, --verbose           show every step
   -q, --quiet             print only the result and errors
   -y, --yes               never ask (setup asks nothing today; accepted for scripts)
-  --no-prewarm            skip the first launch that does this machine's one-time work
+  --no-prewarm            skip the first launch that does this machine's one-time work. The first
+                          start of an app then does it: it reads all of iOS once, about 30 s, and
+                          again at each start until an app without saved data was started
   --log FILE              write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)
   --derive                only (re)build the launch inputs from the installed runtime
   --xctest-platform PATH  your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its
@@ -211,6 +213,11 @@ Flags
   --status-bar-941              a tidy status bar: 9:41, full bars and battery
   --status-bar-time H:MM        show this time in the status bar, e.g. 9:41
   --auto-allow-alerts           answer permission alerts with Allow (CI)
+  --app-logs                    the app's Logger and os_log lines, debug ones too, in frostline
+                                logs --native, and its print lines at once in logs --app-stdout,
+                                as Xcode's console shows them (default: only NSLog lines come at
+                                once; the system log is off in the app)
+  --instant-navigation          pushes, pops and zooms land at once; not for motion
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only
   --take-over-data SESSION      end the session that holds the app's data, then start
@@ -304,38 +311,65 @@ Examples
   frostline device open-url 'myapp://fixture/list'
 
 Commands
-  list        devices, apps and time left
-  types       device models and screen sizes
-  rotate      turn the device
-  posture     fold or unfold a foldable device
-  pause       stop the device where it is
-  resume      start a paused device again
-  appearance  switch light or dark
-  open-url    open a URL on the device
-  clipboard   read or set the clipboard
-  push        deliver a simulated push notification
-  privacy     grant, revoke or reset a permission
-  location    set a location or a route
-  keyboard    use another app's keyboard
-  media       add photos, videos or contacts
-  shake       shake the device
-  motion      hold the device at an attitude, or move it, for the app's motion sensors
-  camera      show the app's camera a picture, a QR code or a test pattern
-  bluetooth   give the device a Bluetooth LE radio with virtual peripherals
-  home        send the app to the background
-  foreground  bring the app back
-  lock        lock the device
-  unlock      unlock the device
-  hold        hold the device for a person
-  release     end a hold, answer the ask
-  ask         ask a person for help
-  spawn       run one simulator tool
-  trust       trust a root certificate
-  untrust     stop trusting a certificate
+  list           devices, apps and time left
+  types          device models and screen sizes
+  rotate         turn the device
+  posture        fold or unfold a foldable device
+  pause          stop the device where it is
+  resume         start a paused device again
+  appearance     switch light or dark
+  open-url       open a URL on the device
+  clipboard      read or set the clipboard
+  push           deliver a simulated push notification
+  privacy        grant, revoke or reset a permission
+  location       set a location or a route
+  keyboard       use another app's keyboard
+  accessibility  text size, contrast, less motion
+  media          add photos, videos or contacts
+  shake          shake the device
+  motion         hold the device at an attitude, or move it, for the app's motion sensors
+  camera         show the app's camera a picture, a QR code or a test pattern
+  bluetooth      give the device a Bluetooth LE radio with virtual peripherals
+  conditions     slow the network or the CPU down, or cut the network
+  home           send the app to the background
+  foreground     bring the app back
+  lock           lock the device
+  unlock         unlock the device
+  hold           hold the device for a person
+  release        end a hold, answer the ask
+  ask            ask a person for help
+  spawn          run one simulator tool
+  trust          trust a root certificate
+  untrust        stop trusting a certificate
 
 See also
   frostline up
   frostline status
+```
+
+#### `frostline device accessibility`
+
+```text
+Text size, contrast, less motion
+
+Usage
+  frostline device accessibility [flags]
+
+Examples
+  frostline device accessibility --text-size accessibility-extra-large
+  frostline device accessibility --contrast on --reduce-motion on
+  # as they are now
+  frostline device accessibility
+  # as on a new device
+  frostline device accessibility --text-size large --contrast off --reduce-motion off
+
+Flags
+  --text-size SIZE          the size of text: extra-small, small, medium, large (a new device),
+                            extra-large, extra-extra-large, extra-extra-extra-large, then
+                            accessibility-medium, -large, -extra-large, -extra-extra-large and
+                            -extra-extra-extra-large; the names xcrun simctl ui content_size takes
+  --contrast {on,off}       Increase Contrast
+  --reduce-motion {on,off}  Reduce Motion
 ```
 
 #### `frostline device appearance`
@@ -946,6 +980,11 @@ Flags
                            home-indicator (repeatable)
   --mask-label LABEL       --compare: leave out the element with this label (repeatable)
   --diff-out PNG           --compare: save the screen dimmed, with the changed pixels in red, here
+  --audit                  check the screen's accessibility: controls with no label, labels that
+                           are no words, touch targets under 44 x 44 points, weak contrast,
+                           controls hidden from VoiceOver; exit 1 when it finds an error or could
+                           not read all of the screen. It cannot see cut-off text or text that
+                           does not grow
 
 See also
   frostline tap
@@ -1249,6 +1288,10 @@ Arguments
 
 Flags
   --gone              with LABEL: wait until no visible node has the label
+  --allow-unread      with --gone: the label counts as gone although a part of the app was not
+                      read (it answered too slowly, one look had no time for it, or the screen has
+                      more than one read keeps); without this --gone waits on, and fails at the
+                      timeout, because the label may be in that part
   --contains          with LABEL: the label may be part of a longer one
   --new               match only labels added since the last action
   --still             wait until the screen stops changing (see --ms)
@@ -1284,6 +1327,11 @@ Examples
 Flags
   --visible LABEL    this label is on screen (repeatable)
   --gone LABEL       this label is not on screen (repeatable)
+  --allow-unread     with --gone: the label counts as gone although a part of the app was not read
+                     (it answered too slowly, one look had no time for it, or the screen has more
+                     than one read keeps); without this --gone fails, because the label may be in
+                     that part. With --navigated: the two screens count as different although only
+                     that part may differ
   --pixel COND       a colour check, X,Y=RRGGBB (repeatable)
   --change           the screen changes (pixels) from now
   --navigated        another screen than now: most visible labels are different
@@ -2309,8 +2357,10 @@ Usage
 React Native Metro for a device, and JavaScript into a release build
 
 up runs a React Native or Expo development build on a device against the Metro that runs on this
-machine. Frostline starts no Metro and no backend: start them first, then run this where they run
-(your laptop, after frostline login). It carries Metro and each --forward port to the device and
+machine. Start Metro and your backends first, then run this where they run (your laptop, after
+frostline login). In an Expo project, up without APP needs no build and no Metro of yours: it
+fetches Expo Go from Expo, starts the project's Metro and opens the project, or names the native
+packages that Expo Go does not have. up carries Metro and each --forward port to the device and
 returns once the app is ready. push puts the project's JavaScript and images into a release build
 a Mac made once (Release, arm64 simulator), with no Mac: it exports here, compiles Hermes
 bytecode, and adds the app, or writes it to --out. It refuses when the project's native code
@@ -2329,9 +2379,12 @@ Examples
   frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home
   frostline rn push MyRelease --shell MyApp.app
   frostline rn push --shell MyApp.app --out build/MyApp.app
+  # in an Expo project
+  frostline rn up
 
 Commands
-  up                   launch the app against Metro and leave it running
+  up                   launch the app against Metro and leave it running; no APP in an Expo
+                       project: Expo Go
   down                 stop it and its forwards
   status               what is running, and the last failed launch's run folder
   reload               reload the JavaScript bundle
@@ -2385,8 +2438,10 @@ Flags
   --force-derive          re-derive even if the recipe did not change
   --xctest-platform PATH  with --derive: Xcode 26.6 iPhoneSimulator.platform/Developer copy
   --warm                  wait for the background warm-up after the switch
-  --no-warm               installed box: skip setup's prewarm launch after the switch (the first
-                          app then seeds LaunchServices and builds the view)
+  --no-warm               installed box: skip setup's prewarm launch after the switch. The first
+                          start of an app then builds the view and, when the new kit needs it,
+                          reads all of iOS once, about 30 s, and again at each start until an app
+                          without saved data was started
   --no-gc                 keep every cached resource view
   -v, --verbose           show the tarball sha256
   --json                  accepted for symmetry with every other verb: the result is always one

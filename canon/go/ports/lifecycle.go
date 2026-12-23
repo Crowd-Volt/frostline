@@ -41,9 +41,11 @@ type LifecycleHost interface {
 }
 
 // LoadSampler is a host that can sample its load for doctor's readout (DESIGN-density-6-admission PR 1): the box's CPU, PSI and
-// memory, and each given launch unit's use, over a short window.
+// memory, and each given launch unit's use, over a short window. LoadNow is the same at once, with no window: what is read as a
+// difference (the box's busy share, each unit's cores) is 0 in it.
 type LoadSampler interface {
 	LoadSample(ctx context.Context, units []load.Unit) (load.Sample, error)
+	LoadNow(ctx context.Context, units []load.Unit) (load.Sample, error)
 }
 
 // AppPricer is a host that keeps the per-app cost model (DESIGN-density-6-admission PR 2): what one active device of an app
@@ -59,6 +61,12 @@ type WebGLSettings interface {
 	// LaunchWebGL says whether the launch whose run folder is run started with WebGL on; known is false when its record
 	// cannot be read.
 	LaunchWebGL(run string) (on, known bool)
+	// LaunchUncached says that the launch in the systemd unit unit runs without iOS's shared cache; false when its record cannot
+	// be read.
+	LaunchUncached(unit string) bool
+	// LaunchIgnoredWebGL says that the launcher of the launch whose run folder is run was asked for WebGL and left it out, because
+	// the app does not link WebKit; false when its record cannot be read.
+	LaunchIgnoredWebGL(run string) bool
 	// SetWebGL saves the setting a caller's `up` gave, over whatever the app had.
 	SetWebGL(bundleID string, on bool) error
 }

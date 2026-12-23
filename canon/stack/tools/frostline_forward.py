@@ -266,9 +266,10 @@ def cgroup_id(path):
 def unit_cgroup(unit, uid=None):
     """the cgroup folder of a device's app unit under this user's systemd manager"""
     uid = os.getuid() if uid is None else uid
-    p = '/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice/%s' % (uid, uid, unit)
-    if os.path.isdir(p):
-        return p
+    app = '/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice' % (uid, uid)
+    for p in (f'{app}/app-frostline.slice/{unit}', f'{app}/{unit}'):   # launch.py DEVICE_SLICE, then a unit an older kit launched
+        if os.path.isdir(p):
+            return p
     try:
         import subprocess
         cg = subprocess.run(['systemctl', '--user', 'show', unit, '-p', 'ControlGroup', '--value'], capture_output=True,
@@ -620,8 +621,7 @@ class Agent:
             self.localhost_why = 'the box supervisor did not attach localhost'
         finally:
             if not retry:
-                self.local_control = None
-                control.close()
+                self.local_control = None   # asked once; the channel stays open: lease_tick reads the service's end on it
         if self.hello_sent and not retry:
             self.event({'event': 'localhost', 'mapped': self.localhost_mapped, 'why': self.localhost_why})
             self.write_state()

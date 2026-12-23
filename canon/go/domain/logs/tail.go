@@ -30,6 +30,8 @@ type tailRead struct {
 	// keys hides private key blocks, each one <redacted> line; markers says that line is one of the read's (it answers no pattern).
 	keys    bool
 	markers bool
+	// lookups leaves out iOS's messages about its accessibility server, and counts them.
+	lookups bool
 }
 
 // tailLines is what a read from the end found.
@@ -39,6 +41,8 @@ type tailLines struct {
 	start int64
 	// pos is the offset the file was read down to.
 	pos int64
+	// lookups is how many of iOS's messages about its accessibility server were left out, hidden how many lines they had.
+	lookups, hidden int64
 	// full says the reply's byte bound stopped the read, over that its time did.
 	full, over bool
 }
@@ -108,6 +112,14 @@ func readTail(f File, o *tailRead) (tailLines, error) {
 			return more
 		},
 	}
+	next := keys.push
+	if !o.keys {
+		next = keys.line
+	}
+	ax := lookups{line: next, back: true}
+	if o.lookups {
+		next = ax.push
+	}
 	examined := o.limit
 	pos, walkStopped, err := backwards(f, o.limit, backOpts{block: o.block, capBytes: o.capBytes, maxLine: o.maxLine, trailing: o.trailing,
 		over: over}, func(prefix []byte, off, length int64) bool {
@@ -116,18 +128,16 @@ func readTail(f File, o *tailRead) (tailLines, error) {
 			return true
 		}
 		l := rawLine{text: prefix, at: off, more: length > int64(len(prefix))}
-		if !o.keys {
-			if !keys.line(l) {
-				stopped = true
-			}
-		} else if !keys.push(l) {
-			stopped = true
-		}
+		stopped = !next(l)
 		return !stopped
 	})
 	if err != nil {
 		return tailLines{}, err
 	}
+	if !stopped {
+		stopped = !ax.release()
+	}
+	out.lookups, out.hidden = ax.messages, ax.lines
 	if !stopped && o.keys {
 		keys.end(pos == 0 && !walkStopped)
 	}

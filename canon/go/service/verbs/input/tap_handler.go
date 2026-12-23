@@ -15,6 +15,7 @@ import (
 	"frostline/domain/budget"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/domain/settle"
 	domaintap "frostline/domain/tap"
 	"frostline/schema"
@@ -45,7 +46,26 @@ func TapFallback(legacy service.LegacyRunner) TapOption {
 // TapFallbackError marks a failure before any input that the Python tap can still answer.
 type TapFallbackError struct {
 	Err error
+	// Cut says what the screen it looked at left out, nil for a whole one.
+	Cut *observe.TreeCut
 	Why string
+}
+
+// TextMiss is the failure of a tap on a text that the screen does not show. Python's tap has OCR and a wait for the text to appear: the
+// call goes there before any input.
+func TextMiss(cut *observe.TreeCut) error {
+	return &TapFallbackError{Why: "text-miss", Cut: cut,
+		Err: model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "visible tap text unavailable")}
+}
+
+// PickText is the node that `tap --text` aims at. cut is what was not read of the screen: the last match may be in it, so an index that
+// counts from the end finds nothing then.
+func PickText(nodes []locator.Node, cut *observe.TreeCut, args *schema.TapArgs) (int, error) {
+	index, ok := locator.Pick(nodes, locator.LabelQuery{Label: *args.Text, Contains: args.Contains != nil && *args.Contains}, args.Index)
+	if !ok || cut != nil && args.Index != nil && *args.Index < 0 {
+		return 0, TextMiss(cut)
+	}
+	return index, nil
 }
 
 func (e *TapFallbackError) Error() string { return e.Err.Error() }

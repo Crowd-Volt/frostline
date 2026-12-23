@@ -739,7 +739,7 @@ class LaunchExecStopPost(unittest.TestCase):
 
         tree = ast.parse(self.LAUNCH_PY.read_text())
         want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'staged_call', 'flag_value', 'private_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names'}
-        want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER'}
+        want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER', 'DEVICE_SLICE'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
                 or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') in want_vars for t in n.targets))]
@@ -1082,6 +1082,7 @@ class LaunchExecStopPost(unittest.TestCase):
             fl_state = Path(tmp) / tricky / 'state'
             cmd, ns = self._run_installed_launch(fl_home, fl_state)
             self.assertIn('--collect', cmd)
+            self.assertIn('--slice=app-frostline.slice', cmd)   # every device unit in the one device slice (DEV-BOX.md)
             props = [a for a in cmd if a.startswith('--property=ExecStopPost=')]
             self.assertEqual(len(props), 2, cmd)
             cgroup, cleanup = props

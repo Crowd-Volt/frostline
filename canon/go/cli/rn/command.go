@@ -118,6 +118,7 @@ const Subcommands = "up, down, status, reload, devmenu, push, stamp"
 // Run answers `frostline rn ARGS` and returns the exit code. A usage mistake is returned as an error wrapping ErrUsage with
 // nothing printed: the front prints it in its own style.
 func Run(ctx context.Context, e *Env, args []string) (int, error) {
+	given := args
 	for len(args) > 0 && globalFlag(args[0]) {
 		args = args[1:]
 	}
@@ -125,6 +126,13 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		return 0, fmt.Errorf("%w: frostline rn needs a subcommand: "+Subcommands, ErrUsage)
 	}
 	verb, rest := args[0], args[1:]
+	asked := func(word string) bool { return slices.Contains(given, word) }
+	if e.forPeople() && verb != StepAdapter && !asked("--json") && !asked("--keeper") { // a keeper answers the rn up that started it
+		shown := *e
+		people := &peopleOutput{out: e.IO.Stdout, notes: e.IO.Stderr, verb: verb}
+		shown.IO.Stdout, e = people, &shown
+		defer people.flush()
+	}
 	switch verb {
 	case "up":
 		return e.runUp(ctx, rest)
@@ -261,8 +269,14 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 		return nil, err
 	}
 	if !ok(sent) {
-		return map[string]any{"ok": false, "error": text(sent, "error"), "reload_sent": sent["reload_sent"],
-			"message": "the front holds no packager message socket: the reload was not sent"}, nil
+		code := text(sent, "error")
+		if code == "" {
+			code = "not-ready"
+		}
+		return map[string]any{"ok": false, "error": code, "reload_sent": sent["reload_sent"],
+			"message": "the app has no open connection to Metro, so the reload was not sent",
+			"next": "frostline look (is the app still running, or showing an error?). A release build never connects to Metro: " +
+				"frostline rn push puts this project's JavaScript into it"}, nil
 	}
 	deadline := time.Now().Add(timeout)
 	// The keeper answers when the app's bundle request after t0 has ended: it waits on the bundle record's own changes.
@@ -277,7 +291,7 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 	}
 	if !ok(status) {
 		if text(status, "error") == "usage" { // a keeper that predates the wait verb
-			return nil, errors.New("this RN session was started by an older frostline and cannot be waited on: frostline rn down, then frostline rn up again")
+			return nil, errors.New("this RN session was started by an older frostline and cannot be waited on: frostline rn down, then frostline rn up")
 		}
 		if text(status, "error") != "timeout" {
 			return nil, fmt.Errorf("the session refused the bundle wait: %s", text(status, "error"))
@@ -379,7 +393,7 @@ func (e *Env) runDown(ctx context.Context) int {
 	if err != nil {
 		return failure(e.IO.Stdout, err)
 	}
-	result, err := e.CLI.JSON(ctx, []string{"down"}, 120*time.Second)
+	result, err := e.CLI.JSON(ctx, []string{"down", "--no-refill"}, 120*time.Second) // no spare: rn up could not use it (freeDevice)
 	if err != nil {
 		return failure(e.IO.Stdout, err)
 	}
@@ -388,6 +402,7 @@ func (e *Env) runDown(ctx context.Context) int {
 	if lerr == nil {
 		_ = lock.Close()
 		result["rn_session"] = "ended"
+		endLeftMetros(context.WithoutCancel(ctx), filepath.Dir(dir))
 	} else {
 		result["rn_session"] = "still-ending"
 	}
@@ -395,15 +410,19 @@ func (e *Env) runDown(ctx context.Context) int {
 	return exitFor(result)
 }
 
+// RunningMetroFlag is the hidden option of the MCP server's rn tool: rn up then opens a project only from a Metro that runs, and
+// starts no program of the project (its Metro, Expo's tools, which run the project's own files).
+const RunningMetroFlag = "--running-metro"
+
 func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
-	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--up-option", "--forward", "--prewarm-limit", "--config-path"}, []string{"--attach", "--keeper"})
+	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--up-option", "--forward", "--prewarm-limit", "--config-path", "--metro-project"}, []string{"--attach", "--keeper", RunningMetroFlag})
 	if err != nil {
 		return 0, err
 	}
 	if len(flags.words) > 1 {
 		return 0, fmt.Errorf("%w: rn up takes one app name", ErrUsage)
 	}
-	o := &Options{Attach: flags.on["--attach"], Keeper: flags.on["--keeper"], AppArgs: flags.values["--app-arg"], UpOptions: flags.values["--up-option"]}
+	o := &Options{Attach: flags.on["--attach"], Keeper: flags.on["--keeper"], RunningMetro: flags.on[RunningMetroFlag], AppArgs: flags.values["--app-arg"], UpOptions: flags.values["--up-option"]}
 	if len(flags.words) == 1 {
 		o.App = flags.words[0]
 	}
@@ -417,7 +436,7 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	if o.Minutes == 0 {
 		o.Minutes = 60
 	}
-	o.Host = "127.0.0.1"
+	o.Host = loopbackHost
 	if host, found := flags.one("--host"); found {
 		o.Host = host
 	}
@@ -442,10 +461,13 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	forwardGiven := len(flags.values["--forward"]) > 0
 	if !o.Keeper { // a keeper is started with everything already resolved
 		if err = e.resolveUp(o, hasPort, forwardGiven); err != nil {
-			return failure(e.IO.Stdout, err), nil
+			return e.refuse(e.IO.Stdout, o, err), nil
 		}
-	} else if o.Port == 0 {
-		o.Port = 8081
+	} else {
+		o.Project, _ = flags.one("--metro-project")
+		if o.Port == 0 {
+			o.Port = 8081
+		}
 	}
 	if err = ValidUpOptions(o.UpOptions); err != nil {
 		return failure(e.IO.Stdout, err), nil
@@ -453,6 +475,11 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	dir, err := e.stateDirectory()
 	if err != nil {
 		return failure(e.IO.Stdout, err), nil
+	}
+	if !o.Keeper {
+		if o.fetched, err = e.openExpo(ctx, o, dir); err != nil {
+			return e.refuse(e.IO.Stdout, o, err), nil
+		}
 	}
 	return e.runSession(ctx, o, dir), nil
 }
@@ -467,14 +494,19 @@ func (e *Env) resolveUp(o *Options, hasPort, forwardGiven bool) error {
 	if o.App == "" {
 		o.App = cfg.App
 	}
-	if o.App == "" {
-		return fmt.Errorf("name the app: frostline rn up APP (frostline app list lists them), or set app: in %s", ConfigName)
-	}
 	if !hasPort {
 		o.Port = 8081
 		if cfg.Has.Metro {
 			o.Port = cfg.Metro
 		}
+	}
+	project, err := e.expoFor(o.App)
+	if err != nil {
+		return err
+	}
+	o.expo = project
+	if o.App == "" && project == nil {
+		return fmt.Errorf("name the app: frostline rn up APP (frostline app list lists them), or set app: in %s", ConfigName)
 	}
 	if !forwardGiven {
 		o.Forward = cfg.Forward
@@ -538,6 +570,12 @@ func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
 		return e.launch(ctx, o, dir, answer)
 	}
 	result, _, code := e.spawnSession(ctx, o, dir, upDeadline)
+	if o.fetched != nil {
+		result["expo_go"] = o.fetched
+	}
+	if o.warning != "" && (ok(result) || kept(result)) {
+		warn(result, o.warning)
+	}
 	printJSON(e.IO.Stdout, result)
 	e.humanSummary(result)
 	return code
@@ -552,7 +590,7 @@ func kept(result map[string]any) bool {
 
 // adopt is `rn up` over a session that already runs on this device. As a second `up` of the running app answers already, the
 // same app on the same Metro port and forward ports is that session again: it is checked for --wait-for, never relaunched. A
-// session of another app or other ports is refused with the way out.
+// session of another app, project or port is refused with the way out, and so is one whose Metro has ended: no edit would show.
 func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[string]any {
 	app, _ := live["rn_app"].(string)
 	port, _ := live["metro_port"].(float64)
@@ -562,10 +600,25 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 			what = fmt.Sprintf("an RN session of %s (Metro port %d)", app, int(port))
 		}
 		return map[string]any{"ok": false, "error": "busy", "message": what + " is already active on this device",
-			"next": "frostline rn down ends it; then frostline rn up again. The same app, Metro port and forward ports use the running session."}
+			"next": e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". The same app, Metro port and forward ports use the running session."}
+	}
+	if shown := text(live, "project"); o.Project != "" && !sameFolder(shown, o.Project) {
+		if shown == "" {
+			shown = "another project"
+		}
+		return map[string]any{"ok": false, "error": "busy", "message": "this device shows " + shown + ", not " + o.Project,
+			"next": e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". Or show both: frostline --device second rn up --port " + strconv.Itoa(freePortAfter(ctx, o))}
+	}
+	shown, _ := live["app"].(map[string]any)
+	if trouble := e.trouble(ctx, o, text(live, "project"), text(live, "metro_log"), shown); trouble != nil {
+		trouble["ok"], trouble["next"] = false, e.typed(o, text(trouble, "next"))
+		return trouble
 	}
 	result := map[string]any{"ok": true, "already": true, "session": live["session"], "keeper_pid": live["keeper_pid"],
 		"forwards": live["forwards"]}
+	if log := text(live, "metro_log"); log != "" {
+		result["metro_log"] = log
+	}
 	if rows, _ := live["forwards"].([]any); len(rows) > 0 {
 		if first, _ := rows[0].(map[string]any); first != nil {
 			result["metro_url"] = "http://" + text(first, "device")
@@ -583,7 +636,7 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 		if !ok(ready) {
 			result["error"], result["session_kept"] = "not-ready", true
 			result["message"] = fmt.Sprintf("the app is up, but %q did not show within 60 s", o.WaitFor)
-			result["next"] = "copy the label from app_ready.near_matches and run this again; frostline rn down ends the session"
+			result["next"] = "copy the label from app_ready.near_matches and run this again; " + e.line("rn", "down") + " ends the session"
 		}
 	}
 	return result
@@ -629,6 +682,12 @@ func keeperArgs(o *Options) []string {
 	}
 	if o.ConfigPath != "" {
 		args = append(args, "--config-path", o.ConfigPath)
+	}
+	if o.Project != "" {
+		args = append(args, "--metro-project", o.Project)
+	}
+	if o.RunningMetro {
+		args = append(args, RunningMetroFlag)
 	}
 	return args
 }

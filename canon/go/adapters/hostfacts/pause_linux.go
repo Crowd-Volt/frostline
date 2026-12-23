@@ -99,7 +99,7 @@ func (p *Pauser) Pause(ctx context.Context, device model.DeviceID) (bool, error)
 	case readErr != nil:
 		return false, &ports.ErrPause{Why: "the device's unit cannot be read (" + readErr.Error() + "): it cannot be paused"}
 	case held != "0" && heldByFork(dir):
-		return false, &ports.ErrPause{Why: "a fork is copying the device's home (it holds the device still for a moment): try again in a few seconds"}
+		return false, &ports.ErrPause{Why: whyCopying}
 	case held != "0":
 		return true, nil
 	}
@@ -209,36 +209,75 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Resume implements ports.DevicePauser: systemd's freeze is thawed through systemd, and a freeze of the kernel's that is neither
-// systemd's nor a live fork hold's (a fork's thaw that gave up) is thawed directly. A live fork hold is the fork's to end.
+// Resume implements ports.DevicePauser. It waits for a fork's copy to end (copyEnded) and then sends systemd's thaw, whatever systemd
+// says of the unit: a pause's freeze whose call ran out of time can still land after that read, and systemd orders the thaw after it
+// (as StandbyFreezer.thaw, SEC-3471-delta D2). A thaw of a running unit changes nothing. The kernel is then thawed directly when it
+// still holds the unit (a fork's thaw that gave up, which systemd does not know of), or to confirm the thaw when systemd cannot say.
 func (p *Pauser) Resume(ctx context.Context, device model.DeviceID) (bool, error) {
 	dir, name, err := p.unit(ctx, device)
 	if err != nil {
 		return false, err
 	}
-	defer lockUnit(dir)()
-	acted := false
-	switch state := p.Fork.systemdState(ctx, name); state {
-	case systemdRunning:
-	case systemdFrozen, systemdFreezing, systemdUnknown:
-		if err := p.run(ctx, "thaw", name); err != nil {
-			return false, err
-		}
-		if after := p.Fork.systemdState(ctx, name); after != systemdRunning {
-			return false, &ports.ErrPause{Why: "systemd did not report the device's unit running again (FreezerState " + after + ")", Acted: true}
-		}
-		acted = true
+	defer lockUnit(dir)() // no fork's hold can begin before this one's thaw
+	if err := copyEnded(ctx, dir); err != nil {
+		return false, err
+	}
+	before, beforeErr := readFreeze(dir) // what the unit was, for the answer
+	state := p.Fork.systemdState(ctx, name)
+	switch state {
+	case systemdRunning, systemdFrozen, systemdFreezing, systemdUnknown:
 	default:
 		return false, &ports.ErrPause{Why: "systemd is " + state + " the device's unit now: try again in a few seconds"}
 	}
-	if held, readErr := readFreeze(dir); readErr == nil && held != "0" && !heldByFork(dir) {
+	if err := p.run(ctx, "thaw", name); err != nil {
+		return false, err
+	}
+	after := p.Fork.systemdState(ctx, name)
+	if after != systemdRunning && after != systemdUnknown {
+		return false, &ports.ErrPause{Why: "systemd did not report the device's unit running again (FreezerState " + after + ")", Acted: true}
+	}
+	if held, readErr := readFreeze(dir); readErr == nil && (held != "0" || after == systemdUnknown) {
 		if err := freezeUnit(dir, false); err != nil {
 			return false, &ports.ErrPause{Why: "the device's unit could not be thawed: " + err.Error(), Acted: true}
 		}
-		acted = true
 	}
-	return !acted, nil
+	return state != systemdFrozen && state != systemdFreezing && beforeErr == nil && before == "0", nil
 }
+
+// copyWait bounds a resume's wait for a fork's copy: longer than any hold (2 s, and a second for its thaw). copyAnswer is what the wait
+// leaves of the call's own time: a call that is over answers that it may have taken effect.
+const (
+	copyWait   = 5 * time.Second
+	copyAnswer = 500 * time.Millisecond
+)
+
+// copyEnded waits until no fork of this core holds the unit: a thaw before that would let the app write while its data is copied. To
+// answer for a held unit without a thaw is no better: a pause's freeze from before the fork can land after the copy and leave the
+// device stopped behind a resume that said it runs. A copy that outlives the wait refuses the resume. The caller holds lockUnit(dir),
+// so no other hold begins meanwhile; a hold ends without it.
+func copyEnded(ctx context.Context, dir string) error {
+	live, _ := liveHolds.Load(dir)
+	hold, ok := live.(*held)
+	if !ok {
+		return nil
+	}
+	wait := copyWait
+	if deadline, bounded := ctx.Deadline(); bounded {
+		wait = min(wait, time.Until(deadline)-copyAnswer)
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-hold.ended:
+		return nil
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return &ports.ErrPause{Why: whyCopying}
+}
+
+// whyCopying is why a pause or a resume does not touch a device now that a fork holds.
+const whyCopying = "a fork is copying the device's home (it holds the device still for a moment): try again in a few seconds"
 
 // Paused implements ports.DevicePauser: the kernel holds the unit still (cgroup.freeze set, frozen or freezing) and no fork of
 // this core holds it; a device with no running unit is not paused. It is a file read: no systemctl call.
@@ -280,8 +319,32 @@ func (p *Pauser) run(ctx context.Context, verb, unit string) error {
 	cmd := exec.CommandContext(ctx, "systemctl", "--user", verb, unit) // #nosec G204 -- fixed program, the unit is one argument
 	cmd.WaitDelay = pipeWait                                           // a grandchild holding the output cannot outlast the kill
 	out, err := cmd.CombinedOutput()
-	if err != nil { // systemd may have acted before it failed or ran out of time: the unit may be frozen or freezing
-		return &ports.ErrPause{Why: "systemctl --user " + verb + " " + unit + " failed: " + strings.TrimSpace(string(out)), Acted: true}
+	if err == nil {
+		return nil
 	}
-	return nil
+	said := strings.TrimSpace(string(out))
+	if ctx.Err() == nil { // systemd answered: it refuses a unit it is ending, and thaws a frozen one itself before it stops it (systemctl(1))
+		if why := whyEnding(ctx, unit, said); why != "" {
+			return &ports.ErrPause{Why: why}
+		}
+	}
+	// systemd may have acted before it failed or ran out of time: the unit may be frozen or freezing
+	return &ports.ErrPause{Why: "systemctl --user " + verb + " " + unit + " failed: " + said, Acted: true}
+}
+
+// whyEnding is why systemd, which said said, would not freeze or thaw a unit that is being stopped or is over; "" for any other unit.
+func whyEnding(ctx context.Context, unit, said string) string {
+	cmd := exec.CommandContext(ctx, "systemctl", "--user", "show", unit, "-p", "ActiveState", "--value") // #nosec G204 -- fixed program, the unit is one argument
+	cmd.WaitDelay = pipeWait
+	out, _ := cmd.Output() //nolint:errcheck // it cannot say: what it said of the call decides
+	switch strings.TrimSpace(string(out)) {
+	case "deactivating":
+		return "it is stopping, so it cannot be paused or resumed any more"
+	case "inactive", "failed":
+		return "it has stopped"
+	}
+	if strings.Contains(said, "pending job") {
+		return "systemd is starting or stopping it now: try again in a few seconds"
+	}
+	return ""
 }

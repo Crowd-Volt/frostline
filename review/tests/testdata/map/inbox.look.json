@@ -1,0 +1,442 @@
+{
+"h": 874,
+"labels": [
+{
+"button": false,
+"frame": [
+53.7,
+21.3,
+40.0,
+21.7
+],
+"h": 21.7,
+"label": "8:53\u202fPM",
+"role": "text",
+"w": 40.0,
+"x": 73.7,
+"y": 32.2
+},
+{
+"button": true,
+"frame": [
+12.0,
+70.0,
+69.7,
+34.3
+],
+"h": 34.3,
+"id": "parity.nav.home",
+"label": "Home",
+"role": "button",
+"w": 69.7,
+"x": 46.8,
+"y": 87.2
+},
+{
+"button": true,
+"frame": [
+93.7,
+70.0,
+67.3,
+34.3
+],
+"h": 34.3,
+"id": "parity.nav.reset",
+"label": "Reset",
+"role": "button",
+"w": 67.3,
+"x": 127.3,
+"y": 87.2
+},
+{
+"button": false,
+"frame": [
+300.7,
+80.0,
+89.3,
+14.3
+],
+"h": 14.3,
+"id": "parity.route.current",
+"label": "route=tabs#1",
+"role": "text",
+"w": 89.3,
+"x": 345.3,
+"y": 87.2
+},
+{
+"button": false,
+"frame": [
+41.5,
+120.7,
+319.0,
+14.3
+],
+"h": 14.3,
+"id": "parity.tabs.echo",
+"label": "tab=inbox|switches=1|badges=inbox:3,prefs:1",
+"role": "text",
+"w": 319.0,
+"x": 201.0,
+"y": 127.8
+},
+{
+"button": false,
+"frame": [
+149.0,
+438.8,
+104.0,
+26.3
+],
+"h": 26.3,
+"id": "parity.tabs.content.inbox",
+"label": "Inbox Pane",
+"role": "text",
+"w": 104.0,
+"x": 201.0,
+"y": 452.0
+},
+{
+"button": false,
+"frame": [
+105.7,
+477.2,
+190.7,
+18.0
+],
+"h": 18.0,
+"label": "3 deterministic notifications",
+"role": "text",
+"w": 190.7,
+"x": 201.0,
+"y": 486.2
+},
+{
+"button": false,
+"frame": [
+213.3,
+799.0,
+10.3,
+14.3
+],
+"h": 14.3,
+"label": "3",
+"role": "text",
+"w": 10.3,
+"x": 218.5,
+"y": 806.2
+},
+{
+"button": false,
+"frame": [
+300.0,
+799.0,
+10.3,
+14.3
+],
+"h": 14.3,
+"label": "1",
+"role": "text",
+"w": 10.3,
+"x": 305.2,
+"y": 806.2
+},
+{
+"button": false,
+"frame": [
+98.0,
+801.0,
+33.3,
+28.0
+],
+"h": 28.0,
+"id": "house.fill",
+"label": "home",
+"role": "text",
+"w": 33.3,
+"x": 114.7,
+"y": 815.0
+},
+{
+"button": false,
+"frame": [
+188.0,
+801.0,
+26.3,
+28.0
+],
+"h": 28.0,
+"id": "bell.fill",
+"label": "notifications",
+"role": "text",
+"w": 26.3,
+"x": 201.2,
+"y": 815.0
+},
+{
+"button": false,
+"frame": [
+273.0,
+801.0,
+28.0,
+28.0
+],
+"h": 28.0,
+"id": "gearshape.fill",
+"label": "gearshape.fill",
+"role": "text",
+"w": 28.0,
+"x": 287.0,
+"y": 815.0
+},
+{
+"button": true,
+"frame": [
+68.0,
+795.0,
+94.0,
+54.0
+],
+"h": 54.0,
+"id": "parity.tabs.item.feed",
+"label": "Feed",
+"role": "tab",
+"w": 94.0,
+"x": 115.0,
+"y": 822.0
+},
+{
+"button": true,
+"frame": [
+154.0,
+795.0,
+94.0,
+54.0
+],
+"h": 54.0,
+"id": "parity.tabs.item.inbox",
+"label": "Inbox",
+"role": "tab",
+"w": 94.0,
+"x": 201.0,
+"y": 822.0
+},
+{
+"button": true,
+"frame": [
+240.0,
+795.0,
+94.0,
+54.0
+],
+"h": 54.0,
+"id": "parity.tabs.item.prefs",
+"label": "Prefs",
+"role": "tab",
+"w": 94.0,
+"x": 287.0,
+"y": 822.0
+},
+{
+"button": false,
+"frame": [
+0.0,
+791.0,
+402.0,
+83.0
+],
+"h": 83.0,
+"label": "Tab Bar",
+"role": "text",
+"w": 402.0,
+"x": 201.0,
+"y": 832.5
+}
+],
+"rows": [
+{
+"c": [
+73.7,
+32.2
+],
+"label": "8:53\u202fPM",
+"ref": "@e1~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+308.5,
+31.3
+],
+"label": "3 of 3 Wi-Fi bars",
+"ref": "@e2~s178441573264996",
+"role": "text",
+"value": "SSID, 3 of 3 Wi-Fi bars"
+},
+{
+"c": [
+46.8,
+87.2
+],
+"label": "Home",
+"ref": "@e3~s178441573264996",
+"role": "button"
+},
+{
+"c": [
+127.3,
+87.2
+],
+"label": "Reset",
+"ref": "@e4~s178441573264996",
+"role": "button"
+},
+{
+"c": [
+345.3,
+87.2
+],
+"label": "route=tabs#1",
+"ref": "@e5~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+201.0,
+127.8
+],
+"label": "tab=inbox|switches=1|badges=inbox:3,prefs:1",
+"ref": "@e6~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+201.0,
+452.0
+],
+"label": "Inbox Pane",
+"ref": "@e7~s178441573264996",
+"role": "text",
+"value": "3"
+},
+{
+"c": [
+201.0,
+486.2
+],
+"label": "3 deterministic notifications",
+"ref": "@e8~s178441573264996",
+"role": "text",
+"value": "3"
+},
+{
+"c": [
+218.5,
+806.2
+],
+"label": "3",
+"ref": "@e9~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+305.2,
+806.2
+],
+"label": "1",
+"ref": "@e10~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+114.7,
+815.0
+],
+"label": "home",
+"ref": "@e11~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+201.2,
+815.0
+],
+"label": "notifications",
+"ref": "@e12~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+287.0,
+815.0
+],
+"label": "gearshape.fill",
+"ref": "@e13~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+115.0,
+822.0
+],
+"label": "Feed",
+"ref": "@e14~s178441573264996",
+"role": "tab"
+},
+{
+"c": [
+201.0,
+822.0
+],
+"label": "Inbox",
+"ref": "@e15~s178441573264996",
+"role": "tab"
+},
+{
+"c": [
+287.0,
+822.0
+],
+"label": "Prefs",
+"ref": "@e16~s178441573264996",
+"role": "tab"
+},
+{
+"c": [
+115.2,
+836.0
+],
+"label": "Feed",
+"ref": "@e17~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+201.0,
+832.5
+],
+"label": "Tab Bar",
+"ref": "@e18~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+201.5,
+836.0
+],
+"label": "Inbox",
+"ref": "@e19~s178441573264996",
+"role": "text"
+},
+{
+"c": [
+287.0,
+836.0
+],
+"label": "Prefs",
+"ref": "@e20~s178441573264996",
+"role": "text"
+}
+],
+"w": 402
+}

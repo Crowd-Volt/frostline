@@ -83,6 +83,8 @@ const (
 	// a pop, a sheet): the target's own cells then may hold by chance, a blank part of the screen that slides in where the tree
 	// already puts the target (FlowProbe's reset after confirm, 12-16), so only the quiet of the target's tiles says it is still.
 	labelTransition = 1.0 / 3
+	// restPoll is the longest wait for a next frame between two looks at a target the app says is moving.
+	restPoll = 50 * time.Millisecond
 	// A match no touch reaches is looked at again for this long, at least, in app seconds.
 	coveredWait = 2.0
 	coveredPoll = 500 * time.Millisecond
@@ -186,7 +188,8 @@ type labelRun struct { //nolint:govet // read order
 	shown      uint64
 	shownKnown bool
 	// early is the screen's tiles read before the first look when the display was drawing then: a target whose cells hold from
-	// it through the frames after the look stood still while the look read the tree, so that tree's view of it stands.
+	// it through the frames after the look stood still while the look read the tree, so that tree's view of it stands. They cost
+	// a drawn frame, so they are read only on a device whose last tap by label needed pixels (Verbs.byPixels).
 	early earlyTiles
 }
 
@@ -201,12 +204,25 @@ type earlyTiles struct {
 
 // look finds the label on the screen now: waiting wait app seconds, scrolling pages when it is not there.
 func (r *labelRun) look(ctx context.Context, wait float64, pages int64) (service.Found, *labelView, error) {
-	q := service.SeekQuery{Label: r.label, Contains: r.contains, Wait: wait, Scroll: pages, ScrollDir: "down"}
+	q := service.SeekQuery{Label: r.label, Contains: r.contains, Wait: wait, Scroll: pages, ScrollDir: "down", Indexed: r.index != nil}
+	began := r.verbs.now()
 	found, failed := r.verbs.finder.Seek(ctx, r.o.request.Call, r.obs, q)
 	if failed != nil {
 		return found, nil, seekFailure(failed)
 	}
-	return found, viewOf(&found.Screen), nil
+	view := viewOf(&found.Screen)
+	view.at = began
+	if r.index != nil && *r.index < 0 && len(found.Hits) != 0 && found.Screen.Cut != nil {
+		return found, nil, r.notLast(found.Screen.Cut)
+	}
+	return found, view, nil
+}
+
+// notLast refuses an index that counts from the end on a screen that was not read whole: the last match may be in the part that is
+// missing, and another one would get the tap.
+func (r *labelRun) notLast(cut *observe.TreeCut) error {
+	return notTyped("not-found", service.ClassNotFound, "frostline tap "+quoted(r.label)+" --index 0   (counted from the start), or frostline look, then tap the reference of the one you mean",
+		"cannot say which %s is number %d from the end: %s; nothing was tapped", observe.PyRepr(r.label), -*r.index, cut.Unread())
 }
 
 // waitFor is --wait, in app seconds, spelled as Python echoes it: the default "0", a number as a float.
@@ -239,7 +255,8 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	r.obs = obs
 	r.o.request.Call.Stages.Mark()
 	r.shown, r.shownKnown = obs.Activity(ctx)
-	if age, told := obs.LastChangeAge(ctx); r.shownKnown && told && age.Seconds() < labelQuiet {
+	_, byPixels := r.verbs.byPixels.Load(r.o.request.Call.Device)
+	if age, told := obs.LastChangeAge(ctx); byPixels && r.shownKnown && told && age.Seconds() < labelQuiet {
 		if hashes, grid, tilesErr := obs.Tiles(ctx, false); tilesErr == nil {
 			r.early = earlyTiles{at: r.verbs.now(), hashes: hashes, grid: grid, count: r.shown, ok: true}
 		}
@@ -264,16 +281,15 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	if view.unreached(pool) {
 		// every match is covered by another view: the screen may be about to change
 		end := r.verbs.now().Add(time.Duration(max(wait, coveredWait) * float64(r.o.scale()) * float64(time.Second)))
-		for r.verbs.now().Before(end) && view.unreached(pool) && ctx.Err() == nil {
+		for r.verbs.now().Before(end) && (len(found.Hits) == 0 || view.unreached(pool)) && ctx.Err() == nil {
 			r.verbs.poll(ctx, r.obs, coveredPoll)
-			again, next, lookErr := r.look(ctx, 0, 0)
-			if lookErr != nil {
-				return Reply{}, lookErr
+			if found, view, err = r.look(ctx, 0, 0); err != nil {
+				return Reply{}, err
 			}
-			if len(again.Hits) != 0 {
-				found, view = again, next
-				pool = r.candidates(ctx, obs, view, again.Hits, r.keep)
-			}
+			pool = r.candidates(ctx, obs, view, found.Hits, r.keep)
+		}
+		if len(found.Hits) == 0 {
+			return Reply{}, r.lost(&found)
 		}
 	}
 	if pool, view, err = r.clearOfKeyboard(ctx, view, pool); err != nil {
@@ -319,7 +335,7 @@ func (r *labelRun) clearOfKeyboard(ctx context.Context, view *labelView, pool []
 		view = next
 		if pool = r.candidates(ctx, r.obs, view, found.Hits, r.keep); len(pool) == 0 {
 			return nil, nil, notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), or wait LABEL --timeout 10",
-				"no visible node labelled %s after scrolling it out from under the keyboard", observe.PyRepr(r.label))
+				"no visible node labelled %s after scrolling it out from under the keyboard", observe.PyRepr(r.label)).searched(view.screen.Cut, r.label)
 		}
 	}
 }
@@ -372,9 +388,9 @@ type stillness struct {
 // holdStill waits until the screen under the node has stopped moving, at most labelSettle of app time: a tap on a sheet that still
 // slides would land where the target was. The time the display had already been still when the watch began counts towards
 // labelQuiet (an animation QuartzCore still runs without drawing does not restart it), but the watch lasts labelFresh at least.
-func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness {
+// began is when the wait for the target started.
+func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int, began time.Time) stillness {
 	scale := float64(r.o.scale())
-	began := r.verbs.now()
 	var watch *observe.StillWatch
 	var last struct {
 		hashes observe.Hashes
@@ -469,38 +485,141 @@ func (r *labelRun) wallMS(since time.Time) int64 {
 	return int64(math.RoundToEven(r.verbs.now().Sub(since).Seconds() * 1000))
 }
 
-// settleAndTap waits for the screen under the node to stop moving, takes the node again from the settled screen, and taps it.
+// restSays is the app's word on whether a node stands still.
+type restSays uint8
+
+const (
+	// restUnknown: the app cannot tell, or a touch at the node would not reach it.
+	restUnknown restSays = iota
+	restMoving
+	restStill
+)
+
+// atRest asks the app whether the node stands still while the screen draws. The app answers for its own views and layers
+// (ports.Hit.Rest), so nothing is rendered for the question. The node must have been at rest for labelFresh, so a move the app
+// makes itself, without an animation, shows. Where the device's last tap went, the app's word is not taken (tappedLast).
+func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays {
+	if w.up[node].Synthetic != "" || r.tappedLast(ctx, &w.raw[node]) { // a hosted view's or the system alert's: not in the app's own tree
+		return restUnknown
+	}
+	id := w.up[node].ID
+	h := w.hit[id] // the look has just asked the same question to pick the node
+	ask := w.restTaken || h.Rest == nil
+	w.restTaken = true
+	for range 2 {
+		var err error
+		if ask {
+			var hits map[observe.NodeID]ports.Hit
+			hits, err = r.obs.Hits(ctx, []observe.NodeID{id})
+			h = hits[id]
+		}
+		ask = true
+		switch {
+		case err != nil || h.Rest == nil || h.Hit == nil || !*h.Hit:
+			return restUnknown
+		case !*h.Rest:
+			return restMoving
+		}
+		left := time.Duration(labelFresh*float64(time.Second)) - h.Held
+		if left <= 0 {
+			return restStill
+		}
+		r.verbs.pause(ctx, time.Duration(float64(left)*float64(r.o.scale())))
+	}
+	return restMoving // the pause started its rest again
+}
+
+// tappedLast reports whether the device's last input was a tap inside the node. What that tap started (a push, a sheet) may not
+// have begun yet: the node still stands there, at rest, and would be pressed twice. Its pixels, the press fading, say more.
+func (r *labelRun) tappedLast(ctx context.Context, n *observe.Node) bool {
+	records := r.o.device.Call.Records
+	if records == nil || len(n.Frame) != 4 {
+		return false
+	}
+	var last struct {
+		Target *[2]float64 `json:"target"`
+		Kind   string      `json:"kind"`
+	}
+	if json.Unmarshal(records.LastAction(ctx), &last) != nil || last.Target == nil || last.Kind != "tap" {
+		return false
+	}
+	x, y := last.Target[0]-n.Frame[0], last.Target[1]-n.Frame[1]
+	return x >= 0 && y >= 0 && x <= n.Frame[2] && y <= n.Frame[3]
+}
+
+// settleAndTap waits for the screen under the node to stop moving, takes the node again from the settled screen, and taps it. The
+// app is asked first; what it cannot tell, the pixels under the node say.
 func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Reply, error) {
 	out := &labelReply{}
 	age, told := r.obs.LastChangeAge(ctx)
-	still := told && age.Seconds() >= labelQuiet && !r.animationPending(ctx)
-	if !still {
-		s := r.holdStill(ctx, w, node)
-		out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
-		out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
-		if s.stable != nil && *s.stable && (s.spansLook || r.unchanged(ctx)) { // still since before the look: its view stands
+	if told && age.Seconds() >= labelQuiet && !r.animationPending(ctx) { // still
+		r.o.request.Call.Stages.Lap("still")
+		return r.fire(ctx, w, node, out)
+	}
+	began := r.verbs.now()
+	for {
+		said := r.atRest(ctx, w, node)
+		if said == restStill {
+			r.verbs.byPixels.Delete(r.o.request.Call.Device)
+			yes := true
+			out.Settle = settleInfo{WaitedMS: r.wallMS(began), Stable: &yes}
 			r.o.request.Call.Stages.Lap("still")
 			return r.fire(ctx, w, node, out)
 		}
-		found, fresh, err := r.look(ctx, 0, 0)
-		if err != nil {
+		if said == restUnknown || r.verbs.now().Sub(began).Seconds()/float64(r.o.scale()) >= labelSettle || ctx.Err() != nil {
+			break
+		}
+		count, _ := r.obs.Activity(ctx)
+		_ = r.obs.AwaitPresent(ctx, count, restPoll)
+		var err error
+		if w, node, err = r.lookAgain(ctx); err != nil {
 			return Reply{}, err
 		}
-		if len(found.Hits) != 0 {
-			pool := r.candidates(ctx, r.obs, fresh, found.Hits, r.keep)
-			keyboards := fresh.keyboardViews()
-			pool = slices.DeleteFunc(pool, func(i int) bool { return fresh.covering(i, keyboards) })
-			if len(pool) == 0 {
-				failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard)",
-					"%s moved under the keyboard before the tap", observe.PyRepr(r.label))
-				failed.extra = []member{{"covered_by", []map[string]string{{"cls": "keyboard"}}}}
-				return Reply{}, failed
-			}
-			w, node = fresh, r.pick(fresh, pool)
-		}
+	}
+	r.verbs.byPixels.Store(r.o.request.Call.Device, true)
+	s := r.holdStill(ctx, w, node, began)
+	out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
+	out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
+	if s.stable != nil && *s.stable && (s.spansLook || r.unchanged(ctx)) { // still since before the look: its view stands
+		r.o.request.Call.Stages.Lap("still")
+		return r.fire(ctx, w, node, out)
+	}
+	w, node, err := r.lookAgain(ctx)
+	if err != nil {
+		return Reply{}, err
 	}
 	r.o.request.Call.Stages.Lap("still")
 	return r.fire(ctx, w, node, out)
+}
+
+// lost refuses a tap whose target was on the screen and is not in the newest look: where it stood before is no place to tap.
+func (r *labelRun) lost(found *service.Found) error {
+	return notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), then tap again",
+		"%s was on the screen and was not found again when the tap was due; nothing was tapped", observe.PyRepr(r.label)).searched(found.Screen.Cut, r.label)
+}
+
+// labelGone is how long a target that was on the screen may be missing from it, in app seconds: a transition can hide it for a moment.
+const labelGone = 1.0
+
+// lookAgain takes the node from a fresh look of the screen.
+func (r *labelRun) lookAgain(ctx context.Context) (*labelView, int, error) {
+	found, fresh, err := r.look(ctx, labelGone, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(found.Hits) == 0 {
+		return nil, 0, r.lost(&found)
+	}
+	pool := r.candidates(ctx, r.obs, fresh, found.Hits, r.keep)
+	keyboards := fresh.keyboardViews()
+	pool = slices.DeleteFunc(pool, func(i int) bool { return fresh.covering(i, keyboards) })
+	if len(pool) == 0 {
+		failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard)",
+			"%s moved under the keyboard before the tap", observe.PyRepr(r.label))
+		failed.extra = []member{{"covered_by", []map[string]string{{"cls": "keyboard"}}}}
+		return nil, 0, failed
+	}
+	return fresh, r.pick(fresh, pool), nil
 }
 
 // unchanged reports whether the display has presented no frame since the call's first look of the screen.

@@ -10,6 +10,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -77,6 +78,9 @@ func TestRelaunchStartsTheDeviceAgainForAWebGLSettingSavedSinceUp(t *testing.T) 
 		t.Fatalf("the up was given %+v", box.up)
 	}
 	gl, _ := answer["webgl"].(map[string]any)
+	if answer["replaced"] != "device" || !strings.Contains(str(answer, "why"), "WebGL") {
+		t.Fatalf("the answer does not say what was replaced and why: %v", answer)
+	}
 	if answer["restarted"] != true || answer["session"] != "s2" || gl["on"] != true || !strings.Contains(out, "took longer") {
 		t.Fatalf("answered %s", out)
 	}
@@ -208,7 +212,8 @@ func TestUpKeepsItsWordsForARelaunchAndNeverASecret(t *testing.T) {
 	}{
 		"words": {`{"target":"Demo","name":"n1","from_device":"x","clear_state":true,"minutes":9,"app_arg":["--a"]}`,
 			`"words":{"app_arg":["--a"],"minutes":9,"target":"Demo"}`, "from_device"},
-		"a secret": {`{"target":"Demo","app_arg":[{"secret":"TOKEN"}]}`, `{"up_words":{"webgl":"on"`, `"words":`},
+		"instant navigation": {`{"target":"Demo","instant_navigation":true}`, `"words":{"instant_navigation":true,"target":"Demo"}`, "name"},
+		"a secret":           {`{"target":"Demo","app_arg":[{"secret":"TOKEN"}]}`, `{"up_words":{"webgl":"on"`, `"words":`},
 	} {
 		args, err := decode(json.RawMessage(c.words))
 		if err != nil {
@@ -588,5 +593,25 @@ func TestADownNamingALaunchItTookThePlaceOfCallsTheRestartOff(t *testing.T) {
 	}
 	if !l.calledOff(r, []string{"s2", "s1", "ou-T"}) || !l.restarted(r, []string{"s2", "s1", "ou-T"}) {
 		t.Fatal("a down of the launch it took the place of did not call the restart off")
+	}
+}
+
+func TestARelaunchSaysWhatItReplaced(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		answer map[string]any
+		want   string
+	}{
+		{map[string]any{"relaunch_s": 2.0}, " Relaunched  (2 s)"},
+		{map[string]any{"relaunch_s": 2.0, "replaced": "app", "why": "same"}, " Relaunched the app  (2 s)"},
+		{map[string]any{"relaunch_s": 2.0, "replaced": "services", "why": "Info.plist or a translation of it changed"},
+			" Relaunched the app and the device's services  (2 s)\n  Info.plist or a translation of it changed"},
+		{map[string]any{"relaunch_s": 9.0, "replaced": "device", "restarted": true, "why": "WebGL"}, " Restarted the device  (9 s)"},
+		{map[string]any{"relaunch_s": 5.0, "replaced": "app", "app_ended": "the app (pid 7) exited at its start (SIGTRAP); it runs again"},
+			" Relaunched the app  (5 s)\n  the app (pid 7) exited at its start (SIGTRAP); it runs again\n  frostline logs --native   (what the first one said)"},
+	} {
+		if got := strings.Join(relaunchLines(status.Marks{}, c.answer), "\n"); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
 	}
 }

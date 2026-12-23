@@ -277,10 +277,10 @@ func launchSecrets(values map[string]string) (map[string]string, error) {
 // bootSpec is the call's typed arguments as the runtime's launch: `--force` stays only where it means something (with
 // --clear-state, beside the keychain words).
 func bootSpec(a *schema.UpArgs) ports.BootSpec {
-	spec := ports.BootSpec{App: a.App, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts,
+	spec := ports.BootSpec{App: a.App, AppLogs: a.AppLogs, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts,
 		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType,
 		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FromDevice: a.FromDevice,
-		Idle: a.Idle, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
+		Idle: a.Idle, InstantNavigation: a.InstantNavigation, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
 		Location: a.Location, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm,
 		Posture: a.Posture, Profile: a.Profile, Queue: a.Queue, Runtime: a.Runtime,
 		Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
@@ -393,6 +393,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if h.Add != nil { // before the launch copies the app: an add that runs meanwhile no longer finds it unused (unused.go)
 		h.stampLaunch(ctx, h.Add.Store, "", deref(args.Target), spec.AppPath)
 	}
+	spec.Say = said(c)
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
 	if err == nil { // before a down that waits for this launch step reads the record
 		h.keepContinued(ctx, cmp.Or(begun.Device, soloKey), begun.Session)
@@ -417,7 +418,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
 			h.afterLaunch(ctx, tgt)
 		}
-		return h.answerUp(c, started, h.withPressure(ctx, answer))
+		return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, tgt.Device, answer)))
 	}
 	made = begun.Session
 	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
@@ -455,7 +456,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		h.keepPlainMoved(ctx, c, key, begun.Session, answer)
 		h.afterLaunch(ctx, tgt)
 	}
-	return h.answerUp(c, started, h.withPressure(ctx, answer))
+	return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, key, answer)))
 }
 
 // leaveLine ends an `up --queue` launch whose caller went away before the launch was granted its slot, while it staged or waited in
@@ -480,6 +481,15 @@ func (h *Up) afterLaunch(ctx context.Context, as ports.RunAs) {
 	if h.After != nil {
 		h.After.AfterUp(ctx, as)
 	}
+}
+
+// said passes on what the runtime says while it starts the launch: an up that waits in line has no record yet, so follow and its
+// progress line come only after that wait. nil, as progress, for a call that has no stderr or whose environment says no progress.
+func said(c *service.Request) func(line string) {
+	if c.Stderr == nil || c.Env["FROSTLINE_NO_PROGRESS"] != "" {
+		return nil
+	}
+	return func(line string) { _, _ = fmt.Fprintln(c.Stderr, line) }
 }
 
 // progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.
@@ -667,10 +677,12 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 	// adds the server to their agents. A bare `mcp` is that server on stdio and only waits; on the box, install adds it to the
 	// box's own agents and --connect prints the command for another machine.
 	agents := "frostline mcp install  (agents on this box; another machine: frostline mcp --connect)"
+	see := "frostline view  (live, in your browser) · frostline look --out phone.png"
 	if from == wire.OriginServe {
-		agents = mcpInstall
+		// view runs on the box alone; a picture asked for through a context is saved on the person's own machine
+		agents, see = mcpInstall, "frostline look --out phone.png"
 	}
-	return append(lines, `  Drive it    frostline look · frostline tap "A LABEL" · frostline tap 200 400`, "  Agents      "+agents, "  Stop        frostline down")
+	return append(lines, "  See it      "+see, `  Drive it    frostline look · frostline tap "A LABEL" · frostline tap 200 400`, "  Agents      "+agents, "  Stop        frostline down")
 }
 
 // Handle answers one relaunch call.
@@ -726,11 +738,23 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 // relaunchLines is frostline_human.RENDER.relaunch (no colour).
 func relaunchLines(m status.Marks, o map[string]any) []string {
 	took, _ := o["relaunch_s"].(float64)
-	did := " Relaunched  ("
+	did, why := " Relaunched  (", ""
+	switch o["replaced"] {
+	case "app":
+		did = " Relaunched the app  ("
+	case "services":
+		did, why = " Relaunched the app and the device's services  (", str(o, "why")
+	}
 	if o["restarted"] == true {
-		did = " Restarted the device  ("
+		did, why = " Restarted the device  (", "" // the WebGL line says why
 	}
 	lines := []string{m.OK + did + status.HumanTime(took) + ")"}
+	if why != "" {
+		lines = append(lines, "  "+why)
+	}
+	if ended := str(o, "app_ended"); ended != "" { // it ended at its start and runs now
+		lines = append(lines, "  "+ended, "  frostline logs --native   (what the first one said)")
+	}
 	if line := webglLine(o); line != "" {
 		lines = append(lines, line)
 	}
@@ -765,14 +789,20 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	rel := lifecycle.NamespacedApp(stem, "", false)
 	_, exists := h.Store.Existing(rel)
+	noRoom := func(err error) *service.Failure {
+		refused := stageRoomRefusal(err)
+		return cliFail(refused.Class, refused.What, map[string]any{"next": refused.Next})
+	}
 	held, err := h.reserve(ctx, c)
 	if err != nil {
-		refused := stageRoomRefusal(err)
-		return "", cliFail(refused.Class, refused.What, map[string]any{"next": refused.Next})
+		return "", noRoom(err)
 	}
 	defer held.release()
 	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) },
-		Grow: held.grow, Root: filepath.Base(selected), Shown: filepath.Base(selected), Tree: c.InputKind == wire.FDInDir})
+		Grow: held.grow, Admit: held.admit, Root: filepath.Base(selected), Shown: filepath.Base(selected), Tree: c.InputKind == wire.FDInDir})
+	if errors.Is(err, ports.ErrNoRoom) {
+		return "", noRoom(err)
+	}
 	if err != nil {
 		return "", uploadFailure(err)
 	}

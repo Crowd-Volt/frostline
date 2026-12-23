@@ -31,10 +31,10 @@ const (
 	deviceNotify     = "/usr/bin/notifyutil"
 	devicePluginkit  = "/usr/bin/pluginkit"
 	keyboardPoint    = "com.apple.keyboard-service"
-	// maxKeyboardsText bounds what `defaults read` printed: the device writes it, and a list is a few lines.
-	maxKeyboardsText = 64 << 10
-	// keyboardToolSeconds bounds one device tool run of the verb.
-	keyboardToolSeconds = 60
+	// maxToolText bounds what a device tool printed: the device writes it, and a list or a value is a few lines.
+	maxToolText = 64 << 10
+	// deviceToolSeconds bounds one device tool run of a verb.
+	deviceToolSeconds = 60
 )
 
 // Keyboard serves `device keyboard`. It stands on `device spawn`: each change is the device's own tools, run in its launch tree.
@@ -128,13 +128,13 @@ const otherApp = "A keyboard of another app is not on this device: relaunch --ap
 
 // deviceTool runs one of the device's own tools (argv[0] and its words) in the launch tree of the up device whose prefix is tree,
 // as `device spawn` does, and answers what it printed and its exit status.
-func (h Keyboard) deviceTool(ctx context.Context, c *service.Request, tree model.GuestPath, tool string, words ...string) (string, int, *service.Failure) {
+func (h *Test) deviceTool(ctx context.Context, c *service.Request, tree model.GuestPath, tool string, words ...string) (string, int, *service.Failure) {
 	st, err := h.newStage(ports.ScratchTest, tree)
 	if err != nil {
 		return "", 0, stageFailure(err, "could not stage the device tool")
 	}
 	defer st.remove()
-	argv := append([]string{"--said-dir=" + st.root, "--timeout=" + strconv.Itoa(keyboardToolSeconds), "--", tool}, words...)
+	argv := append([]string{"--said-dir=" + st.root, "--timeout=" + strconv.Itoa(deviceToolSeconds), "--", tool}, words...)
 	res, err := h.Runner.Spawn(ctx, launchTarget(c), &ports.TestIn{Argv: argv})
 	if err != nil {
 		return "", 0, failureOf(err)
@@ -143,8 +143,8 @@ func (h Keyboard) deviceTool(ctx context.Context, c *service.Request, tree model
 	if err := st.say(st.root, "headless.stdout", &out); err != nil {
 		return "", 0, lostOutput(err)
 	}
-	if out.Len() > maxKeyboardsText {
-		return "", 0, cliFail("device-failed", "the device's "+tool+" printed more than a keyboard list", nil)
+	if out.Len() > maxToolText {
+		return "", 0, cliFail("device-failed", "the device's "+tool+" printed more than a list or a value", nil)
 	}
 	code, ok := plain(res)["exit"].(float64)
 	if !ok {

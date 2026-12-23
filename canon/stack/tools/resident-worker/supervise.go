@@ -83,6 +83,8 @@ type supervisor struct {
 	wakeR     int
 	wakeW     int
 	repinNext float64
+	// repairNext is when a repair of the device's name lookups may be asked for again: a live hook keeps repairReal there
+	repairNext float64
 
 	tlOff    int64
 	tlSeen   map[string]bool
@@ -493,7 +495,11 @@ func (s *supervisor) unitOOM() bool {
 	if s.appUnit != "" {
 		uid := os.Getuid()
 		mgr := filepath.Join(cgroupFS, "user.slice", fmt.Sprintf("user-%d.slice", uid), fmt.Sprintf("user@%d.service", uid))
-		dir := filepath.Join(mgr, "app.slice", s.appUnit+".service")
+		// in app.slice/app-frostline.slice (devicecg.Slice) since the kit launched devices there; directly in app.slice before
+		dir := filepath.Join(mgr, "app.slice", "app-frostline.slice", s.appUnit+".service")
+		if _, err := os.Stat(dir); err != nil {
+			dir = filepath.Join(mgr, "app.slice", s.appUnit+".service")
+		}
 		b, err := os.ReadFile(filepath.Join(dir, "memory.events"))
 		switch {
 		case err == nil:
@@ -1200,7 +1206,8 @@ func (s *supervisor) iter() (int, bool) {
 		return s.resumeEnd("claim-bound"), true
 	}
 	s.appCheck()
-	if lexists(s.repairReal) {
+	if now >= s.repairNext && lexists(s.repairReal) {
+		s.repairNext = now + 5
 		s.request("repair", nil)
 	}
 	if s.device {

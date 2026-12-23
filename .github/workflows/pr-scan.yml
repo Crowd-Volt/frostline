@@ -1,0 +1,65 @@
+# Private names and secrets: every pull request's commits are scanned before it can merge (canon/ci/pr_scan.py).
+# - gitleaks and trufflehog, the builds canon/ci/export/SCANNERS.json pins (version, tarball and binary sha256);
+# - the private scrub word list (canon/ci/scrub_check.py --gate --redact) over every file the pull request changes, its commit
+#   messages and its title and body. The list comes from the repository secret SCRUB_WORDS_B64 (gzip, then base64: the plain
+#   list's base64 is over GitHub's 48 KB secret limit) and is never printed. Without
+#   it (a fork's pull request gets no secrets, or the secret is not set) this one step is skipped with a warning.
+# The scan code, the pins, the gitleaks rules and the scrub gate are read from the base commit, never from the pull request:
+# a pull request cannot loosen its own scan. Any finding fails the job.
+name: pr-scan
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: pr-scan-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scan:
+    name: private names + secrets (PR)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Scan the pull request
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          WORDS_B64: ${{ secrets.SCRUB_WORDS_B64 }}
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/pr-scan"
+          mkdir -p "$t/base/export" "$t/tools"
+          # the scan as the base commit has it; a base before this workflow existed takes the pull request's own (once)
+          for f in pr_scan.py scrub_check.py export/SCANNERS.json; do
+            if ! git show "$BASE:canon/ci/$f" > "$t/base/$f" 2>/dev/null; then
+              echo "::notice::canon/ci/$f is not in the base commit: using the pull request's own"
+              cp "canon/ci/$f" "$t/base/$f"
+            fi
+          done
+          grep -q -- "--redact" "$t/base/scrub_check.py" || cp canon/ci/scrub_check.py "$t/base/scrub_check.py"
+          git show "$BASE:.gitleaks.toml" > "$t/gitleaks.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$t/gitleaks.toml"
+          printf '%s\n%s\n' "$TITLE" "$BODY" > "$t/pr.txt"
+          args=()
+          if [ -n "$WORDS_B64" ]; then
+            umask 077
+            printf '%s' "$WORDS_B64" | base64 -d | gzip -dc > "$t/words.json"
+            args+=(--words "$t/words.json")
+          elif [ "$FORK" = true ]; then
+            args+=(--no-words-why "a pull request from a fork gets no repository secrets; a maintainer scans it before merging")
+          else
+            echo "::warning::the repository secret SCRUB_WORDS_B64 is not set: the private-name step is skipped (gitleaks and trufflehog still run)"
+            args+=(--no-words-why "the repository secret SCRUB_WORDS_B64 is not set (gzip, then base64, of the private scrub word list)")
+          fi
+          # the base's scan decides; it masks this repository's own path when it knows how
+          if grep -q -- "--own-repo" "$t/base/pr_scan.py"; then args+=(--own-repo "$GITHUB_REPOSITORY"); fi
+          python3 -I "$t/base/pr_scan.py" --base "$BASE" --head "$HEAD" --tools "$t/tools" \
+            --scanners "$t/base/export/SCANNERS.json" --gitleaks-config "$t/gitleaks.toml" \
+            --scrub "$t/base/scrub_check.py" --text "$t/pr.txt" "${args[@]}"

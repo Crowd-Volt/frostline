@@ -136,7 +136,7 @@ func (o *opened) aimPress(ctx context.Context, args *schema.TapArgs, aim *pressA
 			text = *args.Text
 		}
 		return notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), or wait LABEL --timeout 10",
-			"no visible text %s", observe.PyRepr(text))
+			"no visible text %s", observe.PyRepr(text)).searched(missing.Cut, text)
 	}
 	if err != nil {
 		return err

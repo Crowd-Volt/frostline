@@ -1,7 +1,7 @@
 """The tools the test suites need that a bare Linux runner does not have: Go, node, the Code Mode worker, for the canon/ci
 suite the Go gate's nilaway and the export's pinned gitleaks and trufflehog, for the review suite headless Chrome and the
-pinned CanvasKit, and, for the msl suite, the Metal shader compiler's tools built from this tree (its LLVM pass plugin, its diagnostics merger, and irtime and
-mslrun on a host build of Indium with this tree's patch series).
+pinned CanvasKit, and, for the msl suite, the Metal shader compiler's tools built from this tree (its LLVM pass plugin, its diagnostics merger, and irtime
+on a host build of Indium with this tree's patch series).
 
 pr_check puts them on every test process's PATH and environment, so a test never skips (or passes without running) for want of
 one. Each is pinned, checked against a digest and kept in the Go gate's cache (canon/go/tools/check.py): a runner needs no
@@ -48,6 +48,9 @@ CHROME_PACKAGES = {'libnss3.so': 'libnss3', 'libnspr4.so': 'libnspr4', 'libdbus-
 # (canon/stack/kit/fetch_canvaskit.py --build: pinned Skia commit, emsdk and, on arm64, JRE) once per pin, and checked against
 # that file's FILES, which a test holds equal to live.py's pins and the page's review/live/scene/kitpins.js
 FETCH_CANVASKIT = REPO / 'canon/stack/kit/fetch_canvaskit.py'
+# a release of ours that carries the two pinned files: 4 MB in a second instead of a build of minutes and 9 GB. The pins alone decide what is
+# taken, so after a new pin this finds other bytes and the files are built until a release has them
+CANVASKIT_RELEASE = 'https://github.com/Crowd-Volt/frostline/releases/download/v0.2.0'
 CANVASKIT_BUILD_SECONDS = 3600   # fetch_canvaskit's own BUILD_SECONDS stops it first, with its whole process group
 CANVASKIT_LOCK_SECONDS = CANVASKIT_BUILD_SECONDS + 600   # how long a check waits for another's build before it cannot run
 CANVASKIT_LOCK_SAY = 60   # a line every this many seconds while it waits
@@ -64,11 +67,10 @@ STACK_SUITE = 'canon/stack/tools'
 INDIUM_URL = 'https://github.com/darlinghq/indium'
 INDIUM_BASE = '15e3a7ba071f2ffc4df542a6e7c76783fd350441'   # runtime/indium-metal/UPSTREAM.md
 LLVM = '19'
-# What the msl tests run: the LLVM 19 toolchain and development files, spirv-val, and lavapipe (Mesa's CPU Vulkan driver) for
-# the kernels mslrun executes. The check runners have these packages; a box without them cannot run the suite.
-MSL_PACKAGES = (f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools cmake ninja-build libvulkan-dev '
-                'mesa-vulkan-drivers')
-LAVAPIPE = Path('/usr/share/vulkan/icd.d/lvp_icd.json')
+# What the msl tests run: the LLVM 19 toolchain and development files, and spirv-val. The check runners have these packages; a box
+# without them cannot run the suite.
+MSL_PACKAGES = f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools cmake ninja-build libvulkan-dev mesa-vulkan-drivers'
+LAVAPIPE = Path('/usr/share/vulkan/icd.d/lvp_icd.json')   # Mesa's Vulkan driver for the CPU: test_kernel_values.py runs kernels on it
 # the suites given a tool of their own: a change to this file runs them whole (pr_check.py check_scope)
 TOOLED_SUITES = (CI_SUITE, REVIEW_SUITE, MSL_SUITE)
 
@@ -164,8 +166,20 @@ def build_parent(cache):
     return BUILD_SCRATCH if BUILD_SCRATCH.is_dir() and os.access(BUILD_SCRATCH, os.W_OK | os.X_OK) else cache
 
 
+def released_canvaskit(kit, folder):
+    """-> FOLDER with the pinned files of CANVASKIT_RELEASE in it, each checked against its pin; None, and why, when it has other bytes or
+    cannot be read"""
+    try:
+        for name, digest in kit.FILES.items():
+            kit.fetch_checked(f'{CANVASKIT_RELEASE}/{name}', digest, folder / name, most=kit.MAX_FILE, deadline=time.monotonic() + 120)
+    except (OSError, SystemExit) as error:
+        print(f'PR-CHECK tools: no pinned CanvasKit at {CANVASKIT_RELEASE}: {error}', flush=True)
+        return None
+    return folder
+
+
 def canvaskit(cache, env):
-    """-> the folder holding the pinned canvaskit.js and canvaskit.wasm, built once per pin. One build at a time on a box (a lock
+    """-> the folder holding the pinned canvaskit.js and canvaskit.wasm, from our release, else built, once per pin. One build at a time on a box (a lock
     in the cache, waited for CANVASKIT_LOCK_SECONDS at most): a check that waits for it finds the files made. The build tree
     goes with its temporary folder on the scratch disk (build_parent); only the two checked files are copied into the cache.
     The build runs in a process group of its own (fetch_canvaskit.run), stopped whole on its deadline, on an error here and
@@ -178,6 +192,10 @@ def canvaskit(cache, env):
         if target.is_dir():
             kit.check(target)   # a cached folder holding other bytes is refused, never served
             return mark_used(target)
+        with tempfile.TemporaryDirectory(prefix='.canvaskit-', dir=cache) as stage, \
+                tempfile.TemporaryDirectory(prefix='.canvaskit-', dir=cache) as release:
+            if released_canvaskit(kit, Path(release)):
+                return keep_canvaskit(kit, stage, release, target)
         print(f'PR-CHECK tools: build CanvasKit at Skia {kit.SKIA_COMMIT[:12]} (once per pin)', flush=True)
         left_behind(build_parent(cache))
         with tempfile.TemporaryDirectory(prefix=f'frostline-canvaskit-{os.getpid()}-', dir=build_parent(cache)) as tmp, \
@@ -190,12 +208,17 @@ def canvaskit(cache, env):
                 except SystemExit as e:
                     log.seek(max(0, log.seek(0, os.SEEK_END) - 600))
                     raise Missing(f'the CanvasKit build failed ({e}): ' + log.read().decode(errors='replace').strip()) from None
-            built = kit.take(stage, tmp / 'canvaskit')   # copied and checked again, onto the cache's disk
-            built.chmod(0o755)   # live.py takes CanvasKit only from a folder nobody else may write
-            built.rename(target)
-        return target
+            return keep_canvaskit(kit, stage, tmp / 'canvaskit', target)
     finally:
         os.close(fd)
+
+
+def keep_canvaskit(kit, stage, source, target):
+    """SOURCE's files, copied and checked again in STAGE (on the cache's disk), as TARGET"""
+    kept = kit.take(stage, source)
+    kept.chmod(0o755)   # live.py takes CanvasKit only from a folder nobody else may write
+    kept.rename(target)
+    return target
 
 
 def left_behind(parent):
@@ -292,26 +315,25 @@ def indium_source(cache, env):
 
 
 def msl(cache, env):
-    """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and mslrun.
+    """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and runkernel.
     Keyed by everything they are built from, so a change to the patch series, the plugin or the test programs rebuilds them."""
     missing = [t for t in (f'clang++-{LLVM}', f'llvm-config-{LLVM}', f'opt-{LLVM}', 'spirv-val', 'cmake', 'ninja', 'git')
-               if not shutil.which(t)]
-    if missing or not LAVAPIPE.is_file():
-        raise Missing(f'{", ".join(missing + ([] if LAVAPIPE.is_file() else ["lavapipe"]))} '
-                      f'(get it: sudo apt-get install -y {MSL_PACKAGES})')
+               if not shutil.which(t)] + ([] if LAVAPIPE.is_file() else [str(LAVAPIPE)])
+    if missing:
+        raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y {MSL_PACKAGES})')
     config = f'llvm-config-{LLVM}'
     msl_dir, tests = METAL / 'msl', METAL / 'msl/tests'
     patches = sorted((METAL / 'indium-patches').glob('*.patch'))
     astc = METAL / 'third_party/astcenc'
     inputs = [*patches, *sorted(astc.iterdir()), msl_dir / 'flmsl-plugin.cpp', msl_dir / 'merge-diagnostics.cpp',
-              tests / 'irtime.cpp', tests / 'mslrun.cpp']
+              tests / 'irtime.cpp', tests / 'runkernel.cpp']
     version = _run([config, '--version'], env=env).strip()
     key = hashlib.sha256(f'{INDIUM_BASE}\0{version}\0'.encode() + Path(__file__).read_bytes() + b'\0' + b''.join(
         str(p.relative_to(METAL)).encode() + b'\0' + p.read_bytes() + b'\0' for p in inputs if p.is_file())).hexdigest()[:16]
     target = cache / f'msl-{key}'
     if target.is_dir():
         return mark_used(target)
-    print('PR-CHECK tools: build the msl tools (Indium with the patch series, irtime, mslrun, the plugin)', flush=True)
+    print('PR-CHECK tools: build the msl tools (Indium with the patch series, irtime, runkernel, the plugin)', flush=True)
     jobs = str(max(1, (os.cpu_count() or 2) // 2))
     with tempfile.TemporaryDirectory(prefix='.msl-', dir=cache) as tmp:
         tmp = Path(tmp)
@@ -336,8 +358,8 @@ def msl(cache, env):
             shutil.copy2(build / lib, built / lib)
         _run([cxx, '-std=c++20', '-O2', *include, str(tests / 'irtime.cpp'), '-L', str(built), *rpath, '-liridium',
               '-o', str(built / 'irtime')], env=env, what='irtime', tree=True)
-        _run([cxx, '-std=c++20', '-O2', *include, str(tests / 'mslrun.cpp'), '-L', str(built), *rpath, '-lindium', '-lpthread',
-              '-o', str(built / 'mslrun')], env=env, what='mslrun', tree=True)
+        _run([cxx, '-std=c++20', '-O2', *include, str(tests / 'runkernel.cpp'), '-L', str(built), *rpath, '-lindium', '-lpthread',
+              '-o', str(built / 'runkernel')], env=env, what='runkernel', tree=True)
         flags = _run([config, '--cxxflags'], env=env).split()
         _run([cxx, '-shared', '-fPIC', '-O2', *flags, str(msl_dir / 'flmsl-plugin.cpp'), '-o', str(built / 'flmsl-plugin.so')],
              env=env, what='the flmsl plugin', tree=True)
@@ -403,8 +425,8 @@ def provide(env, suites=()):
                 what = 'the msl tools'
                 tools = msl(cache, env)
                 out.update(FLMSL_PLUGIN=str(tools / 'flmsl-plugin.so'), FLMSL_DIAG_MERGER=str(tools / 'merge-diagnostics'),
-                           FL_METAL_IRTIME=str(tools / 'irtime'), FL_METAL_MSLRUN=str(tools / 'mslrun'),
-                           VK_ICD_FILENAMES=str(LAVAPIPE))
+                           FL_METAL_IRTIME=str(tools / 'irtime'), FL_METAL_RUNKERNEL=str(tools / 'runkernel'),
+                           VK_DRIVER_FILES=str(LAVAPIPE))
     except (Missing, OSError, ValueError, KeyError, subprocess.SubprocessError, SystemExit) as error:
         raise Missing(f'required test tool {what}: {error}') from error
     return out

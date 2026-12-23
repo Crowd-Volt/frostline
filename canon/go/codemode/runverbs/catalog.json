@@ -38,6 +38,7 @@
   "device clipboard",
   "device push",
   "device keyboard",
+  "device accessibility",
   "device media",
   "device location",
   "device privacy",
@@ -45,6 +46,7 @@
   "device motion",
   "device camera",
   "device bluetooth",
+  "device conditions",
   "device pause",
   "device resume",
   "device home",
@@ -281,6 +283,8 @@
     "--status-bar-941",
     "--status-bar-time",
     "--auto-allow-alerts",
+    "--app-logs",
+    "--instant-navigation",
     "--keychain",
     "--keep-keychain",
     "--force",
@@ -316,6 +320,7 @@
     "-h",
     "--help",
     "--gone",
+    "--allow-unread",
     "--contains",
     "--new",
     "--still",
@@ -347,11 +352,13 @@
   "app-add": "app add",
   "app-list": "app list",
   "app-remove": "app remove",
+  "device-accessibility": "device accessibility",
   "device-appearance": "device appearance",
   "device-ask": "device ask",
   "device-bluetooth": "device bluetooth",
   "device-camera": "device camera",
   "device-clipboard": "device clipboard",
+  "device-conditions": "device conditions",
   "device-foreground": "device foreground",
   "device-home": "device home",
   "device-keyboard": "device keyboard",
@@ -458,6 +465,20 @@
    ],
    "writes": true
   },
+  "device-accessibility": {
+   "cli": [
+    "device",
+    "accessibility"
+   ],
+   "flags": {
+    "--contrast": "W",
+    "--reduce-motion": "W",
+    "--text-size": "W"
+   },
+   "min_pos": 0,
+   "pos": [],
+   "scope": "drive"
+  },
   "device-appearance": {
    "cli": [
     "device",
@@ -544,6 +565,31 @@
     "--set": "T"
    },
    "pos": [],
+   "scope": "drive"
+  },
+  "device-conditions": {
+   "cli": [
+    "device",
+    "conditions"
+   ],
+   "flags": {
+    "--delay": "N",
+    "--down": "N",
+    "--drops": "T",
+    "--jitter": "N",
+    "--loss": "N",
+    "--offline": "F",
+    "--port": "N+",
+    "--remove": "T",
+    "--save": "T",
+    "--seed": "N",
+    "--slower": "N",
+    "--up": "N"
+   },
+   "min_pos": 0,
+   "pos": [
+    "T"
+   ],
    "scope": "drive"
   },
   "device-foreground": {
@@ -797,6 +843,7 @@
     "expect"
    ],
    "flags": {
+    "--allow-unread": "F",
     "--change": "F",
     "--contains": "F",
     "--gone": "T+",
@@ -1393,12 +1440,14 @@
    "flags": {
     "--app": "PI",
     "--app-arg": "L+",
+    "--app-logs": "F",
     "--appearance": "W",
     "--auto-allow-alerts": "F",
     "--clear-state": "F",
     "--cpus": "N:64",
     "--dev": "F",
     "--device-type": "W",
+    "--instant-navigation": "F",
     "--keep-keychain": "F",
     "--keychain": "F",
     "--label": "W",
@@ -1452,6 +1501,7 @@
     "wait"
    ],
    "flags": {
+    "--allow-unread": "F",
     "--contains": "F",
     "--for": "COND",
     "--gone": "F",

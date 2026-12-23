@@ -31,7 +31,7 @@ import (
 // Limits (design §3, root's rulings 9).
 const (
 	MaxPerUID     = 8            // calls one uid with up to 4 devices up may hold at once (root is exempt; CallShare)
-	MaxCallShare  = 24           // the most calls one uid's share grows to, two for each device up
+	MaxCallShare  = 64           // the most calls one uid's share grows to, two for each device up: 32 devices, the most a box was tried with
 	MaxStoreConns = 32           // store calls (`_session`, `_owner`) one uid may hold besides, each made by a call above
 	MaxDiagCalls  = MaxCallShare // `doctor` and `ps` calls one uid may hold besides its share: one for each call that may need one
 	// MaxConnsPerUID is the connections one uid may hold: each lane's ceiling of calls held and waiting (sharewait.go laneCeiling),
@@ -82,6 +82,7 @@ type Request struct {
 	Stdin         io.Reader
 	Stdout        io.Writer
 	Artifact      func(wire.Artifact, *os.File) error
+	Event         func(wire.Event) error // nil in a call the server did not make
 	InputFile     *os.File
 	InputApp      *os.File
 	Env           map[string]string
@@ -1002,7 +1003,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, AgentClient: s.agentClient, OwnerPass: s.ownerPass, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, AgentClient: s.agentClient, OwnerPass: s.ownerPass, Commit: commit, Artifact: artifact, Event: func(e wire.Event) error { return c.send(e) }, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY}
 	var tailEnd func()

@@ -1,9 +1,11 @@
 """Exercise the action's scripts without GitHub credentials, sudo, an Arm host or a Frostline install."""
+import json
 import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,6 +14,7 @@ INSTALL = 'canon/ci/action/install.sh'
 RUN = 'canon/ci/action/run.sh'
 RN_PUSH = 'canon/ci/action/rn-push.sh'
 SUMMARY = 'canon/ci/action/summary.sh'
+PREVIEW = 'canon/ci/action/preview.sh'
 N2 = 'Features\t: fp asimd atomics asimdrdm jscvt fcma lrcpc sha3 asimddp ilrcpc flagm sb\nCPU part\t: 0xd49\n'
 N1 = 'Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\nCPU part\t: 0xd0c\n'
 # the fake frostline: `test` writes the JUnit file FAKE_JUNIT names (or none) and exits FAKE_RC; record writes a video
@@ -19,11 +22,15 @@ FROSTLINE = r'''
 echo "${FROSTLINE_DEVICE:+[$FROSTLINE_DEVICE] }$*" >> "$FAKE_LOG"
 case "$1 ${2:-}" in
   "version --json") echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
-  "up "*) if [[ -n ${FAKE_UP_FULL:-} ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
+  "status --json") echo "{\"shared_cache\":{\"ready\":${FAKE_CACHE_READY:-false}}}" ;;
+  "up "*) if [[ -n ${FAKE_UP_FULL:-} || ( -n ${FAKE_SECOND_UP_FULL:-} && $(grep -c "up $2\$" "$FAKE_LOG") == 2 ) ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
   "test xctest"|"test flow")
     out=; prev=; for a in "$@"; do case $prev in --junit) out=$a ;; --output) out=$a/junit.xml ;; esac; prev=$a; done
     if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"; fi
     exit "${FAKE_RC:-0}" ;;
+  "--device "*)   # _forward-agent: the kit's end of a device forward, one connection from the app that asks for /ping
+    [[ $* == *" _forward-agent "* ]] || exit 0
+    exec python3 -I "$(dirname "$0")/fake-forward-agent" "$@" ;;
   "record --stop") mkdir -p "$3"; echo video > "$3/video.mp4" ;;
   "rn push")
     out=; prev=; for a in "$@"; do [[ $prev == --out ]] && out=$a; prev=$a; done
@@ -31,6 +38,46 @@ case "$1 ${2:-}" in
     echo "{\"ok\":true,\"app\":\"$out\",\"native\":\"${FAKE_RN_NATIVE:-unchanged}\",\"files\":7,\"export_s\":4.1,\"compile_s\":25.8}" ;;
 esac
 exit 0
+'''
+# the device's end of one forward, in frostline_forward.py's own frames: HELLO, then the localhost event once the app's unit is
+# there, then one connection that sends a request and writes the answer beside the log
+FORWARD_AGENT = '''
+import json, os, pathlib, struct, sys
+H = struct.Struct('>BII')
+r, w = sys.stdin.buffer, sys.stdout.buffer
+def send(t, c=0, p=b''):
+    w.write(H.pack(t, c, len(p)) + p); w.flush()
+def recv():
+    t, c, n = H.unpack(r.read(H.size))
+    return t, c, r.read(n)
+refuse = os.environ.get('FAKE_FORWARD_REFUSED')
+if refuse:
+    send(11, 0, json.dumps({'ok': False, 'message': refuse}).encode()); sys.exit(1)
+localhost = '--localhost' in sys.argv
+send(1, 0, json.dumps({'ok': True, 'address': '127.150.2.3', 'localhost_mapped': False, 'localhost_why': None}).encode())
+if localhost:
+    send(10, 0, json.dumps({'event': 'localhost', 'mapped': True, 'why': None}).encode())
+if localhost and os.environ.get('FAKE_FORWARD_DIES'):   # kit 0.2.0
+    send(11, 0, b'{"ok": true, "reason": "stopped"}'); sys.exit(0)
+send(2, 7, b'{"id": "x"}')
+got = b''
+while True:
+    t, c, p = recv()
+    if t == 3:
+        send(5, 7, b'GET /ping HTTP/1.0\\r\\n\\r\\n')
+        if os.environ.get('FAKE_APP_HANGS_UP'):   # the app closes the connection while the server holds its answer
+            send(7, 7)
+    elif t == 5:
+        got += p
+    elif t in (4, 6):
+        log = pathlib.Path(os.environ['FAKE_LOG'] + '.forward')
+        with log.open('ab') as f:
+            f.write(b'refused\\n' if t == 4 else got.split(b'\\r\\n\\r\\n')[-1] + b'\\n')
+        send(6, 7)   # the app has its answer and closes its end
+        if os.environ.get('FAKE_SESSION_ENDS'):
+            send(11, 0, b'{"ok": true, "reason": "session-changed"}'); sys.exit(0)
+    elif t == 11:
+        break
 '''
 PASS2 = '<testsuite><testcase name="a"/><testcase name="b"></testcase></testsuite>'
 FAIL1 = '<testsuite><testcase name="ok"/><testcase name="login shows home"><failure message="x"/></testcase></testsuite>'
@@ -72,6 +119,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             tool = self.bin / name
             tool.write_text('#!/bin/bash\nset -eu\n' + script + '\n')
             tool.chmod(0o755)
+        (self.bin / 'fake-forward-agent').write_text(FORWARD_AGENT)
         # the release key pair of these tests: the fake gh signs SHA256SUMS with its secret half, and the public half is the
         # one a checkout of the action carries (canon/ci/release-key.pub): install.sh runs from a copy of the action's scripts
         self.key = self.root / 'release-key.pem'
@@ -209,6 +257,13 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertEqual(self.install('preflight', FL_TAG='', FL_ACTION_REF='', GITHUB_ACTION_PATH=path).returncode, 0)
         for bad in (self.root / 'main', self.root / '_actions/crowd-volt/frostline/main'):
             self.assertNotEqual(self.install('preflight', FL_TAG='', FL_ACTION_REF='', GITHUB_ACTION_PATH=str(bad)).returncode, 0)
+
+    def test_the_preview_action_names_its_release_by_the_checkout_above_it(self):
+        # crowd-volt/frostline/preview@REF runs from the folder preview/ of the checkout at REF
+        path = str(self.root / '_actions/crowd-volt/frostline/v0.3.0/preview')
+        result = self.install('preflight', FL_TAG='', FL_ACTION_REF='', GITHUB_ACTION_PATH=path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('tag=v0.3.0', (self.root / 'output').read_text())
 
     def test_the_cpu_must_have_the_m1_feature_level(self):
         result = self.install('preflight')
@@ -359,6 +414,216 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
                      dict(FL_XCT_PRODUCTS='p', FL_RECORD_SECONDS='ten'), dict(FL_XCT_PRODUCTS='p', FL_OUT='rel')):
             with self.subTest(case=case):
                 self.assertNotEqual(self.run_tests(**case).returncode, 0)
+
+    def preview(self, **updates):
+        updates = {'FL_OUT': str(self.root / 'preview'), 'FL_WORK': str(self.root / 'preview-work'), **updates}
+        return subprocess.run(['bash', str(ROOT / PREVIEW)], env=self.env(**updates), text=True, capture_output=True)
+
+    def test_preview_metadata_names_its_steps(self):
+        text = (ROOT / 'preview/action.yml').read_text()
+        for step in ('preflight', 'install'):
+            self.assertIn(f'bash "$GITHUB_ACTION_PATH/../{INSTALL}" {step}', text)
+        self.assertIn(f'bash "$GITHUB_ACTION_PATH/../{PREVIEW}"', text)
+        # a fork's pull request: never pull_request_target, never a secret, and the comment only for this repository's branches
+        self.assertNotIn('secrets.', text)
+        self.assertIn('github.event.pull_request.head.repo.full_name == github.repository', text)
+
+    def test_preview_refuses_bad_inputs(self):
+        app = self.root / 'A.app'
+        app.mkdir()
+        for case in (dict(), dict(FL_BASE_APP=str(app)), dict(FL_RN_SHELL=str(app), FL_BASE_PROJECT='.'),
+                     dict(FL_RN_SHELL=str(app), FL_BASE_APP=str(app), FL_BASE_PROJECT='.', FL_HEAD_PROJECT='.'),
+                     dict(FL_BASE_APP=str(app), FL_HEAD_APP=str(app), FL_BASE_FLOW=str(self.root / 'none.yaml')),
+                     dict(FL_BASE_APP=str(app), FL_HEAD_APP=str(app), FL_OUT='rel')):
+            with self.subTest(case=case):
+                result = self.preview(**case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('::error::', result.stderr)
+
+    def test_preview_writes_its_smoke_flow_from_the_apps_bundle_id(self):
+        import plistlib
+        apps = []
+        for side in ('base', 'head'):
+            app = self.root / side / 'My App.app'
+            app.mkdir(parents=True)
+            with open(app / 'Info.plist', 'wb') as f:
+                plistlib.dump({'CFBundleIdentifier': 'com.example.app'}, f, fmt=plistlib.FMT_BINARY)
+            apps.append(app)
+        # the fake device runs no flow: each side is a bundle of a run that broke before its first state, and the diff says so
+        result = self.preview(FL_BASE_APP=str(apps[0]), FL_HEAD_APP=str(apps[1]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        flow = (self.root / 'preview-work/smoke-base.yaml').read_text()
+        self.assertIn('appId: com.example.app', flow)
+        self.assertIn('- takeScreenshot: launch', flow)
+        log = (self.root / 'log').read_text()
+        self.assertIn('app add %s --name preview-base --no-warm' % apps[0], log)
+        self.assertRegex(log, r'\[pv-[0-9a-f]{10}\] up preview-head')
+        # a broken run goes once more, and the page says so
+        self.assertEqual(len(re.findall(r'\] up preview-base\n', log)), 2)
+        self.assertIn('the base flow broke on its first run', result.stdout)
+        self.assertIn('was run once more', (Path(self.outputs()['page']) / 'summary.md').read_text())
+        self.assertIn('"tries_head_s": 2', (self.root / 'preview/timings.json').read_text())
+        out = self.outputs()
+        self.assertEqual(out['verdict'], 'broken')
+        for f in ('index.html', 'diff.json', 'summary.md'):
+            self.assertTrue((Path(out['page']) / f).is_file(), f)
+        self.assertTrue((Path(out['bundles']) / 'head/bundle.json').is_file())
+        self.assertIn('"preview_s"', (self.root / 'preview/timings.json').read_text())
+
+    def native_apps(self):
+        import plistlib
+        apps = {}
+        for side in ('base', 'head'):
+            app = self.root / side / 'A.app'
+            app.mkdir(parents=True)
+            with open(app / 'Info.plist', 'wb') as f:
+                plistlib.dump({'CFBundleIdentifier': 'com.example.app'}, f)
+            apps['FL_%s_APP' % side.upper()] = str(app)
+        return apps
+
+    def test_preview_carries_the_apps_localhost_to_this_runners_server(self):
+        import http.server
+        import threading
+
+        class Ping(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'pong ' + self.path.encode())
+
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(('127.0.0.1', 0), Ping)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        result = self.preview(**self.native_apps(), FL_FORWARD=' %d,\n' % port)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'log.forward').read_text(), 'pong /ping\n' * 4)
+        log = (self.root / 'log').read_text()
+        # one forward per run of a flow (each side ran twice here), on the preview's own device, and none is left behind
+        self.assertEqual(len(re.findall(r'--device pv-[0-9a-f]{10} _forward-agent --id preview-%d --port %d --localhost' % (port, port), log)), 4)
+        self.assertNotIn(str(self.root), subprocess.run(['pgrep', '-af', 'forward.py'], text=True, capture_output=True).stdout)
+
+    def test_a_forward_that_ends_during_a_flow_is_said_on_the_page(self):
+        flow = self.bin / 'frostline'
+        flow.write_text(flow.read_text().replace('"test xctest"|"test flow")', '"test xctest"|"test flow")\n    sleep 1', 1))
+        result = self.preview(**self.native_apps(), FL_FORWARD='3000', FAKE_SESSION_ENDS='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("::warning::the app lost this runner's servers during the head flow: the forward ended: port 3000: session-changed",
+                      result.stdout)
+        self.assertIn('servers during the base flow', (Path(self.outputs()['page']) / 'summary.md').read_text())
+
+    def forward_to(self, server, **env):
+        """forward.py for one listening socket, as the preview starts it"""
+        process = subprocess.Popen(
+            [sys.executable, '-I', str(ROOT / 'canon/ci/action/forward.py'), '--device', 'pv', '--ready', str(self.root / 'ready'),
+             str(server.getsockname()[1])], env=self.env(**env), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.terminate)
+        return process
+
+    def test_the_server_sees_the_app_hang_up(self):
+        import socket
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            server.settimeout(20)
+            self.forward_to(server, FAKE_APP_HANGS_UP='1')
+            held, _ = server.accept()
+            with held:
+                held.settimeout(5)   # a long poll: the server sends nothing, and waits for the app
+                got = b''
+                while data := held.recv(1000):
+                    got += data
+        self.assertEqual(got, b'GET /ping HTTP/1.0\r\n\r\n')
+
+    def test_a_finished_connection_is_closed(self):
+        import socket
+        import time
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            server.settimeout(20)
+            process = self.forward_to(server)
+            held, _ = server.accept()
+            with held:
+                held.settimeout(5)
+                held.recv(1000)
+                held.sendall(b'pong')
+            deadline = time.monotonic() + 5
+
+            def sockets():   # the agent's frames travel on pipes: a socket here is a connection to the server
+                return [f.name for f in Path('/proc/%d/fd' % process.pid).iterdir() if os.path.islink(f) and os.readlink(f).startswith('socket:')]
+            while sockets() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(sockets(), [])
+
+    def test_a_refused_second_launch_starts_no_forward_and_leaves_none(self):
+        result = self.preview(**self.native_apps(), FL_FORWARD='3000', FAKE_CACHE_READY='true', FAKE_SECOND_UP_FULL='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.root / 'log').read_text()
+        self.assertEqual((len(re.findall(r'\] up preview-', log)), log.count('_forward-agent')), (4, 2))   # one per launch that worked
+        self.assertNotIn(str(self.root), subprocess.run(['pgrep', '-af', 'forward.py'], text=True, capture_output=True).stdout)
+
+    def test_a_kit_that_cannot_map_localhost_forwards_the_devices_address(self):
+        import time
+        ready = self.root / 'ready'
+        process = subprocess.Popen(
+            [sys.executable, '-I', str(ROOT / 'canon/ci/action/forward.py'), '--device', 'pv', '--ready', str(ready), '3000'],
+            env=self.env(FAKE_FORWARD_DIES='1'), stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not ready.exists():
+            time.sleep(0.05)
+        answer = json.loads(ready.read_text())
+        self.assertEqual((answer['ok'], answer['address'], answer['localhost']), (True, '127.150.2.3', False))
+        self.assertIsNone(process.poll())
+        process.terminate()
+        process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 0)
+        self.assertRegex((self.root / 'log').read_text().splitlines()[-1], r'--id preview-3000 --port 3000$')
+
+    def test_preview_stops_when_the_app_cannot_reach_the_server(self):
+        apps = self.native_apps()
+        result = self.preview(**apps, FL_FORWARD='3000', FAKE_FORWARD_REFUSED='this box has no nftables')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cannot reach this runner', result.stderr)
+        self.assertIn('this box has no nftables', result.stderr)
+        for bad in ('0', '70000', '3000;id', 'localhost:3000'):
+            with self.subTest(bad=bad):
+                result = self.preview(**apps, FL_FORWARD=bad)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('forward takes port numbers', result.stderr)
+
+    def test_preview_resets_the_backend_before_each_run_of_a_flow(self):
+        apps = self.native_apps()
+        result = self.preview(**apps, FL_BEFORE_FLOW='echo "before $FL_SIDE" >> "$FAKE_LOG"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        order = re.findall(r'before \w+|(?<=\] )up preview-\w+', (self.root / 'log').read_text())
+        self.assertEqual(order, ['before base', 'up preview-base'] * 2 + ['before head', 'up preview-head'] * 2)
+        result = self.preview(**apps, FL_BEFORE_FLOW='false; true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('before-flow failed before the base flow', result.stderr)
+
+    def test_preview_does_the_runners_one_time_work_before_the_apps_first_launch(self):
+        apps = self.native_apps()
+
+        def calls():
+            text = (self.root / 'log').read_text()
+            (self.root / 'log').unlink()
+            return re.findall(r'up (?:settings|preview-\w+)|wait --for cache-ready', text)
+        result = self.preview(**apps)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls(), ['up settings', 'wait --for cache-ready'] + ['up preview-base'] * 2 + ['up preview-head'] * 2)
+        self.assertRegex(result.stdout, r'::warning::the base flow broke on its first run \(step ')
+        self.assertIn('"warm_s"', (self.root / 'preview/timings.json').read_text())
+        # a runner with the cache ready does none of it; a second launch that is refused keeps the first run's page
+        result = self.preview(**apps, FAKE_CACHE_READY='true', FAKE_SECOND_UP_FULL='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls(), ['up preview-base'] * 2 + ['up preview-head'] * 2)
+        self.assertIn('did not start a second time', (Path(self.outputs()['page']) / 'summary.md').read_text())
+        result = self.preview(**apps, FAKE_CACHE_READY='true', FAKE_UP_FULL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('the box is full', result.stderr)
 
     def summarize(self, **updates):
         """summary.sh as the action's always() step runs it; the job summary file's text"""

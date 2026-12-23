@@ -2,6 +2,8 @@ package guest
 
 import (
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -469,5 +471,52 @@ func TestTheStatusBarBandIsNamedForWhatItIs(t *testing.T) {
 	elements := tree.Elements()
 	if len(elements) != 1 || elements[0].CoveredBy != "the status bar" {
 		t.Fatalf("%+v", elements)
+	}
+}
+
+// A part of the app that answered too slowly is not in the tree, and only these counts say so.
+func TestTreeReadsWhatTheObserverLeftOutAsTooSlow(t *testing.T) {
+	for extra, want := range map[string]*observe.TreeCut{
+		`,"ax_skipped":2`: {Slow: true},
+		`,"ax_skipped":2,"ax_slow":["A.List","B\u001b[1m"]`: {Slow: true, Parts: []string{"A.List", observe.TerminalText("B\x1b[1m")}},
+		`,"ax_skipped":2,"ax_retry_ms":3001`:                {Slow: true, RetryS: 4},
+		`,"ax_skipped":1,"ax_retry_ms":0`:                   {Slow: true, RetryS: 1},
+		`,"ax_skipped":1,"ax_budget_hit":true`:              {Slow: true, Unfinished: true},
+		`,"ax_skipped":2,"ax_retry_ms":"x"`:                 {Slow: true},
+		`,"ax_skipped":1,"ax_slow":[1]`:                     {Slow: true},
+		`,"ax_budget_hit":true`:                             {Unfinished: true},
+		`,"ax_rest":true`:                                   {Rest: true},
+		`,"ax_rest":1,"ax_budget_hit":true,"truncated":1`:   {Rest: true, Unfinished: true, Limits: true},
+		`,"ax_rest":1,"ax_skipped":1`:                       {Rest: true, Slow: true},
+		`,"ax_budget_hit":1,"ax_slow":["A"]`:                {Unfinished: true},
+		`,"ax_skipped":1,"truncated":1`:                     {Slow: true, Limits: true},
+		`,"ax_budget_hit":1,"truncated":1`:                  {Unfinished: true, Limits: true},
+		`,"ax_skipped":0,"ax_budget_hit":false`:             nil,
+		`,"ax_skipped":"2","ax_budget_hit":[1]`:             nil,
+		`,"ax_slow":["UIView"]`:                             nil,
+	} {
+		decoded, err := decodeTree([]byte(`{"status":"ok","nodes":[{"i":0,"c":[1,2]}]` + extra + `}`))
+		if err != nil || !reflect.DeepEqual(decoded.Cut, want) {
+			t.Errorf("%s: %+v %v", extra, decoded.Cut, err)
+		}
+	}
+}
+
+// What a view service left out, the whole screen misses.
+func TestASlowViewServiceMakesTheScreenIncomplete(t *testing.T) {
+	checked, err := ValidateTree([]byte(`{"status":"ok","nodes":[{"i":0,"c":[1,2]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, _ := checked.Value()
+	for mark, slow := range map[string]bool{"": false, `,"ax_skipped":1,"ax_slow":["Share.Grid"]`: true} {
+		hosted, hostedErr := ValidateHosted([]byte(`{"status":"ok","nodes":[{"i":0,"p":-1,"label":"Copy"}]`+mark+`}`), 77, "ShareSheet")
+		if hostedErr != nil {
+			t.Fatal(hostedErr)
+		}
+		full, _ := app.Complete(&observe.Parts{Hosted: []observe.HostedTree{hosted}})
+		if cut := full.Cut(); (cut != nil && cut.Slow && slices.Equal(cut.Parts, []string{"Share.Grid"})) != slow || app.Cut() != nil {
+			t.Errorf("%q: %+v", mark, cut)
+		}
 	}
 }

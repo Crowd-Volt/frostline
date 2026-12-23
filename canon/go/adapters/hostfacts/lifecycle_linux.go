@@ -61,6 +61,12 @@ func (l *Lifecycle) Sessions(ctx context.Context) (map[string]json.RawMessage, e
 // The verbs find these through ReadsOf: an up stamps the app's launch, a list that shows it unused the warning.
 var _ ports.AppSeen = (*Lifecycle)(nil)
 
+// The lifecycle family starts these with the core: the cost tracker, and on its tick the recordings that are due.
+var (
+	_ ports.HostWork   = (*Lifecycle)(nil)
+	_ ports.DueStarter = (*Stopper)(nil)
+)
+
 // PutAppLaunched implements ports.AppSeen on the store.
 func (l *Lifecycle) PutAppLaunched(ctx context.Context, entry string, at time.Time) error {
 	if err := l.Book.PutAppLaunched(ctx, entry, at); err != nil {
@@ -130,10 +136,10 @@ func (l *Lifecycle) DeviceUsage(of lifecycle.UsageOf, now time.Time) *lifecycle.
 	return NewUsage(l.State, l.Roots.Cgroup, uint32(os.Getuid())).Device(of, now) // #nosec G115 -- a uid fits
 }
 
-// Start runs what the host keeps doing while the core serves: the per-app cost tracker, in a goroutine of its own on ctx.
-func (l *Lifecycle) Start(ctx context.Context) {
+// Start implements ports.HostWork: the per-app cost tracker, in a goroutine of its own on ctx, and EACH on the same tick.
+func (l *Lifecycle) Start(ctx context.Context, each func(ctx context.Context)) {
 	if l.Costs != nil {
-		go l.Costs.Run(ctx)
+		go l.Costs.Run(ctx, each)
 	}
 }
 
@@ -149,6 +155,16 @@ func (l *Lifecycle) Price(ctx context.Context, key load.Key) load.Prediction {
 func (l *Lifecycle) LoadSample(ctx context.Context, units []load.Unit) (load.Sample, error) {
 	r := &LoadReader{Roots: l.Roots, UID: uint32(os.Getuid())} // #nosec G115 -- a uid fits
 	s, err := r.Sample(ctx, units)
+	if err == nil && l.Costs != nil {
+		l.Costs.Annotate(ctx, &s)
+	}
+	return s, err
+}
+
+// LoadNow implements ports.LoadSampler: LoadSample's reading with no window.
+func (l *Lifecycle) LoadNow(ctx context.Context, units []load.Unit) (load.Sample, error) {
+	r := &LoadReader{Roots: l.Roots, UID: uint32(os.Getuid())} // #nosec G115 -- a uid fits
+	s, err := r.Instant(units)
 	if err == nil && l.Costs != nil {
 		l.Costs.Annotate(ctx, &s)
 	}

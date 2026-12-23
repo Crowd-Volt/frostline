@@ -33,12 +33,22 @@ var (
 // Dial opens an authenticated host control connection for one session.
 type Dial func(context.Context) (net.Conn, error)
 
+// Facts reads the parts of the session record a control server goes by. Nil means they are not known here: the server asks.
+type Facts func(context.Context) json.RawMessage
+
 // Client talks to the resident worker. A client with only Dial opens one
 // authenticated connection per request. NewPersistent reuses one connection.
 type Client struct {
-	Dial       Dial
+	Dial Dial
+	// Facts is what the session store says of the session now. It goes along with every request to a server whose ping says it
+	// takes it; a server that gets none asks the core for the record itself, with a call of its own for every request.
+	Facts      Facts
 	persistent *persistentConn
-	expected   Identity
+	expected   *Identity // Bind: nil for any
+	// takesFacts is what the server of a client with only Dial said of Facts (Identify).
+	takesFacts bool
+	// takesLooks is the same of the members of a tree request that say who looks and how long it waits.
+	takesLooks bool
 
 	// SingleConnectionFence keeps one fenced read on a resident that accepts
 	// multiple requests on the same authenticated socket. A persistent client
@@ -50,6 +60,7 @@ type request struct {
 	Protocol string          `json:"jsonrpc"`
 	Method   string          `json:"method"`
 	Params   json.RawMessage `json:"params"`
+	Session  json.RawMessage `json:"session,omitempty"`
 	ID       uint64          `json:"id"`
 	Version  uint8           `json:"v"`
 }
@@ -89,8 +100,16 @@ func (c Client) callWithin(ctx context.Context, limit time.Duration, method stri
 		return c.persistentCall(ctx, limit, method, params)
 	}
 	return c.withConnection(ctx, limit, func(conn net.Conn) (json.RawMessage, error) {
-		return exchangeFrame(conn, 1, method, params)
+		return exchangeFrame(conn, 1, method, params, c.facts(ctx))
 	})
+}
+
+// facts are the session's facts for one request, read as it is sent; nil when this server is not known to take them.
+func (c Client) facts(ctx context.Context) json.RawMessage {
+	if c.Facts == nil || !c.takesFacts && (c.persistent == nil || !c.persistent.facts.Load()) {
+		return nil
+	}
+	return c.Facts(ctx)
 }
 
 func (c Client) withConnection(ctx context.Context, limit time.Duration, run func(net.Conn) (json.RawMessage, error)) (json.RawMessage, error) {
@@ -126,14 +145,14 @@ func withDeadline(ctx context.Context, conn net.Conn, run func() (json.RawMessag
 	return run()
 }
 
-func exchange(ctx context.Context, conn net.Conn, id uint64, method string, params json.RawMessage) (json.RawMessage, error) {
+func exchange(ctx context.Context, conn net.Conn, id uint64, method string, params, facts json.RawMessage) (json.RawMessage, error) {
 	return withDeadline(ctx, conn, func() (json.RawMessage, error) {
-		return exchangeFrame(conn, id, method, params)
+		return exchangeFrame(conn, id, method, params, facts)
 	})
 }
 
-func exchangeFrame(conn net.Conn, id uint64, method string, params json.RawMessage) (json.RawMessage, error) {
-	if err := sendRequest(conn, id, method, params); err != nil {
+func exchangeFrame(conn net.Conn, id uint64, method string, params, facts json.RawMessage) (json.RawMessage, error) {
+	if err := sendRequest(conn, id, method, params, facts); err != nil {
 		return nil, err
 	}
 	var header [4]byte
@@ -144,14 +163,19 @@ func validRequest(method string, params json.RawMessage) bool {
 	return object(params) && strictjson.Validate(params) == nil && method != ""
 }
 
-func sendRequest(conn net.Conn, id uint64, method string, params json.RawMessage) error {
+func sendRequest(conn net.Conn, id uint64, method string, params, facts json.RawMessage) error {
 	if !validRequest(method, params) {
 		return ErrProtocol
 	}
-	payload, err := json.Marshal(request{Protocol: "2.0", Method: method, Params: params, ID: id, Version: 2})
 	limit := maxRequest
 	if method == "plan" {
 		limit = maxPlanRequest
+	}
+	whole := request{Protocol: "2.0", Method: method, Params: params, Session: facts, ID: id, Version: 2}
+	payload, err := json.Marshal(whole)
+	if err == nil && len(payload) > limit && facts != nil { // the request alone may fit: the server then asks for the record itself
+		whole.Session = nil
+		payload, err = json.Marshal(whole)
 	}
 	if err != nil || len(payload) > limit {
 		return ErrProtocol
