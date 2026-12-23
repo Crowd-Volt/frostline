@@ -1405,11 +1405,12 @@ def _pool_refill_once(
     try:
         dev_fd = fl._pool_lock(fl.STATE / "pool.lock", 0)
         if dev_fd is None:
-            return {
-                "ok": True,
-                "refilled": False,
-                "why": "an up or down holds this device",
-            }
+            why = "an up or down holds this device"
+            if 0 < waited <= POOL_REQUEST_TTL_S:
+                # in line it asks again: an up or a down of this device has withdrawn the request by then, and one that only
+                # looked (a down that names another session) has not
+                return why
+            return {"ok": True, "refilled": False, "why": why}
         try:
             why, req = fl._pool_refill_decision(a.token)
             if why:

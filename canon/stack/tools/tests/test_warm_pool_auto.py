@@ -936,14 +936,22 @@ class Refill(unittest.TestCase):
         self.assertEqual(seen, [True, True])
 
     def refill_in_line(self, ns: Record, token: str) -> tuple[threading.Thread, Record]:
-        """a refill that stands in the box's line, in a thread of its own; its answer comes in the dict"""
+        """a refill that stands in the box's line (it has asked once), in a thread of its own; its answer comes in the dict"""
         self.box.line = {"reason": "cpu", "why": "over the knee"}
         out: Record = {}
+        asked, check = threading.Event(), ns["capacity_check"]
+
+        def ask(**kw: object) -> Record | None:
+            asked.set()
+            return check(**kw)
+
+        ns["capacity_check"] = ask
         t = threading.Thread(
             target=lambda: out.update(ns["_pool_refill"](SimpleNamespace(token=token)))
         )
         t.start()
         self.addCleanup(t.join, 10)
+        self.assertTrue(asked.wait(30), out)
         return t, out
 
     def free(self, name: str) -> bool:
@@ -967,8 +975,36 @@ class Refill(unittest.TestCase):
         self.box.line = None  # room now, and the request is gone: nothing starts on the person's device
         t.join(5)
         self.assertFalse(t.is_alive())
-        self.assertEqual((out["refilled"], out["waited_for"]), (False, "over the knee"))
+        self.assertIs(out["refilled"], False)
+        # the last thing it waited for: the box, or this test's own look at the lock
+        self.assertIn(
+            out["waited_for"], ("over the knee", "an up or down holds this device")
+        )
         self.assertIn("withdrawn", out["why"])
+
+    def test_a_standby_in_line_asks_again_after_somebody_who_only_looked(self) -> None:
+        # a down that names another session holds the device's lock for an instant and withdraws nothing
+        booted: list[SimpleNamespace] = []
+
+        class Parser:
+            def parse_args(self, argv: list[str]) -> SimpleNamespace:
+                return SimpleNamespace(argv=argv)
+
+        def up(a: SimpleNamespace) -> Record:
+            booted.append(a)
+            return {"ok": True, "session": "sb-3"}
+
+        ns = self.box.ns(parser=lambda: Parser(), launch_up=up)
+        t, out = self.refill_in_line(ns, self.request()["requested"])
+        fd = self.ns["_pool_lock"](self.box.state / "pool.lock", 5.0)
+        self.assertIsNotNone(fd)
+        time.sleep(0.3)  # some asks long
+        self.assertTrue(t.is_alive(), out)
+        self.box.line = None
+        os.close(fd)
+        t.join(5)
+        self.assertEqual((out["refilled"], out["session"]), (True, "sb-3"))
+        self.assertEqual(out["waited_for"], "an up or down holds this device")
 
     def test_a_standby_that_got_its_place_starts_and_asks_no_more(self) -> None:
         booted: list[SimpleNamespace] = []
