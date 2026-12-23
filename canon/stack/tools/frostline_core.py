@@ -4616,16 +4616,17 @@ def supervisor_merge(sid, s, kw, expect=None):
     return wrote
 
 
-def early_exit_loader_line(s):
+def early_exit_loader_line(s, said=ERR.loader_line):
     """tooling r8: (dyld's complaint, what to do) from the stderr of the app this session launched, or (None, None). The
-    Bitwarden case: `up` said only "app exited before first UI"; "code signature invalid" was in logs --native."""
+    Bitwarden case: `up` said only "app exited before first UI"; "code signature invalid" was in logs --native.
+    SAID: another reader of that text (ERR.kit_row_line)."""
     try:
         run = Path(s['app_run']) if s.get('app_run') else own_app_run(s)
         if run is None:
             return None, None
         import frostline_runs as FRU
         text = FRU.read_guest_file(run / 'stderr.log', 4 << 20).decode('utf-8', 'replace')   # the loader speaks first: the head is enough
-        return ERR.loader_line(text)
+        return said(text)
     except (OSError, KeyError, TypeError):
         return None, None
 
@@ -5078,6 +5079,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         if 'first-ui-frame' in ev:
             first_ui = ev['first-ui-frame']
             break
+        if 'marker:kit-row' in ev:   # a row of this kit is wrong for this iOS and a check refused it: no picture comes
+            break
         if not stop_file.exists() and end_refused_launch(s, proc, update):   # lab 7 12-07: the spawn was refused
             return 8
         if s.get('queue_s'):   # up --queue: in line for a team box's slot, the first-UI clock waits (ARBITER.md "The queue")
@@ -5117,8 +5120,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         boost.end()
         s = read_session() or s
         boot = boot_breakdown(s, None)
-        loader = early_exit_loader_line(s) if s.get('app_exited_before_ui') else (None, None)   # tooling r8: dyld's own words
-        update(state='ready', ui=False, ready_at=time.time(), boot=boot, reason_ui=(('app exited before first UI' + (': runner: ' + s['runner_error'] if s.get('runner_error') else '') + (': ' + loader[0] if loader[0] else '')) if s.get('app_exited_before_ui') else 'no first UI within %d s' % s['ui_timeout']),
+        loader = early_exit_loader_line(s) if s.get('app_exited_before_ui') else early_exit_loader_line(s, ERR.kit_row_line)   # tooling r8: dyld's own words
+        update(state='ready', ui=False, ready_at=time.time(), boot=boot, reason_ui=ERR.no_first_ui(s, loader[0]),
                **({'loader_line': loader[0], 'loader_next': loader[1]} if loader[0] else {}),
                bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
         SS.boot_write(run.name, boot)

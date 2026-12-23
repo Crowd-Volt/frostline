@@ -638,18 +638,18 @@ def verify_app(app, receipt, anchor=None):
 # Manager registers one complete deferring category per client as PENDING (hid_rule_registration.inc).
 HID_SOURCE_PINS = {
     'hid_delivery.h': '7e8d09d84097157c4341a39dbb7ea78b2972bbdc9ec2717b86be8778bd453c6c',
-    'hid_delivery.m': 'ef89203b431236c481e33c58a42eccd11df4fd99d4f881e7dacbc15fb90c2edc',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_delivery.m': '87add35903b04a2f7b96dde73466694779f261d29a53aa7bf2f14bc5296acedc',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
     'hid_rule_inspector.inc': '58cbf6a3eeb16f966cac907223f09293b7d0b6c93a20bc05fbe535cb459919e5',
     'pinned-getters.inc': '0f9b0ce5ab518c9ab97f5c6d18da908bc9257241e213f10d808a7e4e2d5cccbe',
     'hid_rule_registration.inc': 'c063cbf292a98f1a27cf1f209f3d1fb19f60eaac5e10c3f49a426099adeab48f',
     'hid_observer.h': '845d038798e4ba19850d30432a990c5eb0a10884fc22fb8b8a0e672b280d50a6',
-    'hid_observer.m': '8386270d0485bcb0a96a0dcbc57ba7a8e80819a7b03b65dd04b30349a39a9551',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_observer.m': '850d54011efbf1e0514e67326f3266cda39c2bbd081635dad47fbcdfef883be7',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
 }
 
 
 KEYBOARD_SOURCE_PINS = {
     'keyboard_service.h': 'c289d3dd50e6323a38e20a8efc78842f5504f5d65609dffe8768369a5b4a00c0',
-    'keyboard_service.m': '11aa8c8e137cfe66efab2ae1986db9436fa28405aa2515b91916fa48ab1a2001',   # lab 4 L4-0141 reopen (app-only)
+    'keyboard_service.m': '0bf3e9bd4d43f2eb51e2abe1feeea657dd45b1f51dba879473c65db281748edd',   # lab 4 L4-0141 reopen (app-only)
     'keyboard_store.h': '4f6f2602e819c7ccc433dd12ce0adba21932aef676cecfadf5a0e04c7430a8b5',
     'keyboard_store.c': '11c97179bfa901f49353ac7bffe555fd498755143ecb87564e14d6c167fd90a9',
 }

@@ -9,7 +9,7 @@
  *   - the offset the source names is looked up in that image's rows and stands for the same method here;
  *   - the first bytes are compared by their sha256.
  * An image without rows is not changed by any of this: it is checked as a file, with the source's own numbers. An image with rows
- * but none for an offset gets 0, where no method is: refused.
+ * but none for an offset gets 0, where no method is: refused. Each refusal by a row is written into the log, once a method.
  * This holds less than on the default runtime, where the whole file is pinned: here it is the method's name and place in one known image,
  * and its first bytes only where a check asks for them. That the methods still do the same is what a person finds out before a build gets
  * rows (canon/stack/runtimes/README.md).
@@ -19,11 +19,13 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/loader.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #define FL_CACHED static __attribute__((unused))
-struct fl_cached_site { uint32_t offset, here; int has_code; uint8_t code_sha256[32]; };   /* offset: the default runtime's */
+struct fl_cached_site { const char *name; uint32_t offset, here; int has_code; uint8_t code_sha256[32]; };   /* offset: the default runtime's */
 struct fl_cached_image {
     const char *build, *install, *file_sha256; uint8_t uuid[16];   /* file_sha256: the default runtime's file of this framework */
     const struct fl_cached_site *sites; size_t count;
@@ -31,119 +33,119 @@ struct fl_cached_image {
 
 /* BEGIN GENERATED cached images (canon/stack/runtimes/cached_images.py emit-c): do not edit, rescan. */
 static const struct fl_cached_site fl_sites_24B8117_BaseBoard[] = {
-    {0x255b8, 0x23d24, 0, {0}},   /* -[BSObjCValue type] */
-    {0x27f18, 0x26364, 0, {0}},   /* -[BSObjCMethod arguments] */
-    {0x283ac, 0x267dc, 1, {0x34,0x49,0x8d,0x97,0xa7,0x2f,0x6b,0xff,0x11,0x9b,0xca,0x0e,0x62,0x2c,0xe7,0x99,0x85,0xdb,0xfd,0x3f,0xe5,0xdc,0x10,0x0a,0x11,0x11,0x5a,0x66,0x46,0x35,0x80,0xf6}},   /* +[BSObjCProtocol protocolForProtocol:] */
-    {0x294c0, 0x27868, 0, {0}},   /* -[BSObjCProtocol methodForSelector:] */
-    {0x2bf7c, 0x2a008, 0, {0}},   /* -[BSObjCValue(BlockSupport) isBlock] */
-    {0x2bfa8, 0x2a018, 0, {0}},   /* -[BSObjCValue(BlockSupport) blockArguments] */
-    {0x2c03c, 0x2a090, 0, {0}},   /* -[BSObjCValue(ObjectSupport) objectClass] */
-    {0x2c084, 0x2a0a0, 0, {0}},   /* -[BSObjCValue(ObjectSupport) objectContainedClasses] */
-    {0x2c0a8, 0x2a0a8, 0, {0}},   /* -[BSObjCValue(ObjectSupport) isXPCObject] */
-    {0x2c1a8, 0x2a1a0, 0, {0}},   /* -[BSObjCValue(ObjectSupport) isObjectNonnull] */
-    {0x2c1b8, 0x2a1b0, 0, {0}},   /* -[BSObjCValue(MethodSupport) argumentIndex] */
-    {0x545bc, 0x527b8, 0, {0}},   /* -[BSProcessHandle auditToken] */
-    {0x88be8, 0x852d8, 1, {0x31,0x40,0xa2,0xa7,0xaf,0x8a,0x4d,0xca,0x15,0x43,0x5a,0xa0,0x92,0x7d,0xd0,0x50,0x44,0x2b,0xd6,0x9e,0x73,0x6e,0xb0,0x93,0x2c,0xde,0x7c,0x83,0x36,0xd2,0x25,0x17}},   /* -[BSAuditToken realToken] */
-    {0x8b79c, 0x87b50, 0, {0}},   /* -[BSXPCCoder encodeObject:forKey:] */
-    {0x8c88c, 0x88bc8, 0, {0}},   /* -[BSXPCCoder containsValueForKey:] */
-    {0x8c9ec, 0x88d2c, 0, {0}},   /* -[BSXPCCoder decodeObjectOfClass:forKey:] */
-    {0x8cc28, 0x88f58, 0, {0}},   /* -[BSXPCCoder decodeCollectionOfClass:containingClass:forKey:] */
-    {0x8cc30, 0x88f60, 0, {0}},   /* -[BSXPCCoder decodeDictionaryOfClass:forKey:] */
-    {0x8ccb8, 0x88fe8, 0, {0}},   /* -[BSXPCCoder decodeStringForKey:] */
-    {0x8efbc, 0x8b3c8, 0, {0}},   /* -[BSXPCCoder _finishCoding] */
+    {"-[BSObjCValue type]", 0x255b8, 0x23d24, 0, {0}},
+    {"-[BSObjCMethod arguments]", 0x27f18, 0x26364, 0, {0}},
+    {"+[BSObjCProtocol protocolForProtocol:]", 0x283ac, 0x267dc, 1, {0x34,0x49,0x8d,0x97,0xa7,0x2f,0x6b,0xff,0x11,0x9b,0xca,0x0e,0x62,0x2c,0xe7,0x99,0x85,0xdb,0xfd,0x3f,0xe5,0xdc,0x10,0x0a,0x11,0x11,0x5a,0x66,0x46,0x35,0x80,0xf6}},
+    {"-[BSObjCProtocol methodForSelector:]", 0x294c0, 0x27868, 0, {0}},
+    {"-[BSObjCValue(BlockSupport) isBlock]", 0x2bf7c, 0x2a008, 0, {0}},
+    {"-[BSObjCValue(BlockSupport) blockArguments]", 0x2bfa8, 0x2a018, 0, {0}},
+    {"-[BSObjCValue(ObjectSupport) objectClass]", 0x2c03c, 0x2a090, 0, {0}},
+    {"-[BSObjCValue(ObjectSupport) objectContainedClasses]", 0x2c084, 0x2a0a0, 0, {0}},
+    {"-[BSObjCValue(ObjectSupport) isXPCObject]", 0x2c0a8, 0x2a0a8, 0, {0}},
+    {"-[BSObjCValue(ObjectSupport) isObjectNonnull]", 0x2c1a8, 0x2a1a0, 0, {0}},
+    {"-[BSObjCValue(MethodSupport) argumentIndex]", 0x2c1b8, 0x2a1b0, 0, {0}},
+    {"-[BSProcessHandle auditToken]", 0x545bc, 0x527b8, 0, {0}},
+    {"-[BSAuditToken realToken]", 0x88be8, 0x852d8, 1, {0x31,0x40,0xa2,0xa7,0xaf,0x8a,0x4d,0xca,0x15,0x43,0x5a,0xa0,0x92,0x7d,0xd0,0x50,0x44,0x2b,0xd6,0x9e,0x73,0x6e,0xb0,0x93,0x2c,0xde,0x7c,0x83,0x36,0xd2,0x25,0x17}},
+    {"-[BSXPCCoder encodeObject:forKey:]", 0x8b79c, 0x87b50, 0, {0}},
+    {"-[BSXPCCoder containsValueForKey:]", 0x8c88c, 0x88bc8, 0, {0}},
+    {"-[BSXPCCoder decodeObjectOfClass:forKey:]", 0x8c9ec, 0x88d2c, 0, {0}},
+    {"-[BSXPCCoder decodeCollectionOfClass:containingClass:forKey:]", 0x8cc28, 0x88f58, 0, {0}},
+    {"-[BSXPCCoder decodeDictionaryOfClass:forKey:]", 0x8cc30, 0x88f60, 0, {0}},
+    {"-[BSXPCCoder decodeStringForKey:]", 0x8ccb8, 0x88fe8, 0, {0}},
+    {"-[BSXPCCoder _finishCoding]", 0x8efbc, 0x8b3c8, 0, {0}},
 };
 static const struct fl_cached_site fl_sites_24B8117_BoardServices[] = {
-    {0x14eac, 0x13cf8, 0, {0}},   /* -[_BSServiceConnectionConfiguration setMessageHandler:] */
-    {0x16850, 0x15378, 0, {0}},   /* -[BSServiceConnection remoteProcess] */
-    {0x168d8, 0x1546c, 1, {0xdd,0x30,0x8d,0x4c,0x9f,0xd5,0x4c,0x4c,0x86,0xf7,0x25,0x08,0x16,0xec,0xff,0xf3,0xd8,0x3f,0x9c,0xcf,0x9f,0xba,0xb3,0xf7,0xf9,0x78,0x80,0x5b,0xba,0xee,0x3e,0xc6}},   /* +[BSServiceConnection currentContext] */
-    {0x16acc, 0x15b98, 0, {0}},   /* -[BSServiceConnection configureConnection:] */
-    {0x18d90, 0x177cc, 0, {0}},   /* -[BSServiceConnection remoteTarget] */
-    {0x28e04, 0x26a54, 1, {0xd1,0x04,0xbe,0xc5,0x67,0x23,0x73,0x8a,0xd6,0xc6,0xed,0x2e,0xac,0x30,0xd3,0xa3,0xdb,0x13,0xdd,0x87,0x89,0x2d,0x4a,0xa1,0xc3,0xa8,0xc7,0xbd,0x07,0x44,0x2c,0x40}},   /* +[BSServiceDispatchQueue queueWithName:] */
-    {0x2ab6c, 0x284f4, 0, {0}},   /* -[BSServiceDispatchQueue performAfter:withBlock:] */
-    {0x2fa48, 0x31554, 0, {0}},   /* -[BSServiceInterface server] */
-    {0x31d6c, 0x32438, 1, {0xd1,0x04,0xbe,0xc5,0x67,0x23,0x73,0x8a,0xd6,0xc6,0xed,0x2e,0xac,0x30,0xd3,0xa3,0xdb,0x13,0xdd,0x87,0x89,0x2d,0x4a,0xa1,0xc3,0xa8,0xc7,0xbd,0x07,0x44,0x2c,0x40}},   /* +[BSMutableServiceInterface interfaceWithIdentifier:] */
-    {0x46cac, 0x47cac, 1, {0xae,0x85,0x96,0x19,0x88,0x95,0xc4,0xb5,0xb5,0x6d,0xae,0xe7,0x8c,0xf0,0x7e,0xe6,0x81,0x0a,0xd5,0xb1,0x9c,0xaa,0x69,0x0a,0x82,0x46,0x39,0xc5,0x0e,0x28,0xe2,0xf2}},   /* +[BSServiceConnectionListener listenerWithConfiguration:handler:] */
-    {0x49c30, 0x4a7e0, 0, {0}},   /* -[BSXPCServiceConnectionMessage send] */
-    {0x4adb0, 0x4b7f8, 0, {0}},   /* -[BSXPCServiceConnectionMessage expectsReply] */
-    {0x4adcc, 0x4b814, 0, {0}},   /* -[BSXPCServiceConnectionMessage createReply] */
-    {0x4afe4, 0x4ba14, 0, {0}},   /* -[BSXPCServiceConnectionMessage invalidate] */
+    {"-[_BSServiceConnectionConfiguration setMessageHandler:]", 0x14eac, 0x13cf8, 0, {0}},
+    {"-[BSServiceConnection remoteProcess]", 0x16850, 0x15378, 0, {0}},
+    {"+[BSServiceConnection currentContext]", 0x168d8, 0x1546c, 1, {0xdd,0x30,0x8d,0x4c,0x9f,0xd5,0x4c,0x4c,0x86,0xf7,0x25,0x08,0x16,0xec,0xff,0xf3,0xd8,0x3f,0x9c,0xcf,0x9f,0xba,0xb3,0xf7,0xf9,0x78,0x80,0x5b,0xba,0xee,0x3e,0xc6}},
+    {"-[BSServiceConnection configureConnection:]", 0x16acc, 0x15b98, 0, {0}},
+    {"-[BSServiceConnection remoteTarget]", 0x18d90, 0x177cc, 0, {0}},
+    {"+[BSServiceDispatchQueue queueWithName:]", 0x28e04, 0x26a54, 1, {0xd1,0x04,0xbe,0xc5,0x67,0x23,0x73,0x8a,0xd6,0xc6,0xed,0x2e,0xac,0x30,0xd3,0xa3,0xdb,0x13,0xdd,0x87,0x89,0x2d,0x4a,0xa1,0xc3,0xa8,0xc7,0xbd,0x07,0x44,0x2c,0x40}},
+    {"-[BSServiceDispatchQueue performAfter:withBlock:]", 0x2ab6c, 0x284f4, 0, {0}},
+    {"-[BSServiceInterface server]", 0x2fa48, 0x31554, 0, {0}},
+    {"+[BSMutableServiceInterface interfaceWithIdentifier:]", 0x31d6c, 0x32438, 1, {0xd1,0x04,0xbe,0xc5,0x67,0x23,0x73,0x8a,0xd6,0xc6,0xed,0x2e,0xac,0x30,0xd3,0xa3,0xdb,0x13,0xdd,0x87,0x89,0x2d,0x4a,0xa1,0xc3,0xa8,0xc7,0xbd,0x07,0x44,0x2c,0x40}},
+    {"+[BSServiceConnectionListener listenerWithConfiguration:handler:]", 0x46cac, 0x47cac, 1, {0xae,0x85,0x96,0x19,0x88,0x95,0xc4,0xb5,0xb5,0x6d,0xae,0xe7,0x8c,0xf0,0x7e,0xe6,0x81,0x0a,0xd5,0xb1,0x9c,0xaa,0x69,0x0a,0x82,0x46,0x39,0xc5,0x0e,0x28,0xe2,0xf2}},
+    {"-[BSXPCServiceConnectionMessage send]", 0x49c30, 0x4a7e0, 0, {0}},
+    {"-[BSXPCServiceConnectionMessage expectsReply]", 0x4adb0, 0x4b7f8, 0, {0}},
+    {"-[BSXPCServiceConnectionMessage createReply]", 0x4adcc, 0x4b814, 0, {0}},
+    {"-[BSXPCServiceConnectionMessage invalidate]", 0x4afe4, 0x4ba14, 0, {0}},
 };
 static const struct fl_cached_site fl_sites_24B8117_BackBoardServices[] = {
-    {0x2c4c, 0x3274, 1, {0xd1,0xcd,0xc7,0x69,0xce,0x09,0xe1,0xa6,0x82,0xbf,0x32,0xda,0x20,0x88,0x99,0x83,0x86,0x32,0x53,0x18,0xfd,0xb9,0xad,0x4a,0xab,0x00,0x39,0xbb,0x65,0x5e,0xcf,0x45}},   /* +[BKSHIDKeyboardService sharedInstance] */
-    {0x23ac8, 0x25534, 1, {0xd1,0x04,0xbe,0xc5,0x67,0x23,0x73,0x8a,0xd6,0xc6,0xed,0x2e,0xac,0x30,0xd3,0xa3,0xdb,0x13,0xdd,0x87,0x89,0x2d,0x4a,0xa1,0xc3,0xa8,0xc7,0xbd,0x07,0x44,0x2c,0x40}},   /* -[BKSHIDEventObserver _initWithConnectionFactory:] */
-    {0x4e838, 0x50088, 1, {0xf7,0xab,0x77,0x9a,0xea,0xe1,0xcf,0x65,0xef,0x0c,0x52,0xd8,0x92,0x73,0x2f,0x77,0xe5,0xad,0xff,0x31,0xfb,0x12,0x0d,0x28,0x29,0x7f,0x11,0xde,0x57,0x56,0xe3,0xc3}},   /* -[BKSHIDKeyboardDeviceProperties senderID] */
-    {0x53554, 0x55698, 1, {0xe7,0x08,0x9e,0xa6,0x6c,0x63,0xa0,0x2c,0xc3,0x49,0x7e,0x96,0x4a,0xc0,0x52,0xce,0xd7,0xfa,0xee,0xcb,0xcd,0xb8,0xa1,0xec,0x77,0x4f,0x55,0xc6,0x14,0xbb,0x32,0xac}},   /* -[BKSHIDEventDeliveryManager _initWithConnectionFactory:forTesting:] */
+    {"+[BKSHIDKeyboardService sharedInstance]", 0x2c4c, 0x3274, 1, {0xd1,0xcd,0xc7,0x69,0xce,0x09,0xe1,0xa6,0x82,0xbf,0x32,0xda,0x20,0x88,0x99,0x83,0x86,0x32,0x53,0x18,0xfd,0xb9,0xad,0x4a,0xab,0x00,0x39,0xbb,0x65,0x5e,0xcf,0x45}},
+    {"-[BKSHIDEventObserver _initWithConnectionFactory:]", 0x23ac8, 0x25534, 1, {0xd1,0x04,0xbe,0xc5,0x67,0x23,0x73,0x8a,0xd6,0xc6,0xed,0x2e,0xac,0x30,0xd3,0xa3,0xdb,0x13,0xdd,0x87,0x89,0x2d,0x4a,0xa1,0xc3,0xa8,0xc7,0xbd,0x07,0x44,0x2c,0x40}},
+    {"-[BKSHIDKeyboardDeviceProperties senderID]", 0x4e838, 0x50088, 1, {0xf7,0xab,0x77,0x9a,0xea,0xe1,0xcf,0x65,0xef,0x0c,0x52,0xd8,0x92,0x73,0x2f,0x77,0xe5,0xad,0xff,0x31,0xfb,0x12,0x0d,0x28,0x29,0x7f,0x11,0xde,0x57,0x56,0xe3,0xc3}},
+    {"-[BKSHIDEventDeliveryManager _initWithConnectionFactory:forTesting:]", 0x53554, 0x55698, 1, {0xe7,0x08,0x9e,0xa6,0x6c,0x63,0xa0,0x2c,0xc3,0x49,0x7e,0x96,0x4a,0xc0,0x52,0xce,0xd7,0xfa,0xee,0xcb,0xcd,0xb8,0xa1,0xec,0x77,0x4f,0x55,0xc6,0x14,0xbb,0x32,0xac}},
 };
 static const struct fl_cached_site fl_sites_24B8117_FrontBoardServices[] = {
-    {0x21208, 0x2316c, 0, {0}},   /* -[FBSSceneSettingsCore frame] */
-    {0x213f8, 0x2334c, 0, {0}},   /* -[FBSSceneSettingsCore interfaceOrientation] */
-    {0x21450, 0x233a0, 1, {0x3c,0x82,0x13,0xac,0x1c,0xae,0x31,0x93,0x73,0x7e,0x93,0xf1,0xc3,0x5f,0xee,0x1a,0xdd,0xdc,0xb5,0x71,0x38,0x7f,0x0b,0xdf,0x52,0xe8,0x52,0x21,0x55,0x0a,0x0f,0x21}},   /* -[FBSSceneSettingsCore setInterfaceOrientation:] */
-    {0x21990, 0x238b0, 0, {0}},   /* -[FBSSceneSettings bounds] */
-    {0x261d0, 0x27ef8, 0, {0}},   /* +[FBSSceneIdentityToken tokenWithHostEndpoint:workspace:identifier:] */
-    {0x26890, 0x28588, 0, {0}},   /* -[FBSSceneIdentityToken stringRepresentation] */
-    {0x2ac28, 0xeb40, 0, {0}},   /* -[FBSDisplayConfiguration hardwareIdentifier] */
-    {0x2bf2c, 0x29854, 0, {0}},   /* -[FBSSettingsDiff settingsByApplyingToMutableCopyOfSettings:] */
-    {0x41c24, 0x3ee3c, 0, {0}},   /* +[FBSWorkspaceServiceSpecification interface] */
-    {0x46be8, 0x43234, 0, {0}},   /* -[FBSSceneIdentity internalWorkspaceIdentifier] */
-    {0x46ffc, 0x435d4, 0, {0}},   /* -[FBSSceneIdentity identifier] */
-    {0x4ea54, 0x4ac08, 0, {0}},   /* -[FBSSceneLayer contextID] */
-    {0x4ea5c, 0x4ac10, 0, {0}},   /* -[FBSSceneLayer renderID] */
-    {0x4ea64, 0x4ac18, 0, {0}},   /* -[FBSSceneLayer type] */
-    {0x4ea6c, 0x4ac20, 0, {0}},   /* -[FBSSceneLayer alignment] */
-    {0x4ea98, 0x4ac30, 0, {0}},   /* -[FBSSceneLayer isCAContextLayer] */
-    {0x4eaa8, 0x4ac40, 0, {0}},   /* -[FBSSceneLayer isKeyboardLayer] */
-    {0x4eaf0, 0x4ac88, 0, {0}},   /* -[FBSSceneLayer level] */
-    {0x54704, 0x509f4, 0, {0}},   /* -[FBSSceneClientSettingsDiff settingsByApplyingToMutableCopyOfSettings:] */
-    {0x578f8, 0x53980, 0, {0}},   /* -[FBSSceneClientSettingsCore layers] */
+    {"-[FBSSceneSettingsCore frame]", 0x21208, 0x2316c, 0, {0}},
+    {"-[FBSSceneSettingsCore interfaceOrientation]", 0x213f8, 0x2334c, 0, {0}},
+    {"-[FBSSceneSettingsCore setInterfaceOrientation:]", 0x21450, 0x233a0, 1, {0x3c,0x82,0x13,0xac,0x1c,0xae,0x31,0x93,0x73,0x7e,0x93,0xf1,0xc3,0x5f,0xee,0x1a,0xdd,0xdc,0xb5,0x71,0x38,0x7f,0x0b,0xdf,0x52,0xe8,0x52,0x21,0x55,0x0a,0x0f,0x21}},
+    {"-[FBSSceneSettings bounds]", 0x21990, 0x238b0, 0, {0}},
+    {"+[FBSSceneIdentityToken tokenWithHostEndpoint:workspace:identifier:]", 0x261d0, 0x27ef8, 0, {0}},
+    {"-[FBSSceneIdentityToken stringRepresentation]", 0x26890, 0x28588, 0, {0}},
+    {"-[FBSDisplayConfiguration hardwareIdentifier]", 0x2ac28, 0xeb40, 0, {0}},
+    {"-[FBSSettingsDiff settingsByApplyingToMutableCopyOfSettings:]", 0x2bf2c, 0x29854, 0, {0}},
+    {"+[FBSWorkspaceServiceSpecification interface]", 0x41c24, 0x3ee3c, 0, {0}},
+    {"-[FBSSceneIdentity internalWorkspaceIdentifier]", 0x46be8, 0x43234, 0, {0}},
+    {"-[FBSSceneIdentity identifier]", 0x46ffc, 0x435d4, 0, {0}},
+    {"-[FBSSceneLayer contextID]", 0x4ea54, 0x4ac08, 0, {0}},
+    {"-[FBSSceneLayer renderID]", 0x4ea5c, 0x4ac10, 0, {0}},
+    {"-[FBSSceneLayer type]", 0x4ea64, 0x4ac18, 0, {0}},
+    {"-[FBSSceneLayer alignment]", 0x4ea6c, 0x4ac20, 0, {0}},
+    {"-[FBSSceneLayer isCAContextLayer]", 0x4ea98, 0x4ac30, 0, {0}},
+    {"-[FBSSceneLayer isKeyboardLayer]", 0x4eaa8, 0x4ac40, 0, {0}},
+    {"-[FBSSceneLayer level]", 0x4eaf0, 0x4ac88, 0, {0}},
+    {"-[FBSSceneClientSettingsDiff settingsByApplyingToMutableCopyOfSettings:]", 0x54704, 0x509f4, 0, {0}},
+    {"-[FBSSceneClientSettingsCore layers]", 0x578f8, 0x53980, 0, {0}},
 };
 static const struct fl_cached_site fl_sites_24B8117_UIKitServices[] = {
-    {0x13920, 0x13718, 1, {0x6d,0xd8,0xb8,0xc3,0x33,0x34,0x12,0x03,0xf8,0xa8,0xca,0x9c,0x1b,0xb1,0x3b,0x2b,0x57,0xa5,0x70,0xc1,0x5e,0xd4,0x49,0xdd,0xe1,0xeb,0xb8,0x77,0x4b,0xe3,0xcc,0x91}},   /* -[UISApplicationInitializationContext initWithMainDisplayContext:launchDisplayContext:deviceContext:persistedSceneIdentifiers:supportAppSceneRequests:] */
+    {"-[UISApplicationInitializationContext initWithMainDisplayContext:launchDisplayContext:deviceContext:persistedSceneIdentifiers:supportAppSceneRequests:]", 0x13920, 0x13718, 1, {0x6d,0xd8,0xb8,0xc3,0x33,0x34,0x12,0x03,0xf8,0xa8,0xca,0x9c,0x1b,0xb1,0x3b,0x2b,0x57,0xa5,0x70,0xc1,0x5e,0xd4,0x49,0xdd,0xe1,0xeb,0xb8,0x77,0x4b,0xe3,0xcc,0x91}},
 };
 static const struct fl_cached_site fl_sites_24B8117_QuartzCore[] = {
-    {0xa7d30, 0xc5284, 0, {0}},   /* _CARenderRelease */
-    {0xa7e08, 0xc535c, 0, {0}},   /* _CARenderContextById */
-    {0xa7e7c, 0xc53d0, 0, {0}},   /* _CARenderContextGetCommitSeed */
-    {0xa7e84, 0xc53d8, 0, {0}},   /* _CARenderContextGetChangedSeed */
-    {0xa83f0, 0xc5958, 0, {0}},   /* _CARenderNotificationAddObserver */
-    {0x13d850, 0x16800c, 0, {0}},   /* _CARenderServerCreateBuffer */
-    {0x13da14, 0x168104, 0, {0}},   /* _CARenderServerBufferGetTypeID */
-    {0x13db18, 0x1682a8, 0, {0}},   /* _CARenderServerGetBufferWidth */
-    {0x13db24, 0x1682b4, 0, {0}},   /* _CARenderServerGetBufferHeight */
-    {0x13db30, 0x1682c0, 0, {0}},   /* _CARenderServerGetBufferRowBytes */
-    {0x13db3c, 0x1682cc, 0, {0}},   /* _CARenderServerGetBufferData */
-    {0x13db4c, 0x1682dc, 0, {0}},   /* _CARenderServerGetBufferDataSize */
-    {0x13db5c, 0x1682ec, 0, {0}},   /* _CARenderServerGetServerPort */
-    {0x142590, 0x16cc9c, 0, {0}},   /* _CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags */
-    {0x1431cc, 0x16d8d8, 0, {0}},   /* _CARenderServerIsRunning */
-    {0x1431e0, 0x16d8ec, 0, {0}},   /* _CARenderServerStart */
-    {0x1db67c, 0x215c9c, 0, {0}},   /* -[CALayer(CALayerPrivate) inheritsTiming] */
-    {0x1db68c, 0x215cac, 0, {0}},   /* -[CALayer(CALayerPrivate) setInheritsTiming:] */
-    {0x208e9c, 0x24351c, 0, {0}},   /* -[CAWindowServer addDisplay:] */
-    {0x20988c, 0x244308, 0, {0}},   /* -[CAWindowServer displays] */
-    {0x20ad8c, 0x24561c, 0, {0}},   /* -[CAWindowServerDisplay bounds] */
-    {0x20ae64, 0x2456e4, 0, {0}},   /* -[CAWindowServerDisplay nativeSize] */
-    {0x20aee4, 0x24577c, 0, {0}},   /* -[CAWindowServerDisplay scale] */
-    {0x20b248, 0x245b04, 0, {0}},   /* -[CAWindowServerDisplay name] */
-    {0x20b284, 0x245b40, 0, {0}},   /* -[CAWindowServerDisplay displayId] */
-    {0x2104e8, 0x24b01c, 0, {0}},   /* -[CAWindowServerDisplay setDisablesUpdates:] */
-    {0x214ebc, 0x242e48, 0, {0}},   /* +[CAWindowServer serverWithOptions:] */
-    {0x214f14, 0x2433e4, 0, {0}},   /* +[CAWindowServer serverIfRunning] */
-    {0x215304, 0x24f390, 0, {0}},   /* -[CAWindowServerVirtualDisplay initWithOptions:] */
-    {0x2496d4, 0x2844d8, 0, {0}},   /* -[CALayerHost init] */
-    {0x249e30, 0x284de0, 0, {0}},   /* -[CALayerHost contextId] */
-    {0x249eac, 0x284e5c, 0, {0}},   /* -[CALayerHost setContextId:] */
-    {0x249f80, 0x284f30, 0, {0}},   /* -[CALayerHost hostingToken] */
-    {0x24a0bc, 0x28506c, 0, {0}},   /* -[CALayerHost inheritsSecurity] */
-    {0x24a11c, 0x2850cc, 0, {0}},   /* -[CALayerHost setInheritsSecurity:] */
-    {0x24a5b0, 0x285560, 0, {0}},   /* -[CALayerHost resizesHostedContext] */
-    {0x24a610, 0x28557c, 0, {0}},   /* -[CALayerHost setResizesHostedContext:] */
-    {0x267480, 0x2a4f8c, 0, {0}},   /* +[CATransaction(CATransactionPrivate) synchronize] */
-    {0x28f250, 0x2cddc0, 0, {0}},   /* -[CAContext invalidate] */
-    {0x28f2e8, 0x2cdf50, 0, {0}},   /* -[CAContext contextId] */
-    {0x28fb0c, 0x2ce748, 0, {0}},   /* -[CAContext layer] */
-    {0x28fb18, 0x2ce754, 0, {0}},   /* -[CAContext setLayer:] */
-    {0x2917b4, 0x2cd748, 0, {0}},   /* +[CAContext remoteContextWithOptions:] */
-    {0x2d1060, 0x30a180, 0, {0}},   /* _CATransform3DIdentity */
+    {"_CARenderRelease", 0xa7d30, 0xc5284, 0, {0}},
+    {"_CARenderContextById", 0xa7e08, 0xc535c, 0, {0}},
+    {"_CARenderContextGetCommitSeed", 0xa7e7c, 0xc53d0, 0, {0}},
+    {"_CARenderContextGetChangedSeed", 0xa7e84, 0xc53d8, 0, {0}},
+    {"_CARenderNotificationAddObserver", 0xa83f0, 0xc5958, 0, {0}},
+    {"_CARenderServerCreateBuffer", 0x13d850, 0x16800c, 0, {0}},
+    {"_CARenderServerBufferGetTypeID", 0x13da14, 0x168104, 0, {0}},
+    {"_CARenderServerGetBufferWidth", 0x13db18, 0x1682a8, 0, {0}},
+    {"_CARenderServerGetBufferHeight", 0x13db24, 0x1682b4, 0, {0}},
+    {"_CARenderServerGetBufferRowBytes", 0x13db30, 0x1682c0, 0, {0}},
+    {"_CARenderServerGetBufferData", 0x13db3c, 0x1682cc, 0, {0}},
+    {"_CARenderServerGetBufferDataSize", 0x13db4c, 0x1682dc, 0, {0}},
+    {"_CARenderServerGetServerPort", 0x13db5c, 0x1682ec, 0, {0}},
+    {"_CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags", 0x142590, 0x16cc9c, 0, {0}},
+    {"_CARenderServerIsRunning", 0x1431cc, 0x16d8d8, 0, {0}},
+    {"_CARenderServerStart", 0x1431e0, 0x16d8ec, 0, {0}},
+    {"-[CALayer(CALayerPrivate) inheritsTiming]", 0x1db67c, 0x215c9c, 0, {0}},
+    {"-[CALayer(CALayerPrivate) setInheritsTiming:]", 0x1db68c, 0x215cac, 0, {0}},
+    {"-[CAWindowServer addDisplay:]", 0x208e9c, 0x24351c, 0, {0}},
+    {"-[CAWindowServer displays]", 0x20988c, 0x244308, 0, {0}},
+    {"-[CAWindowServerDisplay bounds]", 0x20ad8c, 0x24561c, 0, {0}},
+    {"-[CAWindowServerDisplay nativeSize]", 0x20ae64, 0x2456e4, 0, {0}},
+    {"-[CAWindowServerDisplay scale]", 0x20aee4, 0x24577c, 0, {0}},
+    {"-[CAWindowServerDisplay name]", 0x20b248, 0x245b04, 0, {0}},
+    {"-[CAWindowServerDisplay displayId]", 0x20b284, 0x245b40, 0, {0}},
+    {"-[CAWindowServerDisplay setDisablesUpdates:]", 0x2104e8, 0x24b01c, 0, {0}},
+    {"+[CAWindowServer serverWithOptions:]", 0x214ebc, 0x242e48, 0, {0}},
+    {"+[CAWindowServer serverIfRunning]", 0x214f14, 0x2433e4, 0, {0}},
+    {"-[CAWindowServerVirtualDisplay initWithOptions:]", 0x215304, 0x24f390, 0, {0}},
+    {"-[CALayerHost init]", 0x2496d4, 0x2844d8, 0, {0}},
+    {"-[CALayerHost contextId]", 0x249e30, 0x284de0, 0, {0}},
+    {"-[CALayerHost setContextId:]", 0x249eac, 0x284e5c, 0, {0}},
+    {"-[CALayerHost hostingToken]", 0x249f80, 0x284f30, 0, {0}},
+    {"-[CALayerHost inheritsSecurity]", 0x24a0bc, 0x28506c, 0, {0}},
+    {"-[CALayerHost setInheritsSecurity:]", 0x24a11c, 0x2850cc, 0, {0}},
+    {"-[CALayerHost resizesHostedContext]", 0x24a5b0, 0x285560, 0, {0}},
+    {"-[CALayerHost setResizesHostedContext:]", 0x24a610, 0x28557c, 0, {0}},
+    {"+[CATransaction(CATransactionPrivate) synchronize]", 0x267480, 0x2a4f8c, 0, {0}},
+    {"-[CAContext invalidate]", 0x28f250, 0x2cddc0, 0, {0}},
+    {"-[CAContext contextId]", 0x28f2e8, 0x2cdf50, 0, {0}},
+    {"-[CAContext layer]", 0x28fb0c, 0x2ce748, 0, {0}},
+    {"-[CAContext setLayer:]", 0x28fb18, 0x2ce754, 0, {0}},
+    {"+[CAContext remoteContextWithOptions:]", 0x2917b4, 0x2cd748, 0, {0}},
+    {"_CATransform3DIdentity", 0x2d1060, 0x30a180, 0, {0}},
 };
 static const struct fl_cached_image fl_cached_images[] = {
     {"24B8117", "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard", "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
@@ -195,13 +197,36 @@ FL_CACHED uintptr_t fl_cached_offset(const void *header, uintptr_t offset) {
     const struct fl_cached_site *site = fl_cached_site_at(image, offset);
     return site ? site->here : 0;
 }
+/* The caller refuses the method at LIVE, for a reason that lies in the rows: say which and why, once a method and process (a check may run
+ * for every picture). Without it the phone only shows nothing: MEASURED with one wrong row, `up` waited its 300 s and could not say why.
+ * The line begins as frostline_errors.KIT_ROW does, which `up` looks for. Always 0. */
+FL_CACHED int fl_cached_refuse(const struct fl_cached_image *image, const struct fl_cached_site *site, uintptr_t offset, uintptr_t at) {
+    static _Atomic uint64_t said[sizeof(fl_cached_images) / sizeof(fl_cached_images[0])];
+    const uint64_t bit = 1ull << (site ? (size_t)(site - image->sites) % 63 : 63);
+    if (atomic_fetch_or(&said[image - fl_cached_images], bit) & bit) return 0;
+    if (!site) fprintf(stderr, "frostline-kit-row refused: iOS build %s, %s: no row for the method at 0x%lx of the default runtime\n",
+                       image->build, image->install, (unsigned long)offset);
+    else if (at != site->here) fprintf(stderr, "frostline-kit-row refused: iOS build %s, %s: %s lies at 0x%lx, its row says 0x%lx\n",
+                                       image->build, image->install, site->name, (unsigned long)at, (unsigned long)site->here);
+    else fprintf(stderr, "frostline-kit-row refused: iOS build %s, %s: %s %s\n", image->build, image->install, site->name,
+                 site->has_code ? "begins with other bytes than its row says" : "has no first bytes in its row, and this check compares them");
+    return 0;
+}
+/* 1: the method at LIVE lies where this kit knows the one that the default runtime has at OFFSET */
+FL_CACHED int fl_cached_at(const void *header, uintptr_t offset, const void *live) {
+    const uintptr_t at = (uintptr_t)live - (uintptr_t)header;
+    if (at == fl_cached_offset(header, offset)) return 1;
+    const struct fl_cached_image *image = fl_cached_image_at(header);
+    return image ? fl_cached_refuse(image, fl_cached_site_at(image, offset), offset, at) : 0;
+}
 /* 1: the 32 bytes at LIVE are the ones this kit knows for the method that the default runtime has at OFFSET */
 FL_CACHED int fl_cached_code_same(const void *header, uintptr_t offset, const void *live) {
-    const struct fl_cached_site *site = fl_cached_site_at(fl_cached_image_at(header), offset);
+    const struct fl_cached_image *image = fl_cached_image_at(header);
+    const struct fl_cached_site *site = fl_cached_site_at(image, offset);
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    if (!site || !site->has_code || (uintptr_t)live - (uintptr_t)header != site->here) return 0;
-    CC_SHA256(live, 32, digest);
-    return !memcmp(digest, site->code_sha256, sizeof(digest));
+    if (!image || !fl_cached_at(header, offset, live)) return 0;
+    if (site && site->has_code && !memcmp(CC_SHA256(live, 32, digest), site->code_sha256, sizeof(digest))) return 1;
+    return fl_cached_refuse(image, site, offset, (uintptr_t)live - (uintptr_t)header);
 }
 
 /* the image that the mapped library cache has under the install path PATH, or NULL. Asked before anything is loaded: dyld maps the

@@ -90,7 +90,7 @@ static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, uintptr_t offset, NSS
     IMP imp=m?method_getImplementation(m):NULL;Dl_info a={0},b={0};
     if(!imp || !dladdr((const void *)imp,&a) || !dladdr((__bridge const void *)cls,&b) ||
        !a.dli_fname || a.dli_fbase!=b.dli_fbase ||
-       (uintptr_t)imp-(uintptr_t)a.dli_fbase!=fl_cached_offset(a.dli_fbase,offset))return NO;
+       !fl_cached_at(a.dli_fbase,offset,(const void *)imp))return NO;
     NSString *expected=cls==objc_getClass("BSAuditToken")?hashes[0]:
         cls==objc_getClass("BKSHIDEventDeliveryManager")?hashes[2]:hashes[1];
     const struct fl_cached_image *cached=fl_cached_image_at(a.dli_fbase);

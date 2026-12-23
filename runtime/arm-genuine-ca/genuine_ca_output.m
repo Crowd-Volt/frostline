@@ -544,8 +544,7 @@ static int cvdmg_contains(const int32_t o[4],const int32_t i[4]) {
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
 #define dladdr cvMemoDladdr
 static BOOL at(const void *function,const void *base,uintptr_t offset) {
-    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base &&
-        (uintptr_t)function-(uintptr_t)base==fl_cached_offset(base,offset);
+    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base && fl_cached_at(base,offset,function);
 }
 static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
                    const void *base,uintptr_t offset) {

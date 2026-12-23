@@ -81,7 +81,7 @@ static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, const char *types,
     if(!actual || strcmp(actual,types) || !imp ||
        !dladdr((const void *)imp,&a) || !dladdr((__bridge const void *)cls,&b) ||
        !a.dli_fname || a.dli_fbase!=b.dli_fbase ||
-       (uintptr_t)imp-(uintptr_t)a.dli_fbase!=fl_cached_offset(a.dli_fbase,offset))return NO;
+       !fl_cached_at(a.dli_fbase,offset,(const void *)imp))return NO;
     const struct fl_cached_image *cached=fl_cached_image_at(a.dli_fbase);
     if(cached)return fl_cached_is(cached,expected.UTF8String) && fl_cached_code_same(a.dli_fbase,offset,(const void *)imp);
     unsigned char code[32];int fd=open(path.fileSystemRepresentation,O_RDONLY);

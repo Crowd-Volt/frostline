@@ -66,6 +66,7 @@ int main(int argc, char **argv) {
     char word[16], path[200]; unsigned long image, a, b;
     while (scanf("%15s", word) == 1) {
         if (!strcmp(word, "offset") && scanf("%lx %lx", &image, &a) == 2) printf("0x%lx\n", (unsigned long)fl_cached_offset(cache + image, a));
+        else if (!strcmp(word, "at") && scanf("%lx %lx %lx", &image, &a, &b) == 3) printf("%d\n", fl_cached_at(cache + image, a, cache + image + b));
         else if (!strcmp(word, "code") && scanf("%lx %lx %lx", &image, &a, &b) == 3) printf("%d\n", fl_cached_code_same(cache + image, a, cache + image + b));
         else if (!strcmp(word, "is") && scanf("%lx %199s", &image, path) == 2) printf("%d\n", fl_cached_is(fl_cached_image_at(cache + image), path));
         else if (!strcmp(word, "path") && scanf("%199s", path) == 1) { const struct fl_cached_image *i = fl_cached_path(path); printf("%s\n", i ? i->build : "file"); }
@@ -151,15 +152,23 @@ class TheHeader(unittest.TestCase):
         if r.returncode:
             raise AssertionError(r.stderr)
 
-    def ask(self, *questions, image=None, mapped=True):
+    def ask(self, *questions, image=None, mapped=True, said=''):
         d = Path(self.tmp.name)
         (d / 'cache').write_bytes(cache(IMAGES) if image is None else image)
         r = subprocess.run([str(d / 'main'), str(d / 'cache'), *([] if mapped else ['none'])], input='\n'.join(questions), capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.replace('frostline-kit-row refused: iOS build T1, %s: ' % BASE_BOARD, ''), said)
         return r.stdout.split()
 
     def test_an_image_with_rows_answers_with_this_builds_place(self):
         self.assertEqual(self.ask('offset %x 100' % BB, 'offset %x 180' % BB), ['0x240', '0x300'])
+
+    def test_a_method_at_another_place_than_its_row_says_is_refused_in_words_once(self):
+        self.assertEqual(self.ask('at %x 100 240' % BB, 'at %x 180 300' % BB, 'at %x 100 100' % OTHER, 'at %x 100 104' % OTHER, 'at %x 100 104' % FILE),
+                         ['1', '1', '1', '0', '0'])   # an image without rows is refused as before, by its caller's own words
+        self.assertEqual(self.ask(*['at %x 100 244' % BB] * 3, 'at %x 180 304' % BB, 'at %x 104 104' % BB, 'at %x 108 0' % BB, said=(
+            '-[A one] lies at 0x244, its row says 0x240\n-[A two] lies at 0x304, its row says 0x300\nno row for the method at 0x104 of the default runtime\n')),
+            ['0'] * 5 + ['1'])
 
     def test_a_method_without_a_row_is_nowhere(self):
         self.assertEqual(self.ask('offset %x 104' % BB, 'offset %x 240' % BB, 'offset %x 100' % QC), ['0x0', '0x0', '0x0'])
@@ -171,11 +180,13 @@ class TheHeader(unittest.TestCase):
         other = cache(IMAGES)
         other[BB + 0x31f] ^= 1
         ask = ['code %x 180 300' % BB]
-        self.assertEqual((self.ask(*ask), self.ask(*ask, image=other)), (['1'], ['0']))
+        self.assertEqual((self.ask(*ask), self.ask(*ask * 2, image=other, said='-[A two] begins with other bytes than its row says\n')), (['1'], ['0', '0']))
         # the right bytes elsewhere; a row that has none; no row; an image without rows
         copied = cache(IMAGES)
         copied[BB + 0x400:BB + 0x420] = bytes(range(32))
-        self.assertEqual(self.ask('code %x 180 400' % BB, 'code %x 100 240' % BB, 'code %x 104 300' % BB, 'code %x 180 300' % OTHER, image=copied), ['0'] * 4)
+        self.assertEqual(self.ask('code %x 180 400' % BB, 'code %x 100 240' % BB, 'code %x 104 300' % BB, 'code %x 180 300' % OTHER, image=copied, said=(
+            '-[A two] lies at 0x400, its row says 0x300\n-[A one] has no first bytes in its row, and this check compares them\n'
+            'no row for the method at 0x104 of the default runtime\n')), ['0'] * 4)
 
     def test_a_check_that_names_one_framework_takes_no_other(self):
         self.assertEqual(self.ask('is %x %s' % (BB, 'a' * 64), 'is %x %s' % (QC, 'a' * 64), 'is %x %s' % (QC, 'b' * 64), 'is %x %s' % (OTHER, 'a' * 64)),
@@ -287,6 +298,7 @@ class TheSources(unittest.TestCase):
             text = (REPO / 'runtime' / source).read_text()
             with self.subTest(source):
                 self.assertIn('cached_images.h"', text)
+                self.assertNotIn('fl_cached_offset(', text, 'fl_cached_at says why it refuses')
                 raw = [line for line in text.split('\n') if re.search(r'(base|delta)\s*[!=]=\s*offset\b', line)]
                 self.assertEqual(raw, ['        (uintptr_t)implementation - (uintptr_t)binding.dli_fbase != offset ||'] if source == C.LISTENER else [])
 

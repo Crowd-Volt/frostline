@@ -389,7 +389,7 @@ static BOOL methodOrigin(const char *name, SEL selector, BOOL classMethod, uintp
     IMP implementation=method ? method_getImplementation(method) : NULL;
     return implementation && dladdr((const void *)implementation,&methodInfo) &&
         dladdr((__bridge const void *)cls,&classInfo) && methodInfo.dli_fbase==classInfo.dli_fbase &&
-        (uintptr_t)implementation-(uintptr_t)methodInfo.dli_fbase==fl_cached_offset(methodInfo.dli_fbase,offset);
+        fl_cached_at(methodInfo.dli_fbase,offset,(const void *)implementation);
 }
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
 /* FrontBoardServices a24a988d: FBSSceneSettingsCore -setInterfaceOrientation:
@@ -423,7 +423,7 @@ static BOOL ownedFBSDispatch(id object, SEL selector, const char *types, uintptr
         impInfo.dli_fbase!=coreInfo.dli_fbase) return NO;
     uintptr_t delta=(uintptr_t)imp-(uintptr_t)impInfo.dli_fbase;
     if (actualOffset) *actualOffset=delta;
-    return !offset || delta==fl_cached_offset(impInfo.dli_fbase,offset);
+    return !offset || fl_cached_at(impInfo.dli_fbase,offset,(const void *)imp);
 }
 static NSArray *ownedRectArray(CGRect r) {
     return @[@(r.origin.x),@(r.origin.y),@(r.size.width),@(r.size.height)];

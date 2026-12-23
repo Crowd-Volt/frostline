@@ -92,7 +92,7 @@ static BOOL cvMethodOrigin(const char *name, SEL selector, BOOL classMethod,
     return implementation && dladdr((const void *)implementation, &methodInfo) &&
         dladdr((__bridge const void *)cls, &classInfo) &&
         methodInfo.dli_fbase == classInfo.dli_fbase &&
-        (uintptr_t)implementation - (uintptr_t)methodInfo.dli_fbase == fl_cached_offset(methodInfo.dli_fbase, offset);
+        fl_cached_at(methodInfo.dli_fbase, offset, (const void *)implementation);
 }
 
 /* Declarations for the genuine selectors, with the exact pinned encodings. */

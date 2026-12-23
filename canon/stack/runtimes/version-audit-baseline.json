@@ -550,7 +550,7 @@
   "runtime/arm-genuine-ca/cached_images.h": {
    "offset": {
     "count": 103,
-    "digest": "b96f00169291df6dafa9931b232daf0158684f2dc9080c9600e8c33b86c2b6df"
+    "digest": "e40f1fddf6c9e5237debcb39df7e8cc0a6300d229b471fe452cc2bdb2540dc51"
    }
   },
   "runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": {

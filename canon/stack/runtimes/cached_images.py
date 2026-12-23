@@ -245,7 +245,7 @@ def c_block(docs: dict[str, dict]) -> str:
             table = 'fl_sites_%s_%s' % (build, install.rsplit('/', 1)[1])
             if image['methods']:
                 out.append('static const struct fl_cached_site %s[] = {' % table)
-                out += ['    {%s, %s, %d, %s},   /* %s */' % (r[1], r[2], len(r) == 4, c_bytes(r[3]) if len(r) == 4 else '{0}', r[0])
+                out += ['    {"%s", %s, %s, %d, %s},' % (r[0], r[1], r[2], len(r) == 4, c_bytes(r[3]) if len(r) == 4 else '{0}')
                         for r in image['methods']]
                 out.append('};')
             images.append('    {"%s", "%s", "%s",\n     %s, %s, %d},' % (build, install, image['file_sha256'], c_bytes(image['uuid']),
