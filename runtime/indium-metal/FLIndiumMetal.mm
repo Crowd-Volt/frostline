@@ -364,8 +364,8 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     catch (const std::exception& e) { FLLOG("texture view: %s", e.what()); return nil; }
 }
 @end
-// the texture over an IOSurface that t is, or is a view of; nil for any other
-static FLITexture *fl_over_surface(FLITexture *t) { FLITexture *r = t && !t->_surface ? t->_parent : t; return r && r->_surface ? r : nil; }
+// the texture over an IOSurface that t is, or is a view of (or a view of a view); nil for any other
+static FLITexture *fl_over_surface(FLITexture *t) { while (t && !t->_surface) t = t->_parent; return t; }
 
 static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) {
     Indium::TextureDescriptor td {};
@@ -1074,16 +1074,17 @@ static dispatch_queue_t fl_present_queue(void) {
 // lab 3 v54 L3-0305: copy a texture's level 0 into its IOSurface (row by row: the surface's rows may be padded)
 static dispatch_queue_t fl_present_queue(void);
 static void fl_surface_refresh(FLITexture *t);
+static size_t fl_surface_bpe(MTLPixelFormat f);
 static void fl_surface_writeback(FLITexture *t) {
-    FLITexture *root = t->_surface ? t : t->_parent;
+    FLITexture *root = fl_over_surface(t);
     IOSurfaceRef s = root->_surface;
     if (root->_plane) {   // metal-batch 12-06: the copy below writes the surface's base (plane 0); a plane's texture is never written back
         static std::atomic<long> pl{0}; if (++pl <= 3) FLLOG("iosurface writeback skipped: texture of plane %lu", (unsigned long)root->_plane);
         return;
     }
-    size_t bpe = fl_bpp(root->_fmt), sw = IOSurfaceGetWidth(s), sh = IOSurfaceGetHeight(s), sbpr = IOSurfaceGetBytesPerRow(s);
+    size_t bpe = fl_surface_bpe(root->_fmt), sw = IOSurfaceGetWidth(s), sh = IOSurfaceGetHeight(s), sbpr = IOSurfaceGetBytesPerRow(s);
     size_t w = MIN(root->_w, sw), h = MIN(root->_h, sh), rb = w * bpe, n = rb * h;
-    if (!w || !h || IOSurfaceGetBytesPerElement(s) != bpe || rb > sbpr) {
+    if (!bpe || !w || !h || IOSurfaceGetBytesPerElement(s) != bpe || rb > sbpr) {
         static std::atomic<long> bad{0}; if (++bad <= 3) FLLOG("iosurface writeback skipped: texture %lux%lu fmt=%lu, surface %zux%zu bpe=%zu bpr=%zu",
             (unsigned long)root->_w, (unsigned long)root->_h, (unsigned long)root->_fmt, sw, sh, (size_t)IOSurfaceGetBytesPerElement(s), sbpr);
         return;
@@ -1271,7 +1272,7 @@ static bool fl_cb_order(void) {
     for (id r in refs) {
         if (![r isKindOfClass:[FLITexture class]]) continue;
         FLITexture *t = (FLITexture *)r;
-        if (t->_lastWriter == self && (t->_surface || (t->_parent && t->_parent->_surface))) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
+        if (t->_lastWriter == self && fl_over_surface(t)) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
     }
     for (FLITexture *t in painted) if (![surfaces containsObject:t]) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
     return surfaces;
@@ -2094,18 +2095,23 @@ static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
 // shared storage, uploads nothing and logs (the texture stays zero, as before): a private texture would wait on a blit, and
 // from a completion handler that blit could never run. The texture is GPU memory of its own: CPU writes reach it at the next
 // commit that uses it, and GPU writes reach the surface by fl_surface_writeback, which records the seed it leaves.
-// The element size of the colour formats a texture over an IOSurface plane can have (CoreVideo's Metal-compatible formats);
-// 0 for any other: the upload refuses it rather than guess a size.
+// The element size of the colour formats a texture over an IOSurface plane can have: CoreVideo's Metal-compatible ones, and the others of the
+// same sizes, which an app may ask for over a surface of its own. 0 for any other: neither the copy in nor the copy back guesses a size, and
+// both ask here, so what a kernel writes in part is never copied back over pixels that were not copied in.
 static size_t fl_surface_bpe(MTLPixelFormat f) {
     switch (f) {
-        case MTLPixelFormatA8Unorm: case MTLPixelFormatR8Unorm: case MTLPixelFormatR8Unorm_sRGB: case MTLPixelFormatR8Uint: return 1;
-        case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Float: case MTLPixelFormatR16Uint: case MTLPixelFormatRG8Unorm:
-        case MTLPixelFormatRG8Unorm_sRGB: case MTLPixelFormatRG8Uint: return 2;
-        case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB:
-        case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatBGR10A2Unorm: case MTLPixelFormatRG16Unorm: case MTLPixelFormatRG16Float:
-        case MTLPixelFormatR32Float: case MTLPixelFormatR32Uint: return 4;
-        case MTLPixelFormatRGBA16Float: case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRG32Float: return 8;
-        case MTLPixelFormatRGBA32Float: return 16;
+        case MTLPixelFormatA8Unorm: case MTLPixelFormatR8Unorm: case MTLPixelFormatR8Unorm_sRGB: case MTLPixelFormatR8Snorm: case MTLPixelFormatR8Uint:
+        case MTLPixelFormatR8Sint: return 1;
+        case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Snorm: case MTLPixelFormatR16Float: case MTLPixelFormatR16Uint: case MTLPixelFormatR16Sint:
+        case MTLPixelFormatRG8Unorm: case MTLPixelFormatRG8Unorm_sRGB: case MTLPixelFormatRG8Snorm: case MTLPixelFormatRG8Uint: case MTLPixelFormatRG8Sint: return 2;
+        case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatRGBA8Snorm: case MTLPixelFormatRGBA8Uint: case MTLPixelFormatRGBA8Sint:
+        case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB: case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatBGR10A2Unorm: case MTLPixelFormatRGB10A2Uint:
+        case MTLPixelFormatRG11B10Float: case MTLPixelFormatRGB9E5Float: case MTLPixelFormatBGR10_XR: case MTLPixelFormatBGR10_XR_sRGB:
+        case MTLPixelFormatRG16Unorm: case MTLPixelFormatRG16Snorm: case MTLPixelFormatRG16Float: case MTLPixelFormatRG16Uint: case MTLPixelFormatRG16Sint:
+        case MTLPixelFormatR32Float: case MTLPixelFormatR32Uint: case MTLPixelFormatR32Sint: return 4;
+        case MTLPixelFormatRGBA16Float: case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRGBA16Snorm: case MTLPixelFormatRGBA16Uint: case MTLPixelFormatRGBA16Sint:
+        case MTLPixelFormatRG32Float: case MTLPixelFormatRG32Uint: case MTLPixelFormatRG32Sint: return 8;
+        case MTLPixelFormatRGBA32Float: case MTLPixelFormatRGBA32Uint: case MTLPixelFormatRGBA32Sint: return 16;
         default: return 0;
     }
 }
