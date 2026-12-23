@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 13:12:19 +0000
+Subject: [PATCH] fix(emulation): dispatch sources on a serial queue
+ see processes, signals and files (D376)
+
+What: a workloop takes EVFILT_PROC, EVFILT_SIGNAL and EVFILT_VNODE registrations and delivers their events; libkqueue keeps two
+EV_UDATA_SPECIFIC registrations of one process or signal apart by udata.
+
+Why: libdispatch registers a source whose target is a serial queue on that queue's workloop. The workloop accepted Mach ports,
+timers, reads and writes and answered ENOTSUP to the rest, which libdispatch does not report: the source looked registered and
+its handler never ran. XNU takes every filter there, and keys a udata-specific knote by (ident, filter, udata). A watch's event
+is one state of one registration, so it is delivered while that registration exists; the exit of a process ends its watch
+(EV_ONESHOT), here as in the backend. close() ends a file watch as it ends a read.
+
+Two sources on one signal still share its deliveries here (each reads its own signalfd); D386 ends that.
+
+Evidence: guest probe dispatch_serial_watch, and the pull request.
+
+Origin: written for this tree; the key of knote_cmp follows x86sim/darling-libkqueue 3727dd14 (GPL-3.0-or-later).
+---
+ src/external/libkqueue/src/common/kevent.c    |  2 +-
+ src/external/libkqueue/src/common/knote.c     | 43 +++++++++++++-
+ src/external/libkqueue/src/common/private.h   |  1 +
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 56 ++++++++++++-------
+ 4 files changed, 81 insertions(+), 21 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index 5bcb398..874054e 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -351,7 +351,7 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+ 
+     dbg_printf("src=%s", kevent_dump(src));
+ 
+-    kn = knote_lookup(filt, src->ident);
++    kn = knote_lookup_kev(filt, src);
+     dbg_printf("knote_lookup: ident %d == %p", (int)src->ident, kn);
+ 
+     /* lab 3 0221: see udata_ghost_find above */
+diff --git a/src/external/libkqueue/src/common/knote.c b/src/external/libkqueue/src/common/knote.c
+index 3f46333..a42162c 100644
+--- a/src/external/libkqueue/src/common/knote.c
++++ b/src/external/libkqueue/src/common/knote.c
+@@ -30,10 +30,28 @@ knote_init(void)
+ //    return (mem_init(sizeof(struct knote), 1024));
+ }
+ 
++/* XNU keys a udata-specific knote by (ident, filter, udata): two dispatch sources on one process are two registrations and
++ * both fire. Here for EVFILT_PROC and EVFILT_SIGNAL, whose idents are not descriptors and whose knotes own their channel;
++ * the other filters keep one knote per ident (lab 3 0221, kevent.c). After x86sim/darling-libkqueue 3727dd14. */
++static int
++knote_own_key(const struct kevent64_s *kev)
++{
++    return ((kev->flags & EV_UDATA_SPECIFIC) && (kev->filter == EVFILT_PROC || kev->filter == EVFILT_SIGNAL));
++}
++
+ static int
+ knote_cmp(struct knote *a, struct knote *b)
+ {
+-    return memcmp(&a->kev.ident, &b->kev.ident, sizeof(a->kev.ident)); 
++    int rv = memcmp(&a->kev.ident, &b->kev.ident, sizeof(a->kev.ident));
++    if (rv != 0)
++        return (rv);
++    /* the plain registration first, then the udata-specific ones by udata (see knote_own_key) */
++    int as = knote_own_key(&a->kev), bs = knote_own_key(&b->kev);
++    if (as != bs)
++        return (as - bs);
++    if (as && a->kev.udata != b->kev.udata)
++        return (a->kev.udata < b->kev.udata ? -1 : 1);
++    return (0);
+ }
+ 
+ RB_GENERATE(knt, knote, kn_entries, knote_cmp)
+@@ -95,7 +113,11 @@ knote_delete(struct filter *filt, struct knote *kn)
+      * Verify that the knote wasn't removed by another
+      * thread before we acquired the knotelist lock.
+      */
++    memset(&query, 0, sizeof(query));
+     query.kev.ident = kn->kev.ident;
++    query.kev.filter = kn->kev.filter;
++    query.kev.flags = kn->kev.flags;
++    query.kev.udata = kn->kev.udata;
+     pthread_rwlock_wrlock(&filt->kf_knote_mtx);
+     tmp = RB_FIND(knt, &filt->kf_knote, &query);
+     if (tmp == kn) {
+@@ -118,6 +140,7 @@ knote_lookup(struct filter *filt, uintptr_t ident)
+     struct knote query;
+     struct knote *ent = NULL;
+ 
++    memset(&query, 0, sizeof(query));
+     query.kev.ident = ident;
+ 
+     pthread_rwlock_rdlock(&filt->kf_knote_mtx);
+@@ -128,6 +151,24 @@ knote_lookup(struct filter *filt, uintptr_t ident)
+ 
+     return (ent);
+ }
++
++/* the registration a change names: by udata too where that is part of the key */
++struct knote *
++knote_lookup_kev(struct filter *filt, const struct kevent64_s *kev)
++{
++    struct knote query;
++    struct knote *ent;
++
++    memset(&query, 0, sizeof(query));
++    query.kev.ident = kev->ident;
++    query.kev.filter = kev->filter;
++    query.kev.flags = kev->flags;
++    query.kev.udata = kev->udata;
++    pthread_rwlock_rdlock(&filt->kf_knote_mtx);
++    ent = RB_FIND(knt, &filt->kf_knote, &query);
++    pthread_rwlock_unlock(&filt->kf_knote_mtx);
++    return (ent);
++}
+     
+ #if DEADWOOD
+ struct knote *
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index 056f4c8..b5970b7 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -253,6 +253,7 @@ void darling_inotify_pool_atfork(void);   /* D390, linux/vnode.c */
+  * knote internal API
+  */
+ struct knote * knote_lookup(struct filter *, uintptr_t);
++struct knote * knote_lookup_kev(struct filter *, const struct kevent64_s *);
+ //DEADWOOD: struct knote * knote_get_by_data(struct filter *filt, intptr_t);
+ struct knote * knote_new(void);
+ /* EVFILT_SOCK (src/linux/sock.c): wakes a knote to look at its socket again */
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 33bb94f..2b8455b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -403,11 +403,19 @@ static struct wl_record *wl_find(uint64_t id) {
+ static int wl_filter_is_fd(int filter) {
+     return filter==EVFILT_READ || filter==EVFILT_WRITE || filter==EVFILT_SOCK;
+ }
++/* A dispatch source on a serial queue registers on that queue's workloop (libdispatch _dispatch_unote_register_direct).
++ * Watches: process, signal and file events. Their event is one state of one registration, so it is delivered as long as the
++ * registration it came from exists (by identity, as for a Mach port), whatever was touched since. */
++static int wl_is_watch(int filter) {
++    return filter==EVFILT_PROC || filter==EVFILT_SIGNAL || filter==EVFILT_VNODE;
++}
++static int wl_is_native(int filter) {
++    return filter==EVFILT_MACHPORT || filter==EVFILT_TIMER || wl_filter_is_fd(filter) || wl_is_watch(filter);
++}
+ static int wl_native_needed(const struct kevent_qos_s *input,int nchanges,
+         unsigned flags,int nevents) {
+     for(int i=0;i<nchanges;i++)
+-        if(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER ||
+-           wl_filter_is_fd(input[i].filter))return 1;
++        if(wl_is_native(input[i].filter))return 1;
+     /* ERROR_EVENTS suppresses the synchronous native copyout. */
+     return !(flags&KEVENT_FLAG_ERROR_EVENTS) && nevents>0;
+ }
+@@ -797,6 +805,11 @@ static int wl_claim_events(struct wl_record *w,struct kevent_qos_s *events,
+                     if(WL_NN(w,j)->pending_generation==generations[i])
+                         WL_NN(w,j)->pending_generation=0;
+             }
++        } else if(generations && wl_is_watch(events[i].filter)) {
++            valid=0;   /* a removed watch's owner may be gone: its udata must not reach libdispatch */
++            for(int j=0;j<wl_ncap(w) && !valid;j++)
++                valid=WL_NN(w,j)->used && !WL_NN(w,j)->closed && WL_NN(w,j)->filter==events[i].filter &&
++                    WL_NN(w,j)->identity==generations[i];
+         } else if(generations && events[i].filter==EVFILT_MACHPORT) {
+             valid=0;
+             for(int j=0;j<wl_ncap(w);j++)
+@@ -831,7 +844,10 @@ static void wl_commit_events(struct wl_record *w,const struct kevent_qos_s *even
+             if(events[i].filter==EVFILT_TIMER && nn->pending_generation==generations[i])nn->pending_generation=0;
+             /* D231: this event now belongs to a worker; a delivered EV_DISPATCH knote is disabled (XNU knote_process). */
+             if(nn->used && (nn->regflags&EV_DISPATCH) && nn->filter==events[i].filter && nn->udata==events[i].udata &&
+-               (events[i].filter==EVFILT_MACHPORT?nn->identity:nn->generation)==generations[i])nn->disabled=1;
++               (events[i].filter==EVFILT_MACHPORT || wl_is_watch(events[i].filter)?nn->identity:nn->generation)==generations[i])nn->disabled=1;
++            /* a process's exit ends its watch (EV_ONESHOT): the backend has dropped it, so does the record */
++            if(nn->used && wl_is_watch(events[i].filter) && (events[i].flags&EV_ONESHOT) && nn->filter==events[i].filter &&
++               nn->identity==generations[i])*nn=(struct wl_native_note){0};
+         }
+     }
+ }
+@@ -932,15 +948,15 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+              * non-NULL) does this; a synchronous copyout hands its records to
+              * the caller under the same lock and needs no pending state. */
+             if(generations) {
+-                generations[i]=raw[i].filter==EVFILT_MACHPORT?WL_NN(w,j)->identity:
++                generations[i]=raw[i].filter==EVFILT_MACHPORT || wl_is_watch(raw[i].filter)?WL_NN(w,j)->identity:
+                     WL_NN(w,j)->generation;
+-                if(events[i].filter==EVFILT_TIMER)
++                if(events[i].filter==EVFILT_TIMER || (wl_is_watch(events[i].filter) && (events[i].flags&EV_ONESHOT)))
+                     WL_NN(w,j)->pending_generation=WL_NN(w,j)->generation;
+-            } else if(WL_NN(w,j)->regflags&EV_DISPATCH)WL_NN(w,j)->disabled=1; /* D231: copied out to its caller */
++            } else if(wl_is_watch(events[i].filter) && (events[i].flags&EV_ONESHOT))*WL_NN(w,j)=(struct wl_native_note){0};
++            else if(WL_NN(w,j)->regflags&EV_DISPATCH)WL_NN(w,j)->disabled=1; /* D231: copied out to its caller */
+             found=1;break;
+         }
+-        if(!found || (events[i].filter!=EVFILT_MACHPORT && events[i].filter!=EVFILT_TIMER &&
+-            !wl_filter_is_fd(events[i].filter)))return EIO;
++        if(!found || !wl_is_native(events[i].filter))return EIO;
+         if(events[i].filter==EVFILT_MACHPORT) {
+             uint64_t extra[2];
+             if(darling_kqueue_event_metadata(&raw[i],extra))return EIO;
+@@ -1165,7 +1181,7 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         for(int j=0;j<wl_ncap(w);j++) {
+             struct wl_native_note *n=WL_NN(w,j);
+             if(!n->used || n->closed || n->ident!=(uint64_t)fd || n->identity>before ||   /* D301: when it was added */
+-               !wl_filter_is_fd(n->filter))continue;
++               (!wl_filter_is_fd(n->filter) && n->filter!=EVFILT_VNODE))continue;
+             n->closed=1;closed=1;
+             static unsigned long long reports;unsigned long long reports_n;
+             if(getenv("DARLING_TRACE_KEVENT") && (reports_n=__frostline_diag_due(&reports,32)))
+@@ -1217,7 +1233,7 @@ static int wl_native_delete_after_enoent(struct wl_record *w,int slot,const stru
+     int had_pending=WL_NN(w,slot)->pending_generation!=0;
+     int16_t filter=WL_NN(w,slot)->filter;
+     *WL_NN(w,slot)=(struct wl_native_note){0};
+-    if(had_pending || filter==EVFILT_MACHPORT)wl_notify_superseded(w);
++    if(had_pending || filter==EVFILT_MACHPORT || wl_is_watch(filter))wl_notify_superseded(w);
+     uint64_t n=++wl_native_enoent_deletes[removed];
+     (void)n;
+     return removed?0:ENOENT;
+@@ -1308,8 +1324,9 @@ static void wl_udata_ghost_add(uint64_t id,uint64_t ident,uint64_t udata,int dis
+ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+-    int is_fd=wl_filter_is_fd(e->filter);
+-    if((e->filter!=EVFILT_MACHPORT && e->filter!=EVFILT_TIMER && !is_fd) || e->xflags)return ENOTSUP;
++    int is_fd=wl_filter_is_fd(e->filter) || e->filter==EVFILT_VNODE;
++    if(!wl_is_native(e->filter) || e->xflags)return ENOTSUP;
++    if(wl_is_watch(e->filter) && (e->flags&EV_ONESHOT))return ENOTSUP;
+     if(e->filter==EVFILT_TIMER) {
+         /* Measured workloop timer subset: one-shot absolute Mach deadlines,
+          * uptime or continuous clock, with optional leeway. Exact-deadline
+@@ -1350,7 +1367,8 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+          * EV_ADD|EV_ENABLE. */
+         if(!(e->flags&(EV_ADD|EV_DELETE)))return ENOTSUP;
+     }
+-    if(is_fd) {
++    if(e->filter==EVFILT_VNODE)__atomic_store_n(&wl_fd_notes_seen,1,__ATOMIC_RELEASE);
++    else if(is_fd) {
+         /* Measured workloop descriptor-readiness subset. A genuine EVFILT_READ
+          * or EVFILT_WRITE registration is admitted onto the real per-workloop
+          * native kqueue, which maps it to actual epoll readiness on a private
+@@ -1394,7 +1412,9 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     int slot=-1,empty=-1;
+     for(int i=0;i<wl_ncap(w);i++) {
+         if((!WL_NN(w,i)->used || WL_NN(w,i)->closed) && empty<0)empty=i;
+-        if(WL_NN(w,i)->used && WL_NN(w,i)->ident==e->ident && WL_NN(w,i)->filter==e->filter)slot=i;
++        /* two sources on one process or signal are two registrations (XNU: by udata; libkqueue knote_own_key) */
++        if(WL_NN(w,i)->used && WL_NN(w,i)->ident==e->ident && WL_NN(w,i)->filter==e->filter &&
++           ((e->filter!=EVFILT_PROC && e->filter!=EVFILT_SIGNAL) || !(e->flags&EV_UDATA_SPECIFIC) || WL_NN(w,i)->udata==e->udata))slot=i;
+     }
+     if(slot>=0 && WL_NN(w,slot)->closed) {
+         /* close() already removed the backend knote; only an addition can
+@@ -1536,7 +1556,7 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         int had_pending=WL_NN(w,slot)->pending_generation!=0;
+         *WL_NN(w,slot)=(struct wl_native_note){0};
+         /* A parked delivery may hold a capture of this removed Mach port. */
+-        if(had_pending || e->filter==EVFILT_MACHPORT)wl_notify_superseded(w);
++        if(had_pending || e->filter==EVFILT_MACHPORT || wl_is_watch(e->filter))wl_notify_superseded(w);
+         return 0;
+     }
+     uint32_t qos=pp?pp:(WL_NN(w,slot)->used?WL_NN(w,slot)->qos:0x8ff);
+@@ -1726,8 +1746,7 @@ static long measured_kevent_id(uint64_t id,const struct kevent_qos_s *changes,in
+     struct kevent_qos_s input[CHANGE_LIMIT],output[CHANGE_LIMIT];
+     if(nchanges && wl_copy(input,(void *)changes,nchanges*sizeof(*input),0))return -EFAULT;
+     if(data_out || data_size)for(int i=0;i<nchanges;i++)
+-        if(input[i].filter!=EVFILT_WORKLOOP && input[i].filter!=EVFILT_MACHPORT &&
+-           input[i].filter!=EVFILT_TIMER && !wl_filter_is_fd(input[i].filter))return -ENOTSUP;
++        if(input[i].filter!=EVFILT_WORKLOOP && !wl_is_native(input[i].filter))return -ENOTSUP;
+     /* A blocking registration is the final change, as in kevent_register's
+      * continuation path. Reject unsupported multi-wait batches before changes. */
+     for(int i=0;i<nchanges;i++)if(input[i].filter==EVFILT_WORKLOOP &&
+@@ -1771,8 +1790,7 @@ retry_locked:
+         pthread_detach(thread);wl_pump_started=1;
+     }
+     for(int i=0;i<nchanges;i++) {
+-        int err=(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER ||
+-            wl_filter_is_fd(input[i].filter))?
++        int err=wl_is_native(input[i].filter)?
+             wl_native_change(id,&input[i]):wl_change(id,&input[i],&waiter);
+         if(err && input[i].filter==EVFILT_MACHPORT && (input[i].flags&EV_ADD)) {
+             /* Darling D181 (lab 3 v81): a refused Mach-port registration is what libdispatch turns into a DISCONNECTED
