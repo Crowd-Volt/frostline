@@ -29,14 +29,14 @@ type groupsCall struct{ device, verb string }
 // recorded as (device, verb), and delay is spent in each call so overlap can be measured, from the first call's start to the last
 // one's end. The broker's custody checks of a member before its lock (REVIEW-2023 M1) are kept apart, answered by "device custody".
 type groupsDevices struct {
+	first    time.Time
+	last     time.Time
 	replies  map[string]runjson.Object
 	calls    []groupsCall
 	probes   []string
 	delay    time.Duration
 	inFlight int
 	most     int
-	first    time.Time
-	last     time.Time
 	mu       sync.Mutex
 }
 

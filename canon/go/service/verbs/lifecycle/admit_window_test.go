@@ -177,8 +177,9 @@ func TestTwelveAtOnceNeverStartMoreThanThePace(t *testing.T) {
 	}
 	var mu sync.Mutex
 	docs, starting, most := map[string]json.RawMessage{}, 0, 0
-	full, reached := context.WithTimeout(t.Context(), 10*time.Second)
-	defer reached()
+	full := make(chan struct{})
+	reached := sync.OnceFunc(func() { close(full) })
+	defer time.AfterFunc(10*time.Second, reached).Stop() // a pace that is never reached ends the test too, red
 	h.Sessions = func(context.Context) (map[string]json.RawMessage, error) {
 		mu.Lock()
 		read := maps.Clone(docs)
@@ -216,7 +217,7 @@ func TestTwelveAtOnceNeverStartMoreThanThePace(t *testing.T) {
 			write(i, "", 1) // let in: no record yet
 			time.Sleep(2 * time.Millisecond)
 			write(i, "launching", 0)
-			<-full.Done()
+			<-full
 			time.Sleep(3 * time.Millisecond)
 			write(i, "ready", -1)
 		})
