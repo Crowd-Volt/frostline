@@ -2033,12 +2033,16 @@ def unreadable_why(path):
 
 
 def stage_app(path, *, staging: Path | None = None):
+    from frostline_appstage import require_build
     from frostline_appstage import stage_app as stage
 
     with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
         if staging is not None:
-            return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail)
-        return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
+            staged = stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail)
+        else:
+            staged = stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
+        require_build(path, H.FILED_BUILD, Fail)   # after the copy, under the lock an install needs
+        return staged
 
 
 def rmtree_staged(path, *, private: bool = False):
@@ -2121,7 +2125,10 @@ def _stage_live(path):
     file. The new tree is built beside the slot and swapped in by two renames; the slot's previous tree is then unlinked (a
     process still running from it keeps its open files). Returns (slot, receipt sha256, receipt, stats)."""
     import shutil, stat as st_
+    from frostline_appstage import GENERIC_KIND, app_inventory, require_build
+
     t0 = time.time()
+    require_build(path, H.FILED_BUILD, Fail)   # before the running app's slot is touched; the install lock is held until the end
     src = Path(path).resolve(strict=True)
     if not src.is_dir() or src.suffix != '.app':
         raise Fail('usage', '--app must name a .app directory: %s' % src)
@@ -2131,8 +2138,6 @@ def _stage_live(path):
         raise Fail('usage', 'Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing', bundle_id=bid, executable=exe)
     APPS.mkdir(parents=True, exist_ok=True)
     ids = _LiveIds(APPS / ('.%s.ids.json' % live_slot(bid).name))   # L4-0141 (was the whole verdict store: 0.35 s)
-    from frostline_appstage import GENERIC_KIND, app_inventory
-
     entries = app_inventory(src, ids, Fail)
     ids.flush()
     t_hash = time.time()
@@ -2153,8 +2158,6 @@ def _stage_live(path):
     except (OSError, ValueError):
         cur = None
     prev = {}
-    from frostline_appstage import GENERIC_KIND
-
     if cur and cur.get('kind') == GENERIC_KIND:
         base = slot / 'expanded' / cur['app_name']
         prev = {e['path']: (base / e['path'], e['sha256'], e['mode']) for e in cur.get('entries', []) if e.get('kind') == 'file'}

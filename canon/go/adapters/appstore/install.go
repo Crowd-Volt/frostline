@@ -294,7 +294,19 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		added.Name = added.Owner + "/" + added.Name
 	}
 	added.Bytes, added.Shared = treeBytes(dest), shared
+	added.Build = buildOf(dest)
 	return added, nil
+}
+
+// buildOf names the build filed at dest, for a launch that copies it later: its folder's inode and change time, which the kernel
+// sets and no archive can carry. A filed tree is never written, only replaced whole, so another build has another name, and one
+// stat tells it, however large the app. The runtime works out the same name when it copies (frostline_appstage.require_build).
+func buildOf(dest string) string {
+	var st unix.Stat_t
+	if unix.Stat(dest, &st) != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x-%x", st.Ino, st.Ctim.Nano())
 }
 
 // importTimeout bounds the import of an older kit's files when the core starts.
