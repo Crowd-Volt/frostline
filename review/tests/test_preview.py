@@ -343,8 +343,8 @@ class Devices(unittest.TestCase):
 
     def test_devices_of_one_name_are_told_apart_and_one_result_for_all_is_said_once(self) -> None:
         d, _, page = self.run_diff(*self.pair('iPhone 17', {'a': LOGIN}, {'a': LOGIN}), *self.pair('iPhone 17', {'a': LOGIN}, {'a': LOGIN}), *self.pair('<i>x</i>', {'a': LOGIN}, {'a': LOGIN}))
-        self.assertEqual([x['name'] for x in d['devices']], ['iPhone 17', 'iPhone 17 #2', '<i>x</i>'])
-        self.assertEqual(d['sentence'], 'iPhone 17, iPhone 17 #2 and <i>x</i>: No change in 1 state.')
+        self.assertEqual([x['name'] for x in d['devices']], ['iPhone 17', 'iPhone 17 (2)', '<i>x</i>'])
+        self.assertEqual(d['sentence'], 'iPhone 17, iPhone 17 (2) and <i>x</i>: No change in 1 state.')
         self.assertNotIn('<i>x', page)
 
     def test_what_changes_by_itself_is_named_with_its_device(self) -> None:

@@ -466,8 +466,11 @@ def device_names(sides: list[tuple[S.StateSet, S.StateSet]]) -> list[str]:
     for i, (base, head) in enumerate(sides):
         said = next((x for x in (head.meta.get('device'), base.meta.get('device')) if isinstance(x, str) and x.strip()), 'Device %d' % (i + 1))
         name = clip(' '.join(said.split()), 40)
-        same = sum(n == name or n.startswith(name + ' #') for n in names)
-        names.append('%s #%d' % (name, same + 1) if same else name)
+        one, k = name, 1
+        while one in names:   # (2) and not #2, which GitHub makes a link to issue 2 in the comment
+            k += 1
+            one = '%s (%d)' % (name, k)
+        names.append(one)
     return names
 
 
