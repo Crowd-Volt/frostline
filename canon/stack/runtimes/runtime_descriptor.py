@@ -675,6 +675,21 @@ def setup_row(d: dict) -> dict:
     return row
 
 
+def layer_path(d: dict) -> str:
+    """Where the sealed runtime lies below cache/runtimes: in the folder of its setup key, or, when its libraries exist only in Apple's
+    prebuilt cache, in KEY.simruntime/Contents/Resources as on a Mac. Such a runtime's dyld looks a program up in the cache for a
+    path only when it holds the words "simruntime/Contents/Resources/RuntimeRoot". Without them NSBundle finds no program of the
+    bundles that are a folder with an Info.plist: 69 accessibility bundles of iOS 27.2, and no SwiftUI app can be read or tapped."""
+    key = d['runtime']['cache_key']
+    cached_only = (d.get('capabilities') or {}).get('libdyld_in_prebuilt_cache_only') or {}
+    return key + '.simruntime/Contents/Resources' if cached_only.get('value') else key
+
+
+def layer_paths() -> dict[str, str]:
+    """``{setup key: layer_path}`` for every descriptor."""
+    return {d['runtime']['cache_key']: layer_path(d) for d in all_descriptors()}
+
+
 def all_descriptors() -> list[dict]:
     """Every descriptor of the checked catalog (a broken catalog raises: setup must not silently lose or swap a runtime)."""
     return list(catalog()['docs'].values())

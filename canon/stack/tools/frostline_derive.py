@@ -34,6 +34,7 @@ def _runtimes() -> ModuleType:
 
 
 RUNTIME = _runtimes().default_setup_key()   # the default runtime's setup key (canon/stack/runtimes); --key: an opt-in one's
+LAYER = _runtimes().loader().layer_path(_runtimes().default_descriptor())   # its sealed runtime below CACHE/runtimes
 SPEC, TRANSFER = 'derive', 'infra/runtime-transfer'   # the kit's launch-input spec for RUNTIME (--key: derive/runtimes/<key>)
 XCT_PINNED = {'additions-xct': {'xctest': {'form': 'pinned', 'version': '26.6', 'build': '17F113'}}}   # the kit's own Xcode bytes
 
@@ -64,7 +65,7 @@ def kit_bytes(rel: str) -> bytes:
     if rec is None:
         return data
     if 'hashes' not in _HYDRATE:
-        inv = CACHE / 'runtimes' / RUNTIME / 'inventory.jsonl.xz'
+        inv = CACHE / 'runtimes' / LAYER / 'inventory.jsonl.xz'
         _HYDRATE['hashes'] = [json.loads(line).get('h') for line in lzma.decompress(inv.read_bytes()).splitlines()]
     hashes = _HYDRATE['hashes']
 
@@ -462,7 +463,7 @@ def main():
     ap.add_argument('--force', action='store_true')
     ap.add_argument('--key', help="an opt-in runtime's setup key: its launch inputs go beside the default's (machine.json runtimes)")
     a = ap.parse_args()
-    global RUNTIME, SPEC, TRANSFER
+    global RUNTIME, LAYER, SPEC, TRANSFER
     recipe = json.loads((HOME / 'stack/core.json').read_text())
     pin, other = recipe['runtime_base']['inventory_sha256'], a.key is not None
     if other:   # one rule for every table: this runtime's own descriptor, spec and layer, never the default's
@@ -474,10 +475,11 @@ def main():
         if desc.get('default'):
             raise SystemExit("derive: --key names an opt-in runtime; the kit's default runtime derives with no --key")
         RUNTIME, pin = desc['runtime']['cache_key'], desc['pins']['base_layer']['inventory_sha256']
+        LAYER = rd.layer_path(desc)
         SPEC, TRANSFER = f'derive/runtimes/{RUNTIME}', f'derive/runtimes/{RUNTIME}/runtime-transfer'
         if desc['status'] == 'partial' or not (HOME / SPEC).is_dir():
             raise SystemExit(f"derive: this kit has no launch inputs for {desc['label']} ({desc['status']} runtime)")
-    layer = CACHE / 'runtimes' / RUNTIME
+    layer = CACHE / 'runtimes' / LAYER
     rec = json.loads((layer / 'receipt.json').read_text()) if (layer / 'receipt.json').is_file() else None
     if rec is None:
         raise SystemExit('derive: no runtime layer at %s (run `frostline setup` first)' % layer)

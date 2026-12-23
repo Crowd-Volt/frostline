@@ -38,7 +38,7 @@ Measurements below are from ARM64 Linux test VMs (iOS 26.5 build 23F77, arm64).
 | 6. repair | 7-Zip refuses 4 relative links it deems "dangerous" and rewrites 178 absolute links as `<output dir>/target`. Root makes the refused links itself in its own copy from the text 7-Zip logs (no link followed on the way), and restores the absolute ones to Apple's exact link text. No manifest is needed for either; the check after it covers every link's text. | 4 made, 178 un-prefixed |
 | 7. verify | Every entry against the pinned full manifest `0bd90aa9…` (non-Apple metadata: path, type, size, sha256, link text, exec bit): missing/extra/type/size/sha256/link mismatches must all be 0. SystemVersion must say 26.5/23F77, key binaries (Foundation, UIKitCore, libSystem, dyld_sim) must be arm64 Mach-O, and the census must show no non-arm64 thin or fat-without-arm64 binaries. | 727,770 entries (524,052 files, 317 symlinks, 203,401 dirs, 16,907,322,654 bytes), all 524,052 sha256 equal, 0 mismatches; Mach-O 5,311 thin arm64 + 3 fat-with-arm64, 0 other; 112 s |
 | 8. seal | `base_layer.py make`: read-only tree (dirs 0555, files 0444/0555), `inventory.jsonl.xz`, `receipt.json` with a stat digest. The receipt's sha256 is the pin the recipe records. | `complete: true`; 196 s |
-| 9. publish | Atomic `rename` of the staging dir into `runtimes/<key>/` + `runtimes/<key>.setup.json` (provenance, no key) + logs; `work/` removed. | receipt `8c6c2498…` |
+| 9. publish | Atomic `rename` of the staging dir into `runtimes/<key>/` (iOS 27.2: `runtimes/<key>.simruntime/Contents/Resources/`, see below) + `runtimes/<key>.setup.json` (provenance, no key) + logs; `work/` removed. | receipt `8c6c2498…` |
 
 Total (MEASURED): 11.6–13.6 min across runs (including an interrupted download resumed mid-stream). Peak cache disk was
 27.4–38.5 GB allocated, and max RSS was 3.66 GB (manifest + inventory in memory during verify/seal).
@@ -78,6 +78,9 @@ inputs are derived from the layer. On an installed box only the installer writes
 
 ```
 runtimes/ios-26.5-23F77-arm64/{RuntimeRoot/, inventory.jsonl.xz, receipt.json}   sealed base layer (read-only)
+runtimes/ios-27.2-24B8117-arm64.simruntime/Contents/Resources/{RuntimeRoot/, ...} the same for a runtime whose libraries exist only in
+                                                                                  Apple's prebuilt cache: its dyld finds a program there
+                                                                                  only below Apple's own folder names
 runtimes/ios-26.5-23F77-arm64.setup.json                                          provenance, receipt sha256, timings, checks
 runtimes/ios-26.5-23F77-arm64.setup-logs/{decrypt,extract}.log                    capped tool logs
 tools/ipsw/<version>-<platform>/ipsw                                              cached legacy AEA helper
