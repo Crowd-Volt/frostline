@@ -79,7 +79,15 @@ class Room(unittest.TestCase):
         kit: str = "",
         view: str = "",
     ) -> dict[str, Any]:
-        numbers = ["300000000", said, was, new, str(BB.CACHE_BYTES), str(copies), view]
+        numbers = [
+            "300000000",
+            said,
+            was,
+            new,
+            str(BB.CACHE_BUILD_BYTES),
+            str(copies),
+            view,
+        ]
         done = subprocess.run(
             [
                 sys.executable,
@@ -100,7 +108,7 @@ class Room(unittest.TestCase):
         r = self.ask()
         self.assertEqual(r["launch_bytes"], 10 * GB + 500_000_000)
         self.assertEqual(
-            r["need_bytes"], r["launch_bytes"] + 300_000_000 + BB.CACHE_BYTES
+            r["need_bytes"], r["launch_bytes"] + 300_000_000 + BB.CACHE_BUILD_BYTES
         )
         self.assertEqual(r["ok"], r["free_bytes"] >= r["need_bytes"])
 
@@ -110,7 +118,7 @@ class Room(unittest.TestCase):
         self.assertAlmostEqual(
             float(three["need"]) - float(one["need"]), 0.9, delta=0.11
         )
-        self.assertEqual((one["want"], three["want"]), (15, 15))
+        self.assertEqual((one["want"], three["want"]), (17, 18))
 
     def test_the_accounts_own_floor_counts(self) -> None:
         def floor(said: str, was: str = "", new: str = "10.0") -> float:
@@ -133,14 +141,14 @@ class Room(unittest.TestCase):
         )
         full = self.ask()["need_bytes"]  # recorded, and gone
         (self.dyld / key).mkdir()
-        self.assertEqual(self.ask()["need_bytes"], full - BB.CACHE_BYTES)
+        self.assertEqual(self.ask()["need_bytes"], full - BB.CACHE_BUILD_BYTES)
         self.assertEqual(self.ask(kit="d" * 64)["need_bytes"], full)
 
     def test_the_view_that_the_first_start_builds_is_asked_for(self) -> None:
         """MEASURED 12-23: an update from 0.2.0 with 15.0 GB free went in and left 12.4, too little for the shared cache"""
         plain, asked = self.ask(), self.ask(view=str(V.VIEW_BYTES))
         self.assertEqual(asked["need_bytes"], plain["need_bytes"] + V.VIEW_BYTES)
-        self.assertEqual((asked["need"], asked["want"]), ("16.2", 17))
+        self.assertEqual((asked["need"], asked["want"]), ("18.6", 19))
         key = "a" * 64  # this kit's cache is here, so its view is too
         (self.dyld / key).mkdir()
         (self.dyld / S.KITS_FILE).write_text(
@@ -148,7 +156,7 @@ class Room(unittest.TestCase):
         )
         self.assertEqual(
             self.ask(view=str(V.VIEW_BYTES))["need_bytes"],
-            plain["need_bytes"] - BB.CACHE_BYTES,
+            plain["need_bytes"] - BB.CACHE_BUILD_BYTES,
         )
 
     def test_a_view_of_another_kit_here_serves_when_the_same_files_make_it(
@@ -189,7 +197,7 @@ class Room(unittest.TestCase):
                         json.loads(done.stdout)["need_bytes"]
                         - 10 * GB
                         - 500_000_000
-                        - BB.CACHE_BYTES
+                        - BB.CACHE_BUILD_BYTES
                         - size
                     )
                 self.assertEqual(asked[0], asked[1], "the archive and its folder")
@@ -236,14 +244,20 @@ class Room(unittest.TestCase):
             )
             for kit in ("kit.tar", "kit"):
                 done = bash(
-                    f"{script}kit_room {d}/{kit}\nkit_number {d}/{kit} frostline_bgbuild.py CACHE_BYTES\n"
+                    f"{script}kit_room {d}/{kit}\nkit_number {d}/{kit} frostline_bgbuild.py CACHE_BUILD_BYTES\n"
                 )
                 answer, cache = done.stdout.splitlines()
-                self.assertEqual(int(cache), BB.CACHE_BYTES, done.stderr)
+                self.assertEqual(int(cache), BB.CACHE_BUILD_BYTES, done.stderr)
                 self.assertEqual(
                     json.loads(answer)["launch_bytes"], 10 * GB + 500_000_000
                 )
             self.assertFalse(Path(d, "ran").exists())
+            # a kit up to 0.3.0 knows only what a finished cache takes: that is asked for, not nothing
+            (tools / "frostline_bgbuild.py").write_text("CACHE_BYTES = 3_300_000_000\n")
+            done = bash(f"{script}kit_room {d}/kit\n")
+            self.assertEqual(
+                json.loads(done.stdout)["need_bytes"], 10 * GB + 3_800_000_000
+            )
 
 
 class WantFree(unittest.TestCase):
@@ -739,12 +753,12 @@ class CacheRoom(unittest.TestCase):
             with mock.patch.object(BB.os, "statvfs", return_value=blocks):
                 return BB.no_room(Path("/x"), 10)
 
-        self.assertIsNone(why(13.4))
-        said = why(13.2)
+        self.assertIsNone(why(15.7))
+        said = why(14.3)  # MEASURED 12-23: the finished cache fits, its build does not
         assert said is not None
         self.assertTrue(said.startswith(BB.NO_ROOM))
-        self.assertIn("13.2 GB are free", said)
-        self.assertIn("frostline gc --free-to 14 ", BB.make_room(10))
+        self.assertIn("its build takes 5.6 GB, 14.3 GB are free", said)
+        self.assertIn("frostline gc --free-to 16 ", BB.make_room(10))
         runtime = TOOLS.parents[2] / "runtime/ui-runtime-inputs/dyld_store_carry.py"
         self.assertIn(f"NO_ROOM = '{BB.NO_ROOM}'", runtime.read_text())
 

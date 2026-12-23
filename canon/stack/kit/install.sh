@@ -1583,17 +1583,18 @@ ask_floor() {   # FLOOR_SAID: the floor this account's launches keep; FLOOR_BAD:
   [ -n "$FLOOR_SAID" ] || FLOOR_SAID=$(as_owner timeout 60 "$WRAP" gc --dry-run --json 2>/dev/null | tail -n 1 | json_word floor_gb) || FLOOR_SAID=""
 }
 kit_room() {   # kit_room KIT_DIR_OR_TAR: ROOM_PY's answer
-  local id size=0 copies=0 view=0   # copies: of the archive, made by this update on the same file system (this one; `frostline update` made two before it)
+  local id size=0 copies=0 view=0 cache   # copies: of the archive, made by this update on the same file system (this one; `frostline update` made two before it)
   if [ -d "$1" ]; then id=$(sha256sum < "$1/KIT-MANIFEST.sha256" 2>/dev/null); else id=$(tar -xOf "$1" ./KIT-MANIFEST.sha256 2>/dev/null | sha256sum); size=$(stat -c %s -- "$1"); fi
   if [ -n "$KIT_COPY_DIR" ] && [ "$(stat -c %d -- "$KIT_COPY_DIR")" = "$(as_owner stat -c %d -- "$STATE" 2>/dev/null)" ]; then
     copies=1; case "$0" in (/var/tmp/frostline-update.*) copies=3 ;; esac
   fi
   [ -n "$FLOOR_SAID" ] || ask_floor
-  # the first start of a kit builds its view of the resources of iOS (MEASURED 12-23: 2.0 GB, and 15.0 GB before an update from 0.2.0 were 12.4 after
-  # it: too little for the shared cache, so every start stayed slow). None is built when a kit here makes the same one.
+  # the first start of a kit builds its view of the resources of iOS (2.0 GB; none when a kit here makes the same one), and the build of the shared
+  # cache needs more than the cache. MEASURED 12-23, 0.2.0 to 0.3.0: 15.0 GB before were 12.4 after, 17.0 were 14.4: no cache, every start slow.
   view_here "$1" || view=$(kit_number "$1" frostline_views.py VIEW_BYTES)
+  cache=$(kit_number "$1" frostline_bgbuild.py CACHE_BUILD_BYTES); [ -n "$cache" ] || cache=$(kit_number "$1" frostline_bgbuild.py CACHE_BYTES)   # a kit up to 0.3.0
   as_owner python3 -I -c "$ROOM_PY" "$STATE" "${id%% *}" "$size" "$FLOOR_SAID" "$(kit_number "$PREFIX" frostline_config.py LAUNCH_FLOOR_GB)" \
-    "$(kit_number "$1" frostline_config.py LAUNCH_FLOOR_GB)" "$(kit_number "$1" frostline_bgbuild.py CACHE_BYTES)" "$copies" "$view"
+    "$(kit_number "$1" frostline_config.py LAUNCH_FLOOR_GB)" "$cache" "$copies" "$view"
 }
 # view_here KIT_DIR_OR_TAR: another kit on this machine has the same files that make a view, so its view serves both. A view depends on a little
 # more (what this machine derived from iOS); then one is built after all, as it was before the update asked for it.
