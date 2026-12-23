@@ -1120,10 +1120,11 @@ static double fl_deferred_last_walk;
  * 85-91 s). What the wait is for is a root VIEW of that stack, which such an app puts into a window before its script is there: with
  * none in any window it shows (the key window may be another one), something labelled on the screen and both so for FL_OWN_SCREEN_S,
  * the app's own screen is what there is to see. An app that ships its script keeps the whole wait: its launch picture stands before
- * its root view does. */
+ * its root view does. So does one whose script was named before it started (fl_script_named): it asks for that script while its own
+ * screen stands, and puts the root view up only once the answer is there. */
 #define FL_OWN_SCREEN_S 2
 static double fl_own_screen_s;        /* since when the app shows a screen of its own (0 = it does not) */
-static int fl_ships_script = -1;      /* -1 unknown, 0 no, 1 yes */
+static int fl_script_known = -1;      /* the app ships its script, or knows which one to ask for: -1 unknown, 0 no, 1 yes */
 static int fl_stack_view(UIView *v, unsigned depth, unsigned *budget) {   /* 1 = a root view of the stack is under v, or the walk ran out before it could tell */
     if (!v) return 0;
     if (depth > 80 || !*budget) return 1;
@@ -1152,9 +1153,16 @@ static int fl_stack_shown(void) {   /* 1 = a window the app shows holds such a r
     }
     return 0;
 }
+/* 1 = the app will ask for a script it was given: by a launch argument (React Native's and Expo's, what `rn up` passes), or as the
+ * project that Expo's development launcher opened last and opens again by itself */
+static int fl_script_named(void) {
+    NSArray *args = NSProcessInfo.processInfo.arguments;
+    if ([args containsObject:@"--initialUrl"] || [args containsObject:@"-RCT_jsLocation"]) return 1;
+    return objc_getClass("EXDevLauncherController") && [NSUserDefaults.standardUserDefaults dictionaryForKey:@"expo.devlauncher.recentlyopenedapps"].count;
+}
 static int fl_own_screen(UIWindow *key, UIView *root) {
-    if (fl_ships_script < 0) fl_ships_script = [[NSBundle mainBundle] pathForResource:@"main" ofType:@"jsbundle"] != nil;
-    if (fl_ships_script || atomic_load(&fl_deferred_shown)) return 0;
+    if (fl_script_known < 0) fl_script_known = [[NSBundle mainBundle] pathForResource:@"main" ofType:@"jsbundle"] || fl_script_named();
+    if (fl_script_known || atomic_load(&fl_deferred_shown)) return 0;
     double now = fl_now_s();
     if (now - fl_deferred_last_walk >= 0.15) {
         fl_deferred_last_walk = now;
