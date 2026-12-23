@@ -1,13 +1,9 @@
 package rn
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -137,21 +133,6 @@ func freePort(t *testing.T) int {
 	return portOf(t, listener.Addr())
 }
 
-func tarGz(t *testing.T, files map[string]string) []byte {
-	t.Helper()
-	var out bytes.Buffer
-	zip := gzip.NewWriter(&out)
-	pack := tar.NewWriter(zip)
-	for name, text := range files {
-		if err := pack.WriteHeader(&tar.Header{Name: "./" + name, Mode: 0o644, Size: int64(len(text)), Typeflag: tar.TypeReg}); err != nil {
-			t.Fatal(err)
-		}
-		_, _ = io.WriteString(pack, text)
-	}
-	_, _ = pack.Close(), zip.Close()
-	return out.Bytes()
-}
-
 // One command: Expo Go fetched and added, Metro started with what it needs, the phone up, and all of it ended by rn down.
 func TestRnUpOpensAnExpoProjectInExpoGo(t *testing.T) {
 	x := newFakeExpo(t)
@@ -225,7 +206,7 @@ func TestRnUpInExpoGoLeavesTheCallersOwnMetro(t *testing.T) {
 	other := httptest.NewServer(fakeProjectMetro(t.TempDir()))
 	t.Cleanup(other.Close)
 	x.port = portOf(t, other.Listener.Addr())
-	if result, code := x.up(t); code != 1 || result["error"] != "busy" || !strings.Contains(text(result, "next"), "frostline rn up --port ") {
+	if result, code := x.up(t); code != 1 || result["error"] != "busy" || !strings.Contains(text(result, "next"), "rn up ExpoGo-58 --port ") {
 		t.Fatalf("another project's Metro: %v (%d)", result, code)
 	}
 }
@@ -280,23 +261,6 @@ func TestRnUpSaysWhyMetroDidNotStart(t *testing.T) {
 	result, code := x.up(t)
 	if code != 1 || !strings.Contains(text(result, "message"), "Cannot parse app.json") || x.file("up.log") != "" {
 		t.Fatalf("answer %v (%d)", result, code)
-	}
-}
-
-func TestAnExpoGoWithOtherBytesIsRefused(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "expo-go.json")
-	if err := rememberExpoGo(path, &expoGo{Version: "58.0.9", SHA256: "aa"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := rememberExpoGo(path, &expoGo{Version: "59.0.2", SHA256: "bb"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := rememberExpoGo(path, &expoGo{Version: "58.0.9", SHA256: "cc"}); err == nil || !strings.Contains(err.Error(), "it was aa") {
-		t.Fatalf("other bytes: %v", err)
-	}
-	var known map[string]expoGo
-	if kept, _ := readPrivateText(path); json.Unmarshal([]byte(kept), &known) != nil || len(known) != 2 || known["58.0.9"].SHA256 != "aa" {
-		t.Fatalf("kept %v", known)
 	}
 }
 

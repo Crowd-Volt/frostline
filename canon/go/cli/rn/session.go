@@ -50,6 +50,7 @@ type Options struct {
 	PrewarmLimit time.Duration
 	Attach       bool
 	Keeper       bool
+	RunningMetro bool // use a Metro that runs, start no program of the project's: an agent's rn tool
 }
 
 // IO is where a call reads and writes.
@@ -305,7 +306,7 @@ const held5353 = "UDP/5353 still held by this user"
 func bonjourNext(result map[string]any, opt string, port int) {
 	if msg, _ := result["message"].(string); !ok(result) && strings.Contains(msg, held5353) {
 		result["next"] = "your packager holds UDP 5353 for Bonjour (Expo's Metro does by default): stop it, start it with: " +
-			metroLine(opt, port) + "   then run frostline rn up again"
+			metroLine(opt, port) + "   then run frostline rn up"
 	}
 }
 
@@ -351,7 +352,7 @@ func (s *session) fail(err error) int {
 		}
 	}
 	if s.started {
-		next = "the device is still up: frostline down, then run frostline rn up again. " + next
+		next = "the device is still up: frostline down, then run frostline rn up. " + next
 	}
 	result["next"] = next
 	s.answer(result, false)
@@ -382,7 +383,7 @@ func awaitArmed(ctx context.Context, fwd *Forward, port int, backend bool, publi
 		}
 		next := text(hello, "next")
 		if next == "" {
-			next = "read forward_log in this answer, fix what it says, then run frostline rn up again"
+			next = "read forward_log in this answer, fix what it says, then run frostline rn up"
 		}
 		return &nextError{msg: where + message, next: next}
 	}
@@ -681,6 +682,9 @@ func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn
 		out["session"], out["keeper_pid"] = nilIfEmpty(s.id), os.Getpid()
 		if s.opts != nil { // what a later rn up compares before it adopts this session (adoptable)
 			out["rn_app"], out["metro_port"], out["forward_ports"] = s.opts.App, s.opts.Port, append([]int{}, s.opts.Forward...)
+			if s.opts.Project != "" {
+				out["project"] = s.opts.Project
+			}
 		}
 		if s.metroLog != "" {
 			out["metro_log"] = s.metroLog

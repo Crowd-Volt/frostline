@@ -2,8 +2,6 @@ package rn
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +13,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
+
+	"frostline/internal/lockwait"
 )
 
 // `rn up` in an Expo project that names no app: Expo Go, Expo's own client, opens the project with no build and no Mac. Expo
@@ -96,7 +97,7 @@ func findExpoProject(dir string) (*expoProject, error) {
 	}
 	p := &expoProject{dir: dir, expo: installedPackage(dir, "expo")}
 	if p.expo == "" {
-		return nil, &nextError{msg: "this Expo project's packages are not installed", next: "npm install (in " + dir + "), then frostline rn up again"}
+		return nil, &nextError{msg: "this Expo project's packages are not installed", next: installLine(dir) + "   (in " + dir + "), then frostline rn up"}
 	}
 	pkg, err := readPackage(p.expo)
 	if err != nil {
@@ -104,6 +105,22 @@ func findExpoProject(dir string) (*expoProject, error) {
 	}
 	p.sdk, _, _ = strings.Cut(pkg.Version, ".")
 	return p, nil
+}
+
+// installLine is how this project's packages are installed: by the tool whose lock file lies in it, or above it in a workspace.
+func installLine(dir string) string {
+	for {
+		for _, tool := range [][2]string{{"pnpm-lock.yaml", "pnpm install"}, {"yarn.lock", "yarn install"}, {"bun.lock", "bun install"},
+			{"bun.lockb", "bun install"}, {"package-lock.json", "npm install"}} {
+			if _, err := os.Stat(filepath.Join(dir, tool[0])); err == nil {
+				return tool[1]
+			}
+		}
+		if dir == filepath.Dir(dir) {
+			return "npm install"
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // expoFor is the Expo project `rn up` opens in Expo Go: the caller named no app, or named that Expo Go itself.
@@ -133,7 +150,7 @@ func (p *expoProject) tool(ctx context.Context, name string, args ...string) ([]
 	return out, err //nolint:wrapcheck // the caller says what it asked for
 }
 
-var errNoNode = &nextError{msg: "node is not installed here (or not on PATH), and an Expo project needs it", next: "install Node.js, then frostline rn up again"}
+var errNoNode = &nextError{msg: "node is not installed here (or not on PATH), and an Expo project needs it", next: "install Node.js, then frostline rn up"}
 
 // nativePackages are the project's packages with native iOS code and the pods each one is built as, as Expo's own linking tool
 // finds them for a build.
@@ -194,6 +211,9 @@ func (p *expoProject) insideExpoGo(ctx context.Context) (map[string]bool, error)
 	for _, m := range podRx.FindAllStringSubmatch(built, -1) {
 		have[m[1]] = true
 	}
+	if len(have) == 0 {
+		return nil, notExpos(source+"ios/Podfile.lock", "a list of pods")
+	}
 	list, err := expoFetch(ctx, source+"package.json") // a few are named only here: expo-splash-screen, which Expo Go answers for itself
 	if err != nil {
 		return nil, err
@@ -208,18 +228,41 @@ func (p *expoProject) insideExpoGo(ctx context.Context) (map[string]bool, error)
 	return have, nil
 }
 
-// missingFrom names the packages with a pod that Expo Go lacks. expo-dev-client and its parts are for development builds and
-// do nothing in Expo Go, so they are never missing.
-func missingFrom(have map[string]bool, native map[string][]string) []string {
-	var missing []string
+// runsWithout are packages whose JavaScript works, or steps aside, in an Expo Go that lacks their native part: the value names
+// what they need there instead ("" for nothing). Each was read in the package's own source, at the version named.
+var runsWithout = map[string]string{
+	"react-native-get-random-values": "ExpoCrypto", // 1.11.0 and 2.1.0, index.js: global.expo.modules.ExpoCrypto comes first
+	"@sentry/react-native":           "",           // 8.40.2, dist/js/wrapper.js: no RNSentry, no native calls; errors still go out from JavaScript
+	"react-native-purchases":         "",           // 12.5.0, dist/utils/environment.js: "Expo Go app detected. Using RevenueCat in Browser Mode."
+	"react-native-purchases-ui":      "",           // 12.5.0, src/utils/environment.ts: the same check, with a preview of its screens
+	"expo-insights":                  "",           // 58.0.11, src/index.ts: `export default {}`
+}
+
+// compareNative sorts the project's native packages that are not whole in Expo Go. missing: none of a package's native code is
+// there and its JavaScript needs it. partly: it runs, or it may (a part of it is there), so a person hears of it and nothing
+// stops: a wrong refusal costs more than a red screen that names the package. expo-dev-client and its parts are for development
+// builds and do nothing in Expo Go, so they are neither.
+func compareNative(have map[string]bool, native map[string][]string) (missing, partly []string) {
 	for name, pods := range native {
-		lacks := slices.ContainsFunc(pods, func(pod string) bool { return !have[pod] })
-		if lacks && !have[name] && !strings.HasPrefix(name, "expo-dev-") {
+		there := 0
+		for _, pod := range pods {
+			if have[pod] {
+				there++
+			}
+		}
+		instead, runs := runsWithout[name]
+		switch {
+		case there == len(pods) || have[name] || strings.HasPrefix(name, "expo-dev-"):
+		case runs && instead != "" && have[instead]: // as good as there
+		case there > 0 || runs && instead == "":
+			partly = append(partly, name)
+		default:
 			missing = append(missing, name)
 		}
 	}
 	slices.Sort(missing)
-	return missing
+	slices.Sort(partly)
+	return missing, partly
 }
 
 // expoFetch gets a small answer of Expo's.
@@ -243,7 +286,9 @@ func expoOpen(ctx context.Context, url string) (io.ReadCloser, int64, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("rn: %w", err)
 	}
-	answer, err := expoClient.Do(request)
+	client := *expoClient
+	client.CheckRedirect = httpsOnly
+	answer, err := client.Do(request)
 	if err != nil {
 		return nil, 0, fmt.Errorf("rn: %w", err)
 	}
@@ -252,6 +297,17 @@ func expoOpen(ctx context.Context, url string) (io.ReadCloser, int64, error) {
 		return nil, 0, fmt.Errorf("%s answered %s", url, answer.Status)
 	}
 	return answer.Body, answer.ContentLength, nil
+}
+
+// httpsOnly follows a redirect only to another https address: what comes is run on this machine.
+func httpsOnly(next *http.Request, via []*http.Request) error {
+	if next.URL.Scheme != "https" {
+		return fmt.Errorf("it was sent on to %s, which is not https", next.URL.Redacted())
+	}
+	if len(via) >= 10 {
+		return errors.New("it was sent on 10 times")
+	}
+	return nil
 }
 
 // fits refuses a project with native code that Expo Go does not have: the app would stop where it uses it. A check that
@@ -269,7 +325,10 @@ func (e *Env) fits(ctx context.Context, p *expoProject) error {
 		e.say("rn up: could not check whether every native package of this project is in Expo Go (%v); going on", err)
 		return nil
 	}
-	missing := missingFrom(have, native)
+	missing, partly := compareNative(have, native)
+	if len(partly) > 0 {
+		e.say("rn up: Expo Go has not all native code of %s; the app runs, and what needs that code does nothing or says so", strings.Join(partly, ", "))
+	}
 	if len(missing) == 0 {
 		return nil
 	}
@@ -299,8 +358,8 @@ func askExpoGo(ctx context.Context, sdk string) (*expoGo, error) {
 		} `json:"data"`
 	}
 	answer, err := expoFetch(ctx, expoVersionsURL)
-	if err == nil {
-		err = json.Unmarshal(answer, &versions)
+	if err == nil && json.Unmarshal(answer, &versions) != nil {
+		return nil, notExpos(expoVersionsURL, "Expo's list of versions")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("could not ask Expo which Expo Go belongs to SDK %s: %w", sdk, err)
@@ -312,35 +371,60 @@ func askExpoGo(ctx context.Context, sdk string) (*expoGo, error) {
 	return &expoGo{Version: found.Version, URL: found.URL}, nil
 }
 
-// ensureExpoGo adds Expo Go for the project's SDK to this box's apps, unless it is there. The answer is nil when it was.
-func (e *Env) ensureExpoGo(ctx context.Context, p *expoProject, dir string) (*expoGo, error) {
-	name := expoGoPrefix + p.sdk
+func notExpos(url, what string) error {
+	return &nextError{msg: url + " did not answer with " + what + ": a proxy or the sign-in page of this network may have answered instead",
+		next: "open that address in a browser on this network, then frostline rn up"}
+}
+
+// hasApp says whether an app of this name is among this account's apps.
+func (e *Env) hasApp(ctx context.Context, name string) (bool, error) {
 	listed, err := e.CLI.JSON(ctx, []string{"app", "list"}, time.Minute)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	rows, _ := listed["apps"].([]any)
-	for _, raw := range rows {
-		if row, _ := raw.(map[string]any); text(row, "name") == name {
-			return nil, nil //nolint:nilnil // it is there: nothing was fetched
+	return slices.ContainsFunc(rows, func(raw any) bool { row, _ := raw.(map[string]any); return text(row, "name") == name }), nil
+}
+
+// ensureExpoGo adds Expo Go for the project's SDK to this box's apps, unless it is there. The answer is nil when it was. One call
+// of this account fetches at a time: a second one waits and finds the app, and what a killed one left is removed.
+func (e *Env) ensureExpoGo(ctx context.Context, p *expoProject, dir string) (*expoGo, error) {
+	name, base := expoGoPrefix+p.sdk, filepath.Dir(dir)
+	if there, err := e.hasApp(ctx, name); err != nil || there {
+		return nil, err
+	}
+	turn, err := hostOpen(filepath.Join(base, "expo-go.lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("rn: %w", err)
+	}
+	defer func() { _ = turn.Close() }()
+	if !tryLock(turn, syscall.LOCK_EX) {
+		e.say("rn up: another rn up is fetching Expo Go; waiting for it")
+		if err = lockwait.Within(ctx, turn, syscall.LOCK_EX, expoGoFetchWait); err != nil {
+			return nil, fmt.Errorf("another rn up is still fetching Expo Go: %w", err)
 		}
+		if there, herr := e.hasApp(ctx, name); herr != nil || there {
+			return nil, herr
+		}
+	}
+	for _, folder := range hostGlob(filepath.Join(base, "expo-go-*")) {
+		_ = os.RemoveAll(folder)
 	}
 	got, err := askExpoGo(ctx, p.sdk)
 	if err != nil {
 		return nil, err
 	}
-	work, err := os.MkdirTemp(dir, "expo-go-")
+	work, err := os.MkdirTemp(base, "expo-go-")
 	if err != nil {
 		return nil, fmt.Errorf("rn: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 	app := filepath.Join(work, name+".app")
-	err = e.unpackExpoGo(ctx, got, app)
-	if err == nil {
-		err = rememberExpoGo(filepath.Join(filepath.Dir(dir), "expo-go.json"), got)
+	if uerr := e.unpackExpoGo(ctx, got, app); uerr != nil {
+		return nil, uerr
 	}
-	if err != nil {
-		return nil, err
+	if rerr := rememberExpoGo(ctx, filepath.Join(base, "expo-go.json"), got); rerr != nil {
+		return nil, rerr
 	}
 	added, err := e.CLI.stream(ctx, []string{"app", "add", app, "--name", name, "--no-warm"}, e.IO.Stderr, 10*time.Minute)
 	if err != nil {
@@ -350,58 +434,4 @@ func (e *Env) ensureExpoGo(ctx context.Context, p *expoProject, dir string) (*ex
 		return nil, &nextError{kind: text(added, "error"), msg: "Expo Go could not be added: " + text(added, "message"), next: text(added, "next")}
 	}
 	return got, nil
-}
-
-// unpackExpoGo downloads the archive (the app's files, with no folder around them) into APP and notes its size and checksum.
-func (e *Env) unpackExpoGo(ctx context.Context, got *expoGo, app string) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
-	body, size, err := expoOpen(ctx, got.URL)
-	if err != nil {
-		return fmt.Errorf("could not fetch Expo Go: %w", err)
-	}
-	defer func() { _ = body.Close() }()
-	e.say("rn up: fetching Expo Go %s from Expo, once: %d MB, %s", got.Version, (size+500_000)/1_000_000, got.URL)
-	if err = os.Mkdir(app, 0o700); err != nil {
-		return fmt.Errorf("rn: %w", err)
-	}
-	sum := sha256.New()
-	count := &byteCount{}
-	archive := io.TeeReader(io.LimitReader(body, expoGoMaxBytes), io.MultiWriter(sum, count))
-	cmd := exec.CommandContext(ctx, "tar", "-xzf", "-", "--no-same-owner", "-C", app) //nolint:gosec // a fixed program, into our own new folder
-	cmd.Stdin, cmd.Stderr = archive, e.IO.Stderr
-	err = cmd.Run()
-	if _, rest := io.Copy(io.Discard, archive); err == nil { // what tar leaves unread is part of the checksum
-		err = rest
-	}
-	if err == nil && size > 0 && count.n != size {
-		err = fmt.Errorf("%d of %d bytes came", count.n, size)
-	}
-	if err != nil {
-		return &nextError{msg: "could not fetch and unpack Expo Go: " + err.Error(), next: "frostline rn up again"}
-	}
-	got.Bytes, got.SHA256 = count.n, hex.EncodeToString(sum.Sum(nil))
-	return nil
-}
-
-type byteCount struct{ n int64 }
-
-func (c *byteCount) Write(p []byte) (int, error) { c.n += int64(len(p)); return len(p), nil }
-
-// rememberExpoGo keeps each version's checksum and refuses other bytes under a version this account fetched before.
-func rememberExpoGo(path string, got *expoGo) error {
-	known := map[string]expoGo{}
-	if kept, err := readPrivateText(path); err == nil {
-		_ = json.Unmarshal([]byte(kept), &known)
-	}
-	if before, found := known[got.Version]; found && before.SHA256 != got.SHA256 {
-		return &nextError{msg: fmt.Sprintf("this Expo Go %s is not the file that was fetched before: sha256 %s, it was %s", got.Version, got.SHA256, before.SHA256),
-			next: "compare it with the digest on Expo's release page; if the new one is right, remove " + path}
-	}
-	known[got.Version] = *got
-	data, err := json.Marshal(known)
-	if err != nil {
-		return fmt.Errorf("rn: %w", err)
-	}
-	return writePrivateText(path, string(data))
 }

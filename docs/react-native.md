@@ -38,17 +38,22 @@ For that, `rn up` without an app name does three things:
 
 1. It fetches [Expo Go](https://expo.dev/go) for your project's SDK from Expo, once: about 160 MB. Expo Go is Expo's app, and
    Frostline does not contain it. `frostline app list` shows it as `ExpoGo-58` for SDK 58. To get a newer one, run
-   `frostline app remove ExpoGo-58`, then `rn up` again.
+   `frostline app remove ExpoGo-58`, then `frostline rn up`.
 2. It starts your project's Metro on port 8081 (`--port` for another) with the settings a device needs, and stops it with the
-   device. A Metro of this project that already runs is used, and left running.
+   device. A Metro of this project that you started yourself is used, and left running.
 3. It opens the project.
+
+**Two at once.** A device shows one project. For a second project, or a second copy of the same one, name another device and
+another port: `frostline --device second rn up --port 8082`. To see one project on two devices, name only the device: both use
+the same Metro, and it stops with the last of them.
 
 **Who it is not for.** Expo Go contains a fixed set of native packages: most of Expo's own, and well-known ones such as
 Reanimated, Gesture Handler, Screens, SVG, Maps and Skia. A project with other native code (`react-native-mmkv`, Firebase, your own
 module) needs a [development build](#before-the-first-run), which a Mac or a macOS CI runner makes once. You do not have to
 find that out by trying: `rn up` compares your project's native packages with what Expo builds that Expo Go from. When one is
-missing, it says which, downloads nothing and starts no device. If your app also runs without that package, as many do without
-an error reporter, name the app, and it opens: `frostline rn up ExpoGo-58`.
+missing, it says which, downloads nothing and starts no device. Packages known to run without their native code there, such as
+Sentry's, are named and stop nothing. If your app also runs without another one, name the app, and it opens:
+`frostline rn up ExpoGo-58`.
 
 The app's name, icon and permissions are Expo Go's, not yours.
 
@@ -226,6 +231,9 @@ execute({device: "dev", script: `d.tap("Sign in", {expect: {visible: "Welcome"}}
 rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"})
 ```
 
+This tool starts none of your project's programs, so that an agent with no shell does not get one through it. Start Metro
+first. In an [Expo project with no build](#expo-go-no-build), run `frostline rn up` in a shell.
+
 ## Expo and bare React Native
 
 **Expo development builds** are the main path. `rn up` fetches the first bundle from Metro before it launches the app, then
@@ -258,15 +266,17 @@ of yours that other accounts cannot write. Frostline never changes it.
 
 Each launch keeps a run folder under `~/.local/state/frostline/rn/`; the ten newest stay. A failed `rn up` names it in `run`,
 and so does `frostline rn status` when nothing is running. `result.json` has the last answer, `front.log` what the app asked
-Metro for, and `forward.log` what the box said.
+Metro for, and `forward.log` what the box said. The output of a Metro that `rn up` started is in `metro-PORT/metro.log` there.
 
 | What you see | What to do |
 |---|---|
 | `preflight`, naming a port | start that server on `127.0.0.1`, or drop the port. The device was not touched |
+| `busy`, naming another project | the device or the port serves that project: `next` has the commands for both ways out |
+| `no-metro` | the app is up, but its Metro has ended: `next` says how to start it, and where its last words are |
 | "is a release build" | add a development build, or use [`rn push`](#release-builds-without-a-mac) |
-| `cold-bundle` | Metro could not build the bundle: read Metro's own output, then run `rn up` again |
+| `cold-bundle` | Metro could not build the bundle: read Metro's own output, then `frostline rn up` |
 | a red error screen after an edit | `frostline look` prints its text, with the file, the line and the code. Fix it and save; if the red screen stays, run `rn reload` |
-| the device is already up | `frostline down`, then `rn up` again |
+| the device is already up | `frostline down`, then `frostline rn up` |
 | the device forward closed before startup | read the reason after it, and the `next` line |
 
 If the answer says `"device_started": true`, run `frostline down` before you try again.

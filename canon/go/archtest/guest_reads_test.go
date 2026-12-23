@@ -347,13 +347,14 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
 		"cli/rn/command.go:spawnSession",                                 // host: the caller's own RN keeper log, O_NOFOLLOW
 		"cli/rn/config.go:readConfigFile",                                // host: the caller's own project defaults file, plain file of theirs, O_NOFOLLOW
-		"cli/rn/files.go:readPrivateText",                                // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
+		"cli/rn/files.go:readPrivate",                                    // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
 		"cli/rn/files.go:writePrivateText",                               // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
 		"cli/rn/proxy_files.go:openPrivate",                              // host: the caller's own front files, O_NOFOLLOW, regular, owned, one link
 		"cli/rn/proxy_peer_linux.go:procRead",                            // host: /proc/net/tcp and /proc/PID/comm of the caller's machine
 		"cli/rn/proxy_peer_linux.go:procList",                            // host: /proc and /proc/PID/fd listings of the caller's machine
 		"cli/rn/proxy_peer_linux.go:procLink",                            // host: /proc/PID/fd links of the caller's machine
 		"cli/rn/push_host.go:hostOpen",                                   // host: the caller's own project, release build, export, cache and lock files
+		"cli/rn/push_host.go:hostOpenRoot",                               // host: the folder Expo Go is unpacked in, which nothing in it leaves
 		"cli/rn/push_host.go:hostReadFile",                               // host: as hostOpen
 		"cli/rn/push_host.go:hostReadDir",                                // host: as hostOpen
 		"cli/rn/push_host.go:hostReadlink",                               // host: link targets in the caller's own release build and its copy
