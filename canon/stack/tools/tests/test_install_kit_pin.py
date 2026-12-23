@@ -217,8 +217,12 @@ class PinKit(unittest.TestCase):
         """canon/ci/release_checks.py compares a release's installer with `pinned` of the commit's install.sh"""
         digest = hashlib.sha256(b"kit").hexdigest()
         pin_kit.pin(self.installer, self.kit)
-        self.assertEqual(self.installer.read_text(), pin_kit.pinned(INSTALL, self.kit.name, digest))
-        self.assertEqual(len(self.installer.read_text()), len(INSTALL) + len(self.kit.name) + 64)
+        self.assertEqual(
+            self.installer.read_text(), pin_kit.pinned(INSTALL, self.kit.name, digest)
+        )
+        self.assertEqual(
+            len(self.installer.read_text()), len(INSTALL) + len(self.kit.name) + 64
+        )
 
     def test_two_pins_read_as_none(self) -> None:
         line = f'KIT_PIN_NAME="{self.kit.name}"\nKIT_PIN_SHA256="{"a" * 64}"\n'
