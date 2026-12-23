@@ -973,6 +973,41 @@ func TestLaunchSecretsStayOutOfWireArgsAndEnv(t *testing.T) {
 	}
 }
 
+// The key of a private device travels in the call's own member: not in its arguments, its environment or what the front prints.
+func TestADeviceKeyStaysOutOfWireArgsAndEnv(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef-key"
+	file := filepath.Join(t.TempDir(), "phone.key")
+	if err := os.WriteFile(file, []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		env  string
+		want string
+		args []string
+	}{
+		"up --private":         {args: []string{"up", "Demo", "--private", file}, want: key},
+		"up with the key":      {args: []string{"up", "Demo"}, env: file, want: key},
+		"look with the key":    {args: []string{"look"}, env: file, want: key},
+		"up without a key":     {args: []string{"up", "Demo"}},
+		"look without a key":   {args: []string{"look"}},
+		"a key nobody can use": {args: []string{"look"}, env: file + ".gone"},
+	} {
+		var environ []string
+		if tc.env != "" {
+			environ = []string{"FROSTLINE_DEVICE_KEY=" + tc.env}
+		}
+		code, out := fakeDispatch(t, environ, tc.args, func(conn *wire.Conn, call *wire.Call) error {
+			if call.DeviceKey != tc.want || bytes.Contains(call.Args, []byte(key)) || strings.Contains(fmt.Sprint(call.Env), key) {
+				return errors.New("the key is not where it belongs")
+			}
+			return conn.Send(wire.Exit{Code: 0})
+		})
+		if code != 0 || strings.Contains(out, key) {
+			t.Errorf("%s: exit %d", name, code)
+		}
+	}
+}
+
 // root decision 11-25: a member's up may opt in to the resident control socket, so the front must carry the switch.
 func TestFrontKeepsTheControlSocketSwitchAndDropsOtherVariables(t *testing.T) {
 	t.Setenv("FROSTLINE_STAGES", "1")

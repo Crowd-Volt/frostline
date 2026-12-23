@@ -438,7 +438,7 @@ func (r *waitRun) session(ctx context.Context) (*waitSession, error) {
 	if access.Err != nil {
 		return nil, fmt.Errorf("read session: %w", access.Err)
 	}
-	if !access.Found {
+	if !access.Found || !r.c.Reaches(key) { // the device became private while this wait ran: for a call without its key it is not there
 		return nil, errNoRecord // an absent one has no record
 	}
 	sess := access.Session
@@ -586,6 +586,10 @@ func (r *waitRun) as() ports.RunAs { return r.h.asker(r.c) }
 
 // runDoneProbe is a run, as the caller sees it: the runtime answers done or a stop.
 func (r *waitRun) runDoneProbe(ctx context.Context, rep *waitReport) *waitReport {
+	if !r.c.ReachesRun(r.arg) { // the run is a part of --for's text, which no check of the call's arguments reads
+		rep.refusal = service.PrivateFailure("--for run-done names a run of a private device")
+		return rep
+	}
 	got, err := r.h.State.RunDone(ctx, r.as(), r.arg)
 	if err != nil {
 		return r.readFailed(rep, err)

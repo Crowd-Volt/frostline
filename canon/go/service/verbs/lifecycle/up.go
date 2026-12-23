@@ -315,6 +315,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if !ok {
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
 	}
+	if args.Private != nil && args.State != nil {
+		return h.refuseUnstarted(c, "up", started, stateUsage("--private starts a device from its own data: --state starts from a flow's copies, which are open", "")), nil
+	}
 	if args.State != nil {
 		return h.handleState(ctx, c, args, started)
 	}
@@ -390,6 +393,18 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
 	if h.ups.wasCancelled(pending) {
 		return refuse(stoppedBeforeLaunch()), nil
+	}
+	settled, f := c.StartsPrivate(tgt.Device)
+	if f != nil {
+		return refuse(f), nil
+	}
+	defer settled()
+	if args.Private != nil {
+		undo, denied := h.makePrivate(ctx, c, tgt.Device)
+		if denied != nil {
+			return refuse(denied), nil
+		}
+		defer undo() // a launch that made no run leaves no word
 	}
 	claimed, launch, f := h.claimStarted(ctx, c, tgt.Device)
 	if f != nil {
@@ -678,7 +693,17 @@ func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-ch
 
 // answerUp is `up`'s answer, worded for where the call came from.
 func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
-	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
+	device := string(c.Device)
+	if c.Private(device) && res["ok"] == true {
+		res["private"] = true
+	}
+	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string {
+		lines := upLines(m, o, c.Origin)
+		if o["private"] == true {
+			lines = append(lines, privateLines(device)...)
+		}
+		return lines
+	})
 }
 
 const mcpInstall = "frostline mcp install"

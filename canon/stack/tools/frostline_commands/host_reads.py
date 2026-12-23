@@ -111,7 +111,23 @@ def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
-    """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes"""
+    """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes. A private device's runs
+    are counted and removed as any other, and the answer does not name them"""
+    import frostline_runs as FRU
+
+    hidden = FRU.hidden_runs(host.RUNS, host.DEVICE)
+
+    def said(value: object) -> object:
+        if isinstance(value, str):
+            return FRU.PRIVATE_RUN if hidden(os.path.basename(value)) else value
+        if isinstance(value, dict):
+            return {k: said(v) for k, v in value.items()}
+        return [said(v) for v in value] if isinstance(value, list) else value
+
+    return {k: said(v) for k, v in _gc(a, host).items()}
+
+
+def _gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     import frostline_gc as GC
 
     protected = GC.held_records(host.stored_sessions())

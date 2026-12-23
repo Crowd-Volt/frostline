@@ -217,15 +217,44 @@ def is_internal(name):
     return name.startswith(INTERNAL)
 
 
-def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None):
-    """the run records under RUNS, newest first: [{run, path, started, internal}]"""
+PRIVATE_RUN = 'a run of a private device'
+DEVICE_RUN = re.compile(r'agent-\d{8}T\d{6}-\d+-(.+)')
+
+
+def hidden_runs(runs_dir: 'str | os.PathLike[str]', mine: str | None = None) -> Callable[[str], bool]:
+    """whether a run, by its name, was made by a private device (`up --private`) other than MINE, the device this command was let through
+    to. The core alone decides who reaches one (service/custody.go); here a list, or a choice of the newest, leaves it out. The core keeps
+    the words and the marks in STATE/private (canon/go/private); one that cannot be read hides its run."""
+    book = Path(runs_dir).parent / 'private'
+
+    def names(folder: str) -> set[str]:
+        try:
+            return set(os.listdir(book / folder))
+        except FileNotFoundError:
+            return set()
+
+    words, marks = {n[:-5] for n in names('devices') if n.endswith('.json')}, names('runs')
+    own = _json(book / 'devices' / f'{mine}.json') if mine in words else None
+
+    def hidden(run: str) -> bool:
+        if run in marks:
+            mark = _json(book / 'runs' / run)
+            return not (own and mark and mark.get('device') == mine and mark.get('id') == own.get('id'))
+        made = DEVICE_RUN.fullmatch(run)
+        return bool(made) and made[1] in words and made[1] != mine
+    return hidden
+
+
+def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None, mine: str | None = None):
+    """the run records under RUNS, newest first: [{run, path, started, internal}], without those of a private device other than MINE"""
     out = []
+    hidden = hidden_runs(runs_dir, mine)
     try:
         dirs = [d for d in Path(runs_dir).iterdir() if d.is_dir() and not d.name.startswith('.')]
     except OSError:
         dirs = []
     for d in dirs:
-        if is_internal(d.name) and not internal:
+        if is_internal(d.name) and not internal or hidden(d.name):
             continue
         if owner is not None and read_owner is not None and read_owner(d) != owner:
             continue
@@ -238,7 +267,7 @@ def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None):
             for t, d in out[:limit]]
 
 
-def resolve(name, runs_dir, session=None, owner=None, read_owner=None):
+def resolve(name, runs_dir, session=None, owner=None, read_owner=None, mine: str | None = None):
     """the run directory NAME means: 'last' (or nothing) = this device's last session, else the newest record that is not
     one of the kit's own launches; a run name; or a path under RUNS. -> (Path or None, how)"""
     runs_dir = Path(runs_dir)
@@ -246,7 +275,7 @@ def resolve(name, runs_dir, session=None, owner=None, read_owner=None):
         if session and session.get('run') and Path(session['run']).is_dir() and not is_internal(Path(session['run']).name) and \
                 (owner is None or read_owner is None or read_owner(Path(session['run'])) == owner):   # never the kit's own launch
             return Path(session['run']), 'this device\'s last session'
-        rows = list_runs(runs_dir, 1, owner=owner, read_owner=read_owner)
+        rows = list_runs(runs_dir, 1, owner=owner, read_owner=read_owner, mine=mine)
         return (Path(rows[0]['path']), 'the newest run record') if rows else (None, 'no run records yet')
     p = Path(name)
     if not p.is_absolute():

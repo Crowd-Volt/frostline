@@ -125,6 +125,11 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 			return f.Outcome(), nil
 		}
 	}
+	if *args.Action == "put" || *args.Action == "merge" { // before the record can be read
+		if err := markPrivateRun(c, key, deref(args.Doc)); err != nil {
+			return refusal(wire.CodeDeviceFailure, err), nil
+		}
+	}
 	own := []lifecycle.BoxState{lifecycle.BoxState(h.State)}
 	var result any
 	var err error
@@ -148,6 +153,30 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 		return refusal(wire.CodeDeviceFailure, err), nil
 	}
 	return service.Reply{Code: 0, Started: true, Result: body}, nil
+}
+
+// markPrivateRun marks the run a record of device key names as a private device's (service.Caller.MarkPrivateRun). A record of a private
+// device that cannot be read is refused: its run would stay unmarked, and open. Any other is the store's to judge.
+func markPrivateRun(c *service.Request, key, doc string) error {
+	var next struct {
+		ID  string `json:"id"`
+		Run string `json:"run"`
+	}
+	if key == soloKey {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(doc), &next); err != nil && c.Private(key) {
+		return fmt.Errorf("the record of a private device names no run: %w", err)
+	}
+	for _, run := range []string{next.ID, filepath.Base(next.Run)} {
+		if run == "" || run == "." || run == "/" {
+			continue
+		}
+		if err := c.MarkPrivateRun(key, run); err != nil {
+			return err //nolint:wrapcheck // the book's own words
+		}
+	}
+	return nil
 }
 
 // newRun says a put publishes a new run of device key (a launch): the stored record names another run, or there is none. The

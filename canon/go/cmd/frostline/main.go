@@ -396,6 +396,10 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help up", 2)
 		}
 	}
+	deviceKey, err := callerio.DeviceKey(ctx, verb, parsed.Args, home, app.getenv, app.stderr)
+	if err != nil {
+		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help up", 2)
+	}
 	var transfer *callerio.Transfer
 	if app.remote != nil {
 		transfer, err = callerio.PrepareRemote(ctx, grammar, parsed.Args, home)
@@ -423,7 +427,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: callCwd,
 		Env: callerio.KeptEnv(ctx, catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv),
 		Pinned: callerio.PinnedAuthority(app.lookupEnv), FDs: transfer.Specs,
-		Session: app.getenv(session.Env),
+		Session: app.getenv(session.Env), DeviceKey: deviceKey,
 	}
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt)

@@ -134,6 +134,7 @@ func (h *Down) allEndRead(ctx context.Context, c *service.Request, in allEndIn) 
 	}
 	slices.Sort(now.devices)
 	_, now.others = ps.table(live, procs, float64(h.now().UnixNano())/1e9)
+	hideProcs(c, all, &now)
 	if c.RunOwnerOnly {
 		now.others = []map[string]any{} // as `_ps`: no provenance for a path with no authorized session
 	}
