@@ -2704,7 +2704,7 @@ def main(argv=None):
     ap.add_argument('--runtime-tools', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--runtime-tools-dmg', help=argparse.SUPPRESS)
     ap.add_argument('--runtime-layer', help=argparse.SUPPRESS)
-    ap.add_argument('--no-prewarm', action='store_true', help="skip the first launch that does this machine's one-time work")
+    ap.add_argument('--no-prewarm', action='store_true', help="skip the first launch that does this machine's one-time work. The first start of an app then does it: it reads all of iOS once, about 30 s, and again at each start until an app without saved data was started")
     ap.add_argument('--prewarm-app', action='append', default=[], help=argparse.SUPPRESS)
     ap.add_argument('--prewarm-variant', default='', help=argparse.SUPPRESS)
     ap.add_argument('--log', help='write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)')

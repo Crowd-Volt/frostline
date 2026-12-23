@@ -1120,7 +1120,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
     ap.add_argument('--force-derive', action='store_true', help='re-derive even if the recipe did not change')
     ap.add_argument('--xctest-platform', help='with --derive: Xcode 26.6 iPhoneSimulator.platform/Developer copy')
     ap.add_argument('--warm', action='store_true', help='wait for the background warm-up after the switch')
-    ap.add_argument('--no-warm', action='store_true', help='installed box: skip setup\'s prewarm launch after the switch (the first app then seeds LaunchServices and builds the view)')
+    ap.add_argument('--no-warm', action='store_true', help='installed box: skip setup\'s prewarm launch after the switch. The first start of an app then builds the view and, when the new kit needs it, reads all of iOS once, about 30 s, and again at each start until an app without saved data was started')
     ap.add_argument('--no-gc', action='store_true', help='keep every cached resource view')
     ap.add_argument('--only-tarball', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('-v', '--verbose', action='store_true', help='show the tarball sha256')

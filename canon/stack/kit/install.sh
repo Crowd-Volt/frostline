@@ -29,7 +29,8 @@
 #   --xctest-platform DIR  your Xcode (26.6 or later, copied from a Mac: Xcode.app or its iPhoneSimulator.platform), for
 #                     `frostline test xctest`. To add or change it later: sudo bash /opt/frostline/install/install.sh --yes
 #                     --xctest-platform DIR
-#   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
+#   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead:
+#                     it reads all of iOS once, about 30 s, and again at each start until an app without saved data was started)
 #                     On a first install it marks a single-use machine (a CI runner): page-order records off, in
 #                     /etc/frostline/readahead; an install or `frostline update` without it turns them back on, and says so.
 #   --keep-prev       on an upgrade, keep the previous kit (PREFIX-kits/prev) even when no device uses it any more
