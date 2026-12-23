@@ -785,11 +785,14 @@ def check(mode, paths=()):
             if not wanted:
                 run.say("Go gate: the real worker's tests not run: the change reaches no package of theirs\n")
                 return
-        try:   # as run_linux.go starts the worker; without it every one of these tests is red for a reason that does not name it
-            run('systemd-run', '--user', '--scope', '--quiet', 'true', env=env, capture=True)
+        # as worker_linux.go starts the worker, with its default for a bare cron job or service (userBus); without a manager every one of these
+        # tests is red for a reason that does not name it
+        where = env.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
+        try:
+            run('systemd-run', '--user', '--scope', '--quiet', 'true', env={**env, 'XDG_RUNTIME_DIR': where}, capture=True)
         except (OSError, subprocess.CalledProcessError):
-            raise ValueError("the real worker's tests need a systemd user manager, and `systemd-run --user --scope true` fails here: log in as this "
-                             'user, or run `sudo loginctl enable-linger USER` and set XDG_RUNTIME_DIR=/run/user/UID') from None
+            raise ValueError("the real worker's tests need a systemd user manager, and `systemd-run --user --scope true` fails here with "
+                             f'XDG_RUNTIME_DIR={where}: log in as this user, or run `sudo loginctl enable-linger USER`') from None
         scratch = Path(tempfile.mkdtemp(prefix='flg-', dir=short_tmpdir()))
         try:
             built, probe = scratch / 'frostline-goru', scratch / 'goru.test'

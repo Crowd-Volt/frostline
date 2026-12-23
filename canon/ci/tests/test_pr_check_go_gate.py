@@ -697,18 +697,24 @@ class Gate(unittest.TestCase):
 
     def worker_step(self, env, answer=None, listed='', manager=True):
         """The jail lane alone -> (build.sh's environment or None, the step of the real worker's tests as (args, env) or None, what was said).
-        ANSWER: what its `go test -json` says, else every test passes. MANAGER: this user has a systemd of their own."""
-        seen = {}
+        ANSWER: what its `go test -json` says, else every test passes. MANAGER: this user has a systemd of their own, or what asking for it raises.
+        self.steps: 'manager', 'build' and 'tests', in the order they came; self.asked: the environment of the question."""
+        seen, self.steps, self.asked = {}, [], None
 
         def run(*args, env, capture=False, tee=False, events=None):
             if args[:2] == ('go', 'list'):
                 return listed
-            if args[0] == 'systemd-run' and not manager:
-                raise subprocess.CalledProcessError(1, args)
+            if args[0] == 'systemd-run':
+                self.steps.append('manager')
+                self.asked = env
+                if manager is not True:
+                    raise manager
             if 'goru-worker/build.sh' in str(args[1]):
+                self.steps.append('build')
                 seen['build'] = env
                 return self.built_worker(args)
             if events:
+                self.steps.append('tests')
                 worker = Path(env['FROSTLINE_TEST_GORU'])
                 seen['tests'] = list(map(str, args)), env, worker.read_bytes(), Path(f'{worker}.sha256').read_text().split()
                 seen['text'] = events(answer(args) if answer else self.all_pass(args))
@@ -753,8 +759,21 @@ class Gate(unittest.TestCase):
             self.assertEqual(len([a for a in args if a.startswith('./')]), len(self.G.worker_tests()), more)
 
     def test_a_machine_without_a_systemd_user_manager_is_told_so_before_anything_is_built(self):
-        with self.assertRaisesRegex(ValueError, 'need a systemd user manager, .* enable-linger'):
-            self.worker_step({'FROSTLINE_GORU_TESTS': '1'}, manager=False)
+        for why in (subprocess.CalledProcessError(1, 'systemd-run'), FileNotFoundError(2, 'No such file or directory', 'systemd-run')):
+            with self.assertRaisesRegex(ValueError, 'need a systemd user manager, .* enable-linger'):
+                self.worker_step({'FROSTLINE_GORU_TESTS': '1'}, manager=why)
+            self.assertEqual(self.steps, ['manager'], why)
+        self.worker_step({'FROSTLINE_GORU_TESTS': '1'})
+        self.assertEqual(self.steps, ['manager', 'build', 'tests'])
+
+    def test_the_question_for_a_user_manager_has_the_workers_own_default(self):
+        """a bare cron job has no XDG_RUNTIME_DIR, and the worker starts there all the same (userBus in codemode/run/worker_linux.go)"""
+        with mock.patch.dict(os.environ):
+            os.environ.pop('XDG_RUNTIME_DIR', None)
+            self.worker_step({'FROSTLINE_GORU_TESTS': '1'})
+            self.assertEqual(self.asked['XDG_RUNTIME_DIR'], f'/run/user/{os.getuid()}')
+        self.worker_step({'FROSTLINE_GORU_TESTS': '1', 'XDG_RUNTIME_DIR': '/run/mine'})
+        self.assertEqual(self.asked['XDG_RUNTIME_DIR'], '/run/mine')
 
     def test_one_of_them_that_skips_or_does_not_run_is_red_there(self):
         one = 'TestGoruContainedWorker'
