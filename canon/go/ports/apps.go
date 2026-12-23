@@ -56,7 +56,9 @@ type AppPlan struct {
 	// Via marks how the app arrived: "upload" for the folder a launch installed. A later `add` of the same bytes drops the mark.
 	Via string
 	// Runtime is the setup key of the iOS runtime the launch asked for (up --runtime), "" for the default one: the app must run there.
-	Runtime       string
+	Runtime string
+	// Source is the path a launch was given, for the command a refusal advises; "" where the caller's path is not known.
+	Source        string
 	Shared        bool
 	ResourcesOnly bool
 }

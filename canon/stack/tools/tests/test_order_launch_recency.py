@@ -395,5 +395,41 @@ class RestaleAfterANewGeneration(Fixture):
         )
 
 
+class MissingRecord(Fixture):
+    """a launch by name whose app has no order record queues one, but not from another iOS: the recording starts the app on
+    the default one, which it may not run on"""
+
+    def check(self, variant: str) -> tuple[dict[str, Any], list[Any]]:
+        queued: list[Any] = []
+        caches = {"dyld_cache": {"state": "admitted", "key": "k"}}
+        with (
+            mock.patch.object(F, "INSTALLED", True),
+            mock.patch.object(F, "own_app_run", return_value=str(self.root)),
+            mock.patch.object(F, "_launch_caches", return_value=caches),
+            mock.patch.object(F, "_is_added_app", return_value=True),
+            mock.patch.object(F, "_order_variant", return_value={"decided": None}),
+            mock.patch.object(
+                F, "_order_queue", side_effect=lambda *a: queued.append(a)
+            ),
+        ):
+            got = F._order_check(
+                {}, SimpleNamespace(app=self.apps["Used"], variant=variant)
+            )
+        return got, queued
+
+    def test_the_default_iOS_queues_it(self) -> None:
+        for variant in ("", "axlazy"):
+            got, queued = self.check(variant)
+            self.assertEqual((got["state"], got.get("queued")), ("missing", True))
+            self.assertEqual(queued, [(self.apps["Used"], "", "k", "missing")])
+
+    def test_another_iOS_does_not(self) -> None:
+        for variant in ("runtime.x", "axlazy+runtime.x"):
+            got, queued = self.check(variant)
+            self.assertEqual(
+                (got["state"], got.get("queued"), queued), ("missing", None, [])
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

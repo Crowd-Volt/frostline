@@ -388,7 +388,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		}
 	}
 	if f := h.runsThere(deref(args.Target), deref(spec.Runtime)); f != nil {
-		return h.refuseLaunch(c, "up", started, f), nil
+		return refuse(f), nil
 	}
 	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
 	if h.ups.wasCancelled(pending) {
@@ -888,18 +888,24 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return nil, cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
 			map[string]any{"next": "frostline app add " + lifecycle.ShellQuote(selected) + "   (replace it with this build), then the same up again; or rename the .app bundle"})
 	}
-	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload", Runtime: deref(spec.Runtime)})
+	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload", Runtime: deref(spec.Runtime), Source: selected})
 	if err != nil {
 		return nil, uploadFailure(err)
 	}
-	_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID)}) // the LaunchServices prep, not the warm-up launch
+	if deref(spec.Runtime) == "" { // that prep starts the app on the default runtime, which this one may not run on
+		_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID)}) // the LaunchServices prep, not the warm-up launch
+	}
 	return added, nil
 }
 
 // runsThere refuses the registry app the call names exactly when the chosen runtime (a setup key, "" the default one) cannot load it:
-// an `up --runtime` of a later iOS filed it. A name `up` resolves loosely is left to the launch.
+// an `up --runtime` of a later iOS filed it. A name `up` resolves loosely is left to the launch, and one of iOS's own apps (settings,
+// safari) starts from the chosen runtime, whatever is filed under it.
 func (h *Up) runsThere(target, runtime string) *service.Failure {
 	name := strings.TrimSuffix(target, ".app")
+	if _, its := lifecycle.SystemBundle(target); its {
+		return nil
+	}
 	if h.Add == nil || h.Add.Store == nil || name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
 		return nil
 	}

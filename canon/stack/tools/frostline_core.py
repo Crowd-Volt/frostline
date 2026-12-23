@@ -2869,7 +2869,9 @@ def _order_check(s, a):
         # runtime base (it is in the order key) leaves none, and nothing else would record it. It goes on the background pass's
         # queue like a stale record (the default; a variant is decided against it later, L4-0134).
         base = ra / (readahead_order_key(app, None) + '.order.marshal')
-        if app and not base.exists() and _is_added_app(app) and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
+        # A launch on another runtime queues none: the recording starts the app on the default one, which it may not run on.
+        if app and not base.exists() and _is_added_app(app) and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' \
+                and not any(w.startswith('runtime.') for w in variant.split('+')):
             _order_queue(app, '', key, 'missing')
             return dict(out, state='missing', queued=True)
         return dict(out, state='missing')
