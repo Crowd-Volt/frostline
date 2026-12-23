@@ -209,7 +209,7 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 			return nil, why
 		}
 	}
-	own, isOwn := facts.App.filedIn(h.AppsDir)
+	own, isOwn := facts.App, facts.App.filedIn(h.AppsDir)
 	var release func()
 	if isOwn = isOwn && h.Add != nil && h.Add.Store != nil; isOwn {
 		if release, isOwn = h.Add.Store.HoldCopy(ctx, own.Copy, own.Receipt); !isOwn {
@@ -339,7 +339,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	}
 	start := service.Continuing(ctx, service.Continued{Since: plan.since, Sessions: plan.lineage})
 	if plan.release != nil {
-		start = startingOwn(start, plan.own)
+		start = startingOwn(start, &plan.own)
 	}
 	answer, f := step(start, "up", plan.words, h.Up, h.DecodeUp)
 	if h.Down.ups.restarted(mark, plan.lineage) {

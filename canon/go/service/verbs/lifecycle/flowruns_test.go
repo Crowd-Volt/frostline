@@ -101,6 +101,13 @@ func (e *engineAnswers) Run(ctx context.Context, s *ports.FlowStep) (ports.FlowR
 
 func keptFlowCall(t *testing.T, kept ports.FlowRunStore, engine *engineAnswers, raw string, edit func(*service.Request)) (service.Reply, string, error) {
 	t.Helper()
+	return keptFlowOf(t, kept, engine, raw, nil, edit)
+}
+
+// keptFlowOf is keptFlowCall with a reader of the device's record.
+func keptFlowOf(t *testing.T, kept ports.FlowRunStore, engine *engineAnswers, raw string, record func(context.Context, string) ([]byte, bool, error),
+	edit func(*service.Request)) (service.Reply, string, error) {
+	t.Helper()
 	input, err := os.CreateTemp(t.TempDir(), "flow-*.tar")
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +121,7 @@ func keptFlowCall(t *testing.T, kept ports.FlowRunStore, engine *engineAnswers, 
 	if edit != nil {
 		edit(c)
 	}
-	flow := &Flow{Runs: engine, Kept: kept, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
+	flow := &Flow{Runs: engine, Kept: kept, Record: record, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 		Budget: Budget{Reserve: func(context.Context, string, uint32, int64, int) (uint64, error) { return 1, nil }, Release: func(uint64) {}}}
 	reply, err := flow.Handle(t.Context(), c)
 	return reply, out.String(), err

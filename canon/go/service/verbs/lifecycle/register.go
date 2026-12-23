@@ -209,6 +209,7 @@ func (d *Deps) Family() service.Family {
 	start := func(ctx context.Context) { settleClaims(ctx, agentsession.AccountBook(), down.Sessions) }
 	if d.Flow != nil && d.Flow.Kept != nil && d.Pause != nil && d.Sessions != nil && d.Observe != nil {
 		up.State = newUpState(d, down)
+		d.Flow.Record = d.Sessions.Get
 	}
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)

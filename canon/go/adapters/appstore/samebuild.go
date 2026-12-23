@@ -9,6 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"frostline/internal/apptree"
 	"frostline/ports"
@@ -29,6 +32,15 @@ func (s Store) SameBuild(rel string, staged ports.StagedApp) *ports.AppAdded {
 		st.other = build
 		return nil
 	}
+	same := s.holdAt(build, dest)
+	if same != nil {
+		same.Name = rel
+	}
+	return same
+}
+
+// holdAt keeps build, which was filed at dest a moment ago; nil when it is not there any more.
+func (s Store) holdAt(build, dest string) *ports.AppAdded {
 	info, release := readInfo(dest), s.hold(build, dest)
 	if info == nil || buildOf(dest) != build { // looked at once more after the hold: replaced from here on, it is moved aside
 		if release != nil {
@@ -36,7 +48,22 @@ func (s Store) SameBuild(rel string, staged ports.StagedApp) *ports.AppAdded {
 		}
 		return nil
 	}
-	return &ports.AppAdded{Info: info, Name: rel, Path: dest, Build: build, Release: release}
+	return &ports.AppAdded{Info: info, Path: dest, Build: build, Release: release}
+}
+
+// HoldFiled is ports.AppCopies.HoldFiled.
+func (s Store) HoldFiled(path string) *ports.AppAdded {
+	for range 3 { // another build may be filed between the two looks
+		var st unix.Stat_t
+		if unix.Stat(path, &st) != nil {
+			return nil
+		}
+		if now := s.holdAt(buildOf(path), path); now != nil {
+			now.At = time.Unix(st.Ctim.Unix())
+			return now
+		}
+	}
+	return nil
 }
 
 // sameTree says whether two app folders hold the same build. Anything it cannot read makes them different.

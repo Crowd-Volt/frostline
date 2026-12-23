@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -182,5 +183,29 @@ func TestManyLaunchesOfOneNameNeverCross(t *testing.T) {
 	all.Wait()
 	if left := leftovers(t, s); len(left) != 0 || len(s.holds.wanted) != 0 {
 		t.Fatalf("left %v, held %v", left, s.holds.wanted)
+	}
+}
+
+// What is filed at a path now, held as a launch's own upload is: another build filed over it does not take it away.
+func TestHoldFiledKeepsWhatIsFiledNow(t *testing.T) {
+	s := testStore(t)
+	if now := s.HoldFiled(filepath.Join(s.apps(), "Demo.app")); now != nil {
+		t.Fatalf("held %+v of an empty registry", now)
+	}
+	before := time.Now().Add(-time.Second)
+	first := upload(t, s, "first")
+	first.Release()
+	now := s.HoldFiled(first.Path)
+	if now == nil || now.Build != first.Build || now.Path != first.Path || now.Info.BundleID == nil || *now.Info.BundleID != *first.Info.BundleID ||
+		now.At.Before(before) || now.At.After(time.Now().Add(time.Second)) {
+		t.Fatalf("held %+v, filed %+v", now, first)
+	}
+	upload(t, s, "second").Release()
+	if got := copied(now); got != "first" {
+		t.Fatalf("the launch copies %q", got)
+	}
+	now.Release()
+	if left := leftovers(t, s); len(left) != 0 {
+		t.Fatalf("left %v", left)
 	}
 }

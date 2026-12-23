@@ -289,6 +289,8 @@ them: Frostline replays the steps up to it. `test flow` prints the run's id.
 frostline up --state RUN:Compose
 ```
 
+If you built and added the app again since the run, the new build starts, and the answer says that it is not the build of the run.
+
 Limits: a snapshot holds the app's data and keychain items, so treat it like a password. `state save` refuses a device that got
 photos from `device media add`.
 

@@ -8,6 +8,7 @@ claimed app's store (F4); an unclaimed standby expires under the claim lock and 
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -156,6 +157,7 @@ class Box:
                     "app_name": "IceCubes.app",
                     "executable": "IceCubes",
                     "embedded_js_bundle": False,
+                    "entries": [],
                 },
             )
 
@@ -840,6 +842,10 @@ class ClaimWhileBooting(unittest.TestCase):
         self.assertIn("claimed_at", box.writes[0][1])
         body = json.loads((box.ctl / "frostline-claim.req").read_text())
         self.assertEqual(body["receipt_sha256"], "sha")
+        self.assertEqual(
+            box.session["app"]["signature"],
+            hashlib.sha256(b"").hexdigest(),  # its receipt names no file
+        )
         with self.assertRaises(Fail):  # one claim only
             box.session.update(state="launching")
             ns["_up_warm"](warm_args())
