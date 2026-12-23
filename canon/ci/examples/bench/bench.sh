@@ -282,10 +282,10 @@ fi
 log "app $APP_NAME"
 
 # Two clocks for a start. The wait: from the command to its end, on this script's own clock. The launch's own: boot.first_frame of the
-# reply. That one starts later, after Frostline took the call and prepared the app, by seconds on a slow disk, so it is no time to compare
-# with another tool's.
+# reply. That one starts later, when the launch step's own program starts, by seconds on a slow disk, so it is no time to compare with
+# another tool's.
 WAIT_HOW="seconds from the command to its end (this script's clock): what a person waits until the app is on screen and ready"
-LAUNCH_HOW="the launch's own clock, which starts after Frostline took the call and prepared the app, up to the first app frame on screen. A person waits longer"
+LAUNCH_HOW="the launch's own clock, from the start of the launch step's program, which comes after the command and the service's part, up to the first app frame on screen. A person waits longer"
 
 # up_once DEVICE NAME: up APP on DEVICE; prints "first_frame_s wall_s ok field" and keeps the reply. field is the reply
 # field the first frame came from (boot.first_frame; up_s when a kit has no boot record; none, and first_frame_s null). The caller adds DEVICE

@@ -5,9 +5,9 @@ on. Release 0.1.0 is build 4.38.47, 0.2.0 is 4.38.48, and 0.3.0 is 4.38.49.
 How close the screens come to a Mac is on [compatibility.md](compatibility.md).
 
 **Two clocks for a start.** What a person waits runs from the command until the app is on screen and ready. The launch's own clock
-(`boot.first_frame` in the JSON of `up`) starts later, after the kit took the call and prepared the app. On a slow disk just after a
-reboot that is several seconds. Compare only the first with another tool. A row taken on the second says so. For the two rows
-"New device to the app's UI" nobody wrote down which clock it was.
+(`boot.first_frame` in the JSON of `up`) starts later, when the launch step's own program starts: the command itself, the service's
+part and that program's start come before it. On a slow disk just after a reboot that is several seconds. Compare only the first
+clock with another tool. A row says its clock where it is known; for the others nobody wrote it down.
 
 ## Density on Frostline 0.1.0
 

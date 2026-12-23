@@ -85,12 +85,13 @@ full run takes about 30 to 45 minutes on an 8-vCPU box with the default ladder.
    memory refusal while devices start together, or a box partly held by other people's devices), `window` (no usable flow results: lengthen `--flow-seconds`), or `guard` (the next rung was not tried). A
    `flow` or `full` stop bounds the box from above. After `up`, `window` or `guard`, `working_phones` is a floor.
 
-**Two clocks for a start.** `start_*` is what a person waits: the script's own clock, from the `frostline up` command to its
-end, when the app is on screen and ready. Compare this one with another tool. `first_frame_*` is `boot.first_frame` from
-`frostline up --json`, the launch's own clock. It starts only after Frostline took the call and prepared the app, and ends
-with the first app frame. On a slow disk just after a reboot that is several seconds after the command. It is there to
-compare one Frostline kit with another. A record from before the bench had `start_*` holds the second clock alone, and for the
-cold start also `wall_s`, which is the first.
+**Two clocks for a start.** `start_*` is what a person waits: the script's own clock, from the `frostline up` command to
+its end, when the app is on screen and ready. Compare this one with another tool. `first_frame_*` is `boot.first_frame`
+from `frostline up --json`, the launch's own clock. It starts when the launch step's own program starts, so the command
+itself, the service's part and that program's start come before it, and it ends with the first app frame. On a slow disk
+just after a reboot that is several seconds after the command. It is there to compare one Frostline kit with another. A
+record from before the bench had `start_*` holds the second clock alone, and for the cold start also `wall_s`, which is
+the first.
 
 The memory and CPU readings are box-wide: `MemAvailable` from `/proc/meminfo` and busy time (all but idle and
 iowait) from `/proc/stat`, sampled every 2 s. A per-device number is the change against the rung's baseline divided
