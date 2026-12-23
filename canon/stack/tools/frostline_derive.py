@@ -11,7 +11,7 @@ machine's receipt (its tree path); every other tree reproduces the kit-pinned co
 the pinned mDNSResponder source archive (Apple open source; sha256-pinned) into CACHE/upstream. Writes STATE/machine.json.
 """
 import argparse, contextlib, errno, fcntl, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 
 HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
@@ -138,14 +138,24 @@ def layer_linkable(rel, src):
         return False
 
 
+def inside(rel, links):
+    """REL, a row's place in its tree. Refused when a file written there would lie elsewhere: an absolute path, a `..`, or a way
+    through one of LINKS, the links that the rows before it made"""
+    parts = PurePosixPath(rel).parts
+    if not parts or parts[0] == '/' or '..' in parts or any(parts[:n] in links for n in range(1, len(parts) + 1)):
+        raise SystemExit('derive: %s names a place outside its tree' % json.dumps(rel))
+    return parts
+
+
 def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, linked=None):
     tmp = dest.with_name('.%s.%d' % (dest.name, os.getpid()))
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
-    dirs = []
+    dirs, links = [], set()
     n = 0
     for e in layout['entries']:
         rel = e.get('p') or e['path']
+        place = inside(rel, links)
         kind = e.get('k') or {'dir': 'd', 'file': 'f', 'symlink': 'l'}[e['type']]
         mode = e.get('m') if 'm' in e else stat.S_IMODE(e['mode'])
         mtime = e.get('t_ns') if 't_ns' in e else e['mtime_ns']
@@ -157,6 +167,7 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
         p.parent.mkdir(parents=True, exist_ok=True)
         if kind == 'l':
             os.symlink(e['target'], p)
+            links.add(place)
             os.utime(p, ns=(mtime, mtime), follow_symlinks=False)
             continue
         digest = e.get('h') or e['sha256']
@@ -167,6 +178,7 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
                 raise SystemExit(f'derive: {source} does not hash as pinned ({digest})')
             target = os.path.relpath(os.path.realpath(source), os.path.realpath(p.parent))   # the state may be behind a link
             os.symlink(target, p)
+            links.add(place)
             if not os.path.samefile(p, source):
                 raise SystemExit(f'derive: the link {rel} -> {target} does not reach {source}')
             os.utime(p, ns=(mtime, mtime), follow_symlinks=False)
@@ -565,6 +577,8 @@ def main():
     derived['runtime-transfer'] = runtime_transfer(out / 'runtime-transfer')
     # the pinned DNS-SD upstream source
     up = recipe['dns_upstream']
+    if not re.fullmatch('[0-9a-f]{40}', up['commit']):   # it is part of a file name
+        raise SystemExit('derive: the DNS-SD source names no commit: %s' % json.dumps(up['commit']))
     arch = CACHE / 'upstream' / ('mDNSResponder-%s.tar.gz' % up['commit'])
     if not arch.is_file() or sha(arch) != up['archive_sha256']:
         arch.parent.mkdir(parents=True, exist_ok=True)
