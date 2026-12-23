@@ -2145,9 +2145,9 @@ def cgroup_stop_post_property(tool_path, out_path):
 
 
 def resident_worker_path(plan, home=None):
-    """go-device-worker: the kit's Go launch worker that worker.py execs into (no resident Python), or None for an overlay, an MSL service plan, or a missing binary. #1184 review 2: the pin check and the exec of the checked descriptor
+    """go-device-worker: the kit's Go launch worker that worker.py execs into (no resident Python), or None for an overlay or a missing binary. #1184 review 2: the pin check and the exec of the checked descriptor
     happen together inside the unit (worker.py's bootstrap), which stays the Python worker on any failure."""
-    if 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl'):
+    if 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan:
         return None
     binary = Path(home or FL_HOME) / 'stack/tools/frostline-resident'
     return str(binary) if binary.is_file() else None
@@ -2434,12 +2434,29 @@ RUN = Path.cwd()
 plan = json.loads((RUN / 'launch.json').read_text())
 
 
+svc = FS = None
+
+
+def _start_shaders():
+    """lab 3 v46 L3-0268: the MSL compile service lives exactly as long as the runner. Started once, whichever worker runs on."""
+    global svc, FS
+    if not plan.get('flmsl') or FS is not None:
+        return
+    try:
+        sys.path.insert(0, plan['flmsl']['msl_dir'])
+        import flmsl_service as FS
+        svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], plan['flmsl']['home'], log=str(RUN / 'flmsl.log'))
+    except Exception as e:
+        (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
+
+
 def _go_worker():
     """go-device-worker (#1184 review 2): exec the kit's Go launch worker in place when its bytes match the kit pin, checked
     through the very descriptor that is executed (a file swapped after the check is never run). Returns why not; this
-    Python worker then runs as before."""
+    Python worker then runs as before. The exec keeps this process's children: the Go worker is told the shader service's PID
+    and stops it when the runner has ended."""
     path = plan.get('resident_worker')
-    if not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl'):
+    if not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan:
         return None
     try:
         import hashlib
@@ -2461,9 +2478,10 @@ def _go_worker():
                 off += len(chunk)
             if h.hexdigest() != pin:
                 return 'digest does not match its pin'
+            _start_shaders()
             sys.stdout.flush()
             sys.stderr.flush()
-            os.execv('/proc/self/fd/%d' % fd, [path, 'launch-worker', '--sha256', pin])
+            os.execv('/proc/self/fd/%d' % fd, [path, 'launch-worker', '--sha256', pin, *(['--shader-service', str(svc.pid)] if svc else [])])
         finally:
             os.close(fd)
     except (OSError, ValueError, IndexError) as error:
@@ -2536,7 +2554,6 @@ if plan['env'].get('FROSTLINE_VIEW_CHANNEL') == '1':
     view_stdin = os.dup(0)
     with open(os.devnull, 'rb') as null:
         os.dup2(null.fileno(), 0)
-svc = FS = None
 
 def stop_overlay(signum, _frame):
     raise InterruptedError(signum)
@@ -2572,13 +2589,7 @@ try:
             err.write(('frostline: %s\n' % error).encode())
             code = 128 + signal.SIGTERM if isinstance(error, InterruptedError) else 2
         else:
-            if plan.get('flmsl'):   # lab 3 v46 L3-0268: the MSL compile service lives exactly as long as the runner
-                try:
-                    sys.path.insert(0, plan['flmsl']['msl_dir'])
-                    import flmsl_service as FS
-                    svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], plan['flmsl']['home'], log=str(RUN / 'flmsl.log'))
-                except Exception as e:
-                    (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
+            _start_shaders()
             try:
                 try:
                     child = subprocess.Popen(argv, stdin=view_stdin, stdout=out, stderr=err, env=plan['env'], start_new_session=True)

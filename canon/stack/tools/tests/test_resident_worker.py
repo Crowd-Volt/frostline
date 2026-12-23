@@ -200,7 +200,7 @@ class LaunchWorker(unittest.TestCase):
             b.parent.mkdir(parents=True)
             b.write_bytes(b'binary')
             self.assertEqual(launch.resident_worker_path(plan, home), str(b))
-            self.assertIsNone(launch.resident_worker_path(dict(plan, flmsl={'msl_dir': '/x'}), home))   # the MSL service is Python
+            self.assertEqual(launch.resident_worker_path(dict(plan, flmsl={'msl_dir': '/x'}), home), str(b))   # worker.py starts the service first
     def test_worker_py_checks_and_execs_the_same_descriptor(self):
         # #1184 review 2: the pin check and the exec happen in the unit's own bootstrap; every failure keeps the Python worker
         binary = worker_binary()
@@ -238,6 +238,64 @@ class LaunchWorker(unittest.TestCase):
                 name, err = run(bad)
                 self.assertTrue(name.startswith('python'), (bad, name))
                 self.assertIn('launch worker stays Python', err)
+    def shader_run(self, pin: str, service: str) -> tuple[str, str, str, str, int]:
+        """worker.py with a plan that has the shader compiler's service, whose part SERVICE (sh) plays -> (the worker's name while
+        the runner runs, what the service wrote, flmsl.log, the worker's stderr, how many services were left)"""
+        binary = worker_binary()
+        if binary is None:
+            self.skipTest('no Go toolchain')
+        root = Path(scratch_dir(prefix='fl-msl-worker-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copy2(binary, root / FR.NAME)
+        (root / f'{FR.NAME}.sha256').write_text(pin or Path(f'{binary}.sha256').read_text())
+        (root / 'msl').mkdir()
+        shutil.copy2(STACK.parents[1] / 'runtime/indium-metal/msl/flmsl_service.py', root / 'msl/real_service.py')
+        (root / 'msl/flmsl_service.py').write_text(
+            'import subprocess, sys\nfrom real_service import stop\n'
+            'def start(msl_dir, state, home, log):\n'
+            '    if state == "/none": raise OSError("no kit plugin")\n'
+            f'    return subprocess.Popen(["sh", "-c", {service!r}, "fl-shader-service", state], start_new_session=True), None\n')
+        run = root / 'run'
+        run.mkdir()
+        state = '/none' if not service else str(root)
+        plan = {'kind': 'k', 'argv': ['sh', '-c', f'cat /proc/$PPID/comm >&2; for i in $(seq 100); do [ -s {root}/up ] && break; sleep .05; done; exit 3'],
+                'env': {'PATH': '/usr/bin:/bin'}, 'timeout': 30, 'output_root': str(root), 'resident_worker': str(root / FR.NAME),
+                'flmsl': {'msl_dir': str(root / 'msl'), 'state': state, 'home': str(root)}}
+        (run / 'launch.json').write_text(json.dumps(plan))
+        (run / 'worker.py').write_text(_python_worker_source())
+        p = subprocess.run([sys.executable, '-B', '-I', str(run / 'worker.py')], cwd=run, capture_output=True, text=True, timeout=60,
+                           env={'PATH': '/usr/bin:/bin'})
+        self.assertEqual((p.returncode, json.loads((run / 'completion.json').read_text())['actual_native_exit']), (0, 3), p.stderr)
+        pids = (root / 'up').read_text().split() if (root / 'up').exists() else []
+        left = sum(1 for x in pids if Path(f'/proc/{x}').exists())
+        read = [f.read_text() if f.exists() else '' for f in (root / 'said', run / 'flmsl.log')]
+        self.assertLessEqual(len(pids), 1, 'the service was started twice')
+        return (run / 'app.stderr').read_text().strip(), read[0], read[1], p.stderr, left
+
+    def test_the_go_worker_ends_the_shader_service_with_the_runner(self) -> None:
+        polite = 'trap "echo term >> $1/said; exit" TERM; echo $$ >> $1/up; while :; do sleep .05; done'
+        name, said, _, err, left = self.shader_run('', polite)
+        self.assertEqual((name, said, left), (COMM, 'term\n', 0), err)
+        # one that takes no notice is killed after 5 s; one that has ended by itself is no trouble
+        t0 = time.monotonic()
+        name, said, _, err, left = self.shader_run('', 'trap "" TERM; echo $$ >> $1/up; while :; do sleep .05; done')
+        self.assertEqual((name, said, left), (COMM, '', 0), err)
+        self.assertGreater(time.monotonic() - t0, 4.5)
+        t0 = time.monotonic()
+        name, said, _, err, left = self.shader_run('', 'echo $$ >> $1/up')
+        self.assertEqual((name, said, left), (COMM, '', 0), err)
+        self.assertLess(time.monotonic() - t0, 4.5)
+
+    def test_a_phone_starts_without_its_shader_service_and_without_the_go_worker(self) -> None:
+        name, _, log, err, _ = self.shader_run('', '')
+        self.assertEqual(name, COMM, err)
+        self.assertIn('not started', log)
+        self.assertIn('no kit plugin', log)
+        polite = 'trap "echo term >> $1/said; exit" TERM; echo $$ >> $1/up; while :; do sleep .05; done'
+        name, said, _, err, left = self.shader_run('0' * 64, polite)
+        self.assertTrue(name.startswith('python'), name)
+        self.assertEqual((said, left), ('term\n', 0), err)
+
     def test_worker_py_applies_ksm_before_the_go_exec(self) -> None:
         if not Path('/proc/self/ksm_stat').exists() or tuple(map(int, os.uname().release.split('.')[:2])) < (6, 10):
             self.skipTest('kernel without KSM exec inheritance')
