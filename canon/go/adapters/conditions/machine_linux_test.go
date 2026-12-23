@@ -50,12 +50,12 @@ func TestAWalledDevicesRelayReachesNothingOfThisMachine(t *testing.T) {
 			t.Errorf("without one it reached %d of %v", reached, names)
 		}
 	}
-	relay := NewRelay()
-	relay.Wall(func() ([]netip.Prefix, error) { return nil, errors.New("no routes") })
+	relay, noRoutes := NewRelay(), errors.New("no routes")
+	relay.Wall(func() ([]netip.Prefix, error) { return nil, noRoutes })
 	relay.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
 	}
-	if _, err := relay.dialHost(t.Context(), "outside.example.test", port); err == nil || errors.Is(err, errMachine) {
+	if _, err := relay.dialHost(t.Context(), "outside.example.test", port); !errors.Is(err, noRoutes) {
 		t.Errorf("a relay that cannot tell what is this machine dialled: %v", err)
 	}
 }

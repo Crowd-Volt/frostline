@@ -29,6 +29,8 @@ import itertools
 import json
 import os
 import re
+import select
+import signal
 import socket
 import stat
 import subprocess
@@ -464,6 +466,7 @@ LOCAL_TABLE = 'frostline_local'
 LOCAL_STATE = '/run/frostline-nsd/local-wall.json'   # {cgroup id: [path below the cgroup root, number, whether it is open]}
 LOCAL_MARK = 0x46c << 20   # a device's connections to this machine carry this and the device's number, from the sender's side to the receiver's
 LOCAL_NUMBERS = (1 << 20) - 1
+PROVE_S = 15   # a look from inside may take this long: each of its up to 16 tries gives up after a second
 PROVE_MARK = 0x464d    # SO_MARK of the servers that prove() opens: a device that was refused them asked for nothing
 BONJOUR_V4, BONJOUR_V6 = 'ip daddr 224.0.0.251 udp dport 5353', 'ip6 daddr ff02::fb udp dport 5353'
 ASKED = ('localhost', 'address')   # how a device asked for the machine: at localhost, or at one of the machine's other addresses
@@ -502,8 +505,10 @@ class LocalWall(Firewall):
         number = f'ct mark and {(1 << 32) - 1 - LOCAL_NUMBERS:#x} == {LOCAL_MARK:#x}'
         # Only the rest of a TCP connection passes unjudged. A SYN and a datagram never do, whatever the record says: a device can leave a record
         # of a call to itself, and a server of the machine that starts there later would be reached through it.
+        # The number stands in the record, which all datagrams of one socket share: a device's is never emptied, not for a moment either, or
+        # what another of its threads sends just then arrives as nobody's.
         goes_on = ('meta l4proto { icmp, ipv6-icmp } accept', 'ct state != new tcp flags & (fin | syn | rst | ack) != syn accept')
-        answer = 'meta l4proto != tcp ct direction reply accept'   # the caller's number stays
+        answer = 'meta l4proto != tcp ct direction reply'
         out = [f'add map {t} phones {{ type cgroupsv2 : mark; }}',
                f'add set {t} own {{ type cgroupsv2 . mark; }}',
                f'add set {t} walled {{ type cgroupsv2; }}',
@@ -511,13 +516,18 @@ class LocalWall(Firewall):
                f'add chain {t} number {{ type filter hook output priority -150; policy accept; }}',   # before address translation (-100)
                f'add chain {t} out {{ type filter hook output priority 10; policy accept; }}',   # after it
                f'add chain {t} in {{ type filter hook input priority 10; policy accept; }}',
-               *(f'add chain {t} {chain}' for chain in ('give', 'untracked', 'judge', 'everybody', 'remember', 'refuse')),
+               *(f'add chain {t} {chain}' for chain in ('give', 'answer', 'untracked', 'judge', 'everybody', 'remember', 'refuse')),
                f'add rule {t} number ct state {{ invalid, untracked }} jump untracked',
-               *(f'add rule {t} number {rule}' for rule in (*goes_on, answer)),
-               f'add rule {t} number {number} ct mark set 0',   # a device's, from the same port to the same server before this program
+               *(f'add rule {t} number {rule}' for rule in (*goes_on, answer + ' goto answer')),
+               f'add rule {t} number {number} jump give',   # also to an address that is translated later
                f'add rule {t} number fib daddr type {{ local, broadcast, anycast, multicast }} jump give',
-               f'add rule {t} number ip6 daddr ff00::/8 jump give']   # fib goes by a route, and some have one only by interface
-        out += [f'add rule {t} give ct mark set socket cgroupv2 level {n} map @phones' for n in sorted(levels)]
+               f'add rule {t} number ip6 daddr ff00::/8 jump give',   # fib goes by a route, and some have one only by interface
+               f'add rule {t} number {number} ct mark set 0']   # a device's, from the same port to the same server before this program
+        out += [f'add rule {t} give ct mark set socket cgroupv2 level {n} map @phones accept' for n in sorted(levels)]
+        # an answer in a device's record: its own keeps the number, another device has no business there, and a program of the machine has the port now
+        out += [f'add rule {t} answer socket cgroupv2 level {n} . ct mark @own accept' for n in sorted(levels)]
+        out += [f'add rule {t} answer {number} socket cgroupv2 level {n} @walled jump refuse' for n in sorted(levels)]
+        out += [f'add rule {t} answer {number} ct mark set 0']
         out += [f'add rule {t} untracked tcp flags & (fin | syn | rst | ack) != syn accept',
                 f'add rule {t} untracked meta l4proto {{ tcp, udp }} th dport 53 accept',
                 f'add rule {t} untracked {BONJOUR_V4} accept',
@@ -536,10 +546,10 @@ class LocalWall(Firewall):
         out += [f'add rule {t} judge meta l4proto {{ tcp, udp }} socket transparent {{ 0, 1 }} jump remember',
                 f'add rule {t} judge jump refuse',
                 f'add rule {t} refuse meta l4proto {{ icmp, ipv6-icmp }} accept',
-                f'add rule {t} refuse ct original proto-dst 53 accept',
+                f'add rule {t} refuse ct direction original ct original proto-dst 53 accept',
                 f'add rule {t} refuse meta l4proto tcp reject with tcp reset',
                 f'add rule {t} refuse reject with icmpx port-unreachable',
-                *(f'add rule {t} out {rule}' for rule in (*goes_on, answer)),
+                *(f'add rule {t} out {rule}' for rule in (*goes_on, answer + ' accept')),
                 f'add rule {t} out ip6 daddr ff00::/8 accept',
                 f'add rule {t} out {number} fib daddr type unicast jump remember',
                 f'add rule {t} out {number} fib daddr type unicast jump refuse',
@@ -634,17 +644,18 @@ class LocalWall(Firewall):
     def prove(self, cgroup: str) -> None:
         """The wall as a device in CGROUP meets it, tried there before the device's own code runs: a process of ours reaches no server of this
         machine from inside, and reaches one of its own. Another rule of the machine's firewall can take the numbers away: one that keeps no
-        record of the loopback's connections, or one that writes over it. No table of ours shows that. Refused, with why."""
+        record of the loopback's connections, or one that writes over it. No table of ours shows that. Refused, with why, and also when the
+        process does not say that the wall holds: the account's cgroup can kill it or stop it."""
         servers = [s for at in ('127.0.0.1', '::1') for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM) if (s := self._server(at, kind, PROVE_MARK)) is not None]
         r, w = os.pipe2(os.O_CLOEXEC)
         word = os.urandom(16)   # anybody on this machine may knock at a server while it is open
         try:
             if (pid := os.fork()) == 0:
-                why = 'the look at it ended'
+                why = 'the look at it from inside ended'
                 try:
                     with open(f'{CG_ROOT}/{cgroup.strip("/")}/cgroup.procs', 'w') as f:
                         f.write('0')
-                    why = self._reaches(servers, word)
+                    why = self._reaches(servers, word) or 'it holds'
                 except BaseException as e:   # noqa: BLE001  (it is said, and the device does not start)
                     why = f'{type(e).__name__}: {e}'
                 finally:
@@ -652,8 +663,11 @@ class LocalWall(Firewall):
                     os._exit(0)
             os.close(w)
             w = -1
-            why = os.read(r, 500).decode(errors='replace')
+            why = os.read(r, 500).decode(errors='replace') if select.select([r], [], [], PROVE_S)[0] else ''
+            with contextlib.suppress(ProcessLookupError):   # what is stopped dies too
+                os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
+            why = '' if why == 'it holds' else why or 'the look at it from inside was ended before it said anything'
             for s in servers:
                 if self._heard(s, word):
                     why = why or f'a server at {s.getsockname()[0]} still hears it: another rule of this machine\'s firewall writes over the marks of connections'

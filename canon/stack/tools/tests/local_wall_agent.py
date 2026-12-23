@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import time
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
@@ -136,6 +137,38 @@ def ask_own(addr: str, port: int, own: int) -> str:
             return c.recv(9).decode()
         except OSError as e:
             return type(e).__name__
+
+
+def flood(addr: str, port: int, seconds: float) -> None:
+    """one UDP socket, and four processes that send on it at the same time"""
+    end = time.monotonic() + seconds
+    with socket.socket(family(addr), socket.SOCK_DGRAM) as c:
+        c.connect((addr, port))
+        children = []
+        for _ in range(4):
+            if (pid := os.fork()) == 0:
+                while time.monotonic() < end:
+                    try:
+                        c.send(b"x")
+                    except OSError:
+                        pass
+                os._exit(0)
+            children.append(pid)
+        for pid in children:
+            os.waitpid(pid, 0)
+
+
+def look_that(ends: int, cgroup: str) -> str:
+    """prove(), and its process in the device meets the signal ENDS before it can say anything"""
+    with (
+        mock.patch.object(wall, "_reaches", lambda *_: os.kill(os.getpid(), ends)),
+        mock.patch.object(FL, "PROVE_S", 0.5),
+    ):
+        try:
+            wall.prove(cgroup)
+        except FL.Refused as e:
+            return str(e)
+    return "holds"
 
 
 def cast(addr: str, port: int, dev: str = "") -> str:
@@ -303,6 +336,8 @@ VERBS = {
         ask,
         ask_own,
         call_itself,
+        flood,
+        look_that,
         cast,
         join,
         forwards_ipv6,

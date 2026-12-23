@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -512,6 +513,66 @@ class Kernel(unittest.TestCase):
             m("serve", "127.0.0.1", 41003, "udp")
             a("answer", 4103)
             self.assertEqual(m("received", 41003), 0)
+
+    def test_one_socket_that_several_threads_send_on(self) -> None:
+        """All of its datagrams share one record, and with it the device's number."""
+        m, a = self.machine, self.a
+        m("ip", "route", "add", "198.51.100.0/24", "dev", "d0")
+        m(
+            "nft",
+            "add table ip cluster",
+            "add chain ip cluster o { type nat hook output priority -100; }",
+            "add rule ip cluster o ip daddr 198.51.100.1 udp dport 53000 dnat to 192.0.2.9:5303",
+        )
+        m("hold", a.group)
+        for addr, port, theirs in (
+            ("127.0.0.1", 5301, 5301),
+            ("192.0.2.9", 5302, 5302),
+            ("198.51.100.1", 53000, 5303),
+        ):
+            with self.subTest(addr):
+                m("serve", "0.0.0.0", theirs, "udp")
+                self.b("dial", addr, port, "udp")
+                self.assertGreater(m("received", theirs), 0, "it can be reached")
+                a("flood", addr, port, 0.7)
+                self.assertEqual(m("received", theirs), 0)
+
+    def test_the_port_of_names_is_no_way_back(self) -> None:
+        """A device whose account may open port 53 calls itself there, and then calls from there."""
+        m, a = self.machine, self.a
+        m("hold", a.group)
+        a("serve", "127.0.0.1", 53, "udp")
+        a.tell("from_port", 41006, "127.0.0.1", 53)
+        self.assertEqual([a.read(), a.read()], ["asked", "TimeoutError"])
+        m("serve", "127.0.0.1", 41006, "udp")
+        a("answer", 53)
+        self.assertEqual(m("received", 41006), 0)
+
+    def test_two_ports_that_a_device_used_with_itself(self) -> None:
+        """Whoever has them next is no part of that device: the machine's programs go on, and another device stays outside."""
+        m, a, b = self.machine, self.a, self.b
+        m("hold", a.group)
+        m("hold", b.group)
+        for src, port in ((41007, 4107), (41008, 4108), (41009, 4109)):
+            a("serve", "127.0.0.1", port, "udp")
+            a.tell("from_port", src, "127.0.0.1", port)
+            self.assertEqual([a.read(), a.read()], ["asked", "TimeoutError"])
+            a("stop", port)
+        for theirs, src in (
+            (41007, 4107),
+            (4109, 41009),
+        ):  # against its way, and along it
+            m("serve", "127.0.0.1", theirs, "udp")
+            self.assertEqual(m("dial", "127.0.0.1", theirs, "udp", src), "connected")
+            self.assertEqual(m("received", theirs), 2)
+        a("serve", "127.0.0.1", 41008, "udp")
+        self.assertNotEqual(b("dial", "127.0.0.1", 41008, "udp", 4108), "connected")
+        self.assertEqual(a("received", 41008), 0)
+
+    def test_a_look_from_inside_that_says_nothing_is_no_good_one(self) -> None:
+        for name, ends in (("killed", signal.SIGKILL), ("stopped", signal.SIGSTOP)):
+            with self.subTest(name):
+                self.assertIn("look", self.machine("look_that", ends, self.a.group))
 
     def test_its_own_server_answers_from_a_translated_address(self) -> None:
         """The answer has another sender than the device's socket waits for when the wall sees it."""

@@ -391,10 +391,11 @@ func (k *keeper) network(ctx context.Context) error {
 	if k.relay == nil {
 		k.relay, k.log = NewRelay(), k.newLog(uint32(os.Getuid())) //nolint:gosec // an account
 	}
-	k.relay.Wall(nil)
+	var machine func() ([]netip.Prefix, error)
 	if k.want.OwnLocalhost {
-		k.relay.Wall(thisMachine)
+		machine = thisMachine
 	}
+	k.relay.Wall(machine) // once: the relay may be serving
 	if err := k.openPorts(ctx); err != nil {
 		return err
 	}

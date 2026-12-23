@@ -109,6 +109,43 @@ func TestTheRelayOfAWalledDeviceHasItsWall(t *testing.T) {
 	b.undo(t.Context())
 }
 
+// Another preset for a device that has one: its relay serves meanwhile, and its wall is there the whole time.
+func TestAnotherPresetNeverOpensTheRelay(t *testing.T) {
+	b := newBench(t)
+	b.keeper.want = Want{Unit: b.want.Unit, Cgroup: b.want.Cgroup, Space: b.want.Space, Names: b.want.Names, Scale: 1, OwnLocalhost: true,
+		Preset: conditions.Preset{Name: "slow", Network: &conditions.Network{DelayMS: 1}}}
+	if err := b.network(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	done, open := make(chan struct{}), make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case <-done:
+				open <- n
+				return
+			default:
+				b.relay.mu.Lock()
+				if b.relay.machine == nil {
+					n++
+				}
+				b.relay.mu.Unlock()
+			}
+		}
+	}()
+	for range 20000 {
+		if err := b.network(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(done)
+	if n := <-open; n != 0 {
+		t.Errorf("the relay had no wall at %d looks", n)
+	}
+	b.undo(t.Context())
+}
+
 func TestARequestWithNoAnswerInTimeMayBeMetYet(t *testing.T) {
 	b := newBench(t)
 	h := &Host{units: &bookkeeper{keep: func() { <-t.Context().Done() }}, State: t.TempDir(), Kit: "/kit"}

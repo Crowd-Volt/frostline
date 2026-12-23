@@ -234,7 +234,8 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
     the device is open until its next start.
   - **What stays open:** a container at its own address, other machines on the private network, and a proxy that takes the machine's connections by
     routing (TPROXY) instead of by translation. Shutting those needs a network namespace for each device (a veth pair, NAT, and a new place
-    for Metro, the forwards and the DNS relay).
+    for Metro, the forwards and the DNS relay). And one port at a time: when a program of the machine asked a server in the device by UDP, the device
+    can go on answering at that program's port as long as it never pauses, also when another program has the port by then.
 
   **Also refused: the addresses where a cloud answers any process of a machine as that machine** (AWS, Azure, Google, Oracle,
   Alibaba; IPv4 and IPv6; `CLOUD_V4` and `CLOUD_V6` in `frostline_forward_lease.py`). The namespace service holds an nftables table of its own,
