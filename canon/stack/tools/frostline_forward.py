@@ -558,7 +558,7 @@ class Agent:
         uid = listener_holder(self.address, port)   # review 9 I3: nothing of theirs gets the device's connections
         if uid is not None:
             self.note = ('port %d at %s is also bound by a process of %s (uid %d): your device\'s connections to it go to '
-                         'your laptop, not to that process' % (port, self.address, _user_name(uid) or 'an unknown user', uid))
+                         'your forward, not to that process' % (port, self.address, _user_name(uid) or 'an unknown user', uid))
         return None
 
     def lease_tick(self) -> None:
