@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -611,15 +612,30 @@ func TestTheAudioCopyIsNoLongerThanTheSessionRan(t *testing.T) {
 
 func TestTheStopRecordNamesTheCallerOnlyWhileItIsTheCallersProcess(t *testing.T) {
 	_, s := askBox(t)
-	child := exec.CommandContext(t.Context(), "sleep", "60")
+	child := exec.CommandContext(t.Context(), "cat")
+	in, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := child.Start(); err != nil {
 		t.Skipf("cannot start a process: %v", err)
 	}
 	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	// Start returns a moment before Linux gives the child its new name. Once cat answers, it has it.
+	if _, err := in.Write([]byte("?")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(out, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
 	me := uint32(os.Getuid())                                                                                                    //nolint:gosec // a uid
 	by := string(s.requester(ports.StopSpec{Caller: ports.StopCaller{PID: int32(child.Process.Pid), UID: me}}).encode(",", ":")) //nolint:gosec // a pid
 	parent, _ := procComm(os.Getpid()).(string)
-	if !strings.Contains(by, fmt.Sprintf(`"pid":%d,"uid":%d,"command":"sleep","verb":"down","parent":%q`, child.Process.Pid, me, parent)) {
+	if !strings.Contains(by, fmt.Sprintf(`"pid":%d,"uid":%d,"command":"cat","verb":"down","parent":%q`, child.Process.Pid, me, parent)) {
 		t.Fatalf("the caller is not named: %s", by)
 	}
 	// pid 1 is not the caller's account's: a caller that went away and left its pid to another

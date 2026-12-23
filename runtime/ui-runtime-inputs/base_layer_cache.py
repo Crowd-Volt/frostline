@@ -26,7 +26,7 @@ lab 4 L4-0048: after a page-cache drop the fingerprint was the launch (MEASURED:
      writes a revocation file and calls the launch's revoke callback (the runner stops the app). A custody record
      older than verdicts.MAX_AGE_S is ignored. Lab 4 MEASURED that guests could reach the old layer location (it sat
      inside the guest-writable tmp root), so custody is refused there and the full fingerprint runs.
-What custody lets past until the background walk finishes (seconds warm, about a minute cold): a change by a non-guest
+What custody lets past until the background walk finishes (about a minute warm, up to 30 minutes cold: RECHECK_SHARE): a change by a non-guest
 process of this user, or by root, to an entry below CUSTODY_DEPTH that leaves those directories' identities alone (an
 in-place chmod/utime or data write of an existing layer file). Guests cannot write the layer (Landlock) once it is
 outside their roots. Bit rot is outside every stat check here (base_layer verify --deep).
@@ -58,6 +58,8 @@ coldstart (first start after a boot): what is verified, and when. Nothing below 
   unchanged               the 6 h bound, the hourly background walk, revocation, the fast seal + 1/32 slice path (taken only when
                           custody is refused, e.g. a guest-writable layer directory), no content hashing.
 """
+from collections.abc import Callable
+import contextlib
 import hashlib
 import json
 import marshal
@@ -137,6 +139,48 @@ class _Pacer:
 _PACER = None   # set before the walk's pool forks; its workers inherit it
 
 
+def _ran() -> float:
+    """the seconds this thread has run or was ready to run. The rest of its time it waited: in a walk, for the disk"""
+    ready = 0
+    with contextlib.suppress(OSError, ValueError, IndexError), open('/proc/thread-self/schedstat', 'rb') as f:
+        ready = int(f.read().split()[1])   # waiting for a processor is no read under way: `nice` is there for that
+    return time.thread_time() + ready / 1e9
+
+
+class _Share:
+    """Slows a walk by how long it waits for the disk, not by a timetable: it rests until its waits are at most `share` of the time. So
+    a disk that others make slow makes it slower, never faster (_Pacer catches up), and what is in memory already is not slowed at
+    all: a walk that was cut short gets back to where it was at its full speed. After `seconds` it goes on unslowed. Each process
+    counts for itself, so the share holds for a walk with one worker."""
+    LOOK_S, REST_S = 0.002, 0.01   # how often it looks at its clocks; the shortest rest worth taking
+
+    def __init__(self, share: float, seconds: float, clock: Callable[[], float] = time.monotonic, ran: Callable[[], float] = _ran,
+                 sleep: Callable[[float], object] = time.sleep) -> None:
+        self.share, self.clock, self.ran, self.sleep = share, clock, ran, sleep
+        self.end = clock() + seconds
+        self._begin()
+
+    def _begin(self) -> None:
+        self.pid, self.since, self.rested = os.getpid(), self.clock(), 0.0
+        self.ran_before, self.looked = self.ran(), self.since
+
+    def take(self) -> None:
+        """called after each directory"""
+        now = self.clock()
+        if self.pid != os.getpid():   # a worker of the pool: its own clocks from here on
+            self._begin()
+        elif self.looked + self.LOOK_S <= now < self.end:
+            self.looked = now
+            waited = now - self.since - (self.ran() - self.ran_before) - self.rested
+            rest = min(waited * (1 / self.share - 1) - self.rested, self.end - now)   # one long wait must not rest past the end
+            if rest >= self.REST_S:
+                self.sleep(rest)
+                self.rested += self.clock() - now
+
+
+_SHARE: '_Share | None' = None   # as _PACER
+
+
 def _subtree(task):
     root, rel, collect = task
     lines, stack = [], [rel]
@@ -152,6 +196,8 @@ def _subtree(task):
                     stack.append(p)
         if _PACER is not None:
             _PACER.take(len(lines) - walked)
+        if _SHARE is not None:
+            _SHARE.take()
     lines.sort()
     h = hashlib.sha256()
     for line in lines:
@@ -159,14 +205,16 @@ def _subtree(task):
     return rel, h.hexdigest(), len(lines), (lines if collect else None)
 
 
-def walk_digest(root, processes=None, split_depth=3, collect=False, pace=None):
+def walk_digest(root, processes=None, split_depth=3, collect=False, pace=None, share=None):
     """(sha256, entries) over root ('') and every entry below it, in canonical order; fork pool of processes.
     collect=True returns (sha256, entries, lines): every entry's line, in no particular order, for sealing (coldstart: the
     seal's lines used to come from a second, serial `find` that took 132 s of the first start after a boot).
-    pace=(entries, seconds): walk about `entries` entries no faster than needed to finish in `seconds` (_Pacer)."""
-    global _PACER
+    pace=(entries, seconds): walk about `entries` entries no faster than needed to finish in `seconds` (_Pacer).
+    share=(share, seconds): wait for the disk for at most that share of the time, for `seconds` (_Share)."""
+    global _PACER, _SHARE
     import multiprocessing
     _PACER = _Pacer(*pace) if pace else None
+    _SHARE = _Share(*share) if share else None
     root = str(root)
     # IO concurrency, not CPU: the walk is metadata-read bound when cold (MEASURED lab 4: 8 processes 39 s,
     # 16 -> 19.4 s, 48 -> 16.8 s cold; warm 1.2-2.1 s for 8-16)
@@ -182,6 +230,8 @@ def walk_digest(root, processes=None, split_depth=3, collect=False, pace=None):
                     top.append(line)
                     if kind == 'd':
                         nxt.append(p)
+            if _SHARE is not None:
+                _SHARE.take()
         frontier = nxt
     with multiprocessing.get_context('fork').Pool(processes) as pool:
         parts = sorted(pool.imap_unordered(_subtree, [(root, d, collect) for d in frontier], chunksize=4), key=lambda part: part[0])
@@ -201,7 +251,7 @@ def walk_digest(root, processes=None, split_depth=3, collect=False, pace=None):
     return h.hexdigest(), n
 
 
-def _fingerprint_local(directory, processes=None, lines_path=None, pace=None):
+def _fingerprint_local(directory, processes=None, lines_path=None, pace=None, share=None):
     d = Path(directory)
     h = hashlib.sha256()
     h.update(('v%d.%d\n' % (VERSION, FINGERPRINT_VERSION)).encode())
@@ -213,12 +263,12 @@ def _fingerprint_local(directory, processes=None, lines_path=None, pace=None):
         digest, n, lines = walk_digest(d / 'RuntimeRoot', processes, collect=True)
         _store(Path(lines_path), lines)
     else:
-        digest, n = walk_digest(d / 'RuntimeRoot', processes, pace=pace)
+        digest, n = walk_digest(d / 'RuntimeRoot', processes, pace=pace, share=share)
     h.update(('RuntimeRoot %s %d\n' % (digest, n)).encode())
     return h.hexdigest(), n
 
 
-def fingerprint(directory, processes=None, nice=0, ionice_idle=False, lines_path=None, pace=None, timeout=1800):
+def fingerprint(directory, processes=None, nice=0, ionice_idle=False, lines_path=None, pace=None, share=None, timeout=1800):
     """the v2 fingerprint from a fresh single-threaded interpreter (its fork pool never forks the caller's threads);
     lines_path: the walker also stores every entry's line there (marshal), for sealing."""
     argv = [os.sys.executable, '-B', '-I', str(Path(__file__).resolve()), 'fingerprint', str(Path(directory))]
@@ -228,6 +278,8 @@ def fingerprint(directory, processes=None, nice=0, ionice_idle=False, lines_path
         argv += ['--lines', str(lines_path)]
     if pace:
         argv += ['--pace-entries', str(int(pace[0])), '--pace-seconds', '%.1f' % pace[1]]
+    if share:
+        argv += ['--share', '%.4f' % share[0], '--share-seconds', '%.1f' % share[1]]
     if nice:
         argv = ['nice', '-n', str(nice)] + argv
     if ionice_idle and os.access('/usr/bin/ionice', os.X_OK):
@@ -991,7 +1043,7 @@ class _RecheckWalk(_RenewalWalk):
         return got if got is not None and got[0] != self.fingerprint else None   # a revocation since the record was established
 
     def _walk(self):
-        return fingerprint(self.directory, processes=1, nice=19, ionice_idle=True)
+        return fingerprint(self.directory, processes=1, nice=19, ionice_idle=True, share=RECHECK_SHARE)
 
 
 def _renew_stale(module, module_path, directory, digest, cache_dir, record, custody_path, revoke, age_s, t0):
@@ -1041,6 +1093,15 @@ CUSTODY_INCONCLUSIVE_MAX = 3     # launches in a row with no completed check bef
 # idle windows (CUSTODY_CHECK_DELAY_S) and run 1 worker at nice 19 + ionice -c 3.
 CUSTODY_RECHECK_S = 3600.0       # minimum interval between background full walks (FROSTLINE_CUSTODY_RECHECK_S; 0 = every launch)
 CUSTODY_CHECK_DELAY_S = 120.0    # delay before starting a due background walk (FROSTLINE_CUSTODY_CHECK_DELAY_S)
+# A due walk waits for the disk for at most a sixth of the time. MEASURED 12-23, a start 20 s before the walk, the layer not in memory, reads
+# held to what the disk is sold with (500 a second): unslowed, the walk took three of every four reads and the phone gave no answer in 150 s
+# (2 of 2); with the share it took one in twenty, and the first picture came after 46 to 48 s (4 of 4; 44 and 45 s with no walk at all).
+# Nice 19 and the idle I/O class do not help there, a limit counts every read alike. With nothing in memory a walk on such a
+# disk now needs a phone that stays up for about 13 minutes (INFERRED: 6 times the 127 s of the serial walk above) instead of 2. When the
+# phone ends sooner, the next one's walk passes what is still in memory at full speed, so it gets further. After 20 minutes it is unslowed.
+# So a walk that waits for the disk for up to 800 s in all ends within fingerprint()'s 30 minutes (unslowed: 1800 s); a longer one is
+# stopped there, and a record whose checks never end is dropped.
+RECHECK_SHARE = (1 / 6, 1200.0)
 # Launch-length-independent bound: if no full verification has completed within CUSTODY_SYNC_MAX_AGE_S (6 h),
 # custody_verify refuses the fast path at launch start and runs a synchronous full verification before admitting it.
 CUSTODY_SYNC_MAX_AGE_S = 6 * 3600.0
@@ -1082,7 +1143,7 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
         status = {'state': 'deferred' if recheck_s > 0 else 'scheduled', 'delay_s': round(delay_s, 3)}
     else:   # go-device-worker r3: re-armed after a parked runner came back; the record keeps the same status dict
         status['rearmed'] = int(status.get('rearmed', 0)) + 1
-    walk = fingerprint_fn or (lambda: fingerprint(directory, processes=1, nice=19, ionice_idle=True))
+    walk = fingerprint_fn or (lambda: fingerprint(directory, processes=1, nice=19, ionice_idle=True, share=RECHECK_SHARE))
 
     def say(fields):
         print('frostline-integrity base-layer-custody ' + json.dumps(fields), file=sys.stderr, flush=True)
@@ -1231,7 +1292,10 @@ if __name__ == '__main__':   # canon4.11: one entry point (canon P97 bgcheck + l
         f.add_argument('--lines')
         f.add_argument('--pace-entries', type=int)
         f.add_argument('--pace-seconds', type=float)
+        f.add_argument('--share', type=float)
+        f.add_argument('--share-seconds', type=float)
         a = ap.parse_args()
         pace = (a.pace_entries, a.pace_seconds) if a.pace_entries and a.pace_seconds else None
-        fp, n = _fingerprint_local(a.directory, a.processes, a.lines, pace)
+        share = (a.share, a.share_seconds) if a.share and a.share_seconds else None
+        fp, n = _fingerprint_local(a.directory, a.processes, a.lines, pace, share)
         print(fp, n)

@@ -16,8 +16,8 @@
   {
    "origin": "Frostline's own iPhone 17 device capabilities record (canon/stack/capabilities/iphone-17.capabilities.plist, each key justified by a read); read by the sim libMobileGestalt through SIMULATOR_CAPABILITIES",
    "relative": "Library/Frostline/DeviceTypes/iPhone-17/capabilities.plist",
-   "sha256": "12b9858862e08e24100f9d74d592f2bb21fe6e6ea06f5962b09f331a21390160",
-   "size": 4155
+   "sha256": "529544418adaa81f927fb5da501109b95065a0a3fd9a6ed6136707695a69052a",
+   "size": 4192
   },
   {
    "origin": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot/System/Library/CoreServices/SpringBoard.app/US.uchr",

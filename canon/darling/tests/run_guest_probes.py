@@ -53,6 +53,7 @@ PROBES = (
     "intrstack",
     "kevent_vanish_close",
     "port_destroyed_return",
+    "mach_msg2_large_receive",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"})}
@@ -63,7 +64,8 @@ ROW_LIMIT = 40
 # every process the probe made has ended and been released (D365: a thread parked in its own thread_terminate)
 SERVER_FDS_BACK = {"thread_terminate_self"}
 # probes whose stderr must show that the case under test happened (not only a clean exit)
-EXPECT_STDERR = {"rpc_slot_reuse": "darling: lab3-0228 thread ended inside a receive"}
+EXPECT_STDERR = {"rpc_slot_reuse": "darling: lab3-0228 thread ended inside a receive",
+                 "mach_msg2_large_receive": "darling: mach-msg2-refused options=0x100000001"}
 # probes whose darlingserver stderr (server.log) must show that the server took the path under test
 EXPECT_SERVER_LOG = {"intrstack": "darlingserver: d371-handler-stack-kept"}
 

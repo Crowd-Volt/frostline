@@ -1381,6 +1381,12 @@
     "digest": "468f095e2898d48fd54853c4543630dafd4f71a52c063c1d42eb343336d4db87"
    }
   },
+  "runtime/linux-ui-observer/stub_slot.h": {
+   "offset": {
+    "count": 4,
+    "digest": "dde8c16ec52077a73be57ebad0a0e672f0c84768e67826d698695e52d36600b4"
+   }
+  },
   "runtime/linux-ui-observer/swift_deadline.m": {
    "offset": {
     "count": 1,
