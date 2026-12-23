@@ -454,6 +454,7 @@ team_sync() {   # every member's core, serve and brokers on the kit now active, 
   out=$(python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync) || rc=$?
   printf '%s\n' "$out"
   [ "$rc" = 0 ] || return "$rc"
+  printf '%s\n' "$out" | tail -n 1 | python3 -I -c 'import json, sys; sys.stdout.write(", ".join(json.load(sys.stdin).get("silent") or []))' > "$WORK/silent" || true
   first_setup_synced "$out"
 }
 on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a first setup it ended starts again
@@ -2567,6 +2568,15 @@ core_unit_pids() {   # core_unit_pids CGROUP: the live processes in the core uni
   local p
   for p in $(cat -- "/sys/fs/cgroup$1/cgroup.procs" 2>/dev/null); do [ ! -e "/proc/$p" ] || echo "$p"; done
 }
+build_in_core() {   # 0 when the shared-cache build or a hidden phone of the kit's own (KIT_JOBS) runs in the core's unit; setup starts its build outside
+  local cg p
+  cg=$(user_ctl show -P ControlGroup frostline-core.service 2>/dev/null) || cg=''
+  [ -n "$cg" ] || return 1
+  for p in $(core_unit_pids "$cg"); do
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qE '/stack/tools/frostline\.py (_cache-build|_supervise (bgcache|lsprep|kbd|prewarm)-)' && return 0
+  done
+  return 1
+}
 core_jobs_settle() {   # 0 once the stopped core's unit holds no process (its own cache jobs ended after CORE_SETTLE_S), else 1
   local cg ended=0 end
   cg=$(user_ctl show -P ControlGroup frostline-core.service 2>/dev/null) || cg=''
@@ -2812,8 +2822,10 @@ if [ "$UPGRADE" = 1 ]; then DOIT_RC=3 DOIT_NEXT="as the account named above, fix
 if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
 # After the standbys' end: each `down` makes the core start the job again for what it still has to record (order records, the first
 # keyboard). It then waits for a quiet machine, up to 30 minutes at no load, or runs a phone of its own, and a core with either in its
-# unit is not held: MEASURED 12-23, an update refused after 58 s with "end it by the pid above (kill PID)".
-if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
+# unit is not held: MEASURED 12-23, an update refused after 58 s with "end it by the pid above (kill PID)". The same kit once more (an
+# install that was cut off) met it too: rc 1 after 45 s, while the build that the first `up` had asked for ran in that unit. A build of this
+# kit outside of it goes on.
+if [ "$UPGRADE" = 1 ] || build_in_core; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
   # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
   # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches
   # (MEASURED fresh VM, 65-75 s per app). Stop it by the PID in its own holder file, after checking that PID is that job.
@@ -3508,7 +3520,7 @@ MEMBERS_MOVE=1
 if [ "${SELFTEST_FAILED:-0}" != 0 ] && [ "$PHASE" = apply ]; then
   MEMBERS_MOVE=0
   if [ -f /etc/frostline/team.json ]; then
-    warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot or a core restart moves them"
+    warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot moves them"
   elif [ "$TEAM" = 1 ] && [ ! -f /etc/frostline/team.json ]; then
     warn "team box" "not made: the self-test failed; run this installer again with --team once it passes"
   fi
@@ -3517,6 +3529,7 @@ fi
 # new kit's views and shared cache in the background. After setup: the installing account's own `frostline setup` holds the cache lock.
 if [ "$MEMBERS_MOVE" = 1 ] && [ "$PHASE" = apply ] && [ -f /etc/frostline/team.json ]; then
   doit "The members' cores and serves" team_sync
+  [ ! -s "$WORK/silent" ] || warn "team members" "the systemd of $(cat -- "$WORK/silent") did not answer: Frostline tries again for 30 minutes, a reboot helps too"
 fi
 # A team box: the installing account is its first member and administrator (the arbiter writes /etc/frostline/team.json); the others
 # are added with `sudo frostline team add NAME`. A box that already is a team box is left as it is.
