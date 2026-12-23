@@ -3196,10 +3196,10 @@ def hide_processes() -> str:
 def op_team_sync(
     conn: socket.socket | None, peer: PeerLike, req: dict[str, Any], fds: list[int]
 ) -> dict[str, Any]:
-    """After a kit switch (root, the installer): every member's own units pick up the new kit. A member whose devices are up keeps its
-    running units until its next update; a unit that is not running is not started, except the cleanup timer, which members
-    who joined before MEMBER_UNITS had it lack. A member whose own jobs run (internal_work) is "deferred": the service's tick
-    restarts it when they end (team_sync_waiting)."""
+    """After a kit switch (root, the installer): every member's own units pick up the new kit. A unit that is not running is not
+    started, except the cleanup timer, which members who joined before MEMBER_UNITS had it lack. A core of another kit waits for
+    its devices only; one of this kit waits for its own jobs (internal_work), and keeps its units while a device is up. Who waits
+    is "deferred": the service's tick restarts it then (team_sync_waiting)."""
     team = load_team()
     out: dict[str, list[str]] = {"restarted": [], "skipped": [], "deferred": []}
     if team is None:
@@ -3291,6 +3291,13 @@ def sync_member(name: str, uid: int, now: float, since: float | None) -> str:
     return result
 
 
+def _of_another_kit(uid: int) -> bool:
+    """The account's core still runs in a namespace of the kit before. Until it restarts, this kit's `frostline` starts no phone on it
+    (MEASURED 12-23: `unknown up argument "app_logs"`), and the shared cache it may be building is for that kit."""
+    record = N.read_record(uid)
+    return bool(record) and record.get("kit") != N.KIT
+
+
 def _waits(name: str, uid: int, now: float, since: float | None) -> bool:
     """The account's own jobs (internal_work) end with its core: its restart waits while they run, TEAM_SYNC_WAIT_S at most from
     SINCE (when it began to wait; None: now)."""
@@ -3317,8 +3324,9 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
         return "skipped"
     if pw.pw_name != name:
         return "skipped"
-    if since is not None and _waits(name, uid, now, since):
-        return "deferred"  # the tick reads the member's own jobs first: no root attach while they run
+    old = _of_another_kit(uid)
+    if since is not None and (counts(uid)[0] if old else _waits(name, uid, now, since)):
+        return "deferred"  # the tick reads what the member waits for first: no root attach meanwhile
     # the member's view of the shared store: made again when the store was (the installer rebuilds it after a teardown, and a view of
     # an older store is not mounted); idempotent while it is there. Membership is read again and the view made under the lock
     # `team remove` holds while it takes the entry out: a remove that came after this sync began never has its view mounted again
@@ -3352,13 +3360,22 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
     if not os.path.exists(f"/run/user/{pw.pw_uid}/bus"):
         return "skipped"  # no manager running: its units start with its next login (its view is made already)
     if counts(uid)[0]:
+        if old:  # it started while the installer worked; left alone, this core would refuse every later `up`
+            _say(f"{name}'s core runs another kit: it restarts when its devices end")
+            # The manager still knows the unit of the kit before. A core that ends before its devices do, or that the person restarts,
+            # would start from that kit, which the namespace service refuses, and after five tries no core is left (MEASURED 12-23)
+            try:
+                systemctl_user(pw, "daemon-reload", timeout=30)
+            except N.Refused:
+                pass
+            return "deferred"
         if since is not None:
             _say(
                 f"{name} (uid {uid}) started a device while its restart waited: it keeps its units until its next update"
             )
         return "skipped"
-    if since is None and _waits(
-        name, uid, now, since
+    if (
+        since is None and not old and _waits(name, uid, now, since)
     ):  # the tick asked before the attach
         return "deferred"
     if since is not None:

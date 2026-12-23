@@ -72,6 +72,7 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
         with (
             mock.patch.object(ARB, "REGISTRY", path),
             mock.patch.object(ARB, "OWNER", ME),
+            mock.patch.object(N, "read_record", return_value=None),
             mock.patch.object(ARB, "SLOTS_DIR", os.path.join(d, "slots")),
             mock.patch.object(ARB, "SLOT_LOCK", os.path.join(d, "slots.lock")),
             mock.patch.object(ARB, "QUEUE_DIR", os.path.join(d, "queue"), create=True),
@@ -4191,10 +4192,52 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
         """the member's sync, while its shared-cache build runs: deferred, nothing restarted -> when it began to wait"""
         reply, calls = self.sync(d)
         assert isinstance(reply, dict)
+        self.calls = [c.removeprefix("/usr/bin/") for c in calls]
         self.assertEqual((reply["restarted"], reply["deferred"]), ([], [MYNAME]), reply)
         self.assertFalse(self.restarted(calls), calls)
         self.assertFalse([c for c in calls if "frostline-first-setup" in c], calls)
         return json.loads(Path(ARB.TEAM_SYNC_DUE).read_text())[str(ME)]
+
+    def of_kit(self, kit: str) -> contextlib.AbstractContextManager[object]:
+        """the member's core runs in a namespace of KIT"""
+        return mock.patch.object(N, "read_record", return_value={"kit": kit})
+
+    def test_a_core_of_another_kit_does_not_wait_for_what_it_builds(self) -> None:
+        """12-23: an update came while a core of the kit before built its cache. The restart waited, and each `up` until then was
+        refused by the old core: `unknown up argument "app_logs"`"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            with self.of_kit(N.KIT):
+                self.deferred(d)
+            os.unlink(ARB.TEAM_SYNC_DUE)
+            with self.of_kit("/kits/before"):
+                reply, calls = self.sync(d)
+        assert isinstance(reply, dict)
+        self.assertEqual(reply["restarted"], [MYNAME], reply)
+        self.assertTrue(self.restarted(calls), calls)
+        self.assertTrue([c for c in calls if "frostline-first-setup" in c], calls)
+
+    def test_a_core_of_another_kit_waits_for_its_devices_however_long(self) -> None:
+        """a phone that started while the installer worked: its core was left on the old kit until the next update"""
+        with box(doc({MYNAME: member(slots=6)})) as d, self.of_kit("/kits/before"):
+            running(d, ME, "d1", member=MYNAME)
+            since = self.deferred(d)
+            self.assertIn("systemctl --user daemon-reload", self.calls)
+            reply, calls = self.sync(d, now=since + 10 * ARB.TEAM_SYNC_WAIT_S)
+            self.assertEqual((reply, calls), ([], []))  # nor an attach each tick
+            os.unlink(os.path.join(d, "slots", str(ME), "d1"))
+            running(d, ME, "bgcache", member=MYNAME)
+            reply, calls = self.sync(d, now=since + 60)
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+        self.assertEqual((reply, self.restarted(calls)), ([MYNAME], True))
+
+    def test_a_core_of_this_kit_keeps_its_units_while_a_device_is_up(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d, self.of_kit(N.KIT):
+            running(d, ME, "d1", member=MYNAME)
+            reply, calls = self.sync(d)
+        assert isinstance(reply, dict)
+        self.assertEqual(reply["skipped"], [MYNAME], reply)
+        self.assertFalse(self.restarted(calls), calls)
 
     def test_a_running_shared_cache_build_defers_the_restart_counts_do_not_see_it(
         self,
