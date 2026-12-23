@@ -496,11 +496,11 @@ func TestTapLabelAsksTheAppWhetherItsTargetIsAtRest(t *testing.T) {
 
 	for _, c := range []struct {
 		why   string
-		hit   ports.Hit
 		holds []time.Duration
+		hit   ports.Hit
 	}{
-		{"the app cannot tell", ports.Hit{Hit: yes()}, nil},
-		{"a touch does not reach it", ports.Hit{Hit: no(), Rest: yes()}, []time.Duration{time.Second}},
+		{"the app cannot tell", nil, ports.Hit{Hit: yes()}},
+		{"a touch does not reach it", []time.Duration{time.Second}, ports.Hit{Hit: no(), Rest: yes()}},
 	} {
 		b, l = drawingBox(t, c.hit, c.holds...)
 		has(t, b.run("a", "tap", "Feed"), `"tap":[100,600]`)
@@ -537,6 +537,61 @@ func TestTapLabelFollowsATargetTheAppSaysIsMoving(t *testing.T) {
 	settle, _ := got.reply["settle"].(map[string]any)
 	if ms, _ := settle["waited_ms"].(float64); settle["stable"] != false || ms < 1500 || ms > 1700 {
 		t.Fatalf("settle %v, want not stable after about 1500 ms", settle)
+	}
+}
+
+// UIKit takes no touch while an alert comes, though its buttons stand still: the tap waits for the app's word that it does. An app that
+// takes none for good holds a tap no longer than a target that never rests, and the reply says why the tap may not have counted.
+func TestTapLabelWaitsWhileTheAppTakesNoTouches(t *testing.T) {
+	dropped, rest := false, true
+	off := ports.Hit{Hit: yes(), Rest: &dropped, Off: true}
+	b, l := labelBox(t, []observe.Node{button(1, "Cancel", 100, 500)})
+	l.still, l.pending, l.elsewhere = -1, true, &[4]float64{300, 200, 20, 20}
+	asked := 0
+	l.hitsBy = func() map[observe.NodeID]ports.Hit {
+		if asked++; asked < 5 {
+			return map[observe.NodeID]ports.Hit{1: off}
+		}
+		return map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &rest, Held: time.Second}}
+	}
+	got := b.run("a", "tap", "Cancel")
+	has(t, got, `"tap":[100,500]`)
+	if asked < 5 || l.tileReads != 0 || strings.Contains(got.raw, "touches_off") {
+		t.Fatalf("asked %d times, read the pixels %d times: want the tap after the app's word, no pixels, no note: %s", asked, l.tileReads, got.raw)
+	}
+
+	never := func(argv ...string) *answer {
+		b, l = labelBox(t, []observe.Node{button(1, "Cancel", 100, 500)})
+		l.still, l.pending, l.elsewhere = -1, true, &[4]float64{300, 200, 20, 20}
+		l.hits = map[observe.NodeID]ports.Hit{1: off}
+		return b.run("a", argv...)
+	}
+	got = never("tap", "Cancel")
+	has(t, got, `"tap":[100,500]`)
+	has(t, got, `"touches_off":"the app took no touches there for 1.5 s`)
+	settle, _ := got.reply["settle"].(map[string]any)
+	if ms, _ := settle["waited_ms"].(float64); ms < 1500 || ms > 1700 {
+		t.Fatalf("settle %v, want about 1500 ms", settle)
+	}
+	never("tap", "Cancel", "--expect-visible", "Results") // a failed expectation gives the reason too
+	if done := b.judge.done; len(done) != 1 || !strings.HasPrefix(done[0].TouchesOff, "the app took no touches there") {
+		t.Fatalf("the check was not told that the app took no touches: %+v", done)
+	}
+}
+
+// What the app said of one target is not told of another: the label can turn up on the system's alert, which the app is not asked about.
+func TestTapLabelTellsNothingOfATargetTheAppWasNotAskedAbout(t *testing.T) {
+	dropped := false
+	b, l := labelBox(t)
+	hosted := button(2, "Allow", 100, 500)
+	hosted.Synthetic = "system-alert"
+	l.byRead = [][]observe.Node{{button(1, "Allow", 100, 500)}, {hosted}}
+	l.still, l.pending, l.elsewhere = -1, true, &[4]float64{300, 200, 20, 20}
+	l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &dropped, Off: true}}
+	got := b.run("a", "tap", "Allow")
+	has(t, got, `"tap":[100,500]`)
+	if got.reply["touches_off"] != nil {
+		t.Fatalf("the word about one target is told of another: %s", got.raw)
 	}
 }
 

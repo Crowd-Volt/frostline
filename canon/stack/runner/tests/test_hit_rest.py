@@ -22,12 +22,20 @@ class HitRest(unittest.TestCase):
         self.assertIsNotNone(answered)
         names = set(re.findall(r'@"(\w+)"', answered.group(1)))
         read = set(re.findall(r'`json:"(\w+)"`', HOST[HOST.index('func decodeHits('):HOST.index('func (o observer) Activity(')]))
-        self.assertLessEqual({'hit', 'hit_by', 'hit_by_cls', 'rest', 'held_ms'}, names & read)
+        self.assertLessEqual({'hit', 'hit_by', 'hit_by_cls', 'rest', 'held_ms', 'off'}, names & read)
 
     def test_an_app_that_draws_its_own_screen_is_not_asked(self):
         rest = SRC[SRC.index('static int hit_at_rest('):SRC.index('/* nodes/objects as a tree read leaves them; only =')]
         self.assertIn('if (!view && !hit_layered_host(v)) return -1;', rest)
         self.assertIn('if (w.own) return -1;', rest)
+
+    def test_a_node_where_the_app_takes_no_touch_is_not_at_rest(self):
+        """An alert's buttons stand in place at once and take a touch after 0.41 s. One that was sent before was lost without a word."""
+        self.assertRegex(SRC, r'off = rest == 1 && hit_touches_off\([^;]*\); \} @catch [^}]*\}\s*if \(off\) \{ rest = 0; node\[@"off"\] = @YES; \} else \[node removeObjectForKey:@"off"\];')
+        asks = SRC[SRC.index('static BOOL hit_touches_off('):SRC.index('/* 1 at rest, 0 moving, -1 cannot be told */')]
+        for name in ('_isUserInteractionEnabled', 'isIgnoringInteractionEvents', '_allowsUserInteraction'):
+            self.assertIn(f'@"{name}"', asks)
+
 
 
 if __name__ == '__main__':
