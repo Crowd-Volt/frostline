@@ -695,14 +695,16 @@ class Gate(unittest.TestCase):
         Path(args[2]).write_bytes(b'worker')
         return self.goru_output
 
-    def worker_step(self, env, answer=None, listed=''):
+    def worker_step(self, env, answer=None, listed='', manager=True):
         """The jail lane alone -> (build.sh's environment or None, the step of the real worker's tests as (args, env) or None, what was said).
-        ANSWER: what its `go test -json` says, else every test passes."""
+        ANSWER: what its `go test -json` says, else every test passes. MANAGER: this user has a systemd of their own."""
         seen = {}
 
         def run(*args, env, capture=False, tee=False, events=None):
             if args[:2] == ('go', 'list'):
                 return listed
+            if args[0] == 'systemd-run' and not manager:
+                raise subprocess.CalledProcessError(1, args)
             if 'goru-worker/build.sh' in str(args[1]):
                 seen['build'] = env
                 return self.built_worker(args)
@@ -736,15 +738,23 @@ class Gate(unittest.TestCase):
         self.assertIn('skips: 0 of ', self.said)
 
     def test_a_change_that_reaches_a_package_of_theirs_runs_them_without_the_jails_suite(self):
-        listed = ''.join(f'{self.G.ROOT / p}\tfrostline/{p}\t{imports}\t\n' for p, imports in (
+        # (cmd/frostline as it is: a test of its reads the Go tree, so the race run takes the package for every Go change)
+        reads = 'hidden_commands_test.go'
+        self.assertRegex((self.G.ROOT / 'cmd/frostline' / reads).read_text(), self.G.TREE_READER)
+        listed = ''.join(f'{self.G.ROOT / p}\tfrostline/{p}\t{imports}\t{reads}\n' for p, imports in (
             ('wire', ''), ('codemode/run', 'frostline/wire'), ('cli/coderun', ''), ('cmd/frostline', ''), ('other', '')))
         off = {'FROSTLINE_GORU_TESTS': '0'}
         build, (args, _env, _worker, _pin) = self.worker_step({**off, 'FROSTLINE_GO_RACE_DIRS': 'wire'}, listed=listed)
         self.assertEqual((build['FROSTLINE_GORU_TEST'], [a for a in args if a.startswith('./')]), ('0', ['./codemode/run']))
         self.assertEqual(self.worker_step({**off, 'FROSTLINE_GO_RACE_DIRS': 'other'}, listed=listed), (None, None))
         self.assertIn("the real worker's tests not run", self.said)
-        _, (args, _env, _worker, _pin) = self.worker_step(off)   # every package: a release, or an input of the whole gate changed
-        self.assertEqual(len([a for a in args if a.startswith('./')]), len(self.G.worker_tests()))
+        for more in ({}, {'FROSTLINE_GO_RACE_DIRS': 'other moved'}):   # every package: a release, or an input of the whole gate changed; a folder that is no package
+            _, (args, _env, _worker, _pin) = self.worker_step({**off, **more}, listed=listed)
+            self.assertEqual(len([a for a in args if a.startswith('./')]), len(self.G.worker_tests()), more)
+
+    def test_a_machine_without_a_systemd_user_manager_is_told_so_before_anything_is_built(self):
+        with self.assertRaisesRegex(ValueError, 'need a systemd user manager, .* enable-linger'):
+            self.worker_step({'FROSTLINE_GORU_TESTS': '1'}, manager=False)
 
     def test_one_of_them_that_skips_or_does_not_run_is_red_there(self):
         one = 'TestGoruContainedWorker'
@@ -799,6 +809,7 @@ class Gate(unittest.TestCase):
         missing = 'requires a built frostline-goru worker (FROSTLINE_TEST_GORU)'
         said = race(answer('TestGoruContainedWorker', missing))   # the jail lane runs that one
         self.assertIn(f'ok  \tfrostline/codemode/run\t1.0s\nGo gate: skips: 1 of 1 tests of the race run did not run: 1 x {missing}\n', said)
+        race(answer('TestGoruContainedWorker/a_part', missing))   # and all of its parts
         self.assertIn('did not run: 1 x no room in …, … of …', race(answer('TestNew', 'no room in /tmp/x, 3 of 12')))
         with self.assertRaisesRegex(ValueError, 'frostline/codemode/run.TestNew skipped for want of the Code Mode worker'):
             race(answer('TestNew', missing))
@@ -810,6 +821,8 @@ class Gate(unittest.TestCase):
                 row('output', 'TestA', '--- PASS: TestA (0.00s)\n'), row('pass', 'TestA'), row('output', output='PASS\n'),
                 row('output', output='ok  \tfrostline/a\t0.1s\n'), row('pass')]
         self.assertEqual(self.G.read_events(good), ('ok  \tfrostline/a\t0.1s\n', {}, {('frostline/a', 'TestA')}))
+        none = '?   \tfrostline/b\t[no test files]\n'
+        self.assertEqual(self.G.read_events([row('output', output=none, package='frostline/b'), row('skip', package='frostline/b')]), (none, {}, set()))
         # a race report is booked to a test that passed; the package failed, so it shows
         bad = [row('output', 'TestA', '=== RUN   TestA\n'), row('output', 'TestA', 'WARNING: DATA RACE\n'), row('output', 'TestA', '--- PASS: TestA (0.00s)\n'),
                row('pass', 'TestA'), row('output', 'TestB', '--- FAIL: TestB (0.00s)\n'), row('fail', 'TestB'), row('output', output='FAIL\tfrostline/a\t0.1s\n'), row('fail')]
@@ -826,6 +839,9 @@ class Gate(unittest.TestCase):
             text = self.G.Steps()(str(fake), 'test', './a', env=dict(os.environ), tee=True, events=lambda lines: self.G.read_events(lines)[0])
         self.assertEqual(text, 'test -json ./a ')
         self.assertTrue(out.getvalue().startswith(f'Go gate: {fake} test ./a\n'), out.getvalue())
+        fake.write_text(fake.read_text() + 'exit 1\n')
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError):
+            self.G.Steps()(str(fake), 'test', './a', env=dict(os.environ), tee=True, events=lambda lines: self.G.read_events(lines)[0])
 
     def test_a_skipped_test_or_a_missing_corpus_fails_the_jails_suite(self):
         for output, want in (('--- SKIP: TestLandlockAloneDeniesFilesTCPAndPtrace (0.00s)\n--- PASS: TestRVGORUX (1s)\n',
