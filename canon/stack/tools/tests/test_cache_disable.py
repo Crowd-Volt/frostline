@@ -276,8 +276,11 @@ class CacheDisable(unittest.TestCase):
                                     type_ignores=[]), '<child_env_to_file>', 'exec'), helper)
             names = block(LAUNCH, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'launch_names')
             exec(compile(ast.Module(body=[names], type_ignores=[]), '<launch_names>', 'exec'), helper)
+            trees = [block(LAUNCH, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'view_tree_flags'),
+                     block(LAUNCH, lambda n: isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VIEW_TREES' for t in n.targets))]
+            exec(compile(ast.Module(body=trees, type_ignores=[]), '<view_tree_flags>', 'exec'), helper)
             ctx: dict[str, Any] = dict(os=os, Path=Path, json=json, time=time, secrets=secrets, stat=stat, child_env_to_file=helper['child_env_to_file'],
-                       launch_names=helper['launch_names'],
+                       launch_names=helper['launch_names'], view_tree_flags=helper['view_tree_flags'],
                        FL_HOME=root, FL_STATE=root, FL_CACHE=root, flags=flags,
                        launch_prefix=launch_prefix,
                        args=NS(app_directory='fake.app', app_seconds=1, build_record=str(build_record),
