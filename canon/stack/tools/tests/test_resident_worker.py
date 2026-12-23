@@ -669,7 +669,7 @@ if __name__ == '__main__':
 
 
 FAKE_SERVE = r'''
-import json, os, subprocess, sys, time
+import hashlib, json, os, subprocess, sys, time
 sys.path.insert(0, os.environ['T_TOOLS'])
 import frostline_resident as FR
 T = os.environ['T_DIR']
@@ -690,8 +690,15 @@ if '--resume-fd' in sys.argv:
 # its own process group, and not the test's stdout: killing only the sh left its `sleep 30` holding the pipe the test reads to
 # EOF, so each case waited out the sleep and passed only by its head start on the test's 30 s timeout (12-07 flake)
 child = subprocess.Popen(['sh', '-c', os.environ['T_CHILD']], stdout=subprocess.DEVNULL, process_group=0)
+before = {'missing': 'ENOENT'}   # serve.py's dns_input: which DNS servers the daemon read at its start
+if os.path.exists('/etc/resolv.conf'):
+    before = {'sha256': hashlib.sha256(open('/etc/resolv.conf', 'rb').read()).hexdigest()}
+if 'T_BEFORE' in os.environ:   # they changed since: the stand-in says when it can be told
+    before = {'sha256': os.environ['T_BEFORE']}
+    while not os.path.exists(os.path.join(T, 'up')):
+        time.sleep(0.01)
 rec = {'record': {'errors': []}, 'child_pid': child.pid, 'deadline_monotonic': time.monotonic() + float(os.environ['T_BOUND']),
-       'before': {}, 'binary': '/x', 'socket_path': '/x', 'pid_path': '/x'}
+       'before': before, 'binary': '/x', 'socket_path': '/x', 'pid_path': '/x'}
 resume = [sys.executable, '-B', os.path.abspath(__file__), 'BUILD_OUT_TOKEN']
 if os.environ.get('T_REFUSE'):   # a record the worker refuses (no daemon PID it can use): it must hand the original back
     rec['child_pid'], rec['real_child'] = 0, child.pid
@@ -703,14 +710,14 @@ print(FR.park('dnssd-hold', rec, resume, tools_dir=os.environ['T_BINDIR']))
 
 
 class ParkedDnssd(unittest.TestCase):
-    def run_case(self, child, bound, signal_to_send=None, refuse=False):
+    def run_case(self, child, bound, signal_to_send=None, refuse=False, **more: str):
         binary = worker_binary()
         if binary is None:
             self.skipTest('no Go toolchain')
         with tempfile.TemporaryDirectory() as t:
             script = Path(t) / 'serve.py'
             script.write_text(FAKE_SERVE)
-            env = dict(os.environ, T_DIR=t, T_TOOLS=str(TOOLS), T_BINDIR=str(binary.parent), T_CHILD=child, T_BOUND=str(bound))
+            env = dict(os.environ, T_DIR=t, T_TOOLS=str(TOOLS), T_BINDIR=str(binary.parent), T_CHILD=child, T_BOUND=str(bound), **more)
             if refuse:
                 env['T_REFUSE'] = '1'
             p = subprocess.Popen([sys.executable, '-B', str(script), 'BUILD_OUT_TOKEN'], env=env, stdout=subprocess.PIPE, text=True)
@@ -735,6 +742,11 @@ class ParkedDnssd(unittest.TestCase):
     def test_daemon_exit_before_bound(self):
         r = self.run_case('sleep 0.3; exit 4', 30)
         self.assertEqual((r['event'], r['exit']), ('exited', 4))
+
+    @unittest.skipUnless(os.path.exists('/etc/resolv.conf'), 'this machine has no resolver file')
+    def test_the_daemon_is_told_when_the_dns_servers_changed_since_its_start(self) -> None:
+        r = self.run_case('sleep 30 & trap "kill $!; exit 7" HUP; : > "$T_DIR/up"; wait', 30, T_BEFORE='0' * 64)
+        self.assertEqual((r['event'], r['exit']), ('exited', 7))
 
     def test_sigint_goes_back_to_python_for_cleanup(self):
         # #1184 review 3: Python's wait turns SIGINT into KeyboardInterrupt and stops the daemon; the parked wait must too
