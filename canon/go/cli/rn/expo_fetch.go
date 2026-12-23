@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -24,12 +25,15 @@ import (
 
 const (
 	expoGoFetchWait  = 30 * time.Minute
-	expoGoFiles      = 100_000
 	expoGoMemoryByte = 1 << 20
 )
 
-// expoGoUnpacked bounds what the archive may become on this disk; Expo Go 58 is 0.4 GB (a variable so a test can lower it).
-var expoGoUnpacked int64 = 4 << 30
+// What may come, and what it may become on this disk; Expo Go 58 is 0.16 GB and 0.4 GB. Variables so a test can lower them.
+var (
+	expoGoMaxBytes int64 = 2 << 30
+	expoGoUnpacked int64 = 4 << 30
+	expoGoFiles          = 100_000
+)
 
 var errNoArchive = errors.New("not a gzip archive")
 
@@ -39,7 +43,7 @@ func (e *Env) unpackExpoGo(ctx context.Context, got *expoGo, app string) error {
 	defer cancel()
 	body, size, err := expoOpen(ctx, got.URL)
 	if err != nil {
-		return &nextError{msg: "could not fetch Expo Go: " + err.Error(), next: "frostline rn up"}
+		return unreached("could not fetch Expo Go", err)
 	}
 	defer func() { _ = body.Close() }()
 	e.say("rn up: fetching Expo Go %s from Expo, once: %d MB, %s", got.Version, (size+500_000)/1_000_000, got.URL)
@@ -48,13 +52,13 @@ func (e *Env) unpackExpoGo(ctx context.Context, got *expoGo, app string) error {
 	}
 	sum := sha256.New()
 	count := &byteCount{}
-	archive := io.TeeReader(io.LimitReader(body, expoGoMaxBytes), io.MultiWriter(sum, count))
+	archive := io.TeeReader(io.LimitReader(body, expoGoMaxBytes+1), io.MultiWriter(sum, count))
 	err = unpackInto(archive, app)
 	if err == nil { // what follows the archive's end is part of the checksum
 		_, err = io.Copy(io.Discard, archive)
 	}
-	if err == nil && size > 0 && count.n != size {
-		err = io.ErrUnexpectedEOF
+	if count.n > expoGoMaxBytes { // else its checksum would be of a part
+		return &nextError{msg: fmt.Sprintf("Expo Go is larger than the %d MB this fetches", expoGoMaxBytes>>20), next: "report that: https://github.com/crowd-volt/frostline/issues"}
 	}
 	switch {
 	case err == nil:
@@ -203,10 +207,43 @@ func (e *Env) upLine(o *Options, port int) string {
 		words = append(words, "--forward", fmt.Sprint(forward))
 	}
 	if o.WaitFor != "" {
-		words = append(words, "--wait-for", "'"+strings.ReplaceAll(o.WaitFor, "'", `'\''`)+"'")
+		words = append(words, "--wait-for", shellWord(o.WaitFor))
 	}
 	if o.Minutes != 0 && o.Minutes != 60 {
 		words = append(words, "--minutes", fmt.Sprint(o.Minutes))
 	}
 	return e.line(words...)
+}
+
+// shellWord is a value as a shell reads it back.
+func shellWord(value string) string {
+	if plainWordRx.MatchString(value) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+var plainWordRx = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=-]+$`)
+
+// adviceRx is a frostline line in an advice that does not name its device; bareRx is what follows one that ends with its verb.
+var (
+	adviceRx = regexp.MustCompile(`\bfrostline (rn up|rn down|rn status|rn reload|down|look|wait)\b`)
+	bareRx   = regexp.MustCompile("^(?:$|[.,;:)`]| \\()")
+)
+
+// typed makes the frostline lines of an advice whole, so that one can be copied as it stands: each names this call's device, and a
+// bare `frostline rn up` is this call again, with its port and options (o is nil for a call that was no rn up).
+func (e *Env) typed(o *Options, advice string) string {
+	var out strings.Builder
+	at := 0
+	for _, m := range adviceRx.FindAllStringSubmatchIndex(advice, -1) {
+		verb := advice[m[2]:m[3]]
+		line := e.line(verb)
+		if verb == "rn up" && o != nil && bareRx.MatchString(advice[m[1]:]) {
+			line = e.upLine(o, o.Port)
+		}
+		out.WriteString(advice[at:m[0]] + line)
+		at = m[1]
+	}
+	return out.String() + advice[at:]
 }

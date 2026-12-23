@@ -453,7 +453,7 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	forwardGiven := len(flags.values["--forward"]) > 0
 	if !o.Keeper { // a keeper is started with everything already resolved
 		if err = e.resolveUp(o, hasPort, forwardGiven); err != nil {
-			return failure(e.IO.Stdout, err), nil
+			return e.refuse(e.IO.Stdout, o, err), nil
 		}
 	} else {
 		o.Project, _ = flags.one("--metro-project")
@@ -470,7 +470,7 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	}
 	if !o.Keeper {
 		if o.fetched, err = e.openExpo(ctx, o, dir); err != nil {
-			return failure(e.IO.Stdout, err), nil
+			return e.refuse(e.IO.Stdout, o, err), nil
 		}
 	}
 	return e.runSession(ctx, o, dir), nil
@@ -486,6 +486,12 @@ func (e *Env) resolveUp(o *Options, hasPort, forwardGiven bool) error {
 	if o.App == "" {
 		o.App = cfg.App
 	}
+	if !hasPort {
+		o.Port = 8081
+		if cfg.Has.Metro {
+			o.Port = cfg.Metro
+		}
+	}
 	project, err := e.expoFor(o.App)
 	if err != nil {
 		return err
@@ -493,12 +499,6 @@ func (e *Env) resolveUp(o *Options, hasPort, forwardGiven bool) error {
 	o.expo = project
 	if o.App == "" && project == nil {
 		return fmt.Errorf("name the app: frostline rn up APP (frostline app list lists them), or set app: in %s", ConfigName)
-	}
-	if !hasPort {
-		o.Port = 8081
-		if cfg.Has.Metro {
-			o.Port = cfg.Metro
-		}
 	}
 	if !forwardGiven {
 		o.Forward = cfg.Forward
@@ -565,6 +565,9 @@ func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
 	if o.fetched != nil {
 		result["expo_go"] = o.fetched
 	}
+	if o.warning != "" && (ok(result) || kept(result)) {
+		warn(result, o.warning)
+	}
 	printJSON(e.IO.Stdout, result)
 	e.humanSummary(result)
 	return code
@@ -598,16 +601,10 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 		return map[string]any{"ok": false, "error": "busy", "message": "this device shows " + shown + ", not " + o.Project,
 			"next": e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". Or show both: frostline --device second rn up --port " + strconv.Itoa(freePortAfter(ctx, o))}
 	}
-	gone := ""
-	if o.Host == loopbackHost {
-		gone = metroGone(ctx, o.Port, text(live, "project"))
-	}
-	if gone != "" {
-		next := "start your packager again on port " + strconv.Itoa(o.Port) + "; the app connects to it by itself (or frostline rn reload)"
-		if text(live, "metro_log") != "" {
-			next = e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". Why it ended: " + text(live, "metro_log")
-		}
-		return map[string]any{"ok": false, "error": "no-metro", "message": gone, "next": next}
+	shown, _ := live["app"].(map[string]any)
+	if trouble := e.trouble(ctx, o, text(live, "project"), text(live, "metro_log"), o.Project == "" || shown["bundle"] != nil); trouble != nil {
+		trouble["ok"], trouble["next"] = false, e.typed(o, text(trouble, "next"))
+		return trouble
 	}
 	result := map[string]any{"ok": true, "already": true, "session": live["session"], "keeper_pid": live["keeper_pid"],
 		"forwards": live["forwards"]}
@@ -631,7 +628,7 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 		if !ok(ready) {
 			result["error"], result["session_kept"] = "not-ready", true
 			result["message"] = fmt.Sprintf("the app is up, but %q did not show within 60 s", o.WaitFor)
-			result["next"] = "copy the label from app_ready.near_matches and run this again; frostline rn down ends the session"
+			result["next"] = "copy the label from app_ready.near_matches and run this again; " + e.line("rn", "down") + " ends the session"
 		}
 	}
 	return result

@@ -32,6 +32,7 @@ func fakeNode(dir string, args []string) int {
 		}[args[1]])
 		return 0
 	case "cli":
+		_ = os.WriteFile(filepath.Join(dir, "metro.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 		_ = os.WriteFile(filepath.Join(dir, "metro.args"), []byte(strings.Join(args[1:], " ")), 0o600)
 		_ = os.WriteFile(filepath.Join(dir, "metro.env"), []byte(strings.Join(os.Environ(), "\n")), 0o600)
 		if os.Getenv("RN_FAKE_METRO_FAILS") != "" {
@@ -60,6 +61,7 @@ func fakeProjectMetro(root string) http.Handler {
 type fakeExpo struct {
 	*fakeBox
 	archive []byte
+	missing int // bytes the server announces and never sends
 	fetched int
 	port    int
 }
@@ -81,7 +83,7 @@ func newFakeExpo(t *testing.T) *fakeExpo {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("RN_FAKE_DIR", x.dir)
 	t.Setenv("CI", "true")
-	x.env.CLI.Env = append(x.env.CLI.Env, "PATH="+os.Getenv("PATH"), "CI=true")
+	x.env.CLI.Env = append(x.env.CLI.Env, "PATH="+os.Getenv("PATH"), "CI=true", "RN_FAKE_PROBE=1", "RN_FAKE_METRO=any", "RN_FAKE_ASKS="+goodBundle)
 	x.archive = tarGz(t, map[string]string{"Info.plist": "<plist/>", "Expo Go": "binary"})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -93,6 +95,7 @@ func newFakeExpo(t *testing.T) *fakeExpo {
 			_, _ = io.WriteString(w, `{"dependencies":{"expo-splash-screen":"1"}}`)
 		case "/go.tar.gz":
 			x.fetched++
+			w.Header().Set("Content-Length", strconv.Itoa(len(x.archive)+x.missing))
 			_, _ = w.Write(x.archive)
 		default:
 			http.NotFound(w, r)
@@ -104,6 +107,8 @@ func newFakeExpo(t *testing.T) *fakeExpo {
 	t.Cleanup(func() { expoVersionsURL, expoGoSourceURL, expoClient = oldVersions, oldSource, oldClient })
 	return x
 }
+
+const goodBundle = "/index.bundle?platform=ios&dev=true" // what Expo Go asks Metro for
 
 func plantFile(t *testing.T, path, text string) {
 	t.Helper()
@@ -136,9 +141,17 @@ func freePort(t *testing.T) int {
 // One command: Expo Go fetched and added, Metro started with what it needs, the phone up, and all of it ended by rn down.
 func TestRnUpOpensAnExpoProjectInExpoGo(t *testing.T) {
 	x := newFakeExpo(t)
+	x.env.CLI.Env = append(x.env.CLI.Env, "NODE_CHANNEL_FD=3")
+	left := filepath.Join(os.Getenv("XDG_STATE_HOME"), "frostline", "rn", "expo-go-killed") // by an rn up that had no chance to
+	if err := os.MkdirAll(left, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	result, code := x.up(t)
 	if code != 0 || !ok(result) {
 		t.Fatalf("answer %v (%d)", result, code)
+	}
+	if _, err := os.Stat(left); err == nil {
+		t.Error("what a killed rn up left is still there")
 	}
 	t.Cleanup(func() { x.run(t, "down") })
 	sum := sha256.Sum256(x.archive)
@@ -155,7 +168,10 @@ func TestRnUpOpensAnExpoProjectInExpoGo(t *testing.T) {
 		t.Errorf("metro: %q", args)
 	}
 	env := strings.Split(x.file("metro.env"), "\n")
-	if slices.Contains(env, "CI=true") || !slices.Contains(env, "EXPO_UNSTABLE_BONJOUR=0") || !strings.Contains(x.file("metro.env"), "ipv4first") {
+	ours := slices.ContainsFunc(env, func(entry string) bool {
+		return strings.HasPrefix(entry, "FROSTLINE_") || strings.HasPrefix(entry, "NODE_CHANNEL_")
+	})
+	if ours || slices.Contains(env, "CI=true") || !slices.Contains(env, "EXPO_UNSTABLE_BONJOUR=0") || !strings.Contains(x.file("metro.env"), "ipv4first") {
 		t.Errorf("Metro's environment: %q", env)
 	}
 	if log := text(result, "metro_log"); log == "" {
@@ -181,7 +197,7 @@ func TestRnUpNamesTheNativePackagesExpoGoDoesNotHave(t *testing.T) {
 	t.Setenv("RN_FAKE_NATIVE", `,"react-native-mmkv":{"platforms":{"ios":{"podspecPath":"/p/NitroMmkv.podspec"}}}`)
 	result, code := x.up(t)
 	if code != 1 || result["error"] != "unsupported" || !strings.Contains(text(result, "message"), "native code of react-native-mmkv, and") ||
-		!strings.Contains(text(result, "next"), "frostline rn up ExpoGo-58") || x.fetched != 0 {
+		!strings.Contains(text(result, "next"), "frostline --device d1 rn up ExpoGo-58") || x.fetched != 0 {
 		t.Fatalf("answer %v (%d), %d downloads", result, code, x.fetched)
 	}
 	if result, code = x.up(t, "ExpoGo-58"); code != 0 || !ok(result) { // named: opened anyway
@@ -288,4 +304,204 @@ func TestFindExpoProject(t *testing.T) {
 	if _, err := e.expoFor("ExpoGo-55"); err == nil || !strings.Contains(err.Error(), "this one is SDK 58") {
 		t.Fatalf("another SDK: %v", err)
 	}
+}
+
+// The phone comes up and nothing of the project shows: rn up must not say ok, and neither must the next one, which finds the session.
+func TestRnUpIsNotOkWhenNothingOfTheProjectShows(t *testing.T) {
+	for _, c := range []struct{ name, setting, kind, message, next string }{
+		{"Metro ends while the phone starts", "RN_FAKE_WHILE_UP=kill -9 $(cat $RN_FAKE_DIR/metro.pid)", "no-metro", "has ended", "Why it ended: "},
+		{"Expo Go never asks for it", "RN_FAKE_ASKS=/status", "not-ready", "has not asked Metro for this project's JavaScript", "frostline --device d1 look says"},
+	} {
+		x := withExpoGo(t)
+		x.env.CLI.Env = append(x.env.CLI.Env, "RN_FAKE_ASK_WAIT=300ms", c.setting)
+		again := "frostline --device d1 rn down, then frostline --device d1 rn up"
+		for _, args := range [][]string{nil, nil, {"--wait-for", "Home"}} { // the first starts it, the others find it
+			result, code := x.up(t, args...)
+			if code != 1 || result["error"] != c.kind || result["session_kept"] == nil && args == nil && result["keeper_pid"] != nil ||
+				!strings.Contains(text(result, "message"), c.message) || !strings.Contains(text(result, "next"), c.next) || !strings.Contains(text(result, "next"), again) {
+				t.Errorf("%s, rn up %v: %v (%d)", c.name, args, result, code)
+			}
+		}
+		x.run(t, "down")
+		x.nothingAnswers(t)
+	}
+}
+
+// The session's Metro has ended, and something else has its port by now: a server of another kind, or another project's Metro.
+func TestRnUpSaysThatSomethingElseHasTheSessionsPort(t *testing.T) {
+	x := withExpoGo(t)
+	if result, code := x.up(t); code != 0 {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+	killMetro(t, x.port)
+	for want, handler := range map[string]http.Handler{
+		"something else answers on port": http.NotFoundHandler(),
+		"now serves another project":     fakeProjectMetro(t.TempDir()),
+	} {
+		listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:"+strconv.Itoa(x.port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := &http.Server{Handler: handler, ReadHeaderTimeout: time.Second}
+		go func() { _ = other.Serve(listener) }()
+		if result, code := x.up(t); code != 1 || result["error"] != "no-metro" || !strings.Contains(text(result, "message"), want) {
+			t.Errorf("%s: %v (%d)", want, result, code)
+		}
+		_ = other.Close()
+	}
+	x.run(t, "down")
+}
+
+// Every refusal ends with a line that can be typed as it stands: it names the device and the port this call named.
+func TestARefusalSaysWhatToType(t *testing.T) {
+	broken := func(status int) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+	}
+	for _, c := range []struct {
+		change              func(t *testing.T, x *fakeExpo)
+		name, message, next string
+	}{
+		{name: "no network", message: "could not ask Expo", next: "check the network of this machine", change: func(t *testing.T, _ *fakeExpo) {
+			t.Helper()
+			expoVersionsURL = "https://127.0.0.1:" + strconv.Itoa(freePort(t)) + "/"
+		}},
+		{name: "Expo's server is down", message: "503", next: "wait a little", change: func(t *testing.T, _ *fakeExpo) {
+			t.Helper()
+			server := httptest.NewTLSServer(broken(http.StatusServiceUnavailable))
+			t.Cleanup(server.Close)
+			expoVersionsURL, expoClient = server.URL, server.Client()
+		}},
+		{name: "a proxy says no", message: "403", next: "in a browser", change: func(t *testing.T, _ *fakeExpo) {
+			t.Helper()
+			server := httptest.NewTLSServer(broken(http.StatusForbidden))
+			t.Cleanup(server.Close)
+			expoVersionsURL, expoClient = server.URL, server.Client()
+		}},
+		{name: "a network with its own certificate", message: "certificate", next: "update-ca-certificates", change: func(*testing.T, *fakeExpo) { expoClient = &http.Client{} }},
+		{name: "no packages installed", message: "not installed", next: "cd ", change: func(t *testing.T, x *fakeExpo) {
+			t.Helper()
+			if err := os.RemoveAll(filepath.Join(x.env.Cwd, "node_modules")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "half of it", message: "broke off", change: func(_ *testing.T, x *fakeExpo) { x.missing = 10 }},
+	} {
+		x := newFakeExpo(t)
+		c.change(t, x)
+		result, code := x.up(t)
+		next, line := text(result, "next"), "frostline --device d1 rn up --port "+strconv.Itoa(x.port)
+		if code != 1 || !strings.Contains(text(result, "message"), c.message) || !strings.Contains(next, c.next) || !strings.HasSuffix(next, line) {
+			t.Errorf("%s: %v (%d)", c.name, result, code)
+		}
+	}
+}
+
+func TestTypedNamesTheDevice(t *testing.T) {
+	e, o := &Env{Device: "d1"}, &Options{Port: 8082}
+	for advice, want := range map[string]string{
+		"frostline rn up": "frostline --device d1 rn up --port 8082",
+		"frostline rn down, then frostline rn up. Why": "frostline --device d1 rn down, then frostline --device d1 rn up --port 8082. Why",
+		"run `frostline rn up` there":                  "run `frostline --device d1 rn up --port 8082` there",
+		"frostline rn up MyApp --wait-for X":           "frostline --device d1 rn up MyApp --wait-for X",
+		"frostline --device second rn up --port 9":     "frostline --device second rn up --port 9",
+		"frostline app list, or frostline rn push X":   "frostline app list, or frostline rn push X",
+	} {
+		if got := e.typed(o, advice); got != want {
+			t.Errorf("%s\n got %s", advice, got)
+		}
+	}
+	if got := e.typed(nil, "frostline rn up"); got != "frostline --device d1 rn up" {
+		t.Error(got)
+	}
+}
+
+// Expo runs on a Node that is too old until its own code stops it. rn up says so before it fetches 160 MB; a Metro that runs
+// already has a Node of its caller's.
+func TestRnUpNamesAnOldNodeBeforeTheDownload(t *testing.T) {
+	x := newFakeExpo(t)
+	plantFile(t, filepath.Join(x.env.Cwd, "node_modules", "expo", "package.json"), `{"version":"58.1.5","engines":{"node":"^22.13.0 || ^24.3.0 || >=27.0.0"}}`)
+	node := func(version string) {
+		x.node(t, "[ \"$1\" = --version ] && { echo "+version+"; exit; }\nRN_FAKE_FRONT=1 exec '"+os.Args[0]+"' fake-node \"$@\"\n")
+	}
+	node("v20.18.0")
+	for _, args := range [][]string{nil, {"ExpoGo-58"}} {
+		result, code := x.up(t, args...)
+		if code != 1 || x.fetched != 0 || text(result, "message") != "Expo SDK 58 needs Node.js 22.13.0 or newer, and node is 20.18.0 here" {
+			t.Errorf("rn up %v: %v (%d), %d downloads", args, result, code, x.fetched)
+		}
+	}
+	own := httptest.NewServer(fakeProjectMetro(x.env.Cwd))
+	t.Cleanup(own.Close)
+	free := freePort(t) // after the server has its own
+	x.port = portOf(t, own.Listener.Addr())
+	if result, code := x.up(t); code != 0 {
+		t.Errorf("a Metro that runs: %v (%d)", result, code)
+	}
+	x.run(t, "down")
+	x.port = free
+	node("v23.1.0") // between two lines Expo names: Expo says that itself, and runs
+	if result, code := x.up(t); code != 0 {
+		t.Errorf("a newer one: %v (%d)", result, code)
+	}
+	x.run(t, "down")
+}
+
+// The words of Expo SDK 58 under Node 20: the first line is the cause, and the last ones are where it came out.
+func TestFirstTroubleIsTheCause(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "metro.log")
+	first := "Node.js (v20.18.0) is outdated and unsupported. Please update to a newer Node.js LTS version (required: >=22.13.0)"
+	for output, want := range map[string]string{
+		first + "\nGo to: https://nodejs.org/en/download\n\nStarting project at /p\nTypeError: x is not a function\n" + strings.Repeat("    at y (z.js:1)\n", 200): first,
+		"Starting project at /home/me/Error handling\n\x1b[31mConfigError: Cannot parse app.json\x1b[0m\n    at a\n":                                               "ConfigError: Cannot parse app.json",
+		"Starting project at /p\n\nit just ends\n": "Starting project at /p it just ends",
+	} {
+		writeFile(t, log, output)
+		if got := firstTrouble(log); got != want {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+// The port it proposes is one rn up takes: nothing listens on it, on [::1] either.
+func TestThePortItNamesIsFreeOnBothLoopbacks(t *testing.T) {
+	port := freePort(t)
+	six, err := new(net.ListenConfig).Listen(t.Context(), "tcp6", "[::1]:"+strconv.Itoa(port+1))
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = six.Close() })
+	if got := freePortAfter(t.Context(), &Options{Port: port}); got <= port+1 {
+		t.Errorf("%d, and [::1]:%d is taken", got, port+1)
+	}
+}
+
+// RevenueCat's package: before 8.11.0 it throws where Expo Go lacks its native part, and since 9.6.0 it refuses the App Store's key.
+func TestRnUpKnowsWhichRevenueCatOpens(t *testing.T) {
+	x := withExpoGo(t)
+	t.Setenv("RN_FAKE_NATIVE", `,"react-native-purchases":{"platforms":{"ios":{"podspecPath":"/p/RNPurchases.podspec"}}}`)
+	for _, c := range []struct {
+		version, message, warning string
+	}{
+		{"8.10.1", "native code of react-native-purchases 8.10.1 (8.11.0 and later run without it), and", ""},
+		{"8.11.0", "", "what needs that code does nothing or says so"},
+		{"9.6.0", "", "RevenueCat takes only a Test Store key (test_...) in Expo Go"},
+	} {
+		plantFile(t, filepath.Join(x.env.Cwd, "node_modules", "react-native-purchases", "package.json"), `{"version":"`+c.version+`"}`)
+		result, code := x.up(t)
+		if (code == 0) != (c.message == "") || !strings.Contains(text(result, "message"), c.message) || !strings.Contains(text(result, "warning"), c.warning) ||
+			strings.Contains(text(result, "warning"), "Test Store") != (c.version == "9.6.0") {
+			t.Errorf("%s: %v (%d)", c.version, result, code)
+		}
+		x.run(t, "down")
+	}
+}
+
+// Another rn up adds Expo Go between this one's look and its turn to fetch: it is not fetched again.
+func TestRnUpLooksAgainBeforeItFetches(t *testing.T) {
+	x := newFakeExpo(t)
+	writeFile(t, filepath.Join(x.dir, "apps-late.json"), `{"name":"ExpoGo-58"}`)
+	if result, code := x.up(t); code != 0 || x.fetched != 0 {
+		t.Errorf("answer %v (%d), %d downloads", result, code, x.fetched)
+	}
+	x.run(t, "down")
 }

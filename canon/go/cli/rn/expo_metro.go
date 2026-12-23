@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +28,6 @@ const (
 	metroStartWait = 90 * time.Second
 	metroStopWait  = 5 * time.Second
 	metroProbe     = 200 * time.Millisecond
-	metroLogTail   = 1200
 )
 
 // metroSettings are what Expo's Metro needs beside a device: no Bonjour (it would hold UDP 5353, which a device needs), and
@@ -75,25 +75,46 @@ func metroEnviron(environ []string) []string {
 	return append(out, "EXPO_UNSTABLE_BONJOUR=0", "NODE_OPTIONS="+node)
 }
 
+// served is what a port of this machine answers with.
+type served int
+
+const (
+	nothing  served = iota // nobody listens
+	silence                // a listener that says nothing in time: a busy Metro does that too
+	stranger               // an answer that is not Metro's
+	packager               // Metro
+)
+
 // metroAt asks what serves a port of this machine: Metro names its project in a header of /status. Nothing there is ("", false).
 func metroAt(ctx context.Context, port int) (root string, answers bool) {
+	root, what := servedAt(ctx, port)
+	return root, what != nothing
+}
+
+func servedAt(ctx context.Context, port int) (root string, what served) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(loopbackHost, strconv.Itoa(port))+"/status", http.NoBody)
 	if err != nil {
-		return "", false
+		return "", nothing
 	}
 	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}} // no proxy: this machine's own port
 	answer, err := client.Do(request)
-	if err != nil {
-		return "", !errors.Is(err, syscall.ECONNREFUSED)
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "", nothing
+	case err != nil:
+		return "", silence
 	}
 	defer func() { _ = answer.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(answer.Body, 4096))
-	if !strings.Contains(string(body), "packager-status:running") {
-		return "", true
+	body, err := io.ReadAll(io.LimitReader(answer.Body, 4096))
+	switch {
+	case strings.Contains(string(body), "packager-status:running"):
+		return projectRoot(answer.Header.Get("X-React-Native-Project-Root")), packager
+	case err != nil:
+		return "", silence
 	}
-	return projectRoot(answer.Header.Get("X-React-Native-Project-Root")), true
+	return "", stranger
 }
 
 // projectRoot reads the folder Metro names. Since SDK 54 Expo sends it as a URL would hold it ("/My%20App"); before, as it is, one
@@ -160,7 +181,7 @@ func (s *session) projectMetro(ctx context.Context, o *Options) (stop func(), er
 	if conn, derr := dialTimeout(ctx, "tcp", net.JoinHostPort("::1", strconv.Itoa(o.Port)), time.Second); derr == nil {
 		_ = conn.Close()
 		return nil, &nextError{msg: fmt.Sprintf("something listens on [::1]:%d only, where a device cannot reach it: a Metro started without %s", o.Port, metroSettings),
-			next: "stop it, then " + s.env.upLine(o, o.Port) + " (it starts Metro itself), or start your own with: " + metroLine("--go", o.Port)}
+			next: "stop it, then frostline rn up (it starts Metro itself), or start your own with: " + metroLine("--go", o.Port)}
 	}
 	if o.RunningMetro {
 		return nil, startsPrograms(o.Project)
@@ -185,12 +206,20 @@ func freePortAfter(ctx context.Context, o *Options) int {
 		if slices.Contains(o.Forward, port) {
 			continue
 		}
-		if listener, err := new(net.ListenConfig).Listen(ctx, "tcp", net.JoinHostPort(loopbackHost, strconv.Itoa(port))); err == nil {
-			_ = listener.Close()
+		if canListen(ctx, loopbackHost, port) && canListen(ctx, "::1", port) {
 			return port
 		}
 	}
 	return o.Port + 1
+}
+
+// canListen says whether nobody has this port of this address. An address this machine does not have is nobody's.
+func canListen(ctx context.Context, host string, port int) bool {
+	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err == nil {
+		_ = listener.Close()
+	}
+	return !errors.Is(err, syscall.EADDRINUSE)
 }
 
 // startMetro runs the project's own `expo start` in a process group of its own, with its output beside the port's locks, and returns
@@ -215,6 +244,10 @@ func (s *session) startMetro(ctx context.Context, o *Options, seat *metroSeat) (
 	if !tryLock(alive, syscall.LOCK_EX) {
 		_ = alive.Close()
 		return nil, s.portServes(ctx, o, "a Metro that does not end")
+	}
+	if err = seat.setMark(metroMark{Project: project.dir}); err != nil { // the last Metro's number is somebody else's by now
+		_ = alive.Close()
+		return nil, err
 	}
 	cmd := exec.Command("node", filepath.Join(project.expo, "bin", "cli"), "start", "--go", "--host", "localhost", "--port", strconv.Itoa(o.Port)) //nolint:gosec,noctx // the project's own Expo; the seat ends its whole group
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = project.dir, metroEnviron(os.Environ()), log, log
@@ -268,7 +301,7 @@ func (s *session) startMetro(ctx context.Context, o *Options, seat *metroSeat) (
 	case ctx.Err() != nil:
 		why = "interrupted while Metro started"
 	}
-	return nil, &nextError{msg: why + ": " + tail(s.metroLog, metroLogTail), next: "its whole output: " + s.metroLog}
+	return nil, &nextError{msg: why + ": " + firstTrouble(s.metroLog), next: "read " + s.metroLog + ", mend what it says, then frostline rn up"}
 }
 
 var (
@@ -278,23 +311,69 @@ var (
 
 // metroGone says what is wrong with the Metro of a running session: "" when it serves what the session shows.
 func metroGone(ctx context.Context, port int, project string) string {
-	root, answers := metroAt(ctx, port)
+	root, what := servedAt(ctx, port)
 	switch {
-	case !answers:
+	case what == nothing:
 		return fmt.Sprintf("the app is up, but its Metro on port %d has ended: no edit shows", port)
+	case project != "" && what == stranger: // an app of the caller's own may have a packager that is not Metro
+		return fmt.Sprintf("the app is up, but its Metro has ended and something else answers on port %d: no edit shows", port)
 	case project != "" && root != "" && !sameFolder(root, project):
 		return fmt.Sprintf("the app is up, but port %d now serves another project (%s)", port, root)
 	}
 	return ""
 }
 
-// tail is the end of a log, on one line.
-func tail(path string, most int) string {
-	data, _ := hostReadFile(path)
-	if len(data) > most {
-		data = data[len(data)-most:]
+// appAskWait is how long Expo Go has, once it is up, to ask Metro for the project's JavaScript. A variable so a test can lower it.
+var appAskWait = time.Minute
+
+// asked says whether Expo Go came for the project's JavaScript. An app of the caller's own may have a first screen that is not
+// React Native's, so it is not asked of one.
+func (s *session) asked(ctx context.Context, o *Options) bool {
+	if o.Project == "" || metroGone(ctx, o.Port, o.Project) != "" { // no reason to wait: trouble says what is wrong
+		return true
 	}
-	return strings.Join(strings.Fields(string(data)), " ")
+	bounded, cancel := context.WithTimeout(ctx, appAskWait)
+	defer cancel()
+	return s.front.BundleAsked(bounded) || ctx.Err() != nil
+}
+
+// trouble says why nothing of the project shows, or no edit will, though the app is up: nil when nothing is wrong. The session is
+// kept, so what is there can be looked at. metroLog is "" for a Metro of the caller's own.
+func (e *Env) trouble(ctx context.Context, o *Options, project, metroLog string, asked bool) map[string]any {
+	gone := ""
+	if o.Host == loopbackHost {
+		gone = metroGone(ctx, o.Port, project)
+	}
+	again := "frostline rn down, then frostline rn up"
+	switch {
+	case gone != "" && metroLog != "":
+		return map[string]any{"error": "no-metro", "message": gone, "next": again + ". Why it ended: " + metroLog}
+	case gone != "":
+		return map[string]any{"error": "no-metro", "message": gone,
+			"next": "start your packager again on port " + strconv.Itoa(o.Port) + "; the app connects to it by itself (or frostline rn reload)"}
+	case !asked:
+		if metroLog != "" {
+			again = "Metro's output is in " + metroLog + ". To start over: " + again
+		}
+		return map[string]any{"error": "not-ready", "message": "Expo Go has not asked Metro for this project's JavaScript, so nothing of the project shows",
+			"next": "frostline look says what the phone shows instead. " + again}
+	}
+	return nil
+}
+
+// troubleRx is a line of Metro's output that says why it ended.
+var troubleRx = regexp.MustCompile(`(?i)error\b|outdated|unsupported|cannot |unable to|not found|being used`)
+
+// firstTrouble is the first such line (later ones are often its consequence), or the output's end when there is none.
+func firstTrouble(log string) string {
+	data, _ := hostReadFile(log)
+	text := ansiRE.ReplaceAllString(string(data), "")
+	for line := range strings.Lines(text) {
+		if troubleRx.MatchString(line) && !strings.HasPrefix(line, "Starting ") { // "Starting project at", with a folder's name
+			return cut(strings.TrimSpace(line), 400)
+		}
+	}
+	return strings.Join(strings.Fields(strings.ToValidUTF8(text[max(0, len(text)-400):], "")), " ")
 }
 
 // openExpo is the front's part of `rn up` for an Expo project: everything the device needs before the session starts.
@@ -307,8 +386,10 @@ func (e *Env) openExpo(ctx context.Context, o *Options, dir string) (*expoGo, er
 	if live, err := e.control(ctx, dir, "status"); err == nil && ok(live) {
 		return nil, nil //nolint:nilnil // a session runs: rn up answers for it (adopt)
 	}
+	root, _ := metroAt(ctx, o.Port)
+	served := sameFolder(root, p.dir)
 	if o.RunningMetro { // the check and the download are the shell's too: this caller opens what is ready
-		if root, _ := metroAt(ctx, o.Port); !sameFolder(root, p.dir) {
+		if !served {
 			return nil, startsPrograms(p.dir)
 		}
 		there, err := e.hasApp(ctx, o.App)
@@ -317,10 +398,17 @@ func (e *Env) openExpo(ctx context.Context, o *Options, dir string) (*expoGo, er
 		}
 		return nil, err
 	}
-	if checked {
-		if err := e.fits(ctx, p); err != nil {
+	if !served { // else a node of the caller's own runs it
+		if err := p.nodeFits(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if checked {
+		warning, err := e.fits(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		o.warning = warning
 	}
 	got, err := e.ensureExpoGo(ctx, p, dir)
 	if err == nil {

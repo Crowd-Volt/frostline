@@ -94,20 +94,29 @@ func TestUnpackIntoRefusesWhatLeadsOut(t *testing.T) {
 // What a person reads when the file is not what it should be, and nothing of it is left or added.
 func TestRnUpSaysWhatIsWrongWithTheDownload(t *testing.T) {
 	good := tarGz(t, map[string]string{"Info.plist": strings.Repeat("x", 200_000)})
-	limit := expoGoUnpacked
-	t.Cleanup(func() { expoGoUnpacked = limit })
+	limit, most, files := expoGoUnpacked, expoGoMaxBytes, expoGoFiles
+	t.Cleanup(func() { expoGoUnpacked, expoGoMaxBytes, expoGoFiles = limit, most, files })
+	many := map[string]string{}
+	for i := range 9 {
+		many["f"+strconv.Itoa(i)] = ""
+	}
 	for _, c := range []struct {
 		name, want string
 		body       []byte
-		limit      int64
+		limits     [3]int64 // unpacked, fetched, files
+		missing    int
 	}{
-		{"the sign-in page of a network", "sign-in page", []byte("<html>sign in</html>"), limit},
-		{"half of it", "broke off", good[:len(good)/2], limit},
-		{"nothing", "sign-in page", nil, limit},
-		{"more than it may become", "larger than", good, 1000},
+		{"the sign-in page of a network", "sign-in page", []byte("<html>sign in</html>"), [3]int64{limit, most, 100}, 0},
+		{"half of it", "broke off", good[:len(good)/2], [3]int64{limit, most, 100}, 0},
+		{"all of the app, and not all that was announced", "broke off", good, [3]int64{limit, most, 100}, 10},
+		{"nothing", "sign-in page", nil, [3]int64{limit, most, 100}, 0},
+		{"more than it may become", "larger than 0 MB or 100 files", good, [3]int64{1000, most, 100}, 0},
+		{"more files than it may hold", "larger than 4096 MB or 8 files", tarGz(t, many), [3]int64{limit, most, 8}, 0},
+		{"more than may come", "larger than the 0 MB this fetches", good, [3]int64{limit, 100, 100}, 0},
 	} {
 		x := newFakeExpo(t)
-		x.archive, expoGoUnpacked = c.body, c.limit
+		x.archive, x.missing = c.body, c.missing
+		expoGoUnpacked, expoGoMaxBytes, expoGoFiles = c.limits[0], c.limits[1], int(c.limits[2])
 		result, code := x.up(t)
 		left, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "frostline", "rn", "expo-go-*"))
 		if code != 1 || !strings.Contains(text(result, "message"), c.want) || x.file("app.log") != "" || len(left) > 0 {
@@ -185,12 +194,13 @@ func TestCompareNative(t *testing.T) {
 		"react-native-get-random-values": {"react-native-get-random-values"}, "expo-media-library": {"ExpoMediaLibrary", "ExpoMediaLibraryImageLoader"},
 		"@sentry/react-native": {"RNSentry"}, "react-native-mmkv": {"NitroMmkv"},
 	}
-	missing, partly := compareNative(have, native)
+	version := func(string) string { return "1.0.0" }
+	missing, partly := compareNative(have, native, version)
 	if !slices.Equal(missing, []string{"react-native-mmkv"}) || !slices.Equal(partly, []string{"@sentry/react-native", "expo-media-library"}) {
 		t.Errorf("missing %v, partly %v", missing, partly)
 	}
 	delete(have, "ExpoCrypto") // an SDK whose Expo Go has not what the package uses there
-	if missing, _ = compareNative(have, native); !slices.Contains(missing, "react-native-get-random-values") {
+	if missing, _ = compareNative(have, native, version); !slices.Contains(missing, "react-native-get-random-values") {
 		t.Errorf("missing %v", missing)
 	}
 }

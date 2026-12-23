@@ -52,7 +52,7 @@ Reanimated, Gesture Handler, Screens, SVG, Maps and Skia. A project with other n
 module) needs a [development build](#before-the-first-run), which a Mac or a macOS CI runner makes once. You do not have to
 find that out by trying: `rn up` compares your project's native packages with what Expo builds that Expo Go from. When one is
 missing, it says which, downloads nothing and starts no device. Packages known to run without their native code there, such as
-Sentry's, are named and stop nothing. If your app also runs without another one, name the app, and it opens:
+Sentry's, are named in the answer's `warning` and stop nothing. If your app also runs without another one, name the app, and it opens:
 `frostline rn up ExpoGo-58`.
 
 The app's name, icon and permissions are Expo Go's, not yours.
@@ -272,7 +272,8 @@ Metro for, and `forward.log` what the box said. The output of a Metro that `rn u
 |---|---|
 | `preflight`, naming a port | start that server on `127.0.0.1`, or drop the port. The device was not touched |
 | `busy`, naming another project | the device or the port serves that project: `next` has the commands for both ways out |
-| `no-metro` | the app is up, but its Metro has ended: `next` says how to start it, and where its last words are |
+| `no-metro` | the app is up, but its Metro has ended, or another server has its port: `next` says how to start it, and where its last words are |
+| `not-ready`, "has not asked Metro" | Expo Go is up and shows nothing of your project after a minute: `frostline look` says what it shows instead |
 | "is a release build" | add a development build, or use [`rn push`](#release-builds-without-a-mac) |
 | `cold-bundle` | Metro could not build the bundle: read Metro's own output, then `frostline rn up` |
 | a red error screen after an edit | `frostline look` prints its text, with the file, the line and the code. Fix it and save; if the red screen stays, run `rn reload` |

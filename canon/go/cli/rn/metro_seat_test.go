@@ -155,6 +155,30 @@ func TestAKilledSessionsMetroIsStillOurs(t *testing.T) {
 	x.nothingAnswers(t)
 }
 
+// A mark names a Metro's process group only while that Metro is the one that runs: between two it names nobody's.
+func TestAMetroThatDoesNotStartLeavesNoNumber(t *testing.T) {
+	x := withExpoGo(t)
+	base, err := x.env.stateDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seat, err := metroSeatAt(t.Context(), filepath.Dir(base), x.port, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seat.closeDoor()
+	if err = seat.setMark(metroMark{Project: "/gone", Group: 4242}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, err = (&session{env: x.env}).startMetro(t.Context(), &Options{Project: x.env.Cwd, Port: x.port}, seat); err == nil {
+		t.Fatal("it started without a node")
+	}
+	if mark := seat.mark(); mark.Group != 0 || mark.Project != x.env.Cwd {
+		t.Errorf("mark %+v", mark)
+	}
+}
+
 func readAll(path string) string {
 	data, _ := os.ReadFile(path) //nolint:gosec // the test's own file
 	return string(data)
@@ -296,7 +320,7 @@ func TestRunningMetroStartsNoProgramOfTheProject(t *testing.T) {
 	refused := func(what string, args ...string) {
 		t.Helper()
 		result, code := x.up(t, append(args, RunningMetroFlag)...)
-		if code != 1 || result["error"] != "unsupported" || !strings.Contains(text(result, "next"), "run `frostline rn up` in the project's shell") || x.fetched != 0 {
+		if code != 1 || result["error"] != "unsupported" || !strings.Contains(text(result, "next"), "run `frostline --device d1 rn up") || x.fetched != 0 {
 			t.Errorf("%s: %v (%d), %d downloads", what, result, code, x.fetched)
 		}
 	}
@@ -304,7 +328,7 @@ func TestRunningMetroStartsNoProgramOfTheProject(t *testing.T) {
 	refused("no Metro, no Expo Go, named", "ExpoGo-58")
 	own := httptest.NewServer(fakeProjectMetro(x.env.Cwd))
 	t.Cleanup(own.Close)
-	free := x.port
+	free := freePort(t) // after the server has its own
 	x.port = portOf(t, own.Listener.Addr())
 	refused("no Expo Go")
 	writeFile(t, filepath.Join(x.dir, "apps.json"), `{"name":"ExpoGo-58"}`)
@@ -318,6 +342,17 @@ func TestRunningMetroStartsNoProgramOfTheProject(t *testing.T) {
 	if _, err := (&session{env: x.env}).projectMetro(t.Context(), o); err == nil || !strings.Contains(err.Error(), "starts none of the project's programs") {
 		t.Errorf("the session itself: %v", err)
 	}
+	// the same through the whole command: this Metro answers rn up's look, and has ended when the session of its own process looks
+	short := httptest.NewUnstartedServer(nil)
+	metro := fakeProjectMetro(x.env.Cwd)
+	short.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = short.Listener.Close()
+		metro.ServeHTTP(w, r)
+	})
+	short.Start()
+	t.Cleanup(short.Close)
+	x.port = portOf(t, short.Listener.Addr())
+	refused("Metro ends before the session starts")
 	if out := readAll(ran); out != "" {
 		t.Errorf("node ran: %s", out)
 	}

@@ -2,6 +2,7 @@ package rn
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/domain/lifecycle"
 	"frostline/internal/lockwait"
 )
 
@@ -34,7 +36,6 @@ const (
 	expoGoPrefix    = "ExpoGo-"
 	devBuildDocs    = "https://github.com/crowd-volt/frostline/blob/main/docs/react-native.md#before-the-first-run"
 	expoAnswerBytes = 8 << 20
-	expoGoMaxBytes  = 2 << 30
 )
 
 var expoGoNameRx = regexp.MustCompile(`^` + expoGoPrefix + `([0-9]+)$`)
@@ -44,11 +45,15 @@ type expoProject struct {
 	dir  string // the folder with its package.json
 	expo string // the installed expo package
 	sdk  string // its major version, "58"
+	node string // the versions of Node it says it runs on
 }
 
 type packageFile struct {
 	Dependencies map[string]string `json:"dependencies"`
 	Version      string            `json:"version"`
+	Engines      struct {
+		Node string `json:"node"`
+	} `json:"engines"`
 }
 
 func readPackage(dir string) (*packageFile, error) {
@@ -97,13 +102,14 @@ func findExpoProject(dir string) (*expoProject, error) {
 	}
 	p := &expoProject{dir: dir, expo: installedPackage(dir, "expo")}
 	if p.expo == "" {
-		return nil, &nextError{msg: "this Expo project's packages are not installed", next: installLine(dir) + "   (in " + dir + "), then frostline rn up"}
+		return nil, &nextError{msg: "this Expo project's packages are not installed", next: "cd " + shellWord(dir) + " && " + installLine(dir) + " && frostline rn up"}
 	}
 	pkg, err := readPackage(p.expo)
 	if err != nil {
 		return nil, err
 	}
 	p.sdk, _, _ = strings.Cut(pkg.Version, ".")
+	p.node = pkg.Engines.Node
 	return p, nil
 }
 
@@ -134,7 +140,7 @@ func (e *Env) expoFor(app string) (*expoProject, error) {
 		return nil, err
 	}
 	if len(named) == 2 && named[1] != p.sdk {
-		return nil, &nextError{msg: fmt.Sprintf("%s opens projects of Expo SDK %s, and this one is SDK %s", app, named[1], p.sdk), next: "frostline rn up"}
+		return nil, &nextError{msg: fmt.Sprintf("%s opens projects of Expo SDK %s, and this one is SDK %s", app, named[1], p.sdk), next: e.line("rn", "up", expoGoPrefix+p.sdk)}
 	}
 	return p, nil
 }
@@ -151,6 +157,42 @@ func (p *expoProject) tool(ctx context.Context, name string, args ...string) ([]
 }
 
 var errNoNode = &nextError{msg: "node is not installed here (or not on PATH), and an Expo project needs it", next: "install Node.js, then frostline rn up"}
+
+// nodeRx is one version in the range a package gives for Node ("^22.13.0 || >=24"); group 1 marks an upper end.
+var nodeRx = regexp.MustCompile(`(<=?\s*)?v?(\d+(?:\.\d+){0,2})`)
+
+// nodeFits refuses a Node older than this Expo runs on, before anything is fetched: Expo would warn, start, and end in its own code.
+func (p *expoProject) nodeFits(ctx context.Context) error {
+	needs := ""
+	for _, m := range nodeRx.FindAllStringSubmatch(p.node, -1) {
+		if m[1] == "" && (needs == "" || lifecycle.VersionBelow(m[2], needs)) {
+			needs = m[2]
+		}
+	}
+	if needs == "" {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "node", "--version").Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return errNoNode
+	}
+	have := strings.TrimPrefix(strings.TrimSpace(string(out)), "v")
+	if !lifecycle.VersionBelow(have, needs) {
+		return nil
+	}
+	return &nextError{msg: fmt.Sprintf("Expo SDK %s needs Node.js %s or newer, and node is %s here", p.sdk, needs, have),
+		next: "install a newer Node.js (https://nodejs.org/en/download), then frostline rn up"}
+}
+
+// version is the installed version of one of the project's packages, "" when it cannot be read.
+func (p *expoProject) version(name string) string {
+	if dir := installedPackage(p.dir, name); dir != "" {
+		if pkg, err := readPackage(dir); err == nil {
+			return pkg.Version
+		}
+	}
+	return ""
+}
 
 // nativePackages are the project's packages with native iOS code and the pods each one is built as, as Expo's own linking tool
 // finds them for a build.
@@ -228,21 +270,30 @@ func (p *expoProject) insideExpoGo(ctx context.Context) (map[string]bool, error)
 	return have, nil
 }
 
-// runsWithout are packages whose JavaScript works, or steps aside, in an Expo Go that lacks their native part: the value names
-// what they need there instead ("" for nothing). Each was read in the package's own source, at the version named.
-var runsWithout = map[string]string{
-	"react-native-get-random-values": "ExpoCrypto", // 1.11.0 and 2.1.0, index.js: global.expo.modules.ExpoCrypto comes first
-	"@sentry/react-native":           "",           // 8.40.2, dist/js/wrapper.js: no RNSentry, no native calls; errors still go out from JavaScript
-	"react-native-purchases":         "",           // 12.5.0, dist/utils/environment.js: "Expo Go app detected. Using RevenueCat in Browser Mode."
-	"react-native-purchases-ui":      "",           // 12.5.0, src/utils/environment.ts: the same check, with a preview of its screens
-	"expo-insights":                  "",           // 58.0.11, src/index.ts: `export default {}`
+// stepsAside is how a package behaves in an Expo Go that lacks its native part.
+type stepsAside struct {
+	needs string // the native module of Expo Go it uses instead; "" for none
+	since string // the first version that does not stop there; "" when every one tried went on
+	but   string // what a person must know all the same
+	from  string // the first version that is true of
+}
+
+// runsWithout are packages whose JavaScript works, or steps aside, there. Each was run with no native module behind it, at the
+// versions named.
+var runsWithout = map[string]stepsAside{
+	"react-native-get-random-values": {needs: "ExpoCrypto"}, // 1.11.0 and 2.1.0, index.js: global.expo.modules.ExpoCrypto comes first
+	"@sentry/react-native":           {},                    // 5.24.3 to 8.40.2: no RNSentry, no native calls; errors still go out from JavaScript
+	"react-native-purchases": {since: "8.11.0", from: "9.6.0", // 8.10.1 throws at import; 9.5.0 still took any key
+		but: "RevenueCat takes only a Test Store key (test_...) in Expo Go: its configure throws with the App Store's (appl_...)"},
+	"react-native-purchases-ui": {since: "8.11.0"},
+	"expo-insights":             {}, // 58.0.11, src/index.ts: `export default {}`
 }
 
 // compareNative sorts the project's native packages that are not whole in Expo Go. missing: none of a package's native code is
 // there and its JavaScript needs it. partly: it runs, or it may (a part of it is there), so a person hears of it and nothing
 // stops: a wrong refusal costs more than a red screen that names the package. expo-dev-client and its parts are for development
-// builds and do nothing in Expo Go, so they are neither.
-func compareNative(have map[string]bool, native map[string][]string) (missing, partly []string) {
+// builds and do nothing in Expo Go, so they are neither. version says which one of a package is installed.
+func compareNative(have map[string]bool, native map[string][]string, version func(string) string) (missing, partly []string) {
 	for name, pods := range native {
 		there := 0
 		for _, pod := range pods {
@@ -250,11 +301,13 @@ func compareNative(have map[string]bool, native map[string][]string) (missing, p
 				there++
 			}
 		}
-		instead, runs := runsWithout[name]
+		without, runs := runsWithout[name]
 		switch {
 		case there == len(pods) || have[name] || strings.HasPrefix(name, "expo-dev-"):
-		case runs && instead != "" && have[instead]: // as good as there
-		case there > 0 || runs && instead == "":
+		case there == 0 && runs && without.since != "" && lifecycle.VersionBelow(version(name), without.since):
+			missing = append(missing, name+" "+version(name)+" ("+without.since+" and later run without it)")
+		case runs && without.needs != "" && have[without.needs]: // as good as there
+		case there > 0 || runs && without.needs == "":
 			partly = append(partly, name)
 		default:
 			missing = append(missing, name)
@@ -294,10 +347,38 @@ func expoOpen(ctx context.Context, url string) (io.ReadCloser, int64, error) {
 	}
 	if answer.StatusCode != http.StatusOK {
 		_ = answer.Body.Close()
-		return nil, 0, fmt.Errorf("%s answered %s", url, answer.Status)
+		return nil, 0, &expoStatus{url: url, status: answer.Status, code: answer.StatusCode}
 	}
 	return answer.Body, answer.ContentLength, nil
 }
+
+// expoStatus is an answer of a server that is not the file.
+type expoStatus struct {
+	url, status string
+	code        int
+}
+
+func (s *expoStatus) Error() string { return s.url + " answered " + s.status }
+
+// unreached is a failed question to Expo with the next step its cause asks for.
+func unreached(what string, err error) error {
+	next := "check the network of this machine, then frostline rn up"
+	var status *expoStatus
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &status) && status.code >= http.StatusInternalServerError:
+		next = "wait a little (the server has a problem), then frostline rn up"
+	case errors.As(err, &status):
+		next = signIn
+	case errors.As(err, &certificate):
+		next = "this network answers in place of Expo, with a certificate this machine does not trust: use another network, or add " +
+			"that certificate to the trusted ones of this machine (update-ca-certificates on Debian and Ubuntu), then frostline rn up"
+	}
+	return &nextError{msg: what + ": " + err.Error(), next: next}
+}
+
+// signIn is the next step when something answered that is not Expo.
+const signIn = "open that address in a browser on this network, then frostline rn up"
 
 // httpsOnly follows a redirect only to another https address: what comes is run on this machine.
 func httpsOnly(next *http.Request, via []*http.Request) error {
@@ -311,11 +392,12 @@ func httpsOnly(next *http.Request, via []*http.Request) error {
 }
 
 // fits refuses a project with native code that Expo Go does not have: the app would stop where it uses it. A check that
-// cannot run (no network, an SDK whose list is not there) stops nothing and says so.
-func (e *Env) fits(ctx context.Context, p *expoProject) error {
+// cannot run (no network, an SDK whose list is not there) stops nothing and says so. warning is what a person must know though the
+// project opens.
+func (e *Env) fits(ctx context.Context, p *expoProject) (warning string, err error) {
 	native, err := p.nativePackages(ctx)
 	if errors.Is(err, errNoNode) {
-		return err
+		return "", err
 	}
 	var have map[string]bool
 	if err == nil {
@@ -323,16 +405,21 @@ func (e *Env) fits(ctx context.Context, p *expoProject) error {
 	}
 	if err != nil {
 		e.say("rn up: could not check whether every native package of this project is in Expo Go (%v); going on", err)
-		return nil
+		return "", nil
 	}
-	missing, partly := compareNative(have, native)
+	missing, partly := compareNative(have, native, p.version)
 	if len(partly) > 0 {
-		e.say("rn up: Expo Go has not all native code of %s; the app runs, and what needs that code does nothing or says so", strings.Join(partly, ", "))
+		warning = "Expo Go has not all native code of " + strings.Join(partly, ", ") + ": the app runs, and what needs that code does nothing or says so"
+	}
+	for _, name := range partly {
+		if without := runsWithout[name]; without.but != "" && !lifecycle.VersionBelow(p.version(name), without.from) {
+			warning += ". " + without.but
+		}
 	}
 	if len(missing) == 0 {
-		return nil
+		return warning, nil
 	}
-	return &nextError{kind: "unsupported",
+	return "", &nextError{kind: "unsupported",
 		msg: "Expo Go does not contain the native code of " + strings.Join(missing, ", ") + ", and the app stops where it uses it. This " +
 			"project needs a development build, which a Mac or a macOS CI runner makes once; edits then work the same way",
 		next: "make that build (" + devBuildDocs + "), then frostline rn up MyApp. If the app also runs without that code, open it in " +
@@ -362,7 +449,7 @@ func askExpoGo(ctx context.Context, sdk string) (*expoGo, error) {
 		return nil, notExpos(expoVersionsURL, "Expo's list of versions")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("could not ask Expo which Expo Go belongs to SDK %s: %w", sdk, err)
+		return nil, unreached("could not ask Expo which Expo Go belongs to SDK "+sdk, err)
 	}
 	found := versions.Data.SDKs[sdk+".0.0"]
 	if !strings.HasPrefix(found.URL, "https://") {
@@ -373,7 +460,7 @@ func askExpoGo(ctx context.Context, sdk string) (*expoGo, error) {
 
 func notExpos(url, what string) error {
 	return &nextError{msg: url + " did not answer with " + what + ": a proxy or the sign-in page of this network may have answered instead",
-		next: "open that address in a browser on this network, then frostline rn up"}
+		next: signIn}
 }
 
 // hasApp says whether an app of this name is among this account's apps.
@@ -403,9 +490,9 @@ func (e *Env) ensureExpoGo(ctx context.Context, p *expoProject, dir string) (*ex
 		if err = lockwait.Within(ctx, turn, syscall.LOCK_EX, expoGoFetchWait); err != nil {
 			return nil, fmt.Errorf("another rn up is still fetching Expo Go: %w", err)
 		}
-		if there, herr := e.hasApp(ctx, name); herr != nil || there {
-			return nil, herr
-		}
+	}
+	if there, herr := e.hasApp(ctx, name); herr != nil || there { // the last one to fetch may have ended between the look and the lock
+		return nil, herr
 	}
 	for _, folder := range hostGlob(filepath.Join(base, "expo-go-*")) {
 		_ = os.RemoveAll(folder)
