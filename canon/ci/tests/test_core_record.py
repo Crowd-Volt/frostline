@@ -192,8 +192,8 @@ class PublicFixture(unittest.TestCase, Gates):
         file = self.tree / 'canon/darling/core-changes.json'
         file.write_text(json.dumps({'release': '9.9.9', 'last': {'release': '9.9.8', 'kit_sha256': sha(kit)}, 'changes': changes or []}))
 
-        def read(p: Path) -> tuple[frozenset, frozenset]:
-            return frozenset(['_a', '_b'] + (['_twice'] if differ and p.is_relative_to(again) else [])), frozenset(['_c'])
+        def read(p: Path) -> tuple[dict, dict]:
+            return dict.fromkeys(['_a', '_b'] + (['_twice'] if differ and p.is_relative_to(again) else []), 'T'), {'_c': 'U'}
         with contextlib.redirect_stdout(io.StringIO()):
             rc = cc.main(['--core', str(self.out), '--again', str(again), '--last-kit', str(kit), '--changes', str(file),
                           '--out', str(self.out / seal.CORE_CHECK)], read=read)

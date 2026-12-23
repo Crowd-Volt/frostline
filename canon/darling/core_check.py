@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """The check of a release's core against a second build of it and against the core of the last release, by each artifact's
-defined external symbols (exports) and undefined symbols (imports).
+defined external symbols (exports) and undefined symbols (imports), each with its kind: code or data, weak or not.
 
   core_check.py --core D --again D2 --last-kit KIT.tar --out D/core_check.json [--changes FILE] [--nm LLVM_NM]
 
 1. **Built twice.** D is the core folder to be released (core_public.py compose, build and record). D2 is a second one, made by
    compose and build from the same commit, in another folder and with another number of jobs (or on another machine: copy its
-   compose.json, build.json and artifacts/ here). Every artifact must have the same exports and imports in both. Whether the
-   bytes are the same too is written down, not demanded.
+   compose.json, build.json and artifacts/ here). Every artifact must have the same exports and imports in both, of the same
+   kinds. Whether the bytes are the same too is written down, not demanded.
 2. **Against the last release.** KIT.tar is the published kit of the last release. Every export and import that the new core has
-   more or less than that one must be named in canon/darling/core-changes.json, with its reason. That file is part of the pull
-   request that claims the release, so somebody reads each change. A named change that did not happen is refused too: the
-   file says what this core changes, not what it might. The file also pins KIT.tar by its sha256 (SHA256SUMS of that release).
+   more or less than that one, or of another kind, must be named in canon/darling/core-changes.json, with its reason. That
+   file is part of the pull request that claims the release, so somebody reads each change. A named change that did not
+   happen is refused too: the file says what this core changes, not what it might. The file also pins KIT.tar by its sha256
+   (SHA256SUMS of that release).
 
 The report goes beside the core's core.json. The seal pins it, and refuses a release whose report is missing, did not pass,
 or is of other artifacts or another series (canon/stack/seal.py). Exit 0: passed. 1: not (the report is written, and says
@@ -21,6 +22,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -32,8 +35,9 @@ sys.path.insert(0, str(HERE))
 import core_public as cp  # noqa: E402
 
 CHANGES = HERE / 'core-changes.json'
-KINDS = ('export added', 'export removed', 'import added', 'import removed')
-Symbols = tuple[frozenset[str], frozenset[str]]
+KINDS = ('export added', 'export removed', 'export changed', 'import added', 'import removed', 'import changed')
+NO_IMPORTS = ('dyld',)   # it binds nothing from another file. The other six do: 38 (libsystem_platform) to 353 (darlingserver)
+Symbols = tuple[dict[str, str], dict[str, str]]   # exports and imports, each {symbol: its kind}
 Reader = Callable[[Path], Symbols]
 
 
@@ -45,8 +49,41 @@ def canonical_sha(obj: dict) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def ask(*a: str) -> str:
+    """what the reader prints. One that fails is an error, not an empty list"""
+    try:
+        r = subprocess.run(a, capture_output=True, text=True, errors='replace')
+    except OSError as e:
+        raise Missing(f'{a[0]} cannot be run: {e}') from None
+    if r.returncode != 0:
+        raise Missing(f'{Path(a[0]).name} exits {r.returncode} on {a[-1]}: {r.stderr.strip()[-200:]}')
+    return r.stdout
+
+
+ADDRESS = re.compile(r'(?:[0-9a-f]{16}| {16}) ')
+FROM = re.compile(r' \((?:from|for|dynamically) [^()]*\)$')
+
+
+def table(what: str, printed: str) -> dict[str, str]:
+    """{symbol: its kind} of what `llvm-nm -m` PRINTED. The kind is all that stands beside the name but the address: for an ELF
+    file the letter (T code, D data, W weak, U needed, w wanted), for a Mach-O file the section in words, weak or not, and the
+    library an import comes from or the symbol an alias stands for."""
+    out: dict[str, list[str]] = {}
+    for line in printed.splitlines():
+        if not line.strip():
+            continue
+        address, more = ADDRESS.match(line), FROM.search(line)
+        kind, _, name = line[17:more.start() if more else None].rpartition(' ')
+        if not address or not kind or not name:
+            raise Missing(f'a line of llvm-nm on {what} cannot be read: {line[:120]!r}')
+        out.setdefault(name, []).append(kind + (more.group(0) if more else ''))
+    return {name: ' and '.join(sorted(kinds)) for name, kinds in out.items()}
+
+
 def nm_reader(nm: str | None) -> Reader:
-    return lambda p: (frozenset(cp.exports(p, nm)), frozenset(cp.imports(p, nm)))
+    tool = nm or cp.tool('llvm-nm')
+    return lambda p: (table(p.name, ask(tool, '-m', '--extern-only', '--defined-only', str(p))),
+                      table(p.name, ask(tool, '-m', '--undefined-only', str(p))))
 
 
 def load(path: Path) -> dict:
@@ -68,22 +105,25 @@ def digests(folder: Path) -> dict[str, str]:
 
 
 def symbols(folder: Path, read: Reader) -> dict[str, Symbols]:
-    """{artifact: (exports, imports)}. An artifact without any export was not read: each of the seven has some, and a reader
-    that fails would make any two cores equal."""
+    """{artifact: (exports, imports)}. An artifact without any export was not read, and neither was one without any import that
+    is not in NO_IMPORTS: a reader that gives nothing would make any two cores equal."""
     out = {n: read(folder / n) for n in cp.ARTIFACTS}
-    blind = [n for n, (exports, _) in out.items() if not exports]
-    if blind:
-        raise Missing(f'no exports could be read from {", ".join(blind)} in {folder} (llvm-nm)')
+    for i, what, without in ((0, 'exports', ()), (1, 'imports', NO_IMPORTS)):
+        blind = [n for n, found in out.items() if not found[i] and n not in without]
+        if blind:
+            raise Missing(f'no {what} could be read from {", ".join(blind)} in {folder} (llvm-nm)')
     return out
 
 
 def differences(old: dict[str, Symbols], new: dict[str, Symbols]) -> list[dict[str, str]]:
-    """every export and import NEW has more or less than OLD, as core-changes.json names one"""
-    return [{'artifact': name, 'change': what, 'symbol': symbol}
-            for name in cp.ARTIFACTS
-            for what, found in zip(KINDS, (new[name][0] - old[name][0], old[name][0] - new[name][0],
-                                           new[name][1] - old[name][1], old[name][1] - new[name][1]), strict=True)
-            for symbol in sorted(found)]
+    """every export and import NEW has more or less than OLD, and each of another kind, as core-changes.json names one"""
+    out = []
+    for name in cp.ARTIFACTS:
+        for what, was, now in (('export', old[name][0], new[name][0]), ('import', old[name][1], new[name][1])):
+            rows = [('added', s) for s in now.keys() - was.keys()] + [('removed', s) for s in was.keys() - now.keys()]
+            rows += [('changed', f'{s}: {was[s]} -> {now[s]}') for s in was.keys() & now.keys() if was[s] != now[s]]
+            out += [{'artifact': name, 'change': f'{what} {how}', 'symbol': s} for how, s in sorted(rows)]
+    return out
 
 
 def changes_file(path: Path) -> dict:

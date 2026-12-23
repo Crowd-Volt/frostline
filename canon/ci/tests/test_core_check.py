@@ -32,12 +32,14 @@ REASON = 'the new receive path calls it'
 
 
 def text(exports: str, imports: str, build: str = '') -> bytes:
+    """a made-up artifact; a symbol is NAME or NAME=KIND"""
     return json.dumps({'e': exports.split(), 'i': imports.split(), 'build': build}).encode()
 
 
-def read(p: Path) -> tuple[frozenset[str], frozenset[str]]:
+def read(p: Path) -> tuple[dict[str, str], dict[str, str]]:
     data = json.loads(p.read_text())
-    return frozenset(data['e']), frozenset(data['i'])
+    e, i = ({name: kind or 'T' for name, _, kind in (s.partition('=') for s in data[k])} for k in 'ei')
+    return e, i
 
 
 def make_kit(path: Path, files: dict[str, bytes]) -> str:
@@ -59,9 +61,12 @@ class CoreCheck(unittest.TestCase):
         self.files = {n: text('_a _b', '_c') for n in cp.ARTIFACTS}
         self.make(self.core, self.files, 8)
         self.make(self.again, self.files, 3)
+        self.record()
+        self.changes = {'release': '4.5.6', 'last': {'release': '4.5.5', 'kit_sha256': make_kit(self.kit, self.files)}, 'changes': []}
+
+    def record(self) -> None:
         (self.core / 'core.json').write_text(json.dumps({'darling_tree': {
             'series_digest': DIGEST, 'release_series': True, 'series_release': '4.5.6'}}))
-        self.changes = {'release': '4.5.6', 'last': {'release': '4.5.5', 'kit_sha256': make_kit(self.kit, self.files)}, 'changes': []}
 
     def make(self, folder: Path, files: dict[str, bytes], jobs: int, **composed) -> None:
         shutil.rmtree(folder, ignore_errors=True)
@@ -188,9 +193,68 @@ class CoreCheck(unittest.TestCase):
 
     def test_a_reader_that_reads_nothing_never_makes_two_cores_equal(self) -> None:
         """a missing or failing llvm-nm prints nothing, and two empty lists are equal"""
-        rc, said, rep = self.run_it(cc.nm_reader('/bin/false'))
-        self.assertEqual((rc, rep), (2, None), said)
-        self.assertIn('no exports could be read', said)
+        fails_on_imports = self.tmp / 'nm'
+        fails_on_imports.write_text('#!/bin/sh\ncase "$*" in *--undefined-only*) echo broken >&2; exit 3;; esac\necho "0000000000000001 T _a"\n')
+        fails_on_imports.chmod(0o755)
+        for nm, why in (('/bin/false', 'false exits 1 on '), ('/bin/true', 'no exports could be read'),
+                        (str(self.tmp / 'gone'), 'cannot be run'), (str(fails_on_imports), 'nm exits 3 on ')):
+            with self.subTest(nm=nm):
+                rc, said, rep = self.run_it(cc.nm_reader(nm))
+                self.assertEqual((rc, rep), (2, None), said)
+                self.assertIn(why, said)
+
+    def test_a_symbol_of_another_kind_is_a_difference(self) -> None:
+        """code that became data, a strong symbol that became weak: refused between the two builds, and a row with a reason
+        against the last release"""
+        for e, i, change, symbol in (('_a _b=D', '_c', 'export changed', '_b: T -> D'), ('_a _b', '_c=w', 'import changed', '_c: T -> w')):
+            with self.subTest(change=change):
+                self.changes['changes'] = []
+                self.make(self.core, self.files, 8)
+                self.record()
+                self.make(self.again, dict(self.files, mldr=text(e, i)), 3)
+                rc, said, rep = self.run_it()
+                self.assertEqual((rc, rep['twice']['differences']), (1, [{'artifact': 'mldr', 'change': change, 'symbol': symbol}]), said)
+                self.make(self.core, dict(self.files, mldr=text(e, i)), 8)
+                self.record()
+                rc, said, rep = self.run_it()
+                self.assertEqual((rc, rep['twice']['differences'], len(rep['last']['unnamed'])), (1, [], 1), said)
+                self.changes['changes'] = [{'artifact': 'mldr', 'change': change, 'symbol': symbol, 'reason': REASON}]
+                rc, said, rep = self.run_it()
+                self.assertEqual((rc, rep['passed']), (0, True), said)
+
+    def test_what_llvm_nm_prints_is_read_whole(self) -> None:
+        """lines as llvm-nm 19 -m prints them for Mach-O files and for ELF files"""
+        macho = """0000000000026170 (__TEXT,__text) external __dyld_debugger_notification
+00000000000a68a0 (__DATA,__data) weak external _v
+                 (undefined) external ___bsdthread_create (from libsystem_kernel)
+                 (undefined) weak external _g (dynamically looked up)
+                 (indirect) external _alias (for _real)
+"""
+        self.assertEqual(cc.table('x', macho), {
+            '__dyld_debugger_notification': '(__TEXT,__text) external', '_v': '(__DATA,__data) weak external',
+            '___bsdthread_create': '(undefined) external (from libsystem_kernel)', '_g': '(undefined) weak external (dynamically looked up)',
+            '_alias': '(indirect) external (for _real)'})
+        elf = '00000000000226d0 R _IO_stdin_used\n                 w __cxa_finalize\n                 U abort@GLIBC_2.17\n\n'
+        self.assertEqual(cc.table('x', elf), {'_IO_stdin_used': 'R', '__cxa_finalize': 'w', 'abort@GLIBC_2.17': 'U'})
+        for line in ('_a', '0000 T _a', '                 _a', 'mldr: no symbols'):
+            with self.subTest(line=line), self.assertRaisesRegex(cc.Missing, 'cannot be read'):
+                cc.table('x', line)
+
+    def test_an_artifact_without_imports_was_not_read_except_the_one_that_has_none(self) -> None:
+        """both builds and the last kit alike: nothing differs, and still nothing was compared"""
+        for name in cp.ARTIFACTS:
+            with self.subTest(name=name):
+                files = dict(self.files, **{name: text('_a _b', '')})
+                self.make(self.core, files, 8)
+                self.make(self.again, files, 3)
+                self.record()
+                self.changes['last']['kit_sha256'] = make_kit(self.kit, files)
+                rc, said, rep = self.run_it()
+                if name == 'dyld':
+                    self.assertEqual((rc, rep['passed']), (0, True), said)
+                else:
+                    self.assertEqual((rc, rep), (2, None), said)
+                    self.assertIn(f'no imports could be read from {name} in ', said)
 
     def test_the_record_must_be_this_core_s(self) -> None:
         (self.core / 'core.json').write_text(json.dumps({'darling_tree': {'series_digest': dict(DIGEST, order=[])}}))
