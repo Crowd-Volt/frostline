@@ -90,6 +90,9 @@ B8 = {
     'cvvb_case': dict(offset=0x107fd4, words=[0xf8500115, 0x910282a4, 0xaa1703e0, 0xd10163a8, 0xf8500101, 0xd101c3a8, 0xf8500102, 0xaa1a03e3]),
     # 12-23: function 0x0c's case, which names the frame slots of a shadow's colour and picture (sw_cut_shadow.h)
     'cvcs_case': dict(offset=0x10725c, words=[0xd10193a8, 0xb8500108, 0x34005248, 0xaa1703e8, 0xd10203a9, 0xf8500129, 0xaa1a03ea, 0xd101c3ab]),
+    # 12-23: scanline's way for functions above 0x3b, and function 8's case, which names the slot of the amount (sw_opacity_pair.h)
+    'cvop_late': dict(offset=0x106a1c, words=[0x7101291f, 0x54008140, 0x7101311f, 0x54ffe8e1]),
+    'cvop_amount': dict(offset=0x107224, words=[0xd10123a8, 0xf8500108, 0xbd401900, 0x52a87008, 0x1e270101, 0x1e2c1002, 0x1f010800, 0x1e390003]),
 }
 B8['frl_bw_resume']['uuid'] = B8['frl_poll_path']['uuid'] = B8['frl_doobs']['uuid'] = B8['frl_site']['uuid']
 # MEASURED on the 23F77 RuntimeRoot (B8 did not key these by UUID; the rows now are):
@@ -98,13 +101,13 @@ for n in ('ls_register_application', 'ls_register_bundle_url'):
     B8[n]['uuid'] = bytes.fromhex('27d2320d91df3974a815fbee4375327a')                              # CoreServices
 for n in ('cvia_table', 'cvia_kernel_add', 'cvia_kernel_subs', 'cvia_kernel_plusd', 'cvmin_table', 'cvhid_abf',
           'cvsc_vtable', 'cvsc_create_surface', 'qc_layer_default_device', 'cvbl_calculate_luma', 'cvbl_update_caps',
-          'cvmin_cases', 'cvvb_unit1', 'cvvb_buffer', 'cvvb_load', 'cvvb_branch', 'cvvb_case', 'cvcs_case'):
+          'cvmin_cases', 'cvvb_unit1', 'cvvb_buffer', 'cvvb_load', 'cvvb_branch', 'cvvb_case', 'cvcs_case', 'cvop_late', 'cvop_amount'):
     B8[n]['uuid'] = bytes.fromhex('8be360dff68a37c799eeddaf3da9a99f')                              # QuartzCore
 # Compile-time constants DH_CACHE_* asserts against (dh_cache_pins/23F77.json lists the same literals).
 B8_CONSTS = {'cvia_table': 0x337058, 'cvmin_table': 0x336170, 'cvhid_abf': 0xe7ed8, 'uis_listener_port': 0x22e04,
              'cvsc_vtable': 0x343ba0, 'cvbl_update_caps': 0xe8cbc, 'cvmin_cases': 0x1066a8, 'cvvb_unit1': 0x1064cc,
              'cvvb_buffer': 0x1064f4, 'cvvb_load': 0x106690, 'cvvb_branch': 0x1066b8, 'cvvb_case': 0x107fd4,
-             'cvcs_case': 0x10725c}
+             'cvcs_case': 0x10725c, 'cvop_late': 0x106a1c, 'cvop_amount': 0x107224}
 
 
 def descriptors():

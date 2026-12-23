@@ -701,6 +701,16 @@
     "digest": "c6c5a77de505a793e3aa6216085e73479e9979ea9b57ca07f9a3771c3927c075"
    }
   },
+  "runtime/arm-genuine-ca/sw_opacity_pair.h": {
+   "offset": {
+    "count": 17,
+    "digest": "c39957a56f48bcc5d50a22923f38b36874978cf5c1d627973b465689e9b35e2b"
+   },
+   "version": {
+    "count": 2,
+    "digest": "4554c4afb3eb706eaf267b242c284e26e2505e81a45412cb3905756860252778"
+   }
+  },
   "runtime/arm-genuine-ca/sw_raster_pool.h": {
    "offset": {
     "count": 13,
