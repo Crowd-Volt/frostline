@@ -34,8 +34,8 @@ import frostline_errors as ERR  # noqa: E402
 import frostline_gc as GC  # noqa: E402
 import frostline_human as H  # noqa: E402
 from _names import STATE_RUN_DIR
-from frostline_commands import up_effects  # noqa: E402
 from _scratch import run_folder_tmp  # noqa: E402
+from frostline_commands import up_effects  # noqa: E402
 
 run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
@@ -123,10 +123,10 @@ class KitRow(unittest.TestCase):
             for gone, why, words in ((None, 'kit', 'iOS build T1'), (1, 'loader', 'code signature invalid')):
                 s = {'id': 's1', 'state': 'ready', 'ui': False, 'ui_timeout': 300, 'app_run': d, 'app_exited_before_ui': gone}
                 s.update(F.no_picture_why(s))
-                self.assertIn(words, s['reason_ui'])
+                self.assertIn(words, str(s['reason_ui']))
                 host = mock.Mock(Fail=F.Fail, ERR=ERR, DEVICE='d1', HUMAN=False, RUNS=Path(d))
                 host.read_session.return_value, host.own_app_run.return_value = s, d
-                carry = dict(session='s1', run=d, budget=300, app_seconds=600, lifetime={}, free_gb=10, cache_warning=None, recipe_app=None, given={},
+                carry: dict[str, Any] = dict(session='s1', run=d, budget=300, app_seconds=600, lifetime={}, free_gb=10, cache_warning=None, recipe_app=None, given={},
                              replayed={}, t_start=100)
                 with self.assertRaises(F.Fail) as said:
                     up_effects.finish_launch(argparse.Namespace(no_wait=False), host, carry, running=True, transient={})
