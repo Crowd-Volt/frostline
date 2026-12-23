@@ -312,8 +312,9 @@ class Runner(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         # the box's own free disk is not this test's: under the 15 GB floor the --local run stopped at CANNOT RUN (lab-check2 at
-        # 14.9 GB free, 12-17)
+        # 14.9 GB free, 12-17), and nor are its tools: the empty environment has no PATH to find them on
         with (patch.dict(os.environ, {}, clear=True),
+              patch.object(mod, 'box_lacks', return_value=''),
               patch.object(mod.os, 'uname', return_value=SimpleNamespace(nodename='dev-box')),
               patch.object(mod, 'short_of_disk', return_value=None),
               patch.object(mod, 'fast_check', return_value=0),

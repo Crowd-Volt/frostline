@@ -5,8 +5,10 @@ setup, R5 one default for every selector, R6 custody refresh identity, R7 view k
 identity in the resource-view and TextInputUI checks.
 """
 import argparse
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import shutil
 import sys
@@ -276,7 +278,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
     def test_unstaged_manifest_is_unavailable_before_fetch(self):
         with tempfile.TemporaryDirectory() as t:
             self.S.SETUP_DATA = Path(t)
-            row = self.S.BUILDS['ios-27.2-24B8117-arm64']
+            row = dict(self.S.BUILDS['ios-27.2-24B8117-arm64'], inventory_sha256=None)   # as a runtime nobody measured yet
             with self.assertRaises(self.S.SetupError) as cm:
                 self.S.require_available(row)
             self.assertIn('not available in this kit', str(cm.exception))
@@ -290,7 +292,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
 
     def test_partial_setup_publishes_only_the_layer(self):
         key = 'ios-27.2-24B8117-arm64'
-        row = self.S.BUILDS[key]
+        row = dict(self.S.BUILDS[key], inventory_sha256=None)   # as a runtime nobody measured yet: only a manifest can check it
         for default_present in (False, True):
             with self.subTest(default_present=default_present), tempfile.TemporaryDirectory() as t:
                 root = Path(t)
@@ -304,6 +306,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 with (patch.dict('os.environ', {'FROSTLINE_HOME': t, 'FROSTLINE_STATE': t}),
                       patch.dict(sys.modules, {'frostline_ui': Mock(UI=Mock(return_value=ui))}),
                       patch.object(self.S, 'SETUP_DATA', root),
+                      patch.dict(self.S.BUILDS, {key: row}),
                       patch.object(self.S, '_fetch', return_value=Mock(   # the download route (frostline_fetch)
                           run_setup_stream=Mock(return_value={'key': key, 'complete': True}),
                           Fallback=type('Fallback', (Exception,), {}))) as route,
@@ -327,6 +330,69 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                     self.assertEqual(machine.read_text(), '{"active": "23F77"}')
                 else:
                     self.assertFalse(machine.exists())
+
+    def said(self, status, *args, already=False):
+        """What setup prints for 27.2 with that status: (before the first byte is fetched, on stderr; the result, on stdout)."""
+        key, before = 'ios-27.2-24B8117-arm64', []
+        prov = {'key': key, 'complete': True, 'files': 3, 'already': already}
+        sys.path.insert(0, str(TOOLS))
+        self.addCleanup(sys.path.remove, str(TOOLS))
+        with tempfile.TemporaryDirectory() as t, contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            if already:
+                (Path(t) / 'layer').mkdir()
+                (Path(t) / 'runtimes').mkdir()
+                (Path(t) / 'runtimes' / (key + '.setup.json')).write_text('{}')
+            route = Mock(run_setup_stream=Mock(side_effect=lambda *a: before.append(err.getvalue()) or prov), Fallback=type('Fallback', (Exception,), {}))
+            with (patch.dict('os.environ', {'FROSTLINE_HOME': t, 'FROSTLINE_STATE': t, 'FROSTLINE_OUTPUT': 'human'}),
+                  patch.dict(self.S.STATUS, {key: status}),
+                  patch.object(self.S, '_fetch', return_value=route),
+                  patch.object(self.S, 'layer_dir', return_value=Path(t) / 'layer'),
+                  patch.object(self.S, 'already_set_up', return_value=prov),
+                  patch.object(self.S, 'installer_command', return_value=None),
+                  patch.object(self.S, 'image_layer'),
+                  patch.object(self.S, 'start_lab2_check'),
+                  patch.object(self.S, 'refresh_base_layer_custody', return_value={}),
+                  patch.object(self.S, 'derive_with_progress', return_value={}),
+                  patch.object(self.S, 'gc_views_after_derive', return_value={})):
+                self.assertEqual(self.S.main(['--key', key, '--cache-dir', t, *args]), 0, err.getvalue())
+        self.assertEqual(len(before), 0 if already else 1)
+        return before[0] if before else '', out.getvalue()
+
+    def test_setup_says_before_the_download_that_the_runtime_does_not_start(self):
+        for args in ((), ('--json',)):   # an agent reads stderr too
+            with self.subTest(args=args):
+                before = self.said('partial', *args)[0]
+                self.assertIn('iOS 27.2 is only laid down as data, this kit cannot start it yet. For a runtime that starts apps: frostline setup\n', before)
+                self.assertNotIn('Frostline needs', before)
+        before = self.said('opt-in')[0]
+        self.assertIn("Frostline needs Apple's iOS 27.2", before)
+        self.assertNotIn('cannot start', before)
+
+    def test_setup_ends_without_a_next_step_for_a_runtime_that_does_not_start(self):
+        for already, end in ((False, 'iOS 27.2 is laid down as data, this kit cannot start it yet  ('), (True, 'cannot start it yet. Nothing to do.\n')):
+            with self.subTest(already=already):
+                out = self.said('partial', already=already)[1]
+                self.assertIn(end, out)
+                for word in ('Next', 'frostline up', 'is ready', 'is set up'):
+                    self.assertNotIn(word, out)
+                out = self.said('opt-in', already=already)[1]
+                self.assertIn('is set up. Nothing to do.' if already else 'iOS 27.2 is ready', out)
+                self.assertIn('Next', out)
+                self.assertNotIn('cannot start', out)
+        self.assertEqual(json.loads(self.said('partial', '--json')[1])['note'], self.S.DATA_ONLY)
+        self.assertNotIn('note', json.loads(self.said('opt-in', '--json')[1]))
+
+    def test_list_says_which_runtime_does_not_start(self):
+        key = 'ios-27.2-24B8117-arm64'
+        for status, told in (('partial', ' · laid down as data, this kit cannot start it yet: --key ' + key), ('opt-in', ' · opt-in: --key ' + key)):
+            with self.subTest(status=status), patch.dict(self.S.STATUS, {key: status}), patch.dict('os.environ', {'FROSTLINE_OUTPUT': 'human'}):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(self.S.main(['--list']), 0)
+                default, other = out.getvalue().splitlines()
+                self.assertTrue(other.endswith(told), other)
+                self.assertTrue(default.endswith(' download'), default)
+                self.assertEqual(self.S.list_rows()[key].get('note'), self.S.DATA_ONLY if status == 'partial' else None)
+        self.assertNotIn('note', self.S.list_rows()[self.S.DEFAULT_KEY])
 
     def test_list_and_status_carry_structured_status(self):
         rows = self.S.list_rows()

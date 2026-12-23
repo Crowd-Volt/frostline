@@ -322,6 +322,11 @@ func readHead(r *bufio.Reader) (*head, error) {
 	if err != nil {
 		return nil, err
 	}
+	for name := range fields { // Go reads on after such a line; for the canvas server's parser the head ends there, and the rest is a body
+		if strings.ContainsAny(name, " \t") {
+			return nil, errors.New("a field name with a blank")
+		}
+	}
 	return &head{raw: raw.Bytes(), first: strings.TrimSpace(string(first)), fields: fields}, nil
 }
 
@@ -369,6 +374,10 @@ func (s *server) conn(ctx context.Context, c net.Conn) error {
 		if !s.hostOK(request) { // every kind of connection: a fetch, the stream, a WebSocket
 			refuseHost(c)
 			return errors.New("a request for another host")
+		}
+		if misspelled(request) { // of every kind too, before anything is counted by its token
+			refuseSpelling(c)
+			return errors.New("a request that is not spelled as the canvas server reads it")
 		}
 		s.touch(c)
 		if strings.HasPrefix(request.first, "GET /v1/pictures ") {

@@ -1,5 +1,5 @@
 """Host tests (ASan/UBSan) for the log objects of a phone whose system log is off: runtime/linux-ui-observer/fl_log_objects.h (the table)
-and log_objects.m (which entries it may move, and that the runner builds it in).
+and log_objects.m (that the runner builds it in), with the entries that entry_patch.h may move.
 
 1. The table: one object per subsystem and category, the same one for the same pair, from many threads too; a copy of the disabled
    object; the disabled one itself without a name, when it is not the kind that is never freed, and when all pairs are taken.
@@ -84,16 +84,16 @@ def body(name: str) -> str:
 
 
 ENTRY = r"""
-#include <stdint.h>
 #include <stdio.h>
-@MOVABLE@
+#define FL_ENTRY_FLUSH(p, n) ((void)(p), (void)(n))
+#include "entry_patch.h"
 int main(void) {
     static const uint32_t yes[] = {0xa9bb67fa, 0xa9015ff8, 0xa90257f6, 0xa9034ff4, 0xa9047bfd, 0x910103fd, 0xd10043ff, 0xd503237f};
     static const uint32_t no[] = {0x14000001, 0x94000001, 0xb4000040, 0x54000040, 0x90000088, 0x10000008, 0x58000050, 0xf9414108,
                                   0xa9434ff4, 0xa9015033, 0xaa0103f6, 0xd65f03c0};
     int failed = 0;
-    for (unsigned i = 0; i < sizeof yes / sizeof *yes; i++) if (!movable(yes[i])) { printf("%x may move\n", yes[i]); failed = 1; }
-    for (unsigned i = 0; i < sizeof no / sizeof *no; i++) if (movable(no[i])) { printf("%x may not\n", no[i]); failed = 1; }
+    for (unsigned i = 0; i < sizeof yes / sizeof *yes; i++) if (!fl_entry_movable(yes[i])) { printf("%x may move\n", yes[i]); failed = 1; }
+    for (unsigned i = 0; i < sizeof no / sizeof *no; i++) if (fl_entry_movable(no[i])) { printf("%x may not\n", no[i]); failed = 1; }
     return failed;
 }
 """
@@ -143,9 +143,7 @@ class LogObjects(unittest.TestCase):
         self.assertEqual(self.run_program(TABLE), "")
 
     def test_only_a_frame_is_moved(self) -> None:
-        self.assertEqual(
-            self.run_program(ENTRY.replace("@MOVABLE@", body("movable"))), ""
-        )
+        self.assertEqual(self.run_program(ENTRY), "")
 
     def test_only_the_disabled_answer_is_replaced(self) -> None:
         program = r"""
@@ -155,7 +153,7 @@ typedef void *(*CreateFn)(const char *, const char *);
 static struct os_log_s apple, own;
 static int disabled, asked, full;
 static void *real(const char *s, const char *c) { (void)s; (void)c; return disabled ? (void *)&_os_log_disabled : (void *)&apple; }
-static CreateFn g_real = real;
+static void *g_real = (void *)real;
 static void *fl_log_object(const void *d, const char *s, const char *c) { asked++; return d == &_os_log_disabled && *s == 's' && *c == 'c' && !full ? &own : 0; }
 @CREATE@
 int main(void) {
@@ -208,22 +206,10 @@ __attribute__((constructor)) static void start(void) { if (fl_first_copy()) puts
     def test_the_runner_builds_it_into_every_library_an_app_loads(self) -> None:
         run = (REPO / "runtime/app-runner/run.py").read_text()
         self.assertIn("observer_o2('log-objects-compile', 'log_objects.m')", run)
-        # an app's extensions and the app under a UI test load no observer, but these two libraries
-        self.assertIn(
-            "['-lobjc', '-framework', 'Foundation'], [xl_obj])",
-            run[run.index("xl_obj = log_objects(") :][:600],
-        )
-        # and there it is linked in, in front of what starts threads while the library loads
-        self.assertIn("objs = [*more, obj]", run)
-        self.assertIn("'/bin/' + name, *objs, '-o', lib", run)
-        self.assertIn("ht_objs, ht_fw = [log_objects('hosted_log_objects.o'", run)
-        self.assertIn("FrostlineHostedTree.dylib', *ht_objs, '-o', ht_lib", run)
+        # the libraries that stand in for the observer: test_app_code_pieces.py
         source = (OBS / "log_objects.m").read_text()
         self.assertIn('getenv("FROSTLINE_LOG_OBJECTS")', source)
         self.assertIn("|| !fl_first_copy()) return;", source)
-        self.assertLess(
-            source.index("!movable(site[i])"), source.index("fl_entry_write(site")
-        )
 
 
 if __name__ == "__main__":

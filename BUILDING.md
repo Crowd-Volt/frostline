@@ -15,7 +15,7 @@ projects (each pinned by version and sha256), and which you supply yourself.
 | | |
 |---|---|
 | Build machine | ARM64 (`aarch64`) Linux, Ubuntu 24.04 arm64. The machine requirements in [docs/install.md](docs/install.md) section 1 apply, as the build installs and runs its own launches |
-| Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, `m4`, `build-essential` (the pinned Swift toolchain links against its libstdc++), and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it. Go fetches its pinned toolchain itself |
+| Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, `m4`, `build-essential` (the pinned Swift toolchain links against its libstdc++), `golang-go` (any Go from 1.21 on: it fetches the pinned one itself), and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it |
 | Disk | About 70 GB free: your runtime copy (17 GB), the core build (about 25 GB: its work folder 16 GB, then compose copies the sources twice and builds), our dylibs' toolchain (about 6 GB), the derived inputs (about 340 MB), the kit stage and the archive |
 | Network | Outbound HTTPS to the open source hosts in section 3. Nothing in this build contacts Apple |
 | From you | An iOS 26.5 (build 23F77) arm64 simulator runtime. For XCTest support, Xcode's iOS 26.5 simulator SDK as well (section 2) |
@@ -106,10 +106,19 @@ python3 canon/stack/kit/fetch_canvaskit.py "$B"/cache --build "$B"/skia
 python3 canon/stack/kit/build_ours.py toolchain --work "$B"/ours
 python3 canon/stack/kit/build_ours.py fetch     --work "$B"/ours
 python3 canon/stack/kit/build_ours.py build     --work "$B"/ours --sdk SDK
+#    The compiler folder that the next steps read: the same toolchain and your SDK, at the places they look for them. cctools
+#    finds its libraries by the path it was built in, so that path is changed inside its files. It stays as long as it was:
+#    `ours/toolchain` and `compiler/tools` have the same number of letters.
+mkdir -p "$B"/compiler/.local/apple/sdk "$B"/compiler/tools/build-cctools/ld64/src/ld
+cp -al "$B"/ours/toolchain/swift-6.3.3-RELEASE-ubuntu24.04-aarch64 "$B"/compiler/tools/
+cp -a "$B"/ours/toolchain/cctools "$B"/compiler/tools/
+grep -rlaF "$B"/ours/toolchain/ "$B"/compiler/tools/cctools | xargs sed -i "s|$B/ours/toolchain/|$B/compiler/tools/|g"
+cp "$B"/compiler/tools/cctools/bin/arm64-apple-darwin-ld "$B"/compiler/tools/build-cctools/ld64/src/ld/ld
+cp -a SDK "$B"/compiler/.local/apple/sdk/iPhoneSimulator.sdk
 
 # 3. The inputs derived from your runtime (and SDK): checked by the runtime's fingerprint, then written to "$B"/derived
 python3 canon/stack/kit/derive_inputs.py derive --runtime RUNTIME --out "$B"/derived --cache "$B"/cache \
-  --ours "$B"/ours/out --sdk SDK --native-build "$B"/native    # or: --xct omit, for a kit without XCTest support
+  --ours "$B"/ours/out --sdk SDK --native-build "$B"/compiler    # or: --xct omit, for a kit without XCTest support
 
 # 4. The core: Darling at the pinned fork commit, our base and patch series, linked against your runtime.
 #    ARM_BOOTSTRAP_PRIVATE is the core build's work folder (sources, git mirrors, the Swift toolchain, Boost packages);
@@ -123,12 +132,12 @@ python3 runtime/arm-bootstrap/core_build.py deps
 python3 canon/darling/core_public.py compose --source "$ARM_BOOTSTRAP_PRIVATE"/src/darling-pub --out "$B"/core
 python3 canon/darling/core_public.py build  --out "$B"/core --link-root RUNTIME
 python3 canon/darling/core_public.py record --out "$B"/core --link-root RUNTIME \
-  --native-build "$B"/native   # the gates, then the core's records
+  --native-build "$B"/compiler   # the gates, then the core's records
 
 # 5. The inputs file, then the kit
 python3 canon/stack/kit/kit_inputs.py write "$B"/inputs.json runtime=RUNTIME sdk=SDK xct=build \
   derived="$B"/derived core="$B"/core cache="$B"/cache work="$B"/work
-bash canon/stack/kit/build.sh --inputs "$B"/inputs.json --out "$B"/out --bootstrap
+FROSTLINE_KIT_RELEASE=my-bootstrap bash canon/stack/kit/build.sh --inputs "$B"/inputs.json --out "$B"/out --bootstrap
 ```
 
 **Which series the core is built from.** `compose` with no `--series-at` uses the series `canon/darling/series-at.json`
@@ -143,12 +152,14 @@ which is refused unless the core's series is release X.Y.Z's. Without it the sea
 it is not a release. Only official releases pass `--release`.
 
 **`--bootstrap`.** A kit built with no `record` input (the recorded prebuilt store: every clang/ld step a launch runs,
-recorded once per launch variant on a host with the toolchain and SDK) is a `--bootstrap` kit. Launches on it compile
+recorded once per launch variant on a host with the toolchain and SDK) is a `--bootstrap` kit. `FROSTLINE_KIT_RELEASE` is
+its name: any that ends in `-bootstrap`. Launches on it compile
 their own tool steps the first time. A release kit also carries the recorded store: `build.sh --record-prebuilt` (see the
 head of `canon/stack/kit/build.sh`) writes it with a bootstrap kit installed, and its folder becomes the inputs' `record`.
-`kit_inputs.py` names every other key the inputs file takes.
+`kit_inputs.py` names every other key the inputs file takes. The three test launches
+among the variants need test bundles; `canon/stack/kit/xct-fixtures/build.py` builds small ones of our own on Linux.
 
-`--native-build` names a folder with the pinned Swift 6.3.3 toolchain under `tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64`
+`--native-build` names a folder (made in part 2 above) with the pinned Swift 6.3.3 toolchain under `tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64`
 and cctools' `ld` under `tools/build-cctools/ld64/src/ld/ld`: the tools `canon/stack/kit/build_xct_helper.sh` uses. `derive`
 refuses, and says why, when:
 

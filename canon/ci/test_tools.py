@@ -40,10 +40,12 @@ CHROME_SHELL_SUMS = {
     'linux-amd64': '0809928b7d89fff5fbb0f135afd93b950be8d4260631eda83f9ab7bda23e5e2b',
 }
 CHROME_SHELL_DIRS = {'linux-arm64': 'linux-arm64', 'linux-amd64': 'linux64'}
-# the shell's shared libraries a bare Ubuntu runner may lack, and their packages (check-runner had neither of the last two, 12-17)
+# the shell's shared libraries a bare Ubuntu may lack, and their packages by Ubuntu 24.04's names. Whole: `wanting` asks for them before the
+# shell is there to ask itself (a clean machine lacked libatk, libatspi and libasound, which no message here could name, 2026-12-23)
 CHROME_PACKAGES = {'libnss3.so': 'libnss3', 'libnspr4.so': 'libnspr4', 'libdbus-1.so.3': 'libdbus-1-3',
                    'libxkbcommon.so.0': 'libxkbcommon0', 'libXcomposite.so.1': 'libxcomposite1', 'libXdamage.so.1': 'libxdamage1',
-                   'libXfixes.so.3': 'libxfixes3', 'libdrm.so.2': 'libdrm2', 'libXrandr.so.2': 'libxrandr2', 'libgbm.so.1': 'libgbm1'}
+                   'libXfixes.so.3': 'libxfixes3', 'libdrm.so.2': 'libdrm2', 'libXrandr.so.2': 'libxrandr2', 'libgbm.so.1': 'libgbm1',
+                   'libatk-1.0.so.0': 'libatk1.0-0t64', 'libatspi.so.0': 'libatspi2.0-0t64', 'libasound.so.2': 'libasound2t64'}
 # the CanvasKit live.py pins (review/live/live.py CANVASKIT_SHA256): our own Skia build, made as the kit build makes it
 # (canon/stack/kit/fetch_canvaskit.py --build: pinned Skia commit, emsdk and, on arm64, JRE) once per pin, and checked against
 # that file's FILES, which a test holds equal to live.py's pins and the page's review/live/scene/kitpins.js
@@ -70,6 +72,7 @@ LLVM = '19'
 # What the msl tests run: the LLVM 19 toolchain and development files, and spirv-val. The check runners have these packages; a box
 # without them cannot run the suite.
 MSL_PACKAGES = f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools cmake ninja-build libvulkan-dev mesa-vulkan-drivers'
+MSL_COMMANDS = (f'clang++-{LLVM}', f'llvm-config-{LLVM}', f'opt-{LLVM}', 'spirv-val', 'cmake', 'ninja', 'git')
 LAVAPIPE = Path('/usr/share/vulkan/icd.d/lvp_icd.json')   # Mesa's Vulkan driver for the CPU: test_kernel_values.py runs kernels on it
 # the suites given a tool of their own: a change to this file runs them whole (pr_check.py check_scope)
 TOOLED_SUITES = (CI_SUITE, REVIEW_SUITE, MSL_SUITE)
@@ -113,7 +116,7 @@ def chrome_libs(binary):
     lost = sorted({line.split()[0] for line in run.stdout.splitlines() if '=> not found' in line})
     if lost:
         packages = ' '.join(sorted({CHROME_PACKAGES.get(lib, '') for lib in lost} - {''}))
-        raise Missing(f'headless Chrome needs {", ".join(lost)}' + (f' (get them: sudo apt-get install -y {packages})' if packages else ''))
+        raise Missing(f'headless Chrome needs {", ".join(lost)}' + (f' (get them: sudo apt-get install -y --no-install-recommends {packages})' if packages else ''))
     return binary
 
 
@@ -314,13 +317,15 @@ def indium_source(cache, env):
     return bare
 
 
+def msl_lacks():
+    return [t for t in MSL_COMMANDS if not shutil.which(t)] + ([] if LAVAPIPE.is_file() else [str(LAVAPIPE)])
+
+
 def msl(cache, env):
     """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and runkernel.
     Keyed by everything they are built from, so a change to the patch series, the plugin or the test programs rebuilds them."""
-    missing = [t for t in (f'clang++-{LLVM}', f'llvm-config-{LLVM}', f'opt-{LLVM}', 'spirv-val', 'cmake', 'ninja', 'git')
-               if not shutil.which(t)] + ([] if LAVAPIPE.is_file() else [str(LAVAPIPE)])
-    if missing:
-        raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y {MSL_PACKAGES})')
+    if missing := msl_lacks():
+        raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y --no-install-recommends {MSL_PACKAGES})')
     config = f'llvm-config-{LLVM}'
     msl_dir, tests = METAL / 'msl', METAL / 'msl/tests'
     patches = sorted((METAL / 'indium-patches').glob('*.patch'))
@@ -383,6 +388,28 @@ def export_scanners():
     if not where:
         raise Missing('python3 canon/ci/export_changed_scan.py --install-scanners')
     return where
+
+
+def system_libraries():
+    """the names of the shared libraries this machine's loader knows, or None where it keeps no list of them"""
+    try:
+        listed = subprocess.run([shutil.which('ldconfig') or '/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {line.split()[0] for line in listed.stdout.splitlines() if ' => ' in line} or None
+
+
+def wanting(suites=()):
+    """[(what, its apt package)]: everything the tools of SUITES need of this machine and do not find. Nothing is fetched or built for
+    the answer, so a check names all of it in one line before its first download; `provide` still refuses each by itself."""
+    if platform.system() != 'Linux':
+        return []
+    lost = [] if shutil.which('bwrap') else [('bwrap', 'bubblewrap')]
+    if REVIEW_SUITE in suites and (here := system_libraries()) is not None:
+        lost += [(lib, package) for lib, package in CHROME_PACKAGES.items() if lib not in here]
+    if MSL_SUITE in suites and (missing := msl_lacks()):   # they come and go together: all of the packages, whichever is missing
+        lost += [(', '.join(missing), MSL_PACKAGES)]
+    return lost
 
 
 def provide(env, suites=()):

@@ -404,6 +404,15 @@ def prebuilt_unnorm_arg(a, roots):
     return a
 
 
+# Pieces of linux-ui-observer that every process with an app's own code needs, with their compiler flags. A normal start has them in
+# LinuxUIObserver.dylib. The app under a UI test, Apple's view services and an app's extensions load no observer: there they are in
+# FrostlineHostedTree.dylib and FrostlineXPCServiceRole.dylib. An extension loads both, so each piece works once (first_copy.h).
+# canon/stack/runner/tests/test_app_code_pieces.py lists what the observer has besides, and why the others do without it.
+APP_CODE_PIECES = {'log_objects.m': ['-fobjc-arc', '-fblocks', '-O2'], 'swift_deadline.m': ['-fblocks', '-O0']}
+# Pieces for what a process shows or what a look reads of it: in FrostlineHostedTree.dylib only, which every process with a screen loads, an extension too.
+APP_SCREEN_PIECES = {'symbol_names.m': ['-fobjc-arc', '-fblocks', '-O2']}
+
+
 def observer_addition_sources(src):
     """#1334: Objective-C sources the kit's shipped extensions add to LinuxUIObserver.dylib (libexec/frostline/<name>/observer/*.m;
     source tree: canon/extensions/<name>/observer/*.m). Installed: only regular files owned by root and not writable by group or
@@ -5911,6 +5920,9 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_SW_RASTER_WAKE', 'all', ('DisplayHost',)),   # sw-raster pool: wake every helper on every job (#1099)
     ('FROSTLINE_GLASS_HINT_QUIET', '0', ('app', 'hosted')),   # glass hinters (app and view services): the fixed 100 ms tick (#1099)
     ('FROSTLINE_PACING_REST_BEAT_MS', '1000', ('DisplayHost',)),   # genuine CA clock: the 1 s heartbeat on a still screen (#1104)
+    ('FROSTLINE_LOG_OBJECTS', '0', ('app', 'hosted', 'service')),   # log_objects.m: one shared object for all categories, as Apple's
+    ('FROSTLINE_RUNLOOP_FAIRNESS', '0', ('app', 'hosted')),   # runloop_fairness.m: a busy main run loop is left as Apple wrote it
+    ('FROSTLINE_SYMBOL_NAMES', '0', ('app', 'hosted')),   # symbol_names.m: every look reads the names from the disk again
 )
 # lab 3 v177 (whole-stack review): documented spellings of a rollback value, projected as the row's value. DisplayHost clamps a
 # rest beat under 1000 ms to 1000, and the design names 0 as the off value; before, a caller's 0 was dropped on the installed route.
@@ -10379,13 +10391,16 @@ def main(config=DEFAULT_CONFIG):
             install_provider(role, lib, dest)
             files['bin/' + name] = sha(dest)
 
-        def log_objects(name, role, library):   # linux-ui-observer/log_objects.m as an object for a library other than the observer
-            source, obj = SRC / 'linux-ui-observer/log_objects.m', run / name
-            if role not in overlay_paths:
-                command(obj.stem.replace('_', '-') + '-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
-                        '-fobjc-arc', '-fblocks', '-O2', '-g', '-Wall', '-Wextra', '-c', source, '-o', obj])
-            record.setdefault('log_objects_elsewhere', []).append({'source_sha256': sha(source), 'embedded_in': library})
-            return obj
+        def app_code_objects(prefix, role, library, pieces):   # objects of linux-ui-observer for a library other than the observer; they stand first in its link
+            objs = []
+            for piece, flags in pieces.items():
+                source, obj = SRC / 'linux-ui-observer' / piece, run / ('%s_%s.o' % (prefix, Path(piece).stem))
+                if role not in overlay_paths:
+                    command(obj.stem.replace('_', '-') + '-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
+                            *flags, '-g', '-Wall', '-Wextra', '-c', source, '-o', obj])
+                record.setdefault('app_code_pieces', []).append({'source': piece, 'source_sha256': sha(source), 'embedded_in': library})
+                objs.append(obj)
+            return objs
 
         bootstrap = None   # the verified DisplayHost image that receives the nested guest ruleset
         guest_policy = None
@@ -10594,10 +10609,9 @@ def main(config=DEFAULT_CONFIG):
             if args.extensionkit_service or args.framework_xpc_service or args.view_services:   # lab 2 C95: extension jobs use it too
                 # lab 2 C17: the XPC-service role library for hosted framework XPC services (Foundation + libxpc only).
                 xs_source = SRC / 'linux-xpc-service/xpc_service_role.m'
-                # An app's extension and Apple's hosted services load this library and no observer: their log categories get objects of their
-                # own here (log_objects.m).
-                xl_obj = log_objects('service_log_objects.o', 'xpc_service_role', '/bin/FrostlineXPCServiceRole.dylib')
-                provider_dylib('xpc_service_role', xs_source, 'FrostlineXPCServiceRole.dylib', ['-fobjc-arc', '-fblocks', '-O0', '-g'], ['-lobjc', '-framework', 'Foundation'], [xl_obj])
+                # An app's extension and Apple's hosted services load this library and no observer: APP_CODE_PIECES
+                xa_objs = app_code_objects('service', 'xpc_service_role', '/bin/FrostlineXPCServiceRole.dylib', APP_CODE_PIECES)
+                provider_dylib('xpc_service_role', xs_source, 'FrostlineXPCServiceRole.dylib', ['-fobjc-arc', '-fblocks', '-O0', '-g'], ['-lobjc', '-framework', 'Foundation'], xa_objs)
                 if args.extensionkit_service: record['extensionkit_service']['role_source_sha256'] = sha(xs_source)
                 for xr in record.get('framework_xpc_services', []): xr['role_source_sha256'] = sha(xs_source)
             # canon4.25 r4: opt-in (variant hostedtree, or FROSTLINE_HOSTED_TREE=1). On by default it dropped characters typed into
@@ -10619,10 +10633,10 @@ def main(config=DEFAULT_CONFIG):
                 # lab 2 C96 (W4-16): the text/tree channel in every hosted view-service job (sheets a view service draws above the
                 # app), per pid; the CLI merges those trees into ui-tree. FROSTLINE_HOSTED_TREE=0 = off.
                 ht_source = SRC / 'app-runner/text_input.m'; ht_obj = run / 'hosted_tree.o'; ht_lib = run / 'FrostlineHostedTree.dylib'
-                # The app under a UI test and Apple's view services load this library and no observer: their log categories get objects of
-                # their own here. First in the link: text_input.m starts a thread while the library loads, and the entry of os_log_create
-                # is written before anything else can call it (entry_patch.h).
-                ht_objs, ht_fw = [log_objects('hosted_log_objects.o', 'hosted_tree', '/bin/FrostlineHostedTree.dylib')], []
+                # The app under a UI test and Apple's view services load this library and no observer: both lists of pieces. First in the link:
+                # text_input.m starts a thread while the library loads, and the entry of os_log_create is written before anything else can
+                # call it (entry_patch.h).
+                ht_objs, ht_fw = app_code_objects('hosted', 'hosted_tree', '/bin/FrostlineHostedTree.dylib', APP_CODE_PIECES | APP_SCREEN_PIECES), []
                 if hosted_tree_on:
                     if 'hosted_tree' not in overlay_paths:
                         command('hosted-tree-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator',
@@ -10817,6 +10831,14 @@ def main(config=DEFAULT_CONFIG):
                     'env': 'FROSTLINE_LOG_OBJECTS=0 (off)',
                     'mechanism': 'os_log_create entry branch (the exported symbol, its four entry instructions checked); an answer of '
                                  'OS_LOG_DISABLED becomes a copy of it, one for each subsystem and category'}
+                # A look asks every element for its label, and Apple reads two files from the disk for each system symbol, every time. The answers
+                # are kept for the life of the process. FROSTLINE_SYMBOL_NAMES=0 = off, =check compares every kept answer with Apple's.
+                sn_source = observer_o2('symbol-names-compile', 'symbol_names.m')
+                record['symbol_names'] = {'source_sha256': sha(sn_source), 'table_sha256': sha(SRC / 'linux-ui-observer/fl_symbol_names.h'),
+                    'entry_patch_sha256': sha(SRC / 'linux-ui-observer/entry_patch.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'env': 'FROSTLINE_SYMBOL_NAMES=0 (off), check (compares)',
+                    'mechanism': 'AXSSAccessibilityDescriptionForSymbolName entry branch (the exported symbol, its four entry instructions '
+                                 'checked, written when dyld adds the image); one answer for each symbol and language'}
                 # metal-batch-13: AVPlayer's video consumer stops its QoS ladder at non-droppable frames (I-frames only froze video
                 # for good when in-app decoding fell behind). On by default (root 12-11, with #2242); FROSTLINE_VIDEO_QOS_GUARD=0 turns it off.
                 vq_source = observer_o2('vmc-qos-guard-compile', 'vmc_qos_guard.m')

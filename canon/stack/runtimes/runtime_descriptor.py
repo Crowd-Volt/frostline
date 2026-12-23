@@ -675,6 +675,8 @@ def setup_row(d: dict) -> dict:
         'runtime_bytes': rt['runtime_bytes'],
         'mach_o_cpu': rt['mach_o_cpu'],
     }
+    if own := own_cache(d):   # its libraries are no files: setup looks for them in this cache
+        row['own_cache'] = own
     if not row['download']:   # the import-only kit: the user brings the runtime; nothing names where Apple serves it
         return row
     row.update({

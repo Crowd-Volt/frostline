@@ -50,6 +50,9 @@ def rec(head, body=b""):
 if rest[:2] == ["type", "--secret"] or rest[:2] == ["device", "release"] and "--note-stdin" in rest:
     args = args + ["<stdin:" + sys.stdin.read() + ">"]
     time.sleep(float(__import__("os").environ.get("FAKE_TYPE_S") or 0))
+    until = __import__("os").environ.get("FAKE_TYPE_UNTIL")
+    while until and __import__("os").path.exists(d) and not __import__("os").path.exists(until):
+        time.sleep(0.01)
     if rest[0] == "type" and __import__("os").path.exists(d + "/type-fails"):
         print(json.dumps({"ok": False, "message": "no focused text input"})); sys.exit(1)
 open(d + "/calls.jsonl", "a").write(json.dumps(args) + "\\n")
@@ -306,7 +309,8 @@ class LiveTests(unittest.TestCase):
     def test_a_canvaskit_piece_is_the_pin_and_one_of_its_pieces_or_404(self):
         # the route answers only the served wasm's pin and a piece it has, in one spelling: nothing of the URL names a file
         wasm = os.urandom(300 << 10)
-        pin12 = hashlib.sha256(wasm).hexdigest()[:12]
+        while (pin12 := hashlib.sha256(wasm).hexdigest()[:12]).isdecimal():   # 1 in 280: a pin with no letter is its own upper case
+            wasm = os.urandom(300 << 10)
         base = 'http://' + self.kit_server(wasm)
         other = ('0' if pin12[0] != '0' else '1') + pin12[1:]
 
@@ -1084,6 +1088,7 @@ class LiveTests(unittest.TestCase):
         lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
         dev = self._queue_cli_input('h' * 32, lease=lease)
         self.assertEqual(self.call('DELETE', '/v1/d/alpha/lease', {'lease': lease})[0], 200)
+        self.typed.touch()
         self.wait_for(lambda: dev.waiting == 0, 'the running input to end')
         time.sleep(1.2)
         ran = [c for c in self.cli() if 'type' in c or 'home' in c or 'rotate' in c]
@@ -1103,11 +1108,13 @@ class LiveTests(unittest.TestCase):
         self.assertFalse(any('home' in c for c in self.cli()))
 
     # a revoke with CLI input queued, through the page's own route
-    def _queue_cli_input(self, token, seconds=1, lease=None):
-        """a lease of token's on alpha (a core whose live session takes touches only) with one CLI input running and four queued,
-        each typing for seconds"""
-        os.environ['FAKE_TYPE_S'] = str(seconds)
-        self.addCleanup(os.environ.pop, 'FAKE_TYPE_S', None)
+    def _queue_cli_input(self, token, lease=None):
+        """a lease of token's on alpha (a core whose live session takes touches only) with one CLI input running and four queued.
+        The one running types until the file self.typed is there: when it typed for 1 s, it could end before the test took the lease
+        back, and the next in the queue then ran by right"""
+        self.typed = self.tmp / 'let-go'
+        os.environ['FAKE_TYPE_UNTIL'] = str(self.typed)
+        self.addCleanup(os.environ.pop, 'FAKE_TYPE_UNTIL', None)
         lease = lease or json.loads(self.call('POST', '/v1/d/alpha/lease', {}, token=token)[2])['lease']
         dev = self.hub.device('alpha')
         self.wait_for(lambda: dev.proc and dev.session, 'the live session')
@@ -1124,6 +1131,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.call('DELETE', '/v1/grants/' + g['id'])[0], 200)
         self.assertLessEqual(dev.waiting, 1)                               # the one running, at most
         self.assertEqual(self.call('POST', '/v1/d/alpha/lease', {})[0], 200)   # the lease went: the next person takes it
+        self.typed.touch()
         self.wait_for(lambda: dev.waiting == 0, 'the running input to end')
         time.sleep(1.2)
         ran = [c for c in self.cli() if 'type' in c or 'home' in c or 'rotate' in c]
@@ -1134,9 +1142,10 @@ class LiveTests(unittest.TestCase):
         self.addCleanup(setattr, live, 'GRANT_CHECK_S', was)
         real = self.hub.sessions
         g = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])
-        self._queue_cli_input(g['token'], seconds=3)                      # still queued when the grants thread next looks
+        self._queue_cli_input(g['token'])                                 # still queued when the grants thread next looks
         self.hub.sessions = lambda: (True, {'alpha': 'r-alpha-2'})        # the device's next session
         self.wait_for(lambda: self.hub.who(g['token']) is None, 'the grant to end', timeout=15)
+        self.typed.touch()
         self.hub.sessions = real
         later = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])
         self.hub.sessions = lambda: (True, {'alpha': 'r-alpha-3'})
@@ -1377,6 +1386,28 @@ class LiveTests(unittest.TestCase):
     def test_a_non_ascii_token_is_refused_cleanly(self):
         got = self.raw('GET /v1/devices HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer \u00e9\u00e9\r\n\r\n'.encode('latin-1'))
         self.assertTrue(got.startswith(b'HTTP/1.1 401'), got[:60])
+
+    def test_a_token_has_one_spelling_and_one_way_in(self):
+        grant = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])['token']
+
+        def code(fields, path='/v1/devices'):
+            got = self.raw(('GET %s HTTP/1.1\r\nHost: x\r\n%s\r\n' % (path, fields)).encode())
+            return int(got.split(b' ', 2)[1])
+        for tok in ('h' * 32, grant):
+            good = 'Authorization: Bearer %s\r\n' % tok
+            for fields in (good, 'authorization:Bearer %s\r\n' % tok, 'Authorization: \t Bearer %s\r\n' % tok):
+                self.assertEqual(code(fields), 200, fields)
+            for fields in ('Authorization: Bearer  %s\r\n' % tok, 'Authorization: Bearer\t%s\r\n' % tok, 'Authorization: Bearer %s \r\n' % tok,
+                           'Authorization: bearer %s\r\n' % tok, 'Authorization: Bearer "%s"\r\n' % tok, 'Authorization: %s\r\n' % tok,
+                           'Authorization: Bearer \r\n %s\r\n' % tok, good + good, good + 'Authorization: Bearer other\r\n',
+                           'Authorization: Bearer other\r\n' + good, 'X-Other: a\r' + good + 'Authorization: Bearer other\r\n',
+                           'Cookie: token=%s\r\n' % tok, 'Cookie: Authorization=Bearer %s\r\n' % tok, 'Proxy-Authorization: Bearer %s\r\n' % tok):
+                for path in ('/v1/devices', '/v1/stream?d=alpha'):
+                    self.assertEqual(code(fields, path), 401, (fields, path))
+            for name in ('token', 't', 'access_token', 'authorization'):
+                self.assertEqual(code('', '/v1/devices?%s=%s' % (name, tok)), 401, name)
+        for _ in range(200):   # every token this server makes can be spelled
+            self.assertTrue(live.BEARER.fullmatch('Bearer ' + live.secrets.token_urlsafe(live.TOKEN_BYTES)))
 
     def test_input_runs_in_order_with_a_bounded_queue_and_bounded_processes(self):
         os.environ['FAKE_TYPE_S'] = '0.3'
@@ -1663,6 +1694,12 @@ class LiveTests(unittest.TestCase):
         old.write_text('o' * 23)
         with self.assertRaises(SystemExit):
             live.read_token(old)
+        old.write_text('o' * 32 + '+/._~==')                            # one somebody made with another tool
+        self.assertEqual(live.read_token(old), 'o' * 32 + '+/._~==')
+        for held in ('o' * 24 + ' ' + 'o' * 24, '"%s"' % ('o' * 32), 'o' * 32 + '\u00e9'):   # no request could name it
+            old.write_text(held)
+            with self.assertRaisesRegex(SystemExit, 'holds a character that no token has'):
+                live.read_token(old)
 
     def test_a_token_file_that_is_not_this_accounts_alone_is_refused(self):
         good = self.tmp / 'conf' / 'token'
@@ -2921,8 +2958,30 @@ def chrome() -> str | None:
     return os.environ.get('FROSTLINE_CHROME') or shutil.which('google-chrome') or shutil.which('chromium')
 
 
+def no_sandbox() -> str:
+    """Why Chrome cannot start here, or ''. Its sandbox needs a user namespace, and Ubuntu 24.04 gives none to an ordinary program: each
+    test then waited out its limit for a Chrome that had ended at once (303 s for this suite, 34 s where it can start, 12-23)."""
+    if not chrome() or os.getuid() == 0 or not shutil.which('unshare'):   # browser.mjs starts root's Chrome without the sandbox
+        return ''
+    refused = subprocess.run(['unshare', '--user', '--map-root-user', 'true'], capture_output=True, text=True, check=False)
+    if refused.returncode == 0:
+        return ''
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:   # a Chrome with an AppArmor profile of its own may: ask it
+        try:
+            said = subprocess.run([chrome() or '', '--headless=new', f'--user-data-dir={tmp}/p', '--dump-dom', 'about:blank'],
+                                  capture_output=True, text=True, timeout=30, check=False, env=dict(os.environ, TMPDIR=tmp)).stderr
+        except subprocess.TimeoutExpired:
+            return ''
+    return f'no user namespace here, and the browser needs one: {refused.stderr.strip()}' if 'No usable sandbox' in said else ''
+
+
+NO_SANDBOX = no_sandbox()
+needs_sandbox = unittest.skipIf(NO_SANDBOX, NO_SANDBOX)
+
+
 @unittest.skipUnless(chrome() and shutil.which('node') and os.environ.get('FROSTLINE_TEST_CANVASKIT'),
                      'needs Chrome and the kit CanvasKit: FROSTLINE_TEST_CANVASKIT=DIR')
+@needs_sandbox
 class CanvasKitUnderTheLiveCSPTests(unittest.TestCase):
     """the real CanvasKit, served by live.py's handler, compiles and draws under live.py's CSP in Chrome"""
 
@@ -2998,6 +3057,7 @@ class CanvasKitUnderTheLiveCSPTests(unittest.TestCase):
 class BrowserToolTests(unittest.TestCase):
     """live/scene/tools/browser.mjs, the headless Chrome the CanvasKit probes and scene-diff drive"""
 
+    @needs_sandbox
     def test_a_call_still_waiting_fails_when_the_browser_closes_its_socket(self) -> None:
         """Chrome often closes its DevTools socket on Browser.close before the reply comes (24 of 60 closes of the pinned shell,
         12-19): the call was left waiting, node ended with nothing printed, and a probe test failed on an empty line"""
@@ -3099,6 +3159,7 @@ console.log('ready');
 await new Promise(() => setInterval(() => {}, 1000));
 """
 
+    @needs_sandbox
     def test_a_killed_process_group_leaves_no_chrome(self) -> None:
         """pr_check ends a test that ran too long, or one it stops, by SIGKILL to the test's process group: a Chrome outside that
         group would go on running, owned by no one, in a folder pr_check removes"""
@@ -3121,6 +3182,7 @@ await new Promise(() => setInterval(() => {}, 1000));
         p.communicate()
         self.assertEqual(self.chrome_left(tmp, wait=10), [])
 
+    @needs_sandbox
     def test_sigterm_and_sigint_end_chrome_and_remove_its_folders(self) -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(sig=sig.name):
@@ -3150,6 +3212,7 @@ console.log(JSON.stringify({ got, before, after: ['exit', 'SIGINT', 'SIGTERM'].m
         self.assertEqual(out['after'], out['before'])
         self.assertEqual(os.listdir(tmp), [])
 
+    @needs_sandbox
     def test_close_follows_no_planted_link_and_ends_the_helpers_of_a_killed_chrome(self) -> None:
         """close() removes the run's folder whole, and a link in it (to a folder outside, as the profile's SingletonSocket is) is
         removed, never followed. Chrome's main process is killed first, so its helpers have other parents by then"""

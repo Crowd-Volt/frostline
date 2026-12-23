@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -54,7 +55,9 @@ NAMES = {
     "_claim_bound_check",
     "_standby_variant_refused",
     "_pool_epoch",
+    "_pool_line_why",
     "_pool_refill",
+    "_pool_refill_once",
     # lab 3 v198 (REVIEW-1266)
     "_pool_withdraw",
     "_pool_staged_app",
@@ -175,6 +178,7 @@ class Box:
         self.mem = (True, {})
         self.holders = []
         self.max_devices = 5
+        self.line: Record | None = None  # why a start waits in the box's line now
         # a 16 GiB personal box (root 12-13: the pool's default and the arbiter's slots)
         self.mem_total, self.team, self.arbiter = 15.6, False, {}
 
@@ -249,6 +253,10 @@ class Box:
             USERS=SimpleNamespace(read_owner=lambda d: None),
             parser=None,
             launch_up=None,
+            capacity_check=lambda **_kw: {"admit": self.line},
+            LAUNCH_LOCK=self.state / "LAUNCH.lock",
+            ADMIT_ASK_S=0.05,
+            PRESSURE_WAIT_S=60,
             R=self.root / "R",
             APPS=self.root / "apps",
             _boot_id=lambda: "boot-1",
@@ -926,6 +934,132 @@ class Refill(unittest.TestCase):
                 ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
             self.assertFalse(req.exists(), launch.__name__)
         self.assertEqual(seen, [True, True])
+
+    def refill_in_line(self, ns: Record, token: str) -> tuple[threading.Thread, Record]:
+        """a refill that stands in the box's line (it has asked once), in a thread of its own; its answer comes in the dict"""
+        self.box.line = {"reason": "cpu", "why": "over the knee"}
+        out: Record = {}
+        asked, check = threading.Event(), ns["capacity_check"]
+
+        def ask(**kw: object) -> Record | None:
+            asked.set()
+            return check(**kw)
+
+        ns["capacity_check"] = ask
+        t = threading.Thread(
+            target=lambda: out.update(ns["_pool_refill"](SimpleNamespace(token=token)))
+        )
+        t.start()
+        self.addCleanup(t.join, 10)
+        self.assertTrue(asked.wait(30), out)
+        return t, out
+
+    def free(self, name: str) -> bool:
+        """the device's lock NAME is free within a second, as an up or a down that waits for it finds it"""
+        fd = self.ns["_pool_lock"](self.box.state / name, 1.0)
+        if fd is not None:
+            os.close(fd)
+        return fd is not None
+
+    def test_a_standby_in_line_holds_no_lock_and_an_up_ends_it(self) -> None:
+        # 12-23: the refill after a down held the device's locks while it stood in the box's line; the person's next up on the device
+        # was refused after 60 s ("another `up` or `down` on it is in progress")
+        ns = self.box.ns(parser=None, launch_up=lambda _a: self.fail("it started"))
+        t, out = self.refill_in_line(ns, self.request()["requested"])
+        for _ in range(5):
+            self.assertTrue(self.free("pool.lock") and self.free("LAUNCH.lock"))
+            time.sleep(0.03)
+        t0 = time.monotonic()
+        self.ns["_pool_up"](up_args())
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.box.line = None  # room now, and the request is gone: nothing starts on the person's device
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertIs(out["refilled"], False)
+        # the last thing it waited for: the box, or this test's own look at the lock
+        self.assertIn(
+            out["waited_for"], ("over the knee", "an up or down holds this device")
+        )
+        self.assertIn("withdrawn", out["why"])
+
+    def test_a_standby_in_line_asks_again_after_somebody_who_only_looked(self) -> None:
+        # a down that names another session holds the device's lock for an instant and withdraws nothing
+        booted: list[SimpleNamespace] = []
+
+        class Parser:
+            def parse_args(self, argv: list[str]) -> SimpleNamespace:
+                return SimpleNamespace(argv=argv)
+
+        def up(a: SimpleNamespace) -> Record:
+            booted.append(a)
+            return {"ok": True, "session": "sb-3"}
+
+        ns = self.box.ns(parser=lambda: Parser(), launch_up=up)
+        t, out = self.refill_in_line(ns, self.request()["requested"])
+        fd = self.ns["_pool_lock"](self.box.state / "pool.lock", 5.0)
+        self.assertIsNotNone(fd)
+        time.sleep(0.3)  # some asks long
+        self.assertTrue(t.is_alive(), out)
+        self.box.line = None
+        os.close(fd)
+        t.join(5)
+        self.assertEqual((out["refilled"], out["session"]), (True, "sb-3"))
+        self.assertEqual(out["waited_for"], "an up or down holds this device")
+
+    def test_a_standby_that_got_its_place_starts_and_asks_no_more(self) -> None:
+        booted: list[SimpleNamespace] = []
+
+        class Parser:
+            def parse_args(self, argv: list[str]) -> SimpleNamespace:
+                return SimpleNamespace(argv=argv)
+
+        def up(a: SimpleNamespace) -> Record:
+            booted.append(a)
+            self.assertFalse(self.free("pool.lock"))  # one decision and its start: held
+            return {"ok": True, "session": "sb-2"}
+
+        ns = self.box.ns(parser=lambda: Parser(), launch_up=up)
+        t, out = self.refill_in_line(ns, self.request()["requested"])
+        time.sleep(0.2)
+        self.assertEqual(booted, [])
+        self.box.line = None
+        t.join(5)
+        self.assertEqual((out["refilled"], out["session"]), (True, "sb-2"))
+        self.assertIs(booted[0]._admitted, True)
+        self.assertGreater(booted[0]._pool["in_line_s"], 0.1)
+
+    def test_the_line_ends_with_the_request_and_with_the_pressures_minute(self) -> None:
+        ns = self.box.ns(parser=None, launch_up=None)
+        self.box.line = {"reason": "pressure", "why": "psi"}
+        self.assertEqual(
+            [ns["_pool_line_why"](s) for s in (0.0, 59.0, 60.0)], ["psi", "psi", None]
+        )
+        self.box.line = {"reason": "cpu", "why": "over the knee"}
+        self.assertEqual(ns["_pool_line_why"](90.0), "over the knee")
+        fd = os.open(self.box.state / "LAUNCH.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        # `up --device auto` took the device and stands in line itself
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.box.line = None
+        self.assertIn("another launch", ns["_pool_line_why"](5.0))
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        self.box.line = {"reason": "cpu", "why": "over the knee"}
+        ns = self.box.ns(parser=None, launch_up=None)
+        ns["POOL_REQUEST_TTL_S"] = 0.3
+        out = ns["_pool_refill"](SimpleNamespace(token=self.request()["requested"]))
+        self.assertIn("too old", out["why"])
+        self.assertEqual(out["waited_for"], "over the knee")
+        self.assertFalse((self.box.state / "pool-refill.json").exists())
+
+    def test_no_room_at_all_ends_the_refill_and_its_request(self) -> None:
+        def full(**_kw: object) -> Record:
+            raise Fail("full", "the box is full")
+
+        ns = self.box.ns(parser=None, launch_up=None, capacity_check=full)
+        with self.assertRaises(Fail):
+            ns["_pool_refill"](SimpleNamespace(token=self.request()["requested"]))
+        self.assertFalse((self.box.state / "pool-refill.json").exists())
+        self.assertTrue(self.free("pool.lock"))
 
     def test_device_in_use_pool_full_memory_kit(self) -> None:
         out = self.request()

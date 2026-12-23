@@ -23,58 +23,14 @@ ALLOWED_GUARDS = (
 )
 
 
-def parse_jobs(text):
-    """Minimal indentation-based parser for top-level `jobs:` entries -> {job_id: {'runs_on': [...], 'if': str|None}}."""
-    lines = ex._yaml_text(text.encode('utf-8') if isinstance(text, str) else text)
+def parse_jobs(data):
+    """{job_id: {'runs_on': [...], 'if': str|None}} of a workflow file, read by the export's own reader"""
+    def of(node, key):
+        return next((v for k, v in node.value if k.value == key), None)
     jobs = {}
-    in_jobs = False
-    job_indent = None
-    cur_job = None
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        stripped = line.strip()
-        if not stripped:
-            i += 1
-            continue
-        indent = len(line) - len(line.lstrip())
-        if indent == 0:
-            in_jobs = stripped == 'jobs:'
-            cur_job = None
-            job_indent = None
-            i += 1
-            continue
-        if not in_jobs:
-            i += 1
-            continue
-        if job_indent is None:
-            job_indent = indent
-        if indent == job_indent and stripped.endswith(':'):
-            cur_job = stripped[:-1].strip()
-            jobs[cur_job] = {'runs_on': [], 'if': None}
-            i += 1
-            continue
-        if cur_job is not None and indent > job_indent:
-            m_if = re.match(r'^(\s*)if:\s*(.+)$', line)
-            if m_if and len(m_if.group(1)) == job_indent + 2:
-                jobs[cur_job]['if'] = m_if.group(2).strip()
-            m_ro = re.match(r'^(\s*)runs-on:\s*(.*)$', line)
-            if m_ro and len(m_ro.group(1)) == job_indent + 2:
-                ro_indent, val = len(m_ro.group(1)), m_ro.group(2).strip()
-                tokens = []
-                if val:
-                    tokens = [t.strip().strip('\'"') for t in re.split(r'[\[\],]', val) if t.strip()]
-                else:
-                    j = i + 1
-                    while j < len(lines):
-                        later = lines[j]
-                        if later.strip() and len(later) - len(later.lstrip()) <= ro_indent:
-                            break
-                        cleaned = re.sub(r'^\s*-\s*', '', later)
-                        tokens += [t.strip().strip('\'"') for t in re.split(r'[\[\],]', cleaned) if t.strip()]
-                        j += 1
-                jobs[cur_job]['runs_on'] = tokens
-        i += 1
+    for name, job in getattr(of(ex.yaml_nodes(data), 'jobs'), 'value', []):
+        runs_on, cond = of(job, 'runs-on'), of(job, 'if')
+        jobs[name.value] = {'runs_on': ex._labels(runs_on) if runs_on else [], 'if': cond.value if cond else None}
     return jobs
 
 
@@ -90,16 +46,15 @@ def _guard_ok(expr):
 def audit_workflow(path, text):
     """Returns a list of fork-safety findings for one workflow YAML."""
     findings = []
-    lines = ex._yaml_text(text.encode('utf-8') if isinstance(text, str) else text)
-    has_top_permissions = any(re.match(r'^permissions:\s*', line) for line in lines)
-    if not has_top_permissions:
+    data = text.encode('utf-8') if isinstance(text, str) else text
+    nodes = list(ex.yaml_walk(ex.yaml_nodes(data)))
+    if not any(keys == ('permissions',) for keys, _, _ in nodes):
         findings.append('%s: missing workflow-level permissions:' % path)
-    for n, line in enumerate(lines, 1):
-        if re.search(r'\bpull_request_target\b', line):
-            findings.append('%s:%d: uses pull_request_target' % (path, n))
-        if re.search(r'\bworkflow_run\b', line):
-            findings.append('%s:%d: uses workflow_run' % (path, n))
-    jobs = parse_jobs(text)
+    for _, node, key in nodes:
+        for one in [n for n in (key, node) if n is not None and n.id == 'scalar']:
+            for trigger in re.findall(r'\b(?:pull_request_target|workflow_run)\b', one.value):
+                findings.append('%s:%d: uses %s' % (path, one.start_mark.line + 1, trigger))
+    jobs = parse_jobs(data)
     if not jobs:
         findings.append('%s: no jobs parsed' % path)
     for job_id, info in jobs.items():
@@ -175,6 +130,90 @@ jobs:
     def test_hosted_job_passes_without_fork_guard(self):
         wf = self.BASE.replace('[self-hosted, linux, arm64]', 'ubuntu-24.04')
         self.assertEqual(audit_workflow('w.yml', wf), [])
+
+
+class TestReleaseSignWorkflow(unittest.TestCase):
+    """check 6 lets id-token and contents write through in the release signer alone, and only byte for byte as reviewed. What the
+    file has to say is test_release_publish.py's (Workflow)"""
+    PATH = '.github/workflows/release-sign.yml'
+
+    def setUp(self):
+        self.text = (REPO / self.PATH).read_bytes()
+
+    def findings(self, text, path=None):
+        return ex.check_workflows({path or self.PATH: text})['findings']
+
+    def test_the_release_signer_passes(self):
+        self.assertEqual(self.findings(self.text), [])
+        self.assertIn(b'      id-token: write\n      contents: write\n', self.text)
+
+    def test_its_permissions_anywhere_else_are_refused(self):
+        whats = [f['what'] for f in self.findings(self.text, '.github/workflows/other.yml')]
+        self.assertEqual(len(whats), 3, whats)   # its environment and its two permissions
+        self.assertTrue(all('release signer alone' in w for w in whats), whats)
+
+    def test_no_other_spelling_gets_them_through_in_another_file(self):
+        """YAML has many ways to write the same key and value; GitHub reads them all"""
+        base = ('name: x\non:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-24.04\n%s'
+                '    steps:\n      - run: "true"\n')
+        self.assertEqual(self.findings((base % '').encode(), '.github/workflows/other.yml'), [])
+        for block in ('    permissions:\n      id-token: write\n', '    permissions:\n      "id-token": write\n', "    permissions:\n      'id-token': write\n",
+                      '    permissions:\n      id-token: "write"\n', '    permissions:\n      id-token : write\n', '    permissions:\n      ? id-token\n      : write\n',
+                      '    "permissions":\n      id-token: write\n', '    permissions : {id-token: write}\n', '    permissions: {"id-token" : "write"}\n',
+                      '    permissions:\n      "id\\x2dtoken": write\n', '    permissions:\n      id-token: !!str write\n', '    permissions:\n      id-token: >-\n        write\n',
+                      '    permissions:\n      ID-Token: Write\n', '    env: &p\n      id-token: write\n    permissions: *p\n',
+                      '    permissions: "write-all"\n', '    permissions: write-all # all\n', '    permissions:\n', '    permissions: [contents]\n'):
+            with self.subTest(block=block):
+                whats = [f['what'] for f in self.findings((base % block).encode(), '.github/workflows/other.yml')]
+                self.assertTrue(any(w.startswith('permission') for w in whats), whats)
+        for block in ('    environment: release\n', '    "environment": release\n', "    environment: 'release'\n", '    environment: {name: release}\n',
+                      '    environment:\n      "name": Release\n      url: x\n', '    environment: ${{ inputs.where }}\n', '    environment: [release]\n'):
+            with self.subTest(block=block):
+                whats = [f['what'] for f in self.findings((base % block).encode(), '.github/workflows/other.yml')]
+                self.assertTrue(whats and all(w.startswith('the environment release belongs to the release signer alone') for w in whats), whats)
+        for block in ('    environment: preview\n', '    environment: {name: preview, url: x}\n'):
+            self.assertEqual(self.findings((base % block).encode(), '.github/workflows/other.yml'), [])
+
+    def test_a_file_that_can_be_read_in_two_ways_is_refused(self):
+        good = 'on: push\npermissions: {}\njobs: {}\n'
+        self.assertEqual(self.findings(good.encode(), '.github/workflows/other.yml'), [])
+        for text in (good + 'permissions: write-all\n', good + 'Permissions: write-all\n', good + '---\n' + good, 'on: [push\n', '- on\n', '',
+                     good + 'x: &a [1, *a]\n', good + 'a: &a [1, 2]\n' + ''.join('%s: &%s [%s]\n' % (b, b, ', '.join(['*' + a] * 9)) for a, b in zip('abcdefgh', 'bcdefghi')),
+                     good + 'x: &a {b: 1}\ny: {<<: *a}\n', good + '? [a, b]\n: 1\n', good + '\x00'):
+            with self.subTest(text=text):
+                whats = [f['what'] for f in self.findings(text.encode(), '.github/workflows/other.yml')]
+                self.assertTrue(whats and 'cannot be judged' in whats[0], whats)
+        for data in (good.encode('utf-16'), b'\xff' + good.encode()):
+            self.assertIn('cannot be judged', self.findings(data, '.github/workflows/other.yml')[0]['what'])
+
+    def test_the_other_rules_read_every_spelling_too(self):
+        good = 'on:\n  pull_request:\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n'
+        for old, new, says in (('runs-on: ubuntu-24.04', '"runs-on": big', "runs-on 'big'"), ('runs-on: ubuntu-24.04', 'runs-on : [big]', "runs-on 'big'"),
+                               ('runs-on: ubuntu-24.04', 'runs-on: {group: big}', 'runner group'), ('runs-on: ubuntu-24.04', 'runs-on:', "runs-on ''"),
+                               ('runs-on: ubuntu-24.04', 'runs-on: [ubuntu-24.04, [big]]', 'runner group'),
+                               ('runs-on: ubuntu-24.04', 'runs-on: "self\\x2dhosted"', 'self-hosted runner'),
+                               ('  pull_request:', '  "pull_request\\x5ftarget":', 'pull_request_target trigger'), ('  pull_request:', '  - workflow_run', 'workflow_run trigger')):
+            with self.subTest(new=new):
+                whats = [f['what'] for f in self.findings(good.replace(old, new).encode(), '.github/workflows/other.yml')]
+                self.assertTrue(any(says in w for w in whats), whats)
+        only_the_job = good.replace('permissions: {}\n', '') + '    permissions: {}\n'
+        self.assertIn('no workflow-level', self.findings(only_the_job.encode(), '.github/workflows/other.yml')[0]['what'])
+
+    def test_any_other_byte_in_it_is_refused(self):
+        second = b'jobs:\n  extra:\n    permissions:\n      id-token: write\n    uses: somebody/else/.github/workflows/x.yml@main\n'
+        for change in ((b'    environment: release\n', b''), (b'  workflow_dispatch:\n', b'  "push":\n  workflow_dispatch:\n'),
+                       (b'  workflow_dispatch:\n', b'  push :\n  workflow_dispatch:\n'), (b'jobs:\n', second), (b'refs/heads/main', b'refs/heads/other'),
+                       (b'# AGENTS:', b'# agents:'), (b' check \\\n', b' state \\\n')):
+            with self.subTest(change=change):
+                text = self.text.replace(*change)
+                self.assertNotEqual(text, self.text)
+                whats = [f['what'] for f in self.findings(text)]
+                self.assertTrue(whats and all('SIGN_WORKFLOW_SHA256' in w for w in whats), whats)
+
+    def test_a_broader_permission_is_refused_even_there(self):
+        text = self.text.replace(b'      contents: write\n', b'      contents: write\n      packages: write\n')
+        whats = [f['what'] for f in self.findings(text)]
+        self.assertIn('permission packages: write is broader than read access to contents and pull-requests', whats)
 
 
 if __name__ == '__main__':

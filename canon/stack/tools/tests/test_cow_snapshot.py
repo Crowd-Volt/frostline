@@ -420,6 +420,65 @@ class CloneTest(unittest.TestCase):
             self.assertEqual((target / self.login).read_bytes(), expected)
 
 
+class NotedCopy(unittest.TestCase):
+    """A copy into the saved data is written down for the core's start (Go: saveddata/copies_linux.go reads STATE/appdata/.copies)."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.source = self.root / 'source'
+        seed(self.source)
+        self.store = self.root / 'appdata/bob' / BUNDLE
+        self.note = self.root / 'appdata/.copies' / (BUNDLE + ',bob')
+        self.stage = self.root / 'appdata/bob' / ('.' + BUNDLE + '.fork-new')
+
+    def copy(self, dst: Path, then: Exception | None = None) -> list[tuple[bool, bool]]:
+        """fork SOURCE into DST; -> (note there, half there) before the half was made and while it was copied"""
+        seen = []
+        mkdir, clone = Path.mkdir, cow.clone_tree
+
+        def making(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+            if path.name.endswith('.fork-new'):
+                seen.append((self.note.exists(), path.exists()))
+            mkdir(path, mode, parents, exist_ok)
+
+        def copying(home: Path, out: Path, limit: int | None = None) -> dict[str, Any]:
+            seen.append((self.note.exists(), out.parent.exists()))
+            if then:
+                raise then
+            return clone(home, out, limit)
+        with mock.patch.object(Path, 'mkdir', making), mock.patch.object(cow, 'clone_tree', copying):
+            try:
+                appdata.fork(self.source, dst)
+            finally:
+                seen.append((self.note.exists(), self.stage.exists()))
+        return seen
+
+    def test_a_copy_is_written_down_before_its_half_is_made(self) -> None:
+        self.assertEqual(self.copy(self.store), [(True, False), (True, True), (False, False)])
+        self.assertTrue((self.store / 'home').is_dir())
+
+    def test_a_copy_that_fails_leaves_no_note(self) -> None:
+        with self.assertRaises(appdata.ForkError):
+            self.copy(self.store, OSError(5, 'no more disk'))
+        self.assertFalse(self.note.exists() or self.stage.exists())
+
+    def test_a_half_that_cannot_be_removed_keeps_its_note(self) -> None:
+        with mock.patch.object(appdata, '_remove_fork_stage', side_effect=OSError(5, 'no more disk')), self.assertRaises(appdata.ForkError):
+            self.copy(self.store, OSError(5, 'no more disk'))
+        self.assertTrue(self.note.exists() and self.stage.exists())
+
+    def test_a_snapshot_is_not_written_down(self) -> None:
+        self.assertEqual(self.copy(self.root / 'appdata-snapshots/local/login'), [(False, False), (False, True), (False, False)])
+        self.assertFalse((self.root / 'appdata-snapshots/.copies').exists())
+
+    def test_names_too_long_for_a_note_are_copied_all_the_same(self) -> None:
+        dst = self.root / 'appdata' / ('@' + 'b' * 60) / ('com.example.' + 'a' * 200)
+        self.copy(dst)
+        self.assertTrue((dst / 'home').is_dir())
+
+
 class SnapshotCommand(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
