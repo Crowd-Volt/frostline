@@ -1093,7 +1093,9 @@ static void fl_surface_writeback(FLITexture *t) {
     std::unique_lock<std::recursive_mutex> guard(fl_gpu_lock);
     if (stagingSize < n) { staging = fl_idev->newBuffer(n, Indium::ResourceOptions::StorageModeShared); stagingSize = n; }
     auto cb = q->commandBuffer(); auto bl = cb->blitCommandEncoder();
-    bl->copy(root->_t, 0, 0, { 0, 0, 0 }, { w, h, 1 }, staging, 0, rb, n); bl->endEncoding(); cb->commit(); cb->waitUntilCompleted();
+    bl->copy(root->_t, 0, 0, { 0, 0, 0 }, { w, h, 1 }, staging, 0, rb, n); bl->endEncoding(); cb->commit();
+    // on the GPU itself: this thread holds the lock, and the thread that reports completion may stand in an app's handler that wants it, or be this one
+    cb->waitUntilExecuted();
     IOSurfaceLock(s, 0, NULL);
     uint8_t *dst = (uint8_t *)IOSurfaceGetBaseAddress(s); const uint8_t *src = (const uint8_t *)staging->contents();
     if (dst) for (size_t y = 0; y < h; y++) memcpy(dst + y * sbpr, src + y * rb, rb);
@@ -1156,6 +1158,8 @@ static bool fl_cb_order(void) {
     std::atomic<NSUInteger> _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs, *_painted;
     @public FLIOrderPlace *_place;   // guarded by the queue
     dispatch_group_t _scheduling;   // entered by commit, left once the scheduled handlers have run
+    dispatch_group_t _submitted;   // entered by commit, left when Indium has the buffer or has refused it, before any handler runs
+    std::once_flag _surfacesOnce;
     NSThread *_handlerThread;   // the thread running them, whose waitUntilScheduled does not wait for itself
     // L3-0418: completion waits for the scheduled handlers (Metal's order). _finishing: fl_finish is claimed, by whoever
     // saw both done. _failed: Indium refused the commit
@@ -1261,6 +1265,21 @@ static bool fl_cb_order(void) {
     FLHIT(); FLIComputeEncoder *e = [FLIComputeEncoder new]; e->_cb = self; e->_e = _cb->computeCommandEncoder(fl_cast<Indium::DispatchType>(t)); return e;
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)d { return [self computeCommandEncoderWithDispatchType:d.dispatchType]; }
+// the textures over an IOSurface that this buffer drew into, nil for none
+- (NSArray *)fl_surfacesIn:(NSSet *)refs painted:(NSSet *)painted {
+    NSMutableArray *surfaces = nil;
+    for (id r in refs) {
+        if (![r isKindOfClass:[FLITexture class]]) continue;
+        FLITexture *t = (FLITexture *)r;
+        if (t->_lastWriter == self && (t->_surface || (t->_parent && t->_parent->_surface))) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
+    }
+    for (FLITexture *t in painted) if (![surfaces containsObject:t]) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
+    return surfaces;
+}
+// Once for each buffer: the app may have handed the surface on, and a second copy would overwrite what is drawn there now. Who comes second waits for the first.
+- (void)fl_writeSurfaces:(NSArray *)surfaces painted:(NSSet *)painted {
+    std::call_once(_surfacesOnce, [&] { for (FLITexture *t in surfaces) fl_surface_writeback(t); for (FLITexture *t in painted) t->_painting--; });
+}
 - (void)fl_finish {
     static std::atomic<long> done{0}; long dn = ++done;
     NSArray *vs = nil; if (fl_plog_path) { @synchronized (self) { vs = _vsnap; _vsnap = nil; } }
@@ -1279,17 +1298,10 @@ static bool fl_cb_order(void) {
     // present IOSurfaces themselves (Compose Multiplatform's CMPMetalLayer sets the surface as layer contents from a
     // completed handler) otherwise show an untouched surface: Twine stayed white (MEASURED lab 3 v54). The copy needs a
     // GPU round trip, so it runs on the present queue, never on the thread that reports completion.
-    NSMutableArray *surfaces = nil;
-    for (id r in refs) {
-        if (![r isKindOfClass:[FLITexture class]]) continue;
-        FLITexture *t = (FLITexture *)r;
-        if (t->_lastWriter == self && (t->_surface || (t->_parent && t->_parent->_surface))) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
-    }
-    for (FLITexture *t in painted) if (![surfaces containsObject:t]) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
+    NSArray *surfaces = [self fl_surfacesIn:refs painted:painted];
     if (surfaces) {
         dispatch_async(fl_present_queue(), ^{
-            for (FLITexture *t in surfaces) fl_surface_writeback(t);
-            for (FLITexture *t in painted) t->_painting--;
+            [self fl_writeSurfaces:surfaces painted:painted];
             [self fl_finishHandlers:present handlers:hs];
             (void)refs;
         });
@@ -1314,6 +1326,7 @@ static bool fl_cb_order(void) {
     @synchronized (self) {
         if (_committed) return;
         dispatch_group_enter(_done); if (!_scheduling) _scheduling = dispatch_group_create(); dispatch_group_enter(_scheduling);
+        _submitted = dispatch_group_create(); dispatch_group_enter(_submitted);
         _committed = YES;
     }
     fl_rp_begin_work();   // ended once, in fl_finish
@@ -1337,8 +1350,9 @@ static bool fl_cb_order(void) {
     FLICommandBuffer *me = self;   // retained until completion
     _cb->addCompletedHandler([me](std::shared_ptr<Indium::CommandBuffer>) { [me fl_gpuCompleted]; });
     try { FLLOCK; _cb->commit(); }
-    catch (const std::exception& e) { FLLOG("commit: %s", e.what()); _failed = YES; return; }
+    catch (const std::exception& e) { FLLOG("commit: %s", e.what()); _failed = YES; dispatch_group_leave(_submitted); return; }
     [self fl_advance:MTLCommandBufferStatusScheduled];
+    dispatch_group_leave(_submitted);
     // one command buffer at a time on the GPU: a wait for Indium's completion, which needs no app code to run
     if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC")) { static std::atomic<long> n{0}; long k = ++n; _cb->waitUntilCompleted(); if (k <= 40) FLLOG("command buffer #%ld done (sync)", k); }
     BOOL none; @synchronized (self) { none = !_scheduled.count; if (none) _schedDone = YES; }
@@ -1373,6 +1387,20 @@ static bool fl_cb_order(void) {
     dispatch_group_wait(_scheduling, DISPATCH_TIME_FOREVER);
 }
 - (void)waitUntilCompleted { FLHIT(); [self fl_wait]; }
+// SPI (RenderBox, which draws SwiftUI's shader effects): commit, and return once the GPU has the work. The caller may then hand an IOSurface that the
+// buffer draws into to another process: a GPU's own fence makes that reader wait. Ours has none, and the surface gets its pixels by a copy, so with
+// such a surface this returns when the copy is made. It waits for no handler: an app may call it inside a completed handler.
+- (void)commitAndWaitUntilSubmitted {
+    FLHIT();
+    NSSet *refs, *painted; @synchronized (self) { refs = [_refs copy]; painted = _painted; }   // before the commit: completion lets go of them
+    NSArray *surfaces = [self fl_surfacesIn:refs painted:painted];
+    [self commit];
+    dispatch_group_wait(_submitted, DISPATCH_TIME_FOREVER);
+    if (!surfaces || _failed) return;
+    try { _cb->waitUntilExecuted(); }
+    catch (const std::exception& e) { FLLOG("commitAndWaitUntilSubmitted: %s", e.what()); return; }
+    [self fl_writeSurfaces:surfaces painted:painted];
+}
 @end
 
 @implementation FLICommandQueue { @public std::shared_ptr<Indium::CommandQueue> _q; NSMutableArray *_order; BOOL _draining; }
