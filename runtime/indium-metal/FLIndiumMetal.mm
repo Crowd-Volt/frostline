@@ -32,6 +32,7 @@
 #include <mach-o/nlist.h>
 #include <sys/mman.h>
 #include "fl_webgl.h"
+#include "fl_constant_list.h"
 #include <atomic>
 #include <string.h>
 #include <stdio.h>
@@ -467,25 +468,36 @@ static NSUInteger fl_data_type_size(MTLDataType t) {
     for (auto& s : scalars) if (t >= s.one && t < s.one + 4) return s.size * (t - s.one + 1);
     return 4;
 }
-static NSMutableArray *fl_consts(id values) {
-    NSMutableArray *a = objc_getAssociatedObject(values, kFLConstKey);
-    if (!a) { a = [NSMutableArray array]; objc_setAssociatedObject(values, kFLConstKey, a, OBJC_ASSOCIATION_RETAIN); }
+@interface FLIConstants : NSObject { @public fl_constant_list list; } @end
+@implementation FLIConstants @end
+// the list of VALUES; the caller holds VALUES' lock
+static fl_constant_list &fl_consts(id values) {
+    FLIConstants *c = objc_getAssociatedObject(values, kFLConstKey);
+    if (!c) { c = [FLIConstants new]; objc_setAssociatedObject(values, kFLConstKey, c, OBJC_ASSOCIATION_RETAIN); }
+    return c->list;
+}
+// what is set on VALUES now: {index or NSNotFound, name or "", bytes} each
+static NSArray *fl_consts_set(id values) {
+    NSMutableArray *a = [NSMutableArray array]; if (!values) return a;
+    @synchronized (values) {
+        for (auto &c : fl_consts(values).all) [a addObject:@[@(c.index == SIZE_MAX ? NSNotFound : (NSInteger)c.index), [NSString stringWithUTF8String:c.name.c_str()] ?: @"", [NSData dataWithBytes:c.bytes.data() length:c.bytes.size()]]];
+    }
     return a;
 }
 static void (*fl_fcv_index)(id, SEL, const void *, MTLDataType, NSUInteger);
 static void (*fl_fcv_name)(id, SEL, const void *, MTLDataType, NSString *);
 static void (*fl_fcv_range)(id, SEL, const void *, MTLDataType, NSRange);
 static void fl_fcv_set_index(id self, SEL _cmd, const void *v, MTLDataType t, NSUInteger i) {
-    @synchronized (self) { [fl_consts(self) addObject:@[@(i), @"", [NSData dataWithBytes:v length:fl_data_type_size(t)]]]; }
+    @synchronized (self) { fl_consts(self).set(i, "", v, fl_data_type_size(t)); }
     fl_fcv_index(self, _cmd, v, t, i);
 }
 static void fl_fcv_set_name(id self, SEL _cmd, const void *v, MTLDataType t, NSString *n) {
-    @synchronized (self) { [fl_consts(self) addObject:@[@(NSNotFound), n ?: @"", [NSData dataWithBytes:v length:fl_data_type_size(t)]]]; }
+    @synchronized (self) { fl_consts(self).set(SIZE_MAX, n.UTF8String, v, fl_data_type_size(t)); }
     fl_fcv_name(self, _cmd, v, t, n);
 }
 static void fl_fcv_set_range(id self, SEL _cmd, const void *v, MTLDataType t, NSRange r) {
     NSUInteger sz = fl_data_type_size(t);
-    @synchronized (self) { for (NSUInteger k = 0; k < r.length; k++) [fl_consts(self) addObject:@[@(r.location + k), @"", [NSData dataWithBytes:(const uint8_t *)v + k * sz length:sz]]]; }
+    @synchronized (self) { for (NSUInteger k = 0; k < r.length; k++) fl_consts(self).set(r.location + k, "", (const uint8_t *)v + k * sz, sz); }
     fl_fcv_range(self, _cmd, v, t, r);
 }
 // lab 3 v147: a copy of the values carries the recorded constants. MTLFunctionDescriptor.constantValues is a copy property, so
@@ -494,10 +506,11 @@ static void fl_fcv_set_range(id self, SEL _cmd, const void *v, MTLDataType t, NS
 static id (*fl_fcv_copy)(id, SEL, NSZone *);
 static id fl_fcv_copy_with_zone(id self, SEL _cmd, NSZone *z) {
     id c = fl_fcv_copy(self, _cmd, z);
-    if (c && c != self) { NSArray *a = nil; @synchronized (self) { a = [objc_getAssociatedObject(self, kFLConstKey) copy]; }
-        if (a.count) @synchronized (c) { [fl_consts(c) addObjectsFromArray:a]; } }
+    if (c && c != self) { fl_constant_list a; @synchronized (self) { a = fl_consts(self); } @synchronized (c) { fl_consts(c) = a; } }
     return c;
 }
+static void (*fl_fcv_reset)(id, SEL);
+static void fl_fcv_reset_all(id self, SEL _cmd) { @synchronized (self) { fl_consts(self).reset(); } fl_fcv_reset(self, _cmd); }
 static void fl_record_constants(void) {
     Class c = [[MTLFunctionConstantValues new] class];   // the concrete class of the cluster
     FLLOG("recording function constants on %s", class_getName(c));
@@ -506,6 +519,7 @@ static void fl_record_constants(void) {
     Method d = class_getInstanceMethod(c, @selector(setConstantValues:type:withRange:)); if (d) fl_fcv_range = (void (*)(id, SEL, const void *, MTLDataType, NSRange))method_setImplementation(d, (IMP)fl_fcv_set_range);
     Method k = class_getInstanceMethod(c, @selector(copyWithZone:)); if (k) fl_fcv_copy = (id (*)(id, SEL, NSZone *))method_setImplementation(k, (IMP)fl_fcv_copy_with_zone);
     else FLLOG("function constants: %s has no copyWithZone:", class_getName(c));
+    Method e = class_getInstanceMethod(c, @selector(reset)); if (e) fl_fcv_reset = (void (*)(id, SEL))method_setImplementation(e, (IMP)fl_fcv_reset_all);
 }
 
 @interface FLILibrary : FLIObject <MTLLibrary>
@@ -660,7 +674,7 @@ static BOOL fl_links_constants(MTLLinkedFunctions *links) {
 }
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)v error:(NSError **)e {
     FLHIT();
-    NSArray *consts = nil; if (v) @synchronized (v) { consts = [objc_getAssociatedObject(v, kFLConstKey) copy]; }
+    NSArray *consts = fl_consts_set(v);
     id<MTLFunction> f = consts.count ? [self fl_visible:name consts:consts] : nil;
     if (f) return f;
     if (consts.count) {
