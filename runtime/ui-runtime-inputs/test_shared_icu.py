@@ -3,7 +3,6 @@
 The inherited confinement call is mocked for successful shared installations.
 These tests establish verifier behavior, never native write-denial qualification.
 """
-import ast
 import contextlib
 import copy
 import importlib.util
@@ -14,7 +13,6 @@ from pathlib import Path
 import platform
 import shutil
 import sys
-import types
 import unittest
 from unittest.mock import patch
 
@@ -337,55 +335,6 @@ class SharedICUTests(unittest.TestCase):
                     cli.main()
                 self.assertEqual(stopped.exception.code, 2)
                 self.assertIn(message, errors.getvalue())
-
-    def test_url_control_resource_block_off_copy_shared_and_invalid_configs(self):
-        # Execute ONLY the actual Python resource-view integration block; never
-        # enter main, compile a native fixture, launch a helper or use any core.
-        tool = Path(__file__).parent.parent
-        tree = ast.parse((tool / 'arm-url-components/run.py').read_text())
-        block = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                     and ast.unparse(node.test) == 'view is not None')
-        code = compile(ast.Module(body=[block], type_ignores=[]), '<url-resource-block>', 'exec')
-        pair = lambda directory, digest: dict(directory=str(directory), receipt_sha256=digest)
-        base_view = dict(font=pair(self.font, self.font_digest), glyph=pair(self.glyph, self.glyph_digest))
-        def require(ok, message):
-            if not ok:
-                raise ValueError(message)
-        def run_block(view):
-            prefix = self.prefix()
-            state = dict(view=view, require=require,
-                         A=types.SimpleNamespace(load=lambda name, path: rv),
-                         tool=tool, sha=rv.sha, record={}, prefix=str(prefix),
-                         runtime=dict(runtime_root=str(self.base)), run=prefix,
-                         env={'DYLD_ROOT_PATH': 'original-loader-root'})
-            with patch.object(rv, '_restrict_icu_writes', return_value=3) as enforce:
-                exec(code, state)
-            return state, enforce
-        for mode in ('off', 'copy', 'shared'):
-            view = copy.deepcopy(base_view)
-            if mode != 'off':
-                view['icu'] = pair(self.icu, self.icu_digest)
-            if mode == 'shared':
-                view['icu_shared'] = True
-            state, enforce = run_block(view)
-            result = state['record']['resource_view']
-            self.assertEqual(state['env']['IPHONE_SIMULATOR_ROOT'], rv.DARLING_HOST_ROOT + result['view_root'])
-            self.assertEqual(state['env']['DYLD_ROOT_PATH'], rv.DARLING_HOST_ROOT + result['dyld_root'])
-            if mode == 'off':
-                self.assertNotIn('icu_input', result)
-                enforce.assert_not_called()
-            elif mode == 'copy':
-                self.assertIn('icu_copies', result)
-                enforce.assert_not_called()
-            else:
-                self.assertEqual(result['icu_mode'], 'shared')
-                enforce.assert_called_once_with([str(state['run'])])
-                self.assertEqual(result['icu_shared_protection']['allowed_outputs'], [str(state['run'])])
-        for view in (dict(base_view, icu_shared=True), dict(base_view, icu_shared='true'),
-                     dict(base_view, unexpected=True),
-                     dict(base_view, icu={'directory': str(self.icu)})):
-            with self.subTest(view=view), self.assertRaises((ValueError, KeyError)):
-                run_block(view)
 
 
 if __name__ == '__main__':

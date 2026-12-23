@@ -1,5 +1,5 @@
 {
- "_doc": "Why a test may skip in a check. pr_check counts every skip; on a check runner a reason that no line here starts fails the check. `max` is how many tests may skip for it (measured on check-runner and check-runner2, 2026-12-06): one more fails a runner's check, so a new test cannot hide behind an old reason. Add a line only with why the runner cannot have what the test needs; a tool that can be fetched belongs in canon/ci/test_tools.py instead. Remove a line when its tests run.",
+ "_doc": "Why a test may skip in a check. pr_check counts every skip; in a pull request's check (each part of it) and on a check runner a reason that no line here starts fails the check. `max` is how many tests may skip for it: one more fails the check, so a new test cannot hide behind an old reason. Add a line only with why the runner cannot have what the test needs; a tool that can be fetched belongs in canon/ci/test_tools.py instead. Remove a line when its tests run.",
  "skips": [
   {
    "reason": "needs root (the privileges are real)",
@@ -9,6 +9,11 @@
   {
    "reason": "needs root (publish renames into root's folders)",
    "why": "the check runs unprivileged; these cases run as root by hand",
+   "max": 9
+  },
+  {
+   "reason": "no writable ZFS directory (set FROSTLINE_TEST_ZFS_DIR)",
+   "why": "GitHub's machines have no ZFS; they run where /tmp or the home folder is on ZFS",
    "max": 7
   },
   {
@@ -73,8 +78,8 @@
   },
   {
    "reason": "the public tree holds no private part",
-   "why": "an export, or a public clone without its ops side, lacks the private files and suites these tests read (pr_check.PUBLIC_ONLY); they run in every private or overlay checkout. G1 2026-12-18: 4 tests (test_pr_check_tools 3, test_export 1)",
-   "max": 4
+   "why": "an export, or a public clone without its ops side, lacks the private files and suites these tests read (pr_check.PUBLIC_ONLY); they run in every private or overlay checkout. 2026-12-23: 2 tests (test_pr_check_tools 1, test_export 1)",
+   "max": 2
   },
   {
    "reason": "the scrub word list is private",

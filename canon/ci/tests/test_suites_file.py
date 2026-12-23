@@ -1,6 +1,7 @@
 """canon/ci/suites.json: the suite list of pr_check, with a public and a private section (DESIGN-oss-export.md, section 4)."""
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +29,28 @@ def section(d, name):
     return d.get(name, {'suites': [], 'lint_roots': []})
 
 
+def run_nowhere(paths, d):
+    """Those of PATHS that are tests by their name (PC.TEST_FILE) and run nowhere by D, the sections of suites.json: no suite has them, and
+    `elsewhere` does not say what runs them or why nothing does. A test_*.py file is what a suite is for: a line of `elsewhere` for its
+    folder does not cover it, only one for the file itself."""
+    folders = {s if s in sec.get('flat', []) else s + '/tests' for sec in (section(d, n) for n in SECTIONS) for s in sec['suites']}
+    elsewhere = d['public'].get('elsewhere', {})
+    out = []
+    for p in filter(PC.TEST_FILE.search, paths):
+        folder, _, name = p.rpartition('/')
+        python = name.startswith('test_') and name.endswith('.py')
+        if not (p in elsewhere or (folder in folders if python else any(p.startswith(e + '/') for e in elsewhere))):
+            out.append(p)
+    return out
+
+
+def tree_files():
+    r = subprocess.run(['git', '-C', str(REPO), 'ls-files', '-co', '--exclude-standard'], capture_output=True, text=True)
+    if r.returncode == 0 and r.stdout:
+        return r.stdout.splitlines()
+    return [p.relative_to(REPO).as_posix() for p in REPO.rglob('*') if p.is_file()]   # an export that is no repository yet
+
+
 class SuitesFile(unittest.TestCase):
     def test_the_sections_match_the_tree_and_pr_check_runs_them_in_order(self):
         d = suites_file()
@@ -47,6 +70,25 @@ class SuitesFile(unittest.TestCase):
                 self.assertTrue(list(PC.suite_tests_dir(s).glob('test_*.py')), s)
             for r in d[sec]['lint_roots']:
                 self.assertTrue((REPO / r).exists(), r)
+
+    def test_every_test_file_of_the_tree_runs_here_or_says_what_runs_it(self):
+        """Until 2026-12-23 99 test files of the public tree were in no list, and every pull request's check was green without them."""
+        self.assertEqual(run_nowhere(tree_files(), suites_file()), [],
+                         'these test files run nowhere: put their folder under `suites` in canon/ci/suites.json (and under `flat` when they lie '
+                         'beside the code), or under `elsewhere` with what runs them or why nothing here can')
+
+    def test_a_test_in_a_folder_nobody_named_is_found(self):
+        d = {'public': {'suites': ['a', 'b'], 'flat': ['b'], 'lint_roots': [], 'elsewhere': {'c': 'x.sh', 'a/tool_test.c': 'a/tests/test_x.py'}}}
+        fine = ['a/tests/test_x.py', 'b/test_y.py', 'c/d/run_z_test.sh', 'c/z_test.go', 'a/tool_test.c', 'n/latest.py', 'n/test_x.txt', 'n/contest.py']
+        lost = ['n/tests/test_x.py', 'n/test_x.py', 'a/test_x.py', 'a/tests/deep/test_x.py', 'b/tests/test_y.py', 'c/test_z.py',   # (a suite's own
+                'n/x_test.go', 'n/run_x_test.sh', 'n/x_test.c', 'n/x.test.ts', 'n/x.test.mjs', 'test_x.py']                     # folder only)
+        self.assertEqual(run_nowhere([*fine, *lost], d), lost)
+
+    def test_every_line_of_elsewhere_still_covers_a_test_and_says_something(self):
+        files = [p for p in tree_files() if PC.TEST_FILE.search(p)]
+        for name, why in suites_file()['public'].get('elsewhere', {}).items():
+            self.assertTrue(any(p == name or p.startswith(name + '/') for p in files), f'{name}: no test there any more')
+            self.assertGreater(len(why), 20, name)
 
     def test_no_suite_is_in_both_sections_or_twice(self):
         d = suites_file()

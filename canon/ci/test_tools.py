@@ -48,6 +48,9 @@ CHROME_PACKAGES = {'libnss3.so': 'libnss3', 'libnspr4.so': 'libnspr4', 'libdbus-
 # (canon/stack/kit/fetch_canvaskit.py --build: pinned Skia commit, emsdk and, on arm64, JRE) once per pin, and checked against
 # that file's FILES, which a test holds equal to live.py's pins and the page's review/live/scene/kitpins.js
 FETCH_CANVASKIT = REPO / 'canon/stack/kit/fetch_canvaskit.py'
+# a release of ours that carries the two pinned files: 4 MB in a second instead of a build of minutes and 9 GB. The pins alone decide what is
+# taken, so after a new pin this finds other bytes and the files are built until a release has them
+CANVASKIT_RELEASE = 'https://github.com/Crowd-Volt/frostline/releases/download/v0.2.0'
 CANVASKIT_BUILD_SECONDS = 3600   # fetch_canvaskit's own BUILD_SECONDS stops it first, with its whole process group
 CANVASKIT_LOCK_SECONDS = CANVASKIT_BUILD_SECONDS + 600   # how long a check waits for another's build before it cannot run
 CANVASKIT_LOCK_SAY = 60   # a line every this many seconds while it waits
@@ -164,8 +167,20 @@ def build_parent(cache):
     return BUILD_SCRATCH if BUILD_SCRATCH.is_dir() and os.access(BUILD_SCRATCH, os.W_OK | os.X_OK) else cache
 
 
+def released_canvaskit(kit, folder):
+    """-> FOLDER with the pinned files of CANVASKIT_RELEASE in it, each checked against its pin; None, and why, when it has other bytes or
+    cannot be read"""
+    try:
+        for name, digest in kit.FILES.items():
+            kit.fetch_checked(f'{CANVASKIT_RELEASE}/{name}', digest, folder / name, most=kit.MAX_FILE, deadline=time.monotonic() + 120)
+    except (OSError, SystemExit) as error:
+        print(f'PR-CHECK tools: no pinned CanvasKit at {CANVASKIT_RELEASE}: {error}', flush=True)
+        return None
+    return folder
+
+
 def canvaskit(cache, env):
-    """-> the folder holding the pinned canvaskit.js and canvaskit.wasm, built once per pin. One build at a time on a box (a lock
+    """-> the folder holding the pinned canvaskit.js and canvaskit.wasm, from our release, else built, once per pin. One build at a time on a box (a lock
     in the cache, waited for CANVASKIT_LOCK_SECONDS at most): a check that waits for it finds the files made. The build tree
     goes with its temporary folder on the scratch disk (build_parent); only the two checked files are copied into the cache.
     The build runs in a process group of its own (fetch_canvaskit.run), stopped whole on its deadline, on an error here and
@@ -178,6 +193,10 @@ def canvaskit(cache, env):
         if target.is_dir():
             kit.check(target)   # a cached folder holding other bytes is refused, never served
             return mark_used(target)
+        with tempfile.TemporaryDirectory(prefix='.canvaskit-', dir=cache) as stage, \
+                tempfile.TemporaryDirectory(prefix='.canvaskit-', dir=cache) as release:
+            if released_canvaskit(kit, Path(release)):
+                return keep_canvaskit(kit, stage, release, target)
         print(f'PR-CHECK tools: build CanvasKit at Skia {kit.SKIA_COMMIT[:12]} (once per pin)', flush=True)
         left_behind(build_parent(cache))
         with tempfile.TemporaryDirectory(prefix=f'frostline-canvaskit-{os.getpid()}-', dir=build_parent(cache)) as tmp, \
@@ -190,12 +209,17 @@ def canvaskit(cache, env):
                 except SystemExit as e:
                     log.seek(max(0, log.seek(0, os.SEEK_END) - 600))
                     raise Missing(f'the CanvasKit build failed ({e}): ' + log.read().decode(errors='replace').strip()) from None
-            built = kit.take(stage, tmp / 'canvaskit')   # copied and checked again, onto the cache's disk
-            built.chmod(0o755)   # live.py takes CanvasKit only from a folder nobody else may write
-            built.rename(target)
-        return target
+            return keep_canvaskit(kit, stage, tmp / 'canvaskit', target)
     finally:
         os.close(fd)
+
+
+def keep_canvaskit(kit, stage, source, target):
+    """SOURCE's files, copied and checked again in STAGE (on the cache's disk), as TARGET"""
+    kept = kit.take(stage, source)
+    kept.chmod(0o755)   # live.py takes CanvasKit only from a folder nobody else may write
+    kept.rename(target)
+    return target
 
 
 def left_behind(parent):
