@@ -97,7 +97,7 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 		}
 		return err == nil, nil
 	})
-	if err != nil {
+	if err != nil || socket == nil {
 		return nil, unfinished
 	}
 	return socket, nil
