@@ -385,7 +385,7 @@ func (e *Env) runDown(ctx context.Context) int {
 	if err != nil {
 		return failure(e.IO.Stdout, err)
 	}
-	result, err := e.CLI.JSON(ctx, []string{"down"}, 120*time.Second)
+	result, err := e.CLI.JSON(ctx, []string{"down", "--no-refill"}, 120*time.Second) // no spare: rn up could not use it (freeDevice)
 	if err != nil {
 		return failure(e.IO.Stdout, err)
 	}

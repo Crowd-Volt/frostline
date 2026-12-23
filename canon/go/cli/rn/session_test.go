@@ -39,6 +39,12 @@ func fakeFront(args []string) int {
 	say := func(text string) int { _, _ = os.Stdout.WriteString(text + "\n"); return 0 }
 	switch args[0] {
 	case "status":
+		if _, err := os.Stat(filepath.Join(dir, "spare")); err == nil {
+			return say(`{"ok":true,"supervisor_alive":true,"standby":true,"session":"spare-1"}`)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "in-use")); err == nil {
+			return say(`{"ok":true,"supervisor_alive":true}`)
+		}
 		return say(`{"ok":true,"supervisor_alive":false}`)
 	case "net":
 		return say(`{"ok":true,"address":"127.150.2.3","forwards":[]}`)
@@ -77,6 +83,8 @@ func fakeFront(args []string) int {
 		}
 		return say(`{"ok":true,"name":"pushed","js_loop":"rn up"}`)
 	case "down":
+		_ = appendFile(filepath.Join(dir, "down.log"), strings.Join(args, " ")+"\n")
+		_ = os.Remove(filepath.Join(dir, "spare"))
 		entries, _ := filepath.Glob(filepath.Join(dir, "agent-*.pid"))
 		for _, name := range entries {
 			data, _ := os.ReadFile(name) //nolint:gosec // the test's own file
@@ -329,6 +337,25 @@ func mustState(t *testing.T, box *fakeBox) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// After a `down` Frostline boots a spare for the device's next `up`. It is no device in use, and rn up ends it before it arms a
+// forward, because its own up would throw the spare away and the forwards with it. rn down asks for none.
+func TestRnUpEndsADevicesSpare(t *testing.T) {
+	box := newFakeBox(t, false)
+	writeFile(t, filepath.Join(box.dir, "spare"), "")
+	result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))
+	if code != 0 || !ok(result) {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+	box.run(t, "down")
+	if log := readAll(filepath.Join(box.dir, "down.log")); log != "down --only-unclaimed --no-refill --session spare-1 --json\ndown --no-refill --json\n" {
+		t.Errorf("down: %q", log)
+	}
+	writeFile(t, filepath.Join(box.dir, "in-use"), "")
+	if result, code = box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP)); code != 1 || !strings.Contains(text(result, "message"), "is already up") {
+		t.Errorf("a device in use: %v (%d)", result, code)
+	}
 }
 
 func TestDetachedUp(t *testing.T) {

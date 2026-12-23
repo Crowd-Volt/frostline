@@ -321,7 +321,7 @@ func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 	}
 	busy := &nextError{msg: "an RN session is already active for this device. Run frostline down first", next: "frostline rn down ends it (frostline rn status describes it)"}
 	if status, serr := s.env.CLI.JSON(ctx, []string{"status"}, 30*time.Second); serr == nil {
-		if alive, _ := status["supervisor_alive"].(bool); alive {
+		if inUse(status) {
 			_ = file.Close()
 			return nil, busy
 		}
@@ -454,12 +454,8 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 			dir, len(socketPath), maxSocketPath))
 	}
 	_ = os.Remove(socketPath)
-	state, err := e.CLI.JSON(ctx, []string{"status"}, 30*time.Second)
-	if err != nil {
+	if err = s.freeDevice(ctx); err != nil {
 		return s.fail(err)
-	}
-	if alive, _ := state["supervisor_alive"].(bool); alive {
-		return s.fail(&nextError{msg: "the selected device is already up: run frostline down before starting the RN session", next: "frostline down"})
 	}
 	route, err := e.CLI.JSON(ctx, []string{"net", "status"}, 30*time.Second)
 	if err != nil {
@@ -495,6 +491,42 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 	}
 	defer func() { _ = forwardLog.Close() }()
 	return s.hold(ctx, o, &holdArgs{socketPath: socketPath, public: public, run: run, log: forwardLog, prewarm: prewarm}, answer)
+}
+
+// inUse says whether a status is of a device somebody runs. A spare that Frostline keeps booted for the device's next `up` is not.
+func inUse(status map[string]any) bool {
+	alive, _ := status["supervisor_alive"].(bool)
+	spare, _ := status["standby"].(bool)
+	return alive && !spare
+}
+
+// freeDevice refuses a device that is up, and ends the spare that Frostline boots after a `down`, or its wish for one. This
+// session's up starts the app with Metro's address, which no spare can take: it would throw the spare away, and with it the
+// forwards armed before. Neither stop ends a session that somebody starts meanwhile: the next look finds it.
+func (s *session) freeDevice(ctx context.Context) error {
+	for look := 0; ; look++ {
+		now := strconv.FormatFloat(float64(time.Now().UnixMilli())/1000, 'f', 3, 64)
+		state, err := s.env.CLI.JSON(ctx, []string{"status"}, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		spare, _ := state["standby"].(bool)
+		switch {
+		case inUse(state):
+			return &nextError{msg: "the selected device is already up: run frostline down before starting the RN session", next: "frostline down"}
+		case look > 0 && !spare:
+			return nil
+		case look == 3:
+			return errors.New("the spare that Frostline keeps booted for this device does not end: run frostline down, then frostline rn up")
+		}
+		stop := []string{"down", "--only-unclaimed", "--no-refill", "--started-before", now} // nothing runs: a wish for a spare goes
+		if spare {
+			stop = []string{"down", "--only-unclaimed", "--no-refill", "--session", text(state, "session")}
+		}
+		if _, err = s.env.CLI.JSON(ctx, stop, 60*time.Second); err != nil {
+			return err
+		}
+	}
 }
 
 type holdArgs struct {
