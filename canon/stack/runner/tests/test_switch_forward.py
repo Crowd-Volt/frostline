@@ -65,8 +65,8 @@ PIECES = tuple('linux-ui-observer/%s.m' % x for x in   # test_app_code_pieces.py
                ('log_objects', 'runloop_fairness', 'symbol_names', 'gradient_space', 'rb_shadow_guard'))
 CONSUMER_SOURCES = {
     'DisplayHost': ('arm-iohid-transport/iohid_touch_injector.m', 'arm-frontboard-provider/host_scene.m',
-                    'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-display/glass/glass_ca.c',
-                    'arm-display/glass/hint_cache.h'),
+                    'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-genuine-ca/sw_minify.h',
+                    'arm-display/glass/glass_ca.c', 'arm-display/glass/hint_cache.h'),
     'app': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),            # LinuxUIObserver.dylib
     'hosted': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),         # FrostlineHostedTree.dylib
     'service': ('linux-ui-observer/log_objects.m',),                                                # FrostlineXPCServiceRole.dylib
