@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,53 @@ func TestAnInputsGoneNeedsTheWholeScreen(t *testing.T) {
 	if found := expecting.Check(t.Context(), &service.InputDone{}); found.Met != nil || !strings.Contains(a.stdout.String(), "gone 'Beta' (not proven: part of the app was not read: Shop.List answered too slowly)") ||
 		!strings.Contains(a.stdout.String(), `frostline expect --gone \"Beta\" --timeout 40`) {
 		t.Fatalf("%+v %s", found, a.stdout.String())
+	}
+}
+
+// A part that was not read makes one screen look like two: --navigated holds only for what no unread part can explain.
+func TestAnUnreadPartIsNotAnotherScreen(t *testing.T) {
+	t.Parallel()
+	slow := &observe.TreeCut{Slow: true, Parts: []string{"Shop.List"}}
+	cut := func(screen ports.Screen) ports.Screen { screen.Cut = slow; return screen } //nolint:gocritic // a test's copy
+	titled := func(title string, labels ...string) ports.Screen {
+		screen := navTo(append(labels, title)...)
+		last := &screen.Locator[len(labels)]
+		last.Center = &model.Point{X: 200, Y: 80}
+		return screen
+	}
+	const unread = "(not proven: %s, part of the app was not read: Shop.List answered too slowly)"
+	whole := titled("Shop", "Tea", "Coffee", "Milk")
+	for _, tc := range []struct { //nolint:govet // read order
+		name         string
+		before, then ports.Screen
+		unread       bool   // --allow-unread
+		says         string // the moment that was cut in the failure, "same" when it is the same screen, "" when it is met
+	}{
+		{"only the unread part is missing now", whole, cut(navTo("9 items", "Pay")), false, "now"},
+		{"only the unread part was missing before", cut(navTo("9 items", "Pay")), navTo("Tea", "Coffee", "Milk"), false, "before"},
+		{"both miss a part", cut(titled("Shop", "Tea")), cut(titled("Cart", "Sum")), false, "now"},
+		{"a new title, and all was read before", whole, cut(titled("Cart", "Sum")), false, ""},
+		{"the title is gone, and all is read now", cut(titled("Shop", "Tea")), titled("Cart", "Sum"), false, ""},
+		{"the same labels", cut(whole), cut(whole), false, "same"},
+		{"the caller accepts it", whole, cut(navTo("9 items", "Pay")), true, ""},
+	} {
+		o := &fakeObserver{screens: []ports.Screen{tc.before}}
+		a := newAround(o, "swipe")
+		expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Navigated: true, AllowUnread: tc.unread, Timeout: seconds(1)})
+		if refused != nil || expecting == nil {
+			t.Fatalf("%s: %+v", tc.name, refused)
+		}
+		o.screens, o.reads = []ports.Screen{tc.then}, 0
+		found, printed := expecting.Check(t.Context(), &service.InputDone{}), a.stdout.String()
+		switch {
+		case (found.Failed == nil) != (tc.says == ""):
+			t.Errorf("%s: %s", tc.name, printed)
+		case tc.says == "same" && strings.Contains(printed, "not proven"), tc.unread != strings.Contains(string(found.Met), "so it may be the same screen"):
+			t.Errorf("%s: %s %s", tc.name, printed, found.Met)
+		case (tc.says == "now" || tc.says == "before") && (!strings.Contains(printed, fmt.Sprintf(unread, tc.says)) ||
+			!strings.Contains(printed, `"truncated":true`) || !strings.Contains(printed, "frostline expect --visible")):
+			t.Errorf("%s: %s", tc.name, printed)
+		}
 	}
 }
 
