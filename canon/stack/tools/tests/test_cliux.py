@@ -96,6 +96,20 @@ class Guessed(unittest.TestCase):
             self.assertEqual(o['cmd'], argv[0])
             self.assertIn('usage: frostline %s' % argv[0], o['usage'])
 
+    def test_a_word_that_names_a_device_is_answered_with_the_command_for_it(self) -> None:
+        for argv, nxt in (
+            (['down', 'phone1'], 'frostline --device phone1 down'),
+            (['down', '--wait', 'phone1'], 'frostline --device phone1 down'),
+            (['down', 'phone1', 'phone2'], 'frostline down --help'),
+            (['down', './My.app'], 'frostline down --help'),
+            (['gc', 'all'], 'frostline gc --help'),
+        ):
+            said = CU.usage_extra(F.parser(), argv, 'unrecognized arguments: ' + ' '.join(w for w in argv[1:] if not w.startswith('-')))
+            self.assertEqual(said['next'], nxt, argv)
+        go = (HERE.parent.parent / 'go/cli/argparse/diagnostic.go').read_text()
+        verbs = ', '.join(f'"{v}"' for v in CU.ON_ONE_DEVICE)
+        self.assertIn(f'onOneDevice = []string{{{verbs}}}', go)
+
     def test_look_positional_path_points_to_out(self) -> None:
         for tail in (['PATH'], ['--image', 'my screen.png'], ['--', '-screen.png']):
             with self.subTest(tail=tail):

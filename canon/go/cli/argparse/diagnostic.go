@@ -101,6 +101,12 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 			result.Next = "frostline look --out PATH"
 			break
 		}
+		if name := strings.TrimSpace(strings.TrimPrefix(failure.message, "unrecognized arguments:")); slices.Contains(onOneDevice, verb) && slices.Equal(words(args), []string{verb, name}) && deviceName(name) {
+			// `frostline down phone1`: the person means a device, and the words before told nobody how to name one
+			result.Next = "frostline --device " + name + " " + verb
+			result.Message = verb + " takes no name: " + name + ". For the device " + name + ": " + result.Next
+			break
+		}
 		result.Suggestions = p.flagSuggestions(verbs, first, strings.TrimPrefix(failure.message, "unrecognized arguments:"))
 		switch {
 		case len(result.Suggestions) > 0:
@@ -117,6 +123,25 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 		}
 	}
 	return result
+}
+
+// onOneDevice are the verbs that work on one device and take no word of their own (frostline_cliux.ON_ONE_DEVICE). `gc all` means no device.
+var onOneDevice = []string{"autopsy", "down", "logs", "relaunch", "report", "status"}
+
+// words are the arguments that are no flags.
+func words(args []string) []string {
+	return slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return strings.HasPrefix(arg, "-") })
+}
+
+// deviceName reports a word that can name a device (frostline_names.DEVICE_RE).
+func deviceName(word string) bool {
+	for i, r := range word {
+		alnum := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		if !alnum && (i == 0 || r != '-') {
+			return false
+		}
+	}
+	return word != "" && len(word) <= 16
 }
 
 func (p *parser) flagSuggestions(verbs []string, verb, unknown string) []Suggestion {

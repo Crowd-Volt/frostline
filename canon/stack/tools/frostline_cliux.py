@@ -12,6 +12,8 @@ import difflib
 import re
 from typing import Any
 
+import frostline_names as NAMES
+
 # L4-0183: the `up` readiness budget. `--timeout` (default 240) is the whole-launch host budget and `--ui-timeout`
 # (default 300) is the first-screen wait. The supervisor decides a launch that never shows a first screen at ui_timeout
 # (state -> ready with ui=false), so the CLI budget must reach at least ui_timeout, or a larger --ui-timeout is silently
@@ -281,6 +283,10 @@ def suggest_flags(p, verb, unknown):
     return out
 
 
+# the verbs that work on one device and take no word of their own (canon/go/cli/argparse onOneDevice): `gc all` means no device
+ON_ONE_DEVICE = ('autopsy', 'down', 'logs', 'relaunch', 'report', 'status')
+
+
 def usage_extra(p, argv, message):
     """extra fields for a usage error: {'did_you_mean': [...], 'next': '...', 'message': better text}. Never raises."""
     try:
@@ -299,6 +305,9 @@ def usage_extra(p, argv, message):
                     'message': 'look saves a file only with --out: `frostline look --out PATH` (or `look --image` for inline JSON)',
                     'next': 'frostline look --out PATH',
                 }
+            if verb in ON_ONE_DEVICE and [x for x in argv if not x.startswith('-')] == [verb, unexpected] and re.fullmatch(NAMES.DEVICE_RE, unexpected):
+                nxt = f'frostline --device {unexpected} {verb}'   # `frostline down phone1`
+                return {'message': f'{verb} takes no name: {unexpected}. For the device {unexpected}: {nxt}', 'next': nxt}
             unknown = [x for x in unexpected.split() if x.startswith('-')]
             hints = suggest_flags(p, verb, unknown)
             if hints:
