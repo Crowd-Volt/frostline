@@ -14,7 +14,9 @@ from unittest import mock
 
 import frostline_errors as ERR
 import frostline_human as HUMAN
+import frostline_setup as SETUP
 import frostline_stats as STATS
+import frostline_store as STORE
 
 TOOLS = Path(ERR.__file__).parent
 TEXTS = [
@@ -22,11 +24,11 @@ TEXTS = [
     "back\\slash", "x' ; touch ran; '", "'", "Größe", "設定", "two\nlines", "tab\there", "\x1b[31mred", "it's\x1b\\", "\x9b1m", "!!", "{a,b}",
 ]  # fmt: skip
 CALL = re.compile(
-    r"(?:^|[^\w-])(?:frostline (?:-|[a-z])|(?:sudo|chmod|chown|rm|kill|ssh) )(?:[^;,(\n `]| [^ (`])* ?$"
+    r"(?:^|[^\w-])(?:frostline (?:-|[a-z])|flb [a-z]|(?:sudo|chmod|chown|rm|kill|ssh) )(?:[^;,(\n `]| [^ (`])* ?$"
 )
 
 # the last names of values that an app, a project or a person words: bare, a space already breaks the command
-NOT_OUR_WORDS = re.compile(r"(?i)(?:label|text|app|app_name|target|source|src|path|dir|folder|file|cache)$|^out$")  # fmt: skip
+NOT_OUR_WORDS = re.compile(r"(?i)(?:label|text|app|app_name|target|source|src|path|dir|folder|file|cache|home)$|^out$")  # fmt: skip
 
 
 def last_name(node: ast.AST) -> str:
@@ -87,6 +89,18 @@ class NamedCalls(unittest.TestCase):
 
     def test_an_app_that_is_not_added(self) -> None:
         self.named(ERR.up_not_found_next(self.NAME, []), "frostline app add", ["app", "add", self.NAME + ".app"])  # fmt: skip
+
+    def test_an_app_built_with_flb(self) -> None:
+        said = ERR.up_not_found_next(self.NAME, ["Hello"])
+        self.assertIn(f"flb run '{self.NAME}' starts it", said)
+
+    def test_a_kit_and_an_xcode_in_a_folder_with_a_space(self) -> None:
+        with (
+            mock.patch.dict("os.environ", {"FROSTLINE_HOME": "/opt/my kit"}),
+            mock.patch("os.geteuid", return_value=1000),
+            mock.patch.object(SETUP, "state_dir", return_value=STORE.STATE_TARGET),
+        ):  # fmt: skip
+            self.assertEqual(SETUP.installer_command(), "sudo bash '/opt/my kit/install/install.sh' --yes")  # fmt: skip
 
     def test_a_flow_file(self) -> None:
         said = ERR.flow_no_app_next("my flow`touch ran`.yaml", app=self.NAME)
@@ -156,6 +170,8 @@ def wrong(node: ast.AST) -> list[str]:
             name = ast.unparse(value.func).split(".")[-1] if isinstance(value, ast.Call) else ""  # fmt: skip
             if how or name in ("dumps", "repr"):
                 found.append(how or name)
+            elif name == "join" and "shlex." not in ast.unparse(value) and re.search(r"frostline [\w ]*$", before):  # fmt: skip
+                found.append("join")
             elif before[-1:] in ("'", '"') and isinstance(after, str) and after[:1] == before[-1]:  # fmt: skip
                 found.append(f"{before[-1]} by hand")
             elif name not in ("shell_word", "quote") and NOT_OUR_WORDS.search(last_name(value)):  # fmt: skip
@@ -189,6 +205,10 @@ class NoOtherQuoting(unittest.TestCase):
             ("'chmod -R a+rX %s   (then again)' % src", 1),
             ("'frostline up {}'.format(getattr(a, 'target', None) or app)", 1),
             ("'frostline --device %s down' % device", 0),
+            ("'frostline update %s' % ' '.join(argv)", 1),
+            ("'frostline update %s' % shlex.join(argv)", 0),
+            ("f'sudo bash {home}/install/install.sh --yes'", 1),
+            ("'flb run %s starts it' % target", 1),
         ):
             with self.subTest(source):
                 self.assertEqual(len(wrong(ast.parse(source, mode="eval").body)), want)

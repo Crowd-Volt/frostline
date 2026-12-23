@@ -224,7 +224,7 @@ func TestInstallLineIsTheProjectsOwnTool(t *testing.T) {
 func TestUpLineIsTheWholeCommand(t *testing.T) {
 	e := &Env{Device: "second"}
 	got := e.upLine(&Options{App: "My App", Forward: []int{3000}, WaitFor: "it's up", Minutes: 90}, 8082)
-	if want := `frostline --device second rn up 'My App' --port 8082 --forward 3000 --wait-for 'it'\''s up' --minutes 90`; got != want {
+	if want := `frostline --device second rn up 'My App' --port 8082 --forward 3000 --wait-for 'it'"'"'s up' --minutes 90`; got != want {
 		t.Errorf("%s", got)
 	}
 	if got = new(Env).upLine(&Options{Minutes: 60}, 8081); got != "frostline rn up" {

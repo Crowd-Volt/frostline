@@ -17,6 +17,9 @@ func TestShellQuoteKeepsPlainWordsAndHidesControlCharacters(t *testing.T) {
 			t.Errorf("ShellQuote(%q) = %s, want %s", text, got, want)
 		}
 	}
+	if got, want := observe.ShellWords([]string{"up", "My App", "--minutes", "5"}), "up 'My App' --minutes 5"; got != want {
+		t.Errorf("ShellWords: %s, want %s", got, want)
+	}
 	for _, text := range []string{"two\nlines", "tab\there", "\x1b[31mred", "it's\x1b\\", "\x9b1m", "\x7f", "\r"} {
 		if strings.ContainsFunc(observe.ShellQuote(text), unicode.IsControl) {
 			t.Errorf("ShellQuote(%q) holds a control character", text)

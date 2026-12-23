@@ -13,7 +13,7 @@ import (
 )
 
 // pastedCall is a string that ends inside a command: what comes next is a word of it. A bracket, a backtick, a wide gap or a comma ends the command.
-var pastedCall = regexp.MustCompile(`(?:^|[^\w-])(?:frostline (?:-|[a-z])|stat -|(?:sudo|chmod|chown|rm|kill|ssh) )(?:[^;,(\n \x60]| [^ (\x60])* ?$`)
+var pastedCall = regexp.MustCompile(`(?:^|[^\w-])(?:frostline (?:-|[a-z])|flb [a-z]|agent-device [a-z]+ [A-Z-]|(?:stat|ls) -|(?:sudo|chmod|chown|rm|kill|ssh) )(?:[^;,(\n \x60]| [^ (\x60])* ?$`)
 
 // notForAShell are the last names of the functions that write a text for Go, Python or JSON. Their quotes are not a shell's, and quotes put on
 // by hand do not hold every text.
@@ -84,8 +84,10 @@ func textParts(e ast.Expr) []textPart {
 			return textParts(x.Args[0])
 		case notForAShell[name]:
 			return []textPart{{how: name}}
-		case name == "ShellQuote" || name == "shellWord" || name == "quoteName":
+		case name == "ShellQuote" || name == "ShellWords" || name == "quoteName":
 			return []textPart{{how: "%s"}}
+		case name == "Join":
+			return []textPart{{how: "Join"}}
 		}
 	}
 	return []textPart{{how: "%s", name: lastName(e)}}
@@ -136,7 +138,11 @@ func wrongWords(parts []textPart) []string {
 			before += p.words
 			continue
 		}
-		if pastedCall.MatchString(aboutIt.ReplaceAllString(before, "$1 program ")) {
+		if p.how == "Join" { // a whole call, its words with a space between; else a list of our own words
+			if strings.HasSuffix(before, "frostline ") {
+				wrong = append(wrong, p.how)
+			}
+		} else if pastedCall.MatchString(aboutIt.ReplaceAllString(before, "$1 program ")) {
 			byHand := ""
 			if i+1 < len(parts) && before != "" && parts[i+1].words != "" && before[len(before)-1] == parts[i+1].words[0] {
 				byHand = strings.Trim(before[len(before)-1:], " /=:")
@@ -213,6 +219,12 @@ func TestWrongWordsSeesEachWayToQuoteForAnotherReader(t *testing.T) {
 		"\"frostline rn push \" + o.App + \" (again)\"":                                        1,
 		"fmt.Sprintf(\"chmod a+rX %s\", filepath.Dir(look.Path))":                              1,
 		"\"(compare sizes: stat -c %s \" + first.rel + \")\"":                                  1,
+		"\"ls -la \" + path + \"   (who writes it?)\"":                                         1,
+		"\"frostline \" + strings.Join(argv, \" \")":                                           1,
+		"\"frostline \" + observe.ShellWords(argv)":                                            0,
+		"\"frostline doctor --requires \" + strings.Join(names, \",\")":                        0,
+		"fmt.Sprintf(\"agent-device open APP --remote-config %s\", path)":                      1,
+		"\"the added apps; flb run \" + target":                                                1,
 		"\"frostline down --device \" + device":                                                0,
 		"fail(\"usage\", fmt.Sprintf(\"this frostline has no %s\", quote(name)))":              0,
 	} {

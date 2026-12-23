@@ -326,7 +326,7 @@ def installer_command() -> str | None:
     home = os.environ.get('FROSTLINE_HOME')
     if not home or os.geteuid() == 0 or str(state_dir()) != STATE_TARGET:
         return None
-    return f'sudo bash {home}/install/install.sh --yes'
+    return shlex.join(['sudo', 'bash', f'{home}/install/install.sh', '--yes'])
 
 
 IMPORT_ONLY = ('this kit takes the iOS runtime only from your own copy: frostline setup --import-from PATH '

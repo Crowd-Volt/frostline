@@ -99,7 +99,7 @@ def up_not_found_next(target, names):
         n = low[close[0]]
         return 'frostline up %s   (the added app with the closest name)' % shlex.quote(n)
     return ('frostline app list   (the added apps; none is called %s). An app built with flb is not added: flb run %s starts it'
-            % (target, target))
+            % (target, shell_word(target)))
 
 
 def flow_no_app_next(flow_file, app=None, app_id=None):
