@@ -400,7 +400,7 @@ var besideAnUpdate = map[bool][]string{
 		"scene", "state list", "status", "swipe", "tap", "type", "version", "wait",
 	},
 	false: {
-		"up", "down", "fork", "relaunch", "test", "run", "setup", "update", "wait --for cache-ready", "a command nobody knows",
+		"up", "down", "fork", "relaunch", "test", "run", "setup", "update", "wait --for cache-ready", "wait --for cache", "a command nobody knows",
 		"app", "app add", "app remove", "artifacts", "device", "device claim", "device open-url", "device pause", "device resume",
 		"device spawn", "device trust", "device untrust", "doctor", "frame", "gc", "help", "mcp", "net", "report", "state", "state clear",
 		"state push", "state restore", "state rm", "state save", "token",

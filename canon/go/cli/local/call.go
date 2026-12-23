@@ -2,8 +2,8 @@
 package local
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/waitcond"
 	"frostline/internal/sampler"
 )
 
@@ -112,7 +113,19 @@ var startsNoPhone = map[wire.VerbName]bool{
 
 // goesOn reports a call that starts no phone. A wait for the shared cache starts its build when none runs, and that is a hidden phone.
 func goesOn(call *wire.Call) bool {
-	return startsNoPhone[call.Verb] && (call.Verb != "wait" || !bytes.Contains(call.Args, []byte("cache-ready")))
+	return startsNoPhone[call.Verb] && (call.Verb != "wait" || !waitsForCache(call.Args))
+}
+
+// waitsForCache reads the condition as the core's wait does, which knows cache-ready by a short name too.
+func waitsForCache(args json.RawMessage) bool {
+	var said struct {
+		Cond []string `json:"cond"`
+	}
+	if json.Unmarshal(args, &said) != nil {
+		return true // nobody can say what it waits for
+	}
+	cond, _, _, _ := waitcond.Parse(said.Cond)
+	return cond == "cache-ready"
 }
 
 // held is whether a call has to wait for an installer: it is at work, and stops this account's core, or keeps it from starting, or the call
