@@ -6493,7 +6493,7 @@ def _admitted_shared_cache():
     """Read the same current-kit admission index that the native runner records after admit()."""
     if _cache_disabled():
         return None
-    if _cache_tools_problem():
+    if _cache_tools_problem() or _cache_apart():   # on two disks no launch takes one any more, also before one has tried
         return None
     root = CFG.protected / 'dyld'
     try:
