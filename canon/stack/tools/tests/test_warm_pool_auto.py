@@ -72,6 +72,8 @@ NAMES = {
     "_proc_start_wall",
     "_pool_slot_why",
     "_pool_store_why",
+    "_own_apps_missing",
+    "_own_apps_kept",
     "_pool_wait_gone",
     "_room_why",
     "_free_standby",  # root 12-13: a solo up beside free standbys
