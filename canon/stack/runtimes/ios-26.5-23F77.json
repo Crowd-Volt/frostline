@@ -693,6 +693,26 @@
       }
     },
     {
+      "id": "quartzcore.swcontext.scanline-inverted-alpha-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 4904,
+      "symbol_offset_hex": "0x1328",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1077852,
+      "offset_hint_hex": "0x10725c",
+      "pattern_hex": "d10193a8 b8500108 34005248 aa1703e8 d10203a9 f8500129 aa1a03ea d101c3ab",
+      "note": "function 0x0c's case: the colour times 256 minus unit 0's alpha, over 256. It names the slots of the colour (frame -0x164: a word for each pixel or one for all; -0x180: the words) and of unit 0's span (-0x170) that the cut-out shadow's case reads (sw_cut_shadow.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_cut_shadow.h",
+        "name": "cvcs_case",
+        "const": true
+      }
+    },
+    {
       "id": "quartzcore.updater.add-background-filters",
       "library": "QuartzCore.framework/QuartzCore",
       "symbol": "CA::Render::Updater::add_background_filters_",
