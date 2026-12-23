@@ -261,25 +261,33 @@ func TestAnInterruptEndsTheWaitForTheNewCore(t *testing.T) {
 	}
 }
 
-// TestAnInstallThatDidNotFinish is a call that meets a lock nobody releases: no wait, and the way out.
+// TestAnInstallThatDidNotFinish is a call that meets a lock nobody releases: no wait, and the way out. One is too old, the other is from
+// before the machine was switched off in the middle of the update.
 func TestAnInstallThatDidNotFinish(t *testing.T) {
-	folder := t.TempDir()
-	lock := filepath.Join(folder, "core-switch.lock")
-	if err := os.WriteFile(lock, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-3 * time.Minute)
-	if err := os.Chtimes(lock, old, old); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	client := local.Client{Socket: filepath.Join(folder, "core.sock"), Switch: lock}
-	_, err := client.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
-	if !errors.Is(err, local.ErrSwitching) || !strings.Contains(err.Error(), "run the installer again") {
-		t.Errorf("err = %v, want the way out of an unfinished install", err)
-	}
-	if stderr.Len() != 0 {
-		t.Errorf("said %q before the refusal", &stderr)
+	for name, c := range map[string]struct{ age, up time.Duration }{
+		"too old":              {3 * time.Minute, time.Hour},
+		"older than the start": {90 * time.Second, time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			lock := filepath.Join(folder, "core-switch.lock")
+			if err := os.WriteFile(lock, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-c.age)
+			if err := os.Chtimes(lock, old, old); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			client := local.Client{Socket: filepath.Join(folder, "core.sock"), Switch: lock, Booted: func() time.Time { return time.Now().Add(-c.up) }}
+			_, err := client.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
+			if !errors.Is(err, local.ErrSwitching) || !strings.Contains(err.Error(), "run the installer again") {
+				t.Errorf("err = %v, want the way out of an unfinished install", err)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("said %q before the refusal", &stderr)
+			}
+		})
 	}
 }
 
@@ -292,8 +300,12 @@ func TestTheSwitchLockIsTheInstallers(t *testing.T) {
 	if !bytes.Contains(installer, []byte("install -o root -g root -m 0644 /dev/null "+local.SwitchLock+"'")) {
 		t.Errorf("install.sh does not make %s", local.SwitchLock)
 	}
-	if looks := local.DefaultClient().Switch; looks != local.SwitchLock {
-		t.Errorf("the front looks for a switch at %q, want %s", looks, local.SwitchLock)
+	front := local.DefaultClient()
+	if front.Switch != local.SwitchLock {
+		t.Errorf("the front looks for a switch at %q, want %s", front.Switch, local.SwitchLock)
+	}
+	if at := front.Booted(); at.IsZero() || at.After(time.Now()) {
+		t.Errorf("the front says that the machine started at %v", at)
 	}
 }
 

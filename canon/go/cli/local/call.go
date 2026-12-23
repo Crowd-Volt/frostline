@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -44,7 +45,9 @@ const CoreSocketUnit = "frostline-core.socket"
 type Client struct {
 	// Wake starts the core's socket unit when nothing answers on Socket (the user manager is up but the unit is not, or the
 	// socket is gone). It is tried once per call, before the request is sent.
-	Wake   func(ctx context.Context) error
+	Wake func(ctx context.Context) error
+	// Booted answers when the machine started (nil: not asked). The lock survives a machine that is switched off, its installer does not.
+	Booted func() time.Time
 	Socket string
 	// Switch is the lock an installer holds the core down with while it puts another kit in ("" is none): a call that meets it waits
 	// for the new core (afterSwitch), as the kit is in after some seconds.
@@ -77,7 +80,7 @@ func switching(lock string) (time.Time, bool) {
 func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
 	unfinished := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the installer again (it resumes)",
 		since.Local().Format("15:04"), ErrSwitching)
-	if time.Since(since) > switchStale {
+	if time.Since(since) > switchStale || c.Booted != nil && since.Before(c.Booted()) {
 		return nil, unfinished
 	}
 	if said != nil {
@@ -125,7 +128,21 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 
 // DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
 func DefaultClient() Client {
-	return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock}
+	return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock, Booted: booted}
+}
+
+// booted is when the kernel started, the zero time when it does not say. In a container that is the host's start: a lock from before the
+// container's own is told by switchStale alone.
+func booted() time.Time {
+	b, _ := os.ReadFile("/proc/stat") //nolint:errcheck // no answer is the zero time
+	for line := range strings.Lines(string(b)) {
+		if at, ok := strings.CutPrefix(line, "btime "); ok {
+			if s, err := strconv.ParseInt(strings.TrimSpace(at), 10, 64); err == nil {
+				return time.Unix(s, 0)
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // CoreSocketPath is the account's core socket: $XDG_RUNTIME_DIR/frostline/core.sock (the runtime directory of the account's
