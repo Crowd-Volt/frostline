@@ -67,6 +67,8 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	ServeWarning func() string
 	// Load samples the box and the given launch units for doctor's load readout (ports.LoadSampler); nil: no readout.
 	Load func(ctx context.Context, units []load.Unit) (load.Sample, error)
+	// LoadNow is Load with no window (ports.LoadSampler); nil: only Load.
+	LoadNow func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	// Price is the cost model's prediction for one active device of an app (ports.AppPricer); nil: the prior.
 	Price func(ctx context.Context, key load.Key) load.Prediction
 	// atStart is the host's own work the lifecycle family starts with the core (ReadsOf: a host with Start); nil: none.

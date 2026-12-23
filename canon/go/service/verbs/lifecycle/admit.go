@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,38 +86,16 @@ func (h *Admit) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 		res["note"] = "this host has no load reader"
 		return h.reply(c, "_admit", started, res, admitLines(res))
 	}
-	all, err := h.load(ctx)
-	if err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
-	}
 	self := ""
 	if args != nil && args.ForDevice != nil {
 		self = *args.ForDevice
 	}
-	var mine []*stored
-	for _, s := range all {
-		if s.device() != self {
-			mine = append(mine, s)
-		}
-	}
-	sample, err := h.Load(ctx, h.loadUnits(ctx, mine))
-	if err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "the box's load could not be read: "+err.Error())
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	w, stuck := h.want(ctx, args, &sample, mine, started)
-	h.pending(&w, self, mine, started)
-	d := load.Admit(&sample, &w)
 	hold := args != nil && args.Hold != nil && *args.Hold // an up in line; any other ask only looks
-	if d.Admit && hold {
-		h.Line.leave(self)
-		g := grant{at: started, cost: w.Predicted, pid: int(c.Principal.PID)}
-		if ino, ok := h.inode(g.pid); ok {
-			g.ino = ino
-		}
-		h.granted[self] = g
+	v, err := h.decide(ctx, &admitAsk{args: args, self: self, at: started, pid: int(c.Principal.PID), hold: hold})
+	if err != nil {
+		return service.Reply{}, err
 	}
+	d, w, stuck := &v.d, &v.w, v.stuck
 	res["admit"], res["load"], res["predicted"] = d.Admit, d.Readout, w.Predicted
 	if !d.Admit {
 		res["reason"], res["why"] = d.Reason, d.Why
@@ -140,6 +119,86 @@ func (h *Admit) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 		h.Line.wait(self, &in)
 	}
 	return h.reply(c, "_admit", started, res, admitLines(res))
+}
+
+// admitAsk is one `_admit` call: the device that asks (self) and the process whose place it is.
+type admitAsk struct {
+	at   time.Time
+	args *schema.InternalAdmitArgs
+	self string
+	pid  int
+	hold bool
+}
+
+// verdict is the decision with what it was made from. open says that a window could change it.
+type verdict struct {
+	stuck []string
+	w     load.Want
+	d     load.Decision
+	open  bool
+}
+
+// decide judges at once where it can. Of all a window measures, the decision takes one thing: whether a device that has no measured
+// minute yet is active; pressure and memory are read at one moment either way. So each such device first counts as active, the most
+// it can ask. A start let in even so would be let in with any window, and what waits for memory, the count or the start pace waits
+// with any window. Only a wait for CPU that rests on such a device is measured, as every ask was before: a second of every up, and
+// of every up again under the lock its session is written with.
+func (h *Admit) decide(ctx context.Context, a *admitAsk) (*verdict, error) {
+	if h.LoadNow != nil {
+		v, err := h.judge(ctx, a, func(units []load.Unit) (load.Sample, bool, error) {
+			s, err := h.LoadNow(ctx, units)
+			assumed := load.AssumeActive(&s)
+			return s, assumed, err
+		})
+		if err == nil && !v.open { // one that fails is read again below, which says why
+			return v, nil
+		}
+	}
+	mine, err := h.others(ctx, a.self)
+	if err != nil {
+		return nil, err
+	}
+	s, err := h.Load(ctx, h.loadUnits(ctx, mine)) // the window, with no lock held
+	return h.judge(ctx, a, func([]load.Unit) (load.Sample, bool, error) { return s, false, err })
+}
+
+// others are the account's sessions but the asking device's own.
+func (h *Admit) others(ctx context.Context, self string) ([]*stored, error) {
+	all, err := h.load(ctx)
+	if err != nil {
+		return nil, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
+	}
+	return slices.DeleteFunc(all, func(s *stored) bool { return s.device() == self }), nil
+}
+
+// judge decides on one sample (read's, which says whether it counts devices as active that nobody measured), and keeps the place of an
+// up it lets in. The session records are read under the lock that guards the places: a place goes once its session is written, so one
+// that read the records before that and judged after it would count the device in neither, and let one too many start.
+func (h *Admit) judge(ctx context.Context, a *admitAsk, read func([]load.Unit) (load.Sample, bool, error)) (*verdict, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	mine, err := h.others(ctx, a.self)
+	if err != nil {
+		return nil, err
+	}
+	s, assumed, err := read(h.loadUnits(ctx, mine))
+	if err != nil {
+		return nil, failure(wire.CodeDeviceFailure, "the box's load could not be read: "+err.Error())
+	}
+	v := &verdict{}
+	v.w, v.stuck = h.want(ctx, a.args, &s, mine, a.at)
+	h.pending(&v.w, a.self, mine, a.at)
+	v.d = load.Admit(&s, &v.w)
+	v.open = assumed && v.d.Reason == load.ReasonCPU
+	if v.d.Admit && a.hold {
+		h.Line.leave(a.self)
+		g := grant{at: a.at, cost: v.w.Predicted, pid: a.pid}
+		if ino, ok := h.inode(g.pid); ok {
+			g.ino = ino
+		}
+		h.granted[a.self] = g
+	}
+	return v, nil
 }
 
 // want is the new device and what the box carries that the sample does not show yet: devices starting, the memory they
@@ -191,6 +250,8 @@ func (h *Admit) want(ctx context.Context, args *schema.InternalAdmitArgs, s *loa
 		// CPU showed (16 active, 12.7 cores asked of a 10.96 knee).
 		if u == nil || !u.CountsCPU() {
 			w.PendingCores += cores
+		} else if u.Assumed && u.Predicted == nil { // counted as active at the prior, and may be counted here once measured: the larger
+			w.PendingCores += max(0, cores-load.ActivePrior)
 		}
 		held := int64(0)
 		if u != nil {

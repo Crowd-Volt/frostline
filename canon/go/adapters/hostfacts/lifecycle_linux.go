@@ -155,5 +155,15 @@ func (l *Lifecycle) LoadSample(ctx context.Context, units []load.Unit) (load.Sam
 	return s, err
 }
 
+// LoadNow implements ports.LoadSampler: LoadSample's reading with no window.
+func (l *Lifecycle) LoadNow(ctx context.Context, units []load.Unit) (load.Sample, error) {
+	r := &LoadReader{Roots: l.Roots, UID: uint32(os.Getuid())} // #nosec G115 -- a uid fits
+	s, err := r.Instant(units)
+	if err == nil && l.Costs != nil {
+		l.Costs.Annotate(ctx, &s)
+	}
+	return s, err
+}
+
 // LocaleInstalled implements ports.LifecycleHost.
 func (l *Lifecycle) LocaleInstalled(name string) bool { return l.Locales.Installed(name) }
