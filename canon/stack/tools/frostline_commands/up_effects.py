@@ -1379,6 +1379,12 @@ def finish_launch(
                 loader=s.get("loader_line"),
                 next=s["loader_next"] + "; then frostline down",
             )
+        elif ended := s.get(
+            "app_exit"
+        ):  # it drew something first: how it ended is known
+            out.update(
+                why="app-exited", next=FRU.app_ended(ended["pid"], ended)["next"]
+            )
         # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps
         # its state (session_state) because the kept session still answers logs, screenshot and doctor.
         out.update(
@@ -1399,11 +1405,14 @@ def finish_launch(
                 "next",
                 "frostline autopsy   (why), frostline logs --service list   (the launch helpers' own logs); then frostline down",
             )
+        # the runner waits 60 s for a relaunch once a running app has ended, then ends the device itself
+        kept = (
+            "the device stays up for a minute more, for frostline relaunch"
+            if s.get("app_exit")
+            else "the session is kept (screenshot, logs, snapshot, doctor); end it with frostline down"
+        )
         raise host.Fail(
-            "launch-failed",
-            "{}; the session is kept (screenshot, logs, snapshot, doctor); "
-            "end it with frostline down".format(s.get("reason_ui", "no first UI")),
-            **out,
+            "launch-failed", f"{s.get('reason_ui', 'no first UI')}; {kept}", **out
         )
     if s.get("state") == "ready":
         if recipe_app and (

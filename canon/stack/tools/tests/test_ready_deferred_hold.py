@@ -538,7 +538,7 @@ class PresentedDeferredContent(unittest.TestCase):
 
         with (
             mock.patch.object(core, "ReadyWatch", return_value=self.watch),
-            mock.patch.object(core, "_wait_app_ready")
+            mock.patch.object(core, "_wait_app_ready", return_value=None)
             if proc is None
             else nullcontext(),
             mock.patch.object(core, "_claim_bound_check"),

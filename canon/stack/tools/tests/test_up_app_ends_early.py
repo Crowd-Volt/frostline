@@ -1,0 +1,252 @@
+"""An app that draws its first picture and crashes before its start is finished. `up` looked only at its screen, which came to no rest,
+and answered after 120 s "its unit stopped"; the app had been dead after 0.1 s (MEASURED 12-23, proof train, a React Native app).
+Run: python3 -m unittest canon/stack/tools/tests/test_up_app_ends_early.py"""
+
+import os
+import sys
+import tempfile
+import unittest
+from argparse import Namespace
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from _scratch import run_folder_tmp, scratch_dir
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-app-ends-early-"))
+
+import frostline_core as core  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
+import frostline_runs as FRU  # noqa: E402
+from frostline_commands import up_effects  # noqa: E402
+
+run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
+
+# the core's own lines of that crash, shortened: a trap in the app, at +0x735E4 of its program
+FAULT = (
+    "darling: native-fault tid={pid} signal=5 code=1 pc=0x1000735E4 lr=0x10007348C x0=0x0 sp=0x1 fp=0x2 mono_us=1\n"
+    "darling: native-fault-addr tid={pid} pid={pid} signal=5 code=1 addr=0x1000735E4 exe=mldr mono_us=2\n"
+    "darling: native-fault-symbol tid={pid} what=pc addr=0x1000735E4 image=HelloWorld offset=0x735E4 path=/a/HelloWorld mono_us=3\n"
+    "darling: native-fault-symbol tid={pid} what=lr addr=0x10007348C image=React offset=0x7348C path=/a/React mono_us=4\n"
+)
+END = "linux-display real-child pid={pid} waited={pid} status=85 mono_us=5\n"
+LAUNCHED = "linux-display launched actual-child pid={pid} mono_us=0\n"
+
+
+class HowItEnded(unittest.TestCase):
+    def ended(self, log: str, pid: int = 41) -> dict[str, Any]:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "stderr.log").write_text(log)
+        return FRU.app_exit(
+            {"app_run": str(folder)}, pid, scrub=lambda raw: raw, reaped_before=True
+        )
+
+    def test_a_crash_is_told_with_its_place(self) -> None:
+        got = self.ended((LAUNCHED + FAULT + END).format(pid=41))
+        self.assertEqual(got["exit_signal"], "SIGTRAP")
+        self.assertEqual(got["fault_at"], "HelloWorld+0x735e4")
+        self.assertEqual(
+            FRU.app_ended(41, got, "right after its first picture")["what"],
+            "the app (pid 41) exited right after its first picture (SIGTRAP at HelloWorld+0x735e4)",
+        )
+
+    def test_swift_s_own_words_before_a_trap_are_quoted(self) -> None:
+        said = "App/List.swift:12: Fatal error: Index out of range\n"
+        got = self.ended((LAUNCHED + said + FAULT + END).format(pid=41))
+        self.assertEqual(got["abort_reason"], said.strip())
+        self.assertIn(
+            'says it aborted: "App/List.swift:12', FRU.app_ended(41, got)["what"]
+        )
+
+    def test_the_crash_of_another_process_is_not_the_app_s(self) -> None:
+        log = (LAUNCHED + END).format(pid=41) + FAULT.format(pid=77)
+        got = self.ended(log)
+        self.assertEqual(got["exit_signal"], "SIGTRAP")
+        self.assertNotIn("fault_at", got)
+        self.assertNotIn("abort_reason", got)
+
+    def test_an_app_that_leaves_by_itself_has_no_place(self) -> None:
+        log = (LAUNCHED + FAULT + END.replace("85", "100")).format(pid=41)
+        got = self.ended(log)
+        self.assertEqual(got["exit_status"], 1)
+        self.assertNotIn("fault_at", got)
+
+
+class UpLooksForTheApp(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.now, self.t0 = 100.0, 100.0
+        self.dead: dict[int, float] = {}  # pid: when it ended
+        self.starts: list[tuple[float, int]] = []  # when a pid is in the receipt
+        self.s = {"id": "s1", "frames": str(self.root), "app_seconds": 60}
+        self.enterContext(
+            mock.patch.object(core.time, "time", side_effect=lambda: self.now)
+        )
+        self.enterContext(mock.patch.object(core.time, "sleep", side_effect=self.sleep))
+        self.enterContext(mock.patch.object(core, "app_pid", side_effect=self.app_pid))
+        self.watch = mock.Mock(deferred_candidate=None)
+        self.watch.ready.return_value = None
+        self.watch.hold_deadline.return_value = 0
+        self.watch.interval.return_value = 0.25
+        self.proc = mock.Mock()
+        self.proc.poll.return_value = None
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        for at, pid in self.starts:
+            if self.now >= at:
+                (self.root / "client-pid.txt").write_text(str(pid))
+
+    def app_pid(self, _s: dict[str, Any]) -> int | None:
+        try:
+            pid = int((self.root / "client-pid.txt").read_text())
+        except OSError:
+            return None
+        return pid if self.now < self.dead.get(pid, float("inf")) else None
+
+    def wait(self) -> int | None:
+        with mock.patch.object(core, "DEVICE", None):
+            return core._wait_app_ready(
+                self.watch,
+                self.proc,
+                self.root / "stop",
+                self.t0 + 120,
+                ended=core.AppEnded(self.s),
+            )
+
+    def test_an_app_that_is_gone_ends_the_wait_within_two_seconds(self) -> None:
+        self.starts, self.dead = [(100.25, 41)], {41: 100.3}
+        self.assertEqual(self.wait(), 41)
+        self.assertLessEqual(self.now - 100.3, 2.0)
+
+    def test_an_app_that_lives_is_waited_for_as_before(self) -> None:
+        self.starts = [(100.25, 41)]
+        self.assertIsNone(self.wait())
+        self.assertGreaterEqual(self.now, 220)
+
+    def test_an_app_that_is_there_again_within_a_second_has_not_ended(self) -> None:
+        self.starts, self.dead = [(100.25, 41), (101.0, 42)], {41: 100.3}
+        self.assertIsNone(self.wait())
+        self.assertGreaterEqual(self.now, 220)
+
+    def test_before_there_is_an_app_nothing_has_ended(self) -> None:
+        self.assertIsNone(self.wait())
+        self.assertGreaterEqual(self.now, 220)
+
+    def test_a_screen_that_is_ready_wins(self) -> None:
+        self.starts, self.dead = [(100.25, 41)], {41: 100.3}
+        self.watch.ready.side_effect = lambda: 1.0 if self.now >= 100.75 else None
+        self.assertIsNone(self.wait())
+
+    def supervise(self, *, stop: bool = False) -> list[dict[str, Any]]:
+        app_run = self.root / "app"
+        app_run.mkdir()
+        (app_run / "stderr.log").write_text((LAUNCHED + FAULT + END).format(pid=41))
+        if stop:
+            (self.root / "stop").touch()
+        update = mock.Mock()
+        with (
+            mock.patch.object(core, "ReadyWatch", return_value=self.watch),
+            mock.patch.object(core, "own_app_run", return_value=app_run),
+            mock.patch.object(core, "app_exit_scrubber", return_value=lambda raw: raw),
+            mock.patch.object(core, "boot_breakdown", return_value={"milestones": {}}),
+            mock.patch.object(core, "phases", return_value={}),
+            mock.patch.object(core, "context_id", return_value=None),
+            mock.patch.object(core, "_claim_bound_check"),
+            mock.patch.object(core.SS, "boot_write"),
+            mock.patch.object(core, "supervise_tail", return_value=0) as tail,
+            mock.patch.object(core, "DEVICE", None),
+        ):
+            core._supervise_app_ready(
+                self.s, self.proc, self.root / "stop", update, self.root, float("inf")
+            )
+        tail.assert_called_once()
+        return [dict(call.kwargs) for call in update.call_args_list]
+
+    def test_the_record_says_all_of_it_in_one_write(self) -> None:
+        self.starts, self.dead = [(100.25, 41)], {41: 100.3}
+        updates = self.supervise()
+        # `up` answers at the first record that is no longer starting: nothing may be missing in it
+        said = next(row for row in updates if "state" in row)
+        self.assertEqual((said["state"], said["ui"]), ("ready", False))
+        self.assertEqual(ERR.launch_failed_state(said), "app-exited")
+        self.assertIn("SIGTRAP at HelloWorld+0x735e4", said["reason_ui"])
+        self.assertEqual(said["app_exit"]["pid"], 41)
+        self.assertIs(said["app_exit"]["verified"], True)
+        self.assertEqual(said, updates[-1])
+
+    def test_a_down_meanwhile_is_no_crash(self) -> None:
+        self.starts, self.dead = [(100.25, 41)], {41: 100.3}
+        self.assertFalse(any("app_exit" in row for row in self.supervise(stop=True)))
+
+    def test_a_down_in_the_very_look_that_finds_it_gone_is_no_crash(self) -> None:
+        def look(_ended: core.AppEnded) -> int:
+            (self.root / "stop").touch()
+            return 41
+
+        with mock.patch.object(core.AppEnded, "pid", look):
+            self.assertFalse(any("app_exit" in row for row in self.supervise()))
+
+
+class WhatUpAnswers(unittest.TestCase):
+    def test_the_crash_and_the_command_that_shows_the_rest(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "s1"
+        (folder / "run").mkdir(parents=True)
+        exit_ = {
+            "pid": 41,
+            "exit_signal": "SIGTRAP",
+            "fault_at": "HelloWorld+0x735e4",
+            "verified": True,
+        }
+        host = mock.Mock()
+        host.Fail, host.ERR, host.DEVICE, host.HUMAN = core.Fail, ERR, "d1", False
+        host.RUNS = folder.parent
+        host.read_session.return_value = {
+            "id": "s1",
+            "state": "ready",
+            "ui": False,
+            "app_exited_before_ui": 1.0,
+            "app_exit": exit_,
+            "reason_ui": FRU.app_ended(41, exit_, "right after its first picture")[
+                "what"
+            ],
+        }
+        carry = {
+            "session": "s1",
+            "run": str(folder),
+            "budget": 300,
+            "app_seconds": 600,
+            "lifetime": {},
+            "free_gb": 10,
+            "cache_warning": None,
+            "recipe_app": None,
+            "given": {},
+            "replayed": {},
+            "t_start": 100,
+        }
+        with self.assertRaises(core.Fail) as cm:
+            up_effects.finish_launch(
+                Namespace(no_wait=False), host, carry, running=True, transient={}
+            )
+        f = cm.exception
+        self.assertEqual(f.kind, "launch-failed")
+        self.assertTrue(
+            f.message.startswith(
+                "the app (pid 41) exited right after its first picture (SIGTRAP at HelloWorld+0x735e4)"
+            ),
+            f.message,
+        )
+        self.assertEqual(
+            (f.extra["why"], f.extra["state"]), ("app-exited", "app-exited")
+        )
+        self.assertTrue(
+            f.message.endswith("a minute more, for frostline relaunch"), f.message
+        )
+        self.assertTrue(f.extra["next"].startswith("frostline autopsy"), f.extra)
+
+
+if __name__ == "__main__":
+    unittest.main()

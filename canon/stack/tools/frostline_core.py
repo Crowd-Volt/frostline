@@ -1305,7 +1305,36 @@ class ReadyWatch:
         return 0.25
 
 
-def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None, boost=None):
+class AppEnded:
+    """Whether the app of a launch still runs, asked while its first screen comes to rest. pid() is the app's process once it has
+    been gone for SURE_S: the runner may start the app again at once. MEASURED 12-23 (proof train): an app that crashed 0.1 s after
+    its first picture was waited for for 120 s, as only its screen was looked at."""
+    LOOK_S = 0.25
+    SURE_S = 1.0
+
+    def __init__(self, s: dict) -> None:
+        self.s, self.next, self.since = s, 0.0, None
+
+    def pid(self) -> int | None:
+        now = time.time()
+        if now < self.next:
+            return None
+        self.next = now + self.LOOK_S
+        import frostline_runs as FRU
+        try:
+            pid = int(FRU.read_guest_file(Path(self.s['frames']) / 'client-pid.txt', 64))
+        except (OSError, ValueError, KeyError):   # no app yet, or the receipt is being written
+            pid = 0
+        if pid <= 1 or app_pid(self.s) is not None:
+            self.since = None
+            return None
+        if self.since is None:
+            self.since = now
+        return pid if now - self.since >= self.SURE_S else None
+
+
+def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None, boost=None, ended: AppEnded | None = None):
+    """until the app is ready, the time is up or the launch ends (None); the app's pid when it ended meanwhile"""
     while proc.poll() is None and watch.ready() is None and not stop_file.exists():
         hold_deadline = watch.hold_deadline()
         now = time.time()
@@ -1320,7 +1349,10 @@ def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_c
             on_candidate(ready_confirm_until=watch.deferred_deadline())
             on_candidate = None
         if watch.ready() is None:
+            if ended is not None and (gone := ended.pid()) is not None:
+                return gone
             time.sleep(watch.interval())
+    return None
 
 
 def small_change(a, b, limit, w=None):
@@ -4919,14 +4951,33 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
     return 0 if stopped and not cleanup_failed else 8
 
 
+def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None], run: Path, pid: int):
+    """The app drew its first picture and ended before its start was finished. The session is kept as one whose app ended before any
+    picture, and its record says at once how the app ended: `up` reads it when the state changes."""
+    import frostline_runs as FRU
+    app_run = s.get('app_run') or own_app_run(s)
+    try:
+        exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid))
+    except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
+        exit_ = {'pid': pid, 'read_error': type(e).__name__}
+    now, boot = time.time(), boot_breakdown(s, None)
+    update(state='ready', ui=False, ready_at=now, app_exited_before_ui=now, ready_confirm_until=None, boot=boot,
+           app_exit=dict(exit_, verified=True), reason_ui=FRU.app_ended(pid, exit_, 'right after its first picture')['what'],
+           bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or now) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
+    SS.boot_write(run.name, boot)
+    return supervise_tail(s, proc, stop_file, update, run, None)
+
+
 def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None],
                          run: Path, deadline: float, boost: LaunchBoost | None = None):
     watch = ReadyWatch(s, grace=60.0)
     claim_deadline = deadline if (s.get('standby') or {}).get('claimed_at') else math.inf
     limit = min(time.time() + 120, claim_deadline)
-    _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost)
+    gone = _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost, ended=AppEnded(s))
     if boost:
         boost.end()
+    if gone is not None and not stop_file.exists():
+        return _app_ended_at_start(s, proc, stop_file, update, run, gone)
     home_wall = watch.ready()
     update(ready_by=watch.by or 'timeout', ready_detail=watch.detail,
            ready_wait_ms=watch.ready_wait_ms,
