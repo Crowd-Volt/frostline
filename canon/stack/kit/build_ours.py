@@ -957,32 +957,58 @@ def lavapipe_host() -> dict[str, str]:
 # What every built driver has to draw before it is taken: a pull request's check builds no driver, so this is the only place
 # that holds runtime/lavapipe/patches/0002.
 DRIVER_TEST = "runtime/lavapipe/tests/loop-pointer-helper"
-DRIVER_CASES = ("steps", "far", "before", "low", "discarded", "endless", "alone", "again", "list", "optional", "vertex")
+# The covered pixel of each case. Where a helper's value counts for it (the derivative of a load beside the loop) it has to be right.
+# ANY: the derivative of what a loop gives, wrong for a pixel whose helper the loop left behind, and not promised.
+ANY = None
+DRIVER_CASES = {
+    "steps": (10, ANY, 7, 0.5),
+    "far": (42, ANY, 7, 0.5),
+    "before": (10, ANY, 7, 0.5),
+    "low": (10, ANY, ANY, 0.5),
+    "discarded": (0, 0, 0, 0),
+    "endless": (10, ANY, 7, 0.5),
+    "alone": (1, 0, 0, 0.5),
+    "gone": (0, 0, 0, 0),
+    "again": (20, ANY, 0, 0.5),
+    "list": (5, 0, 0, 0.5),
+    "optional": (3, 0, 0, 0.5),
+    "vertex": (15, ANY, 7, 0.5),
+    "slot": (21, 0, 0, 0.5),
+    "edge": (21, 0, 0, 0.5),
+    "shared": (6, 0, 0, 0.5),
+}
 DRIVER_SHADERS = (("full.vert", ""), ("full.vert", "LIST"), ("loop.frag", ""), ("loop.frag", "LIST"), ("loop.frag", "ALONE"),
-                  ("loop.frag", "AGAIN"), ("loop.frag", "OPTIONAL"))
+                  ("loop.frag", "GONE"), ("loop.frag", "AGAIN"), ("loop.frag", "OPTIONAL"), ("loop.frag", "SLOT"),
+                  ("shared.comp", ""))
+DRIVER_SECONDS = 120  # for one case, which takes a second
 DRIVER_HOST_LIBRARIES = (("libLLVM.so.19.1", "libllvm19"), ("libdrm.so.2", "libdrm2"))
 
 
 def run_driver_cases(program: Path, driver: Path, env: dict[str, str]) -> list[str]:
-    """What PROGRAM (DRIVER_TEST, built) prints for each case on DRIVER. A case that is wrong or dies is refused, and so is one
-    that ends well without the words "CASE: PASS": then nothing was drawn."""
+    """What PROGRAM (DRIVER_TEST, built) prints for each case on DRIVER, in ENV and nothing else of this process's environment:
+    the four pixels, two rows of a covered one and its helper's, which is never written. A case that dies, hangs, prints no
+    pixels or a wrong one is refused."""
     lines = []
-    for case in DRIVER_CASES:
+    for case, want in DRIVER_CASES.items():
         try:
             r = subprocess.run(
                 [str(program), str(driver), case],
                 env=dict(env, MESA_SHADER_CACHE_DISABLE="true"),
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=DRIVER_SECONDS,
             )
         except subprocess.TimeoutExpired:
             raise Refused(f"the built driver hangs in {DRIVER_TEST}, case {case}") from None
         if r.returncode != 0:
             how = f"dies with signal {-r.returncode}" if r.returncode < 0 else f"fails ({r.returncode})"
             raise Refused(f"the built driver {how} in {DRIVER_TEST}, case {case}: {(r.stdout + r.stderr).strip()[-600:]}")
-        if f"{case}: PASS" not in r.stdout:
-            raise Refused(f"{DRIVER_TEST} does not say PASS for case {case}: {(r.stdout + r.stderr).strip()[-600:]!r}")
+        got = re.search(rf"(?:^| ){case}: (\S+(?: \S+){{15}})$", r.stdout.strip())
+        if not got:
+            raise Refused(f"{DRIVER_TEST} prints no pixels for case {case}: {(r.stdout + r.stderr).strip()[-600:]!r}")
+        pixels = [float(v) for v in got[1].split()]
+        if any(w is not ANY and p != w for p, w in zip(pixels, (*want, 0, 0, 0, 0) * 2, strict=True)):
+            raise Refused(f"the built driver draws {DRIVER_TEST}, case {case}, wrong: {got[1]}, and the covered pixel is {want}")
         lines.append(r.stdout.strip())
     return lines
 

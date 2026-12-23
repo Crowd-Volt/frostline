@@ -562,7 +562,12 @@ class TheLavapipeRoute(unittest.TestCase):
         program = (here / "loop_pointer_helper_test.c").read_text()
         cases = re.findall(r'^\t\{ "(\w+)", vert', program, re.M)
         self.assertEqual(list(BO.DRIVER_CASES), cases)
-        self.assertGreaterEqual(len(cases), 11)
+        self.assertGreaterEqual(len(cases), 15)
+        for case in cases:  # the program's head says what each is, the README names it
+            self.assertRegex(program, rf"(?m)^//   {case}  ")
+            self.assertRegex(
+                (REPO / "runtime/lavapipe/README.md").read_text(), rf"\b{case}\b"
+            )
         headers = re.findall(r'^#include "(\S+)\.h"', program, re.M)
         self.assertEqual(
             sorted(f"{s}.{m}" if m else s for s, m in BO.DRIVER_SHADERS),
@@ -570,40 +575,72 @@ class TheLavapipeRoute(unittest.TestCase):
         )
         self.assertEqual(
             {s for s, _ in BO.DRIVER_SHADERS},
-            {p.name for p in here.iterdir() if p.suffix in (".vert", ".frag")},
+            {p.name for p in here.iterdir() if p.suffix != ".c"},
         )
 
-    def test_a_driver_that_dies_hangs_or_draws_wrong_is_refused(self) -> None:
-        program = self.top / "program"
-
-        def run(on_discarded: str) -> list[str]:
-            program.write_text(
-                '#!/bin/sh\n[ "$2" != discarded ] || { '
-                + on_discarded
-                + '; }\necho "$1 $2: PASS $MESA_SHADER_CACHE_DISABLE"\n'
-            )
-            program.chmod(0o755)
-            return BO.run_driver_cases(program, Path("/d.so"), {"PATH": "/bin"})
-
+    def test_only_the_derivative_of_what_a_loop_gives_may_be_anything(self) -> None:
         self.assertEqual(
-            run("true"),
-            [f"/d.so {case}: PASS true" for case in BO.DRIVER_CASES],
+            {c for c, want in BO.DRIVER_CASES.items() if None in want},
+            {"steps", "far", "before", "low", "endless", "again", "vertex"},
         )
-        with self.assertRaisesRegex(BO.Refused, "does not say PASS.*discarded: ''"):
-            run("exit 0")
-        with self.assertRaisesRegex(BO.Refused, "does not say PASS.*discarded"):
-            run("echo steps: PASS; exit 0")
+        for case, want in BO.DRIVER_CASES.items():
+            self.assertEqual(len(want), 4)
+            self.assertIsNotNone(want[0], case)
+            self.assertEqual(want[3], 0 if case in ("discarded", "gone") else 0.5)
+
+    def driver_cases(self, wrong: str = "", at: str = "discarded") -> list[str]:
+        """run_driver_cases with a program that prints what is right, and in case AT runs the shell words WRONG first"""
+        program = self.top / "program"
+        rows = "".join(
+            f"{case}) p='{' '.join(str(9 if v is None else v) for v in (*want, 0, 0, 0, 0) * 2)}';;\n"
+            for case, want in BO.DRIVER_CASES.items()
+        )
+        program.write_text(
+            f'#!/bin/sh\ncase "$2" in\n{rows}esac\n[ "$2" != {at} ] || {{ {wrong or "true"}; }}\n'
+            'echo "$1 $MESA_SHADER_CACHE_DISABLE ${LP_NUM_THREADS-unset}: $2: $p"\n'
+        )
+        program.chmod(0o755)
+        return BO.run_driver_cases(program, Path("/d.so"), {"PATH": "/usr/bin:/bin"})
+
+    def test_a_driver_that_dies_hangs_or_draws_nothing_is_refused(self) -> None:
+        lines = self.driver_cases()
+        self.assertEqual([line.split(": ")[1] for line in lines], list(BO.DRIVER_CASES))
+        with self.assertRaisesRegex(BO.Refused, "no pixels for case discarded: ''"):
+            self.driver_cases("exit 0")
+        with self.assertRaisesRegex(BO.Refused, "no pixels for case discarded"):
+            self.driver_cases('echo "x: steps: $p"; exit 0')  # another case's
+        with self.assertRaisesRegex(BO.Refused, "no pixels for case discarded"):
+            self.driver_cases('echo "x: discarded: $p" >&2; exit 0')
+        with self.assertRaisesRegex(BO.Refused, "no pixels for case discarded"):
+            self.driver_cases('p="${p% *}"')  # fifteen numbers
         with self.assertRaisesRegex(BO.Refused, "dies with signal 11.*discarded"):
-            run("kill -SEGV $$")
-        with self.assertRaisesRegex(BO.Refused, r"fails \(1\).*discarded: FAIL 7"):
-            run("echo FAIL 7; exit 1")
-        with mock.patch.object(
-            BO.subprocess,
-            "run",
-            side_effect=subprocess.TimeoutExpired("program", 120),
+            self.driver_cases("kill -SEGV $$")
+        with self.assertRaisesRegex(BO.Refused, r"fails \(2\).*discarded: no mmap"):
+            self.driver_cases("echo no mmap; exit 2")
+        with (
+            mock.patch.object(BO, "DRIVER_SECONDS", 0.5),
+            self.assertRaisesRegex(BO.Refused, "hangs.*discarded"),
         ):
-            with self.assertRaisesRegex(BO.Refused, "hangs.*steps"):
-                BO.run_driver_cases(program, Path("/d.so"), {})
+            self.driver_cases("exec sleep 5")
+
+    def test_a_driver_that_draws_a_wrong_pixel_is_refused(self) -> None:
+        for case, want in BO.DRIVER_CASES.items():
+            right = [9 if v is None else v for v in (*want, 0, 0, 0, 0) * 2]
+            for i in range(16):
+                pixels = [v + 3 * (i == at) for at, v in enumerate(right)]
+                words = "p='" + " ".join(map(str, pixels)) + "'"
+                if i % 8 < 4 and want[i % 4] is None:
+                    self.driver_cases(words, case)
+                    continue
+                with self.assertRaisesRegex(BO.Refused, f"case {case}, wrong"):
+                    self.driver_cases(words, case)
+        with self.assertRaisesRegex(BO.Refused, "case steps, wrong"):
+            self.driver_cases("p='10 9 nan 0.5 0 0 0 0 10 9 7 0.5 0 0 0 0'", "steps")
+
+    def test_the_driver_is_run_in_the_build_s_environment_only(self) -> None:
+        with mock.patch.dict(os.environ, {"LP_NUM_THREADS": "0"}):
+            lines = self.driver_cases()
+        self.assertEqual({line.split(": ")[0] for line in lines}, {"/d.so true unset"})
 
     def test_the_driver_that_is_kept_is_drawn_with_and_recorded(self) -> None:
         source = (REPO / "canon/stack/kit/build_ours.py").read_text()
@@ -661,19 +698,26 @@ class TheLavapipeRoute(unittest.TestCase):
         out = 'while [ "$1" != -o ]; do shift; done; '
         with self.assertRaisesRegex(BO.Refused, "cannot be checked.*glslangValidator"):
             prove()
-        tool(glslang, out + 'echo 0x1 > "$2"')
+        tool(glslang, 'all="$*"; ' + out + 'echo "$all" > "$2"')
         with self.assertRaisesRegex(BO.Refused, "cannot be checked.*bin/clang"):
             prove()
         tool(clang, "echo no such header; exit 1")
         with self.assertRaisesRegex(BO.Refused, "lavapipe-test"):
             prove()
-        program = "#!/bin/sh\\necho $2: PASS\\n"
-        tool(clang, out + f'printf \'{program}\' > "$2"; chmod 755 "$2"')
-        self.assertEqual(prove(), [f"{case}: PASS" for case in BO.DRIVER_CASES])
+        self.driver_cases()
+        tool(clang, out + f'cp {self.top}/program "$2"')
         self.assertEqual(
-            len(list((w / "test").glob("*.h"))),
-            len(BO.DRIVER_SHADERS),
+            [line.split(": ")[1] for line in prove()], list(BO.DRIVER_CASES)
         )
+        made = {h.name: h.read_text() for h in (w / "test").glob("*.h")}
+        self.assertEqual(len(made), len(BO.DRIVER_SHADERS))
+        for shader, macro in BO.DRIVER_SHADERS:
+            words = made[f"{shader}.{macro}.h" if macro else f"{shader}.h"].split()
+            self.assertEqual(
+                [x for x in words if x.startswith("-D")],
+                [f"-D{macro}"] if macro else [],
+            )
+            self.assertEqual(Path(words[-2]).name, shader)
         tool(glslang, "exit 1")
         with self.assertRaisesRegex(BO.Refused, "lavapipe-test-full.vert"):
             prove()
