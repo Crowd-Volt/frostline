@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"frostline/domain/lifecycle"
@@ -17,10 +18,13 @@ import (
 // answersGrace is how long an `up` holds for that server.
 const answersGrace = time.Duration(status.ControlGraceS * float64(time.Second))
 
-const (
-	unansweredWhy  = "nothing-answers"
-	unansweredNext = "frostline relaunch   (restarts the app and keeps its data)"
-)
+const unansweredWhy = "nothing-answers"
+
+// unansweredNext is the way out: a phone's supervisor starts that server once in its life, and `relaunch` keeps the supervisor.
+func unansweredNext(device string) string {
+	on := deviceWords(device)
+	return "frostline " + on + "down   (then frostline " + on + "up APP; relaunch keeps the old supervisor)"
+}
 
 // unanswered is what a person reads when the server did not come: the app may well stand, but no look and no tap would work.
 func unanswered(s *status.Session) string {
@@ -55,7 +59,7 @@ func (h *Up) awaitAnswers(ctx context.Context, grace time.Duration, key, session
 			return nil
 		}
 		if !*s.ControlDue || bound.Err() != nil {
-			return cliFail("launch-failed", unanswered(s), map[string]any{"why": unansweredWhy, "session": session, "next": unansweredNext})
+			return cliFail("launch-failed", unanswered(s), map[string]any{"why": unansweredWhy, "session": session, "next": unansweredNext(strings.TrimPrefix(key, soloKey))})
 		}
 		exited, stop := events.ExitChan(s.PID)
 		ended := false

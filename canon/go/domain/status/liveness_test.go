@@ -31,6 +31,10 @@ func TestAStatusPollDuringTheParkExecIsNotFailed(t *testing.T) {
 func TestAPhoneIsReadyOnceItAnswers(t *testing.T) {
 	const now = 1000.0
 	yes, no := true, false
+	refused := &Session{ControlDue: &no}
+	if !refused.Unanswered(Liveness{}) || refused.AnswersSoon(Liveness{}, now) {
+		t.Error("a server that will not come is awaited, or not missed, by a core that holds no channel")
+	}
 	silent, serves := make(chan struct{}), make(chan struct{})
 	close(serves)
 	for name, tc := range map[string]struct {

@@ -560,7 +560,7 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	} else if !s.soon {
 		rep.done = s.state == "ready"
 		if rep.done && s.silent != "" {
-			rep.stop = &waitStop{message: s.silent, extra: map[string]any{"why": unansweredWhy, "next": unansweredNext}}
+			rep.stop = &waitStop{message: s.silent, extra: map[string]any{"why": unansweredWhy, "next": unansweredNext(r.device)}}
 		}
 	}
 	return rep

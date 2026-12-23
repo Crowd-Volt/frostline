@@ -1,6 +1,7 @@
 package lifecycleverbs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -8,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"frostline/api/wire"
 	"frostline/domain/status"
 	"frostline/ports"
+	"frostline/ports/fake"
+	"frostline/service"
 )
 
 // answering is a ready phone whose control server serves from the look number serves on (0: never).
@@ -82,7 +86,7 @@ func TestReadyIsSaidOnceThePhoneAnswersLookAndTap(t *testing.T) {
 		if o.Code != tc.code || waited < tc.waited || waited > tc.atMost || !strings.Contains(message, tc.message) {
 			t.Errorf("%s: exit %d after %v s: %s", name, o.Code, waited, text)
 		}
-		if tc.code != 0 && (obj["next"] != unansweredNext || obj["error"] != "launch-failed") {
+		if tc.code != 0 && (obj["next"] != unansweredNext("") || obj["error"] != "launch-failed") {
 			t.Errorf("%s: %s", name, text)
 		}
 	}
@@ -121,8 +125,8 @@ func TestAnUpEndsOnceItsPhoneAnswers(t *testing.T) {
 		a := &answering{record: tc.record, known: tc.known, serves: tc.serves, changed: woken}
 		h := &Up{Sessions: a}
 		h.StatusHost = fakeHost{liveness: a.liveness}
-		f := h.awaitAnswers(t.Context(), answersGrace, "solo", "s1")
-		if a.looks != tc.looks || (f == nil) != (tc.refused == "") || (f != nil && (!strings.Contains(f.Message, tc.refused) || f.Next != unansweredNext)) {
+		f := h.awaitAnswers(t.Context(), answersGrace, soloKey, "s1")
+		if a.looks != tc.looks || (f == nil) != (tc.refused == "") || (f != nil && (!strings.Contains(f.Message, tc.refused) || f.Next != "frostline down   (then frostline up APP; relaunch keeps the old supervisor)")) {
 			t.Errorf("%s: %d looks, %+v", name, a.looks, f)
 		}
 	}
@@ -137,6 +141,44 @@ func TestAnUpEndsOnceItsPhoneAnswers(t *testing.T) {
 	cancel()
 	if f := h.awaitAnswers(gone, answersGrace, "solo", "s1"); f != nil {
 		t.Fatalf("the caller is gone: %+v", f)
+	}
+}
+
+// Both ways through `up` ask: a launch that is answered at once and one that is followed until it settles.
+func TestUpAsksWhetherItsPhoneAnswers(t *testing.T) {
+	t.Parallel()
+	const ready = `{"ok":true,"session":"s1","device":"d1","state":"ready","app":{}}`
+	for name, runtime := range map[string]*fake.Runtime{
+		"answered at once": {BootFn: func(ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
+			return ports.Launch{Done: fake.ReportOf(ready), Device: "d1"}, nil
+		}},
+		"followed": {
+			BootFn: func(ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
+				return ports.Launch{Session: "s1", Device: "d1", WaitS: 1}, nil
+			},
+			SettleFn: func(ports.RunAs, *ports.BootSpec, *ports.Launch, ports.Observed) (ports.Report, error) {
+				return fake.ReportOf(ready), nil
+			}},
+	} {
+		for _, serves := range []int{0, 1} {
+			a := &answering{record: readyRecord(map[string]any{"control_due": serves == 1, "device": "d1"}), known: true, serves: serves, changed: make(chan struct{})}
+			h := &Up{Runtime: runtime, Sessions: a}
+			h.Judge = func() service.Judge { return service.Judge{} }
+			h.StatusHost = fakeHost{liveness: a.liveness}
+			var out bytes.Buffer
+			c := &service.Request{Caller: service.Caller{Principal: member}, Stdout: &out, Stderr: &bytes.Buffer{}, Output: wire.OutputJSON, Args: folderArgs(t, "up", `{"target":"Demo"}`)}
+			reply, err := h.Handle(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := decode(t, out.String())
+			if serves == 1 && (reply.Code != 0 || o["ok"] != true) {
+				t.Errorf("%s: a phone that answers: exit %d, %v", name, reply.Code, o)
+			}
+			if serves == 0 && (reply.Code != 8 || o["error"] != "launch-failed" || o["next"] != "frostline --device d1 down   (then frostline --device d1 up APP; relaunch keeps the old supervisor)") {
+				t.Errorf("%s: a phone that will not answer: exit %d, %v", name, reply.Code, o)
+			}
+		}
 	}
 }
 

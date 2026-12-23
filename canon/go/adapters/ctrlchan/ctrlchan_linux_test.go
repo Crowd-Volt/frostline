@@ -111,6 +111,11 @@ func TestADialReachesOnlyTheSupervisorThatServes(t *testing.T) {
 		_, err := r.Dial(context.Background(), id)
 		return errors.Is(err, ErrNotServing)
 	})
+	select {
+	case <-r.Serving(id):
+		t.Fatal("a server that stopped is known to serve")
+	default:
+	}
 }
 
 func TestTheSupervisorEndingDropsItsChannel(t *testing.T) {
@@ -233,6 +238,11 @@ func TestChannelsLiveInTheFdStoreAndAreAdopted(t *testing.T) {
 	}
 	if n, readErr := syscall.Read(otherPeer, make([]byte, 1)); n != 0 || readErr != nil {
 		t.Fatalf("a refused stored descriptor stayed open: %d %v", n, readErr)
+	}
+	select {
+	case <-r2.Serving(id):
+	default:
+		t.Fatal("an adopted supervisor does not count as serving")
 	}
 	conn, err := r2.Dial(context.Background(), id)
 	if err != nil {
