@@ -1716,13 +1716,14 @@ def _machine_was() -> str:
 def cache_asked(out: dict[str, Any], layer: str | Path) -> str:
     """asks for the shared cache without a first start (there was no place for one), and says whether it is being built"""
     out['shared_cache'] = asked = kick_shared_cache(layer)
-    return 'the shared cache is being built' if asked.get('state') in ('building', 'queued') else 'the shared cache is NOT being built'
+    return {'building': 'the shared cache is being built', 'queued': 'the shared cache is being built', 'admitted': 'the shared cache is there'}.get(
+        str(asked.get('state')), 'the shared cache is NOT being built')
 
 
 def cache_lines(asked: dict[str, Any] | None) -> list[str]:
     """setup's last lines when no shared cache is being built: what that means for the person, why, and one line to copy. [] when one is, or
     the first start itself had it built, or the person switched it off. No line begins with `Next:`: the installer keeps those for its log."""
-    if asked is None or asked.get('state') in ('building', 'queued') or 'skipped' in asked:
+    if asked is None or asked.get('state') in ('building', 'queued', 'admitted') or 'skipped' in asked:
         return []
     why = asked.get('note') or asked.get('error') or 'no answer'
     first, _, then = str(asked.get('next') or 'frostline wait --for cache-ready').partition(', then ')

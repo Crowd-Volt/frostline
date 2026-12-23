@@ -187,6 +187,22 @@ class TheStateSaysIt(Machine):
         self.apart = "two file systems"
         self.assertEqual(F._shared_cache_state()["next"], F._bb().ONE_FILE_SYSTEM)
 
+    def test_a_full_disk_takes_no_cache_from_the_phones(self) -> None:
+        """`setup` said "without the shared cache" on a machine whose phones take the one that is there"""
+        self.apart = "no room"
+        with mock.patch.object(F, "_admitted_shared_cache", lambda: None):
+            asked = F._cache_kick_app(str(self.settings))["shared_cache"]
+            self.assertEqual((asked, len(self.spawned)), ({"state": "building"}, 1))
+        self.assertEqual(
+            F._cache_kick_app(str(self.settings))["shared_cache"]["state"], "admitted"
+        )
+        self.launch("one", 200, REFUSED)
+        F._cache_kick_app(str(self.settings))
+        self.assertEqual(len(self.spawned), 2)  # which says why none is made here
+        self.apart = None
+        F._cache_kick_app(str(self.settings))
+        self.assertEqual(len(self.spawned), 3)
+
     def test_the_last_launch_is_never_one_of_frostlines_own(self) -> None:
         for name, at in (("one", 200), ("build", 300), ("prep", 400)):
             took = {

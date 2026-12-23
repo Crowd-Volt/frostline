@@ -13969,7 +13969,7 @@ def cmd_prewarm(a):
         lease.release()
     out = {'ok': all(r['ok'] for r in rows), 'apps': rows, **({'box_turn': turn} if turn else {})}
     if getattr(a, 'cache', 'now') == 'later' and out['ok'] and INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off':
-        out['shared_cache'] = _cache_spawn(a.app[0], a.variant or '', why='setup')   # canon4.15
+        out['shared_cache'] = _cache_ask(a.app[0], a.variant or '', why='setup')   # canon4.15
     return out
 
 
@@ -14319,7 +14319,15 @@ def _cache_kick_app(app):   # start a build (or queue it behind an order pass); 
         return {'ok': True, 'skipped': 'shared cache off'}
     # the ordinary phone's, never the last build's variant. MEASURED 12-23: a phone once started with `noservices` made every install after it
     # build for a view no ordinary phone has: 2 minutes, "admitted", and every phone ran without it (2.0 GiB each)
-    return {'ok': True, 'shared_cache': _cache_spawn(app, '', why='setup (already set up)')}
+    return {'ok': True, 'shared_cache': _cache_ask(app, '', why='setup (already set up)')}
+
+
+def _cache_ask(app: str, variant: str, why: str) -> dict[str, Any]:
+    """setup's request for the shared cache. Where another one has no place, the one that is there and that launches take is the answer: a disk
+    that became full after the build takes nothing from the phones."""
+    if (no := _cache_impossible()) and _admitted_shared_cache() and not _refused_shared_cache():
+        return {'state': 'admitted', 'note': f'the shared cache is there; another has no place: {no[0]}'}
+    return _cache_spawn(app, variant, why=why)
 
 
 def _after_down():

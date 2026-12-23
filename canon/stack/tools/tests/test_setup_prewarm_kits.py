@@ -99,7 +99,7 @@ class PrewarmKits(unittest.TestCase):
 
     def test_setup_says_what_became_of_the_shared_cache_without_a_first_start(self) -> None:
         """MEASURED 12-23: beside three phones `setup` ended with exit 0, had asked for no cache, and said nothing about it"""
-        for self.asked, words in (({'state': 'queued'}, 'the shared cache is being built'),
+        for self.asked, words in (({'state': 'queued'}, 'the shared cache is being built'), ({'state': 'admitted'}, 'the shared cache is there'),
                                   ({'state': 'unavailable', 'note': 'two file systems'}, 'the shared cache is NOT being built'),
                                   ({'error': 'TimeoutExpired'}, 'the shared cache is NOT being built')):
             for answer in ({'ok': False, 'error': 'busy', 'message': 'm'}, {'ok': False, 'apps': [{'ok': False, 'error': 'full', 'message': 'm' * 400}]}):
@@ -108,7 +108,7 @@ class PrewarmKits(unittest.TestCase):
                     self.assertIn(words, self.first_start(answer)[1])
 
     def test_the_last_lines_say_what_a_missing_shared_cache_means_and_the_one_command(self) -> None:
-        for quiet in (None, {'state': 'building'}, {'state': 'queued'}, {'skipped': 'shared cache off'}):
+        for quiet in (None, {'state': 'building'}, {'state': 'queued'}, {'state': 'admitted'}, {'skipped': 'shared cache off'}):
             self.assertEqual(FS.cache_lines(quiet), [])
         for asked, why, change in (
                 ({'state': 'unavailable', 'note': 'no room', 'next': bgbuild.make_room(10)}, 'no room',
