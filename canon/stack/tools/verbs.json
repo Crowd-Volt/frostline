@@ -12798,7 +12798,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5]}
     ],
     "mutex": []
    }
