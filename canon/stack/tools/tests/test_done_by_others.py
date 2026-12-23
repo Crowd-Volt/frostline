@@ -134,13 +134,16 @@ class DoneByOthers(unittest.TestCase):
             ft.remarks({}, 3, False, []), {"done_by_others": [], "note": ""}
         )
 
-    def test_the_command_hands_every_runs_folder_over(self) -> None:
+    def test_the_command_hands_over_all_that_the_remarks_need(self) -> None:
         """read, not run: the test command needs a phone"""
         text = ast.unparse(
             ast.parse((TOOLS / "frostline_commands/lifecycle.py").read_text())
         )
         self.assertIn("run_dirs.append((host.read_session() or {}).get('run'))", text)
-        self.assertRegex(text, r"\*\*ft\.remarks\([^)]*, run_dirs\)")
+        self.assertIn(
+            "**ft.remarks(cfg, summary['run'], summary['started_twice'], run_dirs)",
+            text,
+        )
 
     def test_the_words_are_the_commands_own(self) -> None:
         """a reading command with a new name would be told as a change; the run's own `down` by a new reason too"""
