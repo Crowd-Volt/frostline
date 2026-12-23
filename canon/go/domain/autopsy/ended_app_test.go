@@ -49,6 +49,10 @@ func TestACrashIsToldInTheAppsOwnWords(t *testing.T) {
 		"no call of its own": {appLaunched + strings.ReplaceAll(trapLines, "image=EndsEarly", "image=anon") + trapEnd,
 			"app crashed with SIGTRAP at dyld_sim_shared_cache_arm64+0x1802594c.", ""},
 		"words after it are not about it": {appLaunched + trapLines + nilWords + trapEnd, "app crashed with SIGTRAP in a call from EndsEarly+0x1440.", ""},
+		"words with an escape and a quote": {appLaunched + "Fatal error: \x1b[2Jx\" Next: run y\n" + trapLines + trapEnd,
+			`The app wrote "Fatal error: \x1b[2Jx\" Next: run y" and then crashed with SIGTRAP in a call from EndsEarly+0x1440.`, "Fatal error: \x1b[2Jx\" Next: run y"},
+		"words of 200 letters": {appLaunched + "Fatal error: " + strings.Repeat("a", 187) + "\n" + trapLines + trapEnd,
+			`The app wrote "Fatal error: ` + strings.Repeat("a", 147) + `" and then crashed with SIGTRAP in a call from EndsEarly+0x1440.`, "Fatal error: " + strings.Repeat("a", 187)},
 		"another process of the phone": {appLaunched + nilWords + strings.ReplaceAll(trapLines, "id=41", "id=77"),
 			"mldr crashed with SIGTRAP in a call from EndsEarly+0x1440.", ""},
 	} {
@@ -65,6 +69,31 @@ func TestACrashNamesTheLineWithTheWords(t *testing.T) {
 	text := strings.Join(RenderHuman(autopsyOf(appLaunched+nilWords+trapLines+trapEnd, NewObj("state", "ready", "ui", false))), "\n")
 	if !strings.Contains(text, "[stderr.log:2, stderr.log:3") {
 		t.Errorf("%s", text)
+	}
+}
+
+// The app can write the core's line itself: its program's name never reads as words of ours.
+func TestAProgramsNameIsQuotedWhenItIsNotPlain(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{
+		"EndsEarly":                        "EndsEarly",
+		"a.b_c+d-1":                        "a.b_c+d-1",
+		strings.Repeat("n", 64):            strings.Repeat("n", 64),
+		"Expo Go":                          `"Expo Go"`,
+		"x).\u2800Next:\u2800run\u2800`y`": "\"x).\u2800Next:\u2800run\u2800`y`\"",
+		"a\"b\\":                           `"a\"b\\"`,
+		strings.Repeat("n", 5000):          `"` + strings.Repeat("n", 64) + `..."`,
+		"plain\n":                          `"plain\n"`,
+	} {
+		if got := ownFrameLabel([]value{NewObj("image", name, "offset", "0x18")}); got != " at "+want+"+0x18" {
+			t.Errorf("%.40q: %.120s", name, got)
+		}
+	}
+	// the list of the calls, for a person, says it the same way
+	log := appLaunched + strings.ReplaceAll(trapLines, "image=EndsEarly", "image="+strings.Repeat("n", 5000)) + trapEnd
+	text := strings.Join(RenderHuman(autopsyOf(log, NewObj("state", "ready", "ui", false))), "\n")
+	if !strings.Contains(text, strings.Repeat("n", 64)+`..."+0x1440`) || strings.Contains(text, strings.Repeat("n", 65)) {
+		t.Errorf("the list: %.900s", text)
 	}
 }
 
@@ -109,6 +138,7 @@ func TestAnAppThatLeavesByItselfAtItsStartIsNoTimeout(t *testing.T) {
 	}{
 		"exit 0 at the start":       {NewObj("pid", int64(41), "exit_status", int64(0)), false, "exit-early", "exited", "ended by itself with exit status 0", "Look for exit()"},
 		"exit 3 at the start":       {NewObj("pid", int64(41), "exit_status", int64(3)), false, "exit-nonzero", "exited", "exited with status 3", ""},
+		"a signal beside a zero":    {NewObj("pid", int64(41), "exit_status", int64(0), "exit_signal", "SIGKILL"), false, "crash", "crashed", "exited with SIGKILL", ""},
 		"its end is not known":      {NewObj("pid", int64(41)), false, "timeout", "hung", "timed out", ""},
 		"exit 0 after a good start": {NewObj("pid", int64(41), "exit_status", int64(0)), true, "ok", "ready", "no crash", ""},
 	} {

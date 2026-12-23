@@ -62,7 +62,7 @@ func RenderHuman(o *Obj) []string {
 		case truthy(fr.Get("symbol")):
 			loc = fr.Get("symbol")
 		case truthy(fr.Get("image")) && truthy(fr.Get("offset")):
-			loc = pyStr(fr.Get("image")) + "+" + pyStr(fr.Get("offset"))
+			loc = programName(pyStr(fr.Get("image"))) + "+" + pyStr(fr.Get("offset"))
 		default:
 			loc = firstTruthy(fr.Get("address"), "?")
 		}

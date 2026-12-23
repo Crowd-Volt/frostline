@@ -3,6 +3,7 @@ package autopsy
 import (
 	"fmt"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -76,12 +77,26 @@ func topFrameLabel(frames []value) string {
 		return pyStr(fr.Get("symbol"))
 	}
 	if truthy(fr.Get("image")) && truthy(fr.Get("offset")) {
-		return pyStr(fr.Get("image")) + "+" + pyStr(fr.Get("offset"))
+		return programName(pyStr(fr.Get("image"))) + "+" + pyStr(fr.Get("offset"))
 	}
 	if truthy(fr.Get("address")) {
 		return pyStr(fr.Get("address"))
 	}
 	return ""
+}
+
+var rxPlainName = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
+
+// programName is the name of a program in a line that the app can write too: whatever is no plain name is quoted and cut, so that it
+// never reads as words of ours (frostline_runs.program_name, which `up` uses, does the same).
+func programName(name string) string {
+	switch {
+	case rxPlainName.MatchString(name):
+		return name
+	case chars(name) > 64:
+		return strconv.Quote(head(name, 64) + "...")
+	}
+	return strconv.Quote(name)
 }
 
 // ownFrameLabel is where a crash is for the person who wrote the app, with the word before it: the place itself, or the nearest call
