@@ -307,7 +307,7 @@ def usage_extra(p, argv, message):
                 }
             if verb in ON_ONE_DEVICE and [x for x in argv if not x.startswith('-')] == [verb, unexpected] and re.fullmatch(NAMES.DEVICE_RE, unexpected):
                 nxt = f'frostline --device {unexpected} {verb}'   # `frostline down phone1`
-                return {'message': f'{verb} takes no name: {unexpected}. For the device {unexpected}: {nxt}', 'next': nxt}
+                return {'message': f'{verb} takes no name ({unexpected}): a device is named before the verb', 'next': nxt}
             unknown = [x for x in unexpected.split() if x.startswith('-')]
             hints = suggest_flags(p, verb, unknown)
             if hints:

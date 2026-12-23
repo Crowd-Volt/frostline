@@ -99,8 +99,8 @@ func TestAWordThatNamesADeviceIsAnsweredWithTheCommandForIt(t *testing.T) {
 		if usage.Next != c.next {
 			t.Errorf("%q: next is %q, want %q (%s)", c.argv, usage.Next, c.next, usage.Message)
 		}
-		if strings.Contains(c.next, "--device") && !strings.Contains(usage.Message, c.next) {
-			t.Errorf("%q: the message names no command: %s", c.argv, usage.Message)
+		if strings.Contains(c.next, "--device") != strings.Contains(usage.Message, "a device is named before the verb") {
+			t.Errorf("%q: the message does not go with it: %s", c.argv, usage.Message)
 		}
 	}
 }

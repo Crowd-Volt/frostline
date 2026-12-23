@@ -104,7 +104,7 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 		if name := strings.TrimSpace(strings.TrimPrefix(failure.message, "unrecognized arguments:")); slices.Contains(onOneDevice, verb) && slices.Equal(words(args), []string{verb, name}) && deviceName(name) {
 			// `frostline down phone1`: the person means a device, and the words before told nobody how to name one
 			result.Next = "frostline --device " + name + " " + verb
-			result.Message = verb + " takes no name: " + name + ". For the device " + name + ": " + result.Next
+			result.Message = verb + " takes no name (" + name + "): a device is named before the verb"
 			break
 		}
 		result.Suggestions = p.flagSuggestions(verbs, first, strings.TrimPrefix(failure.message, "unrecognized arguments:"))
