@@ -15373,7 +15373,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "beyond the age rule, also take the oldest of the remaining records until this many GB would be free (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds",
+     "help": "until this many GB would be free, also take the shared cache of the kit before this one, then beyond the age rule the oldest of the remaining records (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds",
      "metavar": "GB",
      "const": null,
      "reach": "none"
@@ -18485,7 +18485,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "accepted for symmetry with every other verb: the result is always one JSON object on stdout",
+     "help": "one JSON object on stdout (the default when stdout is not a terminal)",
      "metavar": null,
      "const": true,
      "reach": "none"

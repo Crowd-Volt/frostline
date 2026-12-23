@@ -143,6 +143,7 @@ def back(a: argparse.Namespace, host: Host) -> Result:
                 last, at = cur, time.time()
     hits = [hit] if hit else []
     missing = [""]  # what the newest look did not read
+    blank = [False]  # both looks are whole and have nothing to compare
     # active-density r7: the activity signal (prepared CA updates that damaged the screen), never a frame
     before_count = host.present_count(s)
     seen_px = [0.0]
@@ -187,6 +188,11 @@ def back(a: argparse.Namespace, host: Host) -> Result:
     def navigated() -> str | None:
         tree = host.get_tree(s)
         missing[0] = host.H.unread(tree) or host.H.unread(before)
+        blank[0] = (
+            not missing[0]
+            and host.nav_blank(before.get("nodes", []))
+            and host.nav_blank(tree.get("nodes", []))
+        )
         return host.nav_proven(before, tree)
 
     def changed() -> tuple[str | None, float]:
@@ -248,6 +254,15 @@ def back(a: argparse.Namespace, host: Host) -> Result:
             "you repeat it",
             screen_changed=seen_px[0] >= host.BACK_CHANGE_SHARE,
             truncated=True,
+            **(out | {"navigated": None}),
+        )
+    if not by and blank[0] and seen_px[0] >= host.BACK_CHANGE_SHARE:
+        raise host.Fail(
+            "timeout",
+            "cannot say whether the app went back: the screen changed, but it had no title, label or list to read, before or after; "
+            "the back input had been sent: check the screen before you repeat it",
+            screen_changed=True,
+            next="frostline look --out PATH   (a picture: see which page it is before you go back again)",
             **(out | {"navigated": None}),
         )
     if not by and seen_px[0] >= host.BACK_CHANGE_SHARE:

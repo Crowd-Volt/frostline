@@ -69,6 +69,7 @@ const (
 const (
 	notNavigatedNext = "frostline look   (where you are), then tap the screen's own close/back control (tap NAME)"
 	nothingBackNext  = "frostline look   (what is on this screen)"
+	backBlankNext    = "frostline look --out PATH   (a picture: see which page it is before you go back again)"
 	backTimeoutNext  = "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"
 	backCoveredNext  = "frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down"
 	// backForceNext is the CLI's way past a false "occluded"; Code Mode's d.key has no such option, so its callers never see it.
@@ -344,8 +345,10 @@ type stepBack struct { //nolint:govet // read order
 	was locator.NavSnapshot
 	// wasCut and cut are what was not read of the screen before the input, and of the newest one.
 	wasCut, cut *observe.TreeCut
-	tiles       []uint32
-	share       float64
+	// blank is two screens that were read whole and have nothing to compare: another page can not be told from the same one.
+	blank bool
+	tiles []uint32
+	share float64
 	// millisecond is one app millisecond on the host.
 	millisecond time.Duration
 }
@@ -391,6 +394,7 @@ func (s *stepBack) look(ctx context.Context) (string, error) {
 	}
 	now := locator.NavOf(screen.Locator)
 	s.cut = screen.Cut
+	s.blank = s.wasCut == nil && s.cut == nil && s.was.Blank() && now.Blank()
 	return locator.NavProven(&s.was, &now, 0, service.NavEvidence(s.wasCut, s.cut)), nil
 }
 
@@ -586,7 +590,7 @@ func (h *Back) run(ctx context.Context, o *opened, force bool) (Reply, error) {
 	call.Stages.Add("back_wait", time.Since(mark))
 	reply.Share = number(math.RoundToEven(step.share*1000) / 1000)
 	if by == "" {
-		failed := didNotNavigate(reply, step.share, aim.how, cmp.Or(step.cut, step.wasCut))
+		failed := didNotNavigate(reply, step.share, aim.how, cmp.Or(step.cut, step.wasCut), step.blank)
 		if covered != nil { // the hit test was right after all
 			failed.message += "; the hit test had said " + coverName(covered.by) + " covers the back control"
 		}
@@ -610,8 +614,9 @@ func seconds(took time.Duration) json.Number {
 }
 
 // didNotNavigate is the failure of a step that left the app on the same screen: changed pixels, nothing to go back to, or
-// nothing at all. cut is what was not read of the screens before and after it: then nobody can say whether the app went back.
-func didNotNavigate(reply *backReply, share float64, how string, cut *observe.TreeCut) *backFailure {
+// nothing at all. cut is what was not read of the screens before and after it, and blank says that both were read whole and have
+// nothing to compare: then nobody can say whether the app went back, and navigated is null.
+func didNotNavigate(reply *backReply, share float64, how string, cut *observe.TreeCut, blank bool) *backFailure {
 	out := &backFailure{reply: reply, sent: true, known: true, kind: "not-navigated", class: service.ClassNotNavigated}
 	switch {
 	case cut != nil:
@@ -619,6 +624,11 @@ func didNotNavigate(reply *backReply, share float64, how string, cut *observe.Tr
 		out.message = "cannot say whether the app went back: " + cut.Unread() +
 			"; the back input had been sent: check the screen before you repeat it"
 		out.extra = map[string]any{"navigated": nil, "truncated": true}
+	case blank && share >= backChangeShare:
+		out.kind, out.class, out.next, out.screenChanged = "timeout", service.ClassTimeout, backBlankNext, true
+		out.message = "cannot say whether the app went back: the screen changed, but it had no title, label or list to read, before or after" +
+			"; the back input had been sent: check the screen before you repeat it"
+		out.extra = map[string]any{"navigated": nil}
 	case share >= backChangeShare:
 		out.screenChanged, out.next = true, notNavigatedNext
 		out.message = "the screen changed but did not navigate back (its back controls, title and labels are the same)"

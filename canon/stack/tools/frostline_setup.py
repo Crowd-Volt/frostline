@@ -42,6 +42,7 @@ import lzma
 import os
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 import plistlib
 import posixpath
 import pwd
@@ -1684,6 +1685,34 @@ def _prewarm_kits():
     return kit, [k for k in done if isinstance(k, str)]
 
 
+def first_start_failed(why: str, *, slow: bool = False) -> None:
+    """Noted beside the kits whose first start worked: an update's self-test reads it (install.sh FIRST_START_PY). '' = a new first start
+    begins: what an earlier one left is no answer to it. SLOW: it ran out of time, which may be the machine's or the kit's."""
+    marker = _prewarm_core()[0]
+    try:
+        noted = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        noted = {}
+    noted = noted if isinstance(noted, dict) else {}
+    if not noted.pop('failed', None) and not why:
+        return
+    if why:
+        noted['failed'] = {'kit': _prewarm_kits()[0], 'why': why[:300], **({'slow': True} if slow else {})}
+    with contextlib.suppress(OSError):
+        marker.write_text(json.dumps(noted) + '\n')
+
+
+# what `up` answers when the machine had no place, no memory or no disk for a phone, the core restarted, or somebody ended the phone: that says
+# nothing about the kit. MEASURED 12-23: "all 4 devices in use" ended an update with "go back"
+NOT_THE_KITS = ('busy', 'full', 'disk', 'service_restarting', 'stopped')
+
+
+def _machine_was() -> str:
+    """how busy the last 5 minutes were: a start that ran out of time took about that long"""
+    load, cpus = os.getloadavg()[1], max(1, os.cpu_count() or 1)
+    return f"the machine was {'busy' if load > 0.75 * cpus else 'calm'} (load {load:.1f} on {cpus} CPUs)"   # 0.75: ORDER_LOAD_MAX
+
+
 def prewarm(a, ui, layer):
     """First-on-state work (base-layer fingerprint and verify, resource view, DNS-SD build, compile cache) through the
     real launcher, by launching the runtime's Settings app once. The user's first `frostline up` then costs what a
@@ -1696,6 +1725,7 @@ def prewarm(a, ui, layer):
                 if (Path(layer) / 'RuntimeRoot/Applications' / p / 'Info.plist').is_file()), None)
     if app is None:
         return {'skipped': 'no probe app in this runtime'}
+    first_start_failed('')
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
     apps = [str(app)] + [str(Path(x).resolve()) for x in (getattr(a, 'prewarm_app', None) or [])]
     out = {'app': str(app), 'apps': apps}
@@ -1727,15 +1757,24 @@ def prewarm(a, ui, layer):
         cache = 'now' if os.environ.get('FROSTLINE_SETUP_CACHE', 'later') == 'now' else 'later'
         argv = cli + ['_prewarm', '--shot', str(shot), '--cache', cache, '--order', order] + sum((['--app', x] for x in apps), [])
         argv += ['--variant', a.prewarm_variant] if getattr(a, 'prewarm_variant', '') else []
-        p = subprocess.run(argv, capture_output=True, text=True, env=env)
-        try:
-            r = json.loads(p.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            r = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
-        rows = r.get('apps') or []
-        first = rows[0] if rows else {}
+        out['launches'], slow = [], ''
+        for last in (False, True):   # a start that ran out of time may be the machine's or the kit's: one more says it more surely
+            p = subprocess.run(argv, capture_output=True, text=True, env=env)
+            try:
+                r: dict[str, Any] = json.loads(p.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                r = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
+            rows = r.get('apps') or []
+            first = rows[0] if rows else {}
+            out['launches'] += rows
+            if first.get('error') != 'timeout':
+                break
+            limit = f"{first.get('limit_s') or 0:.0f} s"
+            slow = f'iOS began and showed no home screen in {limit}' if first.get('began') else f'iOS had not begun after {limit}'
+            slow += f"{', twice' if last else ''}; {_machine_was()}"
+            stg.extra = '' if last else slow + '; once more'
+        stg.extra = ''
         out['up'] = {'ok': bool(first.get('ok')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
-        out['launches'] = rows
         out['first_frame_s'] = first.get('first_frame_s')
         out['custody'] = first.get('custody')
         out['view'] = first.get('view')
@@ -1756,10 +1795,17 @@ def prewarm(a, ui, layer):
                 except OSError:
                     pass
         elif r.get('error') == 'busy':
-            stg.warn('skipped: another session is running')
+            stg.warn(f'{slow}; the second try found another session running' if slow else 'skipped: another session is running')
+        elif isinstance(first, dict) and first.get('error') in NOT_THE_KITS:
+            stg.warn(f"no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:450])
         elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
+            first_start_failed(f"iOS did not reach the home screen: {first['refused']}")
             stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))
+        elif first.get('error') == 'timeout':
+            first_start_failed(slow, slow=True)
+            stg.warn(f"{slow}. The last start: {out['up']['message']}"[:450])
         else:
+            first_start_failed(f"iOS did not reach the home screen: {out['up']['message'] or 'the launch failed'}")
             stg.warn('no first screen (%s); run frostline doctor: when every row is ok, your apps may still start' % (out['up']['message'] or 'launch failed')[:450])   # 450: a unit's own last words fit (last_diagnostic_line's cap); 120 cut one to "refused: R"
     return out
 
@@ -2863,7 +2909,10 @@ def main(argv=None):
         res['log'] = ui.log_path
         shot = (res['prewarm'] or {}).get('screenshot')
         if prov.get('already'):
-            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if (res['prewarm'] or {'skipped': 1}).get('skipped') else ': first launch checked'),
+            first = res['prewarm'] or {'skipped': 1}
+            up = first.get('up')
+            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if first.get('skipped') else
+                                                ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up'),
                      '  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
         else:
             human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),

@@ -91,6 +91,7 @@ type Stream struct {
 	once    sync.Once
 	reach   uint64 // how far the tap writes now
 	seq     uint32
+	torn    bool       // the last look found half a header, or a record that is none
 	waits   bool       // this ring's tap waits for its readers' places, and says reach; an older one does neither
 	page    sync.Mutex // one write of the page at a time, so that a SNAPSHOT owed is asked for once
 
@@ -343,6 +344,7 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 		}
 		f, err := s.read()
 		s.moved()
+		s.torn = s.torn && err != nil
 		switch {
 		case err == nil && f != nil:
 			if out := s.accept(f); out != nil {
@@ -352,6 +354,9 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 		case errors.Is(err, errLost):
 			s.fellBehind(ctx, time.Now())
 			return nil, nil // and wait a poll: a guest that keeps the ring moving gets one page write per look
+		case errors.Is(err, errTorn) && !s.torn: // it may have met the tap in the middle of its header: the next look tells
+			s.torn = true
+			return nil, nil
 		case errors.Is(err, errTorn), errors.Is(err, errNewEpoch):
 			if s.ring != nil {
 				_ = s.ring.Close() // reopened on the next look, which asks for a SNAPSHOT
@@ -455,10 +460,10 @@ func (s *Stream) read() ([]byte, error) {
 		if err := s.copyOut(f, off+4); err != nil {
 			return nil, err
 		}
-		s.pos += 4 + n
 		if uint64(binary.BigEndian.Uint32(f)) != n-4 {
 			return nil, errTorn
 		}
+		s.pos += 4 + n
 		return f, nil
 	}
 }

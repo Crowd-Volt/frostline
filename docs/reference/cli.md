@@ -1530,7 +1530,8 @@ Flags
   --snapshot-days DAYS  an app-data snapshot older than this is stale (default 30)
   --older-than HOURS    only records older than this many hours (default 72)
   --keep N              always keep the newest N of each kind (default 20)
-  --free-to GB          also remove the oldest until this many GB are free
+  --free-to GB          also remove the previous kit's shared cache and the oldest records until
+                        this many GB are free
 
 See also
   frostline gc --help-all (every flag in full)
@@ -2444,8 +2445,7 @@ Flags
                           without saved data was started
   --no-gc                 keep every cached resource view
   -v, --verbose           show the tarball sha256
-  --json                  accepted for symmetry with every other verb: the result is always one
-                          JSON object on stdout
+  --json                  one JSON object on stdout (the default when stdout is not a terminal)
   -q, --quiet             print only the result and errors
 
 See also

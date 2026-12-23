@@ -49,6 +49,11 @@ type NavSnapshot struct {
 	Labels []string
 }
 
+// Blank reports a screen without any navigation evidence: two blank screens can not be told apart.
+func (s *NavSnapshot) Blank() bool {
+	return len(s.Back)+len(s.Titles)+len(s.Bars)+len(s.Lists)+len(s.Labels) == 0
+}
+
 func area(n *Node) float64 {
 	if len(n.Frame) != 4 {
 		return 0
