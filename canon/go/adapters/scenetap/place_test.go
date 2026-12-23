@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -79,6 +80,41 @@ func TestAReaderSaysHowFarItIs(t *testing.T) {
 		t.Fatalf("after Close the place is free and the other reader's stays: %+v", got)
 	}
 	_ = other.Close()
+}
+
+// pageCount counts the reader's writes of the page.
+type pageCount struct {
+	Frames
+	n atomic.Int32
+}
+
+func (c *pageCount) EditPage(ctx context.Context, name string, size int, wait time.Duration, create bool, edit func([]byte)) error {
+	c.n.Add(1)
+	return c.Frames.EditPage(ctx, name, size, wait, create, edit) //nolint:wrapcheck // the fake passes it on
+}
+
+// Small messages are read without a word about each: only the beat says how far the reader is.
+func TestSmallMessagesCostNoPageWrites(t *testing.T) {
+	dir, d := openDir(t)
+	w := newRing(t, dir, 1<<20, 5)
+	c := &pageCount{Frames: d}
+	s, err := Open(t.Context(), c, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	start := time.Now()
+	w.put(t, frame(tagHello, 1))
+	w.put(t, seqFrame(tagSnapshot, 1, 10))
+	for range 500 {
+		w.put(t, frame(tagClock, 1))
+	}
+	for range 502 {
+		next(t, s)
+	}
+	if most := 2 + int32(time.Since(start)/BeatEvery); c.n.Load() > most { //nolint:gosec // a few
+		t.Fatalf("%d page writes for 502 small messages, at most %d", c.n.Load(), most)
+	}
 }
 
 // The page as this side writes it: the tap's own test reads the same bytes (canon/stack/runner/tests/test_scene_tap.py,
@@ -169,10 +205,13 @@ func TestPlacesAreTakenAndFreed(t *testing.T) {
 	})
 	t.Run("a page of anything", func(t *testing.T) {
 		p, n := bytes.Repeat([]byte{0xff}, demandSize), neighbours{}
-		n.say(p, me, at, t0)
-		n.say(p[:placeAt], me, at, t0) // too short for places: nothing
-		if n.say(p, 0, at, t0); mine(p) != 0 {
+		if n.say(p, me, at, t0); mine(p) != 0 {
 			t.Fatalf("in place %d", mine(p))
+		}
+		was := bytes.Clone(p)
+		n.say(p[:placeAt+places*placeSize-1], me, at, t0) // too short for the places: nothing
+		if n.say(p, 0, at, t0); !bytes.Equal(p, was) {    // and nothing for a reader without a name
+			t.Fatal("the page changed")
 		}
 	})
 }
