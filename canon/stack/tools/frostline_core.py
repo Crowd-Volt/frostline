@@ -10302,6 +10302,11 @@ def nav_proven(before: dict[str, Any], after: dict[str, Any]) -> str | None:
     return 'navigation' if proven else None
 
 
+def nav_blank(nodes: list[dict[str, Any]]) -> bool:
+    """a screen without any navigation evidence: two such screens can not be told apart (Go's NavSnapshot.Blank)"""
+    return not any((*nav_sig(nodes), *nav_ids(nodes), screen_sig(nodes)))
+
+
 
 
 def back_edge(o, size=None):

@@ -687,3 +687,42 @@ func TestBackNeedsMoreThanAPartOfTheScreen(t *testing.T) {
 		}
 	}
 }
+
+// 12-23 (MEASURED, an app whose pages have no text at all): the edge swipe went back, and the answer said "did not navigate back (its
+// back controls, title and labels are the same)" about two screens that have none. The pixels alone prove no step back, so it still
+// fails, but as one that nobody can judge. What was not read comes first: a screen that is empty because it was cut is not blank.
+func TestABackBetweenPagesWithNothingToReadIsNotJudged(t *testing.T) {
+	clock := named("9:41", 60, 30, false)
+	clock.StatusBar = true
+	blank, ranOut := []locator.Node{clock, named("", 201, 437, false)}, &observe.TreeCut{Unfinished: true}
+	const empty, unread = "it had no title, label or list to read", "part of the app was not read"
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		before, after       []locator.Node
+		cutBefore, cutAfter *observe.TreeCut
+		repaint, code       int
+		says, navigated     string
+	}{
+		"nothing to read before or after":  {blank, blank, nil, nil, 40, 5, empty, "null"},
+		"blank and the first look was cut": {blank, blank, ranOut, nil, 40, 5, unread, "null"},
+		"blank and the last look was cut":  {blank, blank, nil, ranOut, 40, 5, unread, "null"},
+		"blank and both were cut":          {blank, blank, ranOut, ranOut, 40, 5, unread, "null"},
+		"blank, and nothing moved":         {blank, blank, nil, nil, 0, 15, "nothing to go back to", "false"},
+		"the same labels are read twice":   {generalScreen(), generalScreen(), nil, nil, 40, 15, "did not navigate back", "false"},
+		"blank, and back to labels":        {blank, generalScreen(), nil, nil, 40, 0, `"ok":true`, "true"},
+	} {
+		b := newBox(t)
+		b.app = &appScreen{screens: [][]locator.Node{tc.before, tc.after}, cuts: []*observe.TreeCut{tc.cutBefore, tc.cutAfter}, repaint: tc.repaint}
+		got := b.run("one", "key", "back")
+		if got.outcome.Code != tc.code || len(b.sent) != 1 {
+			t.Errorf("%s: %+v, %d plans, %s", name, got.outcome, len(b.sent), got.raw)
+		}
+		for _, want := range []string{tc.says, `"navigated":` + tc.navigated} {
+			if !strings.Contains(got.raw, want) {
+				t.Errorf("%s: no %q in %s", name, want, got.raw)
+			}
+		}
+		if cut := tc.cutBefore != nil || tc.cutAfter != nil; strings.Contains(got.raw, `"truncated":true`) != cut || cut && strings.Contains(got.raw, empty) {
+			t.Errorf("%s: cut and blank are mixed up in %s", name, got.raw)
+		}
+	}
+}
