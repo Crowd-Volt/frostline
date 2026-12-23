@@ -128,9 +128,13 @@ func TestAdmitCountsStartingDevices(t *testing.T) {
 	starting := `"state":"launching","prefix":"/s/dn-bbbbbb/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5`
 	sessions["d2"] = `{"id":"s-3","device":"d2","unit":"ios-linux-app-h85-I-20261214T072600Z-aaaaaa",` + starting + `}`
 	sessions["d3"] = `{"id":"s-4","device":"d3","unit":"ios-linux-app-h85-I-20261214T072601Z-bbbbbb",` + starting + `}`
-	obj := admitCall(t, sessions, `{}`, func(_ context.Context, units []load.Unit) (load.Sample, error) { return quietBox(units), nil }, nil)
+	obj := admitCall(t, sessions, `{}`, func(_ context.Context, units []load.Unit) (load.Sample, error) {
+		s := quietBox(units)
+		s.Host.VCPUs = 4
+		return s, nil
+	}, nil)
 	if obj["admit"] != false || obj["reason"] != string(load.ReasonStarting) {
-		t.Fatalf("2 starting on 8 vCPUs (pace %d): want starting, got %v", load.StartPace(8), obj)
+		t.Fatalf("2 starting on 4 vCPUs (pace %d): want starting, got %v", load.StartPace(4), obj)
 	}
 }
 
@@ -201,10 +205,10 @@ func TestHeldPlacesPaceABurstOfUps(t *testing.T) {
 			t.Fatalf("%s without --hold: %v", dev, obj)
 		}
 	}
-	for i, dev := range []string{"b1", "b2", "b3"} {
+	for i, dev := range []string{"b1", "b2", "b3", "b4", "b5"} {
 		obj := ask(t, h, `{"for_device":"`+dev+`","hold":true}`)
-		if want := i < 2; obj["admit"] != want || (!want && obj["reason"] != "starting") {
-			t.Fatalf("%s (%d held before it): admit %v reason %v, want admit %v (pace 2 on 8 vCPUs)", dev, i, obj["admit"], obj["reason"], want)
+		if want := i < 4; obj["admit"] != want || (!want && obj["reason"] != "starting") {
+			t.Fatalf("%s (%d held before it): admit %v reason %v, want admit %v (pace 4 on 8 vCPUs)", dev, i, obj["admit"], obj["reason"], want)
 		}
 	}
 	if obj := ask(t, h, `{"for_device":"b1","hold":true}`); obj["admit"] != true {
@@ -230,11 +234,11 @@ func TestHeldPlacesCountTheirCPU(t *testing.T) {
 func TestAHeldPlaceEndsAtItsSessionOrItsHold(t *testing.T) {
 	now := time.Unix(1100, 0)
 	h := &Admit{}
-	burstBox(t, h, map[string]string{}, 8, 0.8, &now)
+	burstBox(t, h, map[string]string{}, 4, 0.8, &now)
 	ask(t, h, `{"for_device":"b1","hold":true}`)
 	ask(t, h, `{"for_device":"b2","hold":true}`)
 	ready := `"state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5`
-	burstBox(t, h, map[string]string{"b1": `{"id":"s-1","device":"b1","unit":"` + loadUnitD1 + `",` + ready + `}`}, 8, 0.8, &now)
+	burstBox(t, h, map[string]string{"b1": `{"id":"s-1","device":"b1","unit":"` + loadUnitD1 + `",` + ready + `}`}, 4, 0.8, &now)
 	if obj := ask(t, h, `{"for_device":"b3","hold":true}`); obj["admit"] != true {
 		t.Fatalf("b1's session is written, so only b2 holds a place: %v", obj)
 	}
@@ -257,7 +261,7 @@ func TestAHeldPlaceEndsWithItsUp(t *testing.T) {
 		Inode: func(pid int) (uint64, bool) { ino, ok := running[pid]; return ino, ok },
 		Runs:  func(pid int, ino uint64) bool { return running[pid] == ino },
 	}
-	burstBox(t, h, map[string]string{}, 8, 0.8, &now)
+	burstBox(t, h, map[string]string{}, 4, 0.8, &now)
 	askAs := func(args string, pid int32) map[string]any {
 		t.Helper()
 		var out statusOut
@@ -336,11 +340,11 @@ func TestAStuckStartNoLongerHoldsTheLine(t *testing.T) {
 	}
 	const u1, u2, u3 = "ios-linux-app-h85-I-20261214T072541Z-b00001", "ios-linux-app-h85-I-20261214T072541Z-b00002", "ios-linux-app-h85-I-20261214T072541Z-b00003"
 	h := &Admit{}
-	burstBox(t, h, map[string]string{"hung1": doc("hung1", u1, 11*time.Minute), "hung2": doc("hung2", u2, 40*time.Minute)}, 8, 0.8, &now)
+	burstBox(t, h, map[string]string{"hung1": doc("hung1", u1, 11*time.Minute), "hung2": doc("hung2", u2, 40*time.Minute)}, 4, 0.8, &now)
 	if obj := ask(t, h, `{"for_device":"n1"}`); obj["admit"] != true {
 		t.Fatalf("2 launches stuck past %v on a pace of 2: want admit, got %v", startingHold, obj)
 	}
-	burstBox(t, h, map[string]string{"s1": doc("s1", u1, 3*time.Minute), "s2": doc("s2", u2, 3*time.Minute), "hung": doc("hung", u3, 11*time.Minute)}, 8, 0.8, &now)
+	burstBox(t, h, map[string]string{"s1": doc("s1", u1, 3*time.Minute), "s2": doc("s2", u2, 3*time.Minute), "hung": doc("hung", u3, 11*time.Minute)}, 4, 0.8, &now)
 	obj := ask(t, h, `{"for_device":"n1"}`)
 	why, _ := obj["why"].(string)
 	if obj["admit"] != false || obj["reason"] != "starting" || !strings.Contains(why, "frostline down hung") {
@@ -356,14 +360,14 @@ func TestAStuckStartNoLongerHoldsTheLine(t *testing.T) {
 	burstBox(t, h, map[string]string{
 		"relaunched": rec("relaunched", u1, "relaunching", `,"relaunch_t0":`+fmt.Sprint(now.Add(-5*time.Second).Unix())),
 		"claimed":    rec("claimed", u2, "launching", `,"standby":{"claimed_at":`+fmt.Sprint(now.Add(-3*time.Second).Unix())+`,"claim_bundle_id":"com.example.a"}`),
-	}, 8, 0.8, &now)
+	}, 4, 0.8, &now)
 	obj = ask(t, h, `{"for_device":"n1"}`)
 	why, _ = obj["why"].(string)
 	if obj["admit"] != false || obj["reason"] != "starting" || obj["stuck"] != nil || strings.Contains(why, "frostline down") {
 		t.Fatalf("a relaunch 5 s ago and a claim 3 s ago, both with a 2 h old t_up, on a pace of 2: want a wait for starting that names no one, got %v", obj)
 	}
 	// A start past the hold in any state but launch-pending is not counted, and not named either: its next step is not `down`.
-	burstBox(t, h, map[string]string{"r1": rec("r1", u1, "relaunching", `,"relaunch_t0":`+old), "r2": rec("r2", u2, "booting", "")}, 8, 0.8, &now)
+	burstBox(t, h, map[string]string{"r1": rec("r1", u1, "relaunching", `,"relaunch_t0":`+old), "r2": rec("r2", u2, "booting", "")}, 4, 0.8, &now)
 	if obj := ask(t, h, `{"for_device":"n1"}`); obj["admit"] != true || obj["stuck"] != nil {
 		t.Fatalf("a relaunch and a boot both 2 h old: want admit naming no one, got %v", obj)
 	}

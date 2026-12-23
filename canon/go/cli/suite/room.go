@@ -20,7 +20,7 @@ import (
 // half of it once (room to spare: in the runs below, past the flows' first and last minute, no read was under half the line). While
 // it is not, the device waits, and says the pressure and when the flows left should be done at their pace. Once no flow waits for a device
 // it is not started at all. Its up asks the box with --queue roomQueue: the box's own CPU, start pace and memory checks still hold,
-// and its line still paces starts (two at once on 8 vCPUs, each a few seconds), but an up it holds for CPU is answered within
+// and its line still paces starts (four at once on 8 vCPUs, each a few seconds), but an up it holds for CPU is answered within
 // roomQueue instead of up to 600 s later, without a word (12-17, 4 vCPU: one such up answered 450 s later, when no flow was left);
 // an up refused as full waits for room as before, in roomWait, saying why. With --queue 1 every start-pace refusal came back to
 // the suite and waited its 15 s retry pause: the seventh device of 8 vCPU joined after 213 s (12-17, lab 8).
