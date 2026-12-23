@@ -10643,6 +10643,14 @@ def main(config=DEFAULT_CONFIG):
                     'mechanism': '23F77 GLEngine _gleClipPoly entry branch (LC_UUID + entry-byte SHA-256 checked, run-time trampoline); '
                                  'after the genuine clip, output vertices with clip x/y == +-w get window x/y rounded to the integer '
                                  'when within 1/64 px'}
+                # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
+                # object. FROSTLINE_LOG_OBJECTS=0 = off.
+                lo_source = observer_o2('log-objects-compile', 'log_objects.m')
+                record['log_objects'] = {'source_sha256': sha(lo_source), 'table_sha256': sha(SRC / 'linux-ui-observer/fl_log_objects.h'),
+                    'entry_patch_sha256': sha(SRC / 'linux-ui-observer/entry_patch.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'env': 'FROSTLINE_LOG_OBJECTS=0 (off)',
+                    'mechanism': 'os_log_create entry branch (the exported symbol, its four entry instructions checked); an answer of '
+                                 'OS_LOG_DISABLED becomes a copy of it, one for each subsystem and category'}
                 # metal-batch-13: AVPlayer's video consumer stops its QoS ladder at non-droppable frames (I-frames only froze video
                 # for good when in-app decoding fell behind). On by default (root 12-11, with #2242); FROSTLINE_VIDEO_QOS_GUARD=0 turns it off.
                 vq_source = observer_o2('vmc-qos-guard-compile', 'vmc_qos_guard.m')
