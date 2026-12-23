@@ -65,7 +65,8 @@ class Kit:
         self.root = Path(t.name)
         self.home, self.state, self.cache = self.root / 'kit', self.root / 'state', self.root / 'cache'
         fake = F.fake(status=fake_status)
-        fake['capabilities']['libdyld_in_prebuilt_cache_only']['value'] = fake_folder != FAKE
+        if fake_folder != FAKE:
+            F.with_own_cache(fake)
         self.pins = {DEFAULT: F.doc(F.DEFAULT_KEY)['pins']['base_layer']['inventory_sha256']}
         F.kit_tree(self.home, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: fake})
         for name in ('frostline_derive.py', 'frostline_runtimes.py'):

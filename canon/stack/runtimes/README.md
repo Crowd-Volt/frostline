@@ -77,6 +77,10 @@ A change that adds or edits such a line renews the baseline, once each new numbe
 The offset audit tracks hexadecimal literals of five digits or more. The descriptor excludes fixtures, tests, generated receipts and other paths listed in its audit settings. Other extensions
 and paths such as `canon/valtools` are outside the audit.
 
+`dyld_cache.mode` says where a launch gets its libraries: `optional` (26.5: files, and a cache Frostline builds from them), or `required`
+(27.2: they exist only in the cache the runtime brings, `dyld_cache.uuid`; a launch without that cache is refused). `required` and the
+capability `libdyld_in_prebuilt_cache_only` must agree, and `own_cache()` is what a caller asks.
+
 Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up and derived only on request
 (`--key`) and never prewarmed, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`
 (`base_layer.full_manifest_sha256`, `additions` receipt chain and trampolines file) and `capabilities` (named behavioural

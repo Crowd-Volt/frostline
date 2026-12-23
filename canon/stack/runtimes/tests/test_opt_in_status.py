@@ -75,6 +75,31 @@ class LoaderOptIn(unittest.TestCase):
             if d['capabilities']['libdyld_in_prebuilt_cache_only']['value']:
                 self.assertIn('simruntime/Contents/Resources/RuntimeRoot', S.layer_dir(Path('/c'), d['runtime']['cache_key']).as_posix() + '/RuntimeRoot')
 
+    def test_the_descriptor_says_who_brings_the_library_cache(self):
+        rd = S.RD
+        self.assertIsNone(rd.own_cache(F.doc(F.DEFAULT_KEY)))   # 26.5: files, and a cache Frostline may build from them
+        self.assertEqual(rd.own_cache(F.doc('ios-27.2-24B8117')), {'directory': 'System/Library/Caches/com.apple.dyld',
+                                                                   'stem': 'dyld_sim_shared_cache_arm64', 'uuid': 'c54ad6fa9ff23edb9c8a53a82682d342'})
+        own = F.with_own_cache(F.fake(status='opt-in'))
+        self.assertEqual(rd.validate_descriptor(own), [])
+        self.assertEqual(rd.layer_path(own), F.FAKE_SETUP_KEY + '.simruntime/Contents/Resources')
+        self.assertEqual(rd.layer_path(F.fake()), F.FAKE_SETUP_KEY)
+
+        def wrong(change, base=own):
+            d = json.loads(json.dumps(base))
+            change(d['dyld_cache'], d['capabilities']['libdyld_in_prebuilt_cache_only'])
+            return [e.split(':')[0] for e in rd.validate_descriptor(d)]
+        for uuid in (None, '', 'C' * 32, 'c' * 31, 'c' * 32 + '\n', 7):
+            self.assertEqual(wrong(lambda c, cap, u=uuid: c.update(uuid=u)), ['dyld_cache.uuid'], uuid)
+        self.assertEqual(wrong(lambda c, cap: c.pop('uuid')), ['dyld_cache.uuid'])
+        self.assertEqual(wrong(lambda c, cap: c.pop('cache_stem')), ['dyld_cache.cache_stem'])
+        # the measured fact and the launch rule never say two things
+        self.assertEqual(wrong(lambda c, cap: cap.update(value=False)), ['dyld_cache.mode'])
+        self.assertEqual(wrong(lambda c, cap: (c.update(mode='optional'), c.pop('uuid'))), ['dyld_cache.mode'])
+        plain = F.fake()
+        self.assertEqual(wrong(lambda c, cap: cap.update(value=True), plain), ['dyld_cache.mode'])
+        self.assertEqual(wrong(lambda c, cap: c.update(uuid='c' * 32), plain), ['dyld_cache.uuid'])
+
     def test_status_looks_where_the_runtime_lies(self):
         runtime = 'ios-27.2-24B8117-arm64'
         checked = []
