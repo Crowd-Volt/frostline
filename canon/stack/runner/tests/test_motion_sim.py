@@ -8,9 +8,10 @@ text_input.m and run.py use it.
 2. Attitude: the yaw taken away by unyaw reads 0 and keeps roll and pitch; heading of the rest attitude is 270 (the
    right edge points north, so the top points west), and a quarter turn moves it by 90.
 3. Mutation: removing each check in a copy of the header makes the test program fail.
-4. Wiring: motion_sim.m serves the header's sample, only in apps whose bundle id is not Apple's, and checks CoreMotion's
-   initializer type encodings before it replaces anything; text_input.m routes sensor-motion to it outside the hosted
-   tree; run.py links it into the observer.
+4. Whose process: fl_app_name.h, compiled as each library has it, with the environments that launcher.c gives.
+5. Wiring: motion_sim.m serves the header's sample, only in apps whose bundle id is not Apple's, and checks CoreMotion's
+   initializer type encodings before it replaces anything; text_input.m routes sensor-motion to it in both libraries;
+   run.py links it into both (test_app_code_pieces.py).
 On a lab only: an app reads the sample `frostline device motion set` sent."""
 import re
 import shutil
@@ -130,6 +131,39 @@ class Sample(unittest.TestCase):
                     self.assertNotEqual(r.returncode, 0, 'mutation survived: ' + old)
 
 
+NAME_PROGRAM = r'''
+#include <stdio.h>
+#include "fl_app_name.h"
+int main(void) { printf("%s|%d", fl_app_name(), fl_app_is_theirs()); return 0; }
+'''
+APP, RUNNER = 'dev.example.app', 'dev.example.suite.xctrunner'
+# who -> (the library's define, XPC_SERVICE_NAME, LINUX_UI_OBSERVER_BUNDLE, the name, a person's app?)
+PROCESSES = {
+    'the app that up starts': ((), APP, APP, APP, True),
+    'one of Apple\'s that up starts': ((), 'com.apple.Preferences', 'com.apple.Preferences', 'com.apple.Preferences', False),
+    'an app without any name': ((), None, None, '', False),
+    'the app under a UI test': (('-DFROSTLINE_HOSTED_TREE=1',), 'UIKitApplication:' + APP, RUNNER, APP, True),
+    'the camera in the app under a UI test': ((), 'UIKitApplication:' + APP, RUNNER, APP, True),
+    'a view service started as an app': (('-DFROSTLINE_HOSTED_TREE=1',), 'UIKitApplication:com.apple.SafariViewService', APP, 'com.apple.SafariViewService', False),
+    'an extension': (('-DFROSTLINE_HOSTED_TREE=1',), APP + '.share', APP, '', False),
+    'a view service': (('-DFROSTLINE_HOSTED_TREE=1',), 'com.apple.uikit.viewservice', APP, '', False),
+}
+
+
+class WhoseProcess(unittest.TestCase):
+    def test_each_process_knows_its_app(self):
+        if not cc():
+            self.skipTest('no host C compiler')
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'n.c').write_text(NAME_PROGRAM)
+            for who, (define, job, started, name, theirs) in PROCESSES.items():
+                with self.subTest(who):
+                    subprocess.run([cc(), '-std=gnu11', '-Wall', '-Wextra', '-Werror', *define, '-I', str(OBS), d + '/n.c', '-o', d + '/n'], check=True)
+                    env = {k: v for k, v in (('XPC_SERVICE_NAME', job), ('LINUX_UI_OBSERVER_BUNDLE', started)) if v is not None}
+                    got = subprocess.run([d + '/n'], capture_output=True, text=True, check=True, env=env).stdout
+                    self.assertEqual(got, '%s|%d' % (name, theirs))
+
+
 class Wiring(unittest.TestCase):
     def setUp(self):
         self.shim = SHIM.read_text()
@@ -145,8 +179,7 @@ class Wiring(unittest.TestCase):
 
     def test_third_party_apps_only_and_layouts_checked_first(self):
         init = self.body('__attribute__((constructor)) static void motion_sim_init(void)')
-        self.assertIn('!strncmp(bundle, "com.apple.", 10)', init)
-        self.assertLess(init.index('strncmp(bundle'), init.index('method_setImplementation'))
+        self.assertLess(init.index('if (!fl_app_is_theirs())'), init.index('method_setImplementation'))
         for cls in ('CMAccelerometerData', 'CMGyroData', 'CMMagnetometerData', 'CMDeviceMotion'):
             self.assertLess(re.search(r'layout_ok2?\("%s"' % cls, init).start(), init.index('method_setImplementation'))
         # device motion's internal part: iOS 27's 24 bytes by reference, or iOS 26's 16 bytes of floats in registers
@@ -159,8 +192,8 @@ class Wiring(unittest.TestCase):
     def test_command_route(self):
         ti = TEXT_INPUT.read_text()
         at = ti.index('[verb isEqualToString:@"sensor-motion"]')
-        self.assertLess(ti.rindex('#if !FROSTLINE_HOSTED_TREE', 0, at), at)
-        self.assertGreater(ti.rindex('#if !FROSTLINE_HOSTED_TREE', 0, at), ti.rindex('#endif', 0, at))
+        # the app under a UI test has this file in FrostlineHostedTree.dylib: the route stands there too
+        self.assertLess(ti.rindex('#if !FROSTLINE_HOSTED_TREE', 0, at), ti.rindex('#endif', 0, at))
         self.assertIn('fl_motion_command(argument, result);', ti[at:at + 300])
 
     def test_linked_into_the_observer(self):

@@ -226,7 +226,7 @@ class RollbackSwitches(unittest.TestCase):
                 self.assertEqual([rows[s] for s in switches if s in rows], [places], (piece, switches))
             else:
                 without.add(piece)
-        self.assertEqual(without, {'swift_deadline.m'})   # nobody wants pauses that return at once
+        self.assertEqual(without, {'swift_deadline.m', 'motion_sim.m'})   # nobody wants pauses that return at once; sensors: `device motion rest`
 
     def test_the_launcher_hands_displayhost_environment_to_every_child(self):
         launcher = (self.runtime / 'arm-display/launcher.c').read_text(errors='replace')

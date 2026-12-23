@@ -842,6 +842,10 @@ def stage_launch(
             "version": None,
             "embedded_js_bundle": False,
         }
+        if x.get(
+            "under_test"
+        ):  # a UI test: the app above is its runner, this one the app it tests
+            s["app"]["under_test"] = x["under_test"]
         s["xct"] = x["config"]
         if (
             x["mode"] == "hosted"

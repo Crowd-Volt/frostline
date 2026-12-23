@@ -1339,6 +1339,11 @@ def _cmd_test(
                     "app_name": receipt["app_name"],
                     "config": str(cpath),
                     "mode": c["mode"],
+                    "under_test": {
+                        k: v
+                        for k, v in (c.get("ui_target") or {}).items()
+                        if k in ("app_name", "bundle_id", "executable")
+                    },
                 },
             )
         )

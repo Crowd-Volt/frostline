@@ -414,7 +414,8 @@ APP_SCREEN_PIECES = {'symbol_names.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gradi
                      'rb_shadow_guard.m': ['-fobjc-arc', '-fblocks', '-O2'],
                      # on a phone without Metal: Core Image on the CPU, large OpenGL textures, OpenGL at the edge of the screen
                      'ci_context.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gl_clip_edge.m': ['-fobjc-arc', '-fblocks', '-O2'],
-                     'gl_texture_limit.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-deprecated-declarations']}
+                     'gl_texture_limit.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-deprecated-declarations'],
+                     'motion_sim.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-unused-parameter', '-DFROSTLINE_HOSTED_TREE=1']}   # there on in the app under a UI test only
 
 
 def observer_addition_sources(src):
