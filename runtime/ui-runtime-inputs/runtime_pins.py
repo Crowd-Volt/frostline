@@ -42,8 +42,12 @@ INVENTORIES = RD.base_layer_inventories()   # fingerprint -> (build, version, ma
 ADDITIONS = RD.additions_pins()
 digest = RD.pins_digest
 LINK_VERSIONS = tuple(RD.runtime_values()[k] for k in ('link_min_version', 'link_sdk_version'))   # the default's (ui-frame-probe)
-# everything a verifier reading these pins depends on; view_cache and base_layer_cache key on it (#1255 review R6/R7)
-PINS_DIGEST = digest({'default_build': DEFAULT_BUILD, 'manifests': MANIFESTS, 'additions': ADDITIONS})
+
+
+def pins_digest_of(builds):
+    """What a verifier that meets records of the runtime BUILDS alone depends on: their own rows. view_cache keys a view on it (#1255 review
+    R7), and a pin for another runtime leaves that key, and so the view of every machine, as it is."""
+    return digest({str(b): {'manifest': MANIFESTS.get(b), 'additions': ADDITIONS.get(b)} for b in builds})
 
 
 def pins_for(record):

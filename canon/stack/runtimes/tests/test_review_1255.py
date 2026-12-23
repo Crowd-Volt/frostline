@@ -366,8 +366,10 @@ class R6CustodyRefreshIdentity(unittest.TestCase):
         blc = load('blc_r6', INPUTS / 'base_layer_cache.py')
         bl = load('bl_r6', INPUTS / 'base_layer.py')
         path = INPUTS / 'base_layer.py'
-        writer = blc.custody_modules(bl, path)
-        self.assertEqual(writer[0], blc._module_id(bl, path))
+        with tempfile.TemporaryDirectory() as layer:
+            (Path(layer) / 'receipt.json').write_text('{"runtime_build": "23F77"}')
+            writer = blc.custody_modules(bl, path, layer)
+            self.assertEqual(writer[0], blc._module_id(bl, path, layer))
         self.assertNotEqual(writer[0], blc._sha(path))      # the pins digest is part of the identity
         src = (TOOLS / 'frostline_setup.py').read_text()
         self.assertIn('blc.custody_modules(', src)
@@ -380,9 +382,54 @@ class R7ViewKeyCoversPins(unittest.TestCase):
         args = (INPUTS / 'resource_view.py', {'a': 1}, '/r', 'tree', None, None, '/x/n-1/p')
         k1, d1 = vc.key(*args)
         self.assertIn('view_pins', d1)
-        vc._view_pins = lambda view_source: 'changed'
+        vc._view_pins = lambda view_source, install_args: 'changed'
         k2, _ = vc.key(*args)
         self.assertNotEqual(k1, k2)
+
+
+class KeysTakeTheirOwnRuntimesPins(unittest.TestCase):
+    """A view of 0.6 GB and the check of 727,770 entries are kept under a key that holds the pins they were checked against. The pins of
+    another runtime are none of theirs: a new one for 27.x must not cost every 26.5 machine both."""
+
+    def keys(self, catalog: Path) -> dict:
+        """{build: (the view's key, the base layer's module identity)} with the descriptors in CATALOG"""
+        inputs = catalog.parents[2] / 'runtime/ui-runtime-inputs'
+        vc, blc = load('vc_own', inputs / 'view_cache.py'), load('blc_own', inputs / 'base_layer_cache.py')
+        bl, keys = load('bl_own', inputs / 'base_layer.py'), {}
+        for build in ('23F77', '24B8117'):
+            tree = catalog.parents[2] / build
+            tree.mkdir(exist_ok=True)
+            (tree / 'receipt.json').write_text(json.dumps({'runtime_build': build}))
+            view, _ = vc.key(inputs / 'resource_view.py', {'directory': tree, 'glyph_directory': None, 'digest': 'x'}, '/r', 'tree', None, None, '/x/n-1/p')
+            keys[build] = view, blc._module_id(bl, inputs / 'base_layer.py', tree)
+        return keys
+
+    def test_a_pin_of_one_runtime_changes_no_key_of_another(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            catalog = root / 'canon/stack/runtimes'
+            shutil.copytree(RUNTIMES, catalog, ignore=shutil.ignore_patterns('tests', '__pycache__'))
+            shutil.copytree(INPUTS, root / 'runtime/ui-runtime-inputs', ignore=shutil.ignore_patterns('test_*', '__pycache__'))
+            before = self.keys(catalog)
+            self.assertNotEqual(before['23F77'], before['24B8117'])
+
+            def after(name: str, group: str, field: str) -> list:
+                """which of (26.5's view, 26.5's layer, 27.2's view, 27.2's layer) keep their key when NAME's pins.GROUP.FIELD is another"""
+                file = catalog / (name + '.json')
+                old = file.read_text()
+                d = json.loads(old)
+                value = d['pins'][group].get(field)   # none: 27.2's fingerprint is not pinned yet, and will be
+                d['pins'][group][field] = 'e' * 64
+                text = json.dumps(d)
+                file.write_text(text.replace(value, 'e' * 64) if value else text)   # wherever the descriptor names it
+                now = self.keys(catalog)
+                file.write_text(old)
+                return [a == b for build in ('23F77', '24B8117') for a, b in zip(before[build], now[build], strict=True)]
+            self.assertEqual(after(D272, 'font', 'sha256'), [True, True, False, True])
+            self.assertEqual(after(D272, 'base_layer', 'full_manifest_sha256'), [True, True, False, False])
+            self.assertEqual(after(D272, 'base_layer', 'inventory_sha256'), [True, True, True, False])
+            self.assertEqual(after(D265, 'base_layer', 'inventory_sha256'), [True, False, True, True])
+            self.assertEqual(after(D265, 'additions', 'trampolines_receipt_sha256'), [False, True, True, True])
 
 
 class R8OneRuntimeIdentity(unittest.TestCase):

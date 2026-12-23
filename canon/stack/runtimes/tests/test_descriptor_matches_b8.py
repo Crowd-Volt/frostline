@@ -97,7 +97,7 @@ class InputPins(unittest.TestCase):
         self.assertEqual(m.checks_text('23F77'),
                          'every entry is in the pinned 23F77 manifest with the same type; files match its size and sha256; '
                          'symlinks match its target text; parents present; tree made read-only before the stat digest')
-        self.assertRegex(m.PINS_DIGEST, r'^[0-9a-f]{64}$')
+        self.assertRegex(m.pins_digest('23F77'), r'^[0-9a-f]{64}$')
 
     def test_additions(self):
         m = load('additions_b8', INPUTS / 'additions.py')

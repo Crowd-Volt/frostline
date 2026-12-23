@@ -218,21 +218,24 @@ def _lineage(new_root, donor, donor_links, new_links, key_doc):
             'files': files[:5000], 'files_n': len(files)}
 
 
-def _view_pins(view_source):
-    """The runtime pins digest the view's verifiers read (runtime_pins.py beside resource_view.py), or '' before them."""
+def _view_pins(view_source, install_args):
+    """The digest of the runtime pins that the view's verifiers read (runtime_pins.py beside resource_view.py), or '' before them: the rows of
+    the runtime that the view's inputs name in their receipts, which the verifiers look up by the same name."""
     p = Path(view_source).with_name('runtime_pins.py')
     if not p.is_file():
         return ''
+    inputs = [v for k, v in install_args.items() if (k == 'directory' or k.endswith('_directory')) and v is not None]
+    builds = sorted({str(json.loads((Path(d) / 'receipt.json').read_text()).get('runtime_build')) for d in inputs})
     import importlib.util
     spec = importlib.util.spec_from_file_location('frostline_runtime_pins_vc', p)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    return m.PINS_DIGEST
+    return m.pins_digest_of(builds)
 
 
 def key(view_source, install_args, runtime_root, runtime_tree_identity, base_key, additions_receipt, prefix):
     namespace = Path(prefix).parent.parent
-    doc = {'version': VERSION, 'view_source': _sha(view_source), 'view_pins': _view_pins(view_source),   # #1255 review R7
+    doc = {'version': VERSION, 'view_source': _sha(view_source), 'view_pins': _view_pins(view_source, install_args),   # #1255 review R7
            'install': {k: (str(v) if isinstance(v, Path) else v) for k, v in sorted(install_args.items())},
            'runtime_root': str(runtime_root), 'runtime_tree': runtime_tree_identity, 'base_key': base_key,
            'additions_receipt': additions_receipt, 'namespace': str(namespace), 'identity': IDENTITY_KIND}   # lab 2 C15
