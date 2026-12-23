@@ -80,7 +80,7 @@ and paths such as `canon/valtools` are outside the audit.
 `feature_flags` (optional) names Apple's feature flags that a device needs other than the runtime's own file has them:
 `{"UIKit": {"flag": {"on": false, "why": "MEASURED ..."}}}`. The view then holds a copy of that one file, made on the person's machine
 from their own runtime, with these flags set and all others as they are; nothing of the file is in the repository. A flag that the file
-does not have stops the start. A runtime without the field keeps its files (`runtime/ui-runtime-inputs/resource_view.py`, `_flag_file`).
+does not have stops the start, and so does a runtime without the file. A runtime without the field keeps its files (`runtime/ui-runtime-inputs/resource_view.py`, `_flag_file`).
 
 Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up and derived only on request
 (`--key`) and never prewarmed, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`

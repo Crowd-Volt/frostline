@@ -1106,8 +1106,9 @@ class ResourceViewTests(unittest.TestCase):
             self.assertEqual(plistlib.loads(file.read_bytes()), {'one': {'Enabled': False}, 'two': {'Enabled': True}})
             self.assertEqual(plistlib.loads((Path(layer['root']) / relative).read_bytes()), own)   # the sealed runtime is only read
             resource_view.after(r)
-            with self.assertRaisesRegex(AssertionError, 'not in the view'):   # nothing makes the folder a real one: said, not passed over
-                resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=layer)
+            alone = resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=layer)   # nothing else in that folder
+            self.assertEqual((Path(alone['view_root']) / relative).read_bytes(), file.read_bytes())
+            resource_view.after(alone)
 
     def test_a_layer_whose_build_nobody_can_read_is_refused(self):
         layer = {'root': str(self.work), 'entries': {}, **self.layer_receipt('23F77')}
@@ -1118,8 +1119,12 @@ class ResourceViewTests(unittest.TestCase):
     def test_a_flag_that_cannot_be_set_stops_the_start(self):
         with self.assertRaisesRegex(AssertionError, 'no feature flag gone in UIKit.plist'):
             self.flagged('99Z9', {'gone': False}, {'one': {'Enabled': True}})
-        with self.assertRaisesRegex(AssertionError, 'not in the view'):
-            self.flagged('99Z9', {'one': False}, {'one': {'Enabled': True}}, addition=False)
+        _, file = self.flagged('99Z9', {'one': False}, {'one': {'Enabled': True}}, addition=False)   # no other file makes the folder a real one
+        self.assertEqual(plistlib.loads(file.read_bytes()), {'one': {'Enabled': False}})
+        with patch.object(resource_view._PINS, 'FEATURE_FLAGS', {'99Z9': {'System/Library/FeatureFlags/Domain/None.plist': {'one': False}}}), \
+                self.assertRaisesRegex(AssertionError, 'no feature flag file'):
+            resource_view.install(self.font, self.font_digest, self.prefix(), self.base,
+                                  base_layer={'root': str(self.work / 'flag-layer'), 'entries': {}, **self.layer_receipt('99Z9')})
 
     def test_split_mount_framework_with_extensions_has_a_regular_executable(self):
         """LaunchServices registers a framework's extensions only when its executable is a regular Mach-O at its view path.

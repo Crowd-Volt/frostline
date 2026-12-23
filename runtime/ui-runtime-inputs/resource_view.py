@@ -897,6 +897,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         additions += [(Path(relative).parts, 'image') for relative in sorted(image_names)]
     if tui:
         additions += [(Path(textinputui.FRAMEWORK).parts, 'textinputui')]
+    flag_files = dict(_PINS.FEATURE_FLAGS.get(_layer_build(base_layer), {}))   # none for the default runtime
+    additions += [(Path(relative).parts, 'flags') for relative in sorted(flag_files)]
     addition_sources = {item['relative']: item for item in (runtime_additions or {}).get('resources', [])}
     addition_copies = []
     taken = {tuple(parts) for parts, _ in additions}
@@ -907,8 +909,6 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     branches = {'/'.join(parts[:i]) for parts, _ in additions for i in range(len(parts))}
     plan = _layer_plan(base, base_layer, branches, ls_bundles) if base_layer is not None else None
     layer_links, layer_symlinks, layer_dirs, layer_hardlinks = [], [], [], []
-    flag_files = dict(_PINS.FEATURE_FLAGS.get(_layer_build(base_layer), {}))   # none for the default runtime
-    nofollow_copies = []   # lab 2 C46
     relative_parents = {}
 
     def layer_node(rel, q):
@@ -923,8 +923,6 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             layer_dirs.append(rel)
             for name in sorted(plan['children'].get(rel, ())):
                 layer_node(rel + '/' + name, q / name)
-        elif kind != 'd' and rel in flag_files:
-            nofollow_copies.append({'relative': rel, **_flag_file(source, q, flag_files[rel])})
         elif kind != 'd' and (_parent(rel) in plan['hardlink_dirs'] or _nofollow_file(rel)) and stat.S_ISREG(source.lstat().st_mode):   # lab 2 C46
             m = source.lstat()
             try:
@@ -1164,6 +1162,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         bundle_links.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
         return True
 
+    nofollow_copies = []   # lab 2 C46
+
     def nofollow_file(destination, p):
         """lab 2 C46: libsystem_featureflags opens every flag plist with O_NOFOLLOW (MEASURED: open flags 0x1000104), so a
         view symlink reads as a missing file and every flag in it falls back to off. In a FeatureFlags directory the view
@@ -1176,9 +1176,6 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         if not stat.S_ISREG(m.st_mode):
             return False
         q = destination / p.name
-        if str(q)[root_cut:] in flag_files:
-            nofollow_copies.append({'relative': str(q)[root_cut:], **_flag_file(p, q, flag_files[str(q)[root_cut:]])})
-            return True
         try:
             os.link(p, q, follow_symlinks=False)
             nofollow_copies.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
@@ -1336,6 +1333,11 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 addition_copies.append({'relative': item['relative'], 'source': item['source'],
                                         'destination': str(q), 'sha256': item['sha256'], 'size': item['size'],
                                         'mode': item.get('mode', 0o444)})
+            elif kind == 'flags':
+                relative = str(q.relative_to(root))
+                own = original if os.path.lexists(original) else plan['root'] / relative   # composed, or the layer's alone
+                assert own.is_file(), 'the runtime has no feature flag file ' + relative
+                nofollow_copies.append({'relative': relative, **_flag_file(own, q, flag_files[relative])})
             elif kind == 'alias':
                 assert not os.path.lexists(original) or (
                     original.is_symlink() and os.readlink(original) == GLYPH_ALIAS_TARGET
@@ -1402,7 +1404,6 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         r.update(inroot_links=inroot_links)   # lab 2 C181
     if nofollow_copies:
         r.update(nofollow_files=nofollow_copies)   # lab 2 C46
-    assert sorted(f['relative'] for f in nofollow_copies if 'flags' in f) == sorted(flag_files), 'a feature flag file of this runtime is not in the view'
     if dangling_links:
         r.update(dangling_links=dangling_links)   # lab 3 v192
     r.update(view_root=str(root), base_runtime_root=str(base), symlinks=links,
