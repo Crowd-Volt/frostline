@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -22,22 +23,26 @@ sys.argv = ["frostline"]
 spec.loader.exec_module(F)
 
 
-def node(i: int, label: str) -> dict[str, object]:
+def node(i: int, label: str, lower: int = 0) -> dict[str, object]:
     return {
         "i": i,
         "p": -1,
         "cls": "UILabel",
         "label": label,
         "vis": True,
-        "c": [60, 60 + 40 * i],
-        "f": [40, 50 + 40 * i, 40, 20],
+        "c": [60, 60 + 40 * i + lower],
+        "f": [40, 50 + 40 * i + lower, 40, 20],
     }
 
 
 class Screen:
     """A screen that needs three looks: a reader that searches goes on where its last look stopped, any other sees the top each time."""
 
-    LOOKS = (("Home", "Loading"), ("Middle",), ("Save",))
+    looks: tuple[tuple[str, ...], ...] = (("Home", "Loading"), ("Middle",), ("Save",))
+    lower = 0  # how far everything stands below its place
+    end = 3  # looks until the end of the screen
+    rests = True  # False: an observer that knows no search
+    fails = 99  # the read that gets no answer
 
     def __init__(self) -> None:
         self.extras: list[str] = []
@@ -48,12 +53,15 @@ class Screen:
         self, _s: object, all_nodes: bool = False, extra: str = "", **_: object
     ) -> dict[str, object]:
         self.extras.append(extra)
+        if len(self.extras) > self.fails:
+            raise F.Fail("timeout", "no answer", text_cmd=1)
         self.t += 2.0
-        k = self.at.get(extra, 0) if extra else 0
-        self.at[extra] = (k + 1) % len(self.LOOKS)
-        marks = {"ax_budget_hit": True} if k < 2 else {}
+        k = self.at.get(extra, 0) if extra and self.rests else 0
+        self.at[extra] = (k + 1) % self.end
+        marks = {"ax_budget_hit": True} if k < self.end - 1 else {}
         marks |= {"ax_rest": True} if k else {}
-        nodes = [node(i, label) for i, label in enumerate(self.LOOKS[k])]
+        shown = self.looks[k] if k < len(self.looks) else ()
+        nodes = [node(i, label, self.lower) for i, label in enumerate(shown)]
         return {"status": "ok", "run_ms": 2000, "nodes": nodes, **marks}
 
     def sleep(self, seconds: float) -> None:
@@ -147,6 +155,115 @@ class Flows(unittest.TestCase):
         self.assertEqual([n["label"] for n in nodes], ["Home", "Loading"])
 
 
+class Watch:
+    """the display presented nothing after the tap"""
+
+    def __init__(self, *_: object, **__: object) -> None:
+        self.base, self.changed, self.restarts, self.size = 1, False, 0, (402, 874)
+
+    def feed(self, *_: object) -> "Watch":
+        return self
+
+
+class Taps(unittest.TestCase):
+    """tapOn: the target may stand in the part that one look had no time for"""
+
+    def tap(
+        self, label: str, waited: bool, then: Callable[[Screen], None], **state: object
+    ) -> tuple[list[tuple[float, float]], Any, Screen]:
+        """THEN happens to the screen while it settles"""
+        screen, sent = Screen(), list[tuple[float, float]]()
+
+        def ready(*_: object, **how: object) -> dict[str, object]:
+            then(screen)
+            own_box = how.get("region") is not None
+            return {"waited": waited or own_box, "quiet": True, "moving": False}
+
+        with (
+            screen.patched(),
+            mock.patch.multiple(
+                F,
+                _ready_to_tap=ready,
+                flow_lazy_tap_on=lambda state: bool(state["lazy"]),
+                _pay_pending_settle=lambda *a: None,
+                _pixel_seed=lambda *a: None,
+                _settle_after_flow_tap=lambda *a, **k: True,
+                send_plan=lambda s, plan, **k: sent.append(plan),
+                plan_tap=lambda x, y, **k: (x, y),
+                flow_field_already_focused=lambda *a: False,
+                _app_cpu_wait=lambda s: None,
+                _wait_while_starved=lambda *a: None,
+                screen_size=lambda *a, **k: (402, 874),
+                screen_activity=lambda s: None,
+                _ui_generation=lambda s: 5,
+                _target_region=lambda s, nd: (0, 0, 9, 9),
+            ),
+            mock.patch.object(F.DEMAND, "ActivityWatch", Watch),
+        ):
+            step = {"cmd": "tapOn", "arg": {"text": label}}
+            try:
+                out = F._flow_step(
+                    {}, step, None, {"session": {"id": "x"}, "lazy": False} | state
+                )
+            except F.StepFailed as failed:
+                out = str(failed)
+        return sent, out, screen
+
+    def test_a_tap_follows_its_target(self) -> None:
+        def down(screen: Screen) -> None:
+            screen.lower = 300
+
+        for label, y in (("Home", 360), ("Save", 360)):
+            sent, out, _ = self.tap(label, True, down)
+            self.assertEqual(sent[0][1], y, out)
+
+    def test_an_old_place_is_never_tapped(self) -> None:
+        def gone(screen: Screen) -> None:
+            screen.looks = (("Home", "Loading"), ("Middle",), ("Other",))
+
+        for label, waited, state in (
+            ("Save", True, {}),
+            # a tap before it has not settled yet: only the target's own box is watched, and there it is not found again
+            ("Save", False, {"_pending_settle": (5, 0, None, None), "lazy": True}),
+        ):
+            sent, out, _ = self.tap(label, waited, gone, **state)
+            self.assertEqual(sent, [], out)
+            self.assertIn("was not found again", out)
+
+    def test_a_tap_that_changed_nothing_is_sent_again(self) -> None:
+        for label in ("Home", "Save"):
+            sent, out, _ = self.tap(label, False, lambda screen: None)
+            self.assertEqual((len(sent), out.get("retried")), (2, True), label)
+
+    def test_a_search_ends(self) -> None:
+        """at the end of its time it reads the rest of the screen, and nothing more"""
+        never = [mock.patch.object(Screen, "end", 99)]
+        for name, patches, most in (
+            ("the end of the screen", [], 3),
+            ("a screen without an end", never, 6),
+            (
+                "an observer that begins at the top",
+                [mock.patch.object(Screen, "rests", False)],
+                2,
+            ),
+            ("a rest that cannot be read", [mock.patch.object(Screen, "fails", 1)], 2),
+        ):
+            with self.subTest(name):
+                screen = Screen()
+                for patch in patches:
+                    patch.start()
+                try:
+                    with screen.patched():
+                        found, nodes = F.flow_find({}, {"text": "Nope"}, 0)
+                finally:
+                    for patch in patches:
+                        patch.stop()
+                self.assertIsNone(found)
+                self.assertEqual([n["label"] for n in nodes], ["Home", "Loading"])
+                self.assertGreater(len(screen.extras), 1)
+                self.assertLessEqual(len(screen.extras), most)
+
+
 class Expect(unittest.TestCase):
     def check(
         self, visible: list[str], gone: list[str], navigated: bool = False
@@ -224,6 +341,29 @@ class Polling(unittest.TestCase):
                 wait.read()
                 wait.pause()
             self.assertIn(wait.reads, (10, 11))
+
+    def test_the_rest_of_a_still_screen_is_read_at_once(self) -> None:
+        """it is there to be read: a search does not wait for a new picture"""
+        cut = {"run_ms": 30, "nodes": [], "ax_budget_hit": True}
+        for search, seconds in ((True, 0.5), (False, 2.0)):
+            now = [0.0]
+
+            def sleep(seconds: float, now: list[float] = now) -> None:
+                now[0] += seconds
+
+            wait = F.TreeWait(
+                {},
+                0.3,
+                lambda: cut,
+                lambda: 7,
+                lambda now=now: now[0],
+                sleep,
+                search=search,
+            )
+            while wait.reads < 2:
+                wait.read()
+                wait.pause()
+            self.assertAlmostEqual(now[0], seconds, delta=0.12)
 
     def test_a_check_after_a_step_leaves_the_app_as_long(self) -> None:
         screen, met, _ = Expect().check(["Nope"], [])
