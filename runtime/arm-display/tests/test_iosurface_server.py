@@ -22,7 +22,8 @@ LookupCacheTest compiles DisplayHost's lookup cache (lc_init_with_id, lc_init_wi
 same server and drives it through fake IOSurface objects whose dealloc releases on DisplayHost's connection.
 
 OwnRequestTest compiles own_send, which answers DisplayHost's own requests without the message, and counts what is left open
-after 1,000 pictures handed to an app."""
+after 1,000 pictures handed to an app. OwnInstallTest runs own_install, which leads the framework's three calls there, on
+made-up memory."""
 import os
 import re
 import shutil
@@ -125,7 +126,12 @@ static int mach_port_mod_refs(mach_port_t t, mach_port_t p, int r, int d) {
 static int mach_port_deallocate(mach_port_t t, mach_port_t p) { (void)t; struct pname *n = pname(p); if (!n || !n->send) { bad_releases += n != NULL; return 17; } n->send--; return 0; }
 
 typedef void *xpc_object_t; typedef struct fconn *xpc_connection_t; typedef void *dispatch_queue_t;
-static void dispatch_sync_f(dispatch_queue_t dq, void *c, void (*f)(void *)) { (void)dq; f(c); }   /* inline: the test is the queue */
+static int on_q;   /* the test is the queue; work sent to it from a request it runs would hang on a phone */
+static void dispatch_sync_f(dispatch_queue_t dq, void *c, void (*f)(void *)) {
+    (void)dq; if (on_q) { printf("line 0: dispatch_sync on the queue it runs on\\n"); fflush(stdout); _Exit(1); }
+    on_q = 1; f(c); on_q = 0;
+}
+static void nothing(void *c) { (void)c; }   /* for a mutation: work sent to the queue */
 struct fconn { int pid; void *ctx; };
 enum { V_U64 = 1, V_I64, V_DATA, V_BOOL, V_OBJ, V_PORT, V_STR };
 struct xent { const char *k; int kind; uint64_t u; const void *obj; size_t len; };
@@ -634,7 +640,7 @@ int main(void) {
 OWN_MAIN = r"""
 /* ---- the road by message: what the framework's call does today, and own_send's way out ---- */
 static int by_message, pools;
-xpc_object_t xpc_dictionary_create(const void *k, const void *v, size_t n) { (void)k; (void)v; (void)n; return xnew(1); }
+xpc_object_t xpc_dictionary_create(const void *k, const void *v, size_t n) { (void)k; (void)v; (void)n; EXPECT(on_q, 1); return xnew(1); }   /* own_on_q's */
 void *objc_autoreleasePoolPush(void) { pools++; return &pools; }
 void objc_autoreleasePoolPop(void *p) { EXPECT(p == &pools, 1); pools--; }
 static struct fconn *client;   /* DisplayHost's end of its connection: another object than the server's end (self_conn) */
@@ -988,6 +994,9 @@ class OwnRequestTest(unittest.TestCase):
             'always by message': src.replace(gate, '    return;\n'),
             'answered and sent': src.replace('return a.r ? a.r : xpc_connection_send_message_with_reply_sync(c, m);',
                                              'xpc_object_t s = xpc_connection_send_message_with_reply_sync(c, m); if (a.r) { xpc_release(s); return a.r; } return s;'),
+            'beside the queue, not on it': src.replace('dispatch_sync_f(q, &a, own_on_q);', 'own_on_q(&a);'),
+            'a request inside a request': src.replace('                 if (conn != self_conn) lc_drop_if_unshared(rid); }',
+                                                      '                 dispatch_sync_f(q, NULL, nothing); if (conn != self_conn) lc_drop_if_unshared(rid); }'),
             'pool left open': src.replace('    objc_autoreleasePoolPop(pool);\n', ''),
             'a reference too many on the connection': src.replace('answer(self_conn, a->m, a->r);', 'answer(self_conn, a->m, a->r); if (surfs && method_of(a->m) == 2) conn_ref(self_conn, surfs, 1);'),
             'a reference too many on the surface': src.replace('answer(self_conn, a->m, a->r);', 'answer(self_conn, a->m, a->r); if (surfs && method_of(a->m) == 2) surfs->refs++;'),
@@ -997,6 +1006,81 @@ class OwnRequestTest(unittest.TestCase):
                 self.assertTrue(s != src, 'mutation did not apply: ' + name)
                 rc, out = self.run_own(s)
                 self.assertNotEqual(rc, 'build', 'mutation did not build: %s\n%s' % (name, out))
+                self.assertRegex(out, r'(?m)^line \d+: ', 'mutation not caught by an expectation: %s\n%s' % (name, out))
+
+
+INSTALL_MAIN = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define LOG(...) printf(__VA_ARGS__)
+#define DH_CACHE_TEXT(id, install, expr, off, len) _Static_assert((expr) == (off), "pin")
+#define DH_CACHE_ISLAND(id, install, expr, size, site, ...) _Static_assert((expr) == (site), "island")
+typedef struct { void *dli_fbase; } Dl_info;
+static char base[0x14000]; static void *em_create = base + 0x100; static int no_image, no_room, writes, fail_at;
+static int dladdr(const void *p, Dl_info *d) { (void)p; d->dli_fbase = base; return !no_image; }
+static void *dh_island(const void *b, uintptr_t lo, uintptr_t hi, uintptr_t far, unsigned align, const void *code, size_t n, char *why, size_t len) {
+    (void)b; (void)far; (void)align; if (no_room) { snprintf(why, len, "no room"); return NULL; }
+    if (lo != (uintptr_t)base + 0x91ac || hi != (uintptr_t)base + 0x97f0) return NULL;   /* the island must reach the first call and the last */
+    return memcpy(base + 0x12000, code, n);
+}
+static int dh_code_write(uintptr_t at, const void *code, size_t n) { if (++writes == fail_at) return 1; memcpy((void *)at, code, n); return 0; }
+static void own_send(void) {}
+OWN_INSTALL
+static const uint32_t off[3] = {0x91ac, 0x953c, 0x97f0}, word[3] = {0x940016c1, 0x940015dd, 0x94001530};
+static void fresh(void) { for (int i = 0; i < 3; i++) memcpy(base + off[i], &word[i], 4); }
+static int asked(int i) { uint32_t w; memcpy(&w, base + off[i], 4); return w == word[i]; }   /* the framework's own call: by message */
+static int own(int i) {   /* a bl to the island, and in the island: ldr x16, #8; br x16; own_send's address */
+    uint32_t w, code[4]; memcpy(&w, base + off[i], 4); int64_t to = ((int64_t)(int32_t)(w << 6) >> 6) * 4; void *fn = (void *)own_send;
+    memcpy(code, base + 0x12000, 16); return w >> 26 == 0x25 && off[i] + to == 0x12000 && code[0] == 0x58000050 && code[1] == 0xd61f0200 && !memcmp(code + 2, &fn, 8);
+}
+static int bad;
+#define EXPECT(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); bad = 1; } } while (0)
+int main(void) {
+    fresh(); own_install(); EXPECT(own(0) && own(1) && own(2)); EXPECT(writes == 3);
+    for (int k = 0; k < 3; k++) { fresh(); base[off[k]] ^= 1; writes = 0; own_install(); EXPECT(writes == 0); }   /* one strange word: nothing is patched */
+    fresh(); no_room = 1; writes = 0; own_install(); EXPECT(writes == 0); no_room = 0;
+    no_image = 1; own_install(); EXPECT(writes == 0); no_image = 0; EXPECT(asked(0) && asked(1) && asked(2));
+    fail_at = 2; own_install(); EXPECT(own(0) && asked(1) && own(2));                     /* a call that cannot be written stays a message */
+    if (!bad) printf("install ok\n");
+    return bad;
+}
+"""
+
+
+class OwnInstallTest(unittest.TestCase):
+    """own_install on made-up memory: the three pinned calls go to own_send, or, when anything looks strange, none does."""
+
+    def run_install(self, src):
+        compiler = cc()
+        if not compiler:
+            raise unittest.SkipTest('no host C compiler')
+        body = cut(r'\n(#define OWN_CREATE .*?\nstatic void own_install\(void\) \{.*?\n\}\n)', src, 'own_install')
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 't.c').write_text(INSTALL_MAIN.replace('OWN_INSTALL\n', body))
+            b = subprocess.run([compiler, '-std=gnu11', '-w', d + '/t.c', '-o', d + '/t'], capture_output=True, text=True, timeout=60)
+            self.assertEqual(b.returncode, 0, b.stderr[-2000:])
+            r = subprocess.run([d + '/t'], capture_output=True, text=True, timeout=20)
+            return r.returncode, r.stdout + r.stderr
+
+    def test_install(self):
+        rc, out = self.run_install(SERVER.read_text())
+        self.assertEqual(rc, 0, out)
+        self.assertIn('install ok', out)
+
+    def test_install_mutations_fail(self):
+        src = SERVER.read_text()
+        mutations = {
+            'the branch lands beside the island': src.replace('(base + site[i].off)) >> 2)', '(base + site[i].off) + 4) >> 2)'),
+            'the island calls instead of jumping': src.replace('0xd61f0200u', '0xd63f0200u'),
+            'the address at the wrong place': src.replace('memcpy(code + 2, &fn, 8);', 'memcpy(code + 1, &fn, 8);'),
+            'the words are not compared': src.replace('if (w != site[i].word)', 'if (0)'),
+            'only the first call': src.replace('    for (int i = 0; i < 3; i++) {   /* each call', '    for (int i = 0; i < 1; i++) {   /* each call'),
+        }
+        for name, s in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertTrue(s != src, 'mutation did not apply: ' + name)
+                rc, out = self.run_install(s)
                 self.assertRegex(out, r'(?m)^line \d+: ', 'mutation not caught by an expectation: %s\n%s' % (name, out))
 
 
