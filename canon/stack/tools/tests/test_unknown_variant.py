@@ -27,7 +27,7 @@ fl = importlib.util.module_from_spec(spec)
 with mock.patch.object(sys, "argv", ["frostline"]):
     spec.loader.exec_module(fl)
 SSF.install()  # the registry's records are the core's: a fake of its _session verb answers
-from frostline_commands import up_effects  # noqa: E402
+from frostline_commands import lifecycle, up_effects  # noqa: E402
 
 vars(fl)["CANON"] = (
     TOOLS.parent
@@ -35,7 +35,15 @@ vars(fl)["CANON"] = (
 LAUNCH = fl._launch_module()
 # one sample of each word that an option writes instead of the person
 FORMS = (
-    *("uislight", "uisdark", "sb941", "sbtime.10.15", "arg.2d61", "posture.open"),
+    *(
+        "uislight",
+        "uisdark",
+        "sb941",
+        "sbtime.10.15",
+        "arg.2d61",
+        "arg.",
+        "posture.open",
+    ),
     *("set.reducemotion.on", "logs.lsd", "debuglogs.lsd", "location.37.3_-122.0"),
     *("timescale.2", "screenscale.2", "devicetype.iphone-17", "tz.Europe.Berlin"),
     *("lang.de", "lang.zh-Hant-TW", "locale.de_DE"),
@@ -109,6 +117,18 @@ class UnknownVariant(unittest.TestCase):
                 if word != "standby":  # refused before: `up --standby` sets it
                     with self.subTest(word):
                         self.assertIsInstance(self.up(variant=word), Passed)
+
+    def test_a_test_run_is_refused_before_its_products_are_copied(self) -> None:
+        a = argparse.Namespace(
+            variant="nol3v52", xctestrun="/products/A.xctestrun", target_name=None
+        )
+        tools = mock.Mock(TestProductError=ValueError)
+        with mock.patch.object(fl, "INSTALLED", False):
+            with self.assertRaises(fl.Fail) as refused:
+                lifecycle._cmd_test(fl.CommandHost(vars(fl)), a, None, tools, None)
+        self.assertEqual(refused.exception.extra["unknown"], ["nol3v52"])
+        self.assertNotIn("frostline up", refused.exception.extra["next"])
+        tools.prepare.assert_not_called()
 
     def test_a_spare_phones_words_are_our_own(self) -> None:
         with mock.patch.object(fl, "variant_refused", side_effect=AssertionError):

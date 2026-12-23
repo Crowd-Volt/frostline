@@ -271,7 +271,7 @@ def variant_unknown(unknown: list[str], known: Iterable[str], saved_for: str | N
     near = [n[0] for w in unknown if (n := difflib.get_close_matches(w, words, 1, 0.7))]
     msg = f"this kit has no --variant word {', '.join(repr(w[:60]) for w in unknown[:5])}"
     msg += f" (did you mean {', '.join(near)}?)" if near else ''
-    nxt = 'frostline up APP --variant WORD+WORD   (or leave --variant out)'
+    nxt = 'the same command with --variant WORD+WORD   (or without --variant)'
     if saved_for:
         msg += '; it comes from the settings saved for this app at an earlier start'
         nxt = f'frostline up {shlex.quote(saved_for)} --no-recipe   (a --variant of your own replaces the saved one)'

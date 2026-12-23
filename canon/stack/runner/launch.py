@@ -92,7 +92,7 @@ def check_variant(variant):
     for tok in [x for x in (variant or '').split('+') if x]:
         ok = (tok in ACCEPTED_TOKENS or tok in SERVICE_TOKENS or tok in ('uislight', 'uisdark', 'sb941')
               or STATUS_BAR_TIME.fullmatch(tok) is not None
-              or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
+              or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})*', tok[4:]) is not None)   # arg. alone: an empty argument
               or re.fullmatch(DEVICE_SETTING_TOKEN, tok) is not None   # lab 2 C188
               or any(re.fullmatch(form, tok) for form in (DEVICE_TYPE_TOKEN, LANGUAGE_TOKEN, LOCALE_TOKEN, TIMEZONE_TOKEN))
               or re.fullmatch(r'(debug)?logs\.[a-z0-9_]+', tok) is not None
