@@ -93,6 +93,39 @@ def text_change(a: list[dict], b: list[dict]) -> dict:
     return {'added': added, 'removed': removed}
 
 
+def only_in(rows: list[dict], others: list[dict], *keys: str) -> list[dict]:
+    """the rows that the other screen does not have, by these fields; of three equal ones against two, the last"""
+    there, out = Counter(tuple(r.get(k) for k in keys) for r in others), []
+    for r in rows:
+        what = tuple(r.get(k) for k in keys)
+        there[what] -= 1
+        if there[what] < 0:
+            out.append(r)
+    return out
+
+
+def reworded(a: list[dict], b: list[dict]) -> tuple[list[str], list[str], list[str]]:
+    """What became of a screen's text, as a person would say it: (“58.0.9” is now “59.0.2”, …), (“Help”, …) that went and (“Copy”, …) that
+    came. A text that both screens have is not said, wherever it stands and whatever its role. One text follows another when its row has
+    the same role and stands at the same height; of two such, the nearer one."""
+    for keys in (('role', 'label', 'value'), ('label', 'value')):
+        a, b = only_in(a, b, *keys), only_in(b, a, *keys)
+    word = lambda t: '“%s”' % clip(t, 40) if t else 'empty'   # noqa: E731
+    now, before, after = [], [], b
+    for old in a:
+        x, y = old.get('at') or (None, None)
+        near = [n for n in after if y is not None and n['role'] == old['role'] and (n.get('at') or (None, None))[1] == y]
+        if not near:
+            before.append(old)
+            continue
+        new = min(near, key=lambda n: abs((n['at'][0] or 0) - (x or 0)))
+        after.remove(new)
+        now.append('%s: %s is now %s' % (word(old['label']), word(old.get('value')), word(new.get('value'))) if new['label'] == old['label']
+                   else '%s is now %s' % (word(old['label']), word(new['label'])))
+    gone, came = [dict.fromkeys(map(word, texts(rows))) for rows in (before, after)]
+    return list(dict.fromkeys(now)), [t for t in gone if t not in came], [t for t in came if t not in gone]
+
+
 def tree_diff(a: list[dict], b: list[dict]) -> list[str]:
     return [line for line in difflib.unified_diff([S.row_line(r) for r in a], [S.row_line(r) for r in b], 'base', 'head',
                                                   n=2, lineterm='')][2:]
@@ -266,20 +299,25 @@ def commits_md(meta: dict) -> str:
 ICON = {'broken': '❌', 'changed': '🔶', 'clean': '✅'}
 
 
+def in_words(e: dict, most: int = 3) -> str:
+    """what became of one state: its texts in words, at most this many, the rest as a number"""
+    if e['class'] != 'changed':
+        return {'unchanged': 'nothing', 'added': 'new state', 'removed': 'gone from the flow',
+                'not-reached': 'the head run did not reach it', 'not-reached-base': 'the base run did not reach it'}[e['class']]
+    now, gone, came = reworded(e['base'].rows, e['head'].rows)
+    if not now + gone + came:
+        return 'the same text, laid out differently (%d tree lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
+    said, more = [], len(now + gone + came) - most
+    for what, words in (('', now), ('gone: ', gone), ('new: ', came)):
+        if words[:most]:
+            said.append(what + ', '.join(words[:most]))
+        most = max(0, most - len(words))
+    return '; '.join(said) + (' and %d more' % more if more > 0 else '')
+
+
 def what_changed(e: dict) -> str:
     """one entry's cell of the summary's table, as markdown"""
-    what = {'unchanged': 'nothing', 'added': 'new state', 'removed': 'gone from the flow',
-            'not-reached': 'the head run did not reach it', 'not-reached-base': 'the base run did not reach it'}.get(e['class'], '')
-    if e['class'] == 'changed':
-        t = e['text']
-        bits = []
-        if t['removed']:
-            bits.append('− ' + ', '.join('“%s”' % md(clip(x, 40)) for x in t['removed'][:3]))
-        if t['added']:
-            bits.append('+ ' + ', '.join('“%s”' % md(clip(x, 40)) for x in t['added'][:3]))
-        what = '; '.join(bits) if bits else 'layout (%d tree lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
-    else:
-        what = md(what)
+    what = md(in_words(e))
     if e.get('under'):
         what = ' '.join([what + '.', *map(md, under_lines(e))])
     return what
@@ -323,7 +361,7 @@ CSS = '''
 --line:#2c2f33;--add:#6fd08e;--add-bg:#173022;--del:#ff8a80;--del-bg:#3a1a18;--chg:#f0b45a;--chg-bg:#33270f;--code:#22252a}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1080px;margin:0 auto;padding:24px 16px 64px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0}
-.sub{color:var(--mute);margin:0 0 20px}.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 24px}
+.sub{color:var(--mute);margin:0 0 20px}.what{margin:0 0 20px;padding:0;list-style:none}.sub+.what{margin-top:-12px}.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 24px}
 .chip{border-radius:999px;padding:3px 12px;background:var(--card);font-size:13px}
 .added{color:var(--add);background:var(--add-bg)}.removed{color:var(--del);background:var(--del-bg)}.changed{color:var(--chg);background:var(--chg-bg)}
 section.state{background:var(--card);border-radius:14px;padding:16px;margin:0 0 16px}
@@ -355,10 +393,28 @@ def _fig(src: str | None, cap: str) -> str:
         html.escape(src), html.escape(cap), html.escape(cap))
 
 
-def _top(meta: dict, said: list[str]) -> list[str]:
-    """the head of the page: its title, the result in a line for each of `said` (HTML), the commits, the links and the notes"""
+TOP_MOST = 8   # screens the head of the page names; all are below it
+
+
+def told(runs: list[tuple[str, dict]]) -> list[str]:
+    """each state that is not the same, in words (HTML), for the head of the page; its devices, when it is not so on all of them"""
+    lines: dict[tuple[str, str], list[str]] = {}
+    for name, result in runs:
+        for en in result['entries']:
+            if en['class'] != 'unchanged':
+                lines.setdefault(((en['head'] or en['base']).label, in_words(en)), []).append(name)
+    out = ['<b>%s</b>%s: %s' % (html.escape(label), '' if len(on) == len(runs) else html.escape(' on ' + said_together(on)), html.escape(what))
+           for (label, what), on in lines.items()]
+    return out[:TOP_MOST] + (['and %d more, below' % (len(out) - TOP_MOST)] if len(out) > TOP_MOST else [])
+
+
+def _top(meta: dict, said: list[str], what: list[str]) -> list[str]:
+    """the head of the page: its title, the result in a line for each of `said`, what changed in words (HTML both), the commits, the links
+    and the notes"""
     e = html.escape
     body = ['<h1>%s</h1>' % e(meta.get('title') or 'Preview'), *('<p class="sub">%s</p>' % line for line in said)]
+    if what:
+        body.append('<ul class="what">%s</ul>' % ''.join('<li>%s</li>' % line for line in what))
     links = []
     for k, label in (('pr_url', 'Pull request'), ('run_url', 'Workflow run')):
         if isinstance(meta.get(k), str) and re.match(r'^https://[^\s"<>]+$', meta[k]):
@@ -404,7 +460,7 @@ def page(result: dict, meta: dict, out: Path) -> None:
     assets.mkdir(parents=True, exist_ok=True)
     e = html.escape
     c = counts(result['entries'])
-    body = _top(meta, [e(sentence(result))])
+    body = _top(meta, [e(sentence(result))], told([('', result)]))
     body.append('<div class="chips">%s</div>' % ''.join(
         '<span class="chip %s">%d %s</span>' % (cls, c[k], k.replace('-', ' ')) for k, cls in
         (('changed', 'changed'), ('added', 'added'), ('removed', 'removed'), ('unchanged', ''), ('not-reached', '')) if c[k] or k == 'changed'))
@@ -545,7 +601,8 @@ def page_devices(runs: list[Run], meta: dict, out: Path) -> None:
     assets = out / 'assets'
     assets.mkdir(parents=True, exist_ok=True)
     e = html.escape
-    body = _top(meta, ['<b>%s</b> %s' % (e(r['name']), e(sentence(r['result']))) for r in runs])
+    body = _top(meta, ['<b>%s</b> %s' % (e(r['name']), e(sentence(r['result']))) for r in runs],
+                told([(r['name'], r['result']) for r in runs]))
     for d, r in enumerate(runs):
         body += [_broke(b, assets, 'broke-%d-%d' % (d, i), r['name']) for i, b in enumerate(r['result']['broken'])]
     same, quiet = [], []
@@ -562,9 +619,8 @@ def page_devices(runs: list[Run], meta: dict, out: Path) -> None:
                 continue
             lines = ([] if en['class'] == 'unchanged' or not (en['head'] or en['base']).into else [
                 'Reached by: %s' % ' → '.join((en['head'] or en['base']).into)]) + under_lines(en) + [x for x in [not_counted_line(en)] if x]
-            text = en.get('text') or {}
-            if words := [*('− “%s”' % clip(t) for t in text.get('removed', [])[:6]), *('+ “%s”' % clip(t) for t in text.get('added', [])[:6])]:
-                lines.insert(0, ' '.join(words))
+            if en['class'] == 'changed':
+                lines.insert(0, in_words(en, 6))
             for line in lines:   # what is said of two devices in the same words is said once
                 below.setdefault(line, []).append(r['name'])
             if en['class'] == 'changed':

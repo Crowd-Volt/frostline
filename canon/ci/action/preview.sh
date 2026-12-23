@@ -85,6 +85,13 @@ bundle_id() {
 with open(sys.argv[1] + "/Info.plist", "rb") as f:
     print(plistlib.load(f)["CFBundleIdentifier"])' "$1"
 }
+# the app's name as the home screen shows it, for the page's title; nothing when it has none
+app_title() {
+  python3 -I -c 'import plistlib, sys
+with open(sys.argv[1] + "/Info.plist", "rb") as f:
+    p = plistlib.load(f)
+print(" ".join(str(p.get("CFBundleDisplayName") or p.get("CFBundleName") or "").split())[:80])' "$1" 2> /dev/null || true
+}
 smoke_flow() {   # APP DEST
   local id
   id=$(bundle_id "$1") || fail "The app has no CFBundleIdentifier in $1/Info.plist."
@@ -130,6 +137,7 @@ forward_down() {
 trap forward_down EXIT
 
 rn_shell=${FL_RN_SHELL:-}
+title=
 notes=()
 bundles=()
 broken() { python3 -I -c 'import json, sys; sys.exit(0 if (json.load(open(sys.argv[1]))).get("flow", {}).get("result") == "broken" else 1)' "$1/bundle.json"; }
@@ -198,6 +206,7 @@ side() {   # base|head: make the app, then capture its flow on each device and p
   fi
   app=${app%/}
   [[ -d $app && $app == *.app ]] || fail "The $s app must be a simulator .app folder: $app"
+  title=$(app_title "$app")   # the head's comes last
   frostline app add "$app" --name "preview-$s" --no-warm > "$work/add-$s.json" || fail "frostline app add refused the $s app ($app)."
   flow=$([[ $s == base ]] && echo "${FL_BASE_FLOW:-}" || echo "${FL_HEAD_FLOW:-}")
   if [[ -z $flow ]]; then
@@ -287,7 +296,7 @@ t=$(now)
 ignore=()
 while IFS= read -r re; do [[ -z $re ]] || ignore+=(--ignore "$re"); done <<< "${FL_IGNORE:-}"
 answer=$(python3 -I "$ROOT/review/preview/diff.py" "${bundles[@]}" --out "$FL_OUT/page" \
-  "${ignore[@]}" "${notes[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}" --repo-url "${FL_REPO_URL:-}") || fail "review/preview/diff.py could not compare the two bundles."
+  "${ignore[@]}" "${notes[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}" --repo-url "${FL_REPO_URL:-}" "--title=$title") || fail "review/preview/diff.py could not compare the two bundles."
 took[diff]=$(since "$t")
 read_answer() { python3 -I -c 'import json, sys; print(json.loads(sys.stdin.read())[sys.argv[1]])' "$1" <<< "$answer"; }
 

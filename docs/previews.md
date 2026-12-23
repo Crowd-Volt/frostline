@@ -161,6 +161,9 @@ Outputs: `verdict` (`clean`, `changed` or `broken`), `sentence`, `page-url` and 
 The page artifact holds `index.html`, `assets/`, `diff.json` and `summary.md`. Download it, unzip it and open `index.html`.
 The page loads nothing from the network.
 
+The head of the page says what changed in words, a line for each screen: "**Settings**: “58.0.9” is now “59.0.2”". The comment's
+table says the same. A text counts as the successor of another one when both stand at the same height in rows of the same role.
+
 ## What counts as a change
 
 Two states are the same when their normalised accessibility trees hash the same. The diff drops the status bar. It replaces
