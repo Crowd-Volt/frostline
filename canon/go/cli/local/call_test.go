@@ -70,6 +70,60 @@ func TestCallStreamsAndPassesDescriptors(t *testing.T) {
 	}
 }
 
+// A front newer than its core (an update that could not restart it yet, or a front built from a clone): the core's words alone name an
+// argument that nobody typed.
+func TestARefusedArgumentOfAnOlderCoreSaysTheWayOn(t *testing.T) {
+	t.Parallel()
+	for message, older := range map[string]bool{
+		`invalid arguments: unknown up argument "app_logs"`:          true,
+		`invalid arguments: unknown test flow argument "keep_going"`: true,
+		`device name "a b" is not valid`:                             false,
+	} {
+		socket := filepath.Join(t.TempDir(), "core.sock")
+		listener, err := listenTestSocket(t.Context(), socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- refuseCall(listener, message) }()
+		var stderr bytes.Buffer
+		call := &wire.Call{V: wire.Version, ID: "test", Verb: "up", Cwd: "/", Args: json.RawMessage("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman}
+		reply, err := (local.Client{Socket: socket}).Call(t.Context(), call, nil, local.Streams{Stdout: io.Discard, Stderr: &stderr}, nil, nil)
+		if serverErr := <-done; serverErr != nil || err != nil || reply.Code != 2 {
+			t.Fatalf("%+v %v %v", reply, err, serverErr)
+		}
+		_ = listener.Close()
+		said := stderr.String()
+		if !strings.HasPrefix(said, "frostline: "+message+"\n") || strings.Contains(said, "is older than this `frostline`") != older ||
+			strings.Contains(said, "\n  Next:  frostline update\n") != older {
+			t.Errorf("%s\n%s", message, said)
+		}
+	}
+}
+
+func refuseCall(listener net.Listener, message string) error {
+	socket, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	unix, ok := socket.(*net.UnixConn)
+	if !ok {
+		return errors.New("expected Unix connection")
+	}
+	conn, err := wire.NewServerConn(unix, time.Now().Add(5*time.Second))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, _, err = conn.Recv(); err != nil {
+		return err
+	}
+	if sendErr := conn.Send(wire.Err{B64: []byte("frostline: " + message + "\n")}); sendErr != nil {
+		return sendErr
+	}
+	return conn.Send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeUsage, Message: message}})
+}
+
 func exchange(listener net.Listener, file *os.File) error {
 	socket, err := listener.Accept()
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/internal/kithome"
 	"frostline/internal/sampler"
 )
 
@@ -346,7 +348,7 @@ func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts Ar
 			}
 			err = deliverArtifact(ctx, artifacts, value, files[0])
 		case wire.Exit:
-			return value, nil
+			return value, sayOlder(streams.Stderr, value.Error)
 		case wire.Call, wire.Stdin, wire.StdinEOF, wire.Cancel, wire.Chunk:
 			err = fmt.Errorf("%w: unexpected local frame %s", wire.ErrProtocol, frame.Type())
 		}
@@ -354,6 +356,29 @@ func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts Ar
 			return wire.Exit{}, err
 		}
 	}
+}
+
+// unknownArgument is the core's refusal of an argument that it does not know (schema.DecodeArgs). This front checked the call
+// against its own grammar before it sent it, so the core that refuses it is an older one.
+var unknownArgument = regexp.MustCompile(`unknown [a-z][a-z -]* argument "`)
+
+// sayOlder adds what that refusal means and the way on: the core's own words name an argument that the person never typed.
+func sayOlder(stderr io.Writer, refused *wire.Error) error {
+	if refused == nil || refused.Code != wire.CodeUsage || stderr == nil || !unknownArgument.MatchString(refused.Message) {
+		return nil
+	}
+	self, _ := os.Executable()
+	return writeBytes(stderr, []byte("  The Frostline service that runs for you is older than this `frostline`, so nothing ran.\n"+
+		"  Next:  "+wayToANewerCore(self, kithome.Dir("", kithome.File))+"\n"))
+}
+
+// wayToANewerCore is the command for it. A front of the installed kit meets the core of the kit before when an update could not
+// restart it yet: a restart is enough. Any other front (a laptop's, one built from a clone) is newer than what is installed.
+func wayToANewerCore(self, prefix string) string {
+	if kit, err := filepath.EvalSymlinks(prefix); err == nil && strings.HasPrefix(self, kit+"/") {
+		return "systemctl --user restart " + CoreUnit
+	}
+	return "frostline update"
 }
 
 func writeBytes(out io.Writer, data []byte) error {
