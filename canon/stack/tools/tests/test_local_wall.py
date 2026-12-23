@@ -383,22 +383,22 @@ class Kernel(unittest.TestCase):
     def test_an_address_that_the_machine_translates_to_itself(self) -> None:
         """A cluster's service address, or a proxy that takes every connection: it is no address of the machine until it is translated."""
         m, a = self.machine, self.a
-        m("ip", "route", "add", "10.96.0.0/16", "dev", "d0")
+        m("ip", "route", "add", "198.51.100.0/24", "dev", "d0")
         m(
             "nft",
             "add table ip cluster",
             "add chain ip cluster o { type nat hook output priority -100; }",
-            "add rule ip cluster o ip daddr 10.96.0.1 tcp dport 443 dnat to 192.0.2.9:6443",
-            "add rule ip cluster o ip daddr 10.96.0.1 tcp dport 80 dnat to 127.0.0.1:7777",
+            "add rule ip cluster o ip daddr 198.51.100.1 tcp dport 443 dnat to 192.0.2.9:6443",
+            "add rule ip cluster o ip daddr 198.51.100.1 tcp dport 80 dnat to 127.0.0.1:7777",
         )
         m("serve", "192.0.2.9", 6443)
         a("serve", "127.0.0.1", 7777)
-        self.assertEqual(a("dial", "10.96.0.1", 443), "connected")
+        self.assertEqual(a("dial", "198.51.100.1", 443), "connected")
         m("hold", a.group)
-        self.assertEqual(a("dial", "10.96.0.1", 443), "ConnectionRefusedError")
+        self.assertEqual(a("dial", "198.51.100.1", 443), "ConnectionRefusedError")
         self.assertEqual(m("asked", a.group), [True, [["tcp", 443, "address"]]])
-        self.assertEqual(self.b("dial", "10.96.0.1", 443), "connected", "no device")
-        self.assertEqual(a("dial", "10.96.0.1", 80), "connected", "its own server")
+        self.assertEqual(self.b("dial", "198.51.100.1", 443), "connected", "no device")
+        self.assertEqual(a("dial", "198.51.100.1", 80), "connected", "its own server")
 
     def test_a_machine_that_does_not_follow_its_loopback_connections(self) -> None:
         """Nothing tells the other end who called: a device gets no wall that is only said, and one that has a wall keeps it."""
