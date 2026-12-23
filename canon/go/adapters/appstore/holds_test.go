@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -103,6 +104,39 @@ func TestABuildTwoLaunchesShareStaysUntilBothHaveIt(t *testing.T) {
 	two.Release()
 	if left := leftovers(t, s); len(left) != 0 {
 		t.Fatalf("left %v", left)
+	}
+}
+
+// The tree goes under the install lock: a launch step holds that while it copies, and none may take a half deleted tree for a whole app.
+func TestTheLastLaunchWaitsForAStepThatStillCopies(t *testing.T) {
+	s := testStore(t)
+	first := upload(t, s, "first")
+	upload(t, s, "second")
+	kept := aside(first.Build, first.Path)
+	step, err := unix.Open(filepath.Join(s.apps(), ".app-install.lock"), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFD(step)
+	if err = unix.Flock(step, unix.LOCK_SH); err != nil { // as the runtime holds it over its copy
+		t.Fatal(err)
+	}
+	let := make(chan struct{})
+	go func() { first.Release(); close(let) }()
+	select {
+	case <-let:
+		t.Error("it did not wait")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if copied(first) != "first" {
+		t.Errorf("%s went under the copy", kept)
+	}
+	if err = unix.Flock(step, unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	<-let
+	if left := leftovers(t, s); len(left) != 0 {
+		t.Fatalf("left: %v", left)
 	}
 }
 

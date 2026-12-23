@@ -2098,15 +2098,18 @@ def _stage_own(path: str | Path, copy: tuple[str, str], staging: Path | None) ->
     from frostline_appstage import own_copy
     from frostline_appstage import stage_app as stage
 
+    def ident() -> tuple[int, int] | None:
+        try:
+            m = os.stat(copy[0])   # a swap is two renames: another folder, or this one renamed
+        except OSError:
+            return None
+        return m.st_ino, m.st_ctime_ns
+
+    was = ident()   # before the receipt is read, so that no swap goes unseen after it
     d, receipt = own_copy(APPS, copy, Fail)
     if staging is None and d.name.endswith('-' + copy[1][:12]):
         return d, copy[1], receipt
 
-    def ident() -> tuple[int, int]:
-        m = os.stat(d)   # a swap is two renames: another folder, or this one renamed
-        return m.st_ino, m.st_ctime_ns
-
-    was = ident()
     remove = rmtree_staged if staging is None else (lambda path: rmtree_staged(path, private=True))
     return stage(path, staging or APPS, _verdict_helper() if staging is None else None, remove, Fail,
                  d / 'expanded' / receipt['app_name'], lambda: ident() == was)
