@@ -5298,11 +5298,12 @@ def _control_record(s):
         app_scale = int(session_device_type(s).get('scale') or 3)   # native capture's scale 0: the scale the app sees
     except (OSError, KeyError, ValueError, TypeError):
         app_scale = 3
+    w, h = screen_size(s)   # the device's own: the server refuses a frame of another size and a tap outside it
     return {'key': _control_session_key(s, os.getpid()), 'state': str(session_folder(s)),
             'app_scale': app_scale if app_scale in (1, 2, 3) else 3,
             'session_key': (SUPERVISED[0] == s['id'] and SUPERVISED[1]) or SS.key(DEVICE), 'sid': s['id'],
             't_up': s.get('t_up'), 'frames': str(s['frames']), 'text_timeout_s': float(text_cmd_timeout()),
-            'screen_w': SCREEN_W, 'screen_h': SCREEN_H}
+            'screen_w': w, 'screen_h': h}
 
 
 def supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_state=None):

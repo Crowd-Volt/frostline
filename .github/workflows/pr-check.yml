@@ -108,6 +108,12 @@ jobs:
     env: {PR_CHECK_PART: python-3}
     steps: *part
     outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  python-4:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: python-4}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
   msl:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
@@ -118,7 +124,7 @@ jobs:
     # pr_check.py passes it only when every part it knows is listed here and ended in exactly "success".
     name: lint + CLI unit tests
     if: always()
-    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, go-race-5, python-1, python-2, python-3, msl]
+    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, go-race-5, python-1, python-2, python-3, python-4, msl]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
