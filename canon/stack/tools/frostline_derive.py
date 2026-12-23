@@ -488,10 +488,9 @@ def main():
         raise SystemExit('derive: the runtime layer at %s is incomplete or not the kit pin %s (frostline setup --verify)' % (layer, pin[:12]))
     out = STATE / 'derived' / ('runtimes/' + RUNTIME if other else '')
     if not os.access(next(p for p in (out, *out.parents) if p.exists()), os.W_OK):   # an installed account: the store is root's
-        store = f'sudo python3 -B {HOME}/stack/tools/frostline_store.py'   # ios27 R1c e2e: an opt-in is the store build's
-        raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only root writes: ' + (
-            f'{store} build -- --key {RUNTIME} --derive, then {store} attach --account $USER' if other else
-            f'sudo bash {HOME}/install/install.sh --yes{f" --xctest-platform {a.xctest_platform.resolve()}" if a.xctest_platform else ""}'))
+        raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only root writes: '
+                         f'sudo bash {HOME}/install/install.sh ' + (f'--runtime {RUNTIME}' if other else
+                         f'--yes{f" --xctest-platform {a.xctest_platform.resolve()}" if a.xctest_platform else ""}'))
     out.mkdir(parents=True, exist_ok=True)
     root = layer / 'RuntimeRoot'
     xcode = None

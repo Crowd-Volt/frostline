@@ -218,6 +218,7 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
                     {"frostline_ui": mock.Mock(UI=mock.Mock(return_value=ui))},
                 ),
                 mock.patch.object(S, "select", return_value=(key, row("a" * 64))),
+                mock.patch.object(S, "DEFAULT_KEY", key),
                 mock.patch.object(S, "require_available"),
                 mock.patch.object(S, "image_layer"),
                 mock.patch.object(

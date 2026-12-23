@@ -96,7 +96,7 @@ func TestUpRuntimeRefusesWithNext(t *testing.T) {
 		{"unknown", `{"target":"Demo","runtime":"27.3"}`, service.ClassUsage, `no iOS runtime "27.3"`, "frostline setup --list"},
 		{"partial", `{"target":"Demo","runtime":"27.2"}`, service.ClassUnsupported, "iOS 27.2 (24B8117) is data only", "frostline setup --list"},
 		{"not derived", `{"target":"Demo","runtime":"98.0"}`, service.ClassUnsupported, "iOS 98.0 (98Z98) is not set up",
-			"frostline setup --key ios-98.0-98Z98-arm64"},
+			"frostline setup --key 98.0"},
 		{"device floor", `{"target":"Demo","runtime":"26.5","device_type":"fold"}`, service.ClassUnsupported,
 			"The fold device type needs iOS 99.0 or later; --runtime 26.5 is iOS 26.5.", "a --runtime of iOS 99.0 or later"},
 		{"token", `{"target":"Demo","variant":"lean+runtime.ios-99.0-99Z99-arm64"}`, service.ClassUsage, "--variant takes no runtime. token",

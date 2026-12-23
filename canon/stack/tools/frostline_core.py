@@ -13976,6 +13976,8 @@ def cmd_prewarm(a):
     # lab 4 L4-0100: device mode. up/down inherit FROSTLINE_DEVICE; the budget options pass through. The first-touch tracer
     # watches every new process of this user, so with other devices live the order recording is skipped.
     budget = (['--cpus', a.cpus] if getattr(a, 'cpus', None) else []) + (['--slots', str(a.slots)] if getattr(a, 'slots', None) else [])
+    runtime = getattr(a, 'runtime', None)   # an iOS beside the default one: its launch only, no record of its app, which is made on the default
+
     def shared():   # checked right before each traced launch
         return bool(DEVICE) and any(x.get('device') != DEVICE for _, x in live_sessions())
     # #2174: setup's first launches take turns on a team box's build lease (one-time heavy work as a build is: four at once ran
@@ -13994,12 +13996,12 @@ def cmd_prewarm(a):
             gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now' and not _cache_impossible()
             wait = a.timeout + (900 if gen else 0)
             up = _prewarm_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
-                             '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget,
+                             '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *(['--runtime', runtime] if runtime else []), *budget,
                              env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
-                                      **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
+                                      **({} if runtime or shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
                              timeout=wait + 120)
             own = None
-            if up.get('error') == 'busy' and attempt == 1 and (own := _phone_of_this_kit(wait)) is None:
+            if up.get('error') == 'busy' and attempt == 1 and not runtime and (own := _phone_of_this_kit(wait)) is None:
                 continue   # the phone that had the machine is gone, or showed no picture in all that time: a start of its own says why
             s = read_session() or {}
             caches = _launch_caches(s.get('app_run'))
@@ -14032,6 +14034,8 @@ def cmd_prewarm(a):
             built = up.get('ok') and attempt == 1 and (caches.get('dyld_cache') or {}).get('generated')
             if not built and (not up.get('ok') or caches.get('custody') in ('custody', 'hit', 'miss') or not caches):
                 break
+        if runtime:
+            continue
         if rows[-1]['ok'] and getattr(a, 'order', 'now') == 'later' and INSTALLED and getattr(a, 'cache', 'now') == 'later':
             # canon4.21 goal 3: the background job records it after its shared-cache build (_bg_reorder_apps reads this list)
             _setup_order_defer(path)

@@ -18,13 +18,13 @@ type Runtime struct {
 	Derived bool
 }
 
-// PickRuntime is the runtime want names: its version, build, descriptor key or setup key, matched exactly. No other runtime
-// stands in for one that does not match.
+// PickRuntime is the runtime want names: its version (27.2 or ios-27.2), build, descriptor key or setup key, matched exactly. No
+// other runtime stands in for one that does not match. `frostline setup --key` reads names the same way (runtime_named).
 func PickRuntime(rts []Runtime, want string) (Runtime, bool) {
 	want = strings.TrimSpace(want)
 	for i := range rts {
 		r := &rts[i]
-		if want != "" && (want == r.Version || want == r.Build || want == r.Key || want == r.SetupKey) {
+		if want != "" && (want == r.Version || want == strings.TrimSuffix(r.Key, "-"+r.Build) || want == r.Build || want == r.Key || want == r.SetupKey) {
 			return *r, true
 		}
 	}

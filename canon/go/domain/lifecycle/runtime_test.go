@@ -9,12 +9,12 @@ func TestPickRuntimeMatchesExactlyOne(t *testing.T) {
 		{Key: "ios-27.2-24B8117", SetupKey: "ios-27.2-24B8117-arm64", Version: "27.2", Build: "24B8117"},
 	}
 	for want, key := range map[string]string{"27.2": "ios-27.2-24B8117", "24B8117": "ios-27.2-24B8117", "ios-26.5-23F77-arm64": "ios-26.5-23F77",
-		"ios-26.5-23F77": "ios-26.5-23F77"} {
+		"ios-26.5-23F77": "ios-26.5-23F77", "ios-27.2": "ios-27.2-24B8117"} {
 		if r, ok := PickRuntime(rts, want); !ok || r.Key != key {
 			t.Fatalf("%q: %+v %v", want, r, ok)
 		}
 	}
-	for _, want := range []string{"", "27", "27.2.0", "26.4", "ios-27.2"} { // no nearest, newest or prefix match
+	for _, want := range []string{"", "27", "27.2.0", "26.4", "ios-27", "ios-26.4", "ios-27.2-"} { // no nearest, newest or prefix match
 		if r, ok := PickRuntime(rts, want); ok {
 			t.Fatalf("%q picked %+v", want, r)
 		}
