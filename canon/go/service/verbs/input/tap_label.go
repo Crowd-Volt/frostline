@@ -315,12 +315,14 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 
 // stillComing looks again for a name that is not on a screen that still moves. A page that slides in comes after the page before it, and a
 // tap with an expected text does not wait for the last input to settle (service/tails.go, overtakes), so its look can come in the middle
-// of the slide (MEASURED 2026-12-23: 20 of 60 such taps ended with not-found). The look that began after the screen's last change decides,
-// or the last one within labelComing: in the middle of a slide the page that leaves is in the tree too, and can have the same name. A
-// screen at rest is not looked at again. found is the last look's, and moving says that the name is not there and the screen still moved.
+// of the slide (MEASURED 2026-12-23: 20 of 60 such taps ended with not-found). It ends with the name, with a look that began after the
+// screen's last change, or after labelComing. A name the page that leaves has is mostly there at the first look, so one that comes is
+// mostly on the page that comes. What makes it safe is settleAndTap: it taps only where the button stands still and the app takes touches
+// (during a push UIKit takes none), and takes it from a new look until then. A screen at rest is not looked at again. found is the last
+// look's, and moving says that the name is not there and the screen still moved.
 func (r *labelRun) stillComing(ctx context.Context, found *service.Found, view *labelView) (_ *labelView, moving bool, err error) {
 	end := r.verbs.now().Add(time.Duration(labelComing * float64(r.o.scale()) * float64(time.Second)))
-	for ctx.Err() == nil {
+	for len(found.Hits) == 0 && ctx.Err() == nil {
 		age, told := r.obs.LastChangeAge(ctx)
 		moving = told && age.Seconds() < labelQuiet || r.animationPending(ctx)
 		if !moving && (!told || age >= r.verbs.now().Sub(view.at)) || !r.verbs.now().Before(end) {

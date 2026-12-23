@@ -271,11 +271,12 @@ func TestTapLabelWithNoMatchSaysWhatIsVisible(t *testing.T) {
 
 // A tap with an expected text does not wait for the last input to settle, so its first look can come in the middle of a slide, when the
 // page that comes is not in the tree yet: it looks again while the screen moves, and once more when the screen changed after the look had
-// begun. The look at the end decides: the page that leaves may have had the name too. On a screen at rest a name that is not there is
-// refused at once, and on one that never rests after a second.
+// begun. A name that comes while the screen moves is tapped where it stands still, not where it was seen first. On a screen at rest a name
+// that is not there is refused at once, and on one that never rests after a second.
 func TestTapLabelLooksAgainForANameWhileTheScreenMoves(t *testing.T) {
 	list, page := []observe.Node{button(1, "Row 5", 100, 500)}, []observe.Node{button(2, "Back", 40, 80)}
-	leaving := []observe.Node{button(1, "Back", 300, 80)}
+	slides, slid := []observe.Node{button(1, "Back", 300, 80)}, false
+	both := []observe.Node{button(1, "Back", 20, 80), button(3, "Back", 380, 80)}
 	const moving, atRest = 10 * time.Millisecond, time.Hour
 	always := func(age time.Duration) func(int) time.Duration { return func(int) time.Duration { return age } }
 	restsAfter := func(n int) func(int) time.Duration {
@@ -297,10 +298,16 @@ func TestTapLabelLooksAgainForANameWhileTheScreenMoves(t *testing.T) {
 	}{
 		"the slide ends": {argv: []string{"tap", "Back", "--expect-visible", "Row 6"}, stillBy: restsAfter(3),
 			reads: [][]observe.Node{list, list, page}, looks: [2]int{3, 3}, says: `"tap":[40,80]`},
-		"the page that leaves has the name too": {argv: []string{"tap", "Back"}, stillBy: restsAfter(4),
-			reads: [][]observe.Node{list, leaving, leaving, page}, looks: [2]int{4, 4}, says: `"tap":[40,80]`},
-		"only the page that leaves has it": {argv: []string{"tap", "Back"}, stillBy: restsAfter(3),
-			reads: [][]observe.Node{list, leaving, list}, looks: [2]int{3, 3}, says: `"message":"no visible node labelled 'Back'","next"`},
+		"it comes, and still moves": {argv: []string{"tap", "Back"}, stillBy: always(moving),
+			reads: [][]observe.Node{list, slides, slides, page}, looks: [2]int{4, 4}, says: `"tap":[40,80]`},
+		"the page that leaves has the name too": {argv: []string{"tap", "Back"}, stillBy: always(moving),
+			reads: [][]observe.Node{slides, both, page}, looks: [2]int{3, 3}, says: `"tap":[40,80]`},
+		"the page that leaves gets the name on its way out": {argv: []string{"tap", "Back"}, stillBy: always(moving),
+			reads: [][]observe.Node{list, both, both, page}, looks: [2]int{4, 4}, says: `"tap":[40,80]`},
+		"only the page that leaves has it": {argv: []string{"tap", "Back"}, stillBy: always(moving), reads: [][]observe.Node{list, slides, list},
+			looks: [2]int{3, 3}, says: `"message":"'Back' was on the screen and was not found again when the tap was due; nothing was tapped"`},
+		"a screen that never rests has it": {argv: []string{"tap", "Back"}, stillBy: always(moving),
+			reads: [][]observe.Node{list, page}, looks: [2]int{2, 2}, says: `"tap":[40,80]`},
 		"it changed while the look ran": {argv: []string{"tap", "Back"}, stillBy: func(looks int) time.Duration {
 			if looks == 1 {
 				return 200 * time.Millisecond // at rest by now, after a change in the middle of the look
@@ -308,7 +315,7 @@ func TestTapLabelLooksAgainForANameWhileTheScreenMoves(t *testing.T) {
 			return atRest
 		}, takes: 700 * time.Millisecond, reads: [][]observe.Node{list, page}, looks: [2]int{2, 2}, says: `"tap":[40,80]`},
 		"an animation that shows no new picture": {argv: []string{"tap", "Back"}, stillBy: always(atRest), pending: true,
-			reads: [][]observe.Node{list, list, page}, looks: [2]int{15, 22}, says: `"tap":[40,80]`},
+			reads: [][]observe.Node{list, list, page}, looks: [2]int{3, 3}, says: `"tap":[40,80]`},
 		"a screen at rest": {argv: []string{"tap", "Back"}, stillBy: always(atRest),
 			reads: [][]observe.Node{list}, looks: [2]int{1, 1}, says: `"message":"no visible node labelled 'Back'","next"`},
 		"at rest, and a look takes long": {argv: []string{"tap", "Back"}, stillBy: always(atRest), takes: 700 * time.Millisecond,
@@ -322,7 +329,7 @@ func TestTapLabelLooksAgainForANameWhileTheScreenMoves(t *testing.T) {
 	} {
 		b, l := labelBox(t)
 		l.byRead, l.stillBy, l.pending, l.takes = tc.reads, tc.stillBy, tc.pending, func() { b.verbs.Advance(tc.takes) }
-		l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: yes(), Held: time.Second}, 2: {Hit: yes(), Rest: yes(), Held: time.Second}}
+		l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &slid}, 3: {Hit: yes(), Rest: &slid}, 2: {Hit: yes(), Rest: yes(), Held: time.Second}}
 		got, taps := b.run("a", tc.argv...), 0
 		if strings.HasPrefix(tc.says, `"tap"`) {
 			taps = 1
