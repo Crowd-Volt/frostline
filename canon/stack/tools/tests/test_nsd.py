@@ -2425,7 +2425,7 @@ class PoolPolicyFolder(unittest.TestCase):
 
     def test_the_policy_folder_is_the_one_the_core_reads(self) -> None:
         go = (TOOLS.parents[1] / "go/adapters/hostfacts/stoptail_linux.go").read_text()
-        self.assertIn(f'WarmPoolFile     = "{N.POOL_DIR}/warm-pool"', go)
+        self.assertIn(f'WarmPoolFile = "{N.POOL_DIR}/warm-pool"', " ".join(go.split()))
         self.assertNotIn("warm-pool", N.ADMIN_FILES)  # one way: bound, not copied
 
     def view(self, host_has: str | None) -> dict[str, object]:
