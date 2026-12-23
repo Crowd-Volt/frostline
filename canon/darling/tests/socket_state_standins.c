@@ -21,3 +21,5 @@ void _socket_watch_4libkqueue(int fd, int delta) { (void)fd, (void)delta; }
 int _own_4libkqueue(int fd) { return fd; }
 int _owned_4libkqueue(int fd) { (void)fd; return 1; }
 void _close_owned_4libkqueue(void) {}
+/* D392: the size of its table of kqueues */
+unsigned int _fd_limit_4libkqueue(void) { return 65536; }

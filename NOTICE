@@ -73,6 +73,11 @@ Partly ported from x86sim, the rest written for this tree:
     kqueues forgotten and not freed, before the child closes anything) is that
     of kqueue_atfork_child_reset() in x86sim/darling-libkqueue 3727dd14.
     GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors
+  - the limit of open files that a program sets, series D392: the design (the
+    two numbers kept in the process, Linux's limit only raised, the calls that
+    open a descriptor held to them) is that of emulation/src/xnu_syscall/bsd/
+    helper/misc/nofile_limit.c in x86sim/darling-xnu e9880da3. The code is
+    written for this tree. GPL-3.0, Copyright (C) 2026 Lubos Dolezel
   - libkqueue close() and EV_VANISHED registrations, series D372: the
     src/common/kevent.c lines that mark a registration added with EV_VANISHED
     (KNFL_REQVANISH) and two comment phrases are from x86sim/darling-libkqueue
