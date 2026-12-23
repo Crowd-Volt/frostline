@@ -900,6 +900,12 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     flag_files = dict(_PINS.FEATURE_FLAGS.get(_layer_build(base_layer), {}))   # none for the default runtime
     additions += [(Path(relative).parts, 'flags') for relative in sorted(flag_files)]
     addition_sources = {item['relative']: item for item in (runtime_additions or {}).get('resources', [])}
+    # the flags alone make their folder a real one, which else is one link: its other files then come along as real files too, all readable as before
+    flags_alone = bool(flag_files) and not any(_nofollow_dir(relative) for relative in addition_sources)
+
+    def opened_nofollow(rel):
+        return _nofollow_file(rel) or flags_alone and _nofollow_dir(rel)
+
     addition_copies = []
     taken = {tuple(parts) for parts, _ in additions}
     for relative in addition_sources:
@@ -923,7 +929,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             layer_dirs.append(rel)
             for name in sorted(plan['children'].get(rel, ())):
                 layer_node(rel + '/' + name, q / name)
-        elif kind != 'd' and (_parent(rel) in plan['hardlink_dirs'] or _nofollow_file(rel)) and stat.S_ISREG(source.lstat().st_mode):   # lab 2 C46
+        elif kind != 'd' and (_parent(rel) in plan['hardlink_dirs'] or opened_nofollow(rel)) and stat.S_ISREG(source.lstat().st_mode):   # lab 2 C46
             m = source.lstat()
             try:
                 os.link(source, q, follow_symlinks=False)
@@ -1170,7 +1176,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         materialises (any runtime addition inside it), each regular file is the composed file itself: a hard link, or a
         checked read-only copy when the composed runtime is on another file system (plists, at most 1 MiB)."""
         here = str(destination)[root_cut:] if destination != root else ''
-        if not _nofollow_dir(here) or not _nofollow_file((here + '/' if here else '') + p.name):   # canon4.12 r18: allowlist
+        if not _nofollow_dir(here) or not opened_nofollow((here + '/' if here else '') + p.name):   # canon4.12 r18: allowlist
             return False
         m = p.lstat()
         if not stat.S_ISREG(m.st_mode):

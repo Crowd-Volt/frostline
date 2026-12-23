@@ -1069,6 +1069,23 @@ class ResourceViewTests(unittest.TestCase):
         self.assertEqual(file.stat().st_ino, (self.base / file.relative_to(record['view_root'])).stat().st_ino)   # the very file, as before
         self.assertNotIn('flags', json.dumps(record['nofollow_files']))
 
+    def test_the_flags_alone_leave_every_other_flag_file_readable(self):
+        def readable(record):   # as libsystem_featureflags opens them
+            folder, seen = Path(record['view_root']) / resource_view.NOFOLLOW_DIRS[0] / 'Domain', set()
+            for name in ('UIKit.plist', 'Other.plist'):
+                with contextlib.suppress(OSError):
+                    os.close(os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW))
+                    seen.add(name)
+            return seen
+        own = {'one': {'Enabled': True}}
+        alone, _ = self.flagged('99Z9', {'one': False}, own, addition=False)
+        self.assertEqual(readable(alone), {'UIKit.plist', 'Other.plist'})   # the folder was one link to the runtime's own before
+        resource_view.after(alone)
+        for build in ('99Z9', '23F77'):   # an addition makes the folder a real one: the allow list decides, flags or no flags
+            with self.subTest(build=build):
+                record, _ = self.flagged(build, {'one': False}, own)
+                self.assertEqual(readable(record), {'UIKit.plist'})
+
     def sealed_with_a_flag_file(self, own):
         """a layer of build 99Z9 sealed and checked by base_layer itself: the record that the runner hands to install()"""
         sys.path.insert(0, str(Path(__file__).parent))
