@@ -2784,6 +2784,16 @@ def _order_stale_edit(fn):
     return _ra_json_edit('.stale', fn, list)
 
 
+def _order_stale() -> list[dict[str, Any]]:
+    """the queue for who only looks (`status`, `wait`, a `down`): it is replaced whole, so this takes no lock and makes no file"""
+    ra = readahead_dir()
+    try:
+        items = json.loads((ra / '.stale.json').read_text()) if ra is not None else []
+    except (OSError, ValueError):
+        return []
+    return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+
+
 def _ra_json_edit(name, fn, kind):
     """lab 4 L4-0133 (L4-0134: any readahead/NAME.json of KIND list or dict): read-modify-write under readahead/.stale.lock"""
     ra = readahead_dir()
@@ -2868,7 +2878,7 @@ def _order_check(s, a):
 def _order_fg_record(app, variant):
     """lab 4 L4-0140: True when this launch should record APP's order record itself: it is queued stale for the cache it maps
     ('generation' or 'cache'), so replaying it reads a cache the launch does not use. The background pass waits for a quiet host
-    (20 s without a foreground session), which back-to-back cold launches never give it (lab 3 v48: 5 launches, never
+    (REORDER_QUIET_S without a foreground session), which back-to-back cold launches never give it (lab 3 v48: 5 launches, never
     rewritten), so the next foreground launch records instead: one launch without prefetch, then the record is current.
     FROSTLINE_ORDER_FG_RECORD=off leaves it to the background pass."""
     if not app or os.environ.get('FROSTLINE_ORDER_FG_RECORD', 'on') == 'off' or os.environ.get('FROSTLINE_BG_REORDER', 'on') == 'off':
@@ -6583,6 +6593,8 @@ def _background_state():
     if _bg_starting() and not busy:
         bg.update(job='shared-cache build', running=True)
     # The cache result is final even if this process still holds the lock for order or registration work.
+    if (due := _bg_due()) and not busy:
+        bg['due'] = due
     bg['build_running'] = bool(bg.get('job') == 'shared-cache build' and bg['running'] and not (
         holder and holder.get('pid') == rec.get('pid') and rec.get('state') in ('done', 'failed')))
     return bg
@@ -10274,6 +10286,27 @@ def nav_changed(before_nodes, after_nodes, ignore_motion=None, min_label_changes
     return None
 
 
+def nav_proven(before: dict[str, Any], after: dict[str, Any]) -> str | None:
+    """nav_changed of two whole replies, for `back`: what a screen lacks may only be unread, so when a part of one was not read, only what that
+    part cannot explain counts (Go's locator.NavProven)"""
+    was, now = before.get('nodes', []), after.get('nodes', [])
+    lacks_was, lacks_now = H.unread(before), H.unread(after)
+    if not lacks_was and not lacks_now:
+        return nav_changed(was, now)
+    pairs = [*zip(nav_sig(was), nav_sig(now), strict=True), *zip(nav_ids(was), nav_ids(now), strict=True)]
+    if lacks_was and lacks_now:   # both lack the same part: of two looks at one screen the shorter has nothing that the longer lacks
+        same = H.unread_parts(before)
+        proven = same is not None and same == H.unread_parts(after) and any(a - b and b - a for a, b in pairs)
+    else:   # a title or a back control that the whole one does not have
+        proven = any((b - a) if lacks_now else (a - b) for a, b in pairs[:2])
+    return 'navigation' if proven else None
+
+
+def nav_blank(nodes: list[dict[str, Any]]) -> bool:
+    """a screen without any navigation evidence: two such screens can not be told apart (Go's NavSnapshot.Blank)"""
+    return not any((*nav_sig(nodes), *nav_ids(nodes), screen_sig(nodes)))
+
+
 
 
 def back_edge(o, size=None):
@@ -10957,8 +10990,8 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             if isinstance(when, dict):   # YAML 1.1 reads the key `true:` as a boolean
                 when = {('true' if k is True else k): v for k, v in when.items()}
             if when is not None:
-                if not isinstance(when, dict) or not when or set(when) - {'visible', 'notVisible', 'platform', 'true'}:
-                    raise FlowSpecError('%s: runFlow when takes visible, notVisible, platform and true' % where)
+                if not isinstance(when, dict) or not set(when) - {'allowUnread'} or set(when) - {'visible', 'notVisible', 'platform', 'true', 'allowUnread'}:
+                    raise FlowSpecError('%s: runFlow when takes visible, notVisible (with allowUnread), platform and true' % where)
                 when = dict(when)
                 for k in ('visible', 'notVisible'):
                     if k in when:
@@ -11515,7 +11548,7 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
         hits = _enabled_hits(s, m, sel, nodes)
         if hits:
             k = int(sel.get('index', 0))
-            if k < len(hits):
+            if 0 <= k < len(hits) or -len(hits) <= k < 0 and not H.unread(tree):   # the last one may be in a part that was not read
                 return hits[k], nodes
         if time.time() >= deadline:
             if not tw.goes_on() or late and not is_rest(tree) or time.time() >= deadline + FLOW_REST_S:
@@ -11524,6 +11557,18 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
             time.sleep(tw.run_s)
             continue
         tw.pause()
+
+
+def flow_pass(s: dict[str, Any], sel: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """the matches of SEL in one pass over the whole screen, in as many looks as that takes (for up to FLOW_REST_S), and what was not read"""
+    tw, end = TreeWait(s, 0.3, search='index' not in sel), time.time() + FLOW_REST_S
+    tree, first = tw.read(), True
+    while True:
+        hits = flow_matches(tree.get('nodes', []), sel)
+        if hits or not tw.goes_on() or not first and not is_rest(tree) or time.time() >= end:
+            return hits, H.unread(dict(tree, ax_rest=0))
+        time.sleep(tw.run_s)
+        tree, first = tw.read(True), False
 
 
 def describe(nd):
@@ -12887,10 +12932,10 @@ def _flow_step(s, st, out_dir, state):
         speed = max(1, min(100, int(a.get('speed', 40))))
         duration = int(1000 - speed * 7)   # Maestro speed 0..100 (default 40) -> 993..300 ms per swipe
         deadline = time.time() + float(a.get('timeout', 20000)) / 1000.0 * session_time_scale(s)   # lab 5 r5: app time
-        swipes = 0
+        swipes, missed = 0, ''
         while True:
-            nodes = get_tree(s).get('nodes', [])
-            hits = flow_matches(nodes, a['element'])
+            hits, unread = flow_pass(s, a['element'])   # all of the screen, before a swipe takes it away
+            missed = unread or missed
             full = [h for h in hits if 0 <= h['f'][1] and h['f'][1] + h['f'][3] <= sh and 0 <= h['f'][0] + h['f'][2] / 2 <= sw] \
                 if int(a.get('visibilityPercentage', 100)) >= 100 else hits
             if full:
@@ -12904,7 +12949,8 @@ def _flow_step(s, st, out_dir, state):
                     out['centered'] = round(dy)
                 return out
             if time.time() >= deadline:
-                raise StepFailed('scrollUntilVisible: %s not visible after %d swipes' % (flow_diagnostic(state, a['element']), swipes))
+                raise StepFailed('scrollUntilVisible: %s not visible after %d swipes%s' % (
+                    flow_diagnostic(state, a['element']), swipes, missed and f', but it may have been passed: {missed}'))
             flow_swipe(s, swipe_dir, duration)
             swipes += 1
             flow_settle(s, 400, 2.0)
@@ -13016,8 +13062,11 @@ def flow_open_link(s, a, state):
 
 
 def _flow_when(s, when, env, scope, state=None):
-    """runFlow when: every condition must hold (Maestro); visible / notVisible are looked up briefly"""
+    """runFlow when: every condition must hold (Maestro); visible / notVisible are looked up briefly. When a part of the app was not read, visible
+    reads the rest of the screen, and notVisible, which nobody can tell then, fails the step (allowUnread: true takes it for not visible)"""
     for k, v in when.items():
+        if k == 'allowUnread':
+            continue
         if k == 'platform':
             if str(MAE.substitute(v, env, scope)).lower() != 'ios':
                 return False, 'platform %s' % v
@@ -13029,15 +13078,25 @@ def _flow_when(s, when, env, scope, state=None):
             s = live_session() if s is None else s   # an empty session stub is still a session (test_flow_redaction_review8)
             sel = MAE.substitute(v, env, scope)
             deadline = time.time() + FLOW_WHEN_S * session_time_scale(s)   # lab 5 r5: app time
-            tw = TreeWait(s, 0.25)   # lab 5 r5
+            want, late = k == 'visible', False
+            tw = TreeWait(s, 0.25, search=want and 'index' not in sel)   # lab 5 r5
             while True:
-                nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
-                hits, nodes = flow_visible_hits(s, nodes, sel)   # lab 4 t127
-                if bool(hits) == (k == 'visible'):
+                tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
+                hits, _ = flow_visible_hits(s, tree.get('nodes', []), sel)   # lab 4 t127
+                unread = '' if hits else H.unread(dict(tree, ax_rest=0))
+                if hits and want or not hits and not want and (not unread or when.get('allowUnread') is True):
                     break
                 if time.time() >= deadline:
-                    return False, '%s %s' % (k, flow_diagnostic(state or {'_redact': lambda value: MAE.redact_values(value, env.secret_values())},
-                                                              {x: y for x, y in sel.items() if x in ('text', 'id')}))
+                    # it may be in the part that was not read: visible reads on to the end of the screen, notVisible waits for a whole look
+                    if unread and time.time() < deadline + FLOW_REST_S and (tw.goes_on() and (not late or is_rest(tree)) if want else True):
+                        late = True
+                        time.sleep(max(tw.run_s, 0.0 if want else 0.25))
+                        continue
+                    what = flow_diagnostic(state or {'_redact': lambda value: MAE.redact_values(value, env.secret_values())},
+                                           {x: y for x, y in sel.items() if x in ('text', 'id')})
+                    if unread and not want:
+                        raise StepFailed(f'when: cannot say that {what} is not visible: {unread} (allowUnread: true in the when takes it for not visible)')
+                    return False, f'{k} {what}' + (unread and f', but {unread}')
                 tw.pause()
     return True, None
 
@@ -13879,7 +13938,7 @@ def _bg_holder_write(kind, waiting=None):
 
 
 def _bg_holder_note(**fields: object) -> None:
-    """bg-idle (12-18): progress, waiting or deferred beside this holder's kind and start (None drops one); its own record only"""
+    """bg-idle (12-18): progress beside this holder's kind and start (None drops it); its own record only"""
     with contextlib.suppress(OSError, ValueError, AttributeError):
         holder = json.loads(BG_HOLDER.read_text())
         new = {k: v for k, v in {**holder, **fields}.items() if v is not None}
@@ -14002,7 +14061,7 @@ def _cache_spawn(app, variant, why, reorder_only=False, ls_only=False, _after_re
     """canon4.15: start `frostline _cache-build` detached (own session; output in STATE/frostline-agent/bgcache.log).
     lab 4 L4-0122: reorder_only = only the order-record pass for the admitted generation (no build launch).
     canon4.24 (lab 3 v52): a build asked for while an order-record/LaunchServices pass holds the lock is queued (BG_WANT); the
-    pass gives the lock up at its next quiet-host wait and starts the build (it used to wait up to 30 min, and launches ran
+    pass gives the lock up before its next recording and starts the build (it used to wait up to 30 min, and launches ran
     uncached meanwhile)."""
     if not reorder_only and not ls_only and (two := _cache_apart()):   # no launch of minutes for a cache no launch can use
         return {'state': 'unavailable', 'uncached': True, 'note': two, 'next': _bb().ONE_FILE_SYSTEM}
@@ -14119,9 +14178,12 @@ def cmd_views_gc(a):
 
 def cmd_cache_kick(a):
     """--app: setup on a set-up state started no build (canon4.24, lab 3 v52 item 5): _cache_kick_app. --after-down: _after_down.
-    --retention: the records' retention pass after a launch's answer (ports.JobRetention). --build: ports.JobCacheBuild."""
-    if [bool(a.app), bool(a.after_down), bool(a.retention), bool(a.build)].count(True) != 1:
-        raise Fail('usage', '_cache-kick takes one of --app APP, --after-down, --retention or --build')
+    --retention: the records' retention pass after a launch's answer (ports.JobRetention). --build: ports.JobCacheBuild.
+    --order-due: ports.JobOrderDue."""
+    if [bool(a.app), bool(a.after_down), bool(a.retention), bool(a.build), bool(a.order_due)].count(True) != 1:
+        raise Fail('usage', '_cache-kick takes one of --app APP, --after-down, --retention, --build or --order-due')
+    if a.order_due:
+        return _order_due_now()
     if a.after_down or a.retention:
         return _after_down() if a.after_down else {'ok': True, 'retention': auto_gc()}
     app = a.app or _runtime_settings_app()   # --build: the runtime's own Settings
@@ -14137,7 +14199,7 @@ def _cache_kick_app(app):   # start a build (or queue it behind an order pass); 
 def _after_down():
     """go-port-lifecycle L5: what follows a clean foreground stop outside a developer overlay, started by the core after the stop's
     answer as a detached job (`frostline _cache-kick --after-down`, ports.RuntimeJobs; its output goes to bgjobs.log): an
-    order-record pass that left apps pending starts again (lab 4 L4-0122), and the records' retention pass runs if one is due (never
+    order-record pass that left apps pending is due again (lab 4 L4-0122), and the records' retention pass runs if one is due (never
     on the stop's path: `down` waits for the supervisor's exit). Advisory: it answers what it did and never fails."""
     try:
         kick = _cache_reorder_kick()
@@ -14146,7 +14208,7 @@ def _after_down():
     out = {'ok': True, 'after_down': True}
     if kick:
         out['order_records'] = kick
-    elif not _bg_busy() and (nxt := _bg_yield_to_build()):   # onboarding-3: the build a device paused, queued for this down
+    if not _bg_busy() and (nxt := _bg_yield_to_build()):   # onboarding-3: the build a device paused, queued for this down
         out['shared_cache'] = nxt
     out['retention'] = auto_gc()
     return out
@@ -14435,8 +14497,8 @@ def cmd_cache_build(a):
                 _bg_write(rec)
         if not BG_WANT.exists() and _bg_restale_drain(me, env) is not None:
             rec = _bg_record()
-        # canon4.24 (lab 3 v52/v53): a build (the next kit's key) queued while this build's order pass ran goes next, not after
-        # the pass's 30 min quiet-host wait (the pass stops waiting as soon as one is queued: _wait_fg_quiet)
+        # canon4.24 (lab 3 v52/v53): a build (the next kit's key) queued while this build's order pass ran goes next: the pass asks before
+        # each recording (_order_held)
     finally:
         watchdog_stop.set()
         if lease is not None:
@@ -14480,30 +14542,34 @@ def _reorder_pending(rows):
     return [r['app'] for r in rows or () if isinstance(r, dict) and r.get('app') and (r.get('skipped') or r.get('discarded'))]
 
 
-REORDER_QUIET_S = 20     # lab 4 L4-0122: no foreground session started, ended or live for this long before a recording
-REORDER_WAIT_S = 1800    # lab 4 L4-0122: the most one pass waits for such a quiet host in all; then the rest stays pending
+# No foreground session live, started, changed or ended for this long before a hidden recording. 300 s is a judgement, no measured optimum.
+# A recording first throws the app's files and the whole shared cache out of memory, so whoever starts a phone during it reads them from the
+# disk again. MEASURED lab 4, 12-23, reads held to what its disk is sold with (100 MB/s, 500 reads a second): `up` 24.1 s instead of 9.4,
+# 1.1 GB read. With 20 s (L4-0122) that was likely: on one box in two days, 6 of the 10 pauses longer than 20 s ended within the next 40 s,
+# none of the 4 longer than 60 s. Waiting costs little: a record only helps a start whose files are not in memory (replay_order's warm_skip).
+REORDER_QUIET_S = 300
 REORDER_LOAD_MAX = 0.75   # L4-0143; 0 = off
 
 
-def _fg_quiet(since):
+def _fg_quiet() -> tuple[bool, float, str]:
     """lab 4 L4-0122: (quiet, last foreground session activity): quiet = no foreground session live and none of their session
-    files written in the last REORDER_QUIET_S s (a test runner's next `up` usually follows its `down` within seconds).
+    files written in the last REORDER_QUIET_S s.
     lab 4 L4-0143: and the host's 1-minute load per usable CPU at most REORDER_LOAD_MAX (the bound that made
     `add` keep a provisional record, ORDER_LOAD_MAX). The pass recorded under any CPU load, so beside a looping
     compile it re-recorded the provisional records `add` had just queued: each recording a slow second launch that slowed the
     next `add`'s warm launch (MEASURED lab 4 turn 44: first frame 15.0 -> 23.0 s at load 8.4) and was then discarded.
-    bg-idle (12-18): the third value says why not: (kind, words), kind 'devices' when only the caller's devices hold the pass."""
+    The third value says why not."""
     if REORDER_LOAD_MAX > 0:
         try:
             if (load := os.getloadavg()[0] / max(1, len(os.sched_getaffinity(0)))) > REORDER_LOAD_MAX:
-                return False, time.time(), ('load', f'a quiet host: load {load:.1f} per CPU, over {REORDER_LOAD_MAX:g}')
+                return False, time.time(), f'load {load:.1f} per CPU, over {REORDER_LOAD_MAX:g}'
         except (OSError, AttributeError):
             pass
     last, live = 0.0, []
     try:
         sessions = stored_sessions()
     except SS.SessionStoreError:   # no answer is never a quiet host
-        return False, time.time(), ('store', 'a quiet host: the session store did not answer')
+        return False, time.time(), 'the session store did not answer'
     for s in sessions.values():
         if s.get('device') == BG_DEVICE or _free_standby(s):   # #3334: an unclaimed standby idles (its claim is a foreground start)
             continue
@@ -14511,9 +14577,9 @@ def _fg_quiet(since):
             live.append(str(s.get('device') or 'solo'))
         last = max(last, _session_touched(s))
     if live:
-        return False, time.time(), ('devices', 'waits for these devices to go down: ' + ', '.join(sorted(live)[:4]))
+        return False, time.time(), 'devices are up: ' + ', '.join(sorted(live)[:4])
     ago = time.time() - last
-    return ago >= REORDER_QUIET_S, last, ('settle', f'a quiet host: a foreground session changed {ago:.0f} s ago, it needs {REORDER_QUIET_S} s')
+    return ago >= REORDER_QUIET_S, last, f'a device was in use {ago:.0f} s ago, a recording waits for {REORDER_QUIET_S} s without one'
 
 
 class _ForegroundSince:
@@ -14532,20 +14598,73 @@ class _ForegroundSince:
         return self.seen
 
 
-def _wait_fg_quiet(deadline):
+BG_DUE = AGENT_ROOT / 'bgcache.due'   # a recording is due: {"at", "why", "quiet_s"}. The core looks once a minute (Stopper.StartDue)
+
+
+def _order_due(at: float, why: str) -> dict[str, Any]:
+    """note that recordings are due AT. Nobody waits for it: no process, no lock"""
+    due = {'at': round(at, 1), 'why': why, 'quiet_s': REORDER_QUIET_S}   # quiet_s: by how much the core moves it while a device is up
+    with contextlib.suppress(OSError):
+        AGENT_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp = BG_DUE.with_name(f'bgcache.due.{os.getpid()}')
+        tmp.write_text(json.dumps(due) + '\n')
+        os.replace(tmp, BG_DUE)
+    return dict(due, state='due')
+
+
+def _order_held() -> str | None:
+    """asked by the pass before each recording: why none may begin now, or None. On a host that is not quiet it notes when to look again,
+    and the pass ends. It used to wait here with BG_LOCK held, for up to 1800 s"""
+    if BG_WANT.exists():   # canon4.24: a queued shared-cache build goes first
+        return 'a shared-cache build is queued'
+    quiet, last, why = _fg_quiet()
+    if quiet:
+        return None
+    _order_due(last + REORDER_QUIET_S, why)
+    return why
+
+
+def _order_work() -> tuple[str, str, str, list[str]] | None:
+    """(app, variant, why, what for) of the recordings an order pass would take now, or None. Reads only"""
+    rec = _bg_record()
+    app, variant = rec.get('app') or '', rec.get('variant') or ''
+    if rec.get('state') == 'done' and rec.get('reorder_pending'):
+        n = [Path(str(x)).name for x in rec['reorder_pending']]
+        return app, variant, 'reorder pending (%d apps)' % len(n), n
+    # lab 4 L4-0133. w2-prewarm-order: not for items the pass leaves to their app's next launch (key 'none', _bg_restale_items);
+    # they started a job that did nothing at every `down` (team box 12-07: two of 12-05, of app copies not launched since)
+    stale = [x for x in _order_stale() if x.get('key') != 'none']
+    if stale:
+        return stale[0]['app'], stale[0].get('variant') or '', 'stale order records (%d)' % len(stale), [Path(str(x['app'])).name for x in stale]
+    why = _kbd_needed()   # lab 6: an install whose generation was admitted before this kit recorded keyboards
+    return (app, variant, 'first-keyboard profile ' + why, ['the first keyboard']) if why else None
+
+
+def _order_due_now() -> dict[str, Any]:
+    """`_cache-kick --order-due`, started by the core when the noted time has come: the order pass on a quiet host, else a later time"""
+    work = _order_work() if INSTALLED and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' else None
+    if work is None:
+        with contextlib.suppress(OSError):
+            BG_DUE.unlink()
+        return {'ok': True, 'order_records': None}
+    if _bg_busy() or BG_WANT.exists():
+        return {'ok': True, 'order_records': _order_due(time.time() + REORDER_QUIET_S, 'another background job goes first')}
+    if _order_held():
+        return {'ok': True, 'order_records': _bg_due()}
+    with contextlib.suppress(OSError):   # before the pass: one that fails is not started again every minute
+        BG_DUE.unlink()
+    return {'ok': True, 'order_records': _cache_spawn(work[0], work[1], why=work[2], reorder_only=True)}
+
+
+def _bg_due() -> dict[str, Any] | None:
+    """for `status` and `wait`: the recordings that are due, and when {at, in_s, why, apps}; None for none"""
     try:
-        while time.time() < deadline:
-            if BG_WANT.exists():   # canon4.24: a queued shared-cache build goes first; this pass stops waiting
-                return False
-            quiet, _, (kind, why) = _fg_quiet(0)
-            if quiet:
-                return True
-            # bg-idle (12-18): held only by the caller's devices, the pass does no work and is not busy (deferred); else it says why
-            _bg_holder_note(deferred=why if kind == 'devices' else None, waiting=None if kind == 'devices' else why)
-            time.sleep(2)
-        return False
-    finally:
-        _bg_holder_note(deferred=None, waiting=None)
+        due = json.loads(BG_DUE.read_text())
+        at = float(due['at'])
+        work = _order_work()
+    except (OSError, ValueError, LookupError, TypeError):   # what is due is a remark: it never breaks `status`
+        return None
+    return {'at': at, 'in_s': round(max(0.0, at - time.time())), 'why': str(due.get('why') or ''), 'apps': work[3]} if work else None
 
 
 def _bg_progress(done: int, total: int, app: object, skipped: int = 0) -> None:
@@ -14557,27 +14676,16 @@ def _bg_progress(done: int, total: int, app: object, skipped: int = 0) -> None:
 
 
 def _cache_reorder_kick():
-    """lab 4 L4-0122: after a foreground `down`: an order-record pass left apps pending -> start it again (detached; it waits
-    for a quiet host itself). Reads only bgcache.json; never while a background job holds the lock."""
-    if not INSTALLED or DEVICE == BG_DEVICE or os.environ.get('FROSTLINE_BG_REORDER', 'on') == 'off':
+    """lab 4 L4-0122: after a foreground `down` (and an `add`): when an order-record pass left apps pending, note when their recording is due,
+    REORDER_QUIET_S after the last foreground session. The core starts it then. A pass that runs now notes what it leaves itself."""
+    if not INSTALLED or DEVICE == BG_DEVICE or os.environ.get('FROSTLINE_BG_REORDER', 'on') == 'off' or _bg_busy():
         return None
-    rec = _bg_record()
-    if _bg_busy():
+    work = _order_work()
+    if work is None:
+        with contextlib.suppress(OSError):
+            BG_DUE.unlink()
         return None
-    if rec.get('state') == 'done' and rec.get('reorder_pending'):
-        return _cache_spawn(rec.get('app') or '', rec.get('variant') or '', why='reorder pending (%d apps)' % len(rec['reorder_pending']),
-                            reorder_only=True)
-    # lab 4 L4-0133. w2-prewarm-order: not for items the pass leaves to their app's next launch (key 'none', _bg_restale_items);
-    # they started a job that did nothing at every `down` (team box 12-07: two of 12-05, of app copies not launched since)
-    stale = [x for x in _order_stale_edit(lambda items: items) if x.get('key') != 'none']
-    if stale:
-        return dict(_cache_spawn(stale[0]['app'], stale[0].get('variant') or '', why='stale order records (%d)' % len(stale),
-                                 reorder_only=True), stale=len(stale))
-    why = _kbd_needed()   # lab 6: an install whose generation was admitted before this kit recorded keyboards
-    if why:
-        return dict(_cache_spawn(rec.get('app') or '', rec.get('variant') or '', why='first-keyboard profile ' + why,
-                                 reorder_only=True), keyboard=why)
-    return None
+    return dict(_order_due(_fg_quiet()[1] + REORDER_QUIET_S, work[2]), apps=work[3])
 
 
 def _bg_reorder(me, env, gen_key, targets=None):
@@ -14629,7 +14737,7 @@ def _bg_reorder_apps(me, env, ra, gen_dir, gen_seeds):
     idle = list(dict.fromkeys(p for p in (str(Path(x['path']).resolve()) for x in apps) if launched is not None and p not in launched and not (
         p in setup and not (ra / (readahead_order_key(p, None) + '.order.marshal')).exists())))
     apps = [x for x in apps if str(Path(x['path']).resolve()) not in idle]
-    deadline, skipped = time.time() + REORDER_WAIT_S, 0
+    skipped = 0
     for i, app in enumerate(apps):
         path = Path(app['path']).resolve()
         _bg_progress(i, len(apps), path, skipped)
@@ -14648,11 +14756,10 @@ def _bg_reorder_apps(me, env, ra, gen_dir, gen_seeds):
                 return 'maps the generation now' if _maps_gen(marshal.loads(rp.read_bytes()), gen_dir) else None
             except (OSError, EOFError, ValueError, TypeError):
                 return None
-        row = _bg_record_one(me, env, rp, old, path, None, gen_seeds, deadline, recheck=recheck)
-        rows.append({k: row.get(k) for k in ('app', 'ok', 'seconds', 'order', 'coverage', 'discarded', 'skipped', 'message', 'attempt',
-                                             'current')})
+        row = _bg_record_one(me, env, rp, old, path, None, gen_seeds, recheck=recheck)
+        rows.append({k: row.get(k) for k in ('app', 'ok', 'seconds', 'order', 'coverage', 'discarded', 'skipped', 'message', 'current')})
         if row.get('skipped'):
-            rows += [{'app': str(Path(x['path']).resolve()), 'skipped': 'the host stayed busy'} for x in apps[apps.index(app) + 1:]]
+            rows += [{'app': str(Path(x['path']).resolve()), 'skipped': row['skipped']} for x in apps[apps.index(app) + 1:]]
             break
     rows += [{'app': p, 'idle': 'not launched in %g days' % (ORDER_RECENT_S / 86400)} for p in idle]   # not pending (_reorder_pending)
     return rows
@@ -14663,41 +14770,38 @@ def _maps_gen(rec, gen_dir):
     return any(isinstance(e, (list, tuple)) and len(e) == 7 and str(e[1]).startswith(gen_dir) for e in (rec or {}).get('order') or ())
 
 
-def _bg_record_one(me, env, rp, old, path, variant, gen_seeds, deadline, recheck=None):
-    """lab 4 L4-0122 (factored out by L4-0133): one background order recording of PATH (VARIANT) on a quiet host. A recording a
-    foreground session interrupted is retried once; its record is put back as it was (OLD bytes, or none).
-    L4-0141: recheck() runs after each quiet-host wait; a reason (str) means the record no longer needs recording (a
-    foreground launch re-recorded it, or a prewarm, while this pass waited), so nothing is recorded."""
-    row = None
-    for attempt in (1, 2):   # L4-0122: a recording a foreground session interrupted is retried once on a quiet host
-        if not _wait_fg_quiet(deadline):   # L4-0122: wait for a quiet host instead of giving up the whole pass
-            return {'app': str(path), 'skipped': 'the host stayed busy (%d s)' % REORDER_WAIT_S}
-        # L4-0141: the wait can be long (20 s quiet, up to REORDER_WAIT_S): check again before a recording launch. MEASURED
-        # turn 41: the pass checked before its wait and recorded Wikipedia a second time after the foreground launch had.
-        why = recheck() if recheck else None
-        if why:
-            return {'app': str(path), 'ok': True, 'current': why, 'attempt': attempt}
-        t = time.time()
-        row = _prewarm_order(me, env, path, argparse.Namespace(variant=variant or None, timeout=400), ['--cpus', _bg_cpus()],
-                             extra_seeds=gen_seeds, taken=(taken := _ForegroundSince(t)))
-        row['attempt'] = attempt
-        # any foreground session record written since the recording started (started, ended or live), or the recording gave way
-        if not taken.is_set() and not _kbd_foreground_since(t):
-            break
-        # L4-0122: put the previous record back (before: unlinked, and the pass skipped apps without a record, so the
-        # app had no record until the user ran prewarm; MEASURED turn 29: Ice Cubes, KickDebug)
-        try:
-            if old is not None:
-                tmp = rp.with_name(rp.name + '.%d' % os.getpid())
-                tmp.write_bytes(old)
-                os.chmod(tmp, 0o600)
-                os.replace(tmp, rp)
-            else:
-                rp.unlink()
-        except OSError:
-            pass
-        row = dict(row, discarded='a foreground session started while recording')
-    return row
+def _bg_record_one(me, env, rp, old, path, variant, gen_seeds, recheck=None):
+    """lab 4 L4-0122 (factored out by L4-0133): one background order recording of PATH (VARIANT), only on a quiet host (_order_held). One a
+    foreground session interrupted is discarded and due again; its record is put back as it was (OLD bytes, or none).
+    L4-0141: recheck() runs before the recording; a reason (str) means the record no longer needs one (a foreground launch re-recorded it, or
+    a prewarm, while this pass ran), so nothing is recorded."""
+    if held := _order_held():
+        return {'app': str(path), 'skipped': held}
+    # L4-0141: a pass can run for minutes: check again before a recording launch. MEASURED turn 41: Wikipedia was recorded a second time after
+    # the foreground launch had
+    why = recheck() if recheck else None
+    if why:
+        return {'app': str(path), 'ok': True, 'current': why}
+    t = time.time()
+    row = _prewarm_order(me, env, path, argparse.Namespace(variant=variant or None, timeout=400), ['--cpus', _bg_cpus()],
+                         extra_seeds=gen_seeds, taken=(taken := _ForegroundSince(t)))
+    # any foreground session record written since the recording started (started, ended or live), or the recording gave way
+    if not taken.is_set() and not _kbd_foreground_since(t):
+        return row
+    # L4-0122: put the previous record back (before: unlinked, and the pass skipped apps without a record, so the
+    # app had no record until the user ran prewarm; MEASURED turn 29: Ice Cubes, KickDebug)
+    try:
+        if old is not None:
+            tmp = rp.with_name(rp.name + '.%d' % os.getpid())
+            tmp.write_bytes(old)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, rp)
+        else:
+            rp.unlink()
+    except OSError:
+        pass
+    _order_held()   # notes when it is due again, also after a start that no `down` follows
+    return dict(row, discarded='a foreground session started while recording')
 
 
 # ---- first keyboard (lab 6, 11-24) ---------------------------------------------------------------------------------------
@@ -14800,8 +14904,8 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
     path, runtime, key, app = target
     if _ls_pending():   # REVIEW-1547 #1: queued LaunchServices preps go first (an `up` waits for them); a later kick records
         return {'skipped': 'LaunchServices preps are queued'}
-    if not _wait_fg_quiet(time.time() + REORDER_WAIT_S):
-        return {'skipped': 'the host stayed busy'}
+    if held := _order_held():
+        return {'skipped': held}
     last = _kbd_last()
     tries = (int(last.get('tries') or 0) if last.get('generation') == key else 0) + 1
     row: dict[str, Any] = {'generation': key, 'tries': tries, 'why': why, 'started': time.time()}
@@ -14870,15 +14974,15 @@ def _bg_restale(me, env):
     older generation is judged and recorded against the admitted one, which the next launch maps (MEASURED 4.38.38: judged
     against its old key, a record the order pass had just taken looked stale: one more launch, old seeds, still stale). An item is
     dropped once its record is current (here, or by a prewarm meanwhile), its app is gone, or its recording failed on its own;
-    one the host kept busy or a foreground session interrupted stays queued for the next `down`."""
+    one the host kept busy or a foreground session interrupted stays queued and is due again."""
     env = {k: v for k, v in env.items() if k not in ('FROSTLINE_DYLD_CACHE_GENERATE', 'FROSTLINE_READAHEAD_TRACE')}
-    rows, deadline, tried = [], time.time() + REORDER_WAIT_S, set()
-    while True:   # items queued while this pass waited or recorded are taken too (the next down cannot start a second pass)
+    rows, tried = [], set()
+    while True:   # items queued while this pass recorded are taken too
         items = [x for x in _order_stale_edit(lambda items: items) if (x.get('app'), x.get('variant') or '', x.get('key')) not in tried]
         if not items or any(r.get('skipped') for r in rows):
             break
         tried |= {(x.get('app'), x.get('variant') or '', x.get('key')) for x in items}
-        rows += _bg_restale_items(me, env, items, deadline)
+        rows += _bg_restale_items(me, env, items)
     if not rows:
         return None
     done = {(r['app'], r.get('variant') or '') for r in rows if r.get('dropped')}
@@ -14886,7 +14990,7 @@ def _bg_restale(me, env):
     return rows
 
 
-def _bg_restale_items(me, env, items, deadline):
+def _bg_restale_items(me, env, items):
     rows, now, ra = [], _admitted_shared_cache(), readahead_dir()   # the generation the active kit admitted (as _kbd_target); None: items keep theirs
     items = [dict(x, key=now, rekeyed_from=x['key'][:12]) if now and x.get('key') != now and re.fullmatch(r'[0-9a-f]{64}', str(x.get('key'))) else x for x in items]
     for key in dict.fromkeys(x.get('key') for x in items) if ra else ():   # SEC-3454 F2: records off since this pass began
@@ -14913,11 +15017,10 @@ def _bg_restale_items(me, env, items, deadline):
 
                 def recheck(rp=rp, key=key):   # L4-0141: current by now (the app's foreground re-record, a prewarm)?
                     f = _ra().freshness(str(rp), str(CFG.protected / 'dyld'), key) if rp.exists() else {'stale': 'missing'}
-                    return None if f['stale'] else 'current after the wait'
-                row = _bg_record_one(me, env, rp, old, path, variant, gen_seeds, deadline, recheck=recheck)
+                    return None if f['stale'] else 'current by now'
+                row = _bg_record_one(me, env, rp, old, path, variant, gen_seeds, recheck=recheck)
                 after = _ra().freshness(str(rp), str(CFG.protected / 'dyld'), key) if rp.exists() else {'stale': 'missing'}
-                row = dict({k: row.get(k) for k in ('app', 'ok', 'seconds', 'coverage', 'discarded', 'skipped', 'message', 'attempt',
-                                                    'current')}, rekeyed_from=it.get('rekeyed_from'),
+                row = dict({k: row.get(k) for k in ('app', 'ok', 'seconds', 'coverage', 'discarded', 'skipped', 'message', 'current')}, rekeyed_from=it.get('rekeyed_from'),
                            variant=variant, was=it.get('why'), now=after['stale'] or 'current', order_bytes=(row.get('order') or {}).get('bytes'))
                 if row.get('current'):
                     row['dropped'] = 'current'
@@ -15249,8 +15352,8 @@ def _ls_prep_wait(a, deadline=None):
     # canon4.20 r4: the drain `add` spawns takes seconds to write its lsprep session (MEASURED fresh VM r2v1: `up iSH` 1 s after
     # `add` saw no live prep and raced it, 172.6 s). A prep counts as running while this app is still queued and the background
     # job says it is the drain. Behind a build or an order-record pass the app is only queued, and the launch registers it itself: an
-    # order pass waits up to 1800 s for a quiet host and registers nothing (MEASURED 12-22 on a busy box, 4.38.48: `up` right after
-    # `add` waited 299.9 s for one and then failed; registering the app itself, it takes 17 s).
+    # order pass registers nothing (MEASURED 12-22 on a busy box, 4.38.48, when one still waited for a quiet host with the lock held: `up`
+    # right after `add` waited 299.9 s for it and then failed; registering the app itself, it takes 17 s).
     def running():
         if _ls_prep_live():
             return True
@@ -15867,7 +15970,7 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb, 'device clipboard': core_only_verb, 'device push': core_only_verb, 'device privacy': core_only_verb, 'device location': core_only_verb, 'device posture': core_only_verb, 'device keyboard': core_only_verb, 'device media': core_only_verb, 'device shake': core_only_verb, 'device motion': core_only_verb, 'device camera': core_only_verb, 'device bluetooth': core_only_verb, 'device conditions': core_only_verb, 'device pause': core_only_verb, 'device resume': core_only_verb, 'device home': core_only_verb, 'device foreground': core_only_verb, 'device lock': core_only_verb, 'device unlock': core_only_verb, 'device hold': core_only_verb, 'device release': core_only_verb, 'device ask': core_only_verb, 'device spawn': core_only_verb,
+            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device accessibility': core_only_verb, 'device open-url': core_only_verb, 'device clipboard': core_only_verb, 'device push': core_only_verb, 'device privacy': core_only_verb, 'device location': core_only_verb, 'device posture': core_only_verb, 'device keyboard': core_only_verb, 'device media': core_only_verb, 'device shake': core_only_verb, 'device motion': core_only_verb, 'device camera': core_only_verb, 'device bluetooth': core_only_verb, 'device conditions': core_only_verb, 'device pause': core_only_verb, 'device resume': core_only_verb, 'device home': core_only_verb, 'device foreground': core_only_verb, 'device lock': core_only_verb, 'device unlock': core_only_verb, 'device hold': core_only_verb, 'device release': core_only_verb, 'device ask': core_only_verb, 'device spawn': core_only_verb,
                   'frame': core_only_verb,
                   '_ocr': cmd_ocr,
                   '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,

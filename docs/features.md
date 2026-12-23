@@ -142,8 +142,10 @@ that a part is missing and what to do; `wait`, `expect` and `tap` then say so to
 the top of the screen; `wait LABEL`, `tap LABEL` and `expect --visible LABEL` with no other condition read on where one look had no more
 time, so they find a label that `look` could not list. A label counts as gone only when the whole screen was read without it: until then
 `expect --gone` fails and `wait --gone` waits on. In the same way `expect --navigated` takes only what the unread part cannot explain
-for another screen: a new title or back control. `--allow-unread` accepts the part that was not read, for an app that is always slow
-(`allowUnread: true` in a script, and in a flow's `assertNotVisible` and `extendedWaitUntil`).
+for another screen: a new title or back control; so do `key back`, which else says that it cannot tell, and the `navigated` of a tap,
+which is then `null`. `wait --new` needs all of the screen from before the last action, and `tap LABEL --index -1` all of the screen now.
+`--allow-unread` accepts the part that was not read, for an app that is always slow (`allowUnread: true` in a script, and in a flow's
+`assertNotVisible`, `extendedWaitUntil` and `when`).
 
 **Wait for something, or require it.**
 
@@ -228,6 +230,7 @@ only while it draws with Metal.
 | You want to | Command |
 |---|---|
 | switch light and dark | `frostline device appearance dark` |
+| set the text size, more contrast or less motion | `frostline device accessibility --text-size accessibility-extra-large` |
 | rotate | `frostline device rotate landscape-left` (the app turns only if it supports it) |
 | set a location | `frostline device location set 37.3346,-122.0090` |
 | drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |

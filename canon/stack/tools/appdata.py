@@ -21,13 +21,15 @@ sees the old or the new tree, never half of one); STORE/meta.json records when a
 caches in STORE/geo-cache too: the store's size is all the app keeps). tmp/ is not kept (CoreSimulator
 clears it at boot), nor sockets, FIFOs or device nodes. Nothing is saved when PREFIX/.frostline-appdata.json is missing (the
 runner never got to restore) or says the restore was skipped (the saved tree stays as it was rather than being replaced by a
-fresh home). One JSON line on stdout.
+fresh home). What `frostline device accessibility` set is not kept: the saved copy has the values from before it (undo_settings).
+One JSON line on stdout.
 """
 import contextlib
 import errno
 import fcntl
 import json
 import os
+import plistlib
 import shutil
 import stat
 import sys
@@ -321,6 +323,49 @@ def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
     return out
 
 
+# `frostline device accessibility` changes settings of the phone that is up, not of the next one. Before its first change of a KEY it
+# writes SETTING_BEFORE + KEY into the same preference domain: what `defaults read` printed for KEY, or '' when the domain had no KEY
+# (Go: service/verbs/lifecycle/accessibility.go). The mark is in the file it is about, so a save of a running phone, all that is left
+# of one that is killed, has either both or neither.
+SETTING_BEFORE = 'FrostlineBefore.'
+SETTING_DOMAINS = ('com.apple.UIKit', 'com.apple.Accessibility')
+SETTING_MAX = 16 << 20   # bytes read of one preference file (run.py SEED_PLIST_MAX)
+
+
+def undo_settings(home: Path) -> dict[str, list[str]]:
+    """In the saved copy HOME: every marked setting has its value from before again and the marks are gone. `settings_undone` names the
+    keys. The files are the device's own: no name is followed, one that is no property list stays, and one that cannot be written again
+    (a value plistlib reads and does not write, no room) stays with its marks: `settings_kept` names its domain, the next phone has the
+    setting, and its save tries again. Nothing here ends the save of the rest."""
+    undone: list[str] = []
+    kept: list[str] = []
+    for domain in SETTING_DOMAINS:
+        path = home / 'Library/Preferences' / (domain + '.plist')
+        try:
+            prefs = plistlib.loads(frostline_openat.read_beneath(home, path, SETTING_MAX))
+        except Exception:   # noqa: BLE001 - missing, a link, or not a property list (a larger file is cut, and so is none)
+            continue
+        if not isinstance(prefs, dict):
+            continue
+        marks = {k[len(SETTING_BEFORE):]: v for k, v in prefs.items()
+                 if isinstance(k, str) and k.startswith(SETTING_BEFORE) and k != SETTING_BEFORE and isinstance(v, str)}   # the command writes no other
+        if not marks:
+            continue
+        for key, before in marks.items():
+            del prefs[SETTING_BEFORE + key]
+            prefs.pop(key, None)
+            if before != '':
+                prefs[key] = before == '1' if before in ('0', '1') else before   # `defaults read` prints a boolean as 0 or 1
+        try:
+            mode = stat.S_IMODE(os.stat(path, follow_symlinks=False).st_mode)
+            frostline_openat.write_beneath(home, path, plistlib.dumps(prefs, fmt=plistlib.FMT_BINARY), chmod=mode)
+        except Exception:   # noqa: BLE001 - see above
+            kept.append(domain)
+            continue
+        undone += marks
+    return {k: v for k, v in (('settings_undone', undone), ('settings_kept', kept)) if v}
+
+
 def save(prefix, store, periodic=False, control=None):
     """lab 3 v163: the teardown and final-save markers live in the launch's host-owned control folder CONTROL
     (R/control/<run name>/: `teardown` from run.sh, `appdata-final` from the teardown save), given by the caller from the
@@ -377,6 +422,7 @@ def _save_home(home: int, store: Path, t0: float) -> dict:
         shutil.rmtree(new, ignore_errors=True)
         return {'saved': False,
                 'why': f'the application home holds more than {SAVE_MAX >> 30} GiB of data; the saved data is kept as it was'}
+    settings = undo_settings(new)
     if (store / 'home').exists():
         os.rename(store / 'home', old)
     os.rename(new, store / 'home')
@@ -388,7 +434,7 @@ def _save_home(home: int, store: Path, t0: float) -> dict:
     tmp = store / '.meta.json.tmp'
     tmp.write_text(json.dumps(meta) + '\n')
     os.rename(tmp, store / 'meta.json')
-    return dict(meta, saved=True, store=str(store))
+    return dict(meta, saved=True, store=str(store), **settings)
 
 
 def main(argv):

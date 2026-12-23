@@ -129,6 +129,7 @@ var parityByType = map[string]any{
 	"string": "demo", "integer": 1, "number": 1, "boolean": true, "true": true, "string[]": []any{"demo"},
 	"Point": map[string]any{"x": 1, "y": 1}, "Appearance": "dark", "TapTarget": "OK", "ForkEnds": "run", "WaitFor": "quiet",
 	"LocationAction": "route", "MotionAction": "set", "CameraAction": "set", "BluetoothAction": "on",
+	"TextSize": "large", "OnOff": "on",
 }
 
 // paritySample is a value of declared (the method's type) that the CLI parses for flag.

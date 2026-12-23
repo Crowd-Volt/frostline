@@ -359,6 +359,11 @@ def build_parser(
             "device keyboard",
             "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them",
         )
+        CU.catalog_parser(
+            group,
+            "device accessibility",
+            "set the text size, the contrast and the motion",
+        )
         CU.catalog_parser(group, "device media", "add photos, videos and contacts")
         group.add_parser(
             "shake",
@@ -557,7 +562,7 @@ def build_parser(
             "_cache-kick"
         )  # canon4.24 (hidden): setup on an already set-up state starts the shared-cache build; --after-down: what follows a clean stop; --retention: a launch's retention pass; --build: the build a cache-ready wait found missing
         ck.add_argument("--app", default=None)
-        for flag in ("--after-down", "--retention", "--build"):
+        for flag in ("--after-down", "--retention", "--build", "--order-due"):
             ck.add_argument(flag, action="store_true")
     # (hidden) the warm pool's refill: the core's own step after a down asked for it
     if wanted("_pool-refill"):

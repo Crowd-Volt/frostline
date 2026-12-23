@@ -254,7 +254,9 @@ class WaitArgs:
         False,
         "--new",
         action="store_true",
-        help="with LABEL: match only labels added since the last action, excluding typed text",
+        help="with LABEL: match only labels added since the last action, excluding typed text; "
+        "fails when a part of the screen before that action was not read, because the label may be an old one "
+        "(--allow-unread accepts that)",
     )
     still: bool = flag(
         False,
@@ -304,7 +306,7 @@ class WaitArgs:
         dest="cond",
         nargs="+",
         metavar="CONDITION",
-        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now; one that waits for your devices to go down is not working)",
+        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due)",
     )
     timeout: float | str | None = flag(
         None,

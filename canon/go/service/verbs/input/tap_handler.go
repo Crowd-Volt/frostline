@@ -58,6 +58,16 @@ func TextMiss(cut *observe.TreeCut) error {
 		Err: model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "visible tap text unavailable")}
 }
 
+// PickText is the node that `tap --text` aims at. cut is what was not read of the screen: the last match may be in it, so an index that
+// counts from the end finds nothing then.
+func PickText(nodes []locator.Node, cut *observe.TreeCut, args *schema.TapArgs) (int, error) {
+	index, ok := locator.Pick(nodes, locator.LabelQuery{Label: *args.Text, Contains: args.Contains != nil && *args.Contains}, args.Index)
+	if !ok || cut != nil && args.Index != nil && *args.Index < 0 {
+		return 0, TextMiss(cut)
+	}
+	return index, nil
+}
+
 func (e *TapFallbackError) Error() string { return e.Err.Error() }
 func (e *TapFallbackError) Unwrap() error { return e.Err }
 
