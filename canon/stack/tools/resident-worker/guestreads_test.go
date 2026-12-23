@@ -52,6 +52,8 @@ var workerHostOpens = map[string]string{ //nolint:gochecknoglobals // a fixed ta
 	"ctrldispatch.go:contextID":         "host: the device's context counter in STATE",
 	"ctrldispatch.go:flock":             "host: the device's input lock in STATE (LOCK_NB, bounded by the call's deadline)",
 	"ctrldispatch.go:expireRows":        "host: the launch's own run folder's rows.json (the session's run, not the app run)",
+	"clockhold.go:clockHoldMain":        "host: the runner's lock on the phone's time page, a descriptor the runner opened; it waits for the runner's whole life",
+	"clockhold.go:writeClockNote":       "host: the run's control folder (R/control), O_NOFOLLOW",
 	"framelogs.go:flushTail":            "host: the copied frame logs' tail in the launch's run folder",
 	"framelogs.go:write":                "host: the copied frame logs in the launch's run folder (O_NOFOLLOW)",
 	"handoff.go:childPids":              "host: /proc of the worker's children",

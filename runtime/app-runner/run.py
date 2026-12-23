@@ -3707,6 +3707,16 @@ def frame_step_off(record, control, off):
         (control / 'frostline-time-page.unsupported').touch()
 
 
+def clock_helper():
+    """a descriptor of the kit's Go helper, checked against its pin, for the page's warden; None: the warden is Python then"""
+    try:
+        fr = _resident_module()
+        return None if fr is None else fr.verified_fd(fr.binary())
+    except Exception as error:   # noqa: BLE001 - never a reason for a device without a warden
+        print('clock warden: Python (%r)' % (error,), file=sys.stderr, flush=True)
+        return None
+
+
 def frame_step_open(make_page, control, step, grid_off=False, screens=None):
     """the time page and, with STEP, the frame-step control page and its warden: all of them or none"""
     page = make_page()
@@ -3716,7 +3726,12 @@ def frame_step_open(make_page, control, step, grid_off=False, screens=None):
         page.open_step_control(grid_off=grid_off)
         # review of #1284: a dead runner never leaves the device frozen (finding 2: the warden on the page's owner lock), and a
         # frame is read only at the device's own size (finding 1)
-        page.start_warden(control)
+        helper = clock_helper()
+        try:
+            page.start_warden(control, helper)
+        finally:
+            if helper is not None:
+                os.close(helper)
         page.screens = screens
     except BaseException:
         page.close()
@@ -4097,8 +4112,7 @@ class TimePage:
     WARDEN = r'''
         import fcntl, json, os, struct, sys, time
         page, ctl, wait, note = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-        if wait >= 0:   # -1: flock(1) has waited, and holds it
-            fcntl.flock(wait, fcntl.LOCK_EX)   # returns once the runner's own lock is gone: its exit, SIGKILL, the OOM killer, or its close()
+        fcntl.flock(wait, fcntl.LOCK_EX)   # returns once the runner's own lock is gone: its exit, SIGKILL, the OOM killer, or its close()
         out = {}
         def pw(fd, data, off):
             if os.pwrite(fd, data, off) != len(data):
@@ -4137,13 +4151,14 @@ class TimePage:
                 pass
         '''
 
-    def start_warden(self, note_dir=None):
+    def start_warden(self, note_dir=None, helper=None):
         """review of #1284 (finding 2): a small host process (its own session, so a group kill of the runner spares it) that blocks
         on the page's owner lock. When the runner is gone (the lock is the liveness signal: the kernel drops it however the runner
         ends) it puts a held or pending clock back to live time at the live scale and hands DisplayHost's parked link and the input
         gate back, then notes it in CONTROL/frostline-time-page.warden.json. On a normal end it finds nothing held and exits.
-        It waits for the phone's whole life, so flock(1) waits (0.1 MiB) and starts the Python part (3.8 MiB) once it has the lock."""
-        import shutil
+        HELPER: a descriptor of the kit's checked Go helper (clock_helper), which does all of this itself in a third of the memory
+        (clockhold.go); None: Python does. Whichever waits also writes: a program that had to start first would leave the phone
+        standing still for that long."""
         import subprocess
         import sys
         import textwrap
@@ -4152,13 +4167,21 @@ class TimePage:
                 return self.warden
             wait = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
             ctl = -1 if self.ctl_fd is None else self.ctl_fd
-            flock = shutil.which('flock', path='/usr/bin:/bin')
+            fds = [x for x in (self.fd, ctl, wait) if x >= 0]
+            own = [str(self.fd), str(ctl), str(wait), str(note_dir or '')]
+            ways = [[sys.executable, '-I', '-S', '-c', textwrap.dedent(self.WARDEN)]]
+            if helper is not None:
+                ways.insert(0, [f'/proc/self/fd/{helper}', 'clock-hold'])
             try:
-                self.warden = subprocess.Popen(
-                    [*([flock, '--exclusive', f'/proc/self/fd/{wait}'] if flock else []),
-                     sys.executable, '-I', '-S', '-c', textwrap.dedent(self.WARDEN), str(self.fd), str(ctl), str(-1 if flock else wait), str(note_dir or '')],
-                    pass_fds=tuple(x for x in (self.fd, ctl, wait) if x >= 0), close_fds=True, start_new_session=True,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for way in ways:
+                    try:
+                        self.warden = subprocess.Popen([*way, *own], pass_fds=(*fds, helper) if way is not ways[-1] else tuple(fds),
+                                                       close_fds=True, start_new_session=True, stdin=subprocess.DEVNULL,
+                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        break
+                    except OSError:   # this machine does not run it: the Python part does
+                        if way is ways[-1]:
+                            raise
             finally:
                 os.close(wait)
             return self.warden
