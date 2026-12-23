@@ -368,8 +368,9 @@ static void ax_runtime_switch_on(void) {
     if (app_enabled) ax_runtime[@"app_after"] = @(app_enabled());
     if (automation_enabled) ax_runtime[@"automation_after"] = @(automation_enabled());
     ax_runtime[@"enabled"] = @(set_app != NULL || set_automation != NULL);
-    fprintf(stderr, "frostline-ax runtime enable app=%s automation=%s\n",
-            [[ax_runtime[@"app_after"] description] UTF8String] ?: "?", [[ax_runtime[@"automation_after"] description] UTF8String] ?: "?");
+    fprintf(stderr, "frostline-ax runtime enable app=%s automation=%s before=%s saved_on=%s\n",   /* before: what UIKit read in the launch */
+            [[ax_runtime[@"app_after"] description] UTF8String] ?: "?", [[ax_runtime[@"automation_after"] description] UTF8String] ?: "?",
+            [[ax_runtime[@"app_before"] description] UTF8String] ?: "?", [[ax_runtime[@"saved_on"] description] UTF8String] ?: "-");
 }
 
 static NSDictionary *ax_runtime_report(void) {
