@@ -1,13 +1,16 @@
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import frostline_human as H
-import frostline_core as F  # before the client, which puts an installed kit's folder first
-import frostline_client as C
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))  # the core asks for a kit when it is loaded
+import frostline_human as H  # noqa: E402
+import frostline_core as F  # noqa: E402  (before the client, which puts an installed kit's folder first)
+import frostline_client as C  # noqa: E402
 
 
 class Archives(unittest.TestCase):
