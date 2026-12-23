@@ -450,7 +450,7 @@ main{max-width:1480px}h3{font-size:14px;margin:0;font-weight:600}h3 .tag{font-we
 h3 .changed{background:var(--chg-bg)}h3 .added{background:var(--add-bg)}h3 .removed{background:var(--del-bg)}
 .sub:has(+.sub){margin-bottom:4px}.devices{display:grid;gap:10px 16px;align-items:start}.devices .none{aspect-ratio:auto;min-height:220px}
 figure img{box-shadow:0 1px 10px rgba(0,0,0,.16)}
-.devices+.devices{margin-top:20px}.devices h3{grid-row:1}.devices figure{grid-row:2}.unch{gap:12px 28px}.unch .pair{display:flex;gap:12px;align-items:flex-start}
+.devices+.devices{margin-top:20px}.devices h3{grid-row:1}.devices figure{grid-row:2}.unch{gap:12px 28px}.unch .pair{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
 @media (max-width:760px){.devices{grid-template-columns:repeat(2,minmax(0,1fr))!important;max-width:none!important}
 .devices h3,.devices figure{grid-row:auto;grid-column:auto!important}.devices h3{grid-column:1/-1!important}.devices h3:not(:first-child){margin-top:12px}
 .devices .one{grid-column:1/-1!important}}
