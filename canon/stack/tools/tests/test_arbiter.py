@@ -16,7 +16,7 @@ import time
 import unittest
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -1014,6 +1014,95 @@ class Slots(unittest.TestCase):
             self.assertEqual(ARB.counts(ME), (6, 6))
             self.end(workers)  # every holder ended: no slot outlives its worker
             self.assertEqual(ARB.counts(ME), (0, 0))
+
+    @contextlib.contextmanager
+    def written_while(self, look: Callable[[], object]) -> Generator[list[object]]:
+        """each slot written in here stands half written (still empty) while another process runs LOOK, as the worker of
+        another command does -> what LOOK gave, in order"""
+        real, seen = json.dump, []
+
+        def dump(entry: object, f: TextIO) -> None:
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - the child
+                out: object = None
+                try:
+                    out = look()
+                except BaseException as e:  # noqa: BLE001 - said, so the test shows it
+                    out = repr(e)
+                finally:
+                    os.write(w, json.dumps(out).encode())
+                    os._exit(0)
+            os.close(w)
+            with os.fdopen(r) as answer:
+                seen.append(json.loads(answer.read()))
+            os.waitpid(pid, 0)
+            real(entry, f)
+
+        with mock.patch.object(ARB.json, "dump", dump):
+            yield seen
+
+    def test_a_status_asked_during_a_start_does_not_cost_the_start(self) -> None:
+        class Asked(Exception):
+            pass
+
+        def status() -> object:
+            # up to the first lock it takes (the start holds it): what it does to the table is done by then
+            with (
+                mock.patch.object(ARB, "locked", side_effect=Asked),
+                contextlib.suppress(Asked),
+            ):
+                ARB.op_slot_status(None, peer(), {}, [])
+            return ARB.counts(ME)
+
+        with box(doc({MYNAME: member(slots=2)}, box=8)) as d:
+            self.worker(d, os.getppid())  # a device that is up
+            with self.written_while(status) as seen:
+                path, _ = ARB.take_slot(peer(), "second")
+                ARB.slot_child(path, os.getppid())
+            self.assertEqual(
+                seen, [[1, 1], [2, 2]]
+            )  # the half-written slot is no device, and does not count twice once it is one
+            assert path is not None
+            slot = json.loads(Path(path).read_text())
+            self.assertEqual((slot["device"], slot["child"]), ("second", os.getppid()))
+            self.assertEqual(ARB.counts(ME), (2, 2))
+
+    def test_a_half_written_slot_goes_with_its_writer(self) -> None:
+        with box(doc({MYNAME: member()})) as d:
+            mine = os.path.join(d, "slots", str(ME))
+            os.makedirs(mine)
+            me, start = os.getpid(), N.start_time(os.getpid())
+            whole = {"uid": ME, "pid": me, "start": start}
+            # the last three: its writer ended, its number is another process's now, no number at all
+            for name in (
+                f"{me}",
+                f"{me}.{start}.new",
+                f"0.{start}.new",
+                f"{me}.1.new",
+                "x.new",
+            ):
+                Path(mine, name).write_text(json.dumps(whole))
+            self.assertEqual(
+                len(ARB._entries_read()), 1
+            )  # a slot written again is one slot
+            self.assertEqual(len(ARB._entries()), 1)
+            self.assertEqual(
+                sorted(os.listdir(mine)),
+                [f"{me}", f"{me}.{start}.new"],
+            )
+
+    def test_a_half_written_slot_is_no_used_place_whoever_has_its_number(self) -> None:
+        other = os.getppid()
+        for start in (1, N.start_time(other)):  # its writer ended, or writes it now
+            with box(doc({MYNAME: member(slots=1)}, box=1)) as d:
+                mine = Path(d, "slots", str(ME))
+                mine.mkdir(parents=True)
+                whole = {"uid": ME, "pid": other, "start": N.start_time(other)}
+                (mine / f"{other}.{start}.new").write_text(json.dumps(whole))
+                self.assertEqual(ARB.counts(ME), (0, 0))
+                self.assertIsNotNone(ARB.take_slot(peer(), "first")[0])
+                self.assertEqual(ARB.counts(ME), (1, 1))
 
     def test_the_box_cap(self) -> None:
         with box(doc({MYNAME: member(slots=5)}, box=1)) as d:
