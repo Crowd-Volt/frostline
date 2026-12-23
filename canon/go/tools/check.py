@@ -296,6 +296,9 @@ TREE_READER = re.compile(r'"go/(?:parser|ast|build|token)"|golang\.org/x/tools/g
 # Tests that read files outside canon/go (kit files, the Python CLI they compare with) or start python3.
 OUTSIDE_READER = re.compile(r'"\.\./\.\.|"\.\.",\s*"\.\."|"python3"|kitRoot\(')
 
+# A fuzz target, as gofmt writes it and go counts it (its name goes on with anything but a small letter).
+FUZZ_TARGET = re.compile(r'^func (Fuzz(?![a-z])\w*)\(\w+ \*\w+\.F\)', re.M)
+
 
 def race_packages(named, listing, root=None):
     """-> the import paths the race run takes for FROSTLINE_GO_RACE_DIRS=NAMED over `go list -f RACE_LIST ./...`, or None for all of
@@ -703,8 +706,10 @@ def check(mode, paths=()):
         if mode != 'modules':
             run(lint, 'run', './...', env=env)
         lint_modules(lint, cache, host, env)
-        if mode == 'modules':
-            return
+        if mode not in ('modules', 'golangci'):
+            nilaway()
+
+    def nilaway():
         nilaway_step(install_nilaway(cache, host, env), ROOT, env)
 
     norace = norace_tests(env)
@@ -808,12 +813,17 @@ def check(mode, paths=()):
             run.say(f'Go gate: race: part {k} of {n}: {len(packages)} of {len(whole)} packages\n')
         ran = ''
         if packages or mode != 'race':   # a part of a small change can be empty, and `go test` with no package named tests this folder
-            ran, skipped, _ = go_test('-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']), env=tests, what='the race run')
+            ran, skipped, ended = go_test('-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']), env=tests, what='the race run')
             theirs = worker_tests()
             lost = sorted(f'{p}.{name}' for (p, name), why in skipped.items() if WORKER_MISSING.search(why) and name.split('/')[0] not in theirs.get(p, ()))
             if lost:
                 raise ValueError(f'{", ".join(lost)} skipped for want of the Code Mode worker, and the jail lane does not know it as a test of the '
                                  f'worker: it must read {WORKER} by itself or through a function of its package (worker_tests)')
+            # go names every fuzz target here (it runs their seeds as tests), so none that fuzz_targets does not see goes unfuzzed unnoticed
+            unseen = sorted(f'{p}.{name}' for p, name in {(p, name) for p, name in ended if re.fullmatch(r'Fuzz\w*', name)} - set(fuzz_targets(listing)))
+            if unseen:
+                raise ValueError(f'{", ".join(unseen)}: a fuzz target that the fuzz step does not see, so it would never be fuzzed: write it as '
+                                 '`func FuzzName(f *testing.F) {` at the start of a line (fuzz_targets)')
         seconds.record(ran)
         if mode == 'race' and env.get(RACE_RAN):
             Path(env[RACE_RAN]).write_text(json.dumps({'all': whole, 'ran': raced(ran)}))
@@ -830,14 +840,16 @@ def check(mode, paths=()):
     def rest():
         norace_run()
         vet()
+        nilaway()
 
     parallel = lanes_at_once(env)
     lanes = []
-    if mode in ('all', 'lint', 'modules'):
+    if mode in ('all', 'lint', 'golangci', 'modules'):
         lanes.append(lint_lane)
     if mode in ('all', 'tests'):
         lanes += [side_lane, test_lane]
-    # `tests` in four, each for a machine of its own: every step of the two lanes above is in exactly one (test_pr_check_parts.py)
+    # `all` in five, each for a machine of its own: every step of the lanes above is in exactly one (test_pr_check_parts.py). nilaway is in
+    # `rest`, not in `golangci`: MEASURED 2026-12-23, lint with it was the longest part, 189 to 201 s, and it takes 28 to 35 s of that
     lanes += {'pins': [pins], 'race': [race], 'rest': [rest], 'jail': [goru_lane]}.get(mode, [])
     if parallel or test_lane not in lanes:
         run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
@@ -918,6 +930,18 @@ def fuzz_at_once(env):
     return max(1, int(test_processes(env)[0].removeprefix('-p=')) // 2)
 
 
+def fuzz_targets(listing):
+    """-> [(package, name)] of every fuzz target in the test files LISTING (`go list -f RACE_LIST`) names, in its order. Read from the source:
+    `go test -list` links the test binary of every package to print the same names (MEASURED 2026-12-23 on GitHub: 32 to 34 s, 139 packages,
+    11 names). The race run holds this list against the names go itself reports."""
+    found = []
+    for line in listing.splitlines():
+        folder, package, _, files = (line.split('\t') + ['', '', ''])[:4]
+        for name in files.split():
+            found += [(package, target) for target in FUZZ_TARGET.findall((Path(folder) / name).read_text(errors='replace'))]
+    return found
+
+
 def fuzz(env, execs, override='', at_once=1):
     """Fuzz every target for `execs` executions in total (`-fuzztime=Nx`), never for a span of wall time.
 
@@ -930,16 +954,12 @@ def fuzz(env, execs, override='', at_once=1):
     count = override.removesuffix('x') or str(execs)
     if not count.isdigit() or int(count) < 1:
         raise ValueError(f'FROSTLINE_FUZZ_EXECS must be a positive number of executions, got {count!r}')
-    output = run('go', 'test', '-json', '-list=^Fuzz', './...', env=env, capture=True)
-    targets = []
-    for line in output.splitlines():
-        event = json.loads(line)
-        name = event.get('Output', '').strip()
-        if event['Action'] == 'output' and re.fullmatch(r'Fuzz\w+', name):
-            targets.append((name, event['Package']))
+    targets = fuzz_targets(run('go', 'list', '-f', RACE_LIST, './...', env=env, capture=True))
+    if not targets:
+        raise ValueError('no fuzz target found in the Go tree: fuzz_targets reads it wrongly')
 
     def one(target):
-        name, package = target
+        package, name = target
         return lambda: run('go', 'test', '-run=^$', '-fuzz=^' + name + '$', f'-fuzztime={count}x', '-parallel=2', package, env=env)
 
     if at_once <= 1:
@@ -960,9 +980,10 @@ def fuzz(env, execs, override='', at_once=1):
 
 
 if __name__ == '__main__':
-    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'modules', 'tests', 'pins', 'race', 'rest', 'jail', 'fuzz') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
-        sys.exit('usage: check.py {all,lint,modules,tests,pins,race,rest,jail,fuzz} | check.py packages FILE.go...   (modules: lint only the Go '
-                 'modules beside canon/go; pins, race, rest and jail: tests in four; packages: lint what the named files, repo-relative, belong to)')
+    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'golangci', 'modules', 'tests', 'pins', 'race', 'rest', 'jail', 'fuzz') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
+        sys.exit('usage: check.py {all,lint,golangci,modules,tests,pins,race,rest,jail,fuzz} | check.py packages FILE.go...   (modules: lint only '
+                 'the Go modules beside canon/go; golangci: lint without nilaway over canon/go; pins, race, rest and jail: tests in four, rest '
+                 'with that nilaway; packages: lint what the named files, repo-relative, belong to)')
     try:
         check(sys.argv[1], sys.argv[2:])
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:

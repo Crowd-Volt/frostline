@@ -1967,7 +1967,7 @@ OWN_PART = {'msl': 'runtime/indium-metal/msl'}
 SUITE_PARTS = ('python', *OWN_PART)   # the kinds of part that run suites
 PARTS = {   # name -> (kind, this part's number, how many share the kind's work)
     'lint': ('lint', 1, 1),             # --lint, then the fast pre-check that --tests starts with (gofmt, and Ruff outside the lint roots)
-    'go-rest': ('go-rest', 1, 1),       # vet, the tests run without the race detector, every fuzz target
+    'go-rest': ('go-rest', 1, 1),       # vet, nilaway, the tests run without the race detector, every fuzz target
     'go-jail': ('go-jail', 1, 1),       # the jail's own suite, when one of its inputs changed (goru_input): with go-rest it took 270 s
     'go-pins': ('go-pins', 1, 1),       # canon/stack/kit/go-pins.sh
     **{f'go-race-{k}': ('go-race', k, RACE_PARTS) for k in range(1, RACE_PARTS + 1)},     # go test -race, dealt by package
@@ -2384,7 +2384,9 @@ def go_plan(env, *, do_lint, do_tests, part=None):
     share = {}
     if part:
         kind, k, n = PARTS[part]
-        mode, share = kind.removeprefix('go-'), {'FROSTLINE_GO_RACE_SHARD': f'{k}/{n}'} if kind == 'go-race' else {}
+        # (the lint part leaves nilaway over canon/go to go-rest: check.py `golangci`)
+        mode = kind.removeprefix('go-') if kind != 'lint' else mode if mode == 'modules' else 'golangci'
+        share = {'FROSTLINE_GO_RACE_SHARD': f'{k}/{n}'} if kind == 'go-race' else {}
     pins = paths is None or any(path.startswith(GO_PIN_INPUTS) or path == GO_PIN_SCRIPT for path in paths)
     goru = paths is None or any(goru_input(path) for path in paths)   # a release and an unknown diff run the jail's suite too
     return [sys.executable, str(root / 'tools/check.py'), mode], dict(
@@ -2496,7 +2498,7 @@ def go_check(env, *, do_lint, do_tests, part=None, ran=None):
     """The Go gate, or PART's share of it; RAN: the file its race run writes what it ran to (check.py RACE_RAN)."""
     plan = go_plan(env, do_lint=do_lint, do_tests=do_tests, part=part)
     if plan is None:
-        if part:
+        if part and not do_lint:   # (the lint part has more to do than Go)
             say(f'PR-CHECK part {part}: nothing to do: no input of the Go gate changed')
         return 0
     started = time.monotonic()
@@ -4857,7 +4859,7 @@ def main(argv=None):
                 say('PR-CHECK Go gate runs beside the suites')
                 beside = go = GoBeside(*plan)
             else:
-                rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests))
+                rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests, part=kind and a.part))
         if do_lint:
             rc = max(rc, lint(env))
         if kind == 'lint':
