@@ -373,19 +373,13 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	// them; only the person's own up saves them
 	spec.RecipeReadOnly = c.RunOwnerOnly
 	var filed *ports.AppAdded // the build the caller's folder was filed as
-	file := func() *service.Failure {
-		check := spec
-		check.Secrets = nil
-		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &check, deref(args.App), deref(args.Target))
-		if failed == nil {
-			filed, spec.AppPath, spec.AppBuild = added, added.Path, added.Build
-		}
-		return failed
-	}
 	if c.InputFile != nil {
-		if failed := file(); failed != nil {
+		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target))
+		if failed != nil {
 			return refuse(failed), nil
 		}
+		filed, spec.AppPath, spec.AppBuild = added, added.Path, added.Build
+		defer letGo(filed)
 	}
 	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
 	if h.ups.wasCancelled(pending) {
@@ -412,12 +406,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		spec.Say = prog.say
 	}
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
-	if filed != nil && buildReplaced(err) && file() == nil { // once: a build replaced again is refused
-		if h.ups.wasCancelled(pending) {
-			return refuse(stoppedBeforeLaunch()), nil
-		}
-		begun, err = h.Runtime.Boot(ctx, tgt, &spec)
-	}
+	letGo(filed) // the launch has its copy, or starts nothing
 	prepared()
 	if err == nil { // before a down that waits for this launch step reads the record
 		h.keepContinued(ctx, cmp.Or(begun.Device, soloKey), begun.Session)
@@ -488,8 +477,15 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, key, answer)))
 }
 
-// replacedField is the field of the runtime's refusal of a launch whose filed build was replaced before it was copied: the bundle
-// id of what lies there now (frostline_appstage.require_build). Nothing was started.
+// letGo tells the registry that the launch needs the build it filed no longer (nil: it filed none).
+func letGo(filed *ports.AppAdded) {
+	if filed != nil && filed.Release != nil {
+		filed.Release()
+	}
+}
+
+// replacedField is the field of the runtime's refusal of a launch whose filed build is neither under its name nor aside
+// (frostline_appstage.filed_tree): the bundle id of what lies under the name now. Nothing was started.
 const replacedField = "filed_now"
 
 // buildReplaced says whether err is that refusal.
@@ -758,18 +754,14 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	}
 	mark := ups.restarting(tgt.Device) // from here a `down` of the device calls a restart off
 	defer ups.restarted(mark, nil)
-	file := func() *service.Failure {
+	if c.InputFile != nil {
 		upload := ports.BootSpec{App: args.App}
 		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
-		if failed == nil {
-			spec.AppPath, spec.AppBuild = filed.Path, filed.Build
-		}
-		return failed
-	}
-	if c.InputFile != nil {
-		if failed := file(); failed != nil {
+		if failed != nil {
 			return h.refuseLaunch(c, "relaunch", started, failed), nil
 		}
+		spec.AppPath, spec.AppBuild = filed.Path, filed.Build
+		defer letGo(filed)
 	}
 	var sessions DownSessions
 	if h.Down != nil {
@@ -789,9 +781,6 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 		return h.restart(ctx, c, started, tgt.Device, plan, mark)
 	}
 	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
-	if c.InputFile != nil && buildReplaced(err) && file() == nil { // once, as up
-		res, err = h.Runtime.Relaunch(ctx, tgt, &spec)
-	}
 	if err != nil {
 		return h.refuseLaunch(c, "relaunch", started, launchFailure(err, deref(args.App), deviceWords(tgt.Device)+"relaunch --app ")), nil
 	}
@@ -856,7 +845,6 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return nil, cliFail("usage", "could not install the selected app: "+problem, map[string]any{"next": addNext})
 	}
 	rel := lifecycle.NamespacedApp(stem, "", false)
-	_, exists := h.Store.Existing(rel)
 	noRoom := func(err error) *service.Failure {
 		refused := stageRoomRefusal(err)
 		return cliFail(refused.Class, refused.What, map[string]any{"next": refused.Next})
@@ -878,11 +866,11 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
 		return same, nil
 	}
-	if exists && h.Store.AddedVia(rel) != "upload" { // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
+	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload"})
+	if errors.Is(err, ports.ErrAddedApp) {
 		return nil, cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
 			map[string]any{"next": "frostline app add " + lifecycle.ShellQuote(selected) + "   (replace it with this build), then the same up again; or rename the .app bundle"})
 	}
-	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload"})
 	if err != nil {
 		return nil, uploadFailure(err)
 	}

@@ -21,6 +21,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+from frostline_appstage import stage_app
+
 Record = dict[str, Any]
 
 HERE = Path(__file__).resolve().parent
@@ -180,6 +182,28 @@ class StageAppTree(unittest.TestCase):
         d2, digest2, _r, helper = self.stage()
         self.assertEqual((d2, digest2, helper.full_loads), (d, digest, 1))
         self.assertTrue((d2 / "expanded/Demo.app/Demo").is_file())
+
+    def test_a_build_aside_is_not_answered_from_what_was_kept_for_its_path(
+        self,
+    ) -> None:
+        """what is kept goes by the path, and another build lies there when this one is aside (frostline_appstage.filed_tree)"""
+        theirs, digest, _r, _h = self.stage()
+        aside = self.app.parent / "aside" / self.app.name
+        shutil.copytree(self.app, aside)
+        (aside / "Demo").write_bytes(b"v0")
+        mine, own, receipt = stage_app(
+            self.app,
+            self.apps,
+            Helper(self.module, self.verdicts),
+            shutil.rmtree,
+            Fail,
+            aside,
+        )
+        self.assertNotEqual((mine, own), (theirs, digest))
+        self.assertEqual((mine / "expanded/Demo.app/Demo").read_bytes(), b"v0")
+        self.assertEqual(receipt["app"], str(self.app))
+        again, kept, _r, helper = self.stage()  # and the other's is not overwritten
+        self.assertEqual((again, kept, helper.full_loads), (theirs, digest, 0))
 
     def test_tree_only_store_never_reads_or_writes_file_verdicts(self) -> None:
         full = self.module.Store(self.verdicts, [])

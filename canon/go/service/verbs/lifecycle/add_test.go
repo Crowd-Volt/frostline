@@ -53,7 +53,6 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 }
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
-func (s *fakeStore) AddedVia(string) string                  { return "" }
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
 }

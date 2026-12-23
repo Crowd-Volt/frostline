@@ -2080,14 +2080,14 @@ def stage_app(path, *, staging: Path | None = None):
 
 
 def _stage_app(path, staging):
-    from frostline_appstage import require_build
+    from frostline_appstage import filed_tree
     from frostline_appstage import stage_app as stage
 
     with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
-        require_build(path, H.FILED_BUILD, Fail)   # an install waits for this lock: what is compared here is what is copied
+        tree = filed_tree(path, H.FILED_BUILD, Fail)   # an install waits for this lock: what is found here is what is copied
         if staging is not None:
-            return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail)
-        return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
+            return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail, tree)
+        return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail, tree)
 
 
 def _force_rmtree(root):
@@ -2210,20 +2210,20 @@ def _stage_live(path):
     file. The new tree is built beside the slot and swapped in by two renames; the slot's previous tree is then unlinked (a
     process still running from it keeps its open files). Returns (slot, receipt sha256, receipt, stats)."""
     import shutil, stat as st_
-    from frostline_appstage import GENERIC_KIND, app_inventory, require_build
+    from frostline_appstage import GENERIC_KIND, app_inventory, filed_tree
 
     t0 = time.time()
-    require_build(path, H.FILED_BUILD, Fail)   # before the running app's slot is touched; the install lock is held until the end
-    src = Path(path).resolve(strict=True)
-    if not src.is_dir() or src.suffix != '.app':
+    tree = filed_tree(path, H.FILED_BUILD, Fail)   # before the running app's slot is touched; the install lock is held until the end
+    src = Path(path).resolve(strict=tree == Path(path))   # what the receipt names; the bytes are read from TREE
+    if not tree.is_dir() or src.suffix != '.app':
         raise Fail('usage', '--app must name a .app directory: %s' % src)
-    info = H.read_app_plist(src) or {}
+    info = H.read_app_plist(tree) or {}
     bid, exe = info.get('CFBundleIdentifier'), info.get('CFBundleExecutable')
-    if not bid or not exe or not (src / exe).is_file():
+    if not bid or not exe or not (tree / exe).is_file():
         raise Fail('usage', 'Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing', bundle_id=bid, executable=exe)
     APPS.mkdir(parents=True, exist_ok=True)
     ids = _LiveIds(APPS / ('.%s.ids.json' % live_slot(bid).name))   # L4-0141 (was the whole verdict store: 0.35 s)
-    entries = app_inventory(src, ids, Fail)
+    entries = app_inventory(tree, ids, Fail)
     ids.flush()
     t_hash = time.time()
     receipt = {'kind': GENERIC_KIND, 'app': str(src), 'app_name': src.name, 'bundle_id': bid, 'executable': exe,
@@ -2269,12 +2269,12 @@ def _stage_live(path):
                     continue
                 except OSError:
                     pass
-            shutil.copy2(src / e['path'], q)
+            shutil.copy2(tree / e['path'], q)
             os.chmod(q, e['mode'])
             stats['copied'] += 1
     for q, mode in reversed(dirs):
         os.chmod(q, mode)
-    os.chmod(root, st_.S_IMODE(src.stat().st_mode))
+    os.chmod(root, st_.S_IMODE(tree.stat().st_mode))
     for e in entries:   # as stage_app: the inventory is re-checked against the receipt before it is used (the runner verifies the bytes)
         q = root / e['path']
         assert st_.S_IMODE(q.lstat().st_mode) == e['mode'], e['path']
@@ -10695,14 +10695,14 @@ def _relaunch_stage_locked(s, a):
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
     app = _resolve_caller_app(a, a.app) or a.app
-    from frostline_appstage import require_build
-    require_build(app, H.FILED_BUILD, Fail)   # before anything is read of it: another app there is not the caller's (the lock is held)
-    if not (Path(app) / 'Info.plist').is_file():
+    from frostline_appstage import filed_tree
+    tree = filed_tree(app, H.FILED_BUILD, Fail)   # before anything is read of it: another app there is not the caller's (the lock is held)
+    if not (tree / 'Info.plist').is_file():
         why = unreadable_why(app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
         if why:
             raise Fail('usage', why)
         raise Fail('usage', '--app must be a .app directory (with Info.plist)')
-    _relaunch_same_app(s, (H.read_app_plist(Path(app)) or {}).get('CFBundleIdentifier'), app)
+    _relaunch_same_app(s, (H.read_app_plist(tree) or {}).get('CFBundleIdentifier'), app)
     # step 8: what launch.py decided once per `up` from the bundle. A need the running build did not have (a File Provider
     # extension: the services; a WebKit or view-service link: the bridge) means a full `down` + `up`; a need that went away does not.
     cur = s.get('app') or {}
@@ -10726,7 +10726,7 @@ def _relaunch_stage_locked(s, a):
         probe = Path(tempfile.mkdtemp(prefix='.fl-probe-', dir=str(APPS)))
         try:
             (probe / 'expanded').mkdir()
-            os.symlink(str(Path(app).resolve()), probe / 'expanded' / Path(app).resolve().name)
+            os.symlink(str(tree.resolve()), probe / 'expanded' / tree.resolve().name)
             for w, fn in checks:
                 now = fn(L, str(probe))
                 if now and not was.get(w):
@@ -10738,7 +10738,7 @@ def _relaunch_stage_locked(s, a):
     # canon4.33 L4-0184: `relaunch --app` re-checks the Metal auto rule for the new app (decided only at `up`). A Metal app
     # switched into a device that started without Metal would show its own no-Metal alert, so refuse with a `next`, the same
     # shape as the no-device-host answer. The reverse (a Metal device, a non-Metal app) is fine.
-    if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, app, json.loads((CANON / 'core.json').read_text()))):
+    if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, tree, json.loads((CANON / 'core.json').read_text()))):
         raise Fail('metal-mismatch', 'this app needs the Metal renderer (the auto rule would turn it on), but the running '
                    'device started without it; the switch would leave the app with its own no-Metal alert',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % app)
