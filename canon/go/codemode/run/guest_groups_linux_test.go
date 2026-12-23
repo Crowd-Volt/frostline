@@ -26,8 +26,8 @@ import (
 type groupsCall struct{ device, verb string }
 
 // groupsDevices is a fake frostline client for several devices: replies maps "device verb" or "verb" to a reply; every call is
-// recorded as (device, verb), and delay is spent in each call so overlap can be measured. The broker's custody checks of a
-// member before its lock (REVIEW-2023 M1) are kept apart, answered by "device custody".
+// recorded as (device, verb), and delay is spent in each call so overlap can be measured, from the first call's start to the last
+// one's end. The broker's custody checks of a member before its lock (REVIEW-2023 M1) are kept apart, answered by "device custody".
 type groupsDevices struct {
 	replies  map[string]runjson.Object
 	calls    []groupsCall
@@ -35,6 +35,8 @@ type groupsDevices struct {
 	delay    time.Duration
 	inFlight int
 	most     int
+	first    time.Time
+	last     time.Time
 	mu       sync.Mutex
 }
 
@@ -56,6 +58,9 @@ func (g *groupsDevices) Call(_ context.Context, argv []string, opts CallOptions)
 		return runjson.Object{"ok": true, "cmd": "status"}
 	}
 	g.mu.Lock()
+	if len(g.calls) == 0 {
+		g.first = time.Now()
+	}
 	g.calls = append(g.calls, groupsCall{device, verb})
 	g.inFlight++
 	g.most = max(g.most, g.inFlight)
@@ -63,6 +68,7 @@ func (g *groupsDevices) Call(_ context.Context, argv []string, opts CallOptions)
 	defer func() {
 		g.mu.Lock()
 		g.inFlight--
+		g.last = time.Now()
 		g.mu.Unlock()
 	}()
 	time.Sleep(g.delay)
@@ -140,9 +146,8 @@ members: g.members.length, timed: typeof r.call_ms}`, devices)
 
 func TestGuestGroupsMembersRunAtOnceAndAtMostGroupSlotsOfThem(t *testing.T) {
 	devices := &groupsDevices{delay: 300 * time.Millisecond}
-	started := time.Now()
 	out, _ := groupsRun(t, `return d.all(["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"]).tap({x: 1, y: 2}).failed`, devices)
-	wall := time.Since(started)
+	wall := devices.last.Sub(devices.first) // the calls alone: node's own start takes seconds when the disk has not read it yet
 	groupsWant(t, out, []any{})
 	if devices.most != groupSlots {
 		t.Fatalf("at most %d calls in flight, want %d", devices.most, groupSlots)

@@ -706,7 +706,7 @@ class Gate(unittest.TestCase):
         for parallel in ('0', '1'):
             ran = '\n'.join(self.gate({'FROSTLINE_GO_GATE_PARALLEL': parallel}))
             for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline -include-errors-in-files=/ ./...', 'go-pins.sh', 'go vet ./...',
-                         'go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' -skip ' + self.G.norace_pattern([*self.G.NORACE_TESTS, *self.G.ALONE_TESTS])
+                         'go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' -skip ' + self.G.norace_pattern(self.G.NORACE_TESTS)
                          + ' ./...', 'go test -json -list=^Fuzz ./...'):
                 self.assertIn(want, ran, (parallel, want))
 
@@ -722,10 +722,9 @@ class Gate(unittest.TestCase):
         # and under it only the first few thousand (12-15: all of them took 263 to 600 s on a loaded lab, past go test's 10 minutes)
         for release in ('1', 'alpha-4.38.35'):
             ran = self.gate({'FROSTLINE_KIT_RELEASE': release}, 'tests')
-            alone = self.G.norace_pattern(self.G.ALONE_TESTS)   # these run right after it, under the detector too
-            self.assertIn('go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + f' -skip {alone} ./...', ran)
+            self.assertIn('go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' ./...', ran)
             self.assertIn(f'go test -shuffle=on {" ".join(self.G.test_processes({}))} -run {pattern} {packages}', ran)
-            self.assertEqual(sum(' -skip ' in r for r in ran), 1, ran)
+            self.assertFalse([r for r in ran if ' -skip ' in r], ran)
 
     def race_run(self, listed, output, env=None):
         """The race run's command and what the cache holds after it, with `go list` answering `listed` (import paths, one a line;
@@ -781,35 +780,6 @@ class Gate(unittest.TestCase):
                 (args, _), _, _ = self.race_run(listed, '', env)
                 self.assertEqual(args[-1], './...')
                 self.assertIn(f'Go gate: race: full, 3 packages ({why})', self.said)
-
-    def test_a_timing_test_runs_after_the_race_run_with_nothing_beside_it_where_its_package_is_raced(self):
-        name, (package, _why) = next(iter(self.G.ALONE_TESTS.items()))
-        alone = ['go', 'test', '-race', '-count=1', '-p=1', '-parallel=1', '-run', f'^({name})$', f'frostline/{package}']
-        listed = f'frostline/a frostline/{package}'
-        with mock.patch.dict(self.G.ALONE_TESTS, {name: (package, 'why')}, clear=True):
-            for named, runs in (('', 1), (package, 1), ('a', 0)):
-                with self.subTest(named=named):
-                    (args, _), ran, _ = self.race_run(listed, '', {'FROSTLINE_GO_RACE_DIRS': named} if named else {})
-                    self.assertIn(name, args[args.index('-skip') + 1])
-                    ran = [a for a, _ in ran]
-                    self.assertEqual(ran.count(alone), runs)
-                    if runs:
-                        self.assertGreater(ran.index(alone), ran.index(args))
-
-    def test_a_timing_test_must_be_one_test_of_its_package_alone(self):
-        root = self.tmp / 'go'
-        for package in ('p', 'other'):
-            (root / package).mkdir(parents=True)
-        (root / 'p/a_test.go').write_text('package p\n\nfunc TestQuick(t *testing.T) {\n}\n')
-        with mock.patch.dict(self.G.ALONE_TESTS, {'TestQuick': ('p', 'why')}, clear=True):
-            self.assertEqual(list(self.G.alone_tests(root)), ['TestQuick'])
-            with mock.patch.dict(self.G.NORACE_TESTS, {'TestQuick': ('p', 'why')}), self.assertRaisesRegex(ValueError, 'not in NORACE_TESTS'):
-                self.G.alone_tests(root)
-            (root / 'other/b_test.go').write_text('package other\n\nfunc TestQuick(t *testing.T) {\n}\n')
-            with self.assertRaisesRegex(ValueError, 'other, p'):   # the race run would skip it there, and nothing would run it
-                self.G.alone_tests(root)
-        with mock.patch.dict(self.G.ALONE_TESTS, {'TestGone': ('p', 'why')}, clear=True), self.assertRaisesRegex(ValueError, 'no package'):
-            self.G.alone_tests(root)
 
     def test_a_race_run_that_prints_no_times_or_an_unreadable_cache_changes_nothing(self):
         cache = self.tmp / 'frostline-go-gate'
