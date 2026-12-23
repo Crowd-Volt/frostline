@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"frostline/domain/model"
@@ -55,17 +56,53 @@ func TestALiveSessionAnswersAtOnceWhenItsScreenGoesAndStdinStaysOpen(t *testing.
 	}
 }
 
-func TestTheReasonOfALiveSessionThatEndedIsInWords(t *testing.T) {
-	for _, c := range []struct {
-		want string
-		kind ports.ReadKind
+// askedHost answers each question about the device with the next of says, and the last one from then on.
+type askedHost struct {
+	ports.Observer
+	says  []error
+	asked int
+}
+
+func (h *askedHost) Check(context.Context) error {
+	h.asked++
+	return h.says[min(h.asked, len(h.says))-1]
+}
+
+// The failed read itself has only the resident's words. MEASURED on a phone: at a `down` the reply was "... the supervisor's
+// control server is not running", because the server had closed and the record still said ready.
+func TestTheReasonOfALiveSessionThatEndedComesFromTheHost(t *testing.T) {
+	kind := func(k ports.ReadKind) error { return &ports.ReadError{Kind: k, Cause: errors.New("resident")} }
+	closed := kind(ports.ReadFailed)
+	for name, c := range map[string]struct {
+		read  error
+		want  string
+		says  []error
+		asked int
 	}{
-		{"the device is relaunching", ports.ReadRelaunching}, {"the device has ended", ports.ReadNoSession}, {"read the screen: resident", ports.ReadFailed},
+		"the read knows":              {read: kind(ports.ReadRelaunching), want: "the device is relaunching"},
+		"a relaunch":                  {read: closed, says: []error{kind(ports.ReadRelaunching)}, want: "the device is relaunching", asked: 1},
+		"a down":                      {read: closed, says: []error{kind(ports.ReadNoSession)}, want: "the device has ended", asked: 1},
+		"a down, its record behind":   {read: closed, says: []error{closed, closed, kind(ports.ReadNoSession)}, want: "the device has ended", asked: 3},
+		"the device answers":          {read: closed, says: []error{nil}, want: "read the screen: resident", asked: 1},
+		"another session of the name": {read: closed, says: []error{kind(ports.ReadStale)}, want: "read the screen: resident", asked: 1},
 	} {
-		if why := endWhy(&ports.ReadError{Kind: c.kind, Cause: errors.New("resident")}); !strings.HasPrefix(why, c.want) {
-			t.Errorf("%d: %q", c.kind, why)
+		host := &askedHost{says: c.says}
+		if why := endWhy(t.Context(), host, c.read); !strings.HasPrefix(why, c.want) || host.asked != c.asked {
+			t.Errorf("%s: %q after %d questions", name, why, host.asked)
 		}
 	}
+}
+
+// Nothing answers and the record never changes: the reply comes with the read's own error, within liveReason.
+func TestALiveSessionThatNobodyExplainsStillAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		closed := &ports.ReadError{Kind: ports.ReadFailed, Cause: errors.New("resident")}
+		began := time.Now()
+		why := endWhy(t.Context(), &askedHost{says: []error{closed}}, closed)
+		if took := time.Since(began); !strings.HasPrefix(why, "read the screen: resident") || took < liveReason || took > liveReason+time.Second {
+			t.Errorf("%q after %v", why, took)
+		}
+	})
 }
 
 // A line that is being sent when the screen goes away still lands before the reply, which counts it.

@@ -69,9 +69,13 @@ const (
 	liveInputWait = 15 * time.Second
 	livePresent   = time.Second
 	liveCheck     = 2 * time.Second
-	liveHoldMS    = 40
-	liveSwipeMS   = 300
-	liveMaxText   = 200
+	// liveReason bounds how long the reply waits for the host's record to say why the screen went away, asked every
+	// liveReasonPoll.
+	liveReason     = 3 * time.Second
+	liveReasonPoll = 50 * time.Millisecond
+	liveHoldMS     = 40
+	liveSwipeMS    = 300
+	liveMaxText    = 200
 	// livePlayMax bounds how long one line plays, at the device's time scale: a take or give-back waits for the line being
 	// sent (service.LandMax), so it must end well inside that wait. 200 characters play for about 8 s at
 	// scale 1; a slowed device takes shorter lines.
@@ -174,12 +178,11 @@ func (l *liveLines) landed() <-chan int {
 	return done
 }
 
-// endWhy is what the reply says about a screen that went away: a relaunch and the end of the device in words, any other failed
-// read as it is.
-func endWhy(err error) string {
+// deviceWent is what the reply says when err is the device's own end, a relaunch or a `down`; "" for any other failed read.
+func deviceWent(err error) string {
 	var read *ports.ReadError
 	if !errors.As(err, &read) || read == nil {
-		return err.Error()
+		return ""
 	}
 	switch read.Kind { //nolint:exhaustive // the two ends a viewer can act on
 	case ports.ReadRelaunching:
@@ -187,7 +190,27 @@ func endWhy(err error) string {
 	case ports.ReadNoSession:
 		return "the device has ended: start it with frostline up"
 	default:
-		return err.Error()
+		return ""
+	}
+}
+
+// endWhy is what the reply says about a screen that went away. A failed read has only the resident's words ("unavailable"), so
+// the host's record is asked. It can be a moment behind: a device that ends closes its control server first and says so after
+// (MEASURED on a `down`). So it is asked again while nothing answers there and the record still calls the device ready, for
+// liveReason at most. A device that answers, or another session under the same name, leaves the read's own error.
+func endWhy(ctx context.Context, obs ports.Observer, err error) string {
+	for limit := time.Now().Add(liveReason); ; hold(ctx, liveReasonPoll) {
+		if why := deviceWent(err); why != "" {
+			return why
+		}
+		said := obs.Check(ctx)
+		if why := deviceWent(said); why != "" {
+			return why
+		}
+		var read *ports.ReadError
+		if said == nil || errors.As(said, &read) && read != nil && read.Kind == ports.ReadStale || ctx.Err() != nil || time.Now().After(limit) {
+			return err.Error()
+		}
 	}
 }
 
@@ -251,7 +274,7 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	ended := "stdin ended"
 	switch {
 	case frames.err != nil:
-		ended = endWhy(frames.err)
+		ended = endWhy(ctx, obs, frames.err)
 	case inputs.err != nil && !errors.Is(inputs.err, errLiveClosed):
 		ended = inputs.err.Error()
 	case ctx.Err() != nil:
