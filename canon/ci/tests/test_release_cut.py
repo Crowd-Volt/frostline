@@ -132,7 +132,7 @@ class Cut(unittest.TestCase):
                 self.refused(why)
         # a receipt of the old SHA256SUMS once the assets change
         (self.dir / C.RECEIPT).write_bytes(F.receipt_bytes(F.COMMIT, self.assets.sums))
-        self.assets.write_kit(extra={'bin/more': b'x'})
+        self.assets.write_kit(extra={'prebuilt/index.json': b'{"more": 1}'})
         self.assets.write_sums(receipt=False)
         self.refused('is for SHA256SUMS')
 
@@ -378,7 +378,7 @@ class Cut(unittest.TestCase):
                 self.assets.write_kit(tree=dict(self.assets.tree, core_check=report))
                 self.assets.write_sums()
                 self.refused(why)
-        self.assets.write_kit(extra={'core/artifacts/mldr': b'another binary'})
+        self.assets.write_kit(extra={'core/artifacts/mldr': b'\x7fELF another binary'})
         self.assets.write_sums()
         self.refused('other binaries than the kit holds (mldr)')
 
@@ -509,6 +509,10 @@ class Cut(unittest.TestCase):
             why = C.sample_refusal(self.dir / 'frostline-sample-paritylab-canon4.5.6.tar.gz', F.COMMIT) or ''
         for name in ('Info.plist', 'ParityLab', 'PkgInfo', 'landmarks.html'):
             self.assertIn('ParityLab.app/' + name, why)
+
+    def test_a_commit_with_other_workflow_files_than_main_is_refused(self) -> None:
+        self.world.workflows_changed = b'.github/workflows/pr-scan.yml\n'
+        self.refused('main has other workflow files than')
 
     def test_a_commit_that_is_not_on_main_is_refused(self) -> None:
         self.world.on_main = False

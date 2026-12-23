@@ -203,13 +203,18 @@ def pinned_repo(repo: str) -> None:
 
 
 def on_main(repo: str, commit: str) -> None:
-    """COMMIT is on REPO's main as a fresh fetch has it, and this checkout's release-key.pub is main's"""
+    """COMMIT is on REPO's main as a fresh fetch has it, main has its workflow files, and this checkout's release-key.pub is main's"""
     if not COMMIT_RE.fullmatch(commit):
         raise Refused('give the full commit id: %s' % commit)
     if run(GIT, '-C', str(ROOT), 'fetch', '-q', '--no-tags', 'https://github.com/%s.git' % repo, '+refs/heads/main:' + MAIN_REF).returncode:
         raise Refused('could not fetch main from %s' % repo)
     if run(GIT, '-C', str(ROOT), 'merge-base', '--is-ancestor', commit, MAIN_REF).returncode:
         raise Refused('%s is not on %s main' % (commit[:12], repo))
+    p = run(GIT, '-C', str(ROOT), 'diff', '--name-only', commit, MAIN_REF, '--', '.github/workflows')
+    if p.returncode or p.stdout.strip():
+        raise Refused("main has other workflow files than %s (%s). GitHub lets no workflow make a tag at such a commit: cut the release "
+                      "from a commit with main's files, or put them back on main" % (
+                          commit[:12], ', '.join(p.stdout.decode().split()) or 'git could not compare them'))
     blob = run(GIT, '-C', str(ROOT), 'show', '%s:%s' % (MAIN_REF, RELEASE_KEY_REL))
     if blob.returncode or blob.stdout != RELEASE_KEY.read_bytes():
         raise Refused('%s is not the one main has' % RELEASE_KEY_REL)
@@ -383,6 +388,8 @@ def unpack_kit(kit: Path, into: Path) -> Path:
         members = t.getmembers()
         for m in members:
             rel = member_name(m.name)
+            if m.mode & ~0o755:
+                raise Refused('the kit member %s has the mode %o: nothing in a kit is setuid, or writable for others' % (rel, m.mode))
             key = rel.casefold()
             if key in seen:
                 raise Refused('the kit lists %r twice (as %r and %r)' % (rel, seen[key], m.name))
@@ -470,6 +477,16 @@ def commit_file(commit: str, rel: str) -> bytes:
     if p.returncode:
         raise Refused('%s has no %s' % (commit[:12], rel))
     return p.stdout
+
+
+def files_refusal(tree: Path, commit: str) -> str | None:
+    """why the unpacked kit TREE holds a file that comes neither from COMMIT nor from one of the few places release_kit_files.py
+    names; None when it holds none. People run the kit's own install/install.sh with sudo (`frostline update`)."""
+    p = run(GIT, '-C', str(ROOT), 'ls-tree', '-r', '-z', commit)
+    if p.returncode:
+        raise Refused('the files of %s cannot be listed: %s' % (commit[:12], err(p)[-200:]))
+    origins = load('release_kit_files', HERE / 'release_kit_files.py')
+    return origins.refusal(tree, commit, origins.listed(p.stdout), lambda rel: commit_file(commit, rel))
 
 
 def series_digest(commit: str, work: Path) -> dict:
@@ -665,8 +682,8 @@ def check_assets(assets: Path, number: str, last: dict[str, str], commit: str, e
                  receipt: bool) -> tuple[dict, bytes]:
     """every check of the staged ASSETS, as a release of kit NUMBER built from COMMIT, after LAST (newest_kit): SHA256SUMS against
     the folder and EXPECT, the closed list of files, the installer, CanvasKit and the sample against the commit, the kit's
-    members and content digest, its release claim, its core's inputs against the commit, its core check, the source archive
-    it names, and (RECEIPT) the proof receipt. Returns (rows, the SHA256SUMS bytes)."""
+    members and content digest, its release claim, where each of its files comes from, its core's inputs against the commit,
+    its core check, the source archive it names, and (RECEIPT) the proof receipt. Returns (rows, the SHA256SUMS bytes)."""
     rows, sums = read_sums(assets)
     expected_sums(sums, expect)
     kit, installer, sample, source = the_files(rows, number)
@@ -678,7 +695,8 @@ def check_assets(assets: Path, number: str, last: dict[str, str], commit: str, e
     kit_content(tree)
     darling, mark = kit_claim(tree)
     why = (identity_refusal(tree, number) or claim_refusal(darling, mark, number, series_at(commit), commit)
-           or route_refusal(tree) or core_refusal(tree, commit, work) or core_check_refusal(tree, number, last)
+           or route_refusal(tree) or files_refusal(tree, commit) or core_refusal(tree, commit, work)
+           or core_check_refusal(tree, number, last)
            or source_refusal(tree, assets, rows, source))
     if why:
         raise Refused(why)

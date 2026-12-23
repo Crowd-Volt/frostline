@@ -190,6 +190,8 @@ CPUS_ALL=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaff
 CPUS_HALF=$(python3 -c 'import os; c = sorted(os.sched_getaffinity(0)); print(",".join(map(str, c[:max(1, len(c) // 2)])))')
 build_once "$OUT/stage" "$KIT" "$CPUS_ALL"
 [ -z "$RELEASE" ] || release_tree_same "the kit build"
+# what release_cut.py would refuse hours later: a file that comes neither from the commit nor from where the check knows it comes from
+[ -z "$RELEASE" ] || python3 -B "$CANON/ci/release_kit_files.py" "$PROVIDER" "$FROSTLINE_KIT_TREE_CLEAN" "$OUT/stage" || exit 4
 sha256sum "$KIT" | tee "$KIT.sha256"
 cp "$HERE/install.sh" "$OUT/install.sh"; chmod 0755 "$OUT/install.sh"
 if [ "$TWICE" = 1 ]; then

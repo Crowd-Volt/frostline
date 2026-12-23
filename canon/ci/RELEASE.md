@@ -44,14 +44,29 @@ published so far.
 
 The signature says: these files passed the checks of `release_checks.py`, and a person approved it. The workflow repeats every
 check, but it does not build the kit again. So the release rests on **the build machine**: whoever controls it while the kit
-is built can put anything into a compiled file, and no check here would see it.
+is built can put anything into a compiled file or into the build's own records, and no check here would see it. They cannot
+hide a script there, or change one (`release_kit_files.py`).
 
 What the workflow shows by itself, from the files and the commit:
 
 - the installer is the commit's `install.sh` with the kit's name and sha256 filled in, byte for byte;
 - CanvasKit's two files have the sha256 values the commit pins, and so have the files of the sample app;
 - the source archive holds every patch of the core as the commit has it, and the source beside them;
-- the kit is the one its own records describe: every file has the digest they list.
+- the kit is the one its own records describe: every file has the digest they list;
+- every script, unit, page and source file in the kit is the commit's, byte for byte and in its place. That holds for the
+  `install/install.sh` in it too, which `frostline update` runs with sudo. Other people's files (TypeScript, the Skia headers,
+  CanvasKit) have the digests the commit pins. Eight texts are the builder's own, and the check makes each of them again from
+  the commit and compares it:
+
+  | In the kit | Why it is no file of the commit |
+  | --- | --- |
+  | `bin/frostline` | the command of an installed kit; a checkout has none |
+  | `install/systemd/frostline-gc.service`, `.timer` | the daily cleanup |
+  | `infra/runtime-verdict10/arm-cpu-query/workspace.py` | the commit's script, writing into the state folder of an installed kit |
+  | `infra/runtime-verdict10/ui-frame-probe/run.py` | the commit's script, reading its harness from the kit and asking no git |
+  | `infra/runtime-verdict10/ui-runtime-inputs/inputs.py` | the commit's script, asking no git and naming no file the kit lacks |
+  | `infra/runtime-verdict10/app-runner/README` | one line that says why its folder is empty |
+  | `frostline/PROVIDER-HEAD` | the commit's id |
 
 What it takes from the kit's own records, written on the build machine:
 
@@ -195,8 +210,10 @@ it was. Whoever holds the Azure side mends it. An agent may read the two lines a
    ```
 
 3. Compare them.
-   - **Only the spelling differs** (a capital letter, a number), and the run's name holds this repository, `environment:release`
-     and `release-sign.yml@refs/heads/main`: give Azure the run's name.
+   - **Only the spelling differs** (a capital letter), and the run's name holds this repository, `environment:release` and
+     `release-sign.yml@refs/heads/main`: give Azure the run's name. The two numbers behind `@` are GitHub's ids of the owner
+     and of the repository, and are no spelling: another number is another repository. Ours is 1501292216, as in
+     `release_checks.py` (`REPO_ID`).
 
      ```sh
      az identity federated-credential update --subscription "$sub" -g "$rg" --identity-name "$id" -n github-release-sign \
@@ -215,15 +232,17 @@ These are the only paths to a signature:
 
 - a `release-sign` run on `main` that the reviewer approves;
 - anyone who can change that: a repository admin can change the environment's rules, and the login on the build machine is an
-  admin's (see the first lines of this page). Nor do GitHub's rules demand a review for a change of `main`. So whoever approves
-  a run also vouches for the `release-sign.yml` that `main` has at that moment;
+  admin's (see the first lines of this page). Nor do GitHub's rules demand a review for a change of `main`. A run uses the
+  commit `main` had **when it was started**, for the workflow and for the tools alike, whatever `main` has when it is approved.
+  So whoever approves a run also vouches for the commit that the run's page names: look that it is the one you expect;
 - an Azure principal that can create role assignments on the vault.
 
 The workflow's job has `id-token: write` and `contents: write`, and nothing else. Its actions are pinned by commit. It logs in
 to Azure after every check of the draft has passed, right before it signs: no such login exists while the draft's files are
 opened. `export.py` check 6 allows those two write permissions in `release-sign.yml` alone, and only while the file has the
-sha256 it names (`SIGN_WORKFLOW_SHA256`). So a change to the workflow shows up in two files, and `test_release_publish.py` says
-what must still be true of it.
+sha256 it names (`SIGN_WORKFLOW_SHA256`). No other workflow may use the environment `release` either. The check reads the
+files as YAML, so that another spelling of a key is the same key. So a change to the workflow shows up in two files, and
+`test_release_publish.py` says what must still be true of it.
 
 ## The box's metadata guard (defence in depth)
 
@@ -297,7 +316,8 @@ the checks again, and the signature does not cover it. The file says so in its f
    build the core. If one of them changes on `main` afterwards, the core build refuses the old claim: write a new one.
 
    From this commit until the release is published, **nobody merges a change under `.github/workflows`**. GitHub does not let
-   a workflow's token make a tag at a commit whose workflow files differ from the ones on the default branch.
+   a workflow's token make a tag at a commit whose workflow files differ from the ones on the default branch. The tools
+   compare the two, and refuse before anything is signed.
 2. **Build on the box**, from a clean checkout of the commit to release, in the capped device slice
    ([canon/docs/DEV-BOX.md](../docs/DEV-BOX.md)). Every folder below lies outside the checkout, and `ASSETS` gets the files
    of the release and nothing else. The commands run in this order, in one shell, from the checkout:
@@ -409,7 +429,8 @@ the checks again, and the signature does not cover it. The file says so in its f
    - `<owner>/<repo>` is the repository whose numeric id the tool pins, not a fork, and public;
    - the checkout's own git config sets no `core.fsmonitor`, `core.hooksPath`, `http.*`, `include.*`, `includeIf.*`,
      `alias.*` or `url.*`. This is read before git fetches anything;
-   - the commit is on `main` in a fresh fetch, and the checkout's `release-key.pub` is the one `main` has;
+   - the commit is on `main` in a fresh fetch, `main` has the same files under `.github/workflows`, and the checkout's
+     `release-key.pub` is the one `main` has;
    - the checkout is that commit, with nothing changed, untracked or ignored (`git status --porcelain
      --untracked-files=all --ignored`), and no file is marked skip-worktree or assume-unchanged (`git ls-files -v`);
    - the tag is `vX.Y.Z`, and neither the tag nor a release of it exists. Only gh's exact `gh: Not Found (HTTP 404)` counts
@@ -421,9 +442,12 @@ the checks again, and the signature does not cover it. The file says so in its f
    - the installer is the commit's `install.sh` with the kit's name and sha256 filled in, byte for byte. CanvasKit is the build
      the commit pins (`fetch_canvaskit.py`). The sample holds the commit's three files and the app the commit pins
      (`canon/ci/examples/sample-app.sha256`), and nothing else;
-   - the kit holds only regular files, directories and hard links to a file listed before them. Every member is under
-     `./`, with one member per path, also after normalising. The kit is unpacked once, and its content digest is
-     recomputed from those files and must equal `KIT-FILES.json`'s list and digest, `core.json`'s and `KIT-VERSION.json`'s.
+   - every file in the kit comes from the commit, or is one of the kinds named in "What is trusted, and what is shown"
+     (`release_kit_files.py`; `build.sh --release` asks the same as soon as the kit is built);
+   - the kit holds only regular files, directories and hard links to a file listed before them, none setuid or writable for
+     others. Every member is under `./`, with one member per path, also after normalising. The kit is unpacked once, and its
+     content digest is recomputed from those files and must equal `KIT-FILES.json`'s list and digest, `core.json`'s and
+     `KIT-VERSION.json`'s.
      Its claim and build record are read from the unpacked tree, and must match `series-at.json` at the commit, name the
      commit, and record a clean tree. All four identity files claim the same number, and none is marked as no release;
    - the kit's core was built from the commit's own patches, in their order, and from its pinned inputs. Both are read from

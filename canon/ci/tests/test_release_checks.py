@@ -69,6 +69,13 @@ class Kit(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.refuses(self.members() + [F.info('./bin/odd', kind=kind, link='frostline')], why)
 
+    def test_no_member_is_setuid_or_writable_for_others(self) -> None:
+        for mode in (0o4755, 0o2755, 0o1755, 0o777, 0o664):
+            with self.subTest(mode=oct(mode)):
+                member, data = F.info('./bin/more', b'x')
+                member.mode = mode
+                self.refuses([*self.members(), (member, data)], 'has the mode %o' % mode)
+
     def test_a_hard_link_passes_only_to_a_file_listed_before_it(self) -> None:
         members = self.members()
         tree = self.unpack(members + [F.info('./bin/again', kind=tarfile.LNKTYPE, link='./bin/frostline')])

@@ -39,13 +39,41 @@ INSTALL_SH = b'#!/bin/bash\nKIT_PIN_NAME=""\nKIT_PIN_SHA256=""\necho installs\n'
 CANVASKIT = {'canvaskit.js': b'// canvaskit\n', 'canvaskit.wasm': b'\0asm'}
 APP = {'ParityLab.app/Info.plist': b'<plist/>\n', 'ParityLab.app/ParityLab': b'the app\n'}
 SAMPLE = {'README.md': b'# the sample\n', 'check.ts': b'// a check\n', 'parity.yaml': b'steps: []\n'}
+# the kit's own files: two of the commit, one the builder changes, one it writes, and other people's under a pin (release_kit_files.py)
+LAUNCH_PY, HELPER, FRONT = b'print(1)\n', b'root = git()\n', b'#!/bin/sh\n'
+HEADERS, COMPILER = {'cpp/skia/include/a.h': b'int a;\n'}, {'tsc': b'\x7fELF tsc\n', 'lib.d.ts': b'declare var a;\n'}
+
+
+def folder_pin(files: dict[str, bytes]) -> str:
+    return hashlib.sha256(json.dumps({rel: hashlib.sha256(d).hexdigest() for rel, d in files.items()}, sort_keys=True).encode()).hexdigest()
+
+
+INFRA_TEXTS = {'arm-cpu-query/workspace.py': b'root = kit()\n', 'ui-frame-probe/run.py': b'root = kit()\n', 'ui-runtime-inputs/inputs.py': b'root = kit()  # tree\n'}
+BUILDER = '\n'.join([
+    "LAB_LINE = ('^HOME = .*', 'HOME = 1')",
+    'INFRA_EDITS = %r' % {rel: (('git()', 'kit()'),) for rel in INFRA_TEXTS},
+    'TREE_EDITS = %r' % {'ui-runtime-inputs/inputs.py': (('kit()\n', 'kit()  # tree\n'),)},
+    "put('bin/frostline', text=%r, mode=0o755)" % FRONT.decode(),
+    "put('install/systemd/frostline-gc.service', text='[Service]\\n')",
+    "put('install/systemd/frostline-gc.timer', text='[Timer]\\n')",
+    "put('infra/runtime-verdict10/app-runner/README', text='empty\\n')",
+    "put('stack/runner/launch.py', S / 'runner/launch.py')",
+    "if args.bootstrap:\n    put('prebuilt/index.json', text='{}\\n')\n"])
+KIT_FILES = {
+    'bin/frostline': FRONT, 'install/install.sh': INSTALL_SH, 'stack/runner/launch.py': LAUNCH_PY, 'frostline/PROVIDER-HEAD': COMMIT.encode() + b'\n',
+    'install/systemd/frostline-gc.service': b'[Service]\n', **{'infra/runtime-verdict10/' + rel: text for rel, text in INFRA_TEXTS.items()},
+    **{'stack/rnskia/' + rel: d for rel, d in HEADERS.items()}, **{'stack/tools/frostline-tsc/' + rel: d for rel, d in COMPILER.items()},
+    **{'stack/canvaskit/' + rel: d for rel, d in CANVASKIT.items()}}
 LAST = {'release': RELEASED, 'kit_sha256': '5' * 64}   # what GitHub has of the newest published release
 COMMIT_FILES = {
     **PINNED, 'canon/stack/kit/install.sh': INSTALL_SH, **{'canon/ci/examples/sample/' + n: data for n, data in SAMPLE.items()},
     'canon/stack/kit/fetch_canvaskit.py': ('import os\nFILES = %r\n' % {n: hashlib.sha256(d).hexdigest() for n, d in CANVASKIT.items()}).encode(),
+    'canon/stack/kit/make_kit412.py': BUILDER.encode(), 'canon/stack/runner/launch.py': LAUNCH_PY,
+    **{'runtime/' + rel: HELPER for rel in INFRA_TEXTS}, 'canon/stack/kit/fetch_rnskia.py': ('TREE_SHA256 = %r\n' % folder_pin(HEADERS)).encode(),
+    'canon/go/tools/typescript.py': ('TREE_SHA256 = %r\n' % folder_pin(COMPILER)).encode(),
     'canon/ci/examples/sample-app.sha256': ('# the app\n' + ''.join('%s  %s\n' % (hashlib.sha256(d).hexdigest(), n)
                                                                     for n, d in APP.items())).encode()}
-MLDR = b'mldr\n'   # the one binary of the fixture's core
+MLDR = b'\x7fELF mldr\n'   # the one binary of the fixture's core
 CORE_CHECK = {'passed': True, 'release': KIT, 'artifacts': {'mldr': hashlib.sha256(MLDR).hexdigest()}, 'last': dict(LAST, changes=[]),
               'series_digest_sha256': hashlib.sha256(json.dumps(DIGEST, sort_keys=True, separators=(',', ':')).encode()).hexdigest()}
 
@@ -80,7 +108,7 @@ def core_record(**change) -> bytes:
 def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes | None] | None = None) -> list[tuple[tarfile.TarInfo, bytes]]:
     """the members of a kit sealed as make_kit412.py seals one: its files, then core.json, KIT-FILES.json and KIT-VERSION.json
     carrying the content digest of every file but those, and the release MARK claims"""
-    files = {'bin/frostline': b'#!/bin/sh\n', 'stack/runner/launch.py': b'print(1)\n', 'core/artifacts/mldr': MLDR,
+    files = {**KIT_FILES, 'core/artifacts/mldr': MLDR,
              'core/core.template.json': core_record(),
              'stack/setup/manifests/runtime.manifest.jsonl.xz': lzma.compress(
                  json.dumps({'path': 'usr/lib/a', 'size': 21, 'sha256': APPLE_FILE}).encode() + b'\n'),
@@ -211,6 +239,7 @@ class World:
         self.series = {'release': KIT, 'private_commit': CLAIM}
         self.commit_files, self.series_files = dict(COMMIT_FILES), dict(SERIES)
         self.on_main = True   # COMMIT is an ancestor of main
+        self.workflows_changed = b''   # what main has changed under .github/workflows since COMMIT
         # what GitHub lists as releases beside those held here
         self.listed = [{'draft': False, 'assets': [{'name': 'frostline-kit-canon%s.tar' % RELEASED, 'digest': 'sha256:' + LAST['kit_sha256']},
                                                    {'name': 'SHA256SUMS'}]},
@@ -238,6 +267,11 @@ class World:
             return done()
         if a[0] == 'merge-base':
             return done(0 if a == ('merge-base', '--is-ancestor', COMMIT, self.C.MAIN_REF) and self.on_main else 1)
+        if a == ('diff', '--name-only', COMMIT, self.C.MAIN_REF, '--', '.github/workflows'):
+            return done(out=self.workflows_changed)
+        if a == ('ls-tree', '-r', '-z', COMMIT):
+            return done(out=b''.join(b'100644 blob %s\t%s\0' % (hashlib.sha1(b'blob %d\0' % len(d) + d).hexdigest().encode(), rel.encode())
+                                     for rel, d in self.commit_files.items()))
         if a[0] == 'config':
             return done(out=self.config)
         if a[0] == 'status':

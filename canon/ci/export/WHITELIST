@@ -105,6 +105,7 @@ canon/ci/scrub_check.py
 canon/ci/RELEASE.md
 canon/ci/release_checks.py
 canon/ci/release_cut.py
+canon/ci/release_kit_files.py
 canon/ci/release_proof.py
 canon/ci/release_publish.py
 canon/ci/release_sign.py
@@ -146,6 +147,7 @@ canon/ci/tests/test_pr_check_wait.py
 canon/ci/tests/release_fixtures.py
 canon/ci/tests/test_pack_source.py
 canon/ci/tests/test_release_checks.py
+canon/ci/tests/test_release_kit_files.py
 canon/ci/tests/test_release_cut.py
 canon/ci/tests/test_release_publish.py
 canon/ci/tests/test_release_sign.py
