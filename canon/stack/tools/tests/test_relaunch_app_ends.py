@@ -41,13 +41,13 @@ class RelaunchAppEnds(RelaunchCase):
 
     def starts_again(self, child: subprocess.Popen[str]) -> None:
         (self.d / "gen").write_text("3")
-        self.wait_for(
-            child,
-            lambda: not (self.d / "counter-text").exists(),
-            "the second app's commands do not count from 1",
-        )
         (self.d / "app-pid").write_text("6666")
         self.watched(child, 2)
+        # looked at once the second app is waited for: a relaunch that saw the first one gone before `gen` was 3 clears it only then
+        self.assertFalse(
+            (self.d / "counter-text").exists(),
+            "the second app's commands do not count from 1",
+        )
 
     def test_the_second_start_is_said_with_how_the_first_one_ended(self) -> None:
         child = self.start()
