@@ -56,6 +56,11 @@
    "install": "/usr/lib/system/libsystem_sim_kernel.dylib",
    "sha256": "5075d2ab34708325d55b1c14d2b02d85c68aeae0fdeb45f378960d3b3db9f6eb",
    "uuid": "488d759c27ac35449519c1e4514ffb61"
+  },
+  "IOSurface": {
+   "install": "/System/Library/Frameworks/IOSurface.framework/IOSurface",
+   "sha256": "2b80161587b2b0e2e962d27e441615979540273dd8e59cce374a4a78f6a8e6c2",
+   "uuid": "535ad6ac99aa333693814b6876dd3756"
   }
  },
  "sites": [
@@ -1168,6 +1173,39 @@
     "aa1a03e3"
    ],
    "source": "arm-genuine-ca/sw_vibrant.h"
+  },
+  {
+   "id": "own-surface.create-call",
+   "kind": "text",
+   "image": "IOSurface",
+   "offset": "0x91ac",
+   "bytes": "c1160094",
+   "words": [
+    "940016c1"
+   ],
+   "source": "arm-display/iosurface_remote.c"
+  },
+  {
+   "id": "own-surface.release-call",
+   "kind": "text",
+   "image": "IOSurface",
+   "offset": "0x953c",
+   "bytes": "dd150094",
+   "words": [
+    "940015dd"
+   ],
+   "source": "arm-display/iosurface_remote.c"
+  },
+  {
+   "id": "own-surface.method-call",
+   "kind": "text",
+   "image": "IOSurface",
+   "offset": "0x97f0",
+   "bytes": "30150094",
+   "words": [
+    "94001530"
+   ],
+   "source": "arm-display/iosurface_remote.c"
   }
  ],
  "code": [
@@ -1306,6 +1344,24 @@
    ],
    "users": [
     "sw_fill18.h"
+   ]
+  },
+  {
+   "id": "iosurface",
+   "image": "IOSurface",
+   "sites": [
+    "0x91ac",
+    "0x953c",
+    "0x97f0"
+   ],
+   "sizes": [
+    16
+   ],
+   "hosts": [
+    "IOSurface"
+   ],
+   "users": [
+    "iosurface_remote.c own_install"
    ]
   }
  ]

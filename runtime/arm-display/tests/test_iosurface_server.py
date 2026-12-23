@@ -19,7 +19,10 @@ Mutations of the server source (the guards, the row drop, the pid cache, the cre
 lookup after the gate) must each fail an expectation.
 
 LookupCacheTest compiles DisplayHost's lookup cache (lc_init_with_id, lc_init_with_port, lc_drop_if_unshared) into the
-same server and drives it through fake IOSurface objects whose dealloc releases on DisplayHost's connection."""
+same server and drives it through fake IOSurface objects whose dealloc releases on DisplayHost's connection.
+
+OwnRequestTest compiles own_send, which answers DisplayHost's own requests without the message, and counts what is left open
+after 1,000 pictures handed to an app."""
 import os
 import re
 import shutil
@@ -106,12 +109,12 @@ static unsigned next_port = 0x1103;
 static mach_port_t mach_task_self(void) { return 1; }
 /* DisplayHost's port names: a receive right and send urefs per name. A name whose receive right went but that still has
  * send urefs is a dead name: it stays in the space until those urefs are deallocated. */
-static struct pname { mach_port_t name; int recv, send; } pnames[512]; static int npnames;
+static struct pname { mach_port_t name; int recv, send; } pnames[2048]; static int npnames;
 static struct pname *pname(mach_port_t p) { for (int i = 0; i < npnames; i++) if (pnames[i].name == p) return &pnames[i]; return NULL; }
 static int bad_releases;   /* a release of a right the name no longer holds: it would take another holder's uref */
 static int port_names_live(void) { int n = 0; for (int i = 0; i < npnames; i++) n += pnames[i].recv || pnames[i].send; return n; }
 static int mach_port_allocate(mach_port_t t, int r, mach_port_t *p) {
-    (void)t; (void)r; if (npnames == 512) abort(); *p = next_port += 4; pnames[npnames++] = (struct pname){*p, 1, 0}; return 0;
+    (void)t; (void)r; if (npnames == 2048) abort(); *p = next_port += 4; pnames[npnames++] = (struct pname){*p, 1, 0}; return 0;
 }
 static int mach_port_insert_right(mach_port_t t, mach_port_t a, mach_port_t b, int r) {
     (void)t; (void)r; struct pname *n = pname(a); if (a != b || !n || !n->recv) return 17; n->send++; return 0;
@@ -628,6 +631,128 @@ int main(void) {
 """
 
 
+OWN_MAIN = r"""
+/* ---- the road by message: what the framework's call does today, and own_send's way out ---- */
+static int by_message, pools;
+xpc_object_t xpc_dictionary_create(const void *k, const void *v, size_t n) { (void)k; (void)v; (void)n; return xnew(1); }
+void *objc_autoreleasePoolPush(void) { pools++; return &pools; }
+void objc_autoreleasePoolPop(void *p) { EXPECT(p == &pools, 1); pools--; }
+static struct fconn *client;   /* DisplayHost's end of its connection: another object than the server's end (self_conn) */
+static xpc_object_t xpc_connection_send_message_with_reply_sync(xpc_connection_t c, xpc_object_t m) {
+    EXPECT(c == client, 1); by_message++;
+    if (!self_conn) return NULL;
+    handle(self_conn, m); return xpc_retain(last_reply);
+}
+OWN_SEND
+
+static struct xdict *ask(uint64_t method, uint32_t id, uint64_t lookup, mach_port_t port, CFTypeRef props) {
+    struct xdict *m = xnew(0);
+    xpc_dictionary_set_uint64(m, K_Method, method);
+    if (id) xpc_dictionary_set_uint64(m, K_SurfaceID, id);
+    if (lookup) xpc_dictionary_set_uint64(m, K_LookupID, lookup);
+    if (port) xpc_dictionary_set_mach_send(m, K_MachPort, port);
+    if (props) { struct blob b = {0xd3, 0x8a000008, props}; xpc_dictionary_set_data(m, K_PropertiesDictionary, &b, sizeof b); }
+    return m;
+}
+/* one request of DisplayHost's by the new road; the reply is the caller's to release, as the framework does */
+static struct xdict *own(uint64_t method, uint32_t id, uint64_t lookup, mach_port_t port, CFTypeRef props) {
+    struct xdict *m = ask(method, id, lookup, port, props), *r = own_send(client, m); xpc_release(m); return r;
+}
+static long own_err(uint64_t method, uint32_t id) { struct xdict *r = own(method, id, 0, 0, NULL); long e = r ? (long)xpc_dictionary_get_uint64(r, K_ErrorCode) : -1; xpc_release(r); return e; }
+static struct fdict *pic;   /* one set of properties for every picture */
+static uint32_t own_create(void) {
+    struct xdict *r = own(2, 0, 0, 0, pic);
+    struct xent *e = xget(r, K_SurfaceState); uint32_t id = e && xget(r, K_MemoryObject) ? *(const uint32_t *)((const char *)e->obj + 4) : 0;
+    xpc_release(r); return id;
+}
+static int live(void) { int n = 0; for (struct surf *s = surfs; s; s = s->next) n++; return n; }
+/* the two replies carry the same keys and the same values; a state (512 bytes of the surface) differs only in the id, bytes 4 to 7 */
+static int same_reply(struct xdict *a, struct xdict *b) {
+    if (a->n != b->n) return 0;
+    for (int i = 0; i < a->n; i++) {
+        struct xent *x = &a->e[i], *y = xget(b, x->k);
+        if (!y || x->kind != y->kind || x->len != y->len) return 0;
+        if (x->kind != V_PORT && x->u != y->u) return 0;
+        if (x->kind == V_DATA) for (size_t k = 0; k < x->len; k++)
+            if (!(x->k == K_SurfaceState && k >= 4 && k < 8) && ((const char *)x->obj)[k] != ((const char *)y->obj)[k]) return 0;
+    }
+    return 1;
+}
+
+int main(void) {
+    setup(); q = (dispatch_queue_t)1; pic = props_good();
+    struct fconn *a = peer(100, 1), *b = peer(200, 1), *dh = NULL; client = peer(400, 0);
+
+    /* before DisplayHost's connection is there, the message goes out as it does today */
+    { struct xdict *m = ask(2, 0, 0, 0x7777, NULL); EXPECT(own_send(client, m) == NULL, 1); xpc_release(m); }
+    EXPECT(by_message, 1); EXPECT(own_answered, 0); EXPECT(live(), 0);
+    dh = peer(1, 1); EXPECT(self_conn == dh, 1); by_message = 0;
+
+    /* every method, right or refused, answers the same by both roads and leaves the same counts */
+    for (uint64_t m = 3; m <= 31; m++) {
+        uint32_t x = create(dh, -1), y = own_create();
+        EXPECT(x != 0 && y != 0, 1); EXPECT(refs_of(x), 1); EXPECT(refs_of(y), 1);
+        req(dh, m, x, 0, 0, NULL, NULL, NULL);
+        struct xdict *r = own(m, y, 0, 0, NULL);
+        if (!same_reply(last_reply, r)) { EXPECT(m, -1); }
+        EXPECT(refs_of(y), refs_of(x)); EXPECT((long)CFDictionaryGetCount(((struct conn *)dh->ctx)->refs), m == 3 ? 0 : 2);
+        if (m != 3) {
+            EXPECT(iosl_holds(&by_id(y)->holders, 1), iosl_holds(&by_id(x)->holders, 1));
+            EXPECT(by_id(y)->port != 0, by_id(x)->port != 0);
+            if (m == 15) req(dh, 16, x, 0, 0, NULL, NULL, NULL), own_err(16, y);
+            EXPECT(req(dh, 3, x, 0, 0, NULL, NULL, NULL), 0); EXPECT(own_err(3, y), 0);
+        }
+        xpc_release(r);
+        EXPECT(by_id(x), NULL); EXPECT(by_id(y), NULL);
+    }
+    EXPECT(own_err(4, 0x7fffffff), NOT_FOUND);                             /* an id that names nothing */
+    EXPECT(by_message, 0); EXPECT(live(), 0); EXPECT(clients_live, 0); EXPECT(port_names_live(), 0); EXPECT(pools, 0);
+
+    /* a surface of an app is DisplayHost's to look up, and stays one app's from another */
+    uint32_t w = create(a, -1);
+    { struct xdict *r = own(2, 0, w, 0, NULL); EXPECT(xget(r, K_MemoryObject) != NULL, 1); xpc_release(r); }
+    EXPECT(refs_of(w), 2); EXPECT(found(b, w), 0); EXPECT(own_err(3, w), 0); EXPECT(refs_of(w), 1);
+    EXPECT(req(a, 3, w, 0, 0, NULL, NULL, NULL), 0); EXPECT(live(), 0);
+
+    /* 1,000 pictures an app takes of a view: DisplayHost makes the memory, draws, hands it over and lets go; the app shows it */
+    unsigned long long before = own_answered, asked = 0;
+    for (int i = 0; i < 1000; i++) {
+        uint32_t id = own_create(); asked++;
+        EXPECT(id != 0, 1); EXPECT(live(), 1);
+        EXPECT(own_err(15, id), 0); EXPECT(own_err(4, id), 0); EXPECT(own_err(5, id), 0); EXPECT(own_err(16, id), 0); asked += 4;
+        struct xdict *r = own(14, id, 0, 0, NULL); asked++;
+        mach_port_t p = xget(r, K_MachPort) ? (mach_port_t)xget(r, K_MachPort)->u : 0; xpc_release(r);
+        unsigned long long s0 = served;
+        EXPECT(found_port(a, p), 1); EXPECT(served - s0, 1);               /* the app goes the full road: one request served */
+        EXPECT(own_err(3, id), 0); asked++;
+        EXPECT(refs_of(id), 1); EXPECT(clients_live, 1);                   /* the memory lives as long as the app holds it */
+        EXPECT(req(a, 4, id, 0, 0, NULL, NULL, NULL), 0);
+        if (i % 2) { EXPECT(found_port(b, p), 1); }                        /* another process has it from the app too */
+        EXPECT(req(a, 3, id, 0, 0, NULL, NULL, NULL), 0);
+        if (i % 2) { EXPECT(clients_live, 1); EXPECT(req(b, 4, id, 0, 0, NULL, NULL, NULL), 0); EXPECT(req(b, 3, id, 0, 0, NULL, NULL, NULL), 0); }
+        EXPECT(by_id(id), NULL); EXPECT((long)CFDictionaryGetCount(((struct conn *)dh->ctx)->refs), 0);   /* nor on its connection */
+        if (failed) return 1;   /* one bad round says it */
+    }
+    EXPECT(own_answered - before, asked); EXPECT(by_message, 0);
+    EXPECT(live(), 0); EXPECT(clients_live, 0); EXPECT(port_names_live(), 0); EXPECT(bad_releases, 0); EXPECT(pools, 0);
+    EXPECT((long)CFDictionaryGetCount(((struct conn *)a->ctx)->refs), 0);
+
+    /* an app that dies with a picture in its hands: the memory goes with it */
+    uint32_t z = own_create(); struct xdict *r = own(14, z, 0, 0, NULL); mach_port_t pz = (mach_port_t)xget(r, K_MachPort)->u; xpc_release(r);
+    EXPECT(found_port(a, pz), 1); EXPECT(own_err(3, z), 0); EXPECT(clients_live, 1); conn_gone(a); EXPECT(clients_live, 0);
+
+    /* DisplayHost's connection gone: by message again */
+    conn_gone(dh); before = own_answered; by_message = 0;
+    EXPECT(own_err(4, 0x7fffffff), NOT_FOUND); EXPECT(by_message, 1); EXPECT(own_answered, before);
+    conn_gone(b); CFRelease(pic);
+    if (last_reply) xpc_release(last_reply);
+    free(dh); free(a); free(b); free(client);
+    if (!failed) printf("own ok\n");
+    return failed;
+}
+"""
+
+
 def cut(pattern, text, what):
     m = re.search(pattern, text, re.S)
     if not m:
@@ -641,7 +766,7 @@ def server_parts(src):
         cut(r'\n(static IOSClient \(\*em_create\).*?static const char \*K_YCbCrMatrixIndex;\n)', src, 'declarations'),
         cut(r'\n(enum \{ ST_OFF = .*?\n#define LOG_REFUSAL\(.*?\n)', src, 'surface structs and globals'),
         cut(r'\n(static int peer_pid\(.*?\nstatic void conn_gone\(.*?\n\}\n)', src, 'connection functions'),
-        cut(r'\n(static struct surf \*surf_new\(.*?\nstatic void handle\(.*?\n\}\n)', src, 'surf_new and handle'),
+        cut(r'\n(static struct surf \*surf_new\(.*?\nstatic void handle\(.*?\n\}\n)', src, 'surf_new, answer and handle'),
         cut(r'\n(struct guest_ask \{.*?\nint cv_iosurface_guest_held\(uint32_t id\) \{.*?\n\}\n)', src.replace(
             '__attribute__((visibility("default"))) int cv_iosurface_guest_held', 'int cv_iosurface_guest_held'), 'cv_iosurface_guest_held'),
     ])
@@ -837,6 +962,40 @@ class LookupCacheTest(unittest.TestCase):
             with self.subTest(mutation=name):
                 self.assertTrue(s != src, 'mutation did not apply: ' + name)
                 rc, out = build_run(s, header, cache=True)
+                self.assertNotEqual(rc, 'build', 'mutation did not build: %s\n%s' % (name, out))
+                self.assertRegex(out, r'(?m)^line \d+: ', 'mutation not caught by an expectation: %s\n%s' % (name, out))
+
+
+class OwnRequestTest(unittest.TestCase):
+    """DisplayHost's own requests, answered in place (own_send): the same replies, holders and counts as by message, nothing
+    left open after 1,000 pictures handed to an app, the memory alive while another process holds it, other processes on
+    the full road, and the message when DisplayHost's connection is not there."""
+
+    def run_own(self, src):
+        own = cut(r'\n(struct own_ask \{.*?)/\* own-send-end \*/', src, 'own_send')
+        return build_run(src, HEADER.read_text(), main_src=OWN_MAIN.replace('OWN_SEND\n', own))
+
+    def test_own_requests(self):
+        rc, out = self.run_own(SERVER.read_text())
+        self.assertEqual(rc, 0, out)
+        self.assertIn('own ok', out)
+
+    def test_own_mutations_fail(self):
+        src = SERVER.read_text()
+        gate = '    if (!self_conn || !xpc_connection_get_context(self_conn)) return;\n'
+        mutations = {
+            'answered on a connection that is gone': src.replace(gate, '    if (!self_conn) return;\n'),
+            'always by message': src.replace(gate, '    return;\n'),
+            'answered and sent': src.replace('return a.r ? a.r : xpc_connection_send_message_with_reply_sync(c, m);',
+                                             'xpc_object_t s = xpc_connection_send_message_with_reply_sync(c, m); if (a.r) { xpc_release(s); return a.r; } return s;'),
+            'pool left open': src.replace('    objc_autoreleasePoolPop(pool);\n', ''),
+            'a reference too many on the connection': src.replace('answer(self_conn, a->m, a->r);', 'answer(self_conn, a->m, a->r); if (surfs && method_of(a->m) == 2) conn_ref(self_conn, surfs, 1);'),
+            'a reference too many on the surface': src.replace('answer(self_conn, a->m, a->r);', 'answer(self_conn, a->m, a->r); if (surfs && method_of(a->m) == 2) surfs->refs++;'),
+        }
+        for name, s in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertTrue(s != src, 'mutation did not apply: ' + name)
+                rc, out = self.run_own(s)
                 self.assertNotEqual(rc, 'build', 'mutation did not build: %s\n%s' % (name, out))
                 self.assertRegex(out, r'(?m)^line \d+: ', 'mutation not caught by an expectation: %s\n%s' % (name, out))
 
