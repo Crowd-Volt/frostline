@@ -163,7 +163,7 @@ class OneCopy(unittest.TestCase):
     def test_the_first_copy_stays_and_the_second_goes(self) -> None:
         d, digest, _ = F.stage_app(self.build("a"))
         first = Path(d).stat().st_ino
-        late = self.apps / ".stage-1-1"
+        late = self.apps / ".stage-999999999-1"
         shutil.copytree(d, late)
         F_stage().put_copy(late, Path(d), digest, F.rmtree_staged)
         self.assertEqual(Path(d).stat().st_ino, first)
@@ -339,7 +339,7 @@ class OneCopy(unittest.TestCase):
         self.assertEqual(self.names(), [], "killed in the middle: gone")
 
     def test_a_folder_that_was_swept_before_it_was_locked_is_made_again(self) -> None:
-        name, lock, swept = self.apps / ".stage-1-1", fcntl.flock, []
+        name, lock, swept = self.apps / ".stage-999999999-1", fcntl.flock, []
 
         def flock(fd: int, how: int) -> None:
             if not swept:
@@ -353,7 +353,7 @@ class OneCopy(unittest.TestCase):
         self.assertEqual((swept, os.fstat(fd).st_ino), ([name], name.stat().st_ino))
 
     def test_two_sweeps_of_one_copy_do_not_stop_each_other(self) -> None:
-        half, unlink, others = self.half(".stage-1-1"), os.unlink, []
+        half, unlink, others = self.half(".stage-999999999-1"), os.unlink, []
 
         def second(name: str, *, dir_fd: int | None = None) -> None:
             if not others:  # the other sweep takes this file first
