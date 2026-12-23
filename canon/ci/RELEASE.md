@@ -204,7 +204,12 @@ The receipt says what somebody ran. It is not proof against somebody who writes 
    build the core. If one of them changes on `main` afterwards, the core build refuses the old claim: write a new one.
 2. **Build on the box**, from a clean checkout of the commit to release, in the capped device slice
    ([canon/docs/DEV-BOX.md](../docs/DEV-BOX.md)). Put `ASSETS` outside the checkout. [BUILDING.md](../../BUILDING.md)
-   section 5 has the commands for the core and lists the inputs.
+   section 5 has the commands for the core and lists the inputs. A release needs two inputs more than its example names:
+
+   - `download=DIR`: the folders `layouts/` and `manifests/` that let a new machine fetch the iOS runtime from Apple. They are
+     not in the repository. Take them from the last release's kit (`stack/setup/`), as long as the iOS version is the
+     same. Without this input the builder makes a kit that cannot download the runtime, and the tools here refuse it.
+   - `record=DIR`: the recorded launches ("**`--bootstrap`.**" in BUILDING.md section 5).
 
    ```sh
    # after core_public.py compose, build and record, and before anything in CORE is removed
@@ -264,6 +269,7 @@ The receipt says what somebody ran. It is not proof against somebody who writes 
      commit, and record a clean tree. All four identity files claim the same number, and none is marked as no release;
    - the kit's core was built from the commit's own patches, in their order, and from its pinned inputs. Both are read from
      the commit with git and compared with what the kit records;
+   - the kit can download the iOS runtime by itself (it is no import-only kit);
    - the release ships exactly the source archive the kit names, with its sha256 and size. The archive is the source of this
      core (its commit and patch order), and holds no hash of an Apple file that the core's binaries do not hold;
    - with `--go`, the proof receipt names this commit and this `SHA256SUMS`, and every row of the table passed on them;

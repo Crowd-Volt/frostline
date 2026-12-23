@@ -57,7 +57,7 @@ def info(name: str, data: bytes = b'', kind: bytes = tarfile.REGTYPE, link: str 
     return i, data
 
 
-def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes] | None = None) -> list[tuple[tarfile.TarInfo, bytes]]:
+def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes | None] | None = None) -> list[tuple[tarfile.TarInfo, bytes]]:
     """the members of a kit sealed as make_kit412.py seals one: its files, then core.json, KIT-FILES.json and KIT-VERSION.json
     carrying the content digest of every file but those, and the release MARK claims"""
     files = {'bin/frostline': b'#!/bin/sh\n', 'stack/runner/launch.py': b'print(1)\n', 'core/artifacts/mldr': b'mldr\n',
@@ -65,10 +65,12 @@ def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes] | None = 
                  rel: hashlib.sha256(data).hexdigest() for rel, data in PINNED.items()}}}).encode(),
              'stack/setup/manifests/runtime.manifest.jsonl.xz': lzma.compress(
                  json.dumps({'path': 'usr/lib/a', 'size': 21, 'sha256': APPLE_FILE}).encode() + b'\n'),
+             'stack/setup/layouts/runtime.apfs-layout.xz': lzma.compress(b'layout\n'),
              'stack/SOURCE-OFFER.json': offer_bytes(source_bytes())}
     if mark is not None:
         files['stack/KIT-RELEASE.json'] = json.dumps(mark).encode()
     files.update(extra or {})
+    files = {rel: data for rel, data in files.items() if data is not None}   # None in EXTRA: the kit lacks that file
     listed = {rel: hashlib.sha256(data).hexdigest() for rel, data in sorted(files.items())}
     content = hashlib.sha256(json.dumps(listed, sort_keys=True).encode()).hexdigest()
     release = {k: v for k, v in (mark or {}).items() if k in ('release', 'not_a_release')}
@@ -93,7 +95,7 @@ def tar_of(members: list[tuple[tarfile.TarInfo, bytes]]) -> bytes:
     return buf.getvalue()
 
 
-def kit_bytes(tree: dict, mark: dict | None, extra: dict[str, bytes] | None = None) -> bytes:
+def kit_bytes(tree: dict, mark: dict | None, extra: dict[str, bytes | None] | None = None) -> bytes:
     return tar_of(kit_members(tree, mark, extra))
 
 
@@ -148,7 +150,7 @@ class Assets:
         self.write_sums()
 
     def write_kit(self, data: bytes | None = None, tree: dict | None = None, mark: dict | None | str = 'default',
-                  extra: dict[str, bytes] | None = None) -> None:
+                  extra: dict[str, bytes | None] | None = None) -> None:
         kit = self.dir / ('frostline-kit-canon%s.tar' % KIT)
         kit.write_bytes(data if data is not None else kit_bytes(self.tree if tree is None else tree,
                                                                 self.mark if mark == 'default' else mark, extra))

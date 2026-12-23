@@ -339,6 +339,18 @@ class Cut(unittest.TestCase):
                 self.assets.write_sums()
                 self.refused('other pinned inputs')
 
+    def test_a_kit_that_cannot_download_the_runtime_is_refused(self) -> None:
+        """the builder makes an import-only kit when its inputs name no download folder; it has no manifest of Apple's files,
+        so the check of the source archive would find none of their hashes"""
+        layout, manifest = 'stack/setup/layouts/runtime.apfs-layout.xz', 'stack/setup/manifests/runtime.manifest.jsonl.xz'
+        for extra, why in (({layout: None, manifest: None}, 'no stack/setup/layouts, manifests'), ({layout: None}, 'no stack/setup/layouts)'),
+                           ({manifest: None}, 'no stack/setup/manifests)'), ({'derive/TOKENS.json': b'{}'}, 'marks an import-only kit')):
+            with self.subTest(why=why):
+                self.assets.write_kit(extra=extra)
+                self.assets.write_sums()
+                self.refused('the kit cannot download the iOS runtime')
+                self.refused(why)
+
     def test_the_source_archive_must_be_the_one_the_kit_names(self) -> None:
         a, archive = self.assets, self.dir / F.SOURCE
 

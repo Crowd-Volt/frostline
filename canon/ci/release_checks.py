@@ -440,6 +440,17 @@ def core_refusal(tree: Path, commit: str, work: Path) -> str | None:
     return None
 
 
+def route_refusal(tree: Path) -> str | None:
+    """why the kit cannot set up a new machine by itself; None when it can. The kit builder makes an import-only kit, without a
+    word, when its inputs name no `download` folder: whoever installs that one has to bring Apple's runtime. Such a kit also
+    carries no manifest of Apple's files, and source_refusal below would find no hash of them anywhere."""
+    lacks = [d for d in ('layouts', 'manifests') if not any((tree / 'stack/setup' / d).glob('*.xz'))]
+    if lacks or (tree / 'derive/TOKENS.json').exists():
+        return ('the kit cannot download the iOS runtime (%s): name the `download` folder in the build\'s inputs (canon/ci/RELEASE.md)'
+                % ('no stack/setup/%s' % ', '.join(lacks) if lacks else 'derive/TOKENS.json marks an import-only kit'))
+    return None
+
+
 def source_refusal(tree: Path, assets: Path, rows: dict[str, str]) -> str | None:
     """why the release does not carry the source of the kit's Darling binaries; None when it does. The kit names one archive
     (stack/SOURCE-OFFER.json: tarball, sha256, bytes). The release must ship exactly that one, and it may hold only the
@@ -538,7 +549,7 @@ def check_assets(assets: Path, number: str, commit: str, expect: str | None, wor
     kit_content(tree)
     darling, mark = kit_claim(tree)
     why = (identity_refusal(tree, number) or claim_refusal(darling, mark, number, series_at(commit), commit)
-           or core_refusal(tree, commit, work) or source_refusal(tree, assets, rows))
+           or route_refusal(tree) or core_refusal(tree, commit, work) or source_refusal(tree, assets, rows))
     if why:
         raise Refused(why)
     if receipt:
