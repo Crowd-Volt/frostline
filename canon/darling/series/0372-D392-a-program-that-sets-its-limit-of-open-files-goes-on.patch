@@ -1,13 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: The Frostline authors <authors@frostline.invalid>
-Date: Wed, 23 Dec 2026 12:04:32 +0000
+Date: Wed, 23 Dec 2026 14:10:05 +0000
 Subject: [PATCH] fix(emulation): a program that sets its limit of open files
  goes on (D392)
 
 What: setrlimit(RLIMIT_NOFILE) no longer lowers Linux's limit. The two numbers the program sets are kept in the process, read back as
 they were set, and held where the program calls: a new descriptor at or above the soft limit is closed again and the call answers
-EMFILE; dup2() to such a number answers EBADF, F_DUPFD from one on EINVAL. Linux's soft limit is raised when the program asks for more,
-to 1,024 above that. A new thread whose places below the starting limit all hold files takes a number up there for its socket (mldr.c).
+EMFILE; dup2() to such a number answers EBADF, F_DUPFD from one on EINVAL. open() and shm_open() take the number first when they are to make
+or to empty a file, so at the limit the file stays as it was. Linux's soft limit is raised when the program asks for more, to 1,024 above that
+or to Linux's hard limit. Where that gives numbers above the starting limit, a new thread whose places below it all hold files takes one of
+them for its socket (mldr.c).
 libkqueue sizes its table of kqueues by Linux's hard limit, no longer by the program's.
 
 Why: each thread's socket to darlingserver lies just below Linux's soft limit as the process started with it, and Linux gives no number
@@ -20,7 +22,9 @@ new thread for the same reason.
 XNU (bsd/kern/kern_resource.c, dosetrlimit()): the soft limit may not exceed the new hard one (EINVAL), only root raises the hard one
 (EPERM), and nothing of the kernel's own counts. So what the emulation opens for itself is not held to the limit here.
 
-Known gaps: a program started by exec begins with Linux's limit. Descriptors of libkqueue lie between the program's own numbers, so the
+Known gaps: where Linux's soft and hard limit are the same, as for an app on a phone (4,096), there are no numbers above the starting limit:
+a program with files on all of the places below it is still ended at its next new thread, as before. A program started by exec begins with
+Linux's limit. guarded_open_np() and open_dprotected_np() are not held to the limit. Descriptors of libkqueue lie between the program's own numbers, so the
 last number is reached with fewer files than on XNU. fileport_makefd() and descriptors received over a socket are not held to it.
 
 Evidence: guest probe open_files_limit, and the pull request.
@@ -28,17 +32,17 @@ Evidence: guest probe open_files_limit, and the pull request.
 Origin: written for this tree. The design is that of emulation/src/xnu_syscall/bsd/helper/misc/nofile_limit.c in x86sim/darling-xnu
 e9880da30afca2ca8a474b9db1a32ce0a1a61646 (GPL-3.0, Copyright (C) 2026 Lubos Dolezel).
 ---
- src/external/libkqueue/src/common/kqueue.c    |  9 +--
- src/external/libkqueue/src/common/private.h   |  1 +
- .../linux_premigration/ext/for-libkqueue.h    |  2 +
- .../xnu_syscall/bsd/impl/misc/getrlimit.h     |  5 ++
- .../linux_premigration/ext/for-libkqueue.c    |  8 +++
- .../src/xnu_syscall/bsd/bsd_syscall_table.c   | 70 +++++++++++++++----
- .../src/xnu_syscall/bsd/impl/misc/getrlimit.c | 55 +++++++++++++++
- .../src/xnu_syscall/bsd/impl/misc/setrlimit.c |  5 +-
- .../bsd/impl/unistd/getdtablesize.c           |  5 ++
- src/startup/mldr/mldr.c                       | 40 +++++++++--
- 10 files changed, 169 insertions(+), 31 deletions(-)
+ src/external/libkqueue/src/common/kqueue.c    |   9 +-
+ src/external/libkqueue/src/common/private.h   |   1 +
+ .../linux_premigration/ext/for-libkqueue.h    |   2 +
+ .../xnu_syscall/bsd/impl/misc/getrlimit.h     |   5 +
+ .../linux_premigration/ext/for-libkqueue.c    |   8 ++
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   | 104 +++++++++++++++---
+ .../src/xnu_syscall/bsd/impl/misc/getrlimit.c |  55 +++++++++
+ .../src/xnu_syscall/bsd/impl/misc/setrlimit.c |   5 +-
+ .../bsd/impl/unistd/getdtablesize.c           |   5 +
+ src/startup/mldr/mldr.c                       |  40 ++++++-
+ 10 files changed, 203 insertions(+), 31 deletions(-)
 
 diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
 index d01ef53..7791697 100644
@@ -119,10 +123,10 @@ index 847c4fd..5461bc2 100644
   * inotify instances and channels to the server. XNU has none of these in a process's table, and a kqueue there is close-on-exec and
   * close-on-fork. So they are all opened close-on-exec, and a fork child closes them (kqueue_atfork()): a copy of a socket or a pipe that
 diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
-index 763b97f..7fbb572 100644
+index 763b97f..1270f06 100644
 --- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
 +++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
-@@ -508,13 +508,53 @@ static long sys_accessx_np(const void* table, size_t size, int* results, unsigne
+@@ -508,13 +508,87 @@ static long sys_accessx_np(const void* table, size_t size, int* results, unsigne
  
  long sys_proc_info_extended_id(int32_t callnum, int32_t pid, uint32_t flavor, uint32_t flags, uint64_t ext_id, uint64_t arg,
  		void* buffer, int32_t bufsize); // lab 2 L2-SS-0013, impl/misc/proc_info.c
@@ -144,11 +148,45 @@ index 763b97f..7fbb572 100644
 +	sys_close_nocancel(fd[1]);
 +	return -24; /* EMFILE */
 +}
-+static long nofile_open(const char* path, int flags, unsigned int mode) { return nofile_new(sys_open(path, flags, mode)); }
-+static long nofile_open_nocancel(const char* path, int flags, unsigned int mode) { return nofile_new(sys_open_nocancel(path, flags, mode)); }
-+static long nofile_openat(int fd, const char* path, int flags, unsigned int mode) { return nofile_new(sys_openat(fd, path, flags, mode)); }
-+static long nofile_openat_nocancel(int fd, const char* path, int flags, unsigned int mode) { return nofile_new(sys_openat_nocancel(fd, path, flags, mode)); }
-+static long nofile_shm_open(const char* name, int flags, int mode) { return nofile_new(sys_shm_open(name, flags, mode)); }
++/* A call that makes a file or empties one: XNU takes the number before it touches the file (open1(), shm_open(): falloc()), so at the
++ * limit the file stays as it was. Here an eventfd takes the number, the file is opened beside it and then moved onto it. So the file gets
++ * the lowest free number, as ever, and no other thread can take that number in between. */
++static long nofile_hold(int flags, int* held)
++{
++	*held = -1;
++	if (!(flags & (0x200 /* O_CREAT */ | 0x400 /* O_TRUNC */)) || !nofile_limit_over(0x7ffffffe) /* the program has set no limit */)
++		return 0;
++	long fd = LINUX_SYSCALL(__NR_eventfd2, 0, 02000000 /* LINUX_O_CLOEXEC */);
++	if (fd < 0)
++		return errno_linux_to_bsd(fd);
++	if (nofile_limit_over(fd)) {
++		LINUX_SYSCALL(__NR_close, fd);
++		return -24; /* EMFILE */
++	}
++	*held = (int) fd;
++	return 0;
++}
++static long nofile_held(int held, long fd, int flags)
++{
++	if (held < 0)
++		return nofile_new(fd);
++	if (fd > held) {
++		long moved = LINUX_SYSCALL(__NR_dup3, fd, held, flags & 0x1000000 /* O_CLOEXEC */ ? 02000000 : 0);
++		LINUX_SYSCALL(__NR_close, fd);
++		if (moved >= 0)
++			return held;
++		fd = errno_linux_to_bsd(moved);
++	}
++	LINUX_SYSCALL(__NR_close, held);
++	return fd;   /* an error, or a number below the held one, which another thread has just given back */
++}
++#define NOFILE_OPEN(flags, call) { int held; long ret = nofile_hold(flags, &held); return ret < 0 ? ret : nofile_held(held, call, flags); }
++static long nofile_open(const char* path, int flags, unsigned int mode) NOFILE_OPEN(flags, sys_open(path, flags, mode))
++static long nofile_open_nocancel(const char* path, int flags, unsigned int mode) NOFILE_OPEN(flags, sys_open_nocancel(path, flags, mode))
++static long nofile_openat(int fd, const char* path, int flags, unsigned int mode) NOFILE_OPEN(flags, sys_openat(fd, path, flags, mode))
++static long nofile_openat_nocancel(int fd, const char* path, int flags, unsigned int mode) NOFILE_OPEN(flags, sys_openat_nocancel(fd, path, flags, mode))
++static long nofile_shm_open(const char* name, int flags, int mode) NOFILE_OPEN(flags | 0x1000000 /* always O_CLOEXEC */, sys_shm_open(name, flags, mode))
++#undef NOFILE_OPEN
 +static long nofile_dup(int fd) { return nofile_new(sys_dup(fd)); }
 +static long nofile_dup2(int from, int to) { return nofile_limit_over(to) ? -9 /* EBADF */ : sys_dup2(from, to); }
 +static long nofile_socket(int domain, int type, int protocol) { return nofile_new(sys_socket(domain, type, protocol)); }
@@ -177,7 +215,7 @@ index 763b97f..7fbb572 100644
  	[6] = sys_close,
  	[7] = sys_wait4,
  	[9] = sys_link,
-@@ -533,7 +573,7 @@ void* __bsd_syscall_table[600] = {
+@@ -533,7 +607,7 @@ void* __bsd_syscall_table[600] = {
  	[27] = sys_recvmsg,
  	[28] = sys_sendmsg,
  	[29] = sys_recvfrom,
@@ -186,7 +224,7 @@ index 763b97f..7fbb572 100644
  	[31] = sys_getpeername,
  	[32] = sys_getsockname,
  	[33] = sys_access,
-@@ -542,8 +582,8 @@ void* __bsd_syscall_table[600] = {
+@@ -542,8 +616,8 @@ void* __bsd_syscall_table[600] = {
  	[36] = sys_sync,
  	[37] = sys_kill,
  	[39] = sys_getppid,
@@ -197,7 +235,7 @@ index 763b97f..7fbb572 100644
  	[43] = sys_getegid,
  	[46] = sys_sigaction,
  	[47] = sys_getgid,
-@@ -572,12 +612,12 @@ void* __bsd_syscall_table[600] = {
+@@ -572,12 +646,12 @@ void* __bsd_syscall_table[600] = {
  	[83] = sys_setitimer,
  	[86] = sys_getitimer,
  	[89] = sys_getdtablesize,
@@ -213,7 +251,7 @@ index 763b97f..7fbb572 100644
  	[98] = sys_connect,
  	[100] = sys_getpriority,
  	[104] = sys_bind,
-@@ -596,7 +636,7 @@ void* __bsd_syscall_table[600] = {
+@@ -596,7 +670,7 @@ void* __bsd_syscall_table[600] = {
  	[132] = sys_mkfifo,
  	[133] = sys_sendto,
  	[134] = sys_shutdown,
@@ -222,7 +260,7 @@ index 763b97f..7fbb572 100644
  	[136] = sys_mkdir,
  	[137] = sys_rmdir,
  	[138] = sys_utimes,
-@@ -660,7 +700,7 @@ void* __bsd_syscall_table[600] = {
+@@ -660,7 +734,7 @@ void* __bsd_syscall_table[600] = {
  	[254] = sys_semctl,
  	[255] = sys_semget,
  	[256] = sys_semop,
@@ -231,7 +269,7 @@ index 763b97f..7fbb572 100644
  	[267] = sys_shm_unlink,
  	[268] = sys_sem_open,
  	[269] = sys_sem_close,
-@@ -711,7 +751,7 @@ void* __bsd_syscall_table[600] = {
+@@ -711,7 +785,7 @@ void* __bsd_syscall_table[600] = {
  	[358] = sys_setaudit_addr,
  	[360] = sys_bsdthread_create,
  	[361] = sys_bsdthread_terminate,
@@ -240,7 +278,7 @@ index 763b97f..7fbb572 100644
  	[363] = sys_kevent,
  	[364] = sys_lchown,
  	[366] = sys_bsdthread_register,
-@@ -726,15 +766,15 @@ void* __bsd_syscall_table[600] = {
+@@ -726,15 +800,15 @@ void* __bsd_syscall_table[600] = {
  	[395] = sys_pselect_nocancel,
  	[396] = sys_read_nocancel,
  	[397] = sys_write_nocancel,
@@ -259,7 +297,7 @@ index 763b97f..7fbb572 100644
  	[407] = sys_select_nocancel,
  	[408] = sys_fsync_nocancel,
  	[409] = sys_connect_nocancel,
-@@ -764,8 +804,8 @@ void* __bsd_syscall_table[600] = {
+@@ -764,8 +838,8 @@ void* __bsd_syscall_table[600] = {
  	[450] = sys_socket_delegate,
  	[461] = sys_getattrlistbulk,
  	[462] = sys_clonefileat,

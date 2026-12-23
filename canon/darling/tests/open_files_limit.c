@@ -12,8 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -69,6 +71,42 @@ static bool a_queue_works(void)
     return dispatch_semaphore_wait(fired, dispatch_time(DISPATCH_TIME_NOW, 5000000000)) == 0;
 }
 
+/* a file of ours with 21 bytes in it */
+static const char kept[] = "what the person wrote";
+static long size_of(const char *path)
+{
+    struct stat s;
+    return stat(path, &s) ? -1 : (long)s.st_size;
+}
+static bool fill(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    bool ok = fd >= 0 && write(fd, kept, 21) == 21;
+    if (fd >= 0)
+        close(fd);
+    return ok;
+}
+
+/* four threads want the last free number again and again, each for a file of its own that it empties and writes anew */
+static _Atomic int got, refused, spoiled, wrong;
+static void *wants(void *arg)
+{
+    const char *path = arg;
+    for (int i = 0; i < 400; i++) {
+        int fd = open(path, O_WRONLY | O_TRUNC);
+        if (fd < 0) {
+            refused++;
+            wrong += errno != EMFILE;
+            spoiled += size_of(path) != 21;
+            continue;
+        }
+        got++;
+        wrong += fd > 255 || write(fd, kept, 21) != 21;
+        close(fd);
+    }
+    return NULL;
+}
+
 int main(void)
 {
     char detail[300];
@@ -109,6 +147,57 @@ int main(void)
         errors[2], errors[3], errors[4], errors[5], errors[6], errors[7]);
     row("every other way to a new descriptor says so too", errors[0] == EMFILE && errors[1] == EMFILE && errors[2] == EMFILE && errors[3] == EMFILE &&
         errors[4] == EMFILE && errors[5] == EMFILE && errors[6] == EINVAL && errors[7] == EBADF, detail);
+
+    /* XNU takes the number before it touches the file: at the limit nothing is emptied and nothing is made */
+    char dir[] = "/tmp/open_files_limit.XXXXXX", old[64], fresh[64], own[4][64], shared[32];
+    for (int i = 0; i < 2; i++) {      /* two numbers free */
+        close(files[i]);
+        files[i] = -1;
+    }
+    bool made = mkdtemp(dir) != NULL;
+    snprintf(old, sizeof(old), "%s/old", dir);
+    snprintf(fresh, sizeof(fresh), "%s/fresh", dir);
+    snprintf(shared, sizeof(shared), "limit.%d", getpid());
+    made = made && fill(old);
+    for (int i = 0; i < 4; i++) {
+        snprintf(own[i], sizeof(own[i]), "%s/own%d", dir, i);
+        made = made && fill(own[i]);
+    }
+    int a = open(null, O_RDONLY), b = open(null, O_RDONLY);
+    errors[0] = open(old, O_WRONLY | O_TRUNC) < 0 ? errno : 0;
+    errors[1] = open(fresh, O_WRONLY | O_CREAT | O_EXCL, 0600) < 0 ? errno : 0;
+    errors[2] = shm_open(shared, O_RDWR | O_CREAT | O_EXCL, 0600) < 0 ? errno : 0;
+    long left = size_of(old), there = size_of(fresh);
+    close(b);
+    errors[3] = shm_open(shared, O_RDWR, 0600) < 0 ? errno : 0;
+    snprintf(detail, sizeof(detail), "emptying: error %d, %ld of 21 bytes left; making: error %d, size %ld; shm_open: error %d, then %d", errors[0], left, errors[1],
+        there, errors[2], errors[3]);
+    row("at the limit, no file is emptied and none is made", made && errors[0] == EMFILE && left == 21 && errors[1] == EMFILE && there == -1 &&
+        errors[2] == EMFILE && errors[3] == ENOENT, detail);
+    close(a);
+    a = open(old, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int flags_a = fcntl(a, F_GETFD);
+    b = open(fresh, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    int flags_b = fcntl(b, F_GETFD);
+    char back[8] = "";
+    bool works = write(a, "new", 3) == 3 && size_of(old) == 3 && write(b, "made", 4) == 4 && pread(b, back, 8, 0) == 4 && !strcmp(back, "made");
+    snprintf(detail, sizeof(detail), "numbers %d and %d, closed at exec %d and %d", a, b, flags_a, flags_b);
+    row("the last two numbers: two such files, both work", works && a < b && b <= 255 && !(flags_a & FD_CLOEXEC) && (flags_b & FD_CLOEXEC), detail);
+    close(b);
+    pthread_t want[4];
+    for (int i = 0; i < 4; i++)
+        pthread_create(&want[i], NULL, wants, own[i]);
+    for (int i = 0; i < 4; i++)
+        pthread_join(want[i], NULL);
+    snprintf(detail, sizeof(detail), "%d got it, %d were refused, %d files spoiled, %d wrong", got, refused, spoiled, wrong);
+    row("four threads want the last number: who is refused keeps the file", got > 0 && got + refused == 1600 && !spoiled && !wrong, detail);
+    unlink(old);
+    unlink(fresh);
+    for (int i = 0; i < 4; i++)
+        unlink(own[i]);
+    rmdir(dir);
+    while ((b = open(null, O_RDONLY)) >= 0)
+        ;
     n = threads(20);
     bool queue = a_queue_works();
     snprintf(detail, sizeof(detail), "%d of 20 threads, the queue %s", n, queue ? "works" : "is silent");
