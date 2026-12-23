@@ -29,6 +29,7 @@ probes=(
     run_libkqueue_signal_enable_test.sh
     run_libkqueue_listen_registry_test.sh
     run_dup2_kqueue_test.sh
+    run_workloop_kick_pipe_test.sh
     run_rpc_retry_controllen_test.sh
     run_semaphore_restart_test.sh
     run_rpc_sender_test.sh

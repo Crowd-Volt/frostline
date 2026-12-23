@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 11:51:44 +0000
+Subject: [PATCH] perf(emulation): a workloop's wake-up pipe takes one page,
+ not 16 (D394)
+
+What: the pipe D93 gives every workloop to wake its pump is made one page small right after it is made. If Linux refuses, it
+keeps its size and all works as before.
+
+Why: Linux lets one user have 16384 pages of pipe (fs.pipe-user-pages-soft) and gives every pipe of that user after that 8 KB instead
+of 64. An idle phone holds 133 to 187 of these pipes, 16 pages each: five to eight phones took all of it, and then every pipe the user
+made, in a build or for a phone's own streams, was a small one. The pipe carries one byte for each kick, is never waited on by the one
+who writes, and a full one already means that a kick is pending.
+
+Evidence: host test run_workloop_kick_pipe_test.sh (the size, 12288 kicks without a reader, one look takes them all, the next kick
+wakes again, and the same with the smaller size refused). See the PR for the build and lab runs.
+
+Origin: written for this tree.
+---
+ .../emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c   | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index f160b3e..a4bc934 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -970,9 +970,14 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+  * pump waits up to 1 s instead of 10 ms, and without a timeout while its record has a live native note (D299). The kick is written under wl_lock, and a retiring pump clears the fds under
+  * wl_lock before closing them, so a kick never reaches a closed or reused descriptor. Without a pipe (creation failed)
+  * the pump keeps the 10 ms tick. */
++#define LINUX_F_SETPIPE_SZ 1031
+ static void wl_native_kick_create(struct wl_record *w) {
+     int fds[2];
+     if(__linux_syscall(__NR_pipe2,(long)fds,LINUX_O_NONBLOCK|LINUX_O_CLOEXEC,0,0,0,0)<0)return;
++    /* D394: one page instead of 16. Linux lets one user have 16384 pages of pipe (fs.pipe-user-pages-soft) and gives every
++     * later pipe of that user 8 KB: a phone's 130 to 190 workloops took up to 3000 of them for one byte each. A pipe that
++     * keeps its size works the same, so the answer is not looked at. */
++    __linux_syscall(__NR_fcntl,fds[1],LINUX_F_SETPIPE_SZ,4096,0,0,0);
+     guard_table_add(fds[0],guard_flag_prevent_close,NULL);
+     guard_table_add(fds[1],guard_flag_prevent_close,NULL);
+     struct kevent64_s in={.ident=(uint64_t)fds[0],.filter=EVFILT_READ,.flags=EV_ADD|EV_ENABLE},out;struct timespec zero={0,0};
