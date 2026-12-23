@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "app fatal error: Assertion failed: (x > 0), function f, file a.c, line 3.",
+   "summary": "app fatal error: \"Assertion failed: (x > 0), function f, file a.c, line 3.\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -92,7 +92,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [crash / app]: app fatal error: Assertion failed: (x > 0), function f, file a.c, line 3.",
+  "Autopsy run-001 [crash / app]: app fatal error: \"Assertion failed: (x > 0), function f, file a.c, line 3.\"",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stderr.log:1]",
