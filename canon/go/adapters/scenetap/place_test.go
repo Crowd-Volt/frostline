@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -44,7 +45,11 @@ func eventually(t *testing.T, what string, within time.Duration, is func() bool)
 	}
 }
 
-func TestAReaderSaysHowFarItIs(t *testing.T) {
+// Both readers write the page at every beat, under its lock. On a disk that stalls one write can take longer than lockWait, and the other
+// reader says its place a beat later. The tests on synctest's clock do not see that: it stands still while a write is under way.
+func TestAReaderSaysHowFarItIs(t *testing.T) { synctest.Test(t, readerSaysHowFarItIs) }
+
+func readerSaysHowFarItIs(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 8<<20, 5)
 	w.put(t, frame(tagCommit, 1, 2, 3, 4))
@@ -63,6 +68,7 @@ func TestAReaderSaysHowFarItIs(t *testing.T) {
 	if got := placesOn(t, dir); len(got) != 2 {
 		t.Fatalf("two readers, places %+v", got)
 	}
+	synctest.Wait() // the word that opening the ring wakes is said: only a beat brings the next
 	// each beat says it, and a reader that takes much says it sooner
 	w.put(t, frame(tagHello, 1))
 	next(t, s)
@@ -480,7 +486,9 @@ func TestASlowReaderWaitsBeforeItStartsTheOthersOver(t *testing.T) {
 
 // A reader that had read everything a moment ago is not slow, however long it has been there: it asks at once when a tap that
 // knows no places runs over it.
-func TestAReaderThatKeptUpAsksAtOnce(t *testing.T) {
+func TestAReaderThatKeptUpAsksAtOnce(t *testing.T) { synctest.Test(t, readerThatKeptUpAsksAtOnce) }
+
+func readerThatKeptUpAsksAtOnce(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 1)
 	s, err := Open(t.Context(), d, nil, nil)
@@ -683,7 +691,9 @@ func TestAFallIsNotCountedAgain(t *testing.T) {
 }
 
 // A tap from before the places runs over quick readers too, all the time. One hiccup there must not cost its reader more than it did.
-func TestAnOldTapIsAskedAtOnce(t *testing.T) {
+func TestAnOldTapIsAskedAtOnce(t *testing.T) { synctest.Test(t, oldTapIsAskedAtOnce) }
+
+func oldTapIsAskedAtOnce(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 1)
 	w.old = true
@@ -717,32 +727,37 @@ func TestAnOldTapIsAskedAtOnce(t *testing.T) {
 func TestARecordThatIsBeingWrittenOverIsNotHandedOut(t *testing.T) {
 	for name, at := range map[string]uint64{"its bytes": 4000, "its length": 0} {
 		t.Run(name, func(t *testing.T) {
-			dir, d := openDir(t)
-			w := newRing(t, dir, 1<<16, 5)
-			s, err := Open(t.Context(), d, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = s.Close() }()
-			w.put(t, frame(tagHello, 1))
-			w.put(t, seqFrame(tagSnapshot, 1, 10))
-			next(t, s)
-			next(t, s)
-			mine := w.head
-			w.put(t, frame(0x14, bytes.Repeat([]byte{0xaa}, 20000)...))
-			for w.head+20000 < mine+w.cap {
-				w.put(t, frame(0x14, bytes.Repeat([]byte{0xbb}, 10000)...))
-			}
-			was, _ := page(t, dir)
-			w.reach(t, mine+w.cap+8000)                                                                             // the next record is on its way: this word, some of its bytes, not the head yet
-			if _, err := w.f.WriteAt(bytes.Repeat([]byte{0xcc}, 3000), int64(ringHead+mine%w.cap+at)); err != nil { //nolint:gosec // a test file
-				t.Fatal(err)
-			}
-			silent(t, s, 20*time.Millisecond)
-			if want, _ := page(t, dir); want != was+1 || s.asked != whyBehind {
-				t.Fatalf("%d SNAPSHOTs asked for, because %q", want-was, s.asked)
-			}
+			synctest.Test(t, func(t *testing.T) { recordIsBeingWrittenOver(t, at) })
 		})
+	}
+}
+
+func recordIsBeingWrittenOver(t *testing.T, at uint64) {
+	t.Helper()
+	dir, d := openDir(t)
+	w := newRing(t, dir, 1<<16, 5)
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	w.put(t, frame(tagHello, 1))
+	w.put(t, seqFrame(tagSnapshot, 1, 10))
+	next(t, s)
+	next(t, s)
+	mine := w.head
+	w.put(t, frame(0x14, bytes.Repeat([]byte{0xaa}, 20000)...))
+	for w.head+20000 < mine+w.cap {
+		w.put(t, frame(0x14, bytes.Repeat([]byte{0xbb}, 10000)...))
+	}
+	was, _ := page(t, dir)
+	w.reach(t, mine+w.cap+8000)                                                                             // the next record is on its way: this word, some of its bytes, not the head yet
+	if _, err := w.f.WriteAt(bytes.Repeat([]byte{0xcc}, 3000), int64(ringHead+mine%w.cap+at)); err != nil { //nolint:gosec // a test file
+		t.Fatal(err)
+	}
+	silent(t, s, 20*time.Millisecond)
+	if want, _ := page(t, dir); want != was+1 || s.asked != whyBehind {
+		t.Fatalf("%d SNAPSHOTs asked for, because %q", want-was, s.asked)
 	}
 }
 
