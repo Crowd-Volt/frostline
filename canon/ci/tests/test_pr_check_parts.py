@@ -31,7 +31,7 @@ def load(name, path):
 PC = load('pr_check_parts_under_test', CI / 'pr_check.py')
 GATE = load('frostline_go_check_parts_under_test', CI.parent / 'go/tools/check.py')
 PACKAGES = [f'frostline/p{i}' for i in range(23)]
-NORACE, RULINGS = GATE.norace_tests({}), GATE.ruling_packages()   # each reads every Go test file: once is enough here
+NORACE, RULINGS, WORKER_TESTS = GATE.norace_tests({}), GATE.ruling_packages(), GATE.worker_tests()   # each reads every Go test file: once is enough here
 
 
 def parts(kind):
@@ -48,20 +48,25 @@ class GoParts(unittest.TestCase):
         """The commands `check.py MODE` runs, every tool a stand-in; `go test -race` reports each package it is given."""
         ran = []
 
-        def run(*args, env, capture=False, cwd=None, tee=False):
+        def run(*args, env, capture=False, cwd=None, tee=False, events=None):
             args = list(map(str, args))
             ran.append(args)
+            if args[:3] == ['go', 'test', '-run']:   # the jail lane's tests of the real worker: each passes
+                return events([json.dumps({'Action': 'pass', 'Package': p, 'Test': name}) for p, names in WORKER_TESTS.items() for name in names])
             if args[:2] == ['go', 'list']:
                 return ''.join(f'{GATE.ROOT / p.removeprefix("frostline/")}\t{p}\t\t\n' for p in PACKAGES)
             if args[:3] == ['go', 'test', '-race']:
                 return ''.join(f'ok  \t{p}\t1.0s\n' for p in args if p.startswith('frostline/'))
             if '-list=^Fuzz' in args:
                 return '{"Action":"output","Package":"frostline/p1","Output":"FuzzOne\\n"}\n'
-            return '--- PASS: TestRVGORU (0.1s)\n' if 'build.sh' in ' '.join(args) else ''
+            if 'goru-worker/build.sh' in ' '.join(args):
+                Path(args[2]).write_bytes(b'worker')
+                return '--- PASS: TestRVGORU (0.1s)\n'
+            return ''
         with mock.patch.object(GATE, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
                 mock.patch.object(GATE, 'memory_headroom', return_value=room), \
                 mock.patch.object(GATE, 'norace_tests', return_value=NORACE), mock.patch.object(GATE, 'ruling_packages', return_value=RULINGS), \
-                mock.patch.object(GATE, 'run', mock.MagicMock(side_effect=run)), \
+                mock.patch.object(GATE, 'run', mock.MagicMock(side_effect=run)), mock.patch.object(GATE, 'worker_tests', return_value=WORKER_TESTS), \
                 mock.patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.tmp / mode)}):
             for knob in KNOBS:
                 os.environ.pop(knob, None)
