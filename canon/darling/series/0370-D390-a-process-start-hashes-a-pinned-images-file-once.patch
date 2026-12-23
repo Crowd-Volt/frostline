@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 11:00:00 +0000
+Subject: [PATCH] perf(mldr): a process start hashes a pinned image's file once
+ (D390)
+
+What: before mldr reads a pinned image's file whole and computes its SHA-256, it looks at the UUID in the file's own header. A
+file that names another UUID than the row's is another runtime build's and is refused there (reason file_uuid, counted with the
+rows of other builds as sha256 was).
+
+Why: the table has a row for usr/lib/dyld_sim in every runtime build, all for the same path. Each process read and hashed the
+file once per build before its first instruction of the app, and a new iOS version made that longer for all others.
+
+What is accepted stays the same: the look only refuses, and only files that macho_matches refuses. A file with the pinned UUID,
+or one whose header does not say (short, malformed, longer than 16 KB, no LC_UUID), is read whole and authenticated as before:
+SHA-256, header, UUID, words, mapping.
+
+Evidence: canon/darling/tests/run_tpidrro_file_uuid_test.sh, and the pull request.
+
+Origin: written for this tree.
+---
+ src/startup/mldr/elfcalls/tpidrro.c | 51 +++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 49 insertions(+), 2 deletions(-)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -7,7 +7,8 @@
+ //   - opens <runtime root>/<root path>, the runtime root being the Linux path of the
+ //     DYLD_ROOT_PATH mldr started with, which must be one path under /Volumes/SystemRoot. It
+ //     requires a regular file whose SHA-256 is the pinned one, with the pinned arm64 Mach-O file
+-//     type and UUID, __TEXT at vmaddr 0 and file offset 0, and every pinned site's words in __TEXT;
++//     type and UUID, __TEXT at vmaddr 0 and file offset 0, and every pinned site's words in __TEXT.
++//     A file whose own header names another UUID is refused before it is read whole (D390);
+ //   - reads /proc/self/maps and requires exactly one mapping of that file (device and inode) at
+ //     file offset 0 that is private, readable and executable and not writable: the image's
+ //     __TEXT, as the loader mapped it. In that mapping the header, file type, UUID and every
+@@ -317,6 +318,47 @@ static void hex(const uint8_t* p, int n, char* out)
+ 		snprintf(out + 2 * i, 3, "%02x", p[i]);
+ }
+ 
++// D390: whether the open file says in its own header that it is another build than this pin's: an arm64 Mach-O file that has
++// an LC_UUID, none of them the pinned one. Every runtime build has a row for usr/lib/dyld_sim, and without this look each
++// process read and hashed that file once per build in the table. It only refuses, and only what macho_matches would refuse:
++// a file with the pinned UUID, or one whose header does not say (short, malformed, longer than the window, no LC_UUID), is
++// read whole and authenticated as before.
++static int names_another_build(int fd, const struct tpidrro_pin_image* pin)
++{
++	uint8_t head[1 << 14];
++	uint32_t magic, cputype, ncmds, sizeofcmds, off = 32;
++	ssize_t n = pread(fd, head, sizeof(head), 0);
++	int uuids = 0;
++
++	if (n < 32)
++		return 0;
++	memcpy(&magic, head, 4);
++	memcpy(&cputype, head + 4, 4);
++	memcpy(&ncmds, head + 16, 4);
++	memcpy(&sizeofcmds, head + 20, 4);
++	if (magic != 0xfeedfacf || cputype != 0x0100000c || sizeofcmds > (uint64_t) n - 32)
++		return 0;
++	for (uint32_t i = 0; i < ncmds; i++)
++	{
++		uint32_t cmd, cmdsize;
++
++		if ((uint64_t) off + 8 > 32 + (uint64_t) sizeofcmds)
++			return 0;
++		memcpy(&cmd, head + off, 4);
++		memcpy(&cmdsize, head + off + 4, 4);
++		if (cmdsize < 8 || (uint64_t) off + cmdsize > 32 + (uint64_t) sizeofcmds)
++			return 0;
++		if (cmd == 0x1b /* LC_UUID */ && cmdsize == 24)
++		{
++			if (memcmp(head + off + 8, pin->uuid, 16) == 0)
++				return 0;
++			uuids++;
++		}
++		off += cmdsize;
++	}
++	return uuids != 0;
++}
++
+ // The file of one pinned image: authenticated, or the reason it is not
+ static const char* authenticate(const struct tpidrro_pin_image* pin, int image, const struct tpidrro_pin_site* sites,
+ 		int nsites, char* path, struct stat* st, uint64_t* text_size)
+@@ -379,6 +421,11 @@ static const char* authenticate(const struct tpidrro_pin_image* pin, int image,
+ 	{
+ 		close(fd);
+ 		return "not_a_regular_file";
++	}
++	if (names_another_build(fd, pin))
++	{
++		close(fd);
++		return "file_uuid";
+ 	}
+ 	data = read_all(fd, &size);
+ 	close(fd);
+@@ -888,7 +935,7 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 		{
+ 			nstaged = first;
+ 			// D227: a row of another runtime build (name@BUILD) whose file or cached image is not this runtime's
+-			if (strchr(pin->name, '@') != NULL && (strcmp(why, "sha256") == 0 || strcmp(why, "no_file") == 0
++			if (strchr(pin->name, '@') != NULL && (strcmp(why, "sha256") == 0 || strcmp(why, "file_uuid") == 0 || strcmp(why, "no_file") == 0
+ 					|| strcmp(why, "cached_uuid") == 0 || strcmp(why, "not_in_cache") == 0 || strcmp(why, "not_mapped") == 0 || strcmp(why, "file_header_or_words") == 0))
+ 				other_build++;
+ 			else
+-- 
+2.43.0
