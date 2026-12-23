@@ -427,9 +427,11 @@ def prepare_run(state):
     for folder in (runs.parent, runs):   # as the runner made them (umask 077)
         folder.mkdir(mode=0o700, exist_ok=True)
     control = private_dir(state / 'control', 'control folder')
-    for old in os.listdir(control):
-        if RUN_NAME.fullmatch(old) and not (runs / old).exists():
-            shutil.rmtree(control / old, ignore_errors=True)
+    # two lists of names, no question per folder: ended runs keep theirs by the hundred, and each question is a read on a cold
+    # disk. The control names first: a run being made beside this one has its run folder before its control folder.
+    kept = [old for old in os.listdir(control) if RUN_NAME.fullmatch(old)]
+    for old in set(kept).difference(os.listdir(runs)):
+        shutil.rmtree(control / old, ignore_errors=True)
     name = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2)
     os.mkdir(runs / name, 0o700)
     os.mkdir(control / name, 0o700)
