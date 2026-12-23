@@ -6184,7 +6184,7 @@ def launch_parser(config):
     ap.add_argument('--displayhost-dyld-cache', action='store_true', help='lab 2 t176 (launch.py passes it by default since '
                     '4.38.1; token nodhcache or FROSTLINE_DISPLAYHOST_CACHE=0 turns it off): DisplayHost itself (its bootstrap parent and provider) maps the admitted simulator '
                     'shared cache too, when ui-runtime-inputs/dh_cache_pins.py proves every DisplayHost pin on the cache files for this '
-                    'runtime; any mismatch keeps DisplayHost uncached (result.json displayhost_cache; state uncached-retry when launcher.c dropped it at run time).')
+                    'runtime; any mismatch keeps DisplayHost uncached (result.json displayhost_cache; state uncached-retry when launcher.c dropped it at run time, refused when it ended there).')
     ap.add_argument('--no-displayhost-dyld-cache', action='store_true', help='lab 2 t176 (token nodhcache, or '
                     'FROSTLINE_DISPLAYHOST_CACHE=0): DisplayHost loads its images uncached (wins over --displayhost-dyld-cache).')
     ap.add_argument('--full-record', action='store_true', help='lab 4 L4-0129 (diagnostic; token fullrecord): result.json keeps the '
@@ -6586,6 +6586,8 @@ def record_writer(record, args, run, launch_secrets, prefix_fn):
             failed_shaders, dh_retries = c['failed'], c['dh_retries']   # REVIEW-1675 #1: launcher.c dropped DisplayHost's cache at run time and restarted it uncached
             if line.startswith('frostline-dhcache uncached retry') and len(dh_retries) < 16:
                 dh_retries.append(line.strip()[len('frostline-dhcache uncached retry '):][:200])
+            if line.startswith('frostline-dhcache refused '):   # launcher.c, a cache that DisplayHost may not run without: it ended there
+                c['dh_refused'] = line.strip()[len('frostline-dhcache refused '):][:200]
             c['metal'] += line.strip() == 'frostline-metal-pipeline-failed' or ('Indium: compute pipeline ' in line and 'was not created (VkResult ' in line)
             c['metal_shader'] += line.startswith('FLIndiumMetal: newLibraryWithSource:') and ' failed after ' in line
             failed = re.search(r'frostline-gl-shader-build-failed pid=\d+ failure=\d+ shader_sha256=([0-9a-f]{64}|unavailable) flags=(0x[0-9a-f]+) rc=(\d+)', line)
@@ -6622,6 +6624,8 @@ def record_writer(record, args, run, launch_secrets, prefix_fn):
         if dh_retries and isinstance(dh, dict) and dh.get('state') in ('mapped', 'uncached-retry'):
             # the stderr line can come from any process in the run: it only ever downgrades this run's own claim
             record['displayhost_cache'] = dict(dh, state='uncached-retry', retried=dh_retries)
+        if c.get('dh_refused') and isinstance(dh, dict) and dh.get('state') in ('mapped', 'refused'):   # the same: a downgrade only
+            record['displayhost_cache'] = dict(dh, ok=False, state='refused', reason=c['dh_refused'])
         try:
             counters = {k: record.get(k) for k in ('gl_shader_build_failed', 'gl_shader_counter_active', 'gl_interpreter_forced', 'metal_pipeline_failed', 'metal_shader_build_failed', *cvms_stages)}
             guest_write(guest_root(prefix_fn()), Path(prefix_fn()) / 'frames/shader-counters.json', json.dumps(counters))
