@@ -9,7 +9,8 @@
  *     the layers walked, never the whole stream.
  * Output goes to a ring file in FRAMES (scene.fls1) that only DisplayHost writes; the host reads it through
  * canon/go/adapters/scenetap. Everything the host reads is untrusted there: this file keeps the stream canonical and under
- * the caps of FLS1 section 9 so an honest tap is never refused, and nothing here trusts the host page beyond "run or idle".
+ * the caps of FLS1 section 9 so an honest tap is never refused, and nothing here trusts the host page beyond "run or idle" and
+ * "this far read" (below): the second can only hold pictures back.
  * Who can start it: the demand page must be a 0644-style file of this account (st_demand_ok), which keeps other accounts out.
  * The host and the guest run as the same account and FRAMES is guest-writable, so the app itself can still write a demand
  * page and read the ring: the lease is not a host-only switch. What the app gets is its own device's visible scene: a hidden
@@ -22,6 +23,9 @@
  * of pixels, ST_VISIT_BUDGET layers), and the cost lands only on the app's own device. Any animation on a hidden or
  * transparent parent (even opacity 0 to 0) walks its subtree, as the animation may show it. A demand page that is there but
  * refused (owner, mode, links) is logged once per reason (st_demand_refusal), so a wrong host writer is not a silent off.
+ * A false reader's place on that page wins the app nothing either: it is only compared with the ring's own numbers, never used
+ * as an address or a length, and all it can do is keep pictures of the app's own screen out of the app's own stream (their
+ * layers stay tiled). Messages other than pictures never wait for a reader.
  *
  * Ring file (little endian): a 4096-byte header {u32 magic 'FLSR', u32 version 1, u64 epoch, u64 head, u64 capacity,
  * u64 check}, then capacity bytes of records. head counts every byte ever written; a record at absolute position p lives at
@@ -32,7 +36,12 @@
  *
  * Demand page (scene.demand, written by the host): {u32 magic 'FLSD', u32 version 1, u64 want, u64 beat, u64 check}. The tap
  * runs while the beat moved within ST_LEASE_NS; every change of want asks for a SNAPSHOT. No page, a torn page or an old
- * beat: the tap does nothing at all. */
+ * beat: the tap does nothing at all.
+ * From byte 64 on it holds ST_PLACES readers' places of 64 bytes, each {u64 reader, u64 epoch, u64 position, u64 beat, u64 check}:
+ * the reader (0: the place is free) has copied everything before position out of the ring of that epoch. A picture is written
+ * only where the slowest of them has been (st_ring_room), so one commit's pictures no longer run over the ones before them. A
+ * reader that has stood behind for ST_PLACE_NS is left out and falls behind the ring, as without places. A host that writes no
+ * places leaves zeros there: nothing waits. The beat is for the readers among themselves (whose place is free again). */
 #ifndef FL_SCENE_TAP_H
 #define FL_SCENE_TAP_H
 #include <stdint.h>
@@ -264,7 +273,7 @@ typedef struct {
     uint64_t kids_hash; uint32_t nkids; uint32_t *kids;
     uint32_t mask;                  /* node id of this node's mask layer (held by this node), 0 = none */
     uint8_t nanim; struct st_animrec *anims;   /* attached animations: key hash, body hash, key text */
-    uint8_t iwait; uint32_t iwgen; uint32_t iwn;   /* the reader's image wait for this node (commits in a row, last, bytes) */
+    uint16_t iwait; uint32_t iwgen; uint32_t iwn;   /* the reader's image wait for this node (commits in a row, last, bytes) */
     uint32_t src;                   /* a portal's source node as the reader last resolved it (0: none); never sent by itself */
 } st_node;
 struct st_animrec { uint64_t key, val; char txt[96]; uint8_t len; uint32_t src; };   /* src: a match animation's source node, as the
@@ -726,15 +735,64 @@ static inline int st_ring_put(st_ring *r, const uint8_t *msg, size_t n) {
     return 0;
 }
 
+/* what a record of n bytes takes from the ring now: itself, its length, and the end it leaves unused when it does not fit there */
+static inline uint64_t st_ring_cost(const st_ring *r, size_t n) {
+    uint64_t off = r->head % r->cap;
+    return (off + 4 + n > r->cap ? r->cap - off : 0) + 4 + n;
+}
+/* whether a picture of n bytes may go into the ring while its slowest reader has `unread` bytes to go: the picture, the older
+ * pictures that still wait (keep; twice, as one that has to start over at the ring's front costs up to twice itself) and an
+ * eighth of the ring for every other message fit beside what is not read yet. A large picture may never fit so: it goes when
+ * nothing older waits and that reader has at most 1/32 left. A picture is at most 15/32 of the ring (ST_MAX_MSG of 32 MiB), so
+ * that never overruns the reader either, and no picture waits for good while readers read. */
+static inline int st_ring_room(const st_ring *r, uint64_t unread, size_t n, size_t keep) {
+    return unread + st_ring_cost(r, n) + 2 * (uint64_t)keep + r->cap / 8 <= r->cap || (!keep && unread <= r->cap / 32);
+}
+
 /* ---------- demand page ---------- */
 #define ST_DEMAND_MAGIC 0x44534c46u   /* 'FLSD' */
 #define ST_LEASE_NS 2000000000ull
 #define ST_RECHECK_NS 250000000ull
-typedef struct { int fd; dev_t dev; ino_t ino; uint64_t next_check, want, beat, beat_ns; int have, active, why, why_told; } st_demand;
-static inline uint64_t st_demand_check(uint64_t w0, uint64_t want, uint64_t beat) {
-    uint64_t h = 0xcbf29ce484222325ull, w[3] = {w0, want, beat};
-    for (int i = 0; i < 3; i++) { h ^= w[i]; h *= 0x9e3779b97f4a7c15ull; h ^= h >> 29; }
+enum { ST_PLACES = 8, ST_PLACE_AT = 64, ST_PLACE_SIZE = 64, ST_DEMAND_READ = ST_PLACE_AT + ST_PLACES * ST_PLACE_SIZE };
+#define ST_PLACE_NS 1000000000ull
+typedef struct { uint64_t reader, epoch, pos, moved_ns; } st_place;
+typedef struct { int fd; dev_t dev; ino_t ino; uint64_t next_check, want, beat, beat_ns; int have, active, why, why_told;
+                 st_place place[ST_PLACES]; int behind; uint64_t slowest; } st_demand;   /* behind: a reader counts, at slowest (st_demand_slowest) */
+static inline uint64_t st_words_check(const uint64_t *w, int n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < n; i++) { h ^= w[i]; h *= 0x9e3779b97f4a7c15ull; h ^= h >> 29; }
     return h;
+}
+static inline uint64_t st_demand_check(uint64_t w0, uint64_t want, uint64_t beat) {
+    uint64_t w[3] = {w0, want, beat}; return st_words_check(w, 3);
+}
+/* the readers' places as the page has them now. One that is being written (its check does not hold) keeps what it said before */
+static inline void st_demand_places(st_demand *d, const uint8_t *b, size_t n, uint64_t now) {
+    for (int i = 0; i < ST_PLACES; i++) {
+        st_place *p = &d->place[i]; uint64_t w[5] = {0};
+        size_t at = ST_PLACE_AT + (size_t)i * ST_PLACE_SIZE;
+        if (at + sizeof w <= n) for (int j = 0; j < 5; j++) for (int k = 0; k < 8; k++) w[j] |= (uint64_t)b[at + 8 * j + k] << 8 * k;
+        if (!w[0]) { memset(p, 0, sizeof *p); continue; }
+        if (w[4] != st_words_check(w, 4)) continue;
+        if (p->reader != w[0] || p->epoch != w[1] || p->pos != w[2]) *p = (st_place){w[0], w[1], w[2], now};
+    }
+}
+/* finds the slowest reader of ring r that still reads (d->behind, d->slowest), once per tick before anything is written. A place
+ * counts when it is of this ring and not further back than the ring holds or ahead of its head (nobody read what is not
+ * written), and while it moved, or had read everything, within ST_PLACE_NS. */
+static inline void st_demand_slowest(st_demand *d, const st_ring *r, uint64_t now) {
+    d->behind = 0;
+    for (int i = 0; i < ST_PLACES; i++) {
+        st_place *p = &d->place[i];
+        if (!p->reader || p->epoch != r->epoch || p->pos > r->head || r->head - p->pos > r->cap) continue;
+        if (p->pos == r->head) p->moved_ns = now;
+        if (now - p->moved_ns >= ST_PLACE_NS) continue;
+        if (!d->behind || p->pos < d->slowest) { d->behind = 1; d->slowest = p->pos; }
+    }
+}
+/* whether a picture may be written now (st_ring_room); always when no reader says how far it is */
+static inline int st_demand_room(const st_demand *d, const st_ring *r, size_t n, size_t keep) {
+    return !d->behind || st_ring_room(r, r->head - d->slowest, n, keep);
 }
 /* the page as the host makes it (scenetap's EditPage: 0644, one link): a regular file of ours that only its owner can write.
  * Host and guest run as the same account, so this keeps out other accounts, not the guest: see the header comment. */
@@ -768,8 +826,9 @@ static inline int st_demand_poll(st_demand *d, const char *path, uint64_t now) {
         }
     }
     int was = d->active;
-    uint8_t b[32];
-    if (d->fd >= 0 && pread(d->fd, b, 32, 0) == 32) {
+    uint8_t b[ST_DEMAND_READ]; ssize_t got = d->fd >= 0 ? pread(d->fd, b, sizeof b, 0) : -1;
+    st_demand_places(d, b, got > 0 ? (size_t)got : 0, now);
+    if (got >= 32) {
         uint64_t w[4]; for (int i = 0; i < 4; i++) { w[i] = 0; for (int k = 0; k < 8; k++) w[i] |= (uint64_t)b[8 * i + k] << 8 * k; }
         if ((uint32_t)w[0] == ST_DEMAND_MAGIC && (uint32_t)(w[0] >> 32) == 1 && w[3] == st_demand_check(w[0], w[1], w[2])) {
             int snap = !d->have || w[1] != d->want;

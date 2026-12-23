@@ -8,8 +8,11 @@ import "context"
 type SceneSource interface {
 	// Next is the next whole frame. It waits while the device has no scene yet and returns ctx's error when ctx ends.
 	Next(ctx context.Context) ([]byte, error)
-	// Resync asks the tap for a fresh SNAPSHOT and drops frames until its HELLO.
-	Resync(ctx context.Context)
+	// Resync asks the tap for a fresh SNAPSHOT and drops frames until its HELLO. why is what Why then says.
+	Resync(ctx context.Context, why string)
+	// Why says why the stream started over at the last HELLO that Next returned: what this reader had asked for, "" when it had
+	// not asked (another reader did, or the tap itself).
+	Why() string
 	// Close ends the reader and its demand on the device: the tap stops within its lease.
 	Close() error
 }

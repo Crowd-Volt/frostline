@@ -1,0 +1,93 @@
+package scenetap
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"time"
+)
+
+// The readers' places on the demand page (scene_tap.h): eight of 64 bytes from byte 64 on, each {reader, epoch, position, beat,
+// check} in little endian 64-bit words. The tap writes an image into the ring only where the slowest reader has been, so an app
+// whose images are more than the ring holds no longer makes its readers fall behind and ask for everything again. Messages other
+// than images never wait, a reader that stands still for a second is left out, and a kit from before the places does not look
+// at them. A reader that finds all eight taken has none: it may fall behind, as before.
+//
+// The app can write this page as it can write the rest of it: its places then keep images of its own screen out of its own
+// device's stream, or are not looked at. This side compares the words of the others and never uses one.
+const (
+	places    = 8
+	placeAt   = 64
+	placeSize = 64
+
+	// placeEvery: how far a reader is goes on the page with each beat, and once it has read this much more
+	placeEvery = 1 << 20
+	// placeStale: another reader's place whose beat has not moved for so long is free (its process died: Close frees it)
+	placeStale = 2 * time.Second
+)
+
+// place is how far a reader is: it has copied everything before pos out of the ring of that epoch.
+type place struct{ epoch, pos uint64 }
+
+// readerID names a reader on the page: random, never 0.
+func readerID() uint64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // crypto/rand's Read never fails
+	return binary.LittleEndian.Uint64(b[:]) | 1
+}
+
+// neighbours is what a reader last saw in each place, and since when the beat there stands.
+type neighbours [places]struct {
+	since        time.Time
+	reader, beat uint64
+}
+
+// say writes into page p that reader id is at at: into the place that has its name, else into a free one, else into one whose
+// reader has gone (placeStale). With none, or without an id, the page stays as it is.
+func (n *neighbours) say(p []byte, id uint64, at place, now time.Time) {
+	if id == 0 || len(p) < placeAt+places*placeSize {
+		return
+	}
+	mine, free, gone := -1, -1, -1
+	for i := places - 1; i >= 0; i-- { // from the last, so that the first of each kind is found
+		w := p[placeAt+i*placeSize:]
+		reader, beat := binary.LittleEndian.Uint64(w), binary.LittleEndian.Uint64(w[24:])
+		switch {
+		case reader == id:
+			mine = i
+		case reader == 0 || binary.LittleEndian.Uint64(w[32:]) != wordsCheck(reader, binary.LittleEndian.Uint64(w[8:]), binary.LittleEndian.Uint64(w[16:]), beat):
+			free = i
+		case n[i].since.IsZero() || n[i].reader != reader || n[i].beat != beat:
+			n[i].reader, n[i].beat, n[i].since = reader, beat, now
+		case now.Sub(n[i].since) >= placeStale:
+			gone = i
+		}
+	}
+	for _, i := range [3]int{mine, free, gone} {
+		if i < 0 {
+			continue
+		}
+		w := p[placeAt+i*placeSize:]
+		beat := binary.LittleEndian.Uint64(w[24:]) + 1
+		for k, v := range [5]uint64{id, at.epoch, at.pos, beat, wordsCheck(id, at.epoch, at.pos, beat)} {
+			binary.LittleEndian.PutUint64(w[8*k:], v)
+		}
+		return
+	}
+}
+
+// leave frees this reader's place. The page may be gone with its device: then there is nothing to free.
+func (s *Stream) leave() {
+	if s.id == 0 {
+		return
+	}
+	s.page.Lock()
+	defer s.page.Unlock()
+	_ = s.frames.EditPage(context.Background(), DemandPage, demandSize, lockWait, false, func(p []byte) {
+		for i := range places {
+			if w := p[placeAt+i*placeSize:][:placeSize]; binary.LittleEndian.Uint64(w) == s.id {
+				clear(w)
+			}
+		}
+	})
+}

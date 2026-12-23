@@ -182,6 +182,23 @@ int main(int argc, char **argv) {
             d.next_check = 0; int r = st_demand_poll(&d, argv[5], now + ns);
             printf("%d why=%d\n", r, st_demand_refusal(&d)); fflush(stdout);   /* why: a refusal not told yet */
         }
+    } else if (!strcmp(scenario, "places")) {   /* "tick <ns> <epoch> <head>": polls the page, then the slowest reader's position */
+        st_demand d = {.fd = -1}; char line[96];
+        while (fgets(line, sizeof line, stdin)) {
+            unsigned long long ns, epoch, head; if (sscanf(line, "tick %llu %llu %llu", &ns, &epoch, &head) != 3) continue;
+            d.next_check = 0; int r = st_demand_poll(&d, argv[5], ns); st_ring ring = {.fd = -1, .tick = -1, .epoch = epoch, .head = head, .cap = 32u << 20};
+            st_demand_slowest(&d, &ring, ns);
+            if (d.behind) printf("%d %llu\n", r, (unsigned long long)d.slowest); else printf("%d none\n", r);
+            fflush(stdout);
+        }
+    } else if (!strcmp(scenario, "room")) {   /* "<cap> <head> <unread> <n> <keep>": what a record costs, and whether a picture may go */
+        char line[128];
+        while (fgets(line, sizeof line, stdin)) {
+            unsigned long long cap, head, unread, n, keep; if (sscanf(line, "%llu %llu %llu %llu %llu", &cap, &head, &unread, &n, &keep) != 5) continue;
+            st_ring ring = {.fd = -1, .tick = -1, .epoch = 1, .head = head, .cap = cap}; st_demand d = {.fd = -1};
+            int none = st_demand_room(&d, &ring, n, keep); d.behind = 1; d.slowest = head - unread;
+            printf("%llu %d %d\n", (unsigned long long)st_ring_cost(&ring, n), st_demand_room(&d, &ring, n, keep), none);
+        }
     }
     st_msg_bye(&M, "device"); put();
     st_ring_close(&R);
@@ -631,6 +648,87 @@ class SceneTap(unittest.TestCase):
         want = hashlib.sha256(b'FLI1' + bytes([0]) + struct.pack('<II', 2, 3) + px).digest()[:16].hex()
         self.assertEqual((img[1], img[2], img[3], img[4], img[5]), (want, 0, 2, 3, px))
         self.assertEqual(out.strip(), want)
+
+    def places_page(self, *places, beat=1):
+        """a demand page with these (reader, epoch, position) in its places; None leaves one free, 'torn' breaks its check"""
+        def check(*words):
+            h = 0xcbf29ce484222325
+            for w in words:
+                h = ((h ^ w) * 0x9e3779b97f4a7c15) & (2**64 - 1)
+                h ^= h >> 29
+            return h
+        w0 = 0x44534C46 | (1 << 32)
+        b = bytearray(4096)
+        struct.pack_into('<QQQQ', b, 0, w0, 0, beat, check(w0, 0, beat))
+        for i, p in enumerate(places):
+            if p:
+                words = (*p[:3], 1)
+                struct.pack_into('<QQQQQ', b, 64 + 64 * i, *words, check(*words) ^ ('torn' in p))
+        return bytes(b)
+
+    def test_the_slowest_reader_that_still_reads(self):
+        """which reader's place the pictures wait for: the furthest back of those that move, of this ring"""
+        page, s, e = os.path.join(self.tmp, 'places.demand'), 1_000_000_000, 42
+        cmd = [self.exe, os.path.join(self.tmp, 'p.fls1'), os.path.join(self.tmp, 'p.tick'), str(1 << 20), 'places', page]
+
+        def run(*steps):   # (page or None to leave it, seconds, head)
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            out = []
+            for n, (b, at, head) in enumerate(steps):
+                if b is not None:
+                    Path(page).write_bytes(b)
+                    os.chmod(page, 0o644)
+                p.stdin.write('tick %d %d %d\n' % (s + round(at * s), e, head))
+                p.stdin.flush()
+                out.append(p.stdout.readline().split()[1])
+            p.stdin.close()
+            p.wait(timeout=30)
+            p.stdout.close()
+            return out
+        P = self.places_page
+        self.assertEqual(run((P(), 0, 9000)), ['none'])                                     # a host that writes no places
+        self.assertEqual(run((P()[:32], 0, 9000)), ['none'])                                # and one whose page is only its 32 bytes
+        self.assertEqual(run((P((7, e, 5000)), 0, 9000)), ['5000'])
+        self.assertEqual(run((P(None, (7, e, 5000), (8, e, 4000)), 0, 9000)), ['4000'])
+        self.assertEqual(run((P((7, e + 1, 5000)), 0, 9000)), ['none'])                     # another ring's
+        self.assertEqual(run((P((7, e, 9001)), 0, 9000)), ['none'])                         # read what is not written yet
+        self.assertEqual(run((P((7, e, 5000)), 0, 5001 + (32 << 20))), ['none'])            # behind the ring already
+        self.assertEqual(run((P((7, e, 5000, 'torn')), 0, 9000)), ['none'])
+        self.assertEqual(run((P((7, e, 5000)), 0, 9000), (P((7, e, 6000, 'torn')), .1, 9000), (P((7, e, 6000)), .2, 9000), (P(), .3, 9000)),
+                         ['5000', '5000', '6000', 'none'])                                  # half written: as before; given back: gone
+        # one that stands behind for a second is left out, also while its beat goes on, and counts again once it reads on
+        self.assertEqual(run((P((7, e, 5000), (8, e, 8000)), 0, 9000), (P((7, e, 5000), (8, e, 8500), beat=2), .9, 9000),
+                             (P((7, e, 5000), (8, e, 8600), beat=3), 1.1, 9000), (P((7, e, 5100), (8, e, 8600), beat=4), 1.2, 9000)),
+                         ['5000', '5000', '8600', '5100'])
+        # one that has read everything of a still screen is there when it moves again
+        self.assertEqual(run((P((7, e, 9000)), 0, 9000), (P((7, e, 9000), beat=2), 1.5, 9000), (None, 1.6, 9500)), ['9000', '9000', '9000'])
+
+    def test_the_hosts_page_is_read_as_it_wrote_it(self):
+        """the bytes the Go reader writes (canon/go/adapters/scenetap, TestThePageTheTapReads pins them)"""
+        page = os.path.join(self.tmp, 'golden.demand')
+        golden = HERE.parents[2] / 'go/adapters/scenetap/testdata/places.hex'
+        Path(page).write_bytes(bytes.fromhex(golden.read_text()).ljust(4096, b'\0'))
+        os.chmod(page, 0o644)
+        _, _, out = self.run_scenario('places', stdin='tick 1000000000 42 9000000\ntick 1100000000 43 9000000\n', extra=(page,))
+        self.assertEqual(out.split(), ['2', '7654321', '1', '1234567'])
+
+    def test_room_for_a_picture(self):
+        M = 1 << 20
+        rows = [
+            # cap, head, unread, n, keep -> cost, may it go
+            ((32 * M, 0, 0, M, 0), M + 4, 1),
+            ((32 * M, 32 * M - 100, 0, M, 0), 100 + M + 4, 1),              # over the end: the 100 bytes there are left out
+            ((32 * M, 8 * M, 27 * M - 4, M, 0), M + 4, 1),                  # up to an eighth of the ring stays free
+            ((32 * M, 8 * M, 27 * M - 3, M, 0), M + 4, 0),
+            ((32 * M, 8 * M, 10 * M, M, 8 * M), M + 4, 1),                  # an older one still waits: twice its size stays free too
+            ((32 * M, 8 * M, 12 * M, M, 8 * M), M + 4, 0),
+            ((32 * M, 18 * M, M, 15 * M, 0), 29 * M + 4, 1),                # a large one over the end: once nearly all is read
+            ((32 * M, 18 * M, M + 1, 15 * M, 0), 29 * M + 4, 0),
+            ((32 * M, 18 * M, 0, 15 * M, 1), 29 * M + 4, 0),
+        ]
+        text = ''.join('%d %d %d %d %d\n' % ((r[0][0], r[0][1] + 64 * M) + r[0][2:]) for r in rows)
+        _, _, out = self.run_scenario('room', stdin=text)
+        self.assertEqual([tuple(map(int, x.split())) for x in out.splitlines()], [(cost, go, 1) for _, cost, go in rows])
 
     def test_demand_lease(self):
         page = os.path.join(self.tmp, 'scene.demand')

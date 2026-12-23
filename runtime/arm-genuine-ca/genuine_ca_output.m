@@ -2580,6 +2580,7 @@ static int cvst_put(const uint8_t *m, size_t n) {
     return 0;
 }
 static int cvst_emit(void *ctx, const uint8_t *m, size_t n) { (void)ctx; return cvst_put(m, n); }
+static int cvst_room(void *ctx, size_t n, size_t keep) { (void)ctx; return st_demand_room(&cvst.d, &cvst.r, n, keep); }
 static int cvst_u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
 /* the lease ended (or the tap turned off): BYE, the ring back to its header, every buffer freed */
 static void cvst_end(const char *why) {
@@ -2644,7 +2645,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         void *(*root)(void *) = dlsym(image, "CARenderContextGetRootLayer");
         if (st_tap_init(&cvst.t) || stq_init(&cvst.q, &stq_pins_23F77, byId, rel, lk, ulk, root)) {
             cvst.init = -1; fprintf(stderr, "frostline-scene-tap off\n"); return; }
-        cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvxs_wire(&cvst.q); cvst.init = 1;
+        cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvst.q.room = cvst_room; cvxs_wire(&cvst.q); cvst.init = 1;
         /* glass B's resolver (portal and match-animation sources); FROSTLINE_SCENE_RESOLVER=0 leaves it off (C21's baseline) */
         const char *re = getenv("FROSTLINE_SCENE_RESOLVER"); if (!re) re = getenv("FROSTLINE_CHILD_ENV_FROSTLINE_SCENE_RESOLVER");
         if (re && !strcmp(re, "0") && cvst.q.res == 1) cvst.q.res = 0;
@@ -2659,6 +2660,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         if (st_ring_open(&cvst.r, "/frames/scene.fls1", "/frames/scene.tick", 32ull << 20, now)) return;
         cvst.active = 1; dem = 2;
     }
+    st_demand_slowest(&cvst.d, &cvst.r, now);   /* pictures wait for this reader */
     double now_media = CACurrentMediaTime(), media = stq_commit_media(cvst.media_at, now_media, cvst.t.media);   /* the commit's */
     cvst.wfail = 0;
     if (dem == 2) {
@@ -2684,7 +2686,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         cvst.clockNS = now; cvst.clockRate = rate; cvst.clockMedia = now_media;
         st_buf m = {0}; st_msg_clock(&m, now_media, now, rate, 0); cvst_put(m.p, m.n); free(m.p); }
     if (now - cvst.statNS >= 5000000000ull) {
-        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu surf_reads=%llu surf_hits=%llu surf_cpu_ms=%.2f surf_kb=%llu surf_other=%llu surf_wait=%llu surf_spent=%llu surf_seeds=%llu surf_checks=%llu scratch_kb=%llu settle=%llu/%llu/%llu/%llu after=%llu/%llu/%llu\n",
+        if (cvst.statNS) fprintf(stderr, "frostline-scene-tap walks=%llu walk_ms=%.2f layers=%llu skipped_ctx=%llu img_new=%llu img_kb=%llu unsupported=%llu commits=%llu bytes=%llu refused=%llu surf_reads=%llu surf_hits=%llu surf_cpu_ms=%.2f surf_kb=%llu surf_other=%llu surf_wait=%llu surf_spent=%llu surf_seeds=%llu surf_checks=%llu scratch_kb=%llu settle=%llu/%llu/%llu/%llu after=%llu/%llu/%llu ring_waits=%llu\n",
             (unsigned long long)cvst.walks, cvst.walkNS / 1e6, (unsigned long long)cvst.q.layers, (unsigned long long)cvst.q.skipped_ctx,
             (unsigned long long)cvst.q.img_new, (unsigned long long)(cvst.q.img_bytes >> 10), (unsigned long long)cvst.q.unsupported,
             (unsigned long long)cvst.t.commits, (unsigned long long)cvst.t.bytes, (unsigned long long)cvst.t.refused,
@@ -2692,7 +2694,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
             (unsigned long long)(cvst.q.surf_bytes >> 10), (unsigned long long)cvst.q.surf_other, (unsigned long long)cvst.q.surf_wait, (unsigned long long)cvst.q.surf_spent, (unsigned long long)cvst.q.surf_seeds, (unsigned long long)cvst.q.surf_checks,
             (unsigned long long)(cvst.q.scratch_cap >> 10), (unsigned long long)cvst.settle[0], (unsigned long long)cvst.settle[1],
             (unsigned long long)cvst.settle[2], (unsigned long long)cvst.settle[3], (unsigned long long)cvst.after[0],
-            (unsigned long long)cvst.after[1], (unsigned long long)cvst.after[2]);   /* after: no walk / one / one skipped for time */
+            (unsigned long long)cvst.after[1], (unsigned long long)cvst.after[2], (unsigned long long)cvst.q.ring_waits);   /* after: no walk / one / one skipped for time */
         if (cvst.statNS) {   /* glass B: counts only (C19), and each walked context's lock hold, p50/p99 of the last 4096 (C21) */
             static uint32_t hs[4096]; size_t hn = cvst.q.nhold < 4096 ? (size_t)cvst.q.nhold : 4096;
             memcpy(hs, cvst.q.hold, hn * sizeof hs[0]); qsort(hs, hn, sizeof hs[0], cvst_u32cmp);
