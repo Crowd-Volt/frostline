@@ -252,7 +252,6 @@ take_kept() {   # side()'s and on_device()'s words: true when the base's bundle 
   at=$(kept_base take "$FL_KEPT_DIR" "$kept_name" --revision "$rev" --into "$FL_OUT/bundles/$k")
   rc=$?
   if (( rc != 0 )); then
-    rm -rf -- "$FL_OUT/bundles/$k"
     if (( rc == 1 )); then
       echo "keep-base: no kept base$on for these inputs; it is recorded now"
     else

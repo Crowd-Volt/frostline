@@ -20,7 +20,7 @@ case "$1 ${2:-}" in
   "version --json") echo "{\"version\":\"9.9.9\",\"kit_content\":\"${FAKE_KIT-k1}\",\"ok\":true}" ;;
   "status --json") echo "{\"shared_cache\":{\"ready\":true},\"device_type\":{\"name\":\"iPhone 17\"}}" ;;
   "device types") echo '{"types":[{"id":"iphone-17","name":"iPhone 17"},{"id":"ipad-a16","name":"iPad (A16)"},{"id":"iphone-duo","name":"iPhone Duo (open)","requires_runtime":"27.1"}]}' ;;
-  "up "*) echo "$2" > "$FAKE_LOG.up" ;;
+  "up "*) [[ ${FAKE_NO_START:-} != "$2" ]] || exit 1; echo "$2" > "$FAKE_LOG.up" ;;
   "test flow")
     prev=; for a in "$@"; do [[ $prev == --output ]] && out=$a; prev=$a; done
     exec python3 -I "$(dirname "$0")/fake-flow" "$out" "$(cat "$FAKE_LOG.up")" ;;
@@ -207,14 +207,14 @@ class Name(Case):
 class Preview(Case):
     checkout = ROOT
 
-    def preview(self, **more: str) -> subprocess.CompletedProcess[str]:
+    def preview(self, ends: int = 0, **more: str) -> subprocess.CompletedProcess[str]:
         (self.root / 'log').write_text('')
         (self.root / 'output').write_text('')
         given = {'FL_BASE_APP': str(self.apps['base']), 'FL_HEAD_APP': str(self.apps['head']), 'FL_BASE_FLOW': str(self.flow), 'FL_HEAD_FLOW': str(self.flow),
                  'FL_BASE_REV': REV, 'FL_HEAD_REV': OTHER, 'FL_OUT': str(self.root / 'out'), 'FL_WORK': str(self.root / 'work'), 'GITHUB_OUTPUT': str(self.root / 'output'),
                  'FL_KEPT_DIR': str(self.kept), 'FL_KEPT_KEY': 'start-', 'FL_KEPT_DATA': 'true', 'GITHUB_RUN_ID': '77', 'GITHUB_RUN_ATTEMPT': '2', 'RUNNER_NAME': 'the-runners-name', **more}
         r = subprocess.run(['bash', str(self.checkout / 'canon/ci/action/preview.sh')], env=self.env(**given), text=True, capture_output=True)
-        self.assertEqual(r.returncode, 0, r.stderr)   # whatever the kept base is, the job never stops for it
+        self.assertEqual(r.returncode, ends, r.stderr)   # whatever the kept base is, the job never stops for it
         return r
 
     def ups(self) -> list[str]:
@@ -349,8 +349,11 @@ class Preview(Case):
         self.preview(FL_FORWARD='4000', **given)
         self.assertEqual(self.ups(), ['preview-base', 'preview-head'])
 
-    def test_a_head_that_breaks_does_not_lose_the_base(self) -> None:
+    def test_a_head_that_breaks_or_never_starts_does_not_lose_the_base(self) -> None:
         self.preview(FAKE_BREAKS='preview-head')
+        self.assertIsNotNone(self.key())
+        shutil.rmtree(self.kept)
+        self.preview(ends=1, FAKE_NO_START='preview-head')
         self.assertIsNotNone(self.key())
 
     def test_off_is_as_before(self) -> None:

@@ -17,7 +17,8 @@ command before the flow, the time zone, and the preview's own scripts. One of th
 A name is refused, and nothing is kept, when
 - the flow reads a variable of the runner: its value may be a secret, and what the app shows then may be private;
 - the app talks to a server of this job (--forward, or a command before the flow) and the job gave its data no name (--data): that
-  server is often the pull request's own, and nothing here can see what it answers.
+  server is often the pull request's own, and nothing here can see what it answers;
+- the device needs another iOS than the kit's own: which build that is, is up to the runner.
 Exit codes: 0 done, 1 there is none, 3 refused, with the reason as the last line of stderr. Stdlib only.
 """
 from __future__ import annotations
