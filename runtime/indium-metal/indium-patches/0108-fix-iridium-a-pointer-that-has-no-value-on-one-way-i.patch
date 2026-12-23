@@ -14,19 +14,52 @@ merge or a select. It does now, and only the side that was chosen is read.
 
 Test: test/pointer-phi-loop.
 ---
- src/iridium/air.cpp                           | 27 ++++++--
- test/pointer-phi-loop/README.md               | 11 ++++
- test/pointer-phi-loop/pointer-phi-loop.cpp    | 60 +++++++++++++----
- .../shadersrc/pointer-phi-loop-refused.ll     | 63 ++++++++++++++++++
- .../shadersrc/pointer-phi-loop.ll             | 64 ++++++++++++++++++-
- 5 files changed, 206 insertions(+), 19 deletions(-)
+ private-include/iridium/spirv.hpp             |  13 ++
+ src/iridium/air.cpp                           |  78 ++++++---
+ src/iridium/spirv.cpp                         |  35 ++++-
+ test/pointer-phi-loop/README.md               |  15 ++
+ test/pointer-phi-loop/pointer-phi-loop.cpp    |  69 ++++++--
+ .../shadersrc/pointer-phi-loop-refused.ll     |  63 ++++++++
+ .../shadersrc/pointer-phi-loop.ll             | 148 +++++++++++++++++-
+ 7 files changed, 385 insertions(+), 36 deletions(-)
  create mode 100644 test/pointer-phi-loop/shadersrc/pointer-phi-loop-refused.ll
 
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index 37b19a5..df0970f 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -720,6 +720,11 @@ namespace Iridium {
+ 
+ 		class Builder {
+ 		private:
++			// a PhysicalStorageBuffer pointer that was made of a 64-bit number, and the block it was made in
++			struct Address { ResultID number, pointerType; size_t block; };
++			std::unordered_map<ResultID, Address> _addresses;
++			bool _keepsAddresses = false;
++			size_t _blocks = 0;
+ 			struct PrivateFunctionInfo {
+ 				FunctionInfo idInfo;
+ 				ResultID functionType;
+@@ -856,6 +861,14 @@ namespace Iridium {
+ 			ResultID encodeTrunc(ResultID resultTypeID, ResultID operand);
+ 			// Emitters for instructions without a dedicated helper; every operand is a result ID or literal word.
+ 			ResultID encodeOp(Opcode opcode, ResultID resultTypeID, const std::vector<uint32_t>& operands);
++			// the same, for a result whose ID was given out before
++			void encodeOpInto(ResultID result, Opcode opcode, ResultID resultTypeID, const std::vector<uint32_t>& operands);
++
++			// From here to the end of the function, an address stays a number: a pointer that was made of a number gives that number back
++			// without an instruction, and pointerHere makes the pointer again in the block that uses it, so that none of them crosses a block.
++			// Lavapipe (MEASURED: Mesa 25.2.8) loses one that does: a thread that has left a loop goes on with another turn's pointer.
++			void keepAddresses();
++			ResultID pointerHere(ResultID pointer);
+ 			void encodeOpWithoutResult(Opcode opcode, const std::vector<uint32_t>& operands);
+ 			ResultID encodeGLSLOp(GLSLOpcode opcode, ResultID resultTypeID, const std::vector<ResultID>& operands);
+ 
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index 1d32f7c..c8ee2de 100644
+index fb5eb3c..0acc69d 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
-@@ -1874,10 +1874,19 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+@@ -1878,10 +1878,19 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
  				if (space != 1 && space != 2) continue;
  				// both sides are loaded whichever is chosen, so neither may be a pointer the shader treats as possibly null
  				// (select(p == null, global, gep(p)) is RealityKit's pattern: loading gep(null) would read near address 0)
@@ -47,24 +80,78 @@ index 1d32f7c..c8ee2de 100644
  					for (auto use = DynamicLLVM::LLVMGetFirstUse(v); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
  						auto user = DynamicLLVM::LLVMGetUser(use);
  						if (DynamicLLVM::LLVMIsAInstruction(user) && DynamicLLVM::LLVMGetInstructionOpcode(user) == LLVMICmp) return true;
-@@ -7043,8 +7052,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -2786,7 +2795,7 @@ static Iridium::SPIRV::ResultID llvmValueToResultID(Iridium::SPIRV::Builder& bui
+ 				// every function using a global variable lists it in its entry point interface
+ 				builder.referenceGlobalVariable(maybe);
+ 			}
+-			return maybe;
++			return builder.pointerHere(maybe);
+ 		}
+ 	}
+ 
+@@ -6962,12 +6971,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	// A PHI's value can be used across a back edge, before the PHI itself is emitted, so give every PHI
+ 	// its result ID up front.
+ 	// lab 3 v79 (indium 0036): a phi of device or constant pointers (RealityKit's fsRealityPbr chooses between two constant
+-	// structs) is a byte PhysicalStorageBuffer pointer; each incoming value is cast to it right after its definition, which
++	// structs) is a phi of their addresses as 64-bit numbers, made a byte PhysicalStorageBuffer pointer again behind the block's
++	// phis (Builder::keepAddresses says why); each incoming value's address is taken right after its definition, which
+ 	// dominates the edge (one over a back edge too: Indium 0095). Constants other than null and non-buffer pointers are refused
+ 	// by name.
+ 	std::set<LLVMValueRef> pointerPhiInputs, samplerPhiInputs, samplerPhis;
+ 	std::unordered_map<LLVMValueRef, SPIRV::ResultID> pointerPhiCasts;
+-	SPIRV::ResultID bytePointerType = SPIRV::ResultIDInvalid;
++	SPIRV::ResultID bytePointerType = SPIRV::ResultIDInvalid, addressType = SPIRV::ResultIDInvalid;
++	std::unordered_map<LLVMValueRef, SPIRV::ResultID> addressPhis;
+ 	auto isPointerPhi = [&](LLVMValueRef phi) {
+ 		auto t = DynamicLLVM::LLVMTypeOf(phi);
+ 		if (DynamicLLVM::LLVMGetTypeKind(t) != LLVMPointerTypeKind) return false;
+@@ -6984,11 +6995,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			if (text.size() > 120) text.resize(120);
+ 			throw ImpossibleResultID("pointer phi over a pointer that is not a buffer address (" + text + ")");
+ 		}
+-		auto cast = id;
+-		if (builder.lookupResultType(id) != bytePointerType) {
+-			cast = builder.encodeBitcast(bytePointerType, id);
+-			builder.setResultType(cast, bytePointerType);
+-		}
++		auto cast = builder.encodeConvertPtrToU(addressType, id);
++		builder.setResultType(cast, addressType);
+ 		pointerPhiCasts[value] = cast;
+ 		// Indium 0095: a phi emitted before this definition (its input over a back edge) takes the cast by this key
+ 		builder.associateExistingResultID(cast, pointerPhiCastKey(value));
+@@ -7044,11 +7052,17 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						bytePointerType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, i8, 8));
+ 					}
+ 					builder.setResultType(id, bytePointerType);
++					builder.keepAddresses();
++					addressType = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, false));
++					auto address = builder.associateResultID(pointerPhiCastKey(inst));
++					builder.setResultType(address, addressType);
++					addressPhis[inst] = pointerPhiCasts[inst] = address;
  					for (unsigned k = 0; k < DynamicLLVM::LLVMCountIncoming(inst); ++k) {
  						auto v = DynamicLLVM::LLVMGetIncomingValue(inst, k);
- 						// lab 3 v80 (L3-0400): a null input is the byte pointer at address 0 (made once in the entry block, below);
+-						// lab 3 v80 (L3-0400): a null input is the byte pointer at address 0 (made once in the entry block, below);
 -						// any other constant pointer (a global) is still refused
 -						if (DynamicLLVM::LLVMIsConstant(v) && !DynamicLLVM::LLVMIsNull(v)) throw ImpossibleResultID("pointer phi over a constant pointer");
-+						// any other constant pointer (a global) is still refused. Indium 0108: structurizecfg gives a loop's pointer an undef
-+						// input on the way out that does not use it (`while (left > 0 && x > stop[1].at) { ++stop; --left; }`): address 0 too
++						// lab 3 v80 (L3-0400): a null input is address 0; any other constant pointer (a global) is still refused.
++						// Indium 0108: structurizecfg gives a loop's pointer an undef input on the way out that does not use it
++						// (`while (left > 0 && x > stop[1].at) { ++stop; --left; }`): a number without a value
 +						if (DynamicLLVM::LLVMIsConstant(v) && !DynamicLLVM::LLVMIsNull(v) && !DynamicLLVM::LLVMIsUndef(v)) throw ImpossibleResultID("pointer phi over a constant pointer");
  						if (DynamicLLVM::LLVMIsAInstruction(v) && DynamicLLVM::LLVMGetInstructionOpcode(v) == LLVMPHI) continue;
  						pointerPhiInputs.insert(v);
  					}
-@@ -7062,8 +7072,15 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -7066,13 +7080,16 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  		builder.setResultType(loaded, type->targetType);
  		pointerPhiCasts[v] = loaded;
  	}
 -	for (auto v: pointerPhiInputs) {
 -		if (DynamicLLVM::LLVMIsConstant(v) && DynamicLLVM::LLVMIsNull(v)) {   // lab 3 v80 (L3-0400): null = address 0
+-			auto u64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, false));
+-			auto null = builder.encodeOp(static_cast<SPIRV::Opcode>(120) /* OpConvertUToPtr */, bytePointerType, { builder.declareConstantScalar<uint64_t>(0) });
+-			builder.setResultType(null, bytePointerType);
+-			pointerPhiCasts[v] = null;
+-			(void)u64;
 +	// Indium 0108: the arguments in their order, then null and undef by address space. A constant's own address, by which the set sorts, is another
 +	// one in the next run, and the same function has to give the same bytes.
 +	std::vector<LLVMValueRef> orderedPhiInputs(pointerPhiInputs.begin(), pointerPhiInputs.end());
@@ -74,24 +161,172 @@ index 1d32f7c..c8ee2de 100644
 +	std::stable_sort(orderedPhiInputs.begin(), orderedPhiInputs.end(), [&](LLVMValueRef a, LLVMValueRef b) { return phiInputOrder(a) < phiInputOrder(b); });
 +	for (auto v: orderedPhiInputs) {
 +		if (DynamicLLVM::LLVMIsConstant(v) && (DynamicLLVM::LLVMIsNull(v) || DynamicLLVM::LLVMIsUndef(v))) {   // lab 3 v80 (L3-0400): null = address 0
- 			auto u64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, false));
- 			auto null = builder.encodeOp(static_cast<SPIRV::Opcode>(120) /* OpConvertUToPtr */, bytePointerType, { builder.declareConstantScalar<uint64_t>(0) });
- 			builder.setResultType(null, bytePointerType);
++			pointerPhiCasts[v] = DynamicLLVM::LLVMIsNull(v) ? builder.declareConstantScalar<uint64_t>(0) : builder.declareUndefinedValue(addressType);
+ 			continue;
+ 		}
+ 		if (DynamicLLVM::LLVMGetValueKind(v) == LLVMArgumentValueKind) {
+@@ -7099,11 +7116,19 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 		// set once an instruction ends the SPIR-V block (OpKill); the rest of the AIR block is dead
+ 		bool blockTerminated = false;
++		std::vector<LLVMValueRef> mergedPointers;
+ 
+ 		for (LLVMValueRef inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst != nullptr && !blockTerminated; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
+ 			auto opcode = DynamicLLVM::LLVMGetInstructionOpcode(inst);
+ 			g_currentInstruction = inst;
+ 
++			if (opcode != LLVMPHI) {
++				for (auto phi: mergedPointers) {
++					builder.encodeOpInto(builder.lookupResultID(reinterpret_cast<uintptr_t>(phi)), SPIRV::Opcode::ConvertUToPtr, bytePointerType, { addressPhis[phi] });
++				}
++				mergedPointers.clear();
++			}
++
+ 			switch (opcode) {
+ 				case LLVMZExt: {
+ 					auto source = DynamicLLVM::LLVMGetOperand(inst, 0);
+@@ -7987,7 +8012,13 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 							ids[k] = builder.encodeOp(static_cast<SPIRV::Opcode>(120) /* OpConvertUToPtr */, ptype, { builder.declareConstantScalar<uint64_t>(0) });
+ 							builder.setResultType(ids[k], ptype);
+ 						}
+-						auto resID = builder.encodeOp(SPIRV::Opcode::Select, ptype, { cond, ids[0], ids[1] });
++						SPIRV::ResultID resID;
++						if (!addressPhis.empty()) {   // between their addresses, for the same reason
++							for (auto& id: ids) id = builder.encodeConvertPtrToU(addressType, id);
++							resID = builder.encodeConvertUToPtr(ptype, builder.encodeOp(SPIRV::Opcode::Select, addressType, { cond, ids[0], ids[1] }));
++						} else {
++							resID = builder.encodeOp(SPIRV::Opcode::Select, ptype, { cond, ids[0], ids[1] });
++						}
+ 						builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
+ 						builder.setResultType(resID, ptype);
+ 						break;
+@@ -8271,7 +8302,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					bool samplerPhi = samplerPhis.count(inst) != 0;   // lab 3 v79
+ 					bool pointerPhi = samplerPhi || isPointerPhi(inst);
+ 					auto type = samplerPhi ? builder.lookupResultType(builder.lookupResultID(reinterpret_cast<uintptr_t>(inst))) :
+-						pointerPhi ? bytePointerType : llvmTypeToSPIRVType(builder, lltype);
++						pointerPhi ? addressType : llvmTypeToSPIRVType(builder, lltype);
+ 
+ 					std::vector<std::pair<SPIRV::ResultID, SPIRV::ResultID>> variablesAndBlocks;
+ 					std::vector<uintptr_t> forwardValues;
+@@ -8319,6 +8350,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						forwardValues.push_back(forward ? reinterpret_cast<uintptr_t>(variable) : 0);
+ 					}
+ 
++					if (auto address = addressPhis.find(inst); address != addressPhis.end()) {
++						builder.encodePhi(type, variablesAndBlocks, address->second, forwardValues);
++						mergedPointers.push_back(inst);   // the pointer is made behind the block's last phi
++						break;
++					}
+ 					auto resID = builder.encodePhi(type, variablesAndBlocks, builder.lookupResultID(reinterpret_cast<uintptr_t>(inst)), forwardValues);
+ 
+ 					builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
+diff --git a/src/iridium/spirv.cpp b/src/iridium/spirv.cpp
+index 3107dc0..9fa304f 100644
+--- a/src/iridium/spirv.cpp
++++ b/src/iridium/spirv.cpp
+@@ -311,6 +311,8 @@ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::beginFunction(ResultID id) {
+ 
+ 	_currentFunctionInfo = &it->second;
+ 	_currentFunctionWriter = &it3->second;
++	_addresses.clear();
++	_keepsAddresses = false;
+ 
+ 	it->second.firstLabel = reserveResultID();
+ 
+@@ -478,6 +480,7 @@ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::declareNullValue(ResultID type
+ };
+ 
+ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::insertLabel(ResultID id) {
++	++_blocks;
+ 	auto tmp = beginInstruction(Opcode::Label, *_currentFunctionWriter);
+ 	if (id == ResultIDInvalid) {
+ 		id = reserveResultID();
+@@ -637,7 +640,25 @@ void Iridium::SPIRV::Builder::encodeReturn(ResultID value) {
+ 	endInstruction(std::move(tmp));
+ };
+ 
++void Iridium::SPIRV::Builder::keepAddresses() {
++	_keepsAddresses = true;
++};
++
++Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::pointerHere(ResultID pointer) {
++	auto known = _addresses.find(pointer);
++	if (known == _addresses.end() || known->second.block == _blocks) return pointer;
++	const auto address = known->second;
++	auto here = encodeConvertUToPtr(address.pointerType, address.number);
++	setResultType(here, address.pointerType);
++	return here;
++};
++
+ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::encodeConvertPtrToU(ResultID resultTypeID, ResultID target) {
++	if (auto known = _addresses.find(target); known != _addresses.end()) {
++		const auto number = known->second.number, type = lookupResultType(number);
++		if (type == ResultIDInvalid || type == resultTypeID) return number;
++		return encodeBitcast(resultTypeID, number);   // AIR's own i64 (an inttoptr) is a signed one
++	}
+ 	auto result = reserveResultID();
+ 	auto tmp = beginInstruction(Opcode::ConvertPtrToU, *_currentFunctionWriter);
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(resultTypeID);
+@@ -654,10 +675,16 @@ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::encodeConvertUToPtr(ResultID r
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(result);
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(target);
+ 	endInstruction(std::move(tmp));
++	if (_keepsAddresses) _addresses[result] = { target, resultTypeID, _blocks };
+ 	return result;
+ };
+ 
+ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::encodeBitcast(ResultID resultTypeID, ResultID operand) {
++	// a pointer of another type to the same address
++	if (auto known = _addresses.find(operand); known != _addresses.end()) {
++		auto type = reverseLookupType(resultTypeID);
++		if (type && type->backingType == Type::BackingType::Pointer) return encodeConvertUToPtr(resultTypeID, known->second.number);
++	}
+ 	auto result = reserveResultID();
+ 	auto tmp = beginInstruction(Opcode::Bitcast, *_currentFunctionWriter);
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(resultTypeID);
+@@ -1311,7 +1338,13 @@ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::encodeOp(Opcode opcode, Result
+ 			return encodeBitcast(resultTypeID, encodeOp(opcode, unsignedType, operands));
+ 		}
+ 	}
++	if (opcode == Opcode::ConvertPtrToU) return encodeConvertPtrToU(resultTypeID, operands[0]);
+ 	auto result = reserveResultID();
++	encodeOpInto(result, opcode, resultTypeID, operands);
++	return result;
++};
++
++void Iridium::SPIRV::Builder::encodeOpInto(ResultID result, Opcode opcode, ResultID resultTypeID, const std::vector<uint32_t>& operands) {
+ 	auto tmp = beginInstruction(opcode, *_currentFunctionWriter);
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(resultTypeID);
+ 	_currentFunctionWriter->writeIntegerLE<uint32_t>(result);
+@@ -1319,7 +1352,7 @@ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::encodeOp(Opcode opcode, Result
+ 		_currentFunctionWriter->writeIntegerLE<uint32_t>(operand);
+ 	}
+ 	endInstruction(std::move(tmp));
+-	return result;
++	if (_keepsAddresses && opcode == Opcode::ConvertUToPtr) _addresses[result] = { operands[0], resultTypeID, _blocks };
+ };
+ 
+ void Iridium::SPIRV::Builder::encodeOpWithoutResult(Opcode opcode, const std::vector<uint32_t>& operands) {
 diff --git a/test/pointer-phi-loop/README.md b/test/pointer-phi-loop/README.md
-index eecbba3..3c8491e 100644
+index eecbba3..3dadf8d 100644
 --- a/test/pointer-phi-loop/README.md
 +++ b/test/pointer-phi-loop/README.md
-@@ -9,6 +9,17 @@ translated, and the operand is filled in at the end of the function, like any ot
+@@ -9,6 +9,21 @@ translated, and the operand is filled in at the end of the function, like any ot
  `pointer_walk`: thread t sums `in[4t .. 4t + n - 1]` with `n = (t & 3) + 1` (a run-time trip count, so the loop stays a
  loop). Before: left out. After: translates, spirv-val clean, and every thread's sum is right on lavapipe.
  
 +`pointer_search`: the search a gradient makes for its stop, `while (left > 0 && x > p[1]) { ++p; --left; }`. The loop has two ways
 +out, and structurizecfg gives the pointer an undef input on one of them, which Iridium refused like any constant but null
-+("pointer phi over a constant pointer"). It is address 0 now, like null.
++("pointer phi over a constant pointer"). It is a number without a value now.
 +
 +`pointer_match`: a pointer that is set only on a match, then `known ? *hit : in[7]`. Where nothing matched it has no value, so only the
 +side that was chosen may be read. An older rewrite reads both sides unless one of them may be null, and it did not look inside a merge:
 +the program ended with signal 11.
++
++`pointer_kept`: a pointer that never changes, carried through two loops that threads leave in different turns and compared with null in
++other blocks than the one it comes from. While a pointer phi was a phi of pointers, some threads had null at the end (lavapipe, Mesa
++25.2.8); the module was right. The phis are phis of 64-bit addresses, and a pointer is made of one in the block that uses it.
 +
 +`pointer-phi-loop-refused.ll`: what must not become address 0. A load and a store that really go through an undef pointer, and a
 +loop's pointer that starts at a global, stay out of the library.
@@ -100,16 +335,17 @@ index eecbba3..3c8491e 100644
  
  No Metal compiler was used. `shadersrc/pointer-phi-loop.ll` is hand-written AIR.
 diff --git a/test/pointer-phi-loop/pointer-phi-loop.cpp b/test/pointer-phi-loop/pointer-phi-loop.cpp
-index 8c5806f..7838dd2 100644
+index 8c5806f..ca6374d 100644
 --- a/test/pointer-phi-loop/pointer-phi-loop.cpp
 +++ b/test/pointer-phi-loop/pointer-phi-loop.cpp
-@@ -3,9 +3,13 @@
+@@ -3,9 +3,14 @@
  // Runs pointer_walk in pointer-phi-loop.metallib (shadersrc/pointer-phi-loop.ll, hand-written AIR): a device pointer stepped
  // round a loop of a run-time length, so its phi takes the stepped pointer over the back edge. Before, Iridium left the
  // kernel out ("pointer phi over a back edge"). Thread t sums in[4t .. 4t + n - 1] with n = (t & 3) + 1.
 +// pointer_search walks a pointer along eight stops until the next one is past the thread's number, (t & 3) + 3 steps at most.
 +// Its loop has two ways out, and the kernel was left out for the undef that one of them has for the pointer.
 +// pointer_match keeps the pointer it stopped at and reads it only where something matched; the others read the last stop.
++// pointer_kept carries one pointer through two loops that threads leave in different turns, and asks in every one whether it is null.
  // Prints SKIP and exits 0 without a Vulkan device.
  
  #include "pointer-phi-loop.h"
@@ -117,7 +353,7 @@ index 8c5806f..7838dd2 100644
  
  #include <indium/indium.hpp>
  
-@@ -34,15 +38,16 @@ int main() {
+@@ -34,15 +39,16 @@ int main() {
  		});
  		auto queue = device->newCommandQueue();
  		auto library = device->newLibrary(pointer_phi_loop_metallib, pointer_phi_loop_metallib_len);
@@ -143,7 +379,7 @@ index 8c5806f..7838dd2 100644
  			auto inBuffer = device->newBuffer(in.data(), in.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
  			auto out = device->newBuffer(poison.data(), poison.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
  			auto commandBuffer = queue->commandBuffer();
-@@ -58,15 +63,44 @@ int main() {
+@@ -58,15 +64,52 @@ int main() {
  			std::memcpy(got.data(), out->contents(), got.size() * sizeof(float));
  			bool ok = true;
  			for (size_t t = 0; t < threads; ++t) {
@@ -184,6 +420,14 @@ index 8c5806f..7838dd2 100644
 +		});
 +		std::printf("%s pointer_match read both sides of its choice (%u matched, %u did not)\n", matched && none ? "PASS" : "FAIL", matched, none);
 +		failures += !(matched && none);
++		run("pointer_kept", values, [](const std::vector<float>& in, size_t t) {
++			unsigned counted = 0;
++			for (size_t j = 0; j < (t & 7); ++j) {
++				if ((t >> 2 ^ j) & 7) { if (t * 5 >> 3 & 1) break; }
++				else counted += 2;
++			}
++			return in[t] + counted * 1000.0f;
++		});
 +		auto refused = device->newLibrary(pointer_phi_loop_refused_metallib, pointer_phi_loop_refused_metallib_len);
 +		for (const char* name : { "undefined_load", "undefined_store", "global_walk" }) {
 +			bool out = !refused || !refused->newFunction(name);
@@ -262,10 +506,10 @@ index 0000000..70103cd
 +!20 = !{i32 2, i32 6, i32 0}
 +!21 = !{!"Metal", i32 3, i32 0, i32 0}
 diff --git a/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll b/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
-index c8d5f65..b2bd643 100644
+index c8d5f65..1d4b1af 100644
 --- a/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
 +++ b/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
-@@ -29,11 +29,73 @@ exit:
+@@ -29,11 +29,154 @@ exit:
    ret void
  }
  
@@ -330,16 +574,104 @@ index c8d5f65..b2bd643 100644
 +  ret void
 +}
 +
-+!air.kernel = !{!0, !1, !2}
++; `for (j = 0; j < n && p; ++j) { if (a - j & 7) { if (odd) break; } else for (k = 0; k < 4; ++k) if (b + k & 1) { if (p) ++c; } else p = p ? in + tid : p; }
++; out[tid] = (p ? *p : -1) + c * 1000;` The pointer is always in + tid, and it is compared with null in other blocks than the one it comes
++; from. Threads leave the outer loop in different turns. The inner loop is marked, or the passes unroll it and nothing is left to see.
++; While the phis were phis of pointers, lavapipe gave some of these a null.
++define void @pointer_kept(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %a = lshr i32 %tid, 2
++  %t5 = mul i32 %tid, 5
++  %b = lshr i32 %t5, 3
++  %n = and i32 %tid, 7
++  %i = zext i32 %tid to i64
++  %start = getelementptr float, ptr addrspace(1) %in, i64 %i
++  %some = icmp ne i32 %n, 0
++  %there = icmp ne ptr addrspace(1) %start, null
++  %enter = and i1 %some, %there
++  br i1 %enter, label %before, label %done
++before:
++  %bit = and i32 %t5, 8
++  %even = icmp eq i32 %bit, 0
++  br label %turn
++turn:
++  %known = phi i1 [ %there, %before ], [ %knownn, %next ]
++  %p = phi ptr addrspace(1) [ %start, %before ], [ %pn, %next ]
++  %c = phi i32 [ 0, %before ], [ %cn, %next ]
++  %j = phi i32 [ 0, %before ], [ %jn, %next ]
++  %aj = xor i32 %j, %a
++  %low = and i32 %aj, 7
++  %same = icmp eq i32 %low, 0
++  br i1 %same, label %step, label %other
++other:
++  br i1 %even, label %next, label %done
++step:
++  %q = phi ptr addrspace(1) [ %qn, %stepped ], [ %p, %turn ]
++  %e = phi i32 [ %en, %stepped ], [ %c, %turn ]
++  %k = phi i32 [ %kn, %stepped ], [ 0, %turn ]
++  %bk = add i32 %k, %b
++  %one = and i32 %bk, 1
++  %choose = icmp eq i32 %one, 0
++  br i1 %choose, label %choice, label %count
++count:
++  %counts = icmp ne ptr addrspace(1) %q, null
++  %add = zext i1 %counts to i32
++  %e1 = add i32 %e, %add
++  br label %stepped
++choice:
++  %gone = icmp eq ptr addrspace(1) %q, null
++  %again = select i1 %gone, ptr addrspace(1) null, ptr addrspace(1) %start
++  br label %stepped
++stepped:
++  %en = phi i32 [ %e, %choice ], [ %e1, %count ]
++  %qn = phi ptr addrspace(1) [ %again, %choice ], [ %q, %count ]
++  %kn = add i32 %k, 1
++  %last = icmp eq i32 %kn, 4
++  br i1 %last, label %next, label %step, !llvm.loop !30
++next:
++  %cn = phi i32 [ %c, %other ], [ %en, %stepped ]
++  %pn = phi ptr addrspace(1) [ %p, %other ], [ %qn, %stepped ]
++  %jn = add i32 %j, 1
++  %left = icmp ult i32 %jn, %n
++  %knownn = icmp ne ptr addrspace(1) %pn, null
++  %more = select i1 %left, i1 %knownn, i1 false
++  br i1 %more, label %turn, label %done, !llvm.loop !31
++done:
++  %cd = phi i32 [ 0, %entry ], [ %c, %other ], [ %cn, %next ]
++  %pd = phi ptr addrspace(1) [ %start, %entry ], [ %p, %other ], [ %pn, %next ]
++  %kd = phi i1 [ %there, %entry ], [ %known, %other ], [ %knownn, %next ]
++  br i1 %kd, label %read, label %write
++read:
++  %v = load float, ptr addrspace(1) %pd, align 4
++  br label %write
++write:
++  %w = phi float [ %v, %read ], [ -1.000000e+00, %done ]
++  %cf = uitofp i32 %cd to float
++  %ck = fmul float %cf, 1.000000e+03
++  %r = fadd float %w, %ck
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++!air.kernel = !{!0, !1, !2, !3}
  !air.version = !{!20}
  !air.language_version = !{!21}
  
  !0 = !{ptr @pointer_walk, !10, !11}
 +!1 = !{ptr @pointer_search, !10, !11}
 +!2 = !{ptr @pointer_match, !10, !11}
++!3 = !{ptr @pointer_kept, !10, !11}
  !10 = !{}
  !11 = !{!12, !13, !14}
  !12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
+@@ -41,3 +184,6 @@ exit:
+ !14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
+ !20 = !{i32 2, i32 6, i32 0}
+ !21 = !{!"Metal", i32 3, i32 0, i32 0}
++!30 = distinct !{!30, !32}
++!31 = distinct !{!31, !32}
++!32 = !{!"llvm.loop.unroll.disable"}
 -- 
 2.43.0
 
