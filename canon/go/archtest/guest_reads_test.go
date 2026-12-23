@@ -100,7 +100,10 @@ func hostReadHelper(file, function string) bool {
 		"adapters/saveddata/saveddata_linux.go:removeTree",               // host: a clone or a snapshot being removed, whose folders may have a mode that cannot be entered
 		"adapters/saveddata/saveddata_linux.go:Restore",                  // host: the device's launch lock, O_NOFOLLOW
 		"adapters/saveddata/saveddata_linux.go:publish",                  // host: a folder of the saved data, to tell an empty target from one with data
-		"adapters/saveddata/saveddata_linux.go:DropStages",               // host: lists the saved data's own store folders (names only) for half-made clone stages
+		"adapters/saveddata/copies_linux.go:DropStages",                  // host: lists the notes of the clones being made (names only), a folder the core made
+		"adapters/saveddata/copies_linux.go:DropLostStages",              // host: lists the saved data's own device folders (names only)
+		"adapters/saveddata/copies_linux.go:dropIn",                      // host: lists a device's stores (names only) for half-made clone stages
+		"adapters/saveddata/copies_linux.go:writeNote",                   // host: an empty note in a folder the core made, O_NOFOLLOW|O_NONBLOCK, never read
 		"adapters/hostfacts/markers_linux.go:ControlledFieldClasses",     // host: the installed kit's extension folder
 		"adapters/hostfacts/markers_linux.go:readInstalled",              // host: a kit file, O_NOFOLLOW|O_NONBLOCK, regular, owner and mode checked, bounded
 		"adapters/hostfacts/typist_linux.go:MainThreadWait",              // host: /proc schedstat of a pid placed inside the session's launch
