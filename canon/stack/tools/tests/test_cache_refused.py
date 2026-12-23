@@ -40,6 +40,7 @@ class Machine(unittest.TestCase):
         self.sessions: dict[str, dict[str, Any]] = {}
         self.spawned: list[tuple[str, str]] = []
         self.apart: str | None = None
+        self.full: str | None = None
         p = mock.patch.multiple(
             F,
             INSTALLED=True,
@@ -55,7 +56,7 @@ class Machine(unittest.TestCase):
             _uncached_views=dict,
             _cache_tools_problem=lambda: None,
             _cache_apart=lambda: self.apart,
-            _cache_no_room=lambda: None,
+            _cache_no_room=lambda: self.full,
             _runtime_settings_app=lambda: self.settings,
             _cache_spawn=lambda app, variant, why, **_: (
                 self.spawned.append((variant, why)) or {"state": "building"}
@@ -189,7 +190,7 @@ class TheStateSaysIt(Machine):
 
     def test_a_full_disk_takes_no_cache_from_the_phones(self) -> None:
         """`setup` said "without the shared cache" on a machine whose phones take the one that is there"""
-        self.apart = "no room"
+        self.full = "no room"
         with mock.patch.object(F, "_admitted_shared_cache", lambda: None):
             asked = F._cache_kick_app(str(self.settings))["shared_cache"]
             self.assertEqual((asked, len(self.spawned)), ({"state": "building"}, 1))
@@ -199,9 +200,17 @@ class TheStateSaysIt(Machine):
         self.launch("one", 200, REFUSED)
         F._cache_kick_app(str(self.settings))
         self.assertEqual(len(self.spawned), 2)  # which says why none is made here
-        self.apart = None
+        self.full = None
         F._cache_kick_app(str(self.settings))
         self.assertEqual(len(self.spawned), 3)
+
+    def test_two_disks_take_the_cache_from_every_phone(self) -> None:
+        """`setup` said nothing when the store had moved to another disk after the build and no phone had started since"""
+        self.apart = "two file systems"
+        for self.full in (None, "no room"):
+            self.spawned.clear()
+            F._cache_kick_app(str(self.settings))
+            self.assertEqual(len(self.spawned), 1)  # which says what is wrong
 
     def test_the_last_launch_is_never_one_of_frostlines_own(self) -> None:
         for name, at in (("one", 200), ("build", 300), ("prep", 400)):

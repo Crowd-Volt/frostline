@@ -190,6 +190,18 @@ class SetupTakesTurns(unittest.TestCase):
         self.assertEqual(self.events, ["launch held=0", "build"])
         self.assertFalse(out["box_turn"]["taken"])
 
+    def test_a_disk_without_room_for_another_keeps_the_cache_it_has(self) -> None:
+        with mock.patch.multiple(
+            F,
+            _cache_apart=lambda: None,
+            _cache_no_room=lambda: "no room",
+            _admitted_shared_cache=lambda: "c" * 64,
+            _refused_shared_cache=lambda: None,
+        ):
+            out = self.prewarm(FakeLease(answer=None))
+        self.assertEqual(self.events, ["launch held=0"])
+        self.assertEqual(out["shared_cache"]["state"], "admitted")
+
     def test_a_personal_box_or_no_service_has_no_turn(self) -> None:
         out = self.prewarm(FakeLease(answer=None))
         self.assertNotIn("box_turn", out)

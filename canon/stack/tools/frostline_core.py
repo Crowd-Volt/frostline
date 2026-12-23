@@ -14326,9 +14326,9 @@ def _cache_kick_app(app):   # start a build (or queue it behind an order pass); 
 
 def _cache_ask(app: str, variant: str, why: str) -> dict[str, Any]:
     """setup's request for the shared cache. Where another one has no place, the one that is there and that launches take is the answer: a disk
-    that became full after the build takes nothing from the phones."""
-    if (no := _cache_impossible()) and _admitted_shared_cache() and not _refused_shared_cache():
-        return {'state': 'admitted', 'note': f'the shared cache is there; another has no place: {no[0]}'}
+    that became full after the build takes nothing from the phones. Two disks do: no launch takes the one that is there any more."""
+    if not _cache_apart() and (full := _cache_no_room()) and _admitted_shared_cache() and not _refused_shared_cache():
+        return {'state': 'admitted', 'note': f'the shared cache is there; another has no place: {full}'}
     return _cache_spawn(app, variant, why=why)
 
 
