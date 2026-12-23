@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,7 +48,7 @@ func carryCaches(ctx context.Context, src, stage string, limit int64, report *po
 		}
 		closeFD(parent)
 		got, err := cloneTree(ctx, filepath.Join(src, h.kept), dst, left)
-		if err != nil || changedSince(filepath.Join(src, h.kept), started) {
+		if err != nil || changedSince(src, h.kept, started) {
 			_ = removeTree(dst)
 			continue
 		}
@@ -130,15 +129,40 @@ func plainDir(top, rel string) bool {
 	return true
 }
 
-// changedSince says whether anything below path changed at or after t (the kernel stamps with a clock a few ms behind).
-func changedSince(path string, t time.Time) bool {
-	edge := t.Add(-20 * time.Millisecond).UnixNano()
-	err := filepath.WalkDir(path, func(p string, _ fs.DirEntry, err error) error {
-		var st unix.Stat_t
-		if err != nil || unix.Lstat(p, &st) != nil || st.Ctim.Nano() >= edge {
-			return fs.ErrInvalid
+// changedSince says whether the folder TOP/REL or anything below it changed at or after t (the kernel stamps with a clock a few ms
+// behind), or cannot be read.
+func changedSince(top, rel string, t time.Time) bool {
+	fd, err := openDirAt(unix.AT_FDCWD, top)
+	if err != nil {
+		return true
+	}
+	defer closeFD(fd)
+	at, err := descend(fd, strings.Split(rel, "/")...)
+	if err != nil {
+		return true
+	}
+	defer closeFD(at)
+	return folderChanged(at, t.Add(-20*time.Millisecond).UnixNano())
+}
+
+func folderChanged(fd int, edge int64) bool {
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Ctim.Nano() >= edge {
+		return true
+	}
+	entries, err := listDir(fd)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(entries, func(e entry) bool {
+		if e.mode&unix.S_IFMT != unix.S_IFDIR {
+			return unix.Fstatat(fd, e.name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Ctim.Nano() >= edge
 		}
-		return nil
+		sub, err := openDirAt(fd, e.name)
+		if err != nil {
+			return true
+		}
+		defer closeFD(sub)
+		return folderChanged(sub, edge)
 	})
-	return err != nil
 }

@@ -11608,7 +11608,7 @@ def main(config=DEFAULT_CONFIG):
                 and geo_dir == Path(args.app_data_store) / APP_GEO_CACHE and fl_switch('FROSTLINE_HELD_CACHES') != '0'):
             dropped = record.setdefault('held_caches_dropped', [])
             record['held_caches'] = hold_caches(view_channel, users, args.app_data_store, geo_dir, dropped)
-            held = [HELD_CACHES[key][1] for key, how in record['held_caches'].items() if how == 'held']
+            held = [home for ours, (_, home, _) in HELD_CACHES.items() if record['held_caches'].get(ours) == 'held']
         if view_channel is not None:   # nothing of the phone runs yet: from here on nobody in its tree can ask for a mount
             view_channel.close()
             view_channel = None
