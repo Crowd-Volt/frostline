@@ -671,6 +671,14 @@ static uint32_t own_create(void) {
     struct xent *e = xget(r, K_SurfaceState); uint32_t id = e && xget(r, K_MemoryObject) ? *(const uint32_t *)((const char *)e->obj + 4) : 0;
     xpc_release(r); return id;
 }
+/* DisplayHost lets a surface go: the framework sends that without waiting, so it is a message that arrives later, in order */
+enum { LATE = 256 };
+static uint32_t lateq[LATE]; static unsigned late_in, late_out;
+static void let_go(uint32_t id) { EXPECT(late_in - late_out < LATE, 1); lateq[late_in++ % LATE] = id; }
+static void deliver(void) {
+    struct xdict *m = ask(3, lateq[late_out++ % LATE], 0, 0, NULL); handle(self_conn, m); xpc_release(m);
+    EXPECT(xpc_dictionary_get_uint64(last_reply, K_ErrorCode), 0);
+}
 static int live(void) { int n = 0; for (struct surf *s = surfs; s; s = s->next) n++; return n; }
 /* the two replies carry the same keys and the same values; a state (512 bytes of the surface) differs only in the id, bytes 4 to 7 */
 static int same_reply(struct xdict *a, struct xdict *b) {
@@ -694,20 +702,18 @@ int main(void) {
     EXPECT(by_message, 1); EXPECT(own_answered, 0); EXPECT(live(), 0);
     dh = peer(1, 1); EXPECT(self_conn == dh, 1); by_message = 0;
 
-    /* every method, right or refused, answers the same by both roads and leaves the same counts */
-    for (uint64_t m = 3; m <= 31; m++) {
+    /* every method but the release, right or refused, answers the same by both roads and leaves the same counts */
+    for (uint64_t m = 4; m <= 31; m++) {
         uint32_t x = create(dh, -1), y = own_create();
         EXPECT(x != 0 && y != 0, 1); EXPECT(refs_of(x), 1); EXPECT(refs_of(y), 1);
         req(dh, m, x, 0, 0, NULL, NULL, NULL);
         struct xdict *r = own(m, y, 0, 0, NULL);
         if (!same_reply(last_reply, r)) { EXPECT(m, -1); }
-        EXPECT(refs_of(y), refs_of(x)); EXPECT((long)CFDictionaryGetCount(((struct conn *)dh->ctx)->refs), m == 3 ? 0 : 2);
-        if (m != 3) {
-            EXPECT(iosl_holds(&by_id(y)->holders, 1), iosl_holds(&by_id(x)->holders, 1));
-            EXPECT(by_id(y)->port != 0, by_id(x)->port != 0);
-            if (m == 15) req(dh, 16, x, 0, 0, NULL, NULL, NULL), own_err(16, y);
-            EXPECT(req(dh, 3, x, 0, 0, NULL, NULL, NULL), 0); EXPECT(own_err(3, y), 0);
-        }
+        EXPECT(refs_of(y), refs_of(x)); EXPECT((long)CFDictionaryGetCount(((struct conn *)dh->ctx)->refs), 2);
+        EXPECT(iosl_holds(&by_id(y)->holders, 1), iosl_holds(&by_id(x)->holders, 1));
+        EXPECT(by_id(y)->port != 0, by_id(x)->port != 0);
+        if (m == 15) req(dh, 16, x, 0, 0, NULL, NULL, NULL), own_err(16, y);
+        let_go(x); let_go(y); deliver(); deliver();
         xpc_release(r);
         EXPECT(by_id(x), NULL); EXPECT(by_id(y), NULL);
     }
@@ -717,35 +723,44 @@ int main(void) {
     /* a surface of an app is DisplayHost's to look up, and stays one app's from another */
     uint32_t w = create(a, -1);
     { struct xdict *r = own(2, 0, w, 0, NULL); EXPECT(xget(r, K_MemoryObject) != NULL, 1); xpc_release(r); }
-    EXPECT(refs_of(w), 2); EXPECT(found(b, w), 0); EXPECT(own_err(3, w), 0); EXPECT(refs_of(w), 1);
+    EXPECT(refs_of(w), 2); EXPECT(found(b, w), 0); let_go(w); EXPECT(refs_of(w), 2); deliver(); EXPECT(refs_of(w), 1);
     EXPECT(req(a, 3, w, 0, 0, NULL, NULL, NULL), 0); EXPECT(live(), 0);
 
-    /* 1,000 pictures an app takes of a view: DisplayHost makes the memory, draws, hands it over and lets go; the app shows it */
+    /* 1,000 pictures an app takes of a view: DisplayHost makes the memory, draws, hands it over and lets go; the app shows it. DisplayHost's
+     * release arrives up to 7 pictures later, so the next requests come before it and the app may have let go already. */
     unsigned long long before = own_answered, asked = 0;
     for (int i = 0; i < 1000; i++) {
         uint32_t id = own_create(); asked++;
-        EXPECT(id != 0, 1); EXPECT(live(), 1);
+        EXPECT(id != 0, 1); EXPECT(live(), late_in - late_out + 1);        /* the new one, and those whose release is on its way */
         EXPECT(own_err(15, id), 0); EXPECT(own_err(4, id), 0); EXPECT(own_err(5, id), 0); EXPECT(own_err(16, id), 0); asked += 4;
         struct xdict *r = own(14, id, 0, 0, NULL); asked++;
         mach_port_t p = xget(r, K_MachPort) ? (mach_port_t)xget(r, K_MachPort)->u : 0; xpc_release(r);
         unsigned long long s0 = served;
         EXPECT(found_port(a, p), 1); EXPECT(served - s0, 1);               /* the app goes the full road: one request served */
-        EXPECT(own_err(3, id), 0); asked++;
-        EXPECT(refs_of(id), 1); EXPECT(clients_live, 1);                   /* the memory lives as long as the app holds it */
+        let_go(id); EXPECT(refs_of(id), 2);
+        for (int n = i % 3 ? 0 : i % 8 + 1; n > 0 && late_in != late_out; n--) deliver();
+        while (late_in - late_out > 7) deliver();
+        int on_way = 0; for (unsigned k = late_out; k != late_in; k++) on_way |= lateq[k % LATE] == id;
+        EXPECT(refs_of(id), 1 + on_way);                                   /* the memory lives as long as the app holds it */
         EXPECT(req(a, 4, id, 0, 0, NULL, NULL, NULL), 0);
         if (i % 2) { EXPECT(found_port(b, p), 1); }                        /* another process has it from the app too */
         EXPECT(req(a, 3, id, 0, 0, NULL, NULL, NULL), 0);
-        if (i % 2) { EXPECT(clients_live, 1); EXPECT(req(b, 4, id, 0, 0, NULL, NULL, NULL), 0); EXPECT(req(b, 3, id, 0, 0, NULL, NULL, NULL), 0); }
-        EXPECT(by_id(id), NULL); EXPECT((long)CFDictionaryGetCount(((struct conn *)dh->ctx)->refs), 0);   /* nor on its connection */
+        if (i % 2) { EXPECT(req(b, 4, id, 0, 0, NULL, NULL, NULL), 0); EXPECT(req(b, 3, id, 0, 0, NULL, NULL, NULL), 0); }
+        EXPECT(by_id(id) != NULL, on_way); EXPECT(live(), late_in - late_out);   /* everybody let go: alive only until the release arrives */
         if (failed) return 1;   /* one bad round says it */
     }
-    EXPECT(own_answered - before, asked); EXPECT(by_message, 0);
+    while (late_in != late_out) deliver();
+    EXPECT(own_answered - before, asked); EXPECT(by_message, 0); EXPECT((long)CFDictionaryGetCount(((struct conn *)dh->ctx)->refs), 0);   /* nor on its connection */
     EXPECT(live(), 0); EXPECT(clients_live, 0); EXPECT(port_names_live(), 0); EXPECT(bad_releases, 0); EXPECT(pools, 0);
     EXPECT((long)CFDictionaryGetCount(((struct conn *)a->ctx)->refs), 0);
 
+    /* a lookup that comes before a release sent earlier: the surface is not gone in between */
+    { uint32_t v = own_create(); let_go(v); struct xdict *r = own(2, 0, v, 0, NULL); EXPECT(xget(r, K_MemoryObject) != NULL, 1); xpc_release(r);
+      deliver(); EXPECT(refs_of(v), 1); let_go(v); deliver(); EXPECT(by_id(v), NULL); }
+
     /* an app that dies with a picture in its hands: the memory goes with it */
     uint32_t z = own_create(); struct xdict *r = own(14, z, 0, 0, NULL); mach_port_t pz = (mach_port_t)xget(r, K_MachPort)->u; xpc_release(r);
-    EXPECT(found_port(a, pz), 1); EXPECT(own_err(3, z), 0); EXPECT(clients_live, 1); conn_gone(a); EXPECT(clients_live, 0);
+    EXPECT(found_port(a, pz), 1); let_go(z); conn_gone(a); EXPECT(clients_live, 1); deliver(); EXPECT(clients_live, 0);
 
     /* DisplayHost's connection gone: by message again */
     conn_gone(dh); before = own_answered; by_message = 0;
@@ -974,8 +989,9 @@ class LookupCacheTest(unittest.TestCase):
 
 class OwnRequestTest(unittest.TestCase):
     """DisplayHost's own requests, answered in place (own_send): the same replies, holders and counts as by message, nothing
-    left open after 1,000 pictures handed to an app, the memory alive while another process holds it, other processes on
-    the full road, and the message when DisplayHost's connection is not there."""
+    left open after 1,000 pictures handed to an app, the memory alive while another process holds it or DisplayHost's release
+    (a message, which arrives late) is on its way, other processes on the full road, and the message when DisplayHost's
+    connection is not there."""
 
     def run_own(self, src):
         own = cut(r'\n(struct own_ask \{.*?)/\* own-send-end \*/', src, 'own_send')
@@ -995,10 +1011,10 @@ class OwnRequestTest(unittest.TestCase):
             'answered and sent': src.replace('return a.r ? a.r : xpc_connection_send_message_with_reply_sync(c, m);',
                                              'xpc_object_t s = xpc_connection_send_message_with_reply_sync(c, m); if (a.r) { xpc_release(s); return a.r; } return s;'),
             'beside the queue, not on it': src.replace('dispatch_sync_f(q, &a, own_on_q);', 'own_on_q(&a);'),
-            'a request inside a request': src.replace('                 if (conn != self_conn) lc_drop_if_unshared(rid); }',
-                                                      '                 dispatch_sync_f(q, NULL, nothing); if (conn != self_conn) lc_drop_if_unshared(rid); }'),
+            'a request inside a request': src.replace('    uint64_t err = 0;\n    struct surf *s = method > 2', '    uint64_t err = 0; dispatch_sync_f(q, NULL, nothing);\n    struct surf *s = method > 2'),
             'pool left open': src.replace('    objc_autoreleasePoolPop(pool);\n', ''),
             'a reference too many on the connection': src.replace('answer(self_conn, a->m, a->r);', 'answer(self_conn, a->m, a->r); if (surfs && method_of(a->m) == 2) conn_ref(self_conn, surfs, 1);'),
+            'a surface that goes while a release is on its way': src.replace('answer(self_conn, a->m, a->r);', 'answer(self_conn, a->m, a->r); if (surfs && surfs->next && surfs->next->refs == 1) surf_unref(surfs->next);'),
             'a reference too many on the surface': src.replace('answer(self_conn, a->m, a->r);', 'answer(self_conn, a->m, a->r); if (surfs && method_of(a->m) == 2) surfs->refs++;'),
         }
         for name, s in mutations.items():
@@ -1027,8 +1043,8 @@ static void *dh_island(const void *b, uintptr_t lo, uintptr_t hi, uintptr_t far,
 static int dh_code_write(uintptr_t at, const void *code, size_t n) { if (++writes == fail_at) return 1; memcpy((void *)at, code, n); return 0; }
 static void own_send(void) {}
 OWN_INSTALL
-static const uint32_t off[3] = {0x91ac, 0x953c, 0x97f0}, word[3] = {0x940016c1, 0x940015dd, 0x94001530};
-static void fresh(void) { for (int i = 0; i < 3; i++) memcpy(base + off[i], &word[i], 4); }
+static const uint32_t off[2] = {0x91ac, 0x97f0}, word[2] = {0x940016c1, 0x94001530};
+static void fresh(void) { for (int i = 0; i < 2; i++) memcpy(base + off[i], &word[i], 4); }
 static int asked(int i) { uint32_t w; memcpy(&w, base + off[i], 4); return w == word[i]; }   /* the framework's own call: by message */
 static int own(int i) {   /* a bl to the island, and in the island: ldr x16, #8; br x16; own_send's address */
     uint32_t w, code[4]; memcpy(&w, base + off[i], 4); int64_t to = ((int64_t)(int32_t)(w << 6) >> 6) * 4; void *fn = (void *)own_send;
@@ -1037,11 +1053,11 @@ static int own(int i) {   /* a bl to the island, and in the island: ldr x16, #8;
 static int bad;
 #define EXPECT(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); bad = 1; } } while (0)
 int main(void) {
-    fresh(); own_install(); EXPECT(own(0) && own(1) && own(2)); EXPECT(writes == 3);
-    for (int k = 0; k < 3; k++) { fresh(); base[off[k]] ^= 1; writes = 0; own_install(); EXPECT(writes == 0); }   /* one strange word: nothing is patched */
+    fresh(); own_install(); EXPECT(own(0) && own(1)); EXPECT(writes == 2);
+    for (int k = 0; k < 2; k++) { fresh(); base[off[k]] ^= 1; writes = 0; own_install(); EXPECT(writes == 0); }   /* one strange word: nothing is patched */
     fresh(); no_room = 1; writes = 0; own_install(); EXPECT(writes == 0); no_room = 0;
-    no_image = 1; own_install(); EXPECT(writes == 0); no_image = 0; EXPECT(asked(0) && asked(1) && asked(2));
-    fail_at = 2; own_install(); EXPECT(own(0) && asked(1) && own(2));                     /* a call that cannot be written stays a message */
+    no_image = 1; own_install(); EXPECT(writes == 0); no_image = 0; EXPECT(asked(0) && asked(1));
+    fail_at = 2; own_install(); EXPECT(own(0) && asked(1));                     /* a call that cannot be written stays a message */
     if (!bad) printf("install ok\n");
     return bad;
 }
@@ -1049,7 +1065,7 @@ int main(void) {
 
 
 class OwnInstallTest(unittest.TestCase):
-    """own_install on made-up memory: the three pinned calls go to own_send, or, when anything looks strange, none does."""
+    """own_install on made-up memory: the two pinned calls go to own_send, or, when anything looks strange, none does."""
 
     def run_install(self, src):
         compiler = cc()
@@ -1075,7 +1091,7 @@ class OwnInstallTest(unittest.TestCase):
             'the island calls instead of jumping': src.replace('0xd61f0200u', '0xd63f0200u'),
             'the address at the wrong place': src.replace('memcpy(code + 2, &fn, 8);', 'memcpy(code + 1, &fn, 8);'),
             'the words are not compared': src.replace('if (w != site[i].word)', 'if (0)'),
-            'only the first call': src.replace('    for (int i = 0; i < 3; i++) {   /* each call', '    for (int i = 0; i < 1; i++) {   /* each call'),
+            'only the first call': src.replace('    for (int i = 0; i < 2; i++) {   /* each call', '    for (int i = 0; i < 1; i++) {   /* each call'),
         }
         for name, s in mutations.items():
             with self.subTest(mutation=name):
