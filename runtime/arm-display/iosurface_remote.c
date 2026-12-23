@@ -837,6 +837,16 @@ __attribute__((visibility("default"))) int cv_iosurface_guest_held(uint32_t id) 
 }
 
 /* Starts the listener; *port = the send right DisplayHost registers as com.apple.IOSurface.Remote. */
+volatile uint64_t diag_ports, diag_ports_high;   /* lab only: port names of this process, counted every 50 ms */
+static void *diag_count(void *x) {
+    for (;; usleep(50000)) {
+        mach_port_name_array_t n = NULL; mach_port_type_array_t t = NULL; mach_msg_type_number_t nn = 0, tn = 0;
+        if (mach_port_names(mach_task_self(), &n, &nn, &t, &tn)) continue;
+        diag_ports = nn; if (nn > diag_ports_high) diag_ports_high = nn;
+        vm_deallocate(mach_task_self(), (vm_address_t)n, nn * sizeof *n); vm_deallocate(mach_task_self(), (vm_address_t)t, tn * sizeof *t);
+    }
+    return x;
+}
 __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {
     if (!copy_listener_port || !port) return EINVAL;
     int rr = resolve();
@@ -877,5 +887,6 @@ __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t
     *port = right;
     LOG("listening port=%u service=com.apple.IOSurface.Remote\n", right);
     own_install();
+    { pthread_t d; pthread_create(&d, NULL, diag_count, NULL); }
     return 0;
 }
