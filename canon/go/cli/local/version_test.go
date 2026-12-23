@@ -21,7 +21,7 @@ func TestTheWayToOneVersionDependsOnWhoseFrontItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	const restart = "  After an update it moves to the new version by itself, as soon as your phones are down.\n" +
-		"  Next:  systemctl --user restart frostline-core.service   (if you cannot wait; not after an update that failed)\n"
+		"  Next:  systemctl --user daemon-reload && systemctl --user restart frostline-core.service   (if you cannot wait; not after an update that failed)\n"
 	const installed = "  Next:  /usr/local/bin/frostline   (the installed one; this one comes from elsewhere)\n"
 	const front = "/libexec/frostline-client/frostline-linux-arm64"
 	for self, way := range map[string]string{

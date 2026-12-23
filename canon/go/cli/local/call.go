@@ -382,7 +382,7 @@ func sayOtherVersion(stderr io.Writer, refused *wire.Error) error {
 func wayToOneVersion(self, prefix string) string {
 	if kit, err := filepath.EvalSymlinks(prefix); err == nil && strings.HasPrefix(self, kit+"/") {
 		return "  After an update it moves to the new version by itself, as soon as your phones are down.\n" +
-			"  Next:  systemctl --user restart " + CoreUnit + "   (if you cannot wait; not after an update that failed)\n"
+			"  Next:  " + kithome.RestartCore + "   (if you cannot wait; not after an update that failed)\n"
 	}
 	return "  Next:  " + installedFront + "   (the installed one; this one comes from elsewhere)\n"
 }
