@@ -972,7 +972,7 @@ class CacheFailure(unittest.TestCase):
         row = F._shared_cache_state()
         self.assertEqual(row['background'], 'failed')
         self.assertEqual(row['next'], F.CACHE_GC)
-        self.assertIn('frostline gc --yes', F.CACHE_GC)
+        self.assertTrue(F.CACHE_GC.startswith('frostline gc   (lists'), F.CACHE_GC)
         F._bg_write({'state': 'failed', 'pid': 42, 'result': {'dyld_cache': {'reason': 'x'}, 'next': 'recorded fix'}})
         self.assertEqual(F._shared_cache_state()['next'], 'recorded fix')   # what the build recorded still wins
 

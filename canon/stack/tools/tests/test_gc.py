@@ -141,7 +141,7 @@ class Doctor(unittest.TestCase):
         self.assertIn('2.4 GB of room', saw)
         st, saw, fix = GC.floor_check(41, 50)
         self.assertEqual((st, saw), ('fail', '41 GB free; launches refuse below 50 GB'))
-        self.assertIn('frostline gc --dry-run', fix)
+        self.assertTrue(fix.startswith('frostline gc --free-to 52   (lists'), fix)
 
     def test_host_tools_and_one_install_line(self):
         rows = GC.host_tools(have=lambda how: None if how[1] in ('ffmpeg', 'ffprobe', 'zstd', 'PIL') else '/usr/bin/x')

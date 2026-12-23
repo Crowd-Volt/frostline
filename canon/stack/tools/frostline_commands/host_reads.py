@@ -239,6 +239,8 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             out["next"] = (
                 "nothing old enough: frostline gc --dry-run --older-than 24 --keep 5 looks further"
             )
+        if (stale or snaps["stages"]) and not pl["remove"]:
+            out["next"] = "frostline gc --yes   (removes exactly this list)"
         if orphans["count"] and not pl["remove"]:
             out["next"] = (
                 "frostline gc --yes   (removes the {:.1f} GB of raw frames a killed native take left in {})".format(
@@ -271,6 +273,7 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     (kit, setup outputs, systemd --user, CPU set, disk, resources). One reply; a failed check makes it ok:false. A run is
     explained by `autopsy`; a bug bundle is `report`."""
     # devx: nothing running and nothing failed -> check this machine and say what to fix
+    import frostline_gc as GC
     import frostline_hostcheck as HC
     from frostline_ext import shipped_extensions
 
@@ -314,7 +317,7 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
                 {
                     "name": "native recording scratch",
                     "status": "warn",
-                    "fix": "frostline gc --yes",
+                    "fix": f"frostline gc   ({GC.LISTS_FIRST})",
                     "saw": "{:d} folder(s), {:.1f} GB of raw frames in {!s}: their recorder was killed and nothing reads them".format(
                         int(o["count"]), o["gb"], host.R / "tmp"
                     ),

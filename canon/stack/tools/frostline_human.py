@@ -657,6 +657,15 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
             lines.append('  %-7s %-52s %7.1f h  %9s' % (x['kind'], x['name'][:52], x.get('age_h') or 0, gb(x.get('bytes'))))
         if len(cands) > 30:
             lines.append('  ... %d more (--json for all)' % (len(cands) - 30))
+        raw, copies, saved = (o.get(k) or {} for k in ('native_raw', 'read_copies', 'snapshots'))
+        stages = saved.get('stages') or []
+        for n, size, what in ((raw.get('count'), raw.get('bytes'), 'folders of raw frames whose recorder was killed'),
+                              (copies.get('count'), (copies.get('gb') or 0) * 1e9, 'private copies of folders whose call is gone'),
+                              (len(stages), sum(x.get('bytes') or 0 for x in stages), 'half-made snapshots of saved data')):
+            if n:   # `--yes` takes them too, so the list names them
+                lines.append(f'{n} {what} can go, {gb(size)}')
+        if saved.get('stale_count'):
+            lines.append(f"{saved['stale_count']} old snapshots of saved data stay: {saved.get('next')}")
     else:
         lines.append(_ok(ui, 'Removed %d records, freed %.2f GB' % (o.get('removed') or 0, o.get('freed_gb') or 0)))
         for x in (o.get('refused') or [])[:10]:

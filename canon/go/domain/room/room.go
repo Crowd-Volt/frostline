@@ -91,7 +91,7 @@ const (
 const (
 	freeAppsNext = "frostline app list   (what is installed), then frostline app remove NAME"
 	// AdminDiskNext is the way out of a box short of disk.
-	AdminDiskNext = "ask an admin of the box: frostline gc   (what old run records would free), then frostline gc --yes"
+	AdminDiskNext = "ask an admin of the box: frostline gc   (lists what old run records would free; its last line is the command that deletes them)"
 	// SmallerNext is the way out when the call itself is the biggest part.
 	SmallerNext = "send less in one call (a smaller folder, or fewer --same-path folders)"
 	savedList   = "frostline state list   (every app's saved data and its size), then frostline state clear APP --device NAME"

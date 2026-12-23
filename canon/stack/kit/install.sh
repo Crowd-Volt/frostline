@@ -1557,7 +1557,7 @@ if not rows:
 else:
     short = need - free - sum(r[0] for r in rows)
     print("Can go: " + ", ".join("%.1f GB %s" % r for r in rows) + "." + (" That is %.1f GB too little: the rest of the disk is yours to free." % short if short > 0 else ""))
-    print("frostline gc --yes --free-to %d, then this update again   (--dry-run in place of --yes lists it first)" % want)
+    print("frostline gc --free-to %d, then this update again   (gc lists what can go; its last line is the command that deletes it)" % want)
 '
 # update_room KIT_TAR: the disk check of an update. Short of room, the kits no process uses go first, never the active one nor the one
 # before it. The shared cache of the kit before goes only when that is enough, and only once this update really goes on: PREV_CACHE
