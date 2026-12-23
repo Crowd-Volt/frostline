@@ -1297,6 +1297,7 @@ def _cmd_test(
     # sessions merge into the one summary and JUnit file, as relaunches always did. Unset = one session, as before.
     plan = host._test_session_plan(a, ft, xr, cfg, skip, note)
     chunk = None
+    run_dirs = []
     for i in range(a.max_iterations + (plan["limit"] if plan else 0)):
         iname = name if i == 0 else f"{name!s}-r{int(i):d}"
         if plan:
@@ -1379,6 +1380,7 @@ def _cmd_test(
                 pixels.poll()
                 host.time.sleep(1)
             pixels.poll()
+            run_dirs.append((host.read_session() or {}).get("run"))
             blocked = None
 
             def launch_failed(iname: str, app_run: Path | None) -> bool:
@@ -1426,7 +1428,9 @@ def _cmd_test(
         finally:
             pixels.close()
             note(f"iteration {iname} stop={stop} app_run={app_run}")
-            try:  # the Go core's `down`, through the front (the device's own stop, whatever session runs there)
+            # the Go core's `down`, through the front, for this iteration's session only: a runner that outlives its core (or a
+            # `down` and an `up` of somebody else) must not stop the phone that runs there next
+            try:
                 downed = host.subprocess.run(
                     host.via_front(
                         [sys.executable, "-B", str(Path(host.entry_file).resolve())]
@@ -1436,6 +1440,8 @@ def _cmd_test(
                             "--json",
                             "--timeout",
                             "300",
+                            "--session",
+                            iname,
                             "--why",
                             "test: the iteration is over",
                         ],
@@ -1599,7 +1605,7 @@ def _cmd_test(
         if plan
         else (iterations[-1]["stop"] == "suite" if iterations else False),
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
-        note=ft.test_note(cfg, summary["run"], summary["started_twice"]),
+        **ft.remarks(cfg, summary["run"], summary["started_twice"], run_dirs),
     )
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))

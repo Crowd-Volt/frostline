@@ -741,6 +741,51 @@ def _load_xctest(t: Mapping[str, Any], env: dict[str, str], app: Path) -> dict[s
     return {'note': said + '. This run added it'}
 
 
+OWN_DOWN = 'test: the iteration is over'   # why _cmd_test's own `down` says it stops the phone
+# commands that only read: anything else that was done to a phone during a test may be why the test failed
+READS = frozenset(('look', 'uitree', 'scene', 'expect', 'wait', 'logs', 'autopsy', 'status', 'doctor', 'record', 'report', 'net status', 'net probe',
+                   'state list', 'state save', 'frame status', 'frame stats', 'device list', 'device hold', 'device release', 'device ask', 'test'))
+MAY_HAVE_LANDED = frozenset(('outcome-unknown', 'timeout', 'device-failed'))   # errors that do not say that nothing reached the phone
+
+
+def done_by_others(run: str | None) -> list[dict[str, Any]]:
+    """what somebody else did to the phone while it ran the tests, from the run's record of calls: when, and which command. A command
+    that reached nothing is left out, and so is what a command said: a typed text is nobody's business here. A page that shows the
+    phone is one `live` call for as long as it is open: its row says when it was opened and how many inputs came through it."""
+    try:
+        lines = (Path(run) / 'agent-calls.jsonl').read_text(errors='replace').splitlines() if run else []
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+            argv, result = row['argv'], row['result']
+            verb, inputs = str(result.get('cmd') or argv[0]), int(result.get('inputs') or 0)
+            when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(row['t']))
+            landed = result.get('ok') is not False or result.get('injector') == 'done' or result.get('error') in MAY_HAVE_LANDED
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError):
+            continue
+        if verb == 'live':
+            rows += [{'t': when, 'command': verb, 'inputs': inputs}] if inputs else []
+        elif landed and verb not in READS and not verb.startswith('_') and not any(OWN_DOWN in str(x) for x in argv):
+            rows.append({'t': when, 'command': verb})
+    return rows
+
+
+def others_note(rows: list[dict[str, Any]]) -> str:
+    """the words for the answer: which commands, how often, and when the first one came"""
+    many: dict[str, int] = {}
+    for x in rows:
+        many[x['command']] = many.get(x['command'], 0) + x.get('inputs', 1)
+    if not rows:
+        return ''
+    said = [f'{n} by hand on a page that shows it' if c == 'live' else f'{n} x {c}' for c, n in many.items()]
+    first = min(x['t'] for x in rows)
+    return (f"while the tests ran, somebody else used this phone: {', '.join(said[:6])}{' and more' if len(said) > 6 else ''}, "
+            f"since {first[11:-1]} UTC. done_by_others in summary.json has each one")
+
+
 def test_note(cfg: Mapping[str, Any], run: int, twice: bool = False) -> str:
     """what the summary says of the products: an entry that prepare added, or, when no test ran, the one that is missing. twice: one
     start of the app ran the tests twice, which an entry of ours does when the app starts them too."""
@@ -748,6 +793,13 @@ def test_note(cfg: Mapping[str, Any], run: int, twice: bool = False) -> str:
     if twice and cfg.get('note'):
         said += '. The tests ran twice in one start: the app may start them by itself too'
     return said
+
+
+def remarks(cfg: Mapping[str, Any], run: int, twice: bool, run_dirs: list[str | None]) -> dict[str, Any]:
+    """the summary's note, and what others did to the phone meanwhile (the first 500), from the folders of the runs it is made of"""
+    others = [x for d in run_dirs for x in done_by_others(d)]
+    said = [x for x in (test_note(cfg, run, twice), others_note(others)) if x]
+    return {'done_by_others': others[:500], 'note': '. '.join([*said[:1], *(x[0].upper() + x[1:] for x in said[1:])])}
 
 
 def targets(xctestrun):
