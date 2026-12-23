@@ -41,7 +41,7 @@ index 88ef148..2731dbf 100644
  		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
  			extern DynamicFunction<decltype(_name)> _name;
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index cb42e82..4d3d121 100644
+index c8ee2de..991e4f3 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
 @@ -1201,8 +1201,131 @@ static std::string typeText(LLVMTypeRef type) {
