@@ -2710,11 +2710,12 @@ def fast_scope(changed, suites, durations, room):
     """-> (the test files the fast check runs, {stem: (its importers left to the full check, their recorded seconds)}).
     The direct picks always run. Then the importers of each changed module, the cheapest module first, while the recorded seconds of
     all that runs fit room; the importers of every other module are named and left to the full check
-    (frostline_core alone is imported by over 100 test files, about 375 s, and its fast check ran out of time on every change)."""
+    (frostline_core alone is imported by over 100 test files, about 375 s, and its fast check ran out of time on every change).
+    A suite with a part of its own (OWN_PART) is left to that part: nothing here builds the tools its tests need."""
     def seconds(jobs):
         return sum(durations.get(suite, {}).get(name, 1) for suite, name in jobs)
 
-    direct, imported = fast_selection(changed, suites)
+    direct, imported = fast_selection(changed, [s for s in suites if s not in OWN_PART.values()])
     taken, left = list(direct), {}
     room -= seconds(taken)
     for stem, jobs in sorted(imported.items(), key=lambda item: (seconds(item[1]), item[0])):
