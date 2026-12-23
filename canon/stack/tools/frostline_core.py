@@ -14355,7 +14355,10 @@ def cmd_cache_kick(a):
     if a.order_due:
         return _order_due_now()
     if a.after_down or a.retention:
-        return _after_down() if a.after_down else {'ok': True, 'retention': auto_gc()}
+        if a.after_down:
+            return _after_down()
+        asked = _cache_unasked()
+        return {'ok': True, **({'shared_cache': asked} if asked else {}), 'retention': auto_gc()}
     app = a.app or _runtime_settings_app()   # --build: the runtime's own Settings
     return _cache_kick_app(str(app)) if app else {'ok': False, 'message': 'no derived runtime: frostline setup'}
 
@@ -14374,6 +14377,18 @@ def _cache_ask(app: str, variant: str, why: str) -> dict[str, Any]:
     if not _cache_apart() and (full := _cache_no_room()) and _admitted_shared_cache() and not _refused_shared_cache():
         return {'state': 'admitted', 'note': f'the shared cache is there; another has no place: {full}'}
     return _cache_spawn(app, variant, why=why)
+
+
+def _cache_unasked() -> dict[str, Any] | None:
+    """An `up --no-wait` answers before its phone is ready, so nobody asks for the shared cache that the phone runs without: a machine whose
+    phones all start that way never got one. Asked for in the quiet minute after it (ports.JobRetention), by the rule of a plain `up`
+    (_cache_lazy), and only while such a phone is up: after a `down` the machine may be done, or about to be updated."""
+    try:
+        up = [s for k, s in stored_sessions().items()
+              if _session_device(k) not in (BG_DEVICE, LS_DEVICE) and s.get('state') == 'ready' and supervisor_alive(s)]
+        return _cache_lazy(max(up, key=lambda s: s.get('ready_at') or 0), None) if up and not _admitted_shared_cache() else None
+    except Exception as error:   # noqa: BLE001 - advisory: the clean-up after it still runs
+        return {'error': repr(error)[:200]}
 
 
 def _after_down():

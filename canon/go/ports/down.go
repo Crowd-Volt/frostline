@@ -145,7 +145,8 @@ type Job string
 const JobAfterDown Job = "after-down"
 
 // JobRetention is `frostline _cache-kick --retention`: the records' retention pass, started when one is due after a launch or a stop and
-// no phone starts beside it.
+// no phone starts beside it. It also asks for the shared cache that a phone started with `--no-wait` runs without: that `up` had answered
+// before anybody could know.
 const JobRetention Job = "retention"
 
 // JobCacheBuild is `frostline _cache-kick --build`: the shared-cache build of the runtime's own Settings, which `wait --for
