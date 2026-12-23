@@ -280,7 +280,7 @@ func bootSpec(a *schema.UpArgs) ports.BootSpec {
 	spec := ports.BootSpec{App: a.App, AppLogs: a.AppLogs, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts,
 		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType,
 		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FromDevice: a.FromDevice,
-		Idle: a.Idle, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
+		Idle: a.Idle, InstantNavigation: a.InstantNavigation, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
 		Location: a.Location, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm,
 		Posture: a.Posture, Profile: a.Profile, Queue: a.Queue, Runtime: a.Runtime,
 		Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,

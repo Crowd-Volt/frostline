@@ -163,12 +163,13 @@ func (o *options) check(seen map[string]bool) *refusal {
 	return nil
 }
 
-// load reads the export at path: a file, a folder that holds motion.jsonl or the ring's segments, or a take whose motion/ does.
-func load(path string) (*motion.Export, string, error) {
+// load reads the export at path: a file, a folder that holds motion.jsonl or the ring's segments, or a take whose motion/ does. The
+// last string is the take's own word on its pushes, when its device landed them at once (summary.json's navigation).
+func load(path string) (*motion.Export, string, string, error) {
 	has := func(dir, name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, path, &motion.ErrNoExport{Where: path}
+		return nil, path, "", &motion.ErrNoExport{Where: path}
 	}
 	dir, names := path, []string{"motion.jsonl", "frostline-motion.1.jsonl", "frostline-motion.jsonl"}
 	if !info.IsDir() {
@@ -198,8 +199,12 @@ func load(path string) (*motion.Export, string, error) {
 	}
 	src.TreeStart, _ = os.ReadFile(filepath.Join(dir, "tree-start.json")) //nolint:gosec // beside the export
 	src.TreeStop, _ = os.ReadFile(filepath.Join(dir, "tree-stop.json"))   //nolint:gosec // beside the export
+	var take struct{ Navigation string }
+	if raw, readErr := os.ReadFile(filepath.Join(path, "summary.json")); readErr == nil { //nolint:gosec // the caller's own take
+		_ = json.Unmarshal(raw, &take)
+	}
 	mo, err := motion.Load(src, dir)
-	return mo, dir, err
+	return mo, dir, take.Navigation, err
 }
 
 // reply is the answer, its keys in order.
@@ -263,10 +268,18 @@ func (r *reply) write(w io.Writer) error {
 
 // run answers the call.
 func run(o *options) (*reply, *refusal) {
-	mo, dir, err := load(o.Path)
+	mo, dir, navigation, err := load(o.Path)
 	if err != nil {
 		return nil, refused(err)
 	}
+	r, problem := answer(mo, dir, o)
+	if r != nil && navigation != "" {
+		r.set("navigation", navigation)
+	}
+	return r, problem
+}
+
+func answer(mo *motion.Export, dir string, o *options) (*reply, *refusal) {
 	if o.Stutter {
 		return stutter(mo, dir, o.Element)
 	}

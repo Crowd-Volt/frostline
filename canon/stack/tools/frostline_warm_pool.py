@@ -60,6 +60,7 @@ STANDBY_REFUSED = (
     ("status_bar_time", "--status-bar-time"),
     ("auto_allow_alerts", "--auto-allow-alerts"),
     ("app_logs", "--app-logs"),
+    ("instant_navigation", "--instant-navigation"),
     ("xct", "--xct"),
     ("dev", "--dev"),
     ("sigtrace", "--sigtrace"),
@@ -855,6 +856,7 @@ WARM_DEFAULT_ONLY = (
     "status_bar_941",
     "status_bar_time",
     "auto_allow_alerts",
+    "instant_navigation",
     "device_type",
     "posture",
     "runtime",  # ios27 R1c: a standby boots the default runtime; an opt-in one launches plain

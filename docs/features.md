@@ -112,6 +112,10 @@ d.tap("Take a photo");
 
 To allow every permission alert in CI, start the app with `frostline up MyApp --auto-allow-alerts`.
 
+**Skip the slides** when a run only wants the result: `frostline up MyApp --instant-navigation` lands pushes, pops and zooms at
+once. Sheets and the keyboard still move. It holds for that launch, `frostline status` names it, and so does every recording made
+on it.
+
 **Use an agent-device client (preview).** `frostline agent-device` lets an unmodified agent-device tool drive a Frostline
 device.
 

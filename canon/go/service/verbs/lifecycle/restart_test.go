@@ -212,7 +212,8 @@ func TestUpKeepsItsWordsForARelaunchAndNeverASecret(t *testing.T) {
 	}{
 		"words": {`{"target":"Demo","name":"n1","from_device":"x","clear_state":true,"minutes":9,"app_arg":["--a"]}`,
 			`"words":{"app_arg":["--a"],"minutes":9,"target":"Demo"}`, "from_device"},
-		"a secret": {`{"target":"Demo","app_arg":[{"secret":"TOKEN"}]}`, `{"up_words":{"webgl":"on"`, `"words":`},
+		"instant navigation": {`{"target":"Demo","instant_navigation":true}`, `"words":{"instant_navigation":true,"target":"Demo"}`, "name"},
+		"a secret":           {`{"target":"Demo","app_arg":[{"secret":"TOKEN"}]}`, `{"up_words":{"webgl":"on"`, `"words":`},
 	} {
 		args, err := decode(json.RawMessage(c.words))
 		if err != nil {

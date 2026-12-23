@@ -186,6 +186,28 @@ def _label_lock(label: str | None, host: Host) -> Generator[int | None]:
         os.close(fd)
 
 
+def _same_app(a: argparse.Namespace, host: Host, session: dict[str, Any]) -> bool:
+    """the app this call names is the one that runs"""
+    app = session.get("app") or {}
+    path = host._resolve_caller_app(a, a.target) if a.target else None
+    requested = (host.H.app_info(path) or {}).get("bundle_id") if path else None
+    if requested:
+        return bool(requested == app.get("bundle_id"))
+    running = host._holder(host.DEVICE, session)["app"]
+    names = (running, app.get("display"), app.get("bundle_id"))
+    return bool(
+        a.target
+        and any(name and host.H.norm(a.target) == host.H.norm(name) for name in names)
+    )
+
+
+def _wants_log_lines(a: argparse.Namespace, session: dict[str, Any]) -> bool:
+    """--app-logs is asked of an app that runs without it: only a launch turns the log lines on"""
+    return getattr(a, "app_logs", False) and "applogs" not in (
+        session.get("variant") or ""
+    ).split("+")
+
+
 def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     session = host.read_session()
     if (
@@ -196,20 +218,8 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
         and not session["standby"].get("claimed_at")
     ):
         return None
-    app = session.get("app") or {}
     running = host._holder(host.DEVICE, session)["app"]
-    target = a.target
-    path = host._resolve_caller_app(a, target) if target else None
-    requested = (host.H.app_info(path) or {}).get("bundle_id") if path else None
-    if requested:
-        same_app = requested == app.get("bundle_id")
-    else:
-        names = (running, app.get("display"), app.get("bundle_id"))
-        same_app = bool(
-            target
-            and any(name and host.H.norm(target) == host.H.norm(name) for name in names)
-        )
-    if not same_app:
+    if not _same_app(a, host, session):
         raise host.Fail(
             "busy", f"{running} is already running on this device.", running_app=running
         )
@@ -218,9 +228,12 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     if on != ([a.runtime] if getattr(a, "runtime", None) else []):  # not this runtime
         why = f"{running} is up on {on[0] if on else 'the default runtime'}, not the one asked for"
         raise host.Fail("busy", why + ": frostline down first.", running_app=running)
-    # only a launch turns the log lines on
-    if getattr(a, "app_logs", False) and "applogs" not in words:
+    if _wants_log_lines(a, session):
         why = f"{running} is up without its log lines"
+        raise host.Fail("busy", why + ": frostline down first.", running_app=running)
+    navigation = plan.navigation(session.get("variant"))
+    if getattr(a, "instant_navigation", False) and not navigation:
+        why = f"{running} is up with sliding pushes, not --instant-navigation"
         raise host.Fail("busy", why + ": frostline down first.", running_app=running)
     if session.get("state") != "ready":
         raise host.Fail("busy", f"{running} is still starting on this device.")
@@ -231,6 +244,7 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
         "session": session.get("id"),
         "device": host.DEVICE,
         "ready_by": session.get("ready_by"),
+        **({"navigation": navigation} if navigation else {}),
     }
 
 
@@ -519,6 +533,17 @@ def reserve_launch(
         nxt = host._next_down(h)
         if not host.DEVICE:
             nxt = host.busy_next()
+        if _wants_log_lines(a, s) and _same_app(a, host, s):
+            where = f" on device {host.DEVICE}" if host.DEVICE else ""
+            raise host.Fail(
+                "busy",
+                f"{h['app']} is up{where} without its log lines, and only a launch turns them on. End it and start it with --app-logs.",
+                session=s.get("id"),
+                device=host.DEVICE,
+                holders=[h],
+                next=f"{cmd} && {host._same_up_on_device(getattr(a, '_typed_argv', None), host.DEVICE)}",
+                why="--app-logs sets the app's environment, which a running app and a relaunch keep as it was.",
+            )
         raise host.Fail(
             "busy",
             "{} is already {} {}({}). End it first ({}), or start another on {}.".format(

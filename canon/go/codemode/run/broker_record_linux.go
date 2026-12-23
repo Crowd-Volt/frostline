@@ -31,7 +31,7 @@ const (
 
 // takeKeys are the take's own answer, as d.record's reply carries it.
 func takeKeys() []string {
-	return []string{"presented", "missed", "kept", "fps", "seconds", "clock", "scale", "time_scale", "note", "quality_note", "encode_status"}
+	return []string{"presented", "missed", "kept", "fps", "seconds", "clock", "scale", "time_scale", "navigation", "note", "quality_note", "encode_status"}
 }
 
 // take is d.record's take between its start and its stop.

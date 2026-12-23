@@ -81,6 +81,8 @@ def target_plan(args: UpArgs, target: str | None) -> LaunchTarget:
     variant = args.variant or ""
     if args.auto_allow_alerts and "alert" not in variant:
         variant = "+".join(filter(None, (variant, "alertallow")))
+    if args.instant_navigation and "instantnav" not in variant.split("+"):
+        variant = "+".join(filter(None, (variant, "instantnav")))
     if args.location:
         match = re.fullmatch(
             r"\s*(-?[0-9]{1,2}(?:\.[0-9]{1,8})?)\s*,\s*(-?[0-9]{1,3}(?:\.[0-9]{1,8})?)\s*",
@@ -96,6 +98,14 @@ def target_plan(args: UpArgs, target: str | None) -> LaunchTarget:
             )
         variant = "+".join(filter(None, (variant, f"location.{match[1]}_{match[2]}")))
     return LaunchTarget(target, idle, variant)
+
+
+# what an answer about a device started with `up --instant-navigation` says under "navigation" (Go's status.InstantNavigation)
+INSTANT_NAVIGATION = "instant: pushes, pops and zooms land at once (up --instant-navigation), which is not the motion a phone shows"
+
+
+def navigation(variant: str | None) -> str | None:
+    return INSTANT_NAVIGATION if "instantnav" in (variant or "").split("+") else None
 
 
 def development_variant(variant: str) -> str:

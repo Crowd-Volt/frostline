@@ -15,6 +15,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 sys.dont_write_bytecode = True
+import frostline_core as F  # noqa: E402
 import frostline_human as H  # noqa: E402
 from frostline_commands import up_effects  # noqa: E402
 
@@ -29,7 +30,9 @@ PRE = "FROSTLINE_CHILD_ENV_"
 
 
 class Fail(Exception):
-    pass
+    def __init__(self, cls: str, message: str, **fields: object) -> None:
+        super().__init__(cls, message)
+        self.message, self.fields = message, fields
 
 
 class AppLogs(unittest.TestCase):
@@ -68,8 +71,8 @@ class AppLogs(unittest.TestCase):
             {"variant": "lean"},
         )
 
-    def already(self, variant: str, app_logs: bool) -> dict[str, object]:
-        host = mock.Mock(DEVICE="d1", Fail=lambda cls, msg, **kw: Fail(cls, msg))
+    def host(self, variant: str) -> mock.Mock:
+        host = mock.Mock(DEVICE="d1", _DEV_ARG="d1", Fail=Fail)
         host.read_session.return_value = {
             "id": "s1",
             "state": "ready",
@@ -77,11 +80,16 @@ class AppLogs(unittest.TestCase):
             "variant": variant,
         }
         host.supervisor_alive.return_value = True
-        host._holder.return_value = {"app": "Demo"}
+        host._holder.return_value = {"app": "Demo", "device": "d1"}
         host._resolve_caller_app.return_value = None
+        host._down_cmd, host._next_down = F._down_cmd, F._next_down
+        host._same_up_on_device = F._same_up_on_device
         host.H.norm = str.lower
+        return host
+
+    def already(self, variant: str, app_logs: bool) -> dict[str, object]:
         a = argparse.Namespace(target="Demo", app_logs=app_logs)
-        got = up_effects.running_app_reply(a, host)
+        got = up_effects.running_app_reply(a, self.host(variant))
         assert got is not None
         return dict(got)
 
@@ -93,6 +101,37 @@ class AppLogs(unittest.TestCase):
             Fail, "without its log lines: frostline down first"
         ):
             self.already("lean", True)
+
+    def refused(self, variant: str, *typed: str) -> Fail:
+        """what `frostline --device d1 up TYPED` answers while the app is up"""
+        a = argparse.Namespace(
+            target=typed[0], app_logs="--app-logs" in typed, no_wait=False
+        )
+        a._typed_argv = list(typed)
+        intent = up_effects.LaunchIntent(
+            None, None, None, float("inf"), 0, None, {}, {}
+        )
+        with self.assertRaises(Fail) as got:
+            up_effects.reserve_launch(a, self.host(variant), intent)
+        return got.exception
+
+    def test_at_the_command_line_the_refusal_names_the_one_command(self) -> None:
+        no = self.refused("lean", "Demo", "--minutes", "9", "--app-logs")
+        self.assertEqual(
+            no.message,
+            "Demo is up on device d1 without its log lines, and only a launch turns them on. End it and start it with --app-logs.",
+        )
+        self.assertEqual(
+            no.fields["next"],
+            "frostline --device d1 down && frostline --device d1 up Demo --minutes 9 --app-logs",
+        )
+        for variant, typed in (
+            ("lean", ("Demo",)),  # nothing about log lines was asked
+            ("lean+applogs", ("Demo", "--app-logs")),  # it has them
+            ("lean", ("Other", "--app-logs")),  # another app holds the device
+        ):
+            with self.subTest(variant=variant, typed=typed):
+                self.assertNotIn("log lines", self.refused(variant, *typed).message)
 
 
 if __name__ == "__main__":

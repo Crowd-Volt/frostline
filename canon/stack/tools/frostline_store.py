@@ -692,6 +692,12 @@ def mounts_under(prefix: str) -> list[str]:
     ]
 
 
+def mount_id(fd: int) -> str:
+    """The mount fd is open on. A rename works within one mount only: two binds of one file system have one device and two mounts."""
+    with open(f"/proc/self/fdinfo/{fd}") as info:
+        return next(line.split()[1] for line in info if line.startswith("mnt_id:"))
+
+
 def unmount(view: Path) -> bool:
     """Unmount whatever is mounted at `view`; False when something stays. An idmapped bind of the same file system is no mount
     point to os.path.ismount (REVIEW-2112 3: `detach` answered ok and left every view mounted), so the kernel's table is read."""
@@ -826,8 +832,9 @@ def publish(args: argparse.Namespace) -> int:
     device code that runs as it) could write a moment ago, so each key is renamed into a folder only root can enter, made root's there
     through descriptors opened without following links (lock_tree), and given its name only after that succeeded; anything unusual
     refuses that key. Keys in use stay where they are (`kept`, no failure). Keys whose files are hard links of each other are all
-    taken before any of them is given its name. A descriptor an account process holds open on a file it wrote keeps its write
-    access to that file (inside that account's own published layers, never another account's)."""
+    taken before any of them is given its name. A state on another file system or mount than the store keeps all of its keys (`kept`
+    too: a container whose store is a tmpfs, issue #3). A descriptor an account process holds open on a file it wrote keeps its
+    write access to that file (inside that account's own published layers, never another account's)."""
     require_root()
     with open("/proc/sys/fs/protected_hardlinks") as handle:
         if handle.read().strip() != "1":
@@ -892,6 +899,11 @@ def publish(args: argparse.Namespace) -> int:
         folders.append(kfd)
         if os.fstat(kfd).st_uid != account:
             continue
+        apart = (
+            None
+            if mount_id(kfd) == mount_id(stagefd)
+            else f"on another file system or mount than {store}.a: a layer moves only by a rename (a copy is not what its seal was made for), so it stays and works in the account's state"
+        )
         for name in sorted(os.listdir(kfd)):
             key = f"{rel}/{name}"
             try:
@@ -906,10 +918,9 @@ def publish(args: argparse.Namespace) -> int:
                     kfd
                 ).st_dev or is_empty_dir(kfd, name):
                     continue  # a mount point, or the empty one of a store key
-                if os.fstat(dfd).st_dev != entry.st_dev:
-                    die(
-                        f"{state} and the store {store} are on different file systems: a layer cannot move (a copy is not what its seal was made for)"
-                    )
+                if apart:
+                    kept[key] = apart
+                    continue
                 source = os.path.realpath(f"/proc/self/fd/{kfd}") + "/" + name
                 if mounts_under(source):
                     refused[key] = "a mount inside the key"

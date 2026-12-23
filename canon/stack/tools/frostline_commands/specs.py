@@ -2070,6 +2070,12 @@ class UpArgs:
         action="store_true",
         help="the app's Logger and os_log lines, debug ones too, in frostline logs --native, and its print lines at once in logs --app-stdout, as Xcode's console shows them (default: only NSLog lines come at once; the system log is off in the app)",
     )
+    instant_navigation: bool = flag(
+        False,
+        "--instant-navigation",
+        action="store_true",
+        help="pushes, pops and zooms land at once, for runs that only want the result; not for judging motion (this launch only; sheets still move)",
+    )
     keychain: bool = flag(
         False,
         "--keychain",

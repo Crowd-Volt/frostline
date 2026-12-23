@@ -215,6 +215,7 @@ Flags
                                 logs --native, and its print lines at once in logs --app-stdout,
                                 as Xcode's console shows them (default: only NSLog lines come at
                                 once; the system log is off in the app)
+  --instant-navigation          pushes, pops and zooms land at once; not for motion
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only
   --take-over-data SESSION      end the session that holds the app's data, then start
