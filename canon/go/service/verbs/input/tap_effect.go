@@ -1,6 +1,7 @@
 package inputverbs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -152,6 +153,8 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 		switch {
 		case effect.TargetHittable != nil && !*effect.TargetHittable:
 			effect.Note = "no effect: nothing tappable is at that point"
+		case effect.TreeChanged == nil && effect.Unjudged != "":
+			effect.Note = "no effect seen: the screen did not change, but " + effect.Unjudged
 		default:
 			effect.Note = "no effect: neither the screen nor the tree changed"
 		}
@@ -201,19 +204,34 @@ func interfaceMotion(display model.Geometry, before *tapservice.Screen, moving *
 }
 
 // compareScreens fills tree_changed and navigated. Labels inside the looping region are an animation's, so they say nothing
-// about navigation. explain adds navigated_by, Python's FROSTLINE_STAGES diagnostic.
+// about navigation. When a part of either screen was not read, both stay unknown, unless what was read proves another screen. explain
+// adds navigated_by, Python's FROSTLINE_STAGES diagnostic.
 func compareScreens(effect *tapEffect, before, after *tapservice.Screen, moving *model.Rect, explain bool) {
-	changed := before.Signature != after.Signature
 	was, now := locator.NavOf(locator.Outside(before.Nodes, moving)), locator.NavOf(locator.Outside(after.Nodes, moving))
-	reason := locator.NavChanged(&was, &now, navLabelChanges)
+	reason := locator.NavProven(&was, &now, navLabelChanges, service.NavEvidence(before.Cut, after.Cut))
 	navigated := reason != ""
-	effect.TreeChanged, effect.Navigated = &changed, &navigated
+	effect.TreeChanged, effect.Navigated = treeChanged(before, after), &navigated
+	if cut := cmp.Or(after.Cut, before.Cut); cut != nil && !navigated {
+		effect.Navigated, effect.Unjudged = nil, cut.Unread()
+	} else if cut != nil {
+		effect.TreeChanged = &navigated
+	}
 	if explain {
 		effect.NavigatedBy = json.RawMessage("null")
 		if navigated {
 			effect.NavigatedBy = json.RawMessage(strconv.Quote(reason))
 		}
 	}
+}
+
+// treeChanged says whether the app's elements differ, nil when a part of either screen was not read: two reads of one screen can end
+// at different places.
+func treeChanged(before, after *tapservice.Screen) *bool {
+	if before.Cut != nil || after.Cut != nil {
+		return nil
+	}
+	changed := before.Signature != after.Signature
+	return &changed
 }
 
 // aimedAt says what was under the tapped point before the input.
@@ -229,6 +247,9 @@ func aimedAt(effect *tapEffect, before *tapservice.Screen, point model.Point, mo
 		return
 	}
 	element, found := locator.At(before.Elements, point.X, point.Y)
+	if !found && before.Cut != nil {
+		return // what is there may not have been read
+	}
 	covered := found && element.CoveredAtPoint(point.X, point.Y)
 	hittable := found && !covered
 	effect.TargetHittable = &hittable
@@ -279,8 +300,9 @@ func judgeAfterAnimation(ctx context.Context, runner *tapservice.Runner, device 
 	}
 	effect.JudgedAfterAnimation = true
 	if after := readScreen(ctx, device); before != nil && after != nil {
-		changed := is(effect.TreeChanged) || before.Signature != after.Signature
-		effect.TreeChanged = &changed
+		if changed := treeChanged(before, after); !is(effect.TreeChanged) {
+			effect.TreeChanged = changed
+		}
 	}
 	return !effect.ScreenChanged && !is(effect.TreeChanged), watch.Seen
 }

@@ -350,14 +350,14 @@ static CVTouchEventRef make_touch(uint32_t context, double x, double y, int phas
  * hand (collection) event carries the union of the fingers' change masks and the centroid of the fingers in contact; each finger
  * child has its own index/identity (2 + slot, so the single-finger path's index 2 is slot 0) and its own range/touch, and the
  * BKS digitizer attributes list one path per finger (pathIndex = the finger's index), all with the hit-test location of the
- * finger. */
-struct cv_finger { double x, y; uint32_t slot, phase; };
+ * finger. edge: the finger's HID edge flags (screen_geometry.h fl_edge_of_touch), on its own event and on the hand's. */
+struct cv_finger { double x, y; uint32_t slot, phase, edge; };
 static CVTouchEventRef make_multitouch(uint32_t context, const struct cv_finger *fingers, uint32_t n, uint64_t ticks,
                                        double initial_seconds, uint64_t sender_id, char *stage, size_t capacity) {
     uint32_t hand_mask = 0; double cx = 0, cy = 0; int active = 0;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t ph = fingers[i].phase;
-        hand_mask |= ph == 0 ? 0x23 : ph == 1 ? 0x04 : ph == 2 ? 0x27 : 0;
+        hand_mask |= (ph == 0 ? 0x23 : ph == 1 ? 0x04 : ph == 2 ? 0x27 : 0) | fingers[i].edge;
         if (ph != 2) { cx += fingers[i].x; cy += fingers[i].y; ++active; }
     }
     if (active) { cx /= active; cy /= active; } else { cx = fingers[0].x; cy = fingers[0].y; }
@@ -370,7 +370,7 @@ static CVTouchEventRef make_multitouch(uint32_t context, const struct cv_finger 
     Class pathClass = NSClassFromString(@"BKSHIDEventDigitizerPathAttributes");
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t ph = fingers[i].phase, idx = 2 + fingers[i].slot; BOOL on = ph != 2;
-        uint32_t mask = ph == 0 ? 0x23 : ph == 1 ? 0x04 : ph == 2 ? 0x27 : 0;
+        uint32_t mask = (ph == 0 ? 0x23 : ph == 1 ? 0x04 : ph == 2 ? 0x27 : 0) | fingers[i].edge;
         CVTouchEventRef finger = make_finger(ticks, idx, mask, fingers[i].x, fingers[i].y, on, -1);
         if (!finger) { CFRelease(hand); snprintf(stage, capacity, "iohid-finger-constructor"); return NULL; }
         IOHIDEventSetTimeStamp(finger, ticks);
@@ -863,6 +863,8 @@ static int publish_appearance(struct injector *i, int plan_index, uint32_t style
  * is kept, not the point: hit-testing the touch-down point again fails once the sheet under the finger has moved. */
 static pthread_mutex_t touch_anchor_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { int active, routed; struct cv_iohid_route route; } touch_anchor;
+/* the edge flags of the fingers that are down, by slot (one finger alone is slot 0): a live drag's moves come in later plans */
+static uint32_t plan_edges[CV_MAX_FINGERS];
 
 static void plan_touch_phases(const struct cv_plan *plan, int *touches, int *lifts) {
     *touches = *lifts = 0;
@@ -948,7 +950,8 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             struct cv_finger f[CV_MAX_FINGERS]; uint32_t n = s->arg; int downs = 0, ups = 0;
             for (uint32_t j = 0; j < n; ++j) {
                 const struct cv_plan_step *q = &plan->steps[k + 1 + j];
-                f[j] = (struct cv_finger){q->x + rdx, q->y + rdy, q->arg, q->reserved};   /* C69: rdx/rdy */
+                f[j] = (struct cv_finger){q->x + rdx, q->y + rdy, q->arg, q->reserved,   /* C69: rdx/rdy */
+                    fl_edge_of_touch(&plan_edges[q->arg], (int)q->reserved, q->x, q->y)};   /* the display point, before any turn */
                 if (i != &routed) display_to_scene(&f[j].x, &f[j].y);                    /* C90 */
                 downs += q->reserved == 0; ups += q->reserved == 2;
             }
@@ -1004,7 +1007,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             double tx = s->x + rdx, ty = s->y + rdy;   /* C69: rdx/rdy */
             if (i != &routed) display_to_scene(&tx, &ty);   /* C90 */
             event = make_touch(context, tx, ty, phase, ticks, initial_seconds, sender_id,
-                               attribute_stage, sizeof(attribute_stage), -1, 0);
+                               attribute_stage, sizeof(attribute_stage), -1, fl_edge_of_touch(&plan_edges[0], phase, s->x, s->y));
             if (phase == 1) ++moves;
             if (phase == 2) { to_x = s->x; to_y = s->y; }
             if (!event) {

@@ -1,6 +1,7 @@
 package inputverbs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -339,10 +340,12 @@ func EdgeDrag(display model.Geometry, orientation model.Orientation) (edge, poin
 
 // stepBack is one back in flight: the screen before it, and what has been seen since.
 type stepBack struct { //nolint:govet // read order
-	obs   ports.Observer
-	was   locator.NavSnapshot
-	tiles []uint32
-	share float64
+	obs ports.Observer
+	was locator.NavSnapshot
+	// wasCut and cut are what was not read of the screen before the input, and of the newest one.
+	wasCut, cut *observe.TreeCut
+	tiles       []uint32
+	share       float64
 	// millisecond is one app millisecond on the host.
 	millisecond time.Duration
 }
@@ -380,14 +383,15 @@ func (s *stepBack) awaitPresent(ctx context.Context, most time.Duration) {
 	_ = sampler.Pause(ctx, max(0, min(backSample, most)-time.Since(began)))
 }
 
-// look reads the whole screen and says why it is another one than before, or "".
+// look reads the whole screen and says why it is another one than before, or "". A part that was not read proves nothing.
 func (s *stepBack) look(ctx context.Context) (string, error) {
 	screen, err := s.obs.Read(ctx, false)
 	if err != nil {
 		return "", fmt.Errorf("read the screen after back: %w", err)
 	}
 	now := locator.NavOf(screen.Locator)
-	return locator.NavChanged(&s.was, &now, 0), nil
+	s.cut = screen.Cut
+	return locator.NavProven(&s.was, &now, 0, service.NavEvidence(s.wasCut, s.cut)), nil
 }
 
 // until looks until the screen is another one or deadline has passed; it always looks at least once. looks counts them.
@@ -513,7 +517,7 @@ func (h *Back) run(ctx context.Context, o *opened, force bool) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	step := &stepBack{obs: obs, was: locator.NavOf(before.Locator), millisecond: millisecond}
+	step := &stepBack{obs: obs, was: locator.NavOf(before.Locator), wasCut: before.Cut, millisecond: millisecond}
 	if tiles, _, tileErr := obs.Tiles(ctx, false); tileErr == nil {
 		step.tiles = tiles.Tiles
 	}
@@ -582,7 +586,7 @@ func (h *Back) run(ctx context.Context, o *opened, force bool) (Reply, error) {
 	call.Stages.Add("back_wait", time.Since(mark))
 	reply.Share = number(math.RoundToEven(step.share*1000) / 1000)
 	if by == "" {
-		failed := didNotNavigate(reply, step.share, aim.how)
+		failed := didNotNavigate(reply, step.share, aim.how, cmp.Or(step.cut, step.wasCut))
 		if covered != nil { // the hit test was right after all
 			failed.message += "; the hit test had said " + coverName(covered.by) + " covers the back control"
 		}
@@ -606,10 +610,15 @@ func seconds(took time.Duration) json.Number {
 }
 
 // didNotNavigate is the failure of a step that left the app on the same screen: changed pixels, nothing to go back to, or
-// nothing at all.
-func didNotNavigate(reply *backReply, share float64, how string) *backFailure {
+// nothing at all. cut is what was not read of the screens before and after it: then nobody can say whether the app went back.
+func didNotNavigate(reply *backReply, share float64, how string, cut *observe.TreeCut) *backFailure {
 	out := &backFailure{reply: reply, sent: true, known: true, kind: "not-navigated", class: service.ClassNotNavigated}
 	switch {
+	case cut != nil:
+		out.kind, out.class, out.next, out.screenChanged = "timeout", service.ClassTimeout, backTimeoutNext, share >= backChangeShare
+		out.message = "cannot say whether the app went back: " + cut.Unread() +
+			"; the back input had been sent: check the screen before you repeat it"
+		out.extra = map[string]any{"navigated": nil, "truncated": true}
 	case share >= backChangeShare:
 		out.screenChanged, out.next = true, notNavigatedNext
 		out.message = "the screen changed but did not navigate back (its back controls, title and labels are the same)"

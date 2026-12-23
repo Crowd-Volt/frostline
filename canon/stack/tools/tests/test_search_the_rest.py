@@ -264,6 +264,161 @@ class Taps(unittest.TestCase):
                 self.assertLessEqual(len(screen.extras), most)
 
 
+class Slow(Screen):
+    """A screen of one look, of which a slow part is left out: for GONE looks, then it is there."""
+
+    looks = (("Home",),)
+    end = 1
+    gone = 99
+
+    def tree(
+        self, _s: object, all_nodes: bool = False, extra: str = "", **more: object
+    ) -> dict[str, object]:
+        reply = super().tree(_s, all_nodes, extra, **more)
+        if len(self.extras) <= self.gone:
+            return reply | {"ax_skipped": 1, "ax_slow": ["Shop.Map"]}
+        return reply | {"nodes": [node(0, "Home"), node(1, "Map")]}
+
+
+class Conditions(unittest.TestCase):
+    """runFlow when: what a part that was not read may hide decides nothing"""
+
+    def when(self, screen: Screen, **when: object) -> tuple[bool, str | None]:
+        env = mock.Mock(secret_values=list)
+        with (
+            screen.patched(),
+            mock.patch.object(F.MAE, "substitute", lambda value, *a: value),
+        ):
+            return F._flow_when({"id": "x"}, when, env, {})
+
+    def test_visible_reads_on_to_the_end_of_the_screen(self) -> None:
+        self.assertEqual(self.when(Screen(), visible={"text": "Save"}), (True, None))
+        self.assertEqual(
+            self.when(Screen(), visible={"text": "Nope"}),
+            (False, "visible {'text': 'Nope'}"),
+        )
+        holds, why = self.when(Slow(), visible={"text": "Nope"})
+        self.assertFalse(holds)
+        self.assertIn("but part of the app was not read: Shop.Map", str(why))
+
+    def test_a_screen_without_an_end_is_not_read_for_ever(self) -> None:
+        screen = Screen()
+        screen.looks, screen.end = (("Home",),) * 50, 50
+        holds, why = self.when(screen, visible={"text": "Nope"})
+        self.assertFalse(holds)
+        self.assertIn("no time for all of it", str(why))
+        self.assertLessEqual(len(screen.extras), 7)  # 10 s of looks that take 2 s
+
+    def test_not_visible_needs_the_whole_screen(self) -> None:
+        for screen, says in ((Screen(), "no time for all of it"), (Slow(), "Shop.Map")):
+            with self.assertRaises(F.StepFailed) as failed:
+                self.when(screen, notVisible={"text": "Save"})
+            self.assertIn("cannot say that", str(failed.exception))
+            self.assertIn(says, str(failed.exception))
+            self.assertEqual(
+                self.when(
+                    type(screen)(), notVisible={"text": "Save"}, allowUnread=True
+                ),
+                (True, None),
+            )
+
+    def test_not_visible_waits_for_a_part_that_comes_back(self) -> None:
+        for label, holds in (("Map", False), ("Nope", True)):
+            screen = Slow()
+            screen.gone = 3
+            self.assertEqual(self.when(screen, notVisible={"text": label})[0], holds)
+
+    def test_a_whole_screen_is_answered_as_ever(self) -> None:
+        screen = Slow()
+        screen.gone = 0
+        self.assertEqual(self.when(screen, notVisible={"text": "Nope"}), (True, None))
+        self.assertEqual(len(screen.extras), 1)
+
+    def test_allow_unread_is_no_condition_of_its_own(self) -> None:
+        wrong: list[dict[str, object]] = [
+            {},
+            {"allowUnread": True},
+            {"visible": "A", "unread": True},
+        ]
+        for when in wrong:
+            with self.assertRaises(F.FlowSpecError):
+                self.parsed(when)
+        self.parsed({"notVisible": "A", "allowUnread": True})
+
+    def parsed(self, when: dict[str, object]) -> None:
+        step = {"runFlow": {"when": when, "commands": [{"tapOn": "B"}]}}
+        F.flow_parse(
+            [step],
+            Path("/x/flow.yaml"),
+            [],
+            {},
+            {"files": 0, "commands": F.collections.Counter()},
+            {},
+        )
+
+
+class Scrolls(unittest.TestCase):
+    """scrollUntilVisible: a swipe takes away what was not read yet"""
+
+    def scroll(self, screen: Screen, label: str) -> tuple[list[str], Any]:
+        swipes = list[str]()
+        step = {"cmd": "scrollUntilVisible", "arg": {"element": {"text": label}}}
+        with (
+            screen.patched(),
+            mock.patch.multiple(
+                F,
+                screen_size=lambda *a, **k: (402, 874),
+                flow_swipe=lambda s, way, ms: swipes.append(way),
+                flow_settle=lambda *a, **k: True,
+            ),
+        ):
+            try:
+                return swipes, F._flow_step({}, step, None, {"session": {"id": "x"}})
+            except F.StepFailed as failed:
+                return swipes, str(failed)
+
+    def test_the_rest_of_the_screen_is_read_before_a_swipe(self) -> None:
+        swipes, out = self.scroll(Screen(), "Save")
+        self.assertEqual((swipes, out["swipes"]), ([], 0))
+
+    def test_a_screen_without_an_end_holds_no_swipe_back(self) -> None:
+        screen = Screen()
+        screen.looks, screen.end = (("Home",),) * 50, 50
+        with screen.patched():
+            hits, unread = F.flow_pass({"id": "x"}, {"text": "Nope"})
+        self.assertEqual(hits, [])
+        self.assertIn("no time for all of it", unread)
+        self.assertLessEqual(len(screen.extras), 6)  # 10 s of looks that take 2 s
+
+    def test_what_may_have_been_passed_is_said(self) -> None:
+        swipes, out = self.scroll(Slow(), "Nope")
+        self.assertGreater(len(swipes), 1)
+        self.assertIn(
+            "it may have been passed: part of the app was not read: Shop.Map", out
+        )
+        swipes, out = self.scroll(Screen(), "Nope")
+        self.assertGreater(len(swipes), 0)
+        self.assertNotIn("passed", out)
+
+
+class FromTheEnd(unittest.TestCase):
+    def test_the_last_match_needs_the_whole_screen(self) -> None:
+        for screen, index, found in (
+            (Screen(), -1, False),
+            (Screen(), 0, True),
+            (Slow(), -1, False),
+        ):
+            with screen.patched():
+                node_, _ = F.flow_find({}, {"text": "Home", "index": index}, 3)
+            self.assertEqual(node_ is not None, found, index)
+        whole = Slow()
+        whole.gone = 0
+        with whole.patched():
+            for index, found in ((-1, True), (-2, False), (1, False)):
+                node_, _ = F.flow_find({}, {"text": "Home", "index": index}, 3)
+                self.assertEqual(node_ is not None, found, index)
+
+
 class Expect(unittest.TestCase):
     def check(
         self, visible: list[str], gone: list[str], navigated: bool = False

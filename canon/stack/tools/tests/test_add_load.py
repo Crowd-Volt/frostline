@@ -45,11 +45,11 @@ class LoadGate(unittest.TestCase):
         with mock.patch.object(fl, 'stored_sessions', return_value={}), mock.patch.object(fl, 'REORDER_LOAD_MAX', 0.75), \
                 mock.patch.object(fl.os, 'sched_getaffinity', return_value={0, 1, 2, 3}):
             with mock.patch.object(fl.os, 'getloadavg', return_value=(5.6, 5.0, 4.0)):
-                self.assertFalse(fl._fg_quiet(0)[0])
+                self.assertFalse(fl._fg_quiet()[0])
             with mock.patch.object(fl.os, 'getloadavg', return_value=(1.0, 1.0, 1.0)):
-                self.assertTrue(fl._fg_quiet(0)[0])
+                self.assertTrue(fl._fg_quiet()[0])
             with mock.patch.object(fl, 'REORDER_LOAD_MAX', 0), mock.patch.object(fl.os, 'getloadavg', return_value=(9.0, 9.0, 9.0)):
-                self.assertTrue(fl._fg_quiet(0)[0])                       # 0 = gate off
+                self.assertTrue(fl._fg_quiet()[0])                       # 0 = gate off
 
     def test_an_unclaimed_standby_is_quiet(self) -> None:
         """#3334: add leaves every new build's order record to this pass; a warm-pool standby (booted after any down) kept the
@@ -59,9 +59,9 @@ class LoadGate(unittest.TestCase):
         claimed = dict(standby, state='ready', standby={'pool': True, 'claimed_at': old})
         with mock.patch.object(fl, 'REORDER_LOAD_MAX', 0), mock.patch.object(fl, 'supervisor_alive', return_value=True):
             with mock.patch.object(fl, 'stored_sessions', return_value={'p3': standby}):
-                self.assertTrue(fl._fg_quiet(0)[0])
+                self.assertTrue(fl._fg_quiet()[0])
             with mock.patch.object(fl, 'stored_sessions', return_value={'p3': claimed}):
-                self.assertFalse(fl._fg_quiet(0)[0])                      # claimed: somebody's device
+                self.assertFalse(fl._fg_quiet()[0])                      # claimed: somebody's device
 
 
 if __name__ == '__main__':

@@ -214,6 +214,9 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 			}
 		}
 		if len(hits) != 0 && !w.gone {
+			if w.evidence != nil && w.evidence.Unread != "" && !flag(w.args.AllowUnread) {
+				return nil, w.notNew()
+			}
 			return w.found(candidates, hits, &look, polls), nil
 		}
 		if haveScreen && w.gone && len(hits) == 0 && (screen.Cut == nil || flag(w.args.AllowUnread)) {
@@ -332,6 +335,9 @@ func (w *waiter) found(candidates []observe.Node, hits []int, screen *ports.Scre
 		set("matches", len(hits))
 	if w.evidence != nil {
 		out.set("new_since", w.evidence.Kind) // --new: the input whose screen was the baseline (a wait is never one)
+		if w.evidence.Unread != "" {
+			out.set("note", "of the screen before the last action, "+w.evidence.Unread+", so the label may be an old one ("+observe.AllowUnread+" accepts that)")
+		}
 	}
 	return out
 }
@@ -359,6 +365,14 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 		answer.set("truncated", true).set("note", note+acceptedUnread(screen.Cut))
 	}
 	return answer
+}
+
+// notNew is the failure of wait --new whose label is on the screen, when the screen before the last input was not read whole.
+func (w *waiter) notNew() *service.Failure {
+	label := quote(w.label) + containsFlag(w.contains)
+	return fail("expectation", fmt.Sprintf("cannot say that %s is new: of the screen before the last action, %s", observe.PyRepr(w.label), w.evidence.Unread)).
+		With("new_since", encode(w.evidence.Kind)).With("truncated", encode(true)).
+		With("next", encode(fmt.Sprintf("frostline wait %s   (it is on the screen now); frostline wait %s --new %s takes it for new", label, label, observe.AllowUnread)))
 }
 
 // acceptedUnread is what an answer that a label is gone says when a part of the screen was not read and the caller accepted that.

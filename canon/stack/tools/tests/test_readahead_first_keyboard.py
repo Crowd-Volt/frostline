@@ -416,16 +416,19 @@ class CapturePass(unittest.TestCase):
                 DEVICE="d1",
                 _bg_busy=lambda: False,
                 _bg_record=lambda: {"state": "done", "app": "/s"},
-                _order_stale_edit=lambda fn: [],
+                _order_stale=lambda: [],
             ),
             mock.patch.object(
                 F, "_cache_spawn", return_value={"state": "building"}
             ) as spawn,
         ):
+            self.addCleanup(lambda: F.BG_DUE.unlink(missing_ok=True))
+            out = F._cache_reorder_kick()
+            assert out is not None
             self.assertEqual(
-                F._cache_reorder_kick(), {"state": "building", "keyboard": "missing"}
+                (out["state"], out["apps"]), ("due", ["the first keyboard"])
             )
-            self.assertTrue(spawn.call_args.kwargs["reorder_only"])
+            spawn.assert_not_called()  # the core starts it after a long pause
             (self.ra_dir / F.KBD_LAST).write_text(
                 json.dumps({"generation": K1, "tries": F.KBD_TRIES})
             )
@@ -450,7 +453,7 @@ class CapturePass(unittest.TestCase):
         caller = {"FROSTLINE_CALLER": "member", "KEEP": "1"}
         with mock.patch.multiple(
             F,
-            _wait_fg_quiet=lambda deadline: True,
+            _order_held=lambda: None,
             _bg_launch=launch,
             _bg_cpus=lambda: "6-7",
         ):
@@ -541,7 +544,7 @@ class CapturePass(unittest.TestCase):
         with (
             mock.patch.multiple(
                 F,
-                _wait_fg_quiet=lambda deadline: quiet,
+                _order_held=lambda: None if quiet else "devices are up: mine",
                 _bg_launch=launch,
                 _bg_cpus=lambda: "6-7",
                 AGENT_ROOT=devices,
@@ -570,7 +573,7 @@ class CapturePass(unittest.TestCase):
 
     def test_a_busy_host_launches_nothing_and_counts_no_try(self) -> None:
         row, argvs, _ = self.run_pass(quiet=False)
-        self.assertEqual(row, {"skipped": "the host stayed busy"})
+        self.assertEqual(row, {"skipped": "devices are up: mine"})
         self.assertEqual(argvs, [])
         self.assertFalse((self.ra_dir / F.KBD_LAST).exists())
 

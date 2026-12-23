@@ -71,8 +71,8 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	LoadNow func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	// Price is the cost model's prediction for one active device of an app (ports.AppPricer); nil: the prior.
 	Price func(ctx context.Context, key load.Key) load.Prediction
-	// atStart is the host's own work the lifecycle family starts with the core (ReadsOf: a host with Start); nil: none.
-	atStart    func(ctx context.Context)
+	// atStart is the host's own work the lifecycle family starts with the core (ports.HostWork.Start); nil: none.
+	atStart    func(ctx context.Context, each func(ctx context.Context))
 	ServiceUID uint32
 }
 
@@ -200,12 +200,26 @@ func psFailure(c *service.Request, class service.Class, message, next string) se
 
 // ForegroundLive is frostline_core._bg_fg_live: a session of any device but the background one is booting or running.
 func (r *Reads) ForegroundLive(ctx context.Context) (bool, error) {
+	return r.anyLive(ctx, func(*stored) bool { return true })
+}
+
+// DeviceUp is frostline_core._fg_quiet's rule for a device that is up: as ForegroundLive, without the warm pool's standbys nobody took
+// (_free_standby).
+func (r *Reads) DeviceUp(ctx context.Context) (bool, error) {
+	return r.anyLive(ctx, func(s *stored) bool {
+		standby := obj(s.doc, "standby")
+		claimed, _ := fnum(standby, "claimed_at")
+		return len(standby) == 0 || claimed != 0
+	})
+}
+
+func (r *Reads) anyLive(ctx context.Context, counts func(*stored) bool) (bool, error) {
 	all, err := r.load(ctx)
 	if err != nil {
 		return false, err
 	}
 	for _, s := range all {
-		if s.key != bgDevice && s.alive && !terminal(str(s.doc, "state")) {
+		if s.key != bgDevice && s.alive && !terminal(str(s.doc, "state")) && counts(s) {
 			return true, nil
 		}
 	}

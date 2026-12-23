@@ -154,6 +154,23 @@ static inline int fl_synth_point(double nx, double ny, double *display_x, double
     *display_x = x; *display_y = y;
     return 0;
 }
+/* The HID edge flags of a touch that starts at the display point (x, y): what a digitizer says of a finger that comes in over the
+ * edge. UIKit reads them, not the place: without them UIScreenEdgePanGestureRecognizer fails at the first touch, so an app's own
+ * edge swipe never begins and Back by swipe is left to the slower swipe over the content (MEASURED 26.5). The rule is Recap's own
+ * for its synthetic touches (-[RCPSyntheticEventStream _isEdgePoint:getMask:], 26.5): the outer hundredth of the portrait display
+ * on each side, one flag a side, and 0x40000 with any of them. MEASURED with XCTest: a drag from x = 0 carries 0x8040000. */
+static inline uint32_t fl_edge_flags(double x, double y) {
+    double nx = x / FL_SCREEN_PT_W, ny = y / FL_SCREEN_PT_H;
+    uint32_t f = (nx < 0.01 ? 0x8000000u : 0) | (ny < 0.01 ? 0x2000000u : 0) | (nx > 0.99 ? 0x4000000u : 0) | (ny > 0.99 ? 0x1000000u : 0);
+    return f ? f | 0x40000u : 0;
+}
+/* The flags belong to the touch: decided at its down (phase 0), said again by each of its events, gone after its up (phase 2). */
+static inline uint32_t fl_edge_of_touch(uint32_t *kept, int phase, double x, double y) {
+    if (phase == 0) *kept = fl_edge_flags(x, y);
+    uint32_t f = *kept;
+    if (phase == 2) *kept = 0;
+    return f;
+}
 /* #1752: the keyboard window's context (UIWindowLevel 1e7; band, as %g prints it) is hosted on DisplayHost's UNROTATED panel in
  * a rotated composition (UIKit turns the keyboard inside its own window, as SpringBoard's panel does), not inside the rotated
  * scene layer. genuine_ca_output.m hosts by this band; the touch injector delivers by where the context is hosted. */

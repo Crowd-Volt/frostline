@@ -96,6 +96,8 @@ func TestSoloIsNamedOnlyForAStop(t *testing.T) {
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Start(t.Context(), as, ports.JobRetention) }},
 		{name: "a cache-ready wait's build", as: ports.RunAs{}, want: "_cache-kick --build",
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Start(t.Context(), as, ports.JobCacheBuild) }},
+		{name: "a recording that is due", as: ports.RunAs{}, want: "_cache-kick --order-due",
+			do: func(r Runtime, as ports.RunAs) { _, _ = r.Start(t.Context(), as, ports.JobOrderDue) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := &recorder{}

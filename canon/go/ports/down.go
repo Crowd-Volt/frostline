@@ -140,8 +140,8 @@ type Stopper interface {
 // when it runs.
 type Job string
 
-// JobAfterDown is `frostline _cache-kick --after-down`: after a foreground stop that ended clean, outside a developer overlay, an
-// order-record pass that left apps pending starts again, and the records' retention pass runs if one is due.
+// JobAfterDown is `frostline _cache-kick --after-down`: after a foreground stop that ended clean, outside a developer overlay, the
+// recordings an order-record pass left pending are noted as due, and the records' retention pass runs if one is due.
 const JobAfterDown Job = "after-down"
 
 // JobRetention is `frostline _cache-kick --retention`: the records' retention pass, started after a launch's answer when one is due.
@@ -150,6 +150,22 @@ const JobRetention Job = "retention"
 // JobCacheBuild is `frostline _cache-kick --build`: the shared-cache build of the runtime's own Settings, which `wait --for
 // cache-ready` starts when it finds no cache, no build and no failed one (a first launch that did not run left none).
 const JobCacheBuild Job = "cache-build"
+
+// JobOrderDue is `frostline _cache-kick --order-due`: a hidden load-order recording whose noted time has come (AGENT/bgcache.due)
+// starts if no device was used lately; else the job notes a later time.
+const JobOrderDue Job = "order-due"
+
+// DueStarter starts the hidden load-order recordings whose noted time has come (JobOrderDue). The core asks it once a minute, on a tick
+// it has anyway (HostWork): the recordings wait for a long pause, and no process runs and no lock is held for that wait.
+type DueStarter interface {
+	StartDue(ctx context.Context)
+}
+
+// HostWork is what a host keeps doing while the core serves, started with it on its context. Start must not block. The host calls EACH
+// (nil: nothing) about once a minute.
+type HostWork interface {
+	Start(ctx context.Context, each func(ctx context.Context))
+}
 
 // AfterLaunch is what follows a launch's answer: the records' retention pass when one is due (JobRetention), started through the
 // same launcher, one job at a time with the one that follows a clean stop.

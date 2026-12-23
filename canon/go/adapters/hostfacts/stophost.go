@@ -113,6 +113,8 @@ type StopHelpers interface {
 type StopRecords interface {
 	OfDevice(ctx context.Context, device string) ([]byte, bool, error)
 	ForegroundLive(ctx context.Context) (bool, error)
+	// DeviceUp is ForegroundLive without the warm pool's standbys nobody took.
+	DeviceUp(ctx context.Context) (bool, error)
 }
 
 func (s *Stopper) now() time.Time {

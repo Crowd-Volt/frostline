@@ -94,8 +94,9 @@ measured), and `at_devices` says which.
 
 Two things on the box would otherwise land in these windows, and the bench waits them out:
 
-- **The kit's background work.** The first launch of a newly added build starts a load-order pass. That pass waits for
-  a quiet box and then boots a device of its own; an update can start a shared-cache build too. Before the cold up,
+- **The kit's background work.** The first launch of a newly added build leaves a load-order recording due. It starts
+  once no device was used for 5 minutes, on a device of its own, and until then nothing runs (`wait` answers and names
+  it in `seen.recording_due`); an update can start a shared-cache build too. Before the cold up,
   the warm ups and each rung's baseline, the bench runs `frostline wait --for background-idle` for up to
   `--background-wait` seconds. The record keeps what it saw (`background`, and each rung's `background`). If the work
   is still running at the timeout, the bench measures anyway, logs it, and each number read at that rung carries
