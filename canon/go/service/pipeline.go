@@ -51,7 +51,9 @@ func (s *Server) dispatch(ctx context.Context, verb *Verb, req *Request, mut boo
 		out = s.cfg.Legacy.Run(ctx, req)
 	}
 	handled := time.Now()
-	out = s.settle(ctx, out, mut)
+	if !answered(verb, native, &out, said) {
+		out = s.settle(ctx, out, mut)
+	}
 	if verb.Impl == ImplGo {
 		s.answer(req, &out, said)
 		if said != nil && said.stamp != nil {
@@ -119,6 +121,26 @@ func (r *Request) listen() *spoken {
 		r.Stderr = said.err
 	}
 	return said
+}
+
+// answered reports whether the caller already has the call's whole answer, and it is a good one. How the call's time ended says nothing
+// about it then. MEASURED 12-23: an `up` answered "ok": true with its phone on the screen and exited 5, because the call's deadline passed
+// in what follows an answer.
+func answered(verb *Verb, native Native, out *Reply, said *spoken) bool {
+	switch {
+	case out.Err != nil || out.Code != 0:
+		return false
+	case verb.Impl == ImplLegacy:
+		return true // its program ended by itself: one that was stopped has a signal's status
+	case native.Stream:
+		return false // records until its time ends: it has no whole answer
+	case said == nil:
+		return len(out.Result) > 0
+	case said.stamp != nil:
+		return said.stamp.good()
+	default:
+		return said.out.n.Load() > 0
+	}
 }
 
 // answer is the pipeline's guarantee that no call exits with an empty answer: a Go call that failed (a nonzero exit or an error
