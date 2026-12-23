@@ -98,13 +98,35 @@ class PrewarmKits(unittest.TestCase):
 
     def test_setup_says_what_became_of_the_shared_cache_without_a_first_start(self) -> None:
         """MEASURED 12-23: beside three phones `setup` ended with exit 0, had asked for no cache, and said nothing about it"""
-        for self.asked, words in (({'state': 'queued'}, 'the shared cache is being built meanwhile'),
-                                  ({'state': 'unavailable', 'note': 'two file systems'}, 'no shared cache here: two file systems'),
-                                  ({'error': 'TimeoutExpired'}, 'NO shared cache was asked for (TimeoutExpired): frostline wait --for cache-ready')):
+        for self.asked, words in (({'state': 'queued'}, 'the shared cache is being built'),
+                                  ({'state': 'unavailable', 'note': 'two file systems'}, 'the shared cache is NOT being built'),
+                                  ({'error': 'TimeoutExpired'}, 'the shared cache is NOT being built')):
             for answer in ({'ok': False, 'error': 'busy', 'message': 'm'}, {'ok': False, 'apps': [{'ok': False, 'error': 'full', 'message': 'm' * 400}]}):
                 with self.subTest(words, answer=answer):
                     self.marker.write_text('{}')
                     self.assertIn(words, self.first_start(answer)[1])
+
+    def test_the_last_lines_say_what_a_missing_shared_cache_means_and_the_one_command(self) -> None:
+        for quiet in (None, {'state': 'building'}, {'state': 'queued'}, {'skipped': 'shared cache off'}):
+            self.assertEqual(FS.cache_lines(quiet), [])
+        for asked, why, command in (({'state': 'unavailable', 'note': 'no room', 'next': 'frostline gc --yes'}, 'no room', 'frostline gc --yes'),
+                                    ({'error': 'TimeoutExpired'}, 'TimeoutExpired', 'frostline wait --for cache-ready')):
+            means, because, change = FS.cache_lines(asked)
+            self.assertIn('Phones work here', means)
+            self.assertIn('about four times the memory', means)
+            self.assertEqual(because, '  Why: ' + why)
+            self.assertIn(command, change)
+            self.assertNotIn('  Next:', means + because + change)   # install.sh hints_to_log would keep it from the person
+
+    def test_the_request_answers_what_it_heard(self) -> None:
+        layer = Path(self.tmp.name, 'layer')
+        app = layer / 'RuntimeRoot/Applications' / FS.PROBES[0]
+        app.mkdir(parents=True)
+        (app / 'Info.plist').touch()
+        for answer, heard in (({'ok': True, 'shared_cache': {'state': 'building'}}, {'state': 'building'}), ({'ok': True, 'skipped': 'shared cache off'}, {'skipped': 'shared cache off'}),
+                              ({'ok': False, 'message': 'the core is gone'}, {'error': 'the core is gone'}), ({}, {'error': 'no answer'})):
+            with mock.patch.object(FS.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n', '')):
+                self.assertEqual(FS.kick_shared_cache(layer), heard)
 
     def test_a_new_first_start_forgets_what_the_one_before_it_left(self) -> None:
         self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))

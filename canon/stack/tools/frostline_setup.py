@@ -1714,13 +1714,19 @@ def _machine_was() -> str:
 
 
 def cache_asked(out: dict[str, Any], layer: str | Path) -> str:
-    """asks for the shared cache without a first start (there was no place for one), and says what became of that"""
-    out['shared_cache'] = asked = kick_shared_cache(layer) or {}
-    if asked.get('state') in ('building', 'queued'):
-        return 'the shared cache is being built meanwhile (frostline wait --for cache-ready)'
-    if asked.get('state') == 'unavailable':
-        return f"no shared cache here: {asked.get('note')}"
-    return 'NO shared cache was asked for (%s): frostline wait --for cache-ready starts the build' % (asked.get('error') or asked.get('skipped') or 'no answer')
+    """asks for the shared cache without a first start (there was no place for one), and says whether it is being built"""
+    out['shared_cache'] = asked = kick_shared_cache(layer)
+    return 'the shared cache is being built' if asked.get('state') in ('building', 'queued') else 'the shared cache is NOT being built'
+
+
+def cache_lines(asked: dict[str, Any] | None) -> list[str]:
+    """setup's last lines when no shared cache is being built: what that means for the person, why, and the one command. [] when one is, or
+    the first start itself had it built, or the person switched it off. No line begins with `Next:`: the installer keeps those for its log."""
+    if asked is None or asked.get('state') in ('building', 'queued') or 'skipped' in asked:
+        return []
+    why = asked.get('note') or asked.get('error') or 'no answer'
+    return ['  Phones work here, but without the shared cache: they start slower and take about four times the memory.',
+            f'  Why: {why}', f"  To change it: {asked.get('next') or 'frostline wait --for cache-ready   (starts the build and waits for it)'}"]
 
 
 def prewarm(a, ui, layer):
@@ -2467,7 +2473,8 @@ def kick_shared_cache(layer):
     try:
         p = subprocess.run([sys.executable, '-B', str(Path(home) / 'stack/tools/frostline.py'), '_cache-kick', '--app', str(app)],
                            capture_output=True, text=True, env=dict(os.environ, FROSTLINE_OUTPUT='json'), timeout=60)
-        return json.loads(p.stdout.strip().splitlines()[-1]).get('shared_cache')
+        said = json.loads(p.stdout.strip().splitlines()[-1])
+        return said.get('shared_cache') or {k: said[k] for k in ('skipped',) if k in said} or {'error': said.get('message') or 'no answer'}
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
         return {'error': repr(e)[:200]}
 
@@ -2921,19 +2928,22 @@ def main(argv=None):
             res['shared_cache'] = kick_shared_cache(prov.get('path') or str(cache / 'runtimes' / key))   # canon4.24 (lab 3 v52)
         res['seconds'] = round(ui.elapsed(), 1)
         res['log'] = ui.log_path
-        shot = (res['prewarm'] or {}).get('screenshot')
+        prewarmed: dict[str, Any] = res['prewarm'] or {}
+        shot = prewarmed.get('screenshot')
+        uncached = cache_lines(res.get('shared_cache') or prewarmed.get('shared_cache'))
         if prov.get('already'):
             first = res['prewarm'] or {'skipped': 1}
             up = first.get('up')
-            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if first.get('skipped') else
+            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], ('.' if uncached else '. Nothing to do.') if first.get('skipped') else
                                                 ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up'),
-                     '  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
+                     *uncached, '  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
         else:
             human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),
                      '  {:,} files from Apple, every one checked.'.format(prov.get('files') or 0)]
             human += [f"  runtime: {prov['route']}"] if prov.get('route') else []
             if shot:
                 human.append('  First screen: %s' % shot)
+            human += uncached
             human += ['', '  Next:  frostline up ./MyApp.app         %s' % ui.c('2', 'install your simulator build and launch it'),
                       '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]
         ui.result(res, human)

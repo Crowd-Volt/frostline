@@ -102,10 +102,11 @@ class TheStateSaysIt(Machine):
         self.launch("one", 200, REFUSED)
         sc = F._shared_cache_state()
         self.assertFalse(F._cache_ready(sc))
+        self.assertEqual(sc["next"], F.CACHE_BUILD)
         self.assertEqual(
             sc["refused"], {"device": "one", "at": 200, "key": WANTED, "reason": LEFT}
         )
-        self.assertIn("launches run without it", sc["note"])
+        self.assertIn("start slower and take about four times the memory", sc["note"])
         self.assertIn("RawCamera", sc["note"])
         row = F._doctor_shared_cache() or {}
         self.assertEqual((row["check_status"], row["reason"]), ("warn", LEFT))
@@ -125,6 +126,77 @@ class TheStateSaysIt(Machine):
         self.assertFalse(F._cache_ready(F._shared_cache_state()))
         self.publish(WANTED, 500)
         self.assertTrue(F._cache_ready(F._shared_cache_state()))
+
+    def test_a_build_for_the_ordinary_phone_ends_the_word_of_a_launch_before_it(
+        self,
+    ) -> None:
+        """what a launch wants may have changed since: the very cache it asked for never comes then"""
+        self.launch("one", 200, REFUSED)
+        built = {
+            "state": "done",
+            "variant": "",
+            "finished": 300,
+            "kit": str(F.CFG.home),
+            "result": {"dyld_cache": {"state": "admitted", "key": PUBLISHED}},
+        }
+        for other in (
+            {"variant": "noservices"},
+            {"finished": 150},
+            {"finished": None, "state": "building"},
+            {"kit": "/opt/frostline-kits/another"},
+            {"result": {"dyld_cache": {"state": "not-admitted", "key": PUBLISHED}}},
+        ):
+            with self.subTest(other):
+                F._bg_write({**built, **other})
+                self.assertFalse(F._cache_ready(F._shared_cache_state()))
+        F._bg_write(built)
+        self.assertTrue(F._cache_ready(F._shared_cache_state()))
+        self.launch("two", 400, REFUSED)
+        self.assertFalse(F._cache_ready(F._shared_cache_state()))
+
+    def test_after_two_builds_that_helped_nobody_every_word_is_the_report(self) -> None:
+        """`up` and `status` named the wait, the wait `setup`, and `setup` had nothing to do"""
+        phone = self.launch("one", 200, REFUSED)
+        F._bg_write(
+            {
+                "state": "done",
+                "variant": "",
+                "finished": 160,
+                "tries": {WANTED: 2},
+                "tries_where": {"kit": "4.12.0-new", "apart": False},
+            }
+        )
+        sc = F._shared_cache_state()
+        up = F._cache_lazy(phone, None)
+        with contextlib.redirect_stderr(io.StringIO()):
+            waited = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=20))
+        doctor = F._doctor_shared_cache() or {}
+        for said in (sc, up, waited, doctor):
+            self.assertEqual(said["next"], F.CACHE_REPORT)
+        for said in (sc["note"], up["note"], waited["message"], doctor["note"]):
+            self.assertIn("two builds of the shared cache did not help", said)
+            self.assertIn("RawCamera", said)
+        self.assertTrue(sc["refused"]["given_up"])
+        self.assertFalse(waited["ok"])
+        self.assertEqual(self.spawned, [])
+
+    def test_where_no_cache_is_possible_the_word_is_what_makes_one_possible(
+        self,
+    ) -> None:
+        self.launch("one", 200, REFUSED)
+        self.apart = "two file systems"
+        self.assertEqual(F._shared_cache_state()["next"], F._bb().ONE_FILE_SYSTEM)
+
+    def test_the_last_launch_is_never_one_of_frostlines_own(self) -> None:
+        for name, at in (("one", 200), ("build", 300), ("prep", 400)):
+            took = {
+                "state": "admitted" if name == "one" else "not-admitted",
+                "key": PUBLISHED,
+            }
+            self.launch(name, at, took, app_run="x")
+        self.sessions["build"]["device"] = F.BG_DEVICE
+        self.sessions["prep"]["device"] = F.LS_DEVICE
+        self.assertEqual(F._shared_cache_state()["last_launch"], "admitted")
 
     def test_a_phone_that_waited_as_a_standby_is_judged_by_its_start(self) -> None:
         self.publish(WANTED, 300)
@@ -230,7 +302,7 @@ class TheRightOneIsBuilt(Machine):
         out = F._cache_lazy(self.launch("one", 200, REFUSED), None)
         self.assertEqual((out["state"], self.spawned), ("uncached", []))
         self.assertIn("RawCamera", out["note"])
-        self.assertIn("wait --for cache-ready", out["next"])
+        self.assertEqual(out["next"], F.CACHE_REPORT)
 
     def test_a_build_no_launch_can_take_is_made_twice_and_not_for_ever(self) -> None:
         for n in range(4):

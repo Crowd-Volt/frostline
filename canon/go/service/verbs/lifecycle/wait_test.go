@@ -340,7 +340,18 @@ func TestWaitForCacheReadyDoesNotTakeARefusedCacheForOne(t *testing.T) {
 	r.h.Jobs = jobs
 	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
 	if o.Code != 1 || obj["why"] != "cache-refused" || obj["message"] != "the last launch could not take it: left the view" ||
-		obj["next"] != cacheRetry || len(jobs.jobs) != 1 {
+		obj["next"] != cacheReport || len(jobs.jobs) != 1 {
+		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
+	}
+	// two builds helped no launch: no third one, and the runtime's own next
+	setBackground(steps, "shared_cache", json.RawMessage(`{"background":"done","admitted_key":"k1","refused":{"device":"one","given_up":true},`+
+		`"note":"two builds did not help","next":"put both on one file system"}`))
+	jobs = &buildJobs{exited: ended()}
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	r.h.Jobs = jobs
+	o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
+	if o.Code != 1 || obj["why"] != "cache-refused" || obj["message"] != "two builds did not help" ||
+		obj["next"] != "put both on one file system" || len(jobs.jobs) != 0 {
 		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
 	}
 }
