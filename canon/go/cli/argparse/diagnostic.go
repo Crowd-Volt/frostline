@@ -129,7 +129,11 @@ var onOneDevice = []string{"autopsy", "down", "logs", "relaunch", "report", "sta
 // nameAfterVerb is the command that somebody meant who typed `frostline down phone1`, and why this one was refused: the words before
 // told nobody how to name a device. `frostline down all` is the verb's own option and no device called all: no device would end.
 func (p *parser) nameAfterVerb(verb, name string) (next, message string) {
-	for _, a := range p.catalog.Parser(verb).Arguments {
+	var options []*schema.Argument
+	if spec := p.catalog.Parser(verb); spec != nil {
+		options = spec.Arguments
+	}
+	for _, a := range options {
 		if !slices.Contains(a.Flags, "--"+name) || hidden(a, p.options.Advanced) {
 			continue
 		}
