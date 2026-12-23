@@ -211,6 +211,23 @@ func TestFrameStatusSaysWhyItCannotStep(t *testing.T) {
 	}
 }
 
+func TestFrameNamesADeviceWhosePushesLandAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, args := range []string{`{"action":"status"}`, `{"action":"freeze"}`} {
+		answer := func(variant string) map[string]json.RawMessage {
+			w, f := reviewWorld(nil), newFakeFrame()
+			f.cooperative(false)
+			w.Sessions["ready"] = json.RawMessage(strings.Replace(string(w.Sessions["ready"]), `{`, `{"variant":"`+variant+`",`, 1))
+			_, got, _ := (&mediaCase{}).serve(t, f.frameVerbs(w), "frame", args)
+			return got
+		}
+		plain, got := answer("lean"), answer("lean+instantnav")
+		if plain["navigation"] != nil || !strings.HasPrefix(text(t, got["navigation"]), "instant: ") {
+			t.Errorf("%s: plain %s, instant %v", args, plain["navigation"], got)
+		}
+	}
+}
+
 func TestFrameStatusReportsAFreezeAndAnUnknownClock(t *testing.T) {
 	t.Parallel()
 	f := newFakeFrame()

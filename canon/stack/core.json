@@ -1319,7 +1319,6 @@
     "ui-runtime-inputs/test_shared_dnssd.py": "cb3eafcb5218e109ee7121961cf8383c55e1ed9aed33b6e6add82aaa5b00bbd7",
     "ui-runtime-inputs/test_shared_icu.py": "9ce49a95d7082adcbacc2796e6ffe77b347b43b9a1cab5fb23774faf6e537f25",
     "ui-runtime-inputs/test_textinputui.py": "8a5debb9e0802bce078189c7c58631f2d81eab568e81702764e2108e293628c8",
-    "ui-runtime-inputs/test_textinputui_control.py": "06b4ef3257f3dc7a5399bcbef40d9add6d6491f539174baa3286b88952d0e862",
     "ui-runtime-inputs/textinputui.py": "07b8eb9a9109100d906b3adb68c699966500bc8f69c13d19284a8cde47af3c35",
     "ui-runtime-inputs/transfer.py": "92a0eff178c77c6a741416c4c29b7d84f5c561bd02d3d3c9c68dc532744078d9",
     "ui-runtime-inputs/verdicts.py": "ed38625f40ea2f1d388588cced9c1d893c6246975e3113116452c33186201331",

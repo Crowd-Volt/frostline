@@ -18,7 +18,7 @@ umask 002
 python3 canon/ci/pr_check.py --local
 ```
 
-The suites that ship (`public` in `canon/ci/suites.json`) are `canon/stack/tools`, `canon/stack/scoreboard/tools`, `canon/stack/runner` and `canon/ci`. How tests are written and run on a device is in [canon/docs/TESTING.md](canon/docs/TESTING.md). `python3 canon/ci/pr_check.py --help` lists every option.
+The suites are listed in `canon/ci/suites.json`: the command line and the runner under `canon/`, the browser view in `review`, and the runtime's own folders under `runtime/`. How tests are written and run on a device is in [canon/docs/TESTING.md](canon/docs/TESTING.md). `python3 canon/ci/pr_check.py --help` lists every option.
 
 While iterating on a single test file (faster, takes no slot, **not** the check of record):
 
@@ -26,7 +26,7 @@ While iterating on a single test file (faster, takes no slot, **not** the check 
 python3 canon/ci/pr_check.py --local --suite canon/stack/tools --only test_look
 ```
 
-- **On a pull request:** GitHub runs the same check in parts, each on a machine of its own and all at the same time. A red part is named after what repeats it: `python3 canon/ci/pr_check.py --local --part go-race-2` (`--parts` lists them). The last job, `lint + CLI unit tests`, is green only when every part is. A new test, package or test file needs no entry anywhere: it is dealt to a part by itself.
+- **On a pull request:** GitHub runs the same check in parts, each on a machine of its own and all at the same time. A red part is named after what repeats it: `python3 canon/ci/pr_check.py --local --part go-race-2` (`--parts` lists them). The last job, `lint + CLI unit tests`, is green only when every part is. A new test, package or test file in a folder that has tests already needs no entry anywhere: it is dealt to a part by itself. The first test in a new folder needs its line in `canon/ci/suites.json`, or the check fails and says so. A test that skips needs its reason in `canon/ci/expected_skips.json`.
 - **Requirements:** Python 3.12, `uv`, `zstd`, `python3-pil` and `python3-numpy`. The CLI quality checks use Ruff and ty from `uv.lock`. No Apple files, kit tarball, or ARM64 device are needed.
 - **CLI quality baseline:** New files under `canon/stack/tools` must pass Ruff lint, Ruff format and ty. As you clear findings on existing files, run `python3 canon/ci/cli_quality.py --prune` to lower their allowances.
 - **Memory:** each run is its own scope with a `MemoryMax` (3 GB by default; the first `PR-CHECK budget` line says so), so a check cannot end devices or agents beside it. On the dev box, run any other heavy command the same way: `systemd-run --user --scope -p MemoryMax=16G CMD`.
@@ -34,7 +34,7 @@ python3 canon/ci/pr_check.py --local --suite canon/stack/tools --only test_look
 - **Output and flaky tests:** The final line prints `PR-CHECK PASS`, `FAIL`, or `CANNOT RUN`; a FAIL line names the suite and the command that repeats it. If a test fails once and passes when retried alone, `pr_check.py` prints `RERUN-PASSED` with the test name. Do **not** rerun the suite to hide `RERUN-PASSED` lines; include them in your PR description.
 - **Changed Go lines:** a pull request that adds Go lines gets a report beside the check: each added line of `canon/go` is broken in one place at a time (`==` to `!=`, `&&` to `||`) and the breaks no test notices are listed by file and line. It fails nothing. Read it as a list of questions: add a test where the broken program would be wrong, and leave the ones where it would be the same program. It runs in CI only: the broken code runs as whoever starts it, with their home folder and systemd session, so `canon/ci/changed_lines.py` refuses to start anywhere else.
 - **Ratchets:** the lint step runs the PORT ratchet (`python3 canon/ci/port_loc.py --check`), then prints the size, switch, state-string, waiver and repo ledgers (`port_loc.py --ledgers`; its docstring describes them). A number that grew is printed; lower a ledger with `--ledgers --fix` when your change shrinks it.
-- **Test hygiene:** Put new unit tests under the relevant suite's `tests/` directory; a new suite goes into `canon/ci/suites.json` (`public` if it ships, else `private`). Always clean up temporary files and directories (`tempfile.TemporaryDirectory` or `addCleanup`) — `pr_check.py` fails any suite that leaves stray files in its `TMPDIR`.
+- **Test hygiene:** Put new unit tests under the relevant suite's `tests/` directory; a new suite goes into `canon/ci/suites.json`. Always clean up temporary files and directories (`tempfile.TemporaryDirectory` or `addCleanup`) — `pr_check.py` fails any suite that leaves stray files in its `TMPDIR`.
 
 ## Pull Request Bar
 

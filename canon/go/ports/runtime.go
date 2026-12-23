@@ -74,6 +74,7 @@ type BootSpec struct {
 	AppPath         string   `json:"app_path,omitempty"`
 	App             *string  `json:"app,omitempty"`
 	Appearance      *string  `json:"appearance,omitempty"`
+	AppLogs         *bool    `json:"app_logs,omitempty"`
 	AutoAllowAlerts *bool    `json:"auto_allow_alerts,omitempty"`
 	ClearState      *bool    `json:"clear_state,omitempty"`
 	Cpus            *string  `json:"cpus,omitempty"`
@@ -115,9 +116,14 @@ type BootSpec struct {
 	Variant         *string  `json:"variant,omitempty"`
 	// Runtime is the setup key of the opt-in runtime `up --runtime` admitted (the launch's runtime.<key> token); nil: the default.
 	Runtime *string `json:"runtime,omitempty"`
+	// InstantNavigation keeps the backlight level at 0, so pushes, pops and zooms land at once (the launch's instantnav token).
+	InstantNavigation *bool `json:"instant_navigation,omitempty"`
 	// Launch is the launch token of the agent session's claim this launch settles, which the runtime writes into the run's record
 	// (#2089); the core sets it, never a caller's words, and "" is none.
 	Launch string `json:"launch,omitempty"`
+	// Say is told each line the runtime has for the person who waits while Boot runs (an up that waits in line), as it says it;
+	// nil hears none. Boot calls it from one goroutine and never after it returned.
+	Say func(line string) `json:"-"`
 	// Secrets are the launch secrets by name, handed to the runtime once for the launch's --secret-env and --secret-arg. They are
 	// never a command line and never logged.
 	Secrets   map[string]string `json:"secrets,omitempty"`

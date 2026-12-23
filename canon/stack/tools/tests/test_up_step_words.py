@@ -56,6 +56,9 @@ class TypedWords(unittest.TestCase):
             F._same_up_on_device(["my app", "--minutes", "3"]),
             "frostline --device auto up 'my app' --minutes 3",
         )
+        self.assertEqual(
+            F._same_up_on_device(["my app"], "d2"), "frostline --device d2 up 'my app'"
+        )
 
 
 if __name__ == "__main__":

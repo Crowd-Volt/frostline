@@ -14,6 +14,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
+	"frostline/internal/events"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -22,7 +23,11 @@ import (
 // what `devices` answered, with what `ps` told of each live device added to its row (age_s, remaining_s, processes, pids,
 // supervisor_pid, forwards) and its status: nothing moved, so what polls the reply keeps working. The leftover processes of ended
 // sessions are no part of it: `doctor` names them.
-type Devices struct{ Reads }
+type Devices struct {
+	// Line is the ups that wait in line, which have no session record yet; nil is none.
+	Line *Line
+	Reads
+}
 
 // ListTypes is `device types`: the supported device types and their screen sizes.
 func (h *Devices) ListTypes(_ context.Context, c *service.Request) (service.Reply, error) {
@@ -50,6 +55,7 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	background := h.background(ctx, all)
 	// every row asks who owns its device: one read of the agent session book for them all (#3410)
 	c.OwnersOnce()
+	accountLive := accountDevicesUp(all)
 	all = slices.DeleteFunc(all, func(s *stored) bool { _, _, mine := c.Holds(s.device()); return !mine }) // an agent lists its own
 	profiles, _ := h.Profiles()
 	extras := h.processFields(ctx, all)
@@ -82,8 +88,14 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		}
 	}
 	res := map[string]any{"ok": true, "devices": nonNil(rows), "host_cpus": cpuText(h.HostCPUs()), "live": live}
+	if c.RunOwnerOnly { // an agent sees its own rows only, and the account's run limit counts every device up: a number, no name
+		res["account_live"] = accountLive
+	}
 	if len(background) > 0 {
 		res["background"] = background
+	}
+	if waiting := h.Line.rows(c, h.now(), events.Runs); len(waiting) > 0 { // no rows of `devices`: they are no devices yet
+		res["waiting"] = waiting
 	}
 	if len(kills) > 0 { // the plain list has no row for these, so it names them
 		res["memory_kills"] = kills
@@ -105,6 +117,17 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	}
 	h.statusFields(c, all, res)
 	return h.reply(c, "device list", started, res, func(status.Marks) []string { return deviceLines(res) })
+}
+
+// accountDevicesUp is how many devices the account has up, whoever started them: `live` by the same rule, over every record.
+func accountDevicesUp(all []*stored) int {
+	up := 0
+	for _, s := range all {
+		if s.alive && !terminal(str(s.doc, "state")) && str(s.doc, "state") != "orphaned" && s.device() != bgDevice && s.device() != lsDevice {
+			up++
+		}
+	}
+	return up
 }
 
 // processFields is what `ps` showed of each live device, by session key: how old it is, how long it has left, the processes of its
@@ -468,6 +491,7 @@ func deviceLines(res map[string]any) []string {
 	if len(rows) > 1 {
 		lines = append(lines, columns(rows)...)
 	}
+	lines = append(lines, waitingLines(res)...)
 	if nl, ok := res["not_listed"].(string); ok {
 		lines = append(lines, "  "+nl)
 	}

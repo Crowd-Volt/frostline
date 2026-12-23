@@ -36,6 +36,17 @@ func (c Client) Ping(ctx context.Context) (Identity, error) {
 	return decodeIdentity(raw)
 }
 
+// Identify is Ping, and the client for the requests that follow: it knows what the server said it takes.
+func (c Client) Identify(ctx context.Context) (Identity, Client, error) {
+	raw, err := c.Call(ctx, "ping", json.RawMessage("{}"))
+	if err != nil {
+		return Identity{}, Client{}, err
+	}
+	identity, err := decodeIdentity(raw)
+	c.takesFacts = err == nil && takesOf(raw).Facts >= 1
+	return identity, c, err
+}
+
 func decodeIdentity(raw json.RawMessage) (Identity, error) {
 	var identity Identity
 	if json.Unmarshal(raw, &identity) != nil || identity.Version != 2 || identity.Generation == 0 ||
@@ -99,6 +110,7 @@ func (c Client) fenced(ctx context.Context, expected Identity, method string, pa
 		// A one-shot fenced read is a short-lived persistent client: one
 		// connection, one unit, then it is retired.
 		once := NewPersistent(c.Dial)
+		once.Facts, once.takesFacts = c.Facts, c.takesFacts
 		defer once.Retire()
 		return once.persistentFence(ctx, expected, method, payload)
 	}
@@ -133,25 +145,25 @@ func (c Client) persistentFence(ctx context.Context, expected Identity, method s
 			if c.persistent.identity != expected {
 				return nil, ErrStale
 			}
-		} else if err := checkIdentity(conn, next(), expected); err != nil {
+		} else if err := checkIdentity(conn, next(), expected, c.facts(ctx)); err != nil {
 			return nil, err
 		}
-		result, callErr := exchangeFrame(conn, next(), method, payload)
+		result, callErr := exchangeFrame(conn, next(), method, payload, c.facts(ctx))
 		var remote *RemoteError
 		if callErr != nil && !errors.As(callErr, &remote) {
 			// The transport failed: the connection is dead, and a trailing ping
 			// would only replace the cause with its own error.
 			return nil, callErr
 		}
-		if err := checkIdentity(conn, next(), expected); err != nil {
+		if err := checkIdentity(conn, next(), expected, c.facts(ctx)); err != nil {
 			return nil, err
 		}
 		return result, callErr
 	})
 }
 
-func checkIdentity(conn net.Conn, id uint64, expected Identity) error {
-	raw, err := exchangeFrame(conn, id, "ping", json.RawMessage("{}"))
+func checkIdentity(conn net.Conn, id uint64, expected Identity, facts json.RawMessage) error {
+	raw, err := exchangeFrame(conn, id, "ping", json.RawMessage("{}"), facts)
 	if err != nil {
 		return err
 	}

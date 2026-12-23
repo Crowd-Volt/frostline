@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -39,6 +40,19 @@ func fakeFront(args []string) int {
 	say := func(text string) int { _, _ = os.Stdout.WriteString(text + "\n"); return 0 }
 	switch args[0] {
 	case "status":
+		if _, err := os.Stat(filepath.Join(dir, "spare")); err == nil {
+			return say(`{"ok":true,"supervisor_alive":true,"standby":true,"session":"spare-1"}`)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "in-use")); err == nil {
+			return say(`{"ok":true,"supervisor_alive":true}`)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "status")); err == nil { //nolint:gosec // the test's own file: one answer a line, the last one stays
+			first, rest, more := strings.Cut(string(data), "\n")
+			if more && rest != "" {
+				_ = os.WriteFile(filepath.Join(dir, "status"), []byte(rest), 0o600) //nolint:gosec // the test's own file
+			}
+			return say(first)
+		}
 		return say(`{"ok":true,"supervisor_alive":false}`)
 	case "net":
 		return say(`{"ok":true,"address":"127.150.2.3","forwards":[]}`)
@@ -54,8 +68,14 @@ func fakeFront(args []string) int {
 		if _, err := os.Stat(filepath.Join(dir, "up-baked")); err == nil { // an app with main.jsbundle inside
 			return say(`{"ok":true,"session":"s-1","app":{"embedded_js_bundle":true}}`)
 		}
+		if script := os.Getenv("RN_FAKE_WHILE_UP"); script != "" { // what happens while the phone starts
+			_ = exec.Command("sh", "-c", script).Run() //nolint:gosec,noctx // the test's own words
+		}
 		return say(`{"ok":true,"session":"s-1"}`)
 	case "wait":
+		if script := os.Getenv("RN_FAKE_WHILE_WAITING"); script != "" {
+			_ = exec.Command("sh", "-c", script).Run() //nolint:gosec,noctx // the test's own words
+		}
 		if os.Remove(filepath.Join(dir, "wait-once")) == nil { // the label is there for this one look only
 			return say(`{"ok":true}`)
 		}
@@ -63,7 +83,14 @@ func fakeFront(args []string) int {
 			return say(`{"ok":false,"error":"timeout","near_matches":["Welcome to Expo"]}`)
 		}
 		return say(`{"ok":true}`)
+	case "fake-node":
+		return fakeNode(dir, args[1:])
 	case "app": // rn push adds its app
+		if len(args) > 1 && args[1] == "list" {
+			data, _ := os.ReadFile(filepath.Join(dir, "apps.json"))                              //nolint:gosec // the test's own file
+			_ = os.Rename(filepath.Join(dir, "apps-late.json"), filepath.Join(dir, "apps.json")) // another rn up adds one after this look
+			return say(`{"ok":true,"apps":[` + string(data) + `]}`)
+		}
 		_ = appendFile(filepath.Join(dir, "app.log"), strings.Join(args, " ")+"\n")
 		_, _ = os.Stderr.WriteString("frostline app add: first launch of this build\n")
 		if os.Getenv("RN_FAKE_APP_REFUSE") != "" {
@@ -71,6 +98,8 @@ func fakeFront(args []string) int {
 		}
 		return say(`{"ok":true,"name":"pushed","js_loop":"rn up"}`)
 	case "down":
+		_ = appendFile(filepath.Join(dir, "down.log"), strings.Join(args, " ")+"\n")
+		_ = os.Remove(filepath.Join(dir, "spare"))
 		entries, _ := filepath.Glob(filepath.Join(dir, "agent-*.pid"))
 		for _, name := range entries {
 			data, _ := os.ReadFile(name) //nolint:gosec // the test's own file
@@ -80,6 +109,10 @@ func fakeFront(args []string) int {
 		}
 		return say(`{"ok":true}`)
 	case "rn":
+		if os.Getenv("RN_FAKE_ASK_WAIT") != "" {
+			appAskWait, _ = time.ParseDuration(os.Getenv("RN_FAKE_ASK_WAIT"))
+			startsNowWait = appAskWait
+		}
 		env := &Env{IO: IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, Home: os.Getenv("HOME"), Device: os.Getenv("RN_FAKE_DEVICE"),
 			CLI: CLI{Argv: []string{os.Args[0]}, Env: os.Environ()}}
 		code, err := Run(context.Background(), env, args[1:])
@@ -127,7 +160,7 @@ func fakeAgent(dir string, args []string) int {
 		return 1
 	}
 	request := "ping"
-	if os.Getenv("RN_FAKE_METRO") == port {
+	if os.Getenv("RN_FAKE_METRO") == port || os.Getenv("RN_FAKE_METRO") == "any" {
 		path := "/status"
 		if asks := os.Getenv("RN_FAKE_ASKS"); asks != "" {
 			path = asks
@@ -183,6 +216,7 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("HOME", state)
+	t.Setenv("GORACE", "atexit_sleep_ms=0") // under the race detector every call of the fake front would end a second later
 	dir := t.TempDir()
 	metro := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" {
@@ -323,6 +357,68 @@ func mustState(t *testing.T, box *fakeBox) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// After a `down` Frostline boots a spare for the device's next `up`. It is no device in use, and rn up ends it before it arms a
+// forward, because its own up would throw the spare away and the forwards with it. rn down asks for none.
+func TestRnUpEndsADevicesSpare(t *testing.T) {
+	box := newFakeBox(t, false)
+	writeFile(t, filepath.Join(box.dir, "spare"), "")
+	result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))
+	if code != 0 || !ok(result) {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+	box.run(t, "down")
+	if log := readAll(filepath.Join(box.dir, "down.log")); log != "down --only-unclaimed --no-refill --session spare-1 --json\ndown --no-refill --json\n" {
+		t.Errorf("down: %q", log)
+	}
+	writeFile(t, filepath.Join(box.dir, "in-use"), "")
+	if result, code = box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP)); code != 1 || !strings.Contains(text(result, "message"), "is already up") {
+		t.Errorf("a device in use: %v (%d)", result, code)
+	}
+}
+
+// The stop names the session that the look saw. So a launch somebody types after it is left alone (domain/lifecycle.DownMismatch),
+// and one that has no supervisor yet is somebody's until it says that it is a spare.
+func TestRnUpEndsNothingItDidNotSee(t *testing.T) {
+	const (
+		over   = `{"ok":true,"supervisor_alive":false,"state":"ended","session":"s-old"}`
+		none   = `{"ok":true,"state":"none","session":null}`
+		starts = `{"ok":true,"supervisor_alive":false,"state":"orphaned","session":"s-new"}`
+		theirs = `{"ok":true,"supervisor_alive":true,"state":"booting","session":"s-new"}`
+		spare  = `{"ok":true,"supervisor_alive":true,"standby":true,"state":"booting","session":"s-new"}`
+		stop   = "down --only-unclaimed --no-refill --session "
+	)
+	for _, c := range []struct {
+		name, want string
+		status     []string
+		stops      []string
+	}{
+		{"nothing ran here", "", []string{none}, nil},
+		{"a session that ended, and may have wished for a spare", "", []string{over}, []string{"s-old"}},
+		{"the spare it wished for came first", "", []string{over, spare, over}, []string{"s-old", "s-new"}},
+		{"somebody's launch, a second old", "is already up", []string{starts, starts, theirs}, nil},
+		{"a launch that never gets a supervisor", "is already up", []string{starts}, nil},
+		{"the same after the first look", "is already up", []string{over, starts, theirs}, []string{"s-old"}},
+		{"a launch that turns out to be a spare", "", []string{starts, spare, over}, []string{"s-new"}},
+		{"a spare that does not end", "does not end", []string{spare}, []string{"s-new", "s-new", "s-new", "s-new"}},
+	} {
+		box := newFakeBox(t, false)
+		writeFile(t, filepath.Join(box.dir, "status"), strings.Join(c.status, "\n"))
+		box.env.CLI.Env = append(box.env.CLI.Env, "RN_FAKE_ASK_WAIT=2s")
+		result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))
+		if (code == 0) != (c.want == "") || !strings.Contains(text(result, "message"), c.want) {
+			t.Errorf("%s: %v (%d)", c.name, result, code)
+		}
+		want := ""
+		for _, id := range c.stops {
+			want += stop + id + " --json\n"
+		}
+		if log := readAll(filepath.Join(box.dir, "down.log")); log != want {
+			t.Errorf("%s: %q", c.name, log)
+		}
+		box.run(t, "down")
+	}
 }
 
 func TestDetachedUp(t *testing.T) {
@@ -515,7 +611,7 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 	if code == 0 || ok(result) || result["session_kept"] != true || result["error"] != "not-ready" || result["keeper_pid"] == nil {
 		t.Fatalf("missed label: %v (%d)", result, code)
 	}
-	if next := text(result, "next"); !strings.Contains(next, "frostline rn up MyApp --wait-for") {
+	if next := text(result, "next"); !strings.Contains(next, "frostline --device d1 rn up MyApp --wait-for") {
 		t.Fatalf("next: %q", next)
 	}
 	keeper, _ := result["keeper_pid"].(float64)
@@ -540,7 +636,7 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 		t.Fatalf("the app was launched again: %q", launches)
 	}
 	other, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.backTCP))
-	if code == 0 || other["error"] != "busy" || !strings.Contains(text(other, "next"), "frostline rn down") {
+	if code == 0 || other["error"] != "busy" || !strings.Contains(text(other, "next"), "rn down") {
 		t.Fatalf("another port: %v (%d)", other, code)
 	}
 	if down, code := box.run(t, "down"); code != 0 || down["rn_session"] != "ended" {
@@ -577,7 +673,7 @@ func TestAReleaseBuildIsNotReadyForEdits(t *testing.T) {
 			if code == 0 || ok(result) || result["error"] != "unsupported" || result["keeper_pid"] != nil {
 				t.Fatalf("a release build was called ready: %v (%d)", result, code)
 			}
-			if next := text(result, "next"); !strings.Contains(next, "frostline rn push MyApp") || !strings.Contains(next, "frostline rn down") {
+			if next := text(result, "next"); !strings.Contains(next, "frostline rn push MyApp") || !strings.Contains(next, "frostline --device d1 rn down") {
 				t.Fatalf("next: %q", next)
 			}
 		})

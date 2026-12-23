@@ -70,3 +70,25 @@ func TestControlSessionOwnerComesFromTheStore(t *testing.T) {
 		t.Fatalf("store error: %v", err)
 	}
 }
+
+// What the control server is told of the record: the members it goes by, as they are stored now, and nothing of another session.
+func TestSessionFactsAreTheStoresOwnWordNow(t *testing.T) {
+	store := book{sessions: map[string][]byte{"named": []byte(
+		`{"id":"r1","state":"ready","boot_id":"b","t_up":10.25,"generation":3,"context":77,"run":"/state/runs/r1","supervisor_pid":123,"app":{"dir":"/x"}}`)}}
+	facts := SessionFacts(store, "named", "r1")
+	if got := string(facts(t.Context())); got != `{"id":"r1","state":"ready","run":"/state/runs/r1","t_up":10.25,"generation":3,"context":77}` {
+		t.Fatal(got)
+	}
+	store.sessions["named"] = []byte(`{"id":"r1","state":"relaunching","t_up":10.25}`)
+	if got := string(facts(t.Context())); got != `{"id":"r1","state":"relaunching","t_up":10.25}` {
+		t.Fatal(got)
+	}
+	store.sessions["named"] = []byte(`{"id":"r2","state":"ready","t_up":11}`) // a swap put another session there
+	if got := facts(t.Context()); got != nil {
+		t.Fatalf("another session's record was told: %s", got)
+	}
+	delete(store.sessions, "named")
+	if got := facts(t.Context()); got != nil {
+		t.Fatalf("no record, and yet: %s", got)
+	}
+}

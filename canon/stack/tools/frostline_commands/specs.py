@@ -362,7 +362,8 @@ class ExpectArgs:
         False,
         "--allow-unread",
         action="store_true",
-        help=ALLOW_UNREAD + "--gone fails, because the label may be in that part",
+        help=ALLOW_UNREAD
+        + "--gone fails, because the label may be in that part. With --navigated: the two screens count as different although only that part may differ",
     )
     pixel: tuple[str, ...] | None = flag(
         None,
@@ -2063,6 +2064,18 @@ class UpArgs:
         "--auto-allow-alerts",
         action="store_true",
         help="answer permission alerts with Allow at once (CI); default: they appear and wait for a tap, as on the Mac",
+    )
+    app_logs: bool = flag(
+        False,
+        "--app-logs",
+        action="store_true",
+        help="the app's Logger and os_log lines, debug ones too, in frostline logs --native, and its print lines at once in logs --app-stdout, as Xcode's console shows them (default: only NSLog lines come at once; the system log is off in the app)",
+    )
+    instant_navigation: bool = flag(
+        False,
+        "--instant-navigation",
+        action="store_true",
+        help="pushes, pops and zooms land at once, for runs that only want the result; not for judging motion (this launch only; sheets still move)",
     )
     keychain: bool = flag(
         False,

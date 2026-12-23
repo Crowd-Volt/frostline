@@ -736,7 +736,7 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
 # branch overlaid, lab 4, 2026-12-04: `up APP --variant webgl` ready in 5.4-6.5 s (3 launches).
 _DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt', 'nonetstate', 'pwkbd', 'lean',
                             'device', 'dhcache', 'ksm', 'noksm', 'indiummetal', 'noframestep', 'pwpicker', 'pwsharingd',
-                            'webgl', 'nowebgl', 'norelaunch', 'nopark'}
+                            'webgl', 'nowebgl', 'norelaunch', 'nopark', 'instantnav'}
 for _d in sorted(STAGE.glob('docs/**/*.md')):
     for _tok in re.findall(r'--variant[ =]([a-z0-9.]+(?:\+[a-z0-9.]+)*)', _d.read_text()):
         for _t in _tok.split('+'):

@@ -67,7 +67,7 @@ func TestACancelledCallTakesNoLockAndSendsNothing(t *testing.T) {
 	f := newFixture(t)
 	f.start(t)
 	_, err := f.dev.dispatch("tap", map[string]json.RawMessage{"x": json.RawMessage("1"), "y": json.RawMessage("1"),
-		"hold_ms": json.RawMessage("0")}, time.Now().Add(5*time.Second), func() bool { return true })
+		"hold_ms": json.RawMessage("0")}, nil, time.Now().Add(5*time.Second), func() bool { return true })
 	if code(err) != "no-session" {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestACancelledCallTakesNoLockAndSendsNothing(t *testing.T) {
 // M4: a dispatcher panic releases its work slot.
 func TestAPanickingDispatchReleasesItsWorkSlot(t *testing.T) {
 	f := newFixture(t)
-	serveWith(t, f, func(string, map[string]json.RawMessage, time.Time, func() bool) (map[string]any, error) {
+	serveWith(t, f, func(string, map[string]json.RawMessage, map[string]any, time.Time, func() bool) (map[string]any, error) {
 		panic("adapter fault")
 	}, nil)
 	c := f.dial(t)
@@ -149,7 +149,7 @@ func TestShutdownEndsAWorkerBlockedOnASlowReader(t *testing.T) {
 	for i := range big {
 		big[i] = map[string]any{"label": label}
 	}
-	srv := serveWith(t, f, func(string, map[string]json.RawMessage, time.Time, func() bool) (map[string]any, error) {
+	srv := serveWith(t, f, func(string, map[string]json.RawMessage, map[string]any, time.Time, func() bool) (map[string]any, error) {
 		return map[string]any{"status": "ok", "nodes": big}, nil
 	}, nil)
 	c := f.dial(t)
@@ -194,7 +194,7 @@ func TestAWaitForAWorkSlotEndsAtShutdown(t *testing.T) {
 	release := make(chan struct{})
 	var holding atomic.Int32
 	// the slot holders ignore the cancellation (a slow device step): only the wait itself can end the third call early
-	srv := serveWith(t, f, func(string, map[string]json.RawMessage, time.Time, func() bool) (map[string]any, error) {
+	srv := serveWith(t, f, func(string, map[string]json.RawMessage, map[string]any, time.Time, func() bool) (map[string]any, error) {
 		holding.Add(1)
 		<-release
 		return map[string]any{"status": "ok"}, nil

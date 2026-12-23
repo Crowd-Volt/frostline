@@ -149,6 +149,22 @@ class CarryLock(unittest.TestCase):
         self.assertEqual(self.carrier.exitcode, 0)   # the carrier is unaffected
         self.assertEqual(self.admit(self.new, read_only=True)['key'], self.final.name)
 
+    def test_a_launch_beside_a_paused_carry_goes_on_at_once_when_told_not_to_wait(self):
+        # `up` pauses the background job and passes 0 (up_effects.start_supervisor); the job goes on when that launch is up
+        self.start_carrier()
+        os.kill(self.carrier.pid, signal.SIGSTOP)   # the process this test started, as systemd's freeze leaves it
+        self.addCleanup(lambda: self.carrier.is_alive() and os.kill(self.carrier.pid, signal.SIGCONT))
+        self.resume()   # it would go on if it could
+        started = time.monotonic()
+        with self.assertRaises(cache.CacheBusy):
+            self.carry(wait_s='0')
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertFalse(self.final.exists())
+        os.kill(self.carrier.pid, signal.SIGCONT)
+        self.carrier.join(30)
+        self.assertEqual(self.carrier.exitcode, 0)
+        self.assertEqual(self.admit(self.new, read_only=True)['key'], self.final.name)   # the next launch has the cache
+
     def test_the_donor_is_leased_while_it_is_copied(self):
         self.start_carrier()
         with mock.patch.object(cache, 'KEEP_GENERATIONS', 0), mock.patch.dict(os.environ, {'FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK': '0'}):

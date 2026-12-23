@@ -151,6 +151,50 @@ class AcrossRenumbering(unittest.TestCase):
         self.assertNotIn('verdict', again)
 
 
+class TwoFileSystems(unittest.TestCase):
+    """issue #3: the runtime on a tmpfs, the launch views on the disk. /proc stands in for the other file system: a real st_dev."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.view, self.root = Path(tmp.name) / 'view', Path(tmp.name) / 'dyld'
+        self.root.mkdir(mode=0o700)
+        for rel in ('usr/lib/dyld_sim', *cache.FILE_SYSTEM_PROBES):
+            p = self.view / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b'image')
+
+    def elsewhere(self, rel):
+        (self.view / rel).unlink()
+        (self.view / rel).symlink_to('/proc/version')
+
+    def build(self):
+        with patch.object(cache, '_input_tree', side_effect=AssertionError('the images were copied')):
+            return cache.generate(self.root, {}, None, lambda *a: None, [], self.view, self.view, self.view, 'x', {}, self.root / 'log')
+
+    def test_one_file_system_is_no_problem(self):
+        self.assertIsNone(cache.file_systems_apart(self.view, self.root))
+        (self.view / cache.FILE_SYSTEM_PROBES[0]).unlink()   # a runtime without one of the probes
+        self.assertIsNone(cache.file_systems_apart(self.view, self.root))
+
+    def test_an_image_on_another_one_refuses_the_build_before_it_starts(self):
+        for rel in cache.FILE_SYSTEM_PROBES:
+            with self.subTest(rel):
+                self.setUp()
+                self.elsewhere(rel)
+                with self.assertRaisesRegex(ValueError, 'two file systems.*%s.*put both on one' % rel.rsplit('/', 1)[1].replace('.', '[.]')):
+                    self.build()
+                self.assertEqual(list(self.root.iterdir()), [])   # nothing staged
+
+    def test_the_cache_folder_on_another_one_is_named(self):
+        self.assertIn('/proc and the launch view', cache.file_systems_apart(self.view, '/proc'))
+
+    def test_a_view_without_dyld_sim_is_not_judged(self):
+        self.elsewhere(cache.FILE_SYSTEM_PROBES[0])
+        (self.view / 'usr/lib/dyld_sim').unlink()
+        self.assertIsNone(cache.file_systems_apart(self.view, self.root))
+
+
 class BuildNamesTheFileSystem(unittest.TestCase):
     def setUp(self):
         trie.TrieAllocation.setUp(self)

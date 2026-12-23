@@ -13,6 +13,10 @@ func hostOpen(path string, flag int, perm os.FileMode) (*os.File, error) {
 	return os.OpenFile(path, flag, perm) //nolint:gosec,wrapcheck // the caller's own files; the callers wrap
 }
 
+func hostOpenRoot(path string) (*os.Root, error) {
+	return os.OpenRoot(path) //nolint:wrapcheck // the caller names it
+}
+
 func hostReadFile(path string) ([]byte, error) {
 	return os.ReadFile(path) //nolint:gosec,wrapcheck // as above
 }

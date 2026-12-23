@@ -976,6 +976,34 @@
      "reach": "none"
     },
     {
+     "name": "app_logs",
+     "flags": ["--app-logs"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "the app's Logger and os_log lines, debug ones too, in frostline logs --native, and its print lines at once in logs --app-stdout, as Xcode's console shows them (default: only NSLog lines come at once; the system log is off in the app)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "instant_navigation",
+     "flags": ["--instant-navigation"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "pushes, pops and zooms land at once, for runs that only want the result; not for judging motion (this launch only; sheets still move)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "keychain",
      "flags": ["--keychain"],
      "action": "storetrue",
@@ -1420,7 +1448,7 @@
        47,
        48,
        49,
-       50
+       50, 51, 52
       ]
      }
     ],
@@ -1430,7 +1458,7 @@
     "path": "up",
     "examples": ["d.up({app: \"settings\", appearance: \"dark\"})"],
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, posture, profile, label, appArgs, and from (a snapshot; admin tokens). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take.",
+    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take.",
     "keywords": "launch start open app boot create new device device type language locale timezone time scale status bar posture",
     "args": {
      "app": "string",
@@ -1451,6 +1479,8 @@
      "statusBarTime?": "string",
      "statusBar941?": "boolean",
      "autoAllowAlerts?": "boolean",
+     "appLogs?": "boolean",
+     "instantNavigation?": "boolean",
      "posture?": ["\"closed\"", "\"half\"", "\"open\""],
      "profile?": ["\"warm\"", "\"lean\""],
      "park?": "boolean",
@@ -1463,7 +1493,7 @@
     "reply": "FrostlineLifecycle",
     "direct": "up",
     "overloads": [
-     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean }"
+     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean }"
     ],
     "options": {
      "minutes": "minutes",
@@ -1483,6 +1513,8 @@
      "statusBarTime": "status-bar-time",
      "statusBar941": "status-bar-941",
      "autoAllowAlerts": "auto-allow-alerts",
+     "appLogs": "app-logs",
+     "instantNavigation": "instant-navigation",
      "posture": "posture",
      "profile": "profile",
      "park": "!variant=nopark",
@@ -1524,6 +1556,8 @@
       "--status-bar-941": "F",
       "--status-bar-time": "W",
       "--auto-allow-alerts": "F",
+      "--app-logs": "F",
+      "--instant-navigation": "F",
       "--clear-state": "F",
       "--keychain": "F",
       "--keep-keychain": "F",
@@ -4982,7 +5016,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this --gone fails, because the label may be in that part",
+     "help": "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this --gone fails, because the label may be in that part. With --navigated: the two screens count as different although only that part may differ",
      "metavar": null,
      "const": true,
      "reach": "none"

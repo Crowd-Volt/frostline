@@ -673,7 +673,7 @@ static NSArray *tree_ax_automation(id element) {
     return [parts isKindOfClass:[NSArray class]] && parts.count && parts.count <= 64 ? parts : nil;
 }
 
-/* perf(ax): the visible band of a long table. MEASURED (a lab, canon4.37.11, a UITableView of 3000 rows, AXListLab): the first
+/* perf(ax): the visible band of a table. MEASURED (a lab, canon4.37.11, a UITableView of 3000 rows, AXListLab): the first
  * tree read (and so the first `look`, `wait-for` and `tap-label` of a session) read the label of every
  * UITableViewCellAccessibilityElement, and each label makes the cell: 318 cells, 967 ms of the app's main thread, 767 ms of it in
  * this walk, before the slow-container rule cut it off; the container then sat out TREE_AX_SLOW_RETRY_S and the next read after that
@@ -696,7 +696,10 @@ static NSArray *tree_ax_automation(id element) {
  *    gives the whole list back, as before (ax_band_fallback).
  * `ui-tree --all` (state.all) reads every element as before, and so does FROSTLINE_TREE_AX_BAND=0. FROSTLINE_TREE_AX_MARGIN sets
  * the margin in points. Result: ax_banded containers, ax_band_skipped elements left unread. */
-#define TREE_AX_BAND_MIN 128
+/* 2, not 128: reading a row's element makes UIKit build that row's cell, and the cell stays in the table. MEASURED (a list of 60
+ * rows): the read before a tap built the 50 rows that were not on the screen, 600 layers, and the app carried them through the next
+ * tab change. */
+#define TREE_AX_BAND_MIN 2
 #define TREE_AX_BAND_MARGIN 64.0
 #define TREE_AX_BAND_EXTRAS 512
 
@@ -3623,7 +3626,7 @@ static void lock_state(NSMutableDictionary *result, NSString *argument) {
         if (s == NOTIFY_STATUS_OK) s = notify_post(names[i]);
         if (s != NOTIFY_STATUS_OK) failed++;
     }
-    if (fl_backlight_set(locked ? 0 : FL_BACKLIGHT_ON) != NOTIFY_STATUS_OK) failed++;
+    if (fl_backlight_set(locked ? 0 : fl_backlight_on()) != NOTIFY_STATUS_OK) failed++;
     if (locked && notify_post("com.apple.springboard.lockcomplete") != NOTIFY_STATUS_OK) failed++;
     result[@"locked"] = @(locked);
     result[@"status"] = failed ? @"notify-failed" : @"ok";

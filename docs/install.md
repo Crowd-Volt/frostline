@@ -168,6 +168,20 @@ frostline --version
 - Without an app of your own, two built-in apps launch: `frostline up settings` and `frostline up safari`. Other iOS apps (Contacts, Photos and so on) are not in the runtime and answer not-found.
 - You can launch apps immediately after installation. Launches are faster once the background shared cache finishes building (`frostline wait --for cache-ready`).
 
+### One file system
+
+Keep the shared store (`/var/lib/frostline-store`, `/var/lib/frostline-store.a`) and your account's state folder
+(`~/.local/state/frostline`) on **one file system**. iOS takes a framework from the shared cache only when the framework's own
+file is on the same file system as iOS's loader. The loader is in your state folder, the frameworks are in the store. On two
+file systems every device runs without the shared cache: slower starts, and about four times the memory (measured on one lab:
+2.3 GB a device without it, 0.6 GB with it). `frostline doctor` says so in its shared cache row, and no build is started.
+
+To see where they are: `df /var/lib/frostline-store ~/.local/state/frostline` must name one file system.
+
+In a container whose own disk cannot carry the store (issue
+[#3](https://github.com/crowd-volt/frostline/issues/3): the store then goes on a tmpfs), put the two folders of your state that
+the cache needs on that same tmpfs: [DEV-BOX.md](../canon/docs/DEV-BOX.md), "A container".
+
 ### Bring your own runtime
 
 `--import-from PATH` sets the runtime up from a copy you got from Apple. Every kit takes it. The **import-only kit**
@@ -280,8 +294,10 @@ frostline up ./MyApp.app        # adds the app and starts it, in one step
 `frostline up ./MyApp.app` is the same as `frostline app add MyApp.app` then `frostline up MyApp`. Use the two-step
 form when you want to add an app once and start it by name later.
 
-The first `frostline up` after an install may print `launching uncached ... Fix: frostline wait --for cache-ready`.
-It is a note, not an error: the device starts anyway, a little slower, while the shared cache finishes building.
+The first `frostline up` after an install, or after an update that needs a new shared cache, may print
+`launching uncached (the shared-cache build has not finished: it has run 1 min 40 s, usually 4 to 6 minutes; ...)`.
+It is a note, not an error: the device starts anyway, slower (54 s instead of about 10 s when we measured it on 8 CPUs).
+To wait for the build instead, run `frostline wait --for cache-ready` first.
 
 A device build also runs: an `.ipa` or `.xcarchive` from an Xcode archive or export (development, ad hoc
 or enterprise). `app add` converts it for the simulator ([INSTALL-CONTRACT.md §1f](../canon/docs/INSTALL-CONTRACT.md)). App Store

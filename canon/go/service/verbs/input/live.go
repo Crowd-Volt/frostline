@@ -50,7 +50,7 @@ import (
 // it is sent, not as it is read: it goes only while its owner holds the device (a line with no owner: while nobody does), and
 // only to the device session the live session began on; else its record says ok false and nothing was sent. A give-back or a
 // take answers once the line being sent has landed. The session ends when stdin ends, the caller goes, or the device's session
-// does.
+// does: a relaunch that restarts the services ends it at once, whether or not stdin is still open, and "ended" says so.
 //
 // Typed text may be a password. It is in no record, error or log: its plan is journaled under a random key and removed from the
 // guest's folder once played, as `type --secret` does. It is not read back: the viewer shows the field.
@@ -69,9 +69,13 @@ const (
 	liveInputWait = 15 * time.Second
 	livePresent   = time.Second
 	liveCheck     = 2 * time.Second
-	liveHoldMS    = 40
-	liveSwipeMS   = 300
-	liveMaxText   = 200
+	// liveReason bounds how long the reply waits for the host's record to say why the screen went away, asked every
+	// liveReasonPoll.
+	liveReason     = 3 * time.Second
+	liveReasonPoll = 50 * time.Millisecond
+	liveHoldMS     = 40
+	liveSwipeMS    = 300
+	liveMaxText    = 200
 	// livePlayMax bounds how long one line plays, at the device's time scale: a take or give-back waits for the line being
 	// sent (service.LandMax), so it must end well inside that wait. 200 characters play for about 8 s at
 	// scale 1; a slowed device takes shorter lines.
@@ -156,6 +160,60 @@ type liveReply struct { //nolint:govet // wire key order
 	footer
 }
 
+// liveLines counts the lines taken from stdin; its lock is held while one is sent.
+type liveLines struct {
+	mu sync.Mutex
+	n  int
+}
+
+// landed gives the count once no line is being sent. The read of stdin cannot be cut short: it may stay until the call has
+// answered, and a line it still gets is not sent.
+func (l *liveLines) landed() <-chan int {
+	done := make(chan int, 1)
+	go func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		done <- l.n
+	}()
+	return done
+}
+
+// deviceWent is what the reply says when err is the device's own end, a relaunch or a `down`; "" for any other failed read.
+func deviceWent(err error) string {
+	var read *ports.ReadError
+	if !errors.As(err, &read) || read == nil {
+		return ""
+	}
+	switch read.Kind { //nolint:exhaustive // the two ends a viewer can act on
+	case ports.ReadRelaunching:
+		return "the device is relaunching: run live again once it is ready"
+	case ports.ReadNoSession:
+		return "the device has ended: start it with frostline up"
+	default:
+		return ""
+	}
+}
+
+// endWhy is what the reply says about a screen that went away. A failed read has only the resident's words ("unavailable"), so
+// the host's record is asked. It can be a moment behind: a device that ends closes its control server first and says so after
+// (MEASURED on a `down`). So it is asked again while nothing answers there and the record still calls the device ready, for
+// liveReason at most. A device that answers, or another session under the same name, leaves the read's own error.
+func endWhy(ctx context.Context, obs ports.Observer, err error) string {
+	for limit := time.Now().Add(liveReason); ; hold(ctx, liveReasonPoll) {
+		if why := deviceWent(err); why != "" {
+			return why
+		}
+		said := obs.Check(ctx)
+		if why := deviceWent(said); why != "" {
+			return why
+		}
+		var read *ports.ReadError
+		if said == nil || errors.As(said, &read) && read != nil && read.Kind == ports.ReadStale || ctx.Err() != nil || time.Now().After(limit) {
+			return err.Error()
+		}
+	}
+}
+
 // Handle runs the session until stdin ends, the caller goes or the device's session changes.
 func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	if _, ok := service.TypedArguments(request.Call.Args).(*schema.LiveArgs); !ok {
@@ -186,8 +244,9 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 		n, err := pump(session, obs, out)
 		pumped <- result{n: n, err: err}
 	}()
+	lines := &liveLines{}
 	go func() {
-		n, err := h.inputs(session, request, out)
+		n, err := h.inputs(session, request, out, lines)
 		read <- result{n: n, err: err}
 	}()
 	if request.Call.Calls != nil {
@@ -199,11 +258,12 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	}
 	var frames, inputs result
 	select {
-	case frames = <-pumped: // the screen is gone: the input loop's read of stdin ends when the call does
+	case frames = <-pumped: // the screen is gone: only a line that is being sent is waited for, never the viewer's next one
 		stop()
 		out.close()
 		select {
 		case inputs = <-read:
+		case inputs.n = <-lines.landed():
 		case <-time.After(liveInputWait):
 		}
 	case inputs = <-read:
@@ -214,7 +274,7 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	ended := "stdin ended"
 	switch {
 	case frames.err != nil:
-		ended = frames.err.Error()
+		ended = endWhy(ctx, obs, frames.err)
 	case inputs.err != nil && !errors.Is(inputs.err, errLiveClosed):
 		ended = inputs.err.Error()
 	case ctx.Err() != nil:
@@ -494,10 +554,9 @@ func (in *liveInput) paths() ([][]gesture.Sample, error) {
 }
 
 // inputs reads stdin a line at a time and sends each input before the next line is read; it returns at the end of stdin.
-func (h *Live) inputs(ctx context.Context, request Request, out *liveOut) (int, error) {
+func (h *Live) inputs(ctx context.Context, request Request, out *liveOut, taken *liveLines) (int, error) {
 	lines := bufio.NewScanner(request.Call.Stdin)
 	lines.Buffer(make([]byte, 4096), liveMaxLine)
-	n := 0
 	var pin model.SessionKey // the device session the live session began on: every line goes to it or nowhere
 	if h.verbs.target != nil {
 		if device, err := h.verbs.target(ctx, request.Call); err == nil {
@@ -509,31 +568,42 @@ func (h *Live) inputs(ctx context.Context, request Request, out *liveOut) (int, 
 		if len(raw) == 0 {
 			continue
 		}
-		n++
-		head := &liveRecord{Input: &n}
-		var in liveInput
-		began := time.Now()
-		err := json.Unmarshal(raw, &in)
-		if err == nil {
-			head.Kind = in.Kind
-			err = h.send(ctx, request, &in, n, &pin)
-		}
-		ok := err == nil
-		head.OK = &ok
-		if err != nil {
-			head.Error = err.Error()
-		} else {
-			ms := tenth(float64(time.Since(began)) / float64(time.Millisecond))
-			head.SentMS = &ms
-		}
-		if werr := out.write(head, nil); werr != nil {
-			return n, werr
+		if err := h.line(ctx, request, raw, out, taken, &pin); err != nil {
+			return taken.n, err
 		}
 	}
 	if err := lines.Err(); err != nil && ctx.Err() == nil {
-		return n, fmt.Errorf("read stdin: %w", err)
+		return taken.n, fmt.Errorf("read stdin: %w", err)
 	}
-	return n, nil
+	return taken.n, nil
+}
+
+// line sends one line and answers it with its record; it holds taken's lock until the line has landed.
+func (h *Live) line(ctx context.Context, request Request, raw []byte, out *liveOut, taken *liveLines, pin *model.SessionKey) error {
+	taken.mu.Lock()
+	defer taken.mu.Unlock()
+	if ctx.Err() != nil {
+		return errLiveClosed // read after the screen went away
+	}
+	taken.n++
+	n := taken.n
+	head := &liveRecord{Input: &n}
+	var in liveInput
+	began := time.Now()
+	err := json.Unmarshal(raw, &in)
+	if err == nil {
+		head.Kind = in.Kind
+		err = h.send(ctx, request, &in, n, pin)
+	}
+	ok := err == nil
+	head.OK = &ok
+	if err != nil {
+		head.Error = err.Error()
+	} else {
+		ms := tenth(float64(time.Since(began)) / float64(time.Millisecond))
+		head.SentMS = &ms
+	}
+	return out.write(head, nil)
 }
 
 // send injects one line's fingers or keys as one plan, journaled under its own request id, and returns when the injector has
@@ -571,7 +641,7 @@ func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int, 
 	}
 	geometry := device.Call.Geometry
 	if !typed {
-		steps, _, err = gesture.FitFingers(onDisplay(geometry, paths), gesture.DefaultFrameMS, float64(geometry.Width), float64(geometry.Height))
+		steps, _, err = gesture.FitSamples(onDisplay(geometry, paths), float64(geometry.Width), float64(geometry.Height))
 		if err != nil {
 			return asRefusal(err)
 		}

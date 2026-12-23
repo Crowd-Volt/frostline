@@ -33,9 +33,9 @@ const pinch = `{"fingers": [[[0,150,400],[30,150,400],[330,100,400],[360,100,400
 func TestMultitouchPlaysTheFingersOnceAndRepliesAsPythonDoes(t *testing.T) {
 	b := gestureBox(t, pinch)
 	got := b.run("m", "gesture", "multitouch", "/tmp/pinch.json")
-	want, _, err := gesture.FitFingers([][]gesture.Sample{
+	want, _, err := gesture.FitSamples([][]gesture.Sample{
 		{{TMS: 0, X: 150, Y: 400}, {TMS: 30, X: 150, Y: 400}, {TMS: 330, X: 100, Y: 400}, {TMS: 360, X: 100, Y: 400}},
-		{{TMS: 0, X: 250, Y: 400}, {TMS: 30, X: 250, Y: 400}, {TMS: 330, X: 300, Y: 400}, {TMS: 360, X: 300, Y: 400}}}, 16, 402, 874)
+		{{TMS: 0, X: 250, Y: 400}, {TMS: 30, X: 250, Y: 400}, {TMS: 330, X: 300, Y: 400}, {TMS: 360, X: 300, Y: 400}}}, 402, 874)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestALandscapeGestureIsPlayedInDisplayPoints(t *testing.T) {
 	b := gestureBox(t, `[[[0,700,200],[100,100,200]]]`)
 	b.screen.Orientation = model.LandscapeRight
 	has(t, b.run("m", "gesture", "multitouch", "/tmp/l.json"), `"ok":true,"fingers":1`)
-	want, _, err := gesture.FitFingers([][]gesture.Sample{{{TMS: 0, X: 202, Y: 700}, {TMS: 100, X: 202, Y: 100}}}, 16, 402, 874)
+	want, _, err := gesture.FitSamples([][]gesture.Sample{{{TMS: 0, X: 202, Y: 700}, {TMS: 100, X: 202, Y: 100}}}, 402, 874)
 	if err != nil || !bytes.Equal(b.sent[0], gesture.Encode(want)) {
 		t.Fatalf("plan was not turned onto the display: %v", err)
 	}

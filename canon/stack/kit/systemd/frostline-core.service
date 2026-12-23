@@ -19,7 +19,9 @@ NotifyAccess=main
 Environment=FROSTLINE_HOME=@PREFIX@ FROSTLINE_STATE=%h/.local/state/frostline
 ExecStart=@PREFIX@/libexec/frostline-core serve
 Restart=on-failure
-WatchdogSec=30
+# Only for a process that does not run at all: a core that gets no CPU (a cgroup's quota, memory.high) is late with its line too, and a
+# start would cut every call and help nothing. A core that runs and is stuck ends itself after a minute (service.EndWhenStuck).
+WatchdogSec=300
 TimeoutStopSec=15
 # Includes the legacy process groups launched by the core.
 MemoryMax=3G

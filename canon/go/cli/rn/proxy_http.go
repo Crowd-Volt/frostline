@@ -513,8 +513,8 @@ func (t *track) end(state, errText string, extra ...kv) {
 	}
 	if t.kind == "bundle" {
 		t.f.app.bundleActive--
-		t.f.pulseBundle()
 	}
+	t.f.pulseBundle()
 	t.f.logMu.Unlock()
 	what := "the manifest"
 	if t.kind == "bundle" {
