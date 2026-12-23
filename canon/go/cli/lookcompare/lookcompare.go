@@ -20,16 +20,9 @@ import (
 	"frostline/schema"
 )
 
-// The screen of a Frostline device: its size in points, and how many pixels a point is at --scale native.
-const (
-	pointsWide  = 402
-	pointsHigh  = 874
-	nativeScale = 3
-)
-
 const (
 	noScreen    = lookcall.NoScreen
-	saveNext    = "save the baseline with frostline look --out BASELINE.png (add --scale native for 3x)"
+	saveNext    = "save the baseline with frostline look --out BASELINE.png (add --scale native for every pixel)"
 	compareNext = "frostline help look"
 )
 
@@ -44,7 +37,7 @@ func usage(next, format string, a ...any) *failure {
 
 type request struct {
 	baseline, diffOut string
-	rects             []Mask
+	masks             []string
 	labels            []string
 	threshold         float64
 	tolerance         int
@@ -88,14 +81,18 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 			return result, refused
 		}
 	}
-	masks := append([]Mask{}, asked.rects...)
+	wide, high := baseline.W/scale, baseline.H/scale // the screen in points
+	masks, problem := namedMasks(asked.masks, wide, high)
+	if problem != nil {
+		return result, problem
+	}
 	if len(asked.labels) > 0 {
 		raw := true
 		tree, failed := look(ctx, front, args, &schema.LookArgs{Raw: &raw})
 		if failed != nil {
 			return result, failed
 		}
-		found, failed := labelMasks(tree, asked.labels)
+		found, failed := labelMasks(tree, asked.labels, wide, high)
 		if failed != nil {
 			return result, failed
 		}
@@ -103,7 +100,7 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 	}
 	toStdout, native := "-", "native"
 	set := &schema.LookArgs{Out: &toStdout}
-	if scale == nativeScale {
+	if scale > 1 {
 		set.Scale = &native
 	}
 	data, problem := look(ctx, front, args, set)
@@ -124,7 +121,7 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 		return result, usage(compareNext, "the masks cover the whole screen: nothing is left to compare")
 	}
 	name := "points"
-	if scale == nativeScale {
+	if scale > 1 {
 		name = "native"
 	}
 	result = report{Baseline: asked.baseline, Size: [2]int{screen.W, screen.H}, Scale: name, Tolerance: asked.tolerance,
@@ -237,13 +234,7 @@ func readThreshold(asked *request, typed *schema.LookArgs, _ string) *failure {
 }
 
 func readMasks(asked *request, typed *schema.LookArgs, _ string) *failure {
-	for _, spec := range typed.Mask {
-		mask, problem := parseMask(spec)
-		if problem != nil {
-			return problem
-		}
-		asked.rects = append(asked.rects, mask)
-	}
+	asked.masks = typed.Mask
 	return nil
 }
 
@@ -277,15 +268,9 @@ func readBaseline(path string) (none lookdiff.Image, _ int, _ *failure) {
 	if !ok {
 		return none, 0, usage(saveNext, "the baseline cannot be read: %s is not a PNG", path)
 	}
-	scale := 0
-	switch {
-	case w == pointsWide && h == pointsHigh:
-		scale = 1
-	case w == pointsWide*nativeScale && h == pointsHigh*nativeScale:
-		scale = nativeScale
-	default:
-		return none, 0, usage(saveNext, "baseline is %dx%d; this device's screen is %dx%d points / %dx%d native",
-			w, h, pointsWide, pointsHigh, pointsWide*nativeScale, pointsHigh*nativeScale)
+	_, scale, ok := schema.ScreenOf(w, h)
+	if !ok {
+		return none, 0, usage(saveNext, "baseline is %dx%d: no device has a screen of that size, in points or native", w, h)
 	}
 	image, err := lookdiff.DecodePNG(data)
 	if err != nil {

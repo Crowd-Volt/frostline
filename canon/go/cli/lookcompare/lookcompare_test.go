@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -386,10 +387,40 @@ func TestLabelMaskRefusals(t *testing.T) {
 	}
 }
 
+// Every device the product has can be compared, in points and native, upright and on its side, and its masks reach its own edges.
+func TestEveryDeviceCompares(t *testing.T) {
+	for _, s := range schema.Screens {
+		for _, k := range []int{1, s.Scale} {
+			for _, side := range []bool{false, true} {
+				w, h := s.Width, s.Height
+				if side {
+					w, h = h, w
+				}
+				path := baseline(t, blank(w*k, h*k))
+				corner := showing(blank(w*k, h*k).set(w*k-1, h*k-1, rgb{0, 0, 0}))
+				fails(t, run(t, corner, true, "--compare", path))
+				if k > 1 {
+					passes(t, run(t, corner, true, "--compare", path, "--mask", "home-indicator"))
+					continue // the masks are in points: the same at any scale
+				}
+				for _, mask := range []string{"home-indicator", fmt.Sprintf("%d,%d,1,1", w-1, h-1)} {
+					passes(t, run(t, corner, true, "--compare", path, "--mask", mask))
+				}
+				top := showing(blank(w*k, h*k).set(w*k-1, (s.StatusBar+5)*k-1, rgb{0, 0, 0}))
+				if side {
+					refused(t, run(t, top, true, "--compare", path, "--mask", "status-bar"), "shows no status bar")
+					continue
+				}
+				passes(t, run(t, top, true, "--compare", path, "--mask", "status-bar"))
+			}
+		}
+	}
+}
+
 func TestSizeRefusal(t *testing.T) {
 	f := showing(points())
 	got := run(t, f, true, "--compare", baseline(t, blank(390, 844)))
-	refused(t, got, "baseline is 390x844", "402x874 points", "1206x2622 native")
+	refused(t, got, "baseline is 390x844", "no device has a screen of that size")
 	if len(f.asked) != 0 {
 		t.Errorf("asked %v before refusing", f.asked)
 	}
