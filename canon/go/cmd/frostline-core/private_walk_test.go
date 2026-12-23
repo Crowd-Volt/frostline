@@ -214,7 +214,8 @@ func TestEveryArgumentThatNamesSomethingPrivate(t *testing.T) {
 		t.Errorf("only %d calls with another argument: the catalog or this walk changed", other)
 	}
 	for name := range namesWithoutKey {
-		if verb, arg, _ := cutLast(name); catalog().Parser(verb) == nil || !slices.ContainsFunc(catalog().Parser(verb).Arguments, func(a *schema.Argument) bool { return a.Name == arg }) {
+		verb, arg, _ := cutLast(name)
+		if parser := catalog().Parser(verb); parser == nil || !slices.ContainsFunc(parser.Arguments, func(a *schema.Argument) bool { return a.Name == arg }) {
 			t.Errorf("%s may name what is private, and is no argument", name)
 		}
 	}

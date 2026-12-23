@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -27,8 +28,14 @@ type coreOf struct {
 	all    sync.WaitGroup
 }
 
-func (o *coreOf) serve(t *testing.T, socket string, how func(call *wire.Call) (accepts, answers bool)) {
+func (o *coreOf) serve(t *testing.T, how func(call *wire.Call) (accepts, answers bool)) (socket string) {
 	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "old") //nolint:usetesting // t.TempDir may be longer than sun_path allows
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket = filepath.Join(dir, "core.sock")
 	listener, err := listenTestSocket(t.Context(), socket)
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +50,7 @@ func (o *coreOf) serve(t *testing.T, socket string, how func(call *wire.Call) (a
 			o.all.Go(func() { o.one(conn, how) })
 		}
 	})
+	return socket
 }
 
 func (o *coreOf) one(socket net.Conn, how func(call *wire.Call) (accepts, answers bool)) {
@@ -109,9 +117,8 @@ func TestAKeyMeetsACoreThatDoesNotKnowIt(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			socket := filepath.Join(t.TempDir(), "core.sock")
 			core := &coreOf{}
-			core.serve(t, socket, tc.how)
+			socket := core.serve(t, tc.how)
 			var stderr bytes.Buffer
 			_, err := local.Client{Socket: socket}.Call(ctx, &wire.Call{V: wire.Version, ID: "test", Verb: wire.VerbName(tc.verb), Cwd: "/", Args: json.RawMessage(tc.args), Device: "mine",
 				Reply: wire.ReplyText, Output: wire.OutputJSON, DeviceKey: tc.key}, nil, local.Streams{Stdin: strings.NewReader("some words"), Stderr: &stderr}, nil, nil)
