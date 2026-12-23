@@ -37,7 +37,7 @@ def _runner_restore():
     src = next(p for p in cands if p.is_file() and 'def app_data_restore' in p.read_text())
     tree = ast.parse(src.read_text())
     names = {'app_data_restore', 'home_rel', '_GDIR', 'guest_root', 'guest_dir', 'guest_parent', '_guest_temp', 'guest_write', 'guest_mkdir',
-             'guest_symlink', 'guest_lstat', 'guest_readlink', '_guest_copy_meta', 'HomeFolders', 'is_link_at'}   # SEC-H2: the restore writes by descriptor below the guest write root
+             'guest_symlink', 'guest_lstat', 'guest_readlink', '_guest_copy_meta', 'HomeFolders', 'is_link_at', 'ICON_GROUP'}   # SEC-H2: the restore writes by descriptor below the guest write root
     body = [n for n in tree.body if getattr(n, 'name', None) in names or any(getattr(t, 'id', None) in names for t in getattr(n, 'targets', ()))]
     ns = {'os': os, 'json': json, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib,
           'contextmanager': contextlib.contextmanager, 'errno': errno, 'secrets': secrets, 'stat': stat, 'hashlib': hashlib}

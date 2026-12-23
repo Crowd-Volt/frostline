@@ -195,6 +195,14 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             "folders": stale[:8],
             "rule": "a private copy of a folder a member named, an hour old or more: its call is gone",
         }
+    # asked for by hand, all of them go: this is the way out when a kept icon is wrong
+    if icons := GC.retire_icon_sets(
+        host.CFG.protected / "icon-sets", remove=bool(a.yes), unused_s=0
+    ):
+        out["icon_sets"] = {
+            "sets": icons,
+            "rule": "the kept icons of Settings, a few MB each: with --yes they go, and the next phone with Settings draws them again",
+        }
     if a.yes:
         done, refused = GC.remove(pl["remove"], host.RUNS, launch_r, names, protected)
         st = os.statvfs(host.R if host.R.exists() else "/")

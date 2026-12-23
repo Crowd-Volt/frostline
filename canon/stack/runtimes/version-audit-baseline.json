@@ -271,6 +271,12 @@
     "digest": "34a65f185a1d1afd2a8908568d8d1665576c5d143d271cfa293f1456aefbefce"
    }
   },
+  "runtime/app-runner/job_identity.c": {
+   "version": {
+    "count": 1,
+    "digest": "8c55e9a0534b2675e956644357a3b993307a5e4fb6c860011ba0de7e34ce13eb"
+   }
+  },
   "runtime/app-runner/net_probe_policy.h": {
    "offset": {
     "count": 6,
@@ -283,8 +289,8 @@
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 32,
-    "digest": "9a9dfd5469167d047661d7206d74cf5e11f80fc2a6f10d8909207c7545734e10"
+    "count": 33,
+    "digest": "46ec3688fa7887d1fe39e2b023e1446d927cfa43f7fc150ad2677bf826c16541"
    }
   },
   "runtime/app-runner/skia_raster_bg.mm": {

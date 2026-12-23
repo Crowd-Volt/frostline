@@ -811,6 +811,30 @@ def retire_old_device_caches(appdata_root: str | os.PathLike, live_devices: Coll
     return out
 
 
+ICON_SET_UNUSED_S = 30 * 86400
+
+
+def retire_icon_sets(root: str | os.PathLike, now: float | None = None, remove: bool = True, unused_s: float = ICON_SET_UNUSED_S) -> list[str]:
+    """the sets of the runtime's drawn icons under ROOT (run.py icon_set) that no phone started from for UNUSED_S (their complete.json
+    is touched at each use; one without it goes too): a runtime or a look nobody runs any more. A set is a few MB and is drawn again. Under the runner's lock, passed
+    over while a phone holds it; never raises. -> their names, removed with REMOVE"""
+    out: list[str] = []
+    with contextlib.suppress(OSError), open(os.path.join(root, '.lock'), 'rb+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for e in sorted(os.scandir(root), key=lambda e: e.name):
+            with contextlib.suppress(OSError):
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+                used = 0.0
+                with contextlib.suppress(FileNotFoundError):
+                    used = os.stat(os.path.join(e.path, 'complete.json')).st_mtime
+                if (time.time() if now is None else now) - used > unused_s or unused_s <= 0:
+                    out.append(e.name)
+                    if remove:
+                        shutil.rmtree(e.path)
+    return out
+
+
 def auto_settings(env: Mapping[str, str] | None = None) -> dict:
     """the automatic bounds: FROSTLINE_RUNS_MAX_GB (4), FROSTLINE_RUNS_MAX_AGE_H (24); 0 turns one off; FROSTLINE_GC_AUTO=0 all of it"""
     source: Mapping[str, str] = os.environ if env is None else env
@@ -836,7 +860,8 @@ def _stamp(state_dir: Path) -> tuple[float, bool]:
 
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
          pin_names: set, env: Mapping[str, str] | None = None, now: float | None = None, force: bool = False, budget_s: float = 20.0,
-         clock: Callable[[], float] = time.time, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = ()) -> dict:
+         clock: Callable[[], float] = time.time, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = (),
+         icon_sets: str | os.PathLike | None = None) -> dict:
     """one bounded retention pass over run and launch records: leftover view spills of ended runners, records past the age bound,
     then the oldest records past the size bound. At most once in every_s (the stamp STATE/gc-auto.json), one pass at a time (a lock),
     and never raises: a record it cannot remove is reported and left. BUDGET_S bounds measuring and deleting together: what it did not
@@ -906,6 +931,8 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             deferred += sdata.get('deferred', 0)
             if appdata_root and (retired := retire_old_device_caches(appdata_root, held_devices)):   # each app keeps its own now
                 out['old_device_caches'] = retired[:50]
+            if icon_sets and (unused := retire_icon_sets(icon_sets, now)):
+                out['icon_sets'] = unused
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:
                 deferred += work(_cap_items([r for r in rows if 'at' in r], protected, pin_names, cfg['max_bytes'], cfg['keep'], now, t_end,
