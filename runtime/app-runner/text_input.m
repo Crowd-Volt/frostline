@@ -1432,17 +1432,20 @@ static BOOL hit_layered_host(UIView *v) {
 /* Whether UIKit drops a touch at a view that stands still, and no code of the app hears of it. It does so for the whole scene while an
  * alert, a sheet or a page comes or goes (MEASURED: an alert's buttons are in place at once, and count after 0.41 s), for the whole app
  * between beginIgnoringInteractionEvents and its end, and for a view while UIView.animate changes anything of it, or of a view above it,
- * without .allowUserInteraction: a button that fades in. */
+ * without .allowUserInteraction: a button that fades in. v is the view that takes the touch; the views above it that take none are
+ * passed by, whatever is animated on them, as UIKit does on its way down. */
 static BOOL hit_touches_off(UIView *v) {
     SEL on = NSSelectorFromString(@"_isUserInteractionEnabled"), allows = NSSelectorFromString(@"_allowsUserInteraction");
     UIScene *scene = v.window.windowScene;
     if ([scene respondsToSelector:on] && !((BOOL (*)(id, SEL))objc_msgSend)(scene, on)) return YES;
     if (((BOOL (*)(id, SEL))objc_msgSend)(UIApplication.sharedApplication, NSSelectorFromString(@"isIgnoringInteractionEvents"))) return YES;
-    for (UIView *x = v; x; x = x.superview)
+    for (UIView *x = v; x; x = x.superview) {
+        if (!x.userInteractionEnabled) continue;
         for (NSString *key in x.layer.animationKeys) {
             id by = [x.layer animationForKey:key].delegate;
             if ([by respondsToSelector:allows] && !((BOOL (*)(id, SEL))objc_msgSend)(by, allows)) return YES;
         }
+    }
     return NO;
 }
 /* 1 at rest, 0 moving, -1 cannot be told */
@@ -1518,7 +1521,7 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
             uint64_t places = 0;
             int rest = hit_at_rest(o, v, node, &places);
             BOOL off = NO;
-            @try { off = rest == 1 && hit_touches_off(v); } @catch (NSException *x) { (void)x; }
+            @try { off = rest == 1 && hit_touches_off(h && [h isDescendantOfView:v] ? h : v); } @catch (NSException *x) { (void)x; }
             if (off) { rest = 0; node[@"off"] = @YES; } else [node removeObjectForKey:@"off"];
             if (rest >= 0) node[@"rest"] = rest == 1 ? @YES : @NO;   /* a JSON boolean: the core refuses a number */
             NSNumber *was = node[@"rest_places"], *since = node[@"rest_since"];
