@@ -155,7 +155,7 @@
      },
      {
       "name": "gc",
-      "help": "what Frostline keeps on disk that can go (old run and launch records, shared caches no installed kit uses), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
+      "help": "what Frostline keeps on disk that can go (old run and launch records, copies of apps that no phone needs, shared caches no installed kit uses), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
       "metavar": "gc"
      },
      {

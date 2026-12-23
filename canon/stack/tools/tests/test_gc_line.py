@@ -58,13 +58,23 @@ def fill(state: Path, kind: str) -> None:
         return
     aged(saved / ".half.fork-new", 9 * HOUR)
     aged(state / "tmp/fl-read-1", 9 * HOUR)
+    copy = state / "frostline-apps/com.example.gone-0123456789ab"
+    aged(copy, 9 * HOUR)
+    gone = {"bundle_id": "com.example.gone", "app_name": "Gone.app"}
+    receipt = json.dumps(gone | {"app": str(state / "apps/Gone.app")})
+    (copy / "receipt.json").write_text(receipt)
     aged(state / f"tmp/native-rec-{dead_pid()}-1", 9 * HOUR)
 
 
 def there(state: Path) -> set[str]:
     return {
         str(path.relative_to(state))
-        for place in ("runs/*", "appdata-snapshots/member/*", "tmp/*")
+        for place in (
+            "runs/*",
+            "appdata-snapshots/member/*",
+            "tmp/*",
+            "frostline-apps/*",
+        )
         for path in state.glob(place)
         if not path.name.endswith(".lock")
     }
@@ -77,6 +87,7 @@ def listed(state: Path, o: dict[str, Any], with_saves: bool) -> set[str]:
         *(x["path"] for x in o["snapshots"]["stages"]),
         *(x["path"] for x in o.get("native_raw", {}).get("folders", ())),
         *(x["path"] for x in o.get("read_copies", {}).get("folders", ())),
+        *(x["path"] for x in o.get("app_copies", {}).get("copies", ())),
     ]
     saves = o["snapshots"]["stale"] if with_saves else []
     return {str(Path(p).relative_to(state)) for p in paths} | {
@@ -93,7 +104,9 @@ class TheLineRemovesTheList(unittest.TestCase):
             with (
                 mock.patch.object(F, "RUNS", state / "runs"),
                 mock.patch.object(F, "R", state),
+                mock.patch.object(F, "APPS", state / "frostline-apps"),
                 mock.patch.object(F, "stored_sessions", lambda *_: {}),
+                mock.patch.object(F.SS, "run_copies", set),
             ):
                 yield state
 
@@ -176,7 +189,7 @@ class TheLineRemovesTheList(unittest.TestCase):
             self.assertTrue(seen and all(seen))
             self.assertEqual(
                 said.getvalue(),
-                "frostline gc: removing records (2 run): 2, half-made snapshots of saved data: 1, "
+                "frostline gc: removing records (2 run): 2, app copies no phone needs: 1, half-made snapshots of saved data: 1, "
                 "raw frames whose recorder was killed: 1, private copies of folders whose call is gone: 1\n",
             )
             self.assertEqual(
