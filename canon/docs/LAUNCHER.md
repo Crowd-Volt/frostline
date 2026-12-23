@@ -207,8 +207,10 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   wall by asking the service for another tree, and a device that began without one gets none. Where no launch asks, there is no table and a tick
   does nothing for it.
   - **Whoever starts a device for somebody else's app** (a hosted device, a preview of a fork's pull request, an editor that runs a stranger's
-    project) asks with that one word, `--own-localhost`, or sets the file for the account that does nothing else. A fork of such a device has a
-    localhost of its own too, and the session record says it (`ownlocalhost` in `variant`), whoever decided it.
+    project) asks with that one word, `--own-localhost`, or sets the file for the account that does nothing else. The session
+    record says it (`ownlocalhost` in `variant`), whoever decided it. What copies a device or takes its place has the same: a fork, a restart
+    for a WebGL setting, Safari for a web link (`SameLocalhost` in `domain/lifecycle`), a flow's `launchApp`, and `up --state`, which takes no
+    paused copy that has another one.
   - **Frostline starts apps by itself too:** to record the order of their files, for a new shared cache, for the LaunchServices store, and once at
     `app add`. Such a launch gives an app no more than the last launch did that somebody asked for: a wall is noted with the app
     (`localhost_note` in `up_effects.py`, below the state's `protected`), and `app add APP --own-localhost` says it for an app that nobody has
