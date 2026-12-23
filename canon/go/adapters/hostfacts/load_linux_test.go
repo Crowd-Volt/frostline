@@ -1,6 +1,7 @@
 package hostfacts
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -219,6 +220,57 @@ func TestTheDevicesPressureThatCannotBeReadHidesNothing(t *testing.T) {
 			t.Errorf("%s: a window can tell: %v (%v)", name, s.Host.PressureOpen(), err)
 		}
 	}
+}
+
+// The devices may use the least of the CPUs shown, those the group or this process may run on, and every CPU limit above the devices; the
+// reading says which one it was, in words, and never says 0.
+func TestTheDevicesMayUseTheLeastOfAllLimits(t *testing.T) {
+	const slice = "cg/user.slice/user-1001.slice/user@1001.service/app.slice/app-frostline.slice/"
+	for name, tc := range map[string]struct {
+		files    map[string]string
+		why      string
+		affinity int
+		want     float64
+	}{
+		"no limit":               {files: map[string]string{"cg/cpu.max": "max 100000"}, want: 8},
+		"a container's limit":    {files: map[string]string{"cg/cpu.max": "200000 100000"}, want: 2, why: "a CPU limit: this container may use 2 of 8 CPUs"},
+		"a part of a CPU":        {files: map[string]string{"cg/cpu.max": "150000 100000"}, want: 1.5, why: "a CPU limit: this container may use 1.5 of 8 CPUs"},
+		"less than one CPU":      {files: map[string]string{"cg/cpu.max": "50000 100000"}, want: 0.5, why: "a CPU limit: this container may use 0.5 of 8 CPUs"},
+		"more than the machine":  {files: map[string]string{"cg/cpu.max": "1600000 100000"}, want: 8},
+		"the devices' own slice": {files: map[string]string{"cg/cpu.max": "600000 100000", slice + "cpu.max": "400000 100000"}, want: 4, why: "a CPU limit: app-frostline.slice may use 4 of 8 CPUs"},
+		"a level between":        {files: map[string]string{"cg/user.slice/cpu.max": "300000 100000"}, want: 3, why: "a CPU limit: user.slice may use 3 of 8 CPUs"},
+		"a set of CPUs":          {files: map[string]string{"cg/user.slice/user-1001.slice/user@1001.service/cpuset.cpus.effective": "0-1,4"}, want: 3, why: "the devices may run on 3 of 8 CPUs"},
+		"a set and a smaller limit": {files: map[string]string{"cg/cpuset.cpus.effective": "0-3", "cg/cpu.max": "250000 100000"}, want: 2.5,
+			why: "a CPU limit: this container may use 2.5 of 8 CPUs"},
+		"this process's set": {affinity: 5, want: 5, why: "the devices may run on 5 of 8 CPUs"},
+		"files that say nothing": {files: map[string]string{"cg/cpu.max": "0 100000", "cg/user.slice/cpu.max": "100000", slice + "cpu.max": "x y",
+			"cg/cpuset.cpus.effective": "3-1"}, want: 8},
+	} {
+		b := newLoadBox(t)
+		for f, body := range tc.files {
+			b.write(f, body+"\n")
+		}
+		r := b.reader(func() {})
+		r.Affinity = func() int { return cmp.Or(tc.affinity, 8) }
+		s, err := r.Instant(nil)
+		if err != nil || s.Host.VCPUs != 8 || s.Host.CPUs != tc.want || s.Host.CPUsWhy != tc.why {
+			t.Errorf("%s: %v of %d CPUs, %q (%v), want %v, %q", name, s.Host.CPUs, s.Host.VCPUs, s.Host.CPUsWhy, err, tc.want, tc.why)
+		}
+	}
+}
+
+// The machine this test runs on, whatever it is: the devices may use some of the CPUs it shows, never none and never more. In a
+// container that was started with a limit (docker run --cpus 1.5) the log line says which.
+func TestTheCPUsOfTheMachineItRunsOn(t *testing.T) {
+	s, err := (&LoadReader{Roots: ProcRoots{Proc: "/proc", Cgroup: "/sys/fs/cgroup"}, UID: uint32(os.Getuid())}).Instant(nil) // #nosec G115 -- a uid fits
+	if err != nil {
+		t.Skipf("no /proc/stat here: %v", err)
+	}
+	h := s.Host
+	if h.CPUs <= 0 || h.CPUs > float64(h.VCPUs) || (h.CPUsWhy == "") != (h.CPUs == float64(h.VCPUs)) {
+		t.Fatalf("%v of %d CPUs, %q", h.CPUs, h.VCPUs, h.CPUsWhy)
+	}
+	t.Logf("%v of %d CPUs; %s; at most %d start at once, the knee is %v cores", h.CPUs, h.VCPUs, h.CPUsWhy, load.StartPace(h.Usable()), load.Assess(&s).KneeCores)
 }
 
 // A reading at once has all that is read at one moment, and 0 where only a window tells.

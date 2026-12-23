@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -26,16 +27,18 @@ const loadFileLimit = 16 << 10
 
 // LoadReader samples the box and the account's own live launch units (DESIGN-density-6-admission PR 1: a readout, it decides
 // nothing). It reads /proc/stat, /proc/meminfo and /proc/pressure, the cpu.pressure of the slice that holds the account's devices, the
-// CPU limit and the CPU set above it, and each unit's cpu.stat, memory.stat, memory.current and cpu.pressure under the account's app.slice: host-owned counters only,
+// CPU limits and the CPU set above it, and each unit's cpu.stat, memory.stat, memory.current and cpu.pressure under the account's app.slice: host-owned counters only,
 // no guest file.
 type LoadReader struct {
 	// Sleep waits out the window (nil: sampler.Pause, which a ctx that ends early makes an error).
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Now is the clock the window is measured by (nil: time.Now).
-	Now    func() time.Time
-	Roots  ProcRoots
-	Window time.Duration
-	UID    uint32
+	Now func() time.Time
+	// Affinity is how many CPUs this process may run on (nil: runtime.NumCPU).
+	Affinity func() int
+	Roots    ProcRoots
+	Window   time.Duration
+	UID      uint32
 }
 
 // Sample reads the box and units over the window. A unit whose name is not a launch unit's, or whose cgroup is gone, is left
@@ -47,7 +50,7 @@ func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample
 	if err != nil {
 		return load.Sample{}, err
 	}
-	use0, box0 := l.unitUsage(units), l.boxLimit()
+	use0, limits0 := l.unitUsage(units), l.cpuLimits()
 	now := l.Now
 	if now == nil {
 		now = time.Now
@@ -62,8 +65,12 @@ func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample
 		return load.Sample{}, err
 	}
 	out := load.Sample{Host: l.host(cpu0, cpu1, window)}
-	if box := l.boxLimit(); box.cpus > 0 && window > 0 && box.usec >= box0.usec {
-		out.Host.Busy = max(out.Host.Busy, min(1, round2((box.usec-box0.usec)/1e6/window/box.cpus)))
+	for _, lim := range l.cpuLimits() {
+		for _, was := range limits0 { // a group that uses its whole limit is as full as a box whose CPUs are all taken
+			if was.group == lim.group && window > 0 && lim.usec >= was.usec {
+				out.Host.Busy = max(out.Host.Busy, min(1, round2((lim.usec-was.usec)/1e6/window/lim.cpus)))
+			}
+		}
 	}
 	for _, u := range units {
 		if s, ok := l.unitSample(u, use0, window); ok {
@@ -115,6 +122,7 @@ func launchUnits(units []load.Unit) []load.Unit {
 
 func (l *LoadReader) host(cpu0, cpu1 boxStat, window float64) load.Host {
 	h := load.Host{VCPUs: cpu1.cpus, WindowS: round2(window)}
+	h.CPUs, h.CPUsWhy = l.mayUse(cpu1.cpus)
 	if total := cpu1.total - cpu0.total; total > 0 {
 		h.Busy = round2(float64(total-(cpu1.idle-cpu0.idle)) / float64(total))
 	}
@@ -178,30 +186,63 @@ func cpuNames(list string) map[string]bool {
 	return out
 }
 
-// boxLimit is the CPU limit of the whole box and the CPU time it has used, when it runs under one: a container's own group is the top
-// of the cgroup tree it sees, and has a cpu.max; the top of a machine's own tree has none.
-type boxLimit struct{ cpus, usec float64 }
+// cpuLimit is one group with a CPU limit that the devices run under, and the CPU time the group has used.
+type cpuLimit struct {
+	group      string
+	cpus, usec float64
+}
 
-func (l *LoadReader) boxLimit() boxLimit {
-	b, err := readCapped(filepath.Join(l.Roots.Cgroup, "cpu.max"), loadFileLimit)
-	if err != nil {
-		return boxLimit{}
+// cpuLimits are the CPU limits above the devices (cpu.max "QUOTA PERIOD" in microseconds, "max PERIOD" for none).
+func (l *LoadReader) cpuLimits() []cpuLimit {
+	var out []cpuLimit
+	for _, dir := range l.deviceGroups() {
+		b, err := readCapped(filepath.Join(dir, "cpu.max"), loadFileLimit)
+		if err != nil {
+			continue
+		}
+		f := strings.Fields(string(b))
+		if len(f) != 2 {
+			continue
+		}
+		quota, ok := number(f[0])
+		period, okPeriod := number(f[1])
+		if !ok || !okPeriod || quota <= 0 || period <= 0 {
+			continue
+		}
+		lim := cpuLimit{group: dir, cpus: quota / period, usec: math.NaN()}
+		if stat, err := readCapped(filepath.Join(dir, "cpu.stat"), loadFileLimit); err == nil {
+			if use, ok := keyed(string(stat), "usage_usec"); ok {
+				lim.usec = use
+			}
+		}
+		out = append(out, lim)
 	}
-	f := strings.Fields(string(b)) // "QUOTA PERIOD" in microseconds, "max PERIOD" for none
-	if len(f) != 2 {
-		return boxLimit{}
+	return out
+}
+
+// mayUse is how many of the shown CPUs the devices may use, and why when these are fewer: the least of the CPUs shown, those that the
+// nearest group above the devices and this process may run on, and every limit above the devices.
+func (l *LoadReader) mayUse(shown int) (float64, string) {
+	cpus, why := float64(shown), ""
+	less := func(n float64, who string) {
+		if n > 0 && n < cpus {
+			cpus, why = n, fmt.Sprintf("%s %.4g of %d CPUs", who, n, shown)
+		}
 	}
-	quota, ok := number(f[0])
-	period, okPeriod := number(f[1])
-	stat, err := readCapped(filepath.Join(l.Roots.Cgroup, "cpu.stat"), loadFileLimit)
-	if !ok || !okPeriod || err != nil || quota <= 0 || period <= 0 {
-		return boxLimit{}
+	affinity := l.Affinity
+	if affinity == nil {
+		affinity = runtime.NumCPU
 	}
-	use, ok := keyed(string(stat), "usage_usec")
-	if !ok {
-		return boxLimit{}
+	less(float64(affinity()), "the devices may run on")
+	less(float64(len(l.cpuSet())), "the devices may run on")
+	for _, lim := range l.cpuLimits() {
+		if lim.group == l.Roots.Cgroup {
+			less(lim.cpus, "a CPU limit: this container may use")
+		} else {
+			less(lim.cpus, "a CPU limit: "+filepath.Base(lim.group)+" may use")
+		}
 	}
-	return boxLimit{cpus: quota / period, usec: use}
+	return cpus, why
 }
 
 func (l *LoadReader) unitDir(unit string) string {

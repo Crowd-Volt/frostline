@@ -125,10 +125,50 @@ func TestAdmitPacesStarts(t *testing.T) {
 }
 
 func TestStartPace(t *testing.T) {
-	for vcpus, want := range map[int]int{1: 2, 4: 2, 7: 2, 8: 4, 12: 4, 16: 4, 19: 4, 20: 5, 64: 16} {
-		if got := StartPace(vcpus); got != want {
-			t.Errorf("StartPace(%d) = %d, want %d", vcpus, got, want)
+	for cpus, want := range map[float64]int{0.5: 2, 1: 2, 1.5: 2, 4: 2, 7.9: 2, 8: 4, 12: 4, 16: 4, 19: 4, 20: 5, 64: 16} {
+		if got := StartPace(cpus); got != want {
+			t.Errorf("StartPace(%v) = %d, want %d", cpus, got, want)
 		}
+	}
+}
+
+// A box of 8 CPUs whose devices may use fewer: the knee and the pace follow the fewer, the refusal says why, and a limit below what
+// one device asks still lets the first one start.
+func TestAdmitCountsTheCPUsTheDevicesMayUse(t *testing.T) {
+	const why = "a CPU limit: this container may use 2 of 8 CPUs"
+	limited := func(n int, cpus float64) Sample {
+		s := box(n, 0.8)
+		s.Host.CPUs, s.Host.CPUsWhy = cpus, why
+		return s
+	}
+	s := limited(2, 2) // the knee is 2.74 cores: two devices of 0.8 fit, three do not (2.4 fits, 3.2 does not)
+	if r := Assess(&s); r.KneeCores != 2.74 {
+		t.Fatalf("knee of 2 CPUs: %v", r.KneeCores)
+	}
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("a third device of 0.8 on 2 CPUs: want admit, got %+v", d)
+	}
+	s = limited(3, 2)
+	if d := Admit(&s, want(0.8)); d.Admit || d.Reason != ReasonCPU || !strings.Contains(d.Why, why) {
+		t.Fatalf("a fourth device of 0.8 on 2 CPUs: want cpu with the limit named, got %+v", d)
+	}
+	s = box(3, 0.8)
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("the same on all 8 CPUs: want admit, got %+v", d)
+	}
+	s = limited(0, 1.5)
+	w := want(0.8)
+	w.Starting = 2
+	if d := Admit(&s, w); d.Admit || d.Reason != ReasonStarting || !strings.Contains(d.Why, "2 at once on 1.5 CPUs; "+why+")") {
+		t.Fatalf("a third start on 1.5 CPUs: want starting with the limit named, got %+v", d)
+	}
+	s = limited(0, 0.5)
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("the first device on half a CPU: want admit, got %+v", d)
+	}
+	s = limited(1, 0.5)
+	if d := Admit(&s, want(0.8)); d.Admit || d.Reason != ReasonCPU {
+		t.Fatalf("a second device on half a CPU: want cpu, got %+v", d)
 	}
 }
 
