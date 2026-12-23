@@ -13,7 +13,7 @@ xct_agg.py). The launch itself is an ordinary frostline session: launch.py --xct
                                  started with no result line = crashed)
   junit(summary)              -> JUnit XML text
 """
-import errno, hashlib, json, os, plistlib, re, shutil, stat, subprocess, time
+import errno, hashlib, json, mmap, os, plistlib, re, shutil, stat, subprocess, time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,9 @@ APPS_ROOT = FC.resolve(export=False).apps   # an import exports nothing: the CLI
 STACK = Path(__file__).resolve().parent.parent
 HELPER_JSON = STACK / 'xct' / 'helper.json'
 DROP_ENV = {'OS_ACTIVITY_DT_MODE'}   # os_log to stderr; canon runs OS_ACTIVITY_MODE=disable
+XCTEST_LOADER = 'libXCTestBundleInject.dylib'   # Apple's: loads XCTest and the test bundle into the app that hosts them
+# what an app that does the loader's work itself has to name somewhere: XCTest or its libraries, its entry points, a test bundle
+OWN_XCTEST = (b'XCTest.framework', b'libXCTest', b'XCTestSuite', b'XCTestDriver', b'.xctest')
 DARWIN = '/Volumes/SystemRoot'       # host path as the Darwin side sees it (lab 3: dyld_sim and the skip file)
 SUITE_DONE = re.compile(r"^Test Suite '(All tests|Selected tests)' (passed|failed) at", re.M)
 CASE = re.compile(r"Test Case '-\[(\S+) (\S+)\]' (started|passed|failed|skipped)(?: \((\d+(?:\.\d+)?) seconds\))?")
@@ -698,6 +701,48 @@ def _hosted(t):
                 or (t.get('IsUITestBundle') and t.get('TestHostPath')))
 
 
+def _starts_its_own_tests(app: Path) -> bool:
+    """an app that loads XCTest by itself names it, or a test bundle, in one of its own binaries. Its test bundles and Apple's
+    own test libraries, which Xcode may copy beside them, do not count."""
+    import frostline_exec as FX
+    for p in sorted(app.rglob('*')):
+        parts = p.relative_to(app).parts
+        if any(x.endswith('.xctest') or x.startswith('libXCTest') or x.removesuffix('.framework') in FX.TEST_FRAMEWORKS for x in parts):
+            continue
+        if p.is_symlink() or not p.is_file() or p.stat().st_size < 4:
+            continue
+        with open(p, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if data[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe') and any(data.find(x) >= 0 for x in OWN_XCTEST):
+                return True
+    return False
+
+
+def _load_xctest(t: Mapping[str, Any], env: dict[str, str], app: Path) -> dict[str, str]:
+    """a test inside its app needs an entry that loads XCTest there: without it the app starts and no test ever does. A file without
+    the entry gets it here, unless the file or the app may load XCTest in another way: that run stays as it is. Returns the words for
+    test_note: under 'note' when the entry was added, under 'lacks' when it was not. The runner of a UI test loads XCTest by itself,
+    also when a file written by hand does not call the bundle a UI test."""
+    if not t.get('IsAppHostedTestBundle') or t.get('IsUITestBundle') or t.get('IsXCTRunnerHostedTestBundle'):
+        return {}
+    if t.get('UITargetAppPath') or str(t.get('TestHostPath') or '').endswith('-Runner.app'):
+        return {}
+    inserted = [x for x in env.get('DYLD_INSERT_LIBRARIES', '').split(':') if x]
+    if any(x.rsplit('/', 1)[-1] == XCTEST_LOADER for x in inserted):
+        return {}
+    said = (f"the .xctestrun does not load XCTest into the app of {t['BlueprintName']}. Under TestingEnvironmentVariables it lacks "
+            f"DYLD_INSERT_LIBRARIES = __PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib/{XCTEST_LOADER}, which "
+            "`xcodebuild build-for-testing` writes")
+    if inserted or _starts_its_own_tests(app):
+        return {'lacks': said}
+    env['DYLD_INSERT_LIBRARIES'] = '@SIMROOT@/Developer/usr/lib/' + XCTEST_LOADER
+    return {'note': said + '. This run added it'}
+
+
+def test_note(cfg: Mapping[str, Any], run: int) -> str:
+    """what the summary says of the products: an entry that prepare added, or, when no test ran, the one that is missing"""
+    return cfg.get('note') or ('' if run else cfg.get('lacks') or '')
+
+
 def targets(xctestrun):
     path = Path(xctestrun).absolute()
     p = _product_plist(path.parent, path)
@@ -816,6 +861,7 @@ def prepare(xctestrun, target=None, platform=None):
     if ins:
         env['DYLD_INSERT_LIBRARIES'] = ins
     env = {k: plat(v) for k, v in env.items()}
+    remark = _load_xctest(t, env, d / 'expanded' / app_name)
     if assembled:
         for key, suffix in [('DYLD_FRAMEWORK_PATH', 'Developer/Library/Frameworks'),
                             ('DYLD_LIBRARY_PATH', 'Developer/usr/lib')]:
@@ -839,6 +885,7 @@ def prepare(xctestrun, target=None, platform=None):
         cfg = {'mode': 'logic', 'arguments': list(t.get('CommandLineArguments', [])) + ['@APP@/' + bundle_leaf], 'env': env, 'child_env': {}}
     cfg.update(blueprint=name, module=t.get('ProductModuleName'), skip_identifiers=t.get('SkipTestIdentifiers') or [],
                only_identifiers=t.get('OnlyTestIdentifiers') or [], app_receipt_sha256=sha(d / 'receipt.json'), input=str(d))
+    cfg.update(remark)
     return d, cfg
 
 

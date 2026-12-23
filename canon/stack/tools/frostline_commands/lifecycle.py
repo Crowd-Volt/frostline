@@ -1594,6 +1594,7 @@ def _cmd_test(
         if plan
         else (iterations[-1]["stop"] == "suite" if iterations else False),
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
+        note=ft.test_note(cfg, summary["run"]),
     )
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))
