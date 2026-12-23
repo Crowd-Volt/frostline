@@ -542,7 +542,7 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         merged: list[dict[str, Any]] = []
         calls: list[Any] = []
 
-        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any]) -> None:
+        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any], expect: object = None) -> None:
             merged.append(dict(kw))
             s.update(kw)
 
@@ -571,7 +571,7 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         merged: list[dict[str, Any]] = []
         calls: list[Any] = []
 
-        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any]) -> None:
+        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any], expect: object = None) -> None:
             merged.append(dict(kw))
             s.update(kw)
         proc = mock.Mock()

@@ -280,7 +280,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/legacy.go:readLegacyRecord",                   // host: one of them, opened without following a link, checked a plain file of this account
 		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
-		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
+		"adapters/hostfacts/run_records_linux.go:readAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
 		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readLaunchRecord
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: whether the run's or the controller's unit-cgroup.json is a regular file (O_PATH, no read)
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
