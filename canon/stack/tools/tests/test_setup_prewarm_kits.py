@@ -56,6 +56,14 @@ class PrewarmKits(unittest.TestCase):
         os.environ['FROSTLINE_SETUP_PREWARM_PER_KIT'] = '0'
         self.assertEqual(FS._prewarm_kits(), (None, []))
 
+    def test_a_first_start_that_failed_is_noted_beside_the_kits_that_started(self) -> None:
+        """12-23: an update to a kit none of whose phones started ended with "Frostline is installed"; install.sh's self-test reads this"""
+        self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
+        for before in ({'core_sha256': 'c', 'kits': ['r5']}, {}):
+            self.marker.write_text(json.dumps(before) if before else '{')
+            FS.first_start_failed('its unit stopped')
+            self.assertEqual(json.loads(self.marker.read_text()), {**before, 'failed': {'kit': 'r7', 'why': 'its unit stopped'}})
+
 
 if __name__ == '__main__':
     unittest.main()

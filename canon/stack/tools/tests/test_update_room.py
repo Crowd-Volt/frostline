@@ -14,12 +14,14 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import frostline_bgbuild as BB  # noqa: E402
+import frostline_config as FC  # noqa: E402
 import frostline_gc as GC  # noqa: E402
 import frostline_store as S  # noqa: E402
 import frostline_update as U  # noqa: E402
@@ -383,6 +385,62 @@ class Installer(unittest.TestCase):
         self.assertNotIn(
             "--rollback", back.stdout
         )  # the kit before a rollback is the one just left
+
+    def test_an_update_whose_own_first_start_failed_is_a_failed_self_test(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "stack").mkdir()
+            Path(d, "stack/KIT-FILES.json").write_text('{"content_sha256": "new"}')
+            script = (
+                f"FIRST_START_PY='\n{snippet('FIRST_START_PY')}'\nWORK={d} STATE={d} PREFIX={d} WRAP=w\n"
+                'as_account(){ if [ "$1" = w ]; then echo "{}"; else "$@"; fi; }\n'
+                + function("selftest")
+                + "selftest && echo passed || cat $WORK/selftest $WORK/selftest.fix\n"
+            )
+            for kit, upgrade, passed in (
+                ("new", 1, False),
+                ("new", 0, True),  # a first install has no kit to go back to
+                ("old", 1, True),  # a rollback from the kit that failed
+                (None, 1, True),
+            ):
+                noted = {"kit": kit, "why": "its unit\n stopped"} if kit else None
+                Path(d, "prewarm-core.json").write_text(
+                    json.dumps({"kits": ["old"], "failed": noted})
+                )
+                done = bash(f"UPGRADE={upgrade}\n{script}")
+                self.assertEqual(done.stdout.endswith("passed\n"), passed, (kit, done))
+                if not passed:
+                    self.assertIn(
+                        "did not reach the home screen: its unit stopped\nfrostline up settings",
+                        done.stdout,
+                    )
+
+    def test_a_floor_set_on_the_core_is_everyones(self) -> None:
+        # MEASURED 12-23: with 1 GB set on the core's unit, gc (which runs beside the core) and the installer still asked for 10
+        cfg = SimpleNamespace(installed=True, state="/nonexistent")
+        shown = subprocess.CompletedProcess(
+            [], 0, "A=b FROSTLINE_MIN_FREE_GB=1.5 C=d\n"
+        )
+        for step, floor in ((None, 1.5), ("1", FC.LAUNCH_FLOOR_GB)):
+            env = {
+                "FROSTLINE_MIN_FREE_GB": "",
+                "FROSTLINE_CORE_NONDUMPABLE": step or "",
+            }
+            FC.core_floor.cache_clear()
+            self.addCleanup(FC.core_floor.cache_clear)
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(FC.subprocess, "run", return_value=shown),
+            ):
+                self.assertEqual(FC.min_free_gb(cfg), floor)
+        script = (
+            "KIT_COPY_DIR= FLOOR_SAID= PREFIX=/none WRAP=false STATE=/tmp ROOM_PY=\n"
+            'as_owner(){ case "$*" in (*frostline-core.service*) echo "A=b FROSTLINE_MIN_FREE_GB=1.5 C=d" ;; esac; }\n'
+            + function("json_word")
+            + function("kit_number")
+            + function("kit_room")
+        )
+        done = bash(f'{script}kit_room /none || true; echo "$FLOOR_SAID"')
+        self.assertEqual(done.stdout.strip(), "1.5", done.stderr)
 
 
 class CacheRoom(unittest.TestCase):

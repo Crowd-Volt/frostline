@@ -712,6 +712,22 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             self.assertEqual(len(self.handed), 2, kw)
             self.assertEqual(self.handed[1], again, kw)
 
+    def test_nothing_runs_after_an_installer_that_ended_with_the_way_back(self) -> None:
+        """a failed self-test: that installer ran to its end and started them itself. MEASURED 12-23: "waiting for the install lock"
+        stood under its last line, "Go back: frostline update --rollback\""""
+        self.answer(0)
+        for kw in ({"rollback": True}, {"src": self.guardless_target()}):
+            self.handed.clear()
+            with unittest.mock.patch.object(
+                FU,
+                "_root",
+                lambda argv, *_: self.handed.append(argv) or FU.SELFTEST_FAILED,
+            ):
+                with self.assertRaises(FU.UpdateError) as e:
+                    self.update(**kw)
+            self.assertEqual(len(self.handed), 1, kw)
+            self.assertTrue(e.exception.said)
+
     def test_a_hand_off_that_works_leaves_them_to_its_installer(self) -> None:
         self.answer(0)
         self.update(rollback=True)

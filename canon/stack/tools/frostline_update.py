@@ -1021,7 +1021,11 @@ def installed_update(a, home):
         if getattr(a, 'lab_validation', False):
             argv.append('--lab-validation')
         refuse_devices_up(home, interactive, 'frostline update --rollback')
-        if _root(argv, interactive):
+        heard: list[str] = []
+        if rc := _root(argv, interactive, heard):
+            if rc == SELFTEST_FAILED:   # the installer ran to its end: it named what failed and the next step
+                why, named = installer_said(heard)
+                raise UpdateError(f"the kit before is active again, but its self-test failed ({why or 'see above'})", next=named or 'frostline doctor', said=True)
             first_setup_again(home, interactive)
             if _kit_label(home) == to:
                 raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next='frostline doctor')
@@ -1062,7 +1066,8 @@ def installed_update(a, home):
         heard: list[str] = []
         rc = _root(argv, interactive, heard)
         if rc:
-            first_setup_again(home, interactive)
+            if rc != SELFTEST_FAILED:   # one that ran to its end has started them itself, and its last line is the way back
+                first_setup_again(home, interactive)
             message, step = installer_failed_message(home, prev, frm, prev_before), 'the installer named it (see above)'
             why, named = installer_said(heard)
             if _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():

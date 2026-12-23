@@ -806,12 +806,29 @@ if not rows:
 with open(sys.argv[2], "w") as f:
     f.write((rows and rows[0].get("fix") or "frostline doctor   (it names what failed)") + "\n")
 '
+# What setup noted when the first start of the kit that just went in failed (frostline_setup.first_start_failed); nothing otherwise.
+FIRST_START_PY='
+import json, sys
+state, prefix = sys.argv[1:3]
+try:
+    with open(state + "/prewarm-core.json") as f, open(prefix + "/stack/KIT-FILES.json") as g:
+        failed, kit = json.load(f).get("failed") or {}, json.load(g).get("content_sha256")
+except (OSError, ValueError, AttributeError):
+    sys.exit()
+if isinstance(failed, dict) and kit and failed.get("kit") == kit:
+    print("the first start of iOS on it did not reach the home screen: " + " ".join(str(failed.get("why")).split())[:200])
+'
 selftest() {
-  local rc=0
+  local rc=0 said
   rm -f -- "$WORK/selftest" "$WORK/selftest.fix"
   as_account "$WRAP" doctor --json > "$WORK/doctor" || rc=$?
   cat -- "$WORK/doctor"
   [ "$rc" = 0 ] || python3 -I -c "$SELFTEST_PY" "$WORK/doctor" "$WORK/selftest.fix" > "$WORK/selftest"
+  # An update only: there is a kit to go back to, and it started. MEASURED 12-23: a kit none of whose phones started was "installed".
+  if [ "$rc" = 0 ] && [ "$UPGRADE" = 1 ]; then
+    said=$(as_account python3 -I -c "$FIRST_START_PY" "$STATE" "$PREFIX" 2>/dev/null | tr -cd '[:print:]')
+    [ -z "$said" ] || { rc=1; echo "$said" > "$WORK/selftest"; echo "frostline up settings   (it says what stops it)" > "$WORK/selftest.fix"; }
+  fi
   return "$rc"
 }
 # selftest_end: the last lines of an install whose self-test failed: what failed, the fix, and as the very last one the way back. No way
@@ -1462,6 +1479,9 @@ kit_room() {   # kit_room KIT_DIR_OR_TAR: ROOM_PY's answer
   if [ -n "$KIT_COPY_DIR" ] && [ "$(stat -c %d -- "$KIT_COPY_DIR")" = "$(as_owner stat -c %d -- "$STATE" 2>/dev/null)" ]; then
     copies=1; case "$0" in (/var/tmp/frostline-update.*) copies=3 ;; esac
   fi
+  # what its administrator set on its core first: the gc of a kit up to 4.38.48 runs beside the core and does not see it
+  [ -n "$FLOOR_SAID" ] || FLOOR_SAID=$(as_owner timeout 10 systemctl --user show frostline-core.service -p Environment --value 2>/dev/null |
+    tr ' ' '\n' | sed -n 's/^FROSTLINE_MIN_FREE_GB=\([0-9][0-9.]*\)$/\1/p' | tail -n 1)
   [ -n "$FLOOR_SAID" ] || FLOOR_SAID=$(as_owner timeout 60 "$WRAP" gc --dry-run --json 2>/dev/null | tail -n 1 | json_word floor_gb)
   as_owner python3 -I -c "$ROOM_PY" "$STATE" "${id%% *}" "$size" "$FLOOR_SAID" "$(kit_number "$PREFIX" frostline_config.py LAUNCH_FLOOR_GB)" \
     "$(kit_number "$1" frostline_config.py LAUNCH_FLOOR_GB)" "$(kit_number "$1" frostline_bgbuild.py CACHE_BYTES)" "$copies"

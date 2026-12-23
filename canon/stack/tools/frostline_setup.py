@@ -1684,6 +1684,17 @@ def _prewarm_kits():
     return kit, [k for k in done if isinstance(k, str)]
 
 
+def first_start_failed(why: str) -> None:
+    """Noted beside the kits whose first start worked, until one works: an update's self-test reads it (install.sh FIRST_START_PY)."""
+    marker = _prewarm_core()[0]
+    try:
+        noted = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        noted = {}
+    with contextlib.suppress(OSError):
+        marker.write_text(json.dumps({**(noted if isinstance(noted, dict) else {}), 'failed': {'kit': _prewarm_kits()[0], 'why': why[:200]}}) + '\n')
+
+
 def prewarm(a, ui, layer):
     """First-on-state work (base-layer fingerprint and verify, resource view, DNS-SD build, compile cache) through the
     real launcher, by launching the runtime's Settings app once. The user's first `frostline up` then costs what a
@@ -1758,8 +1769,10 @@ def prewarm(a, ui, layer):
         elif r.get('error') == 'busy':
             stg.warn('skipped: another session is running')
         elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
+            first_start_failed(str(first['refused']))
             stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))
         else:
+            first_start_failed(str(out['up']['message'] or 'the launch failed'))
             stg.warn('no first screen (%s); run frostline doctor: when every row is ok, your apps may still start' % (out['up']['message'] or 'launch failed')[:450])   # 450: a unit's own last words fit (last_diagnostic_line's cap); 120 cut one to "refused: R"
     return out
 
@@ -2863,7 +2876,10 @@ def main(argv=None):
         res['log'] = ui.log_path
         shot = (res['prewarm'] or {}).get('screenshot')
         if prov.get('already'):
-            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if (res['prewarm'] or {'skipped': 1}).get('skipped') else ': first launch checked'),
+            first = res['prewarm'] or {'skipped': 1}
+            up = first.get('up')
+            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if first.get('skipped') else
+                                                ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up'),
                      '  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
         else:
             human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),
