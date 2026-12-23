@@ -934,12 +934,13 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
         return lease_error ?: ESTALE;
     }
     if (i != &routed) {   /* a routed plan has its window from the hit test above */
-        /* a finger that is down stays with the window it went down in, as on a phone, and has none when that one is gone */
+        /* a finger that is down stays with the window it went down in, as on a phone, and has none when that one is gone. A lift that was
+         * not sent keeps the number: whoever sends it again must hear the same, and not end up in another window */
         static uint32_t down_window;
         double x, y; int key_only = 0, down = plan_anchor(plan, &x, &y, &key_only) && !key_only;
         uint32_t window = touches && !down && down_window ? (window_gone(down_window) ? 0 : down_window) : input_window(context, (long)audit.val[5]);
         if (down) down_window = window;
-        if (lifts) down_window = 0;
+        if (lifts && window) down_window = 0;
         if (!window) {
             record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"no-window\",\"context_id\":%u}", plan_index, context);
             return PLAN_NO_WINDOW;

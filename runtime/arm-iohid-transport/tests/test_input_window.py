@@ -18,6 +18,18 @@ uint32_t window(uint32_t asked, long app, const uint32_t *ids, const int *pids, 
     return fl_input_window(asked, app, ids, pids, levels, n);
 }
 '''
+HELD = '''#include <stdint.h>
+static uint32_t now = 500, gone;   /* the app's window of this moment, and the one that exists no more */
+static int window_gone(uint32_t w) { return w == gone; }
+static uint32_t input_window(uint32_t context, long pid) { (void)context; (void)pid; return now; }
+struct token { unsigned val[8]; };
+void set(uint32_t the_apps, uint32_t dead) { now = the_apps; gone = dead; }
+uint32_t part(int down, int touches, int lifts) {
+    uint32_t context = 1; struct token audit = {{0}};
+    RULE
+    return window;
+}
+'''
 APP, SHEET, OLD = 70, 71, 60   # pids: the app, a view service beside it, the app before it
 
 
@@ -79,6 +91,26 @@ class InputWindowTest(unittest.TestCase):
         self.assertEqual(self.goes_to(400, [(400, SHEET)]), 400)
         self.assertEqual(self.goes_to(400, [(900, 0)], app=0), 0)   # an unknown app is not the owner of a window nobody owns
 
+    def test_a_finger_that_is_held_keeps_its_window_and_never_ends_up_in_another(self):
+        text = INJECTOR.read_text()
+        rule = text[text.index('        static uint32_t down_window;'):text.index('        if (!window) {')]
+        rule = ''.join(line for line in rule.splitlines(True) if 'plan_anchor' not in line)   # which part it is comes from the test
+        with tempfile.TemporaryDirectory(prefix='input-held-') as d:
+            (Path(d) / 't.c').write_text(HELD.replace('RULE', rule))
+            subprocess.run(['cc', '-O1', '-Wall', '-Werror', '-shared', '-fPIC', '-o', f'{d}/t.so', f'{d}/t.c'], check=True, capture_output=True, text=True)
+            c = ctypes.CDLL(f'{d}/t.so')
+        down, move, lift, key = (1, 1, 0), (0, 1, 0), (0, 1, 1), (0, 0, 0)
+        self.assertEqual([c.part(*p) for p in (down, move)], [500, 500])
+        c.set(501, 0)   # the app shows another window; the first one still exists
+        self.assertEqual([c.part(*p) for p in (move, key, lift, down, lift)], [500, 501, 500, 501, 501])
+        c.part(*down)
+        c.set(502, 501)   # now the finger's window is gone
+        self.assertEqual([c.part(*p) for p in (move, lift, lift, key)], [0, 0, 0, 502])   # a lift sent twice hears it twice
+        self.assertEqual([c.part(*p) for p in (down, lift)], [502, 502])
+        c.set(503, 0)
+        self.assertEqual(c.part(*move), 503)   # once the finger is up, its window is forgotten
+        self.assertEqual(c.part(1, 1, 1), 503)   # a whole tap in one plan
+
     def test_the_injector_asks_before_it_sends_and_says_when_nothing_took_it(self):
         text = INJECTOR.read_text()
         plan = text[text.index('static int run_plan('):text.index('/* Outcome file for the driver')]
@@ -88,7 +120,7 @@ class InputWindowTest(unittest.TestCase):
         self.assertIn('if (i != &routed)', plan[:asked])   # a plan for a view service has its window from the hit test
         # a live drag keeps its window as long as that exists, shown or not; the plan that lifts the finger ends it
         self.assertIn('touches && !down && down_window ? (window_gone(down_window) ? 0 : down_window) : input_window(', plan)
-        self.assertLess(plan.index('if (down) down_window = window;'), plan.index('if (lifts) down_window = 0;'))
+        self.assertLess(plan.index('if (down) down_window = window;'), plan.index('if (lifts && window) down_window = 0;'))
         self.assertIn('return cvWindowOwners(&context,&pid,1)&&pid==-1;', COMPOSITOR.read_text())
         self.assertIn('if (error == PLAN_NO_WINDOW) { write_result(index, "no-window", ENXIO); continue; }', text)
         self.assertIn('return fl_input_window(asked,pid,ids,pids,levels,(unsigned)n);', COMPOSITOR.read_text())
