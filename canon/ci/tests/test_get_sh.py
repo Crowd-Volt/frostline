@@ -133,6 +133,18 @@ PY""")
         self.assertTrue(got.stdout.startswith('==> Release: v9.9.9\n'), got.stdout)
         self.assertNotIn('curl:', got.stderr)
 
+    def test_a_release_list_that_stands_still_ends_after_a_minute(self):
+        # one whole answer, so one limit for all of it; without it `frostline update` alone would wait for ever
+        (self.bin / 'frostline').unlink()
+        args = self.root / 'curl.args'
+        self.write_stub('curl', f'echo "$*" >> {args}; exit 28')
+        for option, asked in ((), 1), (('--look',), 2):
+            got = self.run_get(*option, env={'FROSTLINE_RELEASE_URL': '', 'PATH': f'{self.bin}:/usr/bin:/bin'})
+            self.assert_nothing_ran(got)
+            calls = args.read_text().splitlines()
+            self.assertEqual(len(calls), asked, calls)
+            self.assertRegex(calls[-1], r'--connect-timeout 30 --max-time 60 .*api\.github\.com')
+
     def test_a_first_install_says_what_your_own_app_needs_before_it_downloads(self):
         first = self.run_as_a_first_install().stdout
         self.assertIn('arm64 iOS simulator build', first)
