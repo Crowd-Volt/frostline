@@ -538,6 +538,7 @@ static bool fl_linked_function(id<MTLFunction> f, Indium::LinkedFunction& out) {
     FLILibrary *lib = fn->_lib;
     if (!lib || !lib->_l) return false;
     out.name = (fn->_linkName ?: fn->_name).UTF8String; out.symbol = fn->_name.UTF8String;
+    out.constants = fl_constant_values(fn->_consts);   // Indium 0107
     try { out.bitcode = lib->_l->functionBitcode(out.symbol); } catch (const std::exception& ex) { FLLOG("linked function %s: %s", out.symbol.c_str(), ex.what()); }
     return !out.bitcode.empty();
 }
@@ -547,8 +548,16 @@ static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf
     str(l.name); str(l.symbol); uint64_t n = l.bitcode.size(); mix(&n, 8); mix(l.bitcode.data(), l.bitcode.size());
     for (auto& node: l.nodes) { str(node.function); for (auto a: node.arguments) mix(&a, 8); mix("|", 1); for (auto d: node.controlDependencies) mix(&d, 8); mix(";", 1); }
     mix(&l.output, 8);
+    for (auto& c: l.constants) { mix(&c.index, sizeof c.index); str(c.name); uint64_t m = c.bytes.size(); mix(&m, 8); mix(c.bytes.data(), c.bytes.size()); }
     for (auto& g: l.functions) h = fl_link_hash(g, h);
     return h;
+}
+// whether a pipeline links a function that was made with constants. Its caller is then translated again with it, also when it calls it only
+// through a table: translated alone, it knows the library's body, in which those constants are 0 (Indium 0107)
+static BOOL fl_links_constants(MTLLinkedFunctions *links) {
+    for (NSArray *a in @[links.functions ?: @[], links.privateFunctions ?: @[]])
+        for (id f in a) if ([f isKindOfClass:[FLIFunction class]] && ((FLIFunction *)f)->_consts.count) return YES;
+    return NO;
 }
 // a vertex, fragment or kernel function whose `extern [[visible]]` calls only a pipeline can bind: a pending function, else nil
 - (FLIFunction *)fl_pending:(NSString *)name consts:(NSArray *)consts {
@@ -597,24 +606,25 @@ static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf
 - (NSArray<NSString *> *)functionNames { FLHIT(); return _names; }
 - (MTLLibraryType)type { return MTLLibraryTypeExecutable; }
 - (NSString *)installName { return nil; }
+// lab 3 v76 (L3-0389): a visible function (metallib TYPE other than vertex 0 / fragment 1 / kernel 2: [[visible]] or unqualified) is
+// answered as Metal answers it, a function of type Visible, instead of nil. RealityKit's CoreRE collects its vertex-fetch functions into
+// an NSArray and threw on the nil (NSInvalidArgumentException). It has no Indium function: a pipeline links it (linkedFunctions) or a
+// stitched library calls it, from its library's bitcode (Indium 0098) and with the constants it was made with (Indium 0107).
+// FROSTLINE_INDIUM_VISIBLE=0: nil as before.
+- (FLIFunction *)fl_visible:(NSString *)name consts:(NSArray *)consts {
+    NSNumber *ty = _types[name]; static int vis = -1; if (vis < 0) { const char *v = getenv("FROSTLINE_INDIUM_VISIBLE"); vis = !(v && !strcmp(v, "0")); }
+    if (!vis || !ty || ty.intValue <= 2) return nil;
+    static std::atomic<int> nv{0}; if (nv++ < 4 || fl_trace) FLLOG("%s: a visible function (type %d, %lu constants, no stage translation)", name.UTF8String, ty.intValue, (unsigned long)consts.count);
+    FLIFunction *fn = [FLIFunction new]; fn->_name = [name copy]; fn->_type = MTLFunctionTypeVisible; fn->_lib = self; fn->_libKey = _key; fn->_consts = consts; return fn;
+}
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
     FLHIT();
     std::shared_ptr<Indium::Function> f; double t0 = fl_now_ms();
     try { f = _l->newFunction(name.UTF8String); } catch (const std::exception& e) { FLLOG("newFunction %s: %s", name.UTF8String, e.what()); }
     if (fl_now_ms() - t0 > 50) FLLOG("newFunctionWithName:%s %s in %.0f ms", name.UTF8String, f ? "translated" : "failed", fl_now_ms() - t0);
     if (!f) {
-        // lab 3 v76 (L3-0389): a visible function (metallib TYPE other than vertex 0 / fragment 1 / kernel 2: [[visible]] or
-        // unqualified) is answered as Metal answers it, a function of type Visible, instead of nil. RealityKit's CoreRE
-        // collects its vertex-fetch functions into an NSArray and threw on the nil (NSInvalidArgumentException). It has no
-        // Indium function: pipelines take it only in linkedFunctions, which Iridium resolves by inlining calls within the
-        // module (0004). FROSTLINE_INDIUM_VISIBLE=0: nil as before.
         if (FLIFunction *pending = [self fl_pending:name consts:nil]) return pending;   // Indium 0098
-        NSNumber *ty = _types[name]; static int vis = -1; if (vis < 0) { const char *v = getenv("FROSTLINE_INDIUM_VISIBLE"); vis = !(v && !strcmp(v, "0")); }
-        if (vis && ty && ty.intValue > 2) {
-            static std::atomic<int> nv{0}; if (nv++ < 4 || fl_trace) FLLOG("newFunctionWithName:%s -> visible function (type %d, no stage translation)", name.UTF8String, ty.intValue);
-            // Indium 0098: its library, so that a pipeline can link it (linkedFunctions) or a stitched library call it
-            FLIFunction *fn = [FLIFunction new]; fn->_name = [name copy]; fn->_type = MTLFunctionTypeVisible; fn->_lib = self; fn->_libKey = _key; return fn;
-        }
+        if (FLIFunction *visible = [self fl_visible:name consts:nil]) return visible;
         if (fl_trace) FLLOG("newFunctionWithName:%s -> nil (absent or not translated)", name.UTF8String); return nil;
     }
     FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy]; fn->_libKey = _key; fn->_lib = self;
@@ -654,7 +664,8 @@ static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)v error:(NSError **)e {
     FLHIT();
     NSArray *consts = nil; if (v) @synchronized (v) { consts = [objc_getAssociatedObject(v, kFLConstKey) copy]; }
-    id<MTLFunction> f = nil;
+    id<MTLFunction> f = consts.count ? [self fl_visible:name consts:consts] : nil;
+    if (f) return f;
     if (consts.count) {
         std::vector<Indium::FunctionConstantValue> values = fl_constant_values(consts);
         NSMutableString *key = [NSMutableString stringWithString:name];
@@ -2505,8 +2516,8 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
     }
     FLIFunction *vf = (FLIFunction *)d.vertexFunction, *ff = (FLIFunction *)d.fragmentFunction;
     // Indium 0098: a stage function with `extern [[visible]]` calls is translated now, with the pipeline's linked functions
-    if (vf->_pending) { id lib = vf->_lib; vf = [lib fl_link:vf with:d.vertexLinkedFunctions]; }
-    if (ff && ff->_pending) { id lib = ff->_lib; ff = [lib fl_link:ff with:d.fragmentLinkedFunctions]; }
+    if (vf->_pending || fl_links_constants(d.vertexLinkedFunctions)) { id lib = vf->_lib; vf = [lib fl_link:vf with:d.vertexLinkedFunctions]; }
+    if (ff && (ff->_pending || fl_links_constants(d.fragmentLinkedFunctions))) { id lib = ff->_lib; ff = [lib fl_link:ff with:d.fragmentLinkedFunctions]; }
     if (!vf || (d.fragmentFunction && !ff)) {
         if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: a function did not translate with the pipeline's linked functions"); return nil;
     }
@@ -2605,9 +2616,9 @@ static NSString *fl_stage_in_layout(MTLStageInputOutputDescriptor *sd) {
 }
 static id<MTLFunction> fl_compute_function(MTLComputePipelineDescriptor *d) {
     id<MTLFunction> f = d.computeFunction;
-    if ([(id)f isKindOfClass:[FLIFunction class]] && ((FLIFunction *)f)->_pending) {   // Indium 0098: with the pipeline's linked functions
-        id lib = ((FLIFunction *)f)->_lib;
-        return (lib ? [lib fl_link:(FLIFunction *)f with:d.linkedFunctions] : nil) ?: f;
+    if ([(id)f isKindOfClass:[FLIFunction class]] && (((FLIFunction *)f)->_pending || fl_links_constants(d.linkedFunctions))) {   // Indium 0098: with the pipeline's linked functions
+        FLIFunction *fn = (FLIFunction *)f; id lib = fn->_lib;
+        return (lib ? [lib fl_link:fn with:d.linkedFunctions] : nil) ?: fn->_pending ? f : nil;
     }
     static int on = -1; if (on < 0) { const char *v = getenv("FROSTLINE_INDIUM_STAGE_IN"); on = !(v && !strcmp(v, "0")); }
     NSString *layout = on ? fl_stage_in_layout(d.stageInputDescriptor) : nil;
