@@ -508,6 +508,16 @@ NOFOLLOW_FILES = {'System/Library/FeatureFlags/Domain/TextInputUI.plist', 'Syste
                   'System/Library/FeatureFlags/Domain/Keyboards.plist', 'System/Library/FeatureFlags/Domain/TCC.plist'}
 
 
+def _layer_build(base_layer):
+    """The runtime build of the verified base layer. base_layer.verify checks the build in the layer's receipt but does not hand it on, so
+    it is read from there, by the receipt's own pin. A layer without it is refused: nobody could tell which flags its runtime needs."""
+    if base_layer is None:
+        return None
+    raw = (Path(base_layer['directory']) / 'receipt.json').read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == base_layer['receipt_sha256'], 'base layer receipt differs from the verified one'
+    return json.loads(raw)['runtime_build']
+
+
 def _flag_file(source, q, flags):
     """A copy of the runtime's own flag file SOURCE at Q in which FLAGS ({flag: on}) are set; every other flag stays as Apple has it.
     The person's own runtime is only read. A flag that this file does not have is refused: the runtime is not the one the
@@ -897,7 +907,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     branches = {'/'.join(parts[:i]) for parts, _ in additions for i in range(len(parts))}
     plan = _layer_plan(base, base_layer, branches, ls_bundles) if base_layer is not None else None
     layer_links, layer_symlinks, layer_dirs, layer_hardlinks = [], [], [], []
-    flag_files = dict(_PINS.FEATURE_FLAGS.get((base_layer or {}).get('runtime_build'), {}))   # none for the default runtime
+    flag_files = dict(_PINS.FEATURE_FLAGS.get(_layer_build(base_layer), {}))   # none for the default runtime
     nofollow_copies = []   # lab 2 C46
     relative_parents = {}
 

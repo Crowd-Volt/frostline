@@ -10,6 +10,7 @@ import errno
 import importlib.util
 import io
 import json
+import lzma
 import os
 import plistlib
 from pathlib import Path, PurePosixPath
@@ -992,7 +993,13 @@ class ResourceViewTests(unittest.TestCase):
             for name in dirs + files:
                 relative = os.path.relpath(os.path.join(parent, name), layer)
                 entries[relative] = ('d' if name in dirs else 'f', None)
-        return layer, {'root': str(layer), 'entries': entries}, (shared, cryptex, kept)
+        return layer, {'root': str(layer), 'entries': entries, **self.layer_receipt('23F77')}, (shared, cryptex, kept)
+
+    def layer_receipt(self, build):
+        """what base_layer.verify says of a sealed layer's receipt: where it is and its digest; the build stands only in the file"""
+        folder = self.work / ('sealed-' + build)
+        folder.mkdir(exist_ok=True)
+        return {'directory': str(folder), 'receipt_sha256': receipt(folder / 'receipt.json', {'runtime_build': build})}
 
     def split_mount_view(self, base_layer, **kwargs_install):
         real_link = os.link
@@ -1041,7 +1048,7 @@ class ResourceViewTests(unittest.TestCase):
         layer.mkdir(exist_ok=True)
         with patch.object(resource_view._PINS, 'FEATURE_FLAGS', {'99Z9': {domain + 'UIKit.plist': flags}}):
             r = resource_view.install(self.font, self.font_digest, self.prefix(), self.base,
-                                      base_layer={'root': str(layer), 'entries': {}, 'runtime_build': build}, **extra)
+                                      base_layer={'root': str(layer), 'entries': {}, **self.layer_receipt(build)}, **extra)
         return r, Path(r['view_root']) / (domain + 'UIKit.plist')
 
     def test_a_flag_that_the_descriptor_names_is_set_and_the_others_stay(self):
@@ -1061,6 +1068,52 @@ class ResourceViewTests(unittest.TestCase):
         record, file = self.flagged('23F77', {'one': False}, own)
         self.assertEqual(file.stat().st_ino, (self.base / file.relative_to(record['view_root'])).stat().st_ino)   # the very file, as before
         self.assertNotIn('flags', json.dumps(record['nofollow_files']))
+
+    def sealed_with_a_flag_file(self, own):
+        """a layer of build 99Z9 sealed and checked by base_layer itself: the record that the runner hands to install()"""
+        sys.path.insert(0, str(Path(__file__).parent))
+        import base_layer
+        import test_base_layer_builds as made
+        layer = self.work / 'sealed'
+        (layer / 'RuntimeRoot').mkdir(parents=True)
+        relative = resource_view.NOFOLLOW_DIRS[0] + '/Domain/UIKit.plist'
+        raw = made.tree_and_manifest(layer, {relative: plistlib.dumps(own)}, {})
+        rows = {json.loads(line)['path'] for line in raw.splitlines()}
+        for folder in Path(relative).parents:   # the manifest names every folder, as a real one does
+            path = made.PRE + str(folder)
+            if str(folder) != '.' and path not in rows:
+                raw += (json.dumps({'path': path, 'type': 'dir', 'mode': 0o40755}, sort_keys=True) + '\n').encode()
+        (self.work / 'manifest.xz').write_bytes(lzma.compress(raw))
+        pins = {'99Z9': ('99.9', digest(raw))}
+        with patch.object(base_layer, 'MANIFESTS', dict(base_layer.MANIFESTS, **pins)):
+            sealed, _ = base_layer.make(layer, self.work / 'manifest.xz', label='t')
+            record = base_layer.verify(layer, sealed)
+        self.addCleanup(lambda: [os.chmod(os.path.join(d, n), 0o755) for d, names, _ in os.walk(layer) for n in names])
+        return record, relative
+
+    def test_the_flags_follow_the_build_of_a_layer_that_base_layer_sealed_and_checked(self):
+        own = {'one': {'Enabled': True}, 'two': {'Enabled': True}}
+        layer, relative = self.sealed_with_a_flag_file(own)
+        self.assertNotIn('runtime_build', layer)   # if this ever fails, the record has the build and _layer_build is not needed
+        source = self.work / 'added.plist'
+        write(source, b'SYNTHETIC ADDITION')
+        added = {'receipt_sha256': digest(b'SYNTHETIC RECEIPT'), 'resources': [
+            {'relative': str(Path(relative).with_name('Added.plist')), 'source': str(source), 'sha256': digest(b'SYNTHETIC ADDITION'),
+             'size': len(b'SYNTHETIC ADDITION'), 'mode': 0o444}]}
+        with patch.object(resource_view._PINS, 'FEATURE_FLAGS', {'99Z9': {relative: {'one': False}}}):
+            r = resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=layer, runtime_additions=added)
+            file = Path(r['view_root']) / relative
+            self.assertEqual(plistlib.loads(file.read_bytes()), {'one': {'Enabled': False}, 'two': {'Enabled': True}})
+            self.assertEqual(plistlib.loads((Path(layer['root']) / relative).read_bytes()), own)   # the sealed runtime is only read
+            resource_view.after(r)
+            with self.assertRaisesRegex(AssertionError, 'not in the view'):   # nothing makes the folder a real one: said, not passed over
+                resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=layer)
+
+    def test_a_layer_whose_build_nobody_can_read_is_refused(self):
+        layer = {'root': str(self.work), 'entries': {}, **self.layer_receipt('23F77')}
+        (Path(layer['directory']) / 'receipt.json').write_text('{"runtime_build": "24B8117"}')
+        with self.assertRaisesRegex(AssertionError, 'receipt differs'):
+            resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=layer)
 
     def test_a_flag_that_cannot_be_set_stops_the_start(self):
         with self.assertRaisesRegex(AssertionError, 'no feature flag gone in UIKit.plist'):
@@ -1087,7 +1140,7 @@ class ResourceViewTests(unittest.TestCase):
             for name in dirs + files:
                 relative = os.path.relpath(os.path.join(parent, name), layer)
                 entries[relative] = ('d' if name in dirs else 'f', None)
-        record = self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)
+        record = self.split_mount_view({'root': str(layer), 'entries': entries, **self.layer_receipt('23F77')}, ls_bundles=True)
         view = Path(record['view_root'])
         for framework, name in ((shared, 'Other'), (only, 'Only')):
             image = view / framework / name
@@ -1121,7 +1174,7 @@ class ResourceViewTests(unittest.TestCase):
             for name in dirs + files:
                 relative = os.path.relpath(os.path.join(parent, name), layer)
                 entries[relative] = ('d' if name in dirs else 'f', None)
-        record = self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)
+        record = self.split_mount_view({'root': str(layer), 'entries': entries, **self.layer_receipt('23F77')}, ls_bundles=True)
         view = Path(record['view_root'])
         program = view / app / 'Service'
         self.assertFalse(program.is_symlink())
@@ -1154,7 +1207,7 @@ class ResourceViewTests(unittest.TestCase):
                 relative = os.path.relpath(path, layer)
                 entries[relative] = (('l', os.readlink(path)) if os.path.islink(path) else
                                      ('d', None) if name in dirs else ('f', None))
-        return layer, {'root': str(layer), 'entries': entries}, panes + (alias,), other
+        return layer, {'root': str(layer), 'entries': entries, **self.layer_receipt('23F77')}, panes + (alias,), other
 
     def test_settings_pane_bundles_are_real_directories_inside_the_view(self):
         """Settings derives a pane's plugin location from the pane bundle's own folder as NSBundle reports it, with symlinks
