@@ -1186,17 +1186,6 @@
    "source": "arm-display/iosurface_remote.c"
   },
   {
-   "id": "own-surface.release-call",
-   "kind": "text",
-   "image": "IOSurface",
-   "offset": "0x953c",
-   "bytes": "dd150094",
-   "words": [
-    "940015dd"
-   ],
-   "source": "arm-display/iosurface_remote.c"
-  },
-  {
    "id": "own-surface.method-call",
    "kind": "text",
    "image": "IOSurface",
@@ -1351,7 +1340,6 @@
    "image": "IOSurface",
    "sites": [
     "0x91ac",
-    "0x953c",
     "0x97f0"
    ],
    "sizes": [

@@ -727,13 +727,14 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
 }
 
 /* DisplayHost's own requests, answered in place. The render server is in this process and asks this server for the memory of every
- * picture an app takes of a view: create, attributes, lock, unlock, release, about 13 synchronous messages, each through the kernel
- * layer to a thread of the same process and back. MEASURED (26.5): about 8 of the 12 ms the app waits for the picture a navigation bar
- * takes of itself at each push and pop; drawing it takes 0.2 ms. The framework's three calls that send a request (create, release, every
- * other method) come here instead. The request runs on the server queue, in turn with every other process's, on the framework's own
+ * picture an app takes of a view: create, attributes, lock, unlock, about a dozen synchronous messages, each through the kernel layer to
+ * a thread of the same process and back. MEASURED (26.5): about 8 of the 12 ms the app waits for the picture a navigation bar takes of
+ * itself at each push and pop; drawing it takes 0.2 ms. The framework's two calls that wait for an answer (the create or lookup, and
+ * every other method) come here instead. The request runs on the server queue, in turn with every other process's, on the framework's own
  * connection to this server, so its references, holders, use counts and refusals are the ones the message would have made; only the trip
- * is left out. Without that connection (not made yet, or gone) the message is sent as before. Other processes are not touched: the
- * pages patched are this process's copy. */
+ * is left out. The release stays a message: the framework does not wait for it (IOSurface.framework +0x958c), so a request answered here
+ * can come before a release sent earlier, and the surface lives until that release arrives. Without the connection (not made yet, or
+ * gone) the message is sent as before. Other processes are not touched: the pages patched are this process's copy. */
 struct own_ask { xpc_object_t m, r; };
 static unsigned long long own_answered;
 extern void *objc_autoreleasePoolPush(void);
@@ -790,21 +791,20 @@ static int resolve(void) {
     return 0;
 }
 
-/* The framework's calls of xpc_connection_send_message_with_reply_sync: in the create, in the release, in the one function every other
- * method goes through. (Its connect sends the first message itself, and must: that message makes the connection.) */
+/* The framework's calls of xpc_connection_send_message_with_reply_sync: in the create, and in the one function every other method but the
+ * release goes through. (Its connect sends the first message itself, and must: that message makes the connection. The one in the release
+ * runs only in the framework's test mode.) */
 #define OWN_CREATE 0x91ac
-#define OWN_RELEASE 0x953c
 #define OWN_METHOD 0x97f0
 DH_CACHE_TEXT("own-surface.create-call", "/System/Library/Frameworks/IOSurface.framework/IOSurface", OWN_CREATE, 0x91ac, 4);
-DH_CACHE_TEXT("own-surface.release-call", "/System/Library/Frameworks/IOSurface.framework/IOSurface", OWN_RELEASE, 0x953c, 4);
 DH_CACHE_TEXT("own-surface.method-call", "/System/Library/Frameworks/IOSurface.framework/IOSurface", OWN_METHOD, 0x97f0, 4);
-DH_CACHE_ISLAND("own-surface.send", "/System/Library/Frameworks/IOSurface.framework/IOSurface", OWN_CREATE, 16, 0x91ac, 0x953c, 0x97f0);
+DH_CACHE_ISLAND("own-surface.send", "/System/Library/Frameworks/IOSurface.framework/IOSurface", OWN_CREATE, 16, 0x91ac, 0x97f0);
 static void own_install(void) {
-    static const struct { uint32_t off, word; } site[3] = {{OWN_CREATE, 0x940016c1u}, {OWN_RELEASE, 0x940015ddu}, {OWN_METHOD, 0x94001530u}};
+    static const struct { uint32_t off, word; } site[2] = {{OWN_CREATE, 0x940016c1u}, {OWN_METHOD, 0x94001530u}};
     Dl_info di; memset(&di, 0, sizeof di);
     if (!dladdr((const void *)em_create, &di) || !di.dli_fbase) { LOG("own requests by message: no framework\n"); return; }
     uintptr_t base = (uintptr_t)di.dli_fbase;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         uint32_t w; memcpy(&w, (const void *)(base + site[i].off), 4);
         if (w != site[i].word) { LOG("own requests by message: +%#x holds %08x, not %08x\n", site[i].off, w, site[i].word); return; }
     }
@@ -814,11 +814,11 @@ static void own_install(void) {
     void *island = dh_island(di.dli_fbase, base + OWN_CREATE, base + OWN_METHOD, 0x3fb0000u, 16, code, sizeof code, why, sizeof why);
     if (!island) { LOG("own requests by message: %s\n", why); return; }
     int done = 0;
-    for (int i = 0; i < 3; i++) {   /* each call stands alone: one that stays a message is answered as before */
+    for (int i = 0; i < 2; i++) {   /* each call stands alone: one that stays a message is answered as before */
         uint32_t bl = 0x94000000u | ((uint32_t)(((intptr_t)island - (intptr_t)(base + site[i].off)) >> 2) & 0x3ffffffu);
         done += !dh_code_write(base + site[i].off, &bl, 4);
     }
-    LOG("own requests answered in place at %d of 3 calls\n", done);
+    LOG("own requests answered in place at %d of 2 calls\n", done);
 }
 
 /* SEC-3280: the scene tap (genuine_ca_output.m, same process, by dlsym) reads a surface's pixels only when a guest process
