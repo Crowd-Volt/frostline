@@ -75,6 +75,7 @@ static NSString *readableImage(const char *path) {
 #include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
 #include "sw_raster_pool.h"   /* lab 4 L4-0071 */
 #include "sw_hidden_skip.h"   /* lab 2 C93 */
+#include "display_scale.h"
 #include <fcntl.h>
 #include <stdio.h>
 
@@ -1507,6 +1508,7 @@ static int cvNativeRecording(void) {
     _appScale=fl_screen_app_scale();
     if(!_appScale)return fail(error,EINVAL,@"Malformed LINUX_DISPLAY_SCREEN_SCALE.");
     uint32_t dw=w*_appScale,dh=h*_appScale;
+    int scaleError=cvds_install(_base);if(scaleError)return fail(error,scaleError,@"The display's scale function is not where this build has it.");
     _display=[(CVVirtualDisplay *)[vd alloc] initWithOptions:@{@"kCAVirtualDisplayWidth":@(dw),
         /* Pinned customer-build QuartzCore query_displays (0x17f00..0x1816c) makes only a display
          * named "LCD" main ("CAVirtualMainDisplay" only on internal builds); our display is created
