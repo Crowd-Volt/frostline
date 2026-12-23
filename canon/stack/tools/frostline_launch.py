@@ -1115,6 +1115,7 @@ def op_sync() -> int:
                 "restarted": reply.get("restarted"),
                 "skipped": reply.get("skipped"),
                 "deferred": reply.get("deferred"),
+                "silent": reply.get("silent"),
                 "processes": processes,
             }
         )

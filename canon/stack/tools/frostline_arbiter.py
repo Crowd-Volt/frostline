@@ -3289,14 +3289,16 @@ def sync_member(
     name: str, uid: int, now: float, since: float | None, limit: float = 1.0
 ) -> str:
     """One member's part of a team sync (held: TEAM_SYNC_LOCK): "restarted", "skipped", "deferred" or "silent". A deferred member is
-    recorded with SINCE, when it began to wait (now, the first time), a silent one too, for TEAM_SYNC_WAIT_S at most; any other answer
-    ends its wait. LIMIT: how many seconds its manager has for each of the first questions."""
+    recorded with SINCE, when it began to wait (now, the first time), a silent one too, for TEAM_SYNC_WAIT_S at most (from the end of
+    its devices, if an old core waited for them); any other answer ends its wait. LIMIT: how many seconds its manager has for each of the first questions."""
     result = _sync_member(name, uid, now, since, limit) if name else "skipped"
     due = _sync_due()
     if result == "deferred" or (
-        result == "silent" and now - (since or now) < TEAM_SYNC_WAIT_S
+        result == "silent"
+        and now - (now if since is None else since) < TEAM_SYNC_WAIT_S
     ):
-        due[uid] = now if since is None else since
+        phones = result == "deferred" and _of_another_kit(uid)
+        due[uid] = now if since is None or phones else since
     else:
         due.pop(uid, None)
     if due:  # root's alone, as the build lease is: who was building at an update is no member's to read

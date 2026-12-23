@@ -4303,6 +4303,40 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
         self.assertEqual((len(reply["silent"]), limits[0]), (20, ARB.SILENT_S))
         self.assertLess(sum(limits), 35)
 
+    def test_the_time_for_a_silent_manager_begins_when_the_devices_end(self) -> None:
+        """a phone that stayed up longer than TEAM_SYNC_WAIT_S, and then one look without an answer"""
+        with box(doc({MYNAME: member(slots=6)})) as d, self.of_kit("/kits/before"):
+            running(d, ME, "d1", member=MYNAME)
+            end = self.deferred(d) - 60  # the record takes no time to come
+            due = {str(ME): end - 4 * ARB.TEAM_SYNC_WAIT_S}
+            Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps(due))
+            self.assertEqual(self.sync(d, now=end - 30)[0], [])
+            os.unlink(os.path.join(d, "slots", str(ME), "d1"))
+            self.hangs = "daemon-reload"
+            self.assertEqual(self.sync(d, now=end)[0], [])
+            self.hangs = ""
+            self.assertEqual(self.sync(d, now=end + 30)[0], [MYNAME])
+
+    def test_a_silent_manager_whose_wait_is_over_is_given_up(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            self.hangs = "daemon-reload"
+            self.sync(d)
+            Path(ARB.TEAM_SYNC_DUE).write_text("not json")  # reads 0: over
+            self.sync(d, now=time.time())
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+
+    def test_the_installer_hears_who_was_silent(self) -> None:
+        """through the program that the installer calls"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            self.hangs = "daemon-reload"
+            reply, _ = self.sync(d)
+        with (
+            mock.patch.object(FLL, "ask", return_value=reply),
+            contextlib.redirect_stdout(io.StringIO()) as said,
+        ):
+            self.assertEqual(FLL.op_sync(), 0)
+        self.assertEqual(json.loads(said.getvalue())["silent"], [MYNAME])
+
     def test_a_manager_that_never_answers_is_given_up(self) -> None:
         with box(doc({MYNAME: member(slots=6)})) as d:
             self.hangs = "daemon-reload"
