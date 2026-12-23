@@ -90,7 +90,10 @@ int main(void)
     snprintf(detail, sizeof(detail), "%d of 20", n);
     row("new threads run", n == 20, detail);
 
-    for (n = 0, last = -1; n < 300 && (files[n] = open("/dev/null", O_RDONLY)) >= 0; n++)
+    /* the folder that a core's build runs its probes in has no /dev of its own, only the machine's */
+    const char *null = access("/dev/null", F_OK) ? "/Volumes/SystemRoot/dev/null" : "/dev/null";
+    row("there is a null device to open", access(null, R_OK) == 0, null);
+    for (n = 0, last = -1; n < 300 && (files[n] = open(null, O_RDONLY)) >= 0; n++)
         last = files[n];
     snprintf(detail, sizeof(detail), "%d opened, the last is number %d, then error %d", n, last, errno);
     row("files open up to number 255, then EMFILE", errno == EMFILE && last == 255, detail);
@@ -127,7 +130,7 @@ int main(void)
 
     rlim_t more = 3000;
     e = set(more, RLIM_INFINITY);
-    for (n = 0; n < 2500 && (files[n] = open("/dev/null", O_RDONLY)) >= 0; n++)
+    for (n = 0; n < 2500 && (files[n] = open(null, O_RDONLY)) >= 0; n++)
         ;
     int why = errno, ran = threads(20);
     snprintf(detail, sizeof(detail), "error %d, %d files open%s, then %d of 20 threads", e, n, n < 2500 ? strerror(why) : "", ran);
