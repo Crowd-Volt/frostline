@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -1573,6 +1574,117 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertTrue(held)
         self.assertEqual(trace.wait(timeout=10), -15)
         self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+
+    def recorder(
+        self, d: str, up: int, seconds: int = 120, before: list[str] | None = None
+    ) -> subprocess.Popen[bytes]:
+        """a page recorder that UP started, as frostline_core.readahead_start makes it; it ends by itself after SECONDS"""
+        p = subprocess.Popen(
+            [
+                *(before or []),
+                *(sys.executable, "-c", f"import time; time.sleep({seconds})"),
+                "/opt/frostline-kits/k/stack/tools/readahead.py",
+                *(
+                    "trace",
+                    f"{d}/o1.order.marshal",
+                    f"{d}/.trace-1-ab.stop",
+                    f"{d}/v1.marshal",
+                ),
+            ],
+            stdin=subprocess.DEVNULL,
+            env={**CLEAN_ENV, "FROSTLINE_READAHEAD_TRACE_PID": str(up)},
+        )
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait()))
+        threading.Thread(target=p.wait, daemon=True).start()
+        return p
+
+    def ended_up(self) -> int:
+        """the number of an `up` that has ended"""
+        up = subprocess.Popen(["true"], stdin=subprocess.DEVNULL)
+        up.wait()
+        return up.pid
+
+    def test_the_recorder_of_a_phone_that_is_gone_is_ended_at_once(self) -> None:
+        """12-23: an update stopped the core 8 s into somebody's `up`; its recorder held the switch for CORE_SETTLE_S, and the
+        same `up` typed again was refused for half a minute"""
+        with tempfile.TemporaryDirectory() as d:
+            trace = self.recorder(d, self.ended_up())
+            began = time.monotonic()
+            rc, _, out, held = self.hold(trace, settle=20)
+            took = time.monotonic() - began
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+        self.assertLess(took, 10)
+
+    def test_the_recorder_of_a_phone_that_runs_is_waited_for(self) -> None:
+        """the `up` still runs, a supervisor started after the recorder, or the first screen was there (STOP): it ends by itself"""
+        for phone in ("up", "supervisor", "first screen"):
+            with self.subTest(phone), tempfile.TemporaryDirectory() as d:
+                up = self.spawn("up").pid if phone == "up" else self.ended_up()
+                trace = self.recorder(d, up, seconds=3)
+                if phone == "supervisor":
+                    self.spawn("/k/stack/tools/frostline.py", "_supervise", "s-1")
+                if phone == "first screen":
+                    Path(d, ".trace-1-ab.stop").touch()
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0)  # not signalled
+                self.assertNotIn("ended the core job", out)
+
+    def test_the_stop_file_is_looked_for_where_the_recorder_sees_it(self) -> None:
+        """an installed kit mounts the account's state folder in the account's namespace only: from the installer's side the
+        recorder's folder is empty (the reader of #338 found it)"""
+        apart = ["unshare", "-Urm", "sh", "-c"]
+        if subprocess.run([*apart, "true"], capture_output=True).returncode:
+            self.skipTest("no user namespace here")
+        for first_screen in (True, False):
+            with (
+                self.subTest(first_screen=first_screen),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                real, seen = Path(d, "real"), Path(d, "seen")
+                real.mkdir()
+                seen.mkdir()
+                if first_screen:
+                    (real / ".trace-1-ab.stop").touch()
+                trace = self.recorder(
+                    str(seen),
+                    self.ended_up(),
+                    seconds=4,
+                    before=[
+                        *(*apart, 'mount --bind "$0" "$1"; shift; exec "$@"'),
+                        *(str(real), str(seen)),
+                    ],
+                )
+                line = Path(f"/proc/{trace.pid}/cmdline")
+                while not line.read_bytes().startswith(sys.executable.encode()):
+                    time.sleep(0.02)  # until it is the recorder
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0 if first_screen else -15)
+
+    def test_a_recorder_whose_folder_cannot_be_seen_is_waited_for(self) -> None:
+        trace = self.recorder("/no/such/folder", self.ended_up(), seconds=3)
+        rc, _, out, held = self.hold(trace, settle=20)
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), 0)
+
+    def test_nothing_else_is_ended_before_the_wait_is_over(self) -> None:
+        """beside a gone phone's recorder: a cache job, and a recorder that does not say which `up` made it"""
+        code, k = "import time; time.sleep(4)", "/k/stack/tools"
+        kick = [sys.executable, "-c", code, f"{k}/frostline.py", "_cache-kick"]
+        old = [sys.executable, "-c", code, f"{k}/readahead.py", "trace", "/r", "/s"]
+        with tempfile.TemporaryDirectory() as d:
+            others = [subprocess.Popen(c, env=CLEAN_ENV) for c in (kick, old)]
+            for p in others:
+                threading.Thread(target=p.wait, daemon=True).start()
+            gone = self.recorder(d, self.ended_up())
+            rc, _, out, _ = self.hold(gone, *others, settle=20)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([p.wait(timeout=10) for p in others], [0, 0])
+        self.assertEqual(out.count("ended the core job"), 1, out)
+        self.assertEqual(gone.wait(timeout=10), -15)
 
     def test_another_readahead_command_or_another_program_is_never_signalled(
         self,
