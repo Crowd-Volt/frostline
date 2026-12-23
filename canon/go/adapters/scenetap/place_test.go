@@ -121,9 +121,9 @@ func TestSmallMessagesCostNoPageWrites(t *testing.T) {
 // heldPage lets a test fail the page's writes, or hold one back between its bytes and its return, as a stopped process does.
 type heldPage struct {
 	Frames
+	hold, there chan struct{}
 	mu          sync.Mutex
 	fail        bool
-	hold, there chan struct{}
 }
 
 func (p *heldPage) set(fail bool, hold, there chan struct{}) {
@@ -373,12 +373,12 @@ func TestAWriterThatWaitsForThePlaceNeverOverruns(t *testing.T) {
 // A slow reader that falls behind starts every reader over, so it asks later each time. One that keeps up asks at once.
 func TestASlowReaderDoesNotAskAgainAndAgain(t *testing.T) {
 	t0 := time.Now()
-	at := func(d time.Duration) time.Time { return t0.Add(d) }
+	at := t0.Add
 	t.Run("one that kept up until now", func(t *testing.T) { // a tap that knows no places: eight times a second
-		var l slowness
+		l := slowness{level: t0}
 		for k := range 100 {
 			now := at(time.Duration(k) * 125 * time.Millisecond)
-			if w := l.wait(now); k > 0 && w != 0 {
+			if w := l.wait(now); w != 0 {
 				t.Fatalf("time %d: it waits %v", k, w)
 			}
 			l.level = now
@@ -397,6 +397,14 @@ func TestASlowReaderDoesNotAskAgainAndAgain(t *testing.T) {
 		}
 		if got := l.wait(now.Add(slowForgiven + slowMost)); got != slowPause {
 			t.Fatalf("after a long good time it waits %v", got)
+		}
+	})
+	t.Run("a slow one that was quick for a moment", func(t *testing.T) { // its line had saved up room while it waited
+		l := slowness{level: t0}
+		l.wait(at(2 * time.Second))
+		l.level = at(4 * time.Second)
+		if got := l.wait(at(4500 * time.Millisecond)); got != 2*slowPause {
+			t.Fatalf("it waits %v", got)
 		}
 	})
 }

@@ -93,12 +93,13 @@ type slowness struct {
 
 // wait is how long a reader that falls behind now waits before it asks for a SNAPSHOT. That starts every reader of the device
 // over, and the images that a quick one beside it still lacks come while it waits. One that is not slow (a tap that does not
-// wait for places ran over it) asks at once, as before the places.
+// wait for places ran over it) asks at once, as before the places. One that was slow stays so until slowForgiven: while it waits
+// its viewer's line saves up room, so it may read everything after the start and fall behind within the second.
 func (l *slowness) wait(now time.Time) time.Duration {
-	if now.Sub(l.level) < slowAfter {
-		return 0
-	}
 	if now.Sub(l.fell) >= slowForgiven {
+		if now.Sub(l.level) < slowAfter {
+			return 0
+		}
 		l.pause = 0
 	}
 	l.fell = now

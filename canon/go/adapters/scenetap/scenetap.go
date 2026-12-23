@@ -76,8 +76,10 @@ type Stream struct {
 	ring   *guest.Ranges
 	done   chan struct{}
 	wake   chan struct{} // the beat is wanted now: another placeEvery bytes are read
+	askAt  time.Time     // it fell behind and asks for a SNAPSHOT then; zero: it does not wait to ask
 	// asked is why this reader last asked for a SNAPSHOT, until its HELLO comes; why is the asked of the last HELLO
 	asked, why string
+	slow       slowness
 	seen       neighbours // under page
 
 	epoch   uint64
@@ -85,9 +87,9 @@ type Stream struct {
 	resyncs uint64
 	pos     uint64
 	cap     uint64
+	id      uint64 // names this reader's place on the page; 0: it has none
 	once    sync.Once
 	seq     uint32
-	id      uint64     // names this reader's place on the page; 0: it has none
 	page    sync.Mutex // one write of the page at a time, so that a SNAPSHOT owed is asked for once
 
 	mu   sync.Mutex
@@ -95,9 +97,6 @@ type Stream struct {
 	told uint64 // of those, the ones the page has: when it has fewer, one is owed, and the next beat writes it
 	at   place  // how far this reader is
 	said place  // the last one it tried to say on the page
-
-	slow  slowness
-	askAt time.Time // it fell behind and asks for a SNAPSHOT then; zero: it does not wait to ask
 }
 
 // Open starts the lease, asks the tap for a SNAPSHOT and opens the ring. same reports whether FRAMES/scene.fls1 is still the
