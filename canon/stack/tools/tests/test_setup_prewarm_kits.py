@@ -183,10 +183,10 @@ class PrewarmKits(unittest.TestCase):
                                    (False, 0.6, 'iOS had not begun after 420 s, twice; the machine was calm (load 0.6 on 8 CPUs)')):
             slow = {'ok': False, 'apps': [{'ok': False, 'error': 'timeout', 'message': 'home not ready within 420 s', 'limit_s': 420.0, 'began': began}]}
             self.marker.write_text(json.dumps({'kits': ['r5']}))
-            after, said = self.first_start(slow, {'ok': True, 'apps': [{'ok': True, 'first_frame_s': 9.0}]}, load=load)
+            after, said = self.first_start(slow, {'ok': True, 'apps': [{'ok': True, 'first_frame_s': 9.0, 'waited_s': 14.0, 'seconds': 40.0}]}, load=load)
             self.assertEqual((after['kits'], after.get('failed')), (['r7', 'r5'], None))
             self.assertIn(f"say('  {words.replace(', twice', '')}. Starting it once more')", said)
-            self.assertIn('first screen in 9 s, on the second try', said)
+            self.assertIn('first screen in 14 s, on the second try', said)
             self.marker.write_text(json.dumps({'kits': ['r5']}))
             after, said = self.first_start(slow, slow, load=load)
             self.assertEqual(after, {'kits': ['r5'], 'failed': {'kit': 'r7', 'why': words, 'slow': True}})
