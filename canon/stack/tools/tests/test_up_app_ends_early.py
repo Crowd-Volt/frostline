@@ -88,6 +88,13 @@ class HowItEnded(unittest.TestCase):
         got = self.ended((LAUNCHED + caught + frames + FAULT + END).format(pid=41))
         self.assertEqual(got["abort_reason"], caught.strip())
 
+    def test_words_before_an_abort_count_however_long_its_stack_is(self) -> None:
+        said = "Unhandled JS Exception: undefined is not a function\n"
+        stack = "  at a call of the app\n" * 60
+        abort = "frostline-abort pid=41 caller=hermes+0x1\n"
+        got = self.ended((LAUNCHED + said + stack + abort + END).format(pid=41))
+        self.assertEqual(got["abort_reason"], said.strip())
+
     def test_no_call_with_a_name_of_its_own_is_no_place(self) -> None:
         nameless = FAULT_BELOW.replace("image=EndsEarly", "image=anon")
         got = self.ended((LAUNCHED + nameless + END).format(pid=41))
@@ -314,6 +321,15 @@ class UpLooksForTheApp(unittest.TestCase):
         path = str(self.root / "last-picture.png")
         self.assertEqual(self.picture(blank, first), [path, (2, 120, b"1st.")])
 
+    def test_a_clock_above_an_empty_screen_is_no_picture(self) -> None:
+        clock = b"12:3" + b"\0\0\0\xff" * 239  # the status bar is in the first 100 rows
+        first = self.screen(b"1st.")
+        self.assertEqual(self.picture(clock, first)[1], (2, 120, b"1st."))
+
+    def test_half_a_picture_is_no_picture(self) -> None:
+        half, first = self.screen(b"SEEN")[4:], self.screen(b"1st.")
+        self.assertEqual(self.picture(half, first)[1], (2, 120, b"1st."))
+
     def test_without_a_picture_the_crash_is_told_all_the_same(self) -> None:
         self.assertEqual(self.picture(b"", b""), [None])
 
@@ -323,8 +339,10 @@ class UpLooksForTheApp(unittest.TestCase):
         mine = self.root / "mine"
         mine.write_text("mine")
         (self.root / "last-picture.png").symlink_to(mine)
-        screen = self.screen(b"SEEN")
-        self.assertEqual(self.picture(screen, screen)[0], None)
+        screen, kept = self.screen(b"SEEN"), self.root / "last-picture.png"
+        self.assertEqual(self.picture(screen, screen)[0], str(kept))
+        self.assertFalse(kept.is_symlink())
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
         self.assertEqual(mine.read_text(), "mine")
 
     def test_a_landscape_app_s_picture_is_upright(self) -> None:

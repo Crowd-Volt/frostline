@@ -126,7 +126,8 @@ func TestWaitForReadySaysThatTheAppEndedAtItsStart(t *testing.T) {
 	delete(nothing, "app_exited_before_ui")
 	delete(nothing, "app_exit")
 	nothing["reason_ui"] = "no first UI within 300 s"
-	if o, obj, text := newWaitRig(t, nothing, nil, nil).run(t, `{"cond":["ready"]}`); o.Code != 8 || obj["why"] != "no-ui" || obj["message"] != "no first UI within 300 s" {
+	if o, obj, text := newWaitRig(t, nothing, nil, nil).run(t, `{"cond":["ready"]}`); o.Code != 8 || obj["why"] != "no-ui" ||
+		obj["message"] != "no first UI within 300 s; the app still runs" || !strings.HasPrefix(obj["next"].(string), "frostline look") { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Errorf("%+v %q", o, text)
 	}
 	again := record()

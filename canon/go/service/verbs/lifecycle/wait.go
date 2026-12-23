@@ -549,20 +549,23 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	return rep
 }
 
-// startFailed is why a session that is kept will never show its first screen, nil for any other: its app ended before the start was
-// finished, or drew nothing in the time it had. `up` answers that itself; after `up --no-wait` this wait is who says it. A session
-// with a relaunch on its record was made ready by that one.
+// startFailed is why the start of a session that is kept has failed, nil for any other: its app ended before the start was finished, or
+// drew nothing in the time it had (it still runs then, and may draw later: the answer says how to look). `up` answers both the same
+// way; after `up --no-wait` this wait is who says it. A session with a relaunch on its record was made ready by that one.
 func startFailed(s *waitSession) *waitStop {
 	relaunches, _ := s.doc["relaunches"].([]any)
 	if ui, known := s.doc["ui"].(bool); s.state != "ready" || !known || ui || len(relaunches) > 0 {
 		return nil
 	}
-	stop := &waitStop{message: "the app showed no first screen", extra: map[string]any{"why": "no-ui", "next": "frostline autopsy"}}
+	stop := &waitStop{message: "no first screen in the time it had", extra: map[string]any{"why": "no-ui"}}
 	if reason, _ := s.doc["reason_ui"].(string); reason != "" {
 		stop.message = reason
 	}
 	if exited, _ := s.doc["app_exited_before_ui"].(float64); exited != 0 {
-		stop.extra["why"] = "app-exited"
+		stop.extra["why"], stop.extra["next"] = "app-exited", "frostline autopsy"
+	} else {
+		stop.message += "; the app still runs"
+		stop.extra["next"] = "frostline look   (what it shows now); frostline autopsy   (why it was late)"
 	}
 	for _, field := range []string{"app_exit", "last_picture"} {
 		if v, ok := s.doc[field]; ok && v != nil {

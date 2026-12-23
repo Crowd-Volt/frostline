@@ -4965,10 +4965,9 @@ def _keep_last_picture(s: dict, run: Path) -> str | None:
         else:
             return None
         rgba, w, h = interface_frame(raw, scene_orientation(s), (w, h))
-        path = run / 'last-picture.png'
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'wb') as f:
-            f.write(png_bytes(rgba, w=w, h=h))
-        return str(path)
+        kept = run / 'last-picture.png'
+        OA.write_beneath(run.parent, kept, png_bytes(rgba, w=w, h=h), 0o600)
+        return str(kept)
     except (OSError, KeyError, ValueError):   # no picture is no reason to say less about the crash
         return None
 
