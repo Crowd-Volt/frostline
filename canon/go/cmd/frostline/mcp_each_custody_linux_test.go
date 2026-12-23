@@ -132,8 +132,12 @@ return [fl.each(["solo"], tap), fl.each([d], tap)].flatMap(r => r.devices.map(x 
 	for _, named := range []string{"", "intruder"} { // the server's own environment names no session, or another one
 		command := exec.CommandContext(t.Context(), front, "mcp", "--name", "agent2") // #nosec G204 -- the test's own kit
 		command.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "USER=alice", "XDG_STATE_HOME=" + state,
-			"FROSTLINE_STATE=" + state, "XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR"), "DBUS_SESSION_BUS_ADDRESS=" + os.Getenv("DBUS_SESSION_BUS_ADDRESS"),
-			session.Env + "=" + named}, marks...)
+			"FROSTLINE_STATE=" + state, session.Env + "=" + named}, marks...)
+		for _, name := range []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} { // unset stays unset: the worker has a default for that alone
+			if value, set := os.LookupEnv(name); set {
+				command.Env = append(command.Env, name+"="+value)
+			}
+		}
 		command.Stdin = strings.NewReader(requests)
 		var stderr strings.Builder
 		command.Stderr = &stderr
